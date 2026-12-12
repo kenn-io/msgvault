@@ -153,8 +153,8 @@ type PackRecord struct {
 // so crash reconciliation can re-run adoption safely. The record must carry a
 // canonical pack ID, and every entry must belong to that pack and carry a
 // canonical lowercase SHA-256 blob hash; any violation fails the whole call.
-func (s *Store) RecordPackedBlobs(rec PackRecord, entries []PackIndexEntry) error {
-	return s.recordPackedBlobs(context.Background(), rec, entries, false, nil)
+func (s *Store) RecordPackedBlobs(ctx context.Context, rec PackRecord, entries []PackIndexEntry) error {
+	return s.recordPackedBlobs(ctx, rec, entries, false, nil)
 }
 
 // RecordPackedBlobsWithAliasesContext inserts a newly sealed pack while
@@ -439,9 +439,12 @@ func swapPreservedCanonicalHashOwnersTx(ctx context.Context, tx *loggedTx, blobH
 	}
 
 	for _, swap := range swaps {
+		// Park the owner's hash under a value unique to its row rather than
+		// NULL: a stored row must keep a content hash at every statement.
+		parked := fmt.Sprintf("swap:%d", swap.ownerID)
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE attachments SET content_hash = NULL
-			WHERE id = ? AND content_hash = ?`, swap.ownerID, blobHash); err != nil {
+			UPDATE attachments SET content_hash = ?
+			WHERE id = ? AND content_hash = ?`, parked, swap.ownerID, blobHash); err != nil {
 			return fmt.Errorf("temporarily release canonical attachment hash %s: %w", blobHash, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
@@ -451,7 +454,7 @@ func swapPreservedCanonicalHashOwnersTx(ctx context.Context, tx *loggedTx, blobH
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE attachments SET content_hash = ?
-			WHERE id = ? AND content_hash IS NULL`, swap.localHash, swap.ownerID); err != nil {
+			WHERE id = ? AND content_hash = ?`, swap.localHash, swap.ownerID, parked); err != nil {
 			return fmt.Errorf("preserve nonlocal attachment hash alias for %s: %w", blobHash, err)
 		}
 	}
@@ -460,8 +463,8 @@ func swapPreservedCanonicalHashOwnersTx(ctx context.Context, tx *loggedTx, blobH
 
 // GetAttachmentPackEntry returns the pack location of a blob, or (nil, nil)
 // when the blob is not packed (loose or unknown).
-func (s *Store) GetAttachmentPackEntry(blobHash string) (*PackIndexEntry, error) {
-	entry, err := scanPackIndexEntry(s.db.QueryRow(`
+func (s *Store) GetAttachmentPackEntry(ctx context.Context, blobHash string) (*PackIndexEntry, error) {
+	entry, err := scanPackIndexEntry(s.db.QueryRowContext(ctx, `
 		SELECT blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c
 		FROM attachment_pack_index WHERE blob_hash = ?`, blobHash))
 	if errors.Is(err, sql.ErrNoRows) {

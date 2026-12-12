@@ -65,7 +65,10 @@ func confirmDestructive(r io.Reader, w io.Writer, mode ConfirmMode) (bool, error
 			if err := scanner.Err(); err != nil {
 				return false, fmt.Errorf("read confirmation: %w", err)
 			}
-			return false, errors.New("no confirmation input (stdin closed); --all-hidden cannot be skipped with --yes")
+			return false, withHint(
+				errors.New("no confirmation input (stdin closed); --all-hidden cannot be skipped with --yes"),
+				"run 'msgvault deletion purge-deduped --all-hidden' in a terminal and type y; --yes cannot bypass this prompt",
+			)
 		}
 		answer := strings.TrimSpace(strings.ToLower(scanner.Text()))
 		return isYesAnswer(answer), nil

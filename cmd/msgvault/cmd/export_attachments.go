@@ -35,7 +35,7 @@ Files are never overwritten — a numeric suffix is appended on conflict.`,
 func runExportAttachments(cmd *cobra.Command, args []string) error {
 	idStr, err := resolveMessageIDArg(args[0])
 	if err != nil {
-		return err
+		return validationErr(cmd, err)
 	}
 	return runExportAttachmentsHTTP(cmd, idStr)
 }
@@ -53,13 +53,13 @@ func runExportAttachmentsHTTP(cmd *cobra.Command, idStr string) error {
 
 	msg, err := s.GetCLIMessage(cmd.Context(), idStr)
 	if errors.Is(err, store.ErrMessageNotFound) {
-		return fmt.Errorf("message not found: %s", idStr)
+		return notFoundMessageErr(idStr)
 	}
 	if err != nil {
 		return fmt.Errorf("get message: %w", err)
 	}
 	if msg == nil {
-		return fmt.Errorf("message not found: %s", idStr)
+		return notFoundMessageErr(idStr)
 	}
 
 	if len(msg.Attachments) == 0 {

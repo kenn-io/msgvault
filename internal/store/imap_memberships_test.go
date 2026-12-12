@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/emailtags"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -23,7 +25,7 @@ func newIMAPMembershipFixture(t *testing.T) imapMembershipFixture {
 	st := testutil.NewSQLiteTestStore(t)
 	source, err := st.GetOrCreateSource("imap", "membership@example.com")
 	require.NoError(t, err)
-	convID, err := st.EnsureConversation(source.ID, "membership-thread", "Membership thread")
+	convID, err := st.EnsureConversation(t.Context(), source.ID, "membership-thread", "Membership thread")
 	require.NoError(t, err)
 	return imapMembershipFixture{store: st, source: source, convID: convID}
 }
@@ -46,7 +48,7 @@ func (f imapMembershipFixture) createMessage(
 func membershipCount(t *testing.T, st *store.Store, sourceID int64) int {
 	t.Helper()
 	var count int
-	require.NoError(t, st.DB().QueryRow(st.Rebind(`
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT COUNT(*) FROM imap_message_memberships WHERE source_id = ?
 	`), sourceID).Scan(&count))
 	return count
@@ -58,7 +60,7 @@ func membershipMessageAndFlags(
 	t.Helper()
 	var messageID int64
 	var flags string
-	require.NoError(t, st.DB().QueryRow(st.Rebind(`
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT message_id, flags FROM imap_message_memberships
 		WHERE source_id = ? AND mailbox = ? AND uidvalidity = ? AND uid = ?
 	`), sourceID, "INBOX", uidValidity, uid).Scan(&messageID, &flags))
@@ -67,7 +69,7 @@ func membershipMessageAndFlags(
 
 func messageLabels(t *testing.T, st *store.Store, messageID int64) []string {
 	t.Helper()
-	rows, err := st.DB().Query(st.Rebind(`
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(`
 		SELECT l.name
 		FROM labels l
 		JOIN message_labels ml ON ml.label_id = l.id
@@ -89,7 +91,7 @@ func messageLabels(t *testing.T, st *store.Store, messageID int64) []string {
 func messageTombstoned(t *testing.T, st *store.Store, messageID int64) bool {
 	t.Helper()
 	var deleted sql.NullTime
-	require.NoError(t, st.DB().QueryRow(st.Rebind(`
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT deleted_from_source_at FROM messages WHERE id = ?
 	`), messageID).Scan(&deleted))
 	return deleted.Valid
@@ -98,7 +100,7 @@ func messageTombstoned(t *testing.T, st *store.Store, messageID int64) bool {
 func messageIsRead(t *testing.T, st *store.Store, messageID int64) bool {
 	t.Helper()
 	var isRead bool
-	require.NoError(t, st.DB().QueryRow(st.Rebind(`
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT is_read FROM messages WHERE id = ?
 	`), messageID).Scan(&isRead))
 	return isRead
@@ -110,7 +112,7 @@ func TestApplyIMAPMailboxDeltas_PersistsMembershipsFlagsLabelsAndKnownUIDs(t *te
 	f := newIMAPMembershipFixture(t)
 	exactID := f.createMessage(t, "provider-exact", "<exact@example.com>")
 	fallbackID := f.createMessage(t, "provider-fallback", "<fallback@example.com>")
-	_, err := f.store.DB().Exec(f.store.Rebind(`
+	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
 		UPDATE messages SET is_read = FALSE WHERE id = ?
 	`), exactID)
 	require.NoError(err)
@@ -163,6 +165,7 @@ func TestApplyIMAPMailboxDeltas_RFC822FallbackDoesNotCrossSources(t *testing.T) 
 	otherSource, err := f.store.GetOrCreateSource("imap", "other-membership@example.com")
 	require.NoError(err)
 	otherConversationID, err := f.store.EnsureConversation(
+		t.Context(),
 		otherSource.ID, "other-membership-thread", "Other membership thread",
 	)
 	require.NoError(err)
@@ -287,6 +290,53 @@ func TestApplyIMAPMailboxDeltas_VanishedMembershipReconcilesLabelsAndTombstone(t
 	assert.Empty(messageLabels(t, f.store, messageID))
 }
 
+func TestApplyIMAPScannedMailboxDeltas_PreservesUnscannedLabels(t *testing.T) {
+	f := newIMAPMembershipFixture(t)
+	kept := f.createMessage(t, "kept", "")
+	removed := f.createMessage(t, "removed", "")
+	unchanged := f.createMessage(t, "unchanged", "")
+	missing := f.createMessage(t, "missing", "")
+	trash, err := f.store.EnsureLabel(t.Context(), f.source.ID, "Trash", "Trash", "user")
+	require.NoError(t, err)
+	inbox := store.IMAPMailboxDelta{
+		Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 1},
+		Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "kept"}, {UID: 2, SourceMessageID: "removed"}, {UID: 3, SourceMessageID: "unchanged"}, {UID: 4, SourceMessageID: "missing"}},
+	}
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{inbox}))
+	legacy := f.createMessage(t, "legacy", "")
+	inboxLabel, err := f.store.EnsureLabel(t.Context(), f.source.ID, "INBOX", "INBOX", "user")
+	require.NoError(t, err)
+	require.NoError(t, f.store.ReplaceMessageLabels(kept, []int64{inboxLabel, trash}))
+	require.NoError(t, f.store.ReplaceMessageLabels(unchanged, []int64{inboxLabel, trash}))
+	require.NoError(t, f.store.ReplaceMessageLabels(missing, []int64{trash}))
+	require.NoError(t, f.store.ReplaceMessageLabels(legacy, []int64{inboxLabel, trash}))
+
+	runID, err := f.store.StartSync(f.source.ID, "incremental")
+	require.NoError(t, err)
+	require.NoError(t, f.store.CompleteSync(runID, "cursor"))
+	inbox.Memberships = []store.IMAPMembershipObservation{{UID: 3, SourceMessageID: "unchanged"}}
+	inbox.VanishedUIDs = []uint32{1, 2}
+	require.NoError(t, f.store.ApplyIMAPScannedMailboxDeltasForSyncContext(t.Context(), f.source.ID, runID, []store.IMAPMailboxDelta{inbox}))
+	assert.Equal(t, []string{"Trash"}, messageLabels(t, f.store, kept))
+	assert.False(t, messageTombstoned(t, f.store, kept))
+	assert.Empty(t, messageLabels(t, f.store, removed))
+	assert.True(t, messageTombstoned(t, f.store, removed))
+	assert.Equal(t, []string{"Trash"}, messageLabels(t, f.store, legacy))
+	assert.False(t, messageTombstoned(t, f.store, legacy))
+	assert.Equal(t, []string{"INBOX", "Trash"}, messageLabels(t, f.store, missing))
+
+	// A subsequent full scan has authority to remove the remaining label.
+	inbox.VanishedUIDs = nil
+	inbox.Reset = true
+	inbox.Memberships = []store.IMAPMembershipObservation{{UID: 3, SourceMessageID: "unchanged"}, {UID: 4, SourceMessageID: "missing"}}
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{inbox}))
+	assert.Empty(t, messageLabels(t, f.store, kept))
+	assert.True(t, messageTombstoned(t, f.store, kept))
+	assert.Empty(t, messageLabels(t, f.store, legacy))
+	assert.True(t, messageTombstoned(t, f.store, legacy))
+	assert.Equal(t, []string{"INBOX"}, messageLabels(t, f.store, unchanged))
+}
+
 func TestApplyIMAPMailboxDeltas_ReappearanceClearsTombstone(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -305,6 +355,45 @@ func TestApplyIMAPMailboxDeltas_ReappearanceClearsTombstone(t *testing.T) {
 
 	assert.False(messageTombstoned(t, f.store, messageID))
 	assert.Equal([]string{"Recovered"}, messageLabels(t, f.store, messageID))
+}
+
+func TestApplyIMAPMailboxDeltas_TrashPreservesDeletionMark(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		inbox bool
+	}{
+		{name: "marked in trash"},
+		{name: "marked in trash and inbox", inbox: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newIMAPMembershipFixture(t)
+			id := f.createMessage(t, "message", "<trash@example.com>")
+			require.NoError(t, f.store.MarkMessageDeleted(f.source.ID, "message"))
+			deltas := []store.IMAPMailboxDelta{{Mailbox: "Trash", Trash: true, State: store.IMAPFolderState{Mailbox: "Trash", UIDValidity: 1, UIDNext: 2}, Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "message"}}}}
+			if tc.inbox {
+				deltas = append(deltas, store.IMAPMailboxDelta{Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 2, UIDNext: 2}, Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "message"}}})
+			}
+			require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, deltas))
+			assert.True(t, messageTombstoned(t, f.store, id))
+		})
+	}
+}
+
+func TestApplyIMAPMailboxDeltas_TrashRoleChangeWithUnchangedMembership(t *testing.T) {
+	f := newIMAPMembershipFixture(t)
+	id := f.createMessage(t, "message", "<role-change@example.test>")
+	delta := store.IMAPMailboxDelta{
+		Mailbox: "Folder", Trash: true, Reset: true,
+		State:       store.IMAPFolderState{Mailbox: "Folder", UIDValidity: 1, UIDNext: 2},
+		Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "message"}},
+	}
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{delta}))
+	require.NoError(t, f.store.MarkMessageDeleted(f.source.ID, "message"))
+	delta.Trash = false
+	delta.Reset = false
+	delta.Memberships = nil
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{delta}))
+	assert.False(t, messageTombstoned(t, f.store, id))
 }
 
 func TestApplyIMAPMailboxDeltas_UIDValidityResetDeletesOldEpoch(t *testing.T) {
@@ -476,15 +565,181 @@ func TestApplyIMAPMailboxDeltas_RetiresMailboxesAbsentFromAuthoritativeTopology(
 	})
 }
 
+func TestApplyIMAPMailboxDeltas_PreservesMergedLabels(t *testing.T) {
+	f := newIMAPMembershipFixture(t)
+	destination, err := f.store.GetOrCreateSource("imap", "destination@example.test")
+	require.NoError(t, err)
+	recipients := []string{"recipient@example.test"}
+	historyID := emailMergeFixtureMessage(t, f.store, f.source.ID, "history", recipients, true)
+	liveID := emailMergeFixtureMessage(t, f.store, destination.ID, "live", recipients, true)
+	historyLabel, err := f.store.EnsureLabel(t.Context(), f.source.ID, "Old folder", "Old folder", "user")
+	require.NoError(t, err)
+	require.NoError(t, f.store.ReplaceMessageLabels(historyID, []int64{historyLabel}))
+	delta := store.IMAPMailboxDelta{
+		Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 1, UIDNext: 2}, Reset: true,
+		Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "live"}},
+	}
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(destination.ID, []store.IMAPMailboxDelta{delta}))
+	result, err := f.store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: f.source.ID, IntoSourceID: destination.ID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), result.DuplicatesHidden)
+	assert.Equal(t, []string{"INBOX", "Old folder"}, messageLabels(t, f.store, liveID))
+
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(destination.ID, []store.IMAPMailboxDelta{delta}))
+	assert.Equal(t, []string{"INBOX", "Old folder"}, messageLabels(t, f.store, liveID))
+
+	// A changed membership also rebuilds the labels.
+	delta.Memberships[0].Flags = []string{"\\Seen"}
+	require.NoError(t, f.store.ApplyIMAPMailboxDeltas(destination.ID, []store.IMAPMailboxDelta{delta}))
+	assert.Equal(t, []string{"INBOX", "Old folder"}, messageLabels(t, f.store, liveID))
+}
+
+func TestMergeSourcesIMAPArchiveHistorySurvivesDestinationMembershipReconciliation(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newIMAPMembershipFixture(t)
+	destination, err := f.store.GetOrCreateSource("imap", "destination@example.test")
+	require.NoError(err)
+	liveID := f.createMessage(t, "live-history", "<live-history@example.test>")
+	tombstonedID := f.createMessage(t, "removed-history", "<removed-history@example.test>")
+	require.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{{
+		Mailbox: "INBOX",
+		State:   store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 8, UIDNext: 3},
+		Memberships: []store.IMAPMembershipObservation{
+			{UID: 1, SourceMessageID: "live-history"},
+			{UID: 2, SourceMessageID: "removed-history"},
+		},
+	}}))
+	tombstoneAt := time.Date(2026, 10, 6, 12, 0, 0, 0, time.UTC)
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`
+		UPDATE messages SET deleted_from_source_at = ? WHERE id = ?
+	`), tombstoneAt, tombstonedID)
+	require.NoError(err)
+
+	_, err = f.store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: f.source.ID,
+		IntoSourceID: destination.ID,
+	})
+	require.NoError(err)
+
+	var liveBefore, tombstonedBefore sql.NullTime
+	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+		SELECT deleted_from_source_at FROM messages WHERE id = ?
+	`), liveID).Scan(&liveBefore))
+	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+		SELECT deleted_from_source_at FROM messages WHERE id = ?
+	`), tombstonedID).Scan(&tombstonedBefore))
+	assert.False(liveBefore.Valid)
+	assert.True(tombstonedBefore.Valid)
+	assert.Equal(tombstoneAt, tombstonedBefore.Time.UTC())
+
+	require.NoError(f.store.ApplyIMAPMailboxDeltas(destination.ID, []store.IMAPMailboxDelta{{
+		Mailbox: "INBOX",
+		State:   store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 9, UIDNext: 1},
+		Reset:   true,
+	}}))
+
+	var liveAfter, tombstonedAfter sql.NullTime
+	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+		SELECT deleted_from_source_at FROM messages WHERE id = ?
+	`), liveID).Scan(&liveAfter))
+	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+		SELECT deleted_from_source_at FROM messages WHERE id = ?
+	`), tombstonedID).Scan(&tombstonedAfter))
+	assert.Equal([]string{"INBOX"}, messageLabels(t, f.store, liveID))
+	assert.Equal([]string{"INBOX"}, messageLabels(t, f.store, tombstonedID))
+	assert.Equal(liveBefore, liveAfter)
+	assert.Equal(tombstonedBefore, tombstonedAfter)
+}
+
+func TestApplyIMAPMailboxDeltas_MergedRFC822HistoryResolvesToLiveMessage(t *testing.T) {
+	for _, scenario := range []string{"ordinary secondary mailbox", "UIDVALIDITY reset"} {
+		t.Run(scenario, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			f := newIMAPMembershipFixture(t)
+
+			// The older source's row sorts first by ID after the merge. Its marker
+			// must keep RFC822 fallback pointed at the destination's live copy.
+			historyID := f.createMessage(t, "history|1", "<shared-history@example.test>")
+			destination, err := f.store.GetOrCreateSource("imap", "destination@example.test")
+			require.NoError(err)
+			liveConversationID, err := f.store.EnsureConversation(
+				t.Context(),
+				destination.ID, "destination-thread", "Destination thread",
+			)
+			require.NoError(err)
+			liveID, err := f.store.UpsertMessage(&store.Message{
+				ConversationID:  liveConversationID,
+				SourceID:        destination.ID,
+				SourceMessageID: "INBOX|1",
+				RFC822MessageID: sql.NullString{String: "<shared-history@example.test>", Valid: true},
+				MessageType:     "email",
+			})
+			require.NoError(err)
+
+			_, err = f.store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+				FromSourceID: f.source.ID,
+				IntoSourceID: destination.ID,
+			})
+			require.NoError(err)
+			f.source = destination
+			var archiveOnly int
+			require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`
+				SELECT COUNT(*) FROM source_merge_archive_only_messages WHERE message_id = ?
+			`), historyID).Scan(&archiveOnly))
+			require.Equal(1, archiveOnly, "the merged history row must be archive-only")
+
+			var uidValidity uint32 = 12
+			uid := uint32(1)
+			observation := store.IMAPMembershipObservation{
+				UID: uid, SourceMessageID: "secondary|1",
+				RFC822MessageID: "<shared-history@example.test>",
+			}
+			mailbox := "INBOX"
+			if scenario == "UIDVALIDITY reset" {
+				uidValidity = 20
+				require.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{{
+					Mailbox: mailbox,
+					State:   store.IMAPFolderState{Mailbox: mailbox, UIDValidity: uidValidity, UIDNext: 2},
+					Memberships: []store.IMAPMembershipObservation{{
+						UID: uid, SourceMessageID: "INBOX|1",
+						RFC822MessageID: "<shared-history@example.test>",
+					}},
+				}}))
+				gotID, _ := membershipMessageAndFlags(t, f.store, f.source.ID, uidValidity, uid)
+				assert.Equal(liveID, gotID)
+				uidValidity = 21
+			}
+
+			require.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{{
+				Mailbox: mailbox,
+				State:   store.IMAPFolderState{Mailbox: mailbox, UIDValidity: uidValidity, UIDNext: 2},
+				Reset:   scenario == "UIDVALIDITY reset",
+				Memberships: []store.IMAPMembershipObservation{{
+					UID: uid, SourceMessageID: observation.SourceMessageID,
+					RFC822MessageID: observation.RFC822MessageID,
+				}},
+			}}))
+
+			gotID, _ := membershipMessageAndFlags(t, f.store, f.source.ID, uidValidity, uid)
+			assert.Equal(liveID, gotID)
+			assert.NotEqual(historyID, gotID)
+		})
+	}
+}
+
 func TestApplyIMAPMailboxDeltas_InitialBaselineReconcilesPreviouslyArchivedMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newIMAPMembershipFixture(t)
 	presentID := f.createMessage(t, "INBOX|1", "<baseline-present@example.com>")
 	missingID := f.createMessage(t, "Deleted|1", "<baseline-missing@example.com>")
-	inboxLabelID, err := f.store.EnsureLabel(f.source.ID, "INBOX", "INBOX", "user")
+	inboxLabelID, err := f.store.EnsureLabel(t.Context(), f.source.ID, "INBOX", "INBOX", "user")
 	require.NoError(err)
-	deletedLabelID, err := f.store.EnsureLabel(f.source.ID, "Deleted", "Deleted", "user")
+	deletedLabelID, err := f.store.EnsureLabel(t.Context(), f.source.ID, "Deleted", "Deleted", "user")
 	require.NoError(err)
 	require.NoError(f.store.ReplaceMessageLabels(presentID, []int64{inboxLabelID}))
 	require.NoError(f.store.ReplaceMessageLabels(missingID, []int64{deletedLabelID}))
@@ -522,7 +777,7 @@ func TestApplyIMAPMailboxDeltas_ReconcilesLiveMessageImportedAfterBaseline(t *te
 	}}))
 
 	untrackedID := f.createMessage(t, "Archive|1", "<untracked@example.test>")
-	archiveLabelID, err := f.store.EnsureLabel(f.source.ID, "Archive", "Archive", "user")
+	archiveLabelID, err := f.store.EnsureLabel(t.Context(), f.source.ID, "Archive", "Archive", "user")
 	require.NoError(err)
 	require.NoError(f.store.ReplaceMessageLabels(untrackedID, []int64{archiveLabelID}))
 
@@ -874,13 +1129,51 @@ func TestGetIMAPSourceMessageAliases_AccumulatesEveryUIDChunk(t *testing.T) {
 	}, aliases)
 }
 
+func TestGetIMAPStoredMemberships_ReturnsFlagsAndArchivedIdentity(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newIMAPMembershipFixture(t)
+	allMailID := f.createMessage(t, "[Gmail]/All Mail|1", "")
+	inboxID := f.createMessage(t, "INBOX|2", "")
+	f.createMessage(t, "INBOX|3", "")
+
+	require.NoError(f.store.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{{
+		Mailbox: "INBOX",
+		State: store.IMAPFolderState{
+			Mailbox: "INBOX", UIDValidity: 17, UIDNext: 4,
+		},
+		Memberships: []store.IMAPMembershipObservation{
+			{UID: 1, SourceMessageID: "INBOX|1",
+				CanonicalSourceMessageID: "[Gmail]/All Mail|1",
+				Flags:                    []string{`\Answered`, `\Seen`}},
+			{UID: 2, SourceMessageID: "INBOX|2"},
+			{UID: 3, SourceMessageID: "INBOX|3", Flags: []string{`\Flagged`}},
+		},
+	}}))
+
+	stored, err := f.store.GetIMAPStoredMemberships(t.Context(), f.source.ID, "INBOX", 17, []uint32{1, 2, 4})
+	require.NoError(err)
+	assert.Equal(map[uint32]store.IMAPStoredMembership{
+		1: {MessageID: allMailID, SourceMessageID: "[Gmail]/All Mail|1", Flags: []string{`\Answered`, `\Seen`}},
+		2: {MessageID: inboxID, SourceMessageID: "INBOX|2", Flags: []string{}},
+	}, stored, "UID 3 was not asked for and UID 4 has no row")
+
+	otherEpoch, err := f.store.GetIMAPStoredMemberships(t.Context(), f.source.ID, "INBOX", 18, []uint32{1, 2, 3})
+	require.NoError(err)
+	assert.Empty(otherEpoch, "rows of another UIDVALIDITY describe different messages")
+
+	empty, err := f.store.GetIMAPStoredMemberships(t.Context(), f.source.ID, "INBOX", 17, nil)
+	require.NoError(err)
+	assert.Empty(empty)
+}
+
 const membershipStamp = "1999-01-01 00:00:00"
 
 // stampMemberships rewrites updated_at on every saved membership so a later
 // apply can be measured by which rows moved off the stamp.
 func stampMemberships(t *testing.T, st *store.Store, sourceID int64) {
 	t.Helper()
-	_, err := st.DB().Exec(st.Rebind(`
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE imap_message_memberships SET updated_at = ? WHERE source_id = ?
 	`), membershipStamp, sourceID)
 	require.NoError(t, err)
@@ -891,7 +1184,7 @@ func stampMemberships(t *testing.T, st *store.Store, sourceID int64) {
 func membershipsWritten(t *testing.T, st *store.Store, sourceID int64) int {
 	t.Helper()
 	var count int
-	require.NoError(t, st.DB().QueryRow(st.Rebind(`
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT COUNT(*) FROM imap_message_memberships
 		WHERE source_id = ? AND updated_at <> ?
 	`), sourceID, membershipStamp).Scan(&count))
@@ -928,6 +1221,63 @@ func TestApplyIMAPMailboxDeltas_UnchangedResetWritesNothing(t *testing.T) {
 	assert.Equal([]string{"INBOX"}, messageLabels(t, f.store, secondID))
 	assert.False(messageTombstoned(t, f.store, firstID))
 	assert.False(messageTombstoned(t, f.store, secondID))
+}
+
+func TestApplyIMAPMailboxDeltas_ReorderedFlagsAfterTagSaveWriteNothing(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newAttrFixture(t, "imap", attrSink)
+	f.confirm(attrSink)
+	messageID := f.persist(attrMail{
+		raw: "From: " + attrSink + "\r\n\r\nbody", from: []string{attrSink}, sourceMsgKey: "INBOX|1",
+	})
+	delta := store.IMAPMailboxDelta{
+		Mailbox: "INBOX",
+		State:   store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 5, UIDNext: 2},
+		Memberships: []store.IMAPMembershipObservation{{
+			UID: 1, SourceMessageID: "INBOX|1", Flags: []string{"\\Seen", "Next"},
+		}},
+	}
+	require.NoError(f.st.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{delta}))
+	target, err := f.st.EmailTagTargetContext(t.Context(), messageID, "INBOX")
+	require.NoError(err)
+	require.NoError(f.st.SaveEmailTagsContext(t.Context(), target, &emailtags.MessageTagResult{
+		Provider: "imap", Mailbox: "INBOX", UIDValidity: 5, UID: 1,
+		Flags: []string{"Next", "\\Seen"}, Tags: []string{"Next"}, Verified: true,
+	}))
+	_, path := attribution(t, f.st, messageID)
+	require.Equal("sent", path.String)
+	stampMemberships(t, f.st, f.source.ID)
+	_, err = f.st.DB().ExecContext(t.Context(), `CREATE TABLE reset_write_audit (kind TEXT NOT NULL)`)
+	require.NoError(err)
+	auditSQL := `
+		CREATE TRIGGER audit_reset_labels AFTER DELETE ON message_labels
+		BEGIN INSERT INTO reset_write_audit VALUES ('label'); END;
+		CREATE TRIGGER audit_reset_attribution
+		AFTER UPDATE OF account_address, account_path ON messages
+		BEGIN INSERT INTO reset_write_audit VALUES ('attribution'); END;
+	`
+	if f.st.IsPostgreSQL() {
+		auditSQL = `
+			CREATE FUNCTION audit_reset_write() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN INSERT INTO reset_write_audit VALUES (TG_TABLE_NAME); RETURN NULL; END $$;
+			CREATE TRIGGER audit_reset_labels AFTER DELETE ON message_labels
+			FOR EACH ROW EXECUTE FUNCTION audit_reset_write();
+			CREATE TRIGGER audit_reset_attribution
+			AFTER UPDATE OF account_address, account_path ON messages
+			FOR EACH ROW EXECUTE FUNCTION audit_reset_write();
+		`
+	}
+	_, err = f.st.DB().ExecContext(t.Context(), auditSQL)
+	require.NoError(err)
+
+	delta.Reset = true
+	require.NoError(f.st.ApplyIMAPMailboxDeltas(f.source.ID, []store.IMAPMailboxDelta{delta}))
+
+	assert.Zero(membershipsWritten(t, f.st, f.source.ID), "flag order must not rewrite a saved membership")
+	var writes int
+	require.NoError(f.st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reset_write_audit`).Scan(&writes))
+	assert.Zero(writes, "flag order must not rebuild labels or account attribution")
 }
 
 func TestApplyIMAPMailboxDeltas_ResetWritesOnlyChangedMemberships(t *testing.T) {
@@ -1014,4 +1364,183 @@ func TestApplyIMAPMailboxDeltas_ResetPersistsFlagChange(t *testing.T) {
 	assert.JSONEq(`["\\Seen","\\Flagged"]`, gotFlags)
 	_, gotSteadyFlags := membershipMessageAndFlags(t, f.store, f.source.ID, 5, 2)
 	assert.JSONEq(`["\\Seen"]`, gotSteadyFlags)
+}
+
+func TestApplyIMAPMailboxDeltas_IncrementalUntrackedReconciliation(t *testing.T) {
+	for _, scenario := range []string{"cleared tombstone", "failed apply", "PostgreSQL session timestamp settings"} {
+		t.Run(scenario, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			st := testutil.NewTestStore(t)
+			if scenario == "PostgreSQL session timestamp settings" {
+				if !st.IsPostgreSQL() {
+					t.Skip("PostgreSQL session timestamp settings")
+				}
+				st.DB().SetMaxOpenConns(1)
+				st.DB().SetMaxIdleConns(1)
+				_, err := st.DB().ExecContext(t.Context(), `SET DateStyle = 'SQL, YMD'`)
+				requirements.NoError(err)
+				_, err = st.DB().ExecContext(t.Context(), `SET TimeZone = 'Pacific/Honolulu'`)
+				requirements.NoError(err)
+			}
+			source, err := st.GetOrCreateSource("imap", "incremental@example.test")
+			requirements.NoError(err)
+			convID, err := st.EnsureConversation(t.Context(), source.ID, "incremental", "Incremental")
+			requirements.NoError(err)
+			f := imapMembershipFixture{store: st, source: source, convID: convID}
+			f.createMessage(t, "tracked", "")
+			baseline := store.IMAPMailboxDelta{
+				Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 1},
+				Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "tracked"}},
+			}
+			var untrackedID int64
+			if scenario == "cleared tombstone" {
+				untrackedID = f.createMessage(t, "untracked", "")
+			}
+			requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{baseline}))
+			if scenario != "cleared tombstone" {
+				untrackedID = f.createMessage(t, "untracked", "")
+			} else {
+				requirements.True(messageTombstoned(t, st, untrackedID))
+				requirements.NoError(st.ClearMessageDeletedFromSource(source.ID, "untracked"))
+			}
+			labelID, err := st.EnsureLabel(t.Context(), source.ID, "Legacy", "Legacy", "user")
+			requirements.NoError(err)
+			requirements.NoError(st.ReplaceMessageLabels(untrackedID, []int64{labelID}))
+			requirements.False(messageTombstoned(t, st, untrackedID))
+			if scenario == "failed apply" {
+				// Put the import before the failed apply's capture bound so a
+				// checkpoint that escaped rollback would skip it on the retry.
+				checkpoint := "2000-01-01T00:00:00Z"
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_checkpoints SET checkpoint_value = ?
+					WHERE source_id = ? AND checkpoint_type = 'imap_untracked_complete_through'`), checkpoint, source.ID)
+				requirements.NoError(err)
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages
+					SET content_changed_at = '2001-01-01 00:00:00.000' WHERE id = ?`), untrackedID)
+				requirements.NoError(err)
+				failed := baseline
+				failed.Memberships = []store.IMAPMembershipObservation{{UID: 2, SourceMessageID: "missing"}}
+				requirements.ErrorIs(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{failed}), sql.ErrNoRows)
+				var after string
+				requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT checkpoint_value FROM sync_checkpoints
+					WHERE source_id = ? AND checkpoint_type = 'imap_untracked_complete_through'`), source.ID).Scan(&after))
+				assertions.Equal(checkpoint, after)
+			}
+			baseline.Memberships = nil
+			requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{baseline}))
+			assertions.True(messageTombstoned(t, st, untrackedID))
+			assertions.Empty(messageLabels(t, st, untrackedID))
+			assertions.Equal(1, membershipCount(t, st, source.ID))
+		})
+	}
+}
+
+func TestApplyIMAPMailboxDeltas_RetiresMembershipOnlyDraftMailbox(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("imap", "draft-only@example.test")
+	requirements.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), source.ID, "draft-only", "Draft")
+	requirements.NoError(err)
+	receipt := store.IMAPDraftReceipt{SourceID: source.ID, Mailbox: "Drafts", UIDValidity: 7, UID: 42}
+	draft, err := st.PersistIMAPDraftContext(t.Context(), receipt, nil, func([]int64) *store.MessagePersistData {
+		return &store.MessagePersistData{Message: &store.Message{
+			SourceID: source.ID, ConversationID: convID, MessageType: store.MessageTypeEmail,
+			SourceMessageID: store.IMAPDraftSourceMessageID(receipt),
+		}}
+	})
+	requirements.NoError(err)
+	states, err := st.GetIMAPFolderStates(source.ID)
+	requirements.NoError(err)
+	requirements.Empty(states)
+	requirements.Equal(1, membershipCount(t, st, source.ID))
+	requirements.Equal([]string{"Drafts"}, messageLabels(t, st, draft.CurrentMessageID))
+	requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{}))
+	assertions.Zero(membershipCount(t, st, source.ID))
+	assertions.True(messageTombstoned(t, st, draft.CurrentMessageID))
+	assertions.Empty(messageLabels(t, st, draft.CurrentMessageID))
+}
+
+func TestApplyIMAPMailboxDeltas_RedactedWriterRetainsCaptureWindow(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	f := newForeignRoleFeed(t)
+	st := f.store
+	source, err := st.GetOrCreateSource("imap", "redacted-writer@example.test")
+	requirements.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), source.ID, "redacted-writer", "Capture window")
+	requirements.NoError(err)
+	messages := imapMembershipFixture{store: st, source: source, convID: convID}
+	messages.createMessage(t, "tracked", "")
+	heldID := messages.createMessage(t, "untracked", "")
+	delta := store.IMAPMailboxDelta{
+		Mailbox: "INBOX", State: store.IMAPFolderState{Mailbox: "INBOX", UIDValidity: 1},
+		Memberships: []store.IMAPMembershipObservation{{UID: 1, SourceMessageID: "tracked"}},
+	}
+	requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{delta}))
+	requirements.True(messageTombstoned(t, st, heldID))
+	labelID, err := st.EnsureLabel(t.Context(), source.ID, "Legacy", "Legacy", "user")
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageLabels(heldID, []int64{labelID}))
+	const checkpoint = "2000-01-01T00:00:00Z"
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_checkpoints SET checkpoint_value = ?
+		WHERE source_id = ? AND checkpoint_type = 'imap_untracked_complete_through'`), checkpoint, source.ID)
+	requirements.NoError(err)
+
+	peer := f.peerConn(t)
+	_, err = peer.ExecContext(t.Context(), "BEGIN")
+	requirements.NoError(err)
+	// Fix the stamp between the old checkpoint and this apply's bound.
+	_, err = peer.ExecContext(t.Context(), `UPDATE messages SET deleted_from_source_at = NULL,
+		content_changed_at = '2001-01-01 00:00:00.000' WHERE id = $1`, heldID)
+	requirements.NoError(err)
+	var peerPID int
+	requirements.NoError(peer.QueryRowContext(t.Context(), `SELECT pg_backend_pid()`).Scan(&peerPID))
+	var redacted bool
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT xact_start IS NULL AND backend_type IS NULL
+		FROM pg_stat_activity WHERE pid = $1`, peerPID).Scan(&redacted))
+	requirements.True(redacted, "the apply role cannot see the peer writer's transaction start")
+
+	delta.Memberships = nil
+	requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{delta}))
+	var saved string
+	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT checkpoint_value FROM sync_checkpoints
+		WHERE source_id = ? AND checkpoint_type = 'imap_untracked_complete_through'`), source.ID).Scan(&saved)
+	requirements.NoError(err)
+	assertions.Equal(checkpoint, saved)
+	_, err = peer.ExecContext(t.Context(), "COMMIT")
+	requirements.NoError(err)
+	requirements.False(messageTombstoned(t, st, heldID))
+	requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{delta}))
+	assertions.True(messageTombstoned(t, st, heldID))
+	assertions.Empty(messageLabels(t, st, heldID))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT checkpoint_value FROM sync_checkpoints
+		WHERE source_id = ? AND checkpoint_type = 'imap_untracked_complete_through'`), source.ID).Scan(&saved))
+	assertions.NotEqual(checkpoint, saved, "an idle peer connection allows the checkpoint to advance")
+}
+
+func TestApplyIMAPMailboxDeltas_EmptyBaselineCleansLegacyLabelsOnce(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("imap", "empty-baseline@example.test")
+	requirements.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), source.ID, "empty-baseline", "Empty account")
+	requirements.NoError(err)
+	f := imapMembershipFixture{store: st, source: source, convID: convID}
+	messageID := f.createMessage(t, "archived", "")
+	labelID, err := st.EnsureLabel(t.Context(), source.ID, "Legacy", "Legacy", "user")
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageLabels(messageID, []int64{labelID}))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`), messageID)
+	requirements.NoError(err)
+
+	requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{}))
+
+	// Reapply a label to make an unnecessary legacy recapture observable.
+	requirements.NoError(st.ReplaceMessageLabels(messageID, []int64{labelID}))
+	requirements.NoError(st.ApplyIMAPMailboxDeltas(source.ID, []store.IMAPMailboxDelta{}))
+	assertions.Equal([]string{"Legacy"}, messageLabels(t, st, messageID), "an established baseline skips legacy tombstones")
+	assertions.True(messageTombstoned(t, st, messageID))
 }

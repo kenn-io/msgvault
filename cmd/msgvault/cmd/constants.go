@@ -1,6 +1,9 @@
 package cmd
 
-import "go.kenn.io/msgvault/internal/msmail"
+import (
+	"go.kenn.io/msgvault/internal/mscalendar"
+	"go.kenn.io/msgvault/internal/msmail"
+)
 
 // Source-type identifiers stored in sources.source_type and matched against
 // when dispatching sync/import logic per account kind.
@@ -11,9 +14,12 @@ const (
 	sourceTypeTeams          = "teams"
 	sourceTypeMSMail         = msmail.SourceType
 	sourceTypeCalendar       = "gcal"
+	sourceTypeICS            = "ics"
+	sourceTypeMSCalendar     = mscalendar.SourceType
 	sourceTypeBeeper         = "beeper"
 	sourceTypeMatrix         = "matrix"
 	sourceTypeSlack          = "slack"
+	sourceTypeInline         = "inline"
 	sourceTypeSlackdump      = "slackdump"
 	sourceTypeGranola        = "granola"
 	sourceTypeCircleback     = "circleback"
@@ -21,7 +27,9 @@ const (
 	sourceTypeNotionMeetings = "notion_meetings"
 	sourceTypeTwilio         = "twilio"
 	sourceTypeMuesli         = "muesli"
+	sourceTypeHex            = "hex"
 	sourceTypeTwenty         = "twenty"
+	sourceTypeAppleMessages  = "apple_messages"
 )
 
 // Analytics dataset / SQLite table names: the Parquet subdirectory under
@@ -33,6 +41,7 @@ const (
 	tableMessages                 = "messages"
 	tableLabels                   = "labels"
 	tableAttachments              = "attachments"
+	tableMessageRecords           = "message_records"
 	tablePersonDisplayNames       = "person_display_names"
 	tableParticipants             = "participants"
 	tableParticipantIdentifiers   = "participant_identifiers"
@@ -57,6 +66,8 @@ const cmdUseResume = "resume"
 const cmdUseConsent = "consent"
 
 const localValue = "local"
+
+const remoteFlag = "remote"
 
 // outputFormatJSON is the "json" value accepted by the --format flag.
 const outputFormatJSON = "json"

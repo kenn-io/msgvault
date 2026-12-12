@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -49,7 +51,7 @@ duplicate messages receive every mailbox label where they appear.`,
 			cfg := state.cfg
 			logger := state.logger
 			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args, nil)
+				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 			}
 			if flags.identifier == "" {
 				return usageErr(cmd, errors.New("--identifier is required"))
@@ -57,7 +59,7 @@ duplicate messages receive every mailbox label where they appear.`,
 
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+			st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
 			if err != nil {
 				return err
 			}
@@ -75,16 +77,18 @@ duplicate messages receive every mailbox label where they appear.`,
 				CheckpointInterval: flags.checkpointInterval,
 				AttachmentsDir:     attachmentsDir,
 				RemoteImages:       configuredRemoteImageFetcher(cfg),
+				RelayedSenders:     cfg.RelayedSenders,
 				Logger:             logger,
 			})
 			if importErr != nil {
-				return errors.Join(importErr, rebuildCacheAfterWrite(dbPath, state))
+				return errors.Join(importErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 			}
 
 			if err := runEMLPostImportMigrations(
+				ctx,
 				cmd.OutOrStdout(), st, summary, flags, state,
 			); err != nil {
-				return errors.Join(err, rebuildCacheAfterWrite(dbPath, state))
+				return errors.Join(err, rebuildCacheAfterWrite(ctx, dbPath, state))
 			}
 
 			out := cmd.OutOrStdout()
@@ -94,12 +98,17 @@ duplicate messages receive every mailbox label where they appear.`,
 			if summary.WasResumed {
 				_, _ = fmt.Fprintln(out, "Resumed from the previous checkpoint.")
 			}
+			if summary.SourceID != 0 {
+				if err := printNotImported(context.WithoutCancel(ctx), out, st, summary.SourceID, args[0]); err != nil {
+					logger.Warn("list files not imported", "error", err)
+				}
+			}
 
 			resultErr := ctx.Err()
 			if resultErr == nil && summary.HardErrors {
 				resultErr = fmt.Errorf("import completed with %d errors", summary.Errors)
 			}
-			return errors.Join(resultErr, rebuildCacheAfterWrite(dbPath, state))
+			return errors.Join(resultErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 		},
 	}
 
@@ -124,6 +133,7 @@ Example:
 }
 
 func runEMLPostImportMigrations(
+	ctx context.Context,
 	out io.Writer,
 	st *store.Store,
 	summary *importer.EMLImportSummary,
@@ -133,22 +143,66 @@ func runEMLPostImportMigrations(
 	if summary == nil || summary.SourceID == 0 {
 		return nil
 	}
-	state = invocationState(context.Background(), state)
+	state = invocationState(ctx, state)
 	if state == nil || state.logger == nil {
 		return errors.New("invocation state is required")
 	}
+	// The import committed. A stop request that lands now must not skip
+	// recording the owner or the migration that follows.
+	ctx = context.WithoutCancel(ctx)
 	// Establish the source identifier before retrying the legacy migration,
 	// including after a partial import. Otherwise migrated legacy identities
 	// can suppress the source's own identifier on the next resume.
 	if !flags.noDefaultIdentity && store.SourceTypeUsesEmailIdentity(flags.sourceType) {
-		confirmDefaultIdentity(
+		identityops.ConfirmDefaultIdentity(
+			ctx,
 			out, st, summary.SourceID,
 			flags.identifier, flags.identifier, "account-identifier",
 			state.logger,
 		)
 	}
-	if err := runPostSourceCreateMigrationsForInvocation(st, state); err != nil {
+	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
+	}
+	return nil
+}
+
+// notImportedCauses explains each directory import failure.
+var notImportedCauses = map[string]string{
+	"directory_read_error":              "couldn't read the file",
+	"directory_too_large":               "over the size limit",
+	"directory_ingest_error":            "couldn't save it",
+	"directory_attachment":              "missing attachments",
+	"directory_remote_image":            "missing images",
+	"directory_attachment_remote_image": "missing attachments and images",
+}
+
+// printNotImported lists up to three files under root that are still not imported.
+func printNotImported(ctx context.Context, out io.Writer, st *store.Store, sourceID int64, root string) error {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	items, err := st.ListUnresolvedSyncItemErrors(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	var lines []string
+	for _, item := range items {
+		rel, err := filepath.Rel(absRoot, item.SourceMessageID)
+		if cause, ok := notImportedCauses[store.UnresolvedBaseKind(item.ErrorKind)]; ok && err == nil && filepath.IsLocal(rel) {
+			lines = append(lines, fmt.Sprintf("  %s: %s", rel, cause))
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	_, _ = fmt.Fprintln(out, "Not imported:")
+	for _, line := range lines[:min(3, len(lines))] {
+		_, _ = fmt.Fprintln(out, line)
+	}
+	if len(lines) > 3 {
+		_, _ = fmt.Fprintf(out, "  and %d more\n", len(lines)-3)
 	}
 	return nil
 }

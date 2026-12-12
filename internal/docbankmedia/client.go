@@ -14,6 +14,8 @@ import (
 	"net/textproto"
 	"net/url"
 	"strings"
+
+	"go.kenn.io/kit/embedconfig"
 )
 
 const (
@@ -51,10 +53,15 @@ func newHTTPError(status int, body []byte) *HTTPError {
 	if json.Unmarshal(body, &problem) == nil && problem.Code == "capability_unavailable" {
 		code = problem.Code
 	}
-	if len(problem.Code) > 64 || strings.Trim(problem.Code, "abcdefghijklmnopqrstuvwxyz_") != "" {
+	if !ValidErrorCode(problem.Code) {
 		problem.Code = ""
 	}
 	return &HTTPError{Status: status, Code: code, Reason: problem.Code}
+}
+
+// ValidErrorCode reports whether value matches Docbank's bounded error token.
+func ValidErrorCode(value string) bool {
+	return value != "" && len(value) <= 64 && strings.Trim(value, "abcdefghijklmnopqrstuvwxyz_") == ""
 }
 
 func (e *HTTPError) Error() string {
@@ -246,9 +253,25 @@ type MediaTranscript struct {
 	Transcript       *MediaTranscriptEvidence `json:"transcript,omitempty"`
 }
 
+type clientOptions struct {
+	trustPrivateNetwork bool
+}
+
+// ClientOption configures the destination policy.
+type ClientOption func(*clientOptions)
+
+// WithTrustPrivateNetwork permits plaintext HTTP on an explicitly trusted network.
+func WithTrustPrivateNetwork(trust bool) ClientOption {
+	return func(options *clientOptions) { options.trustPrivateNetwork = trust }
+}
+
 // NewClient validates the destination without making a network request.
-// HTTPS is required for remote destinations; HTTP is allowed only on loopback.
-func NewClient(baseURL string, lookupKey func() (string, error)) (*Client, error) {
+// Non-loopback HTTP requires WithTrustPrivateNetwork(true).
+func NewClient(baseURL string, lookupKey func() (string, error), options ...ClientOption) (*Client, error) {
+	var opts clientOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	parsed, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.User != nil ||
 		parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
@@ -258,7 +281,15 @@ func NewClient(baseURL string, lookupKey func() (string, error)) (*Client, error
 	case "https":
 	case "http":
 		if !isLoopbackHost(parsed.Hostname()) {
-			return nil, errors.New("docbank HTTP URL must use loopback")
+			// Reuse kit's address policy without changing the existing request URL.
+			errPlaintext := errors.New("docbank HTTP URL requires loopback or trust_private_network = true for a trusted private network")
+			if !opts.trustPrivateNetwork {
+				return nil, errPlaintext
+			}
+			origin := &url.URL{Scheme: "http", Host: parsed.Host}
+			if _, err := embedconfig.CanonicalEndpoint(origin.String(), true); err != nil {
+				return nil, errPlaintext
+			}
 		}
 	default:
 		return nil, errors.New("docbank URL must use HTTPS or loopback HTTP")
@@ -283,7 +314,7 @@ func isLoopbackHost(host string) bool {
 }
 
 func (c *Client) Submit(ctx context.Context, metadata SuppliedMetadata, content io.Reader) (Receipt, error) {
-	receipt, err := c.multipart(ctx, "/api/v1/media/sources", metadata, metadata.Filename, metadata.MediaType, content)
+	receipt, err := c.mediaMultipart(ctx, "/api/v1/media/sources", metadata, metadata.Filename, metadata.MediaType, content)
 	if err = validateReceipt(receipt, metadata.OperationID, err); err != nil {
 		return Receipt{}, err
 	}
@@ -295,7 +326,7 @@ func (c *Client) Submit(ctx context.Context, metadata SuppliedMetadata, content 
 
 func (c *Client) ImportTranscript(ctx context.Context, sourceID string, metadata ArtifactMetadata, content io.Reader) (Receipt, error) {
 	endpoint := "/api/v1/media/sources/" + url.PathEscape(sourceID) + "/artifacts"
-	receipt, err := c.multipart(ctx, endpoint, metadata, metadata.Filename, metadata.MediaType, content)
+	receipt, err := c.mediaMultipart(ctx, endpoint, metadata, metadata.Filename, metadata.MediaType, content)
 	if err = validateReceipt(receipt, metadata.OperationID, err); err != nil {
 		return Receipt{}, err
 	}
@@ -371,7 +402,7 @@ func (c *Client) Transcript(
 	return transcript, nil
 }
 
-func (c *Client) multipart(
+func (c *Client) mediaMultipart(
 	ctx context.Context, endpoint string, metadata any, filename, mediaType string, content io.Reader,
 ) (Receipt, error) {
 	if content == nil || filename == "" || mediaType == "" {
@@ -385,11 +416,25 @@ func (c *Client) multipart(
 		return Receipt{}, fmt.Errorf("%w: metadata exceeds the size limit", ErrInvalidRequest)
 	}
 
+	body, err := c.multipart(ctx, endpoint, nil, func(writer *multipart.Writer) error {
+		return writeMultipart(metadataBytes, filename, mediaType, content, writer)
+	})
+	if err != nil {
+		return Receipt{}, err
+	}
+	var receipt Receipt
+	if err := json.Unmarshal(body, &receipt); err != nil {
+		return Receipt{}, fmt.Errorf("%w: undecodable response", ErrInvalidReceipt)
+	}
+	return receipt, validateReceipt(receipt, "", nil)
+}
+
+func (c *Client) multipart(ctx context.Context, endpoint string, headers http.Header, write func(*multipart.Writer) error) ([]byte, error) {
 	reader, writer := io.Pipe()
 	multipartWriter := multipart.NewWriter(writer)
 	writeResult := make(chan error, 1)
 	go func() {
-		err := writeMultipart(metadataBytes, filename, mediaType, content, multipartWriter)
+		err := write(multipartWriter)
 		_ = writer.CloseWithError(err)
 		writeResult <- err
 	}()
@@ -398,40 +443,41 @@ func (c *Client) multipart(
 	if err != nil {
 		_ = reader.CloseWithError(err)
 		<-writeResult
-		return Receipt{}, err
+		return nil, err
+	}
+	req.Header = headers.Clone()
+	if req.Header == nil {
+		req.Header = make(http.Header)
 	}
 	req.Header.Set("Content-Type", multipartWriter.FormDataContentType())
 	if err := c.setAPIKey(req); err != nil {
 		_ = reader.CloseWithError(err)
 		<-writeResult
-		return Receipt{}, err
+		return nil, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		_ = reader.CloseWithError(err)
 		<-writeResult
-		return Receipt{}, transportError(err)
+		return nil, transportError(err)
 	}
 	body, readErr := readResponse(resp, maxResponseBytes)
 	_ = resp.Body.Close()
 	if readErr != nil {
 		_ = reader.CloseWithError(readErr)
 		<-writeResult
-		return Receipt{}, readErr
+		return nil, readErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		_ = reader.Close()
 		<-writeResult
-		return Receipt{}, &HTTPError{Status: resp.StatusCode, Code: statusCode(resp.StatusCode)}
+		return nil, &HTTPError{Status: resp.StatusCode, Code: statusCode(resp.StatusCode)}
 	}
+	_ = reader.Close()
 	if err := <-writeResult; err != nil {
-		return Receipt{}, fmt.Errorf("write Docbank upload: %w", err)
+		return nil, fmt.Errorf("write Docbank upload: %w", err)
 	}
-	var receipt Receipt
-	if err := json.Unmarshal(body, &receipt); err != nil {
-		return Receipt{}, fmt.Errorf("%w: undecodable response", ErrInvalidReceipt)
-	}
-	return receipt, validateReceipt(receipt, "", nil)
+	return body, nil
 }
 
 func writeMultipart(
@@ -445,10 +491,7 @@ func writeMultipart(
 		_, err = part.Write(metadata)
 	}
 	if err == nil {
-		header = make(textproto.MIMEHeader)
-		header.Set("Content-Disposition", multipart.FileContentDisposition("file", filename))
-		header.Set("Content-Type", mediaType)
-		part, err = writer.CreatePart(header)
+		part, err = filePart(writer, filename, mediaType)
 	}
 	if err == nil {
 		limit := int64(maxMediaBytes)
@@ -468,6 +511,9 @@ func writeMultipart(
 	return err
 }
 
+// newJSONRequest targets the configured Docbank service.
+//
+// huma-check:external
 func (c *Client) newJSONRequest(ctx context.Context, method, endpoint string, body any, requestLimit int64) (*http.Request, error) {
 	var reader io.Reader
 	if body != nil {
@@ -600,4 +646,15 @@ func statusCode(status int) string {
 		}
 		return "http_error"
 	}
+}
+
+func filePart(writer *multipart.Writer, filename, mediaType string) (io.Writer, error) {
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", multipart.FileContentDisposition("file", filename))
+	header.Set("Content-Type", mediaType)
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return nil, fmt.Errorf("create upload part: %w", err)
+	}
+	return part, nil
 }

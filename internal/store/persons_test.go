@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"sync"
@@ -200,7 +201,7 @@ func TestRepromotionThatFillsBindingBumpsIdentityRevisionOnce(t *testing.T) {
 
 	// Simulate a pre-chokepoint archive where the cluster edge exists but its
 	// newly connected member was never carried into person_participants.
-	_, err = f.Store.DB().Exec(f.Store.Rebind(`
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)
 	`), participantID, aliasID)
 	require.NoError(err)
@@ -497,8 +498,69 @@ func mustClusterMembers(t *testing.T, st *store.Store, id int64) []int64 {
 func participantCount(t *testing.T, st *store.Store, id int64) int64 {
 	t.Helper()
 	var count int64
-	require.NoError(t, st.DB().QueryRow(
+	require.NoError(t, st.DB().QueryRowContext(
+		t.Context(),
 		st.Rebind(`SELECT COUNT(*) FROM participants WHERE id = ?`), id,
 	).Scan(&count))
 	return count
+}
+
+func TestGetPersonUsesReadSnapshot(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	f := storetest.New(t)
+	oldID := f.EnsureParticipant("person@example.com", "Example Person", "example.com")
+	newID := f.EnsureParticipant("alias@example.com", "Example Alias", "example.com")
+	person, _, err := f.Store.CreatePersonFromParticipant(oldID)
+	require.NoError(err)
+	ctx, release, err := f.Store.BeginReadSnapshotContext(t.Context())
+	require.NoError(err)
+	defer release()
+	// Pin the snapshot before a sync merges the person's participant.
+	_, err = f.Store.ListSourcesContext(ctx, "")
+	require.NoError(err)
+	require.NoError(f.Store.MergeParticipants(oldID, newID))
+	before, err := f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(err)
+	assert.Equal([]int64{oldID}, before.ParticipantIDs)
+	after, err := f.Store.GetPerson(person.ID)
+	require.NoError(err)
+	assert.Equal([]int64{newID}, after.ParticipantIDs)
+}
+
+func TestPersonInSourcesEvidence(t *testing.T) {
+	f := storetest.New(t)
+	sender := f.EnsureParticipant("sender@example.com", "Sender", "example.com")
+	recipient := f.EnsureParticipant("recipient@example.com", "Recipient", "example.com")
+	roster := f.EnsureParticipant("roster@example.com", "Roster", "example.com")
+	absent := f.EnsureParticipant("absent@example.com", "Absent", "example.com")
+	id, err := f.Store.UpsertMessage(&store.Message{SourceID: f.Source.ID, ConversationID: f.ConvID, SourceMessageID: "person-evidence", MessageType: "email", SenderID: sql.NullInt64{Int64: sender, Valid: true}})
+	require.NoError(t, err)
+	require.NoError(t, f.Store.ReplaceMessageRecipients(id, "to", []int64{recipient}, nil))
+	require.NoError(t, f.Store.EnsureConversationParticipant(f.ConvID, roster, "member"))
+	for _, tc := range []struct {
+		name        string
+		participant int64
+		source      int64
+		want        bool
+	}{
+		{"sender", sender, f.Source.ID, true}, {"recipient", recipient, f.Source.ID, true}, {"roster", roster, f.Source.ID, true}, {"absent", absent, f.Source.ID, false}, {"other source", sender, -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := f.Store.PersonInSources(t.Context(), []int64{tc.participant}, []int64{tc.source})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// A plain caller-owned snapshot cannot be safely paired with a later pool bound:
+// changes committed between them could be skipped. The API must fail closed.
+func TestChangedMessagesRejectsUnboundedSnapshot(t *testing.T) {
+	f := storetest.New(t)
+	ctx, release, err := f.Store.BeginReadSnapshotContext(t.Context())
+	require.NoError(t, err)
+	defer release()
+	_, err = f.Store.ListChangedMessages(ctx, store.ChangedMessagesFrom(time.Time{}), 10)
+	require.ErrorContains(t, err, "no captured bounds")
 }

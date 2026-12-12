@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
 )
 
@@ -48,6 +49,7 @@ type DuplicateMessageRow struct {
 	SourceType       string
 	SourceIdentifier string
 	SourceMessageID  string
+	ArchiveOnly      bool
 	MetadataQuality  int
 	Subject          string
 	SentAt           time.Time
@@ -74,12 +76,14 @@ type MergeResult struct {
 }
 
 // ContentHashCandidate holds message metadata for raw-MIME hash scans.
+// ICS payloads use UID identities; their bytes are not email delivery evidence.
 type ContentHashCandidate struct {
 	ID               int64
 	SourceID         int64
 	SourceType       string
 	SourceIdentifier string
 	SourceMessageID  string
+	ArchiveOnly      bool
 	MetadataQuality  int
 	Subject          string
 	SentAt           time.Time
@@ -197,10 +201,18 @@ func rfc822MessageIDStorageForms(id string) []string {
 // regression tests can EXPLAIN the production statement rather than a copy
 // that would silently drift from it — the GROUP BY expression must match the
 // idx_messages_rfc822_message_id_canonical expression index byte for byte.
-func (s *Store) findDuplicatesByRFC822IDQuery(sourceIDs []int64) (string, []any) {
+func (s *Store) findDuplicatesByRFC822IDQuery(ctx context.Context, sourceIDs []int64) (string, []any, error) {
+	useCanonicalIndex := false
+	if len(sourceIDs) > 0 && !s.IsPostgreSQL() {
+		var err error
+		useCanonicalIndex, err = s.sqliteIndexExists(ctx, s.db, rfc822CanonicalIndexName)
+		if err != nil {
+			return "", nil, fmt.Errorf("check canonical rfc822 index: %w", err)
+		}
+	}
 	canonicalID := s.dialect.RFC822CanonicalIDExpr("rfc822_message_id")
 	from := "messages"
-	if len(sourceIDs) > 0 && !s.IsPostgreSQL() {
+	if len(sourceIDs) > 0 && useCanonicalIndex {
 		// SQLite otherwise estimates the equality lookup through
 		// idx_messages_source as cheaper, then sorts every scoped row into a
 		// temporary GROUP BY B-tree. The canonical/source index is ordered for
@@ -228,13 +240,16 @@ func (s *Store) findDuplicatesByRFC822IDQuery(sourceIDs []int64) (string, []any)
 	query += `
 		GROUP BY ` + canonicalID + `
 		HAVING COUNT(*) > 1`
-	return query, args
+	return query, args, nil
 }
 
-func (s *Store) FindDuplicatesByRFC822ID(sourceIDs ...int64) ([]DuplicateGroupKey, error) {
-	query, args := s.findDuplicatesByRFC822IDQuery(sourceIDs)
+func (s *Store) FindDuplicatesByRFC822ID(ctx context.Context, sourceIDs ...int64) ([]DuplicateGroupKey, error) {
+	query, args, err := s.findDuplicatesByRFC822IDQuery(ctx, sourceIDs)
+	if err != nil {
+		return nil, err
+	}
 
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("find duplicates by rfc822 id: %w", err)
 	}
@@ -253,12 +268,13 @@ func (s *Store) FindDuplicatesByRFC822ID(sourceIDs ...int64) ([]DuplicateGroupKe
 
 // duplicateGroupMessageColumns is the SELECT column list shared by
 // GetDuplicateGroupMessages and GetDuplicateGroupMessagesBatch: the message
-// metadata, the two correlated subqueries (label count, from address), and
-// the EXISTS clause used to detect the Gmail SENT label. Both methods build
-// their SELECT clause from this constant so the two queries can't drift
-// apart; GetDuplicateGroupMessagesBatch prepends m.rfc822_message_id (needed
-// to key its result map) since it has no per-call rfc822ID to bind.
-const duplicateGroupMessageColumns = `m.id, m.source_id, s.source_type, s.identifier,
+// metadata, correlated subqueries (label count and from address), and EXISTS
+// checks for the Gmail SENT label and the source-merge archive-only marker.
+// Both methods build their SELECT clause from this constant so the two queries
+// can't drift apart; GetDuplicateGroupMessagesBatch prepends
+// m.rfc822_message_id (needed to key its result map) since it has no per-call
+// rfc822ID to bind.
+var duplicateGroupMessageColumns = `m.id, m.source_id, s.source_type, s.identifier,
 		       m.source_message_id,
 		       COALESCE(m.subject, ''), m.sent_at, m.archived_at,
 		       COALESCE(m.rfc822_message_id, ''), COALESCE(CAST(m.metadata AS TEXT), ''),
@@ -281,14 +297,18 @@ const duplicateGroupMessageColumns = `m.id, m.source_id, s.source_type, s.identi
 		             AND (l.source_label_id = 'SENT' OR UPPER(l.name) = 'SENT')
 		       ) THEN 1 ELSE 0 END AS has_sent_label,
 		       COALESCE((
-		           SELECT p_from.email_address
+		           SELECT ` + identityindex.SenderAddressExpr("mr_from", "p_from") + `
 		           FROM message_recipients mr_from
 		           JOIN participants p_from
 		             ON p_from.id = mr_from.participant_id
 		           WHERE mr_from.message_id = m.id
 		             AND mr_from.recipient_type = 'from'
 		           LIMIT 1
-		       ), '') AS from_email`
+		       ), '') AS from_email,
+	       CASE WHEN EXISTS (
+	           SELECT 1 FROM source_merge_archive_only_messages am
+	           WHERE am.message_id = m.id
+	       ) THEN 1 ELSE 0 END AS archive_only`
 
 // GetDuplicateGroupMessages fetches every message row for a single RFC822
 // duplicate group in one query. It is retained as the reference
@@ -337,14 +357,14 @@ func (s *Store) GetDuplicateGroupMessages(
 		var dm DuplicateMessageRow
 		var sentAt, archivedAt sql.NullTime
 		var evidence duplicateMetadataEvidence
-		var hasRaw, hasAttachments, isFromMe, hasSent int
+		var hasRaw, hasAttachments, isFromMe, hasSent, archiveOnly int
 		if err := rows.Scan(
 			&dm.ID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 			&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 			&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 			&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
 			&dm.LabelCount, &isFromMe, &hasSent,
-			&dm.FromEmail,
+			&dm.FromEmail, &archiveOnly,
 		); err != nil {
 			return nil, err
 		}
@@ -359,6 +379,7 @@ func (s *Store) GetDuplicateGroupMessages(
 		dm.HasAttachments = hasAttachments == 1
 		dm.IsFromMe = isFromMe == 1
 		dm.HasSentLabel = hasSent == 1
+		dm.ArchiveOnly = archiveOnly == 1
 		msgs = append(msgs, dm)
 	}
 	return msgs, rows.Err()
@@ -410,7 +431,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 		return result, nil
 	}
 
-	const selectCols = "\n\t\tm.rfc822_message_id, " + duplicateGroupMessageColumns
+	selectCols := "\n\t\tm.rfc822_message_id, " + duplicateGroupMessageColumns
 
 	// queryInChunks binds prefixArgs BEFORE the chunked %s placeholder, so
 	// the source_id filter (prefixArgs) must appear textually before the
@@ -443,14 +464,14 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 			var rfc822ID string
 			var sentAt, archivedAt sql.NullTime
 			var evidence duplicateMetadataEvidence
-			var hasRaw, hasAttachments, isFromMe, hasSent int
+			var hasRaw, hasAttachments, isFromMe, hasSent, archiveOnly int
 			if err := rows.Scan(
 				&rfc822ID, &dm.ID, &dm.SourceID, &dm.SourceType, &dm.SourceIdentifier,
 				&dm.SourceMessageID, &dm.Subject, &sentAt, &archivedAt,
 				&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 				&hasRaw, &dm.PayloadBytes, &dm.AttachmentCount, &hasAttachments,
 				&dm.LabelCount, &isFromMe, &hasSent,
-				&dm.FromEmail,
+				&dm.FromEmail, &archiveOnly,
 			); err != nil {
 				return err
 			}
@@ -465,6 +486,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 			dm.HasAttachments = hasAttachments == 1
 			dm.IsFromMe = isFromMe == 1
 			dm.HasSentLabel = hasSent == 1
+			dm.ArchiveOnly = archiveOnly == 1
 			groupID, ok := groupByStorageForm[rfc822ID]
 			if !ok {
 				return fmt.Errorf("unexpected RFC822 Message-ID storage form %q", rfc822ID)
@@ -484,6 +506,7 @@ func (s *Store) GetDuplicateGroupMessagesBatchContext(
 }
 
 func (s *Store) MergeDuplicates(
+	ctx context.Context,
 	survivorID int64, duplicateIDs []int64, batchID string,
 ) (*MergeResult, error) {
 	if len(duplicateIDs) == 0 {
@@ -491,8 +514,6 @@ func (s *Store) MergeDuplicates(
 	}
 
 	result := &MergeResult{}
-	unionLabelsSQL := s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO message_labels (message_id, label_id)
-			SELECT ?, label_id FROM message_labels WHERE message_id = ?`)
 	backfillRawSQL := s.dialect.InsertOrIgnore(`INSERT OR IGNORE INTO message_raw
 			  (message_id, raw_data, raw_format, compression)
 			SELECT ?, raw_data, raw_format, compression
@@ -501,7 +522,6 @@ func (s *Store) MergeDuplicates(
 			SET deleted_at = %s, delete_batch_id = ?
 			WHERE id = ?`, s.dialect.Now())
 
-	ctx := context.Background()
 	lock := attributionLock{}
 	for _, id := range append([]int64{survivorID}, duplicateIDs...) {
 		sourceID, err := s.messageSourceIDContext(ctx, id)
@@ -513,8 +533,15 @@ func (s *Store) MergeDuplicates(
 		}
 	}
 	err := s.withAttributionTxContext(ctx, lock, func(tx *loggedTx) error {
+		preserved, err := duplicateMergePreservesHistory(ctx, tx, survivorID, duplicateIDs)
+		if err != nil {
+			return err
+		}
+		if !preserved {
+			return fmt.Errorf("duplicate merge into %d would hide historical content", survivorID)
+		}
 		for _, dupID := range duplicateIDs {
-			res, err := tx.Exec(unionLabelsSQL, survivorID, dupID)
+			res, err := tx.ExecContext(ctx, copyMergedLabelsSQL, survivorID, dupID)
 			if err != nil {
 				return fmt.Errorf("union labels from %d: %w", dupID, err)
 			}
@@ -523,7 +550,8 @@ func (s *Store) MergeDuplicates(
 		}
 
 		var survivorHasRaw int
-		if err := tx.QueryRow(
+		if err := tx.QueryRowContext(
+			ctx,
 			`SELECT COUNT(*) FROM message_raw WHERE message_id = ?`,
 			survivorID,
 		).Scan(&survivorHasRaw); err != nil {
@@ -531,7 +559,7 @@ func (s *Store) MergeDuplicates(
 		}
 		if survivorHasRaw == 0 {
 			for _, dupID := range duplicateIDs {
-				res, err := tx.Exec(backfillRawSQL, survivorID, dupID)
+				res, err := tx.ExecContext(ctx, backfillRawSQL, survivorID, dupID)
 				if err != nil {
 					return fmt.Errorf("backfill raw MIME from %d: %w", dupID, err)
 				}
@@ -544,15 +572,26 @@ func (s *Store) MergeDuplicates(
 		}
 
 		for _, dupID := range duplicateIDs {
-			if _, err := tx.Exec(`UPDATE messages SET reply_to_message_id = ?
+			if _, err := tx.ExecContext(ctx, `UPDATE messages SET reply_to_message_id = ?
 				WHERE reply_to_message_id = ?`, survivorID, dupID); err != nil {
 				return fmt.Errorf("repoint replies from duplicate %d: %w", dupID, err)
 			}
-			if _, err := tx.Exec(softDeleteSQL, batchID, dupID); err != nil {
+			if _, err := tx.ExecContext(ctx, softDeleteSQL, batchID, dupID); err != nil {
 				return fmt.Errorf("soft-delete duplicate %d: %w", dupID, err)
 			}
 		}
+		for _, dupID := range duplicateIDs {
+			if err := s.copyLoopDecisionTx(ctx, tx, dupID, survivorID); err != nil {
+				return err
+			}
+			if err := recordMeetingCopyTx(ctx, tx, dupID, survivorID); err != nil {
+				return err
+			}
+		}
 		if result.RawMIMEBackfilled > 0 {
+			if _, err := s.refreshEmailLinkageTx(ctx, tx, survivorID, emailLinkageInput{}); err != nil {
+				return err
+			}
 			_, err := s.refreshAccountAttributionTx(ctx, tx, survivorID, deliveryInput{reloadMIME: true})
 			return err
 		}
@@ -562,6 +601,7 @@ func (s *Store) MergeDuplicates(
 }
 
 func (s *Store) GetAllRawMIMECandidates(
+	ctx context.Context,
 	sourceIDs ...int64,
 ) ([]ContentHashCandidate, error) {
 	query := `
@@ -587,18 +627,22 @@ func (s *Store) GetAllRawMIMECandidates(
 		             AND (l.source_label_id = 'SENT' OR UPPER(l.name) = 'SENT')
 		       ) THEN 1 ELSE 0 END AS has_sent_label,
 		       COALESCE((
-		           SELECT p_from.email_address
+		           SELECT ` + identityindex.SenderAddressExpr("mr_from", "p_from") + `
 		           FROM message_recipients mr_from
 		           JOIN participants p_from
 		             ON p_from.id = mr_from.participant_id
 		           WHERE mr_from.message_id = m.id
 		             AND mr_from.recipient_type = 'from'
 		           LIMIT 1
-		       ), '') AS from_email
+		       ), '') AS from_email,
+		       CASE WHEN EXISTS (
+		           SELECT 1 FROM source_merge_archive_only_messages am
+		           WHERE am.message_id = m.id
+		       ) THEN 1 ELSE 0 END AS archive_only
 		FROM messages m
 		JOIN sources s ON s.id = m.source_id
 		JOIN message_raw mr ON mr.message_id = m.id
-		WHERE ` + LiveMessagesWhere("m", true)
+		WHERE ` + LiveMessagesWhere("m", true) + ` AND COALESCE(mr.raw_format, 'mime') <> 'ics'`
 	var args []any
 	if len(sourceIDs) > 0 {
 		placeholders := make([]string, len(sourceIDs))
@@ -610,7 +654,7 @@ func (s *Store) GetAllRawMIMECandidates(
 	}
 	query += " ORDER BY m.id"
 
-	rows, err := s.db.Query(query, args...)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("get all raw MIME candidates: %w", err)
 	}
@@ -621,13 +665,13 @@ func (s *Store) GetAllRawMIMECandidates(
 		var c ContentHashCandidate
 		var sentAt, archivedAt sql.NullTime
 		var evidence duplicateMetadataEvidence
-		var hasAttachments, isFromMe, hasSent int
+		var hasAttachments, isFromMe, hasSent, archiveOnly int
 		if err := rows.Scan(
 			&c.ID, &c.SourceID, &c.SourceType, &c.SourceIdentifier,
 			&c.SourceMessageID, &c.Subject, &sentAt, &archivedAt,
 			&evidence.rfc822ID, &evidence.metadata, &evidence.hasReplyParent, &evidence.providerThreadKey,
 			&c.PayloadBytes, &c.AttachmentCount, &hasAttachments,
-			&c.LabelCount, &isFromMe, &hasSent, &c.FromEmail,
+			&c.LabelCount, &isFromMe, &hasSent, &c.FromEmail, &archiveOnly,
 		); err != nil {
 			return nil, err
 		}
@@ -641,6 +685,7 @@ func (s *Store) GetAllRawMIMECandidates(
 		c.HasAttachments = hasAttachments == 1
 		c.IsFromMe = isFromMe == 1
 		c.HasSentLabel = hasSent == 1
+		c.ArchiveOnly = archiveOnly == 1
 		candidates = append(candidates, c)
 	}
 	return candidates, rows.Err()
@@ -701,8 +746,8 @@ func (s *Store) StreamMessageRawContext(ctx context.Context, messageIDs []int64,
 // copied to survivors, raw MIME backfilled onto survivors) are not
 // reversed — those changes are additive enrichment that leaves
 // survivors strictly better off.
-func (s *Store) UndoDedup(batchID string) (int64, error) {
-	result, err := s.db.Exec(`
+func (s *Store) UndoDedup(ctx context.Context, batchID string) (int64, error) {
+	result, err := s.db.ExecContext(ctx, `
 		UPDATE messages
 		SET deleted_at = NULL, delete_batch_id = NULL
 		WHERE delete_batch_id = ?
@@ -754,7 +799,13 @@ func (s *Store) DeleteDedupedBatchesContext(
 	// (finding S1). No-op timeout reset on SQLite.
 	var deleted int64
 	err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+		if err := s.fenceMessageDeleteTx(ctx, tx); err != nil {
+			return err
+		}
 		for _, batchID := range batchIDs {
+			if err := s.preservePurgedMeetingDecisions(ctx, tx, `delete_batch_id = ? AND deleted_at IS NOT NULL`, batchID); err != nil {
+				return err
+			}
 			result, err := tx.ExecContext(ctx, `
 				DELETE FROM messages
 				WHERE delete_batch_id = ? AND deleted_at IS NOT NULL
@@ -768,7 +819,7 @@ func (s *Store) DeleteDedupedBatchesContext(
 			}
 			deleted += affected
 		}
-		return nil
+		return s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction())
 	})
 	if err != nil {
 		return 0, err
@@ -856,12 +907,18 @@ func (s *Store) DeleteAllDedupedContext(
 	// delete share the tx so they observe the same snapshot, as before.
 	// No-op timeout reset on SQLite.
 	err = s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+		if err := s.fenceMessageDeleteTx(ctx, tx); err != nil {
+			return err
+		}
 		if err := tx.QueryRowContext(ctx, `
 			SELECT COUNT(DISTINCT delete_batch_id)
 			FROM messages
 			WHERE deleted_at IS NOT NULL AND delete_batch_id IS NOT NULL
 		`).Scan(&distinctBatches); err != nil {
 			return fmt.Errorf("delete all dedup-hidden: count batches: %w", err)
+		}
+		if err := s.preservePurgedMeetingDecisions(ctx, tx, `deleted_at IS NOT NULL AND delete_batch_id IS NOT NULL`); err != nil {
+			return err
 		}
 
 		result, err := tx.ExecContext(ctx, `
@@ -875,7 +932,7 @@ func (s *Store) DeleteAllDedupedContext(
 		if err != nil {
 			return fmt.Errorf("delete all dedup-hidden: rows affected: %w", err)
 		}
-		return nil
+		return s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction())
 	})
 	if err != nil {
 		return 0, 0, err
@@ -900,6 +957,9 @@ func (s *Store) CountActiveMessagesContext(ctx context.Context, sourceIDs ...int
 		}
 		query += " AND source_id IN (" + strings.Join(placeholders, ",") + ")"
 	}
+	scope, scopeArgs := s.incomingScopeClause(ctx, "messages.id", "messages.source_id")
+	query += scope
+	args = append(args, scopeArgs...)
 	var count int64
 	err := s.db.QueryRowContext(ctx, query, args...).Scan(&count)
 	return count, err
@@ -929,6 +989,9 @@ func (s *Store) CountSourceDeletedMessagesContext(
 		}
 		query += " AND source_id IN (" + strings.Join(placeholders, ",") + ")"
 	}
+	scope, scopeArgs := s.incomingScopeClause(ctx, "messages.id", "messages.source_id")
+	query += scope
+	args = append(args, scopeArgs...)
 	var count int64
 	err := s.db.QueryRowContext(ctx, query, args...).Scan(&count)
 	return count, err

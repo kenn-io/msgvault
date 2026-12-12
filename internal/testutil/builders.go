@@ -34,11 +34,6 @@ func (b *MessageSummaryBuilder) WithFromEmail(e string) *MessageSummaryBuilder {
 	return b
 }
 
-func (b *MessageSummaryBuilder) WithFromName(n string) *MessageSummaryBuilder {
-	b.s.FromName = n
-	return b
-}
-
 func (b *MessageSummaryBuilder) WithSentAt(t time.Time) *MessageSummaryBuilder {
 	b.s.SentAt = t
 	return b
@@ -51,11 +46,6 @@ func (b *MessageSummaryBuilder) WithSize(sz int64) *MessageSummaryBuilder {
 
 func (b *MessageSummaryBuilder) WithSourceMessageID(id string) *MessageSummaryBuilder {
 	b.s.SourceMessageID = id
-	return b
-}
-
-func (b *MessageSummaryBuilder) WithLabels(labels ...string) *MessageSummaryBuilder {
-	b.s.Labels = labels
 	return b
 }
 
@@ -80,18 +70,6 @@ func (b *MessageSummaryBuilder) WithConversationID(id int64) *MessageSummaryBuil
 
 func (b *MessageSummaryBuilder) WithSourceConversationID(id string) *MessageSummaryBuilder {
 	b.s.SourceConversationID = id
-	return b
-}
-
-func (b *MessageSummaryBuilder) WithDeletedAt(t *time.Time) *MessageSummaryBuilder {
-	b.s.DeletedAt = t
-	return b
-}
-
-// WithDeleted is a convenience method that sets DeletedAt from a time.Time value,
-// handling pointer conversion internally.
-func (b *MessageSummaryBuilder) WithDeleted(t time.Time) *MessageSummaryBuilder {
-	b.s.DeletedAt = &t
 	return b
 }
 
@@ -129,23 +107,6 @@ func (b *MessageDetailBuilder) WithSubject(s string) *MessageDetailBuilder {
 	return b
 }
 
-func (b *MessageDetailBuilder) WithFrom(addrs ...query.Address) *MessageDetailBuilder {
-	b.d.From = addrs
-	return b
-}
-
-// WithFromAddress is a convenience method for setting a single sender
-// without needing to construct a query.Address struct.
-func (b *MessageDetailBuilder) WithFromAddress(email, name string) *MessageDetailBuilder {
-	b.d.From = []query.Address{{Email: email, Name: name}}
-	return b
-}
-
-func (b *MessageDetailBuilder) WithTo(addrs ...query.Address) *MessageDetailBuilder {
-	b.d.To = addrs
-	return b
-}
-
 func (b *MessageDetailBuilder) WithSentAt(t time.Time) *MessageDetailBuilder {
 	b.d.SentAt = t
 	return b
@@ -158,11 +119,6 @@ func (b *MessageDetailBuilder) WithBodyText(s string) *MessageDetailBuilder {
 
 func (b *MessageDetailBuilder) WithBodyHTML(s string) *MessageDetailBuilder {
 	b.d.BodyHTML = s
-	return b
-}
-
-func (b *MessageDetailBuilder) WithLabels(labels ...string) *MessageDetailBuilder {
-	b.d.Labels = labels
 	return b
 }
 
@@ -194,16 +150,6 @@ func (b *MessageDetailBuilder) WithSourceConversationID(id string) *MessageDetai
 
 func (b *MessageDetailBuilder) WithSnippet(s string) *MessageDetailBuilder {
 	b.d.Snippet = s
-	return b
-}
-
-func (b *MessageDetailBuilder) WithCc(addrs ...query.Address) *MessageDetailBuilder {
-	b.d.Cc = addrs
-	return b
-}
-
-func (b *MessageDetailBuilder) WithBcc(addrs ...query.Address) *MessageDetailBuilder {
-	b.d.Bcc = addrs
 	return b
 }
 

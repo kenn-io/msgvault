@@ -14,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestCachePublicationCommitsDatasetsBeforeMarker(t *testing.T) {
@@ -47,11 +49,11 @@ func TestCachePublicationCommitsDatasetsBeforeMarker(t *testing.T) {
 	data, err := json.Marshal(state)
 	requirements.NoError(err)
 	requirements.NoError(publishCache(
+		t.Context(),
 		staging,
 		analyticsDir,
 		cachePublishPlanForMode(true),
 		data,
-		acquirePublishLock,
 	))
 
 	assertions.Equal(oldState, observedMarker)
@@ -90,7 +92,7 @@ func TestCachePublicationInterruptionLeavesOldMarkerAndDetectableDrift(t *testin
 	})
 	requirements.NoError(err)
 
-	err = publishCache(staging, analyticsDir, cachePublishPlanForMode(true), stateData, acquirePublishLock)
+	err = publishCache(t.Context(), staging, analyticsDir, cachePublishPlanForMode(true), stateData)
 	requirements.ErrorIs(err, interrupted)
 	currentMarker, readErr := os.ReadFile(query.CacheStatePath(analyticsDir))
 	requirements.NoError(readErr)
@@ -124,10 +126,15 @@ func TestIncrementalPublicationPlanAppendsActivityAndReplacesCompactDatasets(t *
 		identityindex.DatasetPeople,
 		identityindex.DatasetDomains,
 		identityindex.DatasetRelationshipDaily,
+		identityindex.DatasetMeetingGroups,
 	} {
 		assertions.True(plan.Replace[dataset], dataset)
 		assertions.False(plan.Append[dataset], dataset)
 	}
+}
+
+func TestDerivedPublicationReplacesMeetingGroups(t *testing.T) {
+	assert.True(t, derivedCachePublishPlan(false, false, false, false, false).Replace[identityindex.DatasetMeetingGroups])
 }
 
 func TestCleanupStaleCacheStagingUsesBuilderPID(t *testing.T) {
@@ -198,35 +205,81 @@ func mustInspectCacheReadiness(t *testing.T, analyticsDir string) query.CacheRea
 	return readiness
 }
 
-// TestBuilderLockDoesNotBlockReaders pins the narrowed locking protocol: the
-// builder lock held for the whole staging/index-construction phase must not
-// exclude readers — they keep querying the committed generation — while
-// destructive maintenance (lockCacheAndInvalidateSyncState) still holds the
-// reader-coordination lock exclusively for its entire operation.
-func TestBuilderLockDoesNotBlockReaders(t *testing.T) {
+// Builders allow readers while staging. Maintenance invalidates the marker and
+// releases readers while keeping other builders excluded until maintenance ends.
+func TestCacheLocksAllowReadersDuringStagingAndMaintenanceWhileExcludingBuilders(t *testing.T) {
 	requirements := require.New(t)
 	analyticsDir := filepath.Join(t.TempDir(), "analytics")
 	requirements.NoError(os.MkdirAll(analyticsDir, 0o755))
 
-	builderLock, err := acquireCacheBuildLock(context.Background(), analyticsDir)
+	builderLock, err := acquireCacheBuildLock(t.Context(), analyticsDir)
 	requirements.NoError(err, "acquire builder lock")
 
-	readCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	readCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	release, err := query.AcquireCacheReadLock(readCtx, analyticsDir)
 	requirements.NoError(err, "readers must not block while a build stages under the builder lock")
 	release()
 	requirements.NoError(builderLock.Unlock(), "release builder lock")
 
-	unlockCache, err := lockCacheAndInvalidateSyncState(analyticsDir)
+	state, err := json.Marshal(query.CacheSyncState{
+		LastMessageID: 1,
+		LastSyncAt:    time.Date(2026, 7, 15, 10, 0, 0, 0, time.UTC),
+		SchemaVersion: query.CacheSchemaVersion,
+		PublishedAt:   time.Date(2026, 7, 15, 10, 1, 0, 0, time.UTC),
+	})
+	requirements.NoError(err)
+	requirements.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
+	unlockCache, err := lockCacheAndInvalidateSyncState(testutil.NewSQLiteTestStore(t), analyticsDir)
 	requirements.NoError(err, "destructive maintenance locks")
-	blockedCtx, cancelBlocked := context.WithTimeout(context.Background(), 150*time.Millisecond) //nolint:kennlint // the deadline is the expected result; destructive maintenance holds the cache locks
-	defer cancelBlocked()
-	_, err = query.AcquireCacheReadLock(blockedCtx, analyticsDir)
-	requirements.Error(err, "readers must stay excluded during destructive maintenance")
-	requirements.NoError(unlockCache(), "release destructive locks")
-
-	release, err = query.AcquireCacheReadLock(context.Background(), analyticsDir)
-	requirements.NoError(err, "readers must reacquire after destructive maintenance releases")
+	defer func() { requirements.NoError(unlockCache()) }()
+	release, err = query.AcquireCacheReadLock(readCtx, analyticsDir)
+	requirements.NoError(err, "readers can inspect the invalidated cache")
 	release()
+	_, err = os.Stat(query.CacheStatePath(analyticsDir))
+	requirements.ErrorIs(err, os.ErrNotExist)
+	blockedCtx, cancelBlocked := context.WithTimeout(t.Context(), 150*time.Millisecond) //nolint:kennlint // deadlinetest: maintenance keeps the builder lock until release
+	defer cancelBlocked()
+	_, err = acquireCacheBuildLock(blockedCtx, analyticsDir)
+	requirements.ErrorIs(err, context.DeadlineExceeded, "other builders stay excluded")
+}
+
+// A build canceled while a policy change holds the room-policy fence must stop
+// waiting and leave the committed cache as it was.
+func TestCachePublicationHonorsCancellationWhileWaitingForPolicyFence(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	dbPath := filepath.Join(t.TempDir(), "archive.db")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	release, err := st.AcquireSQLiteConversationPolicyFence(t.Context(), store.ConversationPolicyExclusive)
+	requirements.NoError(err)
+	t.Cleanup(release)
+
+	analyticsDir := filepath.Join(t.TempDir(), "analytics")
+	writePublicationTree(t, analyticsDir, "old.parquet")
+	writeCommittedPublicationFixtureState(t, analyticsDir, 1)
+	oldMarker, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	requirements.NoError(err)
+	staging, err := newCacheStaging(analyticsDir)
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = staging.cleanup() })
+	staging.policyDBPath = dbPath
+	writePublicationTree(t, staging.root, "new.parquet")
+	stateData, err := json.Marshal(query.CacheSyncState{LastMessageID: 2, SchemaVersion: query.CacheSchemaVersion})
+	requirements.NoError(err)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- publishCache(ctx, staging, analyticsDir, cachePublishPlanForMode(true), stateData) }()
+	cancel()
+	select {
+	case err := <-done:
+		requirements.ErrorIs(err, context.Canceled)
+	case <-time.After(30 * time.Second):
+		requirements.FailNow("publication kept waiting for the policy fence after cancellation")
+	}
+	currentMarker, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+	requirements.NoError(err)
+	assertions.Equal(oldMarker, currentMarker)
+	assertions.Equal(query.CacheReady, mustInspectCacheReadiness(t, analyticsDir))
 }

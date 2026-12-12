@@ -1,0 +1,1 @@
+Adds mode=auto with opportunistic FTS fallback to GET /api/v1/search.

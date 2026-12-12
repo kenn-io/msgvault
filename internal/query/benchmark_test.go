@@ -1,8 +1,6 @@
 package query
 
 import (
-	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +10,7 @@ import (
 
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/search"
 )
@@ -34,7 +33,9 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 
 	tmpDir := tb.TempDir()
 
-	db, err := sql.Open("duckdb", "")
+	// Derive the fixture under the production cache-builder policy so the
+	// identity index build runs with the limits a real build-cache uses.
+	db, err := duckdbutil.Open(tb.Context(), duckdbutil.BuilderPolicy(tb.TempDir()))
 	requirements.NoError(err, "open duckdb")
 	defer func() { _ = db.Close() }()
 
@@ -110,6 +111,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 			i::BIGINT AS id,
 			1::BIGINT AS source_id,
 			'msg' || i AS source_message_id,
+			false AS archive_only,
 			CASE WHEN i <= %d THEN (200 + ((i - 1) %% 100))::BIGINT ELSE (10000 + i)::BIGINT END AS conversation_id,
 			CASE (i %% 10)
 				WHEN 0 THEN 'Q' || (i/10000+1) || ' budget review meeting notes'
@@ -149,7 +151,8 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 			m.id AS message_id,
 			((m.id %% 500) + 1)::BIGINT AS participant_id,
 			'from' AS recipient_type,
-			'User ' || ((m.id %% 500) + 1) AS display_name
+			'User ' || ((m.id %% 500) + 1) AS display_name,
+			'user' || ((m.id %% 500) + 1) || '@example.test' AS email_address
 		FROM bench_messages m
 		UNION ALL
 		-- primary recipient
@@ -157,7 +160,8 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 			m.id AS message_id,
 			(((m.id + 1) %% 500) + 1)::BIGINT AS participant_id,
 			'to' AS recipient_type,
-			'User ' || (((m.id + 1) %% 500) + 1) AS display_name
+			'User ' || (((m.id + 1) %% 500) + 1) AS display_name,
+			'user' || (((m.id + 1) %% 500) + 1) || '@example.test' AS email_address
 		FROM bench_messages m
 		UNION ALL
 		-- cc on 33%% of messages
@@ -165,7 +169,8 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 			m.id AS message_id,
 			(((m.id + 2) %% 500) + 1)::BIGINT AS participant_id,
 			'cc' AS recipient_type,
-			'User ' || (((m.id + 2) %% 500) + 1) AS display_name
+			'User ' || (((m.id + 2) %% 500) + 1) AS display_name,
+			'user' || (((m.id + 2) %% 500) + 1) || '@example.test' AS email_address
 		FROM bench_messages m
 		WHERE m.id %% 3 = 0;
 
@@ -205,7 +210,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 		WHERE id BETWEEN 200 AND 299;
 	`, benchChatMessageCount, benchChatMessageCount, benchChatMessageCount, benchMessageCount)
 
-	_, err = db.Exec(seedSQL)
+	_, err = db.ExecContext(tb.Context(), seedSQL)
 	requirements.NoError(err, "seed bench data")
 
 	// Write Parquet files in the layout the engine expects.
@@ -216,13 +221,14 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 	}
 
 	tables := []tableSpec{
+		{"SELECT 0::BIGINT AS message_id, 'unknown' AS inbox_state, 'unknown' AS read_state WHERE false", "mailbox_state", "state.parquet"},
 		{"SELECT id, account_email, source_type FROM bench_sources",
 			"sources", "sources.parquet"},
 		{"SELECT id, email_address, domain, display_name, phone_number FROM bench_participants",
 			"participants", "participants.parquet"},
 		{"SELECT participant_id, identifier_type, identifier_value, display_value, is_primary FROM bench_participant_identifiers",
 			"participant_identifiers", "participant_identifiers.parquet"},
-		{"SELECT message_id, participant_id, recipient_type, display_name FROM bench_recipients",
+		{"SELECT message_id, participant_id, recipient_type, display_name, email_address, FALSE AS is_relayed FROM bench_recipients",
 			"message_recipients", "message_recipients.parquet"},
 		{"SELECT id, name FROM bench_labels",
 			"labels", "labels.parquet"},
@@ -250,7 +256,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 		requirements.NoError(os.MkdirAll(dir, 0o755), "mkdir %s", dir)
 		path := escapePath(filepath.Join(dir, t.file))
 		q := fmt.Sprintf("COPY (%s) TO '%s' (FORMAT PARQUET)", t.query, path)
-		_, err = db.Exec(q)
+		_, err = db.ExecContext(tb.Context(), q)
 		requirements.NoError(err, "write parquet %s", t.file)
 	}
 
@@ -264,13 +270,13 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 				   subject, snippet, sent_at, size_estimate, has_attachments,
 				   deleted_from_source_at, attachment_count, sender_id,
 				   NULL::BIGINT AS owner_participant_id,
-				   message_type, is_from_me, year, month
+				   message_type, is_from_me, archive_only, year, month
 			FROM bench_messages
 		) TO '%s' (FORMAT PARQUET, PARTITION_BY (year), OVERWRITE_OR_IGNORE)
 	`, msgPath)
-	_, err = db.Exec(msgCopy)
+	_, err = db.ExecContext(tb.Context(), msgCopy)
 	requirements.NoError(err, "write messages parquet")
-	derived, err := identityindex.Build(context.Background(), db, identityindex.BuildOptions{
+	derived, err := identityindex.Build(tb.Context(), db, identityindex.BuildOptions{
 		Mode:           identityindex.ModeFull,
 		StagedBaseRoot: tmpDir,
 		OutputRoot:     tmpDir,
@@ -290,7 +296,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 	requirements.NoError(err, "marshal benchmark cache state")
 	requirements.NoError(os.WriteFile(CacheStatePath(tmpDir), state, 0o600), "write benchmark cache state")
 
-	engine, err := NewDuckDBEngine(tmpDir, "", nil)
+	engine, err := NewDuckDBEngine(tb.Context(), tmpDir, "", nil)
 	requirements.NoError(err, "NewDuckDBEngine")
 	tb.Cleanup(func() { requirements.NoError(engine.Close()) })
 	return engine
@@ -298,7 +304,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 
 func BenchmarkSearchFast(b *testing.B) {
 	engine := buildBenchData(b)
-	ctx := context.Background()
+	ctx := b.Context()
 
 	b.Run("single_term", func(b *testing.B) {
 		q := search.Parse("budget")
@@ -356,7 +362,7 @@ func BenchmarkSearchFast(b *testing.B) {
 
 func BenchmarkSearchFastWithStats(b *testing.B) {
 	engine := buildBenchData(b)
-	ctx := context.Background()
+	ctx := b.Context()
 
 	b.Run("single_term", func(b *testing.B) {
 		q := search.Parse("budget")
@@ -383,7 +389,7 @@ func BenchmarkSearchFastWithStats(b *testing.B) {
 
 func BenchmarkAggregate(b *testing.B) {
 	engine := buildBenchData(b)
-	ctx := context.Background()
+	ctx := b.Context()
 	opts := AggregateOptions{SortField: SortByCount}
 
 	b.Run("senders", func(b *testing.B) {
@@ -433,7 +439,7 @@ func BenchmarkAggregate(b *testing.B) {
 
 func BenchmarkGetTotalStats(b *testing.B) {
 	engine := buildBenchData(b)
-	ctx := context.Background()
+	ctx := b.Context()
 
 	b.Run("no_filter", func(b *testing.B) {
 		b.ResetTimer()
@@ -455,7 +461,7 @@ func BenchmarkGetTotalStats(b *testing.B) {
 
 func BenchmarkListMessages(b *testing.B) {
 	engine := buildBenchData(b)
-	ctx := context.Background()
+	ctx := b.Context()
 
 	b.Run("no_filter", func(b *testing.B) {
 		b.ResetTimer()
@@ -495,7 +501,7 @@ func BenchmarkListMessages(b *testing.B) {
 
 func BenchmarkSubAggregate(b *testing.B) {
 	engine := buildBenchData(b)
-	ctx := context.Background()
+	ctx := b.Context()
 	opts := AggregateOptions{SortField: SortByCount}
 
 	b.Run("sender_to_labels", func(b *testing.B) {

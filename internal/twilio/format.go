@@ -31,7 +31,7 @@ type archivePerson struct {
 
 func loadArchive(ctx context.Context, st *store.Store, sourceID int64, id string) (archivedCall, error) {
 	var previous archivedCall
-	rows, err := st.MessageMetadataBatch(sourceID, []string{id})
+	rows, err := st.MessageMetadataBatch(ctx, sourceID, []string{id})
 	if err != nil {
 		return previous, err
 	}
@@ -258,11 +258,5 @@ func callTitle(call Call) string {
 	case strings.HasPrefix(direction, "outbound"):
 		other = call.To
 	}
-	if other = strings.TrimSpace(other); other == "" {
-		return "Twilio call"
-	}
-	if direction == "inbound" {
-		return "Call from " + other
-	}
-	return "Call to " + other
+	return meetingarchive.CallTitle("Twilio call", other, direction == "inbound")
 }

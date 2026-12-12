@@ -17,27 +17,6 @@ var (
 	_ peoplebrowser.PersonBriefWriter = (*PeopleBrowser)(nil)
 )
 
-// peopleBrowserWithoutBriefs serves every People operation but hides the brief
-// surfaces. It embeds the Backend interface rather than *PeopleBrowser, so the
-// brief methods are not promoted and a caller's PersonBriefReader assertion
-// fails. A daemon that predates the brief routes therefore makes the brief
-// disappear instead of reporting a failed read on every contact.
-type peopleBrowserWithoutBriefs struct {
-	peoplebrowser.Backend
-}
-
-// NewPeopleBrowserWithoutBriefs wraps a People browser for a daemon whose API
-// schema predates the person brief routes.
-//
-// The embedded field is the Backend interface, so this drops *every* optional
-// interface *PeopleBrowser implements, not only the brief pair. The brief
-// reader and writer are the only optional interfaces asserted on a people
-// backend today; the next one has to be forwarded here explicitly or it
-// disappears from every daemon-backed surface without a word.
-func NewPeopleBrowserWithoutBriefs(browser *PeopleBrowser) peoplebrowser.Backend {
-	return peopleBrowserWithoutBriefs{Backend: browser}
-}
-
 // personBriefNotFoundCode is the daemon's answer for a person with no current
 // brief version. It is a missing optional resource, not a failed read.
 const personBriefNotFoundCode = "person_brief_not_found"
@@ -67,7 +46,7 @@ func (b *PeopleBrowser) GetPersonBrief(
 	if resp.JSON200 == nil {
 		return nil, errors.New("get person brief: empty response")
 	}
-	return personBriefFromGenerated(*resp.JSON200), nil
+	return PersonBriefFromGenerated(*resp.JSON200), nil
 }
 
 // SetPersonBriefEnrollment replaces a person's brief enrollment. Track adds the
@@ -150,7 +129,7 @@ func (b *PeopleBrowser) RejectPersonBrief(
 	if resp.JSON200 == nil {
 		return nil, errors.New("reject person brief: empty response")
 	}
-	return personBriefFromGenerated(*resp.JSON200), nil
+	return PersonBriefFromGenerated(*resp.JSON200), nil
 }
 
 // absentPersonBrief reports the daemon's "this person has no current version"
@@ -163,7 +142,8 @@ func absentPersonBrief(err error) bool {
 		apiErr.APIErrorCode() == personBriefNotFoundCode
 }
 
-func personBriefFromGenerated(brief generated.PersonBrief) *peoplebrowser.PersonBrief {
+// PersonBriefFromGenerated projects the native response into the shared brief model.
+func PersonBriefFromGenerated(brief generated.PersonBrief) *peoplebrowser.PersonBrief {
 	converted := &peoplebrowser.PersonBrief{
 		Version: int(brief.Version), Status: brief.Status, GeneratedAt: brief.GeneratedAt,
 		RenderedText: brief.RenderedText, DroppedItemCount: int(brief.DroppedItemCount),
@@ -213,8 +193,12 @@ func personBriefItems(brief generated.PersonBrief) []peoplebrowser.PersonBriefIt
 		})
 	}
 	for index, highlight := range output.Highlights {
+		text := highlight.Text
+		if highlight.LifeEvent != nil {
+			text = personBriefEventText(brief, index, highlight)
+		}
 		items = append(items, peoplebrowser.PersonBriefItem{
-			Kind: peoplebrowser.PersonBriefHighlight, Index: index, Text: highlight.Text,
+			Kind: peoplebrowser.PersonBriefHighlight, Index: index, Text: text,
 			Speaker:  string(highlight.Speaker),
 			Evidence: evidence(peoplebrowser.PersonBriefHighlight, index),
 		})
@@ -241,6 +225,23 @@ func personBriefItems(brief generated.PersonBrief) []peoplebrowser.PersonBriefIt
 		})
 	}
 	return items
+}
+
+// Event details show the same saved state and question as the paragraph. The
+// renderer fallback uses stored state too, without consulting the clock.
+func personBriefEventText(brief generated.PersonBrief, index int, highlight peoplesweep.BriefHighlight) string {
+	for _, sentence := range brief.Sentences {
+		if sentence.Kind == string(peoplesweep.BriefSentenceHighlight) && int(sentence.Index) == index && sentence.Text != "" {
+			return sentence.Text
+		}
+	}
+	rendered, err := peoplesweep.RenderBrief(peoplesweep.ParsedBrief{
+		Output: peoplesweep.BriefOutput{Highlights: []peoplesweep.BriefHighlight{highlight}},
+	}, peoplesweep.BriefWindow{})
+	if err == nil {
+		return rendered.Text
+	}
+	return highlight.Text
 }
 
 // briefEvidenceByOrdinals resolves one structured item's citations from the

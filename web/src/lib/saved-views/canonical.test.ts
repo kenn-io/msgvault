@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
+import legacyPipes from '../../../../testdata/savedview_legacy_pipes.json';
 import {
   defaultExploreURLState,
+  ExploreState,
   parseExploreURLState,
   serializeExploreURLState
 } from '../explore/state.svelte';
 import type { ExploreURLState } from '../explore/models';
-import { canonicalSavedViewState, exploreStateFromSavedView, savedViewSummary } from './canonical';
+import { canonicalSavedViewState, exploreStateFromSavedView, savedViewSummary, supportsSavedViewSchema, savedViewSchemaVersion, type CanonicalState } from './canonical';
 
 const everything: ExploreURLState = {
   ...defaultExploreURLState,
@@ -27,7 +29,38 @@ function reopened(state: ExploreURLState): ExploreURLState {
   return parseExploreURLState(serializeExploreURLState({ ...defaultExploreURLState, ...opened }));
 }
 
+function openedAndReloaded(saved: CanonicalState) {
+  window.history.replaceState(null, '', '/');
+  const state = new ExploreState(window);
+  try {
+    state.replaceCommittedNavigation(exploreStateFromSavedView(saved));
+    return {
+      opened: state.current.filters,
+      reloaded: parseExploreURLState(window.location.search).filters
+    };
+  } finally {
+    state.destroy();
+  }
+}
+
 describe('saved-view canonical state', () => {
+  it('keeps a saved identity filter on open and URL-only reload', () => {
+    const identity = ['1 ', 'person@example.com', 'SENDER'];
+    const saved: CanonicalState = { filters: [
+      { field: 'source', operator: 'in', values: [' 1'] },
+      { field: 'identity', operator: 'in', values: identity }
+    ] };
+    const expected = [
+      { dimension: 'source', values: [' 1'] },
+      { dimension: 'identity', values: identity }
+    ];
+    expect(openedAndReloaded(saved)).toEqual({ opened: expected, reloaded: expected });
+  });
+
+  it.each(legacyPipes)('opens schema $schema_version $search_mode query $query', ({ schema_version, search_mode, query, want }) => {
+    expect(exploreStateFromSavedView({ query, search_mode: search_mode as ExploreURLState['searchMode'] | undefined }, schema_version).query).toBe(want);
+  });
+
   it('round-trips an Everything view', () => {
     expect(canonicalSavedViewState(everything)).toEqual({
       query: 'invoice', search_mode: 'full_text',
@@ -98,4 +131,17 @@ describe('saved-view canonical state', () => {
     })).toEqual(['Hybrid: “budget”', 'Person: 42, 43', 'Grouped by Source, then Month', 'Files']);
     expect(savedViewSummary({})).toEqual(['Table']);
   });
+});
+
+it('preserves local dates in schema 3 and normalizes legacy offsets', () => {
+  const saved: CanonicalState = { filters: [{ field: 'after', operator: 'in', values: ['2026-07-01T00:00:00-04:00'] }] };
+  expect(savedViewSchemaVersion({ ...everything, filters: [{ dimension: 'after', values: ['2026-07-01T00:00:00+00:00'] }] })).toBe(3);
+  expect(savedViewSchemaVersion({ ...everything, filters: [{ dimension: 'after', values: ['2026-07-01T00:00:00Z'] }] })).toBe(2);
+  expect(supportsSavedViewSchema(3)).toBe(true);
+  expect(supportsSavedViewSchema(4)).toBe(false);
+  expect(exploreStateFromSavedView(saved, 3).filters?.[0]?.values).toEqual(['2026-07-01T00:00:00-04:00']);
+  expect(exploreStateFromSavedView(saved, 2).filters?.[0]?.values).toEqual(['2026-07-01T04:00:00.000Z']);
+  const filters = [{ dimension: 'after' as const, values: ['2026-07-01T00:00:00-04:00'] }, { dimension: 'before' as const, values: ['2026-08-01T00:00:00+01:00'] }];
+  const definition = canonicalSavedViewState({ ...everything, filters });
+  expect(exploreStateFromSavedView(definition, 3).filters).toEqual(filters);
 });

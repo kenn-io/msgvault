@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,7 +33,7 @@ func TestAgentCLISearchOmitsHybridHint(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	st := testutil.NewTestStore(t)
-	source, _, err := testutil.CreateIndexedSourceMessage(st, "reader@example.com", "message", "Project plan", "")
+	source, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.com", "message", "Project plan", "")
 	requirements.NoError(err)
 	vectorCfg := vector.Config{}
 	backend := &fakeVectorBackend{active: &vector.Generation{
@@ -47,7 +48,8 @@ func TestAgentCLISearchOmitsHybridHint(t *testing.T) {
 		VectorCfg:    vectorCfg,
 		Logger:       testLogger(),
 	})
-	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.Background())) })
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	requirements.NoError(err)
 
@@ -61,7 +63,7 @@ func TestAgentCLISearchOmitsHybridHint(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/cli/search?q=missingterm", nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/search?q=missingterm", nil)
 			req.Header.Set(tc.header, tc.credential)
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
@@ -76,7 +78,7 @@ func TestAgentCLISearchOmitsHybridHint(t *testing.T) {
 		})
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/search?q=missingterm&mode=hybrid", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search?q=missingterm&mode=hybrid", nil)
 	req.Header.Set(apiprotocol.AgentTokenHeader, token)
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
@@ -98,7 +100,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 	ids := make([]int64, 2)
 	for i, identifier := range []string{"allowed@example.test", "other@example.test"} {
 		var err error
-		sources[i], ids[i], err = testutil.CreateIndexedSourceMessage(st, identifier, strconv.Itoa(i), fmt.Sprintf("glacier source-%d", i), "")
+		sources[i], ids[i], err = testutil.CreateIndexedSourceMessage(t.Context(), st, identifier, strconv.Itoa(i), fmt.Sprintf("glacier source-%d", i), "")
 		requirements.NoError(err)
 		participant, err := st.EnsureParticipant(identifier, "", "example.test")
 		requirements.NoError(err)
@@ -129,11 +131,11 @@ func TestAgentReadAuthorization(t *testing.T) {
 	requirements.NoError(os.MkdirAll(filepath.Dir(storagePath), 0700))
 	requirements.NoError(os.WriteFile(storagePath, []byte("synthetic attachment"), 0600))
 	requirements.NoError(os.WriteFile(filepath.Join(cfg.AttachmentsDir(), "sample.bin"), []byte("synthetic attachment"), 0600))
-	requirements.NoError(st.UpsertAttachment(ids[0], "sample.bin", "application/octet-stream", "sample.bin", hash, 20))
+	requirements.NoError(st.UpsertAttachment(t.Context(), ids[0], "sample.bin", "application/octet-stream", "sample.bin", hash, 20))
 	var attID int64
-	requirements.NoError(st.DB().QueryRow(st.Rebind("SELECT id FROM attachments WHERE message_id=?"), ids[0]).Scan(&attID))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM attachments WHERE message_id=?"), ids[0]).Scan(&attID))
 	outsideHash := strings.Repeat("b", 64)
-	requirements.NoError(st.UpsertAttachment(ids[1], "outside.bin", "application/octet-stream", "outside.bin", outsideHash, 20))
+	requirements.NoError(st.UpsertAttachment(t.Context(), ids[1], "outside.bin", "application/octet-stream", "outside.bin", outsideHash, 20))
 	outsidePath, err := msgexport.StoragePath(cfg.AttachmentsDir(), outsideHash)
 	requirements.NoError(err)
 	requirements.NoError(os.MkdirAll(filepath.Dir(outsidePath), 0700))
@@ -178,7 +180,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 						_, token, _, err = srv.agentGrants.Issue("wrong", []agentgrant.Permission{agentgrant.PermissionDraftCreate}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 						requirements.NoError(err)
 					}
-					r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+					r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
 					requestCount++
 					r.RemoteAddr = fmt.Sprintf("10.0.0.%d:1234", requestCount)
 					r.Header.Set(apiprotocol.AgentTokenHeader, token)
@@ -207,7 +209,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 		{"/api/v1/cli/attachment?content_hash=" + strings.Repeat("c", 64), http.StatusNotFound},
 		{"/api/v1/attachments/" + strings.Repeat("c", 64) + "/content", http.StatusNotFound},
 	} {
-		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
 		requestCount++
 		r.RemoteAddr = fmt.Sprintf("10.0.0.%d:1234", requestCount)
 		r.Header.Set(apiprotocol.AgentTokenHeader, secret)
@@ -223,7 +225,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 	} {
 		bodies := [2]string{}
 		for i, path := range pair {
-			r := httptest.NewRequest(http.MethodGet, path, nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 			requestCount++
 			r.RemoteAddr = fmt.Sprintf("10.0.0.%d:1234", requestCount)
 			r.Header.Set(apiprotocol.AgentTokenHeader, secret)
@@ -237,7 +239,7 @@ func TestAgentReadAuthorization(t *testing.T) {
 	_, multiToken, _, err := srv.agentGrants.Issue("multiple sources", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}, {ID: other.ID, Type: other.SourceType, Identifier: other.Identifier}}, time.Time{})
 	requirements.NoError(err)
 	for _, path := range []string{"/api/v1/cli/search?q=glacier", "/api/v1/cli/search?q=glacier&collection=mixed"} {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		r.Header.Set(apiprotocol.AgentTokenHeader, multiToken)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, r)
@@ -254,14 +256,14 @@ func TestAgentReadSourceFilterPrecedence(t *testing.T) {
 	refs := make([]agentgrant.SourceRef, 2)
 	for i := range sources {
 		subject := fmt.Sprintf("glacier source-%d", i)
-		source, id, err := testutil.CreateIndexedSourceMessage(st, fmt.Sprintf("source-%d@example.test", i), "message", subject, subject)
+		source, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, fmt.Sprintf("source-%d@example.test", i), "message", subject, subject)
 		requirements.NoError(err)
 		sources[i] = source
 		participant, err := st.EnsureParticipant(source.Identifier, "", "example.test")
 		requirements.NoError(err)
 		requirements.NoError(st.ReplaceMessageRecipients(id, "from", []int64{participant}, nil))
 		if i == 0 {
-			conv, err := st.EnsureConversation(source.ID, "thread", "Synthetic")
+			conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic")
 			requirements.NoError(err)
 			extra, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "second", MessageType: "email", Subject: sql.NullString{String: "glacier source-0-extra", Valid: true}})
 			requirements.NoError(err)
@@ -280,7 +282,8 @@ func TestAgentReadSourceFilterPrecedence(t *testing.T) {
 	}
 	requirements.NoError(st.RemoveSourcesFromCollection("empty", []int64{sources[0].ID}))
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
-	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.Background())) })
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	t.Cleanup(srv.agentGrants.Close)
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionSearchRead, agentgrant.PermissionStatsRead}, refs, time.Time{})
 	requirements.NoError(err)
@@ -330,7 +333,7 @@ func TestAgentReadSourceFilterPrecedence(t *testing.T) {
 						if owner && (!route.owner || tc.name != "plural overrides scalar") {
 							continue
 						}
-						req := httptest.NewRequest(http.MethodGet, route.path+"&"+tc.scope, nil)
+						req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, route.path+"&"+tc.scope, nil)
 						requests++
 						req.RemoteAddr = fmt.Sprintf("10.1.%d.%d:1234", requests/256, requests%256)
 						if owner {
@@ -369,7 +372,7 @@ func TestAgentCollections(t *testing.T) {
 	other, err := st.GetOrCreateSource("test", "outside@example.test")
 	requirements.NoError(err)
 	requirements.NoError(st.UpdateSourceDisplayName(src.ID, "Selected archive"))
-	conversation, err := st.EnsureConversation(src.ID, "thread", "Synthetic")
+	conversation, err := st.EnsureConversation(t.Context(), src.ID, "thread", "Synthetic")
 	requirements.NoError(err)
 	for _, key := range []string{"live", "deleted"} {
 		_, err = st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conversation, SourceMessageID: key, MessageType: "email"})
@@ -397,7 +400,7 @@ func TestAgentCollections(t *testing.T) {
 		path string
 		code int
 	}{{"/api/v1/search/fast?q=glacier&collection=empty", 200}, {"/api/v1/cli/collections", 200}} {
-		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
 		r.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, r)
@@ -424,7 +427,7 @@ func TestAgentCollections(t *testing.T) {
 		}
 	}
 	requirements.NoError(st.AddSourcesToCollection("allowed", []int64{other.ID}))
-	r := httptest.NewRequest(http.MethodGet, "/api/v1/stats/total?collection=allowed", nil)
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/stats/total?collection=allowed", nil)
 	r.Header.Set(apiprotocol.AgentTokenHeader, secret)
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, r)
@@ -471,7 +474,7 @@ func TestAgentThreadErrors(t *testing.T) {
 			t.Cleanup(srv.agentGrants.Close)
 			_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 			requirements.NoError(err)
-			r := httptest.NewRequest(http.MethodGet, "/api/v1/cli/message/thread"+tc.path, nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/message/thread"+tc.path, nil)
 			r.Header.Set(apiprotocol.AgentTokenHeader, secret)
 			w := httptest.NewRecorder()
 			if tc.err == nil {
@@ -515,7 +518,7 @@ func TestAgentThreadOutsideGrantLoadsNothing(t *testing.T) {
 	_, secret, grant, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: allowed.ID, Type: allowed.SourceType, Identifier: allowed.Identifier}}, time.Time{})
 	requirements.NoError(err)
 
-	owner := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/cli/message/thread?id=%d&all=true", f.withRaw), nil)
+	owner := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/cli/message/thread?id=%d&all=true", f.withRaw), nil)
 	owner.Header.Set("X-Api-Key", "owner")
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, owner)
@@ -534,7 +537,7 @@ func TestAgentThreadOutsideGrantLoadsNothing(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
 			observed.pages = nil
-			r := httptest.NewRequest(http.MethodGet, "/api/v1/cli/message/thread?"+selector, nil)
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/message/thread?"+selector, nil)
 			r.Header.Set(apiprotocol.AgentTokenHeader, secret)
 			requirements.Nil(srv.authorizeAgentRead(r, "getCLIMessageThread", &grant, agentgrant.PermissionMessageRead, 0, false))
 			w := httptest.NewRecorder()
@@ -560,7 +563,7 @@ func TestAgentTokenExpiryAPI(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	defer srv.agentGrants.Close()
 	request := func(method, path, body, token string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 		if body != "" {
 			r.Header.Set("Content-Type", "application/json")
 		}
@@ -614,7 +617,7 @@ func TestAgentTokenSelf(t *testing.T) {
 	_, drafter, _, err := srv.agentGrants.Issue("drafter", []agentgrant.Permission{agentgrant.PermissionDraftCreate}, ref, time.Time{})
 	requirements.NoError(err)
 	get := func(header, value string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, agentTokensPath+"/self", nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, agentTokensPath+"/self", nil)
 		r.Header.Set(header, value)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, r)
@@ -658,7 +661,7 @@ func TestAgentReadScopeCounts(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Engine: newExploreDuckDBFixture(t), Logger: testLogger()})
 	defer srv.agentGrants.Close()
 	get := func(path, token string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		r.Header.Set(apiprotocol.AgentTokenHeader, token)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, r)
@@ -723,7 +726,7 @@ func TestAgentAttachmentCanonicalFallback(t *testing.T) {
 	hash := strings.Repeat("c", 64)
 	var attachmentIDs []int64
 	for _, source := range []*store.Source{outside, allowed} {
-		conv, err := st.EnsureConversation(source.ID, "thread", "Synthetic")
+		conv, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic")
 		requirements.NoError(err)
 		id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "email"})
 		requirements.NoError(err)
@@ -731,38 +734,38 @@ func TestAgentAttachmentCanonicalFallback(t *testing.T) {
 		if source.ID == outside.ID {
 			filename = "private.bin"
 		}
-		requirements.NoError(st.UpsertAttachment(id, filename, "application/octet-stream", "cc/"+hash, hash, 8))
+		requirements.NoError(st.UpsertAttachment(t.Context(), id, filename, "application/octet-stream", "cc/"+hash, hash, 8))
 		var attachmentID int64
-		requirements.NoError(st.DB().QueryRow(st.Rebind("SELECT id FROM attachments WHERE message_id=?"), id).Scan(&attachmentID))
+		requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM attachments WHERE message_id=?"), id).Scan(&attachmentID))
 		attachmentIDs = append(attachmentIDs, attachmentID)
 	}
 	// Legacy canonical paths still identify blobs when content_hash is NULL or empty.
-	_, err = st.DB().Exec(st.Rebind("UPDATE attachments SET content_hash=NULL WHERE id=?"), attachmentIDs[1])
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE attachments SET content_hash=NULL WHERE id=?"), attachmentIDs[1])
 	requirements.NoError(err)
 	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
 	path, err := msgexport.StoragePath(cfg.AttachmentsDir(), hash)
 	requirements.NoError(err)
 	requirements.NoError(os.MkdirAll(filepath.Dir(path), 0700))
 	requirements.NoError(os.WriteFile(path, []byte("fallback"), 0600))
-	protected := &agentReadGateStore{Store: st}
+	protected := newAgentReadGateStore(st)
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: protected, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
 	defer srv.agentGrants.Close()
 	_, token, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionAttachmentRead}, []agentgrant.SourceRef{{ID: allowed.ID, Type: allowed.SourceType, Identifier: allowed.Identifier}}, time.Time{})
 	requirements.NoError(err)
 	get := func(path string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		r.Header.Set(apiprotocol.AgentTokenHeader, token)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, r)
 		return w
 	}
 	var privateMessageID int64
-	requirements.NoError(st.DB().QueryRow(st.Rebind("SELECT message_id FROM attachments WHERE id=?"), attachmentIDs[0]).Scan(&privateMessageID))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT message_id FROM attachments WHERE id=?"), attachmentIDs[0]).Scan(&privateMessageID))
 	for i := range 24 {
-		requirements.NoError(st.UpsertAttachment(privateMessageID, fmt.Sprintf("private-%d.bin", i), "application/octet-stream", "cc/"+hash, hash, 8))
+		requirements.NoError(st.UpsertAttachment(t.Context(), privateMessageID, fmt.Sprintf("private-%d.bin", i), "application/octet-stream", "cc/"+hash, hash, 8))
 	}
 	for _, empty := range []any{nil, ""} {
-		_, err = st.DB().Exec(st.Rebind("UPDATE attachments SET content_hash=? WHERE id=?"), empty, attachmentIDs[1])
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE attachments SET content_hash=? WHERE id=?"), empty, attachmentIDs[1])
 		requirements.NoError(err)
 		for _, path := range []string{"/api/v1/cli/attachment?content_hash=" + hash, "/api/v1/attachments/" + hash + "/content"} {
 			before := protected.sourceLists.Load()
@@ -792,7 +795,7 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 		var err error
 		sources[i], err = st.GetOrCreateSource("test", name)
 		requirements.NoError(err)
-		conv, err := st.EnsureConversation(sources[i].ID, "thread", "Synthetic")
+		conv, err := st.EnsureConversation(t.Context(), sources[i].ID, "thread", "Synthetic")
 		requirements.NoError(err)
 		ids[i], err = st.UpsertMessage(&store.Message{SourceID: sources[i].ID, ConversationID: conv, SourceMessageID: "shared", MessageType: "email"})
 		requirements.NoError(err)
@@ -800,11 +803,11 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 		requirements.NoError(err)
 		requirements.NoError(st.ReplaceMessageRecipients(ids[i], "from", []int64{participant}, nil))
 	}
-	outsideConv, err := st.EnsureConversation(sources[0].ID, "outside", "Synthetic")
+	outsideConv, err := st.EnsureConversation(t.Context(), sources[0].ID, "outside", "Synthetic")
 	requirements.NoError(err)
 	_, err = st.UpsertMessage(&store.Message{SourceID: sources[0].ID, ConversationID: outsideConv, SourceMessageID: "outside-only", MessageType: "email"})
 	requirements.NoError(err)
-	conv, err := st.EnsureConversation(sources[1].ID, "numeric", "Synthetic")
+	conv, err := st.EnsureConversation(t.Context(), sources[1].ID, "numeric", "Synthetic")
 	requirements.NoError(err)
 	numericSourceMessage, err := st.UpsertMessage(&store.Message{SourceID: sources[1].ID, ConversationID: conv, SourceMessageID: strconv.FormatInt(ids[0], 10), MessageType: "email"})
 	requirements.NoError(err)
@@ -823,7 +826,7 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 		{strconv.FormatInt(ids[0], 10), true, 200, numericSourceMessage}, {strconv.FormatInt(ids[0], 10), false, 200, ids[0]},
 		{"missing", true, 404, 0}, {"outside-only", true, 404, 0},
 	} {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/cli/message?id="+tc.ref, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/message?id="+tc.ref, nil)
 		if tc.agent {
 			req.Header.Set(apiprotocol.AgentTokenHeader, token)
 		} else {
@@ -856,7 +859,7 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 		{"source_message_id=shared&account=" + sources[0].Identifier, 403},
 		{"id=" + strconv.FormatInt(ids[0], 10), 404},
 	} {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/cli/message/thread?"+tc.path, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/message/thread?"+tc.path, nil)
 		req.RemoteAddr = fmt.Sprintf("10.0.0.%d:1234", i+1)
 		req.Header.Set(apiprotocol.AgentTokenHeader, token)
 		w := httptest.NewRecorder()
@@ -879,7 +882,7 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 	_, both, _, err := srv.agentGrants.Issue("both", []agentgrant.Permission{agentgrant.PermissionMessageRead}, []agentgrant.SourceRef{{ID: sources[0].ID, Type: sources[0].SourceType, Identifier: sources[0].Identifier}, {ID: sources[1].ID, Type: sources[1].SourceType, Identifier: sources[1].Identifier}}, time.Time{})
 	requirements.NoError(err)
 	for _, ref := range []string{"source_message_id=shared", "thread_id=thread"} {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/cli/message/thread?"+ref, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/message/thread?"+ref, nil)
 		req.Header.Set(apiprotocol.AgentTokenHeader, both)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
@@ -894,7 +897,7 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 		{"source_id=" + strconv.FormatInt(sources[0].ID, 10), ids[0]},
 		{"source_id=" + strconv.FormatInt(sources[0].ID, 10) + "&source_ids=" + strconv.FormatInt(sources[1].ID, 10), ids[1]},
 	} {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/search/domains?domains=example.test&"+scope.path, nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/search/domains?domains=example.test&"+scope.path, nil)
 		req.Header.Set("Authorization", "Bearer owner")
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
@@ -904,4 +907,401 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 		requirements.Len(response.Messages, 1)
 		assertions.Equal(scope.id, response.Messages[0].ID)
 	}
+}
+
+func TestAgentIncomingSenderScopesReads(t *testing.T) {
+	requirementsForTest := require.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("test", "owner@example.test")
+	requirementsForTest.NoError(err)
+	_, err = st.EnsureConversation(t.Context(), src.ID, "thread", "private code")
+	requirementsForTest.NoError(err)
+	_, denied, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "owner@example.test", "denied", "private code", "")
+	requirementsForTest.NoError(err)
+	_, allowed, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "owner@example.test", "allowed", "allowed code", "")
+	requirementsForTest.NoError(err)
+	for _, entry := range []struct {
+		id      int64
+		address string
+	}{{allowed, "codes@example.test"}, {denied, "other@example.test"}} {
+		participant, err := st.EnsureParticipant(entry.address, "", "example.test")
+		requirementsForTest.NoError(err)
+		msg, err := st.GetMessage(entry.id)
+		requirementsForTest.NoError(err)
+		_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: src.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "email", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{entry.address}}}})
+		requirementsForTest.NoError(err)
+		if entry.id == allowed {
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE participants SET email_address = ? WHERE id = ?"), "changed@example.test", participant)
+			requirementsForTest.NoError(err)
+		}
+	}
+	_, err = st.CreateCollection("sender-scoped", "", []int64{src.ID})
+	requirementsForTest.NoError(err)
+	cfg := &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner-key", AgentAccess: true}}
+	hash, content := strings.Repeat("b", 64), "synthetic private attachment"
+	path, err := msgexport.StoragePath(cfg.AttachmentsDir(), hash)
+	requirementsForTest.NoError(err)
+	requirementsForTest.NoError(os.MkdirAll(filepath.Dir(path), 0700))
+	requirementsForTest.NoError(os.WriteFile(path, []byte(content), 0600))
+	requirementsForTest.NoError(st.UpsertAttachment(t.Context(), denied, "private.bin", "application/octet-stream", filepath.Join(hash[:2], hash), hash, len(content)))
+	var deniedAttachment int64
+	requirementsForTest.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM attachments WHERE message_id = ?"), denied).Scan(&deniedAttachment))
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	defer srv.agentGrants.Close()
+	contentRoute := "/api/v1/attachments/" + hash + "/content"
+	contentRequest := httptest.NewRequestWithContext(t.Context(), http.MethodGet, contentRoute, nil)
+	contentRequest.Header.Set("X-Api-Key", "owner-key")
+	contentResponse := httptest.NewRecorder()
+	srv.Router().ServeHTTP(contentResponse, contentRequest)
+	requirementsForTest.Equal(http.StatusOK, contentResponse.Code, contentResponse.Body.String())
+	requirementsForTest.Equal(content, contentResponse.Body.String())
+	body := fmt.Sprintf(`{"label":"reader","permissions":["search.read","message.read","stats.read","attachment.read","verification.read"],"source_ids":[%d],"incoming_senders":{"%d":["codes@example.test"]}}`, src.ID, src.ID)
+	issue := httptest.NewRequestWithContext(t.Context(), http.MethodPost, agentTokensPath, strings.NewReader(body))
+	issue.Header.Set("X-Api-Key", "owner-key")
+	issue.Header.Set("Content-Type", "application/json")
+	issued := httptest.NewRecorder()
+	srv.Router().ServeHTTP(issued, issue)
+	requirementsForTest.Equal(http.StatusCreated, issued.Code, issued.Body.String())
+	var grant agentTokenIssueResponse
+	requirementsForTest.NoError(json.Unmarshal(issued.Body.Bytes(), &grant))
+	token := grant.Secret
+	for _, tc := range []struct {
+		path               string
+		status             int
+		contains, excludes string
+	}{
+		{"/api/v1/messages", http.StatusOK, "allowed code", "private code"},
+		{"/api/v1/search?q=code", http.StatusOK, "allowed code", "private code"},
+		{"/api/v1/messages/filter", http.StatusOK, "allowed code", "private code"},
+		{"/api/v1/stats", http.StatusOK, `"total_messages":1`, `"total_messages":2`},
+		{"/api/v1/stats/total", http.StatusOK, `"message_count":1`, `"message_count":2`},
+		{"/api/v1/cli/stats", http.StatusOK, `"total_messages":1`, `"total_messages":2`},
+		{"/api/v1/cli/accounts", http.StatusOK, `"message_count":1`, `"message_count":2`},
+		{"/api/v1/cli/collections", http.StatusOK, `"message_count":1`, `"message_count":2`},
+		{"/api/v1/aggregates?view=sender", http.StatusOK, `"key":"changed@example.test","count":1`, `"other@example.test"`},
+		{fmt.Sprintf("/api/v1/cli/message/thread?id=%d", allowed), http.StatusOK, "allowed code", "private code"},
+		{fmt.Sprintf("/api/v1/cli/message/thread?id=%d", denied), http.StatusNotFound, "", "private code"},
+		{fmt.Sprintf("/api/v1/attachments/%d", deniedAttachment), http.StatusNotFound, "", "private.bin"},
+		{contentRoute, http.StatusNotFound, "", content},
+		{fmt.Sprintf("/api/v1/messages/%d", allowed), http.StatusOK, "allowed code", "private code"},
+		{fmt.Sprintf("/api/v1/messages/%d", denied), http.StatusNotFound, "", "private code"},
+		{"/api/v1/messages/changes", http.StatusForbidden, "permission_denied", "allowed code"},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tc.path, nil)
+			r.Header.Set(apiprotocol.AgentTokenHeader, token)
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, r)
+			require.Equal(t, tc.status, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tc.contains)
+			assert.NotContains(t, w.Body.String(), tc.excludes)
+		})
+	}
+
+	other, err := st.GetOrCreateSource("test", "other-account@example.test")
+	requirementsForTest.NoError(err)
+	_, err = st.EnsureConversation(t.Context(), other.ID, "thread", "other account title")
+	requirementsForTest.NoError(err)
+	_, otherID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "other-account@example.test", "other-message", "other subject", "")
+	requirementsForTest.NoError(err)
+	_, mixedToken, _, err := srv.agentGrants.Issue("mixed", []agentgrant.Permission{agentgrant.PermissionMessageRead, agentgrant.PermissionVerificationRead}, []agentgrant.SourceRef{
+		{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier, IncomingSenderKeys: []string{"codes@example.test"}},
+		{ID: other.ID, Type: other.SourceType, Identifier: other.Identifier},
+	}, time.Time{})
+	requirementsForTest.NoError(err)
+	for _, tc := range []struct {
+		id            int64
+		want, exclude string
+	}{{allowed, "allowed code", "private code"}, {otherID, "other account title", "private code"}} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", tc.id), nil)
+		r.Header.Set(apiprotocol.AgentTokenHeader, mixedToken)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, r)
+		requirementsForTest.Equal(http.StatusOK, w.Code, w.Body.String())
+		requirementsForTest.Contains(w.Body.String(), tc.want)
+		requirementsForTest.NotContains(w.Body.String(), tc.exclude)
+	}
+}
+
+func TestAgentReadUsesFallbackWhileFTSSearchNotReady(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite-specific deferred FTS search readiness test")
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	ctx := t.Context()
+
+	dbPath := filepath.Join(t.TempDir(), "agent-fts-readiness.db")
+	seed, err := store.OpenForTest(ctx, dbPath)
+	requirements.NoError(err)
+	requirements.NoError(seed.InitSchemaContext(ctx))
+	src, msgID, err := testutil.CreateIndexedSourceMessage(ctx, seed, "agent-fts@example.test", "msg-agent-fts", "AgentFallbackSubject", "AgentBodyOnlyNeedle")
+	requirements.NoError(err)
+	_, err = seed.DB().ExecContext(ctx, `
+		DROP TABLE IF EXISTS messages_fts;
+		DELETE FROM archive_metadata WHERE key = 'metadata_fts_version';
+	`)
+	requirements.NoError(err)
+	requirements.NoError(seed.Close())
+
+	st, err := store.OpenForTest(ctx, dbPath)
+	requirements.NoError(err)
+	defer func() { _ = st.Close() }()
+	finish, err := st.PrepareSchemaForDaemonContext(ctx)
+	requirements.NoError(err)
+	requirements.NotNil(finish)
+	requirements.False(st.FTSSearchReady())
+
+	eng := query.NewSQLiteEngine(st.DB())
+	eng.SetFTSSearchReady(st.FTSSearchReady)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}},
+		Store:  st,
+		Engine: eng,
+		Logger: testLogger(),
+	})
+	defer srv.agentGrants.Close()
+	_, token, grant, err := srv.agentGrants.Issue("agent", []agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
+	requirements.NoError(err)
+
+	// While deferred FTS backfill is pending, a delegated CLI search uses the
+	// per-request scoped SQLiteEngine (agent_read.go -> newScopedSQLEngine) and
+	// must fall back to subject/snippet matching while messages_fts is empty.
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentFallbackSubject", nil)
+	req.Header.Set(apiprotocol.AgentTokenHeader, token)
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+	var fallbackResp struct {
+		Results []struct {
+			ID int64 `json:"id"`
+		} `json:"results"`
+	}
+	requirements.NoError(json.Unmarshal(w.Body.Bytes(), &fallbackResp))
+	requirements.Len(fallbackResp.Results, 1, "agent CLI search must find subject via fallback while messages_fts is empty")
+	assertions.Equal(msgID, fallbackResp.Results[0].ID)
+
+	// Start both a delegated agent CLI search and a caller-scoped CLI search
+	// before deferred FTS backfill finishes, pinning their SQLite WAL read
+	// snapshots to the pre-backfill state where messages_fts is still empty.
+	spanningAgentReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentFallbackSubject", nil)
+	releaseAgentSpanning, apiErr := srv.beginAgentRead(spanningAgentReq, "searchCLI", &grant, agentgrant.PermissionSearchRead)
+	requirements.Nil(apiErr)
+	defer releaseAgentSpanning()
+
+	spanningCallerReq := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentFallbackSubject", nil)
+	releaseCallerSpanning, apiErr := srv.beginCallerRead(spanningCallerReq)
+	requirements.Nil(apiErr)
+	defer releaseCallerSpanning()
+	// Execute one read to pin the deferred SQLite WAL read snapshot before finish runs.
+	_, err = st.ListSourcesContext(spanningCallerReq.Context(), "")
+	requirements.NoError(err)
+
+	// Finish deferred backfill while both snapshots remain open.
+	requirements.NoError(finish(ctx))
+	requirements.True(st.FTSSearchReady())
+
+	// Both in-flight requests must keep using fallback search against their
+	// pre-backfill snapshots instead of querying empty messages_fts.
+	wAgentSpanning := httptest.NewRecorder()
+	srv.handleCLISearch(wAgentSpanning, spanningAgentReq)
+	requirements.Equal(http.StatusOK, wAgentSpanning.Code, wAgentSpanning.Body.String())
+	var spanningAgentResp struct {
+		Results []struct {
+			ID int64 `json:"id"`
+		} `json:"results"`
+	}
+	requirements.NoError(json.Unmarshal(wAgentSpanning.Body.Bytes(), &spanningAgentResp))
+	requirements.Len(spanningAgentResp.Results, 1, "in-flight agent CLI search spanning FTS completion must keep fallback search")
+	assertions.Equal(msgID, spanningAgentResp.Results[0].ID)
+	storeSpanningMatches, _, err := st.SearchMessagesContext(spanningAgentReq.Context(), "AgentFallbackSubject", 0, 10)
+	requirements.NoError(err)
+	requirements.Len(storeSpanningMatches, 1, "store search inside a pre-backfill read snapshot must keep fallback search")
+	assertions.Equal(msgID, storeSpanningMatches[0].ID)
+	releaseAgentSpanning()
+
+	wCallerSpanning := httptest.NewRecorder()
+	srv.handleCLISearch(wCallerSpanning, spanningCallerReq)
+	releaseCallerSpanning()
+	requirements.Equal(http.StatusOK, wCallerSpanning.Code, wCallerSpanning.Body.String())
+	var spanningCallerResp struct {
+		Results []struct {
+			ID int64 `json:"id"`
+		} `json:"results"`
+	}
+	requirements.NoError(json.Unmarshal(wCallerSpanning.Body.Bytes(), &spanningCallerResp))
+	requirements.Len(spanningCallerResp.Results, 1, "in-flight caller-scoped CLI search spanning FTS completion must keep fallback search")
+	assertions.Equal(msgID, spanningCallerResp.Results[0].ID)
+
+	// Subsequent requests opened after backfill finishes use FTS5 and match body-only terms.
+	req2 := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/search?q=AgentBodyOnlyNeedle", nil)
+	req2.Header.Set(apiprotocol.AgentTokenHeader, token)
+	w2 := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w2, req2)
+	requirements.Equal(http.StatusOK, w2.Code, w2.Body.String())
+	var ftsResp struct {
+		Results []struct {
+			ID int64 `json:"id"`
+		} `json:"results"`
+	}
+	requirements.NoError(json.Unmarshal(w2.Body.Bytes(), &ftsResp))
+	requirements.Len(ftsResp.Results, 1, "agent CLI search must switch to FTS once backfill finishes")
+	assertions.Equal(msgID, ftsResp.Results[0].ID)
+}
+
+func TestAgentChangeFeedScopeAndCursor(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	a, aID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "feed-a@example.test", "a", "allowed feed", "")
+	requirements.NoError(err)
+	setChangesWatermark(t, st, "2020-01-01 00:00:00.000", aID)
+	b, bID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "feed-b@example.test", "b", "private feed", "")
+	requirements.NoError(err)
+	conv, err := st.EnsureConversation(t.Context(), b.ID, "outside", "Outside")
+	requirements.NoError(err)
+	const testScanBudget = 4
+	tx, err := st.DB().BeginTx(t.Context(), nil)
+	requirements.NoError(err)
+	defer func() { _ = tx.Rollback() }()
+	for i := 0; i <= testScanBudget; i++ {
+		_, err = tx.ExecContext(t.Context(), st.Rebind(`INSERT INTO messages (source_id, conversation_id, source_message_id, message_type) VALUES (?, ?, ?, ?)`), b.ID, conv, fmt.Sprintf("outside-%d", i), "email")
+		requirements.NoError(err)
+	}
+	_, err = tx.ExecContext(t.Context(), st.Rebind(`UPDATE messages SET content_changed_at = ? WHERE source_id = ?`), "2019-01-01 00:00:00.000", b.ID)
+	requirements.NoError(err)
+	requirements.NoError(tx.Commit())
+	participant, err := st.EnsureParticipant("outside-person@example.test", "Outside", "example.test")
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageRecipients(bID, "to", []int64{participant}, nil))
+	person, _, err := st.CreatePersonFromParticipant(participant)
+	requirements.NoError(err)
+	wrapped := &changeFeedProbeStore{changeFeedProbeTestStore: st}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner-key", AgentAccess: true}}, Store: wrapped, Logger: testLogger()})
+	srv.changesScanBudget = testScanBudget
+	t.Cleanup(srv.agentGrants.Close)
+	relaxChangeFeedRateLimit(t, srv)
+	ref := func(s *store.Source) agentgrant.SourceRef {
+		return agentgrant.SourceRef{ID: s.ID, Type: s.SourceType, Identifier: s.Identifier}
+	}
+	issue := func(perms []agentgrant.Permission, refs []agentgrant.SourceRef) string {
+		_, token, _, err := srv.agentGrants.Issue("feed", perms, refs, time.Time{})
+		requirements.NoError(err)
+		return token
+	}
+	one := issue([]agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{ref(a)})
+	same := issue([]agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{ref(a)})
+	wider := issue([]agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{ref(a), ref(b)})
+	denied := issue([]agentgrant.Permission{agentgrant.PermissionStatsRead}, []agentgrant.SourceRef{ref(a)})
+	get := func(token, query string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/messages/changes"+query, nil)
+		if token == "owner" {
+			req.Header.Set("Authorization", "Bearer owner-key")
+		} else {
+			req.Header.Set(apiprotocol.AgentTokenHeader, token)
+		}
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		return w
+	}
+	assertions.Equal(http.StatusBadRequest, get(one, "?limit=bad").Code)
+	assertions.Zero(wrapped.probes.Load())
+	response := get(one, "?limit=1")
+	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
+	assertions.Contains(response.Body.String(), "allowed feed")
+	var page ChangesResponse
+	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &page))
+	requirements.Len(page.Messages, 1)
+	assertions.Equal(aID, page.Messages[0].ID)
+	assertions.Equal(1, page.Count)
+	assertions.False(page.HasMore)
+	position, err := decodeChangesCursor(page.NextCursor)
+	requirements.NoError(err)
+	after, hasID := position.cursor.AfterID()
+	requirements.True(hasID)
+	assertions.Equal(aID, after)
+	cursor := "?cursor=" + url.QueryEscape(page.NextCursor)
+	caughtUp := get(one, cursor)
+	requirements.Equal(http.StatusOK, caughtUp.Code)
+	var emptyPage ChangesResponse
+	requirements.NoError(json.Unmarshal(caughtUp.Body.Bytes(), &emptyPage))
+	assertions.Empty(emptyPage.Messages)
+	assertions.False(emptyPage.HasMore)
+	advanced, err := decodeChangesCursor(emptyPage.NextCursor)
+	requirements.NoError(err)
+	assertions.True(advanced.cursor.At().After(position.cursor.At()))
+	_, hasID = advanced.cursor.AfterID()
+	assertions.False(hasID)
+	emptyGrant := issue([]agentgrant.Permission{agentgrant.PermissionSearchRead}, []agentgrant.SourceRef{{ID: 999999, Type: "test", Identifier: "gone@example.test"}})
+	emptyResponse := get(emptyGrant, "")
+	requirements.Equal(http.StatusOK, emptyResponse.Code)
+	requirements.NoError(json.Unmarshal(emptyResponse.Body.Bytes(), &emptyPage))
+	assertions.Empty(emptyPage.Messages)
+	assertions.Zero(emptyPage.Count)
+	assertions.False(emptyPage.HasMore)
+	emptyPosition, err := decodeChangesCursor(emptyPage.NextCursor)
+	requirements.NoError(err)
+	_, hasID = emptyPosition.cursor.AfterID()
+	assertions.False(hasID)
+	assertions.Equal(http.StatusOK, get(same, cursor).Code)
+	assertions.Equal(http.StatusBadRequest, get(wider, cursor).Code)
+	assertions.Equal(http.StatusBadRequest, get("owner", cursor).Code)
+	ownerPage := get("owner", "")
+	requirements.Equal(http.StatusOK, ownerPage.Code)
+	var ownerChanges ChangesResponse
+	requirements.NoError(json.Unmarshal(ownerPage.Body.Bytes(), &ownerChanges))
+	assertions.Equal(http.StatusOK, get(one, "?cursor="+url.QueryEscape(ownerChanges.NextCursor)).Code)
+	assertions.Equal(http.StatusForbidden, get(denied, "").Code)
+	assertions.Equal(http.StatusForbidden, get(one, fmt.Sprintf("?source_id=%d", b.ID)).Code)
+	assertions.Equal(http.StatusForbidden, get(one, fmt.Sprintf("?source_id=%d&source_id=%d", a.ID, b.ID)).Code)
+	assertions.Equal(http.StatusOK, get(one, fmt.Sprintf("?source_id=%d&source_id=%d", a.ID, a.ID)).Code)
+	assertions.Equal(http.StatusBadRequest, get(one, "?source_id="+strings.TrimSuffix(strings.Repeat(strconv.FormatInt(b.ID, 10)+",", 51), ",")).Code)
+	outside := get(one, fmt.Sprintf("?person_id=%d", person.ID))
+	missing := get(one, "?person_id=999999999")
+	assertions.Equal(http.StatusForbidden, outside.Code)
+	assertions.Equal(outside.Body.String(), missing.Body.String())
+	_, _, err = st.RemoveSourceSerialized(t.Context(), a.ID)
+	requirements.NoError(err)
+	replacement, replacementID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, a.Identifier, "replacement", "replacement feed", "")
+	requirements.NoError(err)
+	assertions.NotEqual(a.ID, replacement.ID)
+	setChangesWatermark(t, st, "2020-01-02 00:00:00.000", replacementID)
+	replayed := get(one, cursor)
+	assertions.Equal(http.StatusOK, replayed.Code)
+	assertions.Contains(replayed.Body.String(), "replacement feed")
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{context.Canceled, http.StatusServiceUnavailable, "query_canceled"},
+		{context.DeadlineExceeded, http.StatusServiceUnavailable, "query_timeout"},
+		{errors.New("bound failed"), http.StatusInternalServerError, "internal_error"},
+	} {
+		wrapped.beginErr = tc.err
+		w := get(one, "")
+		assertions.Equal(tc.status, w.Code)
+		assertions.Contains(w.Body.String(), tc.code)
+	}
+}
+
+func TestChangeFeedGrantDigestUsesStableSourceReferences(t *testing.T) {
+	assertions := assert.New(t)
+	a := agentgrant.SourceRef{ID: 1, Type: "gmail", Identifier: "a@example.com", SenderKeys: []string{"old"}}
+	b := agentgrant.SourceRef{ID: 2, Type: "gmail", Identifier: "b@example.com"}
+	filter := func(refs ...agentgrant.SourceRef) changesFilter {
+		var f changesFilter
+		f = f.bindGrant(&agentgrant.Grant{Sources: refs})
+		return f
+	}
+	original := filter(a, b)
+	a.ID = 99
+	a.SenderKeys = []string{"new"}
+	same := filter(b, a)
+	assertions.NotEmpty(original.digest())
+	assertions.Equal(original.digest(), same.digest())
+	assertions.NotEqual(original.digest(), filter(a).digest())
+	assertions.NotEqual(original.digest(), (changesFilter{}).digest())
+	emptyGrant := filter()
+	assertions.NotEmpty(emptyGrant.digest())
+	assertions.NotEqual(emptyGrant.digest(), (changesFilter{}).digest())
+	assertions.NotEqual(emptyGrant.digest(), original.digest())
 }

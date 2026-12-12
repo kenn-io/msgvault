@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
@@ -27,13 +28,23 @@ var (
 	noDefaultIdentityImportWhatsApp bool
 )
 
-var importWhatsappCmd = &cobra.Command{
-	Use:   "import-whatsapp <database>",
-	Short: "Import WhatsApp messages from an Android or Apple database",
-	Long: `Import messages from a decrypted Android msgstore.db backup or an
-Apple ChatStorage.sqlite database. Apple databases currently import text
-messages from direct and group chats. Reading the native macOS WhatsApp store
-may require Full Disk Access in System Settings > Privacy & Security.
+var importWhatsappCmd = newImportWhatsAppCmd()
+
+func newImportWhatsAppCmd() *cobra.Command {
+	var format string
+	var textOpts whatsapp.TextOptions
+	command := &cobra.Command{
+		Use:   "import-whatsapp <file>",
+		Short: "Import WhatsApp messages from a database or per-chat text export",
+		Long: `Import messages from a decrypted Android msgstore.db backup or an
+Apple ChatStorage.sqlite database. Apple imports include text and URL messages
+from direct and group chats and link replies to quoted messages in the archive.
+Reading the native macOS WhatsApp store may require Full Disk Access in
+System Settings > Privacy & Security.
+
+For an unpacked per-chat TXT export, select --format text and supply --chat-id,
+--chat-type, --date-order and --timezone (plus optional --me for your sender
+label). See the text messages guide for scope.
 
 Examples:
   msgvault import-whatsapp --phone "+447700900000" /path/to/msgstore.db
@@ -45,13 +56,51 @@ Examples:
 --after and --before (YYYY-MM-DD, local time; after is inclusive, before is
 exclusive) limit an Apple import to that window. A later unfiltered run
 imports the rest. Android msgstore.db imports reject both flags.`,
-	Args: cobra.ExactArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		if !isDaemonCLISubprocess() {
-			return runDaemonCLICommandHTTPFromCobra(cmd, args)
-		}
-		return runWhatsAppImport(cmd, args[0])
-	},
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if format != "database" && format != "text" {
+				return usageErr(cmd, errors.New("--format must be database or text"))
+			}
+			if format == "text" {
+				for _, name := range []string{"contacts", "limit", "full", "after", "before", "display-name"} {
+					if cmd.Flags().Changed(name) {
+						return usageErr(cmd, fmt.Errorf("--%s is not supported with --format text", name))
+					}
+				}
+				textOpts.Phone = importPhone
+				textOpts.MediaDir = importMediaDir
+				return runWhatsAppTextImport(cmd, args, textOpts)
+			}
+			for _, name := range []string{"chat-id", "chat-type", "chat-title", "me", "date-order", "timezone"} {
+				if cmd.Flags().Changed(name) {
+					return usageErr(cmd, fmt.Errorf("--%s requires --format text", name))
+				}
+			}
+			if !isDaemonCLISubprocess() {
+				return runDaemonCLICommandHTTPFromCobra(cmd, args)
+			}
+			return runWhatsAppImport(cmd, args[0])
+		},
+	}
+
+	command.Flags().StringVar(&importPhone, "phone", "", "your phone number in E.164 format (required)")
+	command.Flags().StringVar(&importMediaDir, "media-dir", "", "Android Media directory or unpacked TXT export media directory (optional)")
+	command.Flags().StringVar(&importContacts, "contacts", "", "path to contacts .vcf file for name resolution (optional)")
+	command.Flags().IntVar(&importLimit, "limit", 0, "limit number of messages (for testing)")
+	command.Flags().StringVar(&importDisplayName, "display-name", "", "display name for the phone owner")
+	command.Flags().BoolVar(&importFull, "full", false, "Apple only: compare every message, including chats unchanged since the last import")
+	command.Flags().StringVar(&importWhatsAppAfter, "after", "", "only Apple messages on or after this date (YYYY-MM-DD)")
+	command.Flags().StringVar(&importWhatsAppBefore, "before", "", "only Apple messages before this date (YYYY-MM-DD)")
+	command.Flags().BoolVar(&noDefaultIdentityImportWhatsApp, "no-default-identity", false, noDefaultIdentityHelp)
+	command.Flags().StringVar(&format, "format", "database", "input format: database or text")
+	command.Flags().StringVar(&textOpts.ChatID, "chat-id", "", "stable caller-chosen chat key (text only)")
+	command.Flags().StringVar(&textOpts.ChatType, "chat-type", "", "direct or group (text only)")
+	command.Flags().StringVar(&textOpts.ChatTitle, "chat-title", "", "display title (text only)")
+	command.Flags().StringVar(&textOpts.Me, "me", "", "your sender display label in the export (text only)")
+	command.Flags().StringVar(&textOpts.DateOrder, "date-order", "", "dmy, mdy or ymd (text only)")
+	command.Flags().StringVar(&textOpts.Timezone, "timezone", "", "concrete IANA timezone assumption (text only)")
+	_ = command.MarkFlagRequired("phone")
+	return command
 }
 
 func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
@@ -85,7 +134,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 		}
 	}
 
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 	if err != nil {
 		return err
 	}
@@ -101,7 +150,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sigChan
-		fmt.Println("\nInterrupted. Saving checkpoint...")
+		fmt.Println("\nInterrupted. Saving progress...")
 		cancel()
 	}()
 
@@ -140,19 +189,22 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Println("\nImport interrupted. Run again to continue.")
-			return rebuildCacheAfterWrite(dbPath, state)
+			return rebuildCacheAfterWrite(ctx, dbPath, state)
 		}
 		return fmt.Errorf("import failed: %w", err)
 	}
 
+	// The import committed. A stop request that lands now must not skip
+	// recording the owner or the migration that follows.
+	post := context.WithoutCancel(ctx)
 	// Auto-default-identity must run BEFORE the legacy migration
 	// retry — see comment in account_identity.go.
 	if !noDefaultIdentityImportWhatsApp && summary.SourceID != 0 {
-		confirmDefaultIdentity(cmd.OutOrStdout(), s, summary.SourceID, importPhone, importPhone, "phone-e164", state.logger)
+		identityops.ConfirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, importPhone, importPhone, "phone-e164", state.logger)
 	}
 
 	if summary.SourceID != 0 {
-		if err := runPostSourceCreateMigrationsForInvocation(s, state); err != nil {
+		if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
 			return fmt.Errorf("post-source-create migrations: %w", err)
 		}
 	}
@@ -160,7 +212,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	// Import contacts if provided.
 	if importContacts != "" {
 		fmt.Printf("\nImporting contacts from %s...\n", importContacts)
-		matched, total, err := whatsapp.ImportContacts(s, importContacts)
+		matched, total, err := whatsapp.ImportContacts(ctx, s, importContacts)
 		if err != nil {
 			return fmt.Errorf("contact import: %w", err)
 		}
@@ -172,8 +224,8 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	fmt.Println("Import complete!")
 	fmt.Printf("  Duration:       %s\n", summary.Duration.Round(time.Second))
 	fmt.Printf("  Chats:          %d\n", summary.ChatsProcessed)
-	fmt.Printf("  Messages:       %d processed, %d added, %d skipped\n",
-		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesSkipped)
+	fmt.Printf("  Messages:       %d processed, %d added, %d updated, %d skipped\n",
+		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
 	fmt.Printf("  Participants:   %d\n", summary.Participants)
 	fmt.Printf("  Reactions:      %d\n", summary.ReactionsAdded)
 	fmt.Printf("  Attachments:    %d found", summary.AttachmentsFound)
@@ -190,7 +242,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 		fmt.Printf("  Rate:           %.0f messages/sec\n", rate)
 	}
 
-	return rebuildCacheAfterWrite(dbPath, state)
+	return rebuildCacheAfterWrite(ctx, dbPath, state)
 }
 
 // parseWhatsAppDateWindow parses --after/--before like import-imessage does:
@@ -301,16 +353,6 @@ var importCmd = &cobra.Command{
 
 func init() {
 	// import-whatsapp (canonical)
-	importWhatsappCmd.Flags().StringVar(&importPhone, "phone", "", "your phone number in E.164 format (required)")
-	importWhatsappCmd.Flags().StringVar(&importMediaDir, "media-dir", "", "path to decrypted Media folder (optional)")
-	importWhatsappCmd.Flags().StringVar(&importContacts, "contacts", "", "path to contacts .vcf file for name resolution (optional)")
-	importWhatsappCmd.Flags().IntVar(&importLimit, "limit", 0, "limit number of messages (for testing)")
-	importWhatsappCmd.Flags().StringVar(&importDisplayName, "display-name", "", "display name for the phone owner")
-	importWhatsappCmd.Flags().BoolVar(&importFull, "full", false, "Apple only: compare every message, including chats unchanged since the last import")
-	importWhatsappCmd.Flags().StringVar(&importWhatsAppAfter, "after", "", "only Apple messages on or after this date (YYYY-MM-DD)")
-	importWhatsappCmd.Flags().StringVar(&importWhatsAppBefore, "before", "", "only Apple messages before this date (YYYY-MM-DD)")
-	importWhatsappCmd.Flags().BoolVar(&noDefaultIdentityImportWhatsApp, "no-default-identity", false, noDefaultIdentityHelp)
-	_ = importWhatsappCmd.MarkFlagRequired("phone")
 	rootCmd.AddCommand(importWhatsappCmd)
 
 	// Deprecated "import --type whatsapp" alias

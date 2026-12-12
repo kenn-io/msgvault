@@ -18,6 +18,10 @@ import (
 type Mutation struct {
 	PersonID int64
 	Desired  bool
+	// ExpectedAddressBookID, when nonzero, refuses an unpublication with
+	// ErrCardDAVPublicationChanged unless the publication and the book it
+	// would delete from are both that book.
+	ExpectedAddressBookID int64
 }
 
 func (s *Service) PublishPerson(ctx context.Context, personID int64) error {
@@ -25,7 +29,13 @@ func (s *Service) PublishPerson(ctx context.Context, personID int64) error {
 }
 
 func (s *Service) UnpublishPerson(ctx context.Context, personID int64) error {
-	return s.mutate(ctx, Mutation{PersonID: personID, Desired: false})
+	return s.UnpublishPersonFromBook(ctx, personID, 0)
+}
+
+// UnpublishPersonFromBook unpublishes only from expectedBookID when it is
+// nonzero; zero keeps UnpublishPerson's behavior.
+func (s *Service) UnpublishPersonFromBook(ctx context.Context, personID, expectedBookID int64) error {
+	return s.mutate(ctx, Mutation{PersonID: personID, Desired: false, ExpectedAddressBookID: expectedBookID})
 }
 
 // ReconcilePublications runs in person-ID order. A person's failure does not
@@ -142,6 +152,12 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	if err := s.checkRetry(operationCtx); err != nil {
 		return err
 	}
+	if expected := mutation.ExpectedAddressBookID; expected != 0 && (publicationErr != nil || existing.AddressBookID != expected) {
+		if publicationErr != nil && !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound) {
+			return publicationErr
+		}
+		return store.ErrCardDAVPublicationChanged
+	}
 	if publicationErr == nil && existing.PendingOperation != "" {
 		if conflict, conflictErr := s.store.GetUnresolvedCardDAVConflictForMappingContext(
 			operationCtx, existing.AddressBookID, existing.Href,
@@ -152,11 +168,11 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 		}
 		if existing.Desired != mutation.Desired {
 			if !mutation.Desired && existing.PendingOperation == store.CardDAVMutationCreate {
-				return s.cancelPendingCreateUnlocked(operationCtx, existing)
+				return s.cancelPendingCreateUnlocked(operationCtx, existing, mutation.ExpectedAddressBookID)
 			}
 			return store.ErrCardDAVPublicationPending
 		}
-		existing.RecoveryOnly = true
+		existing.RecoveryOnly, existing.ExpectedAddressBookID = true, mutation.ExpectedAddressBookID
 		return s.executeMutation(operationCtx, existing)
 	} else if publicationErr != nil && !errors.Is(publicationErr, store.ErrCardDAVPublicationNotFound) {
 		return publicationErr
@@ -214,7 +230,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	}
 	plan := store.CardDAVPublicationPlan{
 		PersonID: mutation.PersonID, Desired: mutation.Desired,
-		AddressBookID: book.ID, Href: href,
+		AddressBookID: book.ID, Href: href, ExpectedAddressBookID: mutation.ExpectedAddressBookID,
 	}
 
 	prepared, err := s.store.PrepareCardDAVPublicationContext(operationCtx, plan)
@@ -224,6 +240,7 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	if prepared.Noop {
 		return nil
 	}
+	prepared.ExpectedAddressBookID = mutation.ExpectedAddressBookID
 	return s.executeMutation(operationCtx, prepared)
 }
 
@@ -240,26 +257,43 @@ func (s *Service) renderPublicationCard(
 	ctx context.Context, person store.Person, book store.CardDAVAddressBook,
 	resource *store.CardDAVResource,
 ) ([]byte, string, error) {
-	snapshot, err := s.store.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	envelope, hash, err := s.renderPublicationEnvelope(ctx, person, book, resource)
 	if err != nil {
 		return nil, "", err
+	}
+	return envelope.StoredBody, hash, nil
+}
+
+// renderPublicationEnvelope returns the local card with its ownership
+// metadata and the person fingerprint it was rendered from.
+func (s *Service) renderPublicationEnvelope(
+	ctx context.Context, person store.Person, book store.CardDAVAddressBook,
+	resource *store.CardDAVResource,
+) (vcard.ResourceEnvelope, string, error) {
+	snapshot, err := s.store.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	if err != nil {
+		return vcard.ResourceEnvelope{}, "", err
 	}
 	source := &store.CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Book: book, Resource: resource}
 	if resource != nil {
 		source.Envelope, err = s.store.GetVCardResourceEnvelopeContext(ctx, fmt.Sprintf("carddav:%d", book.ID), resource.Href)
 		if err != nil {
-			return nil, "", err
+			return vcard.ResourceEnvelope{}, "", err
+		}
+		source.Publication, err = s.store.GetCardDAVPublicationContext(ctx, person.ID)
+		if err != nil && !errors.Is(err, store.ErrCardDAVPublicationNotFound) {
+			return vcard.ResourceEnvelope{}, "", err
+		}
+		source.HasImportedNameHistory, err = s.store.HasCardDAVImportedNameHistoryContext(ctx, book.ID, person.ID, resource.Href)
+		if err != nil {
+			return vcard.ResourceEnvelope{}, "", err
 		}
 	}
-	return s.renderPublicationSource(source)
-}
-
-func (s *Service) renderPublicationSource(source *store.CardDAVPublicationReviewSource) ([]byte, string, error) {
 	envelope, err := s.preparePublicationEnvelope(source)
 	if err != nil {
-		return nil, "", err
+		return vcard.ResourceEnvelope{}, "", err
 	}
-	return envelope.StoredBody, source.Snapshot.Fingerprint, nil
+	return envelope, snapshot.Fingerprint, nil
 }
 
 func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationReviewSource) (vcard.ResourceEnvelope, error) {
@@ -275,17 +309,19 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		if envelope.RenderMetadata.StoredVersion == vcard.Version30 || envelope.RenderMetadata.StoredVersion == vcard.Version40 {
 			version = envelope.RenderMetadata.StoredVersion
 		}
+		envelope, err = adoptLegacyPublicationFullName(source, envelope)
+		if err != nil {
+			return vcard.ResourceEnvelope{}, err
+		}
 	} else {
 		href, err := s.publicationHref(book.CanonicalURL, person.VCardUID)
 		if err != nil {
 			return vcard.ResourceEnvelope{}, err
 		}
-		fullName := person.VCardUID
-		if person.DisplayName != nil && strings.TrimSpace(*person.DisplayName) != "" {
-			fullName = strings.TrimSpace(*person.DisplayName)
-		}
+		// The projector must own FN so scalar renames update it and a typed
+		// formatted name can replace it. Rendering supplies a nameless fallback.
 		raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + vcard.EscapeText(person.VCardUID) +
-			"\r\nFN:" + vcard.EscapeText(fullName) + "\r\nEND:VCARD\r\n")
+			"\r\nEND:VCARD\r\n")
 		envelope, err = vcard.ParseResourceEnvelope(raw)
 		if err != nil {
 			return vcard.ResourceEnvelope{}, err
@@ -371,9 +407,9 @@ func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPub
 		if pending.ConflictOwned {
 			refreshed, err = s.store.RefreshCardDAVConflictLocalIntentContext(ctx, *pending)
 		} else if resolutionConflictID != 0 && pending.PersonID == 0 {
-			refreshed, err = s.store.RefreshCardDAVConflictMutationFenceContext(ctx, resolutionConflictID)
+			refreshed, err = s.store.RefreshCardDAVConflictMutationFenceContext(ctx, resolutionConflictID, pending.ExpectedConflictReviewRevision)
 		} else {
-			refreshed, err = s.store.RefreshCardDAVPublicationFenceContext(ctx, pending.PersonID)
+			refreshed, err = s.store.RefreshCardDAVPublicationFenceContext(ctx, pending.PersonID, pending.ExpectedAddressBookID)
 		}
 		if err != nil {
 			return err

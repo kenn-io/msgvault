@@ -64,6 +64,26 @@ func DefaultPolicyV1() Policy {
 	}
 }
 
+// ScoreMaxima returns the limits of a known frozen resolver policy.
+func ScoreMaxima(version string) *ScoreBreakdown {
+	if version != ResolverVersionV1 {
+		return nil
+	}
+	policy := DefaultPolicyV1()
+	maxima := ScoreBreakdown{Confidence: 100, Freshness: 100, Corroboration: policy.MaxCorroborationBonus}
+	for _, weight := range policy.SourceClassWeights {
+		maxima.SourceClass = max(maxima.SourceClass, weight)
+	}
+	for _, weight := range policy.DirectnessWeights {
+		maxima.Directness = max(maxima.Directness, weight)
+	}
+	for _, weight := range policy.AuthorityWeights {
+		maxima.Authority = max(maxima.Authority, weight)
+	}
+	maxima.Total = maxima.SourceClass + maxima.Directness + maxima.Authority + maxima.Confidence + maxima.Freshness + maxima.Corroboration
+	return &maxima
+}
+
 func NewResolver(policy Policy) (Resolver, error) {
 	if err := validateResolverPolicy(policy); err != nil {
 		return Resolver{}, err
@@ -234,7 +254,7 @@ func (r Resolver) prepareCandidate(
 
 	for _, evidence := range claim.Evidence {
 		status := statuses[effectiveEvidenceTupleKey(evidence)]
-		if !status.supported {
+		if !status.supported || evidence.PolicyExcluded {
 			continue
 		}
 		if evidence.PersonID != input.PersonID || evidence.Input.PersonID != input.PersonID ||
@@ -1077,7 +1097,7 @@ func resolverInputFingerprint(
 				Key: resolverEvidenceKey(evidence), Input: evidenceKeyView(evidence.Input),
 				Status: resolverFingerprintStatus{
 					PersonID: status.personID, EvidenceKey: status.key, SourceVersion: status.sourceVersion,
-					Supported: status.supported, EventID: status.eventID, Reason: status.reason,
+					Supported: status.supported && !evidence.PolicyExcluded, EventID: status.eventID, Reason: status.reason,
 				},
 			})
 		}

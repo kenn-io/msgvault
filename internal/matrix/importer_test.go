@@ -6,10 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"maunium.net/go/mautrix"
@@ -48,14 +52,14 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org"})
 	require.NoError(err)
 	assert.Equal(int64(6), sum.MessagesAdded)
-	assert.Equal(int64(1), sum.Undecryptable)
+	assert.Equal(int64(1), sum.PendingEncrypted)
 	assert.Equal(int64(1), sum.EventsSkipped)
 	count, err := st.CountMessagesForSource(source.ID)
 	require.NoError(err)
 	assert.Equal(int64(5), count)
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$one", "$delete-me", "$encrypted", "$reply", "$image", "$orphan-reply"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messageIDs["$one"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$one"])
 	require.NoError(err)
 	assert.Equal("updated", body)
 	originalRaw, err := st.GetMessageRaw(messageIDs["$one"])
@@ -65,7 +69,7 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	require.NoError(original.Content.ParseRaw(original.Type))
 	assert.Equal(id.EventID("$one"), original.ID)
 	assert.Equal("original", original.Content.AsMessage().Body)
-	body, err = st.GetMessageBodyText(messageIDs["$encrypted"])
+	body, err = st.GetMessageBodyText(t.Context(), messageIDs["$encrypted"])
 	require.NoError(err)
 	assert.Equal(encryptedPlaceholder, body)
 	rawRows, err := st.ScanArchivedRawMessages(source.ID, rawFormat, 0, 10)
@@ -80,19 +84,19 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	}
 	assert.Equal(id.RoomID("!room:example.org"), encrypted.RoomID)
 	var replyToMessageID int64
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), messageIDs["$reply"]).Scan(&replyToMessageID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), messageIDs["$reply"]).Scan(&replyToMessageID))
 	assert.Equal(messageIDs["$one"], replyToMessageID)
 	var orphanReplyTargetValid bool
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT reply_to_message_id IS NOT NULL FROM messages WHERE id = ?`), messageIDs["$orphan-reply"]).Scan(&orphanReplyTargetValid))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id IS NOT NULL FROM messages WHERE id = ?`), messageIDs["$orphan-reply"]).Scan(&orphanReplyTargetValid))
 	assert.False(orphanReplyTargetValid)
 	var deletedAtValid bool
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?`), messageIDs["$delete-me"]).Scan(&deletedAtValid))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?`), messageIDs["$delete-me"]).Scan(&deletedAtValid))
 	assert.True(deletedAtValid)
 	var reactions int
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), messageIDs["$one"]).Scan(&reactions))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), messageIDs["$one"]).Scan(&reactions))
 	assert.Equal(1, reactions)
 	var sourceReactionID string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT rse.source_reaction_id
 		FROM reaction_source_events rse
 		JOIN reactions r ON r.id = rse.reaction_id
@@ -100,7 +104,7 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	assert.Equal("$reaction", sourceReactionID)
 	assert.Equal(int64(1), sum.RelationsUnresolved)
 	var conversationType string
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT conversation_type FROM conversations WHERE source_id = ?`), source.ID).Scan(&conversationType))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_type FROM conversations WHERE source_id = ?`), source.ID).Scan(&conversationType))
 	assert.Equal("direct_chat", conversationType)
 	run, err := st.GetLastSuccessfulSync(source.ID)
 	require.NoError(err)
@@ -115,7 +119,7 @@ func TestImporterBackfillsJoinedRoomAndPersistsCheckpoint(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(int64(0), fullSummary.MessagesAdded)
 	assert.Equal(int64(1), fullSummary.RelationsUnresolved, "the orphan reply still has no target")
-	body, err = st.GetMessageBodyText(messageIDs["$one"])
+	body, err = st.GetMessageBodyText(t.Context(), messageIDs["$one"])
 	require.NoError(err)
 	assert.Equal("updated", body)
 }
@@ -202,7 +206,7 @@ func TestRoomTitleUsesLatestTimelineRename(t *testing.T) {
 	assert.Empty(empty)
 }
 
-func TestImporterReclassifiesInactiveRoomFromDirectAccountData(t *testing.T) {
+func TestImporterReclassifiesDirectRoomAcrossFullAndIncrementalSync(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	var syncCalls int
@@ -216,7 +220,7 @@ func TestImporterReclassifiesInactiveRoomFromDirectAccountData(t *testing.T) {
 		_, _ = w.Write([]byte(`{"next_batch":"next-2","rooms":{"join":{}}}`))
 	})
 	mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) {
-		if syncCalls == 1 {
+		if syncCalls == 1 || syncCalls == 3 {
 			_, _ = w.Write([]byte(`{}`))
 			return
 		}
@@ -239,8 +243,12 @@ func TestImporterReclassifiesInactiveRoomFromDirectAccountData(t *testing.T) {
 	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org"})
 	require.NoError(err)
 	var conversationType string
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT conversation_type FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&conversationType))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_type FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&conversationType))
 	assert.Equal("direct_chat", conversationType)
+	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org", Full: true})
+	require.NoError(err)
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_type FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&conversationType))
+	assert.Equal("group_chat", conversationType)
 }
 
 func TestImporterExplicitEmptyRoomNameClearsArchivedTitle(t *testing.T) {
@@ -275,7 +283,7 @@ func TestImporterExplicitEmptyRoomNameClearsArchivedTitle(t *testing.T) {
 	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org"})
 	require.NoError(err)
 	var title string
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&title))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&title))
 	assert.Empty(title)
 }
 
@@ -292,12 +300,12 @@ func TestLatestEditWinsOriginalAtEqualTimestamp(t *testing.T) {
 	imp := NewImporter(st, &Runtime{Client: client})
 	sum := &ImportSummary{}
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$z-original","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$z-original","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$a-edit","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$z-original"}}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$a-edit","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$z-original"}}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$z-original"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messageIDs["$z-original"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$z-original"])
 	require.NoError(err)
 	assert.Equal("edited", body)
 }
@@ -314,7 +322,7 @@ func TestImporterSkipsFirstSeenStrippedMessage(t *testing.T) {
 	require.NoError(err)
 	imp := NewImporter(st, &Runtime{Client: client})
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$already-redacted","sender":"@member:example.org","origin_server_ts":1000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@member:example.org","content":{}}}}`), &ImportSummary{}))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$already-redacted","sender":"@member:example.org","origin_server_ts":1000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@member:example.org","content":{}}}}`), attachmentpolicy.Conversation{}, ImportOptions{}, &ImportSummary{}))
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$already-redacted"})
 	require.NoError(err)
 	assert.Zero(messageIDs["$already-redacted"])
@@ -338,33 +346,33 @@ func TestImporterKeepsNewestEditAndRecomputesAfterRedaction(t *testing.T) {
 	older := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$older","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* old","m.new_content":{"msgtype":"m.text","body":"old"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}`)
 	redaction := matrixTestEvent(t, `{"type":"m.room.redaction","event_id":"$redact","sender":"@member:example.org","origin_server_ts":4000,"redacts":"$newer","content":{}}`)
 	for _, evt := range []*event.Event{original, newer, older} {
-		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, evt, sum))
+		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, evt, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	}
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$original"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messageIDs["$original"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$original"])
 	require.NoError(err)
 	assert.Equal("newer version", body, "an older edit from a later sync must not win")
 	var sizeEstimate int64
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT size_estimate FROM messages WHERE id = ?`), messageIDs["$original"]).Scan(&sizeEstimate))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT size_estimate FROM messages WHERE id = ?`), messageIDs["$original"]).Scan(&sizeEstimate))
 	assert.Equal(int64(len("newer version")), sizeEstimate)
-	labelID, err := st.EnsureLabel(source.ID, "local-review", "Local review", "user")
+	labelID, err := st.EnsureLabel(t.Context(), source.ID, "local-review", "Local review", "user")
 	require.NoError(err)
-	require.NoError(st.AddMessageLabels(messageIDs["$original"], []int64{labelID}))
-	_, err = st.DB().Exec(st.Rebind(`UPDATE messages SET embed_gen = 7 WHERE id = ?`), messageIDs["$original"])
+	require.NoError(st.AddMessageLabels(t.Context(), messageIDs["$original"], []int64{labelID}))
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET embed_gen = 7 WHERE id = ?`), messageIDs["$original"])
 	require.NoError(err)
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, original, sum))
+	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, original, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	var embedGen int64
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT embed_gen FROM messages WHERE id = ?`), messageIDs["$original"]).Scan(&embedGen))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT embed_gen FROM messages WHERE id = ?`), messageIDs["$original"]).Scan(&embedGen))
 	assert.Equal(int64(7), embedGen, "unchanged full replay must preserve the selected edit's embedding generation")
 	labelIDs, err := st.MessageLabelIDsContext(t.Context(), messageIDs["$original"])
 	require.NoError(err)
 	assert.Equal([]int64{labelID}, labelIDs, "provider replay must preserve locally assigned labels")
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, redaction, sum))
-	body, err = st.GetMessageBodyText(messageIDs["$original"])
+	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, redaction, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
+	body, err = st.GetMessageBodyText(t.Context(), messageIDs["$original"])
 	require.NoError(err)
 	assert.Equal("old", body, "redacting the winning edit selects the latest survivor")
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT size_estimate FROM messages WHERE id = ?`), messageIDs["$original"]).Scan(&sizeEstimate))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT size_estimate FROM messages WHERE id = ?`), messageIDs["$original"]).Scan(&sizeEstimate))
 	assert.Equal(int64(len("old")), sizeEstimate)
 }
 
@@ -386,26 +394,26 @@ func TestImporterRejectsCrossRoomRelations(t *testing.T) {
 	edit := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$room-a-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$room-a-message"}}}`)
 	reaction := matrixTestEvent(t, `{"type":"m.reaction","event_id":"$room-a-reaction","sender":"@member:example.org","origin_server_ts":3000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$room-a-message","key":"ok"}}}`)
 	for _, evt := range []*event.Event{original, edit, reaction} {
-		require.NoError(imp.persistEvent(t.Context(), source.ID, roomA, evt, sum))
+		require.NoError(imp.persistEvent(t.Context(), source.ID, roomA, evt, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	}
 	crossRoomReaction := matrixTestEvent(t, `{"type":"m.reaction","event_id":"$room-b-reaction","sender":"@member:example.org","origin_server_ts":4000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$room-a-message","key":"no"}}}`)
-	require.NoError(imp.persistEvent(t.Context(), source.ID, roomB, crossRoomReaction, sum))
+	require.NoError(imp.persistEvent(t.Context(), source.ID, roomB, crossRoomReaction, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	for i, target := range []string{"$room-a-message", "$room-a-edit", "$room-a-reaction"} {
 		redaction := matrixTestEvent(t, fmt.Sprintf(`{"type":"m.room.redaction","event_id":"$room-b-redaction-%d","sender":"@member:example.org","origin_server_ts":%d,"redacts":%q,"content":{}}`, i, 5000+i, target))
-		if err := imp.persistEvent(t.Context(), source.ID, roomB, redaction, sum); err != nil {
+		if err := imp.persistEvent(t.Context(), source.ID, roomB, redaction, attachmentpolicy.Conversation{}, ImportOptions{}, sum); err != nil {
 			require.ErrorIs(err, errRelationTargetMissing)
 		}
 	}
 	var reactions int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
 	assert.Equal(1, reactions)
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$room-a-message"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messageIDs["$room-a-message"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$room-a-message"])
 	require.NoError(err)
 	assert.Equal("edited", body)
 	var deleted bool
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?`),
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?`),
 		messageIDs["$room-a-message"]).Scan(&deleted))
 	assert.False(deleted)
 }
@@ -424,23 +432,23 @@ func TestImporterDoesNotRestoreRedactedRelationPayloads(t *testing.T) {
 	reaction := matrixTestEvent(t, `{"type":"m.reaction","event_id":"$reaction","sender":"@member:example.org","origin_server_ts":2000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$original","key":"ok"}}}`)
 	edit := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}`)
 	for _, evt := range []*event.Event{original, reaction, edit} {
-		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, evt, sum))
+		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, evt, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	}
 	for _, target := range []string{"$reaction", "$edit"} {
 		redaction := matrixTestEvent(t, `{"type":"m.room.redaction","event_id":"$redact","sender":"@member:example.org","origin_server_ts":4000,"redacts":"`+target+`","content":{}}`)
-		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, redaction, sum))
+		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, redaction, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	}
 	// The homeserver serves redacted events stripped, with the redaction attached.
 	for _, eventID := range []string{"$reaction", "$edit"} {
 		stripped := matrixTestEvent(t, `{"type":"m.room.message","event_id":"`+eventID+`","sender":"@member:example.org","origin_server_ts":2000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact","sender":"@member:example.org","content":{}}}}`)
-		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, stripped, sum))
+		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, stripped, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	}
 	var reactions int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
 	assert.Zero(reactions)
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$original"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messageIDs["$original"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$original"])
 	require.NoError(err)
 	assert.Equal("original", body)
 }
@@ -458,16 +466,16 @@ func TestImporterFullReplayPreservesRedactedMessageContent(t *testing.T) {
 	imp := NewImporter(st, &Runtime{Client: client})
 	sum := &ImportSummary{}
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$one","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"retained"}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$one","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"retained"}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$one","sender":"@member:example.org","origin_server_ts":1000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@member:example.org","content":{}}}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$one","sender":"@member:example.org","origin_server_ts":1000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@member:example.org","content":{}}}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$one"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messageIDs["$one"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$one"])
 	require.NoError(err)
 	assert.Equal("retained", body)
 	var deleted bool
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?`), messageIDs["$one"]).Scan(&deleted))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?`), messageIDs["$one"]).Scan(&deleted))
 	assert.True(deleted)
 }
 
@@ -484,13 +492,13 @@ func TestImporterAppliesTargetOfStrippedRedaction(t *testing.T) {
 	imp := NewImporter(st, &Runtime{Client: client})
 	sum := &ImportSummary{}
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$message","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"retained"}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$message","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"retained"}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.redaction","event_id":"$redaction","sender":"@member:example.org","origin_server_ts":2000,"content":{"redacts":"$message"},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact-redaction","sender":"@member:example.org","content":{}}}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.redaction","event_id":"$redaction","sender":"@member:example.org","origin_server_ts":2000,"content":{"redacts":"$message"},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact-redaction","sender":"@member:example.org","content":{}}}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$message"})
 	require.NoError(err)
 	var deleted bool
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?`), messageIDs["$message"]).Scan(&deleted))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE id = ?`), messageIDs["$message"]).Scan(&deleted))
 	assert.True(deleted)
 }
 
@@ -505,15 +513,15 @@ func TestImporterFullReplayRedactedEditDoesNotCreateMessage(t *testing.T) {
 	imp := NewImporter(st, &Runtime{Client: relationsClient(t, nil)})
 	sum := &ImportSummary{}
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$original-edit-target","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$original-edit-target","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$stripped-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original-edit-target"}}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$stripped-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original-edit-target"}}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$stripped-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@member:example.org","content":{}}}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$stripped-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redaction","sender":"@member:example.org","content":{}}}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$original-edit-target", "$stripped-edit"})
 	require.NoError(err)
 	assert.Zero(messageIDs["$stripped-edit"])
-	body, err := st.GetMessageBodyText(messageIDs["$original-edit-target"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$original-edit-target"])
 	require.NoError(err)
 	assert.Equal("original", body)
 }
@@ -563,13 +571,13 @@ func TestOnlyMutatingMessageRelationsAreDeferred(t *testing.T) {
 	assert.True(shouldDeferRelation(edit))
 }
 
-func TestDeferredReplyResolutionDoesNotOverwriteEditedBody(t *testing.T) {
+func TestPersistExistingReplyKeepsEditedBodyAndLinksTarget(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
 	require.NoError(err)
-	conversationID, err := st.EnsureConversation(source.ID, "!room:example.org", "Example room")
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "!room:example.org", "Example room")
 	require.NoError(err)
 	targetID, err := st.UpsertMessage(&store.Message{
 		ConversationID: conversationID, SourceID: source.ID,
@@ -591,20 +599,14 @@ func TestDeferredReplyResolutionDoesNotOverwriteEditedBody(t *testing.T) {
 			RelatesTo: &event.RelatesTo{InReplyTo: &event.InReplyTo{EventID: "$target"}},
 		}},
 	}
-	rawReply, err := json.Marshal(reply, json.Deterministic(true))
-	require.NoError(err)
-	var restoredReply event.Event
-	require.NoError(json.Unmarshal(rawReply, &restoredReply))
-	assert.Nil(restoredReply.Content.Parsed)
-
-	require.NoError(NewImporter(st, nil).replayDeferredRelation(
-		t.Context(), source.ID, conversationID, &restoredReply, &ImportSummary{},
+	require.NoError(NewImporter(st, nil).persistEvent(
+		t.Context(), source.ID, conversationID, reply, attachmentpolicy.Conversation{}, ImportOptions{}, &ImportSummary{},
 	))
-	body, err := st.GetMessageBodyText(replyID)
+	body, err := st.GetMessageBodyText(t.Context(), replyID)
 	require.NoError(err)
 	assert.Equal("newest edit", body)
 	var replyTo int64
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), replyID).Scan(&replyTo))
 	assert.Equal(targetID, replyTo)
 }
 
@@ -643,8 +645,8 @@ func TestImporterResumesFailedRoomBackfillCheckpoint(t *testing.T) {
 		}
 		if !failedOnce {
 			failedOnce = true
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"temporary test interruption"}`))
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN","error":"temporary test interruption"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$oldest","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"oldest"}}],"end":""}`))
@@ -671,7 +673,7 @@ func TestImporterResumesFailedRoomBackfillCheckpoint(t *testing.T) {
 	assert.Equal(int64(5), count)
 	messages, err := st.MessageExistsBatch(source.ID, []string{"$oldest"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messages["$oldest"])
+	body, err := st.GetMessageBodyText(t.Context(), messages["$oldest"])
 	require.NoError(err)
 	assert.Equal("edited", body, "an edit deferred before the interruption applies once its target arrives")
 }
@@ -712,7 +714,7 @@ func TestImporterAppliesBackfillEditsOldestFirst(t *testing.T) {
 	require.NoError(err)
 	messages, err := st.MessageExistsBatch(source.ID, []string{"$original"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messages["$original"])
+	body, err := st.GetMessageBodyText(t.Context(), messages["$original"])
 	require.NoError(err)
 	assert.Equal("latest", body)
 }
@@ -791,8 +793,8 @@ func TestImporterResumesInterruptedGapFromSavedPage(t *testing.T) {
 			return false
 		}
 		failed[page] = true
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"temporary test interruption"}`))
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN","error":"temporary test interruption"}`))
 		return true
 	}
 	mux := http.NewServeMux()
@@ -858,7 +860,7 @@ func TestImporterResumesInterruptedGapFromSavedPage(t *testing.T) {
 	require.NoError(err)
 	_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
 	require.Error(err)
-	checkpoint, err := st.GetLatestCheckpointedSyncByType(source.ID, SourceType)
+	checkpoint, err := st.GetLatestCheckpointedSyncByType(t.Context(), source.ID, SourceType)
 	require.NoError(err)
 	interrupted, err := loadSyncState(checkpoint.CursorBefore.String)
 	require.NoError(err)
@@ -902,24 +904,24 @@ func TestImporterEditMustKeepEventType(t *testing.T) {
 	imp := NewImporter(st, &Runtime{Client: relationsClient(t, nil)})
 	sum := &ImportSummary{}
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.sticker","event_id":"$sticker","sender":"@member:example.org","origin_server_ts":1000,"content":{"body":"party parrot","url":"mxc://example.org/parrot"}}`), sum))
+		matrixTestEvent(t, `{"type":"m.sticker","event_id":"$sticker","sender":"@member:example.org","origin_server_ts":1000,"content":{"body":"party parrot","url":"mxc://example.org/parrot"}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$text-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* replaced","m.new_content":{"msgtype":"m.text","body":"replaced"},"m.relates_to":{"rel_type":"m.replace","event_id":"$sticker"}}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$text-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* replaced","m.new_content":{"msgtype":"m.text","body":"replaced"},"m.relates_to":{"rel_type":"m.replace","event_id":"$sticker"}}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$sticker"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(messageIDs["$sticker"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$sticker"])
 	require.NoError(err)
 	assert.Equal("party parrot", body)
 	var edited bool
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT is_edited FROM messages WHERE id = ?`), messageIDs["$sticker"]).Scan(&edited))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT is_edited FROM messages WHERE id = ?`), messageIDs["$sticker"]).Scan(&edited))
 	assert.False(edited)
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$file","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.file","body":"report.pdf","url":"mxc://example.org/report"}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$file","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.file","body":"report.pdf","url":"mxc://example.org/report"}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$file-edit","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"* gone","m.new_content":{"msgtype":"m.text","body":"gone"},"m.relates_to":{"rel_type":"m.replace","event_id":"$file"}}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$file-edit","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"* gone","m.new_content":{"msgtype":"m.text","body":"gone"},"m.relates_to":{"rel_type":"m.replace","event_id":"$file"}}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	messageIDs, err = st.MessageExistsBatch(source.ID, []string{"$file"})
 	require.NoError(err)
-	body, err = st.GetMessageBodyText(messageIDs["$file"])
+	body, err = st.GetMessageBodyText(t.Context(), messageIDs["$file"])
 	require.NoError(err)
 	assert.Equal("gone", body, "Matrix lets an edit change a file into text")
 }
@@ -964,39 +966,30 @@ func TestImporterReplaysRedactionsAfterReactionsDespiteClockSkew(t *testing.T) {
 	require.NoError(err)
 	assert.Zero(sum.RelationsUnresolved)
 	var reactions int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
 	assert.Zero(reactions)
 }
 
-func TestImporterReappliesEditWhosePointerWasNotSaved(t *testing.T) {
+func TestImporterWritesEditTextAndPointerTogether(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+	f := newRecoveryFixture(t)
+	original := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$original","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}}`)
+	edit := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}`)
+	f.timeline = []*event.Event{original}
+	_, err := f.run(t, false, false)
 	require.NoError(err)
-	conversationID, err := st.EnsureConversationWithType(source.ID, "!room:example.org", "group_chat", "Example")
+	// Fail the edit's metadata write; its text must not stay behind without it.
+	resume := f.interrupt(t, "UPDATE OF metadata", "messages", "NEW", "NEW.source_message_id = '$original'")
+	f.timeline = []*event.Event{edit}
+	_, err = f.run(t, false, false)
+	require.ErrorContains(err, "interrupted recovery")
+	assert.Equal("original", f.body(t, "$original"))
+	resume()
+	f.timeline = []*event.Event{edit, {ID: "$redact", Type: event.EventRedaction, Redacts: "$edit", Content: event.Content{Raw: map[string]any{}}}}
+	_, err = f.run(t, false, true)
 	require.NoError(err)
-	imp := NewImporter(st, &Runtime{Client: relationsClient(t, nil)})
-	sum := &ImportSummary{}
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$original","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}}`), sum))
-	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$original"})
-	require.NoError(err)
-	messageID := messageIDs["$original"]
-	// An interruption after the text and flag but before the pointer.
-	require.NoError(imp.setBody(messageID, "edited"))
-	require.NoError(st.SetMessageEdited(messageID))
-
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}`), sum))
-	edit, err := imp.appliedEdit(messageID)
-	require.NoError(err)
-	assert.Equal(appliedEdit{EventID: "$edit", TS: 2000}, edit)
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.redaction","event_id":"$redact","sender":"@member:example.org","origin_server_ts":3000,"redacts":"$edit","content":{}}`), sum))
-	body, err := st.GetMessageBodyText(messageID)
-	require.NoError(err)
-	assert.Equal("original", body)
+	assert.Equal("original", f.body(t, "$original"), "redacting the edit restores the original text")
 }
 
 func TestImporterIgnoresInvalidReplacements(t *testing.T) {
@@ -1014,37 +1007,14 @@ func TestImporterIgnoresInvalidReplacements(t *testing.T) {
 		`{"type":"m.room.message","event_id":"$bare-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* bare","m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}`,
 		`{"type":"m.room.message","event_id":"$state-edit","state_key":"","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"* state","m.new_content":{"msgtype":"m.text","body":"state"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}`,
 	} {
-		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, matrixTestEvent(t, raw), sum))
+		require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, matrixTestEvent(t, raw), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	}
 	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$original", "$bare-edit"})
 	require.NoError(err)
 	assert.Zero(messageIDs["$bare-edit"], "a replacement without new content is not a message")
-	body, err := st.GetMessageBodyText(messageIDs["$original"])
+	body, err := st.GetMessageBodyText(t.Context(), messageIDs["$original"])
 	require.NoError(err)
 	assert.Equal("original", body)
-}
-
-func TestImporterReplayRecoversReplyLinkLostBeforeCheckpoint(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
-	require.NoError(err)
-	conversationID, err := st.EnsureConversationWithType(source.ID, "!room:example.org", "group_chat", "Example")
-	require.NoError(err)
-	imp := NewImporter(st, &Runtime{Client: relationsClient(t, nil)})
-	sum := &ImportSummary{}
-	reply := `{"type":"m.room.message","event_id":"$reply","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"reply","m.relates_to":{"m.in_reply_to":{"event_id":"$target"}}}}`
-	// The reply was saved, but the run stopped before its deferral was checkpointed.
-	require.ErrorIs(imp.persistEvent(t.Context(), source.ID, conversationID, matrixTestEvent(t, reply), sum), errRelationTargetMissing)
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$target","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"target"}}`), sum))
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, matrixTestEvent(t, reply), sum))
-	ids, err := st.MessageExistsBatch(source.ID, []string{"$reply", "$target"})
-	require.NoError(err)
-	var replyTo int64
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), ids["$reply"]).Scan(&replyTo))
-	assert.Equal(ids["$target"], replyTo)
 }
 
 func TestImporterSkipsMalformedEventAndKeepsGoing(t *testing.T) {
@@ -1059,9 +1029,9 @@ func TestImporterSkipsMalformedEventAndKeepsGoing(t *testing.T) {
 	sum := &ImportSummary{}
 	malformed := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$bad","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":42}}`)
 	assert.False(shouldDeferRelation(malformed))
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, malformed, sum))
+	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, malformed, attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID,
-		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$good","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"good"}}`), sum))
+		matrixTestEvent(t, `{"type":"m.room.message","event_id":"$good","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"good"}}`), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	assert.Equal(int64(1), sum.EventsSkipped)
 	ids, err := st.MessageExistsBatch(source.ID, []string{"$bad", "$good"})
 	require.NoError(err)
@@ -1099,13 +1069,752 @@ func TestImporterEditedReplyKeepsQuotedFallbackOut(t *testing.T) {
 	sum := &ImportSummary{}
 	reply := `{"type":"m.room.message","event_id":"$reply","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"answer","m.relates_to":{"m.in_reply_to":{"event_id":"$quoted"}}}}`
 	edit := `{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* fixed","m.new_content":{"msgtype":"m.text","body":"> <@other:example.org> their words\n\nfixed answer"},"m.relates_to":{"rel_type":"m.replace","event_id":"$reply"}}}`
-	if err := imp.persistEvent(t.Context(), source.ID, conversationID, matrixTestEvent(t, reply), sum); err != nil {
-		require.ErrorIs(err, errRelationTargetMissing)
-	}
-	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, matrixTestEvent(t, edit), sum))
+	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, matrixTestEvent(t, reply), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
+	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, matrixTestEvent(t, edit), attachmentpolicy.Conversation{}, ImportOptions{}, sum))
 	ids, err := st.MessageExistsBatch(source.ID, []string{"$reply"})
 	require.NoError(err)
-	body, err := st.GetMessageBodyText(ids["$reply"])
+	body, err := st.GetMessageBodyText(t.Context(), ids["$reply"])
 	require.NoError(err)
 	assert.Equal("fixed answer", body)
+}
+
+func TestImporterKeepsMergedRoomTypeAcrossSync(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newRecoveryFixture(t)
+	old, err := f.store.GetOrCreateSource(SourceType, "@old:example.org")
+	require.NoError(err)
+	dm, err := f.store.EnsureConversationWithType(old.ID, "!dm:example.org", "direct_chat", "Old DM")
+	require.NoError(err)
+	_, err = f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: old.ID, ConversationID: dm, SourceMessageID: "$dm", MessageType: SourceType}})
+	require.NoError(err)
+	_, err = f.store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: old.ID, IntoSourceID: f.sourceID})
+	require.NoError(err)
+
+	// The account's m.direct does not list the merged room's archive-internal ID.
+	_, err = f.run(t, false, false)
+	require.NoError(err)
+
+	var conversationType string
+	require.NoError(f.store.DB().QueryRowContext(t.Context(), f.store.Rebind(`SELECT conversation_type FROM conversations WHERE id = ?`), dm).Scan(&conversationType))
+	assert.Equal("direct_chat", conversationType)
+}
+
+func TestImporterSkipsMergedRoomPlaceholdersDuringRecovery(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := newRecoveryFixture(t)
+	old, err := f.store.GetOrCreateSource(SourceType, "@old:example.org")
+	require.NoError(err)
+	room, err := f.store.EnsureConversationWithType(old.ID, "!room:example.org", "group_chat", "Old room")
+	require.NoError(err)
+	_, err = f.store.PersistMatrixMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{SourceID: old.ID, ConversationID: room, SourceMessageID: "$old", MessageType: SourceType, Snippet: sql.NullString{String: encryptedPlaceholder, Valid: true}},
+		RawMIME: []byte(`{"type":"m.room.encrypted","event_id":"$old","content":{"algorithm":"m.megolm.v1.aes-sha2","session_id":"session","ciphertext":"opaque"}}`), RawFormat: rawFormat,
+	}, store.MatrixPersist{SessionID: "session"})
+	require.NoError(err)
+	_, err = f.store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: old.ID, IntoSourceID: f.sourceID})
+	require.NoError(err)
+
+	f.quiet = true
+	sum, err := f.run(t, true, false)
+	require.NoError(err)
+	assert.Zero(sum.PendingEncrypted, "merged rooms cannot be decrypted, so they are not pending")
+	assert.Zero(f.backup.roomFetches, "recovery never asks for a merged room's backup")
+}
+
+func TestImporterKeepsMergedMatrixHistoryOutOfProviderWork(t *testing.T) {
+	require, assert := require.New(t), assert.New(t)
+	st := testutil.NewTestStore(t)
+	history, err := st.GetOrCreateSource(SourceType, "@history:example.org")
+	require.NoError(err)
+	archive, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+	require.NoError(err)
+	room, err := st.EnsureConversationWithType(history.ID, "!room:example.org", "direct_chat", "History")
+	require.NoError(err)
+	persist := func(eventID, snippet, raw string) int64 {
+		t.Helper()
+		messageID, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
+			Message: &store.Message{
+				SourceID: history.ID, ConversationID: room, SourceMessageID: eventID,
+				MessageType: SourceType, Snippet: sql.NullString{String: snippet, Valid: true},
+			},
+			BodyText: sql.NullString{String: snippet, Valid: true}, RawMIME: []byte(raw), RawFormat: rawFormat,
+		})
+		require.NoError(err)
+		return messageID
+	}
+	persist("$encrypted", encryptedPlaceholder, `{"type":"m.room.encrypted","content":{"ciphertext":"opaque"}}`)
+	legacyID := persist("$legacy", "legacy file", `{"type":"m.room.message","content":{"msgtype":"m.file","body":"legacy","url":"mxc://example.org/legacy"}}`)
+	retryID := persist("$retry", "pending file", `{"type":"m.room.message","content":{"msgtype":"m.file","body":"pending","url":"mxc://example.org/pending"}}`)
+	storedID := persist("$stored", "stored file", `{"type":"m.room.message","content":{"msgtype":"m.file","body":"stored","url":"mxc://example.org/stored"}}`)
+	require.NoError(st.ReplaceMessageMatrixAttachments(t.Context(), retryID, []store.AttachmentRef{{
+		SourceAttachmentID: "matrix:mxc://example.org/pending", StoragePath: "mxc://example.org/pending", State: attachmentpolicy.StatePending,
+	}}))
+	hash := strings.Repeat("a", 64)
+	require.NoError(st.ReplaceMessageMatrixAttachments(t.Context(), storedID, []store.AttachmentRef{{
+		SourceAttachmentID: "matrix:mxc://example.org/stored", StoragePath: hash[:2] + "/" + hash,
+		ContentHash: hash, Size: 100, State: attachmentpolicy.StateStored,
+	}}))
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: history.ID, IntoSourceID: archive.ID})
+	require.NoError(err)
+
+	var mediaRequests []string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal("offline", r.URL.Query().Get("set_presence"))
+		_, _ = w.Write([]byte(`{"next_batch":"next-1","rooms":{"join":{}}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"@member:example.org":["!room:example.org"]}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/{mediaID}", func(w http.ResponseWriter, r *http.Request) {
+		mediaRequests = append(mediaRequests, r.PathValue("mediaID"))
+		_, _ = w.Write([]byte("media"))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client, err := mautrix.NewClient(server.URL, id.UserID(archive.Identifier), "token")
+	require.NoError(err)
+	sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{
+		UserID: archive.Identifier, AttachmentsDir: t.TempDir(),
+		MediaPolicy: attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeDirect}, SkipKeyBackup: true,
+	})
+	require.NoError(err)
+	assert.Zero(sum.PendingEncrypted)
+	assert.Empty(mediaRequests)
+	var conversationType string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_type FROM conversations WHERE id = ?`), room).Scan(&conversationType))
+	assert.Equal("direct_chat", conversationType)
+	var retryState string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT attachment_state FROM attachments WHERE message_id = ?`), retryID).Scan(&retryState))
+	assert.Equal(string(attachmentpolicy.StatePending), retryState)
+	var legacyAttachments int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM attachments WHERE message_id = ?`), legacyID).Scan(&legacyAttachments))
+	assert.Zero(legacyAttachments)
+	candidates, err := st.ListAttachmentPolicyCandidates(t.Context())
+	require.NoError(err)
+	assert.Empty(candidates)
+}
+
+func TestImporterArchivesStickerAttachment(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/sticker", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("sticker bytes"))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client, err := mautrix.NewClient(server.URL, "@archive:example.org", "token")
+	require.NoError(err)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "!room:example.org", "group_chat", "Stickers")
+	require.NoError(err)
+	imp := NewImporter(st, &Runtime{Client: client})
+	opts := ImportOptions{AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll}}
+	conversation := attachmentpolicy.Conversation{Type: "group_chat", ParticipantCount: 2}
+	evt := matrixTestEvent(t, `{"type":"m.sticker","event_id":"$sticker","sender":"@member:example.org","origin_server_ts":1000,"content":{"body":"wave","url":"mxc://example.org/sticker","info":{"mimetype":"image/png","size":13}}}`)
+
+	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, evt, conversation, opts, &ImportSummary{}))
+	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$sticker"})
+	require.NoError(err)
+	attachments, err := st.MessageMatrixAttachments(t.Context(), messageIDs["$sticker"])
+	require.NoError(err)
+	require.Contains(attachments, "matrix:mxc://example.org/sticker")
+	assert.Equal(attachmentpolicy.StateStored, attachments["matrix:mxc://example.org/sticker"].State)
+	assert.Equal(store.AttachmentRoleSticker, attachments["matrix:mxc://example.org/sticker"].Role)
+	page, err := st.ListVisualCandidates(t.Context(), store.VisualCandidateFilter{MessageIDs: []int64{messageIDs["$sticker"]}})
+	require.NoError(err)
+	assert.Empty(page.Candidates)
+	assert.Equal(int64(1), page.Counts.IneligibleOccurrences)
+}
+
+func TestImporterMediaEditReplacesAttachmentAndStoresEmptyFiles(t *testing.T) {
+	req := require.New(t)
+	check := assert.New(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/original", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("original bytes"))
+	})
+	mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/replacement", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("GET /_matrix/client/v1/rooms/{room}/relations/{event}/m.replace", func(w http.ResponseWriter, _ *http.Request) {
+		writeMatrixJSON(t, w, map[string]any{"chunk": []*event.Event{}})
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client, err := mautrix.NewClient(server.URL, "@archive:example.org", "token")
+	req.NoError(err)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+	req.NoError(err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "!room:example.org", "group_chat", "Media")
+	req.NoError(err)
+	imp := NewImporter(st, &Runtime{Client: client})
+	opts := ImportOptions{AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll}}
+	conversation := attachmentpolicy.Conversation{Type: "group_chat", ParticipantCount: 2}
+	sum := &ImportSummary{}
+	original := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$media","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.file","body":"original.txt","filename":"original.txt","url":"mxc://example.org/original","info":{"mimetype":"text/plain","size":14}}}`)
+	edit := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$media-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.file","body":"* replacement.txt","m.new_content":{"msgtype":"m.file","body":"replacement.txt","filename":"replacement.txt","url":"mxc://example.org/replacement","info":{"mimetype":"text/plain","size":0}},"m.relates_to":{"rel_type":"m.replace","event_id":"$media"}}}`)
+	req.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, original, conversation, opts, sum))
+	req.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, edit, conversation, opts, sum))
+	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$media"})
+	req.NoError(err)
+	attachments, err := st.MessageMatrixAttachments(t.Context(), messageIDs["$media"])
+	req.NoError(err)
+	req.Len(attachments, 1)
+	replacement := attachments["matrix:mxc://example.org/replacement"]
+	check.Equal("replacement.txt", replacement.Filename)
+	check.Equal(attachmentpolicy.StateStored, replacement.State)
+	check.NotEmpty(replacement.StoragePath, "a present zero-byte response retains a blob and occurrence")
+	stored, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, replacement.StoragePath))
+	req.NoError(err)
+	check.Empty(stored)
+	redaction := matrixTestEvent(t, `{"type":"m.room.redaction","event_id":"$redact-media-edit","sender":"@member:example.org","origin_server_ts":3000,"redacts":"$media-edit","content":{}}`)
+	req.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, redaction, conversation, opts, sum))
+	attachments, err = st.MessageMatrixAttachments(t.Context(), messageIDs["$media"])
+	req.NoError(err)
+	restored := attachments["matrix:mxc://example.org/original"]
+	check.Equal(attachmentpolicy.StatePending, restored.State)
+	check.Equal(restored.SourceAttachmentID, restored.StoragePath)
+	check.Equal(int64(2), sum.AttachmentsDownloaded, "restoring the original adds no download to this run")
+	req.NoError(imp.retryArchivedMedia(t.Context(), source.ID, opts, sum))
+	attachments, err = st.MessageMatrixAttachments(t.Context(), messageIDs["$media"])
+	req.NoError(err)
+	check.Equal(attachmentpolicy.StatePending, attachments["matrix:mxc://example.org/original"].State)
+	renamed := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$media-renamed","sender":"@member:example.org","origin_server_ts":3500,"content":{"msgtype":"m.file","body":"* renamed.bin","m.new_content":{"msgtype":"m.file","body":"renamed.bin","filename":"renamed.bin","url":"mxc://example.org/original","info":{"mimetype":"application/octet-stream","size":999}} ,"m.relates_to":{"rel_type":"m.replace","event_id":"$media"}}}`)
+	req.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, renamed, conversation,
+		ImportOptions{NoMedia: true}, sum))
+	attachments, err = st.MessageMatrixAttachments(t.Context(), messageIDs["$media"])
+	req.NoError(err)
+	restored = attachments["matrix:mxc://example.org/original"]
+	check.Equal("renamed.bin", restored.Filename, "pending media retains the selected filename")
+	check.Equal("application/octet-stream", restored.MimeType, "pending media retains the selected MIME type")
+	check.Equal(999, restored.Size)
+
+	later := &ImportSummary{}
+	req.NoError(NewImporter(st, imp.runtime).retryArchivedMedia(t.Context(), source.ID, opts, later))
+	check.Equal(int64(1), later.AttachmentsDownloaded)
+	t.Run("sticker edit chain", func(t *testing.T) {
+		req, check := require.New(t), assert.New(t)
+		for name, data := range map[string]string{"older": "older", "newer": "newer"} {
+			mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/"+name, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(data)) })
+		}
+		convID, err := st.EnsureConversationWithType(source.ID, "!stickers:example.org", "group_chat", "Stickers")
+		req.NoError(err)
+		original := matrixTestEvent(t, `{"type":"m.sticker","event_id":"$sticker","sender":"@member:example.org","content":{"body":"original","url":"mxc://example.org/original"}}`)
+		older := matrixTestEvent(t, `{"type":"m.sticker","event_id":"$older","sender":"@member:example.org","origin_server_ts":20,"content":{"body":"* older","m.new_content":{"body":"older","url":"mxc://example.org/older"},"m.relates_to":{"rel_type":"m.replace","event_id":"$sticker"}}}`)
+		newer := matrixTestEvent(t, `{"type":"m.sticker","event_id":"$newer","sender":"@member:example.org","origin_server_ts":30,"content":{"body":"* newer","m.new_content":{"body":"newer","url":"mxc://example.org/newer"},"m.relates_to":{"rel_type":"m.replace","event_id":"$sticker"}}}`)
+		imp := NewImporter(st, &Runtime{Client: client})
+		opts := ImportOptions{Rooms: []string{"!stickers:example.org"}, NoMedia: true, AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll}}
+		conversation := attachmentpolicy.Conversation{Type: "group_chat", ParticipantCount: 2}
+		for _, evt := range []*event.Event{original, older, newer} {
+			req.NoError(imp.persistEvent(t.Context(), source.ID, convID, evt, conversation, opts, &ImportSummary{}))
+		}
+		ids, err := st.MessageExistsBatch(source.ID, []string{"$sticker"})
+		req.NoError(err)
+		body, err := st.GetMessageBodyText(t.Context(), ids["$sticker"])
+		req.NoError(err)
+		check.Equal("newer", body)
+		refs, err := st.MessageMatrixAttachments(t.Context(), ids["$sticker"])
+		req.NoError(err)
+		check.Equal(attachmentpolicy.StatePending, refs["matrix:mxc://example.org/newer"].State)
+		opts.NoMedia = false
+		sum := &ImportSummary{}
+		req.NoError(imp.retryArchivedMedia(t.Context(), source.ID, opts, sum))
+		check.Equal(int64(1), sum.AttachmentsDownloaded)
+		refs, err = st.MessageMatrixAttachments(t.Context(), ids["$sticker"])
+		req.NoError(err)
+		stored, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, refs["matrix:mxc://example.org/newer"].StoragePath))
+		req.NoError(err)
+		check.Equal("newer", string(stored))
+		mux.HandleFunc("GET /_matrix/client/v1/rooms/!stickers:example.org/relations/$sticker/m.replace", func(w http.ResponseWriter, _ *http.Request) {
+			writeMatrixJSON(t, w, map[string]any{"chunk": []*event.Event{older}})
+		})
+		redaction := matrixTestEvent(t, `{"type":"m.room.redaction","event_id":"$redact","redacts":"$newer","content":{}}`)
+		redaction.RoomID = "!stickers:example.org"
+		req.NoError(imp.persistEvent(t.Context(), source.ID, convID, redaction, conversation, opts, &ImportSummary{}))
+		body, err = st.GetMessageBodyText(t.Context(), ids["$sticker"])
+		req.NoError(err)
+		check.Equal("older", body)
+		refs, err = st.MessageMatrixAttachments(t.Context(), ids["$sticker"])
+		req.NoError(err)
+		check.Equal(attachmentpolicy.StateStored, refs["matrix:mxc://example.org/older"].State)
+		stored, err = os.ReadFile(filepath.Join(opts.AttachmentsDir, refs["matrix:mxc://example.org/older"].StoragePath))
+		req.NoError(err)
+		check.Equal("older", string(stored))
+	})
+}
+
+func TestImporterMediaReplayUsesObservedOversize(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	var downloads int
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/large", func(w http.ResponseWriter, _ *http.Request) {
+		downloads++
+		assert.NoError(http.NewResponseController(w).Flush())
+		_, _ = w.Write([]byte("larger than the cap"))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	client, err := mautrix.NewClient(server.URL, "@archive:example.org", "token")
+	require.NoError(err)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "!room:example.org", "group_chat", "Media")
+	require.NoError(err)
+	imp := NewImporter(st, &Runtime{Client: client})
+	opts := ImportOptions{AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{Scope: attachmentpolicy.ScopeAll, MaxBytes: 4}}
+	conversation := attachmentpolicy.Conversation{Type: "group_chat", ParticipantCount: 2}
+	evt := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$large","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.file","body":"large.bin","url":"mxc://example.org/large","info":{"mimetype":"application/octet-stream","size":0}}}`)
+
+	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, evt, conversation, opts, &ImportSummary{}))
+	messageIDs, err := st.MessageExistsBatch(source.ID, []string{"$large"})
+	require.NoError(err)
+	attachments, err := st.MessageMatrixAttachments(t.Context(), messageIDs["$large"])
+	require.NoError(err)
+	require.Len(attachments, 1)
+	observedSize := attachments["matrix:mxc://example.org/large"].Size
+	require.Greater(observedSize, int(opts.MediaPolicy.MaxBytes))
+	edit := matrixTestEvent(t, `{"type":"m.room.message","event_id":"$large-edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.file","body":"* renamed.bin","m.new_content":{"msgtype":"m.file","body":"renamed.bin","url":"mxc://example.org/large","info":{"size":1}},"m.relates_to":{"rel_type":"m.replace","event_id":"$large"}}}`)
+	imp = NewImporter(st, &Runtime{Client: client})
+	require.NoError(imp.persistEvent(t.Context(), source.ID, conversationID, edit, conversation, opts, &ImportSummary{}))
+	attachments, err = st.MessageMatrixAttachments(t.Context(), messageIDs["$large"])
+	require.NoError(err)
+	require.Len(attachments, 1)
+	attachment := attachments["matrix:mxc://example.org/large"]
+	assert.Equal(observedSize, attachment.Size)
+	assert.Equal(attachmentpolicy.StateSkipped, attachment.State)
+	assert.Equal(attachmentpolicy.SkipSizeCap, attachment.SkipReason)
+	assert.Equal(1, downloads)
+}
+
+func TestNewlyIncludedRooms(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		old, current roomSelection
+	}{
+		{name: "narrow all", current: roomSelection{ExcludeRooms: []string{"a"}}},
+		{name: "remove exclusion", old: roomSelection{ExcludeRooms: []string{"a", "b"}}, current: roomSelection{ExcludeRooms: []string{"b"}}},
+		{name: "expand include list", old: roomSelection{Rooms: []string{"a"}}, current: roomSelection{Rooms: []string{"a", "b"}}},
+		{name: "remove include list", old: roomSelection{Rooms: []string{"a", "b"}, ExcludeRooms: []string{"b"}}, current: roomSelection{ExcludeRooms: []string{"c"}}},
+		{name: "exclude wins", old: roomSelection{Rooms: []string{"a"}}, current: roomSelection{Rooms: []string{"a", "b"}, ExcludeRooms: []string{"b"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filter, needed := newlyIncluded(tc.old, tc.current)
+			for _, room := range []string{"a", "b", "c", "d"} {
+				want := roomIncluded(room, tc.current.Rooms, tc.current.ExcludeRooms) && !roomIncluded(room, tc.old.Rooms, tc.old.ExcludeRooms)
+				got := needed && roomIncluded(room, filter.Rooms, filter.ExcludeRooms)
+				assert.Equal(t, want, got, "room %s", room)
+			}
+		})
+	}
+}
+
+func TestImporterCatchesUpRoomAddedBackToSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		archived    bool
+		interrupted bool
+		active      bool
+		retry       bool
+		overlap     bool
+	}{
+		{name: "new quiet room"},
+		{name: "archived quiet room", archived: true},
+		{name: "snapshot timeline without a gap", archived: true, active: true},
+		{name: "snapshot and incremental overlap", archived: true, overlap: true},
+		{name: "retry interrupted room catch-up", archived: true, retry: true},
+		{name: "selection restored after interrupted discovery", archived: true, interrupted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			phase := 0
+			refused := false
+			var historyRequests []string
+			var since []string
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, r *http.Request) {
+				since = append(since, r.URL.Query().Get("since"))
+				if r.URL.Query().Get("since") != "" {
+					assert.Empty(t, r.URL.Query().Get("filter"))
+				}
+				if phase == 1 && tc.archived {
+					assert.Equal(t, "first", r.URL.Query().Get("since"))
+				}
+				if phase == 2 && r.URL.Query().Get("since") == "" {
+					if tc.active {
+						_, _ = w.Write([]byte(`{"next_batch":"snapshot","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}},{"type":"m.room.message","event_id":"$latest","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"latest"}}]}}}}}`))
+						return
+					}
+					assert.JSONEq(t, `{"room":{"rooms":["!room:example.org"]}}`, r.URL.Query().Get("filter"))
+				}
+				if phase == 0 && tc.archived {
+					_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$old","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"old"}}]}},"!other:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$legacy","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"legacy"}}]}}}}}`))
+					return
+				}
+				if phase == 2 && r.URL.Query().Get("since") == "" {
+					history := "history-new"
+					if tc.archived {
+						history = "history"
+					}
+					_, _ = fmt.Fprintf(w, `{"next_batch":"snapshot","rooms":{"join":{"!room:example.org":{"timeline":{"limited":true,"prev_batch":%q,"events":[{"type":"m.room.message","event_id":"$latest","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"latest"}}]}}}}}`, history)
+					return
+				}
+				if phase == 2 {
+					if tc.overlap {
+						_, _ = w.Write([]byte(`{"next_batch":"returned","rooms":{"join":{"!room:example.org":{"timeline":{"limited":true,"prev_batch":"incremental-history","events":[{"type":"m.room.message","event_id":"$later","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"later"}}]}}}}}`))
+						return
+					}
+					if tc.interrupted {
+						_, _ = w.Write([]byte(`{"next_batch":"returned","rooms":{"join":{"!other:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$other-new","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"new"}}]}}}}}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"next_batch":"returned"}`))
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"next_batch":"phase-%d"}`, phase)
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/messages", func(w http.ResponseWriter, r *http.Request) {
+				historyRequests = append(historyRequests, r.URL.Query().Get("from"))
+				if r.URL.Query().Get("from") == "incremental-history" {
+					assert.Equal(t, "first", r.URL.Query().Get("to"))
+					_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$between","sender":"@member:example.org","origin_server_ts":3500,"content":{"msgtype":"m.text","body":"between"}},{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`))
+					return
+				}
+				if tc.archived {
+					assert.Equal(t, "history", r.URL.Query().Get("from"))
+					assert.Equal(t, "first", r.URL.Query().Get("to"))
+				} else {
+					assert.Equal(t, "history-new", r.URL.Query().Get("from"))
+					assert.Empty(t, r.URL.Query().Get("to"))
+				}
+				_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				if phase == 2 && tc.retry && !refused {
+					refused = true
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{}}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!other:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"joined":{}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!other:example.org/event/$edit", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusUnauthorized) })
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+			require.NoError(t, err)
+			opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
+			if tc.archived {
+				_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+				require.NoError(t, err)
+			}
+			if tc.interrupted {
+				ids, err := st.MessageExistsBatch(source.ID, []string{"$legacy"})
+				require.NoError(t, err)
+				require.NoError(t, st.SetMessageMetadata(ids["$legacy"], sql.NullString{String: `{"matrix_edit_event_id":"$edit","matrix_edit_ts":20}`, Valid: true}))
+			}
+			phase = 1
+			opts.ExcludeRooms = []string{"!room:example.org"}
+			_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			if tc.interrupted {
+				require.ErrorContains(t, err, "authenticate legacy Matrix edit lookup")
+				ids, err := st.MessageExistsBatch(source.ID, []string{"$legacy"})
+				require.NoError(t, err)
+				require.NoError(t, st.SetMessageMetadata(ids["$legacy"], sql.NullString{}))
+			} else {
+				require.NoError(t, err)
+			}
+			phase = 2
+			opts.ExcludeRooms = nil
+			if !tc.interrupted {
+				opts.Rooms = []string{"!room:example.org"}
+			}
+			sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			if tc.retry {
+				require.ErrorContains(t, err, "list Matrix room !room:example.org members")
+				sum, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			}
+			require.NoError(t, err)
+			if tc.overlap {
+				assert.Equal(t, int64(1), sum.RoomsProcessed)
+				assert.Equal(t, []string{"incremental-history"}, historyRequests)
+				ids, err := st.MessageExistsBatch(source.ID, []string{"$later", "$between"})
+				require.NoError(t, err)
+				assert.Contains(t, ids, "$later")
+				assert.Contains(t, ids, "$between")
+			}
+			phase = 3
+			_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Equal(t, "returned", since[len(since)-1])
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$missed"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "$missed")
+			if tc.interrupted {
+				ids, err = st.MessageExistsBatch(source.ID, []string{"$other-new"})
+				require.NoError(t, err)
+				assert.Contains(t, ids, "$other-new")
+			}
+			if tc.active {
+				ids, err = st.MessageExistsBatch(source.ID, []string{"$latest"})
+				require.NoError(t, err)
+				assert.Contains(t, ids, "$latest")
+			}
+		})
+	}
+}
+
+func newRefusalServer(t *testing.T, mux *http.ServeMux) (*store.Store, *store.Source, *mautrix.Client) {
+	t.Helper()
+	mux.HandleFunc("GET /_matrix/client/v3/user/@archive:example.org/account_data/m.direct", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) })
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	client, err := mautrix.NewClient(server.URL, id.UserID("@archive:example.org"), "token")
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource(SourceType, "@archive:example.org")
+	require.NoError(t, err)
+	return st, source, client
+}
+
+func TestImporterRefusedRoomsDoNotBlockOthers(t *testing.T) {
+	phase := 0
+	attempts := map[string]int{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+		switch phase {
+		case 0:
+			_, _ = w.Write([]byte(`{"next_batch":"first","rooms":{"join":{"!b:example.org":{"timeline":{"events":[]}}}}}`))
+		case 1:
+			_, _ = w.Write([]byte(`{"next_batch":"second","rooms":{"join":{"!a:example.org":{"timeline":{"prev_batch":"a-history","events":[{"type":"m.room.message","event_id":"$initial","sender":"@member:example.org","origin_server_ts":2500,"content":{"msgtype":"m.text","body":"initial"}}]}},"!b:example.org":{"timeline":{"limited":true,"prev_batch":"b-history"}},"!c:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$c","sender":"@member:example.org","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"new"}}]}}}}}`))
+		case 5:
+			_, _ = w.Write([]byte(`{"next_batch":"phase-5","rooms":{"join":{"!b:example.org":{"timeline":{"limited":true,"prev_batch":"gap"}}}}}`))
+		default:
+			_, _ = fmt.Fprintf(w, `{"next_batch":"phase-%d"}`, phase)
+		}
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, r *http.Request) {
+		room := r.PathValue("room")
+		attempts[room]++
+		if room == "!a:example.org" && phase == 1 {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, r *http.Request) {
+		room := r.PathValue("room")
+		if room == "!b:example.org" && (phase == 1 || phase == 5) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"history denied"}`))
+			return
+		}
+		if r.URL.Query().Get("from") == "phase-7" {
+			_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$window","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"missed"}}]}`))
+			return
+		}
+		if room == "!a:example.org" && r.URL.Query().Get("from") == "second" {
+			_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$initial","sender":"@member:example.org","origin_server_ts":2500,"content":{"msgtype":"m.text","body":"initial"}},{"type":"m.room.message","event_id":"$!a","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`))
+			return
+		}
+		eventID := "$!b"
+		if room == "!a:example.org" {
+			eventID = "$!a"
+		}
+		_, _ = fmt.Fprintf(w, `{"chunk":[{"type":"m.room.message","event_id":"%s","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"missed"}}],"end":""}`, eventID)
+	})
+	st, source, client := newRefusalServer(t, mux)
+	opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
+	_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+	require.NoError(t, err)
+	for phase = 1; phase <= 3; phase++ {
+		sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+		require.NoError(t, err)
+		if phase == 1 {
+			assert.EqualValues(t, 2, sum.ErrorsCount)
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$initial", "$c"})
+			require.NoError(t, err)
+			assert.NotContains(t, ids, "$initial")
+			assert.Contains(t, ids, "$c")
+			assert.Contains(t, strings.Join(sum.RefusedRooms, " "), "!a:example.org")
+			assert.Contains(t, strings.Join(sum.RefusedRooms, " "), "!b:example.org")
+			run, err := st.GetLastSuccessfulSyncByType(t.Context(), source.ID, SourceType)
+			require.NoError(t, err)
+			assert.EqualValues(t, 2, run.ErrorsCount)
+			items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+			require.NoError(t, err)
+			require.Len(t, items, 2)
+			assert.ElementsMatch(t, []string{"!a:example.org", "!b:example.org"}, []string{items[0].SourceMessageID, items[1].SourceMessageID})
+		} else {
+			assert.Zero(t, sum.ErrorsCount)
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$initial"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "$initial")
+		}
+	}
+	ids, err := st.MessageExistsBatch(source.ID, []string{"$c", "$!a", "$!b"})
+	require.NoError(t, err)
+	assert.Len(t, ids, 3)
+	assert.Equal(t, 2, attempts["!a:example.org"])
+	assert.Equal(t, 3, attempts["!b:example.org"])
+	t.Run("newer checkpoint interrupted", func(t *testing.T) {
+		testutil.SkipIfPostgres(t, "SQLite trigger interrupts the checkpoint")
+		phase = 5
+		_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_newer_gap BEFORE UPDATE ON sync_runs WHEN NEW.cursor_before LIKE '%"gap_from":"phase-6"%' BEGIN SELECT RAISE(ABORT, 'checkpoint interrupted'); END`)
+		require.NoError(t, err)
+		phase = 6
+		_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+		require.ErrorContains(t, err, "checkpoint interrupted")
+		_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_newer_gap`)
+		require.NoError(t, err)
+		phase = 7
+		_, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+		require.NoError(t, err)
+		ids, err := st.MessageExistsBatch(source.ID, []string{"$window"})
+		require.NoError(t, err)
+		assert.Contains(t, ids, "$window")
+	})
+}
+
+func TestImporterRetriesRefusedMembersForSavedRoom(t *testing.T) {
+	for _, title := range []string{"Renamed", ""} {
+		t.Run(fmt.Sprintf("title=%q", title), func(t *testing.T) {
+			phase := 0
+			responses := []string{
+				`{"next_batch":"first","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":"Original"}}]}}}}}`,
+				fmt.Sprintf(`{"next_batch":"second","rooms":{"join":{"!room:example.org":{"state":{"events":[{"type":"m.room.name","state_key":"","content":{"name":%q}}]}}}}}`, title),
+				`{"next_batch":"fourth"}`,
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(responses[phase])) })
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				if phase == 1 {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"room denied"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{}}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/!room:example.org/messages", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"chunk":[]}`)) })
+			st, source, client := newRefusalServer(t, mux)
+			opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
+			for currentPhase := range 3 {
+				phase = currentPhase
+				_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+				require.NoError(t, err)
+			}
+			var storedTitle string
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT title FROM conversations WHERE source_conversation_id = ?`), "!room:example.org").Scan(&storedTitle))
+			assert.Equal(t, title, storedTitle)
+		})
+	}
+}
+
+func TestImporterRefusedRoomDoesNotHideOtherErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{name: "suspended account", status: http.StatusForbidden, body: `{"errcode":"M_USER_ACCOUNT_SUSPENDED","error":"suspended"}`},
+		{name: "unknown token", status: http.StatusUnauthorized, body: `{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"next_batch":"next","rooms":{"join":{"!room:example.org":{}}}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			st, _, client := newRefusalServer(t, mux)
+			_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), ImportOptions{UserID: "@archive:example.org", NoMedia: true})
+			require.Error(t, err)
+			require.NotErrorIs(t, err, errRoomRefused)
+		})
+	}
+}
+
+func TestImporterRefusedEditRelationsDoesNotBlockRooms(t *testing.T) {
+	for _, tc := range []struct {
+		code   string
+		status int
+		full   bool
+	}{
+		{"M_FORBIDDEN", http.StatusForbidden, false},
+		{"M_FORBIDDEN", http.StatusForbidden, true},
+		{"M_UNKNOWN", http.StatusForbidden, false},
+	} {
+		t.Run(fmt.Sprintf("%s/full=%t", tc.code, tc.full), func(t *testing.T) {
+			phase := 0
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /_matrix/client/v3/sync", func(w http.ResponseWriter, _ *http.Request) {
+				switch phase {
+				case 0:
+					_, _ = w.Write([]byte(`{"next_batch":"one","rooms":{"join":{"!a:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$original","sender":"@member:example.org","origin_server_ts":1000,"content":{"msgtype":"m.text","body":"original"}},{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}]}}}}}`))
+				case 1:
+					_, _ = w.Write([]byte(`{"next_batch":"two","rooms":{"join":{"!a:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact","sender":"@member:example.org","content":{}}}},{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":3500,"content":{"msgtype":"m.text","body":"missed"}}]}},"!b:example.org":{"timeline":{"events":[{"type":"m.room.message","event_id":"$other","sender":"@member:example.org","origin_server_ts":4000,"content":{"msgtype":"m.text","body":"other"}}]}}}}}`))
+				default:
+					_, _ = w.Write([]byte(`{"next_batch":"three"}`))
+				}
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"joined":{"@member:example.org":{"display_name":"Member"}}}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v1/rooms/{room}/relations/{event}/m.replace", func(w http.ResponseWriter, _ *http.Request) {
+				if phase == 1 {
+					w.WriteHeader(tc.status)
+					_, _ = fmt.Fprintf(w, `{"errcode":%q,"error":"room denied"}`, tc.code)
+					return
+				}
+				_, _ = w.Write([]byte(`{"chunk":[]}`))
+			})
+			mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/messages", func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("from") != "two" || r.URL.Query().Get("to") == "two" {
+					_, _ = w.Write([]byte(`{"chunk":[]}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$missed","sender":"@member:example.org","origin_server_ts":3500,"content":{"msgtype":"m.text","body":"missed"}},{"type":"m.room.message","event_id":"$edit","sender":"@member:example.org","origin_server_ts":2000,"content":{},"unsigned":{"redacted_because":{"type":"m.room.redaction","event_id":"$redact","sender":"@member:example.org","content":{}}}}]}`))
+			})
+			st, source, client := newRefusalServer(t, mux)
+			opts := ImportOptions{UserID: source.Identifier, NoMedia: true}
+			_, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			phase = 1
+			opts.Full = tc.full
+			sum, err := NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.EqualValues(t, 1, sum.ErrorsCount)
+			require.Len(t, sum.RefusedRooms, 1)
+			assert.Contains(t, sum.RefusedRooms[0], "!a:example.org")
+			ids, err := st.MessageExistsBatch(source.ID, []string{"$other"})
+			require.NoError(t, err)
+			assert.Contains(t, ids, "$other")
+			phase = 2
+			opts.Full = false
+			sum, err = NewImporter(st, &Runtime{Client: client}).Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Zero(t, sum.ErrorsCount)
+			ids, err = st.MessageExistsBatch(source.ID, []string{"$original", "$other", "$missed"})
+			require.NoError(t, err)
+			assert.Len(t, ids, 3)
+			body, err := st.GetMessageBodyText(t.Context(), ids["$original"])
+			require.NoError(t, err)
+			assert.Equal(t, "original", body)
+		})
+	}
 }

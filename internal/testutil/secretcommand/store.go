@@ -2,10 +2,12 @@ package secretcommand
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +18,7 @@ import (
 
 // Run implements the test-only external store protocol without private store
 // dependencies. Tests assert stored bytes and production results, not fake calls.
-func Run() {
+func Run(ctx context.Context) {
 	args := os.Args
 	if len(args) < 2 {
 		os.Exit(2)
@@ -115,8 +117,19 @@ func Run() {
 	case "wait":
 		_ = os.WriteFile(filepath.Join(root, "started"), nil, 0600) //nolint:gosec // root is the fixture's private temp directory.
 		time.Sleep(2 * time.Minute)
+	case "wait-tcp":
+		if len(args) < 3 {
+			os.Exit(2)
+		}
+		var dialer net.Dialer
+		conn, err := dialer.DialContext(ctx, "tcp", args[2])
+		if err != nil {
+			os.Exit(2)
+		}
+		_, _ = io.Copy(conn, conn)
+		_ = conn.Close()
 	case "hold-pipe":
-		child := exec.Command(os.Args[0], "wait") //nolint:gosec // Launch only this fixture executable.
+		child := exec.CommandContext(ctx, os.Args[0], "wait") //nolint:gosec // Launch only this fixture executable.
 		child.Stdout = os.Stdout
 		if child.Start() != nil {
 			os.Exit(2)

@@ -17,9 +17,12 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/draftlint"
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/sourceops"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -33,6 +36,8 @@ const (
 )
 
 type draftReplyIntent struct {
+	draftLintOptions
+
 	MessageID   int64
 	From        string
 	Body        string
@@ -46,6 +51,7 @@ type draftReplyIntent struct {
 // draftReplyTarget is the archived parent message and the granted source
 // mailbox that will hold the reply.
 type draftReplyTarget struct {
+	lint             draftlint.Result
 	parent           *store.APIMessage
 	parentSource     *store.Source
 	source           *store.Source
@@ -53,9 +59,12 @@ type draftReplyTarget struct {
 	raw              []byte
 	forward          bool
 	attachmentWrites *[]store.AttachmentWrite
+	grant            *agentgrant.Grant
 }
 
 type draftReplyOutput struct {
+	draftRecipientAdvisory
+
 	Status          string `json:"status"`
 	DraftID         string `json:"draft_id,omitempty"`
 	Revision        int64  `json:"revision,omitzero"`
@@ -87,6 +96,7 @@ func parseDraftReplyArgs(args []string) (draftReplyIntent, error) {
 		return invalidDraftReplyArgs("expected %s as the first argument", api.CLIRunDraftReplyCommand)
 	}
 	var intent draftReplyIntent
+	lintSeen := map[string]bool{}
 	var positional string
 	var fromSet, bodySet, jsonSet, allSet, accountSet, sourceIDSet bool
 	rest := args[1:]
@@ -136,6 +146,10 @@ func parseDraftReplyArgs(args []string) (draftReplyIntent, error) {
 				return invalidDraftReplyArgs("--all accepts one flag without a value")
 			}
 			intent.ReplyAll, allSet = true, true
+		case "strict", "validate-only":
+			if err := setDraftLintFlag(&intent.draftLintOptions, lintSeen, name, value, hasValue); err != nil {
+				return draftReplyIntent{}, err
+			}
 		case "json":
 			if jsonSet {
 				return invalidDraftReplyArgs("--json given more than once")
@@ -327,8 +341,17 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	sourceIDSet bool,
 	requestedFrom string,
 	grant *agentgrant.Grant,
-	inferReplySender bool,
+	isReply bool,
 ) (draftReplyTarget, string, []string, error) {
+	if grant != nil && parentID != nil {
+		var release func()
+		var err error
+		ctx, release, err = a.store.BeginReadSnapshotContext(ctx)
+		if err != nil {
+			return draftReplyTarget{}, "", nil, draftReplyNotPermitted(errors.New("parent source is not available"))
+		}
+		defer release()
+	}
 	var parentSource *store.Source
 	if parentID != nil {
 		var err error
@@ -339,15 +362,23 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_parent", fmt.Errorf("load parent source: %w", err))
 		}
-		if err := authorizeDelegatedDraftSource(grant, parentSource); err != nil {
+		selected, err := authorizeDelegatedDraftSource(grant, parentSource)
+		if err != nil {
 			return draftReplyTarget{}, "", nil, err
+		}
+		if grant != nil {
+			ctx = sourcescope.WithIncomingSenders(ctx, map[int64][]string{parentSource.ID: selected.IncomingSenderKeys})
+			allowed, err := a.store.IncomingMessageAllowed(ctx, *parentID)
+			if err != nil || !allowed {
+				return draftReplyTarget{}, "", nil, draftReplyNotPermitted(errors.New("parent source is not available"))
+			}
 		}
 	}
 
 	var source *store.Source
 	var err error
 	if sourceIDSet || strings.TrimSpace(account) != "" {
-		source, err = sourceops.ResolveExactOne(a.store, sourceops.Selector{
+		source, err = sourceops.ResolveExactOneContext(ctx, a.store, sourceops.Selector{
 			Account: account, SourceID: sourceID, SourceIDSet: sourceIDSet,
 		})
 		if err != nil {
@@ -356,15 +387,15 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 			}
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", fmt.Errorf("resolve destination source: %w", err))
 		}
-	} else if parentSource != nil && (parentSource.SourceType == "imap" || parentSource.SourceType == "gmail") {
+	} else if parentSource != nil && (parentSource.SourceType == "imap" || parentSource.SourceType == sourceTypeGmail) {
 		source = parentSource
 	} else if parentSource != nil {
-		return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", errors.New("an offline parent requires --account or --source-id for a live IMAP destination"))
+		return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", errors.New("an offline parent requires --account or --source-id for a live destination"))
 	} else {
 		return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", errors.New("--account or --source-id is required"))
 	}
 
-	if err := authorizeDelegatedDraftSource(grant, source); err != nil {
+	if _, err := authorizeDelegatedDraftSource(grant, source); err != nil {
 		return draftReplyTarget{}, "", nil, err
 	}
 	identities, err := a.store.ListAccountIdentitiesContext(ctx, source.ID)
@@ -373,7 +404,7 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 	}
 	var parentRecipients []store.MessageRecipient
 	var raw []byte
-	if inferReplySender && parentID != nil && requestedFrom == "" {
+	if isReply && parentID != nil && requestedFrom == "" {
 		for _, role := range []string{"to", "cc", "bcc"} {
 			recipients, err := a.store.GetMessageRecipientsContext(ctx, *parentID, role)
 			if err != nil {
@@ -420,21 +451,25 @@ func (a *storeAPIAdapter) resolveDraftTarget(
 		if imapConfig.Identifier() != source.Identifier {
 			return draftReplyTarget{}, "", nil, draftReplyError("invalid_source", fmt.Errorf("source %d sync config identifier does not match the source", source.ID))
 		}
-	case "gmail":
-		if parentSource == nil {
-			return draftReplyTarget{}, "", nil, draftReplyError("draft_disabled", errors.New("draft-compose requires an IMAP source"))
-		}
-		if parentSource.ID != source.ID {
+	case sourceTypeGmail:
+		// A reply joins the parent's Gmail thread, so it must stay on the parent's
+		// source. Compose has no parent, and a forward starts a new thread.
+		if isReply && parentSource != nil && parentSource.ID != source.ID {
 			return draftReplyTarget{}, "", nil, draftReplyError("draft_disabled", errors.New("gmail draft replies must use the parent source"))
 		}
 		if err := authorizeGmailDraft(a.gmailDraftPolicy, source.ID, source.SourceType); err != nil {
+			return draftReplyTarget{}, "", nil, err
+		}
+		// Replies, new messages and forwards check saved permissions before
+		// validation, so a preview fails the way a save would.
+		if err := gmailDraftScopeGate(ctx, a.config, source, oauth.ScopesGmailDraftWrite, oauth.ScopesGmailSendAsList); err != nil {
 			return draftReplyTarget{}, "", nil, err
 		}
 	default:
 		return draftReplyTarget{}, "", nil, draftReplyError("draft_disabled", fmt.Errorf("source %d is a %q source", source.ID, source.SourceType))
 	}
 
-	target := draftReplyTarget{parentSource: parentSource, source: source, mailbox: mailbox}
+	target := draftReplyTarget{parentSource: parentSource, source: source, mailbox: mailbox, grant: grant}
 	if parentID != nil {
 		parent, err := a.store.GetMessageContext(ctx, *parentID)
 		if err != nil {
@@ -479,15 +514,17 @@ func (a *storeAPIAdapter) runCLIReplyDraft(
 	if err != nil {
 		return draftReplyError("invalid_reply_metadata", err)
 	}
-	if target.source.SourceType == "gmail" {
-		if len(reply.Parsed.From) != 1 || len(reply.Parsed.To)+len(reply.Parsed.Cc)+len(reply.Parsed.Bcc) == 0 {
-			return draftReplyError("invalid_reply_metadata", errors.New("composed reply needs one From and at least one recipient"))
-		}
-		messageIDValue := mime.NormalizeMessageID(reply.Parsed.MessageID)
-		if messageIDValue == "" {
-			return draftReplyError("invalid_reply_metadata", errors.New("composed reply has no usable Message-ID"))
-		}
-		return a.runGmailReplyDraft(ctx, intent, target, reply, "<"+messageIDValue+">", emit)
+	messageIDValue, err := validateComposedDraftMetadata(reply)
+	if err != nil {
+		return err
+	}
+	lint, done, err := a.gateDraftLint(emailDraftLintInput("reply", intent.Body, reply), intent.draftLintOptions, intent.JSON, emit)
+	if done || err != nil {
+		return err
+	}
+	target.lint = lint
+	if target.source.SourceType == sourceTypeGmail {
+		return a.runGmailReplyDraft(ctx, intent, target, reply, messageIDValue, emit)
 	}
 	return a.createDraft(ctx, target, reply, intent.JSON, emit)
 }
@@ -509,19 +546,28 @@ func (a *storeAPIAdapter) refreshDraftCache(ctx context.Context, source *store.S
 	}
 }
 
-// authorizeDelegatedDraftSource checks whether the grant (if any) permits
-// draft creation on the given source. Returns nil when grant is nil (owner
-// path). The check runs before authorizeIMAPDraft so an out-of-scope source
-// never discloses whether drafting is enabled.
-func authorizeDelegatedDraftSource(grant *agentgrant.Grant, source *store.Source) error {
+// authorizeDelegatedDraftSource returns the granted source for a draft. The
+// owner path has no grant. Check source scope before disclosing draft policy.
+func authorizeDelegatedDraftSource(grant *agentgrant.Grant, source *store.Source) (agentgrant.SourceRef, error) {
 	if grant == nil {
-		return nil
+		return agentgrant.SourceRef{}, nil
 	}
-	ref := draftSourceRef(source)
-	if !grant.Allows(agentgrant.PermissionDraftCreate, ref) {
-		return draftReplyNotPermitted(fmt.Errorf("source %d is not in grant %s", source.ID, grant.ID))
+	selected, ok := grant.MatchingSource(draftSourceRef(source))
+	if !ok || !grant.HasPermission(agentgrant.PermissionDraftCreate) {
+		return agentgrant.SourceRef{}, draftReplyNotPermitted(fmt.Errorf("source %d is not in grant %s", source.ID, grant.ID))
 	}
-	return nil
+	return selected, nil
+}
+
+func validateComposedDraftMetadata(draft imaplib.ReplyDraft) (string, error) {
+	if draft.Parsed == nil || len(draft.Parsed.From) != 1 || len(draft.Parsed.To)+len(draft.Parsed.Cc)+len(draft.Parsed.Bcc) == 0 {
+		return "", draftReplyError("invalid_reply_metadata", errors.New("draft needs one From and at least one recipient"))
+	}
+	messageIDValue := mime.NormalizeMessageID(draft.Parsed.MessageID)
+	if messageIDValue == "" {
+		return "", draftReplyError("invalid_reply_metadata", errors.New("composed draft has no usable Message-ID"))
+	}
+	return "<" + messageIDValue + ">", nil
 }
 
 func (a *storeAPIAdapter) createDraft(
@@ -531,14 +577,10 @@ func (a *storeAPIAdapter) createDraft(
 	asJSON bool,
 	emit func(api.CLIRunEvent) error,
 ) error {
-	if len(draft.Parsed.From) != 1 || len(draft.Parsed.To)+len(draft.Parsed.Cc)+len(draft.Parsed.Bcc) == 0 {
-		return draftReplyError("invalid_reply_metadata", errors.New("draft needs one From and at least one recipient"))
+	messageIDValue, err := validateComposedDraftMetadata(draft)
+	if err != nil {
+		return err
 	}
-	messageIDValue := mime.NormalizeMessageID(draft.Parsed.MessageID)
-	if messageIDValue == "" {
-		return draftReplyError("invalid_reply_metadata", errors.New("composed draft has no usable Message-ID"))
-	}
-	messageIDValue = "<" + messageIDValue + ">"
 
 	// Hold the source's sync lock from APPEND through local publication so a
 	// concurrent sync cannot reconcile a stale mailbox snapshot over the draft.
@@ -584,6 +626,7 @@ func (a *storeAPIAdapter) createDraft(
 	})
 	if err != nil {
 		result.Status = draftReplyStatusLocalFailed
+		appendDraftLint(&result.draftRecipientAdvisory, target.lint)
 		_ = emitDraftReplyOutput(emit, cliStreamStderr, asJSON, result)
 		return draftReplyError(draftReplyStatusLocalFailed, err)
 	}
@@ -591,6 +634,10 @@ func (a *storeAPIAdapter) createDraft(
 	result.DraftID = draftRecord.DraftID
 	result.Revision = draftRecord.Revision
 	result.MessageID = draftRecord.CurrentMessageID
+	if asJSON {
+		result.draftRecipientAdvisory = a.draftRecipientAdvisory(ctx, result.MessageID, result.SourceID, target.grant)
+	}
+	appendDraftLint(&result.draftRecipientAdvisory, target.lint)
 	if err := emitDraftReplyOutput(emit, cliStreamStdout, asJSON, result); err != nil {
 		return draftReplyError("output_failed", err)
 	}
@@ -737,6 +784,9 @@ func emitDraftReplyOutput(emit func(api.CLIRunEvent) error, stream string, asJSO
 			result.MessageID, result.Mailbox, result.UIDValidity, result.UID, result.OperationRef, result.DraftID, result.Revision)
 	default:
 		text = fmt.Sprintf("remote accepted; local persistence failed, inspect operation %s\n", result.OperationRef)
+	}
+	if !asJSON && (result.Status == draftReplyStatusCreated || result.Status == draftReplyStatusLocalFailed) {
+		text += draftLintText(draftlint.Result{Warnings: result.Warnings})
 	}
 	return emit(api.CLIRunEvent{Type: stream, Data: text})
 }

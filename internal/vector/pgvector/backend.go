@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -27,6 +29,7 @@ var _ vector.ChunkScoringBackend = (*Backend)(nil)
 var _ vector.FilteredCoverageBackend = (*Backend)(nil)
 var _ vector.ConvergedGenerationActivator = (*Backend)(nil)
 var _ vector.OrphanEmbeddingPruner = (*Backend)(nil)
+var _ vector.IneligibleEmbeddingPruner = (*Backend)(nil)
 
 // annOverFetchFactor multiplies k for the inner ANN scan so that after
 // GROUP BY dedup across multi-chunk messages, at least k distinct
@@ -37,6 +40,8 @@ const annOverFetchFactor = 4
 // embedding schema and the main msgvault schema; pgvector embeddings
 // live in the same Postgres database.
 type Options struct {
+	// PolicyStore is the authoritative archive; nil is only for archive-free fixtures.
+	PolicyStore *store.Store
 	// DB is the pgx-backed handle to the database that contains both
 	// the msgvault main schema and the pgvector embedding tables.
 	DB *sql.DB
@@ -76,14 +81,18 @@ type Options struct {
 	// so a non-superuser holding DDL rights can bring the embedding
 	// tables up. Ignored when SkipMigrate is true.
 	SkipExtension bool
+	// ExtensionSchema qualifies pgvector types and operator classes for setup.
+	ExtensionSchema string
 }
 
 // Backend implements vector.Backend against a PostgreSQL database
 // with the pgvector extension. The same *sql.DB also serves the main
 // msgvault schema (messages, message_recipients, message_labels).
 type Backend struct {
-	db    *sql.DB
-	scope vector.BuildScope
+	policyStore     *store.Store
+	db              *sql.DB
+	scope           vector.BuildScope
+	extensionSchema string
 }
 
 // Open verifies the database is reachable, applies the embedding schema
@@ -95,14 +104,16 @@ func Open(ctx context.Context, opts Options) (*Backend, error) {
 		return nil, errors.New("pgvector.Open: Options.DB is required")
 	}
 	b := &Backend{
-		db:    opts.DB,
-		scope: vector.NewBuildScope(opts.BuildScope.MessageTypes, opts.BuildScope.SourceIDs),
+		db:              opts.DB,
+		policyStore:     opts.PolicyStore,
+		scope:           vector.NewBuildScope(opts.BuildScope.MessageTypes, opts.BuildScope.SourceIDs),
+		extensionSchema: opts.ExtensionSchema,
 	}
 	if !opts.SkipMigrate {
 		// serve / build / search: full migrate incl. CREATE EXTENSION (the
 		// extension step is gated by SkipExtension for managed PG). The eager
 		// per-dimension HNSW index is built here too.
-		if err := Migrate(ctx, opts.DB, opts.Dimension, opts.SkipExtension); err != nil {
+		if err := migrate(ctx, opts.DB, opts.Dimension, opts.SkipExtension, opts.ExtensionSchema); err != nil {
 			return nil, fmt.Errorf("pgvector migrate: %w", err)
 		}
 	}
@@ -113,7 +124,7 @@ func Open(ctx context.Context, opts Options) (*Backend, error) {
 		// and the one-time upgrade backfill lands — parity with sqlitevec (which
 		// always Migrates vectors.db + backfills unless ReadOnly).
 		if opts.SkipMigrate {
-			if err := Migrate(ctx, opts.DB, opts.Dimension, true /* skipExtension */); err != nil {
+			if err := migrate(ctx, opts.DB, opts.Dimension, true, opts.ExtensionSchema); err != nil {
 				return nil, fmt.Errorf("pgvector migrate (schema-only): %w", err)
 			}
 		}
@@ -153,12 +164,32 @@ func Open(ctx context.Context, opts Options) (*Backend, error) {
 // Close is a no-op for the pgvector backend: the *sql.DB handle is
 // owned by the main store and closed there. Provided to satisfy the
 // vector.Backend interface.
+// senderEligibility applies archive value eligibility to sender filters when
+// the backend reads a policy-aware archive.
+func (b *Backend) senderEligibility() search.SenderEligibility {
+	if b.policyStore == nil {
+		return nil
+	}
+	return store.SenderEligibility
+}
+
 func (b *Backend) Close() error { return nil }
+
+// WithBuildScope pins message coverage without reopening or closing shared storage.
+func (b *Backend) WithBuildScope(scope vector.BuildScope) vector.Backend {
+	next := *b
+	next.scope = vector.NewBuildScope(scope.MessageTypes, scope.SourceIDs)
+	return &next
+}
 
 // DB returns the underlying *sql.DB. Exposed to mirror the sqlitevec
 // surface; callers that need the shared pool (e.g. the embed worker)
 // can retrieve it here instead of carrying the main handle separately.
 func (b *Backend) DB() *sql.DB { return b.db }
+
+func (b *Backend) EmbeddingCheckpoints() vector.EmbeddingCheckpoints {
+	return vector.EmbeddingCheckpoints{DB: b.db, Rebind: sqldialect.RebindPostgreSQL, LockGeneration: true}
+}
 
 // CreateGeneration allocates a new building generation. Under the
 // scan-and-fill design there is no pending_embeddings seed: the embed
@@ -171,10 +202,10 @@ func (b *Backend) DB() *sql.DB { return b.db }
 // rebuild can resume; a mismatched fingerprint surfaces
 // vector.ErrBuildingInProgress.
 func (b *Backend) CreateGeneration(ctx context.Context, model string, dim int, fingerprint string) (vector.GenerationID, error) {
-	if err := EnsureVectorIndex(ctx, b.db, dim); err != nil {
+	if err := EnsureVectorIndex(ctx, b.db, dim, b.extensionSchema); err != nil {
 		return 0, err
 	}
-	if err := EnsurePersonVectorIndex(ctx, b.db, dim); err != nil {
+	if err := EnsurePersonVectorIndex(ctx, b.db, dim, b.extensionSchema); err != nil {
 		return 0, err
 	}
 	fp := fingerprint
@@ -290,7 +321,7 @@ func (b *Backend) missingForGenWhere(genArg string, firstScopeArg int) (string, 
 // so both always agree on what "in scope" means. Scope placeholders are
 // numbered from firstScopeArg.
 func (b *Backend) liveScopeWhere(firstScopeArg int) (string, []any) {
-	where := store.LiveMessagesWhere("", true)
+	where := b.liveMessageWhere("")
 	args := make([]any, 0, len(b.scope.MessageTypes)+len(b.scope.SourceIDs))
 	nextArg := firstScopeArg
 	if len(b.scope.MessageTypes) > 0 {
@@ -478,6 +509,9 @@ func (b *Backend) activateGeneration(
 	if n == 0 {
 		return b.activateGateError(ctx, tx, gen, force)
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_checkpoints WHERE generation_id IN (SELECT id FROM index_generations WHERE state = 'retired')`); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit activate generation %d: %w", gen, err)
 	}
@@ -600,6 +634,9 @@ func (b *Backend) RetireGeneration(ctx context.Context, gen vector.GenerationID,
 		return fmt.Errorf("delete retired generation %d person embeddings: %w", gen, err)
 	}
 	// Scan-and-fill has no per-generation queue to reap.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM embedding_checkpoints WHERE generation_id = $1`, int64(gen)); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit retire generation %d: %w", gen, err)
 	}
@@ -662,10 +699,18 @@ func (b *Backend) BuildingGeneration(ctx context.Context) (*vector.Generation, e
 }
 
 func (b *Backend) generationByState(ctx context.Context, state vector.GenerationState) (vector.Generation, error) {
+	return b.generationByStateQuery(ctx, store.ReadDBContext(ctx, b.db), state)
+}
+
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (b *Backend) generationByStateQuery(ctx context.Context, q queryRower, state vector.GenerationState) (vector.Generation, error) {
 	var g vector.Generation
 	var startedAt int64
 	var completedAt, activatedAt sql.NullInt64
-	err := b.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT id, model, dimension, fingerprint, state,
 		        started_at, completed_at, activated_at, message_count
 		   FROM index_generations WHERE state = $1`, string(state)).Scan(
@@ -705,6 +750,10 @@ func (b *Backend) Upsert(ctx context.Context, gen vector.GenerationID, chunks []
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	if err := b.checkPolicyPublicationTx(ctx, tx, distinctMessageIDs(chunks)); err != nil {
+		return err
+	}
+
 	// Read the generation's dimension and lifecycle state under a row lock
 	// inside the SAME transaction that writes the embeddings. FOR UPDATE
 	// serializes this Upsert against ActivateGeneration/RetireGeneration,
@@ -737,6 +786,44 @@ func (b *Backend) Upsert(ctx context.Context, gen vector.GenerationID, chunks []
 		}
 	}
 
+	// Purge locks this generation before pruning, so a writer that arrives
+	// afterward must skip messages already removed from the archive.
+	ids := distinctMessageIDs(chunks)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM messages WHERE id = ANY($1::bigint[])`, int64Array(ids))
+	if err != nil {
+		return fmt.Errorf("find existing messages: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	existing := make(map[int64]bool, len(ids))
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan existing message: %w", err)
+		}
+		existing[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("read existing messages: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close existing messages: %w", err)
+	}
+	kept := make([]vector.Chunk, 0, len(chunks))
+	for _, chunk := range chunks {
+		if existing[chunk.MessageID] {
+			kept = append(kept, chunk)
+		}
+	}
+	chunks = kept
+	if len(chunks) == 0 {
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit upsert for generation %d: %w", gen, err)
+		}
+		return nil
+	}
+
 	// message_count tracks distinct messages, not chunks. Count how many
 	// of the batch's message_ids already have any row in the generation
 	// so we can apply an O(1) delta after the replace below.
@@ -762,8 +849,8 @@ func (b *Backend) Upsert(ctx context.Context, gen vector.GenerationID, chunks []
 	stmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO embeddings
 		  (generation_id, message_id, chunk_index, embedded_at, source_char_len,
-		   chunk_char_start, chunk_char_end, truncated, dimension, embedding, source_basis)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::vector, $11)`)
+		   chunk_char_start, chunk_char_end, truncated, dimension, embedding, source_basis, embedding_revision)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::vector, $11, $12)`)
 	if err != nil {
 		return fmt.Errorf("prepare embeddings insert: %w", err)
 	}
@@ -773,7 +860,7 @@ func (b *Backend) Upsert(ctx context.Context, gen vector.GenerationID, chunks []
 		if _, err := stmt.ExecContext(ctx,
 			int64(gen), c.MessageID, c.ChunkIndex, now, c.SourceCharLen,
 			c.ChunkCharStart, c.ChunkCharEnd, c.Truncated, dim,
-			vectorLiteral(c.Vector), int(c.SourceBasis),
+			vectorLiteral(c.Vector), int(c.SourceBasis), c.EmbeddingRevision,
 		); err != nil {
 			return fmt.Errorf("insert embedding for msg %d chunk %d: %w", c.MessageID, c.ChunkIndex, err)
 		}
@@ -925,7 +1012,24 @@ func parseVectorLiteral(s string, dim int) ([]float32, error) {
 // LoadVector returns the embedding for messageID in the active
 // generation. Mirrors sqlitevec.LoadVector.
 func (b *Backend) LoadVector(ctx context.Context, messageID int64) ([]float32, error) {
-	active, err := b.ActiveGeneration(ctx)
+	var q queryRower = store.ReadDBContext(ctx, b.db)
+	var tx *sql.Tx
+	var err error
+	if b.policyStore != nil {
+		tx, err = b.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return nil, fmt.Errorf("load vector for message %d: begin policy transaction: %w", messageID, err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := b.policyStore.LockPostgresConversationPolicyTx(ctx, tx, store.ConversationPolicyShared); err != nil {
+			return nil, fmt.Errorf("load vector for message %d: lock conversation policy: %w", messageID, err)
+		}
+		if err := b.policyStore.CheckConversationPolicyPublicationTx(ctx, tx, []int64{messageID}); err != nil {
+			return nil, err
+		}
+		q = tx
+	}
+	active, err := b.generationByStateQuery(ctx, q, vector.GenerationActive)
 	if err != nil {
 		return nil, err
 	}
@@ -933,10 +1037,14 @@ func (b *Backend) LoadVector(ctx context.Context, messageID int64) ([]float32, e
 	// always exists for any embedded message regardless of how many
 	// additional chunks it has. find_similar (the only LoadVector caller
 	// today) treats embeddings as message-level. Mirrors sqlitevec.
+	policyClause := ""
+	if b.policyStore != nil {
+		policyClause = " AND EXISTS (SELECT 1 FROM messages m WHERE m.id = embeddings.message_id AND " + b.embeddedMessageWhere("embeddings") + ")"
+	}
 	var lit string
-	err = b.db.QueryRowContext(ctx,
+	err = q.QueryRowContext(ctx,
 		`SELECT embedding::text FROM embeddings
-		  WHERE generation_id = $1 AND message_id = $2 AND chunk_index = 0`,
+		  WHERE generation_id = $1 AND message_id = $2 AND chunk_index = 0`+policyClause,
 		int64(active.ID), messageID).Scan(&lit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("no embedding for message %d in generation %d", messageID, active.ID)
@@ -986,6 +1094,25 @@ func (b *Backend) ResetWatermarkBelow(ctx context.Context, minID int64) error {
 	return nil
 }
 
+// generationCandidates keeps the indexed path for a single generation. While a
+// second generation shares its HNSW graph, an exact sort prevents its vectors
+// from consuming the search budget before the generation filter is applied.
+// The literal dimension lets PostgreSQL match the partial index even with a
+// generic plan. Adding zero to the exact branch's distance prevents an HNSW
+// scan from applying its candidate limit before the generation filter.
+func generationCandidates(dim int, vecArg, genArg, limitArg, from, where string) string {
+	competing := fmt.Sprintf("EXISTS (SELECT 1 FROM index_generations g WHERE g.id <> %s AND g.dimension = %d AND g.state IN ('active', 'building'))", genArg, dim)
+	distance := fmt.Sprintf("e.embedding::vector(%d) <=> %s::vector", dim, vecArg)
+	branch := func(guard, order string) string {
+		return fmt.Sprintf(`SELECT * FROM (
+			SELECT e.message_id, %s AS distance FROM embeddings e %s
+			WHERE e.generation_id = %s AND e.dimension = %d AND %s AND %s
+			ORDER BY %s LIMIT %s
+		) candidates`, distance, from, genArg, dim, where, guard, order, limitArg)
+	}
+	return branch("NOT "+competing, distance) + " UNION ALL " + branch(competing, "("+distance+") + 0")
+}
+
 // Search runs an ANN query against the given generation and returns
 // the top-k hits (optionally intersected with a structured filter).
 // Uses pgvector's cosine-distance operator (<=>), which returns 0..2;
@@ -999,7 +1126,7 @@ func (b *Backend) Search(ctx context.Context, gen vector.GenerationID, queryVec 
 		return nil, errors.New("search: empty query vector")
 	}
 	var dim int
-	err := b.db.QueryRowContext(ctx,
+	err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx,
 		`SELECT dimension FROM index_generations WHERE id = $1`, int64(gen)).Scan(&dim)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %d", vector.ErrUnknownGeneration, gen)
@@ -1036,7 +1163,9 @@ func (b *Backend) Search(ctx context.Context, gen vector.GenerationID, queryVec 
 		// most innerLimit rows in ANN order; the HNSW index applies to that
 		// inner ORDER BY (ef_search is raised at connect time — see
 		// store.HNSWEfSearch — so the index is not capped at the pgvector
-		// default of 40). The outer query re-groups by message_id to
+		// default of 40). When another generation shares the dimension,
+		// generationCandidates uses an exact sort instead.
+		// The outer query re-groups by message_id to
 		// collapse multi-chunk messages (best chunk wins via MIN), then
 		// re-sorts and re-limits the deduplicated result. We start at
 		// k*annOverFetchFactor chunks so the common single-chunk case is a
@@ -1048,24 +1177,10 @@ func (b *Backend) Search(ctx context.Context, gen vector.GenerationID, queryVec 
 		// partial HNSW index's WHERE dimension = <N> in migrate.go and the
 		// fused.go ANN path) rather than a bind param, so a PG generic plan
 		// can prove the partial-index predicate and use the HNSW index.
-		stmt := fmt.Sprintf(`
-			SELECT ann.message_id,
-			       MIN(ann.distance) AS distance
-			  FROM (
-			        SELECT e.message_id,
-			               (e.embedding::vector(%[1]d)) <=> $1::vector AS distance
-			          FROM embeddings e
-			         WHERE e.generation_id = $2
-			           AND e.dimension = %[1]d
-			           AND EXISTS (
-			                SELECT 1 FROM messages m
-			                 WHERE m.id = e.message_id AND %[2]s)
-			         ORDER BY e.embedding::vector(%[1]d) <=> $1::vector
-			         LIMIT $3
-			       ) ann
-			 GROUP BY ann.message_id
-			 ORDER BY distance, ann.message_id
-			 LIMIT $4`, dim, store.LiveMessagesWhere("m", true))
+		candidates := generationCandidates(dim, "$1", "$2", "$3", "", "EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id AND "+b.embeddedMessageWhere("e")+")")
+		stmt := `SELECT ann.message_id, MIN(ann.distance) AS distance FROM (` + candidates + `) ann
+			GROUP BY ann.message_id ORDER BY distance, ann.message_id LIMIT $4`
+
 		// Empty-filter path: the candidate universe is the whole
 		// generation, so the inner-LIMIT ceiling is the generation chunk
 		// count and there is no separate distinct-message early exit
@@ -1124,25 +1239,13 @@ func (b *Backend) Search(ctx context.Context, gen vector.GenerationID, queryVec 
 		baseArgs = append(baseArgs, v)
 		return fmt.Sprintf("$%d", len(baseArgs))
 	}
-	existsClause := filterExistsClause("e", filter, bind)
+	existsClause := b.filterExistsClause("e", filter, bind)
 	innerArg := fmt.Sprintf("$%d", len(baseArgs)+1)
 	outerArg := fmt.Sprintf("$%d", len(baseArgs)+2)
-	stmt := fmt.Sprintf(`
-		SELECT ann.message_id,
-		       MIN(ann.distance) AS distance
-		  FROM (
-		        SELECT e.message_id,
-		               (e.embedding::vector(%[1]d)) <=> $1::vector AS distance
-		          FROM embeddings e
-		         WHERE e.generation_id = $2
-		           AND e.dimension = $3
-		           AND %[2]s
-		         ORDER BY e.embedding::vector(%[1]d) <=> $1::vector
-		         LIMIT %[3]s
-		       ) ann
-		 GROUP BY ann.message_id
-		 ORDER BY distance, ann.message_id
-		 LIMIT %[4]s`, dim, existsClause, innerArg, outerArg)
+	candidates := generationCandidates(dim, "$1", "$2", innerArg, "", "e.dimension = $3 AND "+existsClause)
+	stmt := `SELECT ann.message_id, MIN(ann.distance) AS distance FROM (` + candidates + `) ann
+		GROUP BY ann.message_id ORDER BY distance, ann.message_id LIMIT ` + outerArg
+
 	return searchWiden(k, filteredChunks, filteredMessages, func(innerLimit int) ([]vector.Hit, error) {
 		runArgs := append(append([]any(nil), baseArgs...), innerLimit, k)
 		return b.scanHits(ctx, stmt, runArgs...)
@@ -1156,8 +1259,8 @@ func (b *Backend) Search(ctx context.Context, gen vector.GenerationID, queryVec 
 // filter clauses, keeping the whole filter in SQL instead of round-tripping
 // matching ids through Go. Filter values are bound via the supplied bind
 // closure; the live + filter clauses all reference the inner alias `m`. [V2].
-func filterExistsClause(embedAlias string, f vector.Filter, bind func(any) string) string {
-	clauses := append([]string{store.LiveMessagesWhere("m", true)}, buildPGFilterClauses(f, bind)...)
+func (b *Backend) filterExistsClause(embedAlias string, f vector.Filter, bind func(any) string) string {
+	clauses := append([]string{b.embeddedMessageWhere("e")}, buildPGFilterClauses(f, bind, b.senderEligibility())...)
 	return fmt.Sprintf(
 		"EXISTS (SELECT 1 FROM messages m WHERE m.id = %s.message_id AND %s)",
 		embedAlias, strings.Join(clauses, " AND "))
@@ -1179,11 +1282,11 @@ func (b *Backend) filteredChunkAndMessageCount(ctx context.Context, gen vector.G
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
-	existsClause := filterExistsClause("e", f, bind)
+	existsClause := b.filterExistsClause("e", f, bind)
 	q := `SELECT COUNT(*), COUNT(DISTINCT e.message_id)
 		   FROM embeddings e
 		  WHERE e.generation_id = $1 AND ` + existsClause
-	if err := b.db.QueryRowContext(ctx, q, args...).Scan(&chunks, &messages); err != nil {
+	if err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx, q, args...).Scan(&chunks, &messages); err != nil {
 		return 0, 0, fmt.Errorf("lookup filtered chunk count: %w", err)
 	}
 	return chunks, messages, nil
@@ -1194,7 +1297,7 @@ func (b *Backend) filteredChunkAndMessageCount(ctx context.Context, gen vector.G
 // ANN LIMIT reaches it, no wider fetch can surface more distinct messages.
 func (b *Backend) chunkCount(ctx context.Context, gen vector.GenerationID) (int, error) {
 	var n int
-	if err := b.db.QueryRowContext(ctx,
+	if err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM embeddings WHERE generation_id = $1`,
 		int64(gen)).Scan(&n); err != nil {
 		return 0, fmt.Errorf("lookup chunk count: %w", err)
@@ -1250,7 +1353,7 @@ func searchWiden(k, ceiling, distinctEarlyExit int, run func(innerLimit int) ([]
 }
 
 func (b *Backend) scanHits(ctx context.Context, query string, args ...any) ([]vector.Hit, error) {
-	rows, err := b.db.QueryContext(ctx, query, args...)
+	rows, err := store.ReadDBContext(ctx, b.db).QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("ann query: %w", err)
 	}
@@ -1287,8 +1390,22 @@ func (b *Backend) Delete(ctx context.Context, gen vector.GenerationID, messageID
 		return fmt.Errorf("begin delete tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := b.DeleteTx(ctx, tx, gen, messageIDs); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit delete tx: %w", err)
+	}
+	return nil
+}
 
-	// Take the index_generations row lock FIRST, mirroring Upsert's
+// DeleteTx removes messages using the caller's transaction on the shared database.
+func (b *Backend) DeleteTx(ctx context.Context, tx *sql.Tx, gen vector.GenerationID, messageIDs []int64) error {
+	if len(messageIDs) == 0 {
+		return nil
+	}
+
+	// Take the index_generations row lock before touching embeddings, mirroring Upsert's
 	// `SELECT ... FOR UPDATE` (backend.go ~437). Every other write path
 	// (Upsert, ActivateGeneration, RetireGeneration) acquires this row
 	// before touching the embeddings rows; if Delete instead locked
@@ -1300,7 +1417,7 @@ func (b *Backend) Delete(ctx context.Context, gen vector.GenerationID, messageID
 	// Delete. The dimension value is unused by the deletion itself but the
 	// locked read also yields ErrUnknownGeneration semantics.
 	var dim int
-	err = tx.QueryRowContext(ctx,
+	err := tx.QueryRowContext(ctx,
 		`SELECT dimension FROM index_generations WHERE id = $1 FOR UPDATE`, int64(gen)).Scan(&dim)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: %d", vector.ErrUnknownGeneration, gen)
@@ -1322,48 +1439,111 @@ func (b *Backend) Delete(ctx context.Context, gen vector.GenerationID, messageID
 	if err := applyMessageCountDeltaTx(ctx, tx, gen, -willDelete); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit delete tx: %w", err)
-	}
 	return nil
 }
 
-// PruneOrphanEmbeddings removes message embeddings whose authoritative
-// message row has been hard-deleted. Generation row locks serialize pruning
-// with the backend's other embedding writers, so embeddings and message_count
-// are repaired atomically without racing an upsert or retirement.
+// PruneOrphanEmbeddings removes vectors for deleted messages.
 func (b *Backend) PruneOrphanEmbeddings(ctx context.Context) (int64, error) {
+	return PruneOrphanEmbeddings(ctx, b.db, "")
+}
+
+// PruneIneligibleEmbeddings reconciles current full eligibility in every generation.
+func (b *Backend) PruneIneligibleEmbeddings(ctx context.Context) (int64, error) {
+	if b.policyStore == nil {
+		return 0, errors.New("policy cleanup requires PolicyStore")
+	}
+	var total int64
+	first := true
+	for {
+		n, ledger, err := b.pruneIneligibleBatch(ctx, first)
+		first = false
+		total += n
+		if err != nil || (n == 0 && ledger == 0) {
+			return total, err
+		}
+	}
+}
+
+func (b *Backend) pruneIneligibleBatch(ctx context.Context, resetProgress bool) (int64, int64, error) {
+	var ledger int64
 	tx, err := b.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("begin orphan prune: %w", err)
+		return 0, 0, fmt.Errorf("begin orphan prune: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := b.policyStore.LockPostgresConversationPolicyTx(ctx, tx, store.ConversationPolicyExclusive); err != nil {
+		return 0, 0, err
+	}
+	orphanWhere := `e.message_id IN (SELECT candidate.message_id FROM embeddings candidate WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id=candidate.message_id AND ` + store.FullMessageWhere("m") + `) GROUP BY candidate.message_id ORDER BY candidate.message_id LIMIT 500)`
+
 	// The count, delete, and count repair below are corpus-wide maintenance.
 	// Disable the pool's 30-second statement timeout for this transaction so
 	// a large accumulated orphan set can complete. SET LOCAL resets when the
 	// transaction commits or rolls back.
 	if _, err := tx.ExecContext(ctx, "SET LOCAL statement_timeout = 0"); err != nil {
-		return 0, fmt.Errorf("disable statement_timeout for orphan prune: %w", err)
+		return 0, 0, fmt.Errorf("disable statement_timeout for orphan prune: %w", err)
 	}
 
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id FROM index_generations ORDER BY id FOR UPDATE`)
 	if err != nil {
-		return 0, fmt.Errorf("lock generations for orphan prune: %w", err)
+		return 0, 0, fmt.Errorf("lock generations for orphan prune: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var generationID int64
 		if err := rows.Scan(&generationID); err != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("scan locked generation: %w", err)
+			return 0, 0, fmt.Errorf("scan locked generation: %w", err)
 		}
 	}
 	if err := rows.Close(); err != nil {
-		return 0, fmt.Errorf("close locked generations: %w", err)
+		return 0, 0, fmt.Errorf("close locked generations: %w", err)
 	}
 	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("iterate locked generations: %w", err)
+		return 0, 0, fmt.Errorf("iterate locked generations: %w", err)
+	}
+
+	released, err := b.prunePolicyLedgerBatch(ctx, tx)
+	if err != nil {
+		return 0, 0, err
+	}
+	ledger = int64(len(released))
+	if where := releasedMemberWhere("e", released); where != "" {
+		orphanWhere = "(" + orphanWhere + " OR " + where + ")"
+	}
+	if resetProgress {
+		if _, err := tx.ExecContext(ctx, `UPDATE embed_watermark SET watermark_id=0 WHERE watermark_id<>0`); err != nil {
+			return 0, 0, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE embedding_document_progress SET reconcile_cursor='', journal_cursor='' WHERE reconcile_cursor<>'' OR journal_cursor<>''`); err != nil {
+			return 0, 0, err
+		}
+		// Work captured before this reset must not write progress over it.
+		if err := b.policyStore.InvalidateConversationPolicyWorkTx(ctx, tx); err != nil {
+			return 0, 0, err
+		}
+	}
+
+	affectedRows, err := tx.QueryContext(ctx, `SELECT e.generation_id FROM embeddings e WHERE `+orphanWhere+` GROUP BY e.generation_id ORDER BY e.generation_id`)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = affectedRows.Close() }()
+	var affected []string
+	for affectedRows.Next() {
+		var id int64
+		if err := affectedRows.Scan(&id); err != nil {
+			_ = affectedRows.Close()
+			return 0, 0, err
+		}
+		affected = append(affected, strconv.FormatInt(id, 10))
+	}
+	if err := affectedRows.Close(); err != nil {
+		return 0, 0, err
+	}
+	if err := affectedRows.Err(); err != nil {
+		return 0, 0, err
 	}
 
 	var pruned int64
@@ -1371,16 +1551,16 @@ func (b *Backend) PruneOrphanEmbeddings(ctx context.Context) (int64, error) {
 		SELECT COUNT(*) FROM (
 			SELECT e.generation_id, e.message_id
 			  FROM embeddings e
-			 WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id)
+			 WHERE `+orphanWhere+`
 			 GROUP BY e.generation_id, e.message_id
 		) orphan_embeddings`).Scan(&pruned); err != nil {
-		return 0, fmt.Errorf("count orphan embeddings: %w", err)
+		return 0, 0, fmt.Errorf("count orphan embeddings: %w", err)
 	}
 	if pruned > 0 {
 		if _, err := tx.ExecContext(ctx, `
 			DELETE FROM embeddings e
-			 WHERE NOT EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id)`); err != nil {
-			return 0, fmt.Errorf("delete orphan embeddings: %w", err)
+			 WHERE `+orphanWhere); err != nil {
+			return 0, 0, fmt.Errorf("delete orphan embeddings: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `
 			UPDATE index_generations g
@@ -1388,14 +1568,14 @@ func (b *Backend) PruneOrphanEmbeddings(ctx context.Context) (int64, error) {
 				SELECT COUNT(DISTINCT e.message_id)
 				  FROM embeddings e
 				 WHERE e.generation_id = g.id
-			   )`); err != nil {
-			return 0, fmt.Errorf("repair generation message counts: %w", err)
+			   ) WHERE g.id IN (`+strings.Join(affected, ",")+`)`); err != nil {
+			return 0, 0, fmt.Errorf("repair generation message counts: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit orphan prune: %w", err)
+		return 0, 0, fmt.Errorf("commit orphan prune: %w", err)
 	}
-	return pruned, nil
+	return pruned, ledger, nil
 }
 
 // Stats returns counts for the given generation. When gen == 0,
@@ -1482,7 +1662,8 @@ func (b *Backend) Stats(ctx context.Context, gen vector.GenerationID) (vector.St
 func (b *Backend) EmbeddedMessageCount(ctx context.Context, gen vector.GenerationID) (int64, error) {
 	where := `e.generation_id = $1
 		    AND m.embed_gen = $1
-		    AND ` + store.LiveMessagesWhere("m", true)
+		    AND e.embedding_revision = m.embedding_revision
+		    AND ` + b.liveMessageWhere("m")
 	scopeWhere, scopeArgs := messageScopeWhere(b.scope, 2)
 	where += scopeWhere
 	args := append([]any{int64(gen)}, scopeArgs...)
@@ -1513,7 +1694,8 @@ func (b *Backend) EmbeddedMessageCountForIDs(ctx context.Context, gen vector.Gen
 		WHERE e.generation_id = $1
 		  AND e.message_id = ANY($2)
 		  AND m.embed_gen = $1
-		  AND `+store.LiveMessagesWhere("m", true),
+		  AND e.embedding_revision = m.embedding_revision
+		  AND `+b.liveMessageWhere("m"),
 		int64(gen), messageIDs).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count filtered embedded messages: %w", err)
 	}
@@ -1523,6 +1705,8 @@ func (b *Backend) EmbeddedMessageCountForIDs(ctx context.Context, gen vector.Gen
 // EmbeddingCoverage counts in-scope live, stamped, and embedded messages for
 // gen in one statement. PostgreSQL gives a statement one snapshot, so a batch
 // committed by a running embedding job cannot make Embedded exceed Stamped.
+// A replacement build moves the shared stamp, but the active generation's
+// retained vectors still count after that build starts or is retired.
 func (b *Backend) EmbeddingCoverage(
 	ctx context.Context, gen vector.GenerationID, scope vector.BuildScope,
 ) (vector.EmbeddingCoverage, error) {
@@ -1531,12 +1715,18 @@ func (b *Backend) EmbeddingCoverage(
 	var coverage vector.EmbeddingCoverage
 	if err := b.db.QueryRowContext(ctx, `
 		SELECT COUNT(*),
-		       COUNT(*) FILTER (WHERE m.embed_gen = $1),
-		       COUNT(*) FILTER (WHERE m.embed_gen = $1 AND EXISTS (
-		           SELECT 1 FROM embeddings e
-		           WHERE e.generation_id = $1 AND e.message_id = m.id))
-		FROM messages m
-		WHERE `+store.LiveMessagesWhere("m", true)+scopeWhere,
+		       COUNT(*) FILTER (WHERE stamped OR (moved AND has_vector)),
+		       COUNT(*) FILTER (WHERE (stamped OR moved) AND has_vector)
+		FROM (
+		    SELECT m.embed_gen = $1 AS stamped,
+		           EXISTS (SELECT 1 FROM embeddings e WHERE e.generation_id = $1 AND e.message_id = m.id
+		                   AND e.embedding_revision = m.embedding_revision) AS has_vector,
+		           EXISTS (SELECT 1 FROM index_generations active
+		                   JOIN index_generations building ON building.id = m.embed_gen AND building.state IN ('building', 'retired')
+		                   WHERE active.id = $1 AND active.state = 'active') AS moved
+		    FROM messages m
+		    WHERE `+b.liveMessageWhere("m")+scopeWhere+`
+		) coverage`,
 		args...).Scan(&coverage.Live, &coverage.Stamped, &coverage.Embedded); err != nil {
 		return vector.EmbeddingCoverage{}, fmt.Errorf("count embedding coverage: %w", err)
 	}
@@ -1577,7 +1767,7 @@ func (b *Backend) ScoreMessageChunks(ctx context.Context, gen vector.GenerationI
 	}
 
 	var dim int
-	err := b.db.QueryRowContext(ctx,
+	err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx,
 		`SELECT dimension FROM index_generations WHERE id = $1`, int64(gen)).Scan(&dim)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("%w: %d", vector.ErrUnknownGeneration, gen)
@@ -1590,14 +1780,19 @@ func (b *Backend) ScoreMessageChunks(ctx context.Context, gen vector.GenerationI
 			vector.ErrDimensionMismatch, len(queryVec), dim)
 	}
 
+	policyClause := ""
+	if b.policyStore != nil {
+		policyClause = " AND EXISTS (SELECT 1 FROM messages m WHERE m.id=embeddings.message_id AND " + b.embeddedMessageWhere("embeddings") + ")"
+	}
 	stmt := fmt.Sprintf(`
 		SELECT chunk_index, chunk_char_start, chunk_char_end, source_basis,
 		       (embedding::vector(%d)) <=> $3::vector AS distance
 		  FROM embeddings
 		 WHERE generation_id = $1 AND message_id = $2
-		 ORDER BY distance ASC, chunk_index ASC`, dim)
+		 %s
+ ORDER BY distance ASC, chunk_index ASC`, dim, policyClause)
 
-	rows, err := b.db.QueryContext(ctx, stmt, int64(gen), messageID, vectorLiteral(queryVec))
+	rows, err := store.ReadDBContext(ctx, b.db).QueryContext(ctx, stmt, int64(gen), messageID, vectorLiteral(queryVec))
 	if err != nil {
 		return nil, fmt.Errorf("score message chunks: %w", err)
 	}

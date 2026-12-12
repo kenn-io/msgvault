@@ -18,7 +18,6 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/gmail"
 	imaplib "go.kenn.io/msgvault/internal/imap"
-	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
@@ -26,14 +25,15 @@ import (
 )
 
 var (
-	syncQuery       string
-	syncNoResume    bool
-	syncBefore      string
-	syncAfter       string
-	syncLimit       int
-	syncOperationID string
-	syncFolders     []string // folder names to include (from --folder flag)
-	syncSkipFolders []string // folder names to exclude (from --skip-folder flag)
+	syncQuery         string
+	syncNoResume      bool
+	syncRefreshLabels bool
+	syncBefore        string
+	syncAfter         string
+	syncLimit         int
+	syncOperationID   string
+	syncFolders       []string // folder names to include (from --folder flag)
+	syncSkipFolders   []string // folder names to exclude (from --skip-folder flag)
 )
 
 var syncFullCmd = &cobra.Command{
@@ -55,6 +55,7 @@ Examples:
   msgvault sync-full you@gmail.com
   msgvault sync-full you@gmail.com --after 2024-01-01
   msgvault sync-full you@gmail.com --query "from:someone@example.com"
+  msgvault sync-full you@gmail.com --refresh-labels  # Refresh archived memberships
   msgvault sync-full you@gmail.com --noresume    # Force fresh sync`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -69,6 +70,16 @@ Examples:
 }
 
 func validateSyncFullFlags(cmd *cobra.Command) error {
+	if syncRefreshLabels {
+		for _, name := range []string{"query", "before", "after", "folder", "skip-folder"} {
+			if cmd.Flags().Changed(name) {
+				return usageErr(cmd, fmt.Errorf("--refresh-labels cannot be combined with --%s", name))
+			}
+		}
+		if syncLimit != 0 {
+			return usageErr(cmd, errors.New("--refresh-labels requires an unlimited full sync"))
+		}
+	}
 	if syncLimit < 0 {
 		return usageErr(cmd, errors.New("--limit must be a non-negative number"))
 	}
@@ -101,7 +112,10 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return usageErr(cmd, err)
 	}
-	s, cleanup, err := openWritableStoreAndInitForInvocation(state)
+	if syncRefreshLabels && !selectorSet {
+		return usageErr(cmd, errors.New("--refresh-labels requires one explicit Gmail account or --source-id"))
+	}
+	s, cleanup, err := openConversationPolicyWriterForInvocation(cmd.Context(), state)
 	if err != nil {
 		return err
 	}
@@ -122,9 +136,17 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 		if err != nil {
 			return err
 		}
-		for _, src := range allMatches {
+		if err := rejectExplicitlyRetiredSyncSources(allMatches, selector, isFullSyncableSource); err != nil {
+			return err
+		}
+		for _, src := range activeSyncSources(allMatches) {
 			if src.SourceType == sourceTypeGmail || src.SourceType == sourceTypeIMAP || src.SourceType == "" {
 				sources = append(sources, src)
+			}
+		}
+		if syncRefreshLabels {
+			if len(sources) != 1 || sources[0].SourceType != sourceTypeGmail {
+				return errors.New("--refresh-labels requires exactly one configured Gmail source; use --source-id for ambiguous accounts")
 			}
 		}
 		if len(sources) == 0 {
@@ -151,6 +173,7 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 		if !slices.ContainsFunc(allSources, isFullSyncSource) {
 			return errors.New("no Gmail or IMAP accounts to sync; add one with 'msgvault add-account <gmail>' or 'msgvault add-imap'; Microsoft Graph mail uses 'msgvault sync' (file imports are not synced)")
 		}
+		allSources = activeSyncSources(allSources)
 		for _, src := range allSources {
 			switch src.SourceType {
 			case sourceTypeGmail:
@@ -194,7 +217,7 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 		}
 		if len(sources) == 0 {
 			if len(syncErrors) > 0 {
-				return fmt.Errorf("%s", syncErrors[0])
+				return errors.Join(errors.New(syncErrors[0]), cmd.Context().Err())
 			}
 			return errors.New("no accounts are ready to sync")
 		}
@@ -234,28 +257,26 @@ func runSyncFullLocal(cmd *cobra.Command, args []string) error {
 			}
 		}
 
-		if err := runFullSync(ctx, s, getOAuthMgr, src, state); err != nil {
+		if err := runFullSync(ctx, s, getOAuthMgr, src, state, false); err != nil {
 			syncErrors = append(syncErrors, fmt.Sprintf("%s: %v", src.Identifier, err))
 			continue
 		}
 	}
 
-	// Rebuild analytics cache.
 	cacheErr := rebuildCacheAfterManualSync(dbPath, state)
-
+	var sourceErr error
 	if len(syncErrors) > 0 {
 		fmt.Println()
 		fmt.Println("Errors:")
 		for _, e := range syncErrors {
 			fmt.Printf("  %s\n", e)
 		}
-		return errors.Join(
-			fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; ")),
-			cacheErr,
-		)
+		sourceErr = fmt.Errorf("%d account(s) failed to sync: %s", len(syncErrors), strings.Join(syncErrors, "; "))
 	}
-
-	return cacheErr
+	if ctx.Err() != nil {
+		cmd.SilenceErrors = true
+	}
+	return errors.Join(sourceErr, cacheErr, ctx.Err())
 }
 
 // buildAPIClient creates the appropriate gmail.API client for the given
@@ -318,7 +339,10 @@ func buildAPIClient(ctx context.Context, src *store.Source, getOAuthMgr func(ctx
 		}
 
 		var opts []imaplib.Option
-		opts = append(opts, imaplib.WithLogger(logger))
+		opts = append(opts,
+			imaplib.WithLogger(logger),
+			imaplib.WithMaxCommandsPerMinute(cfg.Sync.IMAPMaxCommandsPerMinute),
+		)
 		opts = append(opts, imapOpts...)
 
 		var since, before time.Time
@@ -342,16 +366,13 @@ func buildAPIClient(ctx context.Context, src *store.Source, getOAuthMgr func(ctx
 
 		switch imapCfg.EffectiveAuthMethod() {
 		case imaplib.AuthXOAuth2:
-			if cfg.Microsoft.ClientID == "" {
+			if sourceOAuthApp(src) == "" && cfg.Microsoft.ClientID == "" {
 				return nil, errors.New("microsoft OAuth not configured — add a [microsoft] section with client_id to config.toml")
 			}
-			msMgr := microsoft.NewManager(
-				cfg.Microsoft.ClientID,
-				cfg.Microsoft.EffectiveTenantID(),
-				cfg.Microsoft.EffectiveRedirectURI(),
-				cfg.TokensDir(),
-				logger,
-			)
+			msMgr, err := newMicrosoftIMAPManager(cfg, logger, src)
+			if err != nil {
+				return nil, err
+			}
 			tokenFn, err := msMgr.TokenSource(ctx, imapCfg.Username)
 			if err != nil {
 				return nil, fmt.Errorf("load Microsoft token: %w (run 'add-o365' first)", err)
@@ -430,6 +451,21 @@ func imapFolderStateOptions(
 	opts = append(opts, imaplib.WithSourceMessageAliasLoader(
 		func(mailbox string, uids []uint32) (map[string]string, error) {
 			return s.GetIMAPSourceMessageAliases(src.ID, mailbox, uids)
+		}), imaplib.WithStoredMembershipLoader(
+		func(ctx context.Context, mailbox string, uidValidity uint32, uids []uint32) (map[uint32]imaplib.StoredMembership, error) {
+			stored, err := s.GetIMAPStoredMemberships(ctx, src.ID, mailbox, uidValidity, uids)
+			if err != nil {
+				return nil, err
+			}
+			result := make(map[uint32]imaplib.StoredMembership, len(stored))
+			for uid, membership := range stored {
+				result[uid] = imaplib.StoredMembership{
+					MessageID:       membership.MessageID,
+					SourceMessageID: membership.SourceMessageID,
+					Flags:           membership.Flags,
+				}
+			}
+			return result, nil
 		}), imaplib.WithRelocationCandidateLoader(
 		func(ctx context.Context, lost []string) ([]imaplib.RelocationCandidate, error) {
 			candidates, err := s.GetIMAPRelocationCandidatesContext(ctx, src.ID, lost)
@@ -463,6 +499,7 @@ func applyIMAPMailboxDeltas(
 	syncRunID int64,
 	deltas []imaplib.MailboxDelta,
 	observations []imaplib.MembershipObservation,
+	scannedOnly bool,
 ) error {
 	type membershipKey struct {
 		mailbox     string
@@ -480,6 +517,9 @@ func applyIMAPMailboxDeltas(
 			if existing.CanonicalSourceMessageID == "" {
 				existing.CanonicalSourceMessageID = observation.CanonicalSourceMessageID
 			}
+			if existing.ArchivedMessageID == 0 {
+				existing.ArchivedMessageID = observation.ArchivedMessageID
+			}
 			if existing.RFC822MessageID == "" {
 				existing.RFC822MessageID = observation.RFC822MessageID
 			}
@@ -493,15 +533,11 @@ func applyIMAPMailboxDeltas(
 		}
 		observationIndexes[key] = len(normalizedObservations)
 		normalizedObservations = append(normalizedObservations, store.IMAPMembershipObservation{
-			Mailbox:                  observation.Mailbox,
-			UIDValidity:              observation.UIDValidity,
-			UID:                      observation.UID,
-			SourceMessageID:          observation.SourceMessageID,
-			CanonicalSourceMessageID: observation.CanonicalSourceMessageID,
-			RFC822MessageID:          observation.RFC822MessageID,
-			RawSHA256:                observation.RawSHA256,
-			RawSize:                  observation.RawSize,
-			Flags:                    append([]string(nil), observation.Flags...),
+			Mailbox: observation.Mailbox, UIDValidity: observation.UIDValidity, UID: observation.UID,
+			SourceMessageID: observation.SourceMessageID, CanonicalSourceMessageID: observation.CanonicalSourceMessageID,
+			RFC822MessageID: observation.RFC822MessageID, RawSHA256: observation.RawSHA256,
+			RawSize: observation.RawSize, ArchivedMessageID: observation.ArchivedMessageID,
+			Flags: append([]string(nil), observation.Flags...),
 		})
 	}
 	byMailbox := make(map[string][]store.IMAPMembershipObservation)
@@ -522,6 +558,7 @@ func applyIMAPMailboxDeltas(
 		}
 		storeDeltas = append(storeDeltas, store.IMAPMailboxDelta{
 			Mailbox: delta.Mailbox,
+			Trash:   delta.Trash,
 			State: store.IMAPFolderState{
 				Mailbox:       delta.Mailbox,
 				UIDValidity:   delta.State.UIDValidity,
@@ -530,6 +567,7 @@ func applyIMAPMailboxDeltas(
 			},
 			Memberships:  byMailbox[delta.Mailbox],
 			VanishedUIDs: vanished,
+			KnownUIDs:    delta.State.KnownUIDs,
 			Reset:        delta.Reset,
 		})
 		delete(byMailbox, delta.Mailbox)
@@ -537,7 +575,40 @@ func applyIMAPMailboxDeltas(
 	for mailbox := range byMailbox {
 		return fmt.Errorf("IMAP membership observation for mailbox %q has no mailbox delta", mailbox)
 	}
-	return s.ApplyIMAPMailboxDeltasForSyncContext(ctx, src.ID, syncRunID, storeDeltas)
+	// A rebuilt snapshot in the saved UIDVALIDITY epoch still names the same
+	// messages; a new epoch renumbers them.
+	prior, err := s.GetIMAPFolderStates(src.ID)
+	if err != nil {
+		return fmt.Errorf("load IMAP folder states: %w", err)
+	}
+	epochs := make(map[string]uint32, len(prior))
+	for _, state := range prior {
+		epochs[state.Mailbox] = state.UIDValidity
+	}
+	apply := s.ApplyIMAPMailboxDeltasForSyncContext
+	if scannedOnly {
+		apply = s.ApplyIMAPScannedMailboxDeltasForSyncContext
+	}
+	if err := apply(ctx, src.ID, syncRunID, storeDeltas); err != nil {
+		return err
+	}
+	// A failed download whose message a complete scan no longer finds is gone.
+	scanned := make(map[string][]uint32, len(deltas))
+	// A full topology lists every mailbox, so one it leaves out is gone.
+	var current map[string]bool
+	if !scannedOnly {
+		current = make(map[string]bool, len(deltas))
+	}
+	for _, delta := range deltas {
+		if current != nil {
+			current[delta.Mailbox] = true
+		}
+		epoch, saved := epochs[delta.Mailbox]
+		if delta.State.KnownUIDs != nil && (!delta.Reset || saved && epoch == delta.State.UIDValidity) {
+			scanned[delta.Mailbox] = delta.State.KnownUIDs
+		}
+	}
+	return s.SettleGoneIMAPFailuresContext(ctx, src.ID, syncRunID, scanned, current)
 }
 
 func imapSyncCanCommit(ctx context.Context, summary *gmail.SyncSummary, limit int) bool {
@@ -549,7 +620,7 @@ func imapSyncCanCommit(ctx context.Context, summary *gmail.SyncSummary, limit in
 }
 
 // saveIMAPFolderStates atomically persists mailbox membership and cursor
-// observations only after a clean, unlimited, unfiltered sync.
+// observations only after a clean, unlimited sync with complete mailbox evidence.
 func saveIMAPFolderStates(
 	ctx context.Context,
 	s *store.Store,
@@ -562,7 +633,8 @@ func saveIMAPFolderStates(
 	if !ok || !imapSyncCanCommit(ctx, summary, limit) {
 		return nil
 	}
-	if imapClient.LabelsSnapshotFiltered() || !imapClient.LabelsSnapshotComplete() {
+	scannedOnly := imapClient.ReconcilesFilteredDeletions()
+	if !scannedOnly && !imapClient.LabelsSnapshotComplete() {
 		return nil
 	}
 	deltas := imapClient.ObservedMailboxDeltas()
@@ -570,14 +642,14 @@ func saveIMAPFolderStates(
 		return nil
 	}
 	if err := applyIMAPMailboxDeltas(
-		ctx, s, src, summary.SyncRunID, deltas, imapClient.ObservedMemberships(),
+		ctx, s, src, summary.SyncRunID, deltas, imapClient.ObservedMemberships(), scannedOnly,
 	); err != nil {
 		return fmt.Errorf("apply IMAP mailbox deltas: %w", err)
 	}
 	return nil
 }
 
-func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), src *store.Source, state *invocation) error {
+func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx context.Context, _ string) (*oauth.Manager, error), src *store.Source, state *invocation, reportInterrupt bool) error {
 	if state == nil {
 		state = invocationFromContext(ctx)
 	}
@@ -593,21 +665,9 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 	// completed run still saves fresh high water marks afterwards.
 	imapOpts := imapFolderStateOptions(s, src, syncNoResume, cfg, logger)
 
-	// Pass CLI folder filter strings to the IMAP client. The IMAP
-	// client selects the effective include list (CLI --folder when
-	// set, otherwise config Folders) and applies CLI --skip-folder
-	// as an exclusion on top. Both CLI filters are applied in a
-	// single call to filterMailboxes so --folder can fully
-	// override configuration and --skip-folder works together with
-	// --folder.
-	imapOpts = append(imapOpts,
-		imaplib.WithFolderFilter(
-			parseFolderFilter(syncFolders),
-			parseFolderFilter(syncSkipFolders),
-		))
-
 	if src.SourceType == sourceTypeIMAP {
 		imapOpts = append(imapOpts,
+			imapSyncFolderFilter(ctx, s, src.Identifier, state, syncFolders, syncSkipFolders),
 			imaplib.WithListProgress(progress.OnIMAPListProgress),
 		)
 	}
@@ -616,6 +676,19 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 		return err
 	}
 	defer func() { _ = apiClient.Close() }()
+
+	// A token-only Gmail account needs a saved source before account settings
+	// can match it. Keep credential setup ahead of the first archive write.
+	if src.ID == 0 {
+		sourceType := src.SourceType
+		if sourceType == "" {
+			sourceType = sourceTypeGmail
+		}
+		src, err = s.GetOrCreateSourceContext(ctx, sourceType, src.Identifier)
+		if err != nil {
+			return fmt.Errorf("get/create source: %w", err)
+		}
+	}
 
 	// Build query from flags (Gmail only; IMAP date filters are
 	// handled via WithDateFilter on the client).
@@ -632,8 +705,15 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 	// Set up sync options
 	opts := sync.DefaultOptions()
 	opts.SourceType = src.SourceType
+	if src.SourceType == sourceTypeGmail || src.SourceType == "" {
+		opts.GmailSkipSpamTrash, err = gmailSkipsSpamTrash(ctx, cfg, s, src)
+		if err != nil {
+			return err
+		}
+	}
 	opts.Query = query
 	opts.NoResume = syncNoResume
+	opts.RefreshLabels = syncRefreshLabels
 	opts.Limit = syncLimit
 	opts.OperationID = syncOperationID
 	opts.AttachmentsDir = cfg.AttachmentsDir()
@@ -663,21 +743,10 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 		fmt.Printf("Query: %s\n", query)
 	}
 	fmt.Println()
-	syncSource := src
-	if syncSource.ID == 0 {
-		sourceType := syncSource.SourceType
-		if sourceType == "" {
-			sourceType = sourceTypeGmail
-		}
-		syncSource, err = s.GetOrCreateSource(sourceType, syncSource.Identifier)
-		if err != nil {
-			return fmt.Errorf("get/create source: %w", err)
-		}
-	}
 
 	summary, err := syncer.FullWithFinalizer(
 		ctx,
-		syncSource,
+		src,
 		func(summary *gmail.SyncSummary) error {
 			if src.SourceType != sourceTypeIMAP {
 				return nil
@@ -692,10 +761,14 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 	)
 	if err != nil {
 		if ctx.Err() != nil {
-			if opts.NoResume {
-				fmt.Println("\nSync interrupted. Run again to restart (already-imported messages will be skipped).")
-			} else {
-				fmt.Println("\nSync interrupted. Run again to resume.")
+			if reportInterrupt {
+				if opts.NoResume && opts.RefreshLabels {
+					fmt.Println("\nSync interrupted. Run again to restart; archived labels will be refreshed again.")
+				} else if opts.NoResume {
+					fmt.Println("\nSync interrupted. Run again to restart (already-imported messages will be skipped).")
+				} else {
+					fmt.Println("\nSync interrupted. Run again to resume.")
+				}
 			}
 			return nil
 		}
@@ -709,8 +782,13 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 	}
 	fmt.Println("Sync complete!")
 	fmt.Printf("  Duration:      %s\n", summary.Duration.Round(time.Second))
-	fmt.Printf("  Messages:      %d found, %d added, %d skipped\n",
-		summary.MessagesFound, summary.MessagesAdded, summary.MessagesSkipped)
+	if summary.MessagesUpdated > 0 {
+		fmt.Printf("  Messages:      %d found, %d added, %d updated, %d skipped\n",
+			summary.MessagesFound, summary.MessagesAdded, summary.MessagesUpdated, summary.MessagesSkipped)
+	} else {
+		fmt.Printf("  Messages:      %d found, %d added, %d skipped\n",
+			summary.MessagesFound, summary.MessagesAdded, summary.MessagesSkipped)
+	}
 	fmt.Printf("  Downloaded:    %.2f MB\n", float64(summary.BytesDownloaded)/(1024*1024))
 	if summary.Errors > 0 {
 		fmt.Printf("  Errors:        %d\n", summary.Errors)
@@ -735,7 +813,33 @@ func runFullSync(ctx context.Context, s *store.Store, getOAuthMgr func(ctx conte
 	return nil
 }
 
-// trimFolderFilter trims whitespace from folder names and removes empty
+// imapSyncFolderFilter uses saved exclusions unless command folder flags
+// replace the saved filter for this run.
+func imapSyncFolderFilter(ctx context.Context, s *store.Store, identifier string, state *invocation, folders, skipFolders []string) imaplib.Option {
+	folders = parseFolderFilter(folders)
+	skipFolders = parseFolderFilter(skipFolders)
+	if len(folders) > 0 || len(skipFolders) > 0 {
+		return imaplib.WithFolderFilter(folders, skipFolders)
+	}
+	cfg := state.cfg
+	if len(cfg.Sync.IMAPSkipFolders) > 0 {
+		state.imapFolderAccounts.Do(func() {
+			sources, err := s.ListSourcesContext(ctx, sourceTypeIMAP)
+			if err != nil {
+				state.logger.Warn("could not check IMAP folder exclusion accounts", "error", err)
+				return
+			}
+			for account := range cfg.Sync.IMAPSkipFolders {
+				if !slices.ContainsFunc(sources, func(src *store.Source) bool { return src.Identifier == account }) {
+					state.logger.Warn("IMAP folder exclusions match no stored account; copy the ACCOUNT identifier from msgvault list-accounts", "account", account)
+				}
+			}
+		})
+	}
+	return imaplib.WithSavedFolderExclusions(parseFolderFilter(cfg.Sync.IMAPSkipFolders[identifier]))
+}
+
+// parseFolderFilter trims whitespace from folder names and removes empty
 // entries. Returns nil when the input slice is empty.
 func parseFolderFilter(folders []string) []string {
 	if len(folders) == 0 {
@@ -951,12 +1055,12 @@ func (p *CLIProgress) printProgress() {
 
 	if p.outputMode() == progressModePlain {
 		_, _ = fmt.Fprintf(p.writer(),
-			"  Scanned: %d | Added: %d | Skipped: %d | Rate: %.1f/s | Elapsed: %s%s\n",
+			"  Scanned: %07d | Added: %07d | Skipped: %07d | Rate: %.1f/s | Elapsed: %s%s\n",
 			p.processed, p.added, p.skipped, rate, elapsedStr, dateStr)
 		return
 	}
 	_, _ = fmt.Fprintf(p.writer(),
-		"\r  Scanned: %d | Added: %d | Skipped: %d | Rate: %.1f/s | Elapsed: %s%s    ",
+		"\r  Scanned: %07d | Added: %07d | Skipped: %07d | Rate: %.1f/s | Elapsed: %s%s    ",
 		p.processed, p.added, p.skipped, rate, elapsedStr, dateStr)
 }
 
@@ -992,16 +1096,13 @@ func imapSkipReason(src *store.Source, cfg *config.Config, logger *slog.Logger) 
 	}
 	switch imapCfg.EffectiveAuthMethod() {
 	case imaplib.AuthXOAuth2:
-		if cfg.Microsoft.ClientID == "" {
+		if sourceOAuthApp(src) == "" && cfg.Microsoft.ClientID == "" {
 			return fmt.Sprintf("Skipping %s (Microsoft OAuth not configured — add client_id to [microsoft] in config.toml)", src.Identifier), nil
 		}
-		msMgr := microsoft.NewManager(
-			cfg.Microsoft.ClientID,
-			cfg.Microsoft.EffectiveTenantID(),
-			cfg.Microsoft.EffectiveRedirectURI(),
-			cfg.TokensDir(),
-			repairLogger(logger),
-		)
+		msMgr, err := newMicrosoftIMAPManager(cfg, repairLogger(logger), src)
+		if err != nil {
+			return fmt.Sprintf("Skipping %s (%v)", src.Identifier, err), nil
+		}
 		if !msMgr.HasToken(imapCfg.Username) {
 			return fmt.Sprintf("Skipping %s (no Microsoft token — run 'add-o365' first)", src.Identifier), nil
 		}
@@ -1019,10 +1120,11 @@ func init() {
 	_ = syncFullCmd.Flags().MarkHidden("sync-operation-id")
 	syncFullCmd.Flags().StringVar(&syncQuery, "query", "", "Gmail search query")
 	syncFullCmd.Flags().BoolVar(&syncNoResume, "noresume", false, "Force fresh sync (don't resume; re-enumerates all IMAP folders)")
+	syncFullCmd.Flags().BoolVar(&syncRefreshLabels, "refresh-labels", false, "Refresh archived labels for one unrestricted Gmail source")
 	syncFullCmd.Flags().StringVar(&syncBefore, "before", "", "Only messages before this date (YYYY-MM-DD)")
 	syncFullCmd.Flags().StringVar(&syncAfter, "after", "", "Only messages after this date (YYYY-MM-DD)")
 	syncFullCmd.Flags().IntVar(&syncLimit, "limit", 0, "Limit number of messages (for testing)")
-	syncFullCmd.Flags().StringArrayVar(&syncFolders, "folder", []string{}, "IMAP folder to scan (repeatable)")
-	syncFullCmd.Flags().StringArrayVar(&syncSkipFolders, "skip-folder", []string{}, "IMAP folder to skip (repeatable)")
+	syncFullCmd.Flags().StringArrayVar(&syncFolders, "folder", []string{}, "IMAP folder to scan; either folder flag replaces saved exclusions for this run (repeatable)")
+	syncFullCmd.Flags().StringArrayVar(&syncSkipFolders, "skip-folder", []string{}, "IMAP folder to skip; either folder flag replaces saved exclusions for this run (repeatable)")
 	rootCmd.AddCommand(addManualSyncCacheFlags(syncFullCmd))
 }

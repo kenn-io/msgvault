@@ -6,7 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"go.kenn.io/msgvault/internal/msgraph"
 	"net/url"
 	"regexp"
 	"strings"
@@ -15,7 +14,10 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/export"
 	internalmime "go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/msgraph"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
+	"golang.org/x/oauth2"
 )
 
 const sourceTypeTeams = "teams"
@@ -35,6 +37,7 @@ type Importer struct {
 	store  *store.Store
 	client *Client
 	res    *participantResolver
+	syncID int64
 }
 
 // NewImporter creates an Importer backed by the given store and Graph client.
@@ -45,6 +48,7 @@ func NewImporter(s *store.Store, c *Client) *Importer {
 func (imp *Importer) scopedToSync(sourceID, syncID int64) *Importer {
 	scoped := *imp
 	scoped.store = imp.store.ScopedToSync(sourceID, syncID)
+	scoped.syncID = syncID
 	scoped.res = newParticipantResolver(scoped.store, scoped.client)
 	return &scoped
 }
@@ -59,24 +63,23 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 	}
 	sum := &ImportSummary{SourceID: src.ID}
 
-	// Build the starting SyncState by merging the last successful sync's cursor
-	// (baseline) with the latest interrupted checkpoint (if any). This lets a
-	// resumed run skip conversations that were already covered before the crash.
-	// opts.Full skips this entirely so every message is re-fetched (repair path).
+	// Resume from the latest checkpoint, or the last successful sync if there is
+	// no checkpoint. A full sync starts fresh to re-fetch every message.
 	state := NewSyncState()
 	if !opts.Full {
-		if prev, perr := imp.store.GetLastSuccessfulSync(src.ID); perr == nil && prev != nil && prev.CursorAfter.Valid {
+		if prev, perr := imp.store.GetLastSuccessfulSyncContext(ctx, src.ID); perr == nil && prev != nil && prev.CursorAfter.Valid {
 			if s, lerr := LoadSyncState(prev.CursorAfter.String); lerr == nil {
 				state = s
 			}
 		}
-		// Merge in any mid-run checkpoint from an interrupted run.
+		// A checkpoint contains the whole state of its interrupted run. Missing
+		// cursors must stay missing, including after an interrupted full sync.
 		// GetLatestCheckpointedSync returns the newest recoverable checkpoint
 		// after the last completed run. Uncheckpointed interruptions are skipped;
 		// a completion still makes every preceding checkpoint stale.
 		if cp, cerr := imp.store.GetLatestCheckpointedSync(src.ID); cerr == nil && cp != nil && cp.CursorBefore.Valid {
 			if cpState, lerr := LoadSyncState(cp.CursorBefore.String); lerr == nil {
-				state.Merge(cpState)
+				state = cpState
 			}
 		}
 	}
@@ -98,6 +101,14 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 		}
 	}()
 
+	if opts.Full {
+		// Preserve the empty state if the process stops before its first conversation.
+		blob, _ := state.Marshal()
+		if err = imp.store.UpdateSyncCheckpoint(syncID, &store.Checkpoint{PageToken: blob}); err != nil {
+			return sum, err
+		}
+	}
+
 	if err = imp.syncChats(ctx, src.ID, syncID, opts, state, sum); err != nil {
 		return sum, err
 	}
@@ -106,7 +117,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (*ImportSum
 			return sum, err
 		}
 	}
-	if err = imp.store.RecomputeConversationStats(src.ID); err != nil {
+	if err = imp.store.RecomputeConversationStatsContext(ctx, src.ID); err != nil {
 		return sum, err
 	}
 
@@ -145,7 +156,7 @@ func (imp *Importer) BackfillInlineMedia(ctx context.Context, opts ImportOptions
 	each := imp.store.ForEachTeamsHostedContentBody
 	if opts.OnlyIncomplete {
 		each = func(sourceID int64, fn func(messageID int64, bodyHTML string) error) error {
-			return imp.store.ForEachTeamsIncompleteHostedContentBody(sourceID, opts.MediaPolicy, fn)
+			return imp.store.ForEachTeamsIncompleteHostedContentBody(ctx, sourceID, opts.MediaPolicy, fn)
 		}
 	}
 	resolver := newRosterResolver(imp)
@@ -154,7 +165,7 @@ func (imp *Importer) BackfillInlineMedia(ctx context.Context, opts ImportOptions
 			return cerr
 		}
 		itemOpts := opts
-		membership, convErr := imp.store.AttachmentConversationMembership(messageID)
+		membership, convErr := imp.store.AttachmentConversationMembershipContext(ctx, messageID)
 		if convErr != nil {
 			return convErr
 		}
@@ -167,7 +178,9 @@ func (imp *Importer) BackfillInlineMedia(ctx context.Context, opts ImportOptions
 		}
 		itemOpts.MediaConversation = conversation
 		if imp.downloadInlineImages(ctx, messageID, bodyHTML, itemOpts, sum) {
-			if err := imp.store.RecomputeMessageAttachmentStats(messageID); err != nil {
+			// The attachment rows are already replaced; refresh the message's
+			// attachment flags even after a cancel so they match those rows.
+			if err := imp.store.RecomputeMessageAttachmentStatsContext(context.WithoutCancel(ctx), messageID); err != nil {
 				sum.Errors++
 			}
 		}
@@ -208,16 +221,29 @@ func chatQuerySince(cursor string) string {
 }
 
 func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts ImportOptions, state *SyncState, sum *ImportSummary) error {
+	recordFailure := func(ch Chat, phase string, readErr error, prefix string, earlierSaved bool) error {
+		message, err := imp.recordChatReadError(ctx, syncID, ch, opts.Email, phase, readErr, earlierSaved)
+		if err != nil {
+			return err
+		}
+		sum.Errors++
+		if opts.Progress != nil {
+			opts.Progress(prefix + message)
+		}
+		return nil
+	}
 	chats, err := imp.client.ListChats(ctx)
 	if err != nil {
 		return err
 	}
-	selfChat, selfMembers, err := imp.selfChat(ctx, opts.Email)
+	selfChat, selfMembers, selfRosterErr, err := imp.selfChat(ctx, opts.Email)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if err != nil {
-		sum.Errors++
+		if err := recordFailure(Chat{ID: SelfChatID, ChatType: "oneOnOne"}, "fetch", err, "", false); err != nil {
+			return err
+		}
 	}
 	chats = append(chats, selfChat...)
 	total := len(chats)
@@ -225,36 +251,48 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		convID, err := imp.store.EnsureConversationWithType(sourceID, ch.ID, conversationType(ch.ChatType), ch.Topic)
+		convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, ch.ID, conversationType(ch.ChatType), ch.Topic)
 		if err != nil {
 			return err
+		}
+		if ch.OnlineInfo != nil && ch.OnlineInfo.JoinWebURL != "" {
+			if err := imp.store.SetConversationJoinURLContext(ctx, convID, ch.OnlineInfo.JoinWebURL); err != nil {
+				return fmt.Errorf("record chat %s join url: %w", ch.ID, err)
+			}
 		}
 		// Resolve chat members once for this chat.
 		// Member fetch failure is non-fatal; we proceed with empty toRecips
 		// rather than aborting the chat import.
-		members, merr := imp.chatMembers(ctx, ch.ID, selfMembers)
+		members, merr := imp.chatMembers(ctx, ch.ID, selfMembers, selfRosterErr)
 		// Only the roster's size and read outcome matter to media policy; the
 		// members are resolved below, where their display names are kept too.
 		roster := &memberRoster{memberCount: len(members), err: merr}
+		if err := imp.recordRosterOutcome(ctx, convID, roster); err != nil {
+			return fmt.Errorf("record chat %s roster: %w", ch.ID, err)
+		}
+		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
+			return err
+		}
 		chatComplete := true
 		var toRecips []recipientRef
 		if merr == nil {
 			toRecips = make([]recipientRef, 0, len(members))
 			for _, m := range members {
-				pid, rerr := imp.res.resolveMember(ctx, m)
+				pid, rerr := imp.res.resolveMember(ctx, m, convID)
 				if rerr != nil || pid == 0 {
 					continue
 				}
-				if cerr := imp.store.EnsureConversationParticipant(convID, pid, "member"); cerr != nil {
+				if cerr := imp.store.EnsureConversationParticipantContext(ctx, convID, pid, "member"); cerr != nil {
 					sum.Errors++
 				}
 				toRecips = append(toRecips, recipientRef{ID: pid, Name: m.DisplayName})
 			}
 		} else {
 			chatComplete = false
-			sum.Errors++
+			if err := recordFailure(ch, "members", merr, "", false); err != nil {
+				return err
+			}
 		}
-		imp.recordRosterOutcome(convID, roster, sum)
 		chatOpts := opts
 		chatOpts.MediaConversation = attachmentpolicy.Conversation{
 			Type:             conversationType(ch.ChatType),
@@ -262,31 +300,20 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 		}
 
 		since := state.ChatCursor(ch.ID)
-		msgs, pageTruncated, err := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
-		if err != nil {
-			sum.Errors++
-			continue
+		msgs, pageTruncated, fetchErr := imp.client.ListChatMessages(ctx, ch.ID, chatQuerySince(since), opts.Limit)
+		if fetchErr != nil {
+			chatComplete = false
+			if len(msgs) == 0 {
+				prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(0))
+				if err := recordFailure(ch, "fetch", fetchErr, prefix, false); err != nil {
+					return err
+				}
+				continue
+			}
 		}
 		var maxTime time.Time
 		if since != "" {
 			maxTime, _ = time.Parse(time.RFC3339Nano, since)
-		}
-		// The overlap window deliberately re-reads messages at the cursor
-		// boundary, so "persisted" no longer implies "new". Resolve which of
-		// these IDs the archive already holds, so MessagesAdded stays a count
-		// of genuinely new messages. Identity is the only reliable test here:
-		// a message sharing the cursor timestamp may be a boundary re-read or
-		// the very tie the overlap exists to recover. On error, fall back to
-		// counting every persist, matching the pre-overlap behavior.
-		var preexisting map[string]int64
-		if since != "" && len(msgs) > 0 {
-			ids := make([]string, 0, len(msgs))
-			for i := range msgs {
-				ids = append(ids, chatSourceMessageID(ch.ID, msgs[i].ID))
-			}
-			if found, eerr := imp.store.MessageExistsBatch(sourceID, ids); eerr == nil {
-				preexisting = found
-			}
 		}
 		var convCount int
 		var persistedIDs []int64
@@ -296,15 +323,20 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			}
 			gm := &msgs[i]
 			messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, chatSourceMessageID(ch.ID, gm.ID), gm, chatOpts, sum, toRecips)
-			if perr != nil {
+			if added {
+				sum.MessagesAdded++
+			}
+			if errors.Is(perr, errDeletionUnsaved) {
+				chatComplete = false
+			} else if perr != nil {
 				return perr
 			}
 			if messageID != 0 {
 				persistedIDs = append(persistedIDs, messageID)
 			}
-			if added {
-				if _, seen := preexisting[chatSourceMessageID(ch.ID, gm.ID)]; !seen {
-					sum.MessagesAdded++
+			if ch.ChatType == "meeting" {
+				if err := imp.persistCall(ctx, sourceID, convID, opts, ch, gm, messageID, sum, &chatComplete); err != nil {
+					return fmt.Errorf("archive chat %s call: %w", ch.ID, err)
 				}
 			}
 			sum.MessagesProcessed++
@@ -315,6 +347,29 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 			if t := gm.LastModifiedDateTime.UTC(); t.After(maxTime) {
 				maxTime = t
 			}
+		}
+		// A canceled auxiliary write only counts as an item error, so stop
+		// before the cursor moves past the message that missed it.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if fetchErr != nil {
+			prefix := fmt.Sprintf("chat %d/%d: stopped after %s, ", idx+1, total, messageCount(convCount))
+			if err := recordFailure(ch, "fetch", fetchErr, prefix, convCount > 0); err != nil {
+				return err
+			}
+		}
+		// Resolve direct replies after every fetched parent has been persisted;
+		// Graph may return the child first.
+		for i := range msgs {
+			if msgs[i].ReplyToID != "" {
+				if err := imp.store.SetReplyToContext(ctx, sourceID, chatSourceMessageID(ch.ID, msgs[i].ID), chatSourceMessageID(ch.ID, msgs[i].ReplyToID)); err != nil {
+					return err
+				}
+			}
+		}
+		if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
+			return err
 		}
 		truncated := pageTruncated || (opts.Limit > 0 && convCount < len(msgs))
 		if chatComplete && !truncated && !maxTime.IsZero() {
@@ -341,6 +396,45 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 	return nil
 }
 
+func chatLabel(ch Chat) string {
+	if topic := strings.TrimSpace(textutil.SanitizeTerminal(ch.Topic)); topic != "" {
+		return topic
+	}
+	chatType := strings.ReplaceAll(conversationType(ch.ChatType), "_", " ")
+	if ch.ChatType == "meeting" {
+		chatType = "meeting"
+	}
+	return chatType + " " + textutil.SanitizeTerminal(ch.ID)
+}
+
+func (imp *Importer) recordChatReadError(ctx context.Context, syncID int64, ch Chat, email, phase string, readErr error, earlierSaved bool) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	object := "this chat"
+	if phase == "members" {
+		object = "this chat's member list"
+	}
+	kind := "teams_chat_read_error"
+	message := fmt.Sprintf("%s: couldn't read %s. The next sync retries it.", chatLabel(ch), object)
+	var tokenErr *oauth2.RetrieveError
+	if errors.Is(readErr, msgraph.ErrForbidden) {
+		kind = "teams_chat_forbidden"
+		message = fmt.Sprintf("%s: MsgVault isn't allowed to read %s. Check the connected account is still in it and has chat access, run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
+	} else if errors.Is(readErr, msgraph.ErrUnauthorized) || (errors.As(readErr, &tokenErr) && tokenErr.ErrorCode == "invalid_grant") {
+		kind = "teams_chat_unauthorized"
+		message = fmt.Sprintf("%s: Teams authorization failed while reading %s. Run msgvault add-teams %s again, then sync again.", chatLabel(ch), object, textutil.SanitizeTerminal(email))
+	}
+	if earlierSaved {
+		message += " Its earlier message pages were saved."
+	}
+	err := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID: syncID, SourceMessageID: ch.ID, Phase: phase, Status: store.SyncRunItemStatusError,
+		ErrorKind: kind, ErrorMessage: message,
+	})
+	return message, err
+}
+
 // selfChat reports the chat a user holds with themselves, which Graph does not
 // list under /me/chats, together with its roster. An empty result or a 404
 // means the thread is absent. Other probe errors are reported so a failed read
@@ -352,32 +446,52 @@ func (imp *Importer) syncChats(ctx context.Context, sourceID, syncID int64, opts
 // same object ID a members read would have returned, preserving the participant
 // cache key that sender and mention resolution read. If the probe finds no
 // user, chatMembers leaves the roster unresolved so a later sync can retry it.
-func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []ChatMember, error) {
-	msgs, _, err := imp.client.ListChatMessages(ctx, SelfChatID, "", 50)
+func (imp *Importer) selfChat(ctx context.Context, email string) ([]Chat, []ChatMember, error, error) {
+	var page msgraph.ListResponse[ChatMessage]
+	err := imp.client.GetJSON(ctx, "/me/chats/"+SelfChatID+"/messages?$top=50", &page)
 	if errors.Is(err, msgraph.ErrNotFound) {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	if len(msgs) == 0 {
-		return nil, nil, nil
+	if len(page.Value) == 0 && page.NextLink == "" {
+		return nil, nil, nil, nil
 	}
-	var members []ChatMember
-	for _, msg := range msgs {
-		if from := msg.From; from != nil && from.User != nil && from.User.ID != "" {
-			members = []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}
-			break
+	members, rosterErr := imp.selfChatRoster(ctx, page, email)
+	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, rosterErr, nil
+}
+
+// selfChatRoster finds the self chat's sole member in the first user-authored
+// message of page, following @odata.nextLink only until one is found or 50
+// messages are read. A page failure is reported as a roster failure.
+func (imp *Importer) selfChatRoster(ctx context.Context, page msgraph.ListResponse[ChatMessage], email string) ([]ChatMember, error) {
+	for seen := 0; ; {
+		for _, msg := range page.Value {
+			if from := msg.From; from != nil && from.User != nil && from.User.ID != "" {
+				return []ChatMember{{UserID: from.User.ID, DisplayName: from.User.DisplayName, Email: email}}, nil
+			}
+		}
+		seen += len(page.Value)
+		next := page.NextLink
+		page = msgraph.ListResponse[ChatMessage]{}
+		if seen >= 50 || next == "" {
+			return nil, nil
+		}
+		if err := imp.client.GetJSON(ctx, next, &page); err != nil {
+			return nil, err
 		}
 	}
-	return []Chat{{ID: SelfChatID, ChatType: "oneOnOne"}}, members, nil
 }
 
 // chatMembers reads a chat's roster, using the roster selfChat already resolved
 // for the self chat. A roster reported as unreadable would archive the chat
 // with unknown membership and fail media policy closed against it.
-func (imp *Importer) chatMembers(ctx context.Context, chatID string, self []ChatMember) ([]ChatMember, error) {
+func (imp *Importer) chatMembers(ctx context.Context, chatID string, self []ChatMember, selfErr error) ([]ChatMember, error) {
 	if chatID == SelfChatID {
+		if selfErr != nil {
+			return nil, selfErr
+		}
 		if len(self) == 0 {
 			return nil, errors.New("self-chat probe found no user identity")
 		}
@@ -400,7 +514,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			sum.Errors++
 			continue
 		}
-		// Standard channels inherit the team roster, so resolve it once per
+		// Standard channels inherit the team roster, so fetch it once per
 		// team — lazily, since a team of only private channels never needs it —
 		// and mirror it onto every channel conversation the way chats persist
 		// their members. Media policy needs the count, and backfill/purge read
@@ -424,7 +538,7 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			}
 			// Private and shared channels are governed by their own membership,
 			// which can be far smaller — or larger — than the team's, so the
-			// team roster is resolved only for channels that inherit it.
+			// team roster is fetched only for channels that inherit it.
 			var roster *memberRoster
 			if channelHasOwnRoster(ch.MembershipType) {
 				roster = imp.resolveChannelRoster(ctx, team.ID, ch.ID)
@@ -436,21 +550,27 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			}
 			key := team.ID + "/" + ch.ID
 			title := team.DisplayName + " / " + ch.DisplayName
-			convID, err := imp.store.EnsureConversationWithType(sourceID, key, conversationTypeChannel, title)
+			convID, err := imp.store.EnsureConversationWithTypeContext(ctx, sourceID, key, conversationTypeChannel, title)
 			if err != nil {
 				return err
 			}
-			for _, pid := range roster.participantIDs {
+			if err := imp.recordRosterOutcome(ctx, convID, roster); err != nil {
+				return fmt.Errorf("record channel roster: %w", err)
+			}
+			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
+				return err
+			}
+			for _, pid := range imp.resolveRosterMembers(ctx, convID, roster.members) {
 				if cerr := imp.store.EnsureConversationParticipant(convID, pid, "member"); cerr != nil {
 					sum.Errors++
 				}
 			}
-			imp.recordRosterOutcome(convID, roster, sum)
 
 			prevDelta := state.ChannelDelta(key)
 			var newDelta string
 			channelComplete := true
 			channelTruncated := false
+			snapshotComplete := false
 
 			// Phase 0: collect all messages for this channel into a single slice,
 			// deduped by ID. This ensures that when we link replies in phase 2,
@@ -481,111 +601,93 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				return remaining
 			}
 
-			if prevDelta == "" {
-				// First run: backfill root messages + replies, then prime delta cursor.
-				roots, rootsTruncated, lerr := imp.client.ListChannelMessages(ctx, team.ID, ch.ID, remainingLimit())
-				if lerr != nil {
-					sum.Errors++
-					continue
-				}
-				if rootsTruncated {
-					channelTruncated = true
-				}
-				for i := range roots {
-					addMsg(roots[i])
-					replyLimit := remainingLimit()
-					if opts.Limit > 0 && replyLimit == 0 {
-						channelTruncated = true
-						break
-					}
-					replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, roots[i].ID, replyLimit)
-					if rerr != nil {
-						sum.Errors++
-						channelComplete = false
-						continue
-					}
-					if repliesTruncated {
-						channelTruncated = true
-					}
-					for j := range replies {
-						addMsg(replies[j])
-					}
-				}
-				if channelComplete && !channelTruncated {
-					// Prime the delta cursor only after a complete roots+replies backfill.
-					deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, "", remainingLimit())
-					if derr != nil {
-						sum.Errors++
-					} else {
-						if deltaTruncated {
-							channelTruncated = true
-						}
-						for i := range deltaMessages {
-							addMsg(deltaMessages[i])
-						}
-						if !channelTruncated {
-							newDelta = dl
-						}
-					}
-				}
-			} else {
-				// Subsequent run: use stored delta link.
+			fullRead := prevDelta == ""
+			if !fullRead {
 				deltaMessages, dl, deltaTruncated, derr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, prevDelta, remainingLimit())
 				if derr != nil {
-					// On 400/410, fall back to full re-page + re-prime.
-					roots, rootsTruncated, lerr := imp.client.ListChannelMessages(ctx, team.ID, ch.ID, remainingLimit())
-					if lerr != nil {
-						sum.Errors++
+					if !errors.Is(derr, msgraph.ErrGone) {
+						if err := imp.recordChannelError(ctx, syncID, key, title, "read delta", graphErrorReason(derr), opts.Progress, sum); err != nil {
+							return err
+						}
 						continue
 					}
-					if rootsTruncated {
-						channelTruncated = true
-					}
-					for i := range roots {
-						addMsg(roots[i])
-						replyLimit := remainingLimit()
-						if opts.Limit > 0 && replyLimit == 0 {
-							channelTruncated = true
-							break
-						}
-						replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, roots[i].ID, replyLimit)
-						if rerr != nil {
-							sum.Errors++
-							channelComplete = false
-							continue
-						}
-						if repliesTruncated {
-							channelTruncated = true
-						}
-						for j := range replies {
-							addMsg(replies[j])
-						}
-					}
-					if channelComplete && !channelTruncated {
-						primeMessages, pdl, primeTruncated, perr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, "", remainingLimit())
-						if perr != nil {
-							sum.Errors++
-						} else {
-							if primeTruncated {
-								channelTruncated = true
-							}
-							for i := range primeMessages {
-								addMsg(primeMessages[i])
-							}
-							if !channelTruncated {
-								newDelta = pdl
-							}
-						}
-					}
+					fullRead = true
 				} else {
-					if deltaTruncated {
-						channelTruncated = true
-					}
+					channelTruncated = deltaTruncated
 					for i := range deltaMessages {
 						addMsg(deltaMessages[i])
 					}
 					if !channelTruncated {
 						newDelta = dl
+					}
+				}
+			}
+			if fullRead {
+				roots, rootsTruncated, lerr := imp.client.ListChannelMessages(ctx, team.ID, ch.ID, remainingLimit())
+				if lerr != nil {
+					if err := imp.recordChannelError(ctx, syncID, key, title, "read messages", graphErrorReason(lerr), opts.Progress, sum); err != nil {
+						return err
+					}
+					continue
+				}
+				channelTruncated = channelTruncated || rootsTruncated
+				var replyErr error
+				readReplies := func(root ChatMessage) error {
+					replyLimit := remainingLimit()
+					if opts.Limit > 0 && replyLimit == 0 {
+						channelTruncated = true
+						return nil
+					}
+					replies, repliesTruncated, rerr := imp.client.ListReplies(ctx, team.ID, ch.ID, root.ID, replyLimit)
+					if rerr != nil {
+						if ctx.Err() != nil {
+							return ctx.Err()
+						}
+						channelComplete = false
+						if replyErr == nil {
+							replyErr = graphErrorReason(rerr)
+						}
+						return nil
+					}
+					channelTruncated = channelTruncated || repliesTruncated
+					for i := range replies {
+						addMsg(replies[i])
+					}
+					return nil
+				}
+				for i := range roots {
+					addMsg(roots[i])
+					if err := readReplies(roots[i]); err != nil {
+						return err
+					}
+				}
+				if channelComplete && !channelTruncated {
+					primeMessages, dl, primeTruncated, perr := imp.client.ChannelMessagesDelta(ctx, team.ID, ch.ID, "", remainingLimit())
+					if perr != nil {
+						if err := imp.recordChannelError(ctx, syncID, key, title, "prime delta", graphErrorReason(perr), opts.Progress, sum); err != nil {
+							return err
+						}
+					} else {
+						channelTruncated = channelTruncated || primeTruncated
+						for i := range primeMessages {
+							gm := primeMessages[i]
+							_, hadRoot := seen[gm.ID]
+							addMsg(gm)
+							if !hadRoot && gm.ReplyToID == "" {
+								if err := readReplies(gm); err != nil {
+									return err
+								}
+							}
+						}
+						if channelComplete && !channelTruncated && dl != "" {
+							newDelta = dl
+							snapshotComplete = true
+						}
+					}
+				}
+				if replyErr != nil {
+					if err := imp.recordChannelError(ctx, syncID, key, title, "read replies", replyErr, opts.Progress, sum); err != nil {
+						return err
 					}
 				}
 			}
@@ -606,14 +708,16 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 				}
 				gm := &collected[i]
 				messageID, added, perr := imp.persistMessage(ctx, convID, sourceID, channelSourceMessageID(team.ID, ch.ID, gm.ID), gm, channelOpts, sum, nil)
-				if perr != nil {
+				if added {
+					sum.MessagesAdded++
+				}
+				if errors.Is(perr, errDeletionUnsaved) {
+					channelComplete = false
+				} else if perr != nil {
 					return perr
 				}
 				if messageID != 0 {
 					persistedIDs = append(persistedIDs, messageID)
-				}
-				if added {
-					sum.MessagesAdded++
 				}
 				sum.MessagesProcessed++
 				convCount++
@@ -626,15 +730,37 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 			// now in the store, so SetReplyTo will always find the parent regardless
 			// of the order they appeared in the collected batch.
 			for i := range toLink {
-				if serr := imp.store.SetReplyTo(sourceID,
+				if serr := imp.store.SetReplyToContext(ctx, sourceID,
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ID),
 					channelSourceMessageID(team.ID, ch.ID, toLink[i].ReplyToID)); serr != nil {
 					sum.Errors++
 				}
 			}
+			if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{convID}, time.Now()); err != nil {
+				return err
+			}
 
-			truncated := channelTruncated || (opts.Limit > 0 && convCount < len(collected))
-			if !truncated && newDelta != "" {
+			// A canceled reply link or auxiliary write only counts as an
+			// item error. Stop before the delta advances: a checkpoint past
+			// those messages would never re-collect them.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if snapshotComplete && channelComplete {
+				present := make(map[string]struct{}, len(collected))
+				for _, gm := range collected {
+					if gm.DeletedDateTime == nil {
+						present[channelSourceMessageID(team.ID, ch.ID, gm.ID)] = struct{}{}
+					}
+				}
+				if _, err := imp.store.ReconcileConversationMessageSnapshot(ctx, sourceID, convID, present); err != nil {
+					newDelta = ""
+					if err := imp.recordChannelError(ctx, syncID, key, title, "reconcile messages", err, opts.Progress, sum); err != nil {
+						return err
+					}
+				}
+			}
+			if channelComplete && newDelta != "" {
 				state.SetChannelDelta(key, newDelta)
 			}
 			imp.enqueueEmbeddings(ctx, opts, sum, persistedIDs)
@@ -659,14 +785,48 @@ func (imp *Importer) syncChannels(ctx context.Context, sourceID, syncID int64, o
 	return nil
 }
 
-// memberRoster is a membership as resolved from Graph: the raw member count
-// media policy evaluates, and the participant IDs to archive on the
-// conversations it governs. A non-nil err means the roster could not be read,
+// graphErrorReason keeps only Graph's fixed error text; the raw error carries
+// the request URL (including paging or delta tokens) and response body.
+func graphErrorReason(err error) error {
+	for _, known := range []error{
+		msgraph.ErrUnauthorized,
+		msgraph.ErrForbidden,
+		msgraph.ErrNotFound,
+		msgraph.ErrGone,
+		msgraph.ErrTooLarge,
+	} {
+		if errors.Is(err, known) {
+			return known
+		}
+	}
+	if status, ok := errors.AsType[*msgraph.StatusError](err); ok {
+		return status
+	}
+	if throttled, ok := errors.AsType[*msgraph.ThrottledError](err); ok {
+		return throttled
+	}
+	return errors.New("graph request failed")
+}
+
+func (imp *Importer) recordChannelError(ctx context.Context, syncID int64, key, title, phase string, cause error, progress func(string), sum *ImportSummary) error {
+	sum.Errors++
+	message := fmt.Sprintf("channel %s: %s: %v", title, phase, cause)
+	if progress != nil {
+		progress(message)
+	}
+	return imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID: syncID, SourceMessageID: key, Phase: phase,
+		Status: store.SyncRunItemStatusError, ErrorKind: "channel_sync_error", ErrorMessage: message,
+	})
+}
+
+// memberRoster retains Graph membership for replay at each concrete conversation.
+// Its raw count determines policy before rich participant resolution. A non-nil err means the roster could not be read,
 // which callers must treat as unknown membership rather than as an empty one.
 type memberRoster struct {
-	participantIDs []int64
-	memberCount    int
-	err            error
+	members     []ChatMember
+	memberCount int
+	err         error
 }
 
 // policyCount is the participant count media policy evaluates this roster
@@ -685,16 +845,14 @@ func (r *memberRoster) policyCount(policy attachmentpolicy.Policy) int {
 // unknown marker when it could not be. Backfill and purge read this record
 // rather than the archived participant rows, which accumulate every member
 // ever seen and therefore never shrink when someone leaves.
-func (imp *Importer) recordRosterOutcome(convID int64, roster *memberRoster, sum *ImportSummary) {
-	var err error
+// recordRosterOutcome persists the roster size the policy refresh reads next.
+// A failed write would leave that refresh on stale membership, so callers stop
+// instead of classifying the room from it.
+func (imp *Importer) recordRosterOutcome(ctx context.Context, convID int64, roster *memberRoster) error {
 	if roster.err != nil {
-		err = imp.store.MarkConversationMemberCountUnknown(convID)
-	} else {
-		err = imp.store.SetConversationMemberCount(convID, roster.memberCount)
+		return imp.store.MarkConversationMemberCountUnknownContext(ctx, convID)
 	}
-	if err != nil {
-		sum.Errors++
-	}
+	return imp.store.SetConversationMemberCountContext(ctx, convID, roster.memberCount)
 }
 
 // channelHasOwnRoster reports whether a channel's membership is separate from
@@ -709,13 +867,13 @@ func channelHasOwnRoster(membershipType string) bool {
 	}
 }
 
-// resolveTeamRoster fetches a team's members and resolves them to participants.
+// resolveTeamRoster fetches a team's members without originless identity writes.
 func (imp *Importer) resolveTeamRoster(ctx context.Context, teamID string) *memberRoster {
 	members, err := imp.client.ListTeamMembers(ctx, teamID)
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return &memberRoster{members: members, memberCount: len(members)}
 }
 
 // resolveChannelRoster fetches the members of a private or shared channel.
@@ -724,7 +882,7 @@ func (imp *Importer) resolveChannelRoster(ctx context.Context, teamID, channelID
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return &memberRoster{members: members, memberCount: len(members)}
 }
 
 // resolveChatRoster fetches a chat's members.
@@ -733,22 +891,19 @@ func (imp *Importer) resolveChatRoster(ctx context.Context, chatID string) *memb
 	if err != nil {
 		return &memberRoster{err: err}
 	}
-	return imp.resolveRosterMembers(ctx, members)
+	return &memberRoster{members: members, memberCount: len(members)}
 }
 
-func (imp *Importer) resolveRosterMembers(ctx context.Context, members []ChatMember) *memberRoster {
-	roster := &memberRoster{
-		participantIDs: make([]int64, 0, len(members)),
-		memberCount:    len(members),
-	}
+func (imp *Importer) resolveRosterMembers(ctx context.Context, convID int64, members []ChatMember) []int64 {
+	ids := make([]int64, 0, len(members))
 	for _, m := range members {
-		pid, rerr := imp.res.resolveMember(ctx, m)
+		pid, rerr := imp.res.resolveMember(ctx, m, convID)
 		if rerr != nil || pid == 0 {
 			continue
 		}
-		roster.participantIDs = append(roster.participantIDs, pid)
+		ids = append(ids, pid)
 	}
-	return roster
+	return ids
 }
 
 // teamChannels is one team's channel list, which decides whether a channel is
@@ -865,44 +1020,77 @@ func (imp *Importer) refreshMembership(
 	resolver *rosterResolver, sum *ImportSummary,
 ) int {
 	unknownMembership := opts.MediaPolicy.MaxParticipants + 1
-	ref, err := imp.store.MessageConversation(messageID)
+	ref, err := imp.store.MessageConversation(ctx, messageID)
 	if err != nil {
 		sum.Errors++
 		return unknownMembership
 	}
 	roster := resolver.forConversation(ctx, ref, sum)
-	imp.recordRosterOutcome(ref.ConversationID, roster, sum)
+	if err := imp.recordRosterOutcome(ctx, ref.ConversationID, roster); err != nil {
+		sum.Errors++
+		return unknownMembership
+	}
 	if roster.err != nil {
 		return unknownMembership
 	}
-	for _, pid := range roster.participantIDs {
-		if cerr := imp.store.EnsureConversationParticipant(ref.ConversationID, pid, "member"); cerr != nil {
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, []int64{ref.ConversationID}, time.Now()); err != nil {
+		sum.Errors++
+		return unknownMembership
+	}
+	for _, pid := range imp.resolveRosterMembers(ctx, ref.ConversationID, roster.members) {
+		if cerr := imp.store.EnsureConversationParticipantContext(ctx, ref.ConversationID, pid, "member"); cerr != nil {
 			sum.Errors++
 		}
 	}
 	// Keep the conversation's own stats in step with the refreshed roster; the
 	// archived record above is what policy evaluates.
-	if rerr := imp.store.RecomputeConversationStatsForMessage(messageID); rerr != nil {
+	if rerr := imp.store.RecomputeConversationStatsForMessageContext(ctx, messageID); rerr != nil {
 		sum.Errors++
 	}
 	return roster.memberCount
 }
 
-// persistMessage writes a single message via the granular store path.
-// Returns the internal message ID and true if persisted (best-effort; UpsertMessage upserts).
+var errDeletionUnsaved = errors.New("teams deletion not saved")
+
+// recordDeletionFailure counts a deletion that could not be saved and names
+// the message in the run's failed items so the run reports what to retry.
+// It records with context.WithoutCancel(ctx) so a canceled run still keeps
+// the failed item.
+func (imp *Importer) recordDeletionFailure(ctx context.Context, sum *ImportSummary, sourceMessageID string, cause error) error {
+	sum.Errors++
+	return imp.store.RecordSyncRunItemContext(context.WithoutCancel(ctx), store.SyncRunItem{
+		SyncRunID:       imp.syncID,
+		SourceMessageID: sourceMessageID,
+		Phase:           "deletion",
+		Status:          store.SyncRunItemStatusError,
+		ErrorKind:       "teams_deletion_unsaved",
+		ErrorMessage:    fmt.Sprintf("Couldn't save the deletion of Teams post %s: %v", sourceMessageID, cause),
+	})
+}
+
+// persistMessage returns the internal ID and whether the message is new.
 func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64, sourceMessageID string, gm *ChatMessage, opts ImportOptions, sum *ImportSummary, toRecips []recipientRef) (int64, bool, error) {
-	if err := imp.store.MigrateSourceMessageID(sourceID, convID, gm.ID, sourceMessageID); err != nil {
+	if gm.DeletedDateTime == nil {
+		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, sourceMessageID); err != nil {
+			return 0, false, err
+		}
+	}
+	exists, err := imp.store.MigrateSourceMessageID(ctx, sourceID, convID, gm.ID, sourceMessageID)
+	if err != nil {
 		return 0, false, err
 	}
 	if gm.DeletedDateTime != nil {
-		if err := imp.store.MarkMessageDeleted(sourceID, sourceMessageID); err != nil {
-			sum.Errors++
+		if err := imp.store.MarkMessageDeletedContext(ctx, sourceID, sourceMessageID); err != nil {
+			if reportErr := imp.recordDeletionFailure(ctx, sum, sourceMessageID, err); reportErr != nil {
+				return 0, false, fmt.Errorf("save deletion of Teams post %s: %w; record failure: %w", sourceMessageID, err, reportErr)
+			}
+			return 0, false, errDeletionUnsaved
 		}
 		return 0, false, nil
 	}
 	msg, text := mapMessage(gm, convID, sourceID, sourceMessageID)
 	if gm.From != nil {
-		pid, rerr := imp.res.resolve(ctx, identityOf(gm.From))
+		pid, rerr := imp.res.resolve(ctx, identityOf(gm.From), convID)
 		if rerr != nil {
 			return 0, false, rerr
 		}
@@ -911,11 +1099,11 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		}
 	}
 	if msg.SenderID.Valid {
-		if err := imp.store.EnsureConversationParticipant(convID, msg.SenderID.Int64, "member"); err != nil {
+		if err := imp.store.EnsureConversationParticipantContext(ctx, convID, msg.SenderID.Int64, "member"); err != nil {
 			sum.Errors++
 		}
 	}
-	messageID, err := imp.store.UpsertMessage(&msg)
+	messageID, err := imp.store.UpsertMessageContext(ctx, &msg)
 	if err != nil {
 		return 0, false, err
 	}
@@ -923,10 +1111,19 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if gm.Body.ContentType == "html" {
 		bodyHTML = sql.NullString{String: gm.Body.Content, Valid: true}
 	}
-	if err := imp.store.UpsertMessageBody(messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML); err != nil {
-		return 0, false, err
+	if err := imp.store.UpsertMessageBodyContext(ctx, messageID, sql.NullString{String: text, Valid: text != ""}, bodyHTML); err != nil {
+		return messageID, !exists, err
 	}
-	inlineImagesChanged := imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum)
+	if imp.downloadInlineImages(ctx, messageID, gm.Body.Content, opts, sum) {
+		// The attachment rows are already replaced; refresh the message's
+		// attachment flags on every later exit, even after a cancel, so they
+		// match those rows.
+		defer func() {
+			if err := imp.store.RecomputeMessageAttachmentStatsContext(context.WithoutCancel(ctx), messageID); err != nil {
+				sum.Errors++
+			}
+		}()
+	}
 	// Archive the exact original message JSON. gm.Raw is captured verbatim at
 	// decode time (ChatMessage.UnmarshalJSON), so it preserves every Graph field
 	// including ones we do not model; fall back to re-marshalling only if a
@@ -935,20 +1132,20 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	if len(raw) == 0 {
 		marshaled, marshalErr := json.Marshal(gm, json.Deterministic(true))
 		if marshalErr != nil {
-			return 0, false, fmt.Errorf("marshal teams message raw archive: %w", marshalErr)
+			return messageID, !exists, fmt.Errorf("marshal teams message raw archive: %w", marshalErr)
 		}
 		raw = marshaled
 	}
 	if len(raw) > 0 {
-		if err := imp.store.UpsertMessageRawWithFormat(messageID, raw, "teams_json"); err != nil {
-			return 0, false, fmt.Errorf("archive teams message raw: %w", err)
+		if err := imp.store.UpsertMessageRawWithFormatContext(ctx, messageID, raw, "teams_json"); err != nil {
+			return messageID, !exists, fmt.Errorf("archive teams message raw: %w", err)
 		}
 	}
 	senderName := ""
 	if id := identityOf(gm.From); id != nil {
 		senderName = id.DisplayName
 	}
-	if err := imp.store.UpsertFTS(messageID, msg.Subject.String, text, senderName, "", ""); err != nil {
+	if err := imp.store.UpsertFTSContext(ctx, messageID, msg.Subject.String, text, senderName, "", ""); err != nil {
 		sum.Errors++
 	}
 
@@ -964,7 +1161,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			fromNames = append(fromNames, "")
 		}
 	}
-	if err := imp.store.ReplaceMessageRecipients(messageID, "from", fromIDs, fromNames); err != nil {
+	if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "from", fromIDs, fromNames); err != nil {
 		sum.Errors++
 	}
 
@@ -974,14 +1171,17 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		var toIDs []int64
 		var toNames []string
 		for _, r := range toRecips {
-			if r.ID == 0 || r.ID == senderPID {
+			// Resolving the sender can merge a roster member into another
+			// participant after the roster was read.
+			id := imp.res.currentID(r.ID)
+			if id == 0 || id == senderPID {
 				continue
 			}
-			toIDs = append(toIDs, r.ID)
+			toIDs = append(toIDs, id)
 			toNames = append(toNames, r.Name)
 		}
 		toIDs, toNames = dedupRecipients(toIDs, toNames)
-		if err := imp.store.ReplaceMessageRecipients(messageID, "to", toIDs, toNames); err != nil {
+		if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "to", toIDs, toNames); err != nil {
 			sum.Errors++
 		}
 	}
@@ -998,21 +1198,25 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 		if id == nil {
 			continue
 		}
-		pid, rerr := imp.res.resolve(ctx, id)
+		pid, rerr := imp.res.resolve(ctx, id, convID)
 		if rerr != nil || pid == 0 {
 			continue
 		}
 		mentionIDs = append(mentionIDs, pid)
 		mentionNames = append(mentionNames, id.DisplayName)
 	}
+	// A later mention can merge an earlier one into another participant.
+	for i, pid := range mentionIDs {
+		mentionIDs[i] = imp.res.currentID(pid)
+	}
 	mentionIDs, mentionNames = dedupRecipients(mentionIDs, mentionNames)
-	if err := imp.store.ReplaceMessageRecipients(messageID, "mention", mentionIDs, mentionNames); err != nil {
+	if err := imp.store.ReplaceMessageRecipientsContext(ctx, messageID, "mention", mentionIDs, mentionNames); err != nil {
 		sum.Errors++
 	}
 
 	reactions := make([]store.ReactionRef, 0, len(gm.Reactions))
 	for _, rc := range gm.Reactions {
-		pid, _ := imp.res.resolve(ctx, identityOf(rc.User))
+		pid, _ := imp.res.resolve(ctx, identityOf(rc.User), convID)
 		if pid != 0 {
 			reactions = append(reactions, store.ReactionRef{
 				ParticipantID: pid,
@@ -1022,7 +1226,10 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 			})
 		}
 	}
-	if err := imp.store.ReplaceReactions(messageID, reactions); err != nil {
+	for i := range reactions {
+		reactions[i].ParticipantID = imp.res.currentID(reactions[i].ParticipantID)
+	}
+	if err := imp.store.ReplaceReactionsContext(ctx, messageID, reactions); err != nil {
 		sum.Errors++
 	} else {
 		sum.ReactionsAdded += int64(len(reactions))
@@ -1058,12 +1265,7 @@ func (imp *Importer) persistMessage(ctx context.Context, convID, sourceID int64,
 	} else {
 		sum.AttachmentsFound += int64(len(linkAttachments))
 	}
-	if inlineImagesChanged {
-		if err := imp.store.RecomputeMessageAttachmentStats(messageID); err != nil {
-			sum.Errors++
-		}
-	}
-	return messageID, true, nil
+	return messageID, !exists, nil
 }
 
 func (imp *Importer) enqueueEmbeddings(ctx context.Context, opts ImportOptions, sum *ImportSummary, messageIDs []int64) {
@@ -1147,13 +1349,13 @@ func hostedFetchPath(baseURL, rawURL string) string {
 func (imp *Importer) downloadInlineImages(ctx context.Context, messageID int64, bodyHTML string, opts ImportOptions, sum *ImportSummary) bool {
 	raws := hostedRe.FindAllString(bodyHTML, -1)
 	if len(raws) == 0 {
-		if err := imp.store.ReplaceMessageInlineAttachments(messageID, nil, false); err != nil {
+		if err := imp.store.ReplaceMessageInlineAttachments(ctx, messageID, nil, false); err != nil {
 			sum.Errors++
 			return false
 		}
 		return true
 	}
-	existing, err := imp.store.MessageTeamsInlineAttachments(messageID)
+	existing, err := imp.store.MessageTeamsInlineAttachments(ctx, messageID)
 	if err != nil {
 		sum.Errors++
 		return false
@@ -1249,7 +1451,7 @@ func (imp *Importer) downloadInlineImages(ctx context.Context, messageID int64, 
 		})
 		copied++
 	}
-	if err := imp.store.ReplaceMessageInlineAttachments(messageID, refs, !replacementComplete); err != nil {
+	if err := imp.store.ReplaceMessageInlineAttachments(ctx, messageID, refs, !replacementComplete); err != nil {
 		sum.Errors++
 		return false
 	}
@@ -1267,4 +1469,12 @@ func identityOf(set *IdentitySet) *Identity {
 		return set.User
 	}
 	return set.Application
+}
+
+// messageCount formats n with a singular or plural noun for progress lines.
+func messageCount(n int) string {
+	if n == 1 {
+		return "1 message"
+	}
+	return fmt.Sprintf("%d messages", n)
 }

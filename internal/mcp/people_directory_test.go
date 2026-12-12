@@ -55,16 +55,18 @@ func TestMCPListDirectoryPeopleForwardsQueryAndReturnsRows(t *testing.T) {
 	}}
 	result := rawCallTool(t, directoryToolOptions(backend), ToolListDirectoryPeople, map[string]any{
 		"query": "Alice", "cursor": "opaque/cursor+bytes", "limit": 7,
-		"sort": "last_contact_asc", "last_contact_after": after.Format(time.RFC3339Nano),
+		"address": `ÉCOLE+%_\@example.test`,
+		"sort":    "last_contact_asc", "last_contact_after": after.Format(time.RFC3339Nano),
 		"last_contact_before": before.Format(time.RFC3339Nano), "contact_state": "active",
-		"category": "friend", "organization": "Example Org", "primary_channel": "chat",
+		"category": "friend", "organization": "Example Org", "organization_id": 13, "primary_channel": "chat",
 	})
 	assert.NotEqual(true, result["isError"], "result: %#v", result)
 	assert.Equal(store.DirectoryPeopleQuery{
 		Query: "Alice", Cursor: "opaque/cursor+bytes", Limit: 7,
-		Sort: store.DirectoryPeopleSortLastContactAsc, LastContactAfter: &after,
+		Address: `ÉCOLE+%_\@example.test`,
+		Sort:    store.DirectoryPeopleSortLastContactAsc, LastContactAfter: &after,
 		LastContactBefore: &before, ContactState: "active", Category: "friend",
-		Organization: "Example Org", PrimaryChannel: "chat",
+		Organization: "Example Org", OrganizationID: 13, PrimaryChannel: "chat",
 	}, backend.query)
 	structured := toolStructuredContent(t, result)
 	assert.Equal("opaque/cursor+bytes", structured["next_cursor"])
@@ -217,3 +219,14 @@ var _ peoplebrowser.Backend = (*directoryCapabilityOnlyBackend)(nil)
 var _ peoplebrowser.Backend = (*profileOnlyPeopleBackend)(nil)
 var _ peoplebrowser.ProfileLister = (*profileOnlyPeopleBackend)(nil)
 var _ peoplebrowser.ProfileReader = (*profileOnlyPeopleBackend)(nil)
+
+func TestMCPDirectoryCadence(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	backend := &directoryPeopleBackend{page: &store.DirectoryPeoplePage{People: []store.DirectoryPersonSummary{}}}
+	result := rawCallTool(t, directoryToolOptions(backend), ToolListDirectoryPeople, map[string]any{"cadence": "due", "due_within_days": 7, "sort": "most_overdue"})
+	require.NotEqual(true, result["isError"], "result: %#v", result)
+	assert.Equal("due", backend.query.Cadence)
+	require.NotNil(backend.query.DueWithinDays)
+	assert.Equal(7, *backend.query.DueWithinDays)
+}

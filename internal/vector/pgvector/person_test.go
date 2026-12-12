@@ -17,30 +17,32 @@ import (
 // startup applies it a second time.
 func TestPersonMigration_UpgradesAndIsIdempotent(t *testing.T) {
 	db := openPGTestDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	seedLegacyPersonlessVectorSchema(t, db)
 
 	var before sql.NullString
-	require.NoError(t, db.QueryRow(`SELECT to_regclass('person_embeddings')::text`).Scan(&before))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT to_regclass('person_embeddings')::text`).Scan(&before))
 	require.False(t, before.Valid, "legacy schema must predate person vector storage")
 
 	require.NoError(t, Migrate(ctx, db, 4, false))
 	require.NoError(t, Migrate(ctx, db, 4, false))
 
 	var tableName string
-	require.NoError(t, db.QueryRow(`SELECT to_regclass('person_embeddings')::text`).Scan(&tableName))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT to_regclass('person_embeddings')::text`).Scan(&tableName))
 	assert.Equal(t, "person_embeddings", tableName)
 	var deadDimensionIndex sql.NullString
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(
+		t.Context(),
 		`SELECT to_regclass('idx_person_embeddings_dim')::text`).Scan(&deadDimensionIndex))
 	assert.False(t, deadDimensionIndex.Valid, "exact person ranking must not retain a dead dimension index")
 	var personHNSWIndex string
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(
+		t.Context(),
 		`SELECT to_regclass($1)::text`, PersonVectorIndexName(4)).Scan(&personHNSWIndex))
 	assert.Equal(t, PersonVectorIndexName(4), personHNSWIndex,
 		"migration must retain the approved per-dimension person HNSW compatibility object")
 	var personHNSWPredicate string
-	require.NoError(t, db.QueryRow(`
+	require.NoError(t, db.QueryRowContext(t.Context(), `
 		SELECT pg_get_expr(i.indpred, i.indrelid)
 		  FROM pg_index AS i
 		  JOIN pg_class AS c ON c.oid = i.indexrelid
@@ -48,7 +50,7 @@ func TestPersonMigration_UpgradesAndIsIdempotent(t *testing.T) {
 	assert.Contains(t, personHNSWPredicate, "dimension = 4")
 	assert.Contains(t, personHNSWPredicate, "embedding IS NOT NULL")
 	var legacyRows int
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM embeddings WHERE message_id = 1`).Scan(&legacyRows))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embeddings WHERE message_id = 1`).Scan(&legacyRows))
 	assert.Equal(t, 1, legacyRows, "upgrade must preserve legacy message vectors")
 }
 
@@ -59,14 +61,15 @@ func TestPersonBackend_CreateGenerationSupportsNonDefaultDimension(t *testing.T)
 	gen, err := b.CreateGeneration(ctx, "m", 7, "")
 	require.NoError(t, err)
 	var personHNSWIndex string
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(
+		t.Context(),
 		`SELECT to_regclass($1)::text`, PersonVectorIndexName(7)).Scan(&personHNSWIndex))
 	assert.Equal(t, PersonVectorIndexName(7), personHNSWIndex,
 		"new dimensions must lazily receive their person HNSW compatibility object")
 	require.NoError(t, b.UpsertPersons(ctx, gen, []vector.PersonEmbedding{{
 		PersonID: 70, Revision: "rev-7", Vector: unitVec(7, 6),
 	}}))
-	hits, err := b.SearchPeople(ctx, gen, unitVec(7, 6), 1)
+	hits, err := b.SearchPeople(ctx, gen, unitVec(7, 6), 1, nil)
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, int64(70), hits[0].PersonID)
@@ -88,7 +91,7 @@ func TestPersonBackend_PublishSearchReplaceReconcile(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[int64]string{10: "rev-a", 20: "rev-b"}, revisions)
 
-	hits, err := b.SearchPeople(ctx, gen, unitVec(4, 0), 2)
+	hits, err := b.SearchPeople(ctx, gen, unitVec(4, 0), 2, nil)
 	require.NoError(t, err)
 	require.Len(t, hits, 2)
 	assert.Equal(t, int64(10), hits[0].PersonID)
@@ -96,11 +99,16 @@ func TestPersonBackend_PublishSearchReplaceReconcile(t *testing.T) {
 	assert.Equal(t, 1, hits[0].Rank)
 	assert.Equal(t, int64(20), hits[1].PersonID)
 	assert.Equal(t, 2, hits[1].Rank)
+	hits, err = b.SearchPeople(ctx, gen, unitVec(4, 0), 1, []int64{20})
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	assert.Equal(t, int64(20), hits[0].PersonID)
+	assert.Equal(t, "rev-b", hits[0].Revision)
 
 	require.NoError(t, b.UpsertPersons(ctx, gen, []vector.PersonEmbedding{
 		{PersonID: 10, Revision: "rev-c", Vector: unitVec(4, 2)},
 	}))
-	hits, err = b.SearchPeople(ctx, gen, unitVec(4, 2), 2)
+	hits, err = b.SearchPeople(ctx, gen, unitVec(4, 2), 2, nil)
 	require.NoError(t, err)
 	require.Len(t, hits, 2)
 	assert.Equal(t, int64(10), hits[0].PersonID)
@@ -110,7 +118,7 @@ func TestPersonBackend_PublishSearchReplaceReconcile(t *testing.T) {
 	revisions, err = b.ListPersonRevisions(ctx, gen)
 	require.NoError(t, err)
 	assert.Equal(t, map[int64]string{20: "rev-b"}, revisions)
-	hits, err = b.SearchPeople(ctx, gen, unitVec(4, 2), 10)
+	hits, err = b.SearchPeople(ctx, gen, unitVec(4, 2), 10, nil)
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, int64(20), hits[0].PersonID)
@@ -149,7 +157,7 @@ func TestPersonBackend_SearchCompletenessIsGenerationBounded(t *testing.T) {
 	}
 	require.NoError(t, b.UpsertPersons(ctx, building, buildingPeople))
 
-	hits, err := b.SearchPeople(ctx, serving, unitVec(4, 0), 5)
+	hits, err := b.SearchPeople(ctx, serving, unitVec(4, 0), 5, nil)
 	require.NoError(t, err)
 	require.Len(t, hits, 5)
 	assert.Equal(t, []int64{101, 102, 103, 104, 105}, []int64{
@@ -171,7 +179,7 @@ func TestPersonBackend_TerminalRevisionIsCoveredButNotSearchable(t *testing.T) {
 	rejected, err := b.CountRejectedPersons(ctx, gen)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), rejected)
-	hits, err := b.SearchPeople(ctx, gen, unitVec(4, 0), 10)
+	hits, err := b.SearchPeople(ctx, gen, unitVec(4, 0), 10, nil)
 	require.NoError(t, err)
 	require.Len(t, hits, 1)
 	assert.Equal(t, int64(1), hits[0].PersonID)
@@ -184,7 +192,7 @@ func TestPersonBackend_TerminalRevisionIsCoveredButNotSearchable(t *testing.T) {
 	rejected, err = b.CountRejectedPersons(ctx, gen)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), rejected)
-	hits, err = b.SearchPeople(ctx, gen, unitVec(4, 0), 10)
+	hits, err = b.SearchPeople(ctx, gen, unitVec(4, 0), 10, nil)
 	require.NoError(t, err)
 	assert.Empty(t, hits, "terminal replacement must remove the old searchable vector")
 }
@@ -205,7 +213,7 @@ func TestPersonBackend_ErrorsAndRetirement(t *testing.T) {
 		PersonID: 1, Revision: "rev", Vector: unitVec(3, 0),
 	}})
 	require.ErrorIs(t, err, vector.ErrDimensionMismatch)
-	_, err = b.SearchPeople(ctx, gen, unitVec(3, 0), 1)
+	_, err = b.SearchPeople(ctx, gen, unitVec(3, 0), 1, nil)
 	require.ErrorIs(t, err, vector.ErrDimensionMismatch)
 
 	require.NoError(t, b.UpsertPersons(ctx, gen, []vector.PersonEmbedding{{
@@ -216,13 +224,13 @@ func TestPersonBackend_ErrorsAndRetirement(t *testing.T) {
 		PersonID: 2, Revision: "rev", Vector: unitVec(4, 0),
 	}})
 	require.ErrorIs(t, err, vector.ErrGenerationRetired)
-	_, err = b.SearchPeople(ctx, gen, unitVec(4, 0), 1)
+	_, err = b.SearchPeople(ctx, gen, unitVec(4, 0), 1, nil)
 	require.ErrorIs(t, err, vector.ErrGenerationRetired)
 	_, err = b.ListPersonRevisions(ctx, gen)
 	require.ErrorIs(t, err, vector.ErrGenerationRetired)
 
 	var count int
-	require.NoError(t, b.db.QueryRow(`SELECT COUNT(*) FROM person_embeddings WHERE generation_id = $1`, int64(gen)).Scan(&count))
+	require.NoError(t, b.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_embeddings WHERE generation_id = $1`, int64(gen)).Scan(&count))
 	assert.Zero(t, count, "pgvector retirement should remove rows from its shared ANN graph")
 }
 
@@ -246,8 +254,8 @@ func TestPersonBackend_AutomaticRetirementDeletesPersonRows(t *testing.T) {
 	require.NoError(t, b.ActivateGeneration(ctx, replacement, true))
 
 	var retiredCount, replacementCount int
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM person_embeddings WHERE generation_id = $1`, int64(serving)).Scan(&retiredCount))
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM person_embeddings WHERE generation_id = $1`, int64(replacement)).Scan(&replacementCount))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_embeddings WHERE generation_id = $1`, int64(serving)).Scan(&retiredCount))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM person_embeddings WHERE generation_id = $1`, int64(replacement)).Scan(&replacementCount))
 	assert.Zero(t, retiredCount, "automatic retirement must clean the demoted person corpus")
 	assert.Equal(t, 1, replacementCount, "activation must preserve the promoted person corpus")
 }
@@ -266,7 +274,7 @@ func TestPersonBackend_MessageIDCollisionIsIsolated(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, messageHits, 1)
 	assert.Equal(t, int64(1), messageHits[0].MessageID)
-	personHits, err := b.SearchPeople(ctx, gen, unitVec(4, 1), 1)
+	personHits, err := b.SearchPeople(ctx, gen, unitVec(4, 1), 1, nil)
 	require.NoError(t, err)
 	require.Len(t, personHits, 1)
 	assert.Equal(t, int64(1), personHits[0].PersonID)
@@ -281,7 +289,7 @@ func TestPersonBackend_MessageIDCollisionIsIsolated(t *testing.T) {
 		PersonID: 1, Revision: "person-rev-2", Vector: unitVec(4, 2),
 	}}))
 	require.NoError(t, b.Delete(ctx, gen, []int64{1}))
-	personHits, err = b.SearchPeople(ctx, gen, unitVec(4, 2), 1)
+	personHits, err = b.SearchPeople(ctx, gen, unitVec(4, 2), 1, nil)
 	require.NoError(t, err)
 	require.Len(t, personHits, 1)
 	assert.Equal(t, "person-rev-2", personHits[0].Revision)
@@ -297,7 +305,7 @@ func newPersonBackendForTest(t *testing.T) (*Backend, context.Context, *sql.DB) 
 // generation/message-vector tables rather than initialize an empty schema.
 func seedLegacyPersonlessVectorSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
-	_, err := db.Exec(`
+	_, err := db.ExecContext(t.Context(), `
 		CREATE EXTENSION IF NOT EXISTS vector;
 		CREATE TABLE index_generations (
 			id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

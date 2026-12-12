@@ -60,14 +60,11 @@ type CursorKey struct {
 type Cursor struct {
 	Key                    CursorKey
 	OptimisticSequence     int64
-	OptimisticDocumentKey  string
 	ReconcileUpperKey      string
 	ReconcileAfterKey      string
-	ReconcileDocumentKey   string
 	ReconciliationComplete bool
 	BackstopUpperKey       string
 	BackstopAfterKey       string
-	BackstopDocumentKey    string
 	LastBackstopAt         *time.Time
 }
 
@@ -89,8 +86,6 @@ type GenerationCursor struct {
 	CursorThrough    int64                `json:"cursor_through"`
 	ReconcileFromKey string               `json:"reconcile_from_key"`
 	ReconcileToKey   string               `json:"reconcile_to_key"`
-	DocumentFromKey  string               `json:"document_from_key"`
-	DocumentToKey    string               `json:"document_to_key"`
 	BackstopUpperKey string               `json:"backstop_upper_key"`
 }
 
@@ -100,6 +95,7 @@ type GapRequest struct {
 	CatalogFingerprint string
 	SourceLanes        []SourceClass
 	AfterPersonID      int64
+	PersonID           int64 // when positive, only this tracked person
 	Limit              int
 	Now                time.Time
 	BackstopInterval   time.Duration
@@ -116,14 +112,16 @@ type GapResult struct {
 	NextPersonID int64
 }
 
-// ClaimRequest identifies a worker and its requested lease duration.
+// ClaimRequest identifies a worker, lease duration, and optional run-local
+// people that should not be reclaimed after a benign deferral.
 // AvailableAt is retained for orchestration metadata; retry eligibility is
 // always evaluated against the database clock.
 type ClaimRequest struct {
-	WorkerID      string
-	LeaseDuration time.Duration
-	AvailableAt   time.Time
-	PersonID      int64
+	WorkerID         string
+	LeaseDuration    time.Duration
+	AvailableAt      time.Time
+	PersonID         int64
+	ExcludePersonIDs []int64
 }
 
 // Lease is the fenced ownership token required by sweep mutations.
@@ -408,7 +406,6 @@ type WindowRequest struct {
 	ReconcileAfter  string
 	ReconcileUpper  string
 	BackstopUpper   string
-	DocumentAfter   string
 	Limit           int
 }
 
@@ -417,18 +414,8 @@ type PersonWindow struct {
 	Seeds              []EvidenceItem
 	NextSequence       int64
 	NextReconcileKey   string
-	NextDocumentKey    string
 	CapturedUpperKey   string
 	ReconciliationDone bool
-}
-
-type DocumentContextRequest struct {
-	PersonID            int64
-	CandidateMessageIDs []int64
-	Query               string
-	After               *time.Time
-	Before              *time.Time
-	Limit               int
 }
 
 type ContextRequest struct {

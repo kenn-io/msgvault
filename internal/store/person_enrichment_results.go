@@ -266,9 +266,32 @@ func (s *Store) commitPreparedPersonEnrichmentResult(
 	if prepared == nil {
 		return nil, errors.New("prepared person enrichment commit is required")
 	}
-	outcome := &personenrichment.ClaimOutcome{}
+	var outcome *personenrichment.ClaimOutcome
 	var costViolation bool
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	// Take the shared policy lock before the authority, person and work locks.
+	// A people rebuild after a tier change also holds that lock shared and
+	// takes the fact-generation lock before person rows, so on PostgreSQL the
+	// two can deadlock. The transaction rolls back whole, so retry it as fact
+	// commits do rather than lose a completed provider response.
+	_, err := retryContendedWrite(ctx, s, "commit person enrichment result", func() (*struct{}, error) {
+		outcome = &personenrichment.ClaimOutcome{}
+		costViolation = false
+		return nil, s.commitPreparedPersonEnrichmentResultTx(ctx, prepared, outcome, &costViolation)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if costViolation {
+		return nil, ErrProviderCostBoundExceeded
+	}
+	return outcome, nil
+}
+
+func (s *Store) commitPreparedPersonEnrichmentResultTx(
+	ctx context.Context, prepared *preparedEnrichmentCommit,
+	outcome *personenrichment.ClaimOutcome, costViolation *bool,
+) error {
+	return s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
 		if s.personEnrichmentTxBarrier != nil {
 			s.personEnrichmentTxBarrier("result_before_authority_lock")
 		}
@@ -318,13 +341,13 @@ func (s *Store) commitPreparedPersonEnrichmentResult(
 			return fmt.Errorf("invalid person enrichment result disposition %q", disposition.Status)
 		}
 		result := prepared.Commit.Result()
-		costViolation, err = reconcilePersonEnrichmentCostTx(
+		*costViolation, err = reconcilePersonEnrichmentCostTx(
 			ctx, tx, s.dialect, prepared.Commit.AttemptID, result.Cost,
 			result.Cost == (personenrichment.Cost{}), prepared.CompletionTime)
 		if err != nil {
 			return err
 		}
-		if costViolation {
+		if *costViolation {
 			return s.terminatePersonEnrichmentCostViolationTx(
 				ctx, tx, prepared.Commit, prepared.CompletionTime)
 		}
@@ -348,7 +371,7 @@ func (s *Store) commitPreparedPersonEnrichmentResult(
 				return err
 			}
 		}
-		costViolation, err = s.completePersonEnrichmentClaimTx(
+		*costViolation, err = s.completePersonEnrichmentClaimTx(
 			ctx, tx, prepared.Commit, disposition.Status, generationResult,
 			prepared.Profile, prepared.CompletionTime)
 		if err != nil {
@@ -358,13 +381,6 @@ func (s *Store) commitPreparedPersonEnrichmentResult(
 		outcome.Generation = generationResult
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	if costViolation {
-		return nil, ErrProviderCostBoundExceeded
-	}
-	return outcome, nil
 }
 
 func (s *Store) recheckPersonEnrichmentCommitTx(

@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { waitFor } from '@testing-library/svelte';
 
 import type {
   ExplorePredicate,
@@ -17,18 +18,244 @@ import { createAllMatchingSelection, predicateFingerprint } from './selection';
 import { SEARCH_MODE_PREFERENCE_KEY } from '../search/modes';
 
 describe('Explore URL state', () => {
-  it('preserves paused Operations filters from handwritten URLs and saved state', () => {
-    const handwritten = new URLSearchParams({ explore: JSON.stringify({ workspace: 'operations', operationState: 'paused' }) });
-    expect(parseExploreURLState(handwritten.toString()).operationState).toBe('paused');
-    const saved = { ...defaultExploreURLState, workspace: 'operations' as const, operationState: 'paused' as const };
-    window.history.replaceState({ exploreSearch: '?workspace=operations', exploreState: saved }, '', '?workspace=operations');
+  it.each([
+    ['Back', 'stay'], ['Back', 'leave'], ['click', 'leave']
+  ] as const)('holds Back to an unindexed entry from dirty Settings, then handles %s and %s', async (navigation, outcome) => {
+    window.history.replaceState(null, '', '/?workspace=files');
+    window.history.pushState({ exploreIndex: 3 }, '', '/?workspace=settings');
     const state = new ExploreState(window);
-    expect(state.current.operationState).toBe('paused');
-    state.destroy();
+    const go = vi.spyOn(window.history, 'go');
+    const popped = () => new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+    let leave!: () => void;
+    let stay: (() => void) | undefined;
+    state.holdLeave = (next, restore) => { leave = next; stay = restore; return true; };
+    try {
+      window.history.back();
+      await popped();
+      expect(state.current.workspace).toBe('settings');
+      expect(window.location.search).toBe('?workspace=files');
+
+      if (navigation === 'click') {
+        state.commitWorkspace('sources');
+        expect(state.current.workspace).toBe('settings');
+        expect(window.location.search).toBe('?workspace=settings&mode=full_text');
+      }
+      state.holdLeave = undefined;
+      if (outcome === 'leave') {
+        leave();
+        expect(state.current.workspace).toBe(navigation === 'click' ? 'sources' : 'files');
+        expect(window.location.search).toBe(navigation === 'click' ? '?workspace=sources&mode=full_text' : '?workspace=files');
+        if (navigation === 'click') window.history.back();
+        else window.history.forward();
+        await popped();
+      } else if (navigation === 'Back') {
+        stay?.();
+      }
+      expect(state.current.workspace).toBe('settings');
+      expect(window.location.search).toBe(navigation === 'Back' && outcome === 'leave' ? '?workspace=settings' : '?workspace=settings&mode=full_text');
+      expect(go).not.toHaveBeenCalled();
+      window.history.back();
+      await popped();
+      expect(state.current.workspace).toBe('files');
+      expect(window.location.search).toBe('?workspace=files');
+    } finally {
+      go.mockRestore();
+      state.destroy();
+    }
   });
+
+  it.each([
+    ['unindexed', 'stay'], ['unindexed', 'leave'], ['indexed', 'leave']
+  ] as const)('closes Past runs over an %s history destination and handles %s', async (destination, outcome) => {
+    window.history.replaceState(null, '', '/?workspace=sources');
+    if (destination === 'unindexed') window.history.pushState({ exploreIndex: 3 }, '', '/?workspace=settings');
+    const state = new ExploreState(window);
+    if (destination === 'indexed') state.commitWorkspace('settings');
+    let leave!: () => void;
+    let stay: (() => void) | undefined;
+    try {
+      state.openOperationHistory({ operationKind: 'source_sync' });
+      state.commitNavigation({ operationRunID: `op2.${'a'.repeat(32)}.exampleRun` });
+      const settingsIndex = window.history.state.exploreIndex;
+      state.holdLeave = (next, restore) => { leave = next; stay = restore; return true; };
+      const popped = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+      window.history.go(-3);
+      await popped;
+      if (destination === 'indexed') await waitFor(() => expect(window.history.state.exploreIndex).toBe(settingsIndex));
+      expect(state.current).toMatchObject({ workspace: 'settings', operationHistory: false,
+        operationKind: '', operationRunID: null });
+      if (destination === 'unindexed') {
+        expect(window.location.search).toBe('?workspace=sources');
+        expect(window.history.state).toBeNull();
+      }
+      state.holdLeave = undefined;
+      if (outcome === 'leave') {
+        leave();
+        if (destination === 'indexed') await waitFor(() => expect(state.current.workspace).toBe('sources'));
+      } else {
+        stay!();
+        expect(state.current.workspace).toBe('settings');
+        expect(parseExploreURLState(window.location.search)).toMatchObject({ workspace: 'settings', operationHistory: false });
+        const back = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+        window.history.back();
+        await back;
+      }
+      expect(state.current).toMatchObject({ workspace: 'sources', operationHistory: false });
+      expect(parseExploreURLState(window.location.search).workspace).toBe('sources');
+      if (destination === 'unindexed') {
+        expect(window.location.search).toBe('?workspace=sources');
+        expect(window.history.state).toBeNull();
+      }
+    } finally {
+      state.destroy();
+    }
+  });
+
+  it.each([
+    ['Forward', false], ['Settings click', false], ['Settings click', true],
+  ] as const)('drops a held Back when %s returns to Settings first, indexed entry: %s', async (navigation, indexed) => {
+    window.history.replaceState(null, '', indexed ? '/?workspace=sources' : '/?workspace=files');
+    if (!indexed) window.history.pushState({ exploreIndex: 3 }, '', '/?workspace=settings');
+    const state = new ExploreState(window);
+    const popped = () => new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+    const cancel = vi.fn();
+    try {
+      if (indexed) {
+        state.commitWorkspace('settings');
+        state.commitWorkspace('files');
+        window.history.back();
+        await popped();
+      }
+      state.holdLeave = () => true;
+      window.history.back();
+      await popped();
+      if (indexed) await waitFor(() => expect(window.location.search).toBe('?workspace=settings&mode=full_text'));
+      state.cancelHeldLeave = cancel;
+      if (navigation === 'Forward') {
+        window.history.forward();
+        await popped();
+      } else {
+        state.commitWorkspace('settings');
+      }
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(state.current.workspace).toBe('settings');
+      state.holdLeave = undefined;
+      window.history.back();
+      await popped();
+      if (navigation === 'Settings click') {
+        if (indexed) expect(state.current.workspace).toBe('settings');
+        window.history.back();
+        await popped();
+      }
+      expect(state.current.workspace).toBe(indexed ? 'sources' : 'files');
+      expect(window.location.search).toBe(indexed ? '?workspace=sources&mode=full_text' : '?workspace=files');
+    } finally {
+      state.destroy();
+    }
+  });
+
+
+  it('closes Past runs while holding a departure from dirty Settings', () => {
+    window.history.replaceState(null, '', '/?workspace=settings');
+    const state = new ExploreState(window);
+    let leave!: () => void;
+    state.holdLeave = (next) => { leave = next; return true; };
+    try {
+      state.openOperationHistory({ operationKind: 'source_sync', operationRunID: `op2.${'a'.repeat(32)}.exampleRun` });
+      state.commitNavigation({ workspace: 'sources', operationHistory: false,
+        operationKind: '', operationRunID: null });
+      expect(state.current).toMatchObject({ workspace: 'settings', operationHistory: false,
+        operationKind: '', operationRunID: null });
+      state.holdLeave = undefined;
+      leave();
+      expect(state.current).toMatchObject({ workspace: 'sources', operationHistory: false });
+    } finally {
+      state.destroy();
+    }
+  });
+
+  it.each([
+    ['back', 'leave'], ['back', 'stay'], ['forward', 'leave'], ['forward', 'stay'],
+    ['indexed Back across Past runs', 'leave'], ['indexed Back across Past runs', 'stay'],
+  ] as const)('holds browser %s from dirty Settings and handles %s', async (direction, outcome) => {
+    window.history.replaceState(null, '', '/?workspace=sources');
+    const state = new ExploreState(window);
+    try {
+      state.commitWorkspace('settings');
+      const pastRuns = direction === 'indexed Back across Past runs';
+      if (pastRuns) {
+        state.openOperationHistory({ operationKind: 'source_sync' });
+        state.commitNavigation({ operationRunID: `op2.${'a'.repeat(32)}.exampleRun` });
+      } else {
+        state.commitWorkspace('files');
+        window.history.back();
+        await new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+      }
+      const historyIndex = window.history.state.exploreIndex;
+      const historyLength = window.history.length;
+      let leave!: () => void;
+      state.holdLeave = (next) => { leave = next; return true; };
+      if (pastRuns) window.history.go(-3);
+      else window.history[direction]();
+      await new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+      expect(state.current.workspace).toBe('settings');
+      await waitFor(() => expect(window.history.state.exploreIndex).toBe(historyIndex));
+      await waitFor(() => expect(window.location.search).toBe('?workspace=settings&mode=full_text'));
+      expect(state.current.operationHistory).toBe(false);
+      expect(window.history.length).toBe(historyLength);
+      state.holdLeave = undefined;
+      if (outcome === 'leave') {
+        leave();
+        await new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+        expect(state.current.workspace).toBe(direction === 'forward' ? 'files' : 'sources');
+        expect(window.location.search).toBe(direction === 'forward' ? '?workspace=files&mode=full_text' : '?workspace=sources&mode=full_text');
+        expect(window.history.length).toBe(historyLength);
+      } else if (pastRuns) {
+        expect(state.current.workspace).toBe('settings');
+        window.history.go(-3);
+        await waitFor(() => expect(state.current.workspace).toBe('sources'));
+      } else {
+        window.history[direction === 'back' ? 'forward' : 'back']();
+        await waitFor(() => expect(state.current.workspace).toBe(direction === 'back' ? 'files' : 'sources'));
+      }
+    } finally {
+      state.destroy();
+    }
+  });
+
+  it.each([
+    { workspace: 'operations', destination: 'settings', open: true },
+    { workspace: 'sources', destination: 'sources', open: false },
+    { workspace: 'people', destination: 'relationships', open: false },
+    { workspace: 'operations', destination: 'settings', open: false, operationHistory: false },
+    { workspace: 'sources', destination: 'sources', open: true, operationHistory: true },
+  ])('preserves paused filters for $workspace with Past runs open=$open', ({ workspace, destination, open, ...explicit }) => {
+    const filters = { workspace, operationState: 'paused', ...explicit };
+    const expected = { workspace: destination, operationState: 'paused', operationHistory: open,
+      ...(workspace === 'operations' ? { settingsCategory: 'overview' } : {}) };
+    // Main's history entries retain operation filters without a dialog flag.
+    const { operationHistory: _, ...legacyDefaults } = defaultExploreURLState;
+    const saved = { ...legacyDefaults, ...filters };
+    const search = `?workspace=${workspace}`;
+    window.history.replaceState({ exploreSearch: search, exploreState: saved }, '', search);
+    const state = new ExploreState(window);
+    try {
+      expect(state.current).toMatchObject(expected);
+    } finally {
+      state.destroy();
+    }
+    const handwritten = new URLSearchParams({ explore: JSON.stringify(filters) });
+    expect(parseExploreURLState(handwritten.toString())).toMatchObject(expected);
+  });
+  it('routes legacy Operations links to Settings overview', () => {
+    const state = parseExploreURLState(`?explore=${encodeURIComponent(JSON.stringify({ workspace: 'operations', settingsCategory: 'server' }))}`);
+    expect(state.workspace).toBe('settings');
+    expect(state.settingsCategory).toBe('overview');
+  });
+
   it('drops an impossible Directory date when reading the URL', () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({
-      workspace: 'directory', directoryLastContactAfter: '2026-02-31', directoryLastContactBefore: '2026-03-01'
+      workspace: 'relationships', directoryLastContactAfter: '2026-02-31', directoryLastContactBefore: '2026-03-01'
     }))}`);
     const state = new ExploreState(window);
     try {
@@ -72,7 +299,7 @@ describe('Explore URL state', () => {
   it('keeps inactive workspace choices in browser history while sharing only the current view', async () => {
     window.history.replaceState(null, '', '/');
     const state = new ExploreState(window);
-    state.commitNavigation({ relationshipTarget: 'cluster:42' });
+    state.commitNavigation({ workspace: 'relationships', relationshipTarget: 'cluster:42' });
     state.commitWorkspace('everything');
     expect(window.location.search).toBe('?workspace=everything&mode=full_text');
 
@@ -86,80 +313,14 @@ describe('Explore URL state', () => {
     state.destroy();
   });
 
-  it('restores the conflict identity review queue from URL state', () => {
-    const restored = parseExploreURLState(serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'directory_review',
-      reviewKind: 'identity',
-      identityState: 'conflict'
-    }));
-
-    expect(restored).toMatchObject({
-      workspace: 'directory_review',
-      reviewKind: 'identity',
-      identityState: 'conflict'
-    });
+  it('opens old review bookmarks in People', () => {
+    expect(parseExploreURLState('?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'directory_review', identityState: 'rejected' })))).toMatchObject({ workspace: 'relationships', peopleDuplicates: true, identityState: 'rejected' });
+    expect(parseExploreURLState('?explore=' + encodeURIComponent(JSON.stringify({ workspace: 'directory_review', reviewKind: 'fact', directoryPersonID: 7 })))).toMatchObject({ workspace: 'relationships', peopleDuplicates: false, directoryPersonID: 7 });
   });
-
-  it('keeps the selected person when sharing a Fact review', () => {
-    const restored = parseExploreURLState(serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'directory_review',
-      reviewKind: 'fact',
-      directoryPersonID: 7,
-      directoryQuery: 'Alex',
-    }));
-
-    expect(restored).toMatchObject({
-      workspace: 'directory_review', reviewKind: 'fact', directoryPersonID: 7, directoryQuery: '',
-    });
-  });
-
-  it('round-trips the imported relationship queue and normalizes its state independently', () => {
-    const restored = parseExploreURLState(serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'directory_review',
-      reviewKind: 'relationship',
-      relationshipReviewState: 'accepted'
-    }));
-
-    expect(restored).toMatchObject({
-      workspace: 'directory_review',
-      reviewKind: 'relationship',
-      relationshipReviewState: 'accepted'
-    });
-
-    const invalid = parseExploreURLState(serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'directory_review',
-      reviewKind: 'relationship',
-      relationshipReviewState: 'future-state'
-    } as unknown as ExploreURLState));
-    expect(invalid.relationshipReviewState).toBe('pending');
-  });
-
-  it('normalizes invalid review filters without dropping future URL fields', () => {
-    const restored = parseExploreURLState(serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'directory_review',
-      reviewKind: 'future-review-kind',
-      identityState: 'future-identity-state',
-      futureReviewLayout: 'compact'
-    } as unknown as ExploreURLState));
-
-    expect(restored).toMatchObject({
-      workspace: 'directory_review',
-      reviewKind: 'identity',
-      identityState: 'candidate',
-      relationshipReviewState: 'pending',
-      futureReviewLayout: 'compact'
-    });
-  });
-
   it('restores Directory query, filters, and selection', () => {
     const restored = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
-      workspace: 'directory',
+      workspace: 'relationships',
       directoryQuery: 'alcie',
       directoryContactState: 'active',
       directoryCategory: 'friend',
@@ -172,7 +333,7 @@ describe('Explore URL state', () => {
     }));
 
     expect(restored).toMatchObject({
-      workspace: 'directory',
+      workspace: 'relationships',
       directoryQuery: 'alcie',
       directoryContactState: 'active',
       directoryCategory: 'friend',
@@ -189,41 +350,35 @@ describe('Explore URL state', () => {
     const operationRunID = `op2.${'a'.repeat(32)}.syntheticCiphertext_1`;
     const restored = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
-      workspace: 'operations',
-      operationLane: 'documents',
-      operationKind: 'document_extraction',
+      workspace: 'everything', operationHistory: true,
+      operationLane: 'visual_attachments',
+      operationKind: 'visual_embedding',
       operationState: 'partial',
       operationStartedFrom: '2026-08-01T00:00:00Z',
       operationStartedBefore: '2026-09-01T00:00:00.1Z',
       operationRunID,
-      operationStatus: 'getDocumentIndexStatus',
       operationCursor: 'must-not-survive'
     } as ExploreURLState));
 
     expect(restored).toMatchObject({
-      workspace: 'operations',
-      operationLane: 'documents',
-      operationKind: 'document_extraction',
+      workspace: 'everything', operationHistory: true,
+      operationLane: 'visual_attachments',
+      operationKind: 'visual_embedding',
       operationState: 'partial',
       operationStartedFrom: '2026-08-01T00:00:00Z',
       operationStartedBefore: '2026-09-01T00:00:00.1Z',
       operationRunID
     });
-    expect(restored.operationStatus).toBe('getDocumentIndexStatus');
     expect(restored).not.toHaveProperty('operationCursor');
   });
 
-  it('round-trips only the three live Operations status authorities', () => {
-    for (const operationStatus of [
-      'getDocumentIndexStatus', 'getDocumentVectorStatus', 'getVisualAttachmentStatus'
-    ] as const) {
-      const restored = parseExploreURLState(serializeExploreURLState({
-        ...defaultExploreURLState, workspace: 'operations', operationStatus
-      }));
-      expect(restored.operationStatus).toBe(operationStatus);
-    }
+  it('round-trips only the live Operations status authority', () => {
+    const restored = parseExploreURLState(serializeExploreURLState({
+      ...defaultExploreURLState, workspace: 'everything', operationHistory: true, operationStatus: 'getVisualAttachmentStatus'
+    }));
+    expect(restored.operationStatus).toBe('getVisualAttachmentStatus');
     const invalid = parseExploreURLState(serializeExploreURLState({
-      ...defaultExploreURLState, workspace: 'operations', operationStatus: 'getCardDAVStatus'
+      ...defaultExploreURLState, workspace: 'everything', operationHistory: true, operationStatus: 'getCardDAVStatus'
     } as unknown as ExploreURLState));
     expect(invalid.operationStatus).toBe('');
   });
@@ -237,11 +392,22 @@ describe('Explore URL state', () => {
       ...defaultExploreURLState, workspace: 'everything', settingsCategory: 'search'
     });
     expect(elsewhere).not.toContain('settingsCategory');
-    for (const invalid of ['<script>', 42, '', 'Search']) {
+    for (const [category, expected] of [['<script>', 'overview'], [42, 'overview'], ['', 'overview'], ['Search', 'overview'], ['toString', 'overview']]) {
       expect(parseExploreURLState(serializeExploreURLState({
-        ...defaultExploreURLState, workspace: 'settings', settingsCategory: invalid
-      } as unknown as ExploreURLState)).settingsCategory).toBe('browser');
+        ...defaultExploreURLState, workspace: 'settings', settingsCategory: category
+      } as unknown as ExploreURLState)).settingsCategory).toBe(expected);
     }
+  });
+
+  it.each([
+    ['browser', 'browser'],
+    ['server', 'advanced'],
+    ['archive', 'advanced'],
+    ['enrichment', 'people_catalog'],
+    ['people', 'people_catalog']
+  ])('opens a Settings link for %s in %s', (category, expected) => {
+    const details = encodeURIComponent(JSON.stringify({ schemaVersion: 2, settingsCategory: category }));
+    expect(parseExploreURLState(`?workspace=settings&explore=${details}`).settingsCategory).toBe(expected);
   });
 
   it('lets a Settings authority choose its category', () => {
@@ -259,8 +425,8 @@ describe('Explore URL state', () => {
     const state = new ExploreState(window);
     try {
       state.commitNavigation({ workspace: 'settings', settingsAuthority: 'person_embeddings' });
-      state.commitNavigation({ settingsCategory: 'server', settingsAuthority: '' });
-      expect(state.current.settingsCategory).toBe('server');
+      state.commitNavigation({ settingsCategory: 'advanced', settingsAuthority: '' });
+      expect(state.current.settingsCategory).toBe('advanced');
       const restored = new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
       window.history.back();
       await restored;
@@ -290,12 +456,12 @@ describe('Explore URL state', () => {
     expect(invalid.settingsAuthority).toBe('');
   });
 
-  it('opens Settings on Appearance for a retired document authority link', () => {
+  it('opens Settings on Overview for a retired document authority link', () => {
     const restored = parseExploreURLState(`?workspace=settings&explore=${encodeURIComponent(JSON.stringify({
       schemaVersion: 2, settingsAuthority: 'document_index'
     }))}`);
     expect(restored.settingsAuthority).toBe('');
-    expect(restored.settingsCategory).toBe('browser');
+    expect(restored.settingsCategory).toBe('overview');
   });
 
   it.each([
@@ -331,9 +497,9 @@ describe('Explore URL state', () => {
   it('clears malformed, unknown, and lane-incompatible Operations URL values', () => {
     const invalid = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
-      workspace: 'operations',
+      workspace: 'everything', operationHistory: true,
       operationLane: 'contacts',
-      operationKind: 'document_embedding',
+      operationKind: 'person_embedding',
       operationState: 'future_state',
       operationStartedFrom: '2026-08-01',
       operationStartedBefore: '2026-09-01T02:00:00+02:00',
@@ -341,7 +507,7 @@ describe('Explore URL state', () => {
     } as unknown as ExploreURLState));
 
     expect(invalid).toMatchObject({
-      workspace: 'operations',
+      workspace: 'everything', operationHistory: true,
       operationLane: 'contacts',
       operationKind: '',
       operationState: '',
@@ -352,7 +518,7 @@ describe('Explore URL state', () => {
 
     const unknownLane = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
-      workspace: 'operations',
+      workspace: 'everything', operationHistory: true,
       operationLane: 'future_lane',
       operationKind: 'carddav_sync'
     } as unknown as ExploreURLState));
@@ -363,7 +529,7 @@ describe('Explore URL state', () => {
   it('preserves ordered canonical nanosecond Operations bounds without millisecond truncation', () => {
     const restored = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
-      workspace: 'operations',
+      workspace: 'everything', operationHistory: true,
       operationStartedFrom: '2026-08-01T00:00:00.000000001Z',
       operationStartedBefore: '2026-08-01T00:00:00.000000002Z'
     }));
@@ -371,14 +537,23 @@ describe('Explore URL state', () => {
     expect(restored.operationStartedFrom).toBe('2026-08-01T00:00:00.000000001Z');
     expect(restored.operationStartedBefore).toBe('2026-08-01T00:00:00.000000002Z');
   });
+
   it('round-trips every primary management workspace through the URL', () => {
-    for (const workspace of ['saved_views', 'sources', 'deletions'] as const) {
+    for (const workspace of ['sources', 'deletions'] as const) {
       const parsed = parseExploreURLState(serializeExploreURLState({
         ...defaultExploreURLState,
         workspace
       }));
       expect(parsed.workspace).toBe(workspace);
     }
+  });
+
+  it('preserves selected canonical kinds in shared URLs', () => {
+    const restored = parseExploreURLState(serializeExploreURLState({
+      ...defaultExploreURLState,
+      filters: [{ dimension: 'kind', values: ['conversation', 'email'] }],
+    }));
+    expect(restored.filters).toEqual([{ dimension: 'kind', values: ['conversation', 'email'] }]);
   });
 
   it('preserves Files filters, layout, and the selected item in shared URLs', () => {
@@ -542,13 +717,20 @@ describe('Explore URL state', () => {
     }
   });
 
-  it('restores an identity facet tuple from the URL', () => {
+  it.each([
+    ['a canonical tuple', ['42'], ['42', 'archive@example.com', 'sender']],
+    ['a leading-zero source and plus-signed identity ID', ['01'], ['+1', 'archive@example.com', 'any']],
+    ['an int64 maximum with a padded direction', ['9223372036854775807'], ['+09223372036854775807', 'archive@example.com', ' recipient ']],
+    ['a Go-lowercased direction', ['1'], ['1', 'archive@example.com', 'RECİPİENT']],
+    ['a source with a leading NEL', ['\u00851'], ['1', 'archive@example.com', 'any']],
+    ['a duplicated source', ['1', ' 1'], ['1', 'archive@example.com', 'sender']]
+  ])('restores an identity facet tuple from the URL with %s', (_description, sources, identity) => {
     const state: ExploreURLState = {
       ...defaultExploreURLState,
       workspace: 'everything',
       filters: [
-        { dimension: 'source', values: ['42'] },
-        { dimension: 'identity', values: ['42', 'archive@example.com', 'sender'] }
+        { dimension: 'source', values: sources },
+        { dimension: 'identity', values: identity }
       ]
     };
 
@@ -612,6 +794,34 @@ describe('Explore URL state', () => {
         { dimension: 'source', values: ['14'] },
         { dimension: 'identity', values: ['14', 'first@example.com', 'any'] },
         { dimension: 'identity', values: ['14', 'second@example.com', 'sender'] }
+      ]
+    ],
+    [
+      'a zero source ID',
+      [
+        { dimension: 'source', values: ['0'] },
+        { dimension: 'identity', values: ['0', 'archive@example.com', 'any'] }
+      ]
+    ],
+    [
+      'a negative source ID',
+      [
+        { dimension: 'source', values: ['-1'] },
+        { dimension: 'identity', values: ['-1', 'archive@example.com', 'any'] }
+      ]
+    ],
+    [
+      'an int64 overflow ID',
+      [
+        { dimension: 'source', values: ['9223372036854775808'] },
+        { dimension: 'identity', values: ['9223372036854775808', 'archive@example.com', 'any'] }
+      ]
+    ],
+    [
+      'IDs that collide after number rounding',
+      [
+        { dimension: 'source', values: ['9007199254740992'] },
+        { dimension: 'identity', values: ['9007199254740993', 'archive@example.com', 'any'] }
       ]
     ]
   ])('drops identity URL state with %s', (_description, malformedFilters) => {
@@ -716,6 +926,7 @@ describe('Explore URL state', () => {
   it('normalizes restorable person gallery controls into stable finite values', () => {
     const restored = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
+      workspace: 'relationships',
       personFilePresentation: 'media',
       personFileDirections: ['group', 'from_person', 'group']
     }));
@@ -724,6 +935,7 @@ describe('Explore URL state', () => {
 
     const malformed = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
+      workspace: 'relationships',
       personFilePresentation: 'cards',
       personFileDirections: ['bogus']
     } as unknown as ExploreURLState));
@@ -734,6 +946,7 @@ describe('Explore URL state', () => {
   it.each(['attachment:0', 'recording:abc'])('drops malformed namespaced selection %s', (selectedRow) => {
     const restored = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
+      workspace: 'relationships',
       selectedRow
     }));
 
@@ -771,10 +984,10 @@ describe('relationships workspace state', () => {
     expect(withoutTarget.relationshipTarget).toBeNull();
   });
 
-  it('defaults workspace to relationships', () => {
-    expect(defaultExploreURLState.workspace).toBe('relationships');
+  it('defaults workspace to Messages', () => {
+    expect(defaultExploreURLState.workspace).toBe('everything');
     const restored = parseExploreURLState(`?explore=${encodeURIComponent('{}')}`);
-    expect(restored.workspace).toBe('relationships');
+    expect(restored.workspace).toBe('everything');
     expect(restored.relationshipFacet).toBe('people');
     expect(restored.relationshipTarget).toBeNull();
     expect(restored.relationshipShowAll).toBe(false);
@@ -788,7 +1001,9 @@ describe('relationships workspace state', () => {
       relationshipFacet: 'domains',
       relationshipTarget: 'domain:example.com',
       relationshipShowAll: true,
-      relationshipFiles: true
+      relationshipFiles: true,
+      relationshipSaved: true,
+      relationshipSort: 'recent'
     };
 
     expect(parseExploreURLState(serializeExploreURLState(state))).toMatchObject({
@@ -796,34 +1011,36 @@ describe('relationships workspace state', () => {
       relationshipFacet: 'domains',
       relationshipTarget: 'domain:example.com',
       relationshipShowAll: true,
-      relationshipFiles: true
+      relationshipFiles: true,
+      relationshipSaved: true,
+      relationshipSort: 'recent'
     });
   });
 
-  it('clears the carried search query when entering the Relationships workspace', async () => {
+  it.each([
+    { entry: 'search', previous: { workspace: 'everything', query: 'quarterly plan' }, cleared: { workspace: 'relationships', query: '' } },
+    { entry: 'Possible duplicates', previous: { workspace: 'relationships', peopleDuplicates: true }, cleared: { workspace: 'relationships', peopleDuplicates: false } },
+  ] as const)('commitWorkspace(relationships) clears carried $entry and Back restores it', async ({ entry, previous, cleared }) => {
     window.history.replaceState(null, '', '/');
     const state = new ExploreState(window);
-    state.commitWorkspace('everything');
-    state.commitSearch('quarterly plan', 'full_text');
-
+    state.commitNavigation(previous);
     state.commitWorkspace('relationships');
-
-    expect(state.current.workspace).toBe('relationships');
-    expect(state.current.query).toBe('');
-    expect(state.predicate()).not.toHaveProperty('query');
-    expect(state.predicate()).not.toHaveProperty('search_mode');
-    expect(parseExploreURLState(window.location.search).query).toBe('');
-
+    expect(state.current).toMatchObject(cleared);
+    if (entry === 'search') {
+      expect(state.predicate()).not.toHaveProperty('query');
+      expect(state.predicate()).not.toHaveProperty('search_mode');
+      expect(parseExploreURLState(window.location.search).query).toBe('');
+    }
     window.history.back();
     await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
-    expect(state.current.workspace).toBe('everything');
-    expect(state.current.query).toBe('quarterly plan');
+    expect(state.current).toMatchObject(previous);
     state.destroy();
   });
 
   it('rejects invalid facet/target shapes', () => {
     const restored = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
+      workspace: 'relationships',
       relationshipFacet: 'x',
       relationshipTarget: 'garbage'
     } as unknown as ExploreURLState));
@@ -833,18 +1050,21 @@ describe('relationships workspace state', () => {
 
     const validCluster = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
+      workspace: 'relationships',
       relationshipTarget: 'cluster:12'
     } as unknown as ExploreURLState));
     expect(validCluster.relationshipTarget).toBe('cluster:12');
 
     const invalidCluster = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
+      workspace: 'relationships',
       relationshipTarget: 'cluster:abc'
     } as unknown as ExploreURLState));
     expect(invalidCluster.relationshipTarget).toBeNull();
 
     const validDomain = parseExploreURLState(serializeExploreURLState({
       ...defaultExploreURLState,
+      workspace: 'relationships',
       relationshipTarget: 'domain:example.com'
     } as unknown as ExploreURLState));
     expect(validDomain.relationshipTarget).toBe('domain:example.com');
@@ -852,136 +1072,46 @@ describe('relationships workspace state', () => {
 });
 
 describe('ExploreState history ownership', () => {
-  it('commits Operations filter changes while clearing detail selection atomically', () => {
-    const operationRunID = `op2.${'b'.repeat(32)}.syntheticCiphertext_2`;
-    window.history.replaceState(null, '', serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'operations',
-      operationLane: 'messages',
-      operationKind: 'source_sync',
-      operationRunID
-    }));
+
+  it('restores a legacy Directory history snapshot to Saved People after Domains', async () => {
+    const search = '?workspace=directory';
+    window.history.replaceState({
+      exploreSearch: search,
+      exploreState: {
+        ...defaultExploreURLState,
+        workspace: 'directory',
+        relationshipFacet: 'domains',
+        directoryQuery: 'alice',
+        directoryCategory: 'friend',
+        directoryPersonID: 7
+      }
+    }, '', search);
     const state = new ExploreState(window);
-
-    state.commitRestorableNavigation({ operationState: 'failed' });
-
-    expect(state.current).toMatchObject({
-      operationLane: 'messages',
-      operationKind: 'source_sync',
-      operationState: 'failed',
-      operationRunID: null
-    });
-    expect(parseExploreURLState(window.location.search).operationRunID).toBeNull();
-    state.destroy();
-  });
-
-  it('applies normalized Operations filter dependencies atomically to live state and history', async () => {
-    const operationRunID = `op2.${'e'.repeat(32)}.syntheticCiphertext_5`;
-    window.history.replaceState(null, '', serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'operations',
-      operationLane: 'messages',
-      operationKind: 'source_sync',
-      operationStartedFrom: '2026-08-01T00:00:00Z',
-      operationStartedBefore: '2026-09-01T00:00:00Z',
-      operationRunID
-    }));
-    const state = new ExploreState(window);
-
-    state.commitRestorableNavigation({
-      operationLane: 'contacts',
-      operationStartedBefore: '2026-07-01T00:00:00Z'
-    });
-
-    expect(state.current).toMatchObject({
-      operationLane: 'contacts',
-      operationKind: '',
-      operationStartedFrom: '',
-      operationStartedBefore: '',
-      operationRunID: null
-    });
-    expect(parseExploreURLState(window.location.search)).toMatchObject({
-      operationLane: 'contacts',
-      operationKind: '',
-      operationStartedFrom: '',
-      operationStartedBefore: '',
-      operationRunID: null
-    });
-
-    window.history.back();
-    await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
-    expect(state.current).toMatchObject({
-      operationLane: 'messages',
-      operationKind: 'source_sync',
-      operationStartedFrom: '2026-08-01T00:00:00Z',
-      operationStartedBefore: '2026-09-01T00:00:00Z',
-      operationRunID
-    });
-
-    window.history.forward();
-    await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
-    expect(state.current).toMatchObject({
-      operationLane: 'contacts',
-      operationKind: '',
-      operationStartedFrom: '',
-      operationStartedBefore: '',
-      operationRunID: null
-    });
-    state.destroy();
-  });
-
-  it('restores Operations filters and detail selection on browser back and forward', async () => {
-    const firstRunID = `op2.${'c'.repeat(32)}.syntheticCiphertext_3`;
-    const secondRunID = `op2.${'d'.repeat(32)}.syntheticCiphertext_4`;
-    window.history.replaceState(null, '', serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'operations',
-      operationLane: 'messages',
-      operationKind: 'message_embedding',
-      operationState: 'running',
-      operationRunID: firstRunID
-    }));
-    const state = new ExploreState(window);
-
-    state.commitRestorableNavigation({ operationRunID: secondRunID });
-    window.history.back();
-    await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
-    expect(state.current).toMatchObject({
-      operationLane: 'messages',
-      operationKind: 'message_embedding',
-      operationState: 'running',
-      operationRunID: firstRunID
-    });
-
-    window.history.forward();
-    await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
-    expect(state.current.operationRunID).toBe(secondRunID);
-    state.destroy();
-  });
-
-  it('restores Directory filters and selection on browser back and forward', async () => {
-    window.history.replaceState(null, '', serializeExploreURLState({
-      ...defaultExploreURLState,
-      workspace: 'directory',
-      directoryQuery: 'alice',
-      directoryContactState: 'active',
-      directoryPersonID: 7
-    }));
-    const state = new ExploreState(window);
-
-    state.commitRestorableNavigation({
-      directoryQuery: 'bob',
-      directoryCategory: 'friend',
-      directoryPersonID: 9
-    });
-    window.history.back();
-    await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
-    expect(state.current).toMatchObject({ workspace: 'directory', directoryQuery: 'alice', directoryContactState: 'active', directoryPersonID: 7 });
-
-    window.history.forward();
-    await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
-    expect(state.current).toMatchObject({ workspace: 'directory', directoryQuery: 'bob', directoryCategory: 'friend', directoryPersonID: 9 });
-    state.destroy();
+    try {
+      state.commitRestorableNavigation({ workspace: 'relationships', relationshipFacet: 'domains', relationshipTarget: 'domain:example.com', directoryQuery: 'bob', directoryPersonID: 9 });
+      window.history.back();
+      await new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+      expect(state.current).toMatchObject({
+        workspace: 'relationships',
+        relationshipFacet: 'people',
+        relationshipSaved: true,
+        directoryQuery: 'alice',
+        directoryCategory: 'friend',
+        directoryPersonID: 7
+      });
+      window.history.forward();
+      await new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+      expect(state.current).toMatchObject({
+        workspace: 'relationships',
+        relationshipFacet: 'domains',
+        relationshipTarget: 'domain:example.com',
+        directoryQuery: 'bob',
+        directoryCategory: 'friend',
+        directoryPersonID: 9
+      });
+    } finally {
+      state.destroy();
+    }
   });
 
   it('uses remembered mode only when the URL has no explicit mode and remembers user changes', () => {
@@ -1081,7 +1211,7 @@ describe('ExploreState history ownership', () => {
     state.destroy();
   });
 
-  it('advances restoration epochs only for initial URL ownership and popstate', () => {
+  it('advances restoration epochs only for initial URL ownership and archive popstate', () => {
     window.history.replaceState(null, '', '/');
     const state = new ExploreState(window);
     const initialEpoch = state.restorationEpoch;
@@ -1094,6 +1224,7 @@ describe('ExploreState history ownership', () => {
     state.commitSearch('committed', 'full_text');
     expect(state.restorationEpoch).toBe(initialEpoch);
 
+    window.history.replaceState(null, '', '/');
     window.dispatchEvent(new PopStateEvent('popstate'));
     expect(state.restorationEpoch).toBe(initialEpoch + 1);
     expect(state.peekRestorationEpoch()).toBe(initialEpoch + 1);
@@ -1430,7 +1561,7 @@ describe('ExploreState history ownership', () => {
     await new Promise((resolve) => window.addEventListener('popstate', resolve, { once: true }));
 
     expect(state.current).toMatchObject({
-      workspace: 'relationships',
+      workspace: 'everything',
       query: 'alpha',
       searchMode: 'full_text',
       columns: ['kind', 'title', 'time'],
@@ -1630,4 +1761,115 @@ describe('session-owned exploration selection', () => {
       })
     ).toThrow('candidate snapshot');
   });
+
+});
+
+it('keeps archive state and restoration epoch when popping between Past runs', async () => {
+  window.history.replaceState(null, '', '/');
+  const state = new ExploreState(window);
+  try {
+    state.commitNavigation({ query: 'budget', activeRow: 'message:1', scrollAnchor: { key: 'message:1', offset: 12 } });
+    state.openOperationHistory({});
+    const firstRun = `op2.${'a'.repeat(32)}.firstRun`;
+    state.openOperationHistory({ operationRunID: firstRun });
+    state.openOperationHistory({ operationRunID: `op2.${'b'.repeat(32)}.secondRun` });
+    const current = state.current;
+    const archiveFields = Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith('operation')));
+    const epoch = state.restorationEpoch;
+    const popped = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+    window.history.back();
+    await popped;
+    expect(state.current.operationRunID).toBe(firstRun);
+    expect(state.restorationEpoch).toBe(epoch);
+    expect(state.current).toBe(current);
+    expect(Object.fromEntries(Object.entries(state.current).filter(([key]) => !key.startsWith('operation')))).toEqual(archiveFields);
+  } finally {
+    state.destroy();
+  }
+});
+
+it.each(['close', 'back'] as const)('returns Past runs to its opening page through %s after changing filters and detail', async action => {
+  window.history.replaceState(null, '', '/?workspace=files');
+  const state = new ExploreState(window);
+  state.commitWorkspace('everything');
+  state.replaceSearchDraft('budget', 'full_text');
+  const opening = window.location.href;
+  const runID = `op2.${'a'.repeat(32)}.exampleRun`;
+  state.openOperationHistory({ operationKind: 'source_sync', operationRunID: runID });
+  expect(state.current).toMatchObject({ operationHistory: true, operationKind: 'source_sync', operationRunID: runID });
+  state.openOperationHistory({ operationKind: 'carddav_sync' });
+  expect(state.current.operationRunID).toBeNull();
+  state.openOperationHistory({ operationRunID: runID });
+  expect(state.current.operationRunID).toBe(runID);
+  let step = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+  window.history.back();
+  await step;
+  expect(state.current.operationHistory).toBe(true);
+  expect(state.current.operationKind).toBe('carddav_sync');
+  expect(state.current.operationRunID).toBeNull();
+  step = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+  window.history.forward();
+  await step;
+  expect(state.current.operationRunID).toBe(runID);
+
+  const popped = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+  if (action === 'close') state.closeOperationHistory();
+  else window.history.back();
+  await popped;
+  if (action === 'back') {
+    for (let entry = 0; entry < 2; entry++) {
+      const step = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+      window.history.back();
+      await step;
+    }
+  }
+  expect(window.location.href).toBe(opening);
+  expect(state.current.operationHistory).toBe(false);
+  const previous = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }));
+  window.history.back();
+  await previous;
+  expect(state.current.workspace).toBe('files');
+  expect(state.current.operationHistory).toBe(false);
+  state.destroy();
+});
+
+it('keeps embedded person navigation detached from shell history', () => {
+  window.history.replaceState({ marker: 'outer' }, '', '/?workspace=relationships');
+  const address = window.location.href;
+  const state = new ExploreState(null);
+  state.commitNavigation({ filters: [{ dimension: 'participant', values: ['42'] }] });
+  state.commitNavigation({ selectedRow: 'message:9' });
+  state.commitSearch('notes', 'full_text');
+  expect(state.current.query).toBe('notes');
+  expect(state.current.filters).toEqual([{ dimension: 'participant', values: ['42'] }]);
+  expect(window.location.href).toBe(address);
+  expect(window.history.state).toEqual({ marker: 'outer' });
+  state.destroy();
+});
+
+it('round-trips provider Inbox Unread filters through the URL', () => {
+  const filters = [
+    { dimension: 'inbox_state' as const, values: ['inbox', 'unknown'] },
+    { dimension: 'read_state' as const, values: ['unread'] },
+  ];
+  const url = serializeExploreURLState({ ...defaultExploreURLState, filters });
+  expect(parseExploreURLState(url).filters).toEqual(filters);
+});
+
+it.each([0, 7, 3660])('round trips the due horizon %s', horizon => {
+  const state = { ...defaultExploreURLState, workspace: 'relationships' as const, relationshipCadence: 'due' as const, relationshipDueWithinDays: horizon };
+  expect(parseExploreURLState(serializeExploreURLState(state))).toMatchObject({ relationshipCadence: 'due', relationshipDueWithinDays: horizon });
+});
+it.each([
+  { cadence: 'due', horizon: -1, expected: 'due' },
+  { cadence: 'due', horizon: 3661, expected: 'due' },
+  { cadence: 'due', horizon: 1.5, expected: 'due' },
+  { cadence: 'due', horizon: '7', expected: 'due' },
+  { cadence: 'overdue', horizon: 7, expected: 'overdue' },
+  { cadence: 'no_list', horizon: 7, expected: 'no_list' },
+  { cadence: 'unknown', horizon: 7, expected: 'unknown' },
+  { cadence: 'invalid', horizon: 7, expected: '' },
+  { cadence: ['due'], horizon: 7, expected: '' },
+])('normalizes cadence $cadence and horizon $horizon', ({ cadence, horizon, expected }) => {
+  expect(parseExploreURLState(`?workspace=relationships&explore=${encodeURIComponent(JSON.stringify({ relationshipCadence: cadence, relationshipDueWithinDays: horizon }))}`)).toMatchObject({ relationshipCadence: expected, relationshipDueWithinDays: null });
 });

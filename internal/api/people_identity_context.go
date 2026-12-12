@@ -10,7 +10,7 @@ import (
 // ParticipantIdentityContextStore supplies the live identity details omitted
 // from the analytical person cache.
 type ParticipantIdentityContextStore interface {
-	GetParticipantIdentityContext(ctx context.Context, participantIDs []int64) (*store.ParticipantIdentityContext, error)
+	GetFullParticipantIdentityContext(ctx context.Context, participantIDs []int64) (*store.ParticipantIdentityContext, error)
 }
 
 func enrichIdentityContext(person *query.PersonSummary, details *store.ParticipantIdentityContext) {

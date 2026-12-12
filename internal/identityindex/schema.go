@@ -15,6 +15,7 @@ const (
 	DatasetRelationshipDaily        = "relationship_daily"
 	DatasetLogicalContributions     = "relationship_logical_contributions"
 	DatasetTemperatureContributions = "relationship_temperature_contributions"
+	DatasetMeetingGroups            = "meeting_groups"
 
 	ModalityEmail   uint8 = 1
 	ModalityChat    uint8 = 2
@@ -27,7 +28,11 @@ const (
 var (
 	TextMessageTypes = []string{
 		"google_chat", "whatsapp", "imessage", "sms", "mms", "rcs",
-		"google_voice_text", "teams", "discord", "beeper", "slack", "fbmessenger", "matrix",
+		"google_voice_text", "teams", "discord", "beeper", "slack", "inline", "fbmessenger", "instagram", "matrix", "chatwoot", "telegram", "reddit_chat", "reddit_pm", "x_dm", "line", "facebook_comments", "instagram_comments", "instagram_mentions", "facebook_messages", "instagram_messages",
+		"tiktok_export",
+		"linkedin",
+		"signal",
+		"irc",
 	}
 	ChatFallbackMessageTypes = []string{"", "chat", "text"}
 	ChatConversationTypes    = []string{"direct_chat", "group_chat", "channel", "chat"}
@@ -39,6 +44,7 @@ var (
 		DatasetRelationshipDaily,
 		DatasetLogicalContributions,
 		DatasetTemperatureContributions,
+		DatasetMeetingGroups,
 	}
 )
 

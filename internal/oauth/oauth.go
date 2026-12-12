@@ -272,6 +272,8 @@ func (e *TokenMismatchError) Error() string {
 
 // Manager handles OAuth2 token acquisition and storage.
 type Manager struct {
+	authURLHandler        func(context.Context, string) error
+	beforeTokenSave       func() error
 	authorizationExpected *tokenExpectation
 	tokenStore            *TokenStore
 	config                *oauth2.Config
@@ -284,11 +286,28 @@ type Manager struct {
 	// callbackAddress overrides terminalCallbackAddress in tests so they do
 	// not depend on the fixed production port being free.
 	callbackAddress string
+	// callbackListener, when set, is the already-bound listener for
+	// callbackAddress, so a test's port cannot be taken before the flow serves.
+	callbackListener net.Listener
 
 	// browserFlowFn overrides browserFlow in tests to avoid starting
 	// a real HTTP server and browser. When nil, the real browserFlow
 	// is used.
 	browserFlowFn func(ctx context.Context, email string, launchBrowser bool) (*oauth2.Token, error)
+}
+
+// WithAuthURLHandler presents authorization URLs to the caller instead of opening a browser.
+func (m *Manager) WithAuthURLHandler(handler func(context.Context, string) error) *Manager {
+	selected := *m
+	selected.authURLHandler = handler
+	return &selected
+}
+
+// WithBeforeTokenSave runs after authorization is verified and before the token is saved.
+func (m *Manager) WithBeforeTokenSave(fn func() error) *Manager {
+	selected := *m
+	selected.beforeTokenSave = fn
+	return &selected
 }
 
 // TokenSource returns a token source for the given email.
@@ -362,6 +381,16 @@ func HeadlessAccountArgs(command, email, app string, readonly, write bool) []str
 	return args
 }
 
+// HeadlessSyncArgs builds the sync command printed after an account is added.
+// It puts "--" before the identifier only when the identifier starts with "-",
+// so the usual command still accepts flags appended after it.
+func HeadlessSyncArgs(command, identifier string) []string {
+	if strings.HasPrefix(identifier, "-") {
+		return []string{"msgvault", command, "--", identifier}
+	}
+	return []string{"msgvault", command, identifier}
+}
+
 func headlessArgumentSafe(arg string) bool {
 	if arg == "" || arg[0] == '@' {
 		return false
@@ -376,10 +405,17 @@ func headlessArgumentSafe(arg string) bool {
 
 // PrintHeadlessCommand preserves native arguments in the supported shells.
 func PrintHeadlessCommand(out io.Writer, args ...string) {
-	if slices.ContainsFunc(args, func(arg string) bool { return !headlessArgumentSafe(arg) }) {
+	// PowerShell parses a bare word starting with "-" as a parameter and
+	// splits it at ".", so a value after "--" that starts with "-" is quoted.
+	quote := make([]bool, len(args))
+	separator := slices.Index(args, "--")
+	for i, arg := range args {
+		quote[i] = !headlessArgumentSafe(arg) || (separator >= 0 && i > separator && strings.HasPrefix(arg, "-"))
+	}
+	if slices.Contains(quote, true) {
 		posix, powershell := slices.Clone(args), slices.Clone(args)
 		for i, arg := range args {
-			if !headlessArgumentSafe(arg) {
+			if quote[i] {
 				posix[i] = ShellQuote(arg)
 				powershell[i] = "'" + strings.ReplaceAll(arg, "'", "''") + "'"
 			}
@@ -641,7 +677,12 @@ func (m *Manager) verifyAndSaveToken(ctx context.Context, email string, token *o
 	if err != nil {
 		return err
 	}
-	return m.saveTokenComparedContext(ctx, email, token, scopes, expected)
+	// As in WebAuthorization.Complete, a failed save after approval is retryable.
+	err = m.saveTokenComparedContext(ctx, email, token, scopes, expected)
+	if err != nil && !errors.Is(err, ErrTokenChanged) {
+		return &AuthorizationUnavailableError{Cause: err}
+	}
+	return err
 }
 
 // verifyToken checks the account and scopes and returns the scopes to record.
@@ -713,9 +754,13 @@ func (m *Manager) browserFlow(
 		return nil, fmt.Errorf("to authorize from the terminal, register %s in this Web application OAuth client, or use a Desktop application client", redirectURL)
 	}
 
-	listener, err := net.Listen("tcp", callbackAddress)
-	if err != nil {
-		return nil, fmt.Errorf("listen for OAuth callback: %w", err)
+	listener := m.callbackListener
+	if listener == nil {
+		var err error
+		listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", callbackAddress)
+		if err != nil {
+			return nil, fmt.Errorf("listen for OAuth callback: %w", err)
+		}
 	}
 
 	// Generate random state for CSRF protection.
@@ -759,7 +804,11 @@ func (m *Manager) browserFlow(
 	}
 	authURL := m.config.AuthCodeURL(state, authOpts...)
 
-	if launchBrowser {
+	if m.authURLHandler != nil {
+		if err := m.authURLHandler(ctx, authURL); err != nil {
+			return nil, err
+		}
+	} else if launchBrowser {
 		fmt.Printf("Opening browser for authorization...\n")
 		fmt.Printf("If browser doesn't open, visit:\n%s\n\n", authURL)
 		if err := openBrowser(ctx, authURL); err != nil {
@@ -1108,7 +1157,7 @@ func (m *Manager) saveTokenComparedContext(
 	if expected != nil {
 		snapshot = &tokenSnapshot{data: expected.snapshot, exists: expected.snapshotExists}
 	}
-	if err := m.tokenStore.replace(ctx, email, data, snapshot); err != nil {
+	if err := m.tokenStore.replace(ctx, email, data, snapshot, m.beforeTokenSave); err != nil {
 		return err
 	}
 	tf.snapshot = data
@@ -1196,11 +1245,6 @@ func isPathWithinDir(path, dir string) bool {
 		resolvedDir = dir // fallback to original if dir doesn't exist yet
 	}
 	return hasPathPrefix(filepath.Clean(path), filepath.Clean(resolvedDir))
-}
-
-// scopesToString joins scopes with spaces.
-func scopesToString(scopes []string) string {
-	return strings.Join(scopes, " ")
 }
 
 // validateBrowserURL checks that rawURL is a valid http or https URL.
@@ -1482,6 +1526,25 @@ func findEquivalentTokenEmails(tokensDir, email string) []string {
 		}
 	}
 	return equivalents
+}
+
+// SameClientEquivalentTokenEmails returns equivalent account spellings for this client.
+func (m *Manager) SameClientEquivalentTokenEmails(ctx context.Context, email string) ([]string, error) {
+	equivalents, err := m.EquivalentTokenEmails(ctx, email)
+	if err != nil {
+		return nil, fmt.Errorf("check equivalent Google credentials: %w", err)
+	}
+	var sameClient []string
+	for _, candidate := range equivalents {
+		info, err := m.InspectToken(ctx, candidate)
+		if err != nil && m.CommandTokens() {
+			return nil, err
+		}
+		if !info.DifferentClient {
+			sameClient = append(sameClient, candidate)
+		}
+	}
+	return sameClient, nil
 }
 
 // DeleteToken removes the token file for the given email.

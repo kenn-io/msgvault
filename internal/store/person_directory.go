@@ -16,30 +16,40 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"go.kenn.io/msgvault/internal/contactcadence"
+	"go.kenn.io/msgvault/internal/namematch"
 )
 
 const (
-	DefaultDirectoryPeopleLimit        = 50
-	MaxDirectoryPeopleLimit            = 100
-	maxDirectoryQueryRunes             = 256
-	maxDirectoryCursorBytes            = 1024
-	maxDirectoryRawCandidateChunkSize  = 64
-	directoryCursorVersion             = 6
-	directoryLastContactKeyLayout      = "2006-01-02T15:04:05.000000000Z"
-	DirectoryPeopleSortName            = "name"
-	DirectoryPeopleSortLastContactAsc  = "last_contact_asc"
-	DirectoryPeopleSortLastContactDesc = "last_contact_desc"
+	DefaultDirectoryPeopleLimit            = 50
+	MaxDirectoryPeopleLimit                = 100
+	maxDirectoryQueryRunes                 = 256
+	maxDirectoryCursorBytes                = 1024
+	maxDirectoryFirstRawCandidateChunkSize = 64
+	directoryCursorVersion                 = 6
+	directoryLastContactKeyLayout          = "2006-01-02T15:04:05.000000000Z"
+	DirectoryPeopleSortMostOverdue         = "most_overdue"
+	DirectoryPeopleSortNextDue             = "next_due"
+	DirectoryPeopleSortName                = "name"
+	DirectoryPeopleSortLastContactAsc      = "last_contact_asc"
+	DirectoryPeopleSortLastContactDesc     = "last_contact_desc"
 )
 
 // DirectoryPeopleQuery selects durable people for the Directory read surface.
-// All text fields are case- and whitespace-normalized before matching.
+// Address preserves internal whitespace and matches literal substrings;
+// other text fields use the Directory's lexical normalization.
 type DirectoryPeopleQuery struct {
+	Cadence           string     `json:"cadence,omitempty"`
+	DueWithinDays     *int       `json:"due_within_days,omitempty"`
 	Query             string     `json:"query,omitempty"`
+	Address           string     `json:"address,omitempty"`
 	Cursor            string     `json:"cursor,omitempty"`
 	Limit             int        `json:"limit,omitzero"`
 	ContactState      string     `json:"contact_state,omitempty"`
 	Category          string     `json:"category,omitempty"`
 	Organization      string     `json:"organization,omitempty"`
+	OrganizationID    int64      `json:"organization_id,omitzero"`
 	PrimaryChannel    string     `json:"primary_channel,omitempty"`
 	LastContactAfter  *time.Time `json:"last_contact_after,omitempty"`
 	LastContactBefore *time.Time `json:"last_contact_before,omitempty"`
@@ -50,32 +60,42 @@ type DirectoryPeopleQuery struct {
 // a durable person root. ContactState is "active" when a contact projection
 // has a last-contact timestamp and "inactive" otherwise.
 type DirectoryPersonSummary struct {
-	ID              int64            `json:"id"`
-	VCardUID        string           `json:"vcard_uid"`
-	CardDAVBindings []CardDAVBinding `json:"carddav_bindings"`
-	DisplayName     *string          `json:"display_name,omitzero" nullable:"false"`
-	Revision        int64            `json:"revision"`
-	PrimaryChannel  string           `json:"primary_channel,omitempty"`
-	ContactState    string           `json:"contact_state"`
-	LastContactAt   *time.Time       `json:"last_contact_at,omitempty"`
-	Categories      []string         `json:"categories" nullable:"false"`
-	Organizations   []string         `json:"organizations" nullable:"false"`
+	Cadence            DirectoryCadence          `json:"cadence,omitzero"`
+	LastContactChannel string                    `json:"last_contact_channel,omitempty"`
+	ReachOutContext    *DirectoryReachOutContext `json:"reach_out_context,omitempty"`
+	ID                 int64                     `json:"id"`
+	VCardUID           string                    `json:"vcard_uid"`
+	CardDAVBindings    []CardDAVBinding          `json:"carddav_bindings"`
+	DisplayName        *string                   `json:"display_name,omitzero" nullable:"false"`
+	Revision           int64                     `json:"revision"`
+	PrimaryChannel     string                    `json:"primary_channel,omitempty"`
+	ContactState       string                    `json:"contact_state"`
+	LastContactAt      *time.Time                `json:"last_contact_at,omitempty"`
+	Categories         []string                  `json:"categories" nullable:"false"`
+	Organizations      []string                  `json:"organizations" nullable:"false"`
 }
 
 // DirectoryPeoplePage is one stable keyset page of directory people.
 type DirectoryPeoplePage struct {
-	People     []DirectoryPersonSummary `json:"people"`
-	NextCursor string                   `json:"next_cursor,omitempty"`
+	CadencePresets  []contactcadence.Preset   `json:"cadence_presets,omitempty"`
+	CadenceCoverage *DirectoryCadenceCoverage `json:"cadence_coverage,omitempty"`
+	People          []DirectoryPersonSummary  `json:"people"`
+	NextCursor      string                    `json:"next_cursor,omitempty"`
 }
 
 type normalizedDirectoryPeopleQuery struct {
+	cadence           string
+	dueWithinDays     int
+	all               bool
 	query             string
+	address           string
 	terms             []string
 	cursor            string
 	limit             int
 	contactState      string
 	category          string
 	organization      string
+	organizationID    int64
 	primaryChannel    string
 	lastContactAfter  string
 	lastContactBefore string
@@ -84,6 +104,7 @@ type normalizedDirectoryPeopleQuery struct {
 }
 
 type directoryPeopleCursor struct {
+	EvaluatedAt string `json:"evaluated_at,omitempty"`
 	Version     int    `json:"version"`
 	Fingerprint string `json:"fingerprint"`
 	Quality     int    `json:"quality"`
@@ -108,8 +129,8 @@ type directoryRawCandidateCursor struct {
 }
 
 // DirectoryPeoplePageContext returns a deterministic, cursor-paginated page
-// over promoted people. Its SQL uses only portable normalization and matching
-// so SQLite and PostgreSQL share lexical, filtering, and cursor semantics.
+// over promoted people. Indexed candidates are verified in Go so SQLite and
+// PostgreSQL share lexical, filtering, and cursor semantics.
 func (s *Store) DirectoryPeoplePageContext(
 	ctx context.Context,
 	query DirectoryPeopleQuery,
@@ -124,18 +145,35 @@ func (s *Store) DirectoryPeoplePageContext(
 func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirectoryPeopleQuery, error) {
 	normalized := normalizedDirectoryPeopleQuery{
 		query:          normalizeDirectoryText(query.Query),
+		address:        strings.ToLower(strings.TrimSpace(query.Address)),
+		cadence:        normalizeDirectoryText(query.Cadence),
 		cursor:         strings.TrimSpace(query.Cursor),
 		contactState:   normalizeDirectoryText(query.ContactState),
 		category:       normalizeDirectoryText(query.Category),
 		organization:   normalizeDirectoryText(query.Organization),
+		organizationID: query.OrganizationID,
 		primaryChannel: normalizeDirectoryText(query.PrimaryChannel),
 		sort:           strings.TrimSpace(query.Sort),
+	}
+	if normalized.organizationID < 0 {
+		return normalized, fmt.Errorf("%w: organization ID must not be negative", ErrInvalidDirectoryQuery)
 	}
 	if normalized.sort == "" {
 		normalized.sort = DirectoryPeopleSortName
 	}
-	if normalized.sort != DirectoryPeopleSortName && normalized.sort != DirectoryPeopleSortLastContactAsc && normalized.sort != DirectoryPeopleSortLastContactDesc {
+	if normalized.sort != DirectoryPeopleSortName && normalized.sort != DirectoryPeopleSortLastContactAsc && normalized.sort != DirectoryPeopleSortLastContactDesc && !directoryCadenceSort(normalized.sort) {
 		return normalized, fmt.Errorf("%w: unknown sort", ErrInvalidDirectoryQuery)
+	}
+	switch normalized.cadence {
+	case "", "overdue", "due", "no_list", "unknown":
+	default:
+		return normalized, fmt.Errorf("%w: unknown cadence", ErrInvalidDirectoryQuery)
+	}
+	if query.DueWithinDays != nil {
+		if normalized.cadence != "due" || *query.DueWithinDays < 0 || *query.DueWithinDays > 3660 {
+			return normalized, fmt.Errorf("%w: due horizon requires cadence=due and 0..3660 days", ErrInvalidDirectoryQuery)
+		}
+		normalized.dueWithinDays = *query.DueWithinDays
 	}
 	if query.LastContactAfter != nil {
 		normalized.lastContactAfter = directoryLastContactKey(*query.LastContactAfter)
@@ -148,6 +186,9 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 	}
 	if utf8.RuneCountInString(normalized.query) > maxDirectoryQueryRunes {
 		return normalized, fmt.Errorf("%w: query is too long", ErrInvalidDirectoryQuery)
+	}
+	if utf8.RuneCountInString(normalized.address) > maxDirectoryQueryRunes {
+		return normalized, fmt.Errorf("%w: address is too long", ErrInvalidDirectoryQuery)
 	}
 	if normalized.contactState != "" && normalized.contactState != "active" && normalized.contactState != "inactive" {
 		return normalized, fmt.Errorf("%w: unknown contact state", ErrInvalidDirectoryQuery)
@@ -163,16 +204,20 @@ func normalizeDirectoryPeopleQuery(query DirectoryPeopleQuery) (normalizedDirect
 	}
 	encoded, err := json.Marshal(struct {
 		Query             string `json:"query"`
+		Address           string `json:"address,omitempty"`
+		Cadence           string `json:"cadence"`
+		DueWithinDays     int    `json:"due_within_days"`
 		ContactState      string `json:"contact_state"`
 		Category          string `json:"category"`
 		Organization      string `json:"organization"`
+		OrganizationID    int64  `json:"organization_id,omitzero"`
 		PrimaryChannel    string `json:"primary_channel"`
 		LastContactAfter  string `json:"last_contact_after"`
 		LastContactBefore string `json:"last_contact_before"`
 		Sort              string `json:"sort"`
 	}{
-		Query: normalized.query, ContactState: normalized.contactState,
-		Category: normalized.category, Organization: normalized.organization,
+		Query: normalized.query, Address: normalized.address, Cadence: normalized.cadence, DueWithinDays: normalized.dueWithinDays, ContactState: normalized.contactState,
+		Category: normalized.category, Organization: normalized.organization, OrganizationID: normalized.organizationID,
 		PrimaryChannel:   normalized.primaryChannel,
 		LastContactAfter: normalized.lastContactAfter, LastContactBefore: normalized.lastContactBefore,
 		Sort: normalized.sort,
@@ -203,6 +248,14 @@ func (s *Store) directoryPeoplePageContext(
 
 	var page *DirectoryPeoplePage
 	err := s.withFreshDirectorySnapshotContext(ctx, func(tx *loggedTx) error {
+		if query.cadence != "" || directoryCadenceSort(query.sort) {
+			var err error
+			page, err = s.directoryCadencePageTx(ctx, tx, query, after)
+			return err
+		}
+		if after != nil && after.EvaluatedAt != "" {
+			return ErrInvalidDirectoryCursor
+		}
 		if after != nil {
 			anchor, err := s.directoryCursorAnchorTx(ctx, tx, query, after.PersonID)
 			if err != nil {
@@ -219,7 +272,7 @@ func (s *Store) directoryPeoplePageContext(
 		if err != nil {
 			return err
 		}
-		page = &DirectoryPeoplePage{People: make([]DirectoryPersonSummary, 0, min(query.limit, len(candidates)))}
+		page = &DirectoryPeoplePage{CadencePresets: contactcadence.Presets(), People: make([]DirectoryPersonSummary, 0, min(query.limit, len(candidates)))}
 		if len(candidates) > query.limit {
 			last := candidates[query.limit-1]
 			page.NextCursor, err = encodeDirectoryPeopleCursor(directoryPeopleCursor{
@@ -234,6 +287,9 @@ func (s *Store) directoryPeoplePageContext(
 		if err := s.hydrateDirectoryPeopleTx(ctx, tx, candidates); err != nil {
 			return err
 		}
+		if err := s.hydrateDirectoryCadenceTx(ctx, tx, candidates, time.Now().UTC()); err != nil {
+			return err
+		}
 		for _, candidate := range candidates {
 			page.People = append(page.People, candidate.summary)
 		}
@@ -243,17 +299,18 @@ func (s *Store) directoryPeoplePageContext(
 }
 
 // selectDirectoryPeopleTx scans indexed candidate chunks until it has the
-// requested verified page plus its cursor row. Hydration stays separate so
+// requested verified page plus its cursor row, doubling the chunk size after
+// each chunk that leaves the page short. Hydration stays separate so
 // current categories and employments are never read outside that window.
 func (s *Store) selectDirectoryPeopleTx(ctx context.Context, tx *loggedTx, query normalizedDirectoryPeopleQuery, after *directoryPeopleCursor) ([]directoryPersonCandidate, error) {
-	querySQL, args := directoryCandidateProjectionSQL(query)
+	querySQL, args := s.directoryCandidateProjectionSQL(query)
 	var rawAfter *directoryRawCandidateCursor
 	if after != nil {
 		rawAfter = &directoryRawCandidateCursor{quality: after.Quality, sortKey: after.SortKey, orderName: after.OrderKey, personID: after.PersonID}
 	}
 	target, chunkSize := query.limit+1, directoryRawCandidateChunkSize(query.limit)
 	verified := make([]directoryPersonCandidate, 0, target)
-	for len(verified) < target {
+	for query.all || len(verified) < target {
 		raw, err := s.selectDirectoryRawCandidateChunkTx(ctx, tx, querySQL, args, rawAfter, chunkSize, query.sort)
 		if err != nil {
 			return nil, err
@@ -266,25 +323,32 @@ func (s *Store) selectDirectoryPeopleTx(ctx context.Context, tx *loggedTx, query
 			return nil, errors.New("directory raw candidate cursor repeated")
 		}
 		lastRaw := raw[len(raw)-1]
-		if len(query.terms) > 0 {
-			raw, err = s.verifyDirectoryCandidateTokensTx(ctx, tx, raw, query.terms)
-			if err != nil {
-				return nil, err
-			}
+		raw, err = s.verifyDirectoryCandidatesTx(ctx, tx, raw, query)
+		if err != nil {
+			return nil, err
 		}
 		verified = append(verified, raw...)
-		if len(verified) >= target || rawCount < chunkSize {
+		if (!query.all && len(verified) >= target) || rawCount < chunkSize {
 			break
 		}
 		rawAfter = &directoryRawCandidateCursor{quality: lastRaw.quality, sortKey: lastRaw.sortKey, orderName: lastRaw.orderName, personID: lastRaw.summary.ID}
+		chunkSize *= 2
 	}
-	if len(verified) > target {
+	if !query.all && len(verified) > target {
 		verified = verified[:target]
 	}
 	return verified, nil
 }
 
-func directoryCandidateProjectionSQL(query normalizedDirectoryPeopleQuery) (string, []any) {
+func (s *Store) currentOrganizationMembershipSQL() string {
+	return `FROM employments employment
+		JOIN organizations organization ON organization.id = employment.organization_id
+		WHERE employment.organization_id = ?
+		AND ` + s.dialect.BoolTrueExpr("employment.is_current") + `
+		AND organization.retired_at IS NULL AND organization.merged_into_id IS NULL`
+}
+
+func (s *Store) directoryCandidateProjectionSQL(query normalizedDirectoryPeopleQuery) (string, []any) {
 	where, filterArgs := []string{}, []any{}
 	if query.contactState != "" {
 		where, filterArgs = append(where, "dp.contact_state = ?"), append(filterArgs, query.contactState)
@@ -303,6 +367,10 @@ func directoryCandidateProjectionSQL(query normalizedDirectoryPeopleQuery) (stri
 	}
 	if query.organization != "" {
 		where, filterArgs = append(where, `EXISTS (SELECT 1 FROM directory_person_filters filter WHERE filter.person_id = dp.person_id AND filter.filter_kind = 'organization' AND filter.value_key = ?)`), append(filterArgs, directoryKey(query.organization))
+	}
+	if query.organizationID > 0 {
+		where = append(where, `EXISTS (SELECT 1 `+s.currentOrganizationMembershipSQL()+` AND employment.person_id = dp.person_id)`)
+		filterArgs = append(filterArgs, query.organizationID)
 	}
 	filterSQL := "1 = 1"
 	if len(where) > 0 {
@@ -334,18 +402,16 @@ func (s *Store) directoryCursorAnchorTx(
 	query normalizedDirectoryPeopleQuery,
 	personID int64,
 ) (directoryPersonCandidate, error) {
-	querySQL, args := directoryCandidateProjectionSQL(query)
+	querySQL, args := s.directoryCandidateProjectionSQL(query)
 	querySQL = `SELECT person_id, match_quality, sort_key, order_key FROM (` + querySQL + `) candidate WHERE person_id = ?`
 	args = append(args, personID)
 	candidates, err := s.selectDirectoryRawCandidateChunkTx(ctx, tx, querySQL, args, nil, 1, query.sort)
 	if err != nil {
 		return directoryPersonCandidate{}, err
 	}
-	if len(query.terms) > 0 {
-		candidates, err = s.verifyDirectoryCandidateTokensTx(ctx, tx, candidates, query.terms)
-		if err != nil {
-			return directoryPersonCandidate{}, err
-		}
+	candidates, err = s.verifyDirectoryCandidatesTx(ctx, tx, candidates, query)
+	if err != nil {
+		return directoryPersonCandidate{}, err
 	}
 	if len(candidates) != 1 {
 		return directoryPersonCandidate{}, ErrInvalidDirectoryCursor
@@ -354,7 +420,7 @@ func (s *Store) directoryCursorAnchorTx(
 }
 
 func directoryRawCandidateChunkSize(limit int) int {
-	return min(max(limit+1, 16), maxDirectoryRawCandidateChunkSize)
+	return min(max(limit+1, 16), maxDirectoryFirstRawCandidateChunkSize)
 }
 
 func (s *Store) selectDirectoryRawCandidateChunkTx(ctx context.Context, tx *loggedTx, candidateSQL string, args []any, after *directoryRawCandidateCursor, limit int, order string) ([]directoryPersonCandidate, error) {
@@ -403,6 +469,78 @@ func directoryRawCandidateFollows(candidate directoryPersonCandidate, after dire
 	return candidate.summary.ID > after.personID
 }
 
+func (s *Store) verifyDirectoryCandidatesTx(ctx context.Context, tx *loggedTx, candidates []directoryPersonCandidate, query normalizedDirectoryPeopleQuery) ([]directoryPersonCandidate, error) {
+	if len(query.terms) > 0 {
+		var err error
+		candidates, err = s.verifyDirectoryCandidateTokensTx(ctx, tx, candidates, query.terms)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if query.address == "" || len(candidates) == 0 {
+		return candidates, nil
+	}
+	return s.verifyDirectoryCandidateAddressesTx(ctx, tx, candidates, query.address)
+}
+
+// Address matching uses the same Go lowercase rules on both backends. Values
+// are streamed for each growing candidate chunk under the serving snapshot.
+func (s *Store) verifyDirectoryCandidateAddressesTx(ctx context.Context, tx *loggedTx, candidates []directoryPersonCandidate, address string) ([]directoryPersonCandidate, error) {
+	ids := make([]int64, len(candidates))
+	for index, candidate := range candidates {
+		ids[index] = candidate.summary.ID
+	}
+	membership, idArgs, err := s.meetingIDsMembership("person_id", ids)
+	if err != nil {
+		return nil, err
+	}
+	points := ` FROM person_contact_points cp WHERE ` + membership + `
+		AND cp.active_until IS NULL AND cp.superseded_at IS NULL AND cp.address_kind <> 'language'`
+	members := ` FROM person_participants pp JOIN participants p ON p.id = pp.participant_id WHERE ` + membership
+	parts := []string{
+		`SELECT cp.person_id, cp.original_value, cp.normalized_value` + points,
+		`SELECT pp.person_id, COALESCE(p.email_address, ''), COALESCE(p.phone_number, '')` + members,
+		`SELECT pp.person_id, identifier.identifier_value, '' FROM person_participants pp
+			JOIN participant_identifiers identifier ON identifier.participant_id = pp.participant_id WHERE ` + membership,
+	}
+	args := make([]any, 0, len(idArgs)*len(parts))
+	for range parts {
+		args = append(args, idArgs...)
+	}
+	rows, err := tx.QueryContext(ctx, strings.Join(parts, ` UNION ALL `), args...)
+	if err != nil {
+		return nil, fmt.Errorf("load directory candidate addresses: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	matched := make(map[int64]bool, len(candidates))
+	for rows.Next() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		var id int64
+		var value, alternate string
+		if err := rows.Scan(&id, &value, &alternate); err != nil {
+			return nil, fmt.Errorf("scan directory candidate address: %w", err)
+		}
+		if !matched[id] && (strings.Contains(strings.ToLower(value), address) || strings.Contains(strings.ToLower(alternate), address)) {
+			matched[id] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate directory candidate addresses: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close directory candidate addresses: %w", err)
+	}
+	verified := candidates[:0]
+	for _, candidate := range candidates {
+		if matched[candidate.summary.ID] {
+			verified = append(verified, candidate)
+		}
+	}
+	return verified, nil
+}
+
 // verifyDirectoryCandidateTokensTx treats delete-key hits as an indexed
 // prefilter only. The bounded selected IDs are verified against their actual
 // canonical tokens so shared deletion keys cannot promote edit-distance-two
@@ -411,11 +549,15 @@ func (s *Store) verifyDirectoryCandidateTokensTx(ctx context.Context, tx *logged
 	if len(candidates) == 0 {
 		return candidates, nil
 	}
-	ids, tokens := make([]any, 0, len(candidates)), make(map[int64][]string, len(candidates))
+	ids, tokens := make([]int64, 0, len(candidates)), make(map[int64][]string, len(candidates))
 	for _, candidate := range candidates {
 		ids = append(ids, candidate.summary.ID)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT person_id, token_key FROM directory_person_tokens WHERE person_id IN (`+directoryPlaceholders(len(ids))+`)`, ids...)
+	membership, args, err := s.meetingIDsMembership("person_id", ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT person_id, token_key FROM directory_person_tokens WHERE `+membership, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load directory candidate tokens: %w", err)
 	}
@@ -471,51 +613,7 @@ func directoryCandidateQuality(tokens, terms []string) (int, bool) {
 }
 
 func directoryEditDistanceAtMostOne(left, right string) bool {
-	a, b := []rune(left), []rune(right)
-	if len(a)-len(b) > 1 || len(b)-len(a) > 1 {
-		return false
-	}
-	if len(a) == len(b) {
-		first, second := -1, -1
-		for index := range a {
-			if a[index] == b[index] {
-				continue
-			}
-			if first == -1 {
-				first = index
-			} else if second == -1 {
-				second = index
-			} else {
-				return false
-			}
-		}
-		if second == first+1 && a[first] == b[second] && a[second] == b[first] {
-			return true
-		}
-	}
-	previous, current := make([]int, len(b)+1), make([]int, len(b)+1)
-	for index := range previous {
-		previous[index] = index
-	}
-	for i := 1; i <= len(a); i++ {
-		current[0] = i
-		minimum := current[0]
-		for j := 1; j <= len(b); j++ {
-			cost := 0
-			if a[i-1] != b[j-1] {
-				cost = 1
-			}
-			current[j] = min(previous[j]+1, current[j-1]+1, previous[j-1]+cost)
-			if current[j] < minimum {
-				minimum = current[j]
-			}
-		}
-		if minimum > 1 {
-			return false
-		}
-		previous, current = current, previous
-	}
-	return previous[len(b)] <= 1
+	return namematch.AtMostOne(left, right)
 }
 
 func directoryTermProjectionSQL(term string, index int) (string, []any) {

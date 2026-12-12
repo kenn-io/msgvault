@@ -25,6 +25,7 @@ import (
 )
 
 func TestParseSyncPageRecognizesEquivalentAbsoluteCollectionHref(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -50,6 +51,7 @@ func TestParseSyncPageRecognizesEquivalentAbsoluteCollectionHref(t *testing.T) {
 }
 
 func TestPullBudgetChargesHTTPErrorBodies(t *testing.T) {
+	t.Parallel()
 	const errorBody = "remote error response body"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -67,6 +69,7 @@ func TestPullBudgetChargesHTTPErrorBodies(t *testing.T) {
 }
 
 func TestPullBudgetChargesPartialBodiesOnResponseLimit(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -97,6 +100,7 @@ func TestPullBudgetChargesPartialBodiesOnResponseLimit(t *testing.T) {
 }
 
 func TestPullBudgetChargesRedirectResponseBodies(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -125,6 +129,7 @@ func TestPullBudgetChargesRedirectResponseBodies(t *testing.T) {
 }
 
 func TestIndividualMemberFetchTreatsGoneAsMissing(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -145,6 +150,7 @@ func TestIndividualMemberFetchTreatsGoneAsMissing(t *testing.T) {
 }
 
 func TestSyncPageTreatsGoneMemberAsRemoved(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -167,6 +173,7 @@ func TestSyncPageTreatsGoneMemberAsRemoved(t *testing.T) {
 }
 
 func TestSyncContinuesAfterOneBookFailsAndReconcilesPublications(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	var requestedPaths []string
@@ -196,7 +203,7 @@ func TestSyncContinuesAfterOneBookFailsAndReconcilesPublications(t *testing.T) {
 	require.Len(books, 2)
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsWriteTarget: true, IsSubscribed: true,
-	}))
+	}, nil))
 	var personID int64
 	require.NoError(st.DB().QueryRow(`INSERT INTO persons (vcard_uid) VALUES ('local-only') RETURNING id`).Scan(&personID))
 	_, err = st.DB().Exec(st.Rebind(`INSERT INTO carddav_publications (person_id, desired) VALUES (?, FALSE)`), personID)
@@ -323,6 +330,7 @@ func writeDAVXML(t *testing.T, w http.ResponseWriter, body string) {
 }
 
 func TestSyncRecordsOneSucceededManualRunWithExactCounters(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -342,7 +350,7 @@ func TestSyncRecordsOneSucceededManualRunWithExactCounters(t *testing.T) {
 
 	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1, Created: 1}, result)
+	assert.Equal(SyncResult{Books: 1, Created: 1, BindingConflicts: new(0)}, result)
 
 	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
 	require.NoError(err)
@@ -358,6 +366,7 @@ func TestSyncRecordsOneSucceededManualRunWithExactCounters(t *testing.T) {
 }
 
 func TestSyncRecordsExplicitScheduledTrigger(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeDAVXML(t, w, syncResponse("", "token-1"))
@@ -374,6 +383,7 @@ func TestSyncRecordsExplicitScheduledTrigger(t *testing.T) {
 }
 
 func TestSyncCancellationFinishesRunWithUncancelledCleanupContext(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	requestStarted := make(chan struct{})
@@ -385,17 +395,22 @@ func TestSyncCancellationFinishesRunWithUncancelledCleanupContext(t *testing.T) 
 	t.Cleanup(server.Close)
 	service, st, _ := newPullService(t, server, true)
 	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
+	type outcome struct {
+		result SyncResult
+		err    error
+	}
+	done := make(chan outcome, 1)
 	go func() {
-		_, err := service.Sync(ctx, SyncOptions{})
-		done <- err
+		result, err := service.Sync(ctx, SyncOptions{})
+		done <- outcome{result, err}
 	}()
 	<-requestStarted
 	cancel()
 
-	err := <-done
+	completed := <-done
 	close(releaseRequest)
-	require.ErrorIs(err, context.Canceled)
+	require.ErrorIs(completed.err, context.Canceled)
+	assert.Nil(completed.result.BindingConflicts)
 	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
 	require.NoError(err)
 	require.Len(runs, 1)
@@ -405,6 +420,7 @@ func TestSyncCancellationFinishesRunWithUncancelledCleanupContext(t *testing.T) 
 }
 
 func TestSyncActiveClaimPreventsNetworkAndSecondRun(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	requests := 0
@@ -423,6 +439,7 @@ func TestSyncActiveClaimPreventsNetworkAndSecondRun(t *testing.T) {
 }
 
 func TestSyncTotalFailureRecordsSafeFailedTerminalState(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -433,7 +450,7 @@ func TestSyncTotalFailureRecordsSafeFailedTerminalState(t *testing.T) {
 
 	result, err := service.Sync(t.Context(), SyncOptions{})
 	require.Error(err)
-	assert.Equal(SyncResult{}, result)
+	assert.Equal(SyncResult{BindingConflicts: new(0)}, result)
 	assert.Equal("CardDAV server request failed.", err.Error())
 	runs, listErr := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
 	require.NoError(listErr)
@@ -444,6 +461,7 @@ func TestSyncTotalFailureRecordsSafeFailedTerminalState(t *testing.T) {
 }
 
 func TestSyncFailureProjectionRejectsPrivateMaterial(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	privateErr := errors.New("Authorization: Bearer synthetic-secret BEGIN:VCARD https://private.invalid/dav")
 	finish := cardDAVSyncRunFinish(SyncResult{}, privateErr)
@@ -460,6 +478,7 @@ func TestSyncFailureProjectionRejectsPrivateMaterial(t *testing.T) {
 }
 
 func TestSyncJoinsExecutionAndFinishFailuresWithoutReplay(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	requests := 0
@@ -492,7 +511,7 @@ func TestSyncJoinsExecutionAndFinishFailuresWithoutReplay(t *testing.T) {
 
 	result, err := service.Sync(t.Context(), SyncOptions{})
 	require.Error(err)
-	assert.Equal(SyncResult{}, result)
+	assert.Equal(SyncResult{BindingConflicts: new(0)}, result)
 	var statusErr *StatusError
 	require.ErrorAs(err, &statusErr, "execution error must remain inspectable")
 	require.ErrorContains(err, "injected finish failure")
@@ -500,6 +519,7 @@ func TestSyncJoinsExecutionAndFinishFailuresWithoutReplay(t *testing.T) {
 }
 
 func TestSyncEmptyTokenReturnsMembersAndAdvancesToken(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -527,6 +547,7 @@ func TestSyncEmptyTokenReturnsMembersAndAdvancesToken(t *testing.T) {
 }
 
 func TestSyncMultigetUsesBatchesOfOneHundred(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -567,6 +588,7 @@ func TestSyncMultigetUsesBatchesOfOneHundred(t *testing.T) {
 }
 
 func TestMultigetMatchesEquivalentAbsoluteHref(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -598,6 +620,7 @@ func TestMultigetMatchesEquivalentAbsoluteHref(t *testing.T) {
 }
 
 func TestMultigetCanonicalizesEquivalentMissingHref(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -630,6 +653,7 @@ func TestMultigetCanonicalizesEquivalentMissingHref(t *testing.T) {
 }
 
 func TestSyncContinuesTruncated507PageWithNextToken(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -672,6 +696,7 @@ func TestSyncContinuesTruncated507PageWithNextToken(t *testing.T) {
 }
 
 func TestInitialSyncSendsEmptyTokenAndFallsBackToIndividualGET(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -713,8 +738,10 @@ func TestInitialSyncSendsEmptyTokenAndFallsBackToIndividualGET(t *testing.T) {
 }
 
 func TestSyncFallsBackWhenAdvertisedMultigetIsUnsupported(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusMethodNotAllowed, http.StatusNotImplemented} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
 			reports, gets := 0, 0
@@ -752,6 +779,7 @@ func TestSyncFallsBackWhenAdvertisedMultigetIsUnsupported(t *testing.T) {
 }
 
 func TestSyncMultigetSendsAbsolutePathsNotAbsoluteURIs(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -786,6 +814,7 @@ func TestSyncMultigetSendsAbsolutePathsNotAbsoluteURIs(t *testing.T) {
 }
 
 func TestSyncContinuesTruncated507PageAcrossEquivalentCollectionURLs(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -823,6 +852,7 @@ func TestSyncContinuesTruncated507PageAcrossEquivalentCollectionURLs(t *testing.
 }
 
 func TestSyncRejectsContinuationTokenCycle(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		events := `<D:response><D:href>/books/personal/</D:href><D:status>HTTP/1.1 507 Insufficient Storage</D:status></D:response>`
 		writeDAVXML(t, w, syncResponse(events, "cycle"))
@@ -835,6 +865,7 @@ func TestSyncRejectsContinuationTokenCycle(t *testing.T) {
 }
 
 func TestSyncReconcilesInvalidSyncTokenOnce(t *testing.T) {
+	t.Parallel()
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body := readRequestBody(t, r)
@@ -859,8 +890,10 @@ func TestSyncReconcilesInvalidSyncTokenOnce(t *testing.T) {
 }
 
 func TestManualFullSyncMarksSnapshotAsCompleteReconciliation(t *testing.T) {
+	t.Parallel()
 	for _, supportsSync := range []bool{false, true} {
 		t.Run(fmt.Sprintf("sync-collection=%t", supportsSync), func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -881,8 +914,10 @@ func TestManualFullSyncMarksSnapshotAsCompleteReconciliation(t *testing.T) {
 }
 
 func TestSyncDowngradesUnsupportedSyncCollectionToSnapshot(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusMethodNotAllowed, http.StatusNotImplemented} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
 			requests := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				body := readRequestBody(t, r)
@@ -905,6 +940,7 @@ func TestSyncDowngradesUnsupportedSyncCollectionToSnapshot(t *testing.T) {
 }
 
 func TestParseRemoteResourceRetainsPhoneEndpoint(t *testing.T) {
+	t.Parallel()
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:schemes\r\nFN:Schemes\r\n" +
 		"EMAIL:MAILTO:Alice@Example.test\r\nTEL:TeL:+1-202-555-0100\r\nEND:VCARD\r\n")
 
@@ -915,6 +951,7 @@ func TestParseRemoteResourceRetainsPhoneEndpoint(t *testing.T) {
 }
 
 func TestParseRemoteResourceDecodesTextContactValues(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	body := []byte("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:escaped\r\n" +
 		`FN:Doe\, Jane` + "\r\n" +
@@ -926,6 +963,18 @@ func TestParseRemoteResourceDecodesTextContactValues(t *testing.T) {
 	assert.Equal("Doe, Jane", resource.DisplayName)
 	assert.Equal([]string{"local,tag@example.test"}, resource.Emails)
 	assert.Equal([]string{"+1,202"}, resource.Phones)
+}
+
+func TestParseRemoteResourceDecodesLegacyTransferEncoding(t *testing.T) {
+	t.Parallel()
+	body := []byte("BEGIN:VCARD\r\nVERSION:2.1\r\nUID:legacy\r\nFN:Legacy\r\n" +
+		"EMAIL;ENCODING=QUOTED-PRINTABLE:alex=40example.test\r\n" +
+		"TEL;ENCODING=QUOTED-PRINTABLE:+1=20202=20555=200100\r\nEND:VCARD\r\n")
+
+	resource, err := parseRemoteResource("https://contacts.example/legacy.vcf", `"one"`, body)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"alex@example.test"}, resource.Emails)
+	assert.Equal(t, []string{"+1 202 555 0100"}, resource.Phones)
 }
 
 // googleLikeState drives a fake with Google's observed CardDAV behavior:
@@ -1029,6 +1078,7 @@ func newGoogleLikeState() *googleLikeState {
 }
 
 func TestInitialSyncFallsBackToEnumeratedSnapshotWhenEmptyTokenIsRejected(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	state := newGoogleLikeState()
@@ -1039,7 +1089,7 @@ func TestInitialSyncFallsBackToEnumeratedSnapshotWhenEmptyTokenIsRejected(t *tes
 
 	result, err := service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1, Created: 2}, result)
+	assert.Equal(SyncResult{Books: 1, Created: 2, BindingConflicts: new(0)}, result)
 	assert.Equal([]string{
 		"REPORT sync-collection ",
 		"PROPFIND 0",
@@ -1063,7 +1113,7 @@ func TestInitialSyncFallsBackToEnumeratedSnapshotWhenEmptyTokenIsRejected(t *tes
 	state.mu.Unlock()
 	result, err = service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1, Updated: 1}, result)
+	assert.Equal(SyncResult{Books: 1, Updated: 1, BindingConflicts: new(0)}, result)
 	assert.Equal([]string{
 		"REPORT sync-collection token-1",
 		"REPORT addressbook-multiget /books/personal/alice.vcf",
@@ -1074,6 +1124,7 @@ func TestInitialSyncFallsBackToEnumeratedSnapshotWhenEmptyTokenIsRejected(t *tes
 }
 
 func TestGoogleInitialSyncSkipsEmptyTokenSyncCollection(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	state := newGoogleLikeState()
@@ -1084,7 +1135,7 @@ func TestGoogleInitialSyncSkipsEmptyTokenSyncCollection(t *testing.T) {
 
 	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1, Created: 2}, result)
+	assert.Equal(SyncResult{Books: 1, Created: 2, BindingConflicts: new(0)}, result)
 	assert.Equal([]string{
 		"PROPFIND 0",
 		"PROPFIND 1",
@@ -1104,11 +1155,12 @@ func TestGoogleInitialSyncSkipsEmptyTokenSyncCollection(t *testing.T) {
 	state.mu.Unlock()
 	result, err = service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1}, result)
+	assert.Equal(SyncResult{Books: 1, BindingConflicts: new(0)}, result)
 	assert.Equal([]string{"REPORT sync-collection token-1"}, state.requests)
 }
 
 func TestGoogleInvalidTokenReconcileUsesEnumeratedSnapshot(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	state := newGoogleLikeState()
@@ -1130,7 +1182,7 @@ func TestGoogleInvalidTokenReconcileUsesEnumeratedSnapshot(t *testing.T) {
 
 	result, err := service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1, Created: 2}, result)
+	assert.Equal(SyncResult{Books: 1, Created: 2, BindingConflicts: new(0)}, result)
 	assert.Equal([]string{
 		"PROPFIND 0",
 		"PROPFIND 1",
@@ -1139,6 +1191,7 @@ func TestGoogleInvalidTokenReconcileUsesEnumeratedSnapshot(t *testing.T) {
 }
 
 func TestIncrementalSyncBadRequestIsNotDowngraded(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	var mu sync.Mutex
@@ -1171,6 +1224,7 @@ func TestIncrementalSyncBadRequestIsNotDowngraded(t *testing.T) {
 }
 
 func TestEnumeratedSnapshotRejectsEmptyMemberListing(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	state := newGoogleLikeState()
@@ -1197,6 +1251,7 @@ func TestEnumeratedSnapshotRejectsEmptyMemberListing(t *testing.T) {
 }
 
 func TestEnumeratedSnapshotTreatsTruncatedListingAsTruncatedSnapshot(t *testing.T) {
+	t.Parallel()
 	state := newGoogleLikeState()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "PROPFIND" && r.Header.Get("Depth") == "1" {
@@ -1214,6 +1269,7 @@ func TestEnumeratedSnapshotTreatsTruncatedListingAsTruncatedSnapshot(t *testing.
 }
 
 func TestGoogleSnapshotNeverUsesAddressbookQuery(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	state := newGoogleLikeState()
@@ -1224,7 +1280,7 @@ func TestGoogleSnapshotNeverUsesAddressbookQuery(t *testing.T) {
 
 	result, err := service.Sync(t.Context(), SyncOptions{Full: true})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1, Created: 2}, result)
+	assert.Equal(SyncResult{Books: 1, Created: 2, BindingConflicts: new(0)}, result)
 	assert.NotContains(state.requests, "REPORT addressbook-query",
 		"Google's empty addressbook-query must never become a replace-all plan")
 	assert.Equal([]string{
@@ -1234,6 +1290,7 @@ func TestGoogleSnapshotNeverUsesAddressbookQuery(t *testing.T) {
 	}, state.requests)
 }
 
+// serial: replaces the process-wide slog logger.
 func TestEnumeratedSnapshotWarnsWhenCollectionOmitsSyncToken(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -1250,7 +1307,7 @@ func TestEnumeratedSnapshotWarnsWhenCollectionOmitsSyncToken(t *testing.T) {
 
 	result, err := service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1, Created: 2}, result)
+	assert.Equal(SyncResult{Books: 1, Created: 2, BindingConflicts: new(0)}, result)
 	assert.Contains(logged.String(), "level=WARN")
 	assert.Contains(logged.String(), "no sync token")
 	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
@@ -1264,7 +1321,7 @@ func TestEnumeratedSnapshotWarnsWhenCollectionOmitsSyncToken(t *testing.T) {
 	state.mu.Unlock()
 	result, err = service.Sync(t.Context(), SyncOptions{})
 	require.NoError(err)
-	assert.Equal(SyncResult{Books: 1}, result)
+	assert.Equal(SyncResult{Books: 1, BindingConflicts: new(0)}, result)
 	assert.Equal([]string{
 		"PROPFIND 0",
 		"PROPFIND 1",
@@ -1273,6 +1330,7 @@ func TestEnumeratedSnapshotWarnsWhenCollectionOmitsSyncToken(t *testing.T) {
 }
 
 func TestEnumeratedSnapshotRejectsListingThatOmitsCollection(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	state := newGoogleLikeState()
@@ -1295,6 +1353,7 @@ func TestEnumeratedSnapshotRejectsListingThatOmitsCollection(t *testing.T) {
 }
 
 func TestEnumeratedSnapshotRejectsMemberWithoutETag(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	state := newGoogleLikeState()
@@ -1321,4 +1380,34 @@ func (s *Service) dav() *davRemote {
 		panic("service does not use the CardDAV remote")
 	}
 	return remote
+}
+
+func TestCardDAVSyncPersistsBindingConflictCount(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	allowed := true
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: "https://memory.test", Username: "alice", PrincipalURL: "https://memory.test/principal/", HomeURL: "https://memory.test/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://memory.test/books/personal/", DisplayName: "Personal", CanCreate: &allowed}},
+	})
+	require.NoError(err)
+	_, err = st.EnsureParticipant("shared@example.test", "Shared", "example.test")
+	require.NoError(err)
+
+	remote := newMemoryRemote()
+	for _, uid := range []string{"first", "second"} {
+		body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:Person\r\nEMAIL:shared@example.test\r\nEND:VCARD\r\n")
+		remote.set(books[0].CanonicalURL+uid+".vcf", body)
+	}
+	service := NewRemoteService(st, remote)
+	result, err := service.Sync(t.Context(), SyncOptions{Trigger: store.CardDAVSyncTriggerScheduled})
+	require.NoError(err)
+	require.NotNil(result.BindingConflicts)
+	assert.Equal(1, *result.BindingConflicts)
+
+	runs, err := st.ListCardDAVSyncRunsContext(t.Context(), 10, nil, store.AllCardDAVAccounts)
+	require.NoError(err)
+	require.Len(runs, 1)
+	assert.Equal(new(int64(1)), runs[0].BindingConflicts)
 }

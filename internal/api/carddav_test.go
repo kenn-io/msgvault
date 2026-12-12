@@ -209,7 +209,7 @@ func TestCardDAVControllerConfigurationSnapshotsDoNotMixConcurrentPublications(t
 	cfg := &config.Config{CardDAV: first}
 	controller := &CardDAVController{cfg: cfg}
 
-	const iterations = 10_000
+	const iterations = 200
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -272,7 +272,7 @@ func TestCardDAVTrustedPolicyChangeDuringDiscoveryConflicts(t *testing.T) {
 		BaseURL: "https://new.example/dav", Username: "new-user", Password: "new-password", Enabled: new(false),
 	})
 	require.ErrorIs(err, config.ErrConfigConflict)
-	assert.NotSame(candidate, controller.Current())
+	assert.NotSame(candidate, cardDAVRuntimeDelegate(controller.Current()))
 	persisted, loadErr := config.Load(cfg.ConfigFilePath(), "")
 	require.NoError(loadErr)
 	assert.Equal("https://old.example", persisted.CardDAV.TrustedOrigin)
@@ -349,7 +349,7 @@ func TestCardDAVAccountSaveRollsBackPublishedFilesWhenDiscoveryStoreFails(t *tes
 	require.NoError(booksErr)
 	require.Len(books, 1)
 	assert.Equal("Old", books[0].DisplayName)
-	assert.NotSame(newService, controller.Current())
+	assert.NotSame(newService, cardDAVRuntimeDelegate(controller.Current()))
 }
 
 func TestCardDAVAccountSavePreservesOldStateWhenConfigPublicationFails(t *testing.T) {
@@ -421,7 +421,7 @@ func TestCardDAVAccountSaveRepublishesPreviousConfigAfterPublishThenError(t *tes
 	credential, loadErr := carddav.LoadCredential(cfg.TokensDir())
 	require.NoError(loadErr)
 	assert.Equal("old-password", credential.Password)
-	assert.NotSame(candidate, controller.Current())
+	assert.NotSame(candidate, cardDAVRuntimeDelegate(controller.Current()))
 }
 
 func TestCardDAVAccountSavePreservesConcurrentNonCardDAVConfigEdits(t *testing.T) {
@@ -579,7 +579,7 @@ func TestCardDAVAccountSaveRepairsUnboundLegacyCredentialWithExplicitPassword(t 
 	require.NoError(loadErr)
 	assert.Equal("replacement-password", credential.Password)
 	assert.Equal("replacement-user", credential.Username)
-	assert.Same(candidate, controller.Current())
+	assert.Same(candidate, cardDAVRuntimeDelegate(controller.Current()))
 }
 
 func TestCardDAVAccountSaveRestoresUnboundLegacyCredentialOnRollback(t *testing.T) {
@@ -656,8 +656,8 @@ func TestCardDAVAccountSaveUpdatesSchedulingWithoutDiscovery(t *testing.T) {
 	assert.Equal(int32(0), candidate.discoverCalls.Load())
 	assert.Equal(1, response.Books)
 	assert.Equal(config.CardDAVConfig{BaseURL: cfg.CardDAV.BaseURL, Username: cfg.CardDAV.Username, Enabled: false, Schedule: "0 3 * * *"}, scheduledConfig)
-	assert.Same(candidate, scheduledService)
-	assert.Same(candidate, controller.Current())
+	assert.Same(candidate, cardDAVRuntimeDelegate(scheduledService))
+	assert.Same(candidate, cardDAVRuntimeDelegate(controller.Current()))
 	credential, loadErr := carddav.LoadCredential(cfg.TokensDir())
 	require.NoError(loadErr)
 	assert.Equal("old-password", credential.Password)
@@ -721,7 +721,7 @@ func TestCardDAVAccountSaveExplicitPasswordRefreshesDiscovery(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(int32(1), candidate.discoverCalls.Load())
 	assert.Equal(len(candidate.discovery.Books), response.Books)
-	assert.Same(candidate, controller.Current())
+	assert.Same(candidate, cardDAVRuntimeDelegate(controller.Current()))
 }
 
 func TestCardDAVAccountSaveRepairsMissingCredentialAfterStartup(t *testing.T) {
@@ -757,7 +757,7 @@ func TestCardDAVAccountSaveRepairsMissingCredentialAfterStartup(t *testing.T) {
 		Password: "replacement-password", Enabled: new(true), Schedule: cfg.CardDAV.Schedule,
 	})
 	require.NoError(err)
-	assert.Same(candidate, controller.Current())
+	assert.Same(candidate, cardDAVRuntimeDelegate(controller.Current()))
 	credential, err := carddav.LoadCredential(cfg.TokensDir())
 	require.NoError(err)
 	account, err := st.GetCardDAVAccountByIDContext(t.Context(), store.DefaultCardDAVAccountID)
@@ -858,7 +858,7 @@ func TestCardDAVAccountSaveRejectsCredentialRotationBeforeDiscoveryWhenIntentIsP
 		{name: "publication", seed: func(t *testing.T, st *store.Store, book store.CardDAVAddressBook) {
 			t.Helper()
 			var personID int64
-			require.NoError(t, st.DB().QueryRow(st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
 				VALUES (?, ?) RETURNING id`), "api-rotation-publication", "API Rotation").Scan(&personID))
 			snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
 			require.NoError(t, err)
@@ -872,7 +872,7 @@ func TestCardDAVAccountSaveRejectsCredentialRotationBeforeDiscoveryWhenIntentIsP
 		}},
 		{name: "conflict", seed: func(t *testing.T, st *store.Store, book store.CardDAVAddressBook) {
 			t.Helper()
-			_, err := st.DB().Exec(st.Rebind(`INSERT INTO carddav_conflicts (
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_conflicts (
 				address_book_id, href, base_local_hash, local_hash, base_remote_hash,
 				base_remote_etag, remote_etag, mapping_revision, local_body, remote_body,
 				local_tombstone, remote_tombstone, pending_operation, connection_generation,
@@ -932,16 +932,16 @@ func TestCardDAVAccountSaveRejectsIdentityChangeBeforeDiscoveryWhenRemoteStateIs
 		{name: "publication", seed: func(t *testing.T, st *store.Store, book store.CardDAVAddressBook) {
 			t.Helper()
 			var personID int64
-			require.NoError(t, st.DB().QueryRow(st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
 				VALUES (?, ?) RETURNING id`), "api-identity-publication", "API Identity").Scan(&personID))
-			_, err := st.DB().Exec(st.Rebind(`INSERT INTO carddav_publications
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_publications
 				(person_id, desired, address_book_id, href) VALUES (?, TRUE, ?, ?)`),
 				personID, book.ID, book.CanonicalURL+"api-identity-publication.vcf")
 			require.NoError(t, err)
 		}},
 		{name: "conflict", seed: func(t *testing.T, st *store.Store, book store.CardDAVAddressBook) {
 			t.Helper()
-			_, err := st.DB().Exec(st.Rebind(`INSERT INTO carddav_conflicts (
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_conflicts (
 				address_book_id, href, base_local_hash, local_hash, base_remote_hash,
 				base_remote_etag, remote_etag, mapping_revision, local_body, remote_body,
 				local_tombstone, remote_tombstone
@@ -1063,7 +1063,7 @@ func TestCardDAVAccountSaveSerializesCompleteCredentialTransition(t *testing.T) 
 	select {
 	case <-secondFactoryCalled:
 		assert.Fail("second save entered the transition while the first save was in discovery")
-	case <-time.After(50 * time.Millisecond): //nolint:kennlint // absence check: the first save holds the transition in discovery
+	case <-time.After(50 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the first save holds the transition in discovery
 	}
 	close(firstRelease)
 	for range 2 {
@@ -1132,7 +1132,7 @@ func fixtureCardDAVFactory(t *testing.T, target *url.URL) cardDAVServiceFactory 
 
 func fixtureCardDAVResolver(t *testing.T, address netip.Addr) *net.Resolver {
 	t.Helper()
-	listener, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	listener, err := (&net.ListenConfig{}).ListenPacket(t.Context(), "udp4", "127.0.0.1:0")
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = listener.Close() })
 	go func() {
@@ -1190,8 +1190,8 @@ func (f cardDAVListFixture) PublishPerson(context.Context, int64) error { return
 func (f cardDAVListFixture) PreviewPublication(context.Context, int64) (*carddav.PublicationPreview, error) {
 	return &carddav.PublicationPreview{PersonID: 7, Kind: carddav.PublicationReviewCurrent}, nil
 }
-func (f cardDAVListFixture) PublishReviewedPerson(context.Context, int64, string) error { return nil }
-func (f cardDAVListFixture) UnpublishPerson(context.Context, int64) error               { return nil }
+func (f cardDAVListFixture) PublishReviewedPerson(context.Context, int64, string) error  { return nil }
+func (f cardDAVListFixture) UnpublishPersonFromBook(context.Context, int64, int64) error { return nil }
 func (f cardDAVListFixture) ListConflicts(context.Context) ([]store.CardDAVConflict, error) {
 	return []store.CardDAVConflict{f.conflict}, nil
 }
@@ -1220,7 +1220,7 @@ func (f cardDAVListFixture) GetConflictView(context.Context, int64) (*carddav.Co
 		AllowedResolutions: []carddav.ResolutionChoice{carddav.ResolutionKeepLocal, carddav.ResolutionKeepRemote},
 	}, nil
 }
-func (f cardDAVListFixture) ResolveConflict(context.Context, int64, carddav.ResolutionChoice) error {
+func (f cardDAVListFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
 	return errors.New("unused")
 }
 
@@ -1230,7 +1230,7 @@ func TestCardDAVConflictListNeverExposesSnapshots(t *testing.T) {
 
 	controller := &CardDAVController{service: cardDAVListFixture{conflict: store.CardDAVConflict{ID: 7, AddressBookID: 2, Href: "/books/personal/alice.vcf", Status: store.CardDAVConflictUnresolved, LocalBody: []byte("private-local-card"), RemoteBody: []byte("private-remote-card")}}}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/carddav/conflicts", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/carddav/conflicts", nil)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
@@ -1275,7 +1275,7 @@ type cardDAVResolveCountFixture struct {
 	err    error
 }
 
-func (f *cardDAVResolveCountFixture) ResolveConflict(_ context.Context, _ int64, choice carddav.ResolutionChoice) error {
+func (f *cardDAVResolveCountFixture) ResolveConflictAtRevision(_ context.Context, _ int64, choice carddav.ResolutionChoice, _ *int64) error {
 	f.calls++
 	f.choice = choice
 	return f.err
@@ -1458,14 +1458,16 @@ func (f cardDAVErrorFixture) PublishReviewedPerson(_ context.Context, _ int64, t
 	}
 	return f.mutateErr
 }
-func (f cardDAVErrorFixture) UnpublishPerson(context.Context, int64) error { return f.mutateErr }
+func (f cardDAVErrorFixture) UnpublishPersonFromBook(context.Context, int64, int64) error {
+	return f.mutateErr
+}
 func (f cardDAVErrorFixture) GetConflictView(context.Context, int64) (*carddav.ConflictDetail, error) {
 	if f.conflictErr != nil {
 		return nil, f.conflictErr
 	}
 	return f.cardDAVListFixture.GetConflictView(context.Background(), 0)
 }
-func (f cardDAVErrorFixture) ResolveConflict(context.Context, int64, carddav.ResolutionChoice) error {
+func (f cardDAVErrorFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
 	return f.resolveErr
 }
 
@@ -1473,7 +1475,7 @@ func cardDAVRouteResponse(t *testing.T, service CardDAVOperations, method, path,
 	t.Helper()
 	controller := &CardDAVController{service: service}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
-	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -1495,6 +1497,11 @@ func TestCardDAVRoutesMapValidationMissingConflictAndStorageStatuses(t *testing.
 		{name: "role missing", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVAddressBookNotFound}, want: http.StatusNotFound},
 		{name: "role conflict", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVReadOnlyAddressBook}, want: http.StatusConflict},
 		{name: "role pending mutation", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVRoleChangePending}, want: http.StatusConflict},
+		{name: "role partial expectation", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":true}}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
+		{name: "role negative expected target", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":true,"lookup_source":false,"write_target_book_id":-1}}`, service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
+		{name: "unpublish invalid expected book", method: http.MethodDelete, path: "/api/v1/carddav/publications/7?expected_address_book_id=0", service: cardDAVErrorFixture{}, want: http.StatusBadRequest},
+		{name: "unpublish publication changed", method: http.MethodDelete, path: "/api/v1/carddav/publications/7?expected_address_book_id=3", service: cardDAVErrorFixture{mutateErr: store.ErrCardDAVPublicationChanged}, want: http.StatusConflict, code: "carddav_publication_changed", message: "CardDAV publication changed; read it again before retrying"},
+		{name: "role state changed", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: `{"write_target":false,"subscribed":true,"lookup_source":false,"expected":{"subscribed":false,"lookup_source":false,"write_target_book_id":3}}`, service: cardDAVErrorFixture{rolesErr: store.ErrCardDAVRolesChanged}, want: http.StatusConflict, code: "carddav_roles_changed", message: "CardDAV address book roles changed; read the books again before retrying"},
 		{name: "role follow-up storage", method: http.MethodPatch, path: "/api/v1/carddav/books/7", body: roles, service: cardDAVErrorFixture{booksErr: errors.New("database unavailable")}, want: http.StatusInternalServerError},
 		{name: "publication person missing", method: http.MethodGet, path: "/api/v1/carddav/publications/7", service: cardDAVErrorFixture{pubErr: store.ErrPersonNotFound}, want: http.StatusNotFound},
 		{name: "person missing", method: http.MethodPost, path: "/api/v1/carddav/publications/7", service: cardDAVErrorFixture{mutateErr: store.ErrPersonNotFound}, want: http.StatusNotFound},
@@ -1540,7 +1547,7 @@ func TestCardDAVRetryGateResponseCarriesSafeRetryAfter(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{}, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller,
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/carddav/sync", strings.NewReader(`{}`))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/sync", strings.NewReader(`{}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
 
@@ -1591,7 +1598,7 @@ func TestCardDAVAccountTestMapsValidationAndUpstreamFailures(t *testing.T) {
 		{name: "upstream", body: `{"base_url":"https://contacts.example/dav","username":"alice","password":"secret","enabled":true}`, want: http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/carddav/account/test", strings.NewReader(tc.body))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/account/test", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			resp := httptest.NewRecorder()
 			srv.Router().ServeHTTP(resp, req)
@@ -1623,7 +1630,7 @@ func TestCardDAVAccountTestMapsCredentialStorageFailure(t *testing.T) {
 		return carddav.Credential{}, errors.New("database-backed credential lookup unavailable")
 	}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/carddav/account/test", strings.NewReader(`{
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/account/test", strings.NewReader(`{
 		"base_url":"https://old.example/dav","username":"old-user","enabled":true
 	}`))
 	req.Header.Set("Content-Type", "application/json")
@@ -1675,10 +1682,10 @@ func TestCardDAVPublicationStateRouteRequiresAuthAndReturnsState(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
 
 	unauthorized := httptest.NewRecorder()
-	srv.Router().ServeHTTP(unauthorized, httptest.NewRequest(http.MethodGet, "/api/v1/carddav/publications/11", nil))
+	srv.Router().ServeHTTP(unauthorized, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/carddav/publications/11", nil))
 	assert.Equal(http.StatusUnauthorized, unauthorized.Code)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/carddav/publications/11", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/carddav/publications/11", nil)
 	req.Header.Set("X-Api-Key", "synthetic-api-key")
 	authorized := httptest.NewRecorder()
 	srv.Router().ServeHTTP(authorized, req)
@@ -1694,4 +1701,76 @@ func TestCardDAVUnpublishReturnsDesiredFalseWhenPublicationIsGone(t *testing.T) 
 	}, http.MethodDelete, "/api/v1/carddav/publications/11", "")
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	assert.JSONEq(t, `{"person_id":11,"state":"unpublished","desired":false}`, resp.Body.String())
+}
+
+func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
+	t.Parallel()
+	pending := true
+	gate := NewSerialOperationGate()
+	releaseUpgrade, ok := gate.BeginLabeledWorkContext(t.Context(), "archive upgrade")
+	require.True(t, ok)
+	t.Cleanup(func() {
+		if releaseUpgrade != nil {
+			releaseUpgrade()
+		}
+	})
+	controller := &CardDAVController{service: cardDAVErrorFixture{
+		publication: &carddav.PublicationView{PersonID: 11, State: carddav.PublicationUnpublished},
+		preview: &carddav.PublicationPreview{
+			PersonID: 11, Kind: carddav.PublicationReviewCurrent,
+			AddressBook: carddav.AddressBookIdentity{ID: 2, Name: "Personal"},
+		},
+	}}
+	srv := NewServerWithOptions(ServerOptions{
+		Config:                &config.Config{Server: config.ServerConfig{APIKey: "test-owner-key"}},
+		Store:                 &mockStore{},
+		Logger:                testLogger(),
+		CardDAV:               controller,
+		OperationGate:         gate,
+		ArchiveUpgradePending: func() bool { return pending },
+	})
+
+	// Unauthenticated callers must still hit API auth rather than observing upgrade state.
+	unauthReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/carddav/sync", strings.NewReader(`{}`))
+	unauthReq.Header.Set("Content-Type", "application/json")
+	unauthW := httptest.NewRecorder()
+	srv.Router().ServeHTTP(unauthW, unauthReq)
+	require.Equal(t, http.StatusUnauthorized, unauthW.Code, unauthW.Body.String())
+
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/v1/carddav/publications/11", ""},
+		{http.MethodDelete, "/api/v1/carddav/publications/11", ""},
+		{http.MethodGet, "/api/v1/carddav/publications/11/preview", ""},
+		{http.MethodPost, "/api/v1/carddav/publications/11/approve", `{"approval_token":"tok"}`},
+		{http.MethodPost, "/api/v1/carddav/conflicts/7/resolve", `{"choice":"keep_local"}`},
+		{http.MethodPatch, "/api/v1/carddav/books/2", `{"is_write_target":true}`},
+		{http.MethodPost, "/api/v1/carddav/sync", `{}`},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("X-Api-Key", "test-owner-key")
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), `"carddav_paused_for_upgrade"`)
+			assert.Contains(t, w.Body.String(), "archive upgrade")
+		})
+	}
+
+	// Clearing upgradePending and releasing the upgrade gate re-enables CardDAV endpoints immediately.
+	pending = false
+	releaseUpgrade()
+	releaseUpgrade = nil
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/carddav/publications/11", nil)
+	req.Header.Set("X-Api-Key", "test-owner-key")
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 }

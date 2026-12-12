@@ -2,18 +2,21 @@ package cmd
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
-	"go.kenn.io/msgvault/internal/store"
 )
 
 var (
@@ -24,12 +27,6 @@ var (
 	importMboxNoAttachments      bool
 	noDefaultIdentityImportMbox  bool
 )
-
-type mboxCheckpoint struct {
-	File   string `json:"file"`
-	Offset int64  `json:"offset"`
-	Seq    int64  `json:"seq,omitzero"`
-}
 
 var importMboxCmd = &cobra.Command{
 	Use:   "import-mbox <identifier> <export-file>",
@@ -71,7 +68,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		exportPath := args[1]
+		exportPath := config.UnquoteWindowsPath(args[1])
 
 		// Handle Ctrl+C gracefully (save checkpoint and exit cleanly).
 		ctx, cancel := context.WithCancel(cmd.Context())
@@ -115,7 +112,7 @@ Examples:
 			}
 		}()
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
 		if err != nil {
 			return err
 		}
@@ -129,123 +126,13 @@ Examples:
 
 		mboxFiles, err := mboxzip.ResolveMboxExport(exportPath, cfg.Data.DataDir, logger)
 		if err != nil {
-			return err
+			return inputNotFoundErr(exportPath, err)
 		}
-
-		// If we're resuming, start from the active file in a multi-file zip export.
-		// Source creation here is for resume detection only; the post-import
-		// runPostSourceCreateMigrations call below covers both resume and
-		// --no-resume paths.
-		if !importMboxNoResume {
-			src, err := st.GetOrCreateSource(importMboxSourceType, identifier)
-			if err != nil {
-				return fmt.Errorf("get/create source: %w", err)
-			}
-			active, err := st.GetActiveSync(src.ID)
-			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-				return fmt.Errorf("check active sync: %w", err)
-			}
-			if active != nil && active.CursorBefore.Valid && active.CursorBefore.String != "" {
-				var cp mboxCheckpoint
-				if err := json.Unmarshal([]byte(active.CursorBefore.String), &cp); err == nil && cp.File != "" {
-					cpFile := cp.File
-					if abs, err := filepath.Abs(cpFile); err == nil {
-						cpFile = abs
-					}
-					cpFile = filepath.Clean(cpFile)
-					if resolved, err := filepath.EvalSymlinks(cpFile); err == nil {
-						cpFile = resolved
-					}
-					cpInfo, cpInfoErr := os.Stat(cpFile)
-
-					startIdx := -1
-					for i, p := range mboxFiles {
-						pp := p
-						if abs, err := filepath.Abs(pp); err == nil {
-							pp = abs
-						}
-						pp = filepath.Clean(pp)
-
-						if pp == cpFile {
-							startIdx = i
-							break
-						}
-						if cpInfoErr == nil {
-							if info, err := os.Stat(pp); err == nil && os.SameFile(cpInfo, info) {
-								startIdx = i
-								break
-							}
-						}
-					}
-					if startIdx == -1 {
-						return fmt.Errorf("active mbox import is for a different file (%q); rerun with --no-resume to start fresh", cp.File)
-					}
-					mboxFiles = mboxFiles[startIdx:]
-				}
-			} else if len(mboxFiles) > 1 {
-				// If we don't have an active sync, fall back to the last successful
-				// sync run. This avoids rescanning already-finished files when a
-				// multi-file import is interrupted between files.
-				last, err := st.GetLastSuccessfulSync(src.ID)
-				if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
-					return fmt.Errorf("check last successful sync: %w", err)
-				}
-				if last != nil && last.CursorBefore.Valid && last.CursorBefore.String != "" {
-					var cp mboxCheckpoint
-					if err := json.Unmarshal([]byte(last.CursorBefore.String), &cp); err == nil && cp.File != "" {
-						cpFile := cp.File
-						if abs, err := filepath.Abs(cpFile); err == nil {
-							cpFile = abs
-						}
-						cpFile = filepath.Clean(cpFile)
-						if resolved, err := filepath.EvalSymlinks(cpFile); err == nil {
-							cpFile = resolved
-						}
-						cpInfo, cpInfoErr := os.Stat(cpFile)
-
-						startIdx := -1
-						var matchedPath string
-						for i, p := range mboxFiles {
-							pp := p
-							if abs, err := filepath.Abs(pp); err == nil {
-								pp = abs
-							}
-							pp = filepath.Clean(pp)
-
-							if pp == cpFile {
-								startIdx = i
-								matchedPath = p
-								break
-							}
-							if cpInfoErr == nil {
-								if info, err := os.Stat(pp); err == nil && os.SameFile(cpInfo, info) {
-									startIdx = i
-									matchedPath = p
-									break
-								}
-							}
-						}
-						if startIdx != -1 {
-							cursorOK := true
-							if st, err := os.Stat(matchedPath); err == nil {
-								if cp.Offset == st.Size() {
-									startIdx++
-								} else if cp.Offset > st.Size() {
-									// Ignore an invalid cursor (beyond EOF). Falling back to scanning
-									// all files is safer than skipping the matched file.
-									cursorOK = false
-								}
-							}
-							if cursorOK {
-								if startIdx >= len(mboxFiles) {
-									mboxFiles = nil
-								} else {
-									mboxFiles = mboxFiles[startIdx:]
-								}
-							}
-						}
-					}
-				}
+		// Sources names a ZIP's failures by the member's path inside it.
+		var members map[string]string
+		if strings.EqualFold(filepath.Ext(exportPath), ".zip") {
+			if members, err = mboxzip.MboxMembers(exportPath); err != nil {
+				return err
 			}
 		}
 
@@ -266,15 +153,19 @@ Examples:
 		}
 		processedFiles := make([]processedFile, 0, len(mboxFiles))
 
-		for _, mboxPath := range mboxFiles {
+		for i, mboxPath := range mboxFiles {
 			summary, err := importer.ImportMbox(ctx, st, mboxPath, importer.MboxImportOptions{
+				Export:             exportPath,
+				Member:             members[filepath.Base(mboxPath)],
 				SourceType:         importMboxSourceType,
 				Identifier:         identifier,
 				Labels:             importMboxLabels,
 				NoResume:           importMboxNoResume,
+				MoreFiles:          i+1 < len(mboxFiles),
 				CheckpointInterval: importMboxCheckpointInterval,
 				AttachmentsDir:     attachmentsDir,
 				RemoteImages:       configuredRemoteImageFetcher(cfg),
+				RelayedSenders:     cfg.RelayedSenders,
 				Logger:             logger,
 			})
 			if err != nil {
@@ -305,24 +196,27 @@ Examples:
 				break
 			}
 
-			// Stop processing subsequent files when the current file had
-			// hard errors. Otherwise resume would advance past this file
-			// based on a later successful file's checkpoint, permanently
-			// skipping the failed file's unprocessed messages.
+			// A later completed run would hide this file's failed checkpoint.
 			if summary.HardErrors {
 				break
 			}
 		}
 
+		// An interrupted import has already created the source and committed
+		// messages, so both post-import steps run on an uncancelled context.
+		postImportCtx := context.WithoutCancel(ctx)
+
 		// Auto-default-identity must run BEFORE the legacy migration
 		// retry — see comment in account_identity.go. Earlier shape
-		// ran the migration first and confirmDefaultIdentity later,
+		// ran the migration first and ConfirmDefaultIdentity later,
 		// which suppressed the source's own account identifier
 		// whenever the legacy [identity] block had populated rows.
+		// That applies to interrupted imports too: the migration below
+		// runs for them, so the identity has to be confirmed first.
 		// A Google Groups identifier names a shared archive, not its owner.
-		if ctx.Err() == nil && !hadHardErrors && !noDefaultIdentityImportMbox && importMboxSourceType != "google-groups" {
+		if !hadHardErrors && !noDefaultIdentityImportMbox && importMboxSourceType != "google-groups" {
 			if sourceID != 0 {
-				confirmDefaultIdentity(cmd.OutOrStdout(), st, sourceID, identifier, identifier, "account-identifier", state.logger)
+				identityops.ConfirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, sourceID, identifier, identifier, "account-identifier", state.logger)
 			}
 		}
 
@@ -340,7 +234,7 @@ Examples:
 		// tracked in
 		// private/drafts/2026-05-02-issue-import-migration-error-ux.md.
 		if sourceID != 0 {
-			if err := runPostSourceCreateMigrationsForInvocation(st, state); err != nil {
+			if err := runPostSourceCreateMigrationsForInvocation(postImportCtx, st, state); err != nil {
 				return fmt.Errorf("post-source-create migrations: %w", err)
 			}
 		}
@@ -353,6 +247,7 @@ Examples:
 		} else {
 			_, _ = fmt.Fprintln(out, "Import complete.")
 		}
+		printImportResult(out, exportPath, totalAdded, totalErrors > 0)
 		for _, p := range processedFiles {
 			if p.Partial {
 				_, _ = fmt.Fprintf(out, "  Imported (partial): %s\n", p.Path)
@@ -368,7 +263,7 @@ Examples:
 		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", totalErrors)
 		_, _ = fmt.Fprintf(out, "  Bytes:          %.2f MB\n", float64(totalBytes)/(1024*1024))
 
-		cacheErr := rebuildCacheAfterWrite(dbPath, state)
+		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
 
 		if ctx.Err() == nil && hadHardErrors {
 			return errors.Join(fmt.Errorf("import completed with %d errors", totalErrors), cacheErr)
@@ -389,4 +284,11 @@ func init() {
 	importMboxCmd.Flags().IntVar(&importMboxCheckpointInterval, "checkpoint-interval", 200, "Save progress every N messages")
 	importMboxCmd.Flags().BoolVar(&importMboxNoAttachments, "no-attachments", false, "Do not store attachments (disk or database). Messages will still be marked as having attachments. Note: rerunning later without --no-attachments will not backfill attachments for already-imported messages.")
 	importMboxCmd.Flags().BoolVar(&noDefaultIdentityImportMbox, "no-default-identity", false, noDefaultIdentityHelp)
+}
+
+// printImportResult writes the line the Web UI reads for its import notice (web/src/lib/sources/mail-file.ts importSummary).
+// It must come right after the summary header, before any text taken from the imported file, so it is the first match.
+// The file name is percent-encoded so it stays on one ASCII line whatever bytes it holds.
+func printImportResult(out io.Writer, path string, added int64, withErrors bool) {
+	_, _ = fmt.Fprintf(out, "Result: added=%d with_errors=%t file=%s\n", added, withErrors, url.PathEscape(filepath.Base(path)))
 }

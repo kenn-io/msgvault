@@ -43,7 +43,8 @@ type SlackdumpImportOptions struct {
 type SlackdumpImportSummary struct {
 	ImportSummary
 
-	AttachmentsMissing int
+	AttachmentsMissing         int
+	ConversationsWithoutFolder []string
 }
 
 // ImportSlackdump imports a Slackdump standard export without contacting
@@ -143,12 +144,14 @@ func ImportSlackdump(
 			return summary, err
 		}
 		conversation := &conversations[index]
+		title := conversationTitle(conversation, importer.res.displayName)
 		var conversationID int64
-		conversationID, err = scopedStore.EnsureConversationWithType(
+		conversationID, err = scopedStore.EnsureConversationWithTypeContext(
+			ctx,
 			source.ID,
 			conversation.ID,
 			conversationType(conversation),
-			conversationTitle(conversation, importer.res.displayName),
+			title,
 		)
 		if err != nil {
 			return summary, err
@@ -163,6 +166,10 @@ func ImportSlackdump(
 			return summary, err
 		}
 
+		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
+			return summary, err
+		}
+		var replyLinks [][2]string
 		before := summary.MessagesProcessed
 		cc := &convScope{
 			channelID:              conversation.ID,
@@ -177,16 +184,28 @@ func ImportSlackdump(
 			Type:             conversationType(conversation),
 			ParticipantCount: participantCount,
 		}
-		err = export.walkMessages(*conversation, func(message *Message) error {
+		var folderExists bool
+		folderExists, err = export.walkMessages(*conversation, func(message *Message) error {
+			if message.ThreadTS != "" && message.ThreadTS != message.TS {
+				replyLinks = append(replyLinks, [2]string{message.TS, message.ThreadTS})
+			}
 			if err = ctx.Err(); err != nil {
 				return err
 			}
-			if err = importer.processMessage(ctx, cc, message, &summary.ImportSummary); err != nil {
+			// Resolve every user the message names before writing it, as a
+			// live page does, so a later resolution that merges an earlier
+			// one cannot leave the earlier user's retired ID in the message.
+			if err = importer.res.resolvePage(ctx, conversationID, []Message{*message}); err != nil {
+				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
+			}
+			err = importer.processMessage(ctx, cc, message, &summary.ImportSummary)
+			importer.res.page = nil
+			if err != nil {
 				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
 			}
 			if message.Type == "message" && message.TS != "" {
 				var messageIDs map[string]int64
-				messageIDs, err = scopedStore.MessageExistsBatch(source.ID, []string{
+				messageIDs, err = scopedStore.MessageExistsBatchContext(ctx, source.ID, []string{
 					sourceMessageID(conversation.ID, message.TS),
 				})
 				if err != nil {
@@ -197,6 +216,7 @@ func ImportSlackdump(
 					return fmt.Errorf("imported Slackdump message %s was not persisted", sourceMessageID(conversation.ID, message.TS))
 				}
 				if err = persistSlackdumpAttachments(
+					ctx,
 					scopedStore,
 					export,
 					*conversation,
@@ -217,19 +237,41 @@ func ImportSlackdump(
 		if err != nil && !errors.Is(err, errSlackdumpMessageLimitReached) {
 			return summary, err
 		}
+		if !folderExists {
+			missingTitle := title
+			if conversation.IsIM {
+				missingTitle = fmt.Sprintf("%s (%s)", title, conversation.ID)
+			}
+			summary.ConversationsWithoutFolder = append(summary.ConversationsWithoutFolder, missingTitle)
+			if err = scopedStore.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+				SyncRunID: syncID, SourceMessageID: conversation.ID, Phase: "fetch",
+				Status: store.SyncRunItemStatusSkipped, ErrorKind: "slackdump_folder_missing",
+				ErrorMessage: title + ": no folder in the export",
+			}); err != nil {
+				return summary, err
+			}
+		}
+		for _, link := range replyLinks {
+			if err = scopedStore.SetReplyToContext(ctx, source.ID, sourceMessageID(conversation.ID, link[0]), sourceMessageID(conversation.ID, link[1])); err != nil {
+				return summary, err
+			}
+		}
+		if _, err = scopedStore.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
+			return summary, err
+		}
 		summary.ConversationsProcessed++
 		if opts.Progress != nil {
 			opts.Progress(fmt.Sprintf(
 				"conversation %d/%d (%s): %d messages",
 				index+1,
 				len(conversations),
-				conversationTitle(conversation, importer.res.displayName),
+				title,
 				summary.MessagesProcessed-before,
 			))
 		}
 	}
 
-	if err = scopedStore.RecomputeConversationStats(source.ID); err != nil {
+	if err = scopedStore.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
 		return summary, err
 	}
 	if err = scopedStore.UpdateSyncCheckpoint(syncID, slackdumpCheckpoint(summary)); err != nil {
@@ -286,15 +328,29 @@ func ensureSlackdumpMembership(ctx context.Context,
 		userIDs = []string{conversation.User, meUserID}
 	} else if len(userIDs) == 0 {
 		if conversation.NumMembers > 0 {
-			if err := st.SetConversationMemberCount(conversationID, conversation.NumMembers); err != nil {
+			if err := st.SetConversationMemberCountContext(ctx, conversationID, conversation.NumMembers); err != nil {
 				return nil, 0, err
 			}
 			return nil, conversation.NumMembers, nil
 		}
-		if err := st.MarkConversationMemberCountUnknown(conversationID); err != nil {
+		if err := st.MarkConversationMemberCountUnknownContext(ctx, conversationID); err != nil {
 			return nil, 0, err
 		}
 		return nil, unknownMembershipCount(mediaPolicy), nil
+	}
+	// Normalize the retained membership before rich identity admission.
+	unique := make(map[string]struct{}, len(userIDs))
+	for _, id := range userIDs {
+		if id != "" {
+			unique[id] = struct{}{}
+		}
+	}
+	participantCount := max(len(unique), conversation.NumMembers)
+	if err := st.SetConversationMemberCountContext(ctx, conversationID, participantCount); err != nil {
+		return nil, 0, err
+	}
+	if _, err := st.RefreshConversationPolicyIfNeeded(ctx, []int64{conversationID}, time.Now()); err != nil {
+		return nil, 0, err
 	}
 	seen := make(map[string]struct{}, len(userIDs))
 	participants := make([]store.ConversationParticipantRef, 0, len(userIDs))
@@ -307,7 +363,7 @@ func ensureSlackdumpMembership(ctx context.Context,
 			continue
 		}
 		seen[userID] = struct{}{}
-		participantID, err := resolver.resolveID(ctx, userID)
+		participantID, err := resolver.resolveID(ctx, userID, conversationID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -320,16 +376,19 @@ func ensureSlackdumpMembership(ctx context.Context,
 		})
 		if conversation.IsIM || conversation.IsMpim {
 			toRecipients = append(toRecipients, messageRecipient{
-				id:   participantID,
-				name: resolver.displayName(userID),
+				id:     participantID,
+				name:   resolver.displayName(userID),
+				userID: userID,
 			})
 		}
 	}
-	if err := st.ReplaceConversationParticipants(conversationID, participants); err != nil {
+	// Two Slack users that resolve to one participant are still two members.
+	participantCount = max(len(participants), conversation.NumMembers)
+	participants, toRecipients = resolver.currentMembership(participants, toRecipients)
+	if err := st.ReplaceConversationParticipantsContext(ctx, conversationID, participants); err != nil {
 		return nil, 0, err
 	}
-	participantCount := max(len(participants), conversation.NumMembers)
-	if err := st.SetConversationMemberCount(conversationID, participantCount); err != nil {
+	if err := st.SetConversationMemberCountContext(ctx, conversationID, participantCount); err != nil {
 		return nil, 0, err
 	}
 	return toRecipients, participantCount, nil
@@ -345,6 +404,7 @@ func slackdumpCheckpoint(summary *SlackdumpImportSummary) *store.Checkpoint {
 }
 
 func persistSlackdumpAttachments(
+	ctx context.Context,
 	st *store.Store,
 	dump *slackdumpExport,
 	conversation Conversation,
@@ -354,7 +414,7 @@ func persistSlackdumpAttachments(
 	opts SlackdumpImportOptions,
 	summary *SlackdumpImportSummary,
 ) error {
-	existing, err := st.MessageSlackAttachments(messageID)
+	existing, err := st.MessageSlackAttachmentsContext(ctx, messageID)
 	if err != nil {
 		return fmt.Errorf("read existing attachments: %w", err)
 	}
@@ -459,10 +519,10 @@ func persistSlackdumpAttachments(
 	for _, sourceAttachmentID := range omitted {
 		refs = append(refs, existing[sourceAttachmentID])
 	}
-	if err := st.ReplaceMessageSlackAttachments(messageID, refs); err != nil {
+	if err := st.ReplaceMessageSlackAttachmentsContext(ctx, messageID, refs); err != nil {
 		return fmt.Errorf("replace attachment rows: %w", err)
 	}
-	if err := st.RecomputeMessageAttachmentStats(messageID); err != nil {
+	if err := st.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
 		return fmt.Errorf("recompute attachment stats: %w", err)
 	}
 	return nil

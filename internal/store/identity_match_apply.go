@@ -223,7 +223,7 @@ func (s *Store) applyAcceptedIdentityMatchCandidateContext(
 						refreshed = loaded
 						return errIdentityMatchSnapshotStale
 					}
-					edges, edgeErr := s.loadLinkEdgesTxContext(ctx, tx)
+					edges, edgeErr := s.loadComponentEdgesTxContext(ctx, tx, current.LeftID, current.RightID)
 					if edgeErr != nil {
 						return edgeErr
 					}
@@ -234,6 +234,11 @@ func (s *Store) applyAcceptedIdentityMatchCandidateContext(
 				}
 				if loadErr != nil {
 					return loadErr
+				}
+				if loaded.DecidedBy == nil || *loaded.DecidedBy != string(ProvenanceUser) {
+					if err := s.checkAutomaticObservationCandidateTx(ctx, tx, loaded); err != nil {
+						return err
+					}
 				}
 				if loaded.State != IdentityMatchStateAccepted {
 					return fmt.Errorf("candidate %d state is %s: %w",
@@ -257,7 +262,7 @@ func (s *Store) applyAcceptedIdentityMatchCandidateContext(
 						return hashErr
 					}
 					if actual != reviewedFingerprint {
-						edges, edgeErr := s.loadLinkEdgesTxContext(ctx, tx)
+						edges, edgeErr := s.loadComponentEdgesTxContext(ctx, tx, loaded.LeftID, loaded.RightID)
 						if edgeErr != nil {
 							return edgeErr
 						}

@@ -17,7 +17,7 @@ import (
 	"sync"
 
 	"github.com/BurntSushi/toml"
-	"github.com/robfig/cron/v3"
+	"go.kenn.io/msgvault/internal/cronexpr"
 )
 
 var (
@@ -30,6 +30,8 @@ var (
 	// ErrUnsafeConfigTarget indicates a dangling, non-regular, or
 	// ownership-unsafe symlink target.
 	ErrUnsafeConfigTarget = errors.New("unsafe config target")
+	// errConfigSymlinkTargetMissing marks a symlink whose target a save would create.
+	errConfigSymlinkTargetMissing = errors.New("config symlink target does not exist")
 	// ErrInvalidConfigCandidate indicates that edited bytes were produced but
 	// the complete candidate does not satisfy the config schema or invariants.
 	ErrInvalidConfigCandidate = errors.New("invalid config candidate")
@@ -235,32 +237,39 @@ func EditConfigTables(path, ifMatch string, edits []TableEdit) (ConfigFile, erro
 // one retained snapshot without publishing it. Callers use this before an
 // irreversible side effect; EditConfigTables repeats the plan under ETag.
 func ValidateConfigTableEdits(snapshot ConfigFile, edits []TableEdit) error {
+	_, err := PreviewConfigTableEdits(snapshot, edits)
+	return err
+}
+
+// PreviewConfigTableEdits validates table edits and returns the candidate without publishing it.
+func PreviewConfigTableEdits(snapshot ConfigFile, edits []TableEdit) (ConfigFile, error) {
 	if snapshot.LogicalPath == "" || snapshot.Path == "" || snapshot.ETag != configETag(snapshot.Content) {
-		return errors.New("config edit snapshot is invalid")
+		return ConfigFile{}, errors.New("config edit snapshot is invalid")
 	}
 	candidate, err := applyTableEdits(snapshot.Content, edits)
 	if err != nil {
-		return err
+		return ConfigFile{}, err
 	}
 	mode := snapshot.Mode.Perm()
 	if !snapshot.Exists {
 		mode = 0o600
 	}
-	loaded, err := LoadConfigFile(ConfigFile{
+	candidateFile := ConfigFile{
 		LogicalPath: snapshot.LogicalPath,
 		Path:        snapshot.Path,
 		Content:     candidate,
 		ETag:        configETag(candidate),
 		Mode:        mode,
 		Exists:      true,
-	}, "")
+	}
+	loaded, err := LoadConfigFile(candidateFile, "")
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
+		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
 	if err := validateEditableCandidate(loaded); err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
+		return ConfigFile{}, fmt.Errorf("%w: %w", ErrInvalidConfigCandidate, err)
 	}
-	return nil
+	return candidateFile, nil
 }
 
 // RestoreConfigFile restores before only while the live target is the exact
@@ -891,19 +900,26 @@ func validateEditableCandidate(cfg *Config) error {
 			return fmt.Errorf("vector config: %w", err)
 		}
 	}
-	parser := cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
 	schedules := map[string]string{
 		"vector.embed.schedule.cron":      cfg.Vector.Embed.Schedule.Cron,
 		"vector.multimodal.schedule.cron": cfg.Vector.Multimodal.Schedule.Cron,
 		"beeper.schedule":                 cfg.Beeper.Schedule,
 		"matrix.schedule":                 cfg.Matrix.Schedule,
 		"slack.schedule":                  cfg.Slack.Schedule,
+		"telegram.schedule":               cfg.Telegram.Schedule,
+		"inline.schedule":                 cfg.Inline.Schedule,
+		"feeds.schedule":                  cfg.Feeds.Schedule,
+		"github.schedule":                 cfg.GitHub.Schedule,
+		"imessage.schedule":               cfg.IMessage.Schedule,
 	}
 	for index, account := range cfg.Accounts {
 		schedules[fmt.Sprintf("accounts[%d].schedule", index)] = account.Schedule
 	}
 	for index, source := range cfg.SynctechSMS.Sources {
 		schedules[fmt.Sprintf("synctech_sms.sources[%d].schedule", index)] = source.Schedule
+	}
+	for index, source := range cfg.WhatsAppApple {
+		schedules[fmt.Sprintf("whatsapp_apple[%d].schedule", index)] = source.Schedule
 	}
 	for index, source := range cfg.GCal {
 		schedules[fmt.Sprintf("gcal[%d].schedule", index)] = source.Schedule
@@ -917,6 +933,9 @@ func validateEditableCandidate(cfg *Config) error {
 	for index, source := range cfg.Plaud {
 		schedules[fmt.Sprintf("plaud[%d].schedule", index)] = source.Schedule
 	}
+	for index, source := range cfg.Pocket {
+		schedules[fmt.Sprintf("pocket[%d].schedule", index)] = source.Schedule
+	}
 	for index, source := range cfg.Circleback {
 		schedules[fmt.Sprintf("circleback[%d].schedule", index)] = source.Schedule
 	}
@@ -925,6 +944,12 @@ func validateEditableCandidate(cfg *Config) error {
 	}
 	for index, source := range cfg.Twilio {
 		schedules[fmt.Sprintf("twilio[%d].schedule", index)] = source.Schedule
+	}
+	for index, source := range cfg.Hex {
+		schedules[fmt.Sprintf("hex[%d].schedule", index)] = source.Schedule
+	}
+	for index, source := range cfg.Bland {
+		schedules[fmt.Sprintf("bland[%d].schedule", index)] = source.Schedule
 	}
 	for index, source := range cfg.Muesli {
 		schedules[fmt.Sprintf("muesli[%d].schedule", index)] = source.Schedule
@@ -936,7 +961,7 @@ func validateEditableCandidate(cfg *Config) error {
 		if expression == "" {
 			continue
 		}
-		if _, err := parser.Parse(expression); err != nil {
+		if _, err := cronexpr.Parser.Parse(expression); err != nil {
 			return fmt.Errorf("invalid %s %q: %w", key, expression, err)
 		}
 	}
@@ -958,7 +983,7 @@ func resolveConfigTargetWithOwner(path string, owner func(fs.FileInfo) (uint64, 
 	info, err := os.Lstat(absolute)
 	if errors.Is(err, fs.ErrNotExist) {
 		if requestedSymlink {
-			return "", 0, false, fmt.Errorf("%w: config symlink target does not exist", ErrUnsafeConfigTarget)
+			return "", 0, false, fmt.Errorf("%w: %w", ErrUnsafeConfigTarget, errConfigSymlinkTargetMissing)
 		}
 		return absolute, 0o600, false, nil
 	}
@@ -1591,7 +1616,12 @@ func joinTOMLLines(lines []tomlLine) []byte {
 // editTOMLLines replaces or inserts section.key = value, or deletes the
 // assignment when remove is set. Removing an absent key changes nothing.
 func editTOMLLines(lines []tomlLine, section, key, value string, remove bool) ([]tomlLine, error) {
-	target := strings.Split(section+"."+key, ".")
+	return editTOMLPath(lines, strings.Split(section+"."+key, "."), value, remove)
+}
+
+func editTOMLPath(lines []tomlLine, target []string, value string, remove bool) ([]tomlLine, error) {
+	section := encodeTOMLPathSuffix(target[:len(target)-1])
+	key := encodeTOMLPathSuffix(target[len(target)-1:])
 	currentTable := []string(nil)
 	type insertionTarget struct {
 		path       []string
@@ -1680,7 +1710,7 @@ func editTOMLLines(lines []tomlLine, section, key, value string, remove bool) ([
 		if insertAt > 0 && lines[insertAt-1].eol == "" {
 			lines[insertAt-1].eol = eol
 		}
-		assignment := strings.Join(target[len(candidate.path):], ".")
+		assignment := encodeTOMLPathSuffix(target[len(candidate.path):])
 		lineEOL := eol
 		if insertAt == len(lines) && !hadFinalEOL {
 			lineEOL = ""

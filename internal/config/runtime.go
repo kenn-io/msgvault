@@ -25,7 +25,19 @@ func Load(path, home string) (*Config, error) {
 }
 
 // LoadWithOverrides applies flags before validating lower-priority env values.
+// It rejects invalid settings in every section, including those only the daemon reads.
 func LoadWithOverrides(path, home string, overrides RuntimeOverrides) (*Config, error) {
+	cfg, err := LoadClientWithOverrides(path, home, overrides)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.requireDaemonValid()
+}
+
+// LoadClientWithOverrides loads like LoadWithOverrides, but records invalid
+// settings that only the daemon reads in DaemonConfigError instead of
+// failing, so client commands can still reach a running daemon.
+func LoadClientWithOverrides(path, home string, overrides RuntimeOverrides) (*Config, error) {
 	return loadWithOverrides(path, home, overrides)
 }
 
@@ -84,6 +96,7 @@ func (v *runtimeSaveStrings) restore(target *[]string) {
 // make them permanent. A field changed after loading remains saveable.
 type runtimeConfigState struct {
 	flags               RuntimeOverrides
+	selectedRemote      *RemoteConfig // [remote] as loaded, while --remote selects another
 	bindAddr            runtimeSaveValue[string]
 	apiPort             runtimeSaveValue[int]
 	backupRepo          runtimeSaveValue[string]
@@ -99,6 +112,9 @@ type runtimeConfigState struct {
 }
 
 func (s runtimeConfigState) restore(c *Config) {
+	if s.selectedRemote != nil {
+		c.Remote = *s.selectedRemote
+	}
 	s.bindAddr.restore(&c.Server.BindAddr)
 	s.apiPort.restore(&c.Server.APIPort)
 	s.backupRepo.restore(&c.Backup.Repo)
@@ -164,12 +180,12 @@ func (c *Config) applyRuntimeOverrides(o RuntimeOverrides) error {
 		c.runtimeConfigState.apiPort.capture(c.Server.APIPort, *o.APIPort)
 		c.Server.APIPort = *o.APIPort
 	} else if v, ok := os.LookupEnv("MSGVAULT_API_PORT"); ok {
-		port, err := strconv.Atoi(v)
-		if err != nil {
-			return errors.New("MSGVAULT_API_PORT must be an integer between 0 and 65535")
+		if port, err := strconv.Atoi(v); err != nil {
+			c.deferDaemonError(errors.New("MSGVAULT_API_PORT must be an integer between 0 and 65535"))
+		} else {
+			c.runtimeConfigState.apiPort.capture(c.Server.APIPort, port)
+			c.Server.APIPort = port
 		}
-		c.runtimeConfigState.apiPort.capture(c.Server.APIPort, port)
-		c.Server.APIPort = port
 	}
 	if v, ok := os.LookupEnv("MSGVAULT_BACKUP_REPO"); ok {
 		value := expandPath(v)
@@ -194,7 +210,13 @@ func (c *Config) applyRuntimeOverrides(o RuntimeOverrides) error {
 		if v, ok := os.LookupEnv(entry.name); ok {
 			value, err := strconv.ParseBool(v)
 			if err != nil {
-				return fmt.Errorf("%s must be a boolean", entry.name)
+				err = fmt.Errorf("%s must be a boolean", entry.name)
+				// Only the daemon reads CORS credentials; clients read the others.
+				if entry.destination != &c.Server.CORSCredentials {
+					return err
+				}
+				c.deferDaemonError(err)
+				continue
 			}
 			entry.record.capture(*entry.destination, value)
 			*entry.destination = value
@@ -238,6 +260,12 @@ func (c *Config) credentialPath(path string) string {
 		return resolveRelative(path, filepath.Dir(c.configPath))
 	}
 	return path
+}
+
+// ResolveCredentialPath expands ~ and resolves relative paths against the
+// loaded config file's directory without mutating saved config values.
+func (c *Config) ResolveCredentialPath(path string) string {
+	return c.credentialPath(path)
 }
 
 func (c *Config) resolveCredentialPaths() {
@@ -328,10 +356,17 @@ func (c *Config) PrepareServerKey() error {
 	return c.loadRemoteClientKeys()
 }
 
-// loadRemoteClientKeys reads remote client keys once the owner key is final,
-// so a missing reader key file only stops the server.
+// ValidateRemoteClientKeys checks configured client keys without minting an owner key.
+func (c *Config) ValidateRemoteClientKeys() error {
+	if len(c.Server.RemoteClients) == 0 {
+		return nil
+	}
+	return c.loadRemoteClientKeys()
+}
+
+// loadRemoteClientKeys checks reader keys and compares them with the owner key when available.
 func (c *Config) loadRemoteClientKeys() error {
-	if len(c.Server.RemoteClients) > 0 && c.Server.AuthenticationKey() == "" {
+	if len(c.Server.RemoteClients) > 0 && c.Server.AuthenticationKey() == "" && !c.Server.shouldAutoMintKey() {
 		return errors.New("server remote_clients requires an effective API key")
 	}
 	seen := map[string]string{c.Server.AuthenticationKey(): "the server API key"}
@@ -354,6 +389,25 @@ func (c *Config) loadRemoteClientKeys() error {
 		seen[key] = "remote client " + client.ClientID
 		client.APIKey = key
 	}
+	return nil
+}
+
+// SelectRemote makes the named [remotes.<name>] table the remote for this run.
+// Saving the config keeps [remote] as it was loaded.
+func (c *Config) SelectRemote(name string) error {
+	remote, ok := c.Remotes[name]
+	if !ok {
+		return fmt.Errorf("remote %q is not configured; add a [remotes.%s] table to %s", name, name, c.ConfigFilePath())
+	}
+	if strings.TrimSpace(remote.URL) == "" {
+		return fmt.Errorf("[remotes.%s] url is required", name)
+	}
+	if c.runtimeConfigState.selectedRemote == nil {
+		loaded := c.Remote
+		c.runtimeConfigState.selectedRemote = &loaded
+	}
+	remote.APIKeyFile = c.credentialPath(remote.APIKeyFile)
+	c.Remote = remote
 	return nil
 }
 

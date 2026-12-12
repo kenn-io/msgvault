@@ -3,8 +3,10 @@ package beeper
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"strconv"
 	"strings"
+
+	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // Provider identity for participant_contact_observations.provider_user_id.
@@ -22,13 +24,39 @@ import (
 // ID (a numeric Telegram ID, a Discord snowflake) could collide with an
 // unrelated ID on another network and auto-link two different people — the one
 // outcome the roadmap's matching policy forbids.
-const beeperProviderPrefix = "beeper"
 
-// providerNativeKey is the one documented raw-payload key that may carry a
-// provider-native immutable user ID. An unknown key must be ignored, not
-// guessed at, because a wrong value here is the only input that can auto-link
-// two participants.
+// providerNativeKey is the documented raw-payload key for a provider-native
+// immutable user ID. Telegram also encodes numeric user IDs in bridge IDs
+// shaped like @telegram_<digits>:server. Other raw keys are ignored because
+// guessed values can auto-link unrelated participants.
 const providerNativeKey = "providerID"
+
+// telegramSharedKey has no account scope: Telegram user IDs are global,
+// so export users can link to Beeper users across logins.
+func telegramSharedKey(serviceSlug string, u *User) string {
+	if serviceSlug != "telegram" {
+		return ""
+	}
+	native, _ := providerNativeUserID(u.Raw)
+	localpart, _, _ := splitMatrixUserID(u.ID)
+	localID, found := strings.CutPrefix(localpart, "telegram_")
+	if !found {
+		localID = ""
+	}
+	for _, digits := range []string{native, localID} {
+		if key := telegramUserKey(digits); key != "" {
+			return key
+		}
+	}
+	return ""
+}
+
+func telegramUserKey(digits string) string {
+	if digits == "" || strings.IndexFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) != -1 {
+		return ""
+	}
+	return providerIdentityKey("telegram", "service", "", digits)
+}
 
 // providerUserIDScoped returns the namespaced stable identity for u.
 // serviceSlug is the resolved communication-service slug, or "" when the
@@ -62,36 +90,14 @@ func providerUserIDScoped(
 			return providerIdentityKey(serviceSlug, kind, value, native)
 		}
 	}
-	return providerFallbackUserID(accountID, u.ID)
-}
-
-// providerFallbackUserID is the one durable namespace for an opaque Beeper
-// user ID. The raw ID is only unique inside the selected account, so callers
-// that persist fallback identities must use this helper rather than storing
-// the payload's ID directly.
-func providerFallbackUserID(accountID, userID string) string {
-	userID = strings.TrimSpace(userID)
-	if userID == "" {
-		return ""
-	}
-	if account := strings.TrimSpace(accountID); account != "" {
-		return beeperProviderPrefix + ":" + encodeIdentityPart(account) + ":" +
-			encodeIdentityPart(userID)
-	}
-	return beeperProviderPrefix + ":" + encodeIdentityPart(userID)
+	return beeperidentity.Fallback(accountID, u.ID)
 }
 
 // providerIdentityKey uses length-delimited components. Separating fields
 // with a raw colon is not collision-safe because service, scope, and provider
 // values can contain that character.
 func providerIdentityKey(serviceSlug, scopeKind, scopeValue, native string) string {
-	return "provider:" + encodeIdentityPart(serviceSlug) + ":" +
-		encodeIdentityPart(scopeKind) + ":" + encodeIdentityPart(scopeValue) + ":" +
-		encodeIdentityPart(native)
-}
-
-func encodeIdentityPart(value string) string {
-	return strconv.Itoa(len(value)) + ":" + value
+	return store.ProviderIdentityKey(serviceSlug, scopeKind, scopeValue, native)
 }
 
 // providerNativeUserID reads the documented providerID field from a raw user

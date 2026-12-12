@@ -127,7 +127,11 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 		dir := filepath.Join(analyticsDir, dataset)
 		require.NoError(os.MkdirAll(dir, 0o700))
 		path := strings.ReplaceAll(filepath.ToSlash(filepath.Join(dir, "rows.parquet")), "'", "''")
-		_, err := fixtureDB.Exec("COPY (SELECT 'synthetic archive row' AS subject) TO '" + path + "' (FORMAT PARQUET)")
+		rows := "SELECT 'synthetic archive row' AS subject"
+		if dataset == "relationship_activity" {
+			rows = "SELECT 1::BIGINT AS message_id, NULL::BIGINT AS canonical_id, FALSE AS unsent, FALSE AS email_invite, 'synthetic archive row' AS subject"
+		}
+		_, err := fixtureDB.ExecContext(t.Context(), "COPY ("+rows+") TO '"+path+"' (FORMAT PARQUET)")
 		require.NoError(err)
 	}
 	fingerprint, err := query.CacheDatasetFingerprint(analyticsDir)
@@ -139,7 +143,7 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 	require.NoError(err)
 	require.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), state, 0o600))
 	options := query.DuckDBOptions{DisableLegacyAnalyticalViews: true}
-	owner, err := query.NewDuckDBEngine(analyticsDir, "", nil, options)
+	owner, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil, options)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(owner.Close()) })
 	archive, err := query.NewArchiveDuckDBEngine(t.Context(), analyticsDir, options)
@@ -222,7 +226,7 @@ func callSQLToolHTTP(t *testing.T, handler http.Handler, statement, apiKey strin
 		},
 	})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Mcp-Protocol-Version", modernProtocolVersion)

@@ -40,7 +40,7 @@ func TestPersonDisplayNameRevision(t *testing.T) {
 	_, err = f.Store.UpdatePersonDisplayName(person.ID, person.Revision, &name)
 	requirements.ErrorIs(err, store.ErrPersonRevisionConflict)
 	counter(1)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = f.Store.UpdatePersonDisplayNameContext(ctx, updated.ID, updated.Revision, &name)
 	requirements.Error(err)
@@ -57,7 +57,7 @@ func TestPersonDisplayNameRevision(t *testing.T) {
 	updated, err = f.Store.UpdatePersonDisplayName(updated.ID, updated.Revision, &blank)
 	requirements.NoError(err)
 	counter(2)
-	profile, err := f.Store.ApplyPersonProfilePatchContext(context.Background(), updated.ID, updated.Revision, store.PersonProfilePatch{
+	profile, err := f.Store.ApplyPersonProfilePatchContext(t.Context(), updated.ID, updated.Revision, store.PersonProfilePatch{
 		Categories: &store.PersonCategoryPatch{Add: []store.PersonCategoryInput{{OriginalValue: "Test", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser}}}},
 	})
 	requirements.NoError(err)
@@ -65,4 +65,21 @@ func TestPersonDisplayNameRevision(t *testing.T) {
 	requirements.NoError(f.Store.DeletePerson(updated.ID, profile.Person.Revision))
 	counter(2)
 	t.Log("counter: create=0 rename=1 CAS miss=1 cancellation=1 repeated rename=1 clear=2 repeated clear=2 profile patch=2 delete=2")
+}
+
+func TestDisplayNameRejectsCarriageReturnBeforeClearing(t *testing.T) {
+	f := storetest.New(t)
+	person, err := f.Store.CreateStandalonePersonContext(t.Context(), store.PersonCreateInput{
+		Name: "Alex Example", Source: store.ProvenanceEnrichment,
+	})
+	require.NoError(t, err)
+
+	_, err = f.Store.UpdatePersonDisplayNameContext(t.Context(), person.ID, person.Revision, new("\r"))
+	require.ErrorIs(t, err, store.ErrInvalidPersonNameText)
+	current, err := f.Store.GetPersonContext(t.Context(), person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, person.DisplayName, current.DisplayName)
+	names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
+	require.NoError(t, err)
+	assert.Len(t, names, 1)
 }

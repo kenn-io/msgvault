@@ -3,7 +3,6 @@
 package pgvector
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -17,7 +16,8 @@ import (
 func countEmbeddingRows(t *testing.T, b *Backend, gen vector.GenerationID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, b.db.QueryRowContext(context.Background(),
+	require.NoError(t, b.db.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM embeddings WHERE generation_id = $1`, int64(gen)).Scan(&n),
 		"count embedding rows for generation %d", gen)
 	return n
@@ -27,7 +27,8 @@ func countEmbeddingRows(t *testing.T, b *Backend, gen vector.GenerationID) int {
 func genMessageCount(t *testing.T, b *Backend, gen vector.GenerationID) int {
 	t.Helper()
 	var n int
-	require.NoError(t, b.db.QueryRowContext(context.Background(),
+	require.NoError(t, b.db.QueryRowContext(
+		t.Context(),
 		`SELECT message_count FROM index_generations WHERE id = $1`, int64(gen)).Scan(&n),
 		"read message_count for generation %d", gen)
 	return n
@@ -106,7 +107,8 @@ func TestBackend_Upsert_AcceptsBuildingGeneration(t *testing.T) {
 func genState(t *testing.T, b *Backend, gen vector.GenerationID) string {
 	t.Helper()
 	var s string
-	require.NoError(t, b.db.QueryRowContext(context.Background(),
+	require.NoError(t, b.db.QueryRowContext(
+		t.Context(),
 		`SELECT state FROM index_generations WHERE id = $1`, int64(gen)).Scan(&s),
 		"read state for generation %d", gen)
 	return s
@@ -119,7 +121,7 @@ func genState(t *testing.T, b *Backend, gen vector.GenerationID) string {
 // explicitly.
 func buildGenWithVectors(t *testing.T, b *Backend, model string, dim int, vecs map[int64][]float32) vector.GenerationID {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	for id := range vecs {
 		_, err := b.db.ExecContext(ctx,
 			`INSERT INTO messages (id) VALUES ($1) ON CONFLICT DO NOTHING`, id)
@@ -229,7 +231,8 @@ func TestBackend_ActivateGeneration_AutoRetireDeletesPrevious(t *testing.T) {
 func singleRetiredGen(t *testing.T, b *Backend) vector.GenerationID {
 	t.Helper()
 	var id int64
-	require.NoError(t, b.db.QueryRowContext(context.Background(),
+	require.NoError(t, b.db.QueryRowContext(
+		t.Context(),
 		`SELECT id FROM index_generations WHERE state = 'retired'`).Scan(&id),
 		"expected exactly one retired generation")
 	return vector.GenerationID(id)
@@ -329,106 +332,42 @@ func TestBackend_RetireGeneration_ActiveGuard(t *testing.T) {
 		"non-active gen retires to retired without force")
 }
 
-// TestBackend_DeleteOnRetire_KeepsActiveRecallClean is the recall proof for
-// Codex MEDIUM #1. It constructs the contamination scenario the fix targets:
-// generation A (retired) and the active generation B share one dimension and
-// therefore one HNSW graph. A's vectors sit CLOSER to the query than B's. With
-// A's rows still in the graph, an ef_search-bounded HNSW scan would spend its
-// candidate budget on A's near-query vectors, and Search — which post-filters
-// by generation_id — would have to spend its ef_search budget on A's
-// near-query candidates and could under-recall B. After the delete-on-retire
-// fix, A's rows are gone, so the shared graph is generation-clean and Search
-// against B returns full k recall drawn entirely from B's ids.
-//
-// Two observations from running this on live PG (recorded for the reviewer):
-//   - The deterministic, primary assertion is that A's rows are DELETED. With
-//     the DELETE reverted, that assertion fails immediately (A retains all its
-//     rows in the shared table/graph) — the unbounded accumulation the fix
-//     prevents. Each re-embed otherwise leaves a full stale copy behind,
-//     growing storage and the HNSW graph without bound.
-//   - The Search/FusedSearch recall assertions below stay GREEN even with the
-//     DELETE reverted, because the backend's candidate-widening loop re-issues
-//     the inner ANN scan with a larger LIMIT until k DISTINCT active-gen
-//     messages survive — masking the recall symptom at the application layer
-//     at the cost of progressively more graph traversal as stale rows pile up.
-//     They are kept here as a positive guard that the fix does not regress
-//     active-generation recall, and that every returned hit belongs to B.
-func TestBackend_DeleteOnRetire_KeepsActiveRecallClean(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	b, ctx, _ := newBackendForTest(t)
-
-	const k = 5
-	// Raise ef_search on this connection toward the regime where a polluted
-	// graph would starve B's candidates. (The production path raises it at
-	// connect time; here we set it explicitly so the test is self-contained.)
-	_, err := b.db.ExecContext(ctx, `SET hnsw.ef_search = 40`)
-	require.NoError(
-		err, "set ef_search")
-
-	// Generation A: many vectors clustered VERY close to the query axis. These
-	// are the contaminants — if retained in the shared graph they dominate the
-	// ANN candidate pool.
-	aVecs := map[int64][]float32{}
-	const aCount = 60
-	for id := int64(1); id <= aCount; id++ {
-		aVecs[id] = nearQueryVec(int(id), 0.005)
+// The building generation shares the active generation's dimension index.
+// Its closer vectors must not crowd the active generation out of search.
+func TestBackend_SearchDuringSameDimensionBuild(t *testing.T) {
+	b, ctx, db := newBackendForTest(t)
+	const count = 200
+	activeVectors := map[int64][]float32{}
+	buildingVectors := map[int64][]float32{}
+	for id := int64(1); id <= count; id++ {
+		activeVectors[id] = midQueryVec(int(id)%(recallDim-1) + 1)
+		buildingVectors[id] = nearQueryVec(int(id), 0.005)
 	}
-	genA := buildGenWithVectors(t, b, "model-a", recallDim, aVecs)
-	require.NoError(
-		b.ActivateGeneration(ctx, genA, true), "activate A")
+	active := buildGenWithVectors(t, b, "active", recallDim, activeVectors)
+	require.NoError(t, b.ActivateGeneration(ctx, active, true))
+	buildGenWithVectors(t, b, "building", recallDim, buildingVectors)
+	_, err := db.ExecContext(ctx, `ANALYZE embeddings; ANALYZE messages`)
+	require.NoError(t, err)
 
-	require.Equal(aCount, countEmbeddingRows(t, b, genA), "A populated")
+	// Keep one connection so the planner settings apply to both searches.
+	// They force the indexed path that can starve on the building vectors.
+	db.SetMaxOpenConns(1)
+	_, err = db.ExecContext(ctx, `SET enable_seqscan = off; SET enable_sort = off; SET hnsw.ef_search = 100`)
+	require.NoError(t, err)
+	query := unitVec(recallDim, 0)
 
-	// Generation B: exactly k messages at a moderate distance from the query.
-	// They are the only correct answers once B is the serving generation.
-	bVecs := map[int64][]float32{}
-	for j := range k {
-		id := int64(1000 + j)
-		bVecs[id] = midQueryVec(j + 2)
-	}
-	genB := buildGenWithVectors(t, b, "model-b", recallDim, bVecs)
-	require.NoError(
-
-		b.ActivateGeneration(ctx, genB, true), "activate B")
-
-	require. // (i) Retired generation A's rows are deleted.
-			Equal(0, countEmbeddingRows(t, b, genA),
-			"A's embedding rows must be deleted so the shared HNSW graph is generation-clean")
-	require.Equal(k, countEmbeddingRows(t, b, genB), "B's rows intact")
-
-	query := make([]float32, recallDim)
-	query[0] = 1
-
-	// (ii) Search against the active generation returns full k recall, and
-	// every hit belongs to B (ids >= 1000), uncontaminated by A.
-	hits, err := b.Search(ctx, genB, query, k, vector.Filter{})
-	require.NoError(
-		err, "Search")
-
-	require.Lenf(hits, k,
-		"active-generation Search must return full k=%d recall after delete-on-retire", k)
-	for _, h := range hits {
-		assert.GreaterOrEqualf(h.MessageID, int64(1000),
-			"hit %d must belong to active generation B, not retired A", h.MessageID)
-	}
-
-	// FusedSearch (hybrid ANN path) must also be clean.
-	fhits, _, err := b.FusedSearch(ctx, vector.FusedRequest{
-		QueryVec:   query,
-		Generation: genB,
-		KPerSignal: k,
-		Limit:      k,
-		RRFK:       60,
-	})
-	require.NoError(
-		err, "FusedSearch")
-
-	require.Lenf(fhits, k,
-		"active-generation FusedSearch must return full k=%d recall after delete-on-retire", k)
-	for _, h := range fhits {
-		assert.GreaterOrEqualf(h.MessageID, int64(1000),
-			"fused hit %d must belong to active generation B, not retired A", h.MessageID)
+	for _, filter := range []vector.Filter{{}, {MessageIDs: []int64{1, 2, 3, 4, 5}}} {
+		hits, err := b.Search(ctx, active, query, 5, filter)
+		require.NoError(t, err)
+		require.Len(t, hits, 5)
+		for _, hit := range hits {
+			assert.InDelta(t, 0.6, hit.Score, 0.00001)
+		}
+		fused, _, err := b.FusedSearch(ctx, vector.FusedRequest{QueryVec: query, Generation: active, KPerSignal: 5, Limit: 5, RRFK: 60, Filter: filter})
+		require.NoError(t, err)
+		require.Len(t, fused, 5)
+		for _, hit := range fused {
+			assert.InDelta(t, 0.6, hit.VectorScore, 0.00001)
+		}
 	}
 }

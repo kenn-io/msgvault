@@ -24,16 +24,15 @@ func (c *Client) GetStats() (*store.Stats, error) {
 	return storeStatsFromGenerated(*resp.JSON200), nil
 }
 
-// VectorSearchAvailableForMessageType reports whether the daemon's text-vector
-// lane can serve searches for messageType. An empty advertised scope means the
-// text index covers every message type.
-func (c *Client) VectorSearchAvailableForMessageType(ctx context.Context, messageType string) (bool, error) {
+// VectorIndexCoversMessageType reports whether the daemon's text-vector index
+// scope includes messageType. An empty advertised scope means the text index
+// covers every message type. A daemon with search by meaning off reports no
+// scope, so callers offer semantic search and its error names the setup
+// command.
+func (c *Client) VectorIndexCoversMessageType(ctx context.Context, messageType string) (bool, error) {
 	stats, err := c.vectorSearchStats(ctx)
 	if err != nil {
 		return false, err
-	}
-	if !vectorSearchAvailable(stats) {
-		return false, nil
 	}
 	if len(stats.VectorTextMessageTypes) == 0 {
 		return true, nil
@@ -57,30 +56,6 @@ func (c *Client) vectorSearchStats(ctx context.Context) (*generated.StatsRespons
 	return resp.JSON200, nil
 }
 
-func vectorSearchAvailable(stats *generated.StatsResponse) bool {
-	if stats == nil {
-		return false
-	}
-	// Newer daemons report the text lane separately: a multimodal-only
-	// daemon is vector-"ready" without serving semantic message search, so
-	// the shared status must not enable text-vector tools there.
-	if textStatus := stats.VectorTextStatus; textStatus != nil && *textStatus != "" {
-		return *textStatus != vectorStatusDisabled
-	}
-	if status := stats.VectorStatus; status != nil && *status != "" {
-		return *status != vectorStatusDisabled
-	}
-	if stats.VectorSearch == nil {
-		return false
-	}
-	return stats.VectorSearch.Enabled
-}
-
-// vectorStatusDisabled mirrors api.VectorStatusDisabled. It is duplicated here
-// rather than imported because internal/api imports this package, so importing
-// it back would create a cycle.
-const vectorStatusDisabled = "disabled"
-
 // parseTime parses RFC3339 time string.
 func parseTime(s string) time.Time {
 	if s == "" {
@@ -102,25 +77,26 @@ func generatedMessageToAPIMessage(m generated.MessageSummary) store.APIMessage {
 		}
 	}
 	return store.APIMessage{
-		ID:              m.ID,
-		SourceID:        int64Value(m.SourceID),
-		SourceMessageID: stringValue(m.SourceMessageID),
-		ConversationID:  int64Value(m.ConversationID),
-		Subject:         m.Subject,
-		MessageType:     stringValue(m.MessageType),
-		From:            m.From,
-		FromEmail:       stringValue(m.FromEmail),
-		FromName:        stringValue(m.FromName),
-		FromPhone:       stringValue(m.FromPhone),
-		To:              m.To,
-		Cc:              m.Cc,
-		Bcc:             m.Bcc,
-		SentAt:          parseTime(m.SentAt),
-		DeletedAt:       deletedAt,
-		Snippet:         m.Snippet,
-		Labels:          m.Labels,
-		HasAttachments:  m.HasAttachments,
-		SizeEstimate:    m.SizeBytes,
+		ID:                m.ID,
+		SourceID:          int64Value(m.SourceID),
+		SourceMessageID:   stringValue(m.SourceMessageID),
+		ConversationID:    int64Value(m.ConversationID),
+		Subject:           m.Subject,
+		MessageType:       stringValue(m.MessageType),
+		From:              m.From,
+		FromEmail:         stringValue(m.FromEmail),
+		FromName:          stringValue(m.FromName),
+		FromPhone:         stringValue(m.FromPhone),
+		To:                m.To,
+		Cc:                m.Cc,
+		Bcc:               m.Bcc,
+		SentAt:            parseTime(m.SentAt),
+		DeletedAt:         deletedAt,
+		Snippet:           m.Snippet,
+		Labels:            m.Labels,
+		HasAttachments:    m.HasAttachments,
+		HiddenTextPresent: m.HiddenTextPresent,
+		SizeEstimate:      m.SizeBytes,
 	}
 }
 
@@ -147,30 +123,41 @@ func generatedDetailToAPIMessage(m *generated.MessageDetail) *store.APIMessage {
 		}
 	}
 	msg := &store.APIMessage{
-		ConversationTitle:    stringValue(m.ConversationTitle),
+		RelatedMessageID:     m.RelatedMessageID,
 		SourceConversationID: stringValue(m.SourceConversationID),
+		ConversationTitle:    stringValue(m.ConversationTitle),
 
-		ID:              m.ID,
-		SourceID:        int64Value(m.SourceID),
-		SourceMessageID: stringValue(m.SourceMessageID),
-		ConversationID:  int64Value(m.ConversationID),
-		Subject:         m.Subject,
-		MessageType:     stringValue(m.MessageType),
-		From:            m.From,
-		FromEmail:       stringValue(m.FromEmail),
-		FromName:        stringValue(m.FromName),
-		FromPhone:       stringValue(m.FromPhone),
-		To:              m.To,
-		Cc:              m.Cc,
-		Bcc:             m.Bcc,
-		SentAt:          parseTime(m.SentAt),
-		DeletedAt:       deletedAt,
-		Snippet:         m.Snippet,
-		Labels:          m.Labels,
-		HasAttachments:  m.HasAttachments,
-		SizeEstimate:    m.SizeBytes,
-		Body:            m.Body,
-		Attachments:     apiAttachmentsFromGenerated(m.Attachments),
+		ID:                m.ID,
+		IsFromMe:          boolValue(m.IsFromMe),
+		SenderAuth:        senderAuthFromGenerated(m.SenderAuth),
+		Readout:           senderClassFromGenerated(m.SenderClass, m.SenderClassBasis, m.SenderRelationship),
+		Calendar:          calendarProjectionFromGenerated(m.Calendar),
+		SourceID:          int64Value(m.SourceID),
+		SourceMessageID:   stringValue(m.SourceMessageID),
+		ConversationID:    int64Value(m.ConversationID),
+		Subject:           m.Subject,
+		MessageType:       stringValue(m.MessageType),
+		From:              m.From,
+		FromEmail:         stringValue(m.FromEmail),
+		FromName:          stringValue(m.FromName),
+		FromPhone:         stringValue(m.FromPhone),
+		To:                m.To,
+		Cc:                m.Cc,
+		Bcc:               m.Bcc,
+		SentAt:            parseTime(m.SentAt),
+		DeletedAt:         deletedAt,
+		Snippet:           m.Snippet,
+		Labels:            m.Labels,
+		HasAttachments:    m.HasAttachments,
+		HiddenTextPresent: m.HiddenTextPresent,
+		SizeEstimate:      m.SizeBytes,
+		Body:              m.Body,
+		BodyText:          m.Body,
+		BodyHTML:          stringValue(m.BodyHTML),
+		Attachments:       apiAttachmentsFromGenerated(m.Attachments),
+	}
+	if m.BodyText != nil {
+		msg.BodyText = *m.BodyText
 	}
 	if m.SourceProvenance != nil {
 		msg.SourceProvenance = &sourceprovenance.Source{
@@ -198,6 +185,7 @@ func apiAttachmentsFromGenerated(attachments []generated.AttachmentInfo) []store
 			MimeType:    a.MimeType,
 			Size:        a.SizeBytes,
 			ContentHash: stringValue(a.ContentHash),
+			Docbank:     docbankRefsFromGenerated(a.Docbank),
 			URL:         stringValue(a.URL),
 		}
 	}

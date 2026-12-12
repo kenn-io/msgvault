@@ -26,16 +26,8 @@ func TestDraftReplyArgs(t *testing.T) {
 		{"draft-reply", "42", "--from", "alice@example.com", "--body", "body", "--json", "--json"},
 	} {
 		_, err := parseDraftReplyArgs(args)
-		assertions.Error(err)
+		assertions.ErrorContains(err, "invalid_args")
 	}
-}
-
-func TestDraftReplyArgsRejectsDuplicateJSON(t *testing.T) {
-	requirements := require.New(t)
-	_, err := parseDraftReplyArgs([]string{
-		"draft-reply", "42", "--from", "alice@example.com", "--body", "body", "--json", "--json",
-	})
-	requirements.ErrorContains(err, "invalid_args")
 }
 
 func TestDraftReplyArgsAcceptsSourceAndReplyAll(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/msmail"
 	"go.kenn.io/msgvault/internal/store"
@@ -15,35 +16,32 @@ import (
 // requests per 10 minutes per mailbox; 15 per second stays under it.
 const msmailQPS = 15
 
-func newGraphMailManager(state *invocation) *microsoft.GraphManager {
-	cfg := state.cfg
-	return microsoft.NewGraphMailManager(
-		cfg.Microsoft.ClientID,
-		cfg.Microsoft.EffectiveTenantID(),
-		cfg.Microsoft.EffectiveRedirectURI(),
-		cfg.TokensDir(),
-		state.logger,
-	)
+func newGraphMailManager(state *invocation, src *store.Source) (*microsoft.GraphManager, error) {
+	app, dir, err := microsoftMailApp(state.cfg, sourceOAuthApp(src))
+	if err != nil {
+		return nil, err
+	}
+	return microsoft.NewGraphMailManager(app.ClientID, app.EffectiveTenantID(), app.EffectiveRedirectURI(), dir, state.logger), nil
 }
 
-// newGraphMailWriteManager requests Mail.ReadWrite on top of the sync scopes.
-// delete-staged uses it.
-func newGraphMailWriteManager(state *invocation) *microsoft.GraphManager {
-	cfg := state.cfg
-	return microsoft.NewGraphMailWriteManager(
-		cfg.Microsoft.ClientID,
-		cfg.Microsoft.EffectiveTenantID(),
-		cfg.Microsoft.EffectiveRedirectURI(),
-		cfg.TokensDir(),
-		state.logger,
-	)
+func newGraphMailWriteManager(state *invocation, src *store.Source) (*microsoft.GraphManager, error) {
+	app, dir, err := microsoftMailApp(state.cfg, sourceOAuthApp(src))
+	if err != nil {
+		return nil, err
+	}
+	return microsoft.NewGraphMailWriteManager(app.ClientID, app.EffectiveTenantID(), app.EffectiveRedirectURI(), dir, state.logger), nil
 }
 
 // runMSMailSync syncs one Graph mail account. The first run downloads every
 // folder; later runs fetch only the changes.
-func runMSMailSync(ctx context.Context, s *store.Store, email string, progress func(string), state *invocation) (*msmail.Summary, error) {
+func runMSMailSync(ctx context.Context, s *store.Store, src *store.Source, progress func(string), state *invocation) (*msmail.Summary, error) {
 	cfg := state.cfg
-	tokenFn, err := newGraphMailManager(state).TokenSource(ctx, email)
+	mgr, err := newGraphMailManager(state, src)
+	if err != nil {
+		return nil, err
+	}
+	email := src.Identifier
+	tokenFn, err := mgr.TokenSource(ctx, email)
 	if err != nil {
 		return nil, err
 	}
@@ -51,6 +49,7 @@ func runMSMailSync(ctx context.Context, s *store.Store, email string, progress f
 	return msmail.Import(ctx, s, client, msmail.Options{
 		Email:          email,
 		AttachmentsDir: cfg.AttachmentsDir(),
+		RelayedSenders: cfg.RelayedSenders,
 		Progress:       progress,
 	}, state.logger)
 }
@@ -58,11 +57,11 @@ func runMSMailSync(ctx context.Context, s *store.Store, email string, progress f
 // runScheduledMSMailSync is the daemon path. Like runScheduledTeamsSync, it
 // seeds the "me" identity and runs pending migrations before the sync.
 func runScheduledMSMailSync(ctx context.Context, src *store.Source, s *store.Store, state *invocation) error {
-	confirmDefaultIdentity(io.Discard, s, src.ID, src.Identifier, src.Identifier, "account-identifier", state.logger)
-	if err := runPostSourceCreateMigrationsForInvocation(s, state); err != nil {
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, src.Identifier, src.Identifier, "account-identifier", state.logger)
+	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
-	_, err := runMSMailSync(ctx, s, src.Identifier, nil, state)
+	_, err := runMSMailSync(ctx, s, src, nil, state)
 	return err
 }
 

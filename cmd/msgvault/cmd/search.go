@@ -13,7 +13,10 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 )
+
+const searchModeFTS = "fts"
 
 var (
 	searchLimit         int
@@ -24,6 +27,7 @@ var (
 	searchAccount       string
 	searchCollection    string
 	searchMode          string
+	searchIncludeCold   bool
 	searchExplain       bool
 	searchDeletionScope string
 	searchMessageTypes  []string
@@ -44,6 +48,9 @@ Choose a search mode with --mode fts|vector|hybrid:
   vector: search by meaning with a natural-language description.
   hybrid: combine keyword and meaning search when wording is uncertain.
 Vector and hybrid require a usable embedding generation and free text.
+
+Search covers full conversations by default. include:cold is equivalent to
+--include-cold.
 Combine intent queries with after:, newer_than:, from:, or filename: filters.
 Use --explain to see per-signal scores. --sort date orders the retrieved
 semantic page newest first; date filters restrict candidates before ranking.
@@ -54,7 +61,7 @@ stored snippet, available match_snippet, and attachment names/counts.
 Use show-thread <message-id> to read a conversation chronologically.
 
 Supported operators:
-  from:        Sender email address
+  from:        Sender name, address, or domain
   to:          Recipient email address
   cc:          CC recipient
   bcc:         BCC recipient
@@ -79,9 +86,9 @@ messages attributed to that address.
 List-Id values are matched as case-insensitive literal substrings. Quote values
 that contain spaces. Repeating list: or list-id: requires every value to match.
 Bare words and "quoted phrases" perform full-text search in the default mode.
+Use | between alternatives, for example invoice from:alice | receipt from:bob.
 filename: values use case-insensitive literal substring matching, including
 %, _, and backslashes. Repeat filename: to require every value to match.
-The filename operator requires daemon API schema 3.14.0 or newer.
 
 Examples:
   msgvault search from:alice@example.com has:attachment
@@ -96,6 +103,9 @@ Examples:
 	RunE: func(cmd *cobra.Command, args []string) error {
 		// Join all args to form the query (allows unquoted multi-term searches)
 		queryStr := strings.Join(args, " ")
+		if searchIncludeCold {
+			queryStr = strings.TrimSpace(queryStr + " include:cold")
+		}
 
 		if queryStr == "" && searchAccount == "" && searchCollection == "" && len(searchMessageTypes) == 0 {
 			return usageErr(cmd, errors.New("provide a search query or --account/--collection flag"))
@@ -105,30 +115,34 @@ Examples:
 			return usageErr(cmd, fmt.Errorf("invalid --sort: %q (want date)", searchSort))
 		}
 		// Validate mode before any scope work so we fail fast on a typo.
-		if searchMode != "fts" && searchMode != "vector" && searchMode != "hybrid" {
+		if searchMode != searchModeFTS && searchMode != "vector" && searchMode != "hybrid" {
 			return usageErr(cmd, fmt.Errorf("invalid --mode: %q (want fts|vector|hybrid)", searchMode))
 		}
-		if searchSort == "date" && searchMode == "fts" {
+		if searchMode != searchModeFTS && search.Parse(queryStr).IncludeCold {
+			return usageErr(cmd, errors.New("include:cold requires --mode=fts"))
+		}
+		if searchSort == "date" && searchMode == searchModeFTS {
 			return usageErr(cmd, errors.New("--sort date requires --mode vector or hybrid"))
 		}
 		if searchDeletionScope != "active" && searchDeletionScope != "deleted" && searchDeletionScope != "any" {
 			return usageErr(cmd, fmt.Errorf(
 				"invalid --deletion-scope: %q (want active|deleted|any)", searchDeletionScope))
 		}
-		if searchMode != "fts" && searchDeletionScope != "active" {
+		if searchMode != searchModeFTS && searchDeletionScope != "active" {
 			return usageErr(cmd, fmt.Errorf(
 				"--deletion-scope=%s is only supported with --mode=fts; vector and hybrid indexes cover active messages only",
 				searchDeletionScope,
 			))
 		}
 
-		// Validate --message-type against the known set, like --mode, so a
-		// typo (e.g. carrier_pigeon) fails fast instead of silently
-		// returning no results.
+		// A malformed --message-type (e.g. SMS or meeting-transcript) fails
+		// fast instead of silently returning no results. Any well-formed type
+		// is accepted: message imports choose their own types, such as
+		// feed_item, which no fixed list can know.
 		for _, mt := range searchMessageTypes {
-			if !query.IsKnownMessageType(mt) {
+			if !store.IsWellFormedMessageType(mt) {
 				return usageErr(cmd, fmt.Errorf(
-					"invalid --message-type: %q (want one of: %s)",
+					"invalid --message-type: %q (want lowercase letters, digits and underscores, e.g. %s)",
 					mt, strings.Join(query.KnownMessageTypes, ", "),
 				))
 			}
@@ -145,20 +159,23 @@ Examples:
 		// rather than silently dropping the filter and running a wider query.
 		// Checked before the empty-query test so the user sees the offending
 		// value instead of a misleading "empty search query".
-		if err := search.Parse(queryStr).Err(); err != nil {
+		if err := search.ParseWithOR(queryStr, searchMode == searchModeFTS).Err(); err != nil {
 			return usageErr(cmd, err)
 		}
-		if searchMode == "fts" {
-			parsed := search.Parse(queryStr)
+		if searchMode == searchModeFTS {
+			parsed := search.ParseOR(queryStr)
+			for _, warning := range search.LiteralORWarnings(queryStr) {
+				if _, err := fmt.Fprintln(cmd.ErrOrStderr(), "Warning:", warning); err != nil {
+					return fmt.Errorf("write search warning: %w", err)
+				}
+			}
 			parsed.MessageTypes = append(parsed.MessageTypes, searchMessageTypes...)
 			if parsed.IsEmpty() && searchAccount == "" && searchCollection == "" {
 				return errors.New("empty search query")
 			}
-		}
-		if searchMode == "fts" {
 			return runHTTPSearch(cmd, queryStr)
 		}
-		if searchMode != "fts" && searchOffset > 0 {
+		if searchMode != searchModeFTS && searchOffset > 0 {
 			return usageErr(cmd, fmt.Errorf("--offset is not supported with --mode=%s (pagination is single-page)", searchMode))
 		}
 		// Vector and hybrid modes need free-text terms to embed; both
@@ -166,7 +183,7 @@ Examples:
 		// would fail at the embed call. Check both up front and surface
 		// a CLI error rather than a late engine-level one. FTS still
 		// allows scoped queryless searches.
-		if searchMode != "fts" {
+		if searchMode != searchModeFTS {
 			if queryStr == "" {
 				return usageErr(cmd, fmt.Errorf("--mode=%s requires query text to embed; pass a query or use --mode=fts", searchMode))
 			}
@@ -179,17 +196,20 @@ Examples:
 	},
 }
 
-func runHTTPSearch(cmd *cobra.Command, queryStr string) error {
+func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 	state := invocationFromCommand(cmd)
 	if state == nil || state.logger == nil {
 		return errors.New("invocation state is unavailable")
 	}
 	logger := state.logger
-	s, info, err := OpenHTTPStore(cmd.Context(), daemonclient.AgentReadMinAPISchemaVersion)
+	s, info, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
 	}
 	defer func() { _ = s.Close() }()
+	if searchOffset == 0 && strings.TrimSpace(queryStr) != "" {
+		defer reportSuccessfulCLIAction(cmd, s, "search_run", "search_type", "text", &result)
+	}
 
 	prefix := "Searching..."
 	if info.Kind == HTTPStoreConfiguredRemote || info.Kind == HTTPStoreAgentDelegated {
@@ -212,9 +232,7 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) error {
 	started := time.Now()
 
 	// Only send an explicitly requested scope: the daemon's default is
-	// already active-only, and a scoped request makes the client require
-	// API schema 2.12.0, which would break default searches against older
-	// daemons.
+	// already active-only.
 	deletionScope := ""
 	if cmd.Flags().Changed("deletion-scope") {
 		deletionScope = searchDeletionScope
@@ -238,6 +256,10 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) error {
 		)
 		return query.HintRepairEncoding(fmt.Errorf("search: %w", err))
 	}
+	if searchOffset == 0 && strings.TrimSpace(queryStr) != "" && len(resp.Results) == 0 && resp.IndexState == "" {
+		defer reportSuccessfulCLIAction(cmd, s, "search_empty", "search_type", "text", &result)
+	}
+
 	if resp.IndexBuilt {
 		// Pre-0.18 daemons built the index synchronously inside the request.
 		fmt.Fprintf(os.Stderr, "Built search index (%d messages indexed).\n", resp.IndexedMessages)
@@ -251,7 +273,7 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) error {
 		if isAgentMode(state) {
 			fmt.Fprintln(os.Stderr, "Note: the search index could not be verified for this request; results may be incomplete. Ask the archive owner to search once or run rebuild-fts.")
 		} else {
-			fmt.Fprintln(os.Stderr, "Note: the search index could not be verified for this request; results may be incomplete. Search again to retry the check, or run rebuild-fts.")
+			fmt.Fprintln(os.Stderr, "Note: couldn't check the text-search index, so results may miss messages. Search again or run msgvault rebuild-fts.")
 		}
 	case "awaiting_owner":
 		fmt.Fprintln(os.Stderr, "Note: the search index is incomplete; run rebuild-fts with owner access. Results may be incomplete until it finishes.")
@@ -284,16 +306,21 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) error {
 	if len(resp.Results) == 0 && resp.HybridAvailable {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "No full-text matches. Try --mode hybrid for an intent search with your active embeddings.")
 	}
+	if resp.HasMore {
+		defer func() {
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Hint: more messages match; use --offset %d for the next page\n", searchOffset+len(resp.Results))
+		}()
+	}
 	// JSON mode must stay machine-parseable even with zero results:
 	// emit an empty array, never prose.
 	if searchJSON {
-		return outputSearchResultsJSON(resp.Results)
+		result = outputSearchResultsJSON(resp.Results)
+	} else if len(resp.Results) == 0 {
+		_, result = fmt.Println("No messages found.")
+	} else {
+		result = outputSearchResultsTable(resp.Results)
 	}
-	if len(resp.Results) == 0 {
-		fmt.Println("No messages found.")
-		return nil
-	}
-	return outputSearchResultsTable(resp.Results)
+	return result
 }
 
 func outputSearchResultsTable(results []query.MessageSummary) error {
@@ -370,6 +397,7 @@ func outputSearchResultsJSON(results []query.MessageSummary) error {
 			"source_conversation_id": msg.SourceConversationID,
 			"subject":                msg.Subject,
 			"snippet":                msg.Snippet,
+			"hidden_text_present":    msg.HiddenTextPresent,
 			"from_email":             msg.FromEmail,
 			"from_name":              msg.FromName,
 			"sent_at":                msg.SentAt.Format(time.RFC3339),
@@ -406,10 +434,11 @@ func init() {
 	searchCmd.Flags().StringVar(&searchCollection, "collection", "",
 		"Limit results to all member accounts of one collection")
 	searchCmd.MarkFlagsMutuallyExclusive("account", "collection")
-	searchCmd.Flags().StringVar(&searchMode, "mode", "fts", "Search mode: fts|vector|hybrid")
+	searchCmd.Flags().StringVar(&searchMode, "mode", searchModeFTS, "Search mode: fts|vector|hybrid")
+	searchCmd.Flags().BoolVar(&searchIncludeCold, "include-cold", false, "Include retained cold conversations (--mode fts only)")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false, "Include per-signal scores in output (hybrid/vector modes)")
 	searchCmd.Flags().StringVar(&searchDeletionScope, "deletion-scope", "active",
 		"Source deletion scope: active|deleted|any (FTS mode only)")
 	searchCmd.Flags().StringSliceVar(&searchMessageTypes, "message-type", nil,
-		"Limit results to message type(s), e.g. email, sms, calendar_event, meeting_transcript")
+		"Limit results to message type(s), e.g. email, sms, calendar_event, meeting_transcript, or an imported type")
 }

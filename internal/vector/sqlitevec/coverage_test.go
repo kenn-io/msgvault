@@ -3,9 +3,9 @@
 package sqlitevec
 
 import (
-	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -37,9 +37,10 @@ import (
 //
 // and verifies the load-bearing invariant live == embedded + blank + missing.
 func TestCoverageSplit_EmbeddedBlankMissing(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// A sqlitevec test must use a SQLite main store regardless of
 	// MSGVAULT_TEST_DB: the backend's Open-time probes run SQLite-dialect SQL
@@ -137,9 +138,10 @@ func TestCoverageSplit_EmbeddedBlankMissing(t *testing.T) {
 // With the live-intersected count the dead message drops out of embedded,
 // so embedded <= stamped <= live, blank >= 0, and the invariant holds.
 func TestCoverageSplit_NonLiveEmbeddedHoldsInvariant(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// See TestCoverageSplit_EmbeddedBlankMissing: a sqlitevec test must use a
 	// SQLite main store regardless of MSGVAULT_TEST_DB.
@@ -195,7 +197,8 @@ func TestCoverageSplit_NonLiveEmbeddedHoldsInvariant(t *testing.T) {
 
 	// Soft-delete one EMBEDDED message (deleted_from_source_at) — its
 	// embedding row stays behind, but it is no longer a live message.
-	_, err = st.DB().Exec(
+	_, err = st.DB().ExecContext(
+		t.Context(),
 		st.Rebind("UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?"),
 		embeddedA)
 	require.NoError(err, "soft-delete embeddedA")
@@ -220,9 +223,10 @@ func TestCoverageSplit_NonLiveEmbeddedHoldsInvariant(t *testing.T) {
 }
 
 func TestCoverageSplit_ScopedEmbeddedHoldsInvariant(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st := testutil.NewSQLiteTestStore(t)
 	b, err := Open(ctx, Options{
@@ -280,9 +284,10 @@ func TestCoverageSplit_ScopedEmbeddedHoldsInvariant(t *testing.T) {
 }
 
 func TestFilteredCoverageRequiresLiveGenerationStampAndVector(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	st := testutil.NewSQLiteTestStore(t)
 	b, err := Open(ctx, Options{
 		Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 8, MainDB: st.DB(),
@@ -320,9 +325,9 @@ func TestFilteredCoverageRequiresLiveGenerationStampAndVector(t *testing.T) {
 	require.NoError(b.Upsert(ctx, gen, chunks))
 	require.NoError(st.SetEmbedGen(ctx, []int64{valid, dedupLoser, sourceDeleted, noVector}, int64(gen)))
 	require.NoError(st.SetEmbedGen(ctx, []int64{wrongGeneration}, int64(gen)+99))
-	_, err = st.DB().Exec(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`, dedupLoser)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?`, dedupLoser)
 	require.NoError(err)
-	_, err = st.DB().Exec(`UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`, sourceDeleted)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?`, sourceDeleted)
 	require.NoError(err)
 
 	count, err := b.EmbeddedMessageCountForIDs(ctx, gen,
@@ -340,9 +345,10 @@ func TestFilteredCoverageRequiresLiveGenerationStampAndVector(t *testing.T) {
 // ignores out-of-scope messages entirely — a generation covering one account
 // activates even while another account's messages are unstamped.
 func TestCoverageSplit_SourceScopedEmbeddedHoldsInvariant(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st := testutil.NewSQLiteTestStore(t)
 	srcA, err := st.GetOrCreateSource("gmail", "a@example.com")
@@ -410,9 +416,10 @@ func TestCoverageSplit_SourceScopedEmbeddedHoldsInvariant(t *testing.T) {
 // would swap in an empty index and retire the serving generation. force
 // remains the operator override.
 func TestActivateGeneration_RefusesEmptySourceScope(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st := testutil.NewSQLiteTestStore(t)
 	srcA, err := st.GetOrCreateSource("gmail", "a@example.com")
@@ -461,10 +468,16 @@ func TestActivateGeneration_RefusesEmptySourceScope(t *testing.T) {
 }
 
 func TestSnapshotCoverageCountsSuppliedIDsWithinBatchLimit(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
-	b, err := Open(ctx, Options{Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 4})
+	ctx := t.Context()
+	mainDB := openMainDBWithOneMessage(t)
+	// Message 2 exists and is stamped like the others but is not supplied, so
+	// only the supplied-ID filter keeps its vector out of the count.
+	_, err := mainDB.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES (2), (3)`)
+	require.NoError(err)
+	b, err := Open(ctx, Options{Path: filepath.Join(t.TempDir(), "vectors.db"), Dimension: 4, MainDB: mainDB})
 	require.NoError(err)
 	t.Cleanup(func() { _ = b.Close() })
 	gen, err := b.CreateGeneration(ctx, "test-model", 4, "fp")
@@ -474,11 +487,72 @@ func TestSnapshotCoverageCountsSuppliedIDsWithinBatchLimit(t *testing.T) {
 		{MessageID: 1, ChunkIndex: 1, Vector: []float32{0, 1, 0, 0}},
 		{MessageID: 2, Vector: []float32{0, 0, 1, 0}},
 	}))
+	_, err = mainDB.ExecContext(t.Context(), `UPDATE messages SET embed_gen = ? WHERE id IN (1, 2, 3)`, int64(gen))
+	require.NoError(err)
 
-	count, err := b.EmbeddedMessageCountForSnapshot(ctx, gen, []int64{1, 3})
+	count, err := b.EmbeddedMessageCountForSnapshot(ctx, gen, map[int64]int64{1: 0, 3: 0})
 	require.NoError(err)
 	assert.Equal(int64(1), count, "a multi-chunk message counts once; unsupplied vectors are ignored")
+	count, err = b.EmbeddedMessageCountForSnapshot(ctx, gen, map[int64]int64{1: 0, 2: 0, 3: 0})
+	require.NoError(err)
+	assert.Equal(int64(2), count, "message 2 counts once it is supplied")
 
-	_, err = b.EmbeddedMessageCountForSnapshot(ctx, gen, make([]int64, vector.FilteredCoverageBatchSize+1))
+	tooMany := make(map[int64]int64, vector.FilteredCoverageBatchSize+1)
+	for id := range int64(vector.FilteredCoverageBatchSize + 1) {
+		tooMany[id+1] = 0
+	}
+	_, err = b.EmbeddedMessageCountForSnapshot(ctx, gen, tooMany)
 	assert.ErrorIs(err, vector.ErrCoverageBatchTooLarge)
+}
+
+// A coverage batch must probe only its current messages, rather than scanning
+// every generation vector and decoding the batch JSON for each one.
+func TestFilteredCoverageMaterializesRevisionBatch(t *testing.T) {
+	b, st, sourceID, messageID, gen := newPolicyBackend(t)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sourceID, "room", "full"))
+	require.NoError(t, b.Upsert(t.Context(), gen, []vector.Chunk{policyChunk(t, st, messageID, unitVec(4, 0))}))
+	rows, err := b.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+filteredEmbeddedMessageCountSQL, "[[1,0]]", int64(gen))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var details []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		details = append(details, detail)
+	}
+	require.NoError(t, rows.Err())
+	plan := strings.Join(details, "\n")
+	assert.Contains(t, plan, "MATERIALIZE current_revisions")
+	assert.Contains(t, plan, "SEARCH e USING INDEX idx_embeddings_gen_msg (generation_id=? AND message_id=?)")
+	assert.NotContains(t, plan, "CORRELATED SCALAR SUBQUERY")
+}
+
+func TestFilteredCoverageRejectsStaleEmbeddingRevisions(t *testing.T) {
+	b, st, sourceID, id, gen := newPolicyBackend(t)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sourceID, "room", "full"))
+	chunk := policyChunk(t, st, id, unitVec(4, 0))
+	second := chunk
+	second.ChunkIndex = 1
+	require.NoError(t, b.Upsert(t.Context(), gen, []vector.Chunk{chunk, second}))
+	require.NoError(t, st.SetEmbedGen(t.Context(), []int64{id}, int64(gen)))
+	snapshotRevision := func() map[int64]int64 {
+		var revision int64
+		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT embedding_revision FROM messages WHERE id=?`), id).Scan(&revision))
+		return map[int64]int64{id: revision}
+	}
+	got, err := b.EmbeddedMessageCountForIDs(t.Context(), gen, []int64{id, id})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), got, "chunks and repeated IDs count once")
+	got, err = b.EmbeddedMessageCountForSnapshot(t.Context(), gen, snapshotRevision())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), got, "chunks count once")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET embedding_revision=embedding_revision+1 WHERE id=?`), id)
+	require.NoError(t, err)
+	got, err = b.EmbeddedMessageCountForIDs(t.Context(), gen, []int64{id})
+	require.NoError(t, err)
+	assert.Zero(t, got, "a generation stamp cannot admit vectors from an old revision")
+	got, err = b.EmbeddedMessageCountForSnapshot(t.Context(), gen, snapshotRevision())
+	require.NoError(t, err)
+	assert.Zero(t, got, "a snapshot at a newer revision cannot admit vectors from an old revision")
 }

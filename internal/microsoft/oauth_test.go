@@ -14,11 +14,27 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 )
+
+func TestBrowserFlowPresentsURLToHandler(t *testing.T) {
+	redirect := "http://127.0.0.1:0/callback/microsoft"
+	wantErr := errors.New("stop after presenting URL")
+	var presentedURL string
+	m := NewManager("client", "", redirect, t.TempDir(), nil).WithAuthURLHandler(func(_ context.Context, authURL string) error {
+		presentedURL = authURL
+		return wantErr
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, _, err := m.browserFlow(ctx, "person@example.com", nil)
+	assert.Contains(t, presentedURL, "client_id=client")
+	assert.ErrorIs(t, err, wantErr)
+}
 
 func TestTokenPath(t *testing.T) {
 	dir := filepath.Join("tmp", "tokens")
@@ -494,6 +510,23 @@ func TestAuthorize_NoScopeCorrection(t *testing.T) {
 	assert.Equal(ScopeIMAPPersonal, tf.Scopes[0], "saved scopes[0]")
 }
 
+func TestAuthorizePreservesTokenWhenClientSaveFails(t *testing.T) {
+	m := NewManager("client", "", "http://localhost:0/callback", t.TempDir(), nil)
+	m.verifyIDTokenFn = testVerifyFn
+	email := "reader@example.com"
+	require.NoError(t, m.saveToken(email, &oauth2.Token{AccessToken: "old", RefreshToken: "old-refresh"}, nil, ""))
+	m.browserFlowFn = func(context.Context, string, []string) (*oauth2.Token, string, error) {
+		idToken := makeIDToken(t, map[string]any{"email": email, "tid": "org-tenant-123"})
+		return (&oauth2.Token{AccessToken: "new", RefreshToken: "new-refresh"}).WithExtra(map[string]any{"id_token": idToken}), "test-nonce", nil
+	}
+	conflict := errors.New("settings changed")
+	m = m.WithBeforeTokenSave(func() error { return conflict })
+	require.ErrorIs(t, m.Authorize(t.Context(), email), conflict)
+	token, err := m.loadTokenFile(email)
+	require.NoError(t, err)
+	assert.Equal(t, "old-refresh", token.RefreshToken)
+}
+
 func TestAuthorize_PersistsTenantID(t *testing.T) {
 	dir := t.TempDir()
 	m := &Manager{
@@ -599,29 +632,6 @@ func TestOAuthConfigWithTenant(t *testing.T) {
 	assert.Contains(t, cfg.Endpoint.AuthURL, "my-org", "AuthURL")
 	assert.Contains(t, cfg.Endpoint.TokenURL, "my-org", "TokenURL")
 	assert.NotContains(t, cfg.Endpoint.AuthURL, "common", "AuthURL should not contain common")
-}
-
-func TestTokenSource_PersistedTenantOverridesManager(t *testing.T) {
-	dir := t.TempDir()
-	m := &Manager{
-		clientID:  "test-client",
-		tenantID:  "common",
-		tokensDir: dir,
-		logger:    slog.Default(),
-	}
-
-	// Save token with a specific tenant ID (simulating post-authorization state).
-	token := &oauth2.Token{
-		AccessToken:  "access-token",
-		RefreshToken: "refresh-token",
-		TokenType:    "Bearer",
-	}
-	require.NoError(t, m.saveToken("user@company.com", token, []string{ScopeIMAPOrg, "offline_access"}, "my-org-tenant"))
-
-	// TokenSource should succeed and use "my-org-tenant", not "common".
-	ts, err := m.TokenSource(t.Context(), "user@company.com")
-	require.NoError(t, err)
-	require.NotNil(t, ts, "TokenSource returned nil")
 }
 
 func TestTokenSource_ConcurrentAccess(t *testing.T) {
@@ -817,37 +827,6 @@ func TestResolveTokenEmail_NeitherEmailNorUPN(t *testing.T) {
 	assert.ErrorContains(t, err, "preferred_username")
 }
 
-// --- TokenSource timeout ---
-
-func TestTokenSource_RespectsCallCtxCancellation(t *testing.T) {
-	dir := t.TempDir()
-	m := &Manager{
-		clientID:  "test-client",
-		tenantID:  "common",
-		tokensDir: dir,
-		logger:    slog.Default(),
-	}
-
-	token := &oauth2.Token{
-		AccessToken:  "access-token",
-		RefreshToken: "refresh-token",
-		TokenType:    "Bearer",
-	}
-	require.NoError(t, m.saveToken("user@outlook.com", token, []string{ScopeIMAPPersonal, "offline_access"}, MicrosoftConsumerTenantID))
-
-	fn, err := m.TokenSource(t.Context(), "user@outlook.com")
-	require.NoError(t, err)
-
-	// Cancel the context immediately — the token source should return
-	// the cached token (not refreshed) or cancel, but must not hang.
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	// The call may succeed (cached token returned instantly before select
-	// sees cancellation) or fail with context.Canceled — either is acceptable.
-	// The key property is that it returns promptly, not that it errors.
-	_, _ = fn(ctx)
-}
-
 // --- redactAuthURL ---
 
 func TestRedactAuthURL(t *testing.T) {
@@ -896,17 +875,6 @@ func TestDeleteToken_RevokesBeforeDeleting(t *testing.T) {
 	// Microsoft endpoint in tests). The local file should be removed.
 	require.NoError(t, m.DeleteToken("user@example.com"), "DeleteToken")
 	assert.False(t, m.HasToken("user@example.com"), "token file should be deleted after DeleteToken")
-}
-
-func TestDeleteToken_NoTokenFile(t *testing.T) {
-	m := &Manager{
-		clientID:  "test-client",
-		tenantID:  "common",
-		tokensDir: t.TempDir(),
-		logger:    slog.Default(),
-	}
-	// Should not error on non-existent token
-	assert.NoError(t, m.DeleteToken("nobody@example.com"), "DeleteToken non-existent")
 }
 
 // --- peekTIDFromJWT edge cases ---

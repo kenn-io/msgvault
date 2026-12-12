@@ -50,7 +50,7 @@ var multimodalSearchCmd = &cobra.Command{
 	Use:   "search [text]",
 	Short: "Search attachment pixels by text or a query image",
 	Args:  cobra.ArbitraryArgs,
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) (result error) {
 		text := strings.TrimSpace(strings.Join(args, " "))
 		if (text == "") == (multimodalSearchImage == "") {
 			return usageErr(cmd, errors.New("provide exactly one text query or --image"))
@@ -106,6 +106,9 @@ var multimodalSearchCmd = &cobra.Command{
 			return err
 		}
 		defer func() { _ = client.Close() }()
+		if multimodalSearchCursor == "" {
+			defer reportSuccessfulCLIAction(cmd, client, "search_run", "search_type", "semantic", &result)
+		}
 		var after, before *time.Time
 		if multimodalSearchAfter != "" {
 			parsed, parseErr := time.Parse("2006-01-02", multimodalSearchAfter)
@@ -133,6 +136,10 @@ var multimodalSearchCmd = &cobra.Command{
 		})
 		if err != nil {
 			return err
+		}
+
+		if multimodalSearchCursor == "" && len(response.Results) == 0 {
+			defer reportSuccessfulCLIAction(cmd, client, "search_empty", "search_type", "semantic", &result)
 		}
 		if multimodalSearchJSON {
 			return printJSON(response)
@@ -181,7 +188,7 @@ var multimodalBuildCmd = &cobra.Command{
 	Use: multimodalBuildSubcommand, Short: "Consent and build visual attachment embeddings", Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		if !multimodalBuildYes {
-			return usageErr(cmd, errors.New("hosted visual processing sends eligible attachment bytes and bounded message context to the configured provider; pass --yes to continue"))
+			return usageErr(cmd, errors.New("hosted visual processing sends eligible attachment bytes and, with Voyage, bounded message context to the configured provider; pass --yes to continue"))
 		}
 		return runVisualBuildLoop(cmd, true)
 	},

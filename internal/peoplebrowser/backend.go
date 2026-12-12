@@ -26,6 +26,7 @@ type Backend interface {
 	ListMeetings(ctx context.Context, request ContactPageRequest) (*MessagePage, error)
 	ListFiles(ctx context.Context, request ContactPageRequest) (*FilePage, error)
 	ListActivity(ctx context.Context, request ActivityPageRequest) (*ActivityPage, error)
+	ListRelationships(ctx context.Context, request RelationshipListRequest) (*RelationshipListPage, error)
 	RelationshipCalendar(ctx context.Context, request CalendarRequest) (*query.RelationshipCalendarResponse, error)
 	GetMessage(ctx context.Context, messageID int64) (*query.MessageDetail, error)
 }
@@ -34,6 +35,12 @@ type Backend interface {
 // set to consumers that merge curated identities with analytical contacts.
 type ProfileLister interface {
 	ListProfiles(ctx context.Context) ([]store.Person, error)
+}
+
+// ContactSummaryReader fetches an observed participant summary without
+// computing sender relationship ceilings, for search and list preparation.
+type ContactSummaryReader interface {
+	GetContactSummary(ctx context.Context, participantID int64) (*query.PersonSummary, error)
 }
 
 type CalendarRequest struct {

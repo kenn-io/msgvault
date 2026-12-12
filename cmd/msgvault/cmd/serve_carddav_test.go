@@ -49,7 +49,7 @@ func TestRecoverCardDAVSyncRunsAtStartupTerminalizesOrphansAndLogsOnlyCount(t *t
 
 func TestRecoverCardDAVSyncRunsAtStartupReturnsFailure(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	_, err := st.DB().Exec(`DROP TABLE carddav_sync_runs`)
+	_, err := st.DB().ExecContext(t.Context(), `DROP TABLE carddav_sync_runs`)
 	require.NoError(t, err)
 
 	err = recoverCardDAVSyncRunsAtStartup(t.Context(), st, slog.New(slog.DiscardHandler))
@@ -78,14 +78,16 @@ func (f *scheduledCardDAVFixture) PreviewPublication(context.Context, int64) (*c
 func (f *scheduledCardDAVFixture) PublishReviewedPerson(context.Context, int64, string) error {
 	return nil
 }
-func (f *scheduledCardDAVFixture) UnpublishPerson(context.Context, int64) error { return nil }
+func (f *scheduledCardDAVFixture) UnpublishPersonFromBook(context.Context, int64, int64) error {
+	return nil
+}
 func (f *scheduledCardDAVFixture) ListConflictViews(context.Context) ([]carddav.ConflictListItem, error) {
 	return nil, nil
 }
 func (f *scheduledCardDAVFixture) GetConflictView(context.Context, int64) (*carddav.ConflictDetail, error) {
 	return nil, store.ErrCardDAVConflictNotFound
 }
-func (f *scheduledCardDAVFixture) ResolveConflict(context.Context, int64, carddav.ResolutionChoice) error {
+func (f *scheduledCardDAVFixture) ResolveConflictAtRevision(context.Context, int64, carddav.ResolutionChoice, *int64) error {
 	return nil
 }
 
@@ -108,7 +110,7 @@ func TestRegisterCardDAVSchedulerJobRequiresEnabledSchedule(t *testing.T) {
 			t.Cleanup(func() { sched.Stop() })
 			service := &scheduledCardDAVFixture{}
 			logger := slog.New(slog.DiscardHandler)
-			require.NoError(reconcileCardDAVSchedulerJob(sched, tt.config, service, logger, config.DefaultCardDAVConnection))
+			require.NoError(reconcileCardDAVSchedulerJob(sched, tt.config, service, logger, config.DefaultCardDAVConnection, nil, nil))
 			status := sched.JobStatus()
 			if len(tt.wantStatus) == 0 {
 				assertions.Empty(status)
@@ -127,7 +129,7 @@ func TestRegisterCardDAVSchedulerJobSkipsUnavailableService(t *testing.T) {
 
 	require.NoError(t, reconcileCardDAVSchedulerJob(sched,
 		config.CardDAVConfig{Enabled: true, Schedule: "0 */6 * * *"}, nil,
-		slog.New(slog.DiscardHandler), config.DefaultCardDAVConnection))
+		slog.New(slog.DiscardHandler), config.DefaultCardDAVConnection, nil, nil))
 	assert.False(t, sched.IsJobScheduled(api.CardDAVJobName))
 }
 
@@ -160,7 +162,7 @@ func TestGoogleCardDAVSchedulerWaitsForAuthorization(t *testing.T) {
 	sched := scheduler.New(nil)
 	t.Cleanup(func() { sched.Stop() })
 	controller.SetScheduleReconciler(func(settings config.CardDAVConfig, service api.CardDAVOperations) error {
-		return reconcileCardDAVSchedulerJob(sched, settings, service, logger, config.DefaultCardDAVConnection)
+		return reconcileCardDAVSchedulerJob(sched, settings, service, logger, config.DefaultCardDAVConnection, nil, nil)
 	})
 	required.NoError(controller.ReconcileSchedule(t.Context()))
 	status, err := controller.Status(testCtx, "")
@@ -202,7 +204,7 @@ func TestReconcileCardDAVSchedulerJobUpdatesRunsAndRemovesStableJob(t *testing.T
 	service := &scheduledCardDAVFixture{}
 	logger := slog.New(slog.DiscardHandler)
 
-	require.NoError(reconcileCardDAVSchedulerJob(sched, config.CardDAVConfig{Enabled: true, Schedule: "0 1 * * *"}, service, logger, config.DefaultCardDAVConnection))
+	require.NoError(reconcileCardDAVSchedulerJob(sched, config.CardDAVConfig{Enabled: true, Schedule: "0 1 * * *"}, service, logger, config.DefaultCardDAVConnection, nil, nil))
 	require.NoError(sched.TriggerJob(api.CardDAVJobName))
 	assertions.Equal(1, service.syncs)
 	require.Len(service.options, 1)
@@ -211,14 +213,14 @@ func TestReconcileCardDAVSchedulerJobUpdatesRunsAndRemovesStableJob(t *testing.T
 	assertions.Equal(1, begin)
 	assertions.Equal(1, done)
 
-	require.NoError(reconcileCardDAVSchedulerJob(sched, config.CardDAVConfig{Enabled: true, Schedule: "0 2 * * *"}, service, logger, config.DefaultCardDAVConnection))
+	require.NoError(reconcileCardDAVSchedulerJob(sched, config.CardDAVConfig{Enabled: true, Schedule: "0 2 * * *"}, service, logger, config.DefaultCardDAVConnection, nil, nil))
 	status := sched.JobStatus()
 	require.Len(status, 1)
 	assertions.Equal("0 2 * * *", status[0].Schedule)
 	require.NoError(sched.TriggerJob(api.CardDAVJobName))
 	assertions.Equal(2, service.syncs)
 
-	require.NoError(reconcileCardDAVSchedulerJob(sched, config.CardDAVConfig{Enabled: false, Schedule: "0 2 * * *"}, service, logger, config.DefaultCardDAVConnection))
+	require.NoError(reconcileCardDAVSchedulerJob(sched, config.CardDAVConfig{Enabled: false, Schedule: "0 2 * * *"}, service, logger, config.DefaultCardDAVConnection, nil, nil))
 	assertions.False(sched.IsJobScheduled(api.CardDAVJobName))
 }
 
@@ -231,8 +233,8 @@ func TestCardDAVNamedSchedulerJobsRemainIndependent(t *testing.T) {
 	logger := slog.New(slog.DiscardHandler)
 	primary, work := &scheduledCardDAVFixture{}, &scheduledCardDAVFixture{}
 	settings := config.CardDAVConfig{Enabled: true, Schedule: "0 1 * * *"}
-	require.NoError(reconcileCardDAVSchedulerJob(sched, settings, primary, logger, config.DefaultCardDAVConnection))
-	require.NoError(reconcileCardDAVSchedulerJob(sched, settings, work, logger, "work"))
+	require.NoError(reconcileCardDAVSchedulerJob(sched, settings, primary, logger, config.DefaultCardDAVConnection, nil, nil))
+	require.NoError(reconcileCardDAVSchedulerJob(sched, settings, work, logger, "work", nil, nil))
 	require.Len(sched.JobStatus(), 2)
 	require.NoError(sched.TriggerJob("carddav:work"))
 	assertions.Equal(0, primary.syncs)
@@ -240,7 +242,7 @@ func TestCardDAVNamedSchedulerJobsRemainIndependent(t *testing.T) {
 	require.Len(work.options, 1)
 	assertions.Equal(store.CardDAVSyncTriggerScheduled, work.options[0].Trigger)
 	settings.Schedule = "0 2 * * *"
-	require.NoError(reconcileCardDAVSchedulerJob(sched, settings, work, logger, "work"))
+	require.NoError(reconcileCardDAVSchedulerJob(sched, settings, work, logger, "work", nil, nil))
 	require.Len(sched.JobStatus(), 2)
 	require.NoError(sched.TriggerJob(api.CardDAVJobName))
 	assertions.Equal(1, primary.syncs)
@@ -252,8 +254,37 @@ func TestCardDAVNamedSchedulerJobsRemainIndependent(t *testing.T) {
 		}
 	}
 	for _, settings := range []config.CardDAVConfig{{Enabled: false, Schedule: "0 2 * * *"}, {Enabled: true, Schedule: "0 2 * * *"}} {
-		require.NoError(reconcileCardDAVSchedulerJob(sched, settings, nil, logger, "work"))
+		require.NoError(reconcileCardDAVSchedulerJob(sched, settings, nil, logger, "work", nil, nil))
 		assertions.False(sched.IsJobScheduled("carddav:work"))
 		assertions.True(sched.IsJobScheduled(api.CardDAVJobName))
 	}
+}
+
+func TestReconcileCardDAVSchedulerJobSkipsWithErrorDuringArchiveUpgrade(t *testing.T) {
+	assertions := assert.New(t)
+	require := require.New(t)
+
+	sched := scheduler.New(nil)
+	t.Cleanup(func() { sched.Stop() })
+	service := &scheduledCardDAVFixture{}
+	pending := true
+
+	require.NoError(reconcileCardDAVSchedulerJob(
+		sched,
+		config.CardDAVConfig{Enabled: true, Schedule: "0 1 * * *"},
+		service,
+		slog.New(slog.DiscardHandler),
+		config.DefaultCardDAVConnection,
+		nil,
+		func() bool { return pending },
+	))
+	require.True(sched.IsJobScheduled(api.CardDAVJobName), "configured CardDAV schedule must remain visible during archive upgrade")
+
+	err := sched.TriggerJob(api.CardDAVJobName)
+	require.ErrorContains(err, "archive upgrade is running")
+	assertions.Equal(0, service.syncs, "scheduled sync must not run while archive upgrade is pending")
+
+	pending = false
+	require.NoError(sched.TriggerJob(api.CardDAVJobName))
+	assertions.Equal(1, service.syncs)
 }

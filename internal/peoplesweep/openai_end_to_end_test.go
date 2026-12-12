@@ -24,6 +24,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
@@ -60,9 +61,19 @@ func (s *openAISweepServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	call := s.calls
 	s.calls++
+	var response openAISweepResponse
+	if s.responseFor == nil {
+		response = s.responses[min(call, len(s.responses)-1)]
+	}
 	s.mu.Unlock()
 
 	raw, err := io.ReadAll(r.Body)
+	if response.Wait {
+		// Cancellation can interrupt the upload before a complete body arrives.
+		<-r.Context().Done()
+		return
+	}
+
 	assert.NoError(s.t, err)
 	assert.Equal(s.t, http.MethodPost, r.Method)
 	assert.Equal(s.t, "/compatible/custom/chat/completions", r.URL.Path)
@@ -101,22 +112,12 @@ func (s *openAISweepServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		assert.JSONEq(s.t, string(peoplesweep.ExtractionJSONSchema()),
 			string(request.ResponseFormat.JSONSchema.Schema))
 	}
-	var response openAISweepResponse
 	if s.responseFor != nil {
 		response, err = s.responseFor(raw, call)
 		assert.NoError(s.t, err)
 		if err != nil {
 			response = openAISweepResponse{Status: http.StatusInternalServerError}
 		}
-	} else {
-		s.mu.Lock()
-		response = s.responses[min(call, len(s.responses)-1)]
-		s.mu.Unlock()
-	}
-
-	if response.Wait {
-		<-r.Context().Done()
-		return
 	}
 	for key, value := range response.Headers {
 		w.Header().Set(key, value)
@@ -162,6 +163,8 @@ func newOpenAISweepFixture(
 	conversationID, err := st.EnsureConversationWithType(
 		source.ID, "openai-compatible-chat", "direct_chat", "Synthetic chat")
 	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(
+		t.Context(), source.ID, "openai-compatible-chat", conversationpolicy.Full))
 	participantID, err := st.EnsureParticipant("alice@example.test", "Alice", "example.test")
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipant(participantID)
@@ -521,6 +524,8 @@ func inspectOpenAISweepFactState(
 		return fmt.Errorf("outbound packet has %d unresolved claims, want 1", len(packet.UnresolvedClaims))
 	}
 	got := packet.UnresolvedClaims[0]
+	// Freshness is read metadata and is omitted from inference packets.
+	wantClaim.Freshness = personfacts.Freshness{}
 	if !reflect.DeepEqual(got, wantClaim) || got.ClaimKey != wantClaim.ClaimKey || got.PersonID != wantClaim.PersonID ||
 		got.GenerationID != wantClaim.GenerationID || got.Generation.ID != wantClaim.Generation.ID ||
 		got.Generation.PersonID != wantClaim.Generation.PersonID || got.Target != wantClaim.Target ||
@@ -698,7 +703,7 @@ func TestOpenAIChatSweepFailureNeverAdvancesCursor(t *testing.T) {
 		{name: "schema mismatch", response: openAISweepResponse{Body: staticOpenAIEnvelope(t, sweepResponseModel, `{"claims":[{"unexpected":true}]}`, 19, 4)}, class: peoplesweep.FailureInvalidOutput},
 		{name: "429", response: openAISweepResponse{Status: http.StatusTooManyRequests, Body: sweepProviderSecret}, class: peoplesweep.FailureRateLimited},
 		{name: "500", response: openAISweepResponse{Status: http.StatusInternalServerError, Body: sweepProviderSecret}, class: peoplesweep.FailureProviderHTTP},
-		{name: "timeout", response: openAISweepResponse{Wait: true}, configure: providerMutation(func(provider *peoplesweep.ProviderConfig) { provider.RequestTimeout = 30 * time.Millisecond }), class: peoplesweep.FailureTimeout},
+		{name: "timeout", response: openAISweepResponse{Wait: true}, configure: providerMutation(func(provider *peoplesweep.ProviderConfig) { provider.RequestTimeout = 30 * time.Millisecond }), class: peoplesweep.FailureTimeout}, //nolint:kennlint // deadlinetest: the blocked provider request must time out without advancing the cursor
 		{name: "redirect", response: openAISweepResponse{Status: http.StatusTemporaryRedirect, Headers: map[string]string{"Location": "/forbidden"}, Body: sweepProviderSecret}, class: peoplesweep.FailureProviderHTTP},
 		{name: "oversized response", response: openAISweepResponse{Body: strings.Repeat(sweepProviderSecret, (1<<20)/len(sweepProviderSecret)+2)}, class: peoplesweep.FailureInvalidOutput},
 	}
@@ -714,13 +719,6 @@ func TestOpenAIChatSweepFailureNeverAdvancesCursor(t *testing.T) {
 			server := httptest.NewTLSServer(provider)
 			defer server.Close()
 			fixture := newOpenAISweepFixture(t, server, provider, 1, test.configure)
-			if test.response.Wait {
-				// The timeout may expire before the handler can inspect the
-				// database. This case checks the persisted failure and cursor
-				// below; the other cases verify the live wire reservation.
-				provider.store = nil
-			}
-
 			_, err := runOpenAISweep(t, fixture)
 			require.Error(err)
 			attempt := openAISweepAttempt(t, fixture)

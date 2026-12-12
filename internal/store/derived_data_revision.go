@@ -7,6 +7,17 @@ import (
 
 const derivedDataRevisionKey = "derived_data_revision"
 
+// ConversationPolicyDerivedRevisionCountKey counts derived_data_revision bumps
+// emitted solely by conversation policy transitions (SQLite only). Comparing
+// (derived_data_revision - count) across two read snapshots lets a full cache
+// rebuild prove that no non-policy derived-data mutation intervened while it
+// reconciles policy-dependent datasets.
+const ConversationPolicyDerivedRevisionCountKey = "conversation_policy_derived_revision_count"
+
+// A changed email keeps this receipt until a cache-visible revision commits.
+// One archive-wide receipt covers interrupted repairs across every source.
+const pendingDerivedEmailRevisionKey = "pending_derived_email_revision"
+
 // DerivedDataRevision returns the revision of existing message facts changed
 // by offline re-derivation. Analytics caches stamp this value when they export
 // message and attachment Parquet; a mismatch requires a full rebuild because
@@ -49,6 +60,64 @@ func (s *Store) bumpDerivedDataRevisionContext(ctx context.Context, tx contextSt
 	return nil
 }
 
+// bumpPolicyDerivedDataRevisionContext records a derived_data_revision bump
+// caused purely by a conversation policy transition (no message rows moved or
+// deleted). On SQLite it advances ConversationPolicyDerivedRevisionCountKey in
+// the same transaction so full-build policy reconciliation can distinguish
+// policy-only bumps from non-policy derived-data mutations.
+func (s *Store) bumpPolicyDerivedDataRevisionContext(ctx context.Context, tx contextStatementQuerier) error {
+	if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+		return err
+	}
+	if s.IsPostgreSQL() {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, '1')
+		ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(archive_metadata.value AS BIGINT) + 1 AS TEXT)`,
+		ConversationPolicyDerivedRevisionCountKey); err != nil {
+		return fmt.Errorf("record policy derived-data revision count: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) advanceDerivedRevisionWithEmailReceiptContext(ctx context.Context, tx *loggedTx) error {
+	if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key = ?`, pendingDerivedEmailRevisionKey)
+	return err
+}
+
+// MarkMigrationAppliedWithPendingDerivedRevisionContext publishes interrupted
+// email writes before recording a pass whose current rows are unchanged.
+func (s *Store) MarkMigrationAppliedWithPendingDerivedRevisionContext(ctx context.Context, name string) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.publishPendingDerivedEmailRevisionContext(ctx, tx); err != nil {
+			return err
+		}
+		return s.markMigrationAppliedContext(ctx, tx, name, 1)
+	})
+}
+
+// PublishPendingDerivedEmailRevisionContext publishes committed email repairs
+// while leaving a pass with unresolved row errors eligible for retry.
+func (s *Store) PublishPendingDerivedEmailRevisionContext(ctx context.Context) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		return s.publishPendingDerivedEmailRevisionContext(ctx, tx)
+	})
+}
+
+func (s *Store) publishPendingDerivedEmailRevisionContext(ctx context.Context, tx *loggedTx) error {
+	pending, err := readArchiveMetadataRevisionContext(ctx, tx, pendingDerivedEmailRevisionKey, "pending email")
+	if err != nil {
+		return err
+	}
+	if pending > 0 {
+		return s.advanceDerivedRevisionWithEmailReceiptContext(ctx, tx)
+	}
+	return nil
+}
+
 // RelatedDerivedRevisionsOnly verifies that every derived revision after the
 // committed cache marker was caused by a journaled child-row mutation.
 func (s *Store) RelatedDerivedRevisionsOnly(ctx context.Context, previous, current int64) (bool, error) {
@@ -73,7 +142,7 @@ func (s *Store) AdvanceDerivedDataRevision() error {
 // AdvanceDerivedDataRevisionContext records partial repairs within ctx.
 func (s *Store) AdvanceDerivedDataRevisionContext(ctx context.Context) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		return s.bumpDerivedDataRevisionContext(ctx, tx)
+		return s.advanceDerivedRevisionWithEmailReceiptContext(ctx, tx)
 	})
 }
 
@@ -88,7 +157,7 @@ func (s *Store) MarkMigrationAppliedWithDerivedDataRevision(name string) error {
 // MarkMigrationAppliedWithDerivedDataRevisionContext records a completed repair within ctx.
 func (s *Store) MarkMigrationAppliedWithDerivedDataRevisionContext(ctx context.Context, name string) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+		if err := s.advanceDerivedRevisionWithEmailReceiptContext(ctx, tx); err != nil {
 			return err
 		}
 		return s.markMigrationAppliedContext(ctx, tx, name, 1)

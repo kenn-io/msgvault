@@ -183,6 +183,7 @@ type DuplicateMessage struct {
 	SourceType       string
 	SourceIdentifier string
 	SourceMessageID  string
+	ArchiveOnly      bool
 	MetadataQuality  int
 	Subject          string
 	SentAt           time.Time
@@ -320,11 +321,15 @@ func (e *Engine) Scan(ctx context.Context) (*Report, error) {
 	data.rawMIME = nil
 
 	if e.config.ContentHashFallback {
-		if err := e.appendContentHashGroups(report); err != nil {
+		if err := e.appendContentHashGroups(ctx, report); err != nil {
 			return nil, err
 		}
 	}
 
+	report.Groups, err = e.groupsPreservingHistory(ctx, report.Groups)
+	if err != nil {
+		return nil, err
+	}
 	e.finalizeScanReport(report, started)
 	return report, nil
 }
@@ -344,11 +349,11 @@ func (e *Engine) loadScanData(ctx context.Context) (scanData, error) {
 	if err != nil {
 		return scanData{}, fmt.Errorf("plan RFC822 ID backfill: %w", err)
 	}
-	data.totalMessages, err = e.store.CountActiveMessages(e.config.AccountSourceIDs...)
+	data.totalMessages, err = e.store.CountActiveMessagesContext(ctx, e.config.AccountSourceIDs...)
 	if err != nil {
 		return scanData{}, fmt.Errorf("count active messages: %w", err)
 	}
-	data.groups, err = e.store.FindDuplicatesByRFC822ID(e.config.AccountSourceIDs...)
+	data.groups, err = e.store.FindDuplicatesByRFC822ID(ctx, e.config.AccountSourceIDs...)
 	if err != nil {
 		return scanData{}, fmt.Errorf("find duplicates: %w", err)
 	}
@@ -356,11 +361,11 @@ func (e *Engine) loadScanData(ctx context.Context) (scanData, error) {
 	if err != nil {
 		return scanData{}, err
 	}
-	data.rawMIME, err = e.inspectDuplicateRawMIME(rawMessageIDs(data.messages))
+	data.rawMIME, err = e.inspectDuplicateRawMIME(ctx, rawMessageIDs(data.messages))
 	if err != nil {
 		return scanData{}, fmt.Errorf("fingerprint duplicate raw MIME: %w", err)
 	}
-	if err := e.fingerprintApplePlaceholderGroups(data); err != nil {
+	if err := e.fingerprintApplePlaceholderGroups(ctx, data); err != nil {
 		return scanData{}, fmt.Errorf("fingerprint Apple Mail placeholder groups: %w", err)
 	}
 	return data, nil
@@ -423,7 +428,6 @@ func (e *Engine) appendMessageIDGroups(
 		}
 		e.selectSurvivor(&group)
 		report.Groups = append(report.Groups, group)
-		report.BySourcePair[sourcePairKey(group.Messages)]++
 	}
 	return nil
 }
@@ -440,6 +444,7 @@ func (e *Engine) duplicateMessage(
 	return DuplicateMessage{
 		ID: row.ID, SourceID: row.SourceID, SourceType: row.SourceType,
 		SourceIdentifier: row.SourceIdentifier, SourceMessageID: row.SourceMessageID,
+		ArchiveOnly:     row.ArchiveOnly,
 		MetadataQuality: row.MetadataQuality,
 		Subject:         row.Subject, SentAt: row.SentAt, HasRawMIME: row.HasRawMIME,
 		PayloadBytes: row.PayloadBytes, AttachmentCount: row.AttachmentCount,
@@ -451,7 +456,7 @@ func (e *Engine) duplicateMessage(
 	}
 }
 
-func (e *Engine) appendContentHashGroups(report *Report) error {
+func (e *Engine) appendContentHashGroups(ctx context.Context, report *Report) error {
 	excludeIDs := make(map[int64]bool, len(report.Groups)*2)
 	messageIDSurvivors := make(map[int64]bool, len(report.Groups))
 	for _, group := range report.Groups {
@@ -463,7 +468,7 @@ func (e *Engine) appendContentHashGroups(report *Report) error {
 			excludeIDs[message.ID] = true
 		}
 	}
-	groups, skipped, err := e.scanNormalizedHashGroups(excludeIDs)
+	groups, skipped, err := e.scanNormalizedHashGroups(ctx, excludeIDs)
 	if err != nil {
 		return fmt.Errorf("scan normalized content hashes: %w", err)
 	}
@@ -474,8 +479,6 @@ func (e *Engine) appendContentHashGroups(report *Report) error {
 		}
 		preserveMessageIDSurvivor(&group, messageIDSurvivors)
 		report.Groups = append(report.Groups, group)
-		report.ContentHashGroups++
-		report.BySourcePair[sourcePairKey(group.Messages)]++
 	}
 	return nil
 }
@@ -508,6 +511,10 @@ func (e *Engine) finalizeScanReport(report *Report, started time.Time) {
 	report.DuplicateGroups = len(report.Groups)
 	for _, group := range report.Groups {
 		report.DuplicateMessages += len(group.Messages) - 1
+		report.BySourcePair[sourcePairKey(group.Messages)]++
+		if group.KeyType == "normalized-hash" {
+			report.ContentHashGroups++
+		}
 	}
 	maxSamples := min(10, len(report.Groups))
 	report.SampleGroups = append([]DuplicateGroup(nil), report.Groups[:maxSamples]...)
@@ -542,9 +549,11 @@ type hashResult struct {
 // Returns the duplicate groups plus a count of candidates skipped due to
 // zlib decompression failure.
 func (e *Engine) scanNormalizedHashGroups(
+	ctx context.Context,
 	excludeIDs map[int64]bool,
 ) ([]DuplicateGroup, int, error) {
 	candidates, err := e.store.GetAllRawMIMECandidates(
+		ctx,
 		e.config.AccountSourceIDs...,
 	)
 	if err != nil {
@@ -603,6 +612,7 @@ func (e *Engine) scanNormalizedHashGroups(
 						SourceType:       item.candidate.SourceType,
 						SourceIdentifier: item.candidate.SourceIdentifier,
 						SourceMessageID:  item.candidate.SourceMessageID,
+						ArchiveOnly:      item.candidate.ArchiveOnly,
 						MetadataQuality:  item.candidate.MetadataQuality,
 						Subject:          item.candidate.Subject,
 						SentAt:           item.candidate.SentAt,
@@ -644,7 +654,8 @@ func (e *Engine) scanNormalizedHashGroups(
 		close(collectDone)
 	}()
 
-	readErr := e.store.StreamMessageRaw(
+	readErr := e.store.StreamMessageRawContext(
+		ctx,
 		ids,
 		func(messageID int64, rawData []byte, compression string) {
 			c, ok := candidateMap[messageID]
@@ -816,10 +827,12 @@ type duplicateRawMIMEInfo struct {
 }
 
 func (e *Engine) inspectDuplicateRawMIME(
+	ctx context.Context,
 	messageIDs []int64,
 ) (map[int64]duplicateRawMIMEInfo, error) {
 	infoByID := make(map[int64]duplicateRawMIMEInfo, len(messageIDs))
-	err := e.store.StreamMessageRaw(
+	err := e.store.StreamMessageRawContext(
+		ctx,
 		messageIDs,
 		func(messageID int64, rawData []byte, compression string) {
 			info := duplicateRawMIMEInfo{messageIDChecked: true}
@@ -847,7 +860,7 @@ func (e *Engine) inspectDuplicateRawMIME(
 
 // fingerprintApplePlaceholderGroups records MIME part fingerprints for every
 // raw copy in Message-ID groups where some copy has an Apple Mail placeholder.
-func (e *Engine) fingerprintApplePlaceholderGroups(data scanData) error {
+func (e *Engine) fingerprintApplePlaceholderGroups(ctx context.Context, data scanData) error {
 	var ids []int64
 	for _, rows := range data.messages {
 		if !slices.ContainsFunc(rows, func(row store.DuplicateMessageRow) bool {
@@ -865,7 +878,7 @@ func (e *Engine) fingerprintApplePlaceholderGroups(data scanData) error {
 		return nil
 	}
 	slices.Sort(ids)
-	return e.store.StreamMessageRaw(ids, func(messageID int64, rawData []byte, compression string) {
+	return e.store.StreamMessageRawContext(ctx, ids, func(messageID int64, rawData []byte, compression string) {
 		raw, err := decodeRawMIME(rawData, compression)
 		if err != nil {
 			e.logger.Warn("dedup: raw MIME part fingerprint failed",
@@ -902,6 +915,15 @@ func (e *Engine) selectSurvivor(group *DuplicateGroup) {
 	}
 
 	candidates := allIndexes(len(group.Messages))
+	var currentIndexes []int
+	for _, i := range candidates {
+		if !group.Messages[i].ArchiveOnly {
+			currentIndexes = append(currentIndexes, i)
+		}
+	}
+	if len(currentIndexes) > 0 {
+		candidates = currentIndexes
+	}
 	var sentIdxs []int
 	for _, i := range candidates {
 		if group.Messages[i].IsSentCopy() {
@@ -1088,8 +1110,12 @@ func remoteDeletionTargets(ctx context.Context, report *Report) (map[remoteKey][
 			return nil, err
 		}
 		survivor := group.Messages[group.Survivor]
+		if survivor.ArchiveOnly {
+			continue
+		}
 		for i, message := range group.Messages {
-			if i == group.Survivor || !remoteSourceTypes[message.SourceType] || message.SourceID != survivor.SourceID {
+			if i == group.Survivor || message.ArchiveOnly ||
+				!remoteSourceTypes[message.SourceType] || message.SourceID != survivor.SourceID {
 				continue
 			}
 			if !hasEquivalentContent(message, survivor) {
@@ -1246,6 +1272,13 @@ func (e *Engine) Execute(
 	if err != nil {
 		return summary, err
 	}
+	// Extraction can add historical content after the user reviewed this plan.
+	current := *report
+	current.Groups, err = e.groupsPreservingHistory(ctx, report.Groups)
+	if err != nil {
+		return summary, err
+	}
+	report = &current
 
 	remoteByKey := make(map[remoteKey][]string)
 	if e.config.DeleteDupsFromSourceServer {
@@ -1333,6 +1366,32 @@ func planChangedAfterBackfillError(backfilled int64) error {
 	)
 }
 
+func (e *Engine) groupsPreservingHistory(ctx context.Context, groups []DuplicateGroup) ([]DuplicateGroup, error) {
+	preserved := make([]DuplicateGroup, 0, len(groups))
+	for _, group := range groups {
+		duplicates := make([]int64, 0, len(group.Messages)-1)
+		hasHistory := false
+		for i, message := range group.Messages {
+			if i != group.Survivor {
+				duplicates = append(duplicates, message.ID)
+				hasHistory = hasHistory || message.ArchiveOnly
+			}
+		}
+		if !hasHistory {
+			preserved = append(preserved, group)
+			continue
+		}
+		keep, err := e.store.DuplicateMergePreservesHistoryContext(ctx, group.Messages[group.Survivor].ID, duplicates)
+		if err != nil {
+			return nil, fmt.Errorf("check duplicate group %s history: %w", group.Key, err)
+		}
+		if keep {
+			preserved = append(preserved, group)
+		}
+	}
+	return preserved, nil
+}
+
 func (e *Engine) mergeGroups(
 	ctx context.Context, report *Report, batchID string, summary *ExecutionSummary,
 ) error {
@@ -1347,7 +1406,7 @@ func (e *Engine) mergeGroups(
 				duplicateIDs = append(duplicateIDs, message.ID)
 			}
 		}
-		result, err := e.store.MergeDuplicates(survivorID, duplicateIDs, batchID)
+		result, err := e.store.MergeDuplicates(ctx, survivorID, duplicateIDs, batchID)
 		if err != nil {
 			return fmt.Errorf("merge group %d (%s): %w", i, group.Key, err)
 		}
@@ -1489,11 +1548,11 @@ func dedupStrings(in []string) []string {
 // fails, the remaining manifests are still attempted, and any errors
 // are joined into a single returned error alongside the restored row
 // count and the list of manifests already in progress.
-func (e *Engine) Undo(batchID string) (int64, []string, error) {
+func (e *Engine) Undo(ctx context.Context, batchID string) (int64, []string, error) {
 	started := time.Now()
 	e.logger.Info("dedup undo start", "batch", batchID)
 
-	restored, err := e.store.UndoDedup(batchID)
+	restored, err := e.store.UndoDedup(ctx, batchID)
 	if err != nil {
 		e.logger.Warn("dedup undo failed",
 			"batch", batchID,

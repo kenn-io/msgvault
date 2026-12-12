@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/update"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 // defaultAggregateLimit is the maximum number of aggregate rows to load for display.
@@ -47,9 +48,14 @@ const defaultThreadMessageLimit = 1000
 type Options struct {
 	// ReportScreen posts a fixed screen name through the selected daemon.
 	ReportScreen func(context.Context, string) error
+	// ReportAction posts fixed action properties through the selected daemon.
+	ReportAction func(context.Context, string, string, string) error
 	DataDir      string
 	ExportDir    string
 	Version      string
+	// Distribution names who distributes the binary. When a package manager
+	// owns it, the update notice points at that package manager.
+	Distribution string
 
 	// AggregateLimit overrides the maximum number of aggregate rows to load.
 	// Zero uses the default (50,000).
@@ -67,6 +73,10 @@ type Options struct {
 	// When nil, embedders retain the three existing modes.
 	PeopleBackend peoplebrowser.Backend
 
+	// LocalTimezone is the IANA name of the system zone that Go reports as
+	// "Local"; empty when unknown.
+	LocalTimezone string
+
 	// ManifestSaver saves staged deletion manifests. When nil, manifests are
 	// saved under DataDir for tests or direct embedding.
 	ManifestSaver DeletionManifestSaver
@@ -78,6 +88,10 @@ type Options struct {
 	// SemanticSearch enables the third TUI search mode. Callers should only set
 	// it after the daemon reports that vector search is configured.
 	SemanticSearch query.SemanticMessageSearcher
+
+	// RemoteDaemon marks a TUI attached to a configured remote daemon, whose
+	// configuration commands must run on the daemon host.
+	RemoteDaemon bool
 
 	// AnalyticsNotice, when non-empty, is shown on the info line while
 	// aggregate views load. It explains slow first queries (for example,
@@ -366,6 +380,10 @@ type Model struct {
 	reportedDay    string
 	contentScreen  string
 
+	reportAction       func(context.Context, string, string, string) error
+	visibleDetailID    int64
+	messageReportedDay string
+
 	// Top-level mode: Email or Texts
 	mode tuiMode
 
@@ -388,6 +406,7 @@ type Model struct {
 	// People mode dependencies and state remain separate from every other mode.
 	peopleBackend peoplebrowser.Backend
 	peopleState   peopleState
+	localTimezone string
 
 	// Settings is a global shell surface, deliberately separate from the
 	// content-mode cycle so opening it cannot disturb content navigation.
@@ -396,11 +415,13 @@ type Model struct {
 	settingsRequestID uint64
 
 	// Version info for title bar
-	version string
+	version      string
+	distribution string
 
 	// Notice shown on the info line while aggregate data loads (e.g. the
 	// daemon is running live SQL because no analytics cache is built).
 	analyticsNotice string
+	remoteDaemon    bool
 
 	// Terminal-dependent styles
 	styles        tuiStyles
@@ -420,6 +441,7 @@ type Model struct {
 	// Global Stats (not view specific)
 	stats                 *query.TotalStats // Global stats
 	accounts              []query.AccountInfo
+	accountsLoaded        bool
 	collectionScopeLister query.CollectionScopeLister
 	collectionScopes      []query.CollectionScope
 	sourceScope           sourceScope
@@ -481,11 +503,14 @@ type Model struct {
 	searchTotalCount  int64           // Total matching messages (for pagination display)
 	searchOffset      int             // Current offset for pagination
 	searchLoadingMore bool            // True when loading additional results
+	searchFailed      bool            // True when the last search errored, so empty results mean "failed", not "no matches"
 
 	// Navigation restoration state
 	restorePosition bool // When true, don't reset cursor/scroll on data load (used by goBack)
 
 	// Inline search state (vim-like search bar on info line)
+	submittedQuery       string
+	aggregateLoadFailed  bool
 	inlineSearchActive   bool   // True when inline search bar is active
 	inlineSearchDebounce uint64 // Increment to cancel pending debounce timers
 	inlineSearchLoading  bool   // True when a debounced search query is in-flight
@@ -563,12 +588,14 @@ func New(engine query.Engine, opts Options) Model {
 
 	return Model{
 		reportScreen:          opts.ReportScreen,
+		reportAction:          opts.ReportAction,
 		contentScreen:         "email",
 		engine:                engine,
 		textEngine:            textEngine,
 		collectionScopeLister: opts.CollectionScopeLister,
 		sourceScope:           allSourceScope(),
 		peopleBackend:         opts.PeopleBackend,
+		localTimezone:         opts.LocalTimezone,
 		settingsBackend:       opts.SettingsBackend,
 		settings:              newSettingsState(),
 		actions: NewActionControllerWithOptions(engine, ActionControllerOptions{
@@ -579,7 +606,9 @@ func New(engine query.Engine, opts Options) Model {
 		}),
 		semanticSearch:     opts.SemanticSearch,
 		version:            opts.Version,
+		distribution:       opts.Distribution,
 		analyticsNotice:    opts.AnalyticsNotice,
+		remoteDaemon:       opts.RemoteDaemon,
 		aggregateLimit:     aggLimit,
 		threadMessageLimit: threadLimit,
 		level:              levelAggregates,
@@ -641,6 +670,7 @@ func (m Model) checkForUpdate() tea.Cmd {
 type dataLoadedMsg struct {
 	rows                   []query.AggregateRow
 	filteredStats          *query.TotalStats // distinct message stats when search is active
+	searchQuery            string
 	err                    error
 	requestID              uint64 // To detect stale responses
 	presentationGeneration uint64
@@ -779,7 +809,7 @@ func (m Model) loadData() tea.Cmd {
 			}
 
 			return dataLoadedMsg{
-				rows: rows, filteredStats: filteredStats, err: err, requestID: requestID,
+				rows: rows, filteredStats: filteredStats, searchQuery: searchTerm, err: err, requestID: requestID,
 				presentationGeneration: presentationGeneration,
 			}
 		},
@@ -903,6 +933,8 @@ type searchResultsMsg struct {
 	messages               []query.MessageSummary
 	totalCount             int64             // Total matching messages (for "N of M" display)
 	stats                  *query.TotalStats // Aggregate stats for the search results (size, attachments, etc.)
+	query                  string
+	searchMode             searchModeKind
 	err                    error
 	requestID              uint64 // To detect stale responses
 	append                 bool   // True if these results should be appended (pagination)
@@ -998,7 +1030,7 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 	return safeCmdWithPanic(
 		func() tea.Msg {
 			ctx := context.Background()
-			q := search.Parse(queryStr)
+			q := search.ParseOR(queryStr)
 			searchFilter := emailScopedMessageFilter(m.searchFilter)
 			m.sourceScope.apply(&searchFilter)
 
@@ -1088,11 +1120,14 @@ func (m Model) loadSearchWithOffset(queryStr string, offset int, appendResults b
 					}
 				}
 			}
+			err = m.withSemanticSetupCommand(err)
 
 			return searchResultsMsg{
 				messages:               results,
 				totalCount:             totalCount,
 				stats:                  stats,
+				query:                  queryStr,
+				searchMode:             m.searchMode,
 				err:                    err,
 				requestID:              requestID,
 				append:                 appendResults,
@@ -1310,7 +1345,7 @@ func emailScopedMessageFilter(filter query.MessageFilter) query.MessageFilter {
 // for conflicting message types.
 func emailScopedSearchQuery(raw string) (string, bool) {
 	merged := query.MergeFilterIntoQuery(
-		search.Parse(raw),
+		search.ParseOR(raw),
 		query.MessageFilter{MessageType: emailMessageType},
 	)
 	noMatches := merged.AccountIDs != nil && len(merged.AccountIDs) == 0
@@ -1360,7 +1395,7 @@ func (m *Model) startSpinner() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 	defer func() {
 		updated, ok := result.(Model)
-		if !ok || updated.reportScreen == nil || updated.width == 0 || updated.quitting {
+		if !ok || updated.reportScreen == nil && updated.reportAction == nil || updated.width == 0 || updated.quitting {
 			return
 		}
 		if updated.transitionBuffer == "" {
@@ -1372,16 +1407,35 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 		}
 		day := time.Now().UTC().Format(time.DateOnly)
 		_, interaction := msg.(tea.KeyPressMsg)
-		if screen != updated.reportedScreen || interaction && day != updated.reportedDay {
+		if updated.reportScreen != nil && (screen != updated.reportedScreen || interaction && day != updated.reportedDay) {
 			updated.reportedScreen, updated.reportedDay = screen, day
 			report := updated.reportScreen
-			command = tea.Batch(command, func() tea.Msg {
-				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				_ = report(ctx, screen)
-				return nil
-			})
+			command = tea.Batch(command, reportTelemetryCmd(func(ctx context.Context) error { return report(ctx, screen) }))
 		}
+		var detailID int64
+		if detail := updated.displayedDetail(); detail != nil && updated.transitionBuffer == "" && !updated.settings.active {
+			detailID = detail.ID
+		}
+		if detailID != 0 && (detailID != updated.visibleDetailID || updated.mode != m.mode || interaction && day != updated.messageReportedDay) {
+			updated.messageReportedDay = day
+			command = tea.Batch(command, updated.reportActionCmd("message_opened", "", ""))
+		}
+		if updated.modal == modalError && m.modal != modalError {
+			updated.submittedQuery = ""
+			kind := "other"
+			switch msg.(type) {
+			case searchResultsMsg, textSearchResultMsg, meetingSearchLoadedMsg:
+				kind = "search"
+			case dataLoadedMsg, messagesLoadedMsg, textMessagesLoadedMsg:
+				if m.mode == modeEmail && m.searchQuery != "" || m.mode == modeTexts && m.textState.filter.SearchQuery != "" || m.mode == modeMeetings && m.meetingState.searchQuery != "" {
+					kind = "search"
+				}
+			case messageDetailLoadedMsg, threadMessagesLoadedMsg, textMessageLoadedMsg, meetingDetailLoadedMsg:
+				kind = "message"
+			}
+			command = tea.Batch(command, updated.reportActionCmd("error_shown", "kind", kind))
+		}
+		updated.visibleDetailID = detailID
 		result = updated
 	}()
 	switch msg := msg.(type) {
@@ -1586,7 +1640,8 @@ func (m Model) handleTextMessagesLoaded(msg textMessagesLoadedMsg) (tea.Model, t
 	}
 	m.textState.cursor = 0
 	m.textState.scrollOffset = 0
-	return m, nil
+	cmd := m.acceptedSearchAction(msg.query, searchModeFast, len(msg.messages))
+	return m, cmd
 }
 
 // handleTextSearchResult processes text search results.
@@ -1611,7 +1666,8 @@ func (m Model) handleTextSearchResult(msg textSearchResultMsg) (tea.Model, tea.C
 	m.textState.unfilteredMessages = nil
 	m.textState.cursor = 0
 	m.textState.scrollOffset = 0
-	return m, nil
+	cmd := m.acceptedSearchAction(msg.query, searchModeFast, len(msg.messages))
+	return m, cmd
 }
 
 // handleTextStatsLoaded processes text stats load completion.
@@ -1624,6 +1680,7 @@ func (m Model) handleTextStatsLoaded(msg textStatsLoadedMsg) (tea.Model, tea.Cmd
 
 // handleWindowSize processes window resize events.
 func (m Model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
+	settingsFocusVisible := m.settingsFocusVisible()
 	m.transitionBuffer = "" // Clear frozen view on resize to re-render with new dimensions
 	m.width = msg.Width
 	m.height = msg.Height
@@ -1633,6 +1690,9 @@ func (m Model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.height < 0 {
 		m.height = 0
+	}
+	if settingsFocusVisible && !m.settingsFocusVisible() {
+		m.revealSettingsFocus()
 	}
 	m.pageSize = max(m.height-headerFooterLines, 1)
 	if m.messageDetail != nil {
@@ -1665,6 +1725,7 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	active := m.finishModePresentation(modeEmail, msg.presentationGeneration)
 	if active {
 		m.inlineSearchLoading = false
+		m.aggregateLoadFailed = msg.err != nil
 	}
 	if msg.err != nil {
 		if active {
@@ -1701,6 +1762,10 @@ func (m Model) handleDataLoaded(msg dataLoadedMsg) (tea.Model, tea.Cmd) {
 	} else if m.level == levelAggregates {
 		// Clear contextStats when no search filter at top level
 		m.contextStats = nil
+	}
+	if active {
+		cmd := m.acceptedSearchAction(msg.searchQuery, searchModeFast, len(msg.rows))
+		return m, cmd
 	}
 	return m, nil
 }
@@ -1740,6 +1805,7 @@ func (m Model) handleAccountsLoaded(msg accountsLoadedMsg) (tea.Model, tea.Cmd) 
 		}
 		return m, nil
 	}
+	m.accountsLoaded = true
 	if msg.catalogUnavailable {
 		keepKnownVirtualAccounts(msg.accounts, m.accounts)
 	}
@@ -1957,9 +2023,7 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 	}
 	if msg.err != nil {
 		if active {
-			m.err = query.HintRepairEncoding(msg.err)
-			m.modal = modalError
-			m.modalResult = m.err.Error()
+			m.showSearchError(msg.err)
 		}
 		return m, nil
 	}
@@ -1975,7 +2039,36 @@ func (m Model) handleSearchResults(msg searchResultsMsg) (tea.Model, tea.Cmd) {
 	} else {
 		m.replaceSearchResults(msg)
 	}
+	if active && !msg.append {
+		cmd := m.acceptedSearchAction(msg.query, msg.searchMode, len(msg.messages))
+		return m, cmd
+	}
 	return m, nil
+}
+
+// withSemanticSetupCommand names the command that turns on search by meaning,
+// and where to run it when the daemon is remote.
+func (m Model) withSemanticSetupCommand(err error) error {
+	if !errors.Is(err, vector.ErrNotEnabled) {
+		return err
+	}
+	if m.remoteDaemon {
+		return fmt.Errorf("%w; on the daemon host:\nmsgvault setup providers", vector.ErrNotEnabled)
+	}
+	return fmt.Errorf("%w:\nmsgvault setup providers", vector.ErrNotEnabled)
+}
+
+// showSearchError reports a failed search. An error box over the open search
+// bar would swallow the next typed key, so live results show it on the bar's
+// line instead; Enter reruns the search and shows the box.
+func (m *Model) showSearchError(err error) {
+	err = query.HintRepairEncoding(err)
+	m.searchFailed = true
+	if m.inlineSearchActive {
+		m.inlineSearchError = strings.Join(strings.Fields(err.Error()), " ")
+		return
+	}
+	m.err, m.modal, m.modalResult = err, modalError, err.Error()
 }
 
 // appendSearchResults appends paginated search results to existing results.
@@ -2532,4 +2625,53 @@ func (m Model) exportAttachments() (tea.Model, tea.Cmd) {
 	m.loading = true
 	m.exportSelection = nil
 	return m, cmd
+}
+
+// displayedDetail returns the message or meeting detail the current screen
+// renders, or nil when no reader is visible.
+func (m Model) displayedDetail() *query.MessageDetail {
+	switch {
+	case m.mode == modeEmail && m.level == levelMessageDetail,
+		m.mode == modeTexts && m.textState.level == textLevelDetail,
+		m.mode == modePeople && (m.peopleState.level == peopleLevelActivityMessage || m.peopleState.level == peopleLevelMessage):
+		return m.messageDetail
+	case m.mode == modeMeetings && m.meetingState.level == meetingLevelDetail,
+		m.mode == modePeople && m.peopleState.level == peopleLevelMeetingDetail:
+		return m.meetingState.detail
+	default:
+		return nil
+	}
+}
+
+func (m Model) reportActionCmd(event, property, value string) tea.Cmd {
+	if m.reportAction == nil {
+		return nil
+	}
+	return reportTelemetryCmd(func(ctx context.Context) error { return m.reportAction(ctx, event, property, value) })
+}
+
+func reportTelemetryCmd(report func(context.Context) error) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = report(ctx)
+		return nil
+	}
+}
+
+func (m *Model) acceptedSearchAction(query string, mode searchModeKind, count int) tea.Cmd {
+	submitted := m.submittedQuery == query
+	m.submittedQuery = ""
+	if strings.TrimSpace(query) == "" {
+		return nil
+	}
+	kind := "text"
+	if mode == searchModeSemantic {
+		kind = "hybrid"
+	}
+	var empty tea.Cmd
+	if submitted && count == 0 {
+		empty = m.reportActionCmd("search_empty", "search_type", kind)
+	}
+	return tea.Batch(m.reportActionCmd("search_run", "search_type", kind), empty)
 }

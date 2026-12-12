@@ -1,7 +1,9 @@
 package imap
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"maps"
 	"net"
 	"strconv"
@@ -14,6 +16,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestListMessages_UnmatchedFolderExclusionWarning(t *testing.T) {
+	assert := assert.New(t)
+	addr, _ := testutil.StartIMAPMemServer(t, map[string]int{"INBOX": 1, "Trash": 1})
+	var logs bytes.Buffer
+	client := newTestClient(t, addr, WithFolderFilter(nil, []string{"trash", "Future Junk"}), WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	assert.Equal([]string{"INBOX|1"}, listAllMessages(t, client))
+	assert.Contains(logs.String(), "IMAP folder exclusion matches no selectable mailbox")
+	assert.Contains(logs.String(), `mailbox="Future Junk"`)
+	assert.NotContains(logs.String(), "mailbox=trash")
+}
 
 func newTestClient(t *testing.T, addr string, opts ...Option) *Client {
 	t.Helper()
@@ -34,7 +47,7 @@ func newTestClient(t *testing.T, addr string, opts ...Option) *Client {
 // listAllMessages drains every page of ListMessages.
 func listAllMessages(t *testing.T, client *Client) []string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	var ids []string
@@ -275,20 +288,20 @@ func TestAcknowledgeMessagesFlushesFolderStateWhenFolderComplete(t *testing.T) {
 	}))
 	require.Len(listAllMessages(t, client), 3)
 
-	client.AcknowledgeMessages(context.Background(), []string{"INBOX|1"})
+	client.AcknowledgeMessages(t.Context(), []string{"INBOX|1"})
 	assert.Empty(saved, "folder state must not be saved until every listed UID in the folder is handled")
 
-	client.AcknowledgeMessages(context.Background(), []string{"INBOX|2"})
+	client.AcknowledgeMessages(t.Context(), []string{"INBOX|2"})
 	require.Len(saved, 1)
 	assert.Equal("INBOX", saved[0].mailbox)
 	assert.Equal(client.ObservedFolderStates()["INBOX"], saved[0].state)
 
-	client.AcknowledgeMessages(context.Background(), []string{"Archive|1"})
+	client.AcknowledgeMessages(t.Context(), []string{"Archive|1"})
 	require.Len(saved, 2)
 	assert.Equal("Archive", saved[1].mailbox)
 	assert.Equal(client.ObservedFolderStates()["Archive"], saved[1].state)
 
-	client.AcknowledgeMessages(context.Background(), []string{"INBOX|2"})
+	client.AcknowledgeMessages(t.Context(), []string{"INBOX|2"})
 	assert.Len(saved, 2, "duplicate acknowledgements must not save a folder twice")
 }
 
@@ -530,14 +543,25 @@ func TestWithFolderFilter_NoConfigNoCLIIncludesAll(t *testing.T) {
 }
 
 func TestClientReportsLabelSnapshotCompleteness(t *testing.T) {
+	addr, _ := testutil.StartIMAPMemServerWithSpecialUse(t,
+		map[string]int{"INBOX": 1, "Trash": 1, "Junk": 1, "Archive/Newsletters": 1},
+		map[string][]imapv2.MailboxAttr{
+			"Trash": {imapv2.MailboxAttrTrash},
+			"Junk":  {imapv2.MailboxAttrJunk},
+		})
+	host, portStr, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+	port, err := strconv.Atoi(portStr)
+	require.NoError(t, err)
+
 	after := time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC)
 	before := time.Date(2026, time.February, 3, 0, 0, 0, 0, time.UTC)
 	tests := []struct {
-		name         string
-		cfg          *Config
-		opts         []Option
-		wantComplete bool
-		wantFiltered bool
+		name           string
+		cfg            *Config
+		opts           []Option
+		wantComplete   bool
+		wantReconciles bool
 	}{
 		{
 			name:         "unfiltered",
@@ -545,33 +569,40 @@ func TestClientReportsLabelSnapshotCompleteness(t *testing.T) {
 			wantComplete: true,
 		},
 		{
-			name:         "config include",
-			cfg:          &Config{Folders: []string{"INBOX"}},
-			wantFiltered: true,
+			name: "config include",
+			cfg:  &Config{Folders: []string{"INBOX"}},
+			opts: []Option{WithSavedFolderExclusions([]string{"Trash"})},
 		},
 		{
-			name:         "runtime include",
-			cfg:          &Config{},
-			opts:         []Option{WithFolderFilter([]string{"INBOX"}, nil)},
-			wantFiltered: true,
+			name: "runtime include",
+			cfg:  &Config{},
+			opts: []Option{WithFolderFilter([]string{"INBOX"}, nil)},
 		},
 		{
-			name:         "runtime exclude",
-			cfg:          &Config{},
-			opts:         []Option{WithFolderFilter(nil, []string{"Trash"})},
-			wantFiltered: true,
+			name: "runtime exclude",
+			cfg:  &Config{},
+			opts: []Option{WithFolderFilter(nil, []string{"Trash"})},
 		},
 		{
-			name:         "after filter",
-			cfg:          &Config{},
-			opts:         []Option{WithDateFilter(after, time.Time{})},
-			wantFiltered: true,
+			name:           "Trash and Junk exclusions with reconciliation",
+			cfg:            &Config{},
+			opts:           []Option{WithSavedFolderExclusions([]string{"Trash", "Junk"})},
+			wantReconciles: true,
 		},
 		{
-			name:         "before filter",
-			cfg:          &Config{},
-			opts:         []Option{WithDateFilter(time.Time{}, before)},
-			wantFiltered: true,
+			name: "newsletters skipped",
+			cfg:  &Config{},
+			opts: []Option{WithSavedFolderExclusions([]string{"Trash", "Junk", "Archive/Newsletters"})},
+		},
+		{
+			name: "after filter",
+			cfg:  &Config{},
+			opts: []Option{WithSavedFolderExclusions([]string{"Trash", "Junk"}), WithDateFilter(after, time.Time{})},
+		},
+		{
+			name: "before filter",
+			cfg:  &Config{},
+			opts: []Option{WithSavedFolderExclusions([]string{"Trash", "Junk"}), WithDateFilter(time.Time{}, before)},
 		},
 	}
 
@@ -579,18 +610,18 @@ func TestClientReportsLabelSnapshotCompleteness(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			client := NewClient(tt.cfg, "", tt.opts...)
+			tt.cfg.Host = host
+			tt.cfg.Port = port
+			tt.cfg.Username = testutil.IMAPTestUsername
+			client := NewClient(tt.cfg, testutil.IMAPTestPassword, tt.opts...)
+			t.Cleanup(func() { _ = client.Close() })
+			listAllMessages(t, client)
+			assert.Equal(tt.wantReconciles, client.ReconcilesFilteredDeletions())
 			completeness, ok := any(client).(interface {
 				LabelsSnapshotComplete() bool
 			})
 			require.True(ok, "IMAP client must report label snapshot completeness")
 			assert.Equal(tt.wantComplete, completeness.LabelsSnapshotComplete())
-
-			filtering, ok := any(client).(interface {
-				LabelsSnapshotFiltered() bool
-			})
-			require.True(ok, "IMAP client must report explicit snapshot filters")
-			assert.Equal(tt.wantFiltered, filtering.LabelsSnapshotFiltered())
 		})
 	}
 }
@@ -601,23 +632,23 @@ func TestSourceMessageExists(t *testing.T) {
 	client := newTestClient(t, addr)
 
 	exists, err := client.SourceMessageExists(
-		context.Background(), "INBOX|1")
+		t.Context(), "INBOX|1")
 	require.NoError(err)
 	require.True(exists)
 
 	exists, err = client.SourceMessageExists(
-		context.Background(), "INBOX|99")
+		t.Context(), "INBOX|99")
 	require.NoError(err)
 	require.False(exists)
 
 	require.Equal([]string{"INBOX|1"}, listAllMessages(t, client))
 
 	exists, err = client.SourceMessageExists(
-		context.Background(), "Renamed|1")
+		t.Context(), "Renamed|1")
 	require.NoError(err)
 	require.False(exists)
 
-	_, err = client.SourceMessageExists(context.Background(), "invalid")
+	_, err = client.SourceMessageExists(t.Context(), "invalid")
 	require.Error(err)
 }
 
@@ -635,7 +666,7 @@ func TestSourceMessageExistsPreservesListedMailboxSelectionError(t *testing.T) {
 	require.Equal([]string{"INBOX"}, client.mailboxCache)
 
 	_, err := client.SourceMessageExists(
-		context.Background(), "INBOX|1")
+		t.Context(), "INBOX|1")
 	require.Error(err)
 }
 
@@ -657,7 +688,7 @@ func TestSourceMessageMatchesDefersExcludedMailbox(t *testing.T) {
 	require.Equal([]string{"INBOX|1"}, listAllMessages(t, client))
 
 	matches, conclusive, err := client.SourceMessageMatches(
-		context.Background(), "Archive|1", "excluded@example.com")
+		t.Context(), "Archive|1", "excluded@example.com")
 	require.NoError(err)
 	assert.False(matches)
 	assert.False(conclusive)
@@ -674,19 +705,19 @@ func TestSourceMessageMatchesRFC822Identity(t *testing.T) {
 	require.Equal([]string{"INBOX|1"}, listAllMessages(t, client))
 
 	matches, conclusive, err := client.SourceMessageMatches(
-		context.Background(), "INBOX|1", messageID)
+		t.Context(), "INBOX|1", messageID)
 	require.NoError(err)
 	require.True(matches)
 	require.True(conclusive)
 
 	matches, conclusive, err = client.SourceMessageMatches(
-		context.Background(), "INBOX|1", "<"+messageID+">")
+		t.Context(), "INBOX|1", "<"+messageID+">")
 	require.NoError(err)
 	require.True(matches)
 	require.True(conclusive)
 
 	matches, conclusive, err = client.SourceMessageMatches(
-		context.Background(), "INBOX|1", "<"+messageID)
+		t.Context(), "INBOX|1", "<"+messageID)
 	require.NoError(err)
 	assert.False(matches, "a legacy-only match without a known epoch is not source identity proof")
 	assert.True(conclusive)
@@ -695,13 +726,13 @@ func TestSourceMessageMatchesRFC822Identity(t *testing.T) {
 	client.priorFolderStates = map[string]FolderState{"INBOX": client.observedFolderStates["INBOX"]}
 	client.mu.Unlock()
 	matches, conclusive, err = client.SourceMessageMatches(
-		context.Background(), "INBOX|1", "<"+messageID)
+		t.Context(), "INBOX|1", "<"+messageID)
 	require.NoError(err)
 	assert.True(matches, "an unchanged epoch proves a legacy-only match")
 	assert.True(conclusive)
 
 	matches, conclusive, err = client.SourceMessageMatches(
-		context.Background(), "INBOX|1", "replacement@example.com")
+		t.Context(), "INBOX|1", "replacement@example.com")
 	require.NoError(err)
 	require.False(matches)
 	require.True(conclusive)
@@ -725,7 +756,7 @@ func TestSourceMessageMatchesRejectsUIDValidityChange(t *testing.T) {
 	second := newTestClient(t, addr, WithFolderStates(stale))
 	require.Equal([]string{"INBOX|1"}, listAllMessages(t, second))
 	matches, conclusive, err := second.SourceMessageMatches(
-		context.Background(), "INBOX|1", messageID)
+		t.Context(), "INBOX|1", messageID)
 	require.NoError(err)
 	require.False(matches)
 	require.True(conclusive)
@@ -893,6 +924,22 @@ func TestFullScanLabelMapRecordsEveryMailboxMembership(t *testing.T) {
 	}, observed)
 }
 
+func TestFullScanDeltasPreserveAdvertisedTrashRoles(t *testing.T) {
+	addr, user := testutil.StartIMAPMemServerWithSpecialUse(t,
+		map[string]int{"INBOX": 0, "A-Trash": 0, "Z-Trash": 0},
+		map[string][]imapv2.MailboxAttr{"A-Trash": {imapv2.MailboxAttrTrash, imapv2.MailboxAttrAll}, "Z-Trash": {imapv2.MailboxAttrTrash}},
+	)
+	testutil.AppendIMAPMessage(t, user, "Z-Trash")
+	client := newTestClient(t, addr)
+	require.Equal(t, []string{"Z-Trash|1"}, listAllMessages(t, client))
+	deltas := client.ObservedMailboxDeltas()
+	flags := make(map[string]bool, len(deltas))
+	for _, delta := range deltas {
+		flags[delta.Mailbox] = delta.Trash
+	}
+	assert.Equal(t, map[string]bool{"INBOX": false, "A-Trash": true, "Z-Trash": true}, flags)
+}
+
 func TestGmailAllMailFullScanPublishesDeltaForLabelOnlyMailbox(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -930,6 +977,31 @@ func TestGmailAllMailFullScanPublishesDeltaForLabelOnlyMailbox(t *testing.T) {
 			assert.NotZero(delta.State.HighestModSeq)
 		}
 	}
+}
+
+func TestGmailAllMailEnumeratesSelectedTrashRoleMailbox(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	addr, user := testutil.StartIMAPMemServerWithSpecialUse(t,
+		map[string]int{"[Gmail]/All Mail": 0, "Trash A": 0, "Trash B": 0},
+		map[string][]imapv2.MailboxAttr{
+			"[Gmail]/All Mail": {imapv2.MailboxAttrAll},
+			"Trash A":          {imapv2.MailboxAttrTrash},
+			"Trash B":          {imapv2.MailboxAttrTrash},
+		},
+	)
+	testutil.AppendIMAPMessageWithMessageID(t, user, "Trash B", "selected-trash@example.com")
+	client := newTestClient(t, addr, WithFolderFilter(nil, []string{"Trash A"}))
+
+	ids := listAllMessages(t, client)
+	require.Equal("Trash A", client.trashMailbox)
+	require.Equal([]string{"Trash B|1"}, ids)
+	results, err := client.GetMessagesRawBatchWithErrors(t.Context(), ids)
+	require.NoError(err)
+	require.Len(results, 1)
+	require.NoError(results[0].Err)
+	require.NotNil(results[0].Message)
+	assert.NotEmpty(results[0].Message.Raw)
 }
 
 func TestGmailAllMailStatusFailureSuppressesIncrementalPublication(t *testing.T) {
@@ -1188,7 +1260,7 @@ func TestListMessages_LimitedSyncDisablesFolderSkipping(t *testing.T) {
 func TestLabelMapSelectReconnectsAfterDroppedConnection(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	addr, user := testutil.StartIMAPMemServer(t, map[string]int{
 		"INBOX":   0,
 		"Archive": 0,
@@ -1200,7 +1272,7 @@ func TestLabelMapSelectReconnectsAfterDroppedConnection(t *testing.T) {
 	client.mu.Lock()
 	defer client.mu.Unlock()
 	require.NoError(client.connect(ctx))
-	require.NoError(client.selectMailbox("INBOX"))
+	require.NoError(client.selectMailbox(t.Context(), "INBOX"))
 	// Drop the connection the way a mid-run server disconnect does, leaving the
 	// client holding a dead socket it has not noticed yet.
 	require.NoError(client.conn.Close())
@@ -1226,12 +1298,12 @@ func TestSourceMessageExistsIsNotDefiniteWhenHeadersMissing(t *testing.T) {
 
 	// Select INBOX first. The in-memory server then answers a FETCH of a UID
 	// another session expunged with an empty body, rather than leaving it out.
-	exists, err := client.SourceMessageExists(context.Background(), "INBOX|1")
+	exists, err := client.SourceMessageExists(t.Context(), "INBOX|1")
 	require.NoError(err)
 	require.True(exists)
 	testutil.ExpungeIMAPMessage(t, addr, "INBOX", imapv2.UID(2))
 
-	_, err = client.SourceMessageExists(context.Background(), "INBOX|2")
+	_, err = client.SourceMessageExists(t.Context(), "INBOX|2")
 	require.Error(err, "a live message without headers is not definitive absence")
 	require.NotErrorIs(err, errIMAPFetchResultMissing)
 }

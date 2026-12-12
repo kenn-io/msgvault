@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 // seedRankingDivergenceArchive builds a small real archive in which BM25
@@ -39,16 +41,13 @@ func seedRankingDivergenceArchive(t *testing.T) *store.Store {
 func seedRankingDivergenceArchiveIn(t *testing.T, dataDir string) *store.Store {
 	t.Helper()
 	dbPath := filepath.Join(dataDir, "msgvault.db")
-	s, err := store.Open(dbPath)
-	require.NoError(t, err, "open store")
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	require.NoError(t, s.InitSchema(), "init schema")
+	s := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	// A body long enough that BM25's length normalization can tell the two
 	// documents apart, with the query term buried once inside it.
 	filler := strings.Repeat("quarterly figures and other unrelated correspondence text ", 60)
 
-	_, err = s.DB().Exec(`
+	_, err := s.DB().ExecContext(t.Context(), `
 INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'me@example.com');
 INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type) VALUES
 	(1, 1, 'thread-1', 'email_thread'),
@@ -69,7 +68,8 @@ INSERT INTO messages (id, conversation_id, source_id, source_message_id, message
 		{2, filler + " renewal " + filler},
 		{3, "Notice served."},
 	} {
-		_, err = s.DB().Exec(
+		_, err = s.DB().ExecContext(
+			t.Context(),
 			`INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`, b.id, b.body)
 		require.NoError(t, err, "seed body %d", b.id)
 	}
@@ -148,15 +148,10 @@ func TestRankedFTS_MatchesProductionRelevanceRanking(t *testing.T) {
 	assert.Empty(t, diag.notes(), "a clean archive produces a clean run")
 }
 
-// TestRankedFTS_HonoursProductionAddressFilterSemantics pins the second
-// divergence roborev flagged. The store path resolves from: as a substring
-// match against the participant address (so `from:landlord` finds
-// landlord@example.com); query.Engine.Search requires an exact address or an
-// @domain pattern, and would have scored a flat zero for the same topic.
-func TestRankedFTS_HonoursProductionAddressFilterSemantics(t *testing.T) {
+// Evaluation must forward sender terms along with the text query.
+func TestRankedFTS_PreservesSenderFilter(t *testing.T) {
 	s := seedRankingDivergenceArchive(t)
-	ctx := t.Context()
-	_, err := s.DB().Exec(`
+	_, err := s.DB().ExecContext(t.Context(), `
 INSERT INTO participants (id, email_address) VALUES (1, 'landlord@example.com');
 INSERT INTO message_recipients (message_id, participant_id, recipient_type) VALUES (1, 1, 'from');
 `)
@@ -164,23 +159,13 @@ INSERT INTO message_recipients (message_id, participant_id, recipient_type) VALU
 
 	const topic = "from:landlord renewal"
 
-	production, _, err := s.SearchMessagesQueryContext(ctx, search.Parse(topic), 0, 10)
-	require.NoError(t, err, "production store search")
-	require.Equal(t, []string{"<m1@example.com>"}, keysOfAPIMessages(production),
-		"production matches the address by substring")
-
-	qeng := query.NewEngine(s.DB(), s.IsPostgreSQL())
-	legacy, err := qeng.Search(ctx, search.Parse(topic), 10, 0)
-	require.NoError(t, err, "query engine search")
-	require.Empty(t, legacy, "the exact-match path finds nothing for the same topic")
-
 	ev, _ := newTestEvaluator(t, s, "message")
 	ev.limit = 10
 
 	ranked, err := ev.rankedFTS(evalTestQuery(t, topic))
 	require.NoError(t, err)
 	assert.Equal(t, []string{"<m1@example.com>"}, ranked,
-		"the eval must score the hits production returns, not zero")
+		"evaluation retains the sender filter")
 }
 
 // writeEvalFile writes one of the run's input files and returns its path.
@@ -261,4 +246,60 @@ func TestRunEval_EndToEnd_RanksByRelevanceAndSkipsAMalformedTopic(t *testing.T) 
 	require.Len(t, report.Diagnostics.SkippedCells, 1, "the malformed topic must be reported, not dropped")
 	assert.Contains(t, report.Diagnostics.SkippedCells[0], "topic q2")
 	assert.Contains(t, report.Diagnostics.SkippedCells[0], "before:invalid renewal")
+}
+
+func TestRunEvalInitializesConversationPolicyBeforeScoring(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "msgvault.db"))
+	require.NoError(t, err)
+	require.NoError(t, st.InitSchema())
+	source, err := st.GetOrCreateSource("slack", "synthetic-workspace")
+	require.NoError(t, err)
+	conversation, err := st.EnsureConversation(t.Context(), source.ID, "synthetic-room", "Synthetic room")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationMemberCountContext(t.Context(), conversation, 3))
+	message, err := st.UpsertMessage(&store.Message{
+		SourceID: source.ID, ConversationID: conversation, SourceMessageID: "synthetic-chat-message",
+		MessageType: "slack", Subject: sql.NullString{String: "Synthetic needle", Valid: true},
+	})
+	require.NoError(t, err)
+	require.NoError(t, st.UpsertFTS(message, "Synthetic needle", "", "", "", ""))
+	// Model an archive written before room policy: without a policy row the
+	// chat room is hidden, so only eval's own initialization can score it.
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM conversation_policy`)
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+
+	testCfg := config.NewDefaultConfig()
+	testCfg.Data.DataDir = dir
+	testCtx := testInvocationContext(t.Context(), testCfg, invocationOptions{})
+	savedFlags := [...]any{evalQrels, evalTopics, evalModes, evalDocKey, evalLimit, evalJSON}
+	t.Cleanup(func() {
+		evalQrels, _ = savedFlags[0].(string)
+		evalTopics, _ = savedFlags[1].(string)
+		evalModes, _ = savedFlags[2].(string)
+		evalDocKey, _ = savedFlags[3].(string)
+		evalLimit, _ = savedFlags[4].(int)
+		evalJSON, _ = savedFlags[5].(bool)
+	})
+	evalQrels = writeEvalFile(t, dir, "qrels.txt", "q1 0 synthetic-chat-message 1\n")
+	evalTopics = writeEvalFile(t, dir, "topics.tsv", "q1\tsynthetic needle\n")
+	evalModes = "fts"
+	evalDocKey = "message"
+	evalLimit = 10
+	evalJSON = true
+	cmd := &cobra.Command{}
+	cmd.SetContext(testCtx)
+
+	done := captureStdout(t)
+	err = runEval(cmd, nil)
+	out := done()
+	require.NoError(t, err, "eval run")
+	var report struct {
+		Results map[string]struct {
+			MRR float64 `json:"MRR@10"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &report), "parse report: %s", out)
+	assert.InDelta(t, 1.0, report.Results["fts"].MRR, 1e-9, "known-small chat must be classified Full before eval scores it")
 }

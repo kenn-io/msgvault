@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -20,16 +21,6 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-// TestStoreAPIAdapterImplementsCtxMessageStore is a compile-time guard that the
-// production adapter wired into api.Server satisfies the optional context-aware
-// read interface. If it drifts, api.Server silently falls back to the
-// background-context read path.
-func TestStoreAPIAdapterImplementsCtxMessageStore(t *testing.T) {
-	var adapter api.MessageStore = &storeAPIAdapter{}
-	_, ok := adapter.(api.CtxMessageStore)
-	require.True(t, ok, "storeAPIAdapter must implement api.CtxMessageStore")
-}
-
 func TestStoreAPIAdapterServesAttributeDefinitions(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	srv := api.NewServerWithOptions(api.ServerOptions{
@@ -38,30 +29,11 @@ func TestStoreAPIAdapterServesAttributeDefinitions(t *testing.T) {
 		Logger: slog.New(slog.DiscardHandler),
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/attribute-definitions", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/attribute-definitions", nil)
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, req)
 
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-}
-
-func TestStoreAPIAdapterServesDocumentVectorStatus(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	c := config.NewDefaultConfig()
-	c.Vector.Enabled = true
-	c.Attachments.Documents.Index.Embeddings.Enabled = true
-	srv := api.NewServerWithOptions(api.ServerOptions{
-		Config: c,
-		Store:  &storeAPIAdapter{store: st},
-		Logger: slog.New(slog.DiscardHandler),
-	})
-
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/documents/vectors/status", nil)
-	response := httptest.NewRecorder()
-	srv.Router().ServeHTTP(response, request)
-
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.JSONEq(t, `{"enabled":true,"configured":false}`, response.Body.String())
 }
 
 var _ api.CtxMessageStore = (*storeAPIAdapter)(nil)
@@ -73,7 +45,7 @@ func TestStoreAPIAdapterPassesThroughMessageIdentityOperations(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("imap", "primary@example.test")
 	require.NoError(err)
-	conversationID, err := st.EnsureConversation(source.ID, "thread-identity", "Identity")
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "thread-identity", "Identity")
 	require.NoError(err)
 	messageID, err := st.UpsertMessage(&store.Message{
 		ConversationID:  conversationID,
@@ -189,8 +161,9 @@ func TestMarkedCLIScopedStatsCancellationReachesProductionAdapter(t *testing.T) 
 		Logger: slog.New(slog.DiscardHandler),
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequest(
+	ctx, cancel := context.WithCancel(t.Context())
+	req := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodGet,
 		"/api/v1/cli/stats?account=alice@example.com",
 		nil,
@@ -252,8 +225,9 @@ func TestMarkedCLISearchCancellationReturnsFromProductionQuickFTSProbe(t *testin
 		Logger: slog.New(slog.DiscardHandler),
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequest(
+	ctx, cancel := context.WithCancel(t.Context())
+	req := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodGet,
 		"/api/v1/cli/search?q=hello",
 		nil,
@@ -388,37 +362,41 @@ func TestMarkedCLIRequestCancellationStopsProductionStoreWork(t *testing.T) {
 				Logger: slog.New(slog.DiscardHandler),
 			})
 
-			ctx, cancel := context.WithCancel(context.Background())
-			var body *strings.Reader
-			if tt.body == "" {
-				body = strings.NewReader("")
-			} else {
-				body = strings.NewReader(tt.body)
-			}
-			req := httptest.NewRequest(tt.method, tt.path, body).WithContext(ctx)
-			req.Header.Set("X-Api-Key", "secret-key")
-			req.Header.Set(apiprotocol.ClientClassHeader, apiprotocol.ClientClassCLI)
-			if tt.body != "" {
-				req.Header.Set("Content-Type", "application/json")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				defer func() { _ = conn.Close() }()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var body *strings.Reader
+				if tt.body == "" {
+					body = strings.NewReader("")
+				} else {
+					body = strings.NewReader(tt.body)
+				}
+				req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, body).WithContext(ctx)
+				req.Header.Set("X-Api-Key", "secret-key")
+				req.Header.Set(apiprotocol.ClientClassHeader, apiprotocol.ClientClassCLI)
+				if tt.body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
 
-			waitCount := st.DB().Stats().WaitCount
-			requestDone := make(chan struct{})
-			go func() {
-				srv.Router().ServeHTTP(httptest.NewRecorder(), req)
-				close(requestDone)
-			}()
+				waitCount := st.DB().Stats().WaitCount
+				requestDone := make(chan struct{})
+				go func() {
+					srv.Router().ServeHTTP(httptest.NewRecorder(), req)
+					close(requestDone)
+				}()
 
-			require.Eventually(t, func() bool {
-				return st.DB().Stats().WaitCount > waitCount
-			}, 2*time.Second, 10*time.Millisecond, "handler reaches production database work")
-			cancel()
+				synctest.Wait()
+				require.Greater(t, st.DB().Stats().WaitCount, waitCount, "handler reaches production database work")
+				cancel()
+				synctest.Wait()
 
-			select {
-			case <-requestDone:
-			case <-time.After(2 * time.Second):
-				require.FailNow(t, "production store work continued after marked request cancellation")
-			}
+				select {
+				case <-requestDone:
+				default:
+					require.FailNow(t, "production store work continued after marked request cancellation")
+				}
+			})
 		})
 	}
 }
@@ -432,12 +410,12 @@ func TestStoreAPIAdapterContextReadsHonorCancellation(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "test@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	_, err = st.EnsureConversation(source.ID, "thread-1", "Thread")
+	_, err = st.EnsureConversation(t.Context(), source.ID, "thread-1", "Thread")
 	require.NoError(err, "EnsureConversation")
 
 	adapter := &storeAPIAdapter{store: st}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	_, err = adapter.GetStatsContext(ctx)
@@ -474,24 +452,13 @@ func TestStoreAPIAdapterMeetingImport(t *testing.T) {
 		meetingImporter: meetingimport.NewImporter(st, meetingimport.Hooks{}),
 	}
 
-	result, err := adapter.ImportMeeting(context.Background(), req)
+	result, err := adapter.ImportMeeting(t.Context(), req)
 	require.NoError(err)
 	require.Equal(meetingimport.StatusCreated, result.Status)
 	require.NotZero(result.MessageID)
 }
 
 var _ api.ConversationWindowStore = (*storeAPIAdapter)(nil)
-
-// TestStoreAPIAdapterImplementsConversationWindowStore is a compile-time
-// guard that the production adapter wired into api.Server satisfies the
-// context-aware conversation reader. Without it, GET /conversations/{id}
-// falls back to an unexported interface the adapter can never satisfy and
-// returns 503 conversation_unavailable in daemon mode.
-func TestStoreAPIAdapterImplementsConversationWindowStore(t *testing.T) {
-	var adapter api.MessageStore = &storeAPIAdapter{}
-	_, ok := adapter.(api.ConversationWindowStore)
-	require.True(t, ok, "storeAPIAdapter must implement api.ConversationWindowStore")
-}
 
 // TestStoreAPIAdapterConversationWindowContext verifies the adapter's
 // conversation-window pass-throughs return a real window from the
@@ -501,7 +468,7 @@ func TestStoreAPIAdapterConversationWindowContext(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "test@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	conversationID, err := st.EnsureConversation(source.ID, "thread-1", "Thread")
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "thread-1", "Thread")
 	require.NoError(err, "EnsureConversation")
 
 	sentAt := time.Date(2015, 1, 7, 12, 0, 0, 0, time.UTC)
@@ -515,7 +482,7 @@ func TestStoreAPIAdapterConversationWindowContext(t *testing.T) {
 	require.NoError(err, "UpsertMessage")
 
 	adapter := &storeAPIAdapter{store: st}
-	ctx := context.Background()
+	ctx := t.Context()
 
 	exists, err := adapter.ConversationExistsContext(ctx, conversationID)
 	require.NoError(err, "ConversationExistsContext")

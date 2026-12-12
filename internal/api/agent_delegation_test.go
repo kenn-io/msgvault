@@ -26,7 +26,42 @@ import (
 )
 
 // allowedDelegatedOps is the exact set. Keep in sync with delegatedOperationAllowed.
-var allowedDelegatedOps = []string{"runCLI", "getHealth", "controlCalendar", "getAgentTokenSelf"}
+var allowedDelegatedOps = []string{"runCLI", "getHealth", "controlCalendar", "getAgentTokenSelf", "archiveMessage"}
+
+// These expectations stay independent of the production policy.
+type delegatedReadFixture struct {
+	path, want string
+	permission agentgrant.Permission
+}
+
+func delegatedReads(identifier string, id, note, attachmentID int64, hash string) map[string]delegatedReadFixture {
+	return map[string]delegatedReadFixture{
+		"searchCLI":               {"/api/v1/cli/search?q=glacier", identifier, agentgrant.PermissionSearchRead},
+		"searchMessages":          {"/api/v1/search?q=glacier", identifier, agentgrant.PermissionSearchRead},
+		"fastSearch":              {"/api/v1/search/fast?q=glacier", identifier, agentgrant.PermissionSearchRead},
+		"deepSearch":              {"/api/v1/search/deep?q=glacier", identifier, agentgrant.PermissionSearchRead},
+		"getAggregates":           {"/api/v1/aggregates?view_type=senders", identifier, agentgrant.PermissionSearchRead},
+		"getSubAggregates":        {"/api/v1/aggregates/sub?view_type=senders", identifier, agentgrant.PermissionSearchRead},
+		"filterMessages":          {"/api/v1/messages/filter", identifier, agentgrant.PermissionSearchRead},
+		"listMessages":            {"/api/v1/messages", identifier, agentgrant.PermissionSearchRead},
+		"searchMessagesByDomains": {"/api/v1/search/domains?domains=example.test", identifier, agentgrant.PermissionSearchRead},
+		"listChangedMessages":     {"/api/v1/messages/changes", "glacier", agentgrant.PermissionSearchRead},
+		"getStats":                {"/api/v1/stats", `"total_messages":2`, agentgrant.PermissionStatsRead},
+		"getCLIStats":             {"/api/v1/cli/stats", `"total_messages":2`, agentgrant.PermissionStatsRead},
+		"getTotalStats":           {"/api/v1/stats/total", `"message_count":1`, agentgrant.PermissionStatsRead},
+		"getCLIMessageThread":     {fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id), identifier, agentgrant.PermissionMessageRead},
+		"getMessage":              {fmt.Sprintf("/api/v1/messages/%d", id), identifier, agentgrant.PermissionMessageRead},
+		"getCLIMessage":           {fmt.Sprintf("/api/v1/cli/message?id=%d", id), identifier, agentgrant.PermissionMessageRead},
+		"getMeetingRecord":        {fmt.Sprintf("/api/v1/meetings/record?ref=msg:%d", note), fmt.Sprintf(`"message_ids":[%d]`, note), agentgrant.PermissionMessageRead},
+		"suggestMeetingLinks":     {fmt.Sprintf("/api/v1/meetings/suggestions?ref=msg:%d", note), `"suggestions":[]`, agentgrant.PermissionMessageRead},
+		"getAttachment":           {fmt.Sprintf("/api/v1/attachments/%d", attachmentID), "permitted.bin", agentgrant.PermissionAttachmentRead},
+		"getAttachmentContent":    {"/api/v1/attachments/" + hash + "/content", "permitted bytes", agentgrant.PermissionAttachmentRead},
+		"getCLIAttachment":        {"/api/v1/cli/attachment?content_hash=" + hash, "permitted bytes", agentgrant.PermissionAttachmentRead},
+		"listCLIAccounts":         {"/api/v1/cli/accounts", identifier, agentgrant.PermissionSearchRead},
+		"listCLICollections":      {"/api/v1/cli/collections", `"name":"Selected"`, agentgrant.PermissionSearchRead},
+		"listCalendarEvents":      {"/api/v1/calendar/events?from=2027-03-01T00:00:00Z&to=2027-04-01T00:00:00Z", `"occurrences":[]`, agentgrant.PermissionCalendarEventRead},
+	}
+}
 
 // stubSourceResolverStore wraps mockStore and adds GetSourceByIDContext.
 type stubSourceStore struct {
@@ -69,7 +104,7 @@ func TestDelegatedFailsPrivilegedPredicate(t *testing.T) {
 	require.NoError(t, err)
 
 	makeRequest := func(method, path string) *http.Request {
-		req := httptest.NewRequest(method, path, nil)
+		req := httptest.NewRequestWithContext(t.Context(), method, path, nil)
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		return req
 	}
@@ -126,7 +161,7 @@ func TestOwnerPathsUnchangedWithoutAgentHeader(t *testing.T) {
 	srv, _ := newTestServerWithAgentGrants(t)
 
 	t.Run("owner API key without agent header gets normal response", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/stats", nil)
 		req.Header.Set("X-Api-Key", "owner-key")
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
@@ -134,7 +169,7 @@ func TestOwnerPathsUnchangedWithoutAgentHeader(t *testing.T) {
 	})
 
 	t.Run("no auth without agent header returns 401 as before", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/stats", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/stats", nil)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		assert.Equal(t, http.StatusUnauthorized, w.Code)
@@ -156,7 +191,7 @@ func TestAgentTokenNeverFallsBack(t *testing.T) {
 	// getHealth is in allowedDelegatedOps, so a VALID token returns 200.
 	// Any bad shape must return 401 instead.
 	makeHealthReq := func(setup func(*http.Request)) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
 		setup(req)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
@@ -246,12 +281,15 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
-	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
+	// Disable authenticated rate limiting: this test exercises every registered
+	// OpenAPI operation in a tight loop using one grant (>200 requests).
+	noAuthRateLimit := 0.0
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true, AuthRateLimitRPS: &noAuthRateLimit}}
 	var src *store.Source
 	var id int64
 	for _, account := range []string{"allowed@example.test", "outside@example.test"} {
 		subject := "glacier " + account
-		source, messageID, err := testutil.CreateIndexedSourceMessage(st, account, "message", subject, subject)
+		source, messageID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, account, "message", subject, subject)
 		requirements.NoError(err)
 		participant, err := st.EnsureParticipant(account, "", "example.test")
 		requirements.NoError(err)
@@ -260,50 +298,31 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 			src, id = source, messageID
 		}
 	}
-	_, err := st.CreateCollection("Selected", "", []int64{src.ID})
+	note, err := st.PersistMessage(&store.MessagePersistData{Message: &store.Message{SourceID: src.ID, SourceMessageID: "meeting-note", MessageType: "meeting_transcript"}, Conversation: &store.ConversationPersistData{SourceConversationID: "meeting-note", ConversationType: "meeting"}, RawMIME: []byte(`{"summary_text":"Meeting"}`), RawFormat: "granola_json"})
+	requirements.NoError(err)
+	_, err = st.CreateCollection("Selected", "", []int64{src.ID})
 	requirements.NoError(err)
 	hash := strings.Repeat("a", 64)
 	path, err := msgexport.StoragePath(cfg.AttachmentsDir(), hash)
 	requirements.NoError(err)
 	requirements.NoError(os.MkdirAll(filepath.Dir(path), 0700))
 	requirements.NoError(os.WriteFile(path, []byte("permitted bytes"), 0600))
-	requirements.NoError(st.UpsertAttachment(id, "permitted.bin", "application/octet-stream", filepath.ToSlash(path), hash, 15))
+	requirements.NoError(st.UpsertAttachment(t.Context(), id, "permitted.bin", "application/octet-stream", filepath.ToSlash(path), hash, 15))
 	var attachmentID int64
-	requirements.NoError(st.DB().QueryRow(st.Rebind("SELECT id FROM attachments WHERE message_id=?"), id).Scan(&attachmentID))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT id FROM attachments WHERE message_id=?"), id).Scan(&attachmentID))
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
-	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.Background())) })
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	t.Cleanup(srv.agentGrants.Close)
-	_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead, agentgrant.PermissionAttachmentRead, agentgrant.PermissionStatsRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
+	_, secret, _, err := srv.agentGrants.Issue("reader", []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionSearchRead, agentgrant.PermissionMessageRead, agentgrant.PermissionAttachmentRead, agentgrant.PermissionStatsRead, agentgrant.PermissionCalendarEventRead}, []agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
 	requirements.NoError(err)
-	// These expectations stay independent of the production permission map.
-	reads := map[string]struct{ path, want string }{
-		"searchCLI":               {"/api/v1/cli/search?q=glacier", src.Identifier},
-		"searchMessages":          {"/api/v1/search?q=glacier", src.Identifier},
-		"fastSearch":              {"/api/v1/search/fast?q=glacier", src.Identifier},
-		"deepSearch":              {"/api/v1/search/deep?q=glacier", src.Identifier},
-		"getAggregates":           {"/api/v1/aggregates?view_type=senders", src.Identifier},
-		"getSubAggregates":        {"/api/v1/aggregates/sub?view_type=senders", src.Identifier},
-		"filterMessages":          {"/api/v1/messages/filter", src.Identifier},
-		"listMessages":            {"/api/v1/messages", src.Identifier},
-		"searchMessagesByDomains": {"/api/v1/search/domains?domains=example.test", src.Identifier},
-		"getStats":                {"/api/v1/stats", `"total_messages":1`},
-		"getCLIStats":             {"/api/v1/cli/stats", `"total_messages":1`},
-		"getTotalStats":           {"/api/v1/stats/total", `"message_count":1`},
-		"getCLIMessageThread":     {fmt.Sprintf("/api/v1/cli/message/thread?id=%d", id), src.Identifier},
-		"getMessage":              {fmt.Sprintf("/api/v1/messages/%d", id), src.Identifier},
-		"getCLIMessage":           {fmt.Sprintf("/api/v1/cli/message?id=%d", id), src.Identifier},
-		"getAttachment":           {fmt.Sprintf("/api/v1/attachments/%d", attachmentID), "permitted.bin"},
-		"getAttachmentContent":    {"/api/v1/attachments/" + hash + "/content", "permitted bytes"},
-		"getCLIAttachment":        {"/api/v1/cli/attachment?content_hash=" + hash, "permitted bytes"},
-		"listCLIAccounts":         {"/api/v1/cli/accounts", src.Identifier},
-		"listCLICollections":      {"/api/v1/cli/collections", `"name":"Selected"`},
-	}
+	reads := delegatedReads(src.Identifier, id, note, attachmentID, hash)
 	allowed := make(map[string]bool, len(allowedDelegatedOps))
 	for _, op := range allowedDelegatedOps {
 		allowed[op] = true
 	}
 	specRec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(specRec, httptest.NewRequest(http.MethodGet, "/openapi.json", nil))
+	srv.Router().ServeHTTP(specRec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/openapi.json", nil))
 	requirements.Equal(http.StatusOK, specRec.Code)
 	var spec struct {
 		Paths map[string]map[string]struct {
@@ -314,7 +333,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	requirements.NotEmpty(spec.Paths)
 	pathParamRE := regexp.MustCompile(`\{[^}]+\}`)
 	seen := make(map[string]bool)
-	denied, requests, testedReads := 0, 0, 0
+	denied, testedReads := 0, 0
 	for rawPath, methods := range spec.Paths {
 		if !strings.HasPrefix(rawPath, "/api/v1/") {
 			continue
@@ -330,10 +349,9 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 				testPath = read.path
 				assertions.Equal("get", method)
 			}
-			req := httptest.NewRequest(strings.ToUpper(method), testPath, nil)
+			req := httptest.NewRequestWithContext(t.Context(), strings.ToUpper(method), testPath, nil)
 			req.Header.Set(apiprotocol.AgentTokenHeader, secret)
-			req.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:1234", requests/65536, (requests/256)%256, requests%256)
-			requests++
+			req.RemoteAddr = "10.0.0.1:1234"
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			if isRead {
@@ -358,7 +376,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	for op := range allowed {
 		assertions.True(seen[op], "missing preexisting delegated operation: "+op)
 	}
-	assertions.Len(reads, 20)
+	assertions.Len(reads, 24)
 	assertions.Equal(len(reads), testedReads)
 	assertions.Greater(denied, 10)
 }
@@ -384,7 +402,7 @@ func TestDelegationNotReachableOverHTTP(t *testing.T) {
 
 	for _, route := range denied {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
-			req := httptest.NewRequest(route.method, route.path, nil)
+			req := httptest.NewRequestWithContext(t.Context(), route.method, route.path, nil)
 			req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
@@ -415,14 +433,14 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 	require.NoError(t, err)
 
 	t.Run("delegated request is gate eligible, owner predicate returns false", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/run", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", nil)
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		assert.True(t, srv.requestGateEligible(req), "delegated request must be gate eligible")
 		assert.False(t, srv.apiRequestAuthorized(req), "delegated request must not satisfy the owner predicate")
 	})
 
 	t.Run("unauthenticated request is not gate eligible", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/run", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", nil)
 		assert.False(t, srv.requestGateEligible(req), "unauthenticated request must not be gate eligible")
 	})
 
@@ -438,7 +456,7 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 			})
 			defer func() {
 				synctest.Wait()
-				require.NoError(t, srv.Shutdown(context.Background()), "shutdown")
+				require.NoError(t, srv.Shutdown(t.Context()), "shutdown")
 			}()
 
 			reg := agentgrant.NewRegistry()
@@ -458,7 +476,7 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 			defer releaseHold()
 
 			body := `{"args":["draft-reply","--from","alice@example.com"]}`
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 			w := httptest.NewRecorder()
@@ -484,7 +502,7 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 		defer done()
 
 		body := `{"args":["draft-reply","--from","alice@example.com"]}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -514,7 +532,7 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 		require.True(ok, "must acquire the gate to hold it for this subtest")
 		defer done()
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/accounts", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", nil)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		w := httptest.NewRecorder()
@@ -541,12 +559,12 @@ func TestDelegatedDraftAcquiresOperationGate(t *testing.T) { //nolint:parallelte
 	t.Run("delegated non-draft-reply does not register as gate waiter", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
-		holderDone, ok := gate.BeginRequestWorkContext(context.Background(), "owner-msgvault-sync")
+		holderDone, ok := gate.BeginRequestWorkContext(t.Context(), "owner-msgvault-sync")
 		require.True(ok)
 		defer holderDone()
 
 		body := `{"args":["sync","alice@example.com"]}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		w := httptest.NewRecorder()
@@ -599,7 +617,7 @@ func TestDelegatedGateBusyRedactsHolderLabel(t *testing.T) { //nolint:parallelte
 	require.NoError(err)
 
 	// Acquire gate with an identifiable holder label.
-	holderDone, ok := gate.BeginRequestWorkContext(context.Background(), "owner-msgvault-sync")
+	holderDone, ok := gate.BeginRequestWorkContext(t.Context(), "owner-msgvault-sync")
 	require.True(ok)
 	defer holderDone()
 
@@ -609,7 +627,7 @@ func TestDelegatedGateBusyRedactsHolderLabel(t *testing.T) { //nolint:parallelte
 	t.Cleanup(func() { operationGateWaitLimit = orig })
 
 	body := `{"args":["draft-reply","--from","alice@example.com"]}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 	w := httptest.NewRecorder()
@@ -637,7 +655,7 @@ func TestDelegationDefaultOff(t *testing.T) {
 	})
 	require.Nil(t, srv.agentGrants, "agentGrants must be nil when AgentAccess is unset in config")
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
 	req.Header.Set(apiprotocol.AgentTokenHeader, "mva1_some_token_value_for_test")
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)

@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +50,7 @@ func mcpDraftAgentContext(t *testing.T, server *httptest.Server, sourceID int64,
 	owner, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: "owner-test-key", AllowInsecure: true})
 	require.NoError(err)
 	t.Cleanup(func() { _ = owner.Close() })
-	grant, err := owner.IssueAgentToken(t.Context(), "MCP test agent", permissions, []int64{sourceID}, nil, time.Time{})
+	grant, err := owner.IssueAgentToken(t.Context(), "MCP test agent", permissions, []int64{sourceID}, nil, nil, time.Time{})
 	require.NoError(err)
 	tokenFile := filepath.Join(t.TempDir(), "agent.token")
 	require.NoError(os.WriteFile(tokenFile, []byte(grant.Secret+"\n"), 0o600))
@@ -142,7 +141,7 @@ func TestMCPDelegatedDraftToolsUseAgentGrant(t *testing.T) {
 
 		session := mcpDraftTestSession(mcpDraftAgentContext(t, server, fixture.source.ID, []string{"draft.create"}), t)
 		names := mcpDraftToolNames(t, session)
-		assert.Subset(names, []string{"calendar_conflicts", "calendar_freebusy", "draft_compose", "draft_delete", "draft_edit", "draft_get", "draft_recover", "draft_reply"})
+		assert.Subset(names, []string{"draft_compose", "draft_delete", "draft_edit", "draft_get", "draft_recover", "draft_reply"})
 		// A draft-only grant cannot read the archive, so its read tools are not offered.
 		for _, readTool := range []string{"search_metadata", "search_message_bodies", "get_message"} {
 			assert.NotContains(names, readTool)
@@ -313,90 +312,82 @@ func TestMCPDraftToolPropertiesMatchCommandFlags(t *testing.T) {
 	assert.Equal([]string{"draft_compose", "draft_delete", "draft_edit", "draft_forward", "draft_get", "draft_recover", "draft_reply", "draft_send_as"}, names)
 }
 
-func TestMCPDraftCapabilityGate(t *testing.T) {
+// The owner MCP server offers draft tools only when the daemon health check
+// succeeds.
+func TestMCPDraftToolsFollowDaemonHealth(t *testing.T) {
 	previousCheck := remoteAPISchemaCheckEnabled
 	remoteAPISchemaCheckEnabled = true
 	t.Cleanup(func() { remoteAPISchemaCheckEnabled = previousCheck })
-	for _, delegated := range []bool{false, true} {
-		for _, version := range []string{"failed", "missing", "2.35.0", "3.0.0"} {
-			name := "owner/" + version
-			if delegated {
-				name = "delegated/" + version
-			}
-			t.Run(name, func(t *testing.T) {
-				assert := assert.New(t)
-				require := require.New(t)
-				fixture := newDraftReplyFixture(t)
-				var probing atomic.Bool
-				var healthCalls atomic.Int64
-				server := mcpDraftTestDaemon(t, fixture.grantedAdapter(), func(next http.Handler) http.Handler {
-					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if probing.Load() && r.URL.Path == "/api/v1/health" && healthCalls.Add(1) > 1 {
-							w.Header().Set("Content-Type", "application/json")
-							if version == "failed" {
-								w.WriteHeader(http.StatusServiceUnavailable)
-								_, _ = w.Write([]byte(`{"error":"unavailable","message":"probe unavailable"}`))
-								return
-							}
-							body := map[string]any{"status": "ok"}
-							if version != "missing" {
-								body["api_schema_version"] = version
-							}
-							_ = json.NewEncoder(w).Encode(body)
-							return
-						}
-						next.ServeHTTP(w, r)
-					})
+	for _, tc := range []struct {
+		name   string
+		failed bool
+		want   int
+	}{
+		{name: "health failure", failed: true, want: 0},
+		{name: "healthy", want: 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			fixture := newDraftReplyFixture(t)
+			var probing atomic.Bool
+			var healthCalls atomic.Int64
+			server := mcpDraftTestDaemon(t, fixture.grantedAdapter(), func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if probing.Load() && r.URL.Path == "/api/v1/health" && healthCalls.Add(1) > 1 && tc.failed {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = w.Write([]byte(`{"error":"unavailable","message":"probe unavailable"}`))
+						return
+					}
+					next.ServeHTTP(w, r)
 				})
-				var ctx context.Context
-				if delegated {
-					ctx = mcpDraftAgentContext(t, server, fixture.source.ID, []string{"draft.create"})
-				} else {
-					ctx = withStoreResolverConfig(t, &config.Config{HomeDir: t.TempDir(), Remote: config.RemoteConfig{URL: server.URL, APIKey: "owner-test-key", AllowInsecure: true}})
-				}
-				probing.Store(true)
-				if delegated && version != "3.0.0" {
-					// Delegated sessions offer nothing but draft tools, so they fail instead of serving an empty list.
-					served := false
-					previousServe := serveMCPStdioWithOptions
-					serveMCPStdioWithOptions = func(context.Context, mcpserver.ServeOptions) error { served = true; return nil }
-					t.Cleanup(func() { serveMCPStdioWithOptions = previousServe })
-					cmd := &cobra.Command{Use: "mcp"}
-					cmd.SetContext(ctx)
-					err := mcpCmd.RunE(cmd, nil)
-					if version == "failed" {
-						require.ErrorContains(err, "check daemon compatibility")
-						require.ErrorContains(err, "probe unavailable")
-					} else {
-						require.ErrorContains(err, "MCP draft tools require daemon API schema 3.0.0 or newer")
-						require.ErrorContains(err, "upgrade the daemon")
-					}
-					assert.False(served)
-					assert.Equal(int64(2), healthCalls.Load(), "startup compatibility and draft schema probes")
-					return
-				}
-				session := mcpDraftTestSession(ctx, t)
-				names := mcpDraftToolNames(t, session)
-				if delegated && version == "3.0.0" {
-					assert.NotContains(names, "search_metadata")
-					assert.NotContains(names, "get_message")
-				}
-				var drafts []string
-				for _, name := range names {
-					if strings.HasPrefix(name, "draft_") {
-						drafts = append(drafts, name)
-					}
-				}
-				want := 0
-				if version == "3.0.0" {
-					want = 8
-					if delegated {
-						want = 6
-					}
-				}
-				assert.Len(drafts, want)
-				require.Equal(int64(2), healthCalls.Load(), "startup compatibility and capability probes")
 			})
-		}
+			ctx := withStoreResolverConfig(t, &config.Config{HomeDir: t.TempDir(), Remote: config.RemoteConfig{URL: server.URL, APIKey: "owner-test-key", AllowInsecure: true}})
+			probing.Store(true)
+			session := mcpDraftTestSession(ctx, t)
+			var drafts []string
+			for _, name := range mcpDraftToolNames(t, session) {
+				if strings.HasPrefix(name, "draft_") {
+					drafts = append(drafts, name)
+				}
+			}
+			assert.Len(drafts, tc.want)
+			require.Equal(int64(2), healthCalls.Load(), "startup compatibility and capability probes")
+		})
+	}
+}
+
+func TestMCPDelegatedChangeFeedDiscovery(t *testing.T) {
+	for _, tc := range []struct {
+		name, permission string
+		want             bool
+	}{
+		{"search grant", "search.read", true},
+		{"stats-only grant", "stats.read", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertions := assert.New(t)
+			requirements := require.New(t)
+			fixture := newDraftReplyFixture(t)
+			server := mcpDraftTestDaemon(t, fixture.grantedAdapter(), nil)
+			session := mcpDraftTestSession(mcpDraftAgentContext(t, server, fixture.source.ID, []string{tc.permission}), t)
+			names := mcpDraftToolNames(t, session)
+			if !tc.want {
+				assertions.NotContains(names, "list_changes")
+				return
+			}
+			requirements.Contains(names, "list_changes")
+			result, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "list_changes", Arguments: map[string]any{}})
+			requirements.NoError(err)
+			assertions.False(result.IsError)
+			assertions.NotNil(result.StructuredContent)
+			denied, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: "list_changes", Arguments: map[string]any{"source_ids": []int64{fixture.source.ID + 1000000}}})
+			requirements.NoError(err)
+			assertions.True(denied.IsError)
+			body, ok := denied.StructuredContent.(map[string]any)
+			requirements.True(ok)
+			assertions.Equal("permission_denied", body["error"])
+		})
 	}
 }

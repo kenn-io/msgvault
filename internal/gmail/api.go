@@ -4,8 +4,6 @@ package gmail
 import (
 	"context"
 	"errors"
-
-	"go.kenn.io/msgvault/internal/store"
 )
 
 // AccountReader provides read access to account-level Gmail data.
@@ -39,6 +37,12 @@ type MessageReader interface {
 // source-presence reconciliation only after every page has been consumed.
 type CompleteMessageSnapshotReader interface {
 	ListCompleteMessageSnapshot(ctx context.Context, pageToken string) (*MessageListResponse, error)
+}
+
+// SpamTrashExcludingLister lists messages matching a query outside Spam and
+// Trash.
+type SpamTrashExcludingLister interface {
+	ListMessagesExcludingSpamTrash(ctx context.Context, query, pageToken string) (*MessageListResponse, error)
 }
 
 // ErrBatchUnsupported tells the executor to delete messages individually.
@@ -145,18 +149,6 @@ type Label struct {
 	MessagesUnread        int64
 	MessageListVisibility string
 	LabelListVisibility   string
-}
-
-// SystemRoleForLabelID returns roles Gmail identifies canonically, never by
-// the localized label name returned to users.
-func SystemRoleForLabelID(sourceLabelID string) string {
-	switch sourceLabelID {
-	case "SENT":
-		return store.LabelSystemRoleSent
-	case "DRAFT":
-		return store.LabelSystemRoleDrafts
-	}
-	return ""
 }
 
 // MessageListResponse contains a page of message IDs.

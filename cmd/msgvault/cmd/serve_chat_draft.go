@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/draftlint"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -18,6 +19,8 @@ import (
 // chatDraftOutput reports a local chat draft. Location is always msgvault:
 // the text never reaches the provider's composer.
 type chatDraftOutput struct {
+	draftRecipientAdvisory
+
 	Status                 string `json:"status"`
 	Location               string `json:"location"`
 	DraftID                string `json:"draft_id"`
@@ -35,21 +38,30 @@ type chatDraftOutput struct {
 // chatDraftAuthorizer admits the owner, or a grant holding one of permissions
 // on the conversation's source.
 func chatDraftAuthorizer(grant *agentgrant.Grant, permissions ...agentgrant.Permission) store.ChatDraftAuthorizer {
-	return func(sourceType, identifier string) error {
-		ref := agentgrant.SourceRef{Type: sourceType, Identifier: identifier}
-		if grant == nil || slices.ContainsFunc(permissions, func(p agentgrant.Permission) bool { return grant.Allows(p, ref) }) {
-			return nil
+	return func(sourceType, identifier string) ([]string, error) {
+		if grant == nil {
+			return []string{}, nil
 		}
-		return draftReplyNotPermitted(fmt.Errorf("source %s:%s is not in grant %s", sourceType, identifier, grant.ID))
+		selected, ok := grant.MatchingSource(agentgrant.SourceRef{Type: sourceType, Identifier: identifier})
+		if ok && slices.ContainsFunc(permissions, grant.HasPermission) {
+			return selected.IncomingSenderKeys, nil
+		}
+		return nil, draftReplyNotPermitted(fmt.Errorf("source %s:%s is not in grant %s", sourceType, identifier, grant.ID))
 	}
 }
 
-// redactChatDraftBody keeps delete access metadata-only, like the email draft path.
-func redactChatDraftBody(grant *agentgrant.Grant, draft store.ChatDraft) store.ChatDraft {
-	if grant != nil && !grant.Allows(agentgrant.PermissionDraftEdit, agentgrant.SourceRef{
-		Type: draft.SourceType, Identifier: draft.SourceIdentifier,
-	}) {
+// redactChatDraft keeps delete access metadata-only and hides reply parent IDs
+// from lifecycle operations that do not authorize the parent message.
+func redactChatDraft(grant *agentgrant.Grant, draft store.ChatDraft) store.ChatDraft {
+	if grant == nil {
+		return draft
+	}
+	selected, ok := grant.MatchingSource(agentgrant.SourceRef{Type: draft.SourceType, Identifier: draft.SourceIdentifier})
+	if !ok || !grant.HasPermission(agentgrant.PermissionDraftEdit) {
 		draft.Body = ""
+	}
+	if !ok || len(selected.IncomingSenderKeys) > 0 {
+		draft.ReplyToSourceMessageID = ""
 	}
 	return draft
 }
@@ -88,21 +100,35 @@ func (a *storeAPIAdapter) runCLIChatDraftCreate(
 	if err := invalidChatDraftBody(intent.Body); err != nil {
 		return err
 	}
-	authorize := chatDraftAuthorizer(grant, agentgrant.PermissionDraftCreate)
 	authorized := false
-	draft, err := a.store.CreateChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, intent.Body,
-		func(sourceType, identifier string) error {
-			err := authorize(sourceType, identifier)
-			authorized = err == nil
-			return err
-		})
+	restricted := false
+	checkSource := chatDraftAuthorizer(grant, agentgrant.PermissionDraftCreate)
+	authorize := func(sourceType, identifier string) ([]string, error) {
+		senders, err := checkSource(sourceType, identifier)
+		authorized = err == nil
+		restricted = len(senders) > 0 && intent.ReplyTo != 0
+		return senders, err
+	}
+	if intent.ValidateOnly {
+		if _, err := a.store.ResolveChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, authorize); err != nil {
+			if authorized && !restricted {
+				grant = nil
+			}
+			return chatDraftStoreError(err, grant)
+		}
+	}
+	lint, done, err := a.gateDraftLint(draftlint.Input{Kind: "compose", Channel: "chat", Body: intent.Body}, intent.draftLintOptions, intent.JSON, emit)
+	if done || err != nil {
+		return err
+	}
+	draft, err := a.store.CreateChatDraftContext(ctx, intent.ConversationID, intent.ReplyTo, intent.Body, authorize)
 	if err != nil {
-		if authorized {
+		if authorized && !restricted {
 			grant = nil // the grant covers this source, so later errors reveal nothing to hide
 		}
 		return chatDraftStoreError(err, grant)
 	}
-	return emitChatDrafts(emit, intent.JSON, false, "created", draft)
+	return emitChatDraftsWithLint(emit, intent.JSON, false, "created", lint, draft)
 }
 
 func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
@@ -120,13 +146,13 @@ func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 			return chatDraftStoreError(err, grant)
 		}
 		for i := range drafts {
-			drafts[i] = redactChatDraftBody(grant, drafts[i])
+			drafts[i] = redactChatDraft(grant, drafts[i])
 		}
 		return emitChatDrafts(emit, intent.JSON, true, "ok", drafts...)
 	}
 	draft, err := a.store.GetChatDraftContext(ctx, intent.DraftID)
 	if err == nil {
-		err = authorize(draft.SourceType, draft.SourceIdentifier)
+		_, err = authorize(draft.SourceType, draft.SourceIdentifier)
 	}
 	if err != nil {
 		return chatDraftStoreError(err, grant)
@@ -138,6 +164,15 @@ func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 		if err := invalidChatDraftBody(intent.Body); err != nil {
 			return err
 		}
+		// A preview must reject stale revisions just as an edit would.
+		if draft.Revision != intent.Revision {
+			return draftReplyError("revision_mismatch", store.ErrChatDraftRevisionConflict)
+		}
+		lint, done, lintErr := a.gateDraftLint(draftlint.Input{Kind: "edit", Channel: "chat", Body: intent.Body}, intent.draftLintOptions, intent.JSON, emit)
+		if done || lintErr != nil {
+			return lintErr
+		}
+		intent.lint = lint
 		draft, err = a.store.UpdateChatDraftContext(ctx, draft.DraftID, intent.Revision, intent.Body)
 	case api.CLIRunDraftDeleteCommand:
 		status = "deleted"
@@ -146,14 +181,15 @@ func (a *storeAPIAdapter) runCLIChatDraftLifecycle(
 	if err != nil {
 		return chatDraftStoreError(err, grant)
 	}
-	if intent.Operation != api.CLIRunDraftEditCommand {
-		draft = redactChatDraftBody(grant, draft)
-	}
-	return emitChatDrafts(emit, intent.JSON, false, status, draft)
+	return emitChatDraftsWithLint(emit, intent.JSON, false, status, intent.lint, redactChatDraft(grant, draft))
 }
 
 // emitChatDrafts writes one draft, or a list as a JSON array, to stdout.
 func emitChatDrafts(emit func(api.CLIRunEvent) error, asJSON, list bool, status string, drafts ...store.ChatDraft) error {
+	return emitChatDraftsWithLint(emit, asJSON, list, status, draftlint.Result{}, drafts...)
+}
+
+func emitChatDraftsWithLint(emit func(api.CLIRunEvent) error, asJSON, list bool, status string, lint draftlint.Result, drafts ...store.ChatDraft) error {
 	outputs := make([]chatDraftOutput, 0, len(drafts))
 	var text strings.Builder
 	for _, d := range drafts {
@@ -163,6 +199,10 @@ func emitChatDrafts(emit func(api.CLIRunEvent) error, asJSON, list bool, status 
 			ConversationID: d.ConversationID, SourceConversationID: d.SourceConversationID,
 			ConversationType: d.ConversationType, ReplyToSourceMessageID: d.ReplyToSourceMessageID,
 		}
+		if status == "created" {
+			output.RecipientProvenanceStatus = "not_applicable"
+		}
+		appendDraftLint(&output.draftRecipientAdvisory, lint)
 		outputs = append(outputs, output)
 		fmt.Fprintf(&text, "location=msgvault draft=%s revision=%d status=%s source=%s source_type=%s conversation=%d conversation_type=%s source_conversation=%s",
 			textutil.SanitizeTerminal(d.DraftID), d.Revision, status, textutil.SanitizeTerminal(d.SourceIdentifier),
@@ -176,7 +216,7 @@ func emitChatDrafts(emit func(api.CLIRunEvent) error, asJSON, list bool, status 
 	if len(drafts) == 0 {
 		text.WriteString("drafts=0\n")
 	}
-	data := text.String()
+	data := text.String() + draftLintText(lint)
 	if asJSON {
 		var value any = outputs
 		if !list {

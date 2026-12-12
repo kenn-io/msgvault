@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -86,7 +87,9 @@ func (s *Store) ApplyPersonFactGenerationContext(
 	return retryContendedWrite(ctx, s, "apply person fact generation",
 		func() (*personfacts.GenerationResult, error) {
 			var result *personfacts.GenerationResult
-			err := s.withTxContext(ctx, func(tx *loggedTx) error {
+			// Archive evidence checks its cited message; see
+			// applyPersonSweepWithAligner for why the maintenance gate comes first.
+			err := s.withConversationPolicySourceMaintenanceGate(ctx, func(tx *loggedTx) error {
 				var applyErr error
 				result, applyErr = s.applyPreparedPersonFactGenerationTx(ctx, tx, prepared)
 				return applyErr
@@ -540,48 +543,64 @@ func (s *Store) personFactTouchedTargetsTx(
 		if sourceVersion != status.SourceVersion {
 			return nil, fmt.Errorf("person fact status source version does not match evidence %q", status.EvidenceKey)
 		}
-		rows, queryErr := tx.QueryContext(ctx, `
-			SELECT c.id, c.target_kind, c.target_key, c.target_revision
-			FROM person_fact_claim_evidence ce
-			JOIN person_fact_claims c ON c.id = ce.claim_id
-			WHERE ce.evidence_id = ? AND c.person_id = ?
-			ORDER BY c.target_kind, c.target_key, c.id`, evidenceID, personID)
-		if queryErr != nil {
-			return nil, fmt.Errorf("discover person fact status targets: %w", queryErr)
-		}
-		for rows.Next() {
-			var claimID int64
-			var kind personfacts.TargetKind
-			var key, revision string
-			if scanErr := rows.Scan(&claimID, &kind, &key, &revision); scanErr != nil {
-				_ = rows.Close()
-				return nil, fmt.Errorf("scan person fact status target: %w", scanErr)
-			}
-			mapKey := personFactTargetMapKey(kind, key)
-			if existing, ok := targets[mapKey]; ok && existing.Fallback != nil &&
-				(existing.FallbackClaimID == 0 || existing.FallbackClaimID >= claimID) {
-				continue
-			}
-			fallback := personfacts.TargetDescriptor{
-				Kind: kind, Key: key, UniversalID: key, Revision: revision,
-				ValueType: personfacts.ValueText, Cardinality: personfacts.CardinalitySingle,
-			}
-			if kind == personfacts.TargetEmployment {
-				fallback.ValueType = personfacts.ValueEmployment
-				fallback.Cardinality = personfacts.CardinalityMulti
-			}
-			targets[mapKey] = personFactTouchedTarget{
-				Kind: kind, Key: key, Fallback: &fallback, FallbackClaimID: claimID,
-			}
-		}
-		if rowsErr := rows.Err(); rowsErr != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("iterate person fact status targets: %w", rowsErr)
-		}
-		if closeErr := rows.Close(); closeErr != nil {
-			return nil, fmt.Errorf("close person fact status targets: %w", closeErr)
+		if err := s.addPersonFactEvidenceTargetsTx(ctx, tx, personID, evidenceID, targets); err != nil {
+			return nil, err
 		}
 	}
+	return sortedPersonFactTouchedTargets(targets), nil
+}
+
+// addPersonFactEvidenceTargetsTx adds the targets of every claim that cites
+// one evidence row, with the earliest claim's descriptor as the fallback.
+func (s *Store) addPersonFactEvidenceTargetsTx(
+	ctx context.Context, tx *loggedTx, personID, evidenceID int64,
+	targets map[string]personFactTouchedTarget,
+) error {
+	rows, queryErr := tx.QueryContext(ctx, `
+		SELECT c.id, c.target_kind, c.target_key, c.target_revision
+		FROM person_fact_claim_evidence ce
+		JOIN person_fact_claims c ON c.id = ce.claim_id
+		WHERE ce.evidence_id = ? AND c.person_id = ?
+		ORDER BY c.target_kind, c.target_key, c.id`, evidenceID, personID)
+	if queryErr != nil {
+		return fmt.Errorf("discover person fact status targets: %w", queryErr)
+	}
+	for rows.Next() {
+		var claimID int64
+		var kind personfacts.TargetKind
+		var key, revision string
+		if scanErr := rows.Scan(&claimID, &kind, &key, &revision); scanErr != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan person fact status target: %w", scanErr)
+		}
+		mapKey := personFactTargetMapKey(kind, key)
+		if existing, ok := targets[mapKey]; ok && existing.Fallback != nil &&
+			(existing.FallbackClaimID == 0 || existing.FallbackClaimID >= claimID) {
+			continue
+		}
+		fallback := personfacts.TargetDescriptor{
+			Kind: kind, Key: key, UniversalID: key, Revision: revision,
+			ValueType: personfacts.ValueText, Cardinality: personfacts.CardinalitySingle,
+		}
+		if kind == personfacts.TargetEmployment {
+			fallback.ValueType = personfacts.ValueEmployment
+			fallback.Cardinality = personfacts.CardinalityMulti
+		}
+		targets[mapKey] = personFactTouchedTarget{
+			Kind: kind, Key: key, Fallback: &fallback, FallbackClaimID: claimID,
+		}
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate person fact status targets: %w", rowsErr)
+	}
+	if closeErr := rows.Close(); closeErr != nil {
+		return fmt.Errorf("close person fact status targets: %w", closeErr)
+	}
+	return nil
+}
+
+func sortedPersonFactTouchedTargets(targets map[string]personFactTouchedTarget) []personFactTouchedTarget {
 	result := make([]personFactTouchedTarget, 0, len(targets))
 	for _, target := range targets {
 		result = append(result, target)
@@ -592,7 +611,7 @@ func (s *Store) personFactTouchedTargetsTx(
 		}
 		return result[i].Key < result[j].Key
 	})
-	return result, nil
+	return result
 }
 
 func (s *Store) resolvePersonFactTargetTx(
@@ -779,7 +798,78 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 		}
 		changed = changed || retireChanged
 	}
+	var remaining []personfacts.CurrentProjection
+	if projectable {
+		remaining, err = projector.loadCurrent(ctx, generation.PersonID, descriptor)
+		if err != nil {
+			return false, err
+		}
+	}
+	pinnedEmployment := remaining
+	currentEmployment := make(map[string]bool)
+	if descriptor.Kind == personfacts.TargetEmployment && slices.ContainsFunc(resolution.Decisions, func(decision personfacts.Decision) bool {
+		return decision.Reason == personfacts.ReasonPinRetained
+	}) {
+		jobs, loadErr := s.listAllEmploymentsContext(ctx, tx, EmploymentFilter{PersonID: generation.PersonID})
+		if loadErr != nil {
+			return false, loadErr
+		}
+		pinnedEmployment = make([]personfacts.CurrentProjection, 0, len(jobs))
+		for _, job := range jobs {
+			normalized, normalizeErr := normalizedPinnedPersonFactEmployment(ctx, tx, descriptor, job)
+			if normalizeErr != nil {
+				return false, normalizeErr
+			}
+			currentEmployment[normalized.Fingerprint] = currentEmployment[normalized.Fingerprint] || job.IsCurrent
+			pinnedEmployment = append(pinnedEmployment, personfacts.CurrentProjection{Normalized: *normalized})
+		}
+	}
 	for _, decision := range resolution.Decisions {
+		claim := claimByKey[decision.ClaimKey]
+		hasCurrent, matchesCurrent := false, false
+		values := remaining
+		if decision.Reason == personfacts.ReasonPinRetained {
+			values = pinnedEmployment
+		}
+		for _, value := range values {
+			if descriptor.Kind == personfacts.TargetEmployment {
+				if claim.Normalized == nil {
+					continue
+				}
+				claimIdentity, _, identityErr := personFactEmploymentStableIdentity(claim)
+				if identityErr != nil {
+					return false, identityErr
+				}
+				currentIdentity, _, identityErr := personFactEmploymentNormalizedStableIdentity(decision.ClaimKey, value.Normalized)
+				if identityErr != nil {
+					return false, identityErr
+				}
+				if claimIdentity != currentIdentity {
+					continue
+				}
+				if decision.Reason == personfacts.ReasonPinRetained {
+					match, matchErr := samePinnedEmployment(*claim.Normalized, value.Normalized, currentEmployment[value.Normalized.Fingerprint])
+					if matchErr != nil {
+						return false, matchErr
+					}
+					if !match {
+						continue
+					}
+				}
+			}
+			hasCurrent = true
+			matchesCurrent = matchesCurrent || (claim.Normalized != nil && claim.Normalized.Fingerprint == value.Normalized.Fingerprint)
+		}
+		competitor := claimByKey[decision.CompetingClaimKey]
+		duplicate := claim.Normalized != nil && competitor.Normalized != nil && claim.Normalized.Fingerprint == competitor.Normalized.Fingerprint && claim.Claim.Relation == competitor.Claim.Relation
+		closeCompetition := decision.Action == personfacts.DecisionAmbiguousRetained
+		if competingIndex, ok := decisionIndex[decision.CompetingClaimKey]; ok && !duplicate && (decision.Action == personfacts.DecisionRetained || decision.Action == personfacts.DecisionConflictRejected) {
+			difference := decision.Score.Total - resolution.Decisions[competingIndex].Score.Total
+			closeCompetition = difference > -resolver.Policy.ReplacementMargin && difference < resolver.Policy.ReplacementMargin
+		}
+		blockedRemoval := descriptor.Cardinality == personfacts.CardinalitySingle && matchesCurrent && claim.Claim.Relation != personfacts.RelationSupport && decision.Score.Total >= resolver.Policy.ApplyThreshold
+		outcome, _ := personfacts.DecisionOutcomeFor(personfacts.OutcomeFacts{Decision: decision, Relation: claim.Claim.Relation, HasCurrent: hasCurrent, MatchesCurrent: matchesCurrent, CloseCompetition: closeCompetition, BlockedRemoval: blockedRemoval})
+		decision.Outcome = &outcome
 		if err := s.insertPersonFactDecisionTx(ctx, tx, generation.PersonID, shell.ID,
 			resolution.InputFingerprint, decision); err != nil {
 			return false, err
@@ -881,7 +971,7 @@ func (s *Store) loadPersonFactResolvedClaimsTx(
 	if err != nil {
 		return nil, nil, err
 	}
-	evidenceByClaim, err := loadPersonFactTargetEvidenceTx(ctx, tx, personID, descriptor)
+	evidenceByClaim, err := s.loadPersonFactTargetEvidenceTx(ctx, tx, personID, descriptor)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -917,6 +1007,12 @@ func (s *Store) loadPersonFactResolvedClaimsTx(
 			}
 		}
 		for _, evidence := range evidenceByClaim[claim.ID] {
+			eligible, err := s.personFactConversationEligibleTx(ctx, tx, evidence.Input)
+			if err != nil {
+				return nil, nil, err
+			}
+			evidence.PolicyExcluded = !eligible
+
 			if status, exists := statusByEvidence[evidence.ID]; exists {
 				evidence.Supported = status.Supported
 				evidence.LatestStatus = &status
@@ -993,7 +1089,7 @@ func loadPersonFactTargetChronologyTx(
 	return chronology, nil
 }
 
-func loadPersonFactTargetEvidenceTx(
+func (s *Store) loadPersonFactTargetEvidenceTx(
 	ctx context.Context, tx *loggedTx, personID int64, descriptor personfacts.TargetDescriptor,
 ) (map[int64][]personfacts.Evidence, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT ce.claim_id, `+personFactEvidenceColumns+`
@@ -1017,6 +1113,12 @@ func loadPersonFactTargetEvidenceTx(
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate person fact target evidence: %w", err)
+	}
+	for claimID, items := range evidenceByClaim {
+		if err := s.redactDeletedMessageEvidence(ctx, tx.callerTransaction(), tx.evidenceErasePending, items); err != nil {
+			return nil, err
+		}
+		evidenceByClaim[claimID] = items
 	}
 	return evidenceByClaim, nil
 }
@@ -1754,6 +1856,27 @@ func loadProjectedPersonFactEmploymentClaimsTx(
 		return nil, fmt.Errorf("iterate projected employment claims: %w", err)
 	}
 	return projected, nil
+}
+
+func normalizedPinnedPersonFactEmployment(ctx context.Context, tx *loggedTx, descriptor personfacts.TargetDescriptor, job Employment) (*personfacts.NormalizedValue, error) {
+	organization, err := getOrganizationTx(ctx, tx, job.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	return normalizedPersonFactEmploymentValue(descriptor, job, *organization)
+}
+
+func samePinnedEmployment(left, right personfacts.NormalizedValue, current bool) (bool, error) {
+	var a, b personfacts.EmploymentValue
+	if err := json.Unmarshal(left.JSON, &a); err != nil {
+		return false, err
+	}
+	if err := json.Unmarshal(right.JSON, &b); err != nil {
+		return false, err
+	}
+	startMatches := (current && a.EndDate == nil) || (a.StartDate == nil && b.StartDate == nil) || samePersonFactEmploymentDate(storeEmploymentPartialDate(a.StartDate), storeEmploymentPartialDate(b.StartDate))
+	endMatches := (a.EndDate == nil && b.EndDate == nil) || samePersonFactEmploymentDate(storeEmploymentPartialDate(a.EndDate), storeEmploymentPartialDate(b.EndDate))
+	return startMatches && endMatches, nil
 }
 
 func personFactEmploymentStableIdentity(

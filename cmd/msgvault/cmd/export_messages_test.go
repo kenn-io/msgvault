@@ -7,17 +7,25 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -25,7 +33,9 @@ import (
 func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	st := testutil.NewTestStore(t)
+	cfg := testConfigValue()
+	cfg.Data.DataDir = t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
 	source, err := st.GetOrCreateSource("text", "archive")
 	require.NoError(err)
 	require.NoError(st.UpdateSourceDisplayName(source.ID, "Example Archive"))
@@ -37,11 +47,15 @@ func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 		t, st, source.ID, conversationID, "message", start, "Complete body <safe>&",
 	)
 
-	cmd := newExportMessagesLocalCmd(exportMessagesDeps{
-		openStore: func(context.Context) (*store.Store, func(), error) {
-			return st, func() {}, nil
-		},
-	})
+	ctx := withInvocation(t.Context(), testInvocationWithConfig(cfg))
+	deps := defaultExportMessagesDeps()
+	reader, cleanup, err := deps.openStore(ctx)
+	require.NoError(err)
+	t.Cleanup(cleanup)
+	_, err = reader.DB().ExecContext(ctx, `INSERT INTO sources (source_type, identifier) VALUES ('text', 'unexpected-write')`)
+	require.ErrorContains(err, "readonly")
+
+	cmd := newExportMessagesLocalCmd(deps)
 	var output bytes.Buffer
 	cmd.SetOut(&output)
 	cmd.SetErr(io.Discard)
@@ -49,7 +63,7 @@ func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 		"--start", "2026-07-19T20:00:00-04:00",
 		"--end", "2026-07-21T00:00:00Z",
 	})
-	require.NoError(cmd.Execute())
+	require.NoError(cmd.ExecuteContext(ctx))
 	assert.NotContains(output.String(), `\u003c`)
 	assert.NotContains(output.String(), `\u0026`)
 
@@ -59,7 +73,7 @@ func TestExportMessagesCommandWritesContractOrderAndCounts(t *testing.T) {
 		"manifest", "source", "conversation", "message", "complete",
 	}, exportMessageRecordTypes(records))
 
-	assert.Equal(messageExportSchema, records[0]["schema"])
+	assert.Equal(export.MessageSchema, records[0]["schema"])
 	assert.NotContains(records[0]["filters"], "person_id")
 	assert.Equal(Version, records[0]["msgvault_version"])
 	window, ok := records[0]["window"].(map[string]any)
@@ -138,6 +152,13 @@ func TestExportMessagesCommandRejectsPreflightErrorsWithoutOutput(t *testing.T) 
 			name: "invalid bounds",
 			args: []string{
 				"--start", "2026-07-21T00:00:00Z",
+				"--end", "2026-07-20T00:00:00Z",
+			},
+		},
+		{
+			name: "zero start",
+			args: []string{
+				"--start", "0001-01-01T00:00:00Z",
 				"--end", "2026-07-20T00:00:00Z",
 			},
 		},
@@ -237,41 +258,94 @@ func TestExportMessagesCommandOmitsCompletionAfterStreamFailure(t *testing.T) {
 	require.NotContains(writer.output.String(), `"record_type":"complete"`)
 }
 
-func TestExportMessagesCommandRoutesThroughDaemon(t *testing.T) {
+// exportCompleteEvents is the daemon CLI stream of an export that wrote one
+// complete record.
+const exportCompleteEvents = "{\"type\":\"stdout\",\"data\":\"{\\\"record_type\\\":\\\"complete\\\"}\\n\"}\n" +
+	"{\"type\":\"complete\"}"
+
+func TestExportMessagesStreamsFromRemoteServer(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	server, requests := newDaemonCLIRunnerTestServer(
-		t,
-		func(req daemonCLIRunTestRequest) {
-			assert.Equal([]string{
-				"export-messages",
-				"--end=2026-07-21T00:00:00Z",
-				"--message-type=email",
-				"--source=text:archive",
-				"--start=2026-07-20T00:00:00Z",
-			}, req.Args)
-		},
-		"{\"type\":\"stdout\",\"data\":\"{\\\"record_type\\\":\\\"complete\\\"}\\n\"}\n"+
-			"{\"type\":\"complete\"}\n",
-	)
-	testCtx := configureRemoteDaemonForTest(t, server.URL)
-	_ = testCtx
-	t.Setenv(daemonCLISubprocessEnv, "")
-
-	cmd := newExportMessagesCmd(exportMessagesDeps{})
-	cmd.SetContext(testCtx)
-	var output bytes.Buffer
-	cmd.SetOut(&output)
-	cmd.SetErr(io.Discard)
-	cmd.SetArgs([]string{
-		"--start", "2026-07-20T00:00:00Z",
-		"--end", "2026-07-21T00:00:00Z",
-		"--source", "text:archive",
-		"--message-type", "email",
+	root := t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(root, "msgvault.db"))
+	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
+	for _, identifier := range []string{"archive", "other"} {
+		source, err := st.GetOrCreateSource("text", identifier)
+		require.NoError(err)
+		conversationID := insertExportMessagesConversation(t, st, source.ID, identifier+"-conversation", identifier)
+		insertExportMessagesMessage(t, st, source.ID, conversationID, identifier+"-message", start, identifier+" body")
+	}
+	cfg := &config.Config{HomeDir: root, Server: config.ServerConfig{
+		APIKey:        "synthetic-owner-key",
+		RemoteClients: []config.RemoteClientConfig{{ClientID: "reader", APIKey: "synthetic-reader-key"}},
+	}}
+	cfg.Data.DataDir = root
+	logger := slog.New(slog.DiscardHandler)
+	server := api.NewServerWithOptions(api.ServerOptions{
+		Config:        cfg,
+		Store:         &storeAPIAdapter{store: st, config: cfg, logger: logger},
+		Engine:        query.NewSQLiteEngine(st.DB()),
+		Logger:        logger,
+		DaemonVersion: Version,
 	})
-	require.NoError(cmd.Execute())
-	assert.Equal(1, int(requests.Load()))
-	assert.JSONEq("{\"record_type\":\"complete\"}", output.String())
+	// An export starting on 2026-07-19 ends after its first record, as a
+	// server does when it fails mid-stream.
+	router := server.Router()
+	httpServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/cli/messages/export" && strings.HasPrefix(r.URL.Query().Get("start"), "2026-07-19") {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = io.WriteString(w, `{"record_type":"manifest"}`+"\n")
+			return
+		}
+		router.ServeHTTP(w, r)
+	}))
+	t.Cleanup(httpServer.Close)
+	t.Cleanup(func() { require.NoError(server.Shutdown(context.WithoutCancel(t.Context()))) })
+	t.Setenv(daemonCLISubprocessEnv, "")
+	window := []string{"--start", "2026-07-20T00:00:00Z", "--end", "2026-07-21T00:00:00Z"}
+
+	run := func(cmd *cobra.Command, ctx context.Context, args ...string) (string, error) {
+		var output bytes.Buffer
+		cmd.SetOut(&output)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(args)
+		err := cmd.ExecuteContext(ctx)
+		return output.String(), err
+	}
+	remote := func(args ...string) (string, error) {
+		ctx := configureRemoteDaemonForTest(t, httpServer.URL, &config.Config{
+			HomeDir: t.TempDir(),
+			Remote:  config.RemoteConfig{APIKey: "synthetic-reader-key"},
+		})
+		return run(newExportMessagesCmd(exportMessagesDeps{}), ctx, args...)
+	}
+
+	selected := append(append([]string(nil), window...), "--source", "text:archive")
+	remoteOutput, err := remote(selected...)
+	require.NoError(err, "a read-only remote client key can export")
+	localOutput, err := run(newExportMessagesLocalCmd(exportMessagesDeps{
+		openStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil },
+	}), t.Context(), selected...)
+	require.NoError(err)
+	assert.Equal(localOutput, remoteOutput, "remote export matches local export byte for byte")
+
+	records := decodeExportMessageRecords(t, []byte(remoteOutput))
+	assert.Equal([]string{"manifest", "source", "conversation", "message", "complete"}, exportMessageRecordTypes(records))
+	assert.Equal("archive", records[1]["identifier"], "the source selector excludes other sources")
+	assert.Equal("archive body", records[3]["text"])
+
+	_, err = remote(append(append([]string(nil), window...), "--source", "text:missing")...)
+	require.ErrorContains(err, "source text:missing not found")
+
+	output, err := remote("--start", "2026-07-20T00:00:00Z", "--end", "2026-07-20T00:00:00.5Z", "--source", "text:archive")
+	require.NoError(err, "a sub-second window reaches the server intact")
+	assert.Equal([]string{"manifest", "source", "conversation", "message", "complete"},
+		exportMessageRecordTypes(decodeExportMessageRecords(t, []byte(output))))
+
+	output, err = remote("--start", "2026-07-19T00:00:00Z", "--end", "2026-07-21T00:00:00Z")
+	require.ErrorContains(err, "without its completion record")
+	assert.Equal([]string{"manifest"}, exportMessageRecordTypes(decodeExportMessageRecords(t, []byte(output))),
+		"the received records still reach stdout")
 }
 
 func decodeExportMessageRecords(t *testing.T, data []byte) []map[string]any {
@@ -305,7 +379,7 @@ func insertExportMessagesConversation(
 	t.Helper()
 	require := require.New(t)
 	var conversationID int64
-	err := st.DB().QueryRow(st.Rebind(`
+	err := st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		INSERT INTO conversations (
 			source_id, source_conversation_id, conversation_type, title
 		) VALUES (?, ?, 'direct_chat', ?)
@@ -326,7 +400,7 @@ func insertExportMessagesMessage(
 	t.Helper()
 	require := require.New(t)
 	var messageID int64
-	err := st.DB().QueryRow(st.Rebind(`
+	err := st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		INSERT INTO messages (
 			conversation_id, source_id, source_message_id, message_type,
 			sent_at, received_at
@@ -335,7 +409,7 @@ func insertExportMessagesMessage(
 	`), conversationID, sourceID, sourceMessageID, occurredAt, occurredAt).
 		Scan(&messageID)
 	require.NoError(err)
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)
 	`), messageID, body)
 	require.NoError(err)
@@ -356,7 +430,7 @@ func TestExportMessagesCommandPersonScopeUsesBoundParticipants(t *testing.T) {
 	_, err = st.LinkParticipants(alice, bob)
 	requirements.NoError(err)
 	// Persist the permitted linked-but-unbound state independently of link-time binding.
-	_, err = st.DB().Exec(st.Rebind(`DELETE FROM person_participants WHERE participant_id = ?`), bob)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM person_participants WHERE participant_id = ?`), bob)
 	requirements.NoError(err)
 	live, err := st.GetPerson(person.ID)
 	requirements.NoError(err)
@@ -369,7 +443,7 @@ func TestExportMessagesCommandPersonScopeUsesBoundParticipants(t *testing.T) {
 		key := strconv.Itoa(i)
 		conv := insertExportMessagesConversation(t, st, source.ID, key, "Test Conversation")
 		insertExportMessagesMessage(t, st, source.ID, conv, key, start, "body")
-		_, err = st.DB().Exec(st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ? AND source_message_id = ?`), id, source.ID, key)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ? AND source_message_id = ?`), id, source.ID, key)
 		requirements.NoError(err)
 	}
 	personIDText := strconv.FormatInt(person.ID, 10)
@@ -432,8 +506,10 @@ func TestExportMessagesRequiredBoundsBeforeDaemonAccess(t *testing.T) {
 			root.SetErr(&output)
 			args := append([]string{"--home", home, "--config", configPath, "export-messages"}, test.args...)
 			root.SetArgs(args)
-			require.ErrorContains(executeRootContext(t.Context(), root), test.missing)
-			assert.Contains(output.String(), "Usage:")
+			err := executeRootContext(t.Context(), root)
+			require.ErrorContains(err, test.missing)
+			assert.Equal(2, ExitCode(err))
+			assert.Contains(output.String(), "hint:")
 			assert.NotContains(output.String(), "Starting local msgvault daemon")
 			assert.Zero(requests.Load(), "missing bounds must not contact the daemon")
 			for _, name := range []string{"daemon.json", "msgvault.db", "serve.log"} {
@@ -452,4 +528,105 @@ func TestExportMessagesRequiredBoundsBeforeDaemonAccess(t *testing.T) {
 			assert.False(opened)
 		})
 	}
+}
+
+func TestExportMessagesCommandConcurrentParticipantMerge(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("text", "archive")
+	require.NoError(err)
+	oldID, err := st.EnsureParticipant("person@example.com", "Example Person", "example.com")
+	require.NoError(err)
+	newID, err := st.EnsureParticipant("alias@example.com", "Example Alias", "example.com")
+	require.NoError(err)
+	person, _, err := st.CreatePersonFromParticipant(oldID)
+	require.NoError(err)
+	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
+	conversationID := insertExportMessagesConversation(t, st, source.ID, "conversation", "Example Conversation")
+	insertExportMessagesMessage(t, st, source.ID, conversationID, "message", start, "body")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ?`), oldID, source.ID)
+	require.NoError(err)
+
+	cmd := newExportMessagesLocalCmd(exportMessagesDeps{openStore: func(context.Context) (*store.Store, func(), error) {
+		return st, func() {}, nil
+	}})
+	var output bytes.Buffer
+	merged := false
+	cmd.SetOut(optimizeStreamWriter(func(p []byte) (int, error) {
+		if !merged {
+			merged = true
+			require.NoError(st.MergeParticipants(oldID, newID))
+		}
+		return output.Write(p)
+	}))
+	cmd.SetErr(io.Discard)
+	cmd.SetArgs([]string{"--start", start.Format(time.RFC3339), "--end", start.Add(time.Hour).Format(time.RFC3339), "--source", "text:archive", "--person-id", strconv.FormatInt(person.ID, 10)})
+	require.NoError(cmd.Execute())
+	require.True(merged)
+	records := decodeExportMessageRecords(t, output.Bytes())
+	require.Len(records, 5)
+	assert.Equal("message", records[3]["id"])
+	assert.Equal("complete", records[4]["record_type"])
+}
+
+// exportPipeRunner connects real export bytes to the API's event writer.
+type exportPipeRunner struct {
+	*storeAPIAdapter
+
+	reader io.Reader
+}
+
+func (s *exportPipeRunner) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+	return s.runCLICommandWithRunner(ctx, req, emit, func(_ context.Context, _ []string, _ map[string]string, _ string, emitPipe func(string, string) error) error {
+		return streamDaemonCLIPipe(s.reader, cliStreamStdout, emitPipe)
+	})
+}
+
+func TestExportMessagesUnicodeThroughDaemonCLI(t *testing.T) {
+	cfg := testConfigValue()
+	cfg.Data.DataDir = t.TempDir()
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	source, err := st.GetOrCreateSource("text", "archive")
+	require.NoError(t, err)
+	start := time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC)
+	conversation := insertExportMessagesConversation(t, st, source.ID, "conversation", "Example")
+	body := strings.Repeat("x", 33000) + "é界😀"
+	insertExportMessagesMessage(t, st, source.ID, conversation, "message", start, body)
+	command := newExportMessagesLocalCmd(exportMessagesDeps{openStore: func(context.Context) (*store.Store, func(), error) { return st, func() {}, nil }})
+	var native bytes.Buffer
+	command.SetOut(&native)
+	command.SetErr(io.Discard)
+	command.SetArgs([]string{"--start", start.Format(time.RFC3339), "--end", start.Add(time.Hour).Format(time.RFC3339)})
+	require.NoError(t, command.ExecuteContext(t.Context()))
+
+	// Split inside each Unicode character in the native JSONL, deterministically.
+	raw := native.Bytes()
+	var fragments []io.Reader
+	offset := 0
+	for _, char := range []string{"é", "界", "😀"} {
+		index := bytes.Index(raw[offset:], []byte(char))
+		require.GreaterOrEqual(t, index, 0)
+		end := offset + index + 1
+		fragments = append(fragments, bytes.NewReader(raw[offset:end]))
+		offset = end
+	}
+	fragments = append(fragments, bytes.NewReader(raw[offset:]))
+	runner := &exportPipeRunner{storeAPIAdapter: &storeAPIAdapter{store: st}, reader: io.MultiReader(fragments...)}
+	daemon := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: runner, Logger: slog.New(slog.DiscardHandler)})
+	server := httptest.NewServer(daemon.Router())
+	t.Cleanup(server.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
+	require.NoError(t, err)
+	var received bytes.Buffer
+	err = client.RunCLICommand(t.Context(), daemonclient.CLIRunRequest{Args: []string{"export-messages"}}, func(stream, data string) error {
+		assert.Equal(t, cliStreamStdout, stream)
+		_, _ = received.WriteString(data)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, native.String(), received.String())
+	records := decodeExportMessageRecords(t, received.Bytes())
+	require.GreaterOrEqual(t, len(records), 4)
+	assert.Equal(t, body, records[3]["text"])
 }

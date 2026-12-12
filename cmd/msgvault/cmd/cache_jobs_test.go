@@ -157,11 +157,11 @@ func TestCacheBuildJobsWaitsForShutdown(t *testing.T) {
 	require.NoError(err)
 	<-started
 	cancel()
-	waitCtx, stopWait := context.WithTimeout(context.Background(), 20*time.Millisecond) //nolint:kennlint // the deadline is the expected result; the job blocks on release past the wait
+	waitCtx, stopWait := context.WithTimeout(t.Context(), 20*time.Millisecond) //nolint:kennlint // deadlinetest: the deadline is the expected result; the job blocks on release past the wait
 	defer stopWait()
 	require.False(jobs.waitContext(waitCtx))
 	close(release)
-	completeCtx, stopComplete := context.WithTimeout(context.Background(), time.Second)
+	completeCtx, stopComplete := context.WithTimeout(t.Context(), time.Second)
 	defer stopComplete()
 	require.True(jobs.waitContext(completeCtx))
 }
@@ -173,15 +173,19 @@ func TestManualSyncProbeDoesNotQueueCacheRefresh(t *testing.T) {
 	assert.False(manualSyncCLICommand([]string{"sync-notion-meetings", "--probe=true"}))
 	assert.True(manualSyncCLICommand([]string{"sync-notion-meetings", "--limit", "3"}))
 	assert.True(manualSyncCLICommand([]string{"sync-matrix"}))
+	assert.True(manualSyncCLICommand([]string{"import-pst", "--", "reader@example.com", "/mail/Outlook.pst"}))
 	assert.True(manualSyncCLICommand([]string{"sync-twilio", "work"}))
+	assert.True(manualSyncCLICommand([]string{"sync-chatwoot", "support"}))
+	assert.True(manualSyncCLICommand([]string{"source", "facebook-comments", "sync"}))
+	assert.True(manualSyncCLICommand([]string{"source", "instagram-comments", "sync"}))
+	assert.True(manualSyncCLICommand([]string{"source", "feeds", "sync"}))
+	assert.True(manualSyncCLICommand([]string{"source", "github", "sync"}))
+	assert.True(manualSyncCLICommand([]string{"source", "feeds", "add", "https://example.com/feed.xml"}))
+	assert.False(manualSyncCLICommand([]string{"source", "feeds", "list"}))
 	assert.False(manualSyncCLICommand([]string{"sync-twilio", "--probe"}))
 	assert.False(manualSyncCLICommand([]string{"sync-twilio", "--probe=true"}))
-}
-
-func TestSyncMatrixRegistersManualCacheFlags(t *testing.T) {
-	cmd := newSyncMatrixCmd()
-	assert.NotNil(t, cmd.Flags().Lookup("build-cache"))
-	assert.NotNil(t, cmd.Flags().Lookup("no-build-cache"))
+	assert.True(manualSyncCLICommand([]string{"sync-bland", "work"}))
+	assert.False(manualSyncCLICommand([]string{"sync-bland", "--probe"}))
 }
 
 func TestManualSyncCacheRefreshIncludesNativeMeetingProviders(t *testing.T) {

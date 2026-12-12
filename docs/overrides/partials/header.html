@@ -11,7 +11,10 @@
       {% set icon = config.theme.icon.menu or "material/menu" %}
       {% include ".icons/" ~ icon ~ ".svg" %}
     </label>
-    <a href="{{ config.extra.homepage | d(nav.homepage.url, true) | url }}" class="md-header__title" data-md-component="header-title">
+    <a href="{{ config.extra.homepage | d(nav.homepage.url, true) | url }}" title="{{ config.site_name | e }}" class="md-header__button md-logo" aria-label="{{ config.site_name }}" data-md-component="logo" target="_self">
+      {% include "partials/logo.html" %}
+    </a>
+    <a href="{{ config.extra.homepage | d(nav.homepage.url, true) | url }}" class="md-header__title" data-md-component="header-title" target="_self">
       <div class="md-header__ellipsis">
         <div class="md-header__topic">
           <span class="md-ellipsis">

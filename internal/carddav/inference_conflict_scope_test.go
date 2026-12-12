@@ -14,6 +14,7 @@ import (
 )
 
 func TestQueuedConflictPreviewRejectsPersonReboundByMerge(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNotFound) }))
 	t.Cleanup(server.Close)
@@ -66,8 +67,10 @@ func TestQueuedConflictPreviewRejectsPersonReboundByMerge(t *testing.T) {
 }
 
 func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T) {
+	t.Parallel()
 	for _, restart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("restart_%t", restart), func(t *testing.T) {
+			t.Parallel()
 			require := require.New(t)
 			assert := assert.New(t)
 			fixtures := map[string]*mutationFixture{"/books/personal/": {}, "/books/subscribed/": {}}
@@ -93,7 +96,7 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 			account, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{BaseURL: server.URL, Username: "alice", PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/", Books: []store.CardDAVDiscoveredBook{{CanonicalURL: w.CanonicalURL, DisplayName: "Write", CanCreate: &allowed}, {CanonicalURL: server.URL + "/books/subscribed/", DisplayName: "Subscribed", CanCreate: &allowed}}})
 			require.NoError(err)
 			s := books[1]
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), s.ID, store.CardDAVBookRoles{IsSubscribed: true}))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), s.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(err)
 			s = books[1]
@@ -128,7 +131,7 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 			require.NoError(service.ApproveConflictPublication(t.Context(), conflict.ID, preview.ApprovalToken))
 			if restart {
 				sf.timeout = true
-				service.dav().client.requestTimeout = 250 * time.Millisecond
+				service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 				require.Error(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 				during, err := st.GetCardDAVPublicationContext(t.Context(), personID)
 				require.NoError(err)
@@ -175,6 +178,7 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 }
 
 func TestLegacyNonWriteConflictRecoveryDoesNotEnrollPublication(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	fixture := &mutationFixture{}
@@ -224,8 +228,10 @@ func TestLegacyNonWriteConflictRecoveryDoesNotEnrollPublication(t *testing.T) {
 }
 
 func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"inference", "book", "generation", "capability"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			require := require.New(t)
 			assert := assert.New(t)
 			fixture := &mutationFixture{}
@@ -237,7 +243,7 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 			require.NoError(err)
 			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: body, SemanticHash: hash}}})
 			require.NoError(err)
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			appendInferenceReviewNote(t, st, personID, "First inference")
 			mapping, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
 			require.NoError(err)
@@ -268,7 +274,7 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 				case "generation":
 					_, err = st.DB().Exec(`UPDATE carddav_accounts SET connection_generation=connection_generation+1`)
 				case "capability":
-					require.ErrorIs(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}), store.ErrCardDAVRoleChangePending)
+					require.ErrorIs(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil), store.ErrCardDAVRoleChangePending)
 					_, _, err = st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 						BaseURL: account.BaseURL, Username: account.Username,
 						PrincipalURL: account.PrincipalURL, HomeURL: account.HomeURL,
@@ -288,7 +294,7 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 				assert.Equal(pending.PreviousMappingRevision, mapping.MappingRevision)
 				if change == "capability" {
 					require.NoError(service.ResolveConflict(t.Context(), c.ID, ResolutionKeepRemote))
-					require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}))
+					require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
 					return
 				}
 				preview, err = service.PreviewConflictPublication(t.Context(), c.ID)

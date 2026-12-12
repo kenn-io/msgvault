@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -40,10 +42,10 @@ func postgresFTSRankExpression(vectorExpr, queryArg string) string {
 // to_tsquery + ts_rank_cd on the inline messages.search_fts
 // column and pgvector's `<=>` cosine-distance operator. The FTS
 // argument is rendered from req.FTSTerms via
-// query.PostgreSQLQueryDialect.BuildFTSTerm (lexeme:* AND-joined) so
+// query.PostgreSQLQueryDialect.BuildFTSTerm (ordered phrases with a final prefix) so
 // the BM25 leg prefix-matches the same term set SQLite does. The
 // 'simple' text-search configuration matches what
-// FTSUpsert/FTSBackfillBatchSQL in internal/store/dialect_pg.go writes
+// FTSUpsert in internal/store/dialect_pg.go writes
 // into search_fts, so query-time tokens line up with stored tokens (no
 // English stemming on either side). The returned PoolSaturated flag is true
 // when either per-signal pool produced more than KPerSignal candidates —
@@ -60,7 +62,7 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 	}
 
 	var dim int
-	err := b.db.QueryRowContext(ctx,
+	err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx,
 		`SELECT dimension FROM index_generations WHERE id = $1`, int64(req.Generation)).Scan(&dim)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, vector.SearchMetadata{}, fmt.Errorf("%w: %d", vector.ErrUnknownGeneration, req.Generation)
@@ -109,14 +111,14 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 	// sizes. Args, binds and CTEs are rebuilt per call because the inner
 	// LIMIT participates in positional binding; the widening loop re-issues
 	// it with a growing innerChunks until the ANN pool is large enough.
-	runFused := func(innerChunks int) ([]vector.FusedHit, int, int, error) {
+	runFused := func(innerChunks int) ([]vector.FusedHit, int, int, bool, error) {
 		var args []any
 		bind := func(v any) string {
 			args = append(args, v)
 			return fmt.Sprintf("$%d", len(args))
 		}
 
-		liveSQL := store.LiveMessagesWhere("m", true)
+		liveSQL := b.liveMessageWhere("m")
 		emptyFilter := req.Filter.IsEmpty()
 
 		// When the structured filter is empty the candidate universe is the
@@ -130,22 +132,20 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 		// subquery uses a correlated EXISTS instead of a JOIN. For a
 		// non-empty filter the materialized CTE is reasonable: it computes
 		// the filtered set once and reuses it across both signals. [V1]
+		omittedFTS, omittedANN := "FALSE", "FALSE"
 		var ctes []string
 		if !emptyFilter {
-			filterSQL := applyFilterClauses(req.Filter, bind)
+			filterSQL := applyFilterClauses(req.Filter, bind, b.senderEligibility())
 			ctes = append(ctes, fmt.Sprintf(
 				"filtered AS (SELECT m.id FROM messages m WHERE %s%s)", liveSQL, filterSQL))
 		}
 
 		if useFTS {
-			// Render the dialect-neutral terms into a PG tsquery arg
-			// (lexeme:* AND-joined) BEFORE binding. to_tsquery requires a
-			// pre-formatted argument (operators &, prefix :*) and ERRORS on
-			// raw text — this is safe ONLY because we always feed it
-			// PostgreSQLQueryDialect.BuildFTSTerm's output, never raw text.
+			// Use the shared phrase predicate before applying the pool limit.
 			_, tsArg := query.PostgreSQLQueryDialect{}.BuildFTSTerm(req.FTSTerms)
 			ftsArg := bind(tsArg)
 			ftsRank := postgresFTSRankExpression("m.search_fts", ftsArg)
+			ftsPredicate := sqldialect.PostgreSQLSearchPredicate(ftsArg, req.FTSTerms)
 			kp1Arg := bind(kPlus1)
 			kArg := bind(req.KPerSignal)
 			// Empty filter: scan messages directly with an inline liveness
@@ -157,15 +157,18 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 				ftsFrom = ""
 				ftsLive = "       AND " + liveSQL + "\n"
 			}
+			omittedFTS = fmt.Sprintf(`((SELECT COUNT(*) FROM fts_pool) > %s AND EXISTS (
+ SELECT 1 FROM messages m %s WHERE %s
+ %s AND m.id NOT IN (SELECT message_id FROM fused)))`, kArg, ftsFrom, ftsPredicate, ftsLive)
 			ctes = append(ctes,
 				fmt.Sprintf(`fts_pool AS (
     SELECT m.id AS message_id,
            %s AS bm25
       FROM messages m
-%s     WHERE m.search_fts @@ to_tsquery('simple', %s)
+%s     WHERE %s
 %s     ORDER BY bm25 DESC
      LIMIT %s
-)`, ftsRank, ftsFrom, ftsArg, ftsLive, kp1Arg),
+)`, ftsRank, ftsFrom, ftsPredicate, ftsLive, kp1Arg),
 				fmt.Sprintf(`fts_ranked AS (
     SELECT message_id, bm25,
            ROW_NUMBER() OVER (ORDER BY bm25 DESC, message_id ASC) AS rnk
@@ -183,7 +186,9 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 			kArg := bind(req.KPerSignal)
 			// Use an inner SELECT with ORDER BY <=> LIMIT so pgvector can
 			// apply the HNSW index before the outer GROUP BY collapses
-			// multi-chunk messages. The candidate set is constrained either
+			// multi-chunk messages. When another generation shares the dimension,
+			// generationCandidates uses an exact sort instead.
+			// The candidate set is constrained either
 			// by an inline correlated EXISTS against the live-message set
 			// (empty filter — mirrors backend.go ~816-818, lets the HNSW
 			// index drive the inner ORDER BY without first materializing the
@@ -198,29 +203,23 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 			// The widening loop in FusedSearch grows innerChunks when this
 			// dedup collapses the pool below KPerSignal+1.
 			annConstraint := "              JOIN filtered f ON f.id = e.message_id\n"
-			annLive := ""
+			annWhere := fmt.Sprintf("EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id AND %s)", b.embeddedMessageWhere("e"))
+			annLive := "               AND " + annWhere + "\n"
 			if emptyFilter {
 				annConstraint = ""
-				annLive = fmt.Sprintf(
-					"               AND EXISTS (SELECT 1 FROM messages m WHERE m.id = e.message_id AND %s)\n",
-					liveSQL)
 			}
+			omittedANN = fmt.Sprintf(`((SELECT COUNT(*) FROM ann_pool) > %s AND EXISTS (
+ SELECT 1 FROM embeddings e %s WHERE e.generation_id = %s AND e.dimension = %d
+ %s AND e.message_id NOT IN (SELECT message_id FROM fused)))`, kArg, annConstraint, genArg, dim, annLive)
+			candidates := generationCandidates(dim, vecArg, genArg, innerArg, annConstraint, annWhere)
 			ctes = append(ctes,
 				fmt.Sprintf(`ann_pool AS (
-    SELECT ann.message_id,
-           MIN(ann.distance) AS distance
-      FROM (
-            SELECT e.message_id,
-                   (e.embedding::vector(%[1]d)) <=> %[2]s::vector AS distance
-              FROM embeddings e
-%[6]s             WHERE e.generation_id = %[3]s AND e.dimension = %[1]d
-%[7]s             ORDER BY e.embedding::vector(%[1]d) <=> %[2]s::vector
-             LIMIT %[4]s
-           ) ann
+    SELECT ann.message_id, MIN(ann.distance) AS distance
+      FROM (%s) ann
      GROUP BY ann.message_id
      ORDER BY distance
-     LIMIT %[5]s
-)`, dim, vecArg, genArg, innerArg, kp1Arg, annConstraint, annLive),
+     LIMIT %s
+)`, candidates, kp1Arg),
 				fmt.Sprintf(`ann_ranked AS (
     SELECT message_id, distance,
            ROW_NUMBER() OVER (ORDER BY distance ASC, message_id ASC) AS rnk
@@ -282,26 +281,27 @@ func (b *Backend) FusedSearch(ctx context.Context, req vector.FusedRequest) ([]v
 		query := "WITH " + strings.Join(ctes, ",\n") + fmt.Sprintf(`
 SELECT message_id, rrf_score, bm25_score, vector_score,
        %s AS fts_pool_size,
-       %s AS ann_pool_size
+       %s AS ann_pool_size,
+       CASE WHEN %s >= (SELECT COUNT(*) FROM fused) THEN %s OR %s ELSE FALSE END AS candidate_omitted
   FROM fused
  ORDER BY rrf_score DESC, message_id ASC
- LIMIT %s`, ftsPoolExpr, annPoolExpr, limitArg)
+ LIMIT %s`, ftsPoolExpr, annPoolExpr, bind(req.Limit), omittedFTS, omittedANN, limitArg)
 
-		rows, err := b.db.QueryContext(ctx, query, args...)
+		rows, err := store.ReadDBContext(ctx, b.db).QueryContext(ctx, query, args...)
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("fused query: %w", err)
+			return nil, 0, 0, false, fmt.Errorf("fused query: %w", err)
 		}
 		defer func() { _ = rows.Close() }()
 
 		var hits []vector.FusedHit
 		var ftsPoolSize, annPoolSize int
-		var poolSizeRead bool
+		var poolSizeRead, omitted bool
 		for rows.Next() {
 			var h vector.FusedHit
 			var bm, vec sql.NullFloat64
 			var ftsPool, annPool int
-			if err := rows.Scan(&h.MessageID, &h.RRFScore, &bm, &vec, &ftsPool, &annPool); err != nil {
-				return nil, 0, 0, fmt.Errorf("scan fused hit: %w", err)
+			if err := rows.Scan(&h.MessageID, &h.RRFScore, &bm, &vec, &ftsPool, &annPool, &omitted); err != nil {
+				return nil, 0, 0, false, fmt.Errorf("scan fused hit: %w", err)
 			}
 			if !poolSizeRead {
 				ftsPoolSize = ftsPool
@@ -319,7 +319,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 			hits = append(hits, h)
 		}
 		if err := rows.Err(); err != nil {
-			return nil, 0, 0, fmt.Errorf("iterate fused hits: %w", err)
+			return nil, 0, 0, false, fmt.Errorf("iterate fused hits: %w", err)
 		}
 
 		// Saturation: when the fused result set is empty, the correlated
@@ -331,19 +331,19 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 			prefix := "WITH " + strings.Join(poolCTEs, ",\n") + "\n"
 			prefixArgs := args[:poolArgsLen]
 			if useFTS {
-				if err := b.db.QueryRowContext(ctx,
+				if err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx,
 					prefix+"SELECT COUNT(*) FROM fts_pool", prefixArgs...).Scan(&ftsPoolSize); err != nil {
-					return nil, 0, 0, fmt.Errorf("count fts_pool: %w", err)
+					return nil, 0, 0, false, fmt.Errorf("count fts_pool: %w", err)
 				}
 			}
 			if useANN {
-				if err := b.db.QueryRowContext(ctx,
+				if err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx,
 					prefix+"SELECT COUNT(*) FROM ann_pool", prefixArgs...).Scan(&annPoolSize); err != nil {
-					return nil, 0, 0, fmt.Errorf("count ann_pool: %w", err)
+					return nil, 0, 0, false, fmt.Errorf("count ann_pool: %w", err)
 				}
 			}
 		}
-		return hits, ftsPoolSize, annPoolSize, nil
+		return hits, ftsPoolSize, annPoolSize, omitted, nil
 	}
 
 	// Widening loop. Start at (KPerSignal+1)*fusedANNChunksPerMessage so the
@@ -356,13 +356,14 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 		hits        []vector.FusedHit
 		ftsPoolSize int
 		annPoolSize int
+		omitted     bool
 	)
 	innerChunks := kPlus1 * fusedANNChunksPerMessage
 	for {
 		if useANN && chunkCeiling > 0 && innerChunks > chunkCeiling {
 			innerChunks = chunkCeiling
 		}
-		hits, ftsPoolSize, annPoolSize, err = runFused(innerChunks)
+		hits, ftsPoolSize, annPoolSize, omitted, err = runFused(innerChunks)
 		if err != nil {
 			return nil, vector.SearchMetadata{}, err
 		}
@@ -390,7 +391,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 	}
 
 	saturated := ftsPoolSize > req.KPerSignal || annPoolSize > req.KPerSignal
-	return hits, vector.SearchMetadata{PoolSaturated: saturated}, nil
+	return hits, vector.SearchMetadata{PoolSaturated: saturated, CandidatePoolOmitted: omitted}, nil
 }
 
 // filteredChunkMessageCount returns the number of distinct messages that
@@ -408,13 +409,13 @@ func (b *Backend) filteredChunkMessageCount(ctx context.Context, gen vector.Gene
 		args = append(args, v)
 		return fmt.Sprintf("$%d", len(args))
 	}
-	clauses := append([]string{store.LiveMessagesWhere("m", true)}, buildPGFilterClauses(f, bind)...)
+	clauses := append([]string{b.embeddedMessageWhere("e")}, buildPGFilterClauses(f, bind, b.senderEligibility())...)
 	query := `SELECT COUNT(DISTINCT e.message_id)
 	            FROM embeddings e
 	            JOIN messages m ON m.id = e.message_id
 	           WHERE e.generation_id = $1 AND ` + strings.Join(clauses, " AND ")
 	var n int
-	if err := b.db.QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
+	if err := store.ReadDBContext(ctx, b.db).QueryRowContext(ctx, query, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("filtered chunk message count: %w", err)
 	}
 	return n, nil
@@ -425,8 +426,8 @@ func (b *Backend) filteredChunkMessageCount(ctx context.Context, gen vector.Gene
 // down to messages matching the structured filter. Delegates to
 // buildPGFilterFragment (filter.go) so the clause logic stays in one
 // place and evolves consistently across the fast-path and fused paths.
-func applyFilterClauses(f vector.Filter, bind func(any) string) string {
-	return buildPGFilterFragment(f, bind)
+func applyFilterClauses(f vector.Filter, bind func(any) string, eligible search.SenderEligibility) string {
+	return buildPGFilterFragment(f, bind, eligible)
 }
 
 // applySubjectBoost re-ranks hits whose subject contains any of the
@@ -481,7 +482,7 @@ func (b *Backend) batchGetSubjects(ctx context.Context, ids []int64) (map[int64]
 	if len(ids) == 0 {
 		return nil, nil //nolint:nilnil // empty input → no subjects and no error; callers range the map
 	}
-	rows, err := b.db.QueryContext(ctx,
+	rows, err := store.ReadDBContext(ctx, b.db).QueryContext(ctx,
 		`SELECT id, COALESCE(subject, '') FROM messages WHERE id = ANY($1::bigint[])`,
 		int64Array(ids))
 	if err != nil {

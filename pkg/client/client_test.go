@@ -2,7 +2,6 @@ package client
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -18,25 +17,6 @@ import (
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
-
-func TestGeneratedSavedViewStateRoundTripsCanonicalDefinition(t *testing.T) {
-	want := `{
-		"query":"invoice",
-		"search_mode":"full_text",
-		"filters":[{"field":"source_id","operator":"eq","values":["9007199254740993"]}],
-		"grouping":["sender"],
-		"presentation":"table",
-		"sort":[{"field":"sent_at","direction":"desc"}],
-		"columns":["sender","subject"],
-		"inspector_pinned":true
-	}`
-
-	var state generated.SavedViewStateEnvelope
-	require.NoError(t, json.Unmarshal([]byte(want), &state))
-	got, err := json.Marshal(state)
-	require.NoError(t, err)
-	assert.JSONEq(t, want, string(got))
-}
 
 func TestGeneratedPersonMergeRequiredResponseExposesProfiles(t *testing.T) {
 	requirements := require.New(t)
@@ -74,59 +54,6 @@ func TestGeneratedCalendarEnumsRetainExistingExportedConstants(t *testing.T) {
 	assertions.Equal(generated.None, generated.SecretSettingStateSource("none"))
 	assertions.Equal(generated.Accepted, generated.ListPersonRelationshipReviewsQueryStatus("accepted"))
 	assertions.Equal(generated.CalendarRequestScopeSingle, generated.CalendarRequestScope("single"))
-}
-
-func generatedSettingGroupForCompatibility(group generated.SettingGroup0) generated.SettingGroup0 {
-	return group
-}
-
-func TestGeneratedDocumentStatusRetainsSourceCompatibleQueryAndSettingsConstant(t *testing.T) {
-	query := generated.GetDocumentIndexStatusQuery{
-		ProfileID: "profile", InputKey: "original", MediaType: []string{"application/pdf"},
-	}
-	settingsGroup := generatedSettingGroupForCompatibility(generated.Attachments)
-
-	assert.Equal(t, "profile", query.ProfileID)
-	assert.Equal(t, generated.SettingGroup0("attachments"), settingsGroup)
-}
-
-func TestGeneratedPersonFileGalleryContract(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	request := generated.PersonFileSearchHTTPRequest{
-		Directions: []generated.PersonFileSearchHTTPRequestDirections{
-			generated.PersonFileSearchHTTPRequestDirectionsFromPerson,
-			generated.PersonFileSearchHTTPRequestDirectionsGroup,
-		},
-		Predicate: generated.ExploreHTTPRequest{},
-		Sort:      generated.FileSearchSort{Field: "occurred_at", Direction: "desc"},
-	}
-	requirements.NoError(request.Validate())
-
-	provenance := generated.PersonFileProvenance{
-		Directions:     []generated.PersonFileProvenanceDirections{generated.FromPerson, generated.Group},
-		ParticipantIds: []int64{17, 42},
-		Roles:          []generated.PersonFileProvenanceRoles{generated.From, generated.ConversationMember},
-	}
-	requirements.NoError(provenance.Validate())
-
-	encoded, err := json.Marshal(struct {
-		Request    generated.PersonFileSearchHTTPRequest `json:"request"`
-		Provenance generated.PersonFileProvenance        `json:"provenance"`
-	}{Request: request, Provenance: provenance})
-	requirements.NoError(err)
-	assertions.JSONEq(`{
-		"request": {
-			"directions": ["from_person", "group"],
-			"predicate": {},
-			"sort": {"field": "occurred_at", "direction": "desc"}
-		},
-		"provenance": {
-			"directions": ["from_person", "group"],
-			"participant_ids": [17, 42],
-			"roles": ["from", "conversation_member"]
-		}
-	}`, string(encoded))
 }
 
 func TestGeneratedPatchPersonCanClearDisplayName(t *testing.T) {
@@ -184,7 +111,7 @@ func TestGeneratedPersonMergeRoundTrip(t *testing.T) {
 	require.NoError(err)
 
 	response, err := client.MergePersonsWithResponse(
-		context.Background(), &generated.MergePersonsRequestOptions{
+		t.Context(), &generated.MergePersonsRequestOptions{
 			PathParams: &generated.MergePersonsPath{ID: 7},
 			Header: &generated.MergePersonsHeaders{
 				IfMatch:        `"person-7-r3", "person-9-r2"`,
@@ -564,7 +491,7 @@ func TestCreateCommunicationServiceAcceptsIdempotentOKResponse(t *testing.T) {
 	require.NoError(err)
 
 	service, err := c.CreateCommunicationService(
-		context.Background(), &generated.CreateCommunicationServiceRequestOptions{
+		t.Context(), &generated.CreateCommunicationServiceRequestOptions{
 			Body: &generated.CreateCommunicationServiceBody{
 				Slug: "example-chat", DisplayLabel: "Example Chat",
 				ScopePolicy:   generated.CreateCommunicationServiceRequestScopePolicyNone,
@@ -621,6 +548,12 @@ func TestGeneratedExploreGroupingValidatesExactlyOneDimension(t *testing.T) {
 	}}).Validate(), "multiple file grouping dimensions")
 }
 
+func TestGeneratedConversationResponseAcceptsEmptyNonAnchorTabTitle(t *testing.T) {
+	var response generated.ConversationResponse
+	require.NoError(t, json.Unmarshal([]byte(`{"id":1,"anchor_id":1,"messages":[{"id":1,"body":"body","from":"sender","sent_at":"now","snippet":"snippet","subject":"subject","tab_title":"title","attachments":[],"labels":[],"to":[]},{"id":2,"body":"body","from":"sender","sent_at":"now","snippet":"snippet","subject":"subject","tab_title":"","attachments":[],"labels":[],"to":[]}],"total":2,"has_before":false,"has_after":false}`), &response))
+	require.NoError(t, response.Validate())
+}
+
 func TestGeneratedMessageRecordingsAcceptUnnamedAudio(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -639,19 +572,51 @@ func TestGeneratedMessageRecordingsAcceptUnnamedAudio(t *testing.T) {
 	requirements.Error(missing.Validate(), "missing required filename")
 }
 
-func TestGeneratedFileMetadataRequiresPresenceButAcceptsEmptyLegacyStrings(t *testing.T) {
+func TestGeneratedCLIAccountsRequireAliasPresenceButAcceptEmptyStrings(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		aliasProperty string
+		valid         bool
+	}{
+		{name: "empty", aliasProperty: `,"alias":""`, valid: true},
+		{name: "nonempty", aliasProperty: `,"alias":"archive"`, valid: true},
+		{name: "missing"},
+		{name: "null", aliasProperty: `,"alias":null`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			payload := `{"id":1,"email":"archive@example.com","type":"gmail","display_name":"Archive","identifier":"archive@example.com","last_sync":null,"message_count":0,"source_deleted_count":0,"history_only":false,"reanchor_required":false,"merged_into_source_id":0` + tc.aliasProperty + `}`
+			var account generated.CliAccountResponse
+			requirements.NoError(json.Unmarshal([]byte(payload), &account))
+			var response generated.CliAccountsResponse
+			requirements.NoError(json.Unmarshal([]byte(`{"accounts":[`+payload+`]}`), &response))
+			requirements.Len(response.Accounts, 1)
+
+			if tc.valid {
+				assertions.NoError(account.Validate())
+				assertions.NoError(response.Validate())
+			} else {
+				requirements.ErrorContains(account.Validate(), "Alias")
+				assertions.ErrorContains(response.Validate(), "Accounts[0].Alias")
+			}
+		})
+	}
+}
+
+func TestGeneratedFileMetadataRequiresFilenameAndMIMETypeButAcceptsEmptyStrings(t *testing.T) {
 	t.Run("metadata response", func(t *testing.T) {
 		assertions := assert.New(t)
 		requirements := require.New(t)
 		var present generated.FileMetadataResponse
 		requirements.NoError(json.Unmarshal([]byte(
-			`{"content_state":"metadata_only","entry_key":"source:1:message:m1","filename":"","mime_type":""}`,
+			`{"content_state":"metadata_only","entry_key":"source:1:message:m1","filename":"","message_type":"email","mime_type":""}`,
 		), &present))
 		requirements.NotNil(present.Filename)
 		requirements.NotNil(present.MimeType)
 		assertions.Empty(*present.Filename)
 		assertions.Empty(*present.MimeType)
-		requirements.NoError(present.Validate(), "present empty strings are legitimate legacy metadata")
+		requirements.NoError(present.Validate(), "empty filename and MIME type are legitimate legacy metadata")
 
 		missingFilename := present
 		missingFilename.Filename = nil
@@ -702,6 +667,47 @@ func TestGeneratedFileMetadataRequiresPresenceButAcceptsEmptyLegacyStrings(t *te
 		missingMIME.MimeType = nil
 		requirements.Error(missingMIME.Validate(), "missing required MIME type")
 	})
+}
+
+func TestGeneratedChatDiscoveryRequiresPresenceButAcceptsEmptyMetadata(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	const payload = `{"conversation_id":1,"message_id":7,"source_id":1,"source_type":"beeper","conversation_type":"direct_chat","network":"unknown","match_kind":"partial","matched_tokens":["peer"],"matched_names":["Peer"],"evidence_truncated":false,"title":"","source_display_name":"","source_conversation_id":"","source_identifier":""}`
+	var present generated.ChatDiscoveryResult
+	requirements.NoError(json.Unmarshal([]byte(payload), &present))
+	assertions.Equal(int64(7), present.MessageID)
+	requirements.NoError(present.Validate())
+	requirements.NoError((generated.ChatDiscoveryPage{Results: []generated.ChatDiscoveryResult{present}, HasMore: false}).Validate())
+	for _, field := range []string{"title", "source_display_name", "source_conversation_id", "source_identifier"} {
+		t.Run(field, func(t *testing.T) {
+			requirements := require.New(t)
+			var missing map[string]any
+			requirements.NoError(json.Unmarshal([]byte(payload), &missing))
+			delete(missing, field)
+			encoded, err := json.Marshal(missing)
+			requirements.NoError(err)
+			var result generated.ChatDiscoveryResult
+			requirements.NoError(json.Unmarshal(encoded, &result))
+			requirements.Error(result.Validate(), "missing required %s", field)
+			requirements.Error((generated.ChatDiscoveryPage{Results: []generated.ChatDiscoveryResult{result}, HasMore: false}).Validate())
+		})
+	}
+}
+
+func TestGeneratedMediaSearchAcceptsEmptyAttachmentMetadata(t *testing.T) {
+	requirements := require.New(t)
+	var response generated.MediaSearchResponse
+	requirements.NoError(json.Unmarshal([]byte(`{
+		"actual_mode":"lexical","degradations":[],"results":[],"coverage":{"state":"complete","binding_required":false,"complete_documents":1,"scoped_documents":1},"partial":false,"truncated":false,
+		"pending_occurrences":0,"unavailable_occurrences":0,"attribution_unavailable":0,
+		"attachments":{"requested_mode":"lexical","actual_mode":"lexical","coverage":{"state":"unknown","binding_required":false,"complete_documents":0,"scoped_documents":1},"partial":false,"degradations":[],"results":[{"attachment_id":1,"message_id":2,"conversation_id":3,
+			"filename":"","containing_title":"","excerpt":"matching text"}],"truncated":false}
+	}`), &response))
+	requirements.NoError(response.Validate())
+	response.Attachments.RequestedMode = "semantic"
+	response.Attachments.ActualMode = "semantic"
+	response.Attachments.Results[0].Excerpt = ""
+	requirements.NoError(response.Validate(), "semantic-only attachment matches may have no excerpt")
 }
 
 func TestGeneratedPersonFactEvidenceRequiresPresenceButAcceptsEmptyStrings(t *testing.T) {
@@ -959,7 +965,7 @@ func TestListChangedMessagesRoundTripsTheCursorVerbatim(t *testing.T) {
 	// First poll: a consumer with no cursor yet. Sending cursor= would be a
 	// different request than omitting it, so the client must omit.
 	limit := int64(100)
-	first, err := c.ListChangedMessages(context.Background(), &generated.ListChangedMessagesRequestOptions{
+	first, err := c.ListChangedMessages(t.Context(), &generated.ListChangedMessagesRequestOptions{
 		Query: &generated.ListChangedMessagesQuery{Limit: &limit},
 	})
 	require.NoError(err, "ListChangedMessages first poll")
@@ -977,7 +983,7 @@ func TestListChangedMessagesRoundTripsTheCursorVerbatim(t *testing.T) {
 
 	// Second poll: the response fed straight back, exactly as the docs tell a
 	// consumer to do it.
-	second, err := c.ListChangedMessages(context.Background(), &generated.ListChangedMessagesRequestOptions{
+	second, err := c.ListChangedMessages(t.Context(), &generated.ListChangedMessagesRequestOptions{
 		Query: &generated.ListChangedMessagesQuery{
 			Cursor: &first.NextCursor,
 			Limit:  &limit,
@@ -1066,7 +1072,7 @@ func TestListChangedMessagesDecodesTheDocumentedErrors(t *testing.T) {
 			require.NoError(err, "New")
 
 			resp, err := c.ListChangedMessagesWithResponse(
-				context.Background(), &generated.ListChangedMessagesRequestOptions{})
+				t.Context(), &generated.ListChangedMessagesRequestOptions{})
 			require.Error(err, "an error status must be reported as an error")
 			require.NotNil(resp, "the response is what carries the decoded body")
 			assert.Equal(tc.status, resp.StatusCode, "status code")
@@ -1100,7 +1106,7 @@ func TestGeneratedGetAttachmentContentReturnsBinaryBytes(t *testing.T) {
 	c, err := generated.NewDefaultClient(server.URL, runtime.WithHTTPClient(httpClientDoer{client: http.DefaultClient}))
 	require.NoError(err, "NewDefaultClient")
 
-	got, err := c.GetAttachmentContent(context.Background(), &generated.GetAttachmentContentRequestOptions{
+	got, err := c.GetAttachmentContent(t.Context(), &generated.GetAttachmentContentRequestOptions{
 		PathParams: &generated.GetAttachmentContentPath{Hash: hash},
 	})
 	require.NoError(err, "GetAttachmentContent")
@@ -1126,34 +1132,12 @@ func TestGetAttachmentContentVerifiesRequestedHash(t *testing.T) {
 	options := &generated.GetAttachmentContentRequestOptions{
 		PathParams: &generated.GetAttachmentContentPath{Hash: hash},
 	}
-	_, err = c.GetAttachmentContent(context.Background(), options)
+	_, err = c.GetAttachmentContent(t.Context(), options)
 	require.ErrorIs(err, contentverify.ErrMismatch)
-	response, err := c.GetAttachmentContentWithResponse(context.Background(), options)
+	response, err := c.GetAttachmentContentWithResponse(t.Context(), options)
 	require.ErrorIs(err, contentverify.ErrMismatch)
 	require.NotNil(response)
 	assert.Equal(t, corrupt, response.Body)
-}
-
-func TestNewCreatesTypedClient(t *testing.T) {
-	require := require.New(t)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/stats", r.URL.Path)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"total_messages":3}`))
-	}))
-	t.Cleanup(server.Close)
-
-	client, err := New(server.URL)
-	require.NoError(
-		err, "New")
-
-	stats, err := client.GetStats(context.Background())
-	require.NoError(
-		err, "GetStats")
-
-	require.NotNil(stats)
-	assert.Equal(t, int64(3), stats.TotalMessages)
 }
 
 func TestRunQueryDecodesScalarCells(t *testing.T) {
@@ -1172,7 +1156,7 @@ func TestRunQueryDecodesScalarCells(t *testing.T) {
 	require.NoError(
 		err, "New")
 
-	got, err := c.RunQuery(context.Background(), &generated.RunQueryRequestOptions{
+	got, err := c.RunQuery(t.Context(), &generated.RunQueryRequestOptions{
 		Body: &generated.RunQueryBody{SQL: "SELECT 1"},
 	})
 	require.NoError(
@@ -1253,7 +1237,7 @@ func TestGetMessageRendersLargeIDInPath(t *testing.T) {
 	c, err := New(server.URL)
 	require.NoError(err, "New")
 
-	resp, err := c.GetMessageWithResponse(context.Background(), &generated.GetMessageRequestOptions{
+	resp, err := c.GetMessageWithResponse(t.Context(), &generated.GetMessageRequestOptions{
 		PathParams: &generated.GetMessagePath{ID: 24489626},
 	})
 	require.NoError(err, "GetMessageWithResponse")
@@ -1277,7 +1261,7 @@ func TestListMessagesRendersLargeQueryValue(t *testing.T) {
 	require.NoError(err, "New")
 
 	page := int64(12345678)
-	resp, err := c.ListMessagesWithResponse(context.Background(), &generated.ListMessagesRequestOptions{
+	resp, err := c.ListMessagesWithResponse(t.Context(), &generated.ListMessagesRequestOptions{
 		Query: &generated.ListMessagesQuery{Page: &page},
 	})
 	require.NoError(err, "ListMessagesWithResponse")
@@ -1301,7 +1285,7 @@ func TestAddAccountAcceptsIdempotentOK(t *testing.T) {
 	require.NoError(
 		err, "New")
 
-	got, err := c.AddAccount(context.Background(), &generated.AddAccountRequestOptions{
+	got, err := c.AddAccount(t.Context(), &generated.AddAccountRequestOptions{
 		Body: &generated.AddAccountBody{
 			Email:    "alice@example.com",
 			Enabled:  true,
@@ -1337,7 +1321,7 @@ func TestCreatePersonAcceptsIdempotentOK(t *testing.T) {
 	c, err := New(server.URL)
 	require.NoError(err, "New")
 
-	got, err := c.CreatePerson(context.Background(), &generated.CreatePersonRequestOptions{
+	got, err := c.CreatePerson(t.Context(), &generated.CreatePersonRequestOptions{
 		Body: &generated.CreatePersonBody{ParticipantID: 42},
 	})
 	require.NoError(err, "CreatePerson")
@@ -1363,7 +1347,7 @@ func TestImportMeetingAcceptsIdempotentOK(t *testing.T) {
 	c, err := New(server.URL)
 	require.NoError(err, "New")
 
-	got, err := c.ImportMeeting(context.Background(), &generated.ImportMeetingRequestOptions{
+	got, err := c.ImportMeeting(t.Context(), &generated.ImportMeetingRequestOptions{
 		Body: &generated.ImportMeetingBody{
 			Source: generated.Source{
 				Identifier:   "local-meetings",
@@ -1379,6 +1363,47 @@ func TestImportMeetingAcceptsIdempotentOK(t *testing.T) {
 
 	assert.Equal(generated.MeetingImportResponseStatusUpdated, got.Status, "status")
 	assert.Equal(int64(901), got.MessageID, "message id")
+}
+
+func TestImportMessageAcceptsIdempotentOK(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(http.MethodPost, r.Method, "method")
+		assert.Equal("/api/v1/import/message", r.URL.Path, "path")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(
+			`{"status":"updated","source_id":3,"message_id":902,"source_message_id":"entry-42"}`,
+		))
+	}))
+	t.Cleanup(server.Close)
+
+	c, err := New(server.URL)
+	require.NoError(err, "New")
+
+	title := "Example Project 1.2.0"
+	name := "Example Project"
+	got, err := c.ImportMessage(t.Context(), &generated.ImportMessageRequestOptions{
+		Body: &generated.ImportMessageBody{
+			Source: generated.MessageImportSource{
+				Identifier:   "feeds",
+				AccountEmail: "user@example.com",
+			},
+			Message: generated.ImportedMessage{
+				ExternalID:   "entry-42",
+				MessageType:  "feed_item",
+				Conversation: generated.MessageImportConversation{ExternalID: "feed-7"},
+				Sender:       generated.MessageImportSender{Name: &name},
+				Title:        &title,
+				SentAt:       "2026-11-07T10:00:00-05:00",
+			},
+		},
+	})
+	require.NoError(err, "ImportMessage update")
+
+	assert.Equal(generated.MessageImportResponseStatusUpdated, got.Status, "status")
+	assert.Equal(int64(902), got.MessageID, "message id")
 }
 
 func TestStageDeletionAcceptsDryRunOK(t *testing.T) {
@@ -1400,7 +1425,7 @@ func TestStageDeletionAcceptsDryRunOK(t *testing.T) {
 
 	sender := "alice@example.com"
 	dryRun := true
-	got, err := c.StageDeletion(context.Background(), &generated.StageDeletionRequestOptions{
+	got, err := c.StageDeletion(t.Context(), &generated.StageDeletionRequestOptions{
 		Body: &generated.StageDeletionBody{
 			Filter: &generated.StageDeletionFilter{Sender: &sender},
 			DryRun: &dryRun,
@@ -1431,7 +1456,7 @@ func TestCaptureTelemetryEventSendsPropertyValues(t *testing.T) {
 
 	c, err := New(server.URL)
 	require.NoError(err, "New")
-	_, err = c.CaptureTelemetryEvent(context.Background(), &generated.CaptureTelemetryEventRequestOptions{
+	_, err = c.CaptureTelemetryEvent(t.Context(), &generated.CaptureTelemetryEventRequestOptions{
 		Body: &generated.CaptureTelemetryEventBody{
 			Event:      "app_opened",
 			Properties: map[string]any{"surface": "web"},
@@ -1477,4 +1502,28 @@ func TestImportMuesliSuccessStatuses(t *testing.T) {
 			assert.Equal(int64(3), got.SourceID)
 		})
 	}
+}
+
+func TestImportHexRegistration(t *testing.T) {
+	check := assert.New(t)
+	must := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		check.Equal(http.MethodPost, r.Method)
+		check.Equal("/api/v1/import/hex", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"registered","source_id":3,"changed":false}`))
+	}))
+	t.Cleanup(server.Close)
+	c, err := New(server.URL)
+	must.NoError(err)
+	got, err := c.ImportHex(t.Context(), &generated.ImportHexRequestOptions{Body: &generated.ImportHexBody{}})
+	must.NoError(err)
+	check.Equal(int64(3), got.SourceID)
+}
+
+// Regeneration must not rename Muesli's exported constants when Hex enums collide.
+func TestHexEnumsPreserveMuesliClientExports(_ *testing.T) {
+	_ = []generated.MuesliRemoteRequestAction{generated.Register, generated.Upsert, generated.Refresh}
+	_ = []generated.MuesliRemoteResultStatus{generated.Registered, generated.Created, generated.Updated, generated.Unchanged, generated.Refreshed}
 }

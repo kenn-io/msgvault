@@ -9,26 +9,33 @@ permissions: read-all
 jobs:
   # PR validation: build and smoke-test only, no registry access
   validate:
-    runs-on: ubuntu-24.04
+    env:
+      DOWNLOAD_RETRY: kit-retry 3 5
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     permissions:
       contents: read
 
     steps:
       - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@v7.0.1
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        uses: step-security/setup-buildx-action@v4.4.1
         with:
-          bun-version: 1.3.14
+          driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
+
+      - uses: step-security/setup-bun@v2.1.3
+        with:
+          bun-version: 1.4.4
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
 
       - name: Build browser application
         run: make web-assets-check
 
       - name: Build amd64 image
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: step-security/docker-build-push-action@v7.4.0
         with:
           context: .
           platforms: linux/amd64
@@ -39,8 +46,6 @@ jobs:
             VERSION=test
             COMMIT=${{ github.sha }}
             BUILD_DATE=test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       - name: Smoke test (amd64)
         run: scripts/smoke-container.sh msgvault:test

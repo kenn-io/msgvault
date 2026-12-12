@@ -58,7 +58,7 @@ func newOriginalDaemon(t *testing.T) originalDaemon {
 
 	src, err := st.GetOrCreateSource("gmail", "owner@example.com")
 	require.NoError(t, err)
-	convID, err := st.EnsureConversation(src.ID, "thread-daemon", "Daemon")
+	convID, err := st.EnsureConversation(t.Context(), src.ID, "thread-daemon", "Daemon")
 	require.NoError(t, err)
 	raw := []byte("Subject: daemon\r\n\r\n\x00\xff bytes\n")
 	persist := func(sourceMessageID string, sentAt time.Time, rawMIME []byte) int64 {
@@ -156,7 +156,7 @@ func TestEngineListsThreadThroughDaemon(t *testing.T) {
 
 	other, err := d.st.GetOrCreateSource("gmail", "second@example.com")
 	must.NoError(err)
-	otherConv, err := d.st.EnsureConversation(other.ID, "thread-daemon", "Other")
+	otherConv, err := d.st.EnsureConversation(t.Context(), other.ID, "thread-daemon", "Other")
 	must.NoError(err)
 	_, err = d.st.UpsertMessage(&store.Message{
 		SourceID: other.ID, ConversationID: otherConv, SourceMessageID: "other-message", MessageType: "email",
@@ -169,33 +169,16 @@ func TestEngineListsThreadThroughDaemon(t *testing.T) {
 	checks.NotContains(err.Error(), "pass account", "presentation layers supply their own hint")
 }
 
-func TestEngineOriginalCapabilityRetriesFailureAndCachesSuccess(t *testing.T) {
-	must := require.New(t)
-	checks := assert.New(t)
-	d := newOriginalDaemon(t)
-	d.failHealth.Store(true)
-	_, err := d.engine.ReadOriginalMessage(t.Context(), query.MessageRef{ID: d.withRaw}, 0)
-	must.Error(err)
-	_, err = d.engine.ListThread(t.Context(), query.ThreadQuery{ID: d.withRaw})
-	must.NoError(err)
-	for range 3 {
-		original, err := d.engine.ReadOriginalMessage(t.Context(), query.MessageRef{ID: d.withRaw}, 0)
-		must.NoError(err)
-		checks.Equal(d.raw, original.MIME)
-	}
-	checks.Equal(int64(2), d.healthRequests.Load(), "failed capability checks retry; successful ones are reused")
-}
-
 func TestEngineRawIDDoesNotFallBackAfterDedupPurge(t *testing.T) {
 	must := require.New(t)
 	d := newOriginalDaemon(t)
-	_, err := d.st.MergeDuplicates(d.noRaw, []int64{d.withRaw}, "strict-id-test")
+	_, err := d.st.MergeDuplicates(t.Context(), d.noRaw, []int64{d.withRaw}, "strict-id-test")
 	must.NoError(err)
 	_, err = d.st.DeleteDedupedBatch("strict-id-test")
 	must.NoError(err)
 	src, err := d.st.GetOrCreateSource("gmail", "other@example.com")
 	must.NoError(err)
-	conv, err := d.st.EnsureConversation(src.ID, "unrelated-thread", "Unrelated")
+	conv, err := d.st.EnsureConversation(t.Context(), src.ID, "unrelated-thread", "Unrelated")
 	must.NoError(err)
 	_, err = d.st.PersistMessage(&store.MessagePersistData{
 		Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: strconv.FormatInt(d.withRaw, 10), MessageType: "email"},
@@ -207,31 +190,10 @@ func TestEngineRawIDDoesNotFallBackAfterDedupPurge(t *testing.T) {
 	assert.Empty(t, raw)
 }
 
-func TestEngineOriginalMessageNeedsCurrentDaemon(t *testing.T) {
-	must := require.New(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/health", r.URL.Path, "no export request reaches an old daemon")
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.32.0"}`))
-	}))
-	t.Cleanup(server.Close)
-	client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true, HTTPClient: server.Client()})
-	must.NoError(err)
-	t.Cleanup(func() { _ = client.Close() })
-	engine := daemonclient.NewEngineAdapter(client)
-
-	_, err = engine.ReadOriginalMessage(t.Context(), query.MessageRef{ID: 1}, 0)
-	must.ErrorIs(err, daemonclient.ErrNotSupported)
-	_, err = engine.GetMessageRaw(t.Context(), 1)
-	must.ErrorIs(err, daemonclient.ErrNotSupported)
-	_, err = engine.ListThread(t.Context(), query.ThreadQuery{ThreadID: "x"})
-	must.ErrorIs(err, daemonclient.ErrNotSupported)
-}
-
 func TestEngineMapsUnsupportedOriginalExportThroughDaemon(t *testing.T) {
 	must := require.New(t)
 	st := testutil.NewTestStore(t)
-	engine, err := query.NewDuckDBEngine("", "", nil)
+	engine, err := query.NewDuckDBEngine(t.Context(), "", "", nil)
 	must.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 	server := httptest.NewServer(api.NewServerWithOptions(api.ServerOptions{

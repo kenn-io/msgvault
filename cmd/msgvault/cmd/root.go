@@ -9,11 +9,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/cligrammar"
+	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/logging"
 	"go.kenn.io/msgvault/internal/oauth"
@@ -26,57 +31,29 @@ var rootCmd = newRootCommand()
 
 func newRootCommand() *cobra.Command {
 	root := &cobra.Command{
-		Use:   daemonService,
-		Short: "Offline email, chat, and meeting archive tool",
-		Long: `msgvault keeps an offline, searchable archive of email, chat, and meeting
-records. A daemon owns the archive: commands start or reuse a local daemon,
-or use [remote].url from config.toml (--local forces the local daemon).
-
-Start here:
-  msgvault list-accounts --json    # id, email, type, counts, sync
-  msgvault search 'from:alice@example.com newer_than:30d' --json
-  # "id" feeds the commands below
-  msgvault show-message <id> --json  # body_text, attachments
-  msgvault export-eml <id> -o msg.eml  # export-attachments <id> -o DIR
-  msgvault export-messages --start 2026-09-01T00:00:00Z --end 2026-10-01T00:00:00Z
-  msgvault list-senders -n 20 --json  # also list-domains, list-labels
-  msgvault stats
-  msgvault person --help  # contacts
-  msgvault daemon status
-  msgvault setup status --json  # features and next steps
-
-Output and exit status:
-  --json prints JSON on stdout (export-messages prints JSON Lines). Progress and
-  logs go to stderr; --log-level=warn quiets routine logs. Exit 0 success, 1 error,
-  130 interrupted. 'msgvault quickstart' has a longer agent guide.`,
+		Use:           daemonService,
+		Short:         "Offline email, chat, and meeting archive tool",
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		Long:          rootHelp,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			inv := prepareInvocation(cmd)
 			if inv == nil {
 				return errors.New("missing invocation state")
 			}
-			// Cobra's command lifecycle (v1.10.x) is:
-			//   1. ParseFlags + ValidateArgs (Args:)
-			//   2. PersistentPreRunE  ← we are here
-			//   3. PreRunE
-			//   4. ValidateRequiredFlags  ← MarkFlagRequired
-			//   5. ValidateFlagGroups     ← MarkFlagsMutuallyExclusive
-			//   6. RunE
-			//
-			// Errors from (2) (config load, logger setup) are runtime
-			// failures: hide the usage block. Errors from (4)/(5) are
-			// invocation-contract failures: keep the usage block. To get
-			// both, silence usage on entry and clear it before a successful
-			// return so the subsequent built-in validators see the default
-			// (usage on). Each command's RunE is wrapped separately (see
-			// silenceUsageInRunE) to re-silence usage once those validators
-			// have run; usageErr() flips it back on for RunE-internal
-			// invocation-contract violations.
-			cmd.SilenceUsage = true
+			// Check invocation contracts before configuration or daemon startup.
+			// The final renderer owns concise diagnostics instead of usage dumps.
+			if err := cmd.ValidateRequiredFlags(); err != nil {
+				return usageErr(cmd, err)
+			}
+			if err := cmd.ValidateFlagGroups(); err != nil {
+				return usageErr(cmd, err)
+			}
 
-			// A help-only group prints help and reads nothing, so it needs
-			// neither config nor the agent-delegated capability gate.
-			if isHelpOnlyGroup(cmd) {
-				cmd.SilenceUsage = false
+			// Help-only groups and command discovery read no runtime state,
+			// so they need neither config nor the delegated capability gate.
+			if isHelpOnlyGroup(cmd) || isCLIDiscoveryCommand(cmd) || (cmd == importCmd && len(args) == 0) {
+				cmd.SilenceUsage = true
 				return nil
 			}
 
@@ -88,32 +65,53 @@ Output and exit status:
 			// writable local storage.
 			if isAgentMode(inv) {
 				if !agentDelegatedCapable(cmd) {
-					return fmt.Errorf("%s is not available in agent-delegated mode", cmd.Name())
+					return &cliError{
+						Kind:     cliUnavailableKind,
+						Code:     "not_permitted",
+						Message:  strings.TrimPrefix(cmd.CommandPath(), "msgvault ") + " is not available in agent-delegated mode",
+						Hint:     "ask the archive owner to run it; delegated commands: " + agentDelegatedHelp(),
+						ExitCode: 7,
+					}
 				}
 				if inv.options.cfgFile != "" {
-					return errors.New("--config is not allowed in agent-delegated mode")
+					return withHint(usageErr(cmd, errors.New("--config is not allowed in agent-delegated mode")), "remove --config; delegated mode does not read local configuration")
+				}
+				if inv.options.remoteName != "" {
+					return withHint(usageErr(cmd, errors.New("--remote is not allowed in agent-delegated mode")), "remove --remote; delegated mode uses --agent-url")
 				}
 				if inv.options.homeDir != "" {
-					return errors.New("--home is not allowed in agent-delegated mode")
+					return withHint(usageErr(cmd, errors.New("--home is not allowed in agent-delegated mode")), "remove --home; delegated mode does not read local archive storage")
 				}
 				inv.cfg = &config.Config{}
 				inv.logger = slog.New(slog.DiscardHandler)
-				cmd.SilenceUsage = false
+				cmd.SilenceUsage = true
 				return nil
 			}
 
 			// Skip config loading (and therefore logging setup) for
 			// commands that must run without touching disk or config.
 			if skipsConfigLoad(cmd) {
-				cmd.SilenceUsage = false
+				cmd.SilenceUsage = true
 				return nil
 			}
 
 			// Load config first; logging options live under [log].
 			var err error
-			inv.cfg, err = config.LoadWithOverrides(inv.options.cfgFile, inv.options.homeDir, serveRuntimeOverrides(cmd))
+			load := config.LoadClientWithOverrides
+			if requiresStrictConfig(cmd) {
+				load = config.LoadWithOverrides
+			}
+			inv.cfg, err = load(inv.options.cfgFile, inv.options.homeDir, serveRuntimeOverrides(cmd))
 			if err != nil {
 				return fmt.Errorf("load config: %w", err)
+			}
+			if inv.options.remoteName != "" {
+				if inv.options.useLocal {
+					return withHint(usageErr(cmd, errors.New("--local and --remote are incompatible")), "drop --local to use the named remote, or drop --remote to use the local daemon")
+				}
+				if err := inv.cfg.SelectRemote(inv.options.remoteName); err != nil {
+					return err
+				}
 			}
 			if err := inv.cfg.EnsureHomeDir(); err != nil {
 				return fmt.Errorf(
@@ -135,6 +133,9 @@ Output and exit status:
 				levelString = inv.cfg.Log.Level
 			}
 			if err := logging.ValidateLevel(levelString); err != nil {
+				if inv.options.logLevel != "" {
+					return withHint(validationErr(cmd, err), "choose one of: debug, info, warn, error")
+				}
 				return err
 			}
 			logsDir := inv.cfg.LogsDir()
@@ -221,10 +222,7 @@ Output and exit status:
 			inv.logger.Debug("msgvault startup args",
 				"args", sanitizeArgs(args),
 			)
-			// Restore the default so cobra's required-flag and
-			// mutually-exclusive-flag validators (steps 4/5 above) print
-			// usage if they fail.
-			cmd.SilenceUsage = false
+			cmd.SilenceUsage = true
 			return nil
 		},
 		// Note: log file closing is handled by ExecuteContext's deferred
@@ -237,21 +235,74 @@ Output and exit status:
 	return root
 }
 
+// strictConfigAnnotation marks the commands that start or replace a daemon,
+// and setup commands that must fail before an OAuth browser flow.
+const strictConfigAnnotation = "msgvault/strict-config"
+
+// requiresStrictConfig reports whether cmd must fail on invalid settings that
+// only the daemon reads. Every other command loads them leniently and warns,
+// so it can still reach a running daemon.
+func requiresStrictConfig(cmd *cobra.Command) bool {
+	return cmd.Annotations[strictConfigAnnotation] != ""
+}
+
+// markStrictConfig makes cmd fail at load on an invalid daemon-only setting.
+func markStrictConfig(cmd *cobra.Command) *cobra.Command {
+	if cmd.Annotations == nil {
+		cmd.Annotations = map[string]string{}
+	}
+	cmd.Annotations[strictConfigAnnotation] = "required"
+	return cmd
+}
+
+// warnDaemonConfigError prints each invalid daemon-only setting once, after
+// the command ran, unless runErr or the stderr a proxied child streamed
+// already reports it. The daemon's own CLI
+// children stay quiet; their parent warned.
+func warnDaemonConfigError(root *cobra.Command, cfg *config.Config, runErr error) {
+	if cfg == nil || isDaemonConsoleSubprocess() {
+		return
+	}
+	err := cfg.DaemonConfigError()
+	if err == nil {
+		return
+	}
+	errs := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs = joined.Unwrap()
+	}
+	for _, e := range errs {
+		if alreadyReported(runErr, e) {
+			continue
+		}
+		_, _ = fmt.Fprintf(root.ErrOrStderr(), "Warning: invalid daemon config: %v\n", e)
+	}
+}
+
+// alreadyReported reports whether runErr, or the stderr a failed proxied child
+// streamed, already shows err.
+func alreadyReported(runErr, err error) bool {
+	if child, ok := errors.AsType[proxiedChildError](runErr); ok {
+		return child.reported(err)
+	}
+	return runErr != nil && (errors.Is(runErr, err) || strings.Contains(runErr.Error(), err.Error()))
+}
+
 // skipsConfigLoad reports whether cmd must run without loading config
 // or touching the msgvault home directory (e.g. version, completion,
 // and the skills group, which only writes agent skill files).
 func skipsConfigLoad(cmd *cobra.Command) bool {
-	switch cmd.Name() {
+	switch stableCommandPath(cmd) {
 	case "schema-version":
 		database, _ := cmd.Flags().GetBool("database")
 		return !database
 	case "version", "update", "quickstart", "openapi", "completion",
-		embeddingsOptimizeWorkerName,
+		"embeddings " + embeddingsOptimizeWorkerName,
 		cobra.ShellCompRequestCmd, cobra.ShellCompNoDescRequestCmd:
 		return true
 	}
 	for c := cmd; c != nil; c = c.Parent() {
-		if c == skillsCmd {
+		if c == skillsCmd || c == agentCmd {
 			return true
 		}
 	}
@@ -263,21 +314,30 @@ func skipsConfigLoad(cmd *cobra.Command) bool {
 // work without local configuration or a local daemon are permitted; all others
 // must be run by the owner.
 func agentDelegatedCapable(cmd *cobra.Command) bool {
-	for ancestor := cmd; ancestor != nil; ancestor = ancestor.Parent() {
-		if ancestor.Name() == "calendar" {
-			return true
-		}
+	path := stableCommandPath(cmd)
+	if path == "calendar" || strings.HasPrefix(path, "calendar ") {
+		return true
 	}
-	return agentDelegatedCommand(cmd.Name()) && (!cmd.HasParent() || cmd.Parent() == cmd.Root())
+	return agentDelegatedCommand(path)
 }
 
 // agentDelegatedCommand owns the command set offered to an agent grant.
+var agentDelegatedCommands = []string{
+	"search", "show-message", "show-thread", "stats",
+	"draft-reply", "draft-compose", "draft-get", "draft-edit", "draft-delete", "draft-recover",
+	"archive", "unarchive", "mcp",
+}
+
 func agentDelegatedCommand(name string) bool {
-	switch name {
-	case "search", "show-message", "show-thread", "stats", "draft-reply", "draft-compose", "draft-get", "draft-edit", "draft-delete", "draft-recover", "mcp":
-		return true
+	return slices.Contains(agentDelegatedCommands, name)
+}
+
+func agentDelegatedHelp() string {
+	paths := make([]string, 0, len(agentDelegatedCommands)+1)
+	for _, name := range agentDelegatedCommands {
+		paths = append(paths, strings.Join(cligrammar.Canonical([]string{name}), " "))
 	}
-	return false
+	return strings.Join(append(paths, "calendar commands"), ", ")
 }
 
 // sanitizeArgs removes anything that might carry a secret before
@@ -320,37 +380,6 @@ func sanitizeArgs(args []string) []string {
 	return out
 }
 
-// recoverAndLogPanic catches a panic and records it as a single
-// structured log line with a stack trace before re-raising the
-// process exit. Called in a deferred statement at the top of
-// Execute/ExecuteContext so crashes always leave a trail on disk.
-func recoverAndLogPanic(inv *invocation) {
-	r := recover()
-	if r == nil {
-		return
-	}
-	if inv != nil && inv.logger != nil {
-		inv.logger.Error("msgvault panic",
-			"panic", fmt.Sprint(r),
-			"stack", string(debug.Stack()),
-		)
-	} else {
-		fmt.Fprintf(os.Stderr,
-			"msgvault panic: %v\n%s\n", r, debug.Stack(),
-		)
-	}
-	if inv != nil && inv.logResult != nil {
-		inv.logResult.Close()
-	}
-	os.Exit(2)
-}
-
-// Execute runs the root command with a background context.
-// Prefer ExecuteContext for signal-aware execution.
-func Execute() error {
-	return ExecuteContext(context.Background())
-}
-
 // ExecuteContext runs the root command with the given context,
 // enabling graceful shutdown when the context is cancelled.
 // Installs a panic recovery and closes the log file handler on
@@ -358,25 +387,45 @@ func Execute() error {
 func ExecuteContext(ctx context.Context) error {
 	ensureHelpLayout(rootCmd)
 	ensureSilenceUsageWrapped(rootCmd)
-	return executeRootContext(ctx, rootCmd)
+	inv := invocationFromContext(ctx)
+	if inv == nil {
+		inv = newInvocation()
+		ctx = withInvocation(ctx, inv)
+	}
+	inv.rawArgs = os.Args[1:]
+	return executeAndRestart(ctx, rootCmd)
+}
+
+// A requested restart must finish starting its replacement after shutdown cancels ctx.
+func executeAndRestart(ctx context.Context, root *cobra.Command) error {
+	err := executeRootContext(ctx, root)
+	if restart, ok := errors.AsType[*restartError](err); ok {
+		args := append([]string(nil), os.Args...)
+		env := withStartupCacheBuildIntent(os.Environ(), startupCacheBuildIntentNone)
+		env = append(env, restartPortEnv+"="+strconv.Itoa(restart.port))
+		return reexecServe(context.WithoutCancel(ctx), args, env)
+	}
+	return err
 }
 
 // executeRootContext gives one root execution a private owner for parsed
 // options, loaded configuration and cleanup resources. The Cobra registry is
 // shared by the process, so callers still serialize full tree executions.
-func executeRootContext(ctx context.Context, root *cobra.Command) error {
+func executeRootContext(ctx context.Context, root *cobra.Command) (result error) {
 	if root == nil {
 		return errors.New("nil root command")
 	}
 	ensureSilenceUsageWrapped(root)
-	inv := newInvocation()
-	root.SetContext(withInvocation(ctx, inv))
+	inv := invocationFromContext(ctx)
+	if inv == nil {
+		inv = newInvocation()
+		ctx = withInvocation(ctx, inv)
+	}
+	root.SetContext(ctx)
 
-	// Defer ordering is load-bearing. LIFO means recoverAndLogPanic
-	// runs before the log-file close. Because recoverAndLogPanic calls
-	// os.Exit (which skips remaining defers), it closes logResult
-	// itself before exiting. Do not reorder these defers.
+	// Recover and render before closing invocation resources.
 	defer func() {
+		inv.sends.Wait(50 * time.Millisecond)
 		if inv.logResult != nil {
 			inv.logResult.Close()
 			inv.logResult = nil
@@ -384,13 +433,73 @@ func executeRootContext(ctx context.Context, root *cobra.Command) error {
 		inv.cfg = nil
 		clearInvocationFlags(root)
 	}()
-	defer recoverAndLogPanic(inv)
+	var executingCommand *cobra.Command
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if inv.logger != nil {
+				inv.logger.Error("msgvault panic", "panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+			} else {
+				_, _ = fmt.Fprintf(os.Stderr, "msgvault panic: %v\n%s\n", recovered, debug.Stack())
+			}
+			result = &cliError{
+				Kind:     "internal",
+				Code:     "internal",
+				Message:  "unexpected internal failure",
+				Hint:     "check 'msgvault version' and report this failure with the CLI log",
+				ExitCode: 1,
+			}
+			command := inv.command
+			if command == nil {
+				command = executingCommand
+			}
+			if command == nil {
+				command = root
+			}
+			renderCLIError(command.ErrOrStderr(), classifyCLIError(command, result), cliJSONRequested(command, inv.rawArgs))
+		}
+	}()
 
-	err := root.ExecuteContext(root.Context())
+	root.SilenceErrors, root.SilenceUsage = true, true
+	command, err := root.ExecuteContextC(root.Context())
+	executingCommand = command
+	if command == nil {
+		command = root
+	}
+	if err != nil && inv.command == nil {
+		// ExecuteC failed during discovery/argument parsing, before any pre-run.
+		// Runtime text is never guessed to be a usage error by its wording.
+		err = usageErr(command, err)
+	}
+	warnDaemonConfigError(root, inv.cfg, err)
+
+	exitLogged := false
+	if err != nil {
+		_, isProxy := errors.AsType[proxiedChildError](err)
+		if isProxy || (command != root && command.SilenceErrors) {
+			// The proxied child or draft handler already streamed its diagnostic.
+			exitLogged = true
+		} else {
+			diagnostic := classifyCLIError(command, err)
+			if errors.Is(err, context.Canceled) && ctx.Err() == context.Canceled {
+				diagnostic.Kind, diagnostic.Code, diagnostic.ExitCode = "interrupted", "interrupted", ExitCodeInterrupted
+			}
+			jsonMode := cliJSONRequested(command, inv.rawArgs)
+			// Log the exit outcome before the terminal diagnostic so log
+			// records never follow the final JSON error or hint line.
+			if inv.logResult != nil && inv.logger != nil {
+				inv.logger.Info("msgvault exit",
+					"outcome", "error", "error", diagnostic.Error(),
+				)
+			}
+			exitLogged = true
+			renderCLIError(command.ErrOrStderr(), diagnostic, jsonMode)
+			err = diagnostic
+		}
+	}
 
 	// Record the exit outcome so users can see the per-run
 	// result in the log without parsing error messages.
-	if inv.logResult != nil && inv.logger != nil {
+	if inv.logResult != nil && inv.logger != nil && !exitLogged {
 		if err != nil {
 			inv.logger.Info("msgvault exit",
 				"outcome", "error", "error", err.Error(),
@@ -402,26 +511,16 @@ func executeRootContext(ctx context.Context, root *cobra.Command) error {
 	if err != nil {
 		return fmt.Errorf("execute command: %w", err)
 	}
-	return nil
-}
-
-// usageErr re-enables the usage block for cmd and returns err. Use inside
-// RunE for validation that's semantically part of the invocation contract
-// (mutually exclusive flags, missing required values, bad enum values).
-// silenceUsageInRunE silences usage at RunE entry; this flips it back for
-// the specific case of "the user invoked me wrong."
-// A nil cmd is tolerated so tests can call RunE-internal helpers without
-// constructing a cobra.Command.
-func usageErr(cmd *cobra.Command, err error) error {
-	if cmd != nil {
-		cmd.SilenceUsage = false
+	if restart := inv.restart.Load(); restart != nil {
+		return restart
 	}
-	return err
+	return nil
 }
 
 var silencedRoots sync.Map
 
 func ensureSilenceUsageWrapped(root *cobra.Command) {
+	ensureCommandGrammar(root)
 	if root == nil {
 		return
 	}
@@ -430,25 +529,42 @@ func ensureSilenceUsageWrapped(root *cobra.Command) {
 	}
 }
 
-// silenceUsageInRunE walks cmd's subtree and replaces each RunE with a
-// wrapper that sets SilenceUsage = true on entry, then delegates to the
-// original handler. Cobra's required-flag and mutually-exclusive-flag
-// validators run after PersistentPreRunE but before RunE, so wrapping
-// here suppresses usage only for the runtime errors RunE actually
-// returns — leaving the built-in invocation-contract validators free
-// to print the usage block on failure. RunE handlers that detect their
-// own invocation-contract violations flip SilenceUsage back on via
-// usageErr.
+// silenceUsageInRunE installs error classification at Cobra's validation boundaries.
 func silenceUsageInRunE(cmd *cobra.Command) {
-	if cmd.RunE != nil {
-		orig := cmd.RunE
-		cmd.RunE = func(cmd *cobra.Command, args []string) error {
-			cmd.SilenceUsage = true
-			return orig(cmd, args)
+	previousFlagError := cmd.FlagErrorFunc()
+	cmd.SetFlagErrorFunc(func(command *cobra.Command, err error) error {
+		if previousFlagError != nil {
+			err = previousFlagError(command, err)
+		}
+		return cliFlagError(command, err)
+	})
+	if cmd.Args != nil {
+		original := cmd.Args
+		cmd.Args = func(command *cobra.Command, args []string) error {
+			if err := original(command, args); err != nil {
+				if _, ok := errors.AsType[*cliError](err); ok {
+					return err
+				}
+				if _, ok := errors.AsType[interface {
+					error
+					Hint() string
+				}](err); ok {
+					return err
+				}
+				return withHint(usageErr(command, err), "usage: "+command.UseLine()+"; "+commandHelpHint(command))
+			}
+			return nil
 		}
 	}
-	for _, sub := range cmd.Commands() {
-		silenceUsageInRunE(sub)
+	if cmd.RunE != nil {
+		original := cmd.RunE
+		cmd.RunE = func(command *cobra.Command, args []string) error {
+			command.SilenceUsage = true
+			return original(command, args)
+		}
+	}
+	for _, child := range cmd.Commands() {
+		silenceUsageInRunE(child)
 	}
 }
 
@@ -773,7 +889,7 @@ func (c *oauthManagers) load(ctx context.Context, appName string) (*oauth.Manage
 	if mgr, ok := c.cached(appName); ok {
 		return mgr, nil
 	}
-	mgr, err := loadOAuthManager(ctx, c.state, appName)
+	mgr, err := loadOAuthManager(ctx, liveMailInvocation(c.state), appName)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, &loaderContextEndedError{err: err}
@@ -816,17 +932,11 @@ func registerRootFlags(root *cobra.Command) {
 	flags := root.PersistentFlags()
 	flags.String("config", "", "config file (default: ~/.msgvault/config.toml)")
 	flags.String("home", "", "home directory (overrides MSGVAULT_HOME)")
-	flags.BoolP("verbose", "v", false, "verbose output (implies --log-level=debug)")
 	flags.Bool(localValue, false, "use local daemon instead of configured remote")
+	flags.String(remoteFlag, "", "use the named remote from a [remotes.<name>] config table")
 	flags.String("log-file", "",
 		"override log file path (default: <data dir>/logs/msgvault-YYYY-MM-DD.log)")
-	flags.String("log-level", "",
-		"log level: debug, info, warn, error (default: info)")
 	flags.Bool("no-log-file", false,
 		"disable the log file for this run (stderr output stays on)")
-	flags.Bool("log-sql", false,
-		"log every SQL query at info level (verbose; for debugging)")
-	flags.Int64("log-sql-slow-ms", 0,
-		"threshold in ms above which a SQL query is logged as slow "+
-			"(default 100; 0 uses the default)")
+	clirun.AddLoggingFlags(flags)
 }

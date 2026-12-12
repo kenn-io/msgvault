@@ -232,25 +232,6 @@ func TestPersonEnrichmentSchemaManualRunTargetBinding(t *testing.T) {
 		`PRAGMA foreign_key_list(person_enrichment_manual_run_targets)`, 2))
 }
 
-func TestPersonEnrichmentAttemptProviderStartedAtLegacyMigrationParity(t *testing.T) {
-	for name, migrations := range map[string][]store.ColumnMigration{
-		"sqlite":   (&store.SQLiteDialect{}).LegacyColumnMigrations(),
-		"postgres": (&store.PostgreSQLDialect{}).LegacyColumnMigrations(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			matches := 0
-			for _, migration := range migrations {
-				if migration.Desc == "person_enrichment_attempts.provider_started_at" {
-					matches++
-					assert.Contains(t, migration.SQL, "ADD COLUMN")
-					assert.Contains(t, migration.SQL, "provider_started_at")
-				}
-			}
-			assert.Equal(t, 1, matches)
-		})
-	}
-}
-
 func TestPersonEnrichmentAttemptDispatchAuthorizationLegacyMigrationParity(t *testing.T) {
 	for name, migrations := range map[string][]store.ColumnMigration{
 		"sqlite":   (&store.SQLiteDialect{}).LegacyColumnMigrations(),
@@ -270,45 +251,6 @@ func TestPersonEnrichmentAttemptDispatchAuthorizationLegacyMigrationParity(t *te
 	}
 }
 
-func TestPersonEnrichmentAttemptTargetsLegacyMigrationParity(t *testing.T) {
-	for name, migrations := range map[string][]store.ColumnMigration{
-		"sqlite":   (&store.SQLiteDialect{}).LegacyColumnMigrations(),
-		"postgres": (&store.PostgreSQLDialect{}).LegacyColumnMigrations(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			matches := 0
-			for _, migration := range migrations {
-				if migration.Desc == "person_enrichment_attempts.targets_json" {
-					matches++
-					assert.Contains(t, migration.SQL, "ADD COLUMN")
-					assert.Contains(t, migration.SQL, "targets_json TEXT")
-				}
-			}
-			assert.Equal(t, 1, matches)
-		})
-	}
-}
-
-func TestPersonEnrichmentFreshTriggerLegacyMigrationParity(t *testing.T) {
-	for name, migrations := range map[string][]store.ColumnMigration{
-		"sqlite":   (&store.SQLiteDialect{}).LegacyColumnMigrations(),
-		"postgres": (&store.PostgreSQLDialect{}).LegacyColumnMigrations(),
-	} {
-		t.Run(name, func(t *testing.T) {
-			assert := assert.New(t)
-			matches := 0
-			for _, migration := range migrations {
-				if migration.Desc == "person_enrichment_work.has_fresh_trigger" {
-					matches++
-					assert.Contains(migration.SQL, "ADD COLUMN")
-					assert.Contains(migration.SQL, "has_fresh_trigger")
-				}
-			}
-			assert.Equal(1, matches)
-		})
-	}
-}
-
 func TestInitSchemaAddsDurableAttemptTargetsToLegacySchema(t *testing.T) {
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -316,7 +258,7 @@ func TestInitSchemaAddsDurableAttemptTargetsToLegacySchema(t *testing.T) {
 	if st.IsPostgreSQL() {
 		drop += ` CASCADE`
 	}
-	_, err := st.DB().Exec(drop)
+	_, err := st.DB().ExecContext(t.Context(), drop)
 	requirements.NoError(err)
 
 	requirements.NoError(st.InitSchema())
@@ -327,7 +269,7 @@ func TestInitSchemaAddsDurableAttemptTargetsToLegacySchema(t *testing.T) {
 		         WHERE table_schema = current_schema()
 		           AND table_name = 'person_enrichment_attempts' AND column_name = 'targets_json'`
 	}
-	requirements.NoError(st.DB().QueryRow(query).Scan(&columnCount))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), query).Scan(&columnCount))
 	assert.Equal(t, 1, columnCount)
 }
 
@@ -338,7 +280,7 @@ func TestInitSchemaAddsProviderStartedAtToLegacySchema(t *testing.T) {
 	if st.IsPostgreSQL() {
 		drop += ` CASCADE`
 	}
-	_, err := st.DB().Exec(drop)
+	_, err := st.DB().ExecContext(t.Context(), drop)
 	requirements.NoError(err)
 
 	requirements.NoError(st.InitSchema())
@@ -349,7 +291,7 @@ func TestInitSchemaAddsProviderStartedAtToLegacySchema(t *testing.T) {
 		         WHERE table_schema = current_schema()
 		           AND table_name = 'person_enrichment_attempts' AND column_name = 'provider_started_at'`
 	}
-	requirements.NoError(st.DB().QueryRow(query).Scan(&columnCount))
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), query).Scan(&columnCount))
 	assert.Equal(t, 1, columnCount)
 }
 
@@ -361,7 +303,7 @@ func TestInitSchemaAddsFreshTriggerMarkerToLegacySchema(t *testing.T) {
 	if st.IsPostgreSQL() {
 		drop += ` CASCADE`
 	}
-	_, err := st.DB().Exec(drop)
+	_, err := st.DB().ExecContext(t.Context(), drop)
 	require.NoError(err)
 
 	require.NoError(st.InitSchema())
@@ -372,7 +314,7 @@ func TestInitSchemaAddsFreshTriggerMarkerToLegacySchema(t *testing.T) {
 		         WHERE table_schema = current_schema()
 		           AND table_name = 'person_enrichment_work' AND column_name = 'has_fresh_trigger'`
 	}
-	require.NoError(st.DB().QueryRow(query).Scan(&columnCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), query).Scan(&columnCount))
 	assert.Equal(1, columnCount)
 }
 

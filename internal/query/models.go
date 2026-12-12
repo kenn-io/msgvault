@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/sourceprovenance"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -27,8 +29,9 @@ type AggregateRow struct {
 // MessageSummary represents a message in list views.
 // Contains enough information for display without fetching the full body.
 type MessageSummary struct {
-	AttachmentNames []string `json:"attachment_names,omitzero"`
-	MatchSnippet    string   `json:"match_snippet,omitempty"`
+	AttachmentNames   []string `json:"attachment_names,omitzero"`
+	MatchSnippet      string   `json:"match_snippet,omitempty"`
+	HiddenTextPresent bool     `json:"hidden_text_present"`
 	// WebURL is derived by the daemon client for browser navigation.
 	WebURL                       string     `json:"web_url,omitempty"`
 	ID                           int64      `json:"id"`
@@ -69,7 +72,13 @@ type DeletionTarget struct {
 
 // MessageDetail represents a full message with body and attachments.
 type MessageDetail struct {
-	ConversationTitle string `json:"conversation_title,omitempty"`
+	senderclass.Readout
+
+	SenderAuth        *senderauth.Verdict       `json:"sender_auth,omitempty"`
+	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`
+	ConversationTitle string                    `json:"conversation_title,omitempty"`
+	ConversationType  string                    `json:"-"`
+	Calendar          *store.CalendarProjection `json:"calendar,omitempty"`
 	// WebURL is derived by the daemon client for browser navigation.
 	WebURL               string     `json:"web_url,omitempty"`
 	ID                   int64      `json:"id"`
@@ -87,6 +96,7 @@ type MessageDetail struct {
 	SizeEstimate         int64      `json:"size_estimate"`
 	HasAttachments       bool       `json:"has_attachments"`
 	IsFromMe             bool       `json:"is_from_me"`
+	HiddenTextPresent    bool       `json:"hidden_text_present"`
 
 	// Participants
 	From []Address `json:"from"`
@@ -112,6 +122,8 @@ type Address struct {
 
 // AttachmentInfo represents attachment metadata.
 type AttachmentInfo struct {
+	MessageID   int64                        `json:"-"`
+	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
 	ID          int64
 	SourceID    int64 `json:"-"`
 	Filename    string
@@ -124,6 +136,10 @@ type AttachmentInfo struct {
 
 // ViewType represents the type of aggregate view.
 type ViewType int
+
+// ViewNoStats suppresses optional aggregates in SearchFastWithStats. It is not
+// an aggregate view and does not change the numeric values of existing views.
+const ViewNoStats ViewType = -1
 
 const (
 	ViewSenders ViewType = iota
@@ -231,6 +247,8 @@ const (
 
 // MessageFilter specifies which messages to retrieve.
 type MessageFilter struct {
+	includeCold bool // set only by lexical builders from search.Query
+
 	AccountScopes []search.AccountScope // picker account selections; intersect with source filters
 
 	// Filter by aggregate key

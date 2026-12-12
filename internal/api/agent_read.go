@@ -10,38 +10,50 @@ import (
 	"sync"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
-	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/sourcescope"
 )
-
-// Every admitted read has either a source filter or an object-source check.
-// SQL, export, administrative reads, and unsupported analytics remain owner-only.
-var agentReadPermissions = map[string]agentgrant.Permission{
-	"searchCLI": agentgrant.PermissionSearchRead, "searchMessages": agentgrant.PermissionSearchRead,
-	"fastSearch": agentgrant.PermissionSearchRead, "deepSearch": agentgrant.PermissionSearchRead,
-	"getAggregates": agentgrant.PermissionSearchRead, "getSubAggregates": agentgrant.PermissionSearchRead,
-	"filterMessages": agentgrant.PermissionSearchRead, "listMessages": agentgrant.PermissionSearchRead,
-	"searchMessagesByDomains": agentgrant.PermissionSearchRead,
-	"getStats":                agentgrant.PermissionStatsRead, "getCLIStats": agentgrant.PermissionStatsRead, "getTotalStats": agentgrant.PermissionStatsRead,
-	"getCLIMessageThread": agentgrant.PermissionMessageRead,
-	"getMessage":          agentgrant.PermissionMessageRead, "getCLIMessage": agentgrant.PermissionMessageRead,
-	"getAttachment": agentgrant.PermissionAttachmentRead, "getAttachmentContent": agentgrant.PermissionAttachmentRead,
-	"getCLIAttachment": agentgrant.PermissionAttachmentRead,
-	"listCLIAccounts":  agentgrant.PermissionSearchRead, "listCLICollections": agentgrant.PermissionSearchRead,
-}
 
 func agentReadDenied(permission agentgrant.Permission) *apiHTTPError {
 	return newAPIHTTPError(http.StatusForbidden, "permission_denied", "Agent grant requires "+string(permission)+" on the requested sources")
 }
 
 func (s *Server) agentObjectSourceAllowed(r *http.Request, sourceID int64) bool {
+	if ids := sourcescope.IDs(r.Context()); ids != nil && !slices.Contains(ids, sourceID) {
+		return false
+	}
 	return s.requestAuthentication(r).Grant == nil || slices.Contains(agentReadSourceIDs(r), sourceID)
 }
 
+// hostScopedCLIReads are the CLI reads a host may serve under a source scope.
+// They take the agent-read path with no grant: the host's scope is the set of
+// granted sources, and every query is limited to it inside msgvault.
+var hostScopedCLIReads = map[string]agentgrant.Permission{
+	"getCLIStats": agentgrant.PermissionStatsRead, "searchCLI": agentgrant.PermissionSearchRead,
+	"getCLIMessage": agentgrant.PermissionMessageRead, "getCLIMessageThread": agentgrant.PermissionMessageRead,
+	"exportCLIMessages": agentgrant.PermissionMessageRead,
+}
+
+// agentReadScoped reports whether authorizeAgentRead limited r to sources,
+// under an agent grant or a host's source scope.
+func agentReadScoped(r *http.Request) bool {
+	_, ok := r.Context().Value(agentReadScopeKey{}).(agentReadScope)
+	return ok
+}
+
+// agentReadScopeLabel names the population a scoped CLI read covers.
+func (s *Server) agentReadScopeLabel(r *http.Request) string {
+	if s.requestAuthentication(r).Grant != nil {
+		return "agent grant"
+	}
+	return "authorized sources"
+}
+
 func agentReadPermission(operation string, grant *agentgrant.Grant) (agentgrant.Permission, *apiHTTPError) {
-	permission, read := agentReadPermissions[operation]
-	if !read {
+	permission := operationPolicies[operation].AgentReadPermission
+	if permission == "" {
+		// Other delegated operations use their own handler checks.
 		return "", nil
-	} // runCLI has its own command authorization; health discloses no archive data.
+	}
 	if operation == "listCLIAccounts" || operation == "listCLICollections" {
 		permission = agentDiscoveryPermission(grant)
 		if permission == "" {
@@ -55,9 +67,10 @@ func agentReadPermission(operation string, grant *agentgrant.Grant) (agentgrant.
 	return permission, nil
 }
 
-// agentReadConcurrency stays below the SQLite pool size (4) because each agent
-// read holds one connection for its snapshot; sync writes and owner reads keep the rest.
-const agentReadConcurrency = 2
+// readSnapshotConcurrency stays below the SQLite pool size (4) because each agent
+// or caller-scoped read holds one connection for its snapshot; sync writes and
+// owner reads keep the rest.
+const readSnapshotConcurrency = 2
 
 type agentReadSnapshotStore interface {
 	BeginReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
@@ -73,29 +86,48 @@ func (s *Server) beginAgentRead(req *http.Request, operation string, grant *agen
 		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	select {
-	case s.agentReadSlots <- struct{}{}:
+	case s.readSnapshotSlots <- struct{}{}:
 	case <-req.Context().Done():
 		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "agent_read_busy", "Agent reads are at capacity; retry later")
 	}
 	indexGeneration := s.ftsRebuildGen.Load()
 	indexComplete := s.ftsIndexComplete.Load()
-	readContext, releaseSnapshot, err := snapshotStore.BeginReadSnapshotContext(req.Context())
+	ftsSearchReady := captureFTSSearchReady(snapshotStore)
+	begin := snapshotStore.BeginReadSnapshotContext
+	if operation == "listChangedMessages" {
+		feedStore, ok := s.store.(interface {
+			BeginChangedMessagesReadSnapshotContext(ctx context.Context) (context.Context, func(), error)
+		})
+		if !ok {
+			<-s.readSnapshotSlots
+			return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
+		}
+		begin = feedStore.BeginChangedMessagesReadSnapshotContext
+	}
+	readContext, releaseSnapshot, err := begin(req.Context())
 	if err != nil {
-		<-s.agentReadSlots
+		<-s.readSnapshotSlots
+		if operation == "listChangedMessages" {
+			if apiErr := contextAPIHTTPError(err); apiErr != nil {
+				return nil, apiErr
+			}
+			s.logger.Error("changed messages query failed", "error", err)
+			return nil, newAPIHTTPError(http.StatusInternalServerError, "internal_error", "Message change query failed")
+		}
 		return nil, newAPIHTTPError(http.StatusServiceUnavailable, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
 			releaseSnapshot()
-			<-s.agentReadSlots
+			<-s.readSnapshotSlots
 		})
 	}
 	if boundary, ok := req.Context().Value(readResponseKey{}).(*readResponseWriter); ok {
 		boundary.release = release
 	}
 	if s.queryEngineForContext(readContext) != nil {
-		engine := query.NewEngine(snapshotStore.DB(), snapshotStore.IsPostgreSQL())
+		engine := newScopedSQLEngine(snapshotStore, ftsSearchReady)
 		readContext = context.WithValue(readContext, analyticsEngineContextKey{}, &analyticsEngineState{engine: engine, mode: AnalyticsModeSQL})
 	}
 	*req = *req.WithContext(readContext)
@@ -123,6 +155,23 @@ func (s agentReadScope) sourceCount() int {
 	return count
 }
 
+func hasIncomingSenders(incoming map[int64][]string) bool {
+	for _, keys := range incoming {
+		if len(keys) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func installAgentReadScope(r *http.Request, allowed []int64, incoming map[int64][]string, scope agentReadScope) {
+	ctx := sourcescope.WithSourceIDs(r.Context(), allowed)
+	if hasIncomingSenders(incoming) {
+		ctx = sourcescope.WithIncomingSenders(ctx, incoming)
+	}
+	*r = *r.WithContext(context.WithValue(ctx, agentReadScopeKey{}, scope))
+}
+
 func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *agentgrant.Grant, permission agentgrant.Permission, indexGeneration uint64, indexComplete bool) *apiHTTPError {
 	resolver, ok := s.store.(operationSourceLister)
 	if !ok {
@@ -133,22 +182,48 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 		return newAPIHTTPError(503, "source_scope_unavailable", "Source authorization is unavailable")
 	}
 	allowed := make([]int64, 0)
+	incoming := make(map[int64][]string)
 	account := r.URL.Query().Get("account")
 	accountGranted := false
 	for _, src := range sources {
-		if grant.MatchesSource(agentgrant.SourceRef{Type: src.SourceType, Identifier: src.Identifier}) {
+		if grant == nil {
 			allowed = append(allowed, src.ID)
+			accountGranted = accountGranted || src.Identifier == account
+			continue
+		}
+		ref := agentgrant.SourceRef{Type: src.SourceType, Identifier: src.Identifier}
+		if selected, ok := grant.MatchingSource(ref); ok {
+			allowed = append(allowed, src.ID)
+			incoming[src.ID] = selected.IncomingSenderKeys
 			accountGranted = accountGranted || src.Identifier == account
 		}
 	}
-	*r = *r.WithContext(context.WithValue(r.Context(), agentReadScopeKey{}, agentReadScope{ids: allowed}))
 	switch operation {
+	case "getMeetingRecord", "suggestMeetingLinks", "listChangedMessages":
+		if grant != nil {
+			for _, source := range grant.Sources {
+				if len(source.IncomingSenderKeys) > 0 {
+					return agentReadDenied(permission)
+				}
+			}
+		}
+		installAgentReadScope(r, allowed, nil, agentReadScope{ids: allowed})
+		return nil
 	case "getCLIMessageThread":
 		if account != "" && !accountGranted {
 			return agentReadDenied(permission)
 		}
+		installAgentReadScope(r, allowed, incoming, agentReadScope{ids: allowed})
 		return nil
-	case "getMessage", "getCLIMessage", "getAttachment", "getAttachmentContent", "getCLIAttachment", "listCLIAccounts", "listCLICollections":
+	case "listCLICollections":
+		ctx := r.Context()
+		if hasIncomingSenders(incoming) {
+			ctx = sourcescope.WithIncomingSenders(ctx, incoming)
+		}
+		*r = *r.WithContext(context.WithValue(ctx, agentReadScopeKey{}, agentReadScope{ids: allowed}))
+		return nil
+	case "getMessage", "getCLIMessage", "getAttachment", "getAttachmentContent", "getCLIAttachment", "listCLIAccounts":
+		installAgentReadScope(r, allowed, incoming, agentReadScope{ids: allowed})
 		return nil
 	}
 	requested := []int64(nil)
@@ -159,7 +234,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 		if apiErr != nil {
 			return apiErr
 		}
-		scope, err := resolveCLIStatsScope(bindCLIStoreContext(r.Context(), st), q.Get("account"), q.Get("collection"))
+		scope, err := resolveCLIStatsScope(r.Context(), bindCLIStoreContext(r.Context(), st), q.Get("account"), q.Get("collection"))
 		if err != nil {
 			return agentReadDenied(permission)
 		}
@@ -216,7 +291,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 	if len(requested) == 0 {
 		requested = []int64{-1}
 	} // an explicit empty population must never become unrestricted.
-	*r = *r.WithContext(context.WithValue(r.Context(), agentReadScopeKey{}, agentReadScope{ids: requested, scope: resolved}))
+	installAgentReadScope(r, allowed, incoming, agentReadScope{ids: requested, scope: resolved})
 	if operation == "deepSearch" {
 		if len(requested) != 1 {
 			return newAPIHTTPError(400, "unsupported_agent_scope", "Deep search requires exactly one granted source")
@@ -282,7 +357,7 @@ func (s *Server) agentScopedStats(w http.ResponseWriter, r *http.Request, cli bo
 	resp := statsResponseFromStore(stats)
 	resp.DatabaseSize = nil
 	if cli {
-		label := "agent grant"
+		label := s.agentReadScopeLabel(r)
 		if scope.scope.Account.Input != "" {
 			label = scope.scope.displayName()
 		}

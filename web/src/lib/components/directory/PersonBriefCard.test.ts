@@ -1,3 +1,4 @@
+import { requestOf } from '../../directory/entity-fixtures.test-support';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -13,10 +14,6 @@ const forbidden = {
   packetSHA: 'forbidden-packet-sha',
   claimKey: 'forbidden-claim-key'
 };
-
-function requestOf(input: RequestInfo | URL): Request {
-  return input instanceof Request ? input : new Request(input);
-}
 
 function structured() {
   return {
@@ -251,10 +248,9 @@ describe('PersonBriefCard', () => {
     });
     render(PersonBriefCard, { client: createAPIClient(fetchFn), personID: 7 });
 
-    const toggle = await screen.findByRole('switch', { name: 'Enroll this person in briefs' }) as HTMLInputElement;
+    const toggle = await screen.findByRole('switch', { name: 'Write briefs for this person' }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
     expect(screen.getByRole('checkbox', { name: 'Also track this person' })).toBeDefined();
-    expect(screen.getByText('This person is not enrolled, so no brief is generated or shown.')).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Generate a brief now' })).toBeNull();
     expect(paths).toEqual(['/api/v1/people/7/brief-enrollment']);
   });
@@ -277,16 +273,32 @@ describe('PersonBriefCard', () => {
     render(PersonBriefCard, { client: createAPIClient(fetchFn), personID: 7, onAnnounce });
 
     await fireEvent.click(await screen.findByRole('checkbox', { name: 'Also track this person' }));
-    const toggle = await screen.findByRole('switch', { name: 'Enroll this person in briefs' });
+    const toggle = await screen.findByRole('switch', { name: 'Write briefs for this person' });
     toggle.focus();
     await fireEvent.click(toggle);
 
     await waitFor(() => expect(onAnnounce).toHaveBeenCalledOnce());
     expect(bodies).toEqual([{ enrolled: true, track: true }]);
     expect(onAnnounce).toHaveBeenCalledWith('Brief enrollment enabled.');
-    expect(await screen.findByText('No brief yet.')).toBeDefined();
+    expect(await screen.findByText('No current brief.')).toBeDefined();
     expect(await screen.findByRole('button', { name: 'Generate a brief now' })).toBeDefined();
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('switch')));
+  });
+
+  it('keeps unenrollment available when sweep setup is required', async () => {
+    const writes: unknown[] = []; const archive = enrolledArchive();
+    const client = createAPIClient(async input => {
+      const request = requestOf(input);
+      if (request.method === 'PUT') { writes.push(await request.json()); return Response.json(enrollment(false)); }
+      return archive(request);
+    });
+    const onSetUp = vi.fn();
+    render(PersonBriefCard, { client, personID: 7, onSetUp });
+    await fireEvent.click(screen.getByRole('button', { name: 'Set up Briefs' }));
+    expect(onSetUp).toHaveBeenCalledOnce();
+    await screen.findByRole('button', { name: sentenceTexts[0] });
+    await fireEvent.click(screen.getByRole('switch', { name: 'Write briefs for this person' }));
+    await waitFor(() => expect(writes).toEqual([{ enrolled: false, track: false }]));
   });
 
   it('resets "also track" after unenrolling so a later enrollment does not retrack them', async () => {
@@ -309,19 +321,19 @@ describe('PersonBriefCard', () => {
     // Wait for the requested enrollment state and its content before the
     // next toggle. Focus can return before the asynchronous PUT settles.
     const toggle = (await screen.findByRole('switch', {
-      name: 'Enroll this person in briefs'
+      name: 'Write briefs for this person'
     })) as HTMLInputElement;
     async function clickAndSettle(nextEnrolled: boolean): Promise<void> {
       const previousCount = bodies.length;
       await fireEvent.click(toggle);
       await waitFor(() => {
         expect(bodies).toHaveLength(previousCount + 1);
-        expect(toggle.checked).toBe(nextEnrolled);
         expect(toggle.disabled).toBe(false);
+        expect(toggle.checked).toBe(nextEnrolled);
         expect(document.activeElement).toBe(toggle);
       });
-      if (nextEnrolled) await screen.findByText('No brief yet.');
-      else await screen.findByText('This person is not enrolled, so no brief is generated or shown.');
+      if (nextEnrolled) await screen.findByText('No current brief.');
+      else await screen.findByRole('checkbox', { name: 'Also track this person' });
     }
 
     // Check "also track", then enrol: the enrolment PUT carries track: true.
@@ -358,7 +370,7 @@ describe('PersonBriefCard', () => {
     });
     render(PersonBriefCard, { client: createAPIClient(fetchFn), personID: 7 });
 
-    const toggle = await screen.findByRole('switch', { name: 'Enroll this person in briefs' });
+    const toggle = await screen.findByRole('switch', { name: 'Write briefs for this person' });
     toggle.focus();
     await fireEvent.click(toggle);
 
@@ -406,7 +418,7 @@ describe('PersonBriefCard', () => {
     expect(bodies).toEqual([{ reason: 'Wrong person' }]);
     // The rejected paragraph is gone: the card offers a fresh generation, not
     // a reject button for a version that is no longer current.
-    expect(await screen.findByText('No brief yet.')).toBeDefined();
+    expect(await screen.findByText('No current brief.')).toBeDefined();
     expect(screen.getByRole('button', { name: 'Generate a brief now' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Reject this brief version' })).toBeNull();
     expect(screen.queryByText(sentenceTexts[0])).toBeNull();
@@ -460,7 +472,7 @@ describe('PersonBriefCard', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Generate a brief now' }));
 
     expect(await screen.findByText('No new brief version. Reason: Provider budget exhausted.')).toBeDefined();
-    expect(screen.getByText('No brief yet.')).toBeDefined();
+    expect(screen.getByText('No current brief.')).toBeDefined();
   });
 
   it('loads the version history on request and hides it again', async () => {
@@ -521,8 +533,95 @@ describe('PersonBriefCard', () => {
 
     await view.rerender({ client: createAPIClient(fetchFn), personID: 9 });
 
-    expect(await screen.findByText('This person is not enrolled, so no brief is generated or shown.')).toBeDefined();
-    expect(screen.queryByRole('button', { name: sentenceTexts[1] })).toBeNull();
+    await waitFor(() => expect(screen.queryByRole('button', { name: sentenceTexts[1] })).toBeNull());
+    const toggle = await screen.findByRole('switch', { name: 'Write briefs for this person' }) as HTMLInputElement;
+    await waitFor(() => expect(toggle.checked).toBe(false));
     expect(document.body.textContent).not.toContain('Said by this person');
+  });
+
+  it('preserves the rejection draft, expansion, and open history when the same person refreshes', async () => {
+    let version = 2;
+    const archive = enrolledArchive();
+    const client = createAPIClient(async (input) => {
+      const request = requestOf(input);
+      if (new URL(request.url).pathname === '/api/v1/people/7/brief') {
+        return Response.json(brief({ version }));
+      }
+      if (new URL(request.url).pathname === '/api/v1/people/7/brief/versions') {
+        return Response.json({ versions: [brief({ version })] });
+      }
+      return archive(request);
+    });
+    const view = render(PersonBriefCard, { client, personID: 7, refreshKey: '1' });
+    const reason = await screen.findByRole('textbox', { name: 'Why this brief is wrong (optional)' }) as HTMLInputElement;
+    await fireEvent.input(reason, { target: { value: 'Wrong person' } });
+    await fireEvent.click(screen.getByRole('button', { name: sentenceTexts[1] }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Show brief version history' }));
+    await screen.findByRole('list', { name: 'Brief version history' });
+
+    version = 3;
+    await view.rerender({ refreshKey: '2' });
+
+    await waitFor(() => expect(within(screen.getByRole('list', { name: 'Brief version history' })).getByText('Version 3 · Current')).toBeDefined());
+    expect((screen.getByRole('textbox', { name: 'Why this brief is wrong (optional)' }) as HTMLInputElement).value).toBe('Wrong person');
+    expect(screen.getByRole('button', { name: sentenceTexts[1] }).getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('list', { name: 'Brief version history' })).toBeDefined();
+  });
+
+  it.each(['generate', 'reject', 'enrollment'] as const)('defers same-person refreshes until %s settles', async (action) => {
+    const mutation = deferredResponse();
+    const onAnnounce = vi.fn();
+    let mutationRequest: Request | undefined;
+    let currentBrief: ReturnType<typeof brief> | null = brief();
+    let enrolled = true;
+    const reads: string[] = [];
+    const client = createAPIClient(async (input) => {
+      const request = requestOf(input);
+      const path = new URL(request.url).pathname;
+      if (request.method !== 'GET') {
+        mutationRequest = request;
+        return mutation.promise;
+      }
+      reads.push(path);
+      if (path === '/api/v1/people/7/brief-enrollment') return Response.json(enrollment(enrolled));
+      if (path === '/api/v1/people/7/brief') {
+        return currentBrief ? Response.json(currentBrief) : Response.json({ error: 'person_brief_not_found' }, { status: 404 });
+      }
+      if (path === '/api/v1/people/7/brief/versions') return Response.json({ versions: currentBrief ? [currentBrief] : [] });
+      throw new Error(`Unexpected ${request.method} ${path}`);
+    });
+    const view = render(PersonBriefCard, { client, personID: 7, refreshKey: '1', onAnnounce });
+    await screen.findByRole('button', { name: 'Regenerate this brief' });
+    const control = action === 'enrollment'
+      ? screen.getByRole('switch', { name: 'Write briefs for this person' })
+      : screen.getByRole('button', { name: action === 'generate' ? 'Regenerate this brief' : 'Reject this brief version' });
+    await fireEvent.click(control);
+    await waitFor(() => expect(mutationRequest).toBeDefined());
+    const initialReads = reads.length;
+
+    await view.rerender({ refreshKey: '2' });
+    await view.rerender({ refreshKey: '3' });
+
+    expect(mutationRequest!.signal.aborted).toBe(false);
+    expect((control as HTMLInputElement | HTMLButtonElement).disabled).toBe(true);
+    expect(reads).toHaveLength(initialReads);
+    if (action === 'generate') {
+      currentBrief = brief({ version: 3 });
+      mutation.resolve(Response.json({ run_id: 'run-1', attempt_id: 'attempt-1', brief_version: 3, brief_failure_class: '' }));
+    } else if (action === 'reject') {
+      currentBrief = null;
+      mutation.resolve(Response.json(brief({ status: 'rejected' })));
+    } else {
+      enrolled = false;
+      mutation.resolve(Response.json(enrollment(false)));
+    }
+
+    const announcement = action === 'generate' ? 'Brief version 3 generated.'
+      : action === 'reject' ? 'Brief version 2 rejected.' : 'Brief enrollment disabled.';
+    await waitFor(() => expect(onAnnounce).toHaveBeenCalledExactlyOnceWith(announcement));
+    await waitFor(() => expect(reads.filter((path) => path.endsWith('/brief-enrollment'))).toHaveLength(2));
+    if (action === 'generate') await screen.findByText(/Version 3 · Current/);
+    else if (action === 'reject') await screen.findByText('No current brief.');
+    else expect((screen.getByRole('switch') as HTMLInputElement).checked).toBe(false);
   });
 });

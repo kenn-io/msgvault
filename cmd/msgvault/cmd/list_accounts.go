@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"os"
-	"strconv"
 	"text/tabwriter"
 	"time"
 
@@ -20,8 +19,7 @@ var listAccountsCmd = &cobra.Command{
 	Short: "List archive accounts with type, message count, last sync",
 	Long: `List every account in the archive: email, chat, meeting, and file-import
 sources. JSON rows have id, email, type (gmail, imap, mbox, slack, ...),
-display_name, and last_sync. message_count and source_deleted_count are
-included when ready; counts_pending: true replaces them while refreshing.
+display_name, message_count, source_deleted_count, and last_sync.
 
 Pass email to --account or id to --source-id on other commands;
 export-messages takes --source <type>:<email>.`,
@@ -39,11 +37,11 @@ func listHTTPAccounts(cmd *cobra.Command) error {
 	}
 	defer func() { _ = s.Close() }()
 
-	accounts, countsPending, err := s.GetCLIAccounts(cmd.Context())
+	accounts, err := s.GetCLIAccounts(cmd.Context())
 	if err != nil {
 		return fmt.Errorf("list accounts: %w", err)
 	}
-	return outputAccountStats(daemonAccountsToStats(accounts, countsPending))
+	return outputAccountStats(daemonAccountsToStats(accounts))
 }
 
 func outputAccountStats(stats []accountStats) error {
@@ -60,16 +58,20 @@ func outputAccountStats(stats []accountStats) error {
 	return nil
 }
 
-func daemonAccountsToStats(accounts []daemonclient.CLIAccount, countsPending bool) []accountStats {
+func daemonAccountsToStats(accounts []daemonclient.CLIAccount) []accountStats {
 	stats := make([]accountStats, len(accounts))
 	for i, account := range accounts {
 		stats[i] = accountStats{
 			ID:                 account.ID,
+			Identifier:         account.Identifier,
+			Alias:              account.Alias,
+			HistoryOnly:        account.HistoryOnly,
+			ReanchorRequired:   account.ReanchorRequired,
+			MergedIntoSourceID: account.MergedIntoSourceID,
 			Email:              account.Email,
 			Type:               account.Type,
 			DisplayName:        account.DisplayName,
 			MessageCount:       account.MessageCount,
-			CountsPending:      countsPending,
 			SourceDeletedCount: account.SourceDeletedCount,
 			LastSync:           account.LastSync,
 		}
@@ -79,7 +81,7 @@ func daemonAccountsToStats(accounts []daemonclient.CLIAccount, countsPending boo
 
 func outputAccountsTable(stats []accountStats) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(w, "ID\tACCOUNT\tTYPE\tDISPLAY NAME\tMESSAGES\tLAST SYNC")
+	_, _ = fmt.Fprintln(w, "ID\tACCOUNT\tTYPE\tDISPLAY NAME\tMESSAGES\tLAST SYNC\tALIAS\tSTATE")
 
 	for _, s := range stats {
 		displayName := s.DisplayName
@@ -90,7 +92,7 @@ func outputAccountsTable(stats []accountStats) {
 		if s.LastSync != nil && !s.LastSync.IsZero() {
 			lastSync = s.LastSync.Format("2006-01-02 15:04")
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Email, s.Type, displayName, formatMessagesCell(s), lastSync)
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Email, s.Type, displayName, formatMessagesCell(s), lastSync, s.Alias, accountState(s))
 	}
 
 	_ = w.Flush()
@@ -101,30 +103,28 @@ func outputAccountsTable(stats []accountStats) {
 // deleted count so the primary column keeps its active-only meaning while
 // still surfacing the retained-but-source-deleted population.
 func formatMessagesCell(s accountStats) string {
-	if s.CountsPending {
-		return "pending"
-	}
+	count := formatCount(s.MessageCount)
 	if s.SourceDeletedCount > 0 {
-		return fmt.Sprintf("%s (+%s deleted from source)",
-			formatCount(s.MessageCount), formatCount(s.SourceDeletedCount))
+		count = fmt.Sprintf("%s (+%s deleted from source)", count, formatCount(s.SourceDeletedCount))
 	}
-	return formatCount(s.MessageCount)
+	return count
 }
 
 func outputAccountsJSON(stats []accountStats) error {
 	output := make([]map[string]any, len(stats))
 	for i, s := range stats {
 		entry := map[string]any{
-			"id":           s.ID,
-			keyEmail:       s.Email,
-			"type":         s.Type,
-			"display_name": s.DisplayName,
-		}
-		if s.CountsPending {
-			entry["counts_pending"] = true
-		} else {
-			entry["message_count"] = s.MessageCount
-			entry["source_deleted_count"] = s.SourceDeletedCount
+			"id":                    s.ID,
+			"identifier":            s.Identifier,
+			"alias":                 s.Alias,
+			"history_only":          s.HistoryOnly,
+			"reanchor_required":     s.ReanchorRequired,
+			"merged_into_source_id": s.MergedIntoSourceID,
+			keyEmail:                s.Email,
+			"type":                  s.Type,
+			"display_name":          s.DisplayName,
+			"message_count":         s.MessageCount,
+			"source_deleted_count":  s.SourceDeletedCount,
 		}
 		if s.LastSync != nil && !s.LastSync.IsZero() {
 			entry["last_sync"] = s.LastSync.Format(time.RFC3339)
@@ -139,26 +139,12 @@ func outputAccountsJSON(stats []accountStats) error {
 	return json.MarshalEncode(enc, output, json.Deterministic(true))
 }
 
-// formatCount formats a number with thousand separators.
-func formatCount(n int64) string {
-	if n < 1000 {
-		return strconv.FormatInt(n, 10)
-	}
-
-	// Format with commas
-	s := strconv.FormatInt(n, 10)
-	result := make([]byte, 0, len(s)+(len(s)-1)/3)
-	for i := range len(s) {
-		if i > 0 && (len(s)-i)%3 == 0 {
-			result = append(result, ',')
-		}
-		result = append(result, s[i]) // s is ASCII decimal digits
-	}
-	return string(result)
-}
-
 type accountStats struct {
-	CountsPending      bool
+	Identifier         string
+	Alias              string
+	HistoryOnly        bool
+	ReanchorRequired   bool
+	MergedIntoSourceID int64
 	ID                 int64
 	Email              string
 	Type               string
@@ -171,4 +157,20 @@ type accountStats struct {
 func init() {
 	rootCmd.AddCommand(listAccountsCmd)
 	listAccountsCmd.Flags().BoolVar(&listAccountsJSON, flagJSON, false, "Output as JSON")
+}
+
+const accountStateActive = "active"
+
+func accountState(s accountStats) string {
+	if s.MergedIntoSourceID != 0 {
+		return fmt.Sprintf("merged into %d", s.MergedIntoSourceID)
+	}
+	state := accountStateActive
+	if s.HistoryOnly {
+		state = "history-only"
+	}
+	if s.ReanchorRequired {
+		state += "; re-anchor required"
+	}
+	return state
 }

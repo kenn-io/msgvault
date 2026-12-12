@@ -3,15 +3,16 @@
     saveCardDAVAccount as generatedSaveCardDAVAccount,
     testCardDAVAccount as generatedTestCardDAVAccount,
   } from '../../api/generated/api/api';
-  import { Button, SettingsSection, TextInput, Toggle, SelectDropdown } from '@kenn-io/kit-ui';
-  import ZapIcon from '@lucide/svelte/icons/zap';
+  import { Disclosure, Button, CopyValue, SettingsSection, TextInput, Toggle, SelectDropdown } from '@kenn-io/kit-ui';
   import { onDestroy, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { CardDAVAccountRequest as GeneratedCardDAVAccountRequest } from '../../api/generated/models';
-  import { authorizeGoogleContacts } from '../../settings/google-authorization';
+  import { authorizeGoogleContacts, pageUnreachable } from '../../settings/google-authorization';
   import { shellQuote } from '../../settings/shell-quote';
-  import type { CardDAVAccountValues } from '../../carddav/account-settings';
+  import { authorizeMicrosoftContacts, type CardDAVAccountValues } from '../../carddav/account-settings';
   import CronField from './CronField.svelte';
+  import InlineNotice from '../common/InlineNotice.svelte';
+  import { trackUnsavedForm } from '../../settings/unsaved-forms.svelte';
   type CardDAVAccountRequest = GeneratedCardDAVAccountRequest;
   type Action = 'test' | 'save' | 'authorize';
   let {
@@ -19,11 +20,13 @@
     values,
     connection = undefined,
     onSaved = () => undefined,
+    onAuthorized = () => undefined,
   }: {
     client: APIClient;
     values: CardDAVAccountValues;
     connection?: string;
     onSaved?: () => void | Promise<void>;
+    onAuthorized?: () => void | Promise<void>;
   } = $props();
   const initialValues = untrack(() => values);
   let provider = $state(initialValues.provider);
@@ -57,10 +60,27 @@
   let activeAction = $state<Action | undefined>();
   let error = $state('');
   let status = $state('');
+  let microsoftCode = $state<{ uri: string; code: string } | undefined>();
+  let googleSignInURL = $state('');
+  const systemBrowserSignIn = pageUnreachable();
   let testedTuple = $state('');
   let requestController: AbortController | undefined;
   let actionGeneration = 0;
   let disposed = false;
+  trackUnsavedForm({
+    dirty: () => password !== '' || provider !== persistedProvider || oauthApp !== persistedOAuthApp ||
+      baseURL !== persistedBaseURL || username !== persistedUsername || enabled !== persistedEnabled ||
+      schedule !== persistedSchedule,
+    discard: () => {
+      provider = persistedProvider;
+      oauthApp = persistedOAuthApp;
+      baseURL = persistedBaseURL;
+      username = persistedUsername;
+      enabled = persistedEnabled;
+      schedule = persistedSchedule;
+      password = '';
+    },
+  });
   $effect(() => {
     const snapshot = values;
     untrack(() => reconcileSettings(snapshot));
@@ -138,12 +158,38 @@
     error = '';
     status = '';
     try {
-      await authorizeGoogleContacts(client, username, oauthApp, controller.signal, connection);
+      await authorizeGoogleContacts(client, username, oauthApp, controller.signal, connection, (url) => { if (current(generation)) googleSignInURL = url; });
       if (current(generation)) status = 'Google Contacts authorized. Test and save the connection to use it.';
     } catch (cause) {
       if (current(generation)) error = cause instanceof Error ? cause.message : 'Google sign-in failed.';
     } finally {
-      if (current(generation)) { activeAction = undefined; requestController = undefined; }
+      if (current(generation)) {
+        googleSignInURL = ''; activeAction = undefined; requestController = undefined;
+        // A sign-in can save the token and still fail afterward, as when scheduling fails.
+        void onAuthorized();
+      }
+    }
+  }
+  async function connectMicrosoft() {
+    if (activeAction !== undefined) return;
+    if (!username.trim()) { error = 'Enter your Microsoft account email first.'; return; }
+    const controller = new AbortController();
+    requestController = controller;
+    const generation = ++actionGeneration;
+    activeAction = 'authorize';
+    error = '';
+    status = '';
+    microsoftCode = undefined;
+    try {
+      await authorizeMicrosoftContacts(client, username, controller.signal, (uri, code) => { if (current(generation)) microsoftCode = { uri, code }; });
+      if (current(generation)) {
+        await onAuthorized();
+        if (current(generation)) status = 'Microsoft Contacts authorized. Test and save the connection.';
+      }
+    } catch (cause) {
+      if (current(generation)) error = cause instanceof Error ? cause.message : 'Microsoft sign-in failed.';
+    } finally {
+      if (current(generation)) { microsoftCode = undefined; activeAction = undefined; requestController = undefined; }
     }
   }
   async function testConnection() {
@@ -240,14 +286,10 @@
   <code class="authorization-command">{authorizationCommand('cmd')}</code>
 {/snippet}
 
-<SettingsSection title="CardDAV account" description="Address-book server this archive syncs contacts with.">
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
-  {#if status}<p class="status" role="status">{status}</p>{/if}
+<SettingsSection title="CardDAV account">
+  {#if error}<InlineNotice message={error} />{/if}
+  {#if status}<InlineNotice tone="success" message={status} />{/if}
 
-  <p class="posture">
-    <ZapIcon size={12} aria-hidden="true" />
-    Saving the account applies right away. No daemon restart is needed.
-  </p>
   <form
     onsubmit={(event) => {
       event.preventDefault();
@@ -285,16 +327,28 @@
         <Button label={activeAction === 'authorize' ? 'Waiting for Google…' : 'Connect Google'} disabled={activeAction !== undefined} onclick={() => void connectGoogle()} />
         {#if activeAction === 'authorize'}<Button label="Cancel sign-in" onclick={() => requestController?.abort()} />{/if}
       </div>
-      <p>Register <code>{window.location.origin}/</code> as an authorized redirect URI in your Google OAuth app. Keep existing permissions checked when granting contacts access.</p>
+      {#if googleSignInURL}<a href={googleSignInURL} target="_blank" rel="noreferrer">Open sign-in page</a>{/if}
+      {#if systemBrowserSignIn}
+        <p>Using a Web application OAuth client? Register <code>http://localhost:8089/callback</code> as an authorized redirect URI. A Desktop app client needs none. Keep existing permissions checked when granting contacts access.</p>
+      {:else}
+        <p>Register <code>{window.location.origin}/</code> as an authorized redirect URI in your Google OAuth app. Keep existing permissions checked when granting contacts access.</p>
+      {/if}
       <p>Your contacts account and OAuth app can differ from your mail accounts. A matching Google authorization is reused; otherwise, CardDAV stores separate credentials.</p>
-      <details><summary>Authorize from the terminal instead</summary>
+      <Disclosure variant="plain">{#snippet summary()}Authorize from the terminal instead{/snippet}
         {@render terminalCommands()}
         <p>For a remote daemon, copy the authorized token to that host before testing. <a href="https://msgvault.io/docs/usage/people-carddav/#google-contacts" target="_blank" rel="noreferrer">Google Contacts setup</a></p>
-      </details>
+      </Disclosure>
     {:else if microsoft}
-      <p>Sign in from the terminal before you save.</p>
-      {@render terminalCommands()}
-      <p>Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft contacts setup</a></p>
+      <div class="actions">
+        <Button label="Sign in with Microsoft…" disabled={activeAction !== undefined} onclick={() => void connectMicrosoft()} />
+        {#if activeAction === 'authorize'}<Button label="Cancel sign-in" onclick={() => requestController?.abort()} />{/if}
+      </div>
+      {#if microsoftCode}
+        <div class="device-code">
+          <p>Open <a href={microsoftCode.uri} target="_blank" rel="noreferrer">Microsoft sign-in</a> and enter <CopyValue value={microsoftCode.code} label="code" /></p>
+        </div>
+      {/if}
+      <p class="field__hint">Your Microsoft app registration needs the delegated <code>Contacts.ReadWrite</code> permission. <a href="https://msgvault.io/docs/usage/people-carddav/#microsoft-contacts" target="_blank" rel="noreferrer">Microsoft Contacts setup</a></p>
     {:else}
       <div class="field">
         <label class="field__label" for={`${uid}-password`}>Password</label>
@@ -350,21 +404,10 @@
     display: grid;
     gap: var(--space-5);
   }
-  .posture {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin: 0 0 var(--space-5);
-    color: var(--text-muted);
-    font-size: var(--font-size-xs);
-  }
-  .posture :global(svg) {
-    flex-shrink: 0;
-    color: var(--accent-green);
-  }
+  /* The Layout scale: 16 between fields, 4 from a label to its field and from a field to its hint. */
   .fields {
     display: grid;
-    gap: var(--space-4);
+    gap: var(--space-pane);
   }
   .fields,
   .field {
@@ -372,44 +415,35 @@
   }
   .field {
     display: grid;
-    gap: var(--space-2);
+    gap: var(--space-tight);
   }
   .field__head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--space-3);
+    gap: var(--space-group);
   }
+  form label:not(.field__label) {
+    display: grid;
+    gap: var(--space-tight);
+    max-width: 26rem;
+  }
+  form label:not(.field__label),
   .field__label {
     color: var(--text-secondary);
-    font-size: var(--font-size-sm);
+    font-size: var(--type-meta-size);
+    line-height: var(--type-meta-line);
     font-weight: 500;
   }
   .field__hint {
     color: var(--text-muted);
-    font-size: var(--font-size-2xs);
-    line-height: 1.4;
+    font-size: var(--type-small-size);
+    line-height: var(--type-small-line);
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-3);
+    gap: var(--space-group);
   }
-  .error,
-  .status {
-    margin: 0;
-    padding: var(--space-3) var(--space-4);
-    border: 1px solid;
-    border-radius: var(--radius-md);
-  }
-  .error {
-    border-color: var(--status-error-ink);
-    background: var(--status-error-bg);
-    color: var(--status-error-ink);
-  }
-  .status {
-    border-color: var(--status-success-ink);
-    background: var(--status-success-bg);
-    color: var(--status-success-ink);
-  }
+  .device-code :global(.kit-copy-value-wrap) { vertical-align: -0.05em; }
 </style>

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -38,7 +39,7 @@ func TestDiscoverCatalogFindsAndFiltersIndependentContainers(t *testing.T) {
 		},
 	}
 	wantPrior := prior["301"]
-	result, err := DiscoverCatalog(context.Background(), client, "201", config.DiscordGuildConfig{
+	result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{
 		Include: []string{"301", "402", "403"},
 		Exclude: []string{"302", "403"},
 	}, prior, false)
@@ -119,7 +120,7 @@ func TestDiscoverCatalogFullScanExhaustsArchivePages(t *testing.T) {
 	client, err := NewClient(server.URL, "test-token")
 	require.NoError(err)
 
-	result, err := DiscoverCatalog(context.Background(), client, "201", config.DiscordGuildConfig{}, map[string]ThreadCatalogState{
+	result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, map[string]ThreadCatalogState{
 		"301": {PublicArchiveWatermark: "2026-07-18T00:00:00Z", PrivateArchiveWatermark: "2026-07-18T00:00:00Z"},
 	}, true)
 
@@ -246,38 +247,84 @@ func TestDiscoverCatalogRejectsDuplicateThreadWithConflictingParent(t *testing.T
 }
 
 func TestDiscoverCatalogArchiveDenialsAreNonfatalAndIndependent(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/channels/301/threads/archived/public":
-			writeDiscordJSON(w, http.StatusForbidden, map[string]any{"code": 50013, "message": "missing permissions"})
-		case "/channels/301/users/@me/threads/archived/private":
-			writeCatalogThreads(w, false, catalogThread("431", "301", "private", "2026-07-19T00:00:00Z"))
-		case "/channels/302/threads/archived/public":
-			writeCatalogThreads(w, false, catalogThread("432", "302", "public", "2026-07-18T00:00:00Z"))
-		default:
-			serveTwoParentCatalog(w, request)
-		}
-	}))
-	t.Cleanup(server.Close)
-	client, err := NewClient(server.URL, "test-token")
-	require.NoError(err)
-	prior := map[string]ThreadCatalogState{
-		"301": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-17T00:00:00Z"},
-		"302": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-16T00:00:00Z"},
+	for _, tc := range []struct {
+		status int
+		kind   CatalogIssueKind
+	}{{http.StatusForbidden, CatalogIssueForbidden}, {http.StatusBadRequest, CatalogIssueAPI}} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/channels/301/threads/archived/public":
+					code := 0
+					if tc.status == http.StatusForbidden {
+						code = 50013
+					}
+					writeDiscordJSON(w, tc.status, map[string]any{"code": code, "message": "failure"})
+				case "/channels/301/users/@me/threads/archived/private":
+					writeCatalogThreads(w, false, catalogThread("431", "301", "private", "2026-07-19T00:00:00Z"))
+				case "/channels/302/threads/archived/public":
+					writeCatalogThreads(w, false, catalogThread("432", "302", "public", "2026-07-18T00:00:00Z"))
+				default:
+					serveTwoParentCatalog(w, request)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client, err := NewClient(server.URL, "test-token")
+			require.NoError(err)
+			prior := map[string]ThreadCatalogState{
+				"301": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-17T00:00:00Z"},
+				"302": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-16T00:00:00Z"},
+			}
+
+			result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, prior, false)
+
+			require.NoError(err)
+			require.Len(result.Issues, 1)
+			assert.Equal(tc.kind, result.Issues[0].Kind)
+			assert.False(result.Issues[0].Fatal)
+			assert.Equal("2026-07-17T00:00:00Z", result.ThreadCatalog["301"].PublicArchiveWatermark)
+			assert.Equal("2026-07-19T00:00:00Z", result.ThreadCatalog["301"].PrivateArchiveWatermark)
+			assert.Equal("2026-07-18T00:00:00Z", result.ThreadCatalog["302"].PublicArchiveWatermark)
+			assert.Equal("2026-07-16T00:00:00Z", result.ThreadCatalog["302"].PrivateArchiveWatermark)
+		})
 	}
+}
 
-	result, err := DiscoverCatalog(context.Background(), client, "201", config.DiscordGuildConfig{}, prior, false)
-
-	require.NoError(err)
-	require.Len(result.Issues, 1)
-	assert.Equal(CatalogIssueForbidden, result.Issues[0].Kind)
-	assert.False(result.Issues[0].Fatal)
-	assert.Equal("2026-07-17T00:00:00Z", result.ThreadCatalog["301"].PublicArchiveWatermark)
-	assert.Equal("2026-07-19T00:00:00Z", result.ThreadCatalog["301"].PrivateArchiveWatermark)
-	assert.Equal("2026-07-18T00:00:00Z", result.ThreadCatalog["302"].PublicArchiveWatermark)
-	assert.Equal("2026-07-16T00:00:00Z", result.ThreadCatalog["302"].PrivateArchiveWatermark)
+func TestDiscoverCatalogSelectsArchiveFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		config       config.DiscordGuildConfig
+		threadParent string
+		selected     bool
+	}{
+		{name: "all channels", selected: true},
+		{name: "excluded parent", config: config.DiscordGuildConfig{Exclude: []string{"301"}}},
+		{name: "another parent included", config: config.DiscordGuildConfig{Include: []string{"300"}}},
+		{name: "parent included", config: config.DiscordGuildConfig{Include: []string{"301"}}, selected: true},
+		{name: "thread overrides parent", config: config.DiscordGuildConfig{Include: []string{"400"}, Exclude: []string{"301"}}, selected: true},
+		{name: "thread exclusion wins", config: config.DiscordGuildConfig{Include: []string{"400"}, Exclude: []string{"301", "400"}}},
+		{name: "thread found under failed parent", config: config.DiscordGuildConfig{Include: []string{"400"}}, threadParent: "301", selected: true},
+		{name: "thread found under another parent", config: config.DiscordGuildConfig{Include: []string{"400"}}, threadParent: "300"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := newImporterFakeAPI(importerTestChannel("300", "selected"), importerTestChannel("301", "failed"))
+			api.archiveHook = func(channel string, private bool, _ ArchiveCursor) (ThreadPage, error) {
+				if channel == "301" && !private {
+					return ThreadPage{}, &APIError{Operation: "public archived threads", StatusCode: http.StatusBadRequest}
+				}
+				if channel == tc.threadParent && private {
+					return ThreadPage{Threads: []Channel{{ID: "400", ParentID: channel, Type: channelTypePrivateThread, ThreadMetadata: &ThreadMetadata{Archived: true, ArchiveTimestamp: time.Date(2026, 7, 19, 12, 0, 0, 0, time.UTC)}}}}, nil
+				}
+				return ThreadPage{}, nil
+			}
+			result, err := DiscoverCatalog(t.Context(), api, "200", tc.config, nil, false)
+			require.NoError(t, err)
+			require.Len(t, result.Issues, 1)
+			assert.Equal(t, tc.selected, result.Issues[0].Selected)
+		})
+	}
 }
 
 func TestDiscoverCatalogRejectsActiveThreadsWithoutAuthoritativeParents(t *testing.T) {
@@ -312,7 +359,7 @@ func TestDiscoverCatalogRejectsActiveThreadsWithoutAuthoritativeParents(t *testi
 			client, err := NewClient(server.URL, "test-token")
 			require.NoError(err)
 
-			result, err := DiscoverCatalog(context.Background(), client, "201", config.DiscordGuildConfig{}, nil, false)
+			result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
 
 			require.Error(err)
 			byID := catalogContainersByID(result.Containers)
@@ -351,7 +398,7 @@ func TestDiscoverCatalogRejectsArchivedThreadWithMismatchedEndpointParent(t *tes
 		"301": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-17T00:00:00Z"},
 	}
 
-	result, err := DiscoverCatalog(context.Background(), client, "201", config.DiscordGuildConfig{}, prior, false)
+	result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, prior, false)
 
 	require.Error(err)
 	byID := catalogContainersByID(result.Containers)
@@ -390,9 +437,9 @@ func TestDiscoverCatalogFatalArchiveFailuresPreserveOnlyFailedWatermarks(t *test
 			wantKind: CatalogIssueDecode,
 		},
 		{
-			name: "server failure",
+			name: "unauthorized",
 			response: func(w http.ResponseWriter, _ *http.Request) {
-				writeDiscordJSON(w, http.StatusInternalServerError, map[string]any{"code": 0, "message": "retry"})
+				writeDiscordJSON(w, http.StatusUnauthorized, map[string]any{"code": 0, "message": "unauthorized"})
 			},
 			wantKind: CatalogIssueAPI,
 		},
@@ -427,10 +474,10 @@ func TestDiscoverCatalogFatalArchiveFailuresPreserveOnlyFailedWatermarks(t *test
 			t.Cleanup(server.Close)
 			client, err := NewClient(server.URL, "test-token")
 			require.NoError(err)
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			if tt.cancel {
-				time.AfterFunc(20*time.Millisecond, cancel) //nolint:kennlint // the cancellation is the expected result; the handler blocks until it arrives
+				time.AfterFunc(20*time.Millisecond, cancel) //nolint:kennlint // deadlinetest: the cancellation is the expected result; the handler blocks until it arrives
 			}
 			prior := map[string]ThreadCatalogState{
 				"301": {PublicArchiveWatermark: "2026-07-17T00:00:00Z", PrivateArchiveWatermark: "2026-07-17T00:00:00Z"},
@@ -467,7 +514,7 @@ func TestDiscoverCatalogTopLevelAndActiveFailuresReturnPartialResult(t *testing.
 		client, err := NewClient(server.URL, "test-token")
 		require.NoError(err)
 
-		result, err := DiscoverCatalog(context.Background(), client, "201", config.DiscordGuildConfig{}, nil, false)
+		result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
 
 		require.Error(err)
 		require.Len(result.Issues, 1)
@@ -489,7 +536,7 @@ func TestDiscoverCatalogTopLevelAndActiveFailuresReturnPartialResult(t *testing.
 		client, err := NewClient(server.URL, "test-token")
 		require.NoError(err)
 
-		result, err := DiscoverCatalog(context.Background(), client, "201", config.DiscordGuildConfig{}, nil, false)
+		result, err := DiscoverCatalog(t.Context(), client, "201", config.DiscordGuildConfig{}, nil, false)
 
 		require.Error(err)
 		assert.Contains(catalogContainersByID(result.Containers), "301")

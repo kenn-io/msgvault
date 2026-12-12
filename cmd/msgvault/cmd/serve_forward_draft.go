@@ -102,9 +102,6 @@ func (a *storeAPIAdapter) runCLIForwardDraft(
 	if err != nil {
 		return err
 	}
-	if target.source.SourceType != "imap" {
-		return draftReplyError("draft_disabled", errors.New("draft-forward requires an IMAP source"))
-	}
 	parent, err := msgmime.Parse(target.raw)
 	if err != nil {
 		return draftReplyError("invalid_parent", fmt.Errorf("parse parent MIME: %w", err))
@@ -144,8 +141,19 @@ func (a *storeAPIAdapter) runCLIForwardDraft(
 				Reason: "unrepresentable_attachment", Detail: err.Error(),
 			}})
 		}
+		if _, err := validateComposedDraftMetadata(draft); err != nil {
+			return err
+		}
+		lint, done, err := a.gateDraftLint(emailDraftLintInput("forward", intent.Body, draft), intent.draftLintOptions, intent.JSON, emit)
+		if done || err != nil {
+			return err
+		}
+		target.lint = lint
 		target.forward = true
 		target.attachmentWrites = &writes
+		if target.source.SourceType == sourceTypeGmail {
+			return a.runGmailNewDraft(ctx, target, draft, intent.JSON, emit)
+		}
 		return a.createDraft(ctx, target, draft, intent.JSON, emit)
 	})
 }

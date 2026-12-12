@@ -1,6 +1,9 @@
 package api
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"slices"
@@ -12,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 )
 
@@ -58,14 +62,15 @@ func defaultCORSAllowedHeaders() []string {
 
 // corsExposedHeaders is the Access-Control-Expose-Headers value. ETag carries
 // the primary resource concurrency token; X-New-Person-ETag carries the second
-// token created by a person split.
+// token created by a person split; the upgrade header marks saved results.
 const (
-	corsExposedHeaders  = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName
-	etagHeaderName      = "ETag"
-	ifMatchHeaderName   = "If-Match"
-	headerParamLocation = "header"
-	pathKey             = "path"
-	nameKey             = "name"
+	corsExposedHeaders       = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName + ", " + archiveUpgradeHeaderName
+	archiveUpgradeHeaderName = "X-Msgvault-Archive-Upgrade"
+	etagHeaderName           = "ETag"
+	ifMatchHeaderName        = "If-Match"
+	headerParamLocation      = "header"
+	pathKey                  = "path"
+	nameKey                  = "name"
 
 	// formatInt64 is the OpenAPI schema format for 64-bit identifiers.
 	formatInt64 = "int64"
@@ -131,7 +136,7 @@ func CORSMiddleware(cfg CORSConfig) func(http.Handler) http.Handler {
 // routes (SPA shell, static assets) keep the web handler's own caching policy.
 func apiCacheControlMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || isNativeMCPPath(r.URL.Path) {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		next.ServeHTTP(w, r)
@@ -236,11 +241,65 @@ type requestAuthentication struct {
 	RemoteClient          *config.RemoteClientConfig
 }
 
+type preclassifiedAuthContextKey struct{}
+
+func withPreclassifiedAuth(ctx context.Context, auth requestAuthentication) context.Context {
+	return context.WithValue(ctx, preclassifiedAuthContextKey{}, auth)
+}
+
+func preclassifiedAuthFromRequest(r *http.Request) (requestAuthentication, bool) {
+	auth, ok := r.Context().Value(preclassifiedAuthContextKey{}).(requestAuthentication)
+	return auth, ok
+}
+
 func (s *Server) requestAuthentication(r *http.Request) requestAuthentication {
 	if security, ok := securityFromRequest(r); ok {
 		return security.auth
 	}
+	if auth, ok := preclassifiedAuthFromRequest(r); ok {
+		return auth
+	}
 	return s.classifyAPIRequestDirect(r)
+}
+
+// credentialRateLimitKey returns a stable per-credential bucket key for an
+// authenticated request. Unauthenticated requests, failed credentials, and
+// keyless mode return ("", false) so callers fall back to the client IP.
+func credentialRateLimitKey(auth requestAuthentication) (string, bool) {
+	switch auth.Mode {
+	case AuthModeAPIKey:
+		return "owner", true
+	case AuthModeRemoteClient:
+		if auth.RemoteClient != nil && auth.RemoteClient.ClientID != "" {
+			return "remote:" + auth.RemoteClient.ClientID, true
+		}
+		return "", false
+	case AuthModeDelegated:
+		if auth.Grant != nil && auth.Grant.ID != "" {
+			return "grant:" + auth.Grant.ID, true
+		}
+		return "", false
+	case AuthModeSession:
+		if auth.SessionID != "" {
+			sum := sha256.Sum256([]byte(auth.SessionID))
+			return "session:" + hex.EncodeToString(sum[:16]), true
+		}
+		return "", false
+	case AuthModeCaller:
+		return "caller", true
+	default:
+		return "", false
+	}
+}
+
+// routeRateLimitKey keys per-route limiters on the authenticated credential
+// when one is present, falling back to the client IP for unauthenticated or
+// keyless requests.
+func (s *Server) routeRateLimitKey(r *http.Request) string {
+	if key, ok := credentialRateLimitKey(s.requestAuthentication(r)); ok {
+		return key
+	}
+	return "ip:" + clientIP(r)
 }
 
 func (s *Server) classifyAPIRequestDirect(r *http.Request) requestAuthentication {
@@ -272,6 +331,9 @@ func (s *Server) classifyAPIRequestDirect(r *http.Request) requestAuthentication
 	}
 	if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
 		authHeader = authHeader[7:]
+	}
+	if credential, ok := apiprotocol.BearerAuthorization(r); ok {
+		authHeader = credential
 	}
 	if constantTimeAPIKeyEqual(authHeader, s.cfg.Server.AuthenticationKey()) {
 		return requestAuthentication{
@@ -373,7 +435,8 @@ func (s *Server) requestGateEligible(r *http.Request) bool {
 // reverse proxy, SSH tunnel, or TLS terminator forwarding to loopback, remote
 // traffic arrives as 127.0.0.1 and could brute-force the API key unthrottled.
 // The predicate (see Server.loopbackRateLimitExempt) therefore also requires
-// that the request be authenticated or that no API key be configured. The
+// that the request be authenticated or that no API key be configured, except
+// for credential-free discovery GETs to ping and daemon identity. The
 // loopback check inside it uses r.RemoteAddr, never forwarded-for headers, so
 // it cannot be spoofed remotely.
 func RateLimitMiddleware(
@@ -396,6 +459,83 @@ func RateLimitMiddleware(
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+const (
+	changeFeedConcurrency     = 2
+	mediaSearchConcurrency    = 2
+	visualCoverageConcurrency = 1
+	defaultRouteSlotWait      = 5 * time.Second
+)
+
+// generalRateLimitMiddleware classifies request authentication once, enforces
+// the strict per-IP bucket on unauthenticated, failed-auth, non-loopback
+// keyless, and session-login traffic, and enforces a separate per-credential
+// bucket (when enabled) on authenticated callers.
+func (s *Server) generalRateLimitMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := s.classifyAPIRequestDirect(r)
+		r = r.WithContext(withPreclassifiedAuth(r.Context(), auth))
+
+		if r.Method == http.MethodPost && r.URL.Path == sessionLoginPath {
+			if !s.rateLimiter.Allow(clientIP(r)) {
+				writeRateLimitExceeded(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if s.loopbackRateLimitExemptWithAuth(r, auth) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if credKey, ok := credentialRateLimitKey(auth); ok {
+			if s.authRateLimiter != nil && !s.authRateLimiter.Allow(credKey) {
+				writeRateLimitExceeded(w)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if !s.rateLimiter.Allow(clientIP(r)) {
+			writeRateLimitExceeded(w)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) acquireRouteSlot(
+	w http.ResponseWriter, r *http.Request, sem *semaphore.Weighted, busyCode, busyMsg string,
+) (func(), bool) {
+	if sem == nil {
+		return func() {}, true
+	}
+	waitLimit := s.routeSlotWait
+	if waitLimit <= 0 {
+		waitLimit = defaultRouteSlotWait
+	}
+	waitCtx, cancel := context.WithTimeout(r.Context(), waitLimit)
+	defer cancel()
+	if err := sem.Acquire(waitCtx, 1); err != nil {
+		if r.Context().Err() != nil {
+			if !s.writeIfContextError(w, r.Context().Err()) {
+				writeError(w, http.StatusServiceUnavailable, "query_canceled", "the request was canceled before it completed")
+			}
+			return nil, false
+		}
+		if busyCode != "" {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, busyCode, busyMsg)
+		} else {
+			writeRateLimitExceeded(w)
+		}
+		return nil, false
+	}
+	return func() { sem.Release(1) }, true
 }
 
 func writeRateLimitExceeded(w http.ResponseWriter) {

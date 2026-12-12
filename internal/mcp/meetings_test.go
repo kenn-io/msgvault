@@ -3,8 +3,10 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,14 +16,16 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/meetingarchive"
 	"go.kenn.io/msgvault/internal/meetingcontent"
 	"go.kenn.io/msgvault/internal/meetingimport"
 	"go.kenn.io/msgvault/internal/query/querytest"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-func newMeetingMCPBackend(t *testing.T) (*daemonclient.Client, []meetingimport.Result) {
+func newMeetingMCPBackend(t *testing.T) (*daemonclient.Client, []meetingimport.Result, *store.Store) {
 	t.Helper()
 	st := testutil.NewTestStore(t)
 	importer := meetingimport.NewImporter(st, meetingimport.Hooks{})
@@ -68,19 +72,19 @@ func newMeetingMCPBackend(t *testing.T) (*daemonclient.Client, []meetingimport.R
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, client.Close()) })
-	return client, results
+	return client, results, st
 }
 
 func TestMeetingToolsRoundTripThroughOfficialSDKAndStoreBackedDaemon(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
-	backend, imported := newMeetingMCPBackend(t)
+	backend, imported, st := newMeetingMCPBackend(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(cancel)
 
 	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
 	serverSession, err := newMCPServer(ServeOptions{
-		Engine: &querytest.MockEngine{}, Meetings: backend,
+		Engine: &querytest.MockEngine{}, Meetings: backend, MeetingRecords: true, MeetingSuggestions: true,
 	}, false).Connect(ctx, serverTransport, nil)
 	must.NoError(err)
 	t.Cleanup(func() { checks.NoError(serverSession.Close()) })
@@ -102,6 +106,23 @@ func TestMeetingToolsRoundTripThroughOfficialSDKAndStoreBackedDaemon(t *testing.
 		must.Contains(tools, name)
 		checks.True(tools[name].Annotations.ReadOnlyHint)
 	}
+	suggestions, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{Name: ToolSuggestMeetingLinks, Arguments: map[string]any{"ref": fmt.Sprintf("msg:%d", imported[0].MessageID)}})
+	must.NoError(err)
+	must.False(suggestions.IsError)
+	recordResult, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      ToolGetMeetingRecord,
+		Arguments: map[string]any{"ref": fmt.Sprintf("msg:%d", imported[0].MessageID)},
+	})
+	must.NoError(err)
+	must.False(recordResult.IsError)
+	missing, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{Name: ToolGetMeetingRecord, Arguments: map[string]any{"ref": "msg:999999"}})
+	must.NoError(err)
+	must.True(missing.IsError)
+	must.NotEmpty(missing.Content)
+	missingText, ok := missing.Content[0].(*sdkmcp.TextContent)
+	must.True(ok)
+	checks.Contains(missingText.Text, "meeting_not_found")
+	checks.Contains(meetingStructuredContent(t, recordResult)["message_ids"], float64(imported[0].MessageID))
 
 	contextResult, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{
 		Name: ToolGetMeetingContext,
@@ -204,6 +225,38 @@ func TestMeetingToolsRoundTripThroughOfficialSDKAndStoreBackedDaemon(t *testing.
 	must.NoError(err)
 	must.NotNil(emptyMetrics)
 	checks.Nil(emptyMetrics.Totals.AverageKnownSeconds)
+	source, err := st.GetOrCreateSource("twenty", "owner@example.test")
+	must.NoError(err)
+	raw := []byte(`{"schema_version":1,"calendar_event":{"startsAt":"2025-01-01T00:00:00Z"},"recording":{"startedAt":"2026-01-01T00:00:00Z","transcript":[{"participant":{"name":"A"},"words":[{"text":"Hello","start_timestamp":{"absolute":"2026-01-01T00:00:10Z"},"end_timestamp":{"absolute":"2026-01-01T00:00:12Z"}}]}]}}`)
+	snapshot := meetingarchive.Snapshot{SourceID: source.ID, AccountEmail: "owner@example.test", SourceMessageID: "subtitle", SourceConversationID: "subtitle", Title: "Meeting", StartedAt: time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), Raw: raw, RawFormat: "twenty_json", Organizer: &meetingarchive.Person{Name: "Owner", Email: "owner@example.test"}}
+	archived, err := meetingarchive.New(st).Upsert(t.Context(), snapshot, meetingarchive.UpsertOptions{})
+	must.NoError(err)
+	subtitles, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{Name: ToolGetMeetingContext, Arguments: map[string]any{"message_ids": []any{float64(archived.MessageID)}, "format": "vtt"}})
+	must.NoError(err)
+	must.False(subtitles.IsError)
+	checks.Equal("WEBVTT\n\n1\n00:00:10.000 --> 00:00:12.000\nA: Hello\n\n", meetingStructuredContent(t, subtitles)["content"])
+	snapshot.Raw = []byte(strings.Replace(string(raw), `"startedAt":"2026-01-01T00:00:00Z",`, "", 1))
+	_, err = meetingarchive.New(st).Upsert(t.Context(), snapshot, meetingarchive.UpsertOptions{})
+	must.NoError(err)
+	invalid, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{Name: ToolGetMeetingContext, Arguments: map[string]any{"message_ids": []any{float64(archived.MessageID)}, "format": "vtt"}})
+	must.NoError(err)
+	must.True(invalid.IsError)
+	must.NotEmpty(invalid.Content)
+	message, ok := invalid.Content[0].(*sdkmcp.TextContent)
+	must.True(ok)
+	checks.Contains(message.Text, "invalid_meeting_subtitles")
+	snapshot.Raw = []byte(strings.Replace(string(raw), `"Hello"`, `"`+strings.Repeat("x", 5000)+`"`, 1))
+	_, err = meetingarchive.New(st).Upsert(t.Context(), snapshot, meetingarchive.UpsertOptions{})
+	must.NoError(err)
+	budget, err := clientSession.CallTool(ctx, &sdkmcp.CallToolParams{Name: ToolGetMeetingContext, Arguments: map[string]any{"message_ids": []any{float64(archived.MessageID)}, "format": "vtt", "max_bytes": 4096}})
+	must.NoError(err)
+	must.True(budget.IsError)
+	must.NotEmpty(budget.Content)
+	message, ok = budget.Content[0].(*sdkmcp.TextContent)
+	must.True(ok)
+	checks.Contains(message.Text, "context_budget_too_small")
+	checks.Contains(message.Text, "max_bytes")
+	checks.Contains(message.Text, "1048576")
 }
 
 func meetingStructuredContent(t *testing.T, result *sdkmcp.CallToolResult) map[string]any {
@@ -247,9 +300,17 @@ func TestMeetingCatalogUsesClosedTypedSchemasAndStablePointers(t *testing.T) {
 	for _, definition := range without {
 		assertions.NotContains([]string{ToolGetMeetingContext, ToolListMeetingActionItems, ToolGetMeetingMetrics}, definition.name)
 	}
+	withoutDecisions := operationCatalog(ServeOptions{Engine: &querytest.MockEngine{}, Meetings: backend, MeetingRecords: true}, &handlers{})
+	for _, definition := range withoutDecisions {
+		assertions.NotContains([]string{"link_meeting", "unlink_meeting", "reset_meeting_link"}, definition.name)
+	}
 }
 
 type meetingBackendFixture struct{}
+
+func (meetingBackendFixture) MeetingRecord(context.Context, string) (store.MeetingRecord, error) {
+	return store.MeetingRecord{}, nil
+}
 
 func (meetingBackendFixture) GetMeetingContext(context.Context, generated.GetMeetingContextBody) (*meetingcontent.PacketResult, error) {
 	return &meetingcontent.PacketResult{}, nil
@@ -261,4 +322,36 @@ func (meetingBackendFixture) ListMeetingActionItems(context.Context, generated.L
 
 func (meetingBackendFixture) GetMeetingMetrics(context.Context, generated.GetMeetingMetricsBody) (*meetingcontent.Metrics, error) {
 	return &meetingcontent.Metrics{}, nil
+}
+
+type recordingMeetingDecisionBackend struct {
+	meetingBackendFixture
+
+	calls [][3]string
+}
+
+func (b *recordingMeetingDecisionBackend) DecideMeetingLink(_ context.Context, left, right, decision string) (store.MeetingLinkDecisionResult, error) {
+	b.calls = append(b.calls, [3]string{left, right, decision})
+	return store.MeetingLinkDecisionResult{}, nil
+}
+
+func TestMeetingDecisionMCPWrites(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	backend := &recordingMeetingDecisionBackend{}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	clientTransport, serverTransport := sdkmcp.NewInMemoryTransports()
+	server, err := newMCPServer(ServeOptions{Engine: &querytest.MockEngine{}, Meetings: backend, MeetingRecords: true, MeetingDecisions: true}, true).Connect(ctx, serverTransport, nil)
+	requirements.NoError(err)
+	t.Cleanup(func() { assertions.NoError(server.Close()) })
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "meeting-decision-test", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, clientTransport, nil)
+	requirements.NoError(err)
+	t.Cleanup(func() { assertions.NoError(session.Close()) })
+	for _, name := range []string{"link_meeting", "unlink_meeting", "reset_meeting_link"} {
+		result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: name, Arguments: map[string]any{"left": "msg:11", "right": "evt:22"}})
+		requirements.NoError(err)
+		requirements.False(result.IsError)
+	}
+	assertions.Equal([][3]string{{"msg:11", "evt:22", "link"}, {"msg:11", "evt:22", "unlink"}, {"msg:11", "evt:22", "clear"}}, backend.calls)
 }

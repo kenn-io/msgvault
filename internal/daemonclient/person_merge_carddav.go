@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	"go.kenn.io/msgvault/internal/operations"
 	apiclient "go.kenn.io/msgvault/pkg/client"
@@ -99,9 +100,13 @@ func (c *Client) ApproveCardDAVPublication(ctx context.Context, id int64, token 
 	return response.JSON200, nil
 }
 
-func (c *Client) SyncCardDAV(ctx context.Context, full bool) (*generated.SyncResult, error) {
+// SupportsCardDAVSelector is false without a discovery-backed wrapper.
+func (c *Client) SupportsCardDAVSelector() bool { return false }
+
+// SyncCardDAV synchronizes the selected connection, or all if nil.
+func (c *Client) SyncCardDAV(ctx context.Context, full bool, connection *string) (*generated.SyncResult, error) {
 	response, err := APIResponse(c, func(api *apiclient.Client) (*generated.SyncCardDAVResp, error) {
-		return api.SyncCardDAVWithResponse(ctx, &generated.SyncCardDAVRequestOptions{Body: &generated.SyncCardDAVBody{Full: &full}})
+		return api.SyncCardDAVWithResponse(ctx, &generated.SyncCardDAVRequestOptions{Body: &generated.SyncCardDAVBody{Full: &full, Connection: connection}})
 	})
 	if err != nil {
 		return nil, err
@@ -112,9 +117,10 @@ func (c *Client) SyncCardDAV(ctx context.Context, full bool) (*generated.SyncRes
 	return response.JSON200, nil
 }
 
-func (c *Client) GetCardDAVSyncStatus(ctx context.Context) (*generated.CardDAVStatusResponse, error) {
+// GetCardDAVSyncStatus reads the selected connection, or the aggregate if nil.
+func (c *Client) GetCardDAVSyncStatus(ctx context.Context, connection *string) (*generated.CardDAVStatusResponse, error) {
 	response, err := APIResponse(c, func(api *apiclient.Client) (*generated.GetCardDAVStatusResp, error) {
-		return api.GetCardDAVStatusWithResponse(ctx, &generated.GetCardDAVStatusRequestOptions{})
+		return api.GetCardDAVStatusWithResponse(ctx, &generated.GetCardDAVStatusRequestOptions{Query: &generated.GetCardDAVStatusQuery{Connection: connection}})
 	})
 	if err != nil {
 		return nil, err
@@ -138,6 +144,12 @@ func SafeMCPErrorForPerson(err error, personID int64) error {
 // failure details can include private contact data. The stable code and HTTP
 // status still identify conflicts and blockers.
 func SafeMCPError(err error) error {
+	if local, ok := errors.AsType[*LocalDaemonUnavailableError](err); ok {
+		return local
+	}
+	if _, ok := errors.AsType[*OperationInProgressError](err); ok {
+		return fmt.Errorf("daemon request failed (%d, %s)", http.StatusServiceUnavailable, operationInProgressCode)
+	}
 	if apiErr, ok := errors.AsType[*APIError](err); ok {
 		switch apiErr.Code {
 		case "microsoft_contact_too_large":
@@ -147,7 +159,7 @@ func SafeMCPError(err error) error {
 			"person_profile_not_found", "person_merge_invalid", "person_merge_failed",
 			"person_carddav_published", "person_merge_required",
 			"carddav_review_stale", "carddav_inference_review_required",
-			"carddav_unavailable", "google_authorization_required", "microsoft_authorization_required", "carddav_preview_too_large",
+			"carddav_unavailable", "carddav_paused_for_upgrade", "google_authorization_required", "microsoft_authorization_required", "carddav_preview_too_large",
 			"carddav_conflict_stale", "carddav_conflict_pending", "carddav_publication_pending",
 			"carddav_retry_after", "carddav_upstream_failed", "carddav_storage_failed", "carddav_failed",
 			"bad_request", "not_found", "conflict", "invalid_request",
@@ -166,6 +178,9 @@ func SafeMCPError(err error) error {
 			"invalid_evidence", "invalid_offset", "invalid_ref", "issue_evidence_full", "kata_conflict", "kata_issue_changed", "kata_issue_deleted",
 			"kata_issue_not_found", "kata_issue_outside_project", "kata_request_rejected", "kata_unavailable", "person_identity_required",
 			"person_identity_unavailable", "quote_ambiguous", "quote_not_found", "ref_required",
+			"revision_conflict", "unknown_person", "invalid_policy",
+			"detached_endpoint", "ambiguous_endpoint", "scope_acknowledgement_missing",
+			"delivery_policy_unavailable",
 			"unsupported_issue_evidence", "wrong_project":
 			return fmt.Errorf("daemon request failed (%d, %s)", apiErr.Status, apiErr.Code)
 		default:

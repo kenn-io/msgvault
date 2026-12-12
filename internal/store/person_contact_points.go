@@ -7,13 +7,17 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 type PersonContactPoint struct {
+	IdentityKey          string             `json:"identity_key"`
 	Envelope             ValueEnvelope      `json:"envelope"`
 	PersonID             int64              `json:"person_id"`
 	AddressKind          ContactAddressKind `json:"address_kind"`
 	ServiceSlug          *string            `json:"service_slug,omitzero" nullable:"false"`
+	ServiceLabel         *string            `json:"service_label,omitzero" nullable:"false"`
 	ScopeKind            *string            `json:"scope_kind,omitzero" nullable:"false"`
 	ScopeValue           *string            `json:"scope_value,omitzero" nullable:"false"`
 	OriginalValue        string             `json:"original_value"`
@@ -21,6 +25,87 @@ type PersonContactPoint struct {
 	Normalization        string             `json:"normalization"`
 	NormalizationVersion int                `json:"normalization_version"`
 	URI                  *string            `json:"uri,omitzero" nullable:"false"`
+}
+
+// PersonContactPointVCardProjection contains the property and parameters
+// rendered from a stored contact point. CardDAV inference review uses the
+// same projection.
+type PersonContactPointVCardProjection struct {
+	Property    string  `json:"property"`
+	Value       string  `json:"value"`
+	ServiceType *string `json:"service_type"`
+	ValueType   *string `json:"value_type"`
+}
+
+// VCardValue returns the unescaped export value, or empty when the contact
+// cannot render. Projection and inference review must use the same rules.
+func (p PersonContactPoint) VCardValue() string {
+	if !p.AddressKind.Exportable() {
+		return ""
+	}
+	value := strings.TrimSpace(p.OriginalValue)
+	if p.URI != nil && strings.TrimSpace(*p.URI) != "" {
+		value = strings.TrimSpace(*p.URI)
+	}
+	if value == "" {
+		return ""
+	}
+	switch p.AddressKind {
+	case ContactAddressEmail, ContactAddressSocial, ContactAddressLanguage:
+		return value
+	case ContactAddressProviderIdentity, ContactAddressDisplayName:
+		return ""
+	case ContactAddressUsername, ContactAddressIMPP, ContactAddressURL,
+		ContactAddressCalendar, ContactAddressContactURI, ContactAddressOrgDirectory:
+		if !vcard.IsURIValue(value) {
+			return ""
+		}
+	case ContactAddressPhone:
+		if !vcard.IsURIValue(value) {
+			phone := strings.TrimSpace(p.NormalizedValue)
+			if phone == "" {
+				phone = strings.ReplaceAll(value, " ", "")
+			}
+			return "tel:" + phone
+		}
+	}
+	return value
+}
+
+func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection, bool) {
+	value := p.VCardValue()
+	if value == "" {
+		return PersonContactPointVCardProjection{}, false
+	}
+	projection := PersonContactPointVCardProjection{Value: value}
+	switch p.AddressKind {
+	case ContactAddressEmail:
+		projection.Property, projection.Value = "EMAIL", vcard.EscapeText(value)
+	case ContactAddressPhone:
+		projection.Property = "TEL"
+	case ContactAddressUsername, ContactAddressIMPP:
+		projection.Property = "IMPP"
+	case ContactAddressURL:
+		projection.Property = "URL"
+	case ContactAddressSocial:
+		projection.Property = "SOCIALPROFILE"
+		projection.ServiceType = vcardProjectionParameterValue(p.ServiceSlug)
+		if !vcard.IsURIValue(value) {
+			projection.Value = vcard.EscapeText(value)
+			projection.ValueType = new("text")
+		}
+	case ContactAddressCalendar:
+		projection.Property = "CALURI"
+	case ContactAddressContactURI:
+		projection.Property = "CONTACT-URI"
+	case ContactAddressOrgDirectory:
+		projection.Property = "ORG-DIRECTORY"
+	case ContactAddressLanguage:
+		projection.Property, projection.Value = "LANG", vcard.EscapeText(value)
+	default:
+		return PersonContactPointVCardProjection{}, false
+	}
+	return projection, true
 }
 
 type PersonContactPointInput struct {
@@ -59,9 +144,11 @@ func (s *Store) AddPersonContactPointContext(
 		if err := ensureProfilePersonTx(ctx, tx, personID); err != nil {
 			return err
 		}
-		var err error
-		result, err = s.addPersonContactPointTx(ctx, tx, personID, input)
-		if err != nil {
+		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
+			var err error
+			result, err = s.addPersonContactPointTx(ctx, tx, personID, input)
+			return err
+		}); err != nil {
 			return err
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
@@ -139,9 +226,9 @@ func (s *Store) SupersedePersonContactPointContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		if err := s.supersedePersonContactPointTx(
-			ctx, tx, personID, contactPointID, activeUntil,
-		); err != nil {
+		if err := s.reviewInferenceExportChangesTx(ctx, tx, personID, func() error {
+			return s.supersedePersonContactPointTx(ctx, tx, personID, contactPointID, activeUntil)
+		}); err != nil {
 			return err
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
@@ -290,7 +377,7 @@ func resolveCommunicationServiceTx(
 }
 
 const personContactPointSelect = `SELECT
-	p.id, p.person_id, p.address_kind, cs.slug, p.scope_kind, p.scope_value,
+	p.id, p.person_id, p.address_kind, cs.slug, cs.display_label, p.scope_kind, p.scope_value,
 	p.original_value, p.normalized_value, p.normalization,
 	p.normalization_version, p.uri,
 	p.pref, p.ordinal, p.type_label, p.type_tokens, p.vcard_property,
@@ -318,10 +405,10 @@ func getPersonContactPointTx(
 
 func scanPersonContactPoint(row scanner) (*PersonContactPoint, error) {
 	var point PersonContactPoint
-	var serviceSlug, scopeKind, scopeValue, uri sql.NullString
+	var serviceSlug, serviceLabel, scopeKind, scopeValue, uri sql.NullString
 	var env profileEnvelopeScanValues
 	dest := []any{
-		&point.Envelope.ID, &point.PersonID, &point.AddressKind, &serviceSlug,
+		&point.Envelope.ID, &point.PersonID, &point.AddressKind, &serviceSlug, &serviceLabel,
 		&scopeKind, &scopeValue, &point.OriginalValue, &point.NormalizedValue,
 		&point.Normalization, &point.NormalizationVersion, &uri,
 	}
@@ -330,11 +417,27 @@ func scanPersonContactPoint(row scanner) (*PersonContactPoint, error) {
 		return nil, err
 	}
 	point.ServiceSlug = nullStringPtr(serviceSlug)
+	point.ServiceLabel = nullStringPtr(serviceLabel)
 	point.ScopeKind = nullStringPtr(scopeKind)
 	point.ScopeValue = nullStringPtr(scopeValue)
+	point.IdentityKey = contactPointIdentityKey(point.AddressKind, point.ServiceSlug, point.ScopeKind, point.ScopeValue, point.NormalizedValue)
 	point.URI = nullStringPtr(uri)
 	if err := env.apply(&point.Envelope); err != nil {
 		return nil, err
 	}
 	return &point, nil
+}
+
+func contactPointIdentityKey(kind ContactAddressKind, service, scopeKind, scopeValue *string, normalized string) string {
+	slug := string(kind)
+	if service != nil && *service != "" {
+		slug = *service
+	}
+	text := func(value *string) string {
+		if value == nil {
+			return ""
+		}
+		return *value
+	}
+	return addressIdentityKey(slug, text(scopeKind), text(scopeValue), normalized)
 }

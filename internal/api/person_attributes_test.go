@@ -19,7 +19,7 @@ func newPersonAttributeFixture(t *testing.T) (*Server, int64) {
 	t.Helper()
 	srv, st := newIdentityLinkTestServer(t)
 	participant := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(t, err)
 	return srv, person.ID
 }
@@ -70,6 +70,20 @@ func TestPersonAttributesHTTPListsDefinitionsSetsHistoryAndClears(t *testing.T) 
 	require.Equal(http.StatusOK, history.Code)
 	historyGroups := decodePersonAttributes(t, history.Body.Bytes())
 	assert.Len(historyGroups[store.AttributeSlugPrimaryChannel].History, 2)
+	selectedPath := personAttributesPath(person) + "?slug=" + store.AttributeSlugPrimaryChannel
+	selected := attributeRequest(t, srv, http.MethodGet, selectedPath+"&history=true&ordinal=0", nil, "")
+	require.Equal(http.StatusOK, selected.Code, selected.Body.String())
+	selectedGroup := decodePersonAttributes(t, selected.Body.Bytes())[store.AttributeSlugPrimaryChannel]
+	require.Len(selectedGroup.History, 2)
+	require.Len(selectedGroup.Current, 1)
+	assert.Equal(secondWrite.Value.ID, selectedGroup.Current[0].ID)
+	for _, query := range []string{"?slug=" + store.AttributeSlugPrimaryChannel + "&ordinal=-1", "?ordinal=0"} {
+		response := attributeRequest(t, srv, http.MethodGet, personAttributesPath(person)+query, nil, "")
+		assert.Equal(http.StatusBadRequest, response.Code)
+	}
+	selected = attributeRequest(t, srv, http.MethodGet, selectedPath+"&ordinal=99", nil, "")
+	require.Equal(http.StatusOK, selected.Code, selected.Body.String())
+	assert.Empty(decodePersonAttributes(t, selected.Body.Bytes())[store.AttributeSlugPrimaryChannel].Current)
 
 	cleared := attributeRequest(t, srv, http.MethodDelete, path, nil, "")
 	require.Equal(http.StatusOK, cleared.Code, cleared.Body.String())
@@ -128,7 +142,7 @@ func TestHTTPAppendPersonNoteUsesAtomicStorePath(t *testing.T) {
 	participant := st.mustParticipant(
 		t, "notes-append@example.test", "Notes Person", "example.test",
 	)
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	path := fmt.Sprintf("%s/%d/notes/append", peoplePath, person.ID)
 
@@ -232,10 +246,10 @@ func TestPersonAttributesHTTPPreservesLegacySlugAcrossSeedCollision(t *testing.T
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	participant := st.mustParticipant(t, "slug-collision@example.test", "slug-collision", "example.test")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.Store.DB().ExecContext(t.Context(), st.Store.Rebind(`
 		DELETE FROM attribute_definitions WHERE universal_id = ?
 	`), store.AttributeUniversalIDLocation)
 	require.NoError(err)
@@ -247,7 +261,7 @@ func TestPersonAttributesHTTPPreservesLegacySlugAcrossSeedCollision(t *testing.T
 	legacy.IsDeletable = true
 	legacyDefinition, err := st.CreateAttributeDefinitionContext(t.Context(), legacy)
 	require.NoError(err)
-	require.NoError(st.InitSchema())
+	require.NoError(st.Store.InitSchema())
 
 	path := personAttributesPath(person.ID) + "/" + store.AttributeSlugLocation
 	written := attributeRequest(t, srv, http.MethodPut, path,
@@ -338,7 +352,7 @@ func TestPersonAttributesHTTPKeepsInactiveDefinitionValuesVisibleAndClearable(t 
 	require := require.New(t)
 	srv, st := newIdentityLinkTestServer(t)
 	participant := st.mustParticipant(t, "alice@example.com", "alice", "example.com")
-	person, _, err := st.CreatePersonFromParticipant(participant)
+	person, _, err := st.Store.CreatePersonFromParticipant(participant)
 	require.NoError(err)
 	ctx := t.Context()
 

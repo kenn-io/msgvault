@@ -3,7 +3,6 @@
 package pgvector
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -25,7 +24,7 @@ import (
 func TestCoverageSplit_EmbeddedBlankMissing(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	db := openPGTestDB(t) // skips when MSGVAULT_TEST_DB is unset
 	b, err := Open(ctx, Options{DB: db, Dimension: 8})
@@ -98,7 +97,7 @@ func TestCoverageSplit_EmbeddedBlankMissing(t *testing.T) {
 func TestCoverageSplit_ScopedEmbeddedHoldsInvariant(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	db := openPGTestDB(t) // skips when MSGVAULT_TEST_DB is unset
 	b, err := Open(ctx, Options{
@@ -161,7 +160,7 @@ func TestCoverageSplit_ScopedEmbeddedHoldsInvariant(t *testing.T) {
 func TestStats_SourceScopeExcludesOutOfScopePendingMessages(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
 	b, err := Open(ctx, Options{
 		DB:         db,
@@ -196,7 +195,7 @@ func TestStats_SourceScopeExcludesOutOfScopePendingMessages(t *testing.T) {
 func TestFilteredCoverageRequiresLiveGenerationStampAndVector(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
 	b, err := Open(ctx, Options{DB: db, Dimension: 8})
 	require.NoError(err)
@@ -239,7 +238,7 @@ func TestFilteredCoverageRequiresLiveGenerationStampAndVector(t *testing.T) {
 func TestActivateGeneration_RefusesEmptySourceScope(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	db := openPGTestDB(t) // skips when MSGVAULT_TEST_DB is unset
 	b, err := Open(ctx, Options{
@@ -272,4 +271,36 @@ func TestActivateGeneration_RefusesEmptySourceScope(t *testing.T) {
 	assert.Equal(serving, active.ID, "the serving generation must remain active")
 
 	require.NoError(b.ActivateGeneration(ctx, empty, true), "force overrides the guard")
+}
+
+func TestEmbeddingCoverageDuringReplacement(t *testing.T) {
+	b, ctx, db := newBackendForTest(t)
+	_, err := db.ExecContext(ctx, `INSERT INTO messages (id) VALUES (2), (3), (4), (5)`)
+	require.NoError(t, err)
+	active, err := b.CreateGeneration(ctx, "active", 4, "active")
+	require.NoError(t, err)
+	require.NoError(t, b.Upsert(ctx, active, []vector.Chunk{
+		{MessageID: 1, Vector: unitVec(4, 0)},
+		{MessageID: 2, Vector: unitVec(4, 1)},
+		{MessageID: 4, Vector: unitVec(4, 2)},
+	}))
+	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen = $1 WHERE id IN (1, 2, 3)`, int64(active))
+	require.NoError(t, err)
+	require.NoError(t, b.ActivateGeneration(ctx, active, true))
+	building, err := b.CreateGeneration(ctx, "building", 4, "building")
+	require.NoError(t, err)
+	require.NoError(t, b.Upsert(ctx, building, []vector.Chunk{{MessageID: 1, Vector: unitVec(4, 0)}}))
+	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen = $1 WHERE id IN (1, 3)`, int64(building))
+	require.NoError(t, err)
+
+	coverage, err := b.EmbeddingCoverage(ctx, active, vector.BuildScope{})
+	require.NoError(t, err)
+	assert.Equal(t, vector.EmbeddingCoverage{Live: 5, Stamped: 2, Embedded: 2}, coverage)
+	coverage, err = b.EmbeddingCoverage(ctx, building, vector.BuildScope{})
+	require.NoError(t, err)
+	assert.Equal(t, vector.EmbeddingCoverage{Live: 5, Stamped: 2, Embedded: 1}, coverage)
+	require.NoError(t, b.RetireGeneration(ctx, building, false))
+	coverage, err = b.EmbeddingCoverage(ctx, active, vector.BuildScope{})
+	require.NoError(t, err)
+	assert.Equal(t, vector.EmbeddingCoverage{Live: 5, Stamped: 2, Embedded: 2}, coverage)
 }

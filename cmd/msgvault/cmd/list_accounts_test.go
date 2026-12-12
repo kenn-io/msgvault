@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -53,9 +54,10 @@ func TestListAccountsUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 
 	assert.Equal(1, int(accountRequests.Load()), "accounts endpoint calls")
 	assert.Contains(out, "ID  ACCOUNT", "table header")
-	assert.Regexp(`(?m)^7\s+alice@example\.com\s+gmail\s+Alice\s+1,234\s+2024-01-02 03:04$`, out,
+	assert.Regexp(`ALIAS\s+STATE`, out, "source lifecycle columns")
+	assert.Regexp(`(?m)^7\s+alice@example\.com\s+gmail\s+Alice\s+1,234\s+2024-01-02 03:04\s+active$`, out,
 		"Gmail account and source type")
-	assert.Regexp(`(?m)^8\s+imaps://bob@imap\.example\.com:993\s+imap\s+Bob\s+42\s+-$`, out,
+	assert.Regexp(`(?m)^8\s+imaps://bob@imap\.example\.com:993\s+imap\s+Bob\s+42\s+-\s+active$`, out,
 		"IMAP account and source type")
 	assert.Contains(out, "Alice", "display name")
 	assert.Contains(out, "1,234", "message count formatting")
@@ -100,16 +102,20 @@ func accountsHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	return server, requests
 }
 
-func TestListAccountsPendingCountsRemainExplicit(t *testing.T) {
+func TestListAccountsCounts(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	stats := daemonAccountsToStats([]daemonclient.CLIAccount{{ID: 7, Email: "counts@example.test", Type: "gmail"}}, true)
-	require.Len(stats, 1)
-	assert.Equal("pending", formatMessagesCell(stats[0]))
+	account := daemonclient.CLIAccount{ID: 7, Email: "counts@example.test", Type: "gmail", MessageCount: 1234, SourceDeletedCount: 2}
+	stats := daemonAccountsToStats([]daemonclient.CLIAccount{account})
 	done := captureStdout(t)
+	outputAccountsTable(stats)
+	assert.Contains(done(), "1,234 (+2 deleted from source)")
+	done = captureStdout(t)
 	require.NoError(outputAccountsJSON(stats))
-	output := done()
-	assert.Contains(output, `"counts_pending": true`)
-	assert.NotContains(output, "message_count", "unknown counts are omitted rather than zero")
-	assert.Equal("0", formatMessagesCell(accountStats{}), "known empty accounts still show zero")
+	var rows []map[string]any
+	require.NoError(json.Unmarshal([]byte(done()), &rows))
+	require.Len(rows, 1)
+	assert.InDelta(1234, rows[0]["message_count"], 0)
+	assert.InDelta(2, rows[0]["source_deleted_count"], 0)
+	assert.Equal("0", formatMessagesCell(accountStats{}), "empty accounts show zero")
 }

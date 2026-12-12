@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strings"
 
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourceprovenance"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -28,10 +30,12 @@ const (
 	datasetOwnerParticipants        = "owner_participants"
 	datasetPersonDisplayNames       = "person_display_names"
 	datasetParticipantClusters      = "participant_clusters"
+	datasetMessageRecords           = "message_records"
 	messageTypeDimension            = "message_type"
 	messageTypeEmail                = "email"
 	messageTypeCalendar             = "calendar_event"
 	timeGranularityMonth            = "month"
+	timeGranularityDay              = "day"
 	sortDirectionAsc                = "asc"
 	sortDirectionDesc               = "desc"
 	sortFieldCount                  = "count"
@@ -55,16 +59,24 @@ const emailOnlyFilterMsg = "(msg.message_type = '" + messageTypeEmail + "' OR ms
 // NULL and empty string handle old data where message_type was not yet populated.
 const emailOnlyFilterM = "(m.message_type = '" + messageTypeEmail + "' OR m.message_type IS NULL OR m.message_type = '')"
 
-// searchOverridesEmailDefault reports whether a parsed search query sets its
-// own message-type scope: message_type:, or account:, which also matches
-// calendar events. Default analytics apply the positive email-only predicate
-// only when it does not.
-func searchOverridesEmailDefault(searchQuery string) bool {
-	if searchQuery == "" {
+// defaultsToEmail leaves OR defaults to each alternative.
+func defaultsToEmail(q *search.Query, filter *MessageFilter, accountScopes []search.AccountScope) bool {
+	if len(accountScopes) > 0 || (filter != nil && (strings.TrimSpace(filter.MessageType) != "" || len(filter.AccountScopes) > 0)) {
 		return false
 	}
-	q := search.Parse(searchQuery)
-	return len(q.MessageTypes) > 0 || len(q.AccountAddrs) > 0
+	return q == nil || (!q.HasOR() && len(q.MessageTypes) == 0 && len(q.AccountAddrs) == 0)
+}
+
+func parseAnalyticsSearch(raw string, defaultEmail bool) *search.Query {
+	q := search.ParseOR(raw)
+	if defaultEmail && q.HasOR() {
+		for _, branch := range q.Alternatives {
+			if defaultsToEmail(branch, nil, nil) {
+				branch.MessageTypes = []string{messageTypeEmail}
+			}
+		}
+	}
+	return q
 }
 
 // shouldDefaultStatsToEmail reports whether a generic stats query should use
@@ -72,11 +84,7 @@ func searchOverridesEmailDefault(searchQuery string) bool {
 // message-type scope as search, while an explicit message_type remains
 // authoritative in either mode.
 func shouldDefaultStatsToEmail(opts StatsOptions) bool {
-	// An account scope selects email and calendar rows itself.
-	if opts.Filter != nil && len(opts.Filter.AccountScopes) > 0 {
-		return false
-	}
-	return !opts.SearchScope && !searchOverridesEmailDefault(opts.SearchQuery)
+	return !opts.SearchScope && defaultsToEmail(search.ParseOR(opts.SearchQuery), opts.Filter, nil)
 }
 
 // appendAccountScopeConditions adds one predicate per account scope against
@@ -111,8 +119,13 @@ func effectiveStatsFilter(opts StatsOptions) *MessageFilter {
 	return &filter
 }
 
+// directSenderNameExpr labels the direct sender participant p of a cache view.
+func directSenderNameExpr() string {
+	return "COALESCE(NULLIF(p.display_name, ''), " + identityindex.ParticipantIdentifierExpr("p", "") + ", '')"
+}
+
 // participantNameExpr returns the SQL expression for a participant's display
-// label, falling back through display_name → phone_number → email_address.
+// label, falling back through display_name → phone_number → email_address → numeric X ID.
 // Used by name-based aggregates and filters so phone-only participants
 // (typically iMessage/SMS handles imported without a matching contacts entry)
 // surface under their phone number instead of vanishing because email_address
@@ -120,9 +133,13 @@ func effectiveStatsFilter(opts StatsOptions) *MessageFilter {
 // Works for both SQLite (nullable phone_number) and DuckDB-over-Parquet
 // (phone_number coerced to empty string at export); NULLIF squashes both forms.
 func participantNameExpr(alias string) string {
+	return participantNameExprInSchema(alias, "")
+}
+
+func participantNameExprInSchema(alias, prefix string) string {
 	return fmt.Sprintf(
-		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), %s.email_address)",
-		alias, alias, alias,
+		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s.email_address, ''), %s)",
+		alias, alias, alias, identityindex.ParticipantIdentifierExpr(alias, prefix),
 	)
 }
 
@@ -135,18 +152,15 @@ func participantNameExpr(alias string) string {
 // on the participant. mrAlias/pAlias are the message_recipients and
 // participants table aliases (typically "mr" and "p").
 func recipientNameExpr(mrAlias, pAlias string) string {
-	return fmt.Sprintf(
-		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), %s.email_address, '')",
-		mrAlias, pAlias, pAlias, pAlias,
-	)
+	return recipientNameExprInSchema(mrAlias, pAlias, "")
 }
 
-// sqliteSenderNameExpr hydrates a message summary's FromName with the same
-// per-message display-name preference sender-name aggregation uses: the
-// message's own "from" recipient display_name (mr_from) wins over the
-// participant's sticky name, so drilling into a per-message sender-name bucket
-// shows the same name the bucket was keyed by. Pairs with sqliteSenderJoin.
-var sqliteSenderNameExpr = recipientNameExpr("mr_from", "p_sender")
+func recipientNameExprInSchema(mrAlias, pAlias, prefix string) string {
+	return fmt.Sprintf(
+		"COALESCE(NULLIF(TRIM(%s.display_name), ''), NULLIF(TRIM(%s.display_name), ''), NULLIF(%s.phone_number, ''), NULLIF(%s, ''), %s, '')",
+		mrAlias, pAlias, pAlias, identityindex.SenderAddressExpr(mrAlias, pAlias), identityindex.ParticipantIdentifierExpr(pAlias, prefix),
+	)
+}
 
 // sqliteSenderJoin binds a message's first "from" recipient row (mr_from) and
 // the resolved sender participant (p_sender), falling back to the direct
@@ -177,40 +191,51 @@ func fetchLabelsForMessageList(ctx context.Context, db store.SQLReader, rebind r
 		return nil
 	}
 
-	ids := make([]any, len(messages))
-	placeholders := make([]string, len(messages))
 	idToIndex := make(map[int64]int)
 	for i, msg := range messages {
-		ids[i] = msg.ID
-		placeholders[i] = "?"
 		idToIndex[msg.ID] = i
 	}
 
-	query := fmt.Sprintf(`
-		SELECT ml.message_id, l.name
-		FROM %smessage_labels ml
-		JOIN %slabels l ON l.id = ml.label_id
-		WHERE ml.message_id IN (%s)
-	`, tablePrefix, tablePrefix, strings.Join(placeholders, ","))
+	for start := 0; start < len(messages); start += inListChunkSize {
+		end := min(start+inListChunkSize, len(messages))
+		chunk := messages[start:end]
+		ids := make([]any, len(chunk))
+		placeholders := make([]string, len(chunk))
+		for i, msg := range chunk {
+			ids[i] = msg.ID
+			placeholders[i] = "?"
+		}
 
-	rows, err := db.QueryContext(ctx, rebind(query), ids...)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
+		query := fmt.Sprintf(`
+			SELECT ml.message_id, l.name
+			FROM %smessage_labels ml
+			JOIN %slabels l ON l.id = ml.label_id
+			WHERE ml.message_id IN (%s)
+		`, tablePrefix, tablePrefix, strings.Join(placeholders, ","))
 
-	for rows.Next() {
-		var msgID int64
-		var labelName string
-		if err := rows.Scan(&msgID, &labelName); err != nil {
+		if err := func() error {
+			rows, err := db.QueryContext(ctx, rebind(query), ids...)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var msgID int64
+				var labelName string
+				if err := rows.Scan(&msgID, &labelName); err != nil {
+					return err
+				}
+				if idx, ok := idToIndex[msgID]; ok {
+					messages[idx].Labels = append(messages[idx].Labels, labelName)
+				}
+			}
+			return rows.Err()
+		}(); err != nil {
 			return err
 		}
-		if idx, ok := idToIndex[msgID]; ok {
-			messages[idx].Labels = append(messages[idx].Labels, labelName)
-		}
 	}
 
-	return rows.Err()
+	return nil
 }
 
 // fetchParticipantsForMessageList adds recipients to message summaries using a batch query.
@@ -229,18 +254,24 @@ func fetchParticipantsForMessageList(ctx context.Context, db store.SQLReader, re
 		placeholders[i] = "?"
 		idToIndex[msg.ID] = i
 	}
+	addressExpr := `COALESCE(NULLIF(p.email_address, ''), NULLIF(p.phone_number, ''), '')`
+	nameExpr := recipientNameExprInSchema("mr", "p", tablePrefix)
+	if tablePrefix == "" {
+		addressExpr = `COALESCE(NULLIF(` + eligibleParticipantEmailExpr("p") + `, ''), NULLIF(` + eligibleParticipantPhoneExpr("p") + `, ''), '')`
+		nameExpr = eligibleRecipientNameExpr("mr", "p")
+	}
 
 	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
 		SELECT mr.message_id,
 		       mr.recipient_type,
-		       COALESCE(NULLIF(p.email_address, ''), NULLIF(p.phone_number, ''), ''),
+		       %s,
 		       %s
 		FROM %smessage_recipients mr
 		JOIN %sparticipants p ON p.id = mr.participant_id
 		WHERE mr.message_id IN (%s)
 		  AND mr.recipient_type IN ('to', 'cc', 'bcc')
 		ORDER BY mr.message_id, mr.id
-	`, recipientNameExpr("mr", "p"), tablePrefix, tablePrefix, strings.Join(placeholders, ","))), ids...)
+	`, addressExpr, nameExpr, tablePrefix, tablePrefix, strings.Join(placeholders, ","))), ids...)
 	if err != nil {
 		return err
 	}
@@ -305,7 +336,7 @@ func fetchMessageLabelsDetail(ctx context.Context, db store.SQLReader, rebind re
 func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, msg *MessageDetail) error {
 	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
 		SELECT mr.recipient_type,
-		       COALESCE(NULLIF(p.email_address, ''), NULLIF(p.phone_number, ''), ''),
+		       COALESCE(NULLIF(`+identityindex.SenderAddressExpr("mr", "p")+`, ''), NULLIF(p.phone_number, ''), ''),
 		       %s
 		FROM %smessage_recipients mr
 		JOIN %sparticipants p ON p.id = mr.participant_id
@@ -325,8 +356,8 @@ func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind reb
 			  AND mr_explicit.recipient_type = 'from'
 		  )
 	`,
-		recipientNameExpr("mr", "p"), tablePrefix, tablePrefix,
-		participantNameExpr("p"), tablePrefix, tablePrefix, tablePrefix,
+		recipientNameExprInSchema("mr", "p", tablePrefix), tablePrefix, tablePrefix,
+		participantNameExprInSchema("p", tablePrefix), tablePrefix, tablePrefix, tablePrefix,
 	)), msg.ID, msg.ID)
 	if err != nil {
 		return err
@@ -359,7 +390,7 @@ func fetchParticipantsShared(ctx context.Context, db store.SQLReader, rebind reb
 // rebind rewrites the ? placeholders for the driver in use.
 func fetchAttachmentsShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, msg *MessageDetail) error {
 	rows, err := db.QueryContext(ctx, rebind(fmt.Sprintf(`
-		SELECT id, COALESCE(filename, ''), COALESCE(mime_type, ''), COALESCE(size, 0), COALESCE(content_hash, ''), COALESCE(storage_path, '')
+		SELECT id, COALESCE(filename, ''), COALESCE(mime_type, ''), COALESCE(size, 0), COALESCE(content_hash, ''), COALESCE(storage_path, ''), COALESCE(source_attachment_id, '')
 		FROM %sattachments
 		WHERE message_id = ?
 	`, tablePrefix)), msg.ID)
@@ -367,43 +398,42 @@ func fetchAttachmentsShared(ctx context.Context, db store.SQLReader, rebind rebi
 		return err
 	}
 	defer func() { _ = rows.Close() }()
+	var hashes []string
 
 	for rows.Next() {
 		var att AttachmentInfo
-		var storagePath string
-		if err := rows.Scan(&att.ID, &att.Filename, &att.MimeType, &att.Size, &att.ContentHash, &storagePath); err != nil {
+		var storagePath, sourceAttachmentID string
+		if err := rows.Scan(&att.ID, &att.Filename, &att.MimeType, &att.Size, &att.ContentHash, &storagePath, &sourceAttachmentID); err != nil {
 			return err
 		}
+		var receiptHash string
+		att.ContentHash, receiptHash = store.AttachmentReadHashes(att.ContentHash, storagePath, sourceAttachmentID)
 		if isURLStoragePath(storagePath) {
 			att.URL = storagePath
 			att.ContentHash = ""
-		} else if att.ContentHash == "" {
-			if pathHash, ok := attachmentCASPathHash(storagePath); ok {
-				att.ContentHash = pathHash
-			}
 		}
 		msg.Attachments = append(msg.Attachments, att)
+		hashes = append(hashes, receiptHash)
 	}
 
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	refs, err := store.LoadDocbankAttachmentRefs(ctx, db, rebind, tablePrefix, hashes)
+	if err != nil {
+		return err
+	}
+	for i := range msg.Attachments {
+		msg.Attachments[i].Docbank = refs[strings.ToLower(hashes[i])]
+	}
+	return nil
 }
 
 func isURLStoragePath(path string) bool {
 	return strings.HasPrefix(path, "http://") || strings.HasPrefix(path, "https://")
-}
-
-func attachmentCASPathHash(storagePath string) (string, bool) {
-	if len(storagePath) != 67 || storagePath[2] != '/' {
-		return "", false
-	}
-	contentHash := storagePath[3:]
-	if contentHash != strings.ToLower(contentHash) || storagePath[:2] != contentHash[:2] {
-		return "", false
-	}
-	if _, err := hex.DecodeString(contentHash); err != nil {
-		return "", false
-	}
-	return contentHash, true
 }
 
 func attachmentCASPath(contentHash string) string {
@@ -491,7 +521,9 @@ func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindF
 // tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use; it is applied
 // to every sub-query this function dispatches.
-func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, whereClause string, args ...any) (*MessageDetail, error) {
+func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, lower func(string) string, tablePrefix string, whereClause string, args ...any) (*MessageDetail, error) {
+	conditions, args := appendSourceFilter([]string{whereClause}, args, "m.", nil, sourcescope.IDs(ctx))
+	whereClause = strings.Join(conditions, " AND ")
 	query := fmt.Sprintf(`
 		SELECT
 			m.id,
@@ -501,6 +533,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 			m.conversation_id,
 			COALESCE(conv.source_conversation_id, ''),
 			COALESCE(conv.title, ''),
+			COALESCE(conv.conversation_type, ''),
 			COALESCE(m.subject, ''),
 			COALESCE(m.message_type, ''),
 			COALESCE(m.snippet, ''),
@@ -508,9 +541,10 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 			m.received_at,
 			COALESCE(m.size_estimate, 0),
 			m.has_attachments,
+			m.hidden_text_present,
 			COALESCE(m.is_from_me, FALSE),
 			m.deleted_from_source_at,
-			COALESCE(m.metadata, '{}')
+			m.metadata
 		FROM %smessages m
 		LEFT JOIN %sconversations conv ON conv.id = m.conversation_id
 		WHERE %s
@@ -518,7 +552,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 
 	var msg MessageDetail
 	var sentAt, receivedAt, deletedAt sql.NullTime
-	var sourceMetadata string
+	var metadata sql.NullString
 	err := db.QueryRowContext(ctx, rebind(query), args...).Scan(
 		&msg.ID,
 		&msg.SourceID,
@@ -527,6 +561,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		&msg.ConversationID,
 		&msg.SourceConversationID,
 		&msg.ConversationTitle,
+		&msg.ConversationType,
 		&msg.Subject,
 		&msg.MessageType,
 		&msg.Snippet,
@@ -534,9 +569,10 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		&receivedAt,
 		&msg.SizeEstimate,
 		&msg.HasAttachments,
+		&msg.HiddenTextPresent,
 		&msg.IsFromMe,
 		&deletedAt,
-		&sourceMetadata,
+		&metadata,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil //nolint:nilnil // Engine.GetMessage/GetMessageBySourceID use (nil, nil) for not-found; callers chain fallback lookups on the nil result
@@ -545,6 +581,16 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		return nil, fmt.Errorf("get message: %w", err)
 	}
 
+	msg.SourceProvenance = sourceprovenance.FromMessageMetadata([]byte(metadata.String))
+	msg.RelatedMessageID = store.RelatedMessageCandidate(msg.ID, msg.MessageType, metadata.String)
+	related := []store.APIMessage{{SourceID: msg.SourceID, MessageType: msg.MessageType, RelatedMessageID: msg.RelatedMessageID}}
+	if err := store.PopulateRelatedMessagesContext(ctx, db, rebind, lower, tablePrefix, related); err != nil {
+		return nil, err
+	}
+	msg.RelatedMessageID = related[0].RelatedMessageID
+	if msg.MessageType == messageTypeCalendar {
+		msg.Calendar = store.ParseCalendarProjection(metadata.String)
+	}
 	if sentAt.Valid {
 		msg.SentAt = sentAt.Time
 	}
@@ -556,8 +602,6 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		t := deletedAt.Time
 		msg.DeletedAt = &t
 	}
-
-	msg.SourceProvenance = sourceprovenance.FromMessageMetadata([]byte(sourceMetadata))
 
 	// Fetch body from separate table (PK lookup, avoids scanning large body B-tree)
 	var bodyText, bodyHTML sql.NullString

@@ -1,7 +1,6 @@
 package store_test
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -254,7 +253,7 @@ func TestMergeParticipantsTransfersCollapsedSystemMatchOwnership(t *testing.T) {
 	assert.Equal(absorbedCandidate.ID, merged.ID)
 	assert.Equal(store.IdentityMatchStateAccepted, merged.State)
 	var owner int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT identity_match_candidate_id FROM participant_links
 		 WHERE participant_a = ? AND participant_b = ?`),
 		minInt64(survivor, third), maxInt64(survivor, third),
@@ -289,7 +288,7 @@ func TestMergeParticipantsPreservesManualSupportWhenEdgesCollapse(t *testing.T) 
 
 	require.NoError(st.MergeParticipants(absorbed, survivor))
 	var owner *int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT identity_match_candidate_id FROM participant_links
 		 WHERE participant_a = ? AND participant_b = ?`),
 		minInt64(survivor, third), maxInt64(survivor, third),
@@ -335,7 +334,7 @@ func TestMergeParticipantsRetainsDeterministicOwnerForCollapsedAutomatedEdges(t 
 
 	require.NoError(st.MergeParticipants(absorbed, survivor))
 	var owner int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT identity_match_candidate_id FROM participant_links
 		 WHERE participant_a = ? AND participant_b = ?`),
 		minInt64(survivor, third), maxInt64(survivor, third),
@@ -698,7 +697,7 @@ func TestMergeParticipantsRollsBackWhenCandidateRewriteFails(t *testing.T) {
 	createParticipantMatchCandidate(t, st, absorbed, third, 0.50)
 
 	if st.IsPostgreSQL() {
-		_, err := st.DB().ExecContext(context.Background(), `
+		_, err := st.DB().ExecContext(t.Context(), `
 			CREATE FUNCTION fail_candidate_merge() RETURNS trigger AS $$
 			BEGIN
 				RAISE EXCEPTION 'forced candidate merge failure';
@@ -710,7 +709,7 @@ func TestMergeParticipantsRollsBackWhenCandidateRewriteFails(t *testing.T) {
 		`)
 		require.NoError(err)
 	} else {
-		_, err := st.DB().ExecContext(context.Background(), `
+		_, err := st.DB().ExecContext(t.Context(), `
 			CREATE TRIGGER fail_candidate_merge
 			BEFORE UPDATE OF left_id, right_id ON identity_match_candidates
 			BEGIN
@@ -725,7 +724,7 @@ func TestMergeParticipantsRollsBackWhenCandidateRewriteFails(t *testing.T) {
 	assert.Contains(err.Error(), "forced candidate merge failure")
 
 	var participantCount int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM participants WHERE id = ?`), absorbed,
 	).Scan(&participantCount))
 	assert.Equal(1, participantCount, "the absorbed participant delete must roll back")
@@ -740,4 +739,55 @@ func TestMergeParticipantsRollsBackWhenCandidateRewriteFails(t *testing.T) {
 		[]int64{candidates[0].LeftID, candidates[0].RightID},
 		"candidate endpoints must roll back",
 	)
+}
+
+func TestMergeParticipantsPreservesAbsorbedEmail(t *testing.T) {
+	for _, tc := range []struct {
+		name, survivorEmail, want string
+		thirdHolder, conflict     bool
+	}{
+		{name: "different survivor email", survivorEmail: "survivor@example.test"},
+		{name: "survivor has primary", survivorEmail: "ABSORBED@example.test", want: "ABSORBED@example.test"},
+		{name: "another participant holds identifier", survivorEmail: "survivor@example.test", thirdHolder: true, conflict: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := storetest.New(t).Store
+			absorbed, err := st.EnsureParticipant("absorbed@example.test", "Absorbed", "example.test")
+			require.NoError(t, err)
+			survivor, err := st.EnsureParticipant(tc.survivorEmail, "Survivor", "example.test")
+			require.NoError(t, err)
+			var third int64
+			if tc.thirdHolder {
+				third, err = st.EnsureParticipant("third@example.test", "Third", "example.test")
+				require.NoError(t, err)
+				require.NoError(t, st.SetParticipantIdentifier(third, "email", "absorbed@example.test"))
+			}
+			err = st.MergeParticipants(absorbed, survivor)
+			if tc.conflict {
+				require.ErrorIs(t, err, store.ErrIdentifierAddressConflict)
+				var count int
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM participants WHERE id IN (?, ?)`), absorbed, survivor).Scan(&count))
+				assert.Equal(t, 2, count)
+			} else {
+				require.NoError(t, err)
+				var primary string
+				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT email_address FROM participants WHERE id = ?`), survivor).Scan(&primary))
+				if tc.want != "" {
+					assert.Equal(t, tc.want, primary)
+					var count int
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM participant_identifiers WHERE participant_id = ? AND identifier_type = 'email' AND LOWER(identifier_value) = LOWER(?)`), survivor, "absorbed@example.test").Scan(&count))
+					assert.Zero(t, count)
+				} else {
+					var count int
+					require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM participant_identifiers WHERE participant_id = ? AND identifier_type = 'email' AND identifier_value = ?`), survivor, "absorbed@example.test").Scan(&count))
+					assert.Equal(t, 1, count)
+				}
+			}
+			if tc.thirdHolder {
+				owner, _, err := st.ParticipantByIdentifierContext(t.Context(), "email", "absorbed@example.test")
+				require.NoError(t, err)
+				assert.Equal(t, third, owner)
+			}
+		})
+	}
 }

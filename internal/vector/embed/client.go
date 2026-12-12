@@ -1,4 +1,4 @@
-// Package embed implements an OpenAI-compatible /v1/embeddings HTTP client.
+// Package embed implements clients for text embedding HTTP endpoints.
 // It is used by the vector search pipeline to convert email text into
 // embedding vectors suitable for ANN search.
 package embed
@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
+	"sync"
 	"time"
 
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
+	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -25,8 +27,13 @@ var ErrPermanent4xx = vector.ErrPermanent4xx
 // Config controls an embeddings Client. The zero value is not usable; callers
 // must set Endpoint, Model, and Dimension at a minimum.
 type Config struct {
+	// API selects the wire protocol: OpenAI-compatible /embeddings (the
+	// default) or Kit /embed with document and query roles.
+	API embedconfig.API
+	// Kit supplies a host-managed embedding client.
+	Kit *embedclient.Client
 	// Endpoint is the base URL including /v1 (e.g. "http://host:8080/v1").
-	// The request path "/embeddings" is appended.
+	// The request path depends on API.
 	Endpoint string
 	// APIKey is an optional bearer token sent as Authorization: Bearer <key>.
 	APIKey string
@@ -51,12 +58,16 @@ type Config struct {
 	// RejectRedirects prevents provider responses from replaying embedding input
 	// to another URL. BeforeRequest clients always reject redirects as well.
 	RejectRedirects bool
+	// Builtin identifies the locally discovered embedding server.
+	Builtin bool
 }
 
-// Client calls an OpenAI-compatible /v1/embeddings endpoint.
+// Client calls a text embedding endpoint.
 type Client struct {
-	cfg  Config
-	http *http.Client
+	cfg        Config
+	http       *http.Client
+	mu         sync.Mutex
+	batchLimit int
 }
 
 // NewClient constructs a Client, applying defaults for Timeout and MaxRetries.
@@ -70,16 +81,36 @@ func NewClient(cfg Config) *Client {
 	return &Client{cfg: cfg, http: newHTTPClient(cfg.Timeout, nil, cfg.RejectRedirects || cfg.BeforeRequest != nil)}
 }
 
-// Embed embeds document chunks in input order. Kit owns transport validation
-// and retry policy; MaxRetries is the total attempt budget. Empty input is a no-op.
+// BatchLimit returns the learned local request limit, or zero if unset.
+func (c *Client) BatchLimit() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.batchLimit
+}
+
+// Embed embeds document chunks in input order. Kit owns transport
+// validation; MaxRetries is the total attempt budget. Empty input is a no-op.
 func (c *Client) Embed(ctx context.Context, inputs []string) ([][]float32, error) {
 	return c.embed(ctx, embedconfig.RoleDocument, inputs)
 }
 
 func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []string) ([][]float32, error) {
+	if jobctx.PreemptionRequested(ctx) {
+		return nil, jobctx.ErrYieldedToWaiter
+	}
 	if len(inputs) == 0 {
 		return nil, nil
 	}
+	if c.cfg.Kit != nil {
+		// A host-managed client owns its transport and retries, so room
+		// policy can be checked only before the text is handed over.
+		if err := store.CheckConversationPolicyAdmission(ctx); err != nil {
+			return nil, err
+		}
+		vectors, err := c.cfg.Kit.EmbedTexts(ctx, role, inputs)
+		return c.mapResult(ctx, role, inputs, vectors, err)
+	}
+	ctx = withEmbeddingAttemptGroup(ctx)
 	httpClient := *c.http
 	if c.cfg.BeforeRequest != nil {
 		// Consent failure ends this call, including Kit retries. Each concrete
@@ -99,13 +130,24 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 			return err
 		}}
 	}
+	retryCtx, retryTransport, cleanupRetry := cooperativeRetryContext(ctx, httpClient.Transport)
+	defer cleanupRetry()
+	ctx = retryCtx
+	httpClient.Transport = retryTransport
+	batchSize := len(inputs)
+	c.mu.Lock()
+	if c.batchLimit > 0 {
+		batchSize = min(batchSize, c.batchLimit)
+	}
+	c.mu.Unlock()
 	client, err := embedclient.New(embedclient.Options{
 		Model: embedconfig.Model{Name: c.cfg.Model, Dimensions: c.cfg.Dimension,
-			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone},
+			Metric: embedconfig.MetricCosine, Normalization: embedconfig.NormalizationNone,
+			RequestDimensions: c.cfg.API == embedconfig.APIKit},
 		Roles:      embedconfig.Roles{DocumentPrefix: c.cfg.DocumentPrefix, QueryPrefix: c.cfg.QueryPrefix},
-		Deployment: embedconfig.Deployment{BaseURL: c.cfg.Endpoint, TrustPrivateNetwork: true},
+		Deployment: embedconfig.Deployment{API: c.cfg.API, BaseURL: c.cfg.Endpoint, TrustPrivateNetwork: true},
 		// The workers already pack batches and preserve document boundaries.
-		Batch:     embedconfig.Batch{Items: math.MaxInt},
+		Batch:     embedconfig.Batch{Items: batchSize},
 		Transport: embedconfig.Transport{Timeout: c.cfg.Timeout},
 		APIKey:    c.cfg.APIKey, HTTP: &httpClient,
 		Retry: embedclient.Retry{
@@ -118,12 +160,37 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 	if err != nil {
 		return nil, fmt.Errorf("embed: %w", err)
 	}
+	started := time.Now()
 	vectors, err := client.EmbedTexts(ctx, role, inputs)
+	if c.cfg.Builtin && batchSize > 1 {
+		transport, timeout := errors.AsType[*embedclient.TransportError](err)
+		// A yield can cancel Kit after it has already split a timed-out request.
+		if timeout && transport.Timeout() || errors.Is(err, context.DeadlineExceeded) || time.Since(started) >= c.cfg.Timeout {
+			c.mu.Lock()
+			if c.batchLimit == 0 || batchSize/2 < c.batchLimit {
+				c.batchLimit = batchSize / 2
+			}
+			c.mu.Unlock()
+		}
+	}
+	return c.mapResult(ctx, role, inputs, vectors, err)
+}
+
+func (c *Client) mapResult(ctx context.Context, role embedconfig.Role, inputs []string, vectors [][]float32, err error) ([][]float32, error) {
 	if err == nil {
+		if role == embedconfig.RoleDocument {
+			addEmbeddingPrefix(ctx, c.cfg.DocumentPrefix, len(inputs))
+		}
 		return vectors, nil
 	}
 	if cause := beforeRequestCause(err); cause != nil {
 		return nil, cause
+	}
+	if jobctx.YieldedToWaiter(ctx) {
+		if isRetryableEmbedClientError(err) {
+			return nil, jobctx.ErrYieldedToWaiter
+		}
+		return nil, errors.Join(jobctx.ErrYieldedToWaiter, fmt.Errorf("embed: %w", err))
 	}
 	if apiErr, ok := errors.AsType[*embedclient.APIError](err); ok {
 		if apiErr.StatusCode >= 300 && apiErr.StatusCode < 400 {
@@ -144,6 +211,14 @@ func (c *Client) embed(ctx context.Context, role embedconfig.Role, inputs []stri
 		return nil, fmt.Errorf("embed: %w", err)
 	}
 	return nil, fmt.Errorf("%w: %w", vector.ErrInvalidProviderShape, err)
+}
+
+func isRetryableEmbedClientError(err error) bool {
+	if apiErr, ok := errors.AsType[*embedclient.APIError](err); ok {
+		return apiErr.Retryable()
+	}
+	_, ok := errors.AsType[*embedclient.TransportError](err)
+	return ok
 }
 
 // EmbedQuery embeds one query and returns its single vector.

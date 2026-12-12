@@ -10,12 +10,14 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -45,9 +47,9 @@ const (
 
 	SourceConversationText  SourceClass = "conversation_text"
 	SourceMeetingText       SourceClass = "meeting_text"
+	SourceDocumentText      SourceClass = "document_text"
 	SourceAttachmentCaption SourceClass = "attachment_caption"
 	SourceAttachmentOCR     SourceClass = "attachment_ocr"
-	SourceDocumentText      SourceClass = "document_text"
 )
 
 var disclosedPacketFieldsV1 = []string{
@@ -61,6 +63,8 @@ var disclosedPacketFieldsV1 = []string{
 }
 
 var environmentNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var warnedDocumentText atomic.Bool
 
 type Protocol string
 type OutputMode string
@@ -94,22 +98,25 @@ func (s *ProviderSelection) MarshalTOML() ([]byte, error) {
 //
 //nolint:recvcheck // ApplyDefaults mutates while validation and profile construction do not.
 type Config struct {
-	Enabled              bool                      `toml:"enabled"`
-	Schedule             string                    `toml:"schedule"`
-	WorkBatchSize        int                       `toml:"work_batch_size"`
-	ChangeBatchSize      int                       `toml:"change_batch_size"`
-	HistoricalMessageCap int                       `toml:"historical_message_cap"`
-	ContextPerTarget     int                       `toml:"context_per_target"`
-	EvidenceMaxBytes     int                       `toml:"evidence_max_bytes"`
-	EvidenceMaxItems     int                       `toml:"evidence_max_items"`
-	LeaseDuration        time.Duration             `toml:"lease_duration"`
-	BackstopInterval     time.Duration             `toml:"backstop_interval"`
-	RetryBase            time.Duration             `toml:"retry_base"`
-	RetryMax             time.Duration             `toml:"retry_max"`
-	Budgets              BudgetConfig              `toml:"budgets"`
-	Brief                BriefConfig               `toml:"brief"`
-	Provider             ProviderSelection         `toml:"provider"`
-	Providers            map[string]ProviderConfig `toml:"providers"`
+	Enabled              bool   `toml:"enabled"`
+	Schedule             string `toml:"schedule"`
+	WorkBatchSize        int    `toml:"work_batch_size"`
+	ChangeBatchSize      int    `toml:"change_batch_size"`
+	HistoricalMessageCap int    `toml:"historical_message_cap"`
+	ContextPerTarget     int    `toml:"context_per_target"`
+	// ExtractionMaxOutputTokens caps the output of one extraction request.
+	// Reasoning models spend part of it on thinking before they answer.
+	ExtractionMaxOutputTokens int                       `toml:"extraction_max_output_tokens"`
+	EvidenceMaxBytes          int                       `toml:"evidence_max_bytes"`
+	EvidenceMaxItems          int                       `toml:"evidence_max_items"`
+	LeaseDuration             time.Duration             `toml:"lease_duration"`
+	BackstopInterval          time.Duration             `toml:"backstop_interval"`
+	RetryBase                 time.Duration             `toml:"retry_base"`
+	RetryMax                  time.Duration             `toml:"retry_max"`
+	Budgets                   BudgetConfig              `toml:"budgets"`
+	Brief                     BriefConfig               `toml:"brief"`
+	Provider                  ProviderSelection         `toml:"provider"`
+	Providers                 map[string]ProviderConfig `toml:"providers"`
 }
 
 // BriefConfig bounds the "last time we talked" person brief. Enrollment is the
@@ -240,6 +247,7 @@ func (c *Config) ApplyDefaults() {
 	setDefaultInt(&c.ChangeBatchSize, 256)
 	setDefaultInt(&c.HistoricalMessageCap, 2_000)
 	setDefaultInt(&c.ContextPerTarget, 8)
+	setDefaultInt(&c.ExtractionMaxOutputTokens, extractionMaxOutputTokens)
 	setDefaultInt(&c.EvidenceMaxBytes, 131_072)
 	setDefaultInt(&c.EvidenceMaxItems, 200)
 	setDefaultDuration(&c.LeaseDuration, 15*time.Minute)
@@ -273,7 +281,20 @@ func (c *Config) ApplyDefaults() {
 	}
 	for name, provider := range c.Providers {
 		applyProviderDefaults(&provider)
-		provider.AllowedSources = slices.Clone(provider.AllowedSources)
+		hadSources := len(provider.AllowedSources) > 0
+		provider.AllowedSources = slices.DeleteFunc(slices.Clone(provider.AllowedSources), func(source SourceClass) bool {
+			if source == SourceDocumentText {
+				if !warnedDocumentText.Swap(true) {
+					slog.Warn("document_text was removed; drop it from allowed_sources", "provider", name)
+				}
+				return true
+			}
+			return false
+		})
+		if hadSources && len(provider.AllowedSources) == 0 && c.Provider.Name == name && c.Enabled {
+			slog.Warn("people sweep disabled because allowed_sources contains only retired sources", "provider", name)
+			c.Enabled = false
+		}
 		c.Providers[name] = provider
 	}
 }
@@ -439,8 +460,11 @@ func (c Config) validateOperationalConfig() error {
 	if c.LeaseDuration <= 0 || c.BackstopInterval <= 0 || c.RetryBase <= 0 || c.RetryMax <= 0 {
 		return errors.New("invalid [people.sweep] lease, backstop, and retry durations must be positive")
 	}
-	if c.Budgets.MaxOutputTokensPerPerson < extractionMaxOutputTokens {
-		return fmt.Errorf("invalid [people.sweep.budgets] max_output_tokens_per_person: must be at least %d", extractionMaxOutputTokens)
+	if c.ExtractionMaxOutputTokens <= 0 || c.ExtractionMaxOutputTokens > extractionMaxOutputTokensLimit {
+		return fmt.Errorf("invalid [people.sweep] extraction_max_output_tokens: must be between 1 and %d", extractionMaxOutputTokensLimit)
+	}
+	if c.Budgets.MaxOutputTokensPerPerson < int64(c.ExtractionMaxOutputTokens) {
+		return fmt.Errorf("invalid [people.sweep.budgets] max_output_tokens_per_person: must be at least %d, the extraction_max_output_tokens value", c.ExtractionMaxOutputTokens)
 	}
 	if err := c.Brief.validate(c.Budgets); err != nil {
 		return err
@@ -921,6 +945,7 @@ func validateSources(sources []SourceClass) error {
 	for _, source := range sources {
 		switch source {
 		case SourceConversationText, SourceMeetingText, SourceDocumentText:
+			// Stored policies retain document_text; ApplyDefaults removes it from active config.
 		case SourceAttachmentCaption, SourceAttachmentOCR:
 			return fmt.Errorf("[people.sweep.provider] allowed_sources %q is not yet supported", source)
 		default:

@@ -24,6 +24,7 @@ import (
 	_ "github.com/mattn/go-sqlite3" // SQLite driver (database/sql)
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/cacheops"
 	"go.kenn.io/msgvault/internal/config"
@@ -98,7 +99,7 @@ var buildCacheMu = newContextMutex()
 // query.CacheBuildLockPath): DuckDB readers hold it shared per query, and
 // cache writers hold it exclusively only while they actually mutate live
 // cache paths — the brief rename+marker publication step, and destructive
-// maintenance (lockCacheAndInvalidateSyncState) for its whole operation.
+// maintenance (lockCacheAndInvalidateSyncState) while invalidating the marker.
 // Staging and index construction run under cacheBuilderFileLock instead, so
 // a multi-minute rebuild no longer blocks queries against the committed
 // generation. The lock file lives NEXT TO the analytics directory, not
@@ -147,44 +148,42 @@ func invalidateSyncStateFile(stateFile string) error {
 	return nil
 }
 
-// lockCacheAndInvalidateSyncState returns a release function with the cache
-// exclusively locked against builders AND readers and the commit marker
-// already invalidated. Callers must keep the locks through their database
-// mutation and the lock-held cache rebuild (buildCacheLocked with
-// publishLockHeld — the publication step must not re-acquire the
-// reader-coordination lock this function already holds, or it would
-// self-deadlock on a second file descriptor). A destructive mutation must
-// not proceed when any protection step fails.
-func lockCacheAndInvalidateSyncState(analyticsDir string) (func() error, error) {
+// lockCacheAndInvalidateSyncState serializes builders until release. It briefly
+// takes policy R then cache W to drain readers and invalidate the marker, then
+// releases both. Callers keep the builder lock through their database mutation
+// and rebuild; no policy or cache lock spans a Store mutation, which may itself
+// require the exclusive policy fence. A destructive mutation must not proceed
+// when invalidation or unlocking fails.
+func lockCacheAndInvalidateSyncState(s *store.Store, analyticsDir string) (func() error, error) {
 	builderLock, err := acquireCacheBuildLock(context.Background(), analyticsDir)
 	if err != nil {
 		return nil, fmt.Errorf("serialize against cache builders: %w", err)
 	}
+	releasePolicy, err := s.AcquireSQLiteConversationPolicyFence(context.Background(), store.ConversationPolicyShared)
+	if err != nil {
+		_ = builderLock.Unlock()
+		return nil, err
+	}
+	defer releasePolicy()
 	readerLock, err := cacheBuildFileLock(analyticsDir)
 	if err != nil {
-		return nil, errors.Join(
-			fmt.Errorf("create analytics cache lock: %w", err),
-			wrapError(builderLock.Unlock(), "unlock cache builder lock"),
-		)
+		_ = builderLock.Unlock()
+		return nil, err
 	}
-	if err := readerLock.Lock(); err != nil {
-		return nil, errors.Join(
-			fmt.Errorf("lock analytics cache: %w", err),
-			wrapError(builderLock.Unlock(), "unlock cache builder lock"),
-		)
+	if err = readerLock.Lock(); err != nil {
+		_ = builderLock.Unlock()
+		return nil, fmt.Errorf("acquire cache publication lock: %w", err)
 	}
-	release := func() error {
-		return errors.Join(
-			wrapError(readerLock.Unlock(), "unlock analytics cache"),
-			wrapError(builderLock.Unlock(), "unlock cache builder lock"),
-		)
+	invalidateErr := invalidateSyncStateFile(query.CacheStatePath(analyticsDir))
+	unlockErr := readerLock.Unlock()
+	if err := errors.Join(
+		wrapError(invalidateErr, "invalidate analytics cache before mutation"),
+		wrapError(unlockErr, "unlock analytics cache"),
+	); err != nil {
+		return nil, errors.Join(err, wrapError(builderLock.Unlock(), "unlock cache builder lock"))
 	}
-	if err := invalidateSyncStateFile(query.CacheStatePath(analyticsDir)); err != nil {
-		return nil, errors.Join(
-			fmt.Errorf("invalidate analytics cache before mutation: %w", err),
-			wrapError(release(), "unlock analytics cache after invalidation failure"),
-		)
-	}
+	release := func() error { return wrapError(builderLock.Unlock(), "unlock cache builder lock") }
+
 	return release, nil
 }
 
@@ -194,6 +193,11 @@ func wrapError(err error, message string) error {
 	}
 	return fmt.Errorf("%s: %w", message, err)
 }
+
+// buildCacheBeforeSnapshotHook is a deterministic test seam for writes that
+// commit after identityStore reads revisions but before the export snapshot is
+// pinned.
+var buildCacheBeforeSnapshotHook func()
 
 // buildCacheAfterSnapshotHook is a deterministic test seam for writes that
 // race with cache construction after its source watermark is captured.
@@ -208,9 +212,18 @@ var buildCacheBeforeStateWriteHook func()
 // export failures before the messages COPY begins.
 var buildCacheBeforeMessagesExportHook func() error
 
+// cacheExportNow supplies the cache watermark. Relationship temperatures decay
+// by whole UTC days from it, so tests that compare two builds pin it.
+var cacheExportNow = time.Now
+
 // cacheSnapshotGOOS selects the platform branch in openCacheSourceSnapshot.
 // Tests override it to exercise platform-specific snapshot behavior.
 var cacheSnapshotGOOS = runtime.GOOS
+
+const (
+	cacheExportParticipants           = "cache_export_participants"
+	cacheExportParticipantIdentifiers = "cache_export_participant_identifiers"
+)
 
 // buildCacheWriteStateFile atomically publishes the cache sync state marker;
 // a test seam for simulating state persistence failures.
@@ -240,6 +253,14 @@ func sentCacheExportMessageWhere(alias string) string {
 	return qualifier + "sent_at IS NOT NULL"
 }
 
+// unsentMessagesSQL shares the candidate set with builds and full drift checks.
+func unsentMessagesSQL(through int64) string {
+	return fmt.Sprintf(`SELECT m.id AS message_id FROM messages m
+		JOIN sources src ON src.id = m.source_id
+		WHERE m.id IN (%s) AND m.id <= %d AND %s AND %s ORDER BY m.id`,
+		store.UnsentCandidateMessageIDsSQL(), through, exportableMessageWhere("m"), store.UnsentMessageSQL())
+}
+
 func exportableMessageWhere(alias string) string {
 	qualifier := ""
 	if alias != "" {
@@ -260,10 +281,8 @@ func cacheLiveMessageWhere(alias string) string {
 type syncState = query.CacheSyncState
 
 type cacheSyncCounters struct {
-	additions      int64
-	updates        int64
-	failedRunCount int64
-	failedRunIDSum int64
+	additions int64
+	updates   int64
 }
 
 type sqlRowQuerier interface {
@@ -293,25 +312,22 @@ func readCacheSyncCountersContext(ctx context.Context, db contextSQLRowQuerier) 
 	})
 }
 
-// Cancelled attempts can commit messages before yielding. Like failed runs,
-// they may stop before counting every write, so track interruptions as well.
+// Not-started runs wrote nothing, so they do not count. The sync type is
+// inlined because callers may pass a raw PostgreSQL *sql.DB, which rejects '?'.
 func readCacheSyncCountersWithRow(queryRow func(string, ...any) *sql.Row) (cacheSyncCounters, error) {
 	var counters cacheSyncCounters
 	err := queryRow(`
 		SELECT
 			COALESCE(SUM(COALESCE(sr.messages_added, 0)), 0),
-			COALESCE(SUM(COALESCE(sr.messages_updated, 0)), 0),
-			COALESCE(SUM(CASE WHEN sr.status IN ('failed', 'cancelled') THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN sr.status IN ('failed', 'cancelled') THEN sr.id ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN sr.status = 'completed' THEN COALESCE(sr.messages_updated, 0) ELSE 0 END), 0)
 		FROM sync_runs sr
 		JOIN sources src ON src.id = sr.source_id
 		WHERE sr.status IN ('completed', 'failed', 'cancelled', 'paused')
 		  AND sr.completed_at IS NOT NULL
+		  AND sr.sync_type <> '`+store.SyncTypeNotStarted+`'
 	`).Scan(
 		&counters.additions,
 		&counters.updates,
-		&counters.failedRunCount,
-		&counters.failedRunIDSum,
 	)
 	return counters, err
 }
@@ -355,7 +371,7 @@ By default, this performs an incremental update (only adding new messages).
 			return err
 		}
 		if isDaemonBuildCacheChild() {
-			return runBuildCacheLocalMode(mode, state)
+			return runBuildCacheLocalMode(cmd.Context(), mode, state)
 		}
 		if mode == buildCacheModeDerived || mode == buildCacheModeAuto || mode == buildCacheModeScheduledAuto {
 			return errors.New("--auto, --scheduled-auto, and --derived-only are internal daemon-child modes")
@@ -440,16 +456,16 @@ func runBuildCacheHTTP(cmd *cobra.Command, fullRebuild bool) error {
 	})
 }
 
-func runBuildCacheLocal(fullRebuild, auto bool, state *invocation) error {
+func runBuildCacheLocal(ctx context.Context, fullRebuild, auto bool, state *invocation) error {
 	mode, err := requestedBuildCacheMode(fullRebuild, auto, false, false)
 	if err != nil {
 		return err
 	}
-	return runBuildCacheLocalMode(mode, state)
+	return runBuildCacheLocalMode(ctx, mode, state)
 }
 
-func runBuildCacheLocalMode(mode buildCacheMode, state *invocation) error {
-	state = invocationState(context.Background(), state)
+func runBuildCacheLocalMode(ctx context.Context, mode buildCacheMode, state *invocation) error {
+	state = invocationState(ctx, state)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
@@ -473,7 +489,7 @@ func runBuildCacheLocalMode(mode buildCacheMode, state *invocation) error {
 		return fmt.Errorf("database not found: %s\nRun 'msgvault init-db' first", dbPath)
 	}
 
-	release, err := acquireBuildCacheWriteLock(cfg, state)
+	release, err := acquireBuildCacheWriteLock(ctx, cfg, state)
 	if err != nil {
 		return err
 	}
@@ -484,17 +500,18 @@ func runBuildCacheLocalMode(mode buildCacheMode, state *invocation) error {
 	// already ran InitSchema at startup. Running runStartupMigrations in the
 	// child would apply the deliberately deferred legacy identity migration
 	// concurrently with an ingest command, populating account_identities
-	// before that ingest's confirmDefaultIdentity and suppressing the
+	// before that ingest's ConfirmDefaultIdentity and suppressing the
 	// source's own address — the exact race the daemon defers it to avoid.
 
 	var result *buildResult
 	switch mode {
 	case buildCacheModeAuto:
-		result, err = buildCacheAuto(dbPath, analyticsDir, builderOverrides)
+		result, err = buildCacheAuto(ctx, dbPath, analyticsDir, builderOverrides)
 	case buildCacheModeDerived:
-		result, err = buildCacheDerivedOnly(dbPath, analyticsDir, builderOverrides)
+		result, err = buildCacheDerivedOnly(ctx, dbPath, analyticsDir, builderOverrides)
 	case buildCacheModeScheduledAuto:
 		result, err = buildCacheScheduled(
+			ctx,
 			dbPath,
 			analyticsDir,
 			cfg.Analytics.MinRebuildInterval,
@@ -502,9 +519,9 @@ func runBuildCacheLocalMode(mode buildCacheMode, state *invocation) error {
 			builderOverrides,
 		)
 	case buildCacheModeFull:
-		result, err = buildCache(dbPath, analyticsDir, true, builderOverrides)
+		result, err = buildCache(ctx, dbPath, analyticsDir, true, builderOverrides)
 	case buildCacheModeDefault:
-		result, err = buildCache(dbPath, analyticsDir, false, builderOverrides)
+		result, err = buildCache(ctx, dbPath, analyticsDir, false, builderOverrides)
 	default:
 		return fmt.Errorf("unknown build-cache mode %d", mode)
 	}
@@ -549,7 +566,19 @@ func resolveCacheSQLitePath(dsn string) (string, error) {
 	return path, nil
 }
 
+// openCacheSourceReadOnly opens the archive at the plain filesystem path for
+// cache export reads. go-sqlite3 applies SQLite URI options such as mode=ro
+// only to file: DSNs; a plain path with ?mode=ro opens read-write.
+func openCacheSourceReadOnly(dbPath string) (*sql.DB, error) {
+	dsn, err := sqliteutil.DatabaseDSN(dbPath, "mode=ro&_query_only=1")
+	if err != nil {
+		return nil, err
+	}
+	return sql.Open("sqlite3", dsn)
+}
+
 func buildCacheDerivedOnly(
+	ctx context.Context,
 	dbPath, analyticsDir string,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
@@ -561,26 +590,25 @@ func buildCacheDerivedOnly(
 	buildCacheMu.Lock()
 	defer buildCacheMu.Unlock()
 
-	buildLock, err := acquireCacheBuildLock(context.Background(), analyticsDir)
+	buildLock, err := acquireCacheBuildLock(ctx, analyticsDir)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = buildLock.Unlock() }()
 	return refreshDerivedDatasetsOnly(
-		context.Background(),
+		ctx,
 		dbPath,
 		analyticsDir,
-		acquirePublishLock,
 		false,
 		builderOverrides...,
 	)
 }
 
-func acquireBuildCacheWriteLock(cfg *config.Config, state *invocation) (func(), error) {
+func acquireBuildCacheWriteLock(ctx context.Context, cfg *config.Config, state *invocation) (func(), error) {
 	if isDaemonBuildCacheChild() {
 		return func() {}, nil
 	}
-	return acquireDirectSQLiteWriteLock(cfg, state)
+	return acquireDirectSQLiteWriteLock(ctx, cfg, state)
 }
 
 func isDaemonBuildCacheChild() bool {
@@ -638,6 +666,19 @@ func ownerParticipantsSelectSQL(primaryEmailPresence string) string {
 		accountIdentities, participants, accountIdentities, identifiers, participants)
 }
 
+// cacheFullMessageWhere reuses Store eligibility against the pinned source tables.
+func cacheFullMessageWhere(alias string) string {
+	return strings.NewReplacer("FROM conversations ", "FROM sqlite_db.conversations ", "FROM conversation_policy ", "FROM sqlite_db.conversation_policy ", "FROM sources ", "FROM sqlite_db.sources ").Replace(store.FullMessageWhere(alias))
+}
+
+// cacheConversationTierSQL computes the conversation_tier column against the
+// pinned source tables. Shared between the full message export and in-staging
+// policy reconciliation so both produce identical tier values.
+func cacheConversationTierSQL(alias string) string {
+	return "CASE WHEN " + cacheFullMessageWhere(alias) +
+		" THEN 'full' ELSE (SELECT effective_tier FROM sqlite_db.conversation_policy exported_policy WHERE exported_policy.conversation_id=" + alias + ".conversation_id) END"
+}
+
 // messageExportColumns is the messages Parquet column list through is_from_me.
 func messageExportColumns(source *cacheSourceSnapshot, ownerParticipant, attribution string) string {
 	return fmt.Sprintf(`
@@ -647,13 +688,17 @@ func messageExportColumns(source *cacheSourceSnapshot, ownerParticipant, attribu
 			COALESCE(%s, '') AS source_message_id,
 			%s AS rfc822_message_id,
 			m.conversation_id,
+ `+cacheConversationTierSQL("m")+` AS conversation_tier,
 			CASE WHEN m.subject IS NULL THEN NULL ELSE COALESCE(%s, '') END as subject,
 			CASE WHEN m.snippet IS NULL THEN NULL ELSE COALESCE(%s, '') END as snippet,
 			m.sent_at,
 			m.size_estimate,
 			m.has_attachments,
+			m.hidden_text_present,
 			COALESCE(TRY_CAST(m.attachment_count AS INTEGER), 0) as attachment_count,
 			m.deleted_from_source_at,
+			EXISTS (SELECT 1 FROM sqlite_db.source_merge_archive_only_messages marker
+				WHERE marker.message_id = m.id) AS archive_only,
 			m.sender_id,
 			%s AS owner_participant_id,
 			COALESCE(%s, '') as message_type,
@@ -676,7 +721,7 @@ func messageExportColumns(source *cacheSourceSnapshot, ownerParticipant, attribu
 // attribution candidate: consumers gate it on is_from_me, so it can be
 // resolved independently without duplicating this predicate in the export.
 func messageCacheAttributionSQL(
-	sourceAttribution string,
+	sourceAttribution, recipientsRelation string,
 	hasSourceAttribution, hasEnvelope bool,
 	envelopePresence, primaryEmailPresence string,
 ) (string, string) {
@@ -697,7 +742,7 @@ func messageCacheAttributionSQL(
 		recipients += ", " + cacheIdentityTextSQL("email_address") + " AS email_address"
 		recipients += ", " + envelopePresence + " AS envelope_present"
 	}
-	recipients += " FROM sqlite_db.message_recipients) smr"
+	recipients += " FROM " + recipientsRelation + ") smr"
 	participantFallback := fmt.Sprintf(`(
 			EXISTS (
 				SELECT 1 FROM %s
@@ -782,11 +827,12 @@ func messageCacheAttributionSQL(
 // recheck staleness under the inter-process lock so retries cannot skip cache
 // repairs for deletions or other mutations that leave the ID boundary intact.
 func buildCache(
+	ctx context.Context,
 	dbPath, analyticsDir string,
 	fullRebuild bool,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
-	return buildCacheImpl(dbPath, analyticsDir, fullRebuild, !fullRebuild, builderOverrides...)
+	return buildCacheImpl(ctx, dbPath, analyticsDir, fullRebuild, !fullRebuild, builderOverrides...)
 }
 
 // buildCacheAuto builds the cache for automatic (staleness-derived) callers.
@@ -795,10 +841,11 @@ func buildCache(
 // we waited can make the work unnecessary or downgrade a full rebuild to an
 // incremental one, instead of erasing a cache that was just completed.
 func buildCacheAuto(
+	ctx context.Context,
 	dbPath, analyticsDir string,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
-	return buildCacheImpl(dbPath, analyticsDir, false, true, builderOverrides...)
+	return buildCacheImpl(ctx, dbPath, analyticsDir, false, true, builderOverrides...)
 }
 
 // buildCacheScheduled rechecks both staleness and the configured minimum
@@ -806,6 +853,7 @@ func buildCacheAuto(
 // may have waited for another publication after its daemon-side decision, so
 // the lock-held check is the authoritative throttle boundary.
 func buildCacheScheduled(
+	ctx context.Context,
 	dbPath, analyticsDir string,
 	minRebuildInterval time.Duration,
 	now func() time.Time,
@@ -819,34 +867,35 @@ func buildCacheScheduled(
 	buildCacheMu.Lock()
 	defer buildCacheMu.Unlock()
 
-	buildLock, err := acquireCacheBuildLock(context.Background(), analyticsDir)
+	buildLock, err := acquireCacheBuildLock(ctx, analyticsDir)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = buildLock.Unlock() }()
 
-	staleness := cacheNeedsBuildLocked(context.Background(), dbPath, analyticsDir)
+	staleness := cacheNeedsBuildLocked(ctx, dbPath, analyticsDir)
 	if !staleness.NeedsBuild {
 		return &buildResult{Skipped: true, OutputDir: analyticsDir}, nil
 	}
 	if _, throttle := scheduledCacheBuildDelay(staleness, minRebuildInterval, now()); throttle {
 		return &buildResult{Skipped: true, OutputDir: analyticsDir}, nil
 	}
-	return withFullBuildFallback(func() (*buildResult, error) {
+	return withFullBuildFallback(ctx, func() (*buildResult, error) {
 		if derivedDriftOnly(staleness) {
-			return refreshIdentityDatasetsOnly(dbPath, analyticsDir, acquirePublishLock,
+			return refreshIdentityDatasetsOnly(ctx, dbPath, analyticsDir,
 				builderOverrides...)
 		}
 		if relatedDriftOnly(staleness) {
-			return refreshDerivedDatasetsOnly(context.Background(), dbPath, analyticsDir,
-				acquirePublishLock, true, builderOverrides...)
+			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
+				true, builderOverrides...)
 		}
-		return buildCacheLockedAttempt(dbPath, analyticsDir, staleness.FullRebuild, false,
-			acquirePublishLock, builderOverrides...)
-	}, dbPath, analyticsDir, acquirePublishLock, builderOverrides...)
+		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, staleness.FullRebuild, false,
+			builderOverrides...)
+	}, dbPath, analyticsDir, builderOverrides...)
 }
 
 func buildCacheImpl(
+	ctx context.Context,
 	dbPath, analyticsDir string,
 	fullRebuild, recheckStaleness bool,
 	builderOverrides ...duckdbutil.BuilderOverrides,
@@ -854,17 +903,17 @@ func buildCacheImpl(
 	buildCacheMu.Lock()
 	defer buildCacheMu.Unlock()
 
-	buildLock, err := acquireCacheBuildLock(context.Background(), analyticsDir)
+	buildLock, err := acquireCacheBuildLock(ctx, analyticsDir)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = buildLock.Unlock() }()
 	return buildCacheLocked(
+		ctx,
 		dbPath,
 		analyticsDir,
 		fullRebuild,
 		recheckStaleness,
-		acquirePublishLock,
 		builderOverrides...,
 	)
 }
@@ -921,7 +970,7 @@ func (s *cacheSourceSnapshot) participantIdentifiersExportSelectSQL() string {
 			COALESCE(%s, '') AS identifier_value,
 			COALESCE(%s, '') AS display_value,
 			COALESCE(TRY_CAST(is_primary AS BOOLEAN), false) AS is_primary
-		FROM sqlite_db.participant_identifiers`, s.identityExportSQL("identifier_type"), s.identityExportSQL("identifier_value"), s.textSQL("display_value"))
+		FROM %s pi`, s.participantIdentityExportSQL("pi.identifier_type"), s.participantIdentityExportSQL("pi.identifier_value"), s.participantTextSQL("pi.display_value"), s.snapshotTable(cacheExportParticipantIdentifiers))
 }
 
 // participantsExportSelectSQL renders the participants dataset export. The
@@ -931,12 +980,12 @@ func (s *cacheSourceSnapshot) participantIdentifiersExportSelectSQL() string {
 // (unknown), not as a repaired value that could collide with another address.
 func (s *cacheSourceSnapshot) participantsExportSelectSQL() string {
 	return fmt.Sprintf(`SELECT
-			id,
+			p.id,
 			COALESCE(%s, '') AS email_address,
 			COALESCE(%s, '') AS domain,
 			COALESCE(%s, '') AS display_name,
 			COALESCE(%s, '') AS phone_number
-		FROM sqlite_db.participants`, s.identityExportSQL("email_address"), s.textSQL("domain"), s.textSQL("display_name"), s.textSQL("phone_number"))
+		FROM %s p`, s.participantIdentityExportSQL("p.email_address"), s.participantTextSQL("p.domain"), s.participantTextSQL("p.display_name"), s.participantTextSQL("p.phone_number"), s.snapshotTable(cacheExportParticipants))
 }
 
 // personDisplayNamesExportSelectSQL keeps full and derived-only exports identical.
@@ -960,8 +1009,8 @@ func (s *cacheSourceSnapshot) personDisplayNamesExportSelectSQL() string {
 // not re-derive. Account-identity drift must always take the full-rebuild
 // path.
 func derivedDriftOnly(staleness cacheStaleness) bool {
-	return (staleness.HasIdentityDrift || staleness.HasConversationParticipantDrift ||
-		staleness.HasConversationTypeDrift || staleness.HasParticipantIdentifierDrift ||
+	return !staleness.FullRebuild && (staleness.HasIdentityDrift || staleness.HasConversationParticipantDrift ||
+		staleness.HasConversationTypeDrift || staleness.HasUnsentDrift || staleness.HasParticipantIdentifierDrift ||
 		staleness.HasParticipantDisplayNameDrift || staleness.HasPersonDisplayNameDrift) &&
 		!staleness.HasNew && !staleness.HasDeleted &&
 		!staleness.HasUpdated && !staleness.HasAccountIdentityDrift &&
@@ -973,7 +1022,7 @@ func relatedDriftOnly(staleness cacheStaleness) bool {
 		!staleness.FullRebuild && !staleness.HasNew && !staleness.HasDeleted &&
 		!staleness.HasUpdated && !staleness.HasDerivedDataDrift &&
 		!staleness.HasIdentityDrift && !staleness.HasAccountIdentityDrift &&
-		!staleness.HasConversationParticipantDrift && !staleness.HasConversationTypeDrift &&
+		!staleness.HasConversationParticipantDrift && !staleness.HasConversationTypeDrift && !staleness.HasUnsentDrift &&
 		!staleness.HasParticipantIdentifierDrift && !staleness.HasParticipantDisplayNameDrift &&
 		!staleness.HasPersonDisplayNameDrift
 }
@@ -982,33 +1031,32 @@ func relatedDriftOnly(staleness cacheStaleness) bool {
 // leaving immutable message facts untouched. The caller already holds the
 // exclusive cross-process cache builder lock.
 func refreshIdentityDatasetsOnly(
+	ctx context.Context,
 	dbPath, analyticsDir string,
-	locking cachePublishLocking,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
 	return refreshDerivedDatasetsOnly(
-		context.Background(),
+		ctx,
 		dbPath,
 		analyticsDir,
-		locking,
 		false,
 		builderOverrides...,
 	)
 }
 
 // buildCacheLocked exports and publishes a cache while the caller holds the
-// exclusive cross-process cache builder lock. locking describes how the
-// publication step coordinates with readers — see cachePublishLocking.
+// exclusive cross-process cache builder lock. Publication takes policy R then
+// cache W after staging finishes to replace datasets and write the marker.
 func buildCacheLocked(
+	ctx context.Context,
 	dbPath, analyticsDir string,
 	fullRebuild, recheckStaleness bool,
-	locking cachePublishLocking,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
-	return withFullBuildFallback(func() (*buildResult, error) {
-		return buildCacheLockedAttempt(dbPath, analyticsDir, fullRebuild, recheckStaleness,
-			locking, builderOverrides...)
-	}, dbPath, analyticsDir, locking, builderOverrides...)
+	return withFullBuildFallback(ctx, func() (*buildResult, error) {
+		return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, fullRebuild, recheckStaleness,
+			builderOverrides...)
+	}, dbPath, analyticsDir, builderOverrides...)
 }
 
 // withFullBuildFallback runs build and finishes with a full build when a
@@ -1016,9 +1064,9 @@ func buildCacheLocked(
 // after the staleness check selects that refresh. The caller holds the builder
 // lock, and build's own resources are released before the full build starts.
 func withFullBuildFallback(
+	ctx context.Context,
 	build func() (*buildResult, error),
 	dbPath, analyticsDir string,
-	locking cachePublishLocking,
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
 	result, err := build()
@@ -1026,17 +1074,17 @@ func withFullBuildFallback(
 		return result, err
 	}
 	fmt.Printf("%v. Forcing full rebuild...\n", err)
-	return buildCacheLockedAttempt(dbPath, analyticsDir, true, false, locking, builderOverrides...)
+	return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, true, false, builderOverrides...)
 }
 
 func buildCacheLockedAttempt(
+	ctx context.Context,
 	dbPath, analyticsDir string,
 	fullRebuild, recheckStaleness bool,
-	locking cachePublishLocking,
 	builderOverrides ...duckdbutil.BuilderOverrides,
-) (*buildResult, error) {
+) (result *buildResult, buildErr error) {
 	// Callers pass the configured DSN, which may be a file: URI; everything
-	// below (sqlite ?mode=ro opens, the DuckDB attach, filepath.Dir for the
+	// below (read-only sqlite opens, the DuckDB attach, filepath.Dir for the
 	// staging dir) needs a plain filesystem path.
 	var err error
 	dbPath, err = resolveCacheSQLitePath(dbPath)
@@ -1047,16 +1095,16 @@ func buildCacheLockedAttempt(
 		return nil, err
 	}
 	if recheckStaleness {
-		staleness := cacheNeedsBuildLocked(context.Background(), dbPath, analyticsDir)
+		staleness := cacheNeedsBuildLocked(ctx, dbPath, analyticsDir)
 		if !staleness.NeedsBuild {
 			return &buildResult{Skipped: true, OutputDir: analyticsDir}, nil
 		}
 		if derivedDriftOnly(staleness) {
-			return refreshIdentityDatasetsOnly(dbPath, analyticsDir, locking, builderOverrides...)
+			return refreshIdentityDatasetsOnly(ctx, dbPath, analyticsDir, builderOverrides...)
 		}
 		if relatedDriftOnly(staleness) {
-			return refreshDerivedDatasetsOnly(context.Background(), dbPath, analyticsDir,
-				locking, true, builderOverrides...)
+			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
+				true, builderOverrides...)
 		}
 		fullRebuild = staleness.FullRebuild
 	}
@@ -1104,7 +1152,7 @@ func buildCacheLockedAttempt(
 	// alongside it: this full build exports those facts from the current store
 	// state, so stamping a lagging revision here is likewise self-healing — the
 	// matching staleness check catches it on the next pass.
-	identityStore, err := store.Open(dbPath)
+	identityStore, err := store.OpenContext(ctx, dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open store for identity export: %w", err)
 	}
@@ -1113,7 +1161,7 @@ func buildCacheLockedAttempt(
 		_ = identityStore.Close()
 		return nil, fmt.Errorf("read identity revision: %w", err)
 	}
-	derivedDataRevision, err := identityStore.DerivedDataRevision()
+	derivedDataRevision, policyDerivedRevisionCount, err := readStoreDerivedPolicyMetadata(ctx, identityStore)
 	if err != nil {
 		_ = identityStore.Close()
 		return nil, fmt.Errorf("read derived-data revision: %w", err)
@@ -1130,7 +1178,7 @@ func buildCacheLockedAttempt(
 		fullRebuild = true
 		lastMessageID = 0
 	}
-	participantIdentifierRevision, err := identityStore.ParticipantIdentifierRevision()
+	participantIdentifierRevision, err := identityStore.ParticipantIdentifierRevisionContext(ctx)
 	if err != nil {
 		_ = identityStore.Close()
 		return nil, fmt.Errorf("read participant identifier revision: %w", err)
@@ -1145,7 +1193,7 @@ func buildCacheLockedAttempt(
 		_ = identityStore.Close()
 		return nil, fmt.Errorf("read person display-name revision: %w", err)
 	}
-	participantClusters, err := identityStore.ParticipantClusters()
+	participantClusters, err := identityStore.ParticipantClusters(ctx)
 	if err != nil {
 		_ = identityStore.Close()
 		return nil, fmt.Errorf("read participant clusters: %w", err)
@@ -1164,23 +1212,30 @@ func buildCacheLockedAttempt(
 		return nil, err
 	}
 	defer func() { _ = staging.cleanup() }()
+	staging.policyDBPath = dbPath
 
-	db, err := duckdbutil.Open(
-		context.Background(),
-		duckdbutil.BuilderPolicyWithOverrides(
-			filepath.Join(staging.root, "duckdb-tmp"),
-			firstBuilderOverrides(builderOverrides),
-		),
+	policy := duckdbutil.BuilderPolicyWithOverrides(
+		filepath.Join(staging.root, "duckdb-tmp"),
+		firstBuilderOverrides(builderOverrides),
 	)
+	defer func() { buildErr = duckdbutil.BuilderError(buildErr, policy) }()
+	db, err := duckdbutil.Open(ctx, policy)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = db.Close() }()
+	defer func() {
+		if db != nil {
+			_ = db.Close()
+		}
+	}()
 	textRepairs := &cacheTextRepairs{}
-	if err := registerCacheTextFunctions(context.Background(), db, textRepairs); err != nil {
+	if err := registerCacheTextFunctions(ctx, db, textRepairs); err != nil {
 		return nil, err
 	}
-	sourceSnapshot, err := openCacheSourceSnapshot(db, dbPath)
+	if buildCacheBeforeSnapshotHook != nil {
+		buildCacheBeforeSnapshotHook()
+	}
+	sourceSnapshot, err := openCacheSourceSnapshot(ctx, db, dbPath)
 	if err != nil {
 		return nil, err
 	}
@@ -1189,16 +1244,33 @@ func buildCacheLockedAttempt(
 	// Record the freshness boundary immediately before the first source read.
 	// A sync or deletion that finishes after this instant may not be represented
 	// by the snapshot and must invalidate the cache on the next check.
-	exportStarted := time.Now()
+	exportStarted := cacheExportNow()
 	cacheWatermark := exportStarted.UTC().Truncate(time.Second)
 
+	conversationPolicyRevision, snapshotDerivedDataRevision, snapshotPolicyDerivedCount, err := readSnapshotPolicyMetadata(ctx, sourceSnapshot)
+	if err != nil {
+		return nil, err
+	}
+	// If only pure conversation policy transitions occurred between reading
+	// identityStore and pinning sourceSnapshot, advance our baseline pair to
+	// match sourceSnapshot so the build already accounts for those transitions.
+	if snapshotDerivedDataRevision >= derivedDataRevision &&
+		snapshotPolicyDerivedCount >= policyDerivedRevisionCount &&
+		(snapshotDerivedDataRevision-snapshotPolicyDerivedCount) == (derivedDataRevision-policyDerivedRevisionCount) {
+		derivedDataRevision = snapshotDerivedDataRevision
+		policyDerivedRevisionCount = snapshotPolicyDerivedCount
+	}
+	if hasPreviousState && conversationPolicyRevision != previousState.ConversationPolicyRevision {
+		fullRebuild = true
+		lastMessageID = 0
+	}
 	var maxMessageID sql.NullInt64
 	var lastCompletedSyncRunID int64
 	var relatedChangeSeq int64
 	var syncCounters cacheSyncCounters
 	// Use indexed query: id is PRIMARY KEY, sent_at has an index
 	maxIDQuery := `SELECT MAX(id) FROM messages WHERE sent_at IS NOT NULL`
-	if err := sourceSnapshot.QueryRow(maxIDQuery).Scan(&maxMessageID); err != nil {
+	if err := sourceSnapshot.QueryRowContext(ctx, maxIDQuery).Scan(&maxMessageID); err != nil {
 		return nil, fmt.Errorf("get max message id: %w", err)
 	}
 	maxID := int64(0)
@@ -1206,32 +1278,32 @@ func buildCacheLockedAttempt(
 		maxID = maxMessageID.Int64
 	}
 	var hasSyncRunsTable int
-	if err := sourceSnapshot.QueryRow(`
+	if err := sourceSnapshot.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM sqlite_master
 		WHERE type = 'table' AND name = 'sync_runs'
 	`).Scan(&hasSyncRunsTable); err != nil {
 		return nil, fmt.Errorf("check sync_runs table: %w", err)
 	}
 	if hasSyncRunsTable > 0 {
-		if err := sourceSnapshot.QueryRow(`
+		if err := sourceSnapshot.QueryRowContext(ctx, `
 			SELECT COALESCE(MAX(id), 0) FROM sync_runs
 			WHERE status = 'completed' AND completed_at IS NOT NULL
 		`).Scan(&lastCompletedSyncRunID); err != nil {
 			return nil, fmt.Errorf("get last completed sync run id: %w", err)
 		}
-		if syncCounters, err = readCacheSyncCounters(sourceSnapshot); err != nil {
+		if syncCounters, err = readCacheSyncCountersContext(ctx, sourceSnapshot); err != nil {
 			return nil, fmt.Errorf("get cache sync counters: %w", err)
 		}
 	}
 	var hasRelatedChangeJournal int
-	if err := sourceSnapshot.QueryRow(`
+	if err := sourceSnapshot.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM sqlite_master
 		WHERE type = 'table' AND name = 'cache_related_change_journal'
 	`).Scan(&hasRelatedChangeJournal); err != nil {
 		return nil, fmt.Errorf("check cache related-change journal: %w", err)
 	}
 	if hasRelatedChangeJournal > 0 {
-		if err := sourceSnapshot.QueryRow(`
+		if err := sourceSnapshot.QueryRowContext(ctx, `
 			SELECT COALESCE((SELECT seq FROM sqlite_sequence
 				WHERE name = 'cache_related_change_journal'), 0)
 		`).Scan(&relatedChangeSeq); err != nil {
@@ -1244,19 +1316,17 @@ func buildCacheLockedAttempt(
 	coveredCounted := false
 	if !fullRebuild && hasPreviousState && hasSyncRunsTable > 0 {
 		updatesChanged := syncCounters.updates != previousState.LastCacheUpdateCount
-		additionsRegressed := syncCounters.additions < previousState.LastCacheAdditionCount
+		additionsRegressed := hasRelatedChangeJournal == 0 && syncCounters.additions < previousState.LastCacheAdditionCount
 		populationChanged := false
-		if syncCounters.additions != previousState.LastCacheAdditionCount {
-			if err := sourceSnapshot.QueryRow(coveredCacheMessageCountSQL(), previousState.LastMessageID).
+		if hasRelatedChangeJournal == 0 && syncCounters.additions != previousState.LastCacheAdditionCount {
+			if err := sourceSnapshot.QueryRowContext(ctx, coveredCacheMessageCountSQL(), previousState.LastMessageID).
 				Scan(&coveredCount); err != nil {
 				return nil, fmt.Errorf("check cached message population: %w", err)
 			}
 			coveredCounted = true
-			populationChanged = coveredCount != previousState.Stats.TotalMessages
+			populationChanged = coveredCount != previousState.ArchivedMessageCount
 		}
-		failedSyncChanged := syncCounters.failedRunCount != previousState.LastFailedSyncRunCount ||
-			syncCounters.failedRunIDSum != previousState.LastFailedSyncRunIDSum
-		if updatesChanged || additionsRegressed || failedSyncChanged || populationChanged {
+		if updatesChanged || additionsRegressed || populationChanged {
 			fmt.Println("Existing cached messages changed. Forcing full rebuild...")
 			fullRebuild = true
 			lastMessageID = 0
@@ -1265,7 +1335,7 @@ func buildCacheLockedAttempt(
 
 	var relatedKinds relatedChangeKinds
 	if hasPreviousState && !fullRebuild && relatedChangeSeq > previousState.LastRelatedChangeSeq {
-		relatedKinds, err = inspectRelatedChangeKinds(sourceSnapshot,
+		relatedKinds, err = inspectRelatedChangeKinds(ctx, sourceSnapshot,
 			previousState.LastRelatedChangeSeq, relatedChangeSeq, previousState.LastMessageID)
 		if err != nil {
 			return nil, err
@@ -1282,8 +1352,8 @@ func buildCacheLockedAttempt(
 		// Export their complete population alongside the new message shards.
 		relatedKinds.recipients = true
 	}
-	repairRelated := relatedKinds.recipients || relatedKinds.labels || relatedKinds.attachments
-	if hasPreviousState && !fullRebuild && hasSyncRunsTable > 0 &&
+	repairRelated := relatedKinds.recipients || relatedKinds.labels || relatedKinds.attachments || relatedKinds.mailboxState || relatedKinds.records
+	if hasPreviousState && !fullRebuild && hasSyncRunsTable > 0 && hasRelatedChangeJournal == 0 &&
 		syncCounters.additions != previousState.LastCacheAdditionCount &&
 		maxID <= previousState.LastMessageID && !repairRelated {
 		// Without journaled child changes there is no bounded repair for an
@@ -1295,12 +1365,15 @@ func buildCacheLockedAttempt(
 		if err := sourceSnapshot.Close(); err != nil {
 			return nil, fmt.Errorf("close SQLite snapshot before related repair: %w", err)
 		}
-		return refreshDerivedDatasetsOnly(context.Background(), dbPath, analyticsDir,
-			locking, true, builderOverrides...)
+		return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir,
+			true, builderOverrides...)
 	}
 	if hasPreviousState && maxID <= lastMessageID && !fullRebuild {
 		if err := sourceSnapshot.Close(); err != nil {
 			return nil, fmt.Errorf("close SQLite snapshot after metadata check: %w", err)
+		}
+		if identityRevision != previousState.IdentityRevision {
+			return refreshDerivedDatasetsOnly(ctx, dbPath, analyticsDir, false, builderOverrides...)
 		}
 		return &buildResult{Skipped: true, OutputDir: analyticsDir}, nil
 	}
@@ -1312,7 +1385,7 @@ func buildCacheLockedAttempt(
 	var expectedBatchCount, expectedTotalCount int64
 	expectedCountQuery := "SELECT COUNT(*) FROM messages WHERE " +
 		exportableMessageWhere("") + " AND id <= ? AND id > ?"
-	if err := sourceSnapshot.QueryRow(expectedCountQuery, maxID, lastMessageID).Scan(&expectedBatchCount); err != nil {
+	if err := sourceSnapshot.QueryRowContext(ctx, expectedCountQuery, maxID, lastMessageID).Scan(&expectedBatchCount); err != nil {
 		return nil, fmt.Errorf("count expected staged messages: %w", err)
 	}
 	if coveredCounted && !replaceAll {
@@ -1320,7 +1393,7 @@ func buildCacheLockedAttempt(
 	} else {
 		expectedTotalQuery := "SELECT COUNT(*) FROM messages WHERE " +
 			exportableMessageWhere("") + " AND id <= ?"
-		if err := sourceSnapshot.QueryRow(expectedTotalQuery, maxID).Scan(&expectedTotalCount); err != nil {
+		if err := sourceSnapshot.QueryRowContext(ctx, expectedTotalQuery, maxID).Scan(&expectedTotalCount); err != nil {
 			return nil, fmt.Errorf("count expected cached messages: %w", err)
 		}
 	}
@@ -1328,21 +1401,21 @@ func buildCacheLockedAttempt(
 		buildCacheAfterSnapshotHook()
 	}
 	var attachmentMIMEColumnCount int
-	if err := sourceSnapshot.QueryRow(`
+	if err := sourceSnapshot.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM pragma_table_info('attachments') WHERE name = 'mime_type'
 	`).Scan(&attachmentMIMEColumnCount); err != nil {
 		return nil, fmt.Errorf("inspect attachment MIME schema: %w", err)
 	}
 	sourceSnapshot.hasAttachmentMIME = attachmentMIMEColumnCount > 0
 	var attachmentMetadataColumnCount int
-	if err := sourceSnapshot.QueryRow(`
+	if err := sourceSnapshot.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM pragma_table_info('attachments') WHERE name = 'attachment_metadata'
 	`).Scan(&attachmentMetadataColumnCount); err != nil {
 		return nil, fmt.Errorf("inspect attachment metadata schema: %w", err)
 	}
 	sourceSnapshot.hasAttachmentMetadata = attachmentMetadataColumnCount > 0
 	var messageSourceAttributionColumnCount int
-	if err := sourceSnapshot.QueryRow(`
+	if err := sourceSnapshot.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM pragma_table_info('messages')
 		WHERE name = 'source_is_from_me'
 	`).Scan(&messageSourceAttributionColumnCount); err != nil {
@@ -1354,7 +1427,7 @@ func buildCacheLockedAttempt(
 	}
 	sourceSnapshot.hasMessageSourceAttribution = messageSourceAttributionColumnCount > 0
 	var accountAttributionColumnCount int
-	if err := sourceSnapshot.QueryRow(`
+	if err := sourceSnapshot.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM pragma_table_info('messages')
 		WHERE name IN ('account_address', 'account_path')
 	`).Scan(&accountAttributionColumnCount); err != nil {
@@ -1362,18 +1435,66 @@ func buildCacheLockedAttempt(
 	}
 	sourceSnapshot.hasAccountAttribution = accountAttributionColumnCount == 2
 	var recipientEnvelopeColumnCount int
-	if err := sourceSnapshot.QueryRow(`
+	if err := sourceSnapshot.QueryRowContext(ctx, `
 		SELECT COUNT(*) FROM pragma_table_info('message_recipients')
 		WHERE name = 'email_address'
 	`).Scan(&recipientEnvelopeColumnCount); err != nil {
 		return nil, fmt.Errorf("inspect recipient envelope schema: %w", err)
 	}
 	sourceSnapshot.hasRecipientEnvelope = recipientEnvelopeColumnCount > 0
-	if err := sourceSnapshot.Prepare(); err != nil {
+	if err := inspectRelatedSnapshotColumns(ctx, sourceSnapshot); err != nil {
+		return nil, err
+	}
+	publicationPlan := cachePublishPlanForMode(replaceAll)
+	for dataset, changed := range relatedKinds.datasets() {
+		if changed {
+			delete(publicationPlan.Append, dataset)
+			publicationPlan.Replace[dataset] = true
+		}
+	}
+	afterMessageIDs := make(map[string]int64)
+	for _, dataset := range []string{"mailbox_state", "message_recipients", "message_labels", tableAttachments, tableLabels} {
+		if publicationPlan.Append[dataset] {
+			afterMessageIDs[dataset] = lastMessageID
+		} else {
+			afterMessageIDs[dataset] = 0
+		}
+	}
+	if err := stageMeetingGroups(ctx, sourceSnapshot, maxID); err != nil {
+		return nil, err
+	}
+	// Bodies are read before Prepare, which closes the CSV fallback's SQLite
+	// snapshot. An incremental build keeps committed records of unchanged
+	// messages; attachment changes can change the verification check.
+	var recordsRefresh mailRecordsRefresh
+	if !replaceAll && !relatedKinds.attachments {
+		recordsRefresh = mailRecordsRefresh{KeepThrough: lastMessageID, Since: previousState.LastSyncAt,
+			JournalAfter: previousState.LastRelatedChangeSeq}
+	}
+	if _, err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, maxID); err != nil {
+		return nil, err
+	}
+	publicationPlan.Replace[tableMessageRecords] = true
+	if err := sourceSnapshot.Prepare(ctx, maxID, afterMessageIDs); err != nil {
 		return nil, err
 	}
 
 	exportDB := sourceSnapshot.DuckDB()
+	unsentFingerprint, err := stageUnsentMessages(ctx, sourceSnapshot, maxID)
+	if err != nil {
+		return nil, err
+	}
+	repairActivity := relatedKinds.recipients
+	if !replaceAll {
+		// The staleness decision precedes the pinned snapshot. Recheck the
+		// committed IDs before acknowledging its new unsent fingerprint.
+		coveredFingerprint, err := messageIDsFingerprint(ctx, exportDB, `SELECT message_id FROM tmp_unsent_messages
+			WHERE message_id <= ? ORDER BY message_id`, previousState.LastMessageID)
+		if err != nil {
+			return nil, fmt.Errorf("fingerprint covered unsent messages: %w", err)
+		}
+		repairActivity = repairActivity || coveredFingerprint != previousState.UnsentFingerprint
+	}
 
 	// Every COPY targets a same-filesystem sibling staging directory. Live
 	// Parquet and its commit marker remain untouched until verification passes.
@@ -1411,28 +1532,17 @@ func buildCacheLockedAttempt(
 	// Export each table separately - this is MUCH faster than joining during export
 	// because DuckDB can use SQLite indexes efficiently for simple queries
 
-	publicationPlan := cachePublishPlanForMode(replaceAll)
-	for dataset, changed := range relatedKinds.datasets() {
-		if changed {
-			delete(publicationPlan.Append, dataset)
-			publicationPlan.Replace[dataset] = true
-		}
-	}
-	afterMessageIDs := make(map[string]int64)
-	for _, dataset := range []string{"message_recipients", "message_labels", tableAttachments, tableLabels} {
-		if publicationPlan.Append[dataset] {
-			afterMessageIDs[dataset] = lastMessageID
-		} else {
-			afterMessageIDs[dataset] = 0
-		}
-	}
-	if err := exportRelatedDatasets(context.Background(), exportDB, sourceSnapshot,
+	if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot,
 		maxID, staging.root, afterMessageIDs); err != nil {
 		return nil, err
 	}
+	if err := runExport(tableMessageRecords, func() error {
+		return exportMailRecords(ctx, sourceSnapshot, staging.root)
+	}); err != nil {
+		return nil, fmt.Errorf("export message records: %w", err)
+	}
 
 	// 4. Export participants
-	ctx := context.Background()
 	copyDataset := func(table, selectSQL string) func() error {
 		return func() error {
 			return copyParquet(ctx, exportDB, filepath.Join(staging.root, table), table+".parquet", selectSQL)
@@ -1502,8 +1612,16 @@ func buildCacheLockedAttempt(
 	messagesDir := filepath.Join(staging.root, tableMessages)
 	escapedMessagesDir := strings.ReplaceAll(messagesDir, "'", "''")
 
+	messagesRelation, err := sourceSnapshot.messageSliceRelation(ctx, "messages", "id", lastMessageID, maxID)
+	if err != nil {
+		return nil, err
+	}
+	recipientsRelation, err := sourceSnapshot.messageSliceRelation(ctx, "message_recipients", "message_id", lastMessageID, maxID)
+	if err != nil {
+		return nil, err
+	}
 	messageAttribution, messageOwnerParticipant := messageCacheAttributionSQL(
-		messageSourceAttribution,
+		messageSourceAttribution, recipientsRelation,
 		sourceSnapshot.hasMessageSourceAttribution,
 		sourceSnapshot.hasRecipientEnvelope,
 		sourceSnapshot.identityPresenceSQL("email_address", "envelope_present"),
@@ -1517,7 +1635,7 @@ func buildCacheLockedAttempt(
 		SELECT %s,
 			CAST(EXTRACT(YEAR FROM m.sent_at) AS INTEGER) as year,
 			CAST(EXTRACT(MONTH FROM m.sent_at) AS INTEGER) as month
-		FROM sqlite_db.messages m
+		FROM %s m
 		WHERE `+exportableMessageWhere("m")+`%s
 	) TO '%s' (
 		FORMAT PARQUET,
@@ -1525,7 +1643,7 @@ func buildCacheLockedAttempt(
 		OVERWRITE_OR_IGNORE,
 		COMPRESSION 'zstd'
 	)
-	`, columns, idFilter, escapedMessagesDir))
+	`, columns, messagesRelation, idFilter, escapedMessagesDir))
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("export messages: %w", err)
@@ -1553,12 +1671,14 @@ func buildCacheLockedAttempt(
 	if replaceAll {
 		buildMode = identityindex.ModeFull
 	}
-	if relatedKinds.recipients && !replaceAll {
+	if repairActivity && !replaceAll {
 		buildMode = identityindex.ModeAppendRepair
 		delete(publicationPlan.Append, identityindex.DatasetActivity)
 		publicationPlan.Replace[identityindex.DatasetActivity] = true
 	}
-	derived, err := identityindex.Build(context.Background(), exportDB, identityindex.BuildOptions{
+	derived, err := identityindex.Build(ctx, exportDB, identityindex.BuildOptions{
+		UnsentMessages:       "tmp_unsent_messages",
+		MeetingGroups:        "tmp_meeting_groups",
 		Mode:                 buildMode,
 		CommittedRoot:        analyticsDir,
 		StagedBaseRoot:       staging.root,
@@ -1589,7 +1709,7 @@ func buildCacheLockedAttempt(
 	// committed marker describes exactly the types baked into the staged
 	// activity rows and conversations dataset.
 	typesFingerprint, err := fingerprintConversationTypesFromSnapshot(
-		context.Background(),
+		ctx,
 		exportDB,
 		maxID,
 	)
@@ -1599,12 +1719,18 @@ func buildCacheLockedAttempt(
 	if err := sourceSnapshot.Close(); err != nil {
 		return nil, fmt.Errorf("close SQLite cache snapshot: %w", err)
 	}
+	// Release the build DuckDB instance before publication (and before any
+	// policy reconciliation opens its own bounded DuckDB instance).
+	if err := db.Close(); err != nil {
+		return nil, fmt.Errorf("close DuckDB cache builder: %w", err)
+	}
+	db = nil
 	if buildCacheBeforeStateWriteHook != nil {
 		buildCacheBeforeStateWriteHook()
 	}
 	partialSnapshot := false
 	if hasSyncRunsTable > 0 {
-		checkDB, openErr := sql.Open("sqlite3", dbPath+"?mode=ro")
+		checkDB, openErr := openCacheSourceReadOnly(dbPath)
 		if openErr != nil {
 			return nil, fmt.Errorf("reopen sqlite for cache consistency check: %w", openErr)
 		}
@@ -1626,13 +1752,11 @@ func buildCacheLockedAttempt(
 			if partialSnapshot {
 				level = slog.LevelWarn
 			}
-			slog.Log(context.Background(), level,
+			slog.Log(ctx, level,
 				"sync counters changed during cache export; published read snapshot",
 				"full_rebuild_required", partialSnapshot,
 				"additions", fmt.Sprintf("%d→%d", syncCounters.additions, currentCounters.additions),
 				"updates", fmt.Sprintf("%d→%d", syncCounters.updates, currentCounters.updates),
-				"failed_runs", fmt.Sprintf("%d→%d", syncCounters.failedRunCount, currentCounters.failedRunCount),
-				"failed_run_id_sum", fmt.Sprintf("%d→%d", syncCounters.failedRunIDSum, currentCounters.failedRunIDSum),
 				"elapsed", time.Since(exportStarted).Round(time.Second))
 		}
 	}
@@ -1640,6 +1764,8 @@ func buildCacheLockedAttempt(
 	// Save sync state using the pre-export watermark so any deletion
 	// that occurs during or after the build is detected as stale.
 	state := syncState{
+		ConversationPolicyRevision:          conversationPolicyRevision,
+		ArchivedMessageCount:                expectedTotalCount,
 		LastMessageID:                       maxID,
 		LastSyncAt:                          cacheWatermark,
 		SchemaVersion:                       cacheSchemaVersion,
@@ -1647,8 +1773,6 @@ func buildCacheLockedAttempt(
 		LastCacheAdditionCount:              syncCounters.additions,
 		LastCacheUpdateCount:                syncCounters.updates,
 		LastRelatedChangeSeq:                relatedChangeSeq,
-		LastFailedSyncRunCount:              syncCounters.failedRunCount,
-		LastFailedSyncRunIDSum:              syncCounters.failedRunIDSum,
 		IdentityRevision:                    identityRevision,
 		DerivedDataRevision:                 derivedDataRevision,
 		AccountIdentityRevision:             accountIdentityRevision,
@@ -1657,6 +1781,7 @@ func buildCacheLockedAttempt(
 		PersonDisplayNameRevision:           personDisplayNameRevision,
 		ConversationParticipantsFingerprint: derived.ConversationParticipantsFingerprint,
 		ConversationTypesFingerprint:        typesFingerprint,
+		UnsentFingerprint:                   unsentFingerprint,
 		Stats:                               derived.Stats,
 		FullRebuildRequired:                 partialSnapshot,
 	}
@@ -1664,12 +1789,63 @@ func buildCacheLockedAttempt(
 	if err != nil {
 		return nil, fmt.Errorf("marshal sync state: %w", err)
 	}
-	if err := publishCache(staging, analyticsDir, publicationPlan, stateData, locking); err != nil {
-		return nil, err
+	publishErr := publishCache(ctx, staging, analyticsDir, publicationPlan, stateData)
+	if publishErr != nil && replaceAll && errors.Is(publishErr, store.ErrConversationPolicyStale) {
+		reconcileState := fullBuildPolicyReconcileState{
+			baseDerivedRevision:     derivedDataRevision,
+			basePolicyDerivedCount:  policyDerivedRevisionCount,
+			hasRelatedChangeJournal: hasRelatedChangeJournal > 0,
+			expectedBatchCount:      expectedBatchCount,
+			builderOverrides:        builderOverrides,
+			textRepairs:             textRepairs,
+		}
+		for attempt := 1; attempt <= maxFullBuildPolicyReconcileAttempts; attempt++ {
+			if mismatch, ok := errors.AsType[*cachePolicyRevisionMismatchError](publishErr); ok {
+				slog.InfoContext(ctx,
+					"conversation policy revision changed during full cache rebuild; reconciling policy-dependent datasets",
+					"attempt", attempt,
+					"max_attempts", maxFullBuildPolicyReconcileAttempts,
+					"expected_revision", mismatch.staged,
+					"live_revision", mismatch.live,
+				)
+			}
+			reconciled, skipReason, reconcileErr := reconcileFullBuildConversationPolicy(
+				ctx, dbPath, staging, analyticsDir, publicationPlan, &state, &reconcileState,
+			)
+			if reconcileErr != nil {
+				return nil, reconcileErr
+			}
+			if !reconciled {
+				slog.WarnContext(ctx,
+					"skipping in-staging policy reconciliation after full cache rebuild",
+					"reason", skipReason,
+					"error", publishErr,
+				)
+				break
+			}
+			stateData, err = json.Marshal(state, json.Deterministic(true))
+			if err != nil {
+				return nil, fmt.Errorf("marshal reconciled sync state: %w", err)
+			}
+			publishErr = publishCache(ctx, staging, analyticsDir, publicationPlan, stateData)
+			if publishErr == nil || !errors.Is(publishErr, store.ErrConversationPolicyStale) {
+				break
+			}
+		}
+	}
+	if publishErr != nil {
+		if mismatch, ok := errors.AsType[*cachePolicyRevisionMismatchError](publishErr); ok {
+			slog.WarnContext(ctx,
+				"analytics cache publication rejected: conversation policy revision changed",
+				"expected_revision", mismatch.staged,
+				"live_revision", mismatch.live,
+			)
+		}
+		return nil, publishErr
 	}
 	reportCacheTextRepairs(os.Stderr, textRepairs)
 	if hasRelatedChangeJournal > 0 {
-		warnRelatedChangePrune(dbPath, relatedChangeSeq, derivedDataRevision)
+		warnRelatedChangePrune(ctx, dbPath, relatedChangeSeq, state.DerivedDataRevision)
 	}
 
 	return &buildResult{
@@ -1879,6 +2055,7 @@ type cacheSourceSnapshot struct {
 	hasMessageSourceAttribution bool
 	hasAccountAttribution       bool
 	hasRecipientEnvelope        bool
+	hasMailboxObservations      bool
 	// csvSnapshot records that the sqlite_db tables are CSV views exported
 	// from SQLite, not the attached database itself. It is set once at
 	// construction: prepareTables closes the SQLite transaction before the
@@ -1909,28 +2086,32 @@ func identityColumns(columns ...string) map[string]bool {
 	return set
 }
 
-func openCacheSourceSnapshot(duckDB *sql.DB, dbPath string) (*cacheSourceSnapshot, error) {
+func openCacheSourceSnapshot(ctx context.Context, duckDB *sql.DB, dbPath string) (*cacheSourceSnapshot, error) {
 	// MSGVAULT_FORCE_CSV_SNAPSHOT lets tests exercise the CSV fallback that
 	// Windows and macOS always use, so drift between the COPY queries and the
 	// CSV views fails on every platform instead of only on Windows CI.
 	if cacheSnapshotGOOS != "windows" && cacheSnapshotGOOS != "darwin" &&
 		os.Getenv("MSGVAULT_FORCE_CSV_SNAPSHOT") == "" {
 		// Try sqlite_scanner; fall back to CSV when the extension is unavailable
-		// (for example in an air-gapped installation). Parallel scanner workers
-		// open independent SQLite connections, so disable only that parallelism
-		// to keep every scan inside the attached database's read transaction.
-		if _, err := duckDB.Exec("INSTALL sqlite; LOAD sqlite;"); err != nil {
+		// (for example in an air-gapped installation). Keep every scan on the
+		// attached read transaction. sqlite_query converts unprotected SQLite
+		// values to text, so separate DuckDB pipelines must also run serially.
+		if _, err := duckDB.ExecContext(ctx, "INSTALL sqlite; LOAD sqlite;"); err != nil {
 			fmt.Fprintf(os.Stderr, "  sqlite_scanner unavailable, using CSV fallback: %v\n", err)
-		} else if _, err := duckDB.Exec("SET sqlite_disable_multithreaded_scans = true"); err != nil {
+		} else if _, err := duckDB.ExecContext(ctx, "SET sqlite_disable_multithreaded_scans = true; SET threads = 1"); err != nil {
 			fmt.Fprintf(os.Stderr, "  sqlite snapshot scans unavailable, using CSV fallback: %v\n", err)
 		} else {
 			escapedPath := strings.ReplaceAll(dbPath, "'", "''")
-			if _, err := duckDB.Exec(fmt.Sprintf("ATTACH '%s' AS sqlite_db (TYPE sqlite, READ_ONLY)", escapedPath)); err != nil {
+			if _, err := duckDB.ExecContext(ctx, fmt.Sprintf("ATTACH '%s' AS sqlite_db (TYPE sqlite, READ_ONLY)", escapedPath)); err != nil {
 				fmt.Fprintf(os.Stderr, "  sqlite attach failed, using CSV fallback: %v\n", err)
 			} else {
-				duckTx, err := duckDB.BeginTx(context.Background(), nil)
+				duckTx, err := duckDB.BeginTx(ctx, nil)
 				if err != nil {
 					return nil, fmt.Errorf("begin DuckDB cache snapshot: %w", err)
+				}
+				if _, err := duckTx.ExecContext(ctx, "SET TimeZone = 'UTC'"); err != nil {
+					_ = duckTx.Rollback()
+					return nil, fmt.Errorf("set DuckDB cache snapshot timezone: %w", err)
 				}
 				return &cacheSourceSnapshot{duckDB: duckDB, duckTx: duckTx}, nil
 			}
@@ -1944,12 +2125,12 @@ func openCacheSourceSnapshot(duckDB *sql.DB, dbPath string) (*cacheSourceSnapsho
 		return nil, err
 	}
 
-	sqliteDB, err := sql.Open("sqlite3", dbPath+"?mode=ro")
+	sqliteDB, err := openCacheSourceReadOnly(dbPath)
 	if err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return nil, fmt.Errorf("open sqlite for CSV export: %w", err)
 	}
-	sqliteTx, err := sqliteDB.BeginTx(context.Background(), nil)
+	sqliteTx, err := sqliteDB.BeginTx(ctx, nil)
 	if err != nil {
 		_ = sqliteDB.Close()
 		_ = os.RemoveAll(tmpDir)
@@ -1961,13 +2142,14 @@ func openCacheSourceSnapshot(duckDB *sql.DB, dbPath string) (*cacheSourceSnapsho
 	}, nil
 }
 
-// QueryRow executes source metadata SQL inside the same snapshot used by the
+// QueryRowContext executes source metadata SQL inside the same snapshot used by the
 // table exports. sqlite_query preserves native SQLite query planning and
 // indexes when sqlite_scanner is active.
-func (s *cacheSourceSnapshot) QueryRow(query string, args ...any) *sql.Row {
+func (s *cacheSourceSnapshot) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
 	if s.sqliteTx != nil {
-		return s.sqliteTx.QueryRow(query, args...)
+		return s.sqliteTx.QueryRowContext(ctx, query, args...)
 	}
+	args = sqliteQueryArgs(args)
 	escapedQuery := strings.ReplaceAll(query, "'", "''")
 	duckQuery := fmt.Sprintf("SELECT * FROM sqlite_query('sqlite_db', '%s'", escapedQuery)
 	if len(args) > 0 {
@@ -1975,7 +2157,63 @@ func (s *cacheSourceSnapshot) QueryRow(query string, args ...any) *sql.Row {
 		duckQuery += ", params=row(" + placeholders + ")"
 	}
 	duckQuery += ")"
-	return s.duckTx.QueryRow(duckQuery, args...)
+	return s.duckTx.QueryRowContext(ctx, duckQuery, args...)
+}
+
+func (s *cacheSourceSnapshot) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if s.sqliteTx != nil {
+		return s.sqliteTx.QueryContext(ctx, query, args...)
+	}
+	args = sqliteQueryArgs(args)
+	duckQuery := fmt.Sprintf("SELECT * FROM sqlite_query('sqlite_db', '%s'", strings.ReplaceAll(query, "'", "''"))
+	if len(args) > 0 {
+		duckQuery += ", params=row(" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")"
+	}
+	return s.duckTx.QueryContext(ctx, duckQuery+")", args...)
+}
+
+func sqliteQueryArgs(args []any) []any {
+	result := append([]any(nil), args...)
+	for i, arg := range result {
+		if at, ok := arg.(time.Time); ok {
+			result[i] = at.UTC().Format("2006-01-02 15:04:05.999999999-07:00")
+		}
+	}
+	return result
+}
+
+var resolveCacheMeetingGroups = store.MeetingTranscriptGroupsSQLiteSnapshotContext
+
+func stageMeetingGroups(ctx context.Context, snapshot *cacheSourceSnapshot, through int64) error {
+	groups, err := resolveCacheMeetingGroups(ctx, snapshot, through)
+	if err != nil {
+		return fmt.Errorf("resolve meeting groups: %w", err)
+	}
+	db := snapshot.DuckDB()
+	if _, err := db.ExecContext(ctx, "CREATE TEMP TABLE tmp_meeting_groups (message_id BIGINT, group_id BIGINT)"); err != nil {
+		return fmt.Errorf("create meeting groups: %w", err)
+	}
+	var values []string
+	flush := func() error {
+		if len(values) == 0 {
+			return nil
+		}
+		_, err := db.ExecContext(ctx, "INSERT INTO tmp_meeting_groups VALUES "+strings.Join(values, ","))
+		values = values[:0]
+		return err
+	}
+	for id, group := range groups {
+		values = append(values, fmt.Sprintf("(%d,%d)", id, group))
+		if len(values) == 1000 {
+			if err := flush(); err != nil {
+				return fmt.Errorf("stage meeting groups: %w", err)
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return fmt.Errorf("stage meeting groups: %w", err)
+	}
+	return nil
 }
 
 func (s *cacheSourceSnapshot) DuckDB() sqlRunner {
@@ -1983,6 +2221,59 @@ func (s *cacheSourceSnapshot) DuckDB() sqlRunner {
 		return s.duckTx
 	}
 	return s.duckDB
+}
+
+// messageSliceRelation lets SQLite use its message indexes before DuckDB
+// reads an incremental slice, and always reads messages through sqlite_query so
+// sent_at arrives as raw text rather than a scanner TIMESTAMP that drops UTC
+// offsets. Cast back to the attached schema because sqlite_query transports
+// columns as VARCHAR.
+func (s *cacheSourceSnapshot) messageSliceRelation(ctx context.Context, table, idColumn string, after, through int64) (string, error) {
+	relation := "sqlite_db." + table
+	if s.csvSnapshot || (after == 0 && table != tableMessages) {
+		return relation, nil
+	}
+	rows, err := s.DuckDB().QueryContext(ctx, "SELECT * FROM "+relation+" LIMIT 0")
+	if err != nil {
+		return "", fmt.Errorf("describe message slice %s: %w", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+	types, err := rows.ColumnTypes()
+	if err != nil {
+		return "", fmt.Errorf("read message slice schema %s: %w", table, err)
+	}
+	var columns, casts []string
+	for _, typ := range types {
+		column := `"` + typ.Name() + `"`
+		columns = append(columns, column)
+		if table == tableMessages && typ.Name() == "sent_at" {
+			// Legacy SQLite archives can store sent_at with an explicit UTC
+			// offset (for example "2026-03-10 09:00:00+01:00"). Casting
+			// directly to TIMESTAMP drops the offset; parsing as TIMESTAMPTZ
+			// applies it (with TimeZone='UTC' preserving offset-free UTC
+			// values) before converting back to a naive UTC TIMESTAMP.
+			casts = append(casts, fmt.Sprintf("timezone('UTC', CAST(%s AS TIMESTAMPTZ)) AS %s", column, column))
+			continue
+		}
+		casts = append(casts, fmt.Sprintf("CAST(%s AS %s) AS %s", column, typ.DatabaseTypeName(), column))
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("read message slice schema %s: %w", table, err)
+	}
+	var sqliteSQL string
+	if after > 0 {
+		sqliteSQL = fmt.Sprintf("SELECT %s FROM %s WHERE %s > %d AND %s <= %d", strings.Join(columns, ", "), table, idColumn, after, idColumn, through)
+	} else {
+		sqliteSQL = fmt.Sprintf("SELECT %s FROM %s WHERE %s <= %d", strings.Join(columns, ", "), table, idColumn, through)
+	}
+	return "(SELECT " + strings.Join(casts, ", ") + " FROM sqlite_query('sqlite_db', '" + strings.ReplaceAll(sqliteSQL, "'", "''") + "'))", nil
+}
+
+func (s *cacheSourceSnapshot) snapshotTable(name string) string {
+	if s.csvSnapshot {
+		return "sqlite_db." + name
+	}
+	return name
 }
 
 // identityPresenceSQL preserves raw address presence independently of UTF-8
@@ -1996,22 +2287,30 @@ func (s *cacheSourceSnapshot) identityPresenceSQL(emailRef, presenceRef string) 
 }
 
 // Prepare materializes the CSV fallback after metadata has pinned the SQLite
-// read transaction. sqlite_scanner needs no preparation because DuckDB's
-// transaction reads the attached database directly.
-func (s *cacheSourceSnapshot) Prepare() error {
-	return s.prepareTables(s.tables())
+// read transaction. Child tables carry only rows the build reads. The
+// sqlite_scanner path reads the attached database directly and prepares only
+// the participant export projections through sqlite_query in that snapshot.
+func (s *cacheSourceSnapshot) Prepare(ctx context.Context, through int64, afterMessageIDs map[string]int64) error {
+	if s.csvSnapshot {
+		return s.prepareTables(ctx, s.tables(through, afterMessageIDs))
+	}
+	return s.prepareParticipantExportTables(ctx, through)
 }
 
 // PrepareDatasets materializes only the named SQLite tables on the CSV
-// fallback path. sqlite_scanner needs no materialization. Derived refreshes
-// use this to avoid exporting unrelated multi-million-row junction tables.
-func (s *cacheSourceSnapshot) PrepareDatasets(names ...string) error {
+// fallback path. sqlite_scanner reads them directly and materializes only the
+// participant export projections. Derived refreshes use this to avoid
+// exporting unrelated multi-million-row junction tables.
+func (s *cacheSourceSnapshot) PrepareDatasets(ctx context.Context, through int64, names ...string) error {
+	if !s.csvSnapshot {
+		return s.prepareParticipantExportTables(ctx, through)
+	}
 	wanted := make(map[string]bool, len(names))
 	for _, name := range names {
 		wanted[name] = true
 	}
 	var selected []cacheSnapshotTable
-	for _, table := range s.tables() {
+	for _, table := range s.tables(through, nil) {
 		if wanted[table.name] {
 			selected = append(selected, table)
 			delete(wanted, table.name)
@@ -2025,10 +2324,43 @@ func (s *cacheSourceSnapshot) PrepareDatasets(names ...string) error {
 		return fmt.Errorf("prepare SQLite cache snapshot: unknown datasets %s",
 			strings.Join(missing, ", "))
 	}
-	return s.prepareTables(selected)
+	return s.prepareTables(ctx, selected)
 }
 
-func (s *cacheSourceSnapshot) tables() []cacheSnapshotTable {
+// prepareParticipantExportTables evaluates value-level policy in SQLite,
+// where the store's eligibility predicates have native query planning. The
+// DuckDB projection then reads only the resulting safe participant values.
+func (s *cacheSourceSnapshot) prepareParticipantExportTables(ctx context.Context, through int64) error {
+	if s.duckTx == nil {
+		return errors.New("prepare participant exports: missing DuckDB snapshot transaction")
+	}
+	for _, table := range s.tables(through, nil) {
+		if table.name != cacheExportParticipants && table.name != cacheExportParticipantIdentifiers {
+			continue
+		}
+		var querySQL string
+		if table.name == cacheExportParticipants {
+			querySQL = participantExportQuery(true)
+		} else {
+			querySQL = participantIdentifierExportQuery(true)
+		}
+		query := strings.ReplaceAll(querySQL, "'", "''")
+		statement := fmt.Sprintf(`CREATE TEMP TABLE "%s" AS SELECT * FROM sqlite_query('sqlite_db', '%s')`, table.name, query)
+		if _, err := s.duckTx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("prepare %s snapshot: %w", table.name, err)
+		}
+	}
+	return nil
+}
+
+func (s *cacheSourceSnapshot) tables(through int64, afterMessageIDs map[string]int64) []cacheSnapshotTable {
+	childFilter := func(dataset string) string {
+		if afterMessageIDs[dataset] <= 0 {
+			return ""
+		}
+		return fmt.Sprintf(" WHERE message_id IN (SELECT m.id FROM messages m WHERE %s AND m.id > %d AND m.id <= %d)",
+			exportableMessageWhere("m"), afterMessageIDs[dataset], through)
+	}
 	attachmentMIMEColumn := "'' AS mime_type"
 	if s.hasAttachmentMIME {
 		attachmentMIMEColumn = "mime_type"
@@ -2054,8 +2386,8 @@ func (s *cacheSourceSnapshot) tables() []cacheSnapshotTable {
 		recipientEnvelopeColumn = "email_address"
 		recipientEnvelopePresence = emailPresence + " AS envelope_present"
 	}
-	messageColumns := "id, source_id, source_message_id, rfc822_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, attachment_count, deleted_from_source_at, deleted_at, sender_id, message_type, list_id, is_from_me"
-	messageTypes := "types={'id': 'BIGINT', 'source_id': 'BIGINT', 'source_message_id': 'VARCHAR', 'rfc822_message_id': 'VARCHAR', 'conversation_id': 'BIGINT', 'subject': 'VARCHAR', 'snippet': 'VARCHAR', 'sent_at': 'TIMESTAMP', 'size_estimate': 'BIGINT', 'has_attachments': 'BOOLEAN', 'attachment_count': 'INTEGER', 'deleted_from_source_at': 'TIMESTAMP', 'deleted_at': 'TIMESTAMP', 'sender_id': 'BIGINT', 'message_type': 'VARCHAR', 'list_id': 'VARCHAR', 'is_from_me': 'BOOLEAN'"
+	messageColumns := "id, source_id, source_message_id, rfc822_message_id, conversation_id, subject, snippet, sent_at, size_estimate, has_attachments, hidden_text_present, attachment_count, deleted_from_source_at, deleted_at, sender_id, message_type, list_id, is_from_me"
+	messageTypes := "types={'id': 'BIGINT', 'source_id': 'BIGINT', 'source_message_id': 'VARCHAR', 'rfc822_message_id': 'VARCHAR', 'conversation_id': 'BIGINT', 'subject': 'VARCHAR', 'snippet': 'VARCHAR', 'sent_at': 'TIMESTAMPTZ', 'size_estimate': 'BIGINT', 'has_attachments': 'BOOLEAN', 'hidden_text_present': 'BOOLEAN', 'attachment_count': 'INTEGER', 'deleted_from_source_at': 'TIMESTAMP', 'deleted_at': 'TIMESTAMP', 'sender_id': 'BIGINT', 'message_type': 'VARCHAR', 'list_id': 'VARCHAR', 'is_from_me': 'BOOLEAN'"
 	if s.hasMessageSourceAttribution {
 		messageColumns += ", source_is_from_me"
 		messageTypes += ", 'source_is_from_me': 'BOOLEAN'"
@@ -2065,47 +2397,103 @@ func (s *cacheSourceSnapshot) tables() []cacheSnapshotTable {
 		messageTypes += ", 'account_address': 'VARCHAR', 'account_path': 'VARCHAR'"
 	}
 	messageTypes += "}"
+	participantExportQuery := participantExportQuery(false)
+	participantIdentifierExportQuery := participantIdentifierExportQuery(false)
 
 	// Every column carries an explicit type so the schema DuckDB sees never
 	// depends on the data: read_csv_auto sniffs empty or all-NULL columns as
 	// VARCHAR, which breaks downstream SQL that binds these columns against
 	// typed Parquet (e.g. COALESCE(BIGINT, VARCHAR) is a binder error).
 	return []cacheSnapshotTable{
+		{"cache_unsent_messages", unsentMessagesSQL(through), "types={'message_id': 'BIGINT'}", nil},
 		// deleted_at is exported so the main COPY query can apply the
 		// `deleted_at IS NULL` filter on this path the same way it does
 		// on the sqlite_scanner path; otherwise DuckDB binds against a
 		// CSV view that lacks the column and the export fails on Windows.
-		{tableMessages, "SELECT " + messageColumns + " FROM messages WHERE sent_at IS NOT NULL", messageTypes, identityColumns("source_message_id", "rfc822_message_id", "list_id")},
-		{"message_recipients", "SELECT message_id, participant_id, recipient_type, display_name, " + recipientEnvelopeColumn + ", " + recipientEnvelopePresence + " FROM message_recipients",
-			"types={'message_id': 'BIGINT', 'participant_id': 'BIGINT', 'recipient_type': 'VARCHAR', 'display_name': 'VARCHAR', 'email_address': 'VARCHAR', 'envelope_present': 'BOOLEAN'}",
+		{tableMessages, "SELECT " + messageColumns + " FROM messages", messageTypes, identityColumns("source_message_id", "rfc822_message_id", "list_id")},
+		{"conversation_policy", "SELECT conversation_id,effective_tier FROM conversation_policy", "types={'conversation_id':'BIGINT','effective_tier':'VARCHAR'}", nil},
+		{"source_merge_archive_only_messages", "SELECT message_id FROM source_merge_archive_only_messages", "types={'message_id': 'BIGINT'}", nil},
+		{"message_recipients", "SELECT message_id, participant_id, recipient_type, display_name, " + recipientEnvelopeColumn + ", " + recipientEnvelopePresence + ", is_relayed FROM message_recipients" + childFilter("message_recipients"),
+			"types={'message_id': 'BIGINT', 'participant_id': 'BIGINT', 'recipient_type': 'VARCHAR', 'display_name': 'VARCHAR', 'email_address': 'VARCHAR', 'envelope_present': 'BOOLEAN', 'is_relayed': 'BOOLEAN'}",
 			identityColumns("recipient_type", "email_address")},
-		{"message_labels", "SELECT message_id, label_id FROM message_labels",
+		{"message_labels", "SELECT message_id, label_id FROM message_labels" + childFilter("message_labels"),
 			"types={'message_id': 'BIGINT', 'label_id': 'BIGINT'}", nil},
-		{tableAttachments, attachmentQuery,
+		{"mailbox_state", s.mailboxStateSelectSQL("", afterMessageIDs["mailbox_state"]),
+			"types={'message_id': 'BIGINT', 'inbox_state': 'VARCHAR', 'read_state': 'VARCHAR'}", nil},
+		{tableAttachments, attachmentQuery + childFilter(tableAttachments),
 			"types={'id': 'BIGINT', 'message_id': 'BIGINT', 'size': 'BIGINT', 'filename': 'VARCHAR', 'mime_type': 'VARCHAR', 'attachment_metadata': 'VARCHAR'}", nil},
 		{"persons", "SELECT id, display_name FROM persons", "types={'id': 'BIGINT', 'display_name': 'VARCHAR'}", nil},
 		{"person_participants", "SELECT person_id, participant_id FROM person_participants", "types={'person_id': 'BIGINT', 'participant_id': 'BIGINT'}", nil},
+		{"person_contact_points", "SELECT person_id,address_kind,normalized_value,source,active_until,superseded_at FROM person_contact_points", "types={'person_id':'BIGINT','address_kind':'VARCHAR','normalized_value':'VARCHAR','source':'VARCHAR','active_until':'TIMESTAMP','superseded_at':'TIMESTAMP'}", identityColumns("normalized_value")},
+		{"participant_contact_observations", "SELECT id,participant_id,source_id,address_kind,normalized_value,source,active_until,superseded_at FROM participant_contact_observations", "types={'id':'BIGINT','participant_id':'BIGINT','source_id':'BIGINT','address_kind':'VARCHAR','normalized_value':'VARCHAR','source':'VARCHAR','active_until':'TIMESTAMP','superseded_at':'TIMESTAMP'}", identityColumns("normalized_value")},
+		{"participant_contact_observation_conversations", "SELECT observation_id,conversation_id FROM participant_contact_observation_conversations", "types={'observation_id':'BIGINT','conversation_id':'BIGINT'}", nil},
+		{"communication_services", "SELECT id,slug FROM communication_services", "types={'id':'BIGINT','slug':'VARCHAR'}", identityColumns("slug")},
 		{tableParticipants, "SELECT id, email_address, domain, display_name, phone_number, " + emailPresence + " AS primary_email_present FROM participants",
 			"types={'id': 'BIGINT', 'email_address': 'VARCHAR', 'domain': 'VARCHAR', 'display_name': 'VARCHAR', 'phone_number': 'VARCHAR', 'primary_email_present': 'BOOLEAN'}",
 			identityColumns("email_address")},
 		{"account_identities", "SELECT source_id, address FROM account_identities",
 			"types={'source_id': 'BIGINT', 'address': 'VARCHAR'}",
 			identityColumns("address")},
-		{tableParticipantIdentifiers, "SELECT participant_id, identifier_type, identifier_value, display_value, is_primary FROM participant_identifiers",
-			"types={'participant_id': 'BIGINT', 'identifier_type': 'VARCHAR', 'identifier_value': 'VARCHAR', 'display_value': 'VARCHAR', 'is_primary': 'BOOLEAN'}",
+		{tableParticipantIdentifiers, "SELECT id, participant_id, identifier_type, identifier_value, display_value, is_primary, service_id, scope_kind, scope_value FROM participant_identifiers",
+			"types={'id':'BIGINT','participant_id': 'BIGINT', 'identifier_type': 'VARCHAR', 'identifier_value': 'VARCHAR', 'display_value': 'VARCHAR', 'is_primary': 'BOOLEAN','service_id':'BIGINT','scope_kind':'VARCHAR','scope_value':'VARCHAR'}",
+			identityColumns("identifier_type", "identifier_value")},
+		{cacheExportParticipants, participantExportQuery,
+			"types={'id':'BIGINT','email_address':'VARCHAR','domain':'VARCHAR','display_name':'VARCHAR','phone_number':'VARCHAR'}",
+			identityColumns("email_address")},
+		{cacheExportParticipantIdentifiers, participantIdentifierExportQuery,
+			"types={'participant_id':'BIGINT','identifier_type':'VARCHAR','identifier_value':'VARCHAR','display_value':'VARCHAR','is_primary':'BOOLEAN'}",
 			identityColumns("identifier_type", "identifier_value")},
 		{tableLabels, "SELECT id, name FROM labels",
 			"types={'id': 'BIGINT', 'name': 'VARCHAR'}", nil},
 		{"sources", "SELECT id, identifier, source_type FROM sources",
 			"types={'id': 'BIGINT', 'identifier': 'VARCHAR', 'source_type': 'VARCHAR'}", identityColumns("identifier")},
-		{tableConversations, "SELECT id, source_conversation_id, title, COALESCE(conversation_type, 'email_thread') AS conversation_type FROM conversations",
-			"types={'id': 'BIGINT', 'source_conversation_id': 'VARCHAR', 'title': 'VARCHAR', 'conversation_type': 'VARCHAR'}", identityColumns("source_conversation_id")},
+		{tableConversations, "SELECT id, source_id, source_conversation_id, title, COALESCE(CAST(conversation_type AS TEXT), 'email_thread') AS conversation_type FROM conversations",
+			"types={'id': 'BIGINT', 'source_id': 'BIGINT', 'source_conversation_id': 'VARCHAR', 'title': 'VARCHAR', 'conversation_type': 'VARCHAR'}", identityColumns("source_conversation_id")},
 		{tableConversationParticipants, "SELECT conversation_id, participant_id FROM conversation_participants",
 			"types={'conversation_id': 'BIGINT', 'participant_id': 'BIGINT'}", nil},
 	}
 }
 
-func (s *cacheSourceSnapshot) prepareTables(tables []cacheSnapshotTable) error {
+// cacheCSVSampleSize overrides DuckDB's default read_csv_auto sample_size in tests when > 0.
+var cacheCSVSampleSize int
+
+// participantExportQuery applies the value-level chat policy in SQLite. The
+// scanner path hex-encodes text so DuckDB never materializes malformed UTF-8
+// while creating the temporary table; the final cache projection decodes and
+// repairs display text or rejects invalid identity keys.
+func participantExportQuery(hexEncodeText bool) string {
+	value := func(eligible, column string) string {
+		expression := "CASE WHEN " + eligible + " THEN " + column + " END"
+		if hexEncodeText {
+			return "HEX(CAST(" + expression + " AS BLOB))"
+		}
+		return expression
+	}
+	return fmt.Sprintf(`SELECT p.id,
+		%s AS email_address,
+		%s AS domain,
+		%s AS display_name,
+		%s AS phone_number
+		FROM participants p`,
+		value(store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"), "p.email_address"),
+		value(store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"), "p.domain"),
+		value(store.FullParticipantNameWhere("p.id", "p.display_name"), "p.display_name"),
+		value(store.FullParticipantValueWhere("p.id", "'phone'", "p.phone_number"), "p.phone_number"),
+	)
+}
+
+func participantIdentifierExportQuery(hexEncodeText bool) string {
+	identifierType, identifierValue, displayValue := "pi.identifier_type", "pi.identifier_value", "pi.display_value"
+	if hexEncodeText {
+		identifierType = "HEX(CAST(" + identifierType + " AS BLOB))"
+		identifierValue = "HEX(CAST(" + identifierValue + " AS BLOB))"
+		displayValue = "HEX(CAST(" + displayValue + " AS BLOB))"
+	}
+	return `SELECT pi.participant_id, ` + identifierType + ` AS identifier_type, ` + identifierValue + ` AS identifier_value, ` + displayValue + ` AS display_value, pi.is_primary
+		FROM participant_identifiers pi WHERE ` + store.FullParticipantIdentifierWhereSQLite("pi")
+}
+
+func (s *cacheSourceSnapshot) prepareTables(ctx context.Context, tables []cacheSnapshotTable) error {
 	if s.sqliteTx == nil {
 		return nil
 	}
@@ -2119,13 +2507,24 @@ func (s *cacheSourceSnapshot) prepareTables(tables []cacheSnapshotTable) error {
 		return fmt.Errorf("close SQLite cache snapshot after CSV export: %w", err)
 	}
 
+	// Pin DuckDB's session timezone to UTC before creating CSV views so
+	// TIMESTAMPTZ parsing interprets offset-free timestamps as UTC while still
+	// applying explicit UTC offsets from legacy archives.
+	if _, err := s.duckDB.ExecContext(ctx, "SET TimeZone = 'UTC'"); err != nil {
+		return fmt.Errorf("set DuckDB cache snapshot timezone: %w", err)
+	}
+
 	// Create sqlite_db schema with views pointing to CSV files.
 	// This lets the existing COPY queries reference sqlite_db.tablename unchanged.
-	if _, err := s.duckDB.Exec("CREATE SCHEMA sqlite_db"); err != nil {
+	if _, err := s.duckDB.ExecContext(ctx, "CREATE SCHEMA sqlite_db"); err != nil {
 		return fmt.Errorf("create sqlite_db schema: %w", err)
 	}
 	for _, t := range tables {
 		csvPath := filepath.Join(s.tmpDir, t.name+".csv")
+		info, err := os.Stat(csvPath)
+		if err != nil {
+			return fmt.Errorf("stat CSV snapshot %s: %w", t.name, err)
+		}
 		// DuckDB handles both forward and backslash paths, but normalize to forward.
 		escaped := strings.ReplaceAll(csvPath, "\\", "/")
 		escaped = strings.ReplaceAll(escaped, "'", "''")
@@ -2133,14 +2532,30 @@ func (s *cacheSourceSnapshot) prepareTables(tables []cacheSnapshotTable) error {
 		// need it, so the sniffer's 20,480-row sample may see none and settle
 		// on quote=(empty), splitting a later quoted field into extra columns.
 		csvOpts := "header=true, quote='\"', escape='\"', nullstr='\\N'"
+		if cacheCSVSampleSize > 0 {
+			csvOpts += fmt.Sprintf(", sample_size=%d", cacheCSVSampleSize)
+		}
+		// A row cannot exceed its snapshot file. Keep DuckDB's default 2 MB
+		// line limit and 16x buffer ratio, but shrink both for small tables:
+		// attribution queries scan these views repeatedly, and a default
+		// 32 MB buffer per scan can exhaust the builder's memory budget.
+		maxLineSize := min(info.Size(), int64(2_000_000))
+		csvOpts += fmt.Sprintf(", max_line_size=%d, buffer_size=%d", maxLineSize, 16*maxLineSize)
 		if t.typeOverrides != "" {
 			csvOpts += ", " + strings.TrimSuffix(t.typeOverrides, "}") + ", '__invalid_utf8': 'VARCHAR'}"
 		}
+		selectClause := "*"
+		if t.name == tableMessages {
+			// read_csv_auto parses sent_at as TIMESTAMPTZ so explicit UTC
+			// offsets are applied; convert back to a naive UTC TIMESTAMP to
+			// match the Parquet schema.
+			selectClause = "* REPLACE (timezone('UTC', sent_at) AS sent_at)"
+		}
 		viewSQL := fmt.Sprintf(
-			`CREATE VIEW sqlite_db."%s" AS SELECT * FROM read_csv_auto('%s', %s)`,
-			t.name, escaped, csvOpts,
+			`CREATE VIEW sqlite_db."%s" AS SELECT %s FROM read_csv_auto('%s', %s)`,
+			t.name, selectClause, escaped, csvOpts,
 		)
-		if _, err := s.duckDB.Exec(viewSQL); err != nil {
+		if _, err := s.duckDB.ExecContext(ctx, viewSQL); err != nil {
 			return query.HintRepairEncoding(
 				fmt.Errorf("create view sqlite_db.%s: %w", t.name, err),
 			)
@@ -2256,7 +2671,10 @@ func exportToCSV(db sqlRunner, query string, dest string, identityCols map[strin
 // rebuildCacheAfterWrite refreshes the SQLite-backed analytics cache after a
 // write operation. Cache maintenance is part of the operation result: SQLite
 // remains authoritative, but callers must surface any refresh failure.
-func rebuildCacheAfterWrite(dbPath string, state *invocation) error {
+func rebuildCacheAfterWrite(ctx context.Context, dbPath string, state *invocation) error {
+	// Callers refresh after interrupted writes too. Rows the write already
+	// committed must reach the cache even when its context was cancelled.
+	ctx = context.WithoutCancel(ctx)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
@@ -2266,11 +2684,11 @@ func rebuildCacheAfterWrite(dbPath string, state *invocation) error {
 		return nil
 	}
 	analyticsDir := cfg.AnalyticsDir()
-	staleness := cacheNeedsBuild(dbPath, analyticsDir)
+	staleness := cacheNeedsBuildContext(ctx, dbPath, analyticsDir)
 	if !staleness.NeedsBuild {
 		return nil
 	}
-	result, err := buildCacheAuto(dbPath, analyticsDir, analyticsBuilderOverrides(cfg.Analytics))
+	result, err := buildCacheAuto(ctx, dbPath, analyticsDir, analyticsBuilderOverrides(cfg.Analytics))
 	if err != nil {
 		return fmt.Errorf("refresh analytics cache: %w", err)
 	}
@@ -2318,7 +2736,9 @@ func rebuildCacheAfterManualSync(dbPath string, state *invocation) error {
 			"remaining", remaining.String(), "published_at", staleness.PublishedAt)
 		return nil
 	}
-	return rebuildCacheAfterWrite(dbPath, state)
+	// Manual syncs rebuild the cache even after the sync was interrupted, so
+	// the rebuild does not inherit the sync's cancellation.
+	return rebuildCacheAfterWrite(context.Background(), dbPath, state)
 }
 
 // buildCacheSubprocess runs `msgvault build-cache` as a child process
@@ -2484,6 +2904,7 @@ func newBuildCacheSubprocessCommand(ctx context.Context, mode buildCacheMode) (*
 	// plus operator-controlled config flags, not untrusted input.
 	cmd := exec.CommandContext(ctx, exe, args...) //nolint:gosec // exe is os.Executable; args are internally constructed
 	cmd.Env = daemonRuntimeChildEnv(ctx, buildCacheDaemonChildEnv(os.Environ(), os.Getpid()))
+	consolewindow.Hide(cmd)
 	return cmd, nil
 }
 
@@ -2554,6 +2975,9 @@ func globalConfigFlagArgs(options ...invocationOptions) []string {
 	}
 	if o.useLocal {
 		args = append(args, "--local")
+	}
+	if o.remoteName != "" {
+		args = append(args, "--"+remoteFlag, o.remoteName)
 	}
 	// Forward the logging flags so an explicit level survives into subprocesses.
 	// The daemon CLI subprocess otherwise quiets to WARN, defeating a user's
@@ -2631,7 +3055,7 @@ func rebuildCacheNow(
 		return nil
 	}
 	analyticsDir := cfg.AnalyticsDir()
-	staleness := cacheNeedsBuildContext(ctx, dbPath, analyticsDir)
+	staleness := cacheNeedsBuildForScheduledRefresh(ctx, dbPath, analyticsDir)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -2659,8 +3083,13 @@ func rebuildCacheNow(
 		"identifier", identifier, "reason", staleness.Reason,
 		"full_rebuild", staleness.FullRebuild)
 	if err := runScheduledBuildCacheSubprocess(ctx); err != nil {
+		if ctx.Err() != nil {
+			// Shutdown or a backup freeze stopped the build; the caller decides
+			// whether it runs again.
+			return ctx.Err()
+		}
 		logger.Error("cache build failed", "error", err)
-		if scheduleRetry != nil && ctx.Err() == nil {
+		if scheduleRetry != nil {
 			// Later syncs that write nothing request no build, so a failed
 			// build would otherwise leave the cache stale until the next write.
 			scheduleRetry(cacheBuildFailureRetryDelay, identifier)

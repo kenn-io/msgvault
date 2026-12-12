@@ -53,8 +53,8 @@ type DecideIdentityMatchReviewedRequest struct {
 }
 
 // IdentityMatchAcceptResponse reports the decided candidate, identity revision,
-// and synchronous analytics-cache state. The link is durable even when the
-// cache is stale.
+// and analytics-cache state after the bounded refresh wait. The link is
+// durable even when the cache is stale.
 type IdentityMatchAcceptResponse struct {
 	Candidate        store.IdentityMatchCandidate `json:"candidate"`
 	IdentityRevision int64                        `json:"identity_revision"`
@@ -62,9 +62,10 @@ type IdentityMatchAcceptResponse struct {
 }
 
 // IdentityMatchRejectResponse reports the retained rejected candidate, the
-// post-mutation identity revision, and the synchronous cache state. A
-// rejection of an earlier system acceptance can remove an owned direct edge;
-// in that case the revision and cache state have the same contract as accept.
+// post-mutation identity revision, and the analytics-cache state after the
+// bounded refresh wait. A rejection of an earlier system acceptance can remove
+// an owned direct edge; in that case the revision and cache state have the
+// same contract as accept.
 type IdentityMatchRejectResponse struct {
 	Candidate        store.IdentityMatchCandidate `json:"candidate"`
 	IdentityRevision int64                        `json:"identity_revision"`

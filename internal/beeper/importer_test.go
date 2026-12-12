@@ -3,19 +3,25 @@ package beeper
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestImporterScopesEveryStoreOwningHelper(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource(sourceTypeBeeper, "account-a")
@@ -27,7 +33,7 @@ func TestImporterScopesEveryStoreOwningHelper(t *testing.T) {
 	scoped := imp.scopedToSync(source.ID, runID)
 	requirements.NoError(st.FailSync(runID, "worker stopped"))
 
-	_, err = scoped.res.resolveID("user-a", "User A")
+	_, err = scoped.res.resolveID(t.Context(), "user-a", "User A")
 	requirements.ErrorIs(err, store.ErrSyncRunSuperseded)
 	for name, helperStore := range map[string]*store.Store{
 		"observation recorder": scoped.obs.store,
@@ -100,7 +106,534 @@ func newTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store, func
 	return imp, st, srv.Close
 }
 
+// serial: changes tailScanInterval.
+func TestFailedReplyLinkIsRetried(t *testing.T) {
+	oldInterval := tailScanInterval
+	tailScanInterval = 0
+	t.Cleanup(func() { tailScanInterval = oldInterval })
+
+	for name, tc := range map[string]struct {
+		age  time.Duration
+		full bool
+	}{"old": {age: 90 * 24 * time.Hour}, "recent": {age: time.Hour}, "full without reply": {age: 90 * 24 * time.Hour, full: true}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeBeeper(t)
+			chat := budgetTestChat("!retry:example.test", 4, time.Now().Add(-tc.age))
+			for i := range chat.Msgs {
+				chat.Msgs[i].ID = "f" + strconv.Itoa(i)
+			}
+			chat.Msgs[2].LinkedMessageID = "f0"
+			chat.Msgs[3].LinkedMessageID = "f1"
+			f.addChat(chat)
+			imp, st, done := newTestImporter(t, f)
+			defer done()
+			release := failWritesWhen(t, st, "messages", "UPDATE", "NEW.source_message_id = 'f2' AND NEW.reply_to_message_id IS NOT NULL")
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			checkLinks := func(wantF2 bool) {
+				t.Helper()
+				for child, parent := range map[string]string{"f2": "f0", "f3": "f1"} {
+					var linked sql.NullString
+					err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT p.source_message_id FROM messages m LEFT JOIN messages p ON p.id = m.reply_to_message_id WHERE m.source_message_id = ?`), child).Scan(&linked)
+					require.NoError(t, err)
+					if child == "f2" && !wantF2 {
+						assert.False(t, linked.Valid)
+					} else {
+						assert.Equal(t, sql.NullString{String: parent, Valid: true}, linked)
+					}
+				}
+			}
+			for range 2 {
+				sum, err := imp.Import(t.Context(), opts)
+				require.NoError(t, err)
+				assert.EqualValues(t, 1, sum.Errors)
+				checkLinks(false)
+				assert.Equal(t, [][2]string{{"f2", "f0"}}, latestBeeperState(t, imp).Chats[chat.ID].PendingReplies)
+				run, err := st.GetLastSuccessfulSync(sum.SourceID)
+				require.NoError(t, err)
+				items, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+				require.NoError(t, err)
+				require.Len(t, items, 1)
+				assert.Equal(t, "f2", items[0].SourceMessageID)
+				assert.Contains(t, items[0].ErrorMessage, "link reply f2 in chat "+chat.ID+": ")
+			}
+			release()
+			if tc.full {
+				f.mu.Lock()
+				chat.Msgs = append(chat.Msgs[:2], chat.Msgs[3:]...)
+				f.mu.Unlock()
+				opts.Full = true
+			}
+			sum, err := imp.Import(t.Context(), opts)
+			require.NoError(t, err)
+			assert.Zero(t, sum.Errors)
+			checkLinks(true)
+			assert.Empty(t, latestBeeperState(t, imp).Chats[chat.ID].PendingReplies)
+		})
+	}
+}
+
+func newHandlerTestImporter(t *testing.T, f *fakeBeeper) (*Importer, *store.Store) {
+	t.Helper()
+	st := testutil.NewTestStore(t)
+	client := NewClient("http://beeper.test", testToken, 10000)
+	client.http.Transport = handlerTransport(f.handler())
+	return NewImporter(st, client), st
+}
+
+func TestImporterColdPolicyQuietLegacyRosterRepair(t *testing.T) {
+	t.Parallel()
+	for _, unknown := range []bool{false, true} {
+		t.Run(strconv.FormatBool(unknown), func(t *testing.T) {
+			assertions, requirements := assert.New(t), require.New(t)
+			f := newFakeBeeper(t)
+			chat := mediaChat()
+			f.addChat(chat)
+			active := mediaChat()
+			active.ID = "!active:beeper.local"
+			active.LastActivity = time.Now().UTC()
+			active.Msgs = nil
+			f.addChat(active)
+			imp, st, done := newTestImporter(t, f)
+			defer done()
+			_, err := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+			requirements.NoError(err)
+			opts := ImportOptions{AccountID: "signal", NoMedia: true}
+			_, err = imp.Import(t.Context(), opts)
+			requirements.NoError(err)
+			before := *latestBeeperState(t, imp).Chats[chat.ID]
+			requirements.True(before.Done)
+			var conversationID, messageID int64
+			requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_id, id FROM messages WHERE source_id = (SELECT id FROM sources WHERE source_type = 'beeper' AND identifier = 'signal') LIMIT 1`)).Scan(&conversationID, &messageID))
+			if unknown {
+				requirements.NoError(st.MarkConversationMemberCountUnknown(conversationID))
+			} else {
+				requirements.NoError(st.SetConversationMetadata(conversationID, sql.NullString{String: "{}", Valid: true}))
+			}
+			richParticipant, err := st.EnsureParticipant("repaired@example.test", "Independent contact", "example.test")
+			requirements.NoError(err)
+			f.mu.Lock()
+			chat.Participants = append(chat.Participants, map[string]any{
+				"id": "@signal_bob:beeper.local", "fullName": "Bob", "email": "repaired@example.test",
+			})
+			f.mu.Unlock()
+			requirements.NoError(st.SetConversationRosterRepairPendingContext(t.Context(), conversationID, true))
+			_, err = st.RefreshConversationPolicy(t.Context(), []int64{conversationID}, time.Now())
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Cold, coldPolicyTier(t, st, chat.ID))
+			f.resetRequests()
+			_, err = imp.Import(t.Context(), opts)
+			requirements.NoError(err)
+			assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, chat.ID))
+			replayedParticipant, _, err := st.ParticipantByIdentifier("beeper", beeperidentity.Fallback("signal", "@signal_bob:beeper.local"))
+			requirements.NoError(err)
+			assertions.Equal(richParticipant, replayedParticipant, "quiet repair promotion must replay fetched rich roster")
+			membership, err := st.AttachmentConversationMembershipContext(t.Context(), messageID)
+			requirements.NoError(err)
+			assertions.True(membership.RosterArchived)
+			assertions.Equal(3, membership.Conversation.ParticipantCount)
+			var statsParticipantCount int
+			requirements.NoError(st.DB().QueryRowContext(
+				t.Context(),
+				st.Rebind(`SELECT participant_count FROM conversations WHERE id = ?`), conversationID,
+			).Scan(&statsParticipantCount))
+			assertions.Equal(3, statsParticipantCount, "quiet roster repair must refresh denormalized conversation stats")
+			after := latestBeeperState(t, imp).Chats[chat.ID]
+			assertions.Equal(before.Newest, after.Newest)
+			assertions.Equal(before.Oldest, after.Oldest)
+			assertions.True(after.Done)
+			isChatProbe := func(req string) bool { return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+chat.ID }
+			assertions.True(slices.ContainsFunc(f.requests(), isChatProbe))
+			assertions.False(slices.ContainsFunc(f.requests(), func(req string) bool { return strings.HasPrefix(req, "/v1/chats/"+chat.ID+"/messages?") }), "quiet repair and promotion must not fetch message history")
+			f.resetRequests()
+			_, err = imp.Import(t.Context(), opts)
+			requirements.NoError(err)
+			assertions.False(slices.ContainsFunc(f.requests(), isChatProbe), "resolved quiet rooms need no further metadata probe")
+		})
+	}
+}
+
+func TestImporterColdPolicyActiveRosterRepairAfterFailure(t *testing.T) {
+	t.Parallel()
+	assertions, requirements := assert.New(t), require.New(t)
+	f := newFakeBeeper(t)
+	quiet := mediaChat()
+	f.addChat(quiet)
+	active := mediaChat()
+	active.ID = "!active-partial-repair:beeper.local"
+	active.LastActivity = time.Now().UTC()
+	active.Msgs = nil
+	f.addChat(active)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	source, err := st.GetOrCreateSource("beeper", "signal")
+	requirements.NoError(err)
+	var conversationID int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM conversations
+		WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID).Scan(&conversationID))
+	requirements.NoError(st.SetConversationMetadata(conversationID, sql.NullString{String: "{}", Valid: true}))
+	f.mu.Lock()
+	quiet.Participants = []map[string]any{
+		{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
+		{"id": "@signal_bob:beeper.local", "fullName": "Bob"},
+		{"id": "@signal_carla:beeper.local", "fullName": "Carla"},
+	}
+	f.mu.Unlock()
+	release := installQuietRosterReplacementFailure(t, st)
+
+	sum, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err, "a failed optional roster write must not fail completed message work")
+	assertions.EqualValues(1, sum.RosterRepairErrors)
+	assertions.Zero(sum.Errors, "optional repair failures do not withhold source freshness")
+	run, err := st.GetLastSuccessfulSync(source.ID)
+	requirements.NoError(err)
+	assertions.EqualValues(1, run.ErrorsCount, "the completed run reports the failed repair")
+	failures, err := st.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, 10)
+	requirements.NoError(err)
+	requirements.Len(failures, 1, "the failed repair stays visible on the completed run")
+	assertions.Equal(quiet.ID, failures[0].SourceMessageID)
+	assertions.Equal("beeper_roster_repair_failed", failures[0].ErrorKind)
+	assertions.NotEmpty(latestBeeperState(t, imp).Chats[quiet.ID].RosterRetryAfter, "the failed room backs off")
+	ids, err := st.ListUnresolvedConversationIDs(t.Context(), source.ID)
+	requirements.NoError(err)
+	assertions.Equal([]string{quiet.ID}, ids,
+		"a committed member count must not hide a roster whose participant replacement failed")
+
+	f.resetRequests()
+	_, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err, "a persistent write failure must not fail later syncs")
+	assertions.False(slices.ContainsFunc(f.requests(), func(req string) bool {
+		return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+quiet.ID
+	}), "the backed-off room is not retried on the next sync")
+
+	release()
+	f.appendMsg(quiet.ID, fakeMsg{
+		ID: "resumed-active-roster-repair", SortKey: 1, Timestamp: time.Now().UTC(),
+		Text: "new activity", SenderID: "@signal_bob:beeper.local", SenderName: "Bob",
+	})
+	_, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	ids, err = st.ListUnresolvedConversationIDs(t.Context(), source.ID)
+	requirements.NoError(err)
+	assertions.Empty(ids, "the next run must finish the pending quiet-room repair")
+	assertions.Equal(conversationpolicy.Full, coldPolicyTier(t, st, quiet.ID))
+	assertions.Len(rosterMembers(t, st, source.ID, quiet.ID), 3)
+}
+
+func TestQuietRosterRepairRunsDespiteMessageFetchErrors(t *testing.T) {
+	t.Parallel()
+	assertions, requirements := assert.New(t), require.New(t)
+	f := newFakeBeeper(t)
+	quiet := mediaChat()
+	f.addChat(quiet)
+	active := mediaChat()
+	active.ID = "!active-fetch-error:beeper.local"
+	active.LastActivity = time.Now().UTC()
+	active.Msgs = nil
+	f.addChat(active)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	source, err := st.GetOrCreateSource("beeper", "signal")
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = '{}'
+		WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID)
+	requirements.NoError(err)
+	f.setMessageListFailure(active.ID, true)
+
+	summary, err := imp.Import(t.Context(), opts)
+	var partial *PartialSyncError
+	requirements.ErrorAs(err, &partial, "the active chat's page failure keeps the run partial")
+	assertions.Positive(summary.FetchErrors)
+	ids, err := st.ListUnresolvedConversationIDs(t.Context(), source.ID)
+	requirements.NoError(err)
+	assertions.Empty(ids, "a message fetch error in one chat must not hold up quiet-room roster repair")
+}
+
+func TestQuietRosterRepairOfGoneChatLeavesNoFetchFailure(t *testing.T) {
+	t.Parallel()
+	assertions, requirements := assert.New(t), require.New(t)
+	f := newFakeBeeper(t)
+	quiet := mediaChat()
+	f.addChat(quiet)
+	active := mediaChat()
+	active.ID = "!active-gone-repair:beeper.local"
+	active.LastActivity = time.Now().UTC()
+	active.Msgs = nil
+	f.addChat(active)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	provider := f.handler()
+	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/accounts/signal" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"accountID":"signal","bridge":{"type":"signal"},"status":"connected"}`))
+			return
+		}
+		provider(w, r)
+	}))
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	source, err := st.GetOrCreateSource("beeper", "signal")
+	requirements.NoError(err)
+	var conversationID int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT id FROM conversations
+		WHERE source_id = ? AND source_conversation_id = ?`), source.ID, quiet.ID).Scan(&conversationID))
+	peer := participantForBeeperUser(t, st, "@signal_ann:beeper.local")
+	person, _, err := st.CreatePersonFromParticipant(peer)
+	requirements.NoError(err)
+	query := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID}
+	quietRoute := func() store.MessagingRoute {
+		routes, err := st.GetPersonMessagingRoutesContext(t.Context(), query)
+		requirements.NoError(err)
+		for _, route := range routes.Routes.Items {
+			if route.ConversationID == conversationID {
+				return route
+			}
+		}
+		requirements.FailNow("quiet route not found")
+		return store.MessagingRoute{}
+	}
+	requirements.Equal("archive_verified", quietRoute().Status)
+	run, err := st.GetLastSuccessfulSync(source.ID)
+	requirements.NoError(err)
+	state, err := LoadSyncState(run.CursorAfter.String)
+	requirements.NoError(err)
+	requirements.True(state.Chats[quiet.ID].RosterWork.Verified)
+	state.Chats[quiet.ID].RosterWork.Phase = "matching"
+	state.Chats[quiet.ID].RosterWork.Next = 1
+	cursor, err := state.Marshal()
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), cursor, run.ID)
+	requirements.NoError(err)
+	f.mu.Lock()
+	f.goneChatGets = map[string]bool{quiet.ID: true}
+	f.mu.Unlock()
+
+	_, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	assertions.True(latestBeeperState(t, imp).Chats[quiet.ID].Gone)
+	assertions.Equal("unresolved", quietRoute().Status)
+	var raw string
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT CAST(metadata AS TEXT) FROM conversations WHERE id = ?`), conversationID).Scan(&raw))
+	var metadata struct {
+		Route struct {
+			Failure            string `json:"failure"`
+			MembershipComplete bool   `json:"membership_complete"`
+		} `json:"messaging_route"`
+	}
+	requirements.NoError(json.Unmarshal([]byte(raw), &metadata))
+	assertions.NotEqual("membership_fetch_failed", metadata.Route.Failure, "a confirmed-gone room is not a failed fetch")
+	assertions.False(metadata.Route.MembershipComplete)
+}
+
+func installQuietRosterReplacementFailure(t *testing.T, st *store.Store) func() {
+	t.Helper()
+	requirements := require.New(t)
+	if st.IsPostgreSQL() {
+		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_quiet_roster_replace()
+			RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				RAISE EXCEPTION 'forced quiet roster replacement failure';
+			END;
+			$$`)
+		requirements.NoError(err, "create PostgreSQL roster failure function")
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_quiet_roster_replace
+			BEFORE DELETE ON conversation_participants
+			FOR EACH ROW EXECUTE FUNCTION fail_quiet_roster_replace()`)
+		requirements.NoError(err, "create PostgreSQL roster failure trigger")
+		// Cleanup runs after t.Context() is canceled.
+		release := func() {
+			_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS fail_quiet_roster_replace
+				ON conversation_participants`)
+			requirements.NoError(err, "drop PostgreSQL roster failure trigger")
+			_, err = st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP FUNCTION IF EXISTS fail_quiet_roster_replace()`)
+			requirements.NoError(err, "drop PostgreSQL roster failure function")
+		}
+		t.Cleanup(release)
+		return release
+	}
+
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_quiet_roster_replace
+		BEFORE DELETE ON conversation_participants
+		FOR EACH ROW BEGIN
+			SELECT RAISE(ABORT, 'forced quiet roster replacement failure');
+		END`)
+	requirements.NoError(err, "create SQLite roster failure trigger")
+	// Cleanup runs after t.Context() is canceled.
+	release := func() {
+		_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS fail_quiet_roster_replace`)
+		requirements.NoError(err, "drop SQLite roster failure trigger")
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func TestQuietRosterFailureDoesNotBlockActiveSync(t *testing.T) {
+	t.Parallel()
+	assertions, requirements := assert.New(t), require.New(t)
+	f := newFakeBeeper(t)
+	quiet := mediaChat()
+	f.addChat(quiet)
+	active := mediaChat()
+	active.ID = "!active-repair:beeper.local"
+	active.LastActivity = time.Now().UTC().Add(-time.Hour)
+	active.Msgs = nil
+	f.addChat(active)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	before := latestBeeperState(t, imp).ListWatermark
+	var conversationID int64
+	requirements.NoError(st.DB().QueryRowContext(t.Context(), `SELECT conversation_id FROM messages LIMIT 1`).Scan(&conversationID))
+	requirements.NoError(st.MarkConversationMemberCountUnknown(conversationID))
+	f.setChatGetFailure(quiet.ID, true)
+	f.appendMsg(active.ID, fakeMsg{ID: "fresh-repair", SortKey: 1, Timestamp: time.Now().UTC(), Text: "fresh", SenderID: "@me:beeper.local"})
+	f.resetRequests()
+	summary, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err, "best-effort membership repair must not fail a message-complete sync")
+	assertions.EqualValues(1, summary.MessagesAdded)
+	assertions.Zero(summary.FetchErrors)
+	assertions.Zero(summary.Errors)
+	assertions.Greater(latestBeeperState(t, imp).ListWatermark, before)
+	requests := f.requests()
+	probeIndex := slices.IndexFunc(requests, func(req string) bool { return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+quiet.ID })
+	messageIndex := slices.IndexFunc(requests, func(req string) bool { return strings.HasPrefix(req, "/v1/chats/"+active.ID+"/messages") })
+	assertions.Greater(probeIndex, messageIndex, "active history must run before optional roster repairs")
+	f.resetRequests()
+	_, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	assertions.False(slices.ContainsFunc(f.requests(), func(req string) bool { return strings.SplitN(req, "?", 2)[0] == "/v1/chats/"+quiet.ID }), "failed repairs back off across syncs")
+	f.setChatGetFailure(quiet.ID, false)
+	f.appendMsg(quiet.ID, fakeMsg{ID: "quiet-active-again", SortKey: 1, Timestamp: time.Now().UTC(), Text: "active again", SenderID: "@me:beeper.local"})
+	_, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	assertions.Empty(latestBeeperState(t, imp).Chats[quiet.ID].RosterRetryAfter, "a successful active refresh clears the backoff")
+}
+
+// serial: changes routeProbeTimeout.
+func TestQuietRosterBudgetExpiryBacksOffBeforeTryingLaterRoom(t *testing.T) {
+	requirements := require.New(t)
+	f := newFakeBeeper(t)
+	stalled := mediaChat()
+	stalled.ID = "!stalled-roster:beeper.local"
+	stalled.Msgs[0].ID = "stalled-roster-message"
+	f.addChat(stalled)
+	later := mediaChat()
+	later.ID = "!later-roster:beeper.local"
+	later.Msgs[0].ID = "later-roster-message"
+	f.addChat(later)
+	active := mediaChat()
+	active.ID = "!active-roster:beeper.local"
+	active.LastActivity = time.Now().UTC()
+	active.Msgs = nil
+	f.addChat(active)
+	imp, st := newHandlerTestImporter(t, f)
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+	requirements.NoError(err)
+	source, err := st.GetOrCreateSource("beeper", "signal")
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = '{}'
+		WHERE source_id = ? AND source_conversation_id IN (?, ?)`), source.ID, stalled.ID, later.ID)
+	requirements.NoError(err)
+	ids, err := st.ListUnresolvedConversationIDs(t.Context(), source.ID)
+	requirements.NoError(err)
+	requirements.Equal([]string{stalled.ID, later.ID}, ids, "the stalled room must be visited first")
+
+	oldTimeout := routeProbeTimeout
+	routeProbeTimeout = 30 * time.Second
+	t.Cleanup(func() { routeProbeTimeout = oldTimeout })
+	started := f.blockChatGetFor(stalled.ID)
+	synctest.Test(t, func(t *testing.T) {
+		assertions, requirements := assert.New(t), require.New(t)
+		start := time.Now()
+		f.mu.Lock()
+		stalled.LastActivity = start.Add(-48 * time.Hour)
+		later.LastActivity = start.Add(-47 * time.Hour)
+		active.LastActivity = start
+		f.mu.Unlock()
+		f.resetRequests()
+
+		_, err := imp.Import(t.Context(), ImportOptions{
+			AccountID: "signal", NoMedia: true, StopAt: start.Add(2 * time.Second),
+		})
+		requirements.NoError(err)
+		assertions.Equal(2*time.Second, time.Since(start), "the blocked roster request should exhaust the scheduled budget")
+		select {
+		case <-started:
+		default:
+			requirements.FailNow("stalled room request did not start before the scheduled deadline")
+		}
+
+		state := latestBeeperState(t, imp)
+		requirements.NotNil(state.Chats[stalled.ID])
+		requirements.NotNil(state.Chats[later.ID])
+		assertions.NotEmpty(state.Chats[stalled.ID].RosterRetryAfter, "deadline cancellation must persist retry backoff")
+		assertions.Empty(state.Chats[later.ID].RosterRetryAfter, "the later room was not attempted in the expired run")
+
+		f.resetRequests()
+		_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
+		requirements.NoError(err)
+		requests := f.requests()
+		isChatProbe := func(chatID string) func(string) bool {
+			return func(request string) bool {
+				return strings.SplitN(request, "?", 2)[0] == "/v1/chats/"+chatID
+			}
+		}
+		assertions.False(slices.ContainsFunc(requests, isChatProbe(stalled.ID)), "the backed-off room must be skipped")
+		assertions.True(slices.ContainsFunc(requests, isChatProbe(later.ID)), "the next room must receive its roster repair")
+		ids, err = st.ListUnresolvedConversationIDs(t.Context(), source.ID)
+		requirements.NoError(err)
+		assertions.Equal([]string{stalled.ID}, ids, "the later room's membership must be archived")
+	})
+}
+
+func TestQuietRosterRepairsMakeProgressInBatches(t *testing.T) {
+	t.Parallel()
+	assertions, requirements := assert.New(t), require.New(t)
+	f := newFakeBeeper(t)
+	for i := range 17 {
+		chat := mediaChat()
+		chat.ID = "!repair" + strconv.Itoa(i) + ":beeper.local"
+		chat.Msgs[0].ID = "repair" + strconv.Itoa(i)
+		f.addChat(chat)
+	}
+	active := mediaChat()
+	active.ID = "!repair-active:beeper.local"
+	active.LastActivity = time.Now().UTC()
+	active.Msgs = nil
+	f.addChat(active)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	opts := ImportOptions{AccountID: "signal", NoMedia: true}
+	_, err := imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	source, err := st.GetOrCreateSource("beeper", "signal")
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = '{}' WHERE source_id = ? AND source_conversation_id <> ?`), source.ID, active.ID)
+	requirements.NoError(err)
+	_, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	ids, err := st.ListUnresolvedConversationIDs(t.Context(), source.ID)
+	requirements.NoError(err)
+	assertions.Len(ids, 1, "only sixteen optional repairs run per sync")
+	_, err = imp.Import(t.Context(), opts)
+	requirements.NoError(err)
+	ids, err = st.ListUnresolvedConversationIDs(t.Context(), source.ID)
+	requirements.NoError(err)
+	assertions.Empty(ids, "later batches reach the remaining quiet rooms")
+}
+
 func TestBeeperHTMLPersists(t *testing.T) {
+	t.Parallel()
 	assert, require := assert.New(t), require.New(t)
 	f := newFakeBeeper(t)
 	ch := mediaTranscriptChat()
@@ -112,11 +645,12 @@ func TestBeeperHTMLPersists(t *testing.T) {
 	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	var html string
-	require.NoError(st.DB().QueryRow(`SELECT COALESCE(b.body_html,'') FROM messages m JOIN message_bodies b ON b.message_id=m.id WHERE m.source_message_id='html1'`).Scan(&html))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(b.body_html,'') FROM messages m JOIN message_bodies b ON b.message_id=m.id WHERE m.source_message_id='html1'`).Scan(&html))
 	assert.Equal(`<a href="https://loom.com/share/abc">Watch recording</a><br>🎤 transcript: source words`, html)
 }
 
 func TestImportBackfillEndToEnd(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -125,7 +659,7 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	assert.EqualValues(1, sum.ChatsProcessed)
@@ -134,46 +668,47 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 	assert.EqualValues(0, sum.Errors)
 
 	var msgCount int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&msgCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&msgCount))
 	assert.Equal(43, msgCount)
 
 	// Conversation and its full participant list (admin role preserved).
 	var convID int64
 	var convType string
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT id, conversation_type FROM conversations WHERE source_conversation_id = ?`,
 	), "!e2e:beeper.local").Scan(&convID, &convType))
 	assert.Equal("group_chat", convType)
 	var partCount, adminCount int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`), convID).Scan(&partCount))
 	assert.Equal(3, partCount)
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ? AND role='admin'`), convID).Scan(&adminCount))
 	assert.Equal(1, adminCount)
 
 	// Phone participant deduped by E.164, sender attribution set.
 	var alicePID int64
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT id FROM participants WHERE phone_number = '+15550100010'`).Scan(&alicePID))
 	var senderCount int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE sender_id = ? AND message_type='beeper'`), alicePID).Scan(&senderCount))
 	assert.Equal(43, senderCount)
 
 	// Reply linked to its parent.
 	var parentID int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT id FROM messages WHERE source_message_id = ?`), "m5").Scan(&parentID))
 	var linkedParent sql.NullInt64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT reply_to_message_id FROM messages WHERE source_message_id = ?`), "m20").Scan(&linkedParent))
 	require.True(linkedParent.Valid)
 	assert.Equal(parentID, linkedParent.Int64)
 
 	// Embedded reaction persisted.
 	var reactionValue string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT r.reaction_value FROM reactions r
 		JOIN messages m ON m.id = r.message_id
 		WHERE m.source_message_id = ?`), "m10").Scan(&reactionValue))
@@ -181,13 +716,13 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 
 	// Edit flag set.
 	var isEdited bool
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT is_edited FROM messages WHERE source_message_id = ?`), "m40").Scan(&isEdited))
 	assert.True(isEdited)
 
 	// Voice transcription is searchable (body + FTS).
 	var voiceBody string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT b.body_text FROM message_bodies b
 		JOIN messages m ON m.id = b.message_id
 		WHERE m.source_message_id = ?`), "m41").Scan(&voiceBody))
@@ -196,12 +731,12 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 
 	// Mentions become mention recipient rows; @room is skipped; no from/to rows.
 	var mentionCount, fromToCount int
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT COUNT(*) FROM message_recipients mr
 		JOIN messages m ON m.id = mr.message_id
 		WHERE m.source_message_id = ? AND mr.recipient_type = 'mention'`), "m42").Scan(&mentionCount))
 	assert.Equal(1, mentionCount)
-	require.NoError(st.DB().QueryRow(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
 		SELECT COUNT(*) FROM message_recipients mr
 		JOIN messages m ON m.id = mr.message_id
 		WHERE m.message_type = 'beeper' AND mr.recipient_type IN ('from','to')`).Scan(&fromToCount))
@@ -209,7 +744,7 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 
 	// Raw JSON archived with the beeper_json format tag.
 	var rawFormat string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT mr.raw_format FROM message_raw mr
 		JOIN messages m ON m.id = mr.message_id
 		WHERE m.source_message_id = ?`), "m10").Scan(&rawFormat))
@@ -232,14 +767,14 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 
 	// Conversation stats recomputed.
 	var statCount int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT message_count FROM conversations WHERE id = ?`), convID).Scan(&statCount))
 	assert.Equal(43, statCount)
 
 	// The completed run persists its final counters for sync diagnostics
 	// (mid-run checkpoints are throttled and may never have fired).
 	var processed, added int64
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT messages_processed, messages_added FROM sync_runs
 		WHERE source_id = ? AND status = 'completed' ORDER BY id DESC LIMIT 1`), src.ID).
 		Scan(&processed, &added))
@@ -248,6 +783,7 @@ func TestImportBackfillEndToEnd(t *testing.T) {
 }
 
 func TestImportScopesFallbackUserIDsByAccount(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -277,13 +813,14 @@ func TestImportScopesFallbackUserIDsByAccount(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "account-a"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a"})
 	require.NoError(err)
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "account-b"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "account-b"})
 	require.NoError(err)
 
 	var participantCount int
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM participant_identifiers
 		 WHERE identifier_type = 'beeper'`,
 	).Scan(&participantCount))
@@ -291,24 +828,27 @@ func TestImportScopesFallbackUserIDsByAccount(t *testing.T) {
 		"the same raw Beeper ID must resolve to one durable identifier per account")
 
 	var senderCount int
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(DISTINCT sender_id) FROM messages
 		 WHERE source_message_id IN ('message-account-a', 'message-account-b')`,
 	).Scan(&senderCount))
 	assert.Equal(2, senderCount,
 		"sender, mention, and reaction resolution must use the account-scoped ID")
 	var mentionCount, reactionCount int
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(DISTINCT participant_id) FROM message_recipients
 		 WHERE recipient_type = 'mention'`,
 	).Scan(&mentionCount))
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(DISTINCT participant_id) FROM reactions`,
 	).Scan(&reactionCount))
 	assert.Equal(2, mentionCount)
 	assert.Equal(2, reactionCount)
 
-	rows, err := st.DB().Query(st.Rebind(
+	rows, err := st.DB().QueryContext(t.Context(), st.Rebind(
 		`SELECT identifier_value FROM participant_identifiers
 		 WHERE identifier_type = 'beeper' ORDER BY identifier_value`,
 	))
@@ -327,6 +867,7 @@ func TestImportScopesFallbackUserIDsByAccount(t *testing.T) {
 }
 
 func TestImportSecondRunIncremental(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -335,7 +876,7 @@ func TestImportSecondRunIncremental(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	// Three new messages arrive.
@@ -350,14 +891,12 @@ func TestImportSecondRunIncremental(t *testing.T) {
 	}
 
 	f.resetRequests()
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	// The reconcile pass may re-upsert recent messages, so MessagesAdded can
-	// exceed 3; the DB count is the duplicate-free ground truth.
-	assert.GreaterOrEqual(sum.MessagesAdded, int64(3))
+	assert.EqualValues(3, sum.MessagesAdded, "only new rows count as added")
 
 	var total int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(46, total, "no duplicates on re-run")
 
 	// The second run must be cursor-driven: chat discovery filtered by
@@ -376,6 +915,7 @@ func TestImportSecondRunIncremental(t *testing.T) {
 }
 
 func TestImportLimitIsSharedAcrossIncrementalAndReconcile(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -384,7 +924,7 @@ func TestImportLimitIsSharedAcrossIncrementalAndReconcile(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -397,7 +937,7 @@ func TestImportLimitIsSharedAcrossIncrementalAndReconcile(t *testing.T) {
 	}
 
 	f.resetRequests()
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal", Limit: 20})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 20})
 	require.NoError(err)
 	assert.EqualValues(20, sum.MessagesProcessed,
 		"one per-chat budget must cover incremental and reconciliation work")
@@ -412,17 +952,18 @@ func TestImportLimitIsSharedAcrossIncrementalAndReconcile(t *testing.T) {
 	assert.Equal(1, messageLists, "the limit must stop before fetching another page")
 
 	var limitedTotal int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type = 'beeper'`).Scan(&limitedTotal))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type = 'beeper'`).Scan(&limitedTotal))
 	assert.Equal(63, limitedTotal, "the first incremental page is archived without skipping later pages")
 
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	var finalTotal int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type = 'beeper'`).Scan(&finalTotal))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type = 'beeper'`).Scan(&finalTotal))
 	assert.Equal(88, finalTotal, "the next run must resume the pages left by the limit")
 }
 
 func TestImportResumeAfterLimit(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -453,11 +994,11 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	defer done()
 
 	// Run 1: limited — backfill stops early but stays resumable.
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal", Limit: 30})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 30})
 	require.NoError(err)
 
 	var afterRun1 int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&afterRun1))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&afterRun1))
 	require.Less(afterRun1, 100)
 
 	src, err := st.GetOrCreateSource("beeper", "signal")
@@ -471,11 +1012,11 @@ func TestImportResumeAfterLimit(t *testing.T) {
 
 	// Run 2: unlimited — resumes from the stored cursor without refetching.
 	f.resetRequests()
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var total int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(100, total)
 
 	for _, req := range f.requests() {
@@ -494,16 +1035,17 @@ func TestImportResumeAfterLimit(t *testing.T) {
 	// The reply pair buffered in run 1 (parent beyond the limit) must have
 	// survived the interruption and linked once the resumed run archived it.
 	var parentID int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT id FROM messages WHERE source_message_id = ?`), "b5").Scan(&parentID))
 	var linked sql.NullInt64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT reply_to_message_id FROM messages WHERE source_message_id = ?`), "b99").Scan(&linked))
 	require.True(linked.Valid, "reply pairs must survive a resumed backfill")
 	assert.Equal(parentID, linked.Int64)
 }
 
 func TestImportReactionEventRefreshesTarget(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -512,7 +1054,7 @@ func TestImportReactionEventRefreshesTarget(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	// Bob reacts to an old message: the network delivers a REACTION event and
@@ -527,12 +1069,12 @@ func TestImportReactionEventRefreshesTarget(t *testing.T) {
 		SenderID: "@signal_bob:beeper.local", SenderName: "Bob",
 	})
 
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.EqualValues(1, sum.ReactionsRefreshed)
 
 	var reactionValue string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT r.reaction_value FROM reactions r
 		JOIN messages m ON m.id = r.message_id
 		WHERE m.source_message_id = ?`), "m5").Scan(&reactionValue))
@@ -540,12 +1082,13 @@ func TestImportReactionEventRefreshesTarget(t *testing.T) {
 
 	// The REACTION event itself must not become a message row.
 	var eventRows int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), "react1").Scan(&eventRows))
 	assert.Zero(eventRows)
 }
 
 func TestImportReconcileCatchesRecentDeletion(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -572,7 +1115,7 @@ func TestImportReconcileCatchesRecentDeletion(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	// The sender deletes r2 in place; the chat sees new activity so the next
@@ -583,17 +1126,17 @@ func TestImportReconcileCatchesRecentDeletion(t *testing.T) {
 		Text: "newest", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var deletedAt sql.NullTime
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), "r2").Scan(&deletedAt))
 	assert.True(deletedAt.Valid, "reconcile pass must tombstone recent deletions")
 
 	// The archived content survives deletion — that is the point of the archive.
 	var body string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT b.body_text FROM message_bodies b
 		JOIN messages m ON m.id = b.message_id
 		WHERE m.source_message_id = ?`), "r2").Scan(&body))
@@ -601,6 +1144,7 @@ func TestImportReconcileCatchesRecentDeletion(t *testing.T) {
 }
 
 func TestImportReconcileVisitsRecentChatWithoutNewActivity(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -632,23 +1176,379 @@ func TestImportReconcileVisitsRecentChatWithoutNewActivity(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	// The recent chat changes in place without advancing LastActivity. It is
 	// older than the one-hour watermark overlap but still inside the promised
 	// reconciliation window, so the next run must enumerate and revisit it.
 	f.chat("!recent-idle:beeper.local").Msgs[0].IsDeleted = true
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var deletedAt sql.NullTime
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT deleted_from_source_at FROM messages WHERE source_message_id = ?`), "ri0").Scan(&deletedAt))
 	assert.True(deletedAt.Valid, "recent inactive chat must be reconciled despite the newer global watermark")
 }
 
+// recentChat builds a chat whose messages all sit inside the reconcile window.
+func recentChat() *fakeChat {
+	base := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)
+	ch := &fakeChat{
+		ID: "!steady:beeper.local", AccountID: "signal", Network: "Signal", Title: "Steady", Type: "single",
+		Participants: []map[string]any{
+			{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
+			{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
+		},
+	}
+	for i := range 5 {
+		ch.Msgs = append(ch.Msgs, fakeMsg{
+			ID: "s" + strconv.Itoa(i), SortKey: i,
+			Timestamp: base.Add(time.Duration(i) * time.Minute),
+			Text:      "steady " + strconv.Itoa(i),
+			SenderID:  "@signal_ann:beeper.local", SenderName: "Ann",
+		})
+	}
+	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
+	return ch
+}
+
+func TestImportReconcileSkipsUnchangedMessages(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	f.addChat(recentChat())
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	first, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.EqualValues(5, first.MessagesAdded)
+	assert.Zero(first.MessagesUpdated)
+
+	// A scheduled run with nothing new rewrites nothing.
+	quiet, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.Zero(quiet.MessagesAdded)
+	assert.Zero(quiet.MessagesUpdated)
+	assert.Zero(quiet.MessagesProcessed)
+	assert.EqualValues(5, quiet.MessagesUnchanged, "the reconcile pass still checks every recent message")
+
+	// One message is edited, another gains a reaction, and one new message arrives.
+	ch := f.chat("!steady:beeper.local")
+	edited := time.Now().UTC().Truncate(time.Second)
+	ch.Msgs[1].Text = "steady 1, edited"
+	ch.Msgs[1].EditedTimestamp = &edited
+	ch.Msgs[3].Reactions = []map[string]any{
+		{"id": "@me:beeper.local", "reactionKey": "👍", "participantID": "@me:beeper.local", "emoji": true},
+	}
+	f.appendMsg("!steady:beeper.local", fakeMsg{
+		ID: "s5", SortKey: 5, Timestamp: edited,
+		Text: "newest", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
+	})
+
+	changed, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.EqualValues(1, changed.MessagesAdded, "only the new message counts as added")
+	assert.EqualValues(2, changed.MessagesUpdated, "the edit and the reaction are rewritten")
+	assert.EqualValues(4, changed.MessagesUnchanged,
+		"three untouched messages and the one the incremental pass just archived are skipped")
+
+	var added, updated int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT messages_added, messages_updated FROM sync_runs WHERE source_id = ? ORDER BY id DESC LIMIT 1`),
+		changed.SourceID).Scan(&added, &updated))
+	assert.EqualValues(1, added, "the sync run records only real inserts as added")
+	assert.EqualValues(2, updated)
+
+	var body string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT b.body_text FROM message_bodies b
+		JOIN messages m ON m.id = b.message_id
+		WHERE m.source_message_id = ?`), "s1").Scan(&body))
+	assert.Equal("steady 1, edited", body)
+	var reactions int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COUNT(*) FROM reactions r
+		JOIN messages m ON m.id = r.message_id
+		WHERE m.source_message_id = ?`), "s3").Scan(&reactions))
+	assert.Equal(1, reactions)
+}
+
+func TestImportReconcileRewritesMessageWithoutCompleteArchive(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	f.addChat(recentChat())
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+
+	// An interrupted run leaves a message row without its raw archive, which
+	// persistMessage writes last. The next re-walk must finish that message.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
+		DELETE FROM message_raw WHERE message_id = (
+			SELECT id FROM messages WHERE source_message_id = ?)`), "s2")
+	require.NoError(err)
+
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.EqualValues(1, sum.MessagesUpdated)
+	assert.EqualValues(4, sum.MessagesUnchanged)
+	var raws int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COUNT(*) FROM message_raw r
+		JOIN messages m ON m.id = r.message_id
+		WHERE m.source_message_id = ?`), "s2").Scan(&raws))
+	assert.Equal(1, raws)
+}
+
+func TestImportReconcileRetriesFailedAuxiliaryWrite(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	f.addChat(recentChat())
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+
+	f.chat("!steady:beeper.local").Msgs[3].Reactions = []map[string]any{
+		{"id": "@me:beeper.local", "reactionKey": "👍", "participantID": "@me:beeper.local", "emoji": true},
+	}
+	release := failWrites(t, st, "reactions", "INSERT")
+	failed, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.Positive(failed.Errors, "the reaction write must fail")
+	release()
+	// The source JSON is archived even though a write beside it failed.
+	var messageID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT id FROM messages WHERE source_message_id = ?`), "s3").Scan(&messageID))
+	raw, err := st.GetMessageRawContext(t.Context(), messageID)
+	require.NoError(err)
+	assert.Contains(string(raw), "reactionKey")
+
+	// The incoming message has not changed since the failed run, but its
+	// reaction was never stored, so the next re-check must write it again.
+	retried, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.EqualValues(1, retried.MessagesUpdated)
+	var reactions int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COUNT(*) FROM reactions r
+		JOIN messages m ON m.id = r.message_id
+		WHERE m.source_message_id = ?`), "s3").Scan(&reactions))
+	assert.Equal(1, reactions)
+}
+
+// failWrites makes every event (INSERT, UPDATE, or DELETE) on table fail
+// until the returned function runs.
+func failWrites(t *testing.T, st *store.Store, table, event string) func() {
+	t.Helper()
+	return failWritesWhen(t, st, table, event, "TRUE")
+}
+
+// failWritesWhen is failWrites limited to rows matching the SQL condition when.
+func failWritesWhen(t *testing.T, st *store.Store, table, event, when string) func() {
+	t.Helper()
+	require := require.New(t)
+	name := "fail_beeper_" + table + "_" + strings.ToLower(event)
+	if st.IsPostgreSQL() {
+		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION `+name+`()
+			RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				RAISE EXCEPTION 'forced write failure';
+			END;
+			$$`)
+		require.NoError(err)
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER `+name+`
+			BEFORE `+event+` ON `+table+`
+			FOR EACH ROW WHEN (`+when+`) EXECUTE FUNCTION `+name+`()`)
+		require.NoError(err)
+		release := func() {
+			// Cleanup runs after t.Context() is canceled.
+			ctx := context.WithoutCancel(t.Context())
+			_, err := st.DB().ExecContext(ctx, `DROP TRIGGER IF EXISTS `+name+` ON `+table)
+			require.NoError(err)
+			_, err = st.DB().ExecContext(ctx, `DROP FUNCTION IF EXISTS `+name+`()`)
+			require.NoError(err)
+		}
+		t.Cleanup(release)
+		return release
+	}
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER `+name+`
+		BEFORE `+event+` ON `+table+`
+		FOR EACH ROW WHEN `+when+` BEGIN
+			SELECT RAISE(ABORT, 'forced write failure');
+		END`)
+	require.NoError(err)
+	release := func() {
+		_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS `+name)
+		require.NoError(err)
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func TestImportReconcileRetriesFailedWriteAfterRunAborts(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	f.addChat(recentChat())
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+
+	// s3's reaction write fails, then the walk reaches s1, whose fatal store
+	// error aborts the run before its final checkpoint.
+	ch := f.chat("!steady:beeper.local")
+	ch.Msgs[3].Reactions = []map[string]any{
+		{"id": "@me:beeper.local", "reactionKey": "👍", "participantID": "@me:beeper.local", "emoji": true},
+	}
+	ch.Msgs[1].Text = "steady 1, edited"
+	releaseReactions := failWrites(t, st, "reactions", "INSERT")
+	releaseMessage := failWritesWhen(t, st, "messages", "UPDATE", "NEW.source_message_id = 's1'")
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.Error(err)
+	releaseReactions()
+	releaseMessage()
+
+	// A fresh importer resumes from the aborted run's checkpoint.
+	again := NewImporter(st, imp.client)
+	_, err = again.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	var reactions int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT COUNT(*) FROM reactions r
+		JOIN messages m ON m.id = r.message_id
+		WHERE m.source_message_id = ?`), "s3").Scan(&reactions))
+	assert.Equal(1, reactions, "the unfinished mark must survive the aborted run")
+}
+
+func TestImportReconcileRepairsPartialRewriteAfterSourceReverts(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	f.addChat(recentChat())
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	var messageID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT id FROM messages WHERE source_message_id = ?`), "s1").Scan(&messageID))
+
+	// An edit rewrites s1's message row, then its body write fails and
+	// aborts the run, leaving the edited snippet beside the original JSON.
+	ch := f.chat("!steady:beeper.local")
+	ch.Msgs[1].Text = "steady 1, edited"
+	release := failWritesWhen(t, st, "message_bodies", "UPDATE", "NEW.message_id = "+strconv.FormatInt(messageID, 10))
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.Error(err)
+	release()
+
+	// The sender reverts the edit, so Beeper serves the archived JSON again.
+	ch.Msgs[1].Text = "steady 1"
+	again := NewImporter(st, imp.client)
+	_, err = again.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	var snippet string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT snippet FROM messages WHERE id = ?`), messageID).Scan(&snippet))
+	assert.Equal("steady 1", snippet)
+}
+
+func TestImportReconcileLinksUnchangedReplyToLateParent(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	ch := recentChat()
+	for i := range ch.Msgs {
+		ch.Msgs[i].SortKey *= 10
+	}
+	ch.Msgs[4].LinkedMessageID = "late-parent"
+	f.addChat(ch)
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+
+	// Beeper later serves the parent behind the reply, which itself is unchanged.
+	ch = f.chat("!steady:beeper.local")
+	ch.Msgs = slices.Insert(ch.Msgs, 4, fakeMsg{
+		ID: "late-parent", SortKey: 35, Timestamp: ch.Msgs[3].Timestamp.Add(30 * time.Second),
+		Text: "parent", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
+	})
+
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.EqualValues(1, sum.MessagesAdded)
+	var parent string
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
+		SELECT p.source_message_id FROM messages m
+		JOIN messages p ON p.id = m.reply_to_message_id
+		WHERE m.source_message_id = ?`), "s4").Scan(&parent))
+	assert.Equal("late-parent", parent)
+}
+
+func TestImportReactionWithNewTargetOnSamePageCountsOneAdd(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+
+	f := newFakeBeeper(t)
+	f.addChat(recentChat())
+	imp, _, done := newTestImporter(t, f)
+	defer done()
+
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+
+	// Pages arrive newest-first, so the REACTION event refreshes its target
+	// before the walk reaches the target itself.
+	now := time.Now().UTC().Truncate(time.Second)
+	f.appendMsg("!steady:beeper.local", fakeMsg{
+		ID: "target", SortKey: 10, Timestamp: now.Add(-time.Minute),
+		Text: "react to me", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
+		Reactions: []map[string]any{
+			{"id": "@me:beeper.local", "reactionKey": "👍", "participantID": "@me:beeper.local", "emoji": true},
+		},
+	})
+	f.appendMsg("!steady:beeper.local", fakeMsg{
+		ID: "react-target", SortKey: 11, Timestamp: now,
+		Type: "REACTION", IsHidden: true, LinkedMessageID: "target",
+		SenderID: "@me:beeper.local", SenderName: "Test User",
+	})
+
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
+	require.NoError(err)
+	assert.EqualValues(1, sum.ReactionsRefreshed)
+	assert.EqualValues(1, sum.MessagesAdded, "one new row counts as one add")
+}
+
 func TestImportReactionTargetTransientErrorRetries(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -657,7 +1557,7 @@ func TestImportReactionTargetTransientErrorRetries(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	// A reaction arrives for an old message, but fetching the target fails
@@ -674,18 +1574,24 @@ func TestImportReactionTargetTransientErrorRetries(t *testing.T) {
 	})
 	f.setMessageGetFailure("m5", true)
 
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorContains(err, "partial Beeper sync")
 	assert.Positive(sum.FetchErrors, "transient target failure must be recorded as a fetch error")
+	cf := sum.FailedChats["!e2e:beeper.local"]
+	require.NotNil(cf)
+	assert.Positive(cf.FetchErrors)
+	assert.Zero(cf.MediaErrors)
+	assert.Contains(cf.LastError, "400")
+	assert.Equal(cf.FetchErrors, sum.Errors)
 
 	// Healed: the next run re-delivers the reaction event and archives it.
 	f.setMessageGetFailure("m5", false)
-	sum, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.EqualValues(1, sum.ReactionsRefreshed)
 
 	var reactionValue string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT r.reaction_value FROM reactions r
 		JOIN messages m ON m.id = r.message_id
 		WHERE m.source_message_id = ?`), "m5").Scan(&reactionValue))
@@ -693,6 +1599,7 @@ func TestImportReactionTargetTransientErrorRetries(t *testing.T) {
 }
 
 func TestImportTruncatedParticipantsFetchesDetail(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -716,19 +1623,20 @@ func TestImportTruncatedParticipantsFetchesDetail(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var convID int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT id FROM conversations WHERE source_conversation_id = ?`), "!grp:beeper.local").Scan(&convID))
 	var partCount int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`), convID).Scan(&partCount))
 	assert.Equal(3, partCount, "truncated listing must trigger a full-detail fetch")
 }
 
 func TestImportFullReconcilesConversationParticipants(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -751,7 +1659,7 @@ func TestImportFullReconcilesConversationParticipants(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	// Bea leaves and Ann becomes an admin without any new message activity.
@@ -761,16 +1669,16 @@ func TestImportFullReconcilesConversationParticipants(t *testing.T) {
 		{"id": "@me:beeper.local", "fullName": "Test User", "isSelf": true},
 		{"id": "@signal_ann:beeper.local", "fullName": "Ann", "isAdmin": true},
 	}
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal", Full: true})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", Full: true})
 	require.NoError(err)
 
 	var convID int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT id FROM conversations WHERE source_conversation_id = ?`), ch.ID).Scan(&convID))
 	var memberCount, departedCount int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM conversation_participants WHERE conversation_id = ?`), convID).Scan(&memberCount))
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT COUNT(*) FROM conversation_participants cp
 		JOIN participants p ON p.id = cp.participant_id
 		WHERE cp.conversation_id = ? AND p.display_name = 'Bea'`), convID).Scan(&departedCount))
@@ -778,7 +1686,7 @@ func TestImportFullReconcilesConversationParticipants(t *testing.T) {
 	assert.Zero(departedCount, "departed participants must be removed")
 
 	var annRole string
-	require.NoError(st.DB().QueryRow(st.Rebind(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`
 		SELECT cp.role FROM conversation_participants cp
 		JOIN participants p ON p.id = cp.participant_id
 		WHERE cp.conversation_id = ? AND p.display_name = 'Ann'`), convID).Scan(&annRole))
@@ -786,6 +1694,7 @@ func TestImportFullReconcilesConversationParticipants(t *testing.T) {
 }
 
 func TestImportFullRepairsWithoutDuplicates(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -794,17 +1703,18 @@ func TestImportFullRepairsWithoutDuplicates(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal", Full: true})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal", Full: true})
 	require.NoError(err)
 
 	var total int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(43, total, "--full re-walk must upsert in place")
 }
 
 func TestImportEmptyChatPicksUpLaterMessages(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -817,11 +1727,11 @@ func TestImportEmptyChatPicksUpLaterMessages(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var total int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	require.Zero(total)
 
 	// The chat's first-ever message arrives after the empty backfill.
@@ -830,9 +1740,9 @@ func TestImportEmptyChatPicksUpLaterMessages(t *testing.T) {
 		Text: "hello at last", SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(1, total, "a chat that was empty at backfill must still pick up later messages")
 }
 
@@ -841,6 +1751,7 @@ func TestImportEmptyChatPicksUpLaterMessages(t *testing.T) {
 // the end. The new messages carry old timestamps, so they neither advance the
 // chat's lastActivity nor land in the reconcile window — without the tail scan
 // the chat stays done and that history is never archived.
+// serial: changes tailScanInterval.
 func TestImportPicksUpHistoryBackfilledAfterChatCompleted(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -859,11 +1770,11 @@ func TestImportPicksUpHistoryBackfilledAfterChatCompleted(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var total int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	require.Equal(2, total, "first run archives the locally-available history")
 
 	// The scan is daily in production; the second run below stands in for the
@@ -878,20 +1789,22 @@ func TestImportPicksUpHistoryBackfilledAfterChatCompleted(t *testing.T) {
 		fakeMsg{ID: "o2", SortKey: 2, Timestamp: base.Add(-47 * time.Hour), Text: "ancient two", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"},
 	)
 
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(4, total, "history Beeper backfilled after the chat completed must be archived")
 	assert.Equal(int64(1), sum.ChatsReopened)
 
 	var text string
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id
 		 WHERE m.source_message_id = 'o1'`).Scan(&text))
 	assert.Equal("ancient one", text)
 }
 
 func TestTailScanVisitsChatsCompletedInInterruptedDiscoveryCycle(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -909,7 +1822,7 @@ func TestTailScanVisitsChatsCompletedInInterruptedDiscoveryCycle(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	src, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
@@ -924,14 +1837,14 @@ func TestTailScanVisitsChatsCompletedInInterruptedDiscoveryCycle(t *testing.T) {
 	saveState := func(runID int64, state *SyncState) {
 		blob, marshalErr := state.Marshal()
 		require.NoError(marshalErr)
-		_, updateErr := st.DB().Exec(st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, runID)
+		_, updateErr := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, runID)
 		require.NoError(updateErr)
 	}
 
 	// Stop a normal discovery cycle after the first chat. This leaves its
 	// Visited checkpoint for the next run while the daily tail scan is not due.
 	completed := 0
-	sum, err := imp.Import(context.Background(), ImportOptions{
+	sum, err := imp.Import(t.Context(), ImportOptions{
 		AccountID:  "signal",
 		ShouldStop: func() bool { return completed >= 1 },
 		Progress:   func(string) { completed++ },
@@ -952,16 +1865,17 @@ func TestTailScanVisitsChatsCompletedInInterruptedDiscoveryCycle(t *testing.T) {
 		SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var archived int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE message_type = 'beeper' AND source_message_id = ?`,
 	), "late-history").Scan(&archived))
 	assert.Equal(1, archived, "a due tail scan must still probe chats marked visited by an interrupted discovery cycle")
 }
 
+// serial: changes tailScanInterval.
 func TestImportTailOnlyCursorlessChatStillChecksForBackfill(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -985,7 +1899,7 @@ func TestImportTailOnlyCursorlessChatStillChecksForBackfill(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	oldInterval := tailScanInterval
@@ -999,14 +1913,15 @@ func TestImportTailOnlyCursorlessChatStillChecksForBackfill(t *testing.T) {
 		SenderID: "@signal_ann:beeper.local", SenderName: "Ann",
 	})
 
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var total int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(2, total, "a cursorless tail-only chat must still run its empty-chat recovery")
 }
 
+// serial: changes tailScanInterval.
 func TestImportTailProbeSkipsEventOnlyPagesToFindOlderContent(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1034,7 +1949,7 @@ func TestImportTailProbeSkipsEventOnlyPagesToFindOlderContent(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	oldInterval := tailScanInterval
@@ -1049,17 +1964,19 @@ func TestImportTailProbeSkipsEventOnlyPagesToFindOlderContent(t *testing.T) {
 		fakeMsg{ID: "reaction-between", SortKey: 3, Timestamp: base.Add(-time.Hour), Type: "REACTION", IsHidden: true, LinkedMessageID: "q1"},
 	)
 
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.Equal(int64(1), sum.ChatsReopened)
 
 	var text string
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT b.body_text FROM messages m JOIN message_bodies b ON b.message_id = m.id
 		 WHERE m.source_message_id = 'older-content'`).Scan(&text))
 	assert.Equal("older content", text)
 }
 
+// serial: changes tailScanInterval.
 func TestImportTailScanIgnoresUnarchivedNonContentEvents(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1086,7 +2003,7 @@ func TestImportTailScanIgnoresUnarchivedNonContentEvents(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	oldInterval := tailScanInterval
@@ -1103,16 +2020,17 @@ func TestImportTailScanIgnoresUnarchivedNonContentEvents(t *testing.T) {
 	)
 
 	for range 2 {
-		sum, ierr := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+		sum, ierr := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 		require.NoError(ierr)
 		assert.Zero(sum.ChatsReopened, "non-content events must not reopen a completed chat")
 	}
 
 	var total int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(2, total, "non-content events must remain excluded from the archive")
 }
 
+// serial: changes tailScanInterval.
 func TestImportTailOnlyUnchangedChatSkipsIncrementalAndReconcile(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1139,7 +2057,7 @@ func TestImportTailOnlyUnchangedChatSkipsIncrementalAndReconcile(t *testing.T) {
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	oldInterval := tailScanInterval
@@ -1147,7 +2065,7 @@ func TestImportTailOnlyUnchangedChatSkipsIncrementalAndReconcile(t *testing.T) {
 	t.Cleanup(func() { tailScanInterval = oldInterval })
 	f.resetRequests()
 
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.Zero(sum.ChatsReopened)
 
@@ -1163,6 +2081,7 @@ func TestImportTailOnlyUnchangedChatSkipsIncrementalAndReconcile(t *testing.T) {
 }
 
 func TestImportTailProbeCancellationLeavesScanDue(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -1188,7 +2107,7 @@ func TestImportTailProbeCancellationLeavesScanDue(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	src, err := st.GetOrCreateSource("beeper", "signal")
@@ -1201,10 +2120,10 @@ func TestImportTailProbeCancellationLeavesScanDue(t *testing.T) {
 	state.LastTailScan = formatWatermark(time.Now().Add(-25 * time.Hour))
 	blob, err := state.Marshal()
 	require.NoError(err)
-	_, err = st.DB().Exec(st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, run.ID)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, run.ID)
 	require.NoError(err)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	f.cancelMessageListFor("!quiet-cancel-probe:beeper.local", cancel)
 	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal"})
 	require.ErrorIs(err, context.Canceled)
@@ -1212,7 +2131,7 @@ func TestImportTailProbeCancellationLeavesScanDue(t *testing.T) {
 	// The interrupted probe must leave the old stamp in the failed checkpoint,
 	// so an immediate retry still visits the otherwise-inactive quiet chat.
 	f.resetRequests()
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.True(slices.ContainsFunc(f.requests(), func(req string) bool {
 		return strings.Contains(req, "/v1/chats/!quiet-cancel-probe:beeper.local/messages") &&
@@ -1224,6 +2143,7 @@ func TestImportTailProbeCancellationLeavesScanDue(t *testing.T) {
 // costs one request per completed chat, so a run soon after a clean scan must
 // leave completed chats alone.
 func TestImportTailScanThrottled(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -1240,14 +2160,20 @@ func TestImportTailScanThrottled(t *testing.T) {
 	imp, _, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	f.resetRequests()
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
-	assert.Zero(sum.ChatsReopened, "a scan within the interval must not re-probe completed chats")
+	for _, req := range f.requests() {
+		if strings.Contains(req, "/messages?") {
+			assert.NotContains(req, "direction=before", "a scan within the interval must not re-probe completed chats: %s", req)
+		}
+	}
 }
 
+// serial: changes tailScanInterval.
 func TestImportResumesActiveTailScanWithinThrottleInterval(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -1279,7 +2205,7 @@ func TestImportResumesActiveTailScanWithinThrottleInterval(t *testing.T) {
 	})
 	imp, st, done := newTestImporter(t, f)
 	defer done()
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	src, err := st.GetOrCreateSource(sourceTypeBeeper, "signal")
@@ -1294,11 +2220,11 @@ func TestImportResumesActiveTailScanWithinThrottleInterval(t *testing.T) {
 	state.Chats[quietID].Visited = true
 	blob, err := state.Marshal()
 	require.NoError(err)
-	_, err = st.DB().Exec(st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, run.ID)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET cursor_after = ? WHERE id = ?`), blob, run.ID)
 	require.NoError(err)
 
 	f.resetRequests()
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.True(slices.ContainsFunc(f.requests(), func(req string) bool {
 		return strings.Contains(req, "/v1/chats/"+quietID+"/messages") && strings.Contains(req, "direction=before")
@@ -1306,6 +2232,7 @@ func TestImportResumesActiveTailScanWithinThrottleInterval(t *testing.T) {
 }
 
 func TestTailScanDue(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	now := time.Date(2026, 8, 8, 12, 0, 0, 0, time.UTC)
 	assert.True(tailScanDue("", now), "an archive predating tail scanning is due")
@@ -1315,6 +2242,7 @@ func TestTailScanDue(t *testing.T) {
 }
 
 func TestImportDegenerateTailPagination(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -1345,13 +2273,13 @@ func TestImportDegenerateTailPagination(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	sum, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	sum, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	assert.EqualValues(45, sum.MessagesProcessed, "tail re-serves must not be re-processed")
 	assert.EqualValues(45, sum.MessagesAdded)
 
 	var total int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE message_type='beeper'`).Scan(&total))
 	assert.Equal(45, total)
 
 	// Terminates promptly: 3 real pages + 1 degenerate page.
@@ -1374,6 +2302,7 @@ func TestImportDegenerateTailPagination(t *testing.T) {
 	assert.True(state.Chats["!tail:beeper.local"].Done)
 }
 
+// serial: changes checkpointMinInterval.
 func TestBackfillCheckpointCarriesPendingReplies(t *testing.T) {
 	require := require.New(t)
 
@@ -1385,6 +2314,7 @@ func TestBackfillCheckpointCarriesPendingReplies(t *testing.T) {
 	t.Cleanup(func() { checkpointMinInterval = oldInterval })
 
 	f := newFakeBeeper(t)
+	f.pageSize = 1
 	base := time.Now().Add(-90 * 24 * time.Hour).UTC().Truncate(time.Second)
 	ch := &fakeChat{
 		ID: "!ckpt:beeper.local", AccountID: "signal", Network: "Signal", Title: "Ckpt", Type: "single",
@@ -1393,16 +2323,16 @@ func TestBackfillCheckpointCarriesPendingReplies(t *testing.T) {
 			{"id": "@signal_ann:beeper.local", "fullName": "Ann"},
 		},
 	}
-	// >25 pages so a mid-chat checkpoint fires; the newest message replies to
-	// a parent near the beginning of history, far beyond the interrupt point.
-	for i := range 600 {
+	// 40 one-message pages cross the 25-page checkpoint. After 27 pages,
+	// c39 through c13 have been seen, while reply parent c5 is still unseen.
+	for i := range 40 {
 		m := fakeMsg{
 			ID: "c" + strconv.Itoa(i), SortKey: i,
 			Timestamp: base.Add(time.Duration(i) * time.Minute),
 			Text:      "ckpt " + strconv.Itoa(i),
 			SenderID:  "@signal_ann:beeper.local", SenderName: "Ann",
 		}
-		if i == 599 {
+		if i == 39 {
 			m.LinkedMessageID = "c5"
 		}
 		ch.Msgs = append(ch.Msgs, m)
@@ -1410,7 +2340,7 @@ func TestBackfillCheckpointCarriesPendingReplies(t *testing.T) {
 	ch.LastActivity = ch.Msgs[len(ch.Msgs)-1].Timestamp
 	f.addChat(ch)
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	f.cancelAfterPages = 27 // past the 25-page checkpoint, before history ends
 	f.cancelFn = cancel
@@ -1445,23 +2375,24 @@ func TestBackfillCheckpointCarriesPendingReplies(t *testing.T) {
 	require.NotNil(cs)
 	require.NotEmpty(cs.Oldest, "persisted state must carry the advanced cursor")
 	require.False(cs.Done)
-	require.Equal([][2]string{{"c599", "c5"}}, cs.PendingReplies,
+	require.Equal([][2]string{{"c39", "c5"}}, cs.PendingReplies,
 		"persisted state must carry the reply pairs its cursor has walked past")
 
 	// The resumed run completes the chat and links the pair.
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	var parentID int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT id FROM messages WHERE source_message_id = ?`), "c5").Scan(&parentID))
 	var linked sql.NullInt64
-	require.NoError(st.DB().QueryRow(st.Rebind(
-		`SELECT reply_to_message_id FROM messages WHERE source_message_id = ?`), "c599").Scan(&linked))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
+		`SELECT reply_to_message_id FROM messages WHERE source_message_id = ?`), "c39").Scan(&linked))
 	require.True(linked.Valid)
 	require.Equal(parentID, linked.Int64)
 }
 
 func TestImportUnfinishedChatGoneMarksDone(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 
 	f := newFakeBeeper(t)
@@ -1477,7 +2408,7 @@ func TestImportUnfinishedChatGoneMarksDone(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal", Limit: 10})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", Limit: 10})
 	require.NoError(err)
 
 	// The unfinished chat disappears from Beeper (left/deleted) while the
@@ -1487,7 +2418,7 @@ func TestImportUnfinishedChatGoneMarksDone(t *testing.T) {
 	f.mu.Lock()
 	f.chats = f.chats[1:] // drop !e2e, keep !stays
 	f.mu.Unlock()
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	src, err := st.GetOrCreateSource("beeper", "signal")
@@ -1501,11 +2432,12 @@ func TestImportUnfinishedChatGoneMarksDone(t *testing.T) {
 
 	// Archived rows survive.
 	var count int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&count))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	require.Positive(count)
 }
 
 func TestImportIncrementalStuckCursorTerminates(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 
 	f := newFakeBeeper(t)
@@ -1513,26 +2445,27 @@ func TestImportIncrementalStuckCursorTerminates(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 	var before int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&before))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&before))
 
 	// The API misbehaves: direction=after re-serves the head page under a
 	// non-advancing cursor. The incremental walk must terminate (mirroring
 	// the backfill's degenerate-tail defense) without duplicating rows.
 	f.chat("!e2e:beeper.local").StuckHead = true
 	f.resetRequests()
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	var after int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM messages`).Scan(&after))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&after))
 	require.Equal(before, after, "re-served pages must not duplicate rows")
 	require.Less(len(f.requests()), 70, "the walk must terminate promptly, not spin")
 }
 
 func TestImportWatermarkHeldOnFetchError(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 
 	f := newFakeBeeper(t)
@@ -1548,7 +2481,7 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	imp, st, done := newTestImporter(t, f)
 	defer done()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	// New activity in both chats — the failing chat's message is missed this
@@ -1560,7 +2493,7 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	f.appendMsg("!other:beeper.local", fakeMsg{ID: "o1", SortKey: 1, Timestamp: now,
 		Text: "recent", SenderID: "@signal_ann:beeper.local", SenderName: "Ann"})
 	f.setMessageListFailure("!e2e:beeper.local", true)
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.ErrorContains(err, "partial Beeper sync")
 	var partial *PartialSyncError
 	require.ErrorAs(err, &partial, "fetch errors are reported as a typed partial result")
@@ -1570,13 +2503,14 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	// run completes, so the failed-run watermark the analytics cache tracks
 	// does not move, while the error count keeps it visible.
 	var healthyCount int
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM messages WHERE source_message_id = 'o1'`).Scan(&healthyCount))
 	require.Equal(1, healthyCount, "healthy chats must continue after another chat fails")
 	var status string
 	var errorsCount int
 	var cursorAfter sql.NullString
-	require.NoError(st.DB().QueryRow(`
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
 		SELECT status, errors_count, cursor_after FROM sync_runs ORDER BY id DESC LIMIT 1`).Scan(&status, &errorsCount, &cursorAfter))
 	require.Equal(store.SyncStatusCompleted, status)
 	require.Positive(errorsCount, "a partial run records its fetch errors")
@@ -1585,13 +2519,13 @@ func TestImportWatermarkHeldOnFetchError(t *testing.T) {
 	// Healed: the held-back watermark keeps the chat discoverable and the
 	// missed message is archived.
 	f.setMessageListFailure("!e2e:beeper.local", false)
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "signal"})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "signal"})
 	require.NoError(err)
 
 	src, err := st.GetOrCreateSource("beeper", "signal")
 	require.NoError(err)
 	var count int
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE source_id = ? AND source_message_id = 'b99'`), src.ID).Scan(&count))
 	require.Equal(1, count, "the missed message must be archived once the fetch heals")
 }

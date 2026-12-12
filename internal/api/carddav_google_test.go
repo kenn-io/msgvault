@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -194,6 +195,7 @@ func TestGoogleCardDAVTokenStoreFailureKeepsScheduleAndStatus(t *testing.T) {
 	// The same holds when the client secrets command is the part that fails.
 	cfg.OAuth.Tokens = config.OAuthTokenCommands{}
 	cfg.OAuth.ClientSecrets, cfg.OAuth.ClientSecretsCommand = "", testutil.SecretCommand(t, "fail")
+	required.NoError(cfg.Save())
 	status, err = controller.Status(t.Context(), "")
 	required.NoError(err)
 	assertions.Equal("credential_unavailable", status.RepairReason)
@@ -225,7 +227,7 @@ func TestGoogleCardDAVKnownFailuresStillNeedAPerson(t *testing.T) {
 		required.NoError(err)
 		assertions.Equal("google_authorization_required", status.RepairReason)
 		srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
-		request := httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Origin", "https://archive.example")
 		response := httptest.NewRecorder()
@@ -247,7 +249,7 @@ func TestGoogleCardDAVAuthorizeClassifiesTokenInspectionFailure(t *testing.T) {
 	controller, err := NewCardDAVController(cfg, st, testLogger())
 	required.NoError(err)
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
-	request := httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Origin", "https://archive.example")
 	response := httptest.NewRecorder()
@@ -260,7 +262,8 @@ func TestGoogleCardDAVAuthorizeClassifiesTokenInspectionFailure(t *testing.T) {
 	// A failing client secrets command is the same storage outage.
 	cfg.OAuth.Tokens = config.OAuthTokenCommands{}
 	cfg.OAuth.ClientSecrets, cfg.OAuth.ClientSecretsCommand = "", testutil.SecretCommand(t, "fail")
-	request = httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
+	required.NoError(cfg.Save())
+	request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Origin", "https://archive.example")
 	response = httptest.NewRecorder()
@@ -272,9 +275,10 @@ func TestGoogleCardDAVAuthorizeClassifiesTokenInspectionFailure(t *testing.T) {
 	commands.ReadCommand = testutil.SecretCommand(t, "read-once")
 	cfg.OAuth.Tokens = commands
 	cfg.OAuth.ClientSecrets, cfg.OAuth.ClientSecretsCommand = clientSecrets, nil
+	required.NoError(cfg.Save())
 	token := fmt.Sprintf(`{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","client_id":"synthetic-client","scopes":[%q]}`, oauth.ScopeCardDAV)
 	required.NoError(oauth.NewTokenStore(cfg.TokensDir(), commands).Write(t.Context(), "person@example.com", []byte(token)))
-	request = httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
+	request = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Origin", "https://archive.example")
 	response = httptest.NewRecorder()
@@ -532,7 +536,7 @@ func TestGoogleAuthorizationCompletesWhileArchiveGateHeld(t *testing.T) { //noli
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 	})}
 	begin := func() CardDAVGoogleAuthorizeResponse {
-		start := httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
+		start := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
 		start.Header.Set("Content-Type", "application/json")
 		start.Header.Set("Origin", "https://archive.example")
 		started := httptest.NewRecorder()
@@ -544,7 +548,7 @@ func TestGoogleAuthorizationCompletesWhileArchiveGateHeld(t *testing.T) { //noli
 	}
 	older := begin()
 	flow := begin()
-	callback := httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/callback", strings.NewReader(fmt.Sprintf(`{"state":%q,"code":"synthetic-code"}`, flow.State)))
+	callback := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/callback", strings.NewReader(fmt.Sprintf(`{"state":%q,"code":"synthetic-code"}`, flow.State)))
 	callback.Header.Set("Content-Type", "application/json")
 	callback = callback.WithContext(context.WithValue(callback.Context(), oauth2.HTTPClient, provider))
 	completed := httptest.NewRecorder()
@@ -557,7 +561,7 @@ func TestGoogleAuthorizationCompletesWhileArchiveGateHeld(t *testing.T) { //noli
 	assertions.True(mgr.HasScope(t.Context(), "person@example.com", oauth.ScopeCardDAV))
 	saved, err := os.ReadFile(mgr.TokenPath("person@example.com"))
 	required.NoError(err)
-	callback = httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/callback", strings.NewReader(fmt.Sprintf(`{"state":%q,"code":"synthetic-code"}`, older.State)))
+	callback = httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/callback", strings.NewReader(fmt.Sprintf(`{"state":%q,"code":"synthetic-code"}`, older.State)))
 	callback.Header.Set("Content-Type", "application/json")
 	callback = callback.WithContext(context.WithValue(callback.Context(), oauth2.HTTPClient, provider))
 	stale := httptest.NewRecorder()
@@ -619,7 +623,7 @@ func TestGoogleAuthorizationCallbackReportsTransientProviderFailures(t *testing.
 				return &http.Response{StatusCode: status, Header: header, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 			})}
 
-			start := httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
+			start := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/authorize", strings.NewReader(`{"email":"person@example.com","redirect_uri":"https://archive.example/"}`))
 			start.Header.Set("Content-Type", "application/json")
 			start.Header.Set("Origin", "https://archive.example")
 			started := httptest.NewRecorder()
@@ -628,7 +632,7 @@ func TestGoogleAuthorizationCallbackReportsTransientProviderFailures(t *testing.
 			var flow CardDAVGoogleAuthorizeResponse
 			required.NoError(json.Unmarshal(started.Body.Bytes(), &flow))
 
-			callback := httptest.NewRequest(http.MethodPost, "https://archive.example/api/v1/carddav/google/callback", strings.NewReader(fmt.Sprintf(`{"state":%q,"code":"synthetic-code"}`, flow.State)))
+			callback := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/google/callback", strings.NewReader(fmt.Sprintf(`{"state":%q,"code":"synthetic-code"}`, flow.State)))
 			callback.Header.Set("Content-Type", "application/json")
 			callback = callback.WithContext(context.WithValue(callback.Context(), oauth2.HTTPClient, provider))
 			response := httptest.NewRecorder()
@@ -654,4 +658,123 @@ func TestGoogleCardDAVInvalidClientWithoutResponseRequiresRepair(t *testing.T) {
 	err := googleCardDAVTokenError(&oauth2.RetrieveError{ErrorCode: "invalid_client"})
 	require.ErrorIs(t, err, carddav.ErrGoogleAuthorizationRequired)
 	assert.NotErrorIs(t, err, carddav.ErrGoogleTokenUnavailable)
+}
+
+func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // binds the fixed loopback callback port and swaps operationGateWaitLimit
+	oldLimit := operationGateWaitLimit
+	operationGateWaitLimit = 20 * time.Millisecond
+	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
+	for _, tc := range []struct {
+		name, email, scopes, wantError string
+		cancel, profileUnavailable     bool
+		webClient                      bool
+	}{
+		{name: "authorized", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail},
+		{name: "cancel releases listener", cancel: true},
+		{name: "wrong account", email: "other@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, wantError: "Google authorization failed. Select the requested account and grant all requested permissions, then try again"},
+		{name: "web client without loopback redirect", webClient: true, wantError: "Google sign-in could not start. Make sure http://localhost:8089/callback is free on the computer running msgvault and, for a Web application client, registered as a redirect URI."},
+		{name: "provider unavailable", email: "person@example.com", scopes: oauth.ScopeCardDAV + " " + oauth.ScopeUserinfoEmail, profileUnavailable: true, wantError: "Google authorization is temporarily unavailable. Start sign-in again to retry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertions := assert.New(t)
+			required := require.New(t)
+			gate := NewSerialOperationGate()
+			release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive operation")
+			required.True(ok)
+			defer release()
+			cfg, st := savedGoogleCardDAVFixture(t)
+			cfg.CardDAV.Schedule = "0 3 * * *"
+			clientKind := "installed"
+			if tc.webClient {
+				clientKind = "web"
+			}
+			required.NoError(os.WriteFile(cfg.OAuth.ClientSecrets, fmt.Appendf(nil, `{%q:{"client_id":"synthetic-client","client_secret":"synthetic-secret","auth_uri":"https://accounts.example/authorize","token_uri":"https://accounts.example/token","redirect_uris":["http://localhost"]}}`, clientKind), 0600))
+			controller, err := NewCardDAVController(cfg, st, testLogger())
+			required.NoError(err)
+			reconciled := 0
+			controller.SetScheduleReconciler(func(config.CardDAVConfig, CardDAVOperations) error {
+				reconciled++
+				return nil
+			})
+			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), OperationGate: gate, CardDAV: controller})
+			provider := &http.Client{Transport: googleAuthorizationTransport(func(r *http.Request) (*http.Response, error) {
+				status := http.StatusOK
+				var body string
+				switch r.URL.String() {
+				case "https://accounts.example/token":
+					body = fmt.Sprintf(`{"access_token":"synthetic-access","refresh_token":"synthetic-refresh","token_type":"Bearer","expires_in":3600,"scope":%q}`, tc.scopes)
+				case "https://www.googleapis.com/oauth2/v2/userinfo":
+					body = fmt.Sprintf(`{"email":%q}`, tc.email)
+					if tc.profileUnavailable {
+						status, body = http.StatusServiceUnavailable, `{"error":"temporarily unavailable"}`
+					}
+				default:
+					return nil, fmt.Errorf("unexpected OAuth request: %s", r.URL)
+				}
+				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+			})}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				srv.Router().ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oauth2.HTTPClient, provider)))
+			}))
+			t.Cleanup(server.Close)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			start, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/v1/carddav/google/sign-in", strings.NewReader(`{"email":"person@example.com"}`))
+			required.NoError(err)
+			start.Header.Set("Content-Type", "application/json")
+			resp, err := http.DefaultClient.Do(start)
+			required.NoError(err)
+			defer func() { assertions.NoError(resp.Body.Close()) }()
+			required.Equal(http.StatusOK, resp.StatusCode)
+			decoder := json.NewDecoder(resp.Body)
+			var event mailSignInEvent
+			required.NoError(decoder.Decode(&event))
+			if tc.webClient {
+				assertions.Equal(mailSignInEvent{Type: "error", Error: tc.wantError}, event)
+				assertions.Equal(0, reconciled)
+				return
+			}
+			required.Equal("url", event.Type, event.Error)
+			authURL, err := url.Parse(event.URL)
+			required.NoError(err)
+			assertions.Equal("http://localhost:8089/callback", authURL.Query().Get("redirect_uri"))
+			if tc.cancel {
+				cancel()
+				required.Eventually(func() bool {
+					listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:8089")
+					if err != nil {
+						return false
+					}
+					_ = listener.Close()
+					return true
+				}, 10*time.Second, 10*time.Millisecond)
+				return
+			}
+			callback, err := url.Parse(authURL.Query().Get("redirect_uri"))
+			required.NoError(err)
+			callback.RawQuery = url.Values{"state": {authURL.Query().Get("state")}, "code": {"synthetic-code"}}.Encode()
+			callbackReq, err := http.NewRequestWithContext(t.Context(), http.MethodGet, callback.String(), nil)
+			required.NoError(err)
+			callbackResp, err := http.DefaultClient.Do(callbackReq)
+			required.NoError(err)
+			required.NoError(callbackResp.Body.Close())
+			required.Equal(http.StatusOK, callbackResp.StatusCode)
+			event = mailSignInEvent{}
+			required.NoError(decoder.Decode(&event))
+			mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(t.Context(), config.OAuthApp{ClientSecrets: cfg.OAuth.ClientSecrets}, cfg.TokensDir(), config.OAuthTokenCommands{}, "", "person@example.com", testLogger())
+			required.NoError(err)
+			if tc.wantError != "" {
+				assertions.Equal("error", event.Type)
+				assertions.Equal(tc.wantError, event.Error)
+				assertions.False(mgr.HasScope(t.Context(), "person@example.com", oauth.ScopeCardDAV))
+				assertions.Equal(0, reconciled)
+				return
+			}
+			assertions.Equal(cliStreamEventTypeComplete, event.Type, event.Error)
+			assertions.True(mgr.TokenMatchesClient(t.Context(), "person@example.com"))
+			assertions.True(mgr.HasScope(t.Context(), "person@example.com", oauth.ScopeCardDAV))
+			assertions.Equal(1, reconciled)
+		})
+	}
 }

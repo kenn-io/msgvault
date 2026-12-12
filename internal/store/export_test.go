@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"testing"
 	"time"
 
 	"go.kenn.io/msgvault/internal/personenrichment"
@@ -16,6 +17,14 @@ var ParseDBTime = parseDBTime
 // test can open a second independent handle to the same isolated database.
 func DBPathForTest(s *Store) string {
 	return s.dbPath
+}
+
+var pgTestStore func(*testing.T) *Store
+
+// SetPGTestStoreForTest lets package store_test provide testutil's clone fixture,
+// which internal tests can't import because testutil imports store.
+func SetPGTestStoreForTest(f func(*testing.T) *Store) {
+	pgTestStore = f
 }
 
 // MessagesTableColumns returns the live column names of the messages table on
@@ -51,7 +60,7 @@ func MessagesTableColumns(s *Store) ([]string, error) {
 // to exercise the guarantee that RebuildFTS works even when FTS5 looks
 // unavailable — the symptom that motivates a rebuild in the first place.
 func SetFTS5AvailableForTest(s *Store, v bool) {
-	s.fts5Available = v
+	s.setFTS5Available(v)
 }
 
 // SetSenderRepairMessageLockHookForTest pauses sender repair immediately after
@@ -99,6 +108,31 @@ func (s *Store) SetBackfillFTSBatchErrHookForTest(fn func(fromID, toID int64) er
 func (s *Store) SetContentChangedBackfillBatchHookForTest(fn func(fromID, toID int64) error) func() {
 	s.contentChangedBackfillBatchHook = fn
 	return func() { s.contentChangedBackfillBatchHook = nil }
+}
+
+// SetActivityContactLockChunkForTest overrides the per-query person lock chunk
+// size for RecomputeContactStateContext in tests.
+func (s *Store) SetActivityContactLockChunkForTest(size int) {
+	s.activityContactLockChunkOverride = size
+}
+
+// SetDocbankAttachmentPageSizeForTest overrides the page size for
+// SendingDocbankAttachments in tests.
+func (s *Store) SetDocbankAttachmentPageSizeForTest(size int) {
+	s.docbankAttachmentPageSizeOverride = size
+}
+
+// SetPersonNetworkBoundsForTest overrides the node and edge limits for
+// GetPersonNetworkContext in tests.
+func (s *Store) SetPersonNetworkBoundsForTest(maxNodes, maxEdges int) {
+	s.personNetworkMaxNodesOverride = maxNodes
+	s.personNetworkMaxEdgesOverride = maxEdges
+}
+
+// SetMaxSenderRelationshipMessagesForTest overrides the outbound candidate
+// inspection budget for SenderRelationships in tests.
+func (s *Store) SetMaxSenderRelationshipMessagesForTest(limit int) {
+	s.maxSenderRelationshipMessagesOverride = limit
 }
 
 // SetContentChangedBackfillBatchSizeForTest shrinks how many rows one backfill
@@ -212,7 +246,7 @@ func (s *Store) SetIMAPLabelRepairPerMessageHookForTest(fn func(messageID int64)
 func ReconcileMessageLabelsTxContextForTest(
 	ctx context.Context, s *Store, messageID int64, labelIDs []int64, replace bool,
 ) error {
-	return s.withTx(func(tx *loggedTx) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		_, err := s.reconcileMessageLabelsTxContext(ctx, tx, messageID, labelIDs, replace)
 		return err
 	})
@@ -239,6 +273,13 @@ func (s *Store) SetPersonOperationBeforeIdentityLockHookForTest(fn func()) func(
 	return func() { s.personOperationBeforeIdentityLockHook = nil }
 }
 
+// SetSourceMergeAfterJournalCheckHookForTest pauses a merge after its initial
+// idempotency lookup and before it acquires source execution locks.
+func (s *Store) SetSourceMergeAfterJournalCheckHookForTest(fn func()) func() {
+	s.sourceMergeAfterJournalCheckHook = fn
+	return func() { s.sourceMergeAfterJournalCheckHook = nil }
+}
+
 // SetPersonMatchBlockingBeforeLockHookForTest runs fn after scoring candidate
 // discovery has chosen its pairs and before each pair takes the identity lock.
 func (s *Store) SetPersonMatchBlockingBeforeLockHookForTest(fn func()) func() {
@@ -253,11 +294,6 @@ func (s *Store) SetPersonMergeAfterSnapshotHookForTest(fn func()) func() {
 	return func() { s.personMergeAfterSnapshotHook = nil }
 }
 
-// SetPersonEnrichmentClockForTest installs a deterministic clock on one Store.
-func SetPersonEnrichmentClockForTest(s *Store, clock func() time.Time) {
-	s.personEnrichmentClock = clock
-}
-
 // SetPersonEnrichmentBudgetBarrierForTest coordinates real concurrent budget
 // reservations after counter creation and before their fixed-order locks.
 func SetPersonEnrichmentBudgetBarrierForTest(s *Store, barrier func()) {
@@ -267,6 +303,19 @@ func SetPersonEnrichmentBudgetBarrierForTest(s *Store, barrier func()) {
 // SetPersonEnrichmentRunBarrierForTest coordinates run-lock interleavings.
 func SetPersonEnrichmentRunBarrierForTest(s *Store, barrier func(phase string)) {
 	s.personEnrichmentRunBarrier = barrier
+}
+
+// SetEnsureConversationFastPathHookForTest runs hook between the existing
+// conversation fast path's read and its write.
+func SetEnsureConversationFastPathHookForTest(s *Store, hook func()) {
+	s.ensureConversationFastPathHook = hook
+}
+
+// SetConversationPolicyBeforeClaimHookForTest runs hook inside a policy
+// refresh's exclusive commit, after it read rooms and hints and before it
+// claims the hints.
+func SetConversationPolicyBeforeClaimHookForTest(s *Store, hook func()) {
+	s.policyCommitBeforeClaimHook = hook
 }
 
 // SetPersonEnrichmentTxBarrierForTest coordinates person/work/attempt lock order.
@@ -292,7 +341,7 @@ func ReservePersonEnrichmentBudgetForTest(
 		if err != nil {
 			return err
 		}
-		return s.reservePersonEnrichmentBudgetTx(ctx, tx, policy, start)
+		return s.reservePersonEnrichmentBudgetTx(ctx, tx, policy, start, s.personEnrichmentTime())
 	})
 }
 
@@ -360,3 +409,31 @@ var (
 	OwnerIdentifierMatch = ownerIdentifierMatch
 	SenderOwnerFallback  = senderOwnerFallback
 )
+
+// TierOptionsAsOf reads person tier counts as of a fixed date, not today.
+func TierOptionsAsOf(options PersonTierOptions, asOf time.Time) PersonTierOptions {
+	options.asOf = asOf
+	return options
+}
+
+// SetPersonTierRowPage sets the tier read page size and returns the restore func.
+func SetPersonTierRowPage(n int) func() {
+	old := personTierRowPage
+	personTierRowPage = n
+	return func() { personTierRowPage = old }
+}
+
+// LastSuccessfulSyncQueryForTest is the newest-completed-run lookup each
+// incremental sync runs.
+func LastSuccessfulSyncQueryForTest(filterByType bool) string {
+	if filterByType {
+		return lastSuccessfulSyncQuery("=")
+	}
+	return lastSuccessfulSyncQuery("")
+}
+
+// ApplyAcceptedIdentityMatchSnapshotForTest applies a previously read candidate.
+func (s *Store) ApplyAcceptedIdentityMatchSnapshotForTest(ctx context.Context, candidate *IdentityMatchCandidate, actor string) error {
+	_, _, _, err := s.applyAcceptedIdentityMatchCandidateContext(ctx, candidate, actor) //nolint:dogsled // This helper exposes only the error.
+	return err
+}

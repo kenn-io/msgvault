@@ -61,18 +61,19 @@ func (c *snapshotCache[T]) get(
 	wait time.Duration,
 	compute func(context.Context) (T, error),
 ) (T, time.Time, bool, error) {
-	return c.getVersion(reqCtx, lifetimeCtx, key, "", wait, compute)
+	return c.getVersion(reqCtx, lifetimeCtx, key, "", wait, false, compute)
 }
 
 // getVersion is get for a value that version identifies, such as a revision
 // the computation depends on; only a value read at the same version is
-// served as fresh.
+// served as fresh. An optional read at the version of the earlier value
+// returns that value at once instead of waiting for the refresh.
 func (c *snapshotCache[T]) getVersion(
 	reqCtx context.Context,
 	lifetimeCtx context.Context,
-	key string,
-	version string,
+	key, version string,
 	wait time.Duration,
+	optional bool,
 	compute func(context.Context) (T, error),
 ) (T, time.Time, bool, error) {
 	c.mu.Lock()
@@ -99,7 +100,7 @@ func (c *snapshotCache[T]) getVersion(
 		// A computation for an older version cannot answer this caller.
 		flight = c.startLocked(reqCtx, lifetimeCtx, key, version, entry, compute)
 	}
-	hasPrevious, previous, previousAsOf := entry.has, entry.value, entry.asOf
+	hasPrevious, previous, previousAsOf, sameVersion := entry.has, entry.value, entry.asOf, entry.version == version
 	c.mu.Unlock()
 
 	var zero T
@@ -117,6 +118,9 @@ func (c *snapshotCache[T]) getVersion(
 		case <-reqCtx.Done():
 			return zero, time.Time{}, false, reqCtx.Err()
 		}
+	}
+	if optional && sameVersion {
+		wait = 0
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

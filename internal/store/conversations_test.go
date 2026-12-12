@@ -1,10 +1,12 @@
 package store_test
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,7 +14,87 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/verification"
 )
+
+func TestConversationWindowRoomLinksRequirePerson(t *testing.T) {
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
+	requirements.NoError(err)
+	conversation, err := st.EnsureConversation(t.Context(), source.ID, "room-reply", "Declined: Planning")
+	requirements.NoError(err)
+	alice, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
+	requirements.NoError(err)
+	room, err := st.EnsureParticipant("room@resource.calendar.google.com", "Room", "resource.calendar.google.com")
+	requirements.NoError(err)
+	otherRoom, err := st.EnsureParticipant("room2@resource.calendar.google.com", "Room 2", "resource.calendar.google.com")
+	requirements.NoError(err)
+	message, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: "room-reply", MessageType: "email", SenderID: sql.NullInt64{Int64: otherRoom, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 7, 12, 9, 0, 0, 0, time.UTC), Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageRecipients(message, "from", []int64{otherRoom}, []string{"Room 2"}))
+	requirements.NoError(st.ReplaceMessageRecipients(message, "to", []int64{room, otherRoom, alice}, []string{"Room", "Room 2", "Alice"}))
+	for _, phase := range []struct {
+		name                    string
+		link                    [2]int64
+		wantRoom, wantOtherRoom int64
+	}{
+		{name: "unlinked"},
+		{name: "linked_person", link: [2]int64{otherRoom, alice}, wantOtherRoom: otherRoom},
+	} {
+		if phase.link[0] != 0 {
+			_, err := st.LinkParticipants(phase.link[0], phase.link[1])
+			requirements.NoError(err)
+		}
+		t.Run(phase.name, func(t *testing.T) {
+			assertions, requirements := assert.New(t), require.New(t)
+			window, err := st.GetConversationWindow(conversation, message, 0, 0)
+			requirements.NoError(err)
+			requirements.Len(window.Messages, 1)
+			row := window.Messages[0]
+			assertions.Equal(phase.wantOtherRoom, row.FromParticipantID)
+			assertions.Equal("room2@resource.calendar.google.com", row.FromEmail)
+			assertions.Equal("Room 2 <room2@resource.calendar.google.com>", row.From)
+			assertions.ElementsMatch([]store.ParticipantDisplay{
+				{ParticipantID: phase.wantRoom, Display: "Room <room@resource.calendar.google.com>"},
+				{ParticipantID: phase.wantOtherRoom, Display: "Room 2 <room2@resource.calendar.google.com>"},
+				{ParticipantID: alice, Display: "Alice <alice@example.com>"},
+			}, row.ToParticipants)
+		})
+	}
+}
+
+func TestPopulateMessageBodiesBoundsVerificationFields(t *testing.T) {
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			assertions := assert.New(t)
+			requirements := require.New(t)
+			if backend == "postgres" {
+				if !store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+					t.Skip("PG-only: requires MSGVAULT_TEST_DB pointing at PostgreSQL")
+				}
+			} else {
+				t.Setenv("MSGVAULT_TEST_DB", "")
+			}
+			const bodyBytes = 10 << 20
+			st, conversationID, ids := seedBudgetConversation(t, []int{0})
+			requirements.NoError(st.UpsertMessageBody(ids[0],
+				sql.NullString{String: strings.Repeat("a", bodyBytes), Valid: true},
+				sql.NullString{String: strings.Repeat("b", bodyBytes), Valid: true}))
+			messages := []store.APIMessage{{ID: ids[0]}}
+			requirements.NoError(st.PopulateMessageBodiesContext(t.Context(), messages))
+			assertions.Len(messages[0].BodyText, verification.MaxFieldBytes)
+			assertions.Len(messages[0].BodyHTML, verification.MaxFieldBytes)
+			assertions.Equal(messages[0].BodyText, messages[0].Body)
+
+			window, err := st.GetConversationWindowContext(t.Context(), conversationID, ids[0], 0, 0, nil, nil)
+			requirements.NoError(err)
+			requirements.Len(window.Messages, 1)
+			assertions.Len(window.Messages[0].BodyText, bodyBytes)
+			assertions.Len(window.Messages[0].BodyHTML, bodyBytes)
+		})
+	}
+}
 
 func TestConversationWindowHydratesParticipantsLabelsBodiesAndAttachments(t *testing.T) {
 	assert := assert.New(t)
@@ -21,7 +103,7 @@ func TestConversationWindowHydratesParticipantsLabelsBodiesAndAttachments(t *tes
 
 	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
 	require.NoError(err)
-	conversationID, err := st.EnsureConversation(source.ID, "portable-thread", "Portable thread")
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "portable-thread", "Portable thread")
 	require.NoError(err)
 	senderID, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
 	require.NoError(err)
@@ -31,6 +113,10 @@ func TestConversationWindowHydratesParticipantsLabelsBodiesAndAttachments(t *tes
 	require.NoError(err)
 	bccID, err := st.EnsureParticipant("dave@example.com", "Dave", "example.com")
 	require.NoError(err)
+
+	var duplicateID, nameOnlyID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO participants (email_address, display_name) VALUES ($1, 'Bob') RETURNING id`, "Bob@example.com").Scan(&duplicateID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO participants (email_address, display_name) VALUES (NULL, 'Bob') RETURNING id`).Scan(&nameOnlyID))
 
 	messageID, err := st.UpsertMessage(&store.Message{
 		ConversationID:  conversationID,
@@ -49,13 +135,13 @@ func TestConversationWindowHydratesParticipantsLabelsBodiesAndAttachments(t *tes
 		sql.NullString{String: "Portable body", Valid: true},
 		sql.NullString{String: "<p>Portable body</p>", Valid: true}))
 	require.NoError(st.ReplaceMessageRecipients(messageID, "from", []int64{senderID}, []string{"Alice"}))
-	require.NoError(st.ReplaceMessageRecipients(messageID, "to", []int64{toID}, []string{"Bob"}))
+	require.NoError(st.ReplaceMessageRecipients(messageID, "to", []int64{toID, duplicateID, nameOnlyID}, []string{"Bob", "Bob", "Bob"}))
 	require.NoError(st.ReplaceMessageRecipients(messageID, "cc", []int64{ccID}, []string{"Carol"}))
 	require.NoError(st.ReplaceMessageRecipients(messageID, "bcc", []int64{bccID}, []string{"Dave"}))
-	labelID, err := st.EnsureLabel(source.ID, "STARRED", "Starred", "system")
+	labelID, err := st.EnsureLabel(t.Context(), source.ID, "STARRED", "Starred", "system")
 	require.NoError(err)
 	require.NoError(st.ReplaceMessageLabels(messageID, []int64{labelID}))
-	require.NoError(st.UpsertAttachment(messageID, "report.pdf", "application/pdf",
+	require.NoError(st.UpsertAttachment(t.Context(), messageID, "report.pdf", "application/pdf",
 		"", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 42))
 	require.NoError(st.RecomputeMessageAttachmentStats(messageID))
 
@@ -65,7 +151,9 @@ func TestConversationWindowHydratesParticipantsLabelsBodiesAndAttachments(t *tes
 	message := window.Messages[0]
 	assert.True(message.IsFromMe)
 	assert.Equal("Alice <alice@example.com>", message.From)
-	assert.Equal([]string{"Bob <bob@example.com>"}, message.To)
+	assert.Equal(senderID, message.FromParticipantID)
+	assert.ElementsMatch([]store.ParticipantDisplay{{ParticipantID: toID, Display: "Bob <bob@example.com>"}, {ParticipantID: duplicateID, Display: "Bob <Bob@example.com>"}, {ParticipantID: nameOnlyID, Display: "Bob"}}, message.ToParticipants)
+	assert.ElementsMatch([]string{"Bob <bob@example.com>", "Bob <Bob@example.com>", "Bob"}, message.To)
 	assert.Equal([]string{"Carol <carol@example.com>"}, message.Cc)
 	assert.Equal([]string{"Dave <dave@example.com>"}, message.Bcc)
 	assert.Equal([]string{"Starred"}, message.Labels)
@@ -73,6 +161,13 @@ func TestConversationWindowHydratesParticipantsLabelsBodiesAndAttachments(t *tes
 	assert.Equal("<p>Portable body</p>", message.BodyHTML)
 	require.Len(message.Attachments, 1)
 	assert.Equal("report.pdf", message.Attachments[0].Filename)
+	nameOnlyMessageID, err := st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: source.ID, SourceMessageID: "name-only", MessageType: "whatsapp", SenderID: sql.NullInt64{Int64: nameOnlyID, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 7, 19, 13, 0, 0, 0, time.UTC), Valid: true}})
+	require.NoError(err)
+	window, err = st.GetConversationWindow(conversationID, nameOnlyMessageID, 0, 0)
+	require.NoError(err)
+	require.Len(window.Messages, 1)
+	assert.Equal("Bob", window.Messages[0].From)
+	assert.Equal(nameOnlyID, window.Messages[0].FromParticipantID)
 }
 
 func TestMessageReadsTreatMissingSenderAttributionAsNotFromMe(t *testing.T) {
@@ -81,7 +176,7 @@ func TestMessageReadsTreatMissingSenderAttributionAsNotFromMe(t *testing.T) {
 
 	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
 	require.NoError(err)
-	conversationID, err := st.EnsureConversation(source.ID, "nullable-attribution-thread", "Nullable attribution")
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "nullable-attribution-thread", "Nullable attribution")
 	require.NoError(err)
 	messageID, err := st.UpsertMessage(&store.Message{
 		ConversationID:  conversationID,
@@ -90,7 +185,7 @@ func TestMessageReadsTreatMissingSenderAttributionAsNotFromMe(t *testing.T) {
 		MessageType:     "email",
 	})
 	require.NoError(err)
-	_, err = st.DB().Exec(st.Rebind("UPDATE messages SET is_from_me = NULL WHERE id = ?"), messageID)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET is_from_me = NULL WHERE id = ?"), messageID)
 	require.NoError(err)
 
 	message, err := st.GetMessage(messageID)
@@ -103,43 +198,20 @@ func TestMessageReadsTreatMissingSenderAttributionAsNotFromMe(t *testing.T) {
 	assert.False(t, window.Messages[0].IsFromMe)
 }
 
-func TestConversationWindowIncludesSourceDeletedArchiveEntries(t *testing.T) {
-	requirements := require.New(t)
-	assertions := assert.New(t)
-	st := testutil.NewTestStore(t)
-	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
-	requirements.NoError(err)
-	conversationID, err := st.EnsureConversation(source.ID, "retained-thread", "Retained thread")
-	requirements.NoError(err)
-	messageID, err := st.UpsertMessage(&store.Message{
-		ConversationID: conversationID, SourceID: source.ID, SourceMessageID: "retained-message",
-		MessageType: "email", SentAt: sql.NullTime{Time: time.Now().UTC(), Valid: true},
-	})
-	requirements.NoError(err)
-	_, err = st.DB().Exec(st.Rebind("UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id = ?"), messageID)
-	requirements.NoError(err)
-
-	window, err := st.GetConversationWindow(conversationID, messageID, 1, 1)
-	requirements.NoError(err)
-	requirements.NotNil(window)
-	requirements.Len(window.Messages, 1)
-	assertions.Equal(messageID, window.Messages[0].ID)
-}
-
 func TestConversationWindowContextScopesToTimeRange(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
 	require.NoError(err)
-	conversationID, err := st.EnsureConversation(source.ID, "ranged-thread", "Ranged thread")
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "ranged-thread", "Ranged thread")
 	require.NoError(err)
 
 	day1 := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	day2 := time.Date(2026, 7, 2, 12, 0, 0, 0, time.UTC)
 	sentTimes := []time.Time{
 		day1, day1.Add(time.Minute), day1.Add(2 * time.Minute),
-		day2, day2.Add(time.Minute), day2.Add(2 * time.Minute),
+		day2, day2, day2.Add(time.Minute),
 	}
 	ids := make([]int64, 0, len(sentTimes))
 	for i, sentAt := range sentTimes {
@@ -154,10 +226,13 @@ func TestConversationWindowContextScopesToTimeRange(t *testing.T) {
 		ids = append(ids, id)
 	}
 
-	start := day2.Truncate(24 * time.Hour)
-	end := start.AddDate(0, 0, 1)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sent_at = NULL, received_at = ? WHERE id = ?`), day2.Add(time.Minute), ids[5])
+	require.NoError(err)
 
-	window, err := st.GetConversationWindowContext(context.Background(), conversationID, ids[4], 25, 25, &start, &end)
+	start := day2
+	end := day2.Add(2 * time.Minute)
+
+	window, err := st.GetConversationWindowContext(t.Context(), conversationID, ids[4], 25, 25, &start, &end)
 	require.NoError(err)
 	require.NotNil(window)
 	require.Len(window.Messages, 3)
@@ -167,7 +242,7 @@ func TestConversationWindowContextScopesToTimeRange(t *testing.T) {
 	})
 	assert.Equal(int64(2), window.AnchorPosition)
 
-	_, err = st.GetConversationWindowContext(context.Background(), conversationID, ids[0], 25, 25, &start, &end)
+	_, err = st.GetConversationWindowContext(t.Context(), conversationID, ids[0], 25, 25, &start, &end)
 	require.ErrorIs(err, store.ErrConversationAnchorOutsideRange)
 }
 
@@ -179,7 +254,7 @@ func seedBudgetConversation(t *testing.T, bodySizes []int) (*store.Store, int64,
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("gmail", "archive@example.com")
 	require.NoError(t, err)
-	conversationID, err := st.EnsureConversation(source.ID, "budget-thread", "Budget thread")
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "budget-thread", "Budget thread")
 	require.NoError(t, err)
 	ids := make([]int64, 0, len(bodySizes))
 	base := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
@@ -326,4 +401,259 @@ func TestConversationMetadataBatchScopesSourceAndPreservesMissingMetadata(t *tes
 	assert.JSONEq(`{"parent_channel_id":"parent-1","discord_channel_type":11}`, metadata["thread-1"].String)
 	assert.False(metadata["channel-1"].Valid)
 	assert.NotContains(metadata, "missing")
+}
+
+func TestConversationTitlesBatchContext(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	first, err := st.GetOrCreateSource("beeper", "first")
+	require.NoError(err)
+	second, err := st.GetOrCreateSource("beeper", "second")
+	require.NoError(err)
+	_, err = st.EnsureConversation(t.Context(), first.ID, "shared", "First title")
+	require.NoError(err)
+	_, err = st.EnsureConversation(t.Context(), second.ID, "shared", "Second title")
+	require.NoError(err)
+	_, err = st.EnsureConversation(t.Context(), first.ID, "empty", "")
+	require.NoError(err)
+	titles, err := st.ConversationTitlesBatchContext(t.Context(), first.ID, []string{"shared", "empty", "missing"})
+	require.NoError(err)
+	assert.Equal(map[string]string{"shared": "First title", "empty": ""}, titles)
+	titles, err = st.ConversationTitlesBatchContext(t.Context(), second.ID, []string{"shared"})
+	require.NoError(err)
+	assert.Equal(map[string]string{"shared": "Second title"}, titles)
+	titles, err = st.ConversationTitlesBatchContext(t.Context(), first.ID, nil)
+	require.NoError(err)
+	assert.Empty(titles)
+}
+
+func TestConversationWindowOrderAndCounts(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("gmail", "window@example.com")
+	requirements.NoError(err)
+	conv, err := st.EnsureConversation(t.Context(), source.ID, "window-order", "Window order")
+	requirements.NoError(err)
+	base := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	ids := make([]int64, 9)
+	for i := range ids {
+		message := &store.Message{ConversationID: conv, SourceID: source.ID, SourceMessageID: strconv.Itoa(i), MessageType: "email"}
+		switch i {
+		case 0, 1, 6, 7:
+			message.SentAt = sql.NullTime{Time: base, Valid: true}
+		case 2:
+			message.ReceivedAt = sql.NullTime{Time: base.Add(time.Minute), Valid: true}
+		case 5:
+			message.InternalDate = sql.NullTime{Time: base.Add(2 * time.Minute), Valid: true}
+		}
+		ids[i], err = st.UpsertMessage(message)
+		requirements.NoError(err)
+	}
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_from_source_at = ? WHERE id = ?`), base, ids[5])
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_at = ? WHERE id = ?`), base, ids[6])
+	requirements.NoError(err)
+	// Importers can persist a zero timestamp as a non-NULL SQL value.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sent_at = ? WHERE id = ?`), time.Time{}, ids[8])
+	requirements.NoError(err)
+	// A second timestamp tie remains visible after the hidden message.
+	order := []int{3, 4, 8, 0, 1, 7, 2, 5}
+	if st.IsPostgreSQL() {
+		order = []int{8, 0, 1, 7, 2, 5, 3, 4}
+	}
+	for pos, anchor := range order {
+		for _, limits := range []struct{ before, after int }{{0, 0}, {1, 1}, {25, 25}, {0, 25}, {25, 0}} {
+			t.Run(fmt.Sprintf("anchor%d/%d/%d", anchor, limits.before, limits.after), func(t *testing.T) {
+				requirements := require.New(t)
+				assertions := assert.New(t)
+				window, err := st.GetConversationWindow(conv, ids[anchor], limits.before, limits.after)
+				requirements.NoError(err)
+				want := []int64{}
+				for _, i := range order[max(0, pos-limits.before):min(len(order), pos+limits.after+1)] {
+					want = append(want, ids[i])
+				}
+				got := []int64{}
+				for _, message := range window.Messages {
+					got = append(got, message.ID)
+				}
+				assertions.Equal(want, got)
+				assertions.Equal(int64(8), window.Total)
+				assertions.Equal(int64(pos+1), window.AnchorPosition)
+			})
+		}
+	}
+	for _, anchor := range []int64{ids[6], ids[7] + 1000} {
+		window, err := st.GetConversationWindow(conv, anchor, 25, 25)
+		requirements.NoError(err)
+		assertions.Empty(window.Messages)
+		assertions.Zero(window.Total)
+	}
+}
+
+func TestConversationMetadataAndStatsWritesSkipUnchangedRows(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "noop-account")
+	require.NoError(err)
+	otherSource, err := st.GetOrCreateSourceContext(ctx, "beeper", "other-account")
+	require.NoError(err)
+	convID, err := st.EnsureConversationWithTypeContext(ctx, source.ID, "chat-1", "group_chat", "Team")
+	require.NoError(err)
+	otherConvID, err := st.EnsureConversationWithTypeContext(ctx, otherSource.ID, "chat-2", "group_chat", "Other")
+	require.NoError(err)
+	msgID, err := st.UpsertMessageContext(ctx, &store.Message{
+		SourceID:        source.ID,
+		ConversationID:  convID,
+		SourceMessageID: "m1",
+		MessageType:     "beeper",
+		Snippet:         sql.NullString{String: "hello", Valid: true},
+		SentAt:          sql.NullTime{Time: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC), Valid: true},
+	})
+	require.NoError(err)
+
+	// Track physical row rewrites on both backends: PostgreSQL ctid changes on
+	// every physical UPDATE (even HOT), and SQLite AFTER UPDATE triggers fire
+	// on every modified row.
+	var sqliteConvUpdates, sqliteMsgUpdates int
+	if !st.IsPostgreSQL() {
+		_, err := st.DB().ExecContext(ctx, `
+			CREATE TABLE test_update_counts (tbl TEXT PRIMARY KEY, n INTEGER NOT NULL);
+			INSERT INTO test_update_counts VALUES ('conversations', 0), ('messages', 0);
+			CREATE TRIGGER trg_test_conv_upd AFTER UPDATE ON conversations
+			BEGIN UPDATE test_update_counts SET n = n + 1 WHERE tbl = 'conversations'; END;
+			CREATE TRIGGER trg_test_msg_upd AFTER UPDATE ON messages
+			BEGIN UPDATE test_update_counts SET n = n + 1 WHERE tbl = 'messages'; END;
+		`)
+		require.NoError(err)
+	}
+	convVersion := func() string {
+		if st.IsPostgreSQL() {
+			var ctid string
+			require.NoError(st.DB().QueryRowContext(ctx, `SELECT ctid::text FROM conversations WHERE id = $1`, convID).Scan(&ctid))
+			return ctid
+		}
+		require.NoError(st.DB().QueryRowContext(ctx, `SELECT n FROM test_update_counts WHERE tbl = 'conversations'`).Scan(&sqliteConvUpdates))
+		return strconv.Itoa(sqliteConvUpdates)
+	}
+	msgVersion := func() string {
+		if st.IsPostgreSQL() {
+			var ctid string
+			require.NoError(st.DB().QueryRowContext(ctx, `SELECT ctid::text FROM messages WHERE id = $1`, msgID).Scan(&ctid))
+			return ctid
+		}
+		require.NoError(st.DB().QueryRowContext(ctx, `SELECT n FROM test_update_counts WHERE tbl = 'messages'`).Scan(&sqliteMsgUpdates))
+		return strconv.Itoa(sqliteMsgUpdates)
+	}
+
+	// SetConversationMetadata skips no-op writes (including JSONB formatting variants on PG).
+	require.NoError(st.SetConversationMetadataContext(ctx, convID, sql.NullString{String: `{"a":1,"b":2}`, Valid: true}))
+	v := convVersion()
+	require.NoError(st.SetConversationMetadataContext(ctx, convID, sql.NullString{String: `{"a":1,"b":2}`, Valid: true}))
+	assert.Equal(v, convVersion(), "identical metadata must not rewrite the conversation row")
+	if st.IsPostgreSQL() {
+		require.NoError(st.SetConversationMetadataContext(ctx, convID, sql.NullString{String: `{ "b": 2, "a": 1 }`, Valid: true}))
+		assert.Equal(v, convVersion(), "semantically identical JSONB must not rewrite the conversation row")
+	}
+
+	// SetConversationMemberCount skips unchanged counts.
+	require.NoError(st.SetConversationMemberCountContext(ctx, convID, 5))
+	v = convVersion()
+	require.NoError(st.SetConversationMemberCountContext(ctx, convID, 5))
+	assert.Equal(v, convVersion(), "unchanged member_count must not rewrite the conversation row")
+
+	// SetConversationMessagingRouteEvidence skips unchanged route evidence.
+	evidence := store.MessagingRouteEvidence{
+		ChatID:             "chat-1",
+		MembershipComplete: true,
+		ParticipantIDs:     []int64{10, 20},
+		SelfParticipantIDs: []int64{10},
+	}
+	require.NoError(st.SetConversationMessagingRouteEvidence(ctx, convID, evidence))
+	v = convVersion()
+	require.NoError(st.SetConversationMessagingRouteEvidence(ctx, convID, evidence))
+	assert.Equal(v, convVersion(), "unchanged messaging_route must not rewrite the conversation row")
+
+	// InvalidateConversationMessagingRouteEvidence skips repeated invalidations.
+	require.NoError(st.InvalidateConversationMessagingRouteEvidence(ctx, convID))
+	v = convVersion()
+	require.NoError(st.InvalidateConversationMessagingRouteEvidence(ctx, convID))
+	assert.Equal(v, convVersion(), "already-invalidated messaging_route must not rewrite the conversation row")
+
+	// MarkConversationMemberCountUnknown skips repeated calls once already unknown.
+	require.NoError(st.MarkConversationMemberCountUnknownContext(ctx, convID))
+	v = convVersion()
+	require.NoError(st.MarkConversationMemberCountUnknownContext(ctx, convID))
+	assert.Equal(v, convVersion(), "repeated MarkConversationMemberCountUnknown must not rewrite the conversation row")
+
+	// SetConversationRosterRepairPending skips repeated calls.
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, true))
+	v = convVersion()
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, true))
+	assert.Equal(v, convVersion(), "repeated roster_repair_pending=true must not rewrite the conversation row")
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, false))
+	v = convVersion()
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, false))
+	assert.Equal(v, convVersion(), "repeated roster_repair_pending=false must not rewrite the conversation row")
+
+	// RecomputeConversationStats skips unchanged rows.
+	require.NoError(st.RecomputeConversationStatsContext(ctx, source.ID))
+	v = convVersion()
+	require.NoError(st.RecomputeConversationStatsContext(ctx, source.ID))
+	assert.Equal(v, convVersion(), "unchanged conversation stats must not rewrite the conversation row")
+	require.NoError(st.RecomputeConversationStatsForConversationContext(ctx, convID))
+	assert.Equal(v, convVersion(), "unchanged single-conversation stats must not rewrite the conversation row")
+
+	// RecomputeMessageAttachmentStats skips unchanged messages.
+	require.NoError(st.RecomputeMessageAttachmentStatsContext(ctx, msgID))
+	mv := msgVersion()
+	require.NoError(st.RecomputeMessageAttachmentStatsContext(ctx, msgID))
+	assert.Equal(mv, msgVersion(), "unchanged attachment stats must not rewrite the message row")
+
+	// ListConversationMetadataContext returns only the requested source's rows in ID order.
+	require.NoError(st.SetConversationMetadataContext(ctx, otherConvID, sql.NullString{String: `{"other":true}`, Valid: true}))
+	rows, err := st.ListConversationMetadataContext(ctx, source.ID)
+	require.NoError(err)
+	require.Len(rows, 1)
+	assert.Equal(convID, rows[0].ID)
+	assert.True(rows[0].Metadata.Valid)
+	assert.Contains(rows[0].Metadata.String, `"member_count_unknown"`)
+}
+
+// Metadata edits outside a sync (feed follows, manual edits) read the old
+// metadata before writing it. Overlapping edits must wait their turn instead
+// of failing the SQLite snapshot upgrade with "database is locked".
+func TestSetConversationMetadataOverlappingWritesSucceed(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("slack", "team:self")
+	require.NoError(t, err)
+	const workers = 4
+	rooms := make([]int64, workers)
+	for i := range rooms {
+		rooms[i], err = st.EnsureConversation(t.Context(), source.ID, "room"+strconv.Itoa(i), "Room")
+		require.NoError(t, err)
+	}
+	errs := make([][]error, workers)
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Go(func() {
+			for i := range 100 {
+				metadata := sql.NullString{String: fmt.Sprintf(`{"n":%d}`, i), Valid: true}
+				if err := st.SetConversationMetadataContext(t.Context(), rooms[w], metadata); err != nil {
+					errs[w] = append(errs[w], err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for w := range workers {
+		assert.Empty(t, errs[w], "worker %d", w)
+		got, err := st.GetConversationMetadataContext(t.Context(), rooms[w])
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"n":99}`, got.String)
+	}
 }

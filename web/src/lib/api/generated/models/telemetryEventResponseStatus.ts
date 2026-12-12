@@ -3,7 +3,7 @@
  */
 
 /**
- * queued when accepted, including suppressed daily screen duplicates or invalid screen names; disabled when telemetry is off
+ * queued when accepted; disabled otherwise
  */
 export type TelemetryEventResponseStatus =
   (typeof TelemetryEventResponseStatus)[keyof typeof TelemetryEventResponseStatus];

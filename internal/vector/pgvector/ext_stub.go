@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -22,12 +23,15 @@ var ErrNotBuilt = errors.New(
 // builds can compile call sites that reference it. None of the fields
 // are read because Open() always fails.
 type Options struct {
-	DB            *sql.DB
-	Dimension     int
-	SkipMigrate   bool
-	ReadOnly      bool
-	SkipExtension bool
-	BuildScope    vector.BuildScope
+	// PolicyStore is the authoritative archive; nil is only for archive-free fixtures.
+	PolicyStore     *store.Store
+	DB              *sql.DB
+	Dimension       int
+	SkipMigrate     bool
+	ReadOnly        bool
+	SkipExtension   bool
+	ExtensionSchema string
+	BuildScope      vector.BuildScope
 }
 
 // Backend is a placeholder type so non-pgvector builds can compile
@@ -43,6 +47,9 @@ func Available() bool { return false }
 
 // Close is a no-op for the stub.
 func (b *Backend) Close() error { return nil }
+
+// WithBuildScope returns the unavailable backend placeholder.
+func (b *Backend) WithBuildScope(vector.BuildScope) vector.Backend { return b }
 
 // DB returns nil for the stub.
 func (b *Backend) DB() *sql.DB { return nil }
@@ -116,3 +123,11 @@ func (b *Backend) ScoreMessageChunks(_ context.Context, _ vector.GenerationID, _
 // interface. Keeping the assertion here means changes to the interface
 // break stub and real builds in lockstep.
 var _ vector.Backend = (*Backend)(nil)
+
+func (b *Backend) EmbeddingCheckpoints() vector.EmbeddingCheckpoints {
+	return vector.EmbeddingCheckpoints{}
+}
+
+func (b *Backend) PruneIneligibleEmbeddings(context.Context) (int64, error) { return 0, ErrNotBuilt }
+
+func (b *Backend) PruneIneligiblePersons(context.Context) (int64, error) { return 0, ErrNotBuilt }

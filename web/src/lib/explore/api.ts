@@ -1,5 +1,8 @@
+import { requireCompletedCLIRun } from '../api/cli-run';
 import { runCLI as generatedRunCLI } from '../api/generated/api/api';
 import {
+  getDomainTimeline,
+  getParticipantTimeline,
   countExploreMatches as generatedCountExploreMatches,
   explore as generatedExplore,
   exploreGroups as generatedExploreGroups,
@@ -13,7 +16,7 @@ import type {
   ExploreFilter,
   ExploreFilesLoadResult,
   ExploreFilesResponse,
-  ExploreGroupDimension,
+  ExploreRequestGroupDimension,
   ExploreGroupLoadResult,
   ExploreGroupsPredicate,
   ExploreGroupsResponse,
@@ -49,6 +52,7 @@ function isCacheUnavailable(value: unknown): value is ExploreCacheUnavailable {
 function normalize(data: ExploreResponse): ExploreResult {
   return {
     rows: data.rows,
+    warnings: data.warnings,
     totalCount: data.total_count,
     cacheRevision: data.cache_revision,
     searchProvenance: data.search_provenance,
@@ -67,8 +71,11 @@ function normalizeGroups(data: ExploreGroupsResponse | FileGroupsResponse): Extr
   // File-group responses never declare a deletion scope; on the union that
   // access widens to unknown, so keep only the declared string form.
   const scope = data.search_deletion_scope;
+  const warnings = 'warnings' in data ? data.warnings : undefined;
   return {
     rows: data.rows,
+    overview: (data as ExploreGroupsResponse).overview,
+    warnings: Array.isArray(warnings) ? warnings : undefined,
     totalCount: data.total_count,
     cacheRevision: data.cache_revision,
     searchProvenance: data.search_provenance,
@@ -98,18 +105,40 @@ function messageFor(error: unknown, status: number): string {
     ? String(error.message)
     : `Exploration request failed (${status})`;
 }
+function retryDelay(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort);
+      resolve();
+    }, 1000);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
+export class ExploreAPIError extends Error {
+  readonly code: string | undefined;
+  constructor(readonly status: number, error: unknown) {
+    super(messageFor(error, status));
+    this.code = typeof error === 'object' && error !== null && 'error' in error && typeof error.error === 'string'
+      ? error.error : undefined;
+  }
+}
 export interface ExploreAPI {
   explore(predicate: ExplorePredicate, signal?: AbortSignal): Promise<ExploreLoadResult>;
   groups(
     predicate: ExploreGroupsPredicate,
-    dimension: ExploreGroupDimension,
+    dimension: ExploreRequestGroupDimension,
     signal?: AbortSignal,
   ): Promise<ExploreGroupLoadResult>;
   fileGroups(
     predicate: ExplorePredicate,
     filenameQuery: string,
     mimeFamilies: FileMIMEFamily[],
-    dimension: ExploreGroupDimension,
+    dimension: ExploreRequestGroupDimension,
     signal?: AbortSignal,
   ): Promise<ExploreGroupLoadResult>;
   files(predicate: ExplorePredicate, signal?: AbortSignal): Promise<ExploreFilesLoadResult>;
@@ -117,45 +146,27 @@ export interface ExploreAPI {
   matchCounts(predicate: ExplorePredicate, rowKeys: string[], signal?: AbortSignal): Promise<VisibleLexicalCounts>;
   runCoverageAction(action: SearchCoverageAction, status: SearchCoverageStatus, signal?: AbortSignal): Promise<void>;
 }
-function requireCompletedCLIRun(stream: string): void {
-  let completed = false;
-  for (const line of stream.split('\n')) {
-    if (!line.trim()) continue;
-    let event: {
-      type?: unknown;
-      error?: unknown;
-    };
-    try {
-      event = JSON.parse(line) as {
-        type?: unknown;
-        error?: unknown;
-      };
-    } catch {
-      throw new Error('Semantic index action returned an invalid event stream');
-    }
-    if (
-      event.type === 'error' ||
-      event.type === 'failed' ||
-      (event.type === 'complete' && typeof event.error === 'string' && event.error)
-    ) {
-      throw new Error(typeof event.error === 'string' && event.error ? event.error : 'Semantic index action failed');
-    }
-    if (event.type === 'complete') completed = true;
-  }
-  if (!completed) throw new Error('Semantic index action did not complete');
-}
-export function createExploreAPI(client: APIClient): ExploreAPI {
+export type TimelineScope = { kind: 'person'; id: number } | { kind: 'domain'; domain: string };
+export function createExploreAPI(client: APIClient, scope?: TimelineScope): ExploreAPI {
   return {
     async explore(predicate, signal) {
-      const { data, error, response } = await generatedExplore(predicate, {
-        ...client,
-        signal,
-      });
-      if (data) return { status: 'ready', result: normalize(data) };
-      if (response.status === 503 && isCacheUnavailable(error)) {
-        return { status: 'unavailable', unavailable: error };
+      const options = { ...client, signal };
+      for (let attempt = 1; ; attempt++) {
+        const { data, error, response } = await (scope?.kind === 'person'
+          ? getParticipantTimeline({ id: scope.id }, predicate, options)
+          : scope?.kind === 'domain'
+            ? getDomainTimeline({ domain: scope.domain }, predicate, options)
+            : generatedExplore(predicate, options));
+        if (data) return { status: 'ready', result: normalize(data) };
+        if (response.status === 503 && isCacheUnavailable(error)) {
+          return { status: 'unavailable', unavailable: error };
+        }
+        if (attempt < 10 && response.status === 503 && response.headers.get('X-Msgvault-Archive-Upgrade') === 'pending' && typeof error === 'object' && error !== null && 'error' in error && error.error === 'query_timeout') {
+          await retryDelay(signal);
+          continue;
+        }
+        throw new ExploreAPIError(response.status, error);
       }
-      throw new Error(messageFor(error, response.status));
     },
     async groups(predicate, dimension, signal) {
       const body = {
@@ -163,7 +174,10 @@ export function createExploreAPI(client: APIClient): ExploreAPI {
         ...(predicate.filters ? { filters: predicate.filters } : {}),
         ...(predicate.query ? { query: predicate.query, search_mode: predicate.search_mode } : {}),
         ...(predicate.group_key ? { group_key: predicate.group_key } : {}),
+        ...('sent_only' in predicate ? { sent_only: Boolean(predicate.sent_only) } : {}),
+        timezone: predicate.timezone ?? (dimension === 'day' ? undefined : Intl.DateTimeFormat().resolvedOptions().timeZone),
         grouping: [dimension],
+        ...(['year', 'month'].includes(dimension) ? { sort: [{ field: 'key' as const, direction: 'desc' as const }] } : {}),
         limit: predicate.limit,
         presentation: 'table' as const,
       };
@@ -175,7 +189,7 @@ export function createExploreAPI(client: APIClient): ExploreAPI {
       if (response.status === 503 && isCacheUnavailable(error)) {
         return { status: 'unavailable', unavailable: error };
       }
-      throw new Error(messageFor(error, response.status));
+      throw new ExploreAPIError(response.status, error);
     },
     async fileGroups(predicate, filenameQuery, mimeFamilies, dimension, signal) {
       const { cursor, ...context } = predicate;
@@ -185,6 +199,7 @@ export function createExploreAPI(client: APIClient): ExploreAPI {
           ...(filenameQuery ? { filename_query: filenameQuery } : {}),
           ...(mimeFamilies.length ? { mime_families: mimeFamilies } : {}),
           grouping: [dimension],
+          ...(['year', 'month'].includes(dimension) ? { sort: [{ field: 'key' as const, direction: 'desc' as const }] } : {}),
           limit: predicate.limit,
           ...(cursor ? { cursor } : {}),
         },
@@ -197,7 +212,7 @@ export function createExploreAPI(client: APIClient): ExploreAPI {
       if (response.status === 503 && isCacheUnavailable(error)) {
         return { status: 'unavailable', unavailable: error };
       }
-      throw new Error(messageFor(error, response.status));
+      throw new ExploreAPIError(response.status, error);
     },
     async files(predicate, signal) {
       const { cursor, ...context } = predicate;
@@ -212,7 +227,7 @@ export function createExploreAPI(client: APIClient): ExploreAPI {
       if (response.status === 503 && isCacheUnavailable(error)) {
         return { status: 'unavailable', unavailable: error };
       }
-      throw new Error(messageFor(error, response.status));
+      throw new ExploreAPIError(response.status, error);
     },
     async coverage(filters, signal) {
       const { data, error, response } = await generatedGetSearchCoverage(

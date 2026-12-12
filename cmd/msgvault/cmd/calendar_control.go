@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/calcontrol"
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/gcal"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 func init() { rootCmd.AddCommand(newCalendarControlCmd(nil)) }
@@ -25,7 +26,7 @@ type calendarRunner func(context.Context, calcontrol.Request) (*calcontrol.Resul
 func newCalendarControlCmd(run calendarRunner) *cobra.Command {
 	var account, sendUpdates string
 	var dryRun, readOnly, jsonOutput bool
-	root := &cobra.Command{Use: "calendar", Short: "Control live calendar events and query availability", Long: "Create, update, delete, move, or respond to live Google Calendar events through the daemon.\nRequires an explicit --account; calendar IDs and configured aliases select the target calendar.\nWrites require add-calendar --write plus write_calendars in the source configuration.\nGuest changes also require invite_calendars. Notifications default to none.\nCalendar IDs: primary, a calendar ID, or an alias from config.toml.", Example: `  msgvault calendar freebusy primary --account you@example.com --from 2026-10-10T09:00 --to 2026-10-10T18:00 --tz Europe/London --json`}
+	root := &cobra.Command{Use: "calendar", Short: "Read archived events and control live calendars", Long: "List archived events with calendar events --from --to.\nCreate, update, delete, move, or respond to live Google Calendar events through the daemon.\nLive commands require an explicit --account; calendar IDs and configured aliases select the target calendar.\nWrites require add-calendar --write plus write_calendars in the source configuration.\nGuest changes also require invite_calendars. Notifications default to none.\nCalendar IDs: primary, a calendar ID, or an alias from config.toml.", Example: `  msgvault calendar freebusy primary --account you@example.com --from 2026-10-10T09:00 --to 2026-10-10T18:00 --tz Europe/London --json`}
 	root.PersistentFlags().StringVar(&account, "account", "", "configured calendar source name or OAuth account (required)")
 	root.PersistentFlags().StringVar(&sendUpdates, "send-updates", "none", "guest notifications: none, all, or externalOnly")
 	root.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "verify access and print the proposed changes without writing")
@@ -230,6 +231,7 @@ func newCalendarControlCmd(run calendarRunner) *cobra.Command {
 		}
 		root.AddCommand(command)
 	}
+	root.AddCommand(newCalendarEventsCommand(openCalendarEvents))
 	return root
 }
 func parseCalendarBound(value, tz string, allDay bool) (gcal.EventDateTime, error) {
@@ -316,11 +318,11 @@ func (a *storeAPIAdapter) ControlCalendar(ctx context.Context, request calcontro
 	if err := calcontrol.AuthorizeSourceRequest(*source, request, grant); err != nil {
 		return nil, setupError(err)
 	}
-	existing, err := a.store.GetSourcesByTypeAndAccount(sourceTypeCalendar, source.Email)
+	existing, err := a.store.GetSourcesByTypeAndAccountContext(ctx, sourceTypeCalendar, source.Email)
 	if err != nil {
 		return nil, setupError(fmt.Errorf("%w: load calendar OAuth binding: %w", calcontrol.ErrInternal, err))
 	}
-	appDecision, err := calendarSyncOAuthAppDecision(a.store, source.Email, existing, source.OAuthApp, source.OAuthApp != "")
+	appDecision, err := calendarSyncOAuthAppDecision(ctx, a.store, source.Email, existing, source.OAuthApp, source.OAuthApp != "")
 	if err != nil {
 		return nil, setupError(fmt.Errorf("%w: resolve calendar OAuth binding: %w", calcontrol.ErrInternal, err))
 	}
@@ -352,7 +354,18 @@ func (a *storeAPIAdapter) ControlCalendar(ctx context.Context, request calcontro
 	if a.logger != nil {
 		syncer.WithLogger(a.logger)
 	}
-	service := calcontrol.Service{Source: *source, Client: client, Persist: syncer.PersistEvent, AcquireWrite: acquireWrite}
+	service := calcontrol.Service{
+		Source: *source, Client: client, Persist: syncer.PersistEvent, AcquireWrite: acquireWrite,
+		ValidateWritableSources: func(ctx context.Context, calendarIDs []string) error {
+			if err := syncer.ValidateWritableCalendars(ctx, calendarIDs); err != nil {
+				if errors.Is(err, store.ErrSourceRetired) {
+					return fmt.Errorf("%w: calendar archive source is retired", calcontrol.ErrDenied)
+				}
+				return fmt.Errorf("%w: validate calendar archive source lifecycle", calcontrol.ErrInternal)
+			}
+			return nil
+		},
+	}
 	result, err := service.Execute(ctx, request, grant)
 	if grant != nil && errors.Is(err, calcontrol.ErrDenied) {
 		return nil, calcontrol.ErrDenied

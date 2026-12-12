@@ -160,10 +160,6 @@ type ActivityEvent struct {
 	Persons                          []ActivityEventPerson
 }
 
-func (event ActivityEvent) Ref() string {
-	return string(event.RefKind) + ":" + strconv.FormatInt(event.MessageID, 10)
-}
-
 func (event ActivityEvent) Validate() error {
 	switch {
 	case event.MessageID <= 0:
@@ -215,6 +211,13 @@ func validActivityDate(value string) bool {
 	return err == nil && parsed.Format(time.DateOnly) == value
 }
 
+// activityProjectionPendingSQL includes roster changes awaiting message expansion.
+const activityProjectionPendingSQL = `EXISTS (
+    SELECT 1 FROM activity_projection_queue WHERE revision > processed_revision
+) OR EXISTS (SELECT 1 FROM activity_projection_conversation_queue)`
+
+const activityProjectionPendingQuery = `SELECT CASE WHEN ` + activityProjectionPendingSQL + ` THEN 1 ELSE 0 END`
+
 type ActivityProjectionQueueItem struct {
 	MessageID int64
 	Revision  int64
@@ -256,7 +259,11 @@ func (s *Store) ListActivityProjectionQueueContext(
 }
 
 func (s *Store) ActivityWatermarkContext(ctx context.Context) (int64, error) {
-	value, err := s.archiveMetadataValueContext(ctx, activityWatermarkKey)
+	return activityWatermark(ctx, s.db)
+}
+
+func activityWatermark(ctx context.Context, queryer contextRowQuerier) (int64, error) {
+	value, err := archiveMetadataValue(ctx, queryer, activityWatermarkKey)
 	if err != nil {
 		return 0, err
 	}
@@ -394,10 +401,7 @@ func (s *Store) CompleteActivityDirectLimitTransitionContext(
 			}
 		}
 		var pending int64
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM activity_projection_queue
-			WHERE revision > processed_revision
-		`).Scan(&pending); err != nil {
+		if err := tx.QueryRowContext(ctx, activityProjectionPendingQuery).Scan(&pending); err != nil {
 			return fmt.Errorf("check pending activity queue: %w", err)
 		}
 		if pending != 0 {
@@ -560,10 +564,7 @@ func (s *Store) CompleteActivityTimezoneTransitionContext(
 			}
 		}
 		var pending int64
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*) FROM activity_projection_queue
-			WHERE revision > processed_revision
-		`).Scan(&pending); err != nil {
+		if err := tx.QueryRowContext(ctx, activityProjectionPendingQuery).Scan(&pending); err != nil {
 			return fmt.Errorf("check pending activity queue: %w", err)
 		}
 		if pending != 0 {
@@ -660,9 +661,9 @@ func setArchiveMetadataValueTx(
 	return nil
 }
 
-func (s *Store) archiveMetadataValueContext(ctx context.Context, key string) (string, error) {
+func archiveMetadataValue(ctx context.Context, queryer contextRowQuerier, key string) (string, error) {
 	var value string
-	err := s.db.QueryRowContext(ctx,
+	err := queryer.QueryRowContext(ctx,
 		`SELECT value FROM archive_metadata WHERE key = ?`, key).Scan(&value)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -701,6 +702,7 @@ func (err *ErrActivityProjectionStale) Error() string {
 // the authoritative write transaction.
 type ActivityProjectionToken struct {
 	MessageID               int64
+	Unsent                  bool
 	SourceID                int64
 	LastModified            time.Time
 	Queue                   ActivityQueueObservation
@@ -788,11 +790,11 @@ func (s *Store) CompareAndSetActivityReconciledRevisionsContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		identity, err := s.currentIdentityRevisionTx(tx)
+		identity, err := s.currentIdentityRevisionTxContext(ctx, tx)
 		if err != nil {
 			return err
 		}
-		account, err := readAccountIdentityRevision(tx)
+		account, err := readAccountIdentityRevision(boundQuerier{ctx: ctx, q: tx})
 		if err != nil {
 			return err
 		}
@@ -834,6 +836,11 @@ type ContactState struct {
 	CadenceStatus       string          `json:"cadence_status"`
 	Stale               bool            `json:"stale"`
 	ComputedAt          time.Time       `json:"computed_at"`
+
+	FirstSeenAt      *time.Time              `json:"first_seen_at,omitempty"`
+	FirstSeenRef     string                  `json:"first_seen_ref,omitempty"`
+	FirstContactKind FirstContactKind        `json:"first_contact_kind,omitempty"`
+	Introducer       *FirstContactIntroducer `json:"introducer,omitzero" nullable:"false"`
 }
 
 func (s *Store) ContactRevisionsContext(
@@ -938,11 +945,11 @@ func (s *Store) StaleContactStatePersonsContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		identityRevision, err := s.currentIdentityRevisionTx(tx)
+		identityRevision, err := s.currentIdentityRevisionTxContext(ctx, tx)
 		if err != nil {
 			return err
 		}
-		accountRevision, err := readAccountIdentityRevision(tx)
+		accountRevision, err := readAccountIdentityRevision(boundQuerier{ctx: ctx, q: tx})
 		if err != nil {
 			return err
 		}
@@ -957,7 +964,7 @@ func (s *Store) StaleContactStatePersonsContext(
 				UNION
 				SELECT aep.person_id
 				FROM activity_event_persons aep
-				WHERE aep.evidence = 'direct'
+				WHERE aep.evidence = 'direct' AND `+FullActivityEventWhere("aep")+`
 				  AND NOT EXISTS (
 					SELECT 1
 					FROM person_contact_state pcs
@@ -1228,11 +1235,11 @@ func (s *Store) projectActivityBatchOnce(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		currentIdentity, err := s.currentIdentityRevisionTx(tx)
+		currentIdentity, err := s.currentIdentityRevisionTxContext(ctx, tx)
 		if err != nil {
 			return err
 		}
-		currentAccount, err := readAccountIdentityRevision(tx)
+		currentAccount, err := readAccountIdentityRevision(boundQuerier{ctx: ctx, q: tx})
 		if err != nil {
 			return err
 		}
@@ -1427,7 +1434,14 @@ func (s *Store) validateActivityMessageTx(
 	if err != nil {
 		return fmt.Errorf("lock activity message %d: %w", token.MessageID, err)
 	}
+	var unsent bool
+	if err := tx.QueryRowContext(ctx, `SELECT `+s.activityUnsentSQL()+`
+		FROM messages m LEFT JOIN sources src ON src.id = m.source_id
+		WHERE m.id = ?`, token.MessageID).Scan(&unsent); err != nil {
+		return fmt.Errorf("read activity unsent status for message %d: %w", token.MessageID, err)
+	}
 	if !lastModified.Valid ||
+		unsent != token.Unsent ||
 		sourceID != token.SourceID ||
 		messageType != token.MessageType ||
 		!lastModified.Time.Equal(token.LastModified) ||
@@ -1773,6 +1787,13 @@ func sortedInt64Set(values map[int64]struct{}) []int64 {
 // so no two of them interleave chunk acquisition.
 const activityContactLockChunk = 500
 
+func (s *Store) activityContactLockChunkSize() int {
+	if s.activityContactLockChunkOverride > 0 {
+		return s.activityContactLockChunkOverride
+	}
+	return activityContactLockChunk
+}
+
 func (s *Store) lockActivityContactPersonsTx(
 	ctx context.Context,
 	tx *loggedTx,
@@ -1783,9 +1804,10 @@ func (s *Store) lockActivityContactPersonsTx(
 	}
 	sorted := slices.Clone(personIDs)
 	slices.Sort(sorted)
+	chunkSize := s.activityContactLockChunkSize()
 
-	for start := 0; start < len(sorted); start += activityContactLockChunk {
-		chunk := sorted[start:min(start+activityContactLockChunk, len(sorted))]
+	for start := 0; start < len(sorted); start += chunkSize {
+		chunk := sorted[start:min(start+chunkSize, len(sorted))]
 		if err := s.lockRowsTx(ctx, tx, `
 			SELECT message_id, person_id
 			FROM activity_event_persons
@@ -1796,8 +1818,8 @@ func (s *Store) lockActivityContactPersonsTx(
 			return err
 		}
 	}
-	for start := 0; start < len(sorted); start += activityContactLockChunk {
-		chunk := sorted[start:min(start+activityContactLockChunk, len(sorted))]
+	for start := 0; start < len(sorted); start += chunkSize {
+		chunk := sorted[start:min(start+chunkSize, len(sorted))]
 		if err := s.lockRowsTx(ctx, tx, `
 			SELECT person_id
 			FROM person_contact_state
@@ -2096,11 +2118,11 @@ func (s *Store) RecomputeContactStateContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		identity, err := s.currentIdentityRevisionTx(tx)
+		identity, err := s.currentIdentityRevisionTxContext(ctx, tx)
 		if err != nil {
 			return err
 		}
-		account, err := readAccountIdentityRevision(tx)
+		account, err := readAccountIdentityRevision(boundQuerier{ctx: ctx, q: tx})
 		if err != nil {
 			return err
 		}
@@ -2112,11 +2134,7 @@ func (s *Store) RecomputeContactStateContext(
 			return err
 		}
 		var pending int64
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*)
-			FROM activity_projection_queue
-			WHERE revision > processed_revision
-		`).Scan(&pending); err != nil {
+		if err := tx.QueryRowContext(ctx, activityProjectionPendingQuery).Scan(&pending); err != nil {
 			return fmt.Errorf("count pending activity projections: %w", err)
 		}
 		if pending > 0 {
@@ -2158,7 +2176,7 @@ func (s *Store) lockActivityProjectionQueueFreshnessTx(
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		`LOCK TABLE activity_projection_queue IN SHARE MODE`); err != nil {
+		`LOCK TABLE activity_projection_queue, activity_projection_conversation_queue IN SHARE MODE`); err != nil {
 		return fmt.Errorf("lock activity projection queue freshness: %w", err)
 	}
 	return nil
@@ -2183,14 +2201,10 @@ func (s *Store) recomputeContactStateTx(
 	rows, err := tx.QueryContext(ctx, `
 		SELECT ae.occurred_at, ae.message_id, ae.channel, ae.direction,
 		       ae.owner_source_id, ae.owner_address
-		FROM activity_events ae
-		WHERE EXISTS (
-			SELECT 1
-			FROM activity_event_persons aep
-			WHERE aep.message_id = ae.message_id
-			  AND aep.person_id = ?
-			  AND aep.evidence = 'direct'
-		)
+		FROM activity_event_persons aep
+		JOIN activity_events ae ON ae.message_id = aep.message_id
+		JOIN messages m ON m.id = ae.message_id
+		WHERE aep.person_id = ? AND aep.evidence = 'direct' AND `+FullMessageWhere("m")+`
 		ORDER BY ae.occurred_at, ae.message_id
 	`, personID)
 	if err != nil {
@@ -2282,9 +2296,10 @@ func (s *Store) reconcilePersonActivityStateTx(
 }
 
 // reclassifyPersonActivityTx starts from the affected people and indexed
-// participant/message edges. It never constructs an archive-wide counterpart
-// relation. Events whose classification did not change keep their old epoch;
-// the bounded projector backstop advances that stamp after the identity write.
+// participant/message edges and non-member event links. Membership-only events
+// stay outside the identity transaction, even when their old evidence is direct.
+// The bounded projector backstop repairs them from their stale identity epoch,
+// including audience-limit and owner changes affecting other room members.
 func (s *Store) reclassifyPersonActivityTx(
 	ctx context.Context, tx *loggedTx, personIDs []int64, revisions ContactRevisions,
 ) ([]int64, error) {
@@ -2293,8 +2308,8 @@ func (s *Store) reclassifyPersonActivityTx(
 	}
 	placeholders := personMergeSnapshotPlaceholders(len(personIDs))
 	personArgs := personMergeSnapshotIDArgs(personIDs)
-	args := make([]any, 0, len(personIDs)*4)
-	for range 4 {
+	args := make([]any, 0, len(personIDs)*3)
+	for range 3 {
 		args = append(args, personArgs...)
 	}
 	messageIDs, err := personMergeRowIDsTx(ctx, tx, `WITH affected_messages AS (
@@ -2308,15 +2323,10 @@ func (s *Store) reclassifyPersonActivityTx(
 		JOIN message_recipients recipient ON recipient.participant_id = binding.participant_id
 		WHERE binding.person_id IN (`+placeholders+`)
 		UNION
-		SELECT message.id
-		FROM person_participants binding
-		JOIN conversation_participants member ON member.participant_id = binding.participant_id
-		JOIN messages message ON message.conversation_id = member.conversation_id
-		WHERE binding.person_id IN (`+placeholders+`)
-		UNION
 		SELECT link.message_id
 		FROM activity_event_persons link
 		WHERE link.person_id IN (`+placeholders+`)
+		  AND link.role <> 'member'
 	)
 	SELECT event.message_id
 	FROM affected_messages affected
@@ -2527,7 +2537,10 @@ func (s *Store) ContactStateContext(
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
 		state, err = s.contactStateTxContext(ctx, tx, personID, now)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.populateFirstContactTx(ctx, tx, &state)
 	})
 	if err != nil {
 		return ContactState{}, err

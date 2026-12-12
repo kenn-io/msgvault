@@ -1,6 +1,7 @@
 package beeper
 
 import (
+	"context"
 	"database/sql"
 	"net/http/httptest"
 	"os"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/attachmentstore"
+	"go.kenn.io/msgvault/internal/docbankmedia"
 	"go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
@@ -22,12 +25,13 @@ import (
 )
 
 func TestStoredMediaNonAudioProbe(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"missing", "no-blob-store", "unread-tail"} {
 		t.Run(mode, func(t *testing.T) {
 			require, assert := require.New(t), assert.New(t)
 			world := importVoiceChat(t)
 			data := []byte("%PDF-1.7\n" + strings.Repeat("x", 1024))
-			hash := addStoredMediaSource(t, world, "gmail", "test@example.com", "document", data,
+			hash := addStoredMediaSource(t.Context(), t, world, "gmail", "test@example.com", "document", data,
 				"report.pdf", "application/pdf", "", store.AttachmentRoleStandalone, "", nil, "part", "part")
 			path := filepath.Join(world.dir, hash[:2], hash)
 			switch mode {
@@ -56,10 +60,11 @@ func TestStoredMediaNonAudioProbe(t *testing.T) {
 }
 
 func TestStoredMediaUnhintedAudioHeaderRecovery(t *testing.T) {
+	t.Parallel()
 	require, assert := require.New(t), assert.New(t)
 	world := importVoiceChat(t)
 	wav := syntheticWAV(800, 71)
-	hash := addStoredMediaSource(t, world, "gmail", "test@example.com", "unhinted-audio", wav,
+	hash := addStoredMediaSource(t.Context(), t, world, "gmail", "test@example.com", "unhinted-audio", wav,
 		"attachment.bin", "application/octet-stream", "", store.AttachmentRoleStandalone, "", nil, "part", "part")
 	path := filepath.Join(world.dir, hash[:2], hash)
 	corrupt := append([]byte(nil), wav...)
@@ -92,15 +97,16 @@ func TestStoredMediaUnhintedAudioHeaderRecovery(t *testing.T) {
 }
 
 func TestStoredMediaUsesMessageTimestampWithoutRawRead(t *testing.T) {
+	t.Parallel()
 	require, assert := require.New(t), assert.New(t)
 	testutil.SkipIfPostgres(t, "SQLite authorizer detects unnecessary MIME reads")
 	world := importVoiceChat(t)
 	for _, provider := range []string{"gmail", "imap", "mbox"} {
-		addStoredMediaSource(t, world, provider, "test@example.com", provider, syntheticWAV(800, 77),
+		addStoredMediaSource(t.Context(), t, world, provider, "test@example.com", provider, syntheticWAV(800, 77),
 			"voice.wav", "audio/wav", "", store.AttachmentRoleStandalone, "",
 			[]byte("Date: Tue, 10 Feb 2026 11:12:13 +0000\r\n\r\nmessage"), "part", "part")
 	}
-	_, err := world.st.DB().Exec(world.st.Rebind(`UPDATE messages SET sent_at = ?`),
+	_, err := world.st.DB().ExecContext(t.Context(), world.st.Rebind(`UPDATE messages SET sent_at = ?`),
 		time.Date(2026, 2, 10, 11, 12, 13, 0, time.UTC))
 	require.NoError(err)
 	world.st.DB().SetMaxOpenConns(1)
@@ -133,10 +139,11 @@ func TestStoredMediaUsesMessageTimestampWithoutRawRead(t *testing.T) {
 }
 
 func TestBeeperMediaMissingPartStaysVisible(t *testing.T) {
+	t.Parallel()
 	require, assert := require.New(t), assert.New(t)
 	world := importVoiceChat(t, voiceSpec{id: "missing-part", asset: "mxc://beeper.local/part",
 		mime: "audio/wav", fileName: "voice.wav", data: syntheticWAV(800, 78)})
-	_, err := world.st.DB().Exec(`UPDATE attachments SET source_part_key = NULL, source_attachment_id = NULL`)
+	_, err := world.st.DB().ExecContext(t.Context(), `UPDATE attachments SET source_part_key = NULL, source_attachment_id = NULL`)
 	require.NoError(err)
 	runPasses(t, NewMediaSubmitter(world.st, world.blobs, nil, "missing-part", world.dir), 1)
 	rows := occurrenceRows(t, world.st, "missing-part")
@@ -148,23 +155,24 @@ func TestBeeperMediaMissingPartStaysVisible(t *testing.T) {
 // addStoredMediaSource adds an importer-owned row around bytes already present
 // in the test CAS. It intentionally leaves raw evidence optional.
 func addStoredMediaSource(
+	ctx context.Context,
 	t *testing.T, world *mediaWorld, sourceType, identifier, messageID string,
 	data []byte, filename, mimeType, mediaType string, role store.AttachmentRole,
 	state attachmentpolicy.DownloadState, raw []byte, sourceAttachmentID, sourcePartKey string,
 ) string {
 	t.Helper()
-	source, err := world.st.GetOrCreateSource(sourceType, identifier)
+	source, err := world.st.GetOrCreateSourceContext(ctx, sourceType, identifier)
 	require.NoError(t, err)
-	conversation, err := world.st.EnsureConversation(source.ID, sourceType+"-thread", "Thread")
+	conversation, err := world.st.EnsureConversation(t.Context(), source.ID, sourceType+"-thread", "Thread")
 	require.NoError(t, err)
-	message, err := world.st.UpsertMessage(&store.Message{ConversationID: conversation, SourceID: source.ID,
+	message, err := world.st.UpsertMessageContext(ctx, &store.Message{ConversationID: conversation, SourceID: source.ID,
 		SourceMessageID: messageID, MessageType: sourceType, SizeEstimate: int64(len(data))})
 	require.NoError(t, err)
 	if raw != nil {
-		require.NoError(t, world.st.UpsertMessageRawWithFormat(message, raw, sourceType+"_raw"))
+		require.NoError(t, world.st.UpsertMessageRawWithFormatContext(ctx, message, raw, sourceType+"_raw"))
 	}
 	stored := &mime.Attachment{Filename: filename, ContentType: mimeType, Content: data}
-	storagePath, err := export.StoreAttachmentFile(world.dir, stored)
+	storagePath, err := export.StoreAttachmentFileIncludingEmpty(world.dir, stored)
 	require.NoError(t, err)
 	require.NoError(t, world.st.UpsertAttachmentRecord(t.Context(), message, store.AttachmentWrite{
 		Filename: filename, MIMEType: mimeType, StoragePath: storagePath,
@@ -176,6 +184,7 @@ func addStoredMediaSource(
 }
 
 func TestStoredMediaProviderMatrix(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	wav := syntheticWAV(800, 61)
@@ -185,23 +194,23 @@ func TestStoredMediaProviderMatrix(t *testing.T) {
 			fileName: "supplied.wav", transcript: "provider words", data: wav},
 		voiceSpec{id: "beeper-asr", asset: "mxc://beeper.local/asr", mime: "audio/mp3",
 			fileName: "asr.mp3", data: mp3})
-	addStoredMediaSource(t, world, "whatsapp", "+15555550101", "3EB0-message-1", wav,
+	addStoredMediaSource(t.Context(), t, world, "whatsapp", "+15555550101", "3EB0-message-1", wav,
 		"voice.bin", "application/octet-stream", "", store.AttachmentRoleStandalone, "", nil, "", "whatsapp:media")
-	addStoredMediaSource(t, world, "facebook_messenger", "test.user@facebook.messenger", "message:fb-1", wav,
+	addStoredMediaSource(t.Context(), t, world, "facebook_messenger", "test.user@facebook.messenger", "message:fb-1", wav,
 		"voice.wav", "audio/wav", "", store.AttachmentRoleUnknown, "", []byte("not json"),
 		"attachments/audio-1.mp3", "fbmessenger:attachment:a602fedf39561086320b2483a3dfac563bc7453ea3e224bd5aea06e7c4d3f79e")
-	addStoredMediaSource(t, world, "synctech_sms", "+15555550102", "mms:1", wav,
+	addStoredMediaSource(t.Context(), t, world, "synctech_sms", "+15555550102", "mms:1", wav,
 		"voice.wav", "", "", store.AttachmentRoleStandalone, "", nil, "", "synctech:mms:1")
-	addStoredMediaSource(t, world, "slack", "T01:U01", "1712345678.000001", wav,
+	addStoredMediaSource(t.Context(), t, world, "slack", "T01:U01", "1712345678.000001", wav,
 		"voice.wav", "audio/wav", "", store.AttachmentRoleStandalone, attachmentpolicy.StateStored, nil,
 		"slack:F_FILE1", "slack:F_FILE1")
-	addStoredMediaSource(t, world, "discord", "200", "401", wav,
+	addStoredMediaSource(t.Context(), t, world, "discord", "200", "401", wav,
 		"voice.wav", "audio/wav", "", store.AttachmentRoleStandalone, attachmentpolicy.StateStored, nil,
 		"discord:401", "discord:401")
-	addStoredMediaSource(t, world, "google_voice", "+15555550103", "voicemail-1", mp3,
+	addStoredMediaSource(t.Context(), t, world, "google_voice", "+15555550103", "voicemail-1", mp3,
 		"voicemail.mp3", "application/octet-stream", "", store.AttachmentRoleStandalone, attachmentpolicy.StateStored, nil,
 		"gvoice:voicemail:audio", "gvoice:voicemail:audio")
-	addStoredMediaSource(t, world, "future_provider", "future-account", "future-message", wav,
+	addStoredMediaSource(t.Context(), t, world, "future_provider", "future-account", "future-message", wav,
 		"recording", "", "", store.AttachmentRoleStandalone, "", nil, "future:media:1", "future:media:1")
 
 	docbank := newFakeDocbank(t)
@@ -235,12 +244,201 @@ func TestStoredMediaProviderMatrix(t *testing.T) {
 	assert.Contains(profiles, "configured-asr")
 }
 
+func TestBeeperMediaProcessesStoredAudioAfterSourceMerge(t *testing.T) {
+	t.Parallel()
+	require, assert := require.New(t), assert.New(t)
+	wav := syntheticWAV(800, 93)
+	world := importVoiceChat(t, voiceSpec{
+		id: "merged-voice", asset: "mxc://beeper.local/merged-voice", mime: "audio/wav",
+		fileName: "voice.wav", transcript: "merged provider words", data: wav,
+	})
+
+	from, err := world.st.GetSourceByTypeAndIdentifier(t.Context(), "beeper", "signal")
+	require.NoError(err)
+	into, err := world.st.GetOrCreateSource("beeper", "signal-main")
+	require.NoError(err)
+	_, err = world.st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: from.ID, IntoSourceID: into.ID,
+	})
+	require.NoError(err)
+
+	var archivedMessageID string
+	require.NoError(world.st.DB().QueryRowContext(t.Context(), world.st.Rebind(`
+		SELECT source_message_id FROM messages WHERE source_id = ? AND message_type = 'beeper'
+	`), into.ID).Scan(&archivedMessageID))
+	assert.Contains(archivedMessageID, "msgvault-archive:")
+	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	require.NoError(err)
+	require.Len(candidates, 1)
+	assert.Equal("merged-voice", candidates[0].OriginalSourceMessageID)
+
+	docbank := newFakeDocbank(t)
+	server := newTestDocbankServer(t, docbank)
+	defer server.Close()
+	runPasses(t, world.submitter(t, server, "merged-beeper-audio"), 12)
+
+	rows := occurrenceRows(t, world.st, "merged-beeper-audio")
+	require.Len(rows, 1)
+	assert.Equal("retained", rows[0].State)
+	assert.Empty(rows[0].ErrorCode)
+	assert.Equal(archivedMessageID, rows[0].MessageID)
+	docbank.mu.Lock()
+	assert.Equal([][]byte{wav}, docbank.uploads)
+	docbank.mu.Unlock()
+}
+
+func TestBeeperMediaPreservesOriginalMessageIDAcrossChainedSourceMerges(t *testing.T) {
+	t.Parallel()
+	require, assert := require.New(t), assert.New(t)
+	wav := syntheticWAV(800, 94)
+	world := importVoiceChat(t, voiceSpec{
+		id: "chained-merged-voice", asset: "mxc://beeper.local/chained-merged-voice", mime: "audio/wav",
+		fileName: "voice.wav", transcript: "chained provider words", data: wav,
+	})
+
+	from, err := world.st.GetSourceByTypeAndIdentifier(t.Context(), "beeper", "signal")
+	require.NoError(err)
+	middle, err := world.st.GetOrCreateSource("beeper", "signal-intermediate")
+	require.NoError(err)
+	into, err := world.st.GetOrCreateSource("beeper", "signal-main")
+	require.NoError(err)
+	_, err = world.st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: from.ID, IntoSourceID: middle.ID,
+	})
+	require.NoError(err)
+	_, err = world.st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: middle.ID, IntoSourceID: into.ID,
+	})
+	require.NoError(err)
+
+	candidates, err := world.st.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	require.NoError(err)
+	require.Len(candidates, 1)
+	assert.Equal("chained-merged-voice", candidates[0].OriginalSourceMessageID)
+
+	docbank := newFakeDocbank(t)
+	server := newTestDocbankServer(t, docbank)
+	defer server.Close()
+	worker := world.submitter(t, server, "chained-merged-beeper-audio")
+	runPasses(t, worker, 12)
+
+	rows := occurrenceRows(t, world.st, "chained-merged-beeper-audio")
+	require.Len(rows, 1)
+	assert.Equal("retained", rows[0].State)
+	assert.Empty(rows[0].ErrorCode)
+	docbank.mu.Lock()
+	assert.Equal([][]byte{wav}, docbank.uploads)
+	docbank.mu.Unlock()
+}
+
+func TestBeeperMediaProcessesMergedAudioAfterSubsetExport(t *testing.T) {
+	t.Parallel()
+	testutil.SkipIfPostgres(t, "subset export uses SQLite database attachment")
+	require, assert := require.New(t), assert.New(t)
+	wav := syntheticWAV(800, 95)
+	world := importVoiceChat(t, voiceSpec{
+		id: "subset-merged-voice", asset: "mxc://beeper.local/subset-merged-voice", mime: "audio/wav",
+		fileName: "voice.wav", transcript: "subset provider words", data: wav,
+	})
+
+	from, err := world.st.GetSourceByTypeAndIdentifier(t.Context(), "beeper", "signal")
+	require.NoError(err)
+	into, err := world.st.GetOrCreateSource("beeper", "signal-main")
+	require.NoError(err)
+	_, err = world.st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: from.ID, IntoSourceID: into.ID,
+	})
+	require.NoError(err)
+
+	var sequence int
+	var databaseName, sourcePath string
+	require.NoError(world.st.DB().QueryRowContext(t.Context(), "PRAGMA database_list").Scan(&sequence, &databaseName, &sourcePath))
+	assert.Equal("main", databaseName)
+	require.NotEmpty(sourcePath)
+	subsetDir := filepath.Join(t.TempDir(), "subset")
+	_, err = store.CopySubset(t.Context(), sourcePath, subsetDir, 1, false)
+	require.NoError(err)
+	subset, err := store.Open(filepath.Join(subsetDir, "msgvault.db"))
+	require.NoError(err)
+	t.Cleanup(func() { assert.NoError(subset.Close()) })
+
+	candidates, err := subset.ListBeeperMediaCandidates(t.Context(), 0, 10)
+	require.NoError(err)
+	require.Len(candidates, 1)
+	assert.Equal("subset-merged-voice", candidates[0].OriginalSourceMessageID)
+
+	docbank := newFakeDocbank(t)
+	server := newTestDocbankServer(t, docbank)
+	defer server.Close()
+	worker := world.submitter(t, server, "subset-merged-beeper-audio")
+	worker.store = subset
+	runPasses(t, worker, 12)
+
+	rows := occurrenceRows(t, subset, "subset-merged-beeper-audio")
+	require.Len(rows, 1)
+	assert.Equal("retained", rows[0].State)
+	assert.Empty(rows[0].ErrorCode)
+	assert.Equal(candidates[0].SourceMessageID, rows[0].MessageID)
+	docbank.mu.Lock()
+	assert.Equal([][]byte{wav}, docbank.uploads)
+	docbank.mu.Unlock()
+}
+
+func TestBeeperMediaJournalReconcilesSourceMergeOwnershipChange(t *testing.T) {
+	t.Parallel()
+	require, assert := require.New(t), assert.New(t)
+	world := importVoiceChat(t, voiceSpec{
+		id: "journal-merged-voice", asset: "mxc://beeper.local/journal-merged-voice", mime: "audio/wav",
+		fileName: "voice.wav", transcript: "journal provider words", data: syntheticWAV(800, 96),
+	})
+	worker := NewMediaSubmitter(world.st, world.blobs, nil, "merge-journal", world.dir)
+	initial, err := worker.RunBatch(t.Context())
+	require.NoError(err)
+	assert.Equal(1, initial.Examined)
+	consumer, err := world.st.GetAttachmentChangeConsumer(t.Context(), store.BeeperMediaAttachmentConsumerKey)
+	require.NoError(err)
+	assert.True(consumer.ReconciliationComplete)
+
+	from, err := world.st.GetSourceByTypeAndIdentifier(t.Context(), "beeper", "signal")
+	require.NoError(err)
+	into, err := world.st.GetOrCreateSource("beeper", "signal-main")
+	require.NoError(err)
+	_, err = world.st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: from.ID, IntoSourceID: into.ID,
+	})
+	require.NoError(err)
+
+	changes, err := world.st.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 10)
+	require.NoError(err)
+	require.Len(changes, 1, "merge ownership must be journaled after the completed scan baseline")
+	assert.Equal("attachment_update", changes[0].EventKind)
+	result, err := worker.RunBatch(t.Context())
+	require.NoError(err)
+	assert.Equal(1, result.Journaled)
+	changes, err = world.st.ListAttachmentChanges(t.Context(), store.BeeperMediaAttachmentConsumerKey, 10)
+	require.NoError(err)
+	assert.Empty(changes, "the media worker must acknowledge the ownership event after reconciling it")
+
+	var currentMappings, staleMappings int
+	require.NoError(world.st.DB().QueryRowContext(t.Context(), world.st.Rebind(`
+		SELECT COUNT(*) FROM beeper_media_occurrences
+		WHERE destination_key = ? AND source_identifier = 'signal-main' AND retention_state = 'pending'
+	`), worker.destination).Scan(&currentMappings))
+	require.NoError(world.st.DB().QueryRowContext(t.Context(), world.st.Rebind(`
+		SELECT COUNT(*) FROM beeper_media_occurrences
+		WHERE destination_key = ? AND source_identifier = 'signal' AND retention_state = 'revoked'
+	`), worker.destination).Scan(&staleMappings))
+	assert.Equal(1, currentMappings)
+	assert.Equal(1, staleMappings)
+}
+
 func TestStoredMediaEmptySlackExportDoesNotBlockLaterAudio(t *testing.T) {
+	t.Parallel()
 	require, assert := require.New(t), assert.New(t)
 	world := importVoiceChat(t)
 	source, err := world.st.GetOrCreateSource("slack", "T01:EMPTY")
 	require.NoError(err)
-	conversation, err := world.st.EnsureConversation(source.ID, "slack-thread", "Thread")
+	conversation, err := world.st.EnsureConversation(t.Context(), source.ID, "slack-thread", "Thread")
 	require.NoError(err)
 	message, err := world.st.UpsertMessage(&store.Message{
 		ConversationID: conversation, SourceID: source.ID, SourceMessageID: "empty-first", MessageType: "slack",
@@ -256,7 +454,7 @@ func TestStoredMediaEmptySlackExportDoesNotBlockLaterAudio(t *testing.T) {
 		MediaType: "audio", Role: store.AttachmentRoleStandalone,
 		RoleSource: store.AttachmentRoleSourceProviderExplicit, State: attachmentpolicy.StateStored,
 	}))
-	addStoredMediaSource(t, world, "slack", "T01:EMPTY", "valid-after-empty", syntheticWAV(800, 71),
+	addStoredMediaSource(t.Context(), t, world, "slack", "T01:EMPTY", "valid-after-empty", syntheticWAV(800, 71),
 		"voice.wav", "audio/wav", "audio", store.AttachmentRoleStandalone, attachmentpolicy.StateStored, nil,
 		"slack:valid", "slack:valid")
 	docbank := newFakeDocbank(t)
@@ -272,14 +470,15 @@ func TestStoredMediaEmptySlackExportDoesNotBlockLaterAudio(t *testing.T) {
 }
 
 func TestStoredMediaEmailFallback(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	world := importVoiceChat(t)
 	wav := syntheticWAV(800, 70)
-	addStoredMediaSource(t, world, "gmail", "rod@example.com", "mail-audio-1", wav,
+	addStoredMediaSource(t.Context(), t, world, "gmail", "rod@example.com", "mail-audio-1", wav,
 		"meeting.wav", "application/octet-stream", "", store.AttachmentRoleStandalone, "", nil,
 		"mail:attachment:audio", "mime:1.2")
-	addStoredMediaSource(t, world, "gmail", "rod@example.com", "mail-document-1", []byte("%PDF-1.7\narchive"),
+	addStoredMediaSource(t.Context(), t, world, "gmail", "rod@example.com", "mail-document-1", []byte("%PDF-1.7\narchive"),
 		"report.pdf", "application/pdf", "", store.AttachmentRoleStandalone, "", nil,
 		"mail:attachment:document", "mime:1.3")
 	destination := "stored-email-fallback"
@@ -317,6 +516,7 @@ func TestStoredMediaEmailFallback(t *testing.T) {
 }
 
 func TestStoredMediaRealWhatsAppImportWithoutRemoteRoute(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	world := importVoiceChat(t)
@@ -326,7 +526,7 @@ func TestStoredMediaRealWhatsAppImportWithoutRemoteRoute(t *testing.T) {
 	waDBPath := filepath.Join(t.TempDir(), "msgstore.db")
 	waDB, err := sql.Open("sqlite3", waDBPath)
 	require.NoError(err)
-	_, err = waDB.Exec(`
+	_, err = waDB.ExecContext(t.Context(), `
 		PRAGMA journal_mode=WAL;
 		CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
 		CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER UNIQUE, hidden INTEGER,
@@ -366,7 +566,7 @@ func TestStoredMediaRealWhatsAppImportWithoutRemoteRoute(t *testing.T) {
 	assert.Equal("whatsapp", rows[0].SourceType)
 	assert.Equal("pending", rows[0].State)
 	var partKey string
-	require.NoError(world.st.DB().QueryRow(world.st.Rebind(`SELECT source_part_key FROM attachments
+	require.NoError(world.st.DB().QueryRowContext(t.Context(), world.st.Rebind(`SELECT source_part_key FROM attachments
 		WHERE content_hash = ?`), sha256Hex(wav)).Scan(&partKey))
 	assert.Equal("whatsapp:media", partKey)
 
@@ -385,13 +585,14 @@ func TestStoredMediaRealWhatsAppImportWithoutRemoteRoute(t *testing.T) {
 }
 
 func TestStoredMediaUnavailableCASTries(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"missing", "corrupt", "corrupt-header"} {
 		t.Run(mode, func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			world := importVoiceChat(t)
 			wav := syntheticWAV(800, 71)
-			hash := addStoredMediaSource(t, world, "gmail", "rod@example.com", "mail-"+mode, wav,
+			hash := addStoredMediaSource(t.Context(), t, world, "gmail", "rod@example.com", "mail-"+mode, wav,
 				"voice.wav", "audio/wav", "", store.AttachmentRoleStandalone, "", nil,
 				"mail:attachment:"+mode, "mime:1.2")
 			path := filepath.Join(world.dir, hash[:2], hash)
@@ -428,6 +629,7 @@ func newTestDocbankServer(t *testing.T, docbank *fakeDocbank) *httptest.Server {
 }
 
 func TestStoredMediaProcessingChoice(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	descriptor := MediaDescriptor{SourceType: "whatsapp", SourceSHA256: strings.Repeat("a", 64),
 		TranscriptSHA256: hashBytes([]byte("source words")), Language: "en"}
@@ -446,6 +648,7 @@ func TestStoredMediaProcessingChoice(t *testing.T) {
 }
 
 func TestStoredMediaProfileReplay(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	world := importVoiceChat(t, voiceSpec{id: "asr-replay", asset: "mxc://beeper.local/asr-replay",
@@ -464,7 +667,7 @@ func TestStoredMediaProfileReplay(t *testing.T) {
 	require.Len(rows, 1)
 	assert.NotEqual(rows[0].Ref, deliveries[0].Donor)
 	var profile string
-	require.NoError(world.st.DB().QueryRow(world.st.Rebind(`SELECT profile FROM beeper_media_deliveries WHERE destination_key = ?`),
+	require.NoError(world.st.DB().QueryRowContext(t.Context(), world.st.Rebind(`SELECT profile FROM beeper_media_deliveries WHERE destination_key = ?`),
 		"stored-profile-replay").Scan(&profile))
 	assert.Equal("configured-asr", profile)
 
@@ -473,7 +676,7 @@ func TestStoredMediaProfileReplay(t *testing.T) {
 	docbank.coverage = "transcribed"
 	firstRequests := len(docbank.processRequests)
 	docbank.mu.Unlock()
-	_, err := world.st.DB().Exec(`UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'`)
+	_, err := world.st.DB().ExecContext(t.Context(), `UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'`)
 	require.NoError(err)
 	runPasses(t, worker, 1)
 	deliveries = deliveryRows(t, world.st, "stored-profile-replay")
@@ -486,6 +689,7 @@ func TestStoredMediaProfileReplay(t *testing.T) {
 }
 
 func TestStoredMediaProfileChangeStartedJob(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	world := importVoiceChat(t, voiceSpec{id: "profile-change", asset: "mxc://beeper.local/profile-change",
@@ -518,7 +722,7 @@ func TestStoredMediaProfileChangeStartedJob(t *testing.T) {
 	require.NoError(err)
 	newKey := processingKeyForDestination(t, world.st, destination, "new-asr")
 	assert.NotEqual(oldKey, newKey)
-	_, err = world.st.DB().Exec(world.st.Rebind(`UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'
+	_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'
 		WHERE destination_key = ? AND processing_key = ?`), destination, oldKey)
 	require.NoError(err)
 	docbank.mu.Lock()
@@ -546,6 +750,7 @@ func TestStoredMediaProfileChangeStartedJob(t *testing.T) {
 }
 
 func TestStoredMediaNewerSourceVersionUsesOwnReceipt(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	world := importVoiceChat(t, voiceSpec{id: "identity-mismatch", asset: "mxc://beeper.local/identity-mismatch",
@@ -568,13 +773,13 @@ func TestStoredMediaNewerSourceVersionUsesOwnReceipt(t *testing.T) {
 		{column: "source_version_id", value: "wrong-source-version"},
 		{column: "content_version_id", value: "wrong-content-version"},
 	} {
-		_, err := world.st.DB().Exec(world.st.Rebind("UPDATE beeper_media_deliveries SET "+mismatch.column+" = ?, next_action_at = '2000-01-01 00:00:00.000' WHERE destination_key = ?"),
+		_, err := world.st.DB().ExecContext(t.Context(), world.st.Rebind("UPDATE beeper_media_deliveries SET "+mismatch.column+" = ?, next_action_at = '2000-01-01 00:00:00.000' WHERE destination_key = ?"),
 			mismatch.value, destination)
 		require.NoError(err)
 		_, ready, err := world.st.NextBeeperMediaOperation(t.Context(), destination, time.Now().UTC())
 		require.NoError(err)
 		assert.False(ready, mismatch.column)
-		_, err = world.st.DB().Exec(world.st.Rebind(`UPDATE beeper_media_deliveries
+		_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`UPDATE beeper_media_deliveries
 			SET source_id = ?, source_version_id = ?, content_version_id = ?, next_action_at = '2000-01-01 00:00:00.000'
 			WHERE destination_key = ?`), started[0].SourceID, started[0].SourceVersionID,
 			started[0].ContentVersionID, destination)
@@ -586,7 +791,7 @@ func TestStoredMediaNewerSourceVersionUsesOwnReceipt(t *testing.T) {
 	docbank.coverage = "transcribed"
 	processes := len(docbank.processOps)
 	docbank.mu.Unlock()
-	_, err := world.st.DB().Exec(world.st.Rebind(`UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'
+	_, err := world.st.DB().ExecContext(t.Context(), world.st.Rebind(`UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'
 		WHERE destination_key = ?`), destination)
 	require.NoError(err)
 	runPasses(t, worker, 1)
@@ -601,6 +806,7 @@ func TestStoredMediaNewerSourceVersionUsesOwnReceipt(t *testing.T) {
 }
 
 func TestStoredMediaOmittedReceiptVersions(t *testing.T) {
+	t.Parallel()
 	require, assert := require.New(t), assert.New(t)
 	world := importVoiceChat(t, voiceSpec{id: "optional-versions", asset: "mxc://beeper.local/optional-versions",
 		mime: "audio/wav", fileName: "voice.wav", data: syntheticWAV(800, 79)})
@@ -618,7 +824,7 @@ func TestStoredMediaOmittedReceiptVersions(t *testing.T) {
 	docbank.sourceOperationID = "other-operation"
 	docbank.coverage = "transcribed"
 	docbank.mu.Unlock()
-	_, err := world.st.DB().Exec(`UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'`)
+	_, err := world.st.DB().ExecContext(t.Context(), `UPDATE beeper_media_deliveries SET next_action_at = '2000-01-01 00:00:00.000'`)
 	require.NoError(err)
 	runPasses(t, worker, 1)
 	deliveries := deliveryRows(t, world.st, "optional-versions")
@@ -630,7 +836,7 @@ func TestStoredMediaOmittedReceiptVersions(t *testing.T) {
 func processingKeyForDestination(t *testing.T, st *store.Store, destination, profile string) string {
 	t.Helper()
 	var key string
-	require.NoError(t, st.DB().QueryRow(st.Rebind(`SELECT processing_key FROM beeper_media_deliveries
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT processing_key FROM beeper_media_deliveries
 		WHERE destination_key = ? AND profile = ?`), destination, profile).Scan(&key))
 	return key
 }
@@ -639,6 +845,7 @@ func processingKeyForDestination(t *testing.T, st *store.Store, destination, pro
 // revision the worker records, so a reader can trust a match to mean the
 // provider transcript is unchanged.
 func TestMediaRevisionMatchesWorker(t *testing.T) {
+	t.Parallel()
 	requireParent := require.New(t)
 	assertParent := assert.New(t)
 	wav := syntheticWAV(800, 23)
@@ -647,7 +854,7 @@ func TestMediaRevisionMatchesWorker(t *testing.T) {
 			fileName: "supplied.wav", transcript: "provider words", data: wav},
 		voiceSpec{id: "beeper-plain", asset: "mxc://beeper.local/revision-plain", mime: "audio/wav",
 			fileName: "plain.wav", data: syntheticWAV(800, 24)})
-	addStoredMediaSource(t, world, "gmail", "test@example.com", "mail-audio", syntheticWAV(800, 25),
+	addStoredMediaSource(t.Context(), t, world, "gmail", "test@example.com", "mail-audio", syntheticWAV(800, 25),
 		"meeting.wav", "audio/wav", "", store.AttachmentRoleStandalone, "", nil,
 		"mail:attachment:1", "mime:1.2")
 	world.beeper.appendMsg("!audio:beeper.local", fakeMsg{
@@ -664,7 +871,7 @@ func TestMediaRevisionMatchesWorker(t *testing.T) {
 	defer server.Close()
 	runPasses(t, world.submitter(t, server, "destination-revision").WithASRProfile("revision-asr"), 3)
 
-	rows, err := world.st.DB().Query(world.st.Rebind(`SELECT source_type, attachment_id, revision
+	rows, err := world.st.DB().QueryContext(t.Context(), world.st.Rebind(`SELECT source_type, attachment_id, revision
 		FROM beeper_media_occurrences WHERE destination_key = ? ORDER BY source_message_id`),
 		"destination-revision")
 	requireParent.NoError(err)
@@ -705,11 +912,11 @@ func TestMediaRevisionMatchesWorker(t *testing.T) {
 			var err error
 			switch mutation {
 			case "missing raw":
-				_, err = world.st.DB().Exec(world.st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), candidate.MessageID)
+				_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), candidate.MessageID)
 			case "invalid raw":
 				err = world.st.UpsertMessageRawWithFormat(candidate.MessageID, []byte("invalid"), "beeper_json")
 			case "corrupt raw":
-				_, err = world.st.DB().Exec(world.st.Rebind(`UPDATE message_raw SET raw_data = ?, compression = 'gzip' WHERE message_id = ?`), []byte{0}, candidate.MessageID)
+				_, err = world.st.DB().ExecContext(t.Context(), world.st.Rebind(`UPDATE message_raw SET raw_data = ?, compression = 'gzip' WHERE message_id = ?`), []byte{0}, candidate.MessageID)
 			case "missing attachment":
 				id = -1
 			}
@@ -725,4 +932,342 @@ func TestMediaRevisionMatchesWorker(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBeeperMediaSurvivesReanchorForRetainedAndUnprocessedAudio(t *testing.T) {
+	t.Parallel()
+	require, assert := require.New(t), assert.New(t)
+	ctx := t.Context()
+
+	wavRetained := syntheticWAV(800, 96)
+	wavUnprocessed := syntheticWAV(800, 97)
+	base := time.Now().Add(-8 * time.Hour).UTC().Truncate(time.Second)
+
+	f := newFakeBeeper(t)
+	f.setAsset("mxc://beeper.local/voice-retained", wavRetained)
+	f.setAsset("mxc://beeper.local/voice-unprocessed", wavUnprocessed)
+	f.addChat(&fakeChat{
+		ID: "!voice-reanchor:beeper.local", AccountID: "signal", Network: "Signal", Title: "Voice", Type: "single",
+		Participants: []map[string]any{
+			{"id": "@me:beeper.local", "isSelf": true},
+			{"id": "@signal_peer:beeper.local", "fullName": "Peer"},
+		},
+		Msgs: []fakeMsg{
+			{
+				ID: "voice-1", SortKey: 1, Timestamp: base, Type: "AUDIO",
+				SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+				Attachments: []map[string]any{{
+					"id": "mxc://beeper.local/voice-retained", "type": "audio", "mimeType": "audio/wav",
+					"fileName": "voice1.wav", "fileSize": len(wavRetained), "isVoiceNote": true,
+					"transcription": map[string]any{"transcription": "retained words", "language": "en"},
+				}},
+			},
+			{
+				ID: "voice-2", SortKey: 2, Timestamp: base.Add(time.Minute), Type: "AUDIO",
+				SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+				Attachments: []map[string]any{{
+					"id": "mxc://beeper.local/voice-unprocessed", "type": "audio", "mimeType": "audio/wav",
+					"fileName": "voice2.wav", "fileSize": len(wavUnprocessed), "isVoiceNote": true,
+					"transcription": map[string]any{"transcription": "later words", "language": "en"},
+				}},
+			},
+			{
+				ID: "text-3", SortKey: 3, Timestamp: base.Add(2 * time.Minute), Type: "TEXT",
+				Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			},
+		},
+		LastActivity: base.Add(2 * time.Minute),
+	})
+
+	imp, st, done := newTestImporter(t, f)
+	defer done()
+	attDir := t.TempDir()
+	_, err := imp.Import(ctx, ImportOptions{AccountID: "signal", AttachmentsDir: attDir})
+	require.NoError(err)
+
+	blobs, err := attachmentstore.New(store.NewPackCatalog(st), attDir)
+	require.NoError(err)
+	docbank := newFakeDocbank(t)
+	server := newTestDocbankServer(t, docbank)
+	defer server.Close()
+	client, err := docbankmedia.NewClient(server.URL, func() (string, error) { return docbankTestKey, nil })
+	require.NoError(err)
+
+	// Retain both clips before re-anchor, then verify existing occurrences stay
+	// linked without re-uploading across re-anchor and a fresh destination can
+	// process both retired and rekeyed audio afterward.
+	submitter := NewMediaSubmitter(st, blobs, client, "beeper-reanchor-dest", t.TempDir())
+	runPasses(t, submitter, 20)
+	beforeRows := occurrenceRows(t, st, "beeper-reanchor-dest")
+	require.Len(beforeRows, 2)
+	for _, row := range beforeRows {
+		assert.Equal("retained", row.State)
+	}
+	docbank.mu.Lock()
+	uploadsBefore := len(docbank.uploads)
+	docbank.mu.Unlock()
+	require.Equal(2, uploadsBefore)
+
+	// Reassign live IDs and re-anchor with ArchivedWindowLimit=2 so voice-1 is
+	// retired (msgvault-invalidated:*) while voice-2 and text-3 are rekeyed.
+	ch := f.chat("!voice-reanchor:beeper.local")
+	ch.Msgs = []fakeMsg{
+		{
+			ID: "live-voice-1", SortKey: 101, Timestamp: base, Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-retained", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice1.wav", "fileSize": len(wavRetained), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "retained words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-voice-2", SortKey: 102, Timestamp: base.Add(time.Minute), Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-unprocessed", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice2.wav", "fileSize": len(wavUnprocessed), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "later words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-text-3", SortKey: 103, Timestamp: base.Add(2 * time.Minute), Type: "TEXT",
+			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+		},
+	}
+	applied, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	require.NoError(err)
+	assert.True(applied.Applied)
+
+	// 1. Existing retained destination stays linked and searchable with zero
+	// local gaps and zero re-uploads on a fresh scan.
+	gaps, err := st.MediaSearchLocalGaps(ctx, "beeper-reanchor-dest", nil)
+	require.NoError(err)
+	assert.Equal(0, gaps, "re-anchor must keep retained audio linked to search")
+
+	liveOccs, err := st.ListMediaSearchOccurrences(ctx, "beeper-reanchor-dest", nil)
+	require.NoError(err)
+	assert.Len(liveOccs, 2, "both retired and rekeyed audio remain linked in search")
+
+	// Force the existing destination's full rescan to be due so discover()
+	// actually re-examines both retired and rekeyed attachments.
+	scanBefore, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	require.NoError(err)
+	scanDue := scanBefore
+	scanDue.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
+	advanced, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore, scanDue)
+	require.NoError(err)
+	require.True(advanced)
+
+	rescanRes, err := submitter.RunBatch(ctx)
+	require.NoError(err)
+	assert.GreaterOrEqual(rescanRes.Examined, 2, "rescan must re-examine both retired and rekeyed attachments")
+	runPasses(t, submitter, 4)
+	afterRows := occurrenceRows(t, st, "beeper-reanchor-dest")
+	require.Len(afterRows, 2, "must not duplicate or revoke retained occurrences")
+	for _, row := range afterRows {
+		assert.Equal("retained", row.State)
+		assert.Empty(row.ErrorCode)
+	}
+	docbank.mu.Lock()
+	assert.Len(docbank.uploads, uploadsBefore, "re-anchor must not trigger redundant re-uploads")
+	docbank.mu.Unlock()
+
+	// 2. A fresh destination processing the same retired + rekeyed audio AFTER
+	// re-anchor must complete both retention and processing without
+	// source_changed errors and deliver both provider transcripts to Docbank.
+	docbank.mu.Lock()
+	processOpsBeforeFresh := len(docbank.processOps)
+	transcriptsBeforeFresh := len(docbank.transcripts)
+	docbank.mu.Unlock()
+
+	freshSubmitter := NewMediaSubmitter(st, blobs, client, "beeper-reanchor-fresh", t.TempDir())
+	runPasses(t, freshSubmitter, 20)
+	freshRows := occurrenceRows(t, st, "beeper-reanchor-fresh")
+	require.Len(freshRows, 2)
+	for _, row := range freshRows {
+		assert.Equal("retained", row.State)
+		assert.Empty(row.ErrorCode)
+	}
+
+	docbank.mu.Lock()
+	uploadsAfterFresh := len(docbank.uploads)
+	freshProcessOps := len(docbank.processOps) - processOpsBeforeFresh
+	freshTranscripts := append([]string(nil), docbank.transcripts[transcriptsBeforeFresh:]...)
+	docbank.mu.Unlock()
+	assert.Equal(2, freshProcessOps, "fresh destination must complete processing for both retired and rekeyed audio")
+	assert.ElementsMatch([]string{"retained words", "later words"}, freshTranscripts, "fresh destination must deliver both provider transcripts to Docbank")
+
+	// 3. Repeated recovery after a --full sync refreshes beeper_json to ID B,
+	// then a second reinstall moves IDs B -> C: retained audio must remain
+	// valid and searchable without source_changed errors.
+	_, err = imp.Import(ctx, ImportOptions{AccountID: "signal", Full: true, AttachmentsDir: attDir})
+	require.NoError(err)
+	ch.Msgs = []fakeMsg{
+		{
+			ID: "live-c-voice-1", SortKey: 201, Timestamp: base, Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-retained", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice1.wav", "fileSize": len(wavRetained), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "retained words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-c-voice-2", SortKey: 202, Timestamp: base.Add(time.Minute), Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-unprocessed", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice2.wav", "fileSize": len(wavUnprocessed), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "later words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-c-text-3", SortKey: 203, Timestamp: base.Add(2 * time.Minute), Type: "TEXT",
+			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+		},
+	}
+	applied2, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	require.NoError(err)
+	assert.True(applied2.Applied)
+
+	scanBefore2, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	require.NoError(err)
+	scanDue2 := scanBefore2
+	scanDue2.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
+	advanced2, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore2, scanDue2)
+	require.NoError(err)
+	require.True(advanced2)
+	rescanRes2, err := submitter.RunBatch(ctx)
+	require.NoError(err)
+	assert.GreaterOrEqual(rescanRes2.Examined, 2)
+	afterRows2 := occurrenceRows(t, st, "beeper-reanchor-dest")
+	require.Len(afterRows2, 2)
+	for _, row := range afterRows2 {
+		assert.Equal("retained", row.State)
+		assert.Empty(row.ErrorCode)
+	}
+	docbank.mu.Lock()
+	assert.Len(docbank.uploads, uploadsAfterFresh, "repeated re-anchor after --full must not trigger re-uploads")
+	docbank.mu.Unlock()
+
+	// 4. Another recovery (C -> D) BEFORE refreshing audio via sync must keep
+	// beeper_raw_source_message_id pointing at the saved JSON (B) so rescanning
+	// still validates cleanly without revoking or recording a blocked gap.
+	ch.Msgs = []fakeMsg{
+		{
+			ID: "live-d-voice-1", SortKey: 301, Timestamp: base, Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-retained", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice1.wav", "fileSize": len(wavRetained), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "retained words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-d-voice-2", SortKey: 302, Timestamp: base.Add(time.Minute), Type: "AUDIO",
+			SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+			Attachments: []map[string]any{{
+				"id": "mxc://beeper.local/voice-unprocessed", "type": "audio", "mimeType": "audio/wav",
+				"fileName": "voice2.wav", "fileSize": len(wavUnprocessed), "isVoiceNote": true,
+				"transcription": map[string]any{"transcription": "later words", "language": "en"},
+			}},
+		},
+		{
+			ID: "live-d-text-3", SortKey: 303, Timestamp: base.Add(2 * time.Minute), Type: "TEXT",
+			Text: "anchor", SenderID: "@signal_peer:beeper.local", SenderName: "Peer",
+		},
+	}
+	applied3, err := imp.Reanchor(ctx, ReanchorOptions{AccountID: "signal", Apply: true, ArchivedWindowLimit: 2})
+	require.NoError(err)
+	assert.True(applied3.Applied)
+
+	scanBefore3, err := st.LoadBeeperMediaScan(ctx, "beeper-reanchor-dest")
+	require.NoError(err)
+	scanDue3 := scanBefore3
+	scanDue3.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
+	advanced3, err := st.AdvanceBeeperMediaScan(ctx, "beeper-reanchor-dest", scanBefore3, scanDue3)
+	require.NoError(err)
+	require.True(advanced3)
+	rescanRes3, err := submitter.RunBatch(ctx)
+	require.NoError(err)
+	assert.GreaterOrEqual(rescanRes3.Examined, 2)
+	afterRows3 := occurrenceRows(t, st, "beeper-reanchor-dest")
+	require.Len(afterRows3, 2)
+	for _, row := range afterRows3 {
+		assert.Equal("retained", row.State)
+		assert.Empty(row.ErrorCode)
+	}
+	docbank.mu.Lock()
+	assert.Len(docbank.uploads, uploadsAfterFresh, "back-to-back re-anchor before sync must not revoke or re-upload audio")
+	docbank.mu.Unlock()
+}
+
+func TestBeeperMediaDiscoverRetriesWhenReanchorChangesCandidateBeforeWriteGate(t *testing.T) {
+	t.Parallel()
+	require, assert := require.New(t), assert.New(t)
+	ctx := t.Context()
+
+	wav := syntheticWAV(800, 97)
+	world := importVoiceChat(t, voiceSpec{
+		id: "orig-voice-1", asset: "mxc://beeper.local/race-voice", mime: "audio/wav",
+		fileName: "race.wav", transcript: "race words", data: wav,
+	})
+
+	docbank := newFakeDocbank(t)
+	server := newTestDocbankServer(t, docbank)
+	defer server.Close()
+
+	// First retain the occurrence under its original message ID.
+	submitter := world.submitter(t, server, "race-dest")
+	runPasses(t, submitter, 10)
+	beforeRows := occurrenceRows(t, world.st, "race-dest")
+	require.Len(beforeRows, 1)
+	require.Equal("retained", beforeRows[0].State)
+	require.Equal("orig-voice-1", beforeRows[0].MessageID)
+
+	// Make a full scan due again.
+	scanBefore, err := world.st.LoadBeeperMediaScan(ctx, "race-dest")
+	require.NoError(err)
+	scanDue := scanBefore
+	scanDue.NextFullScanAt = time.Now().UTC().Add(-time.Minute)
+	advanced, err := world.st.AdvanceBeeperMediaScan(ctx, "race-dest", scanBefore, scanDue)
+	require.NoError(err)
+	require.True(advanced)
+
+	src, err := world.st.GetSourceByTypeAndIdentifier(ctx, "beeper", "signal")
+	require.NoError(err)
+	var msgDBID int64
+	require.NoError(world.st.DB().QueryRowContext(ctx, world.st.Rebind(
+		`SELECT id FROM messages WHERE source_id = ? AND source_message_id = ?`,
+	), src.ID, "orig-voice-1").Scan(&msgDBID))
+
+	// Intercept the write gate right when reconcileCandidate tries to write
+	// the mapping built from the pre-reanchor candidate (the 2nd gate call in
+	// discover when the consumer is already registered: 1=LoadBeeperMediaScan,
+	// 2=reconcileCandidate), and run ApplyBeeperReanchor first.
+	gateCalls := 0
+	reanchored := false
+	submitter.WithOperationGate(func(gctx context.Context) (func(), bool) {
+		gateCalls++
+		if gateCalls == 2 && !reanchored {
+			reanchored = true
+			_, rerr := world.st.ApplyBeeperReanchor(gctx, src.ID, store.BeeperReanchorApply{
+				Rekeys:        []store.BeeperMessageRekey{{MessageID: msgDBID, NewSourceMessageID: "reanchored-voice-1"}},
+				SyncStateJSON: `{"chats":{}}`,
+			})
+			require.NoError(rerr)
+		}
+		return func() {}, true
+	})
+
+	_, err = submitter.RunBatch(ctx)
+	require.NoError(err)
+	require.True(reanchored, "gate hook must have interleaved ApplyBeeperReanchor before reconcileCandidate write")
+	assert.GreaterOrEqual(gateCalls, 4, "reconcileCandidate must retry under the write gate after detecting stale message ID")
+
+	afterRows := occurrenceRows(t, world.st, "race-dest")
+	require.Len(afterRows, 1)
+	assert.Equal("retained", afterRows[0].State, "concurrent re-anchor before write gate must not revoke retained audio")
+	assert.Equal("reanchored-voice-1", afterRows[0].MessageID, "occurrence must retain the re-anchored message ID, not stale pre-reanchor ID")
 }

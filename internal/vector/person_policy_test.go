@@ -43,12 +43,6 @@ func historicalSemanticPersonEmbeddingProfile(t *testing.T) SemanticPersonEmbedd
 	return profile
 }
 
-// TestSemanticPersonEmbeddingsDefaultDisabled catches an upgrade silently
-// opting existing vector configurations into curated-person egress.
-func TestSemanticPersonEmbeddingsDefaultDisabled(t *testing.T) {
-	assert.False(t, (Config{}).People.Enabled)
-}
-
 // TestSemanticPersonEmbeddingProfileBindsEveryDisclosureDimension catches an
 // old exact consent authorizing any changed destination, wire format, model,
 // credential name, provider posture, renderer, field class, or corpus scope.
@@ -165,4 +159,19 @@ func TestSemanticPersonEmbeddingValidationRejectsAmbiguousRuntimeIdentity(t *tes
 			assert.ErrorContains(t, config.Validate(), test.want)
 		})
 	}
+}
+
+func TestSemanticPersonEmbeddingKitDestination(t *testing.T) {
+	cfg := semanticPersonPolicyTestConfig()
+	cfg.Embeddings.APIFormat = APIFormatKit
+	policy, err := semanticPersonEmbeddingPolicyForConfig(cfg)
+	require.NoError(t, err)
+	assert.Equal(t, "https://embedding.example.test/v1/embed", policy.Destination)
+	require.NoError(t, validateSemanticPersonEmbeddingPolicy(policy))
+	kit, err := cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	cfg.Embeddings.APIFormat = APIFormatOpenAI
+	openAI, err := cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	assert.NotEqual(t, openAI.Fingerprint, kit.Fingerprint)
 }

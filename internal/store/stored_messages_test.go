@@ -1,9 +1,9 @@
 package store_test
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"testing"
 	"time"
 
@@ -25,6 +25,7 @@ func persistStoredMessage(
 			SourceMessageID: sourceMessageID,
 			ConversationID:  conversationID,
 			MessageType:     "whatsapp",
+			IsSent:          sql.NullBool{Bool: true, Valid: true},
 			SentAt:          sql.NullTime{Time: time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), Valid: true},
 			Snippet:         body,
 			SizeEstimate:    int64(len(body.String)),
@@ -41,7 +42,7 @@ func persistStoredMessage(
 func TestStoredMessagesContext(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("whatsapp", "+15555550100")
@@ -71,12 +72,14 @@ func TestStoredMessagesContext(t *testing.T) {
 	assert.Equal("body first", first.Snippet.String)
 	assert.True(first.SourceIsFromMe.Valid)
 	assert.False(first.SourceIsFromMe.Bool)
+	assert.Equal(sql.NullBool{Bool: true, Valid: true}, first.IsSent)
 	assert.Equal(time.Date(2024, 1, 2, 3, 4, 5, 0, time.UTC), first.SentAt.Time.UTC())
 	assert.Nil(stored["other-format"].Raw)
 	_, foreign := stored["foreign"]
 	assert.False(foreign, "another source's message with the same ID is excluded")
 
-	_, err = st.DB().Exec(
+	_, err = st.DB().ExecContext(
+		t.Context(),
 		st.Rebind(`UPDATE message_raw SET raw_data = ?, compression = 'zlib' WHERE message_id = ?`),
 		[]byte("not zlib"), firstID,
 	)
@@ -96,10 +99,78 @@ func TestStoredMessagesContext(t *testing.T) {
 	assert.Len(chunked, 1)
 }
 
+func TestListArchivedMessagesRawPageContext(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	ctx := t.Context()
+
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("apple_messages", "local")
+	require.NoError(err)
+	other, err := st.GetOrCreateSource("apple_messages", "other")
+	require.NoError(err)
+	convID, err := st.EnsureConversationWithType(source.ID, "chat-1", "direct_chat", "")
+	require.NoError(err)
+	otherConvID, err := st.EnsureConversationWithType(other.ID, "chat-1", "direct_chat", "")
+	require.NoError(err)
+
+	empty, err := st.ListArchivedMessagesRawPageContext(ctx, source.ID, "imessage_json", 0, 2)
+	require.NoError(err)
+	assert.Empty(empty)
+
+	zero, err := st.ListArchivedMessagesRawPageContext(ctx, source.ID, "imessage_json", 0, 0)
+	require.NoError(err)
+	assert.Empty(zero)
+
+	// Persist 5 messages in source, 1 archive-only merged message, 1 other format, and 1 other source.
+	for i := 1; i <= 5; i++ {
+		raw := fmt.Appendf(nil, `{"rowid":%d,"guid":"guid-%d"}`, i, i)
+		persistStoredMessage(t, st, source.ID, convID, strconv.Itoa(i), raw, "imessage_json")
+	}
+	mergedID := persistStoredMessage(t, st, source.ID, convID, "99", []byte(`{"rowid":99,"guid":"guid-merged"}`), "imessage_json")
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO source_merge_archive_only_messages (message_id, original_source_message_id) VALUES (?, ?)`), mergedID, "99")
+	require.NoError(err)
+	persistStoredMessage(t, st, source.ID, convID, "other-fmt", []byte(`{"guid":"other-fmt"}`), "other_json")
+	persistStoredMessage(t, st, other.ID, otherConvID, "1", []byte(`{"rowid":1,"guid":"guid-other-src"}`), "imessage_json")
+
+	// Page through with limit=2: must visit 1..5 in ascending ID order and exclude merged, other format, and other source.
+	var gotIDs []string
+	var firstMsgID int64
+	rawByID := make(map[string]string)
+	var afterID int64
+	for {
+		page, err := st.ListArchivedMessagesRawPageContext(ctx, source.ID, "imessage_json", afterID, 2)
+		require.NoError(err)
+		if len(page) == 0 {
+			break
+		}
+		for _, item := range page {
+			if firstMsgID == 0 {
+				firstMsgID = item.MessageID
+			}
+			gotIDs = append(gotIDs, item.SourceMessageID)
+			rawByID[item.SourceMessageID] = string(item.Raw)
+			afterID = item.MessageID
+		}
+	}
+	assert.Equal([]string{"1", "2", "3", "4", "5"}, gotIDs)
+	assert.JSONEq(`{"rowid":1,"guid":"guid-1"}`, rawByID["1"])
+	assert.JSONEq(`{"rowid":5,"guid":"guid-5"}`, rawByID["5"])
+
+	// Corrupt raw payload leaves Raw nil without failing the page query.
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE message_raw SET raw_data = ?, compression = 'zlib' WHERE message_id = ?`), []byte("not zlib"), firstMsgID)
+	require.NoError(err)
+	withCorrupt, err := st.ListArchivedMessagesRawPageContext(ctx, source.ID, "imessage_json", 0, 2)
+	require.NoError(err)
+	require.Len(withCorrupt, 2)
+	assert.Nil(withCorrupt[0].Raw)
+	assert.JSONEq(`{"rowid":2,"guid":"guid-2"}`, string(withCorrupt[1].Raw))
+}
+
 func TestMessageContentMatchesContext(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("whatsapp", "+15555550100")
@@ -160,9 +231,95 @@ func TestMessageContentMatchesContext(t *testing.T) {
 	if st.IsPostgreSQL() {
 		clearDocument = `UPDATE messages SET search_fts = NULL WHERE id = ?`
 	}
-	_, err = st.DB().Exec(st.Rebind(clearDocument), id)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(clearDocument), id)
 	require.NoError(err)
 	absent, err := st.MessageContentMatchesContext(ctx, id, body, doc)
 	require.NoError(err)
 	assert.False(absent, "a message without a search document never matches")
+}
+
+func TestTolerantMessageContentMatchesContext(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("whatsapp", "+15555550100")
+	require.NoError(t, err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "chat-1", "direct_chat", "")
+	require.NoError(t, err)
+	id := persistStoredMessage(t, st, source.ID, conversationID, "first", []byte(`{}`), "whatsapp_apple_json")
+	body := sql.NullString{String: "body first", Valid: true}
+
+	t.Run("rebuilt search", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		participant, err := st.EnsureParticipant("recipient@example.test", "Recipient", "example.test")
+		require.NoError(err)
+		require.NoError(st.ReplaceMessageRecipientsContext(ctx, id, "to", []int64{participant}, []string{""}))
+		require.NoError(st.IndexStoredMessageContext(ctx, id))
+		bodyOnly := store.FTSDoc{Body: body.String}
+		strict, err := st.MessageContentMatchesContext(ctx, id, body, bodyOnly)
+		require.NoError(err)
+		assert.False(strict)
+		matches, err := st.TolerantMessageContentMatchesContext(ctx, id, body, bodyOnly)
+		require.NoError(err)
+		assert.True(matches)
+	})
+	t.Run("missing empty body", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		emptyID := persistStoredMessage(t, st, source.ID, conversationID, "empty", []byte(`{}`), "whatsapp_apple_json")
+		_, err := st.DB().ExecContext(ctx, st.Rebind(`DELETE FROM message_bodies WHERE message_id = ?`), emptyID)
+		require.NoError(err)
+		require.NoError(st.UpsertFTS(emptyID, "", "", "", "", ""))
+		matches, err := st.TolerantMessageContentMatchesContext(ctx, emptyID, sql.NullString{}, store.FTSDoc{})
+		require.NoError(err)
+		assert.True(matches)
+	})
+}
+
+func TestStoredMessageMatches(t *testing.T) {
+	instant := sql.NullTime{Time: time.Date(2024, 1, 2, 3, 4, 5, 123456789, time.UTC), Valid: true}
+	message := &store.Message{
+		ConversationID: 1, SenderID: sql.NullInt64{Int64: 2, Valid: true},
+		IsFromMe: true, MessageType: "sms", SentAt: instant, InternalDate: instant,
+		Snippet: sql.NullString{String: "hello", Valid: true}, SizeEstimate: 5,
+	}
+	stored := store.StoredMessage{
+		ConversationID: 1, SenderID: sql.NullInt64{Int64: 2, Valid: true},
+		SourceIsFromMe: sql.NullBool{Bool: true, Valid: true}, MessageType: "sms",
+		SentAt: instant, InternalDate: instant,
+		Snippet: sql.NullString{String: "hello", Valid: true}, SizeEstimate: 5, Raw: []byte(`{"body":"hello"}`),
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*store.StoredMessage)
+		want   bool
+	}{
+		{"same", func(*store.StoredMessage) {}, true},
+		{"conversation", func(s *store.StoredMessage) { s.ConversationID++ }, false},
+		{"sender", func(s *store.StoredMessage) { s.SenderID.Int64++ }, false},
+		{"sender validity", func(s *store.StoredMessage) { s.SenderID.Valid = false }, false},
+		{"direction", func(s *store.StoredMessage) { s.SourceIsFromMe.Bool = false }, false},
+		{"direction validity", func(s *store.StoredMessage) { s.SourceIsFromMe.Valid = false }, false},
+		{"type", func(s *store.StoredMessage) { s.MessageType = "imessage" }, false},
+		{"sent date", func(s *store.StoredMessage) { s.SentAt.Time = s.SentAt.Time.Add(time.Second) }, false},
+		{"sent date validity", func(s *store.StoredMessage) { s.SentAt.Valid = false }, false},
+		{"internal date", func(s *store.StoredMessage) { s.InternalDate.Time = s.InternalDate.Time.Add(time.Second) }, false},
+		{"internal date validity", func(s *store.StoredMessage) { s.InternalDate.Valid = false }, false},
+		{"snippet", func(s *store.StoredMessage) { s.Snippet.String = "edited" }, false},
+		{"snippet validity", func(s *store.StoredMessage) { s.Snippet.Valid = false }, false},
+		{"size", func(s *store.StoredMessage) { s.SizeEstimate++ }, false},
+		{"raw", func(s *store.StoredMessage) { s.Raw = []byte(`{"body":"edited"}`) }, false},
+		{"microsecond precision", func(s *store.StoredMessage) {
+			s.SentAt.Time = s.SentAt.Time.Truncate(time.Microsecond)
+			s.InternalDate.Time = s.InternalDate.Time.Round(time.Microsecond)
+		}, true},
+		{"microsecond boundary", func(s *store.StoredMessage) { s.SentAt.Time = s.SentAt.Time.Add(time.Microsecond) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := stored
+			tc.change(&candidate)
+			assert.Equal(t, tc.want, candidate.Matches(message, []byte(`{"body":"hello"}`)))
+		})
+	}
 }

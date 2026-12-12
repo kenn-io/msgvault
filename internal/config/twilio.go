@@ -28,10 +28,9 @@ func (s TwilioSource) EffectiveAccountEmail() (string, error) {
 	return effectiveMeetingAccountEmail("twilio", s.Identifier, s.AccountEmail)
 }
 
-// MediaPolicy caps each recording at the shared chat default unless
-// max_media_mb is set.
+// MediaPolicy uses the shared call-recording cap unless max_media_mb is set.
 func (s TwilioSource) MediaPolicy() attachmentpolicy.Policy {
-	return resolveMediaPolicy(s.Media, "", 0, s.MaxMediaMB, attachmentpolicy.DefaultChatMaxBytes, MediaAccountConfig{}, false)
+	return callRecordingMediaPolicy(s.Media, s.MaxMediaMB)
 }
 
 // GetTwilioSource returns the configured Twilio source matching identifier

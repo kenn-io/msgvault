@@ -20,11 +20,8 @@ import (
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
-const meetingsMinAPISchemaVersion = "2.27.0"
-
 type meetingCommandClient interface {
 	mcpserver.MeetingBackend
-	APISchemaVersion(ctx context.Context) (string, error)
 }
 
 type meetingCommandDeps struct {
@@ -46,7 +43,7 @@ func newMeetingsCommand(deps meetingCommandDeps) *cobra.Command {
 		Use:   "meetings",
 		Short: "Read archived meeting context, actions, and metrics",
 		Long: `Read meetings archived from meeting sources (Granola, Circleback, Plaud,
-Muesli, Notion, Twenty, Twilio). Meeting IDs are message IDs; find them with
+Hex, Muesli, Notion, Twenty, Twilio, Bland). Meeting IDs are message IDs; find them with
   msgvault search 'message_type:meeting_transcript newer_than:30d' --json`,
 		Example: `  msgvault meetings context --id 42 --format json`,
 	}
@@ -54,6 +51,11 @@ Muesli, Notion, Twenty, Twilio). Meeting IDs are message IDs; find them with
 		newMeetingContextCommand(deps),
 		newMeetingActionsCommand(deps),
 		newMeetingMetricsCommand(deps),
+		newMeetingLinksCommand(deps),
+		newMeetingSuggestionsCommand(deps),
+		newMeetingDecisionCommand(deps, "link"),
+		newMeetingDecisionCommand(deps, "unlink"),
+		newMeetingDecisionCommand(deps, "clear"),
 	)
 	return command
 }
@@ -72,18 +74,6 @@ func openMeetingCommandClient(
 	if cleanup == nil {
 		cleanup = func() {}
 	}
-	version, err := client.APISchemaVersion(ctx)
-	if err != nil {
-		cleanup()
-		return nil, func() {}, fmt.Errorf("check daemon meeting capability: %w", err)
-	}
-	if !daemonclient.APISchemaVersionAtLeast(version, meetingsMinAPISchemaVersion) {
-		cleanup()
-		return nil, func() {}, fmt.Errorf(
-			"meeting commands require daemon API schema %s or newer (daemon reports %q); upgrade the daemon",
-			meetingsMinAPISchemaVersion, version,
-		)
-	}
 	return client, cleanup, nil
 }
 
@@ -97,10 +87,12 @@ func newMeetingContextCommand(deps meetingCommandDeps) *cobra.Command {
 		Use:   "context",
 		Short: "Export deterministic context for selected meetings",
 		Long: `Write a deterministic context packet for up to 100 meetings to stdout or
--o FILE: markdown by default, or --format json. --include-transcript adds
-archived transcript evidence; --max-bytes caps the content (4096 to 1048576,
-default 131072). Meeting IDs come from the search in 'msgvault meetings'.`,
+-o FILE: markdown by default, or --format json|srt|vtt. --include-transcript adds
+archived transcript evidence. srt/vtt export one meeting with transcript timing
+and require daemon API schema 5.66.0; --max-bytes caps the requested content
+(4096 to 1048576, default 131072). Meeting IDs come from the search in 'msgvault meetings'.`,
 		Example: `  msgvault meetings context --id 42 --format json
+  msgvault meetings context --id 42 --format vtt -o meeting.vtt
   msgvault meetings context --id 42 --id 43 --include-transcript -o context.md`,
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
@@ -108,8 +100,8 @@ default 131072). Meeting IDs come from the search in 'msgvault meetings'.`,
 				return usageErr(command, err)
 			}
 			format = strings.ToLower(strings.TrimSpace(format))
-			if format != "json" && format != "markdown" {
-				return usageErr(command, errors.New("--format must be json or markdown"))
+			if format != "json" && format != "markdown" && format != "srt" && format != "vtt" {
+				return usageErr(command, errors.New("--format must be json, markdown, srt or vtt"))
 			}
 			if maxBytes < 4096 || maxBytes > 1048576 {
 				return usageErr(command, errors.New("--max-bytes must be between 4096 and 1048576"))
@@ -134,7 +126,7 @@ default 131072). Meeting IDs come from the search in 'msgvault meetings'.`,
 		},
 	}
 	command.Flags().Int64SliceVar(&messageIDs, "id", nil, "meeting message ID from search (repeatable, required, at most 100)")
-	command.Flags().StringVar(&format, "format", "markdown", "Context format: json or markdown")
+	command.Flags().StringVar(&format, "format", "markdown", "Context format: json, markdown, srt or vtt")
 	command.Flags().BoolVar(&includeTranscript, "include-transcript", false, "Include archived transcript evidence")
 	command.Flags().Int64Var(&maxBytes, "max-bytes", 131072, "Maximum UTF-8 content bytes")
 	command.Flags().StringVarP(&output, "output", "o", "", "Output file (default stdout, use - for stdout)")
@@ -469,10 +461,7 @@ func meetingCommandError(err error) error {
 		if apiErr.APIErrorCode() != "not_found" {
 			return err
 		}
-		return fmt.Errorf(
-			"meeting intelligence is unavailable from this daemon; upgrade it to API schema %s or newer: %w",
-			meetingsMinAPISchemaVersion, err,
-		)
+		return fmt.Errorf("meeting intelligence is unavailable from this daemon: %w", err)
 	case http.StatusServiceUnavailable:
 		return fmt.Errorf("meeting intelligence is unavailable: %w", err)
 	default:

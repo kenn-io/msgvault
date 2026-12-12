@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -58,18 +59,18 @@ func TestInitSchemaBackfillsLegacyIdentityDerivedAttribution(t *testing.T) {
 	nativeMessageID, err := st.UpsertMessage(nativeMessage)
 	require.NoError(err, "persist source-native control")
 
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE messages
 		SET source_is_from_me = NULL, identity_is_from_me = FALSE
 		WHERE id IN (?, ?, ?)
 	`), migrated[0].messageID, migrated[1].messageID, nativeMessageID)
 	require.NoError(err, "simulate rows written before attribution provenance")
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		DELETE FROM applied_migrations
 		WHERE name = ?
 	`), "message_attribution_provenance_v3")
 	require.NoError(err, "reset attribution migration sentinel")
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		INSERT INTO applied_migrations (name)
 		VALUES ('message_attribution_provenance_v1')
 		ON CONFLICT (name) DO NOTHING
@@ -82,7 +83,7 @@ func TestInitSchemaBackfillsLegacyIdentityDerivedAttribution(t *testing.T) {
 		var sourceDerived sql.NullBool
 		var identityDerived bool
 		require.NoError(
-			st.DB().QueryRow(st.Rebind(`
+			st.DB().QueryRowContext(t.Context(), st.Rebind(`
 				SELECT source_is_from_me, identity_is_from_me
 				FROM messages
 				WHERE id = ?
@@ -97,14 +98,14 @@ func TestInitSchemaBackfillsLegacyIdentityDerivedAttribution(t *testing.T) {
 		removed, removeErr := st.RemoveAccountIdentity(message.sourceID, "owner@example.com")
 		require.NoError(removeErr, "remove migrated identity")
 		require.Equal(int64(1), removed)
-		isFromMe, attributionErr := st.GetMessageIsFromMe(message.messageID)
+		isFromMe, attributionErr := st.GetMessageIsFromMe(t.Context(), message.messageID)
 		require.NoError(attributionErr, "read attribution after identity removal")
 		assert.False(isFromMe, "identity removal must clear migrated attribution")
 	}
 
 	var nativeSourceDerived sql.NullBool
 	require.NoError(
-		st.DB().QueryRow(st.Rebind(`
+		st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT source_is_from_me
 			FROM messages
 			WHERE id = ?
@@ -141,13 +142,13 @@ func TestInitSchemaClearsLegacyAttributionWithoutRemainingIdentity(t *testing.T)
 	})
 	require.NoError(err, "persist stale legacy attribution")
 
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE messages
 		SET source_is_from_me = NULL, identity_is_from_me = FALSE
 		WHERE id = ?
 	`), messageID)
 	require.NoError(err, "simulate message written before attribution provenance")
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		DELETE FROM applied_migrations
 		WHERE name = ?
 	`), "message_attribution_provenance_v3")
@@ -157,7 +158,7 @@ func TestInitSchemaClearsLegacyAttributionWithoutRemainingIdentity(t *testing.T)
 
 	var sourceDerived, identityDerived, isFromMe bool
 	require.NoError(
-		st.DB().QueryRow(st.Rebind(`
+		st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT source_is_from_me, identity_is_from_me, is_from_me
 			FROM messages
 			WHERE id = ?
@@ -185,7 +186,7 @@ func TestInitSchemaReconcilesConfirmedIdentityForEverySource(t *testing.T) {
 	messageID, err := st.UpsertMessage(message)
 	require.NoError(err, "persist matching Gmail message")
 
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE messages
 		SET is_from_me = FALSE,
 		    source_is_from_me = NULL,
@@ -193,7 +194,7 @@ func TestInitSchemaReconcilesConfirmedIdentityForEverySource(t *testing.T) {
 		WHERE id = ?
 	`), messageID)
 	require.NoError(err, "simulate stale legacy Gmail attribution")
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		DELETE FROM applied_migrations
 		WHERE name = ?
 	`), "message_attribution_provenance_v3")
@@ -205,7 +206,7 @@ func TestInitSchemaReconcilesConfirmedIdentityForEverySource(t *testing.T) {
 
 	var sourceDerived, identityDerived, isFromMe bool
 	require.NoError(
-		st.DB().QueryRow(st.Rebind(`
+		st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT source_is_from_me, identity_is_from_me, is_from_me
 			FROM messages
 			WHERE id = ?
@@ -258,18 +259,18 @@ func TestInitSchemaReconcilesEnvelopeAuthorityForUpgradedArchives(t *testing.T) 
 	})
 	require.NoError(err, "persist message with non-owner envelope")
 
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE messages
 		SET identity_is_from_me = TRUE, is_from_me = TRUE
 		WHERE id = ?
 	`), messageID)
 	require.NoError(err, "simulate attribution reconciled under the v2 predicate")
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		DELETE FROM applied_migrations
 		WHERE name = ?
 	`), "message_attribution_provenance_v3")
 	require.NoError(err, "reset v3 migration sentinel")
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		INSERT INTO applied_migrations (name)
 		VALUES ('message_attribution_provenance_v2')
 		ON CONFLICT (name) DO NOTHING
@@ -280,7 +281,7 @@ func TestInitSchemaReconcilesEnvelopeAuthorityForUpgradedArchives(t *testing.T) 
 	require.NoError(err, "read account identity revision before upgrade")
 	require.NoError(st.InitSchema(), "upgrade archive")
 
-	isFromMe, err := st.GetMessageIsFromMe(messageID)
+	isFromMe, err := st.GetMessageIsFromMe(t.Context(), messageID)
 	require.NoError(err, "read attribution after upgrade")
 	assert.False(isFromMe,
 		"v3 must re-reconcile envelope-authoritative attribution on v2 archives")
@@ -339,7 +340,7 @@ func TestInitSchemaBackfillsLegacyCalendarAttributionProvenance(t *testing.T) {
 		`{"organizer":{"email":"owner@example.com","self":true}}`,
 	)
 
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		UPDATE messages
 		SET source_is_from_me = NULL,
 		    identity_is_from_me = FALSE,
@@ -347,7 +348,7 @@ func TestInitSchemaBackfillsLegacyCalendarAttributionProvenance(t *testing.T) {
 		WHERE id IN (?, ?)
 	`), identityMessageID, nativeMessageID)
 	require.NoError(err, "simulate calendar rows written before attribution provenance")
-	_, err = st.DB().Exec(st.Rebind(`
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`
 		DELETE FROM applied_migrations
 		WHERE name = ?
 	`), "message_attribution_provenance_v3")
@@ -357,7 +358,7 @@ func TestInitSchemaBackfillsLegacyCalendarAttributionProvenance(t *testing.T) {
 
 	var identitySourceDerived, identityDerived bool
 	require.NoError(
-		st.DB().QueryRow(st.Rebind(`
+		st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT source_is_from_me, identity_is_from_me
 			FROM messages
 			WHERE id = ?
@@ -369,7 +370,7 @@ func TestInitSchemaBackfillsLegacyCalendarAttributionProvenance(t *testing.T) {
 
 	var nativeSourceDerived bool
 	require.NoError(
-		st.DB().QueryRow(st.Rebind(`
+		st.DB().QueryRowContext(t.Context(), st.Rebind(`
 			SELECT source_is_from_me
 			FROM messages
 			WHERE id = ?
@@ -382,10 +383,100 @@ func TestInitSchemaBackfillsLegacyCalendarAttributionProvenance(t *testing.T) {
 	require.NoError(err, "remove configured calendar identity")
 	require.Equal(int64(1), removed)
 
-	identityIsFromMe, err := st.GetMessageIsFromMe(identityMessageID)
+	identityIsFromMe, err := st.GetMessageIsFromMe(t.Context(), identityMessageID)
 	require.NoError(err, "read configured-account attribution after identity removal")
 	assert.False(identityIsFromMe, "identity removal must clear configured-account attribution")
-	nativeIsFromMe, err := st.GetMessageIsFromMe(nativeMessageID)
+	nativeIsFromMe, err := st.GetMessageIsFromMe(t.Context(), nativeMessageID)
 	require.NoError(err, "read Organizer.Self attribution after identity removal")
 	assert.True(nativeIsFromMe, "identity removal must preserve Organizer.Self attribution")
+}
+
+func TestPrepareSchemaForDaemonKeepsWritesBlockedUntilAttributionProvenance(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	st := f.Store
+	if st.IsPostgreSQL() {
+		t.Skip("SQLite-specific deferred upgrade retry test")
+	}
+	ctx := t.Context()
+	senderID := f.EnsureParticipant("owner@example.com", "Owner", "example.com")
+
+	granolaSrc, err := st.GetOrCreateSource("granola", "granola-account")
+	require.NoError(err)
+	granolaConv, err := st.EnsureConversationWithType(granolaSrc.ID, "granola-conv", "meeting", "Legacy meeting")
+	require.NoError(err)
+	granolaMsgID, err := st.UpsertMessage(&store.Message{
+		SourceID:        granolaSrc.ID,
+		ConversationID:  granolaConv,
+		SourceMessageID: "granola-legacy-msg",
+		MessageType:     "meeting",
+		SenderID:        sql.NullInt64{Int64: senderID, Valid: true},
+		IsFromMe:        true,
+	})
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentity(granolaSrc.ID, "owner@example.com", "account-identifier"))
+
+	nativeMsg := f.NewMessage().WithSourceMessageID("native-legacy-msg").WithIsFromMe(true).Build()
+	nativeMsg.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
+	nativeMsgID, err := st.UpsertMessage(nativeMsg)
+	require.NoError(err)
+	require.NoError(st.AddAccountIdentity(nativeMsg.SourceID, "owner@example.com", "account-identifier"))
+
+	_, err = st.DB().ExecContext(ctx, `
+		UPDATE messages
+		SET source_is_from_me = NULL, identity_is_from_me = FALSE, is_from_me = TRUE
+		WHERE id IN (?, ?);
+		DELETE FROM applied_migrations WHERE name = 'message_attribution_provenance_v3';
+		CREATE TRIGGER block_provenance_once BEFORE INSERT ON applied_migrations
+		WHEN NEW.name = 'message_attribution_provenance_v3'
+		BEGIN
+			SELECT RAISE(ABORT, 'injected provenance failure');
+		END;
+		DROP INDEX IF EXISTS idx_attachments_storage_path;
+		CREATE TABLE idx_attachments_storage_path (id INTEGER PRIMARY KEY);
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, granolaMsgID, nativeMsgID, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := st.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+	assert.False(st.SchemaWriteReady(), "writes must stay blocked before deferred provenance migration runs")
+
+	// First pass fails inside migrationMessageAttributionProvenance; writes must
+	// remain blocked across retries so account address edits cannot corrupt provenance.
+	require.ErrorContains(finish(ctx), "injected provenance failure")
+	assert.False(st.SchemaWriteReady(), "writes must stay blocked after failure before provenance completes")
+
+	// Clear the provenance failure; second pass completes provenance and flips
+	// SchemaWriteReady true before failing later in deferredSchemaIndexes.
+	_, err = st.DB().ExecContext(ctx, `DROP TRIGGER block_provenance_once`)
+	require.NoError(err)
+	require.ErrorContains(finish(ctx), "idx_attachments_storage_path")
+	assert.True(st.SchemaWriteReady(), "writes may resume once provenance and address-key migrations complete")
+
+	// Removing account addresses between retries must clear identity-derived
+	// ownership and preserve provider-native ownership.
+	removedGranola, err := st.RemoveAccountIdentity(granolaSrc.ID, "owner@example.com")
+	require.NoError(err)
+	require.Equal(int64(1), removedGranola)
+	removedNative, err := st.RemoveAccountIdentity(nativeMsg.SourceID, "owner@example.com")
+	require.NoError(err)
+	require.Equal(int64(1), removedNative)
+
+	granolaIsFromMe, err := st.GetMessageIsFromMe(ctx, granolaMsgID)
+	require.NoError(err)
+	assert.False(granolaIsFromMe, "account-derived ownership must remain removable after provenance completes")
+	nativeIsFromMe, err := st.GetMessageIsFromMe(ctx, nativeMsgID)
+	require.NoError(err)
+	assert.True(nativeIsFromMe, "provider-native ownership must survive account address removal")
+
+	// Clearing the late index blocker lets the final retry finish and stamp SchemaVersion.
+	_, err = st.DB().ExecContext(ctx, `DROP TABLE idx_attachments_storage_path`)
+	require.NoError(err)
+	require.NoError(finish(ctx))
+	version, err := st.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
 }

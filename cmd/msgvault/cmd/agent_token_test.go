@@ -144,7 +144,7 @@ func TestDelegatedDraftSourceScopeThroughHTTP(t *testing.T) {
 			"source_ids":  []int64{sourceID},
 		})
 		require.NoError(err)
-		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/agent-tokens", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/agent-tokens", bytes.NewReader(body))
 		require.NoError(err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Api-Key", "owner-test-key")
@@ -164,7 +164,7 @@ func TestDelegatedDraftSourceScopeThroughHTTP(t *testing.T) {
 		}
 		body, err := json.Marshal(map[string]any{"args": args})
 		require.NoError(err)
-		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
 		require.NoError(err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Msgvault-Agent-Token", secret)
@@ -233,7 +233,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 		}
 		body, err := json.Marshal(request)
 		require.NoError(err)
-		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/agent-tokens", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/agent-tokens", bytes.NewReader(body))
 		require.NoError(err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Api-Key", "owner-test-key")
@@ -248,7 +248,7 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	run := func(secret string, args []string) (int, []api.CLIRunEvent) {
 		body, err := json.Marshal(map[string]any{"args": args})
 		require.NoError(err)
-		req, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/cli/run", bytes.NewReader(body))
 		require.NoError(err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Msgvault-Agent-Token", secret)
@@ -276,6 +276,38 @@ func TestDelegatedGmailDraftLifecycleThroughHTTP(t *testing.T) {
 	assert.Equal(cliStreamStdout, getEvents[0].Type)
 	assert.Contains(getEvents[0].Data, `"content":"original`)
 	assert.Equal("complete", getEvents[1].Type)
+
+	// Incoming-sender-restricted grants cannot retrieve managed drafts, because
+	// an owner-created forward or reply draft may quote a disallowed sender.
+	restrictedBody, err := json.Marshal(map[string]any{
+		"label":             "incoming-restricted-draft-create",
+		"permissions":       []string{"draft.create"},
+		"source_ids":        []int64{fixture.source.ID},
+		"sender_selections": ownerSender,
+		"incoming_senders":  map[string][]string{sourceID: {"codes@example.test"}},
+	})
+	require.NoError(err)
+	restrictedReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/v1/agent-tokens", bytes.NewReader(restrictedBody))
+	require.NoError(err)
+	restrictedReq.Header.Set("Content-Type", "application/json")
+	restrictedReq.Header.Set("X-Api-Key", "owner-test-key")
+	restrictedResp, err := http.DefaultClient.Do(restrictedReq)
+	require.NoError(err)
+	defer func() { _ = restrictedResp.Body.Close() }()
+	require.Equal(http.StatusCreated, restrictedResp.StatusCode)
+	var restrictedIssued agentTokenIssueFixture
+	require.NoError(json.NewDecoder(restrictedResp.Body).Decode(&restrictedIssued))
+	beforeIncomingProviderCalls := providerCalls
+	beforeIncomingClientCalls := fixture.client.getCalls + fixture.client.updateCalls + fixture.client.deleteCalls
+	incomingCode, incomingEvents := run(restrictedIssued.Secret, []string{
+		api.CLIRunDraftGetCommand, draft.DraftID, "--json",
+	})
+	require.Equal(http.StatusOK, incomingCode)
+	require.Len(incomingEvents, 1)
+	assert.Equal("error", incomingEvents[0].Type)
+	assert.Equal("not_permitted", incomingEvents[0].Error)
+	assert.Equal(beforeIncomingProviderCalls, providerCalls)
+	assert.Equal(beforeIncomingClientCalls, fixture.client.getCalls+fixture.client.updateCalls+fixture.client.deleteCalls)
 
 	originalRaw, err := fixture.store.GetMessageRawContext(t.Context(), draft.CurrentMessageID)
 	require.NoError(err)
@@ -386,7 +418,7 @@ func TestDelegatedGmailDraftGetThroughAgentCLI(t *testing.T) {
 	owner, err := daemonclient.New(daemonclient.Config{URL: server.URL, APIKey: "owner-test-key", AllowInsecure: true})
 	require.NoError(err)
 	t.Cleanup(func() { _ = owner.Close() })
-	grant, err := owner.IssueAgentToken(t.Context(), "test agent", []string{"draft.create"}, []int64{fixture.source.ID}, nil, time.Time{})
+	grant, err := owner.IssueAgentToken(t.Context(), "test agent", []string{"draft.create"}, []int64{fixture.source.ID}, nil, nil, time.Time{})
 	require.NoError(err)
 	tokenFile := filepath.Join(t.TempDir(), "agent.token")
 	require.NoError(os.WriteFile(tokenFile, []byte(grant.Secret+"\n"), 0o600))
@@ -538,7 +570,7 @@ func TestOpenAgentDelegatedStore(t *testing.T) {
 	})
 	require.NoError(err)
 	t.Cleanup(func() { _ = owner.Close() })
-	grant, err := owner.IssueAgentToken(t.Context(), "test agent", []string{"draft.create"}, []int64{source.ID}, nil, time.Time{})
+	grant, err := owner.IssueAgentToken(t.Context(), "test agent", []string{"draft.create"}, []int64{source.ID}, nil, nil, time.Time{})
 	require.NoError(err)
 
 	// Write the token to a temp file.
@@ -731,4 +763,41 @@ func TestOpenAgentDelegatedStoreRejectsEmptyTokenFile(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "is empty")
 	})
+}
+
+func TestAgentTokenIncomingSenderFlagAndViews(t *testing.T) {
+	assertionsForTest := assert.New(t)
+	requirementsForTest := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/health" {
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": api.APISchemaVersion}))
+			return
+		}
+		source := map[string]any{"id": 1, "type": "gmail", "identifier": "owner@example.test", "sender_keys": []string{"owner@example.test"}, "incoming_senders": []string{"codes@example.test", "alerts@example.test"}}
+		view := map[string]any{"id": "archive-fixture", "label": "archive", "permissions": []string{"message.archive"}, "sources": []any{source}, "created_at": time.Now().UTC()}
+		if r.Method == http.MethodPost {
+			var body struct {
+				IncomingSenders map[string][]string `json:"incoming_senders"`
+			}
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			assert.Equal(t, map[string][]string{"1": {"codes@example.test", "alerts@example.test"}}, body.IncomingSenders)
+			view["secret"] = "synthetic-token"
+			w.WriteHeader(http.StatusCreated)
+			assert.NoError(t, json.NewEncoder(w).Encode(view))
+		} else {
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"tokens": []any{view}}))
+		}
+	}))
+	t.Cleanup(server.Close)
+	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	output, err := runAgentTokenCommand(ctx, t, agentTokenIssueCmd, "--label", "archive", "--permissions", "message.archive", "--source-ids", "1", "--incoming-sender", "1=codes@example.test", "--incoming-sender", "1=alerts@example.test")
+	requirementsForTest.NoError(err)
+	assertionsForTest.Contains(output, "incoming senders: codes@example.test,alerts@example.test")
+	output, err = runAgentTokenCommand(ctx, t, agentTokenListCmd)
+	requirementsForTest.NoError(err)
+	assertionsForTest.Contains(output, "incoming senders: codes@example.test,alerts@example.test")
 }

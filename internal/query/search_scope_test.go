@@ -1,8 +1,8 @@
 package query_test
 
 import (
-	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -10,7 +10,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -18,10 +20,11 @@ import (
 // the test-pg lane. It exercises the production query engine and real FTS
 // index so body terms cannot accidentally leak back into the metadata path.
 func TestSearchFast_MetadataOnly(t *testing.T) {
+	t.Parallel()
 	rootRequire := require.New(t)
 	rootAssert := assert.New(t)
 	f := storetest.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	senderID := f.EnsureParticipant("senderneedle@example.com", "Sender Needle", "example.com")
 	recipientID := f.EnsureParticipant("recipientneedle@example.com", "Recipient Needle", "example.com")
@@ -81,9 +84,10 @@ func TestSearchFast_MetadataOnly(t *testing.T) {
 }
 
 func TestSearchFastWithStats_MetadataPredicateConsistency(t *testing.T) {
+	t.Parallel()
 	rootRequire := require.New(t)
 	f := storetest.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	metadataID := createSearchScopeMessage(t, f, "scope-stats-metadata",
 		"metadatastatneedle subject", "ordinary preview", "ordinary body", 0, 0)
@@ -128,8 +132,9 @@ func TestSearchFastWithStats_MetadataPredicateConsistency(t *testing.T) {
 }
 
 func TestSearchFast_MetadataUnicodeCaseFold(t *testing.T) {
+	t.Parallel()
 	f := storetest.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	subjectID := createSearchScopeMessage(t, f, "unicode-metadata-subject",
 		"École newsletter", "ordinary preview", "ordinary body", 0, 0)
@@ -177,8 +182,9 @@ func TestSearchFast_MetadataUnicodeCaseFold(t *testing.T) {
 }
 
 func TestSearchFast_StructuredMetadataUnicodeCaseFold(t *testing.T) {
+	t.Parallel()
 	f := storetest.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	subjectID := createSearchScopeMessage(t, f, "unicode-structured-subject",
 		"École newsletter", "ordinary preview", "ordinary body", 0, 0)
@@ -248,10 +254,11 @@ func TestSearchFast_StructuredMetadataUnicodeCaseFold(t *testing.T) {
 // term in a different message, proving the optional capability scopes the
 // index to the body column/weight instead of returning composite hits.
 func TestSearchMessageBodies_BodyColumnOnly(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	fromID := f.EnsureParticipant("scopeword@example.com", "Scopeword Sender", "example.com")
 	toID := f.EnsureParticipant("scopeword-to@example.com", "Scopeword To", "example.com")
@@ -286,6 +293,7 @@ func TestSearchMessageBodies_BodyColumnOnly(t *testing.T) {
 }
 
 func TestSearchMessageBodies_PostgreSQLRejectsStaleLayout(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
@@ -297,7 +305,7 @@ func TestSearchMessageBodies_PostgreSQLRejectsStaleLayout(t *testing.T) {
 	require.NoError(err, "BackfillFTS")
 	assert.False(f.Store.NeedsFTSBackfill(), "fresh layout is ready")
 
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		"UPDATE messages SET indexing_version = ? WHERE id = ?"),
 		store.CurrentFTSIndexingVersion-1, messageID)
 	require.NoError(err, "mark layout stale")
@@ -306,7 +314,8 @@ func TestSearchMessageBodies_PostgreSQLRejectsStaleLayout(t *testing.T) {
 	engine := query.NewEngine(f.Store.DB(), true)
 	bodySearcher, ok := engine.(query.MessageBodySearcher)
 	require.True(ok, "production PostgreSQL engine must expose exact body search")
-	_, err = bodySearcher.SearchMessageBodies(context.Background(),
+	_, err = bodySearcher.SearchMessageBodies(
+		t.Context(),
 		&search.Query{TextTerms: []string{"stalecheck"}}, 50, 0)
 	require.Error(err, "stale body search must fail closed")
 	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
@@ -315,6 +324,7 @@ func TestSearchMessageBodies_PostgreSQLRejectsStaleLayout(t *testing.T) {
 }
 
 func TestSearchMessageBodies_RejectsCanonicalBodyIndexMismatch(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	f := storetest.New(t)
 	messageID := createSearchScopeMessage(t, f, "body-canonical-mismatch",
@@ -325,7 +335,7 @@ func TestSearchMessageBodies_RejectsCanonicalBodyIndexMismatch(t *testing.T) {
 	// Simulate a legacy/manual write that predates body-change invalidation.
 	// Search still finds the old index document, but context extraction must
 	// compare it with canonical storage and fail instead of presenting stale text.
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		"UPDATE message_bodies SET body_text = ? WHERE message_id = ?"),
 		"new canonical body", messageID)
 	require.NoError(err, "create body/index mismatch")
@@ -334,13 +344,15 @@ func TestSearchMessageBodies_RejectsCanonicalBodyIndexMismatch(t *testing.T) {
 		f.Store.DB(), f.Store.IsPostgreSQL(),
 	).(query.MessageBodySearcher)
 	require.True(ok, "production query engine must expose exact body search")
-	_, err = bodySearcher.SearchMessageBodies(context.Background(),
+	_, err = bodySearcher.SearchMessageBodies(
+		t.Context(),
 		&search.Query{TextTerms: []string{"oldneedle"}}, 50, 0)
 	require.Error(err, "body/index mismatch must fail closed")
 	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
 }
 
 func TestSearchMessageBodies_ValidatesTermsBeyondSnippetCap(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	f := storetest.New(t)
 	messageID := createSearchScopeMessage(t, f, "body-sixth-term-mismatch",
@@ -351,7 +363,7 @@ func TestSearchMessageBodies_ValidatesTermsBeyondSnippetCap(t *testing.T) {
 	// The response can render only five term groups, but the sixth term still
 	// participates in the indexed AND query and therefore must be checked
 	// against canonical storage before the hit is trusted.
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		"UPDATE message_bodies SET body_text = ? WHERE message_id = ?"),
 		"one two three four five", messageID)
 	require.NoError(err, "create sixth-term body/index mismatch")
@@ -360,7 +372,7 @@ func TestSearchMessageBodies_ValidatesTermsBeyondSnippetCap(t *testing.T) {
 		f.Store.DB(), f.Store.IsPostgreSQL(),
 	).(query.MessageBodySearcher)
 	require.True(ok, "production query engine must expose exact body search")
-	_, err = bodySearcher.SearchMessageBodies(context.Background(), &search.Query{
+	_, err = bodySearcher.SearchMessageBodies(t.Context(), &search.Query{
 		TextTerms: []string{"one", "two", "three", "four", "five", "six"},
 	}, 50, 0)
 	require.Error(err, "a non-rendered query group must not hide a stale hit")
@@ -368,6 +380,7 @@ func TestSearchMessageBodies_ValidatesTermsBeyondSnippetCap(t *testing.T) {
 }
 
 func TestSearchMessageBodies_SQLiteOversizedBodyDoesNotPoisonFollowingHit(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
@@ -385,7 +398,8 @@ func TestSearchMessageBodies_SQLiteOversizedBodyDoesNotPoisonFollowingHit(t *tes
 
 	bodySearcher, ok := query.NewEngine(f.Store.DB(), false).(query.MessageBodySearcher)
 	require.True(ok, "production query engine must expose exact body search")
-	messages, err := bodySearcher.SearchMessageBodies(context.Background(),
+	messages, err := bodySearcher.SearchMessageBodies(
+		t.Context(),
 		&search.Query{TextTerms: []string{"needle"}}, 50, 0)
 	require.NoError(err, "SearchMessageBodies")
 	require.Len(messages.Messages, 2, "body hits")
@@ -405,6 +419,7 @@ func TestSearchMessageBodies_SQLiteOversizedBodyDoesNotPoisonFollowingHit(t *tes
 }
 
 func TestSearchMessageBodies_LimitedHitDoesNotMaskAnotherStaleHit(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	f := storetest.New(t)
 	createSearchScopeMessage(t, f, "body-wide-valid-hit",
@@ -414,7 +429,7 @@ func TestSearchMessageBodies_LimitedHitDoesNotMaskAnotherStaleHit(t *testing.T) 
 		"ordinary subject", "ordinary preview", "needle marker stale", 0, 0)
 	_, err := f.Store.BackfillFTS(nil)
 	require.NoError(err, "BackfillFTS")
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		"UPDATE message_bodies SET body_text = ? WHERE message_id = ?"),
 		"fresh canonical body", staleID)
 	require.NoError(err, "create second body/index mismatch")
@@ -423,17 +438,19 @@ func TestSearchMessageBodies_LimitedHitDoesNotMaskAnotherStaleHit(t *testing.T) 
 		f.Store.DB(), f.Store.IsPostgreSQL(),
 	).(query.MessageBodySearcher)
 	require.True(ok, "production query engine must expose exact body search")
-	_, err = bodySearcher.SearchMessageBodies(context.Background(),
+	_, err = bodySearcher.SearchMessageBodies(
+		t.Context(),
 		&search.Query{TextTerms: []string{"needle marker"}}, 50, 0)
 	require.Error(err, "a limited valid hit must not excuse a separate stale hit")
 	require.ErrorIs(err, query.ErrMessageBodySearchIndexStale)
 }
 
 func TestSearchMessageBodies_PhraseGrouping(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	adjacentID := createSearchScopeMessage(t, f, "body-phrase-adjacent",
 		"ordinary subject", "ordinary preview", "alpha beta marker", 0, 0)
@@ -452,7 +469,82 @@ func TestSearchMessageBodies_PhraseGrouping(t *testing.T) {
 	assert.Equal(adjacentID, messages.Messages[0].ID, "adjacent phrase hit")
 }
 
+func TestSearchMessageBodies_PostgreSQLPhraseContexts(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	if !f.Store.IsPostgreSQL() {
+		t.Skip("PostgreSQL indexing")
+	}
+	createSearchScopeMessage(t, f, "saturated-body", "ordinary", "ordinary", strings.Repeat("alice ", 300)+"alice@example.com appears here", 0, 0)
+	createSearchScopeMessage(t, f, "combining-body", "ordinary", "ordinary", "cafe\u0301teria marker foo.bar", 0, 0)
+	createSearchScopeMessage(t, f, "accent-lookalikes", "ordinary", "ordinary", "résumé résumé "+strings.Repeat("x", 400)+" resume marker", 0, 0)
+	createSearchScopeMessage(t, f, "saturated-subject", strings.Repeat("shared ", 300), "ordinary", "shared body marker", 0, 0)
+	mergedID := createSearchScopeMessage(t, f, "merged-omitted-context", "ordinary", "ordinary", "alpha needle "+strings.Repeat("padding ", 45)+"needle tail-marker", 0, 0)
+	foldedID := createSearchScopeMessage(t, f, "folded-address", "ordinary", "ordinary", strings.Repeat("padding ", 17000)+"Ⱥ@東京.example appears here", 0, 0)
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(err)
+	searcher, ok := query.NewEngine(f.Store.DB(), true).(query.MessageBodySearcher)
+	require.True(ok)
+	// Each excerpt appears in only one body, so it also identifies the hit.
+	for term, excerpt := range map[string]string{"alice@exam": "alice@exam", `"cafe teria"`: "cafe\u0301teria", "foo.bar": "foo.bar", "shared": "shared body marker"} {
+		result, err := searcher.SearchMessageBodies(t.Context(), search.Parse(term), 10, 0)
+		require.NoError(err, term)
+		require.Len(result.Messages, 1, term)
+		assert.Contains(strings.Join(result.Messages[0].BodyContextSnippets, " "), excerpt, term)
+	}
+	result, err := searcher.SearchMessageBodies(t.Context(), search.Parse("resume marker"), 10, 0)
+	require.NoError(err)
+	require.Len(result.Messages, 1)
+	assert.Contains(strings.Join(result.Messages[0].BodyContextSnippets, " "), "resume marker")
+	assert.NotContains(strings.Join(result.Messages[0].BodyContextSnippets, " "), "résumé")
+	result, err = searcher.SearchMessageBodies(t.Context(), &search.Query{TextTerms: []string{"alpha", "needle"}}, 10, 0)
+	require.NoError(err)
+	require.Len(result.Messages, 1)
+	assert.Equal(mergedID, result.Messages[0].ID)
+	assert.True(result.Messages[0].BodyContextSnippetsTruncated)
+	assert.NotContains(strings.Join(result.Messages[0].BodyContextSnippets, " "), "tail-marker")
+	result, err = searcher.SearchMessageBodies(t.Context(), &search.Query{TextTerms: []string{"ⱥ@東京.exam"}}, 10, 0)
+	require.NoError(err)
+	require.Len(result.Messages, 1)
+	assert.Equal(foldedID, result.Messages[0].ID)
+	assert.Contains(strings.Join(result.Messages[0].BodyContextSnippets, " "), "Ⱥ@東京.exam")
+}
+
+func TestSearchMessageBodies_PostgreSQLSaturatedPagination(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	if !f.Store.IsPostgreSQL() {
+		t.Skip("PostgreSQL indexing")
+	}
+	id := createSearchScopeMessage(t, f, "exact-candidate", strings.Repeat("alpha ", 300), "ordinary", "alpha@beta.example.com marker", 0, 0)
+	falseID := createSearchScopeMessage(t, f, "false-candidate", "ordinary", "ordinary", strings.Repeat("alpha ", 300)+"middle beta marker", 0, 0)
+	var firstID int64
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE id IN ($1, $2) ORDER BY sent_at DESC, id DESC LIMIT 1`, id, falseID).Scan(&firstID))
+	require.Equal(falseID, firstID, "nonmatching candidate must sort first")
+	createSearchScopeMessage(t, f, "subject-only", strings.Repeat("subjectonly ", 300)+"subjectonly@example.com", "", "ordinary body", 0, 0)
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(err)
+	engine := query.NewEngine(f.Store.DB(), true)
+	messages, err := engine.Search(t.Context(), &search.Query{TextTerms: []string{"alpha@beta", "marker"}}, 1, 0)
+	require.NoError(err)
+	require.Len(messages, 1)
+	assert.Equal(id, messages[0].ID)
+	searcher, ok := engine.(query.MessageBodySearcher)
+	require.True(ok)
+	result, err := searcher.SearchMessageBodies(t.Context(), &search.Query{TextTerms: []string{"alpha@beta", "marker"}}, 1, 0)
+	require.NoError(err)
+	require.Len(result.Messages, 1)
+	assert.Equal(id, result.Messages[0].ID)
+	assert.Contains(strings.Join(result.Messages[0].BodyContextSnippets, " "), "alpha@beta.example.com")
+	result, err = searcher.SearchMessageBodies(t.Context(), &search.Query{TextTerms: []string{"subjectonly@example.com"}}, 10, 0)
+	require.NoError(err)
+	assert.Empty(result.Messages)
+}
+
 func TestSearchMessageBodies_IgnoresUnsearchableContextGroups(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
@@ -463,7 +555,8 @@ func TestSearchMessageBodies_IgnoresUnsearchableContextGroups(t *testing.T) {
 
 	bodySearcher, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(query.MessageBodySearcher)
 	require.True(ok, "production query engine must expose exact body search")
-	messages, err := bodySearcher.SearchMessageBodies(context.Background(),
+	messages, err := bodySearcher.SearchMessageBodies(
+		t.Context(),
 		&search.Query{TextTerms: []string{"!!!", "needle"}}, 50, 0)
 	require.NoError(err, "SearchMessageBodies")
 	require.Len(messages.Messages, 1, "body hit")
@@ -473,6 +566,7 @@ func TestSearchMessageBodies_IgnoresUnsearchableContextGroups(t *testing.T) {
 }
 
 func TestSearchMessageBodies_SQLiteUsesNativeTokenizerForTermGroups(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
@@ -488,7 +582,8 @@ func TestSearchMessageBodies_SQLiteUsesNativeTokenizerForTermGroups(t *testing.T
 
 	bodySearcher, ok := query.NewEngine(f.Store.DB(), false).(query.MessageBodySearcher)
 	require.True(ok, "production query engine must expose exact body search")
-	messages, err := bodySearcher.SearchMessageBodies(context.Background(),
+	messages, err := bodySearcher.SearchMessageBodies(
+		t.Context(),
 		&search.Query{TextTerms: []string{"🫨", "needle"}}, 50, 0)
 	require.NoError(err, "SearchMessageBodies")
 	require.Len(messages.Messages, 1, "native tokenizer AND terms")
@@ -497,6 +592,7 @@ func TestSearchMessageBodies_SQLiteUsesNativeTokenizerForTermGroups(t *testing.T
 }
 
 func TestSearchMessageBodies_SQLiteTermProbeUsesSanitizedLiteral(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := storetest.New(t)
@@ -512,7 +608,8 @@ func TestSearchMessageBodies_SQLiteTermProbeUsesSanitizedLiteral(t *testing.T) {
 
 	bodySearcher, ok := query.NewEngine(f.Store.DB(), false).(query.MessageBodySearcher)
 	require.True(ok, "production query engine must expose exact body search")
-	messages, err := bodySearcher.SearchMessageBodies(context.Background(),
+	messages, err := bodySearcher.SearchMessageBodies(
+		t.Context(),
 		&search.Query{TextTerms: []string{"foo*bar"}}, 50, 0)
 	require.NoError(err, "SearchMessageBodies")
 	require.Len(messages.Messages, 1, "sanitized literal hit")
@@ -545,4 +642,114 @@ func createSearchScopeMessage(
 			messageID, "to", []int64{recipientID}, []string{"Recipient Needle"}), "ReplaceMessageRecipients(to)")
 	}
 	return messageID
+}
+
+func TestAgentSearchAndLabelInventoryIncomingScope(t *testing.T) {
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	first, allowed, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "first@example.test", "allowed", "allowed code", "")
+	requirements.NoError(err)
+	_, denied, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "first@example.test", "denied", "denied code", "")
+	requirements.NoError(err)
+	second, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "second@example.test", "other", "other", "")
+	requirements.NoError(err)
+	for _, tc := range []struct {
+		id      int64
+		address string
+	}{{allowed, "codes@example.test"}, {denied, "other@example.test"}} {
+		participant, err := st.EnsureParticipant(tc.address, "", "example.test")
+		requirements.NoError(err)
+		msg, err := st.GetMessage(tc.id)
+		requirements.NoError(err)
+		_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: first.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "email", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{tc.address}}}})
+		requirements.NoError(err)
+	}
+	for _, tc := range []struct {
+		source, message int64
+		name            string
+	}{{first.ID, 0, "empty"}, {first.ID, allowed, "allowed"}, {first.ID, denied, "denied"}, {second.ID, 0, "other empty"}} {
+		id, err := st.EnsureLabel(t.Context(), tc.source, tc.name, tc.name, "user")
+		requirements.NoError(err)
+		if tc.message != 0 {
+			requirements.NoError(st.AddMessageLabels(t.Context(), tc.message, []int64{id}))
+		}
+	}
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	ctx := sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{first.ID: {"codes@example.test"}})
+	term := &search.Query{TextTerms: []string{"code"}}
+	deep, err := engine.SearchDeepWithStats(ctx, term, query.MessageFilter{}, 50, 0)
+	requirements.NoError(err)
+	requirements.Len(deep.Messages, 1)
+	requirements.Equal(allowed, deep.Messages[0].ID)
+	requirements.Equal(int64(1), deep.TotalCount)
+	requirements.NotNil(deep.Stats)
+	requirements.Equal(int64(1), deep.Stats.MessageCount)
+	fast, err := engine.SearchFastWithStats(ctx, term, "code", query.MessageFilter{}, query.ViewSenders, 50, 0)
+	requirements.NoError(err)
+	requirements.Len(fast.Messages, 1)
+	requirements.Equal(allowed, fast.Messages[0].ID)
+	requirements.Equal(int64(1), fast.TotalCount)
+	requirements.NotNil(fast.Stats)
+	requirements.Equal(int64(1), fast.Stats.MessageCount)
+	for _, tc := range []struct {
+		name              string
+		restricted, mixed bool
+		want              int64
+	}{{"unrestricted", false, false, 3}, {"restricted", true, false, 1}, {"mixed", true, true, 2}} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			incoming := map[int64][]string{first.ID: nil}
+			if tc.restricted {
+				incoming[first.ID] = []string{"codes@example.test"}
+			}
+			ids := []int64{first.ID}
+			if tc.mixed {
+				ids = append(ids, second.ID)
+				incoming[second.ID] = nil
+			}
+			ctx := sourcescope.WithIncomingSenders(sourcescope.WithSourceIDs(t.Context(), ids), incoming)
+			stats, err := engine.GetTotalStats(ctx, query.StatsOptions{})
+			requirements.NoError(err)
+			requirements.Equal(tc.want, stats.LabelCount)
+		})
+	}
+}
+
+func TestRelatedMessageIncomingScope(t *testing.T) {
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, allowed, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "owner@example.test", "allowed", "allowed", "")
+	requirements.NoError(err)
+	_, target, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "owner@example.test", "target", "target", "")
+	requirements.NoError(err)
+	for _, tc := range []struct {
+		id      int64
+		address string
+	}{{allowed, "codes@example.test"}, {target, "other@example.test"}} {
+		participant, err := st.EnsureParticipant(tc.address, "", "example.test")
+		requirements.NoError(err)
+		msg, err := st.GetMessage(tc.id)
+		requirements.NoError(err)
+		_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "email", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{tc.address}}}})
+		requirements.NoError(err)
+	}
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = ?, metadata = ? WHERE id = ?"), "chatwoot", fmt.Sprintf(`{"meeting_message_id":%d}`, target), allowed)
+	requirements.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET message_type = ? WHERE id = ?"), "meeting_transcript", target)
+	requirements.NoError(err)
+	ctx := sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{source.ID: {"codes@example.test"}})
+	engine := query.NewEngine(st.DB(), st.IsPostgreSQL())
+	checkRelated := func(want *int64) {
+		message, err := engine.GetMessage(ctx, allowed)
+		requirements.NoError(err)
+		requirements.Equal(want, message.RelatedMessageID)
+	}
+	checkRelated(nil)
+	participant, err := st.EnsureParticipant("codes@example.test", "", "example.test")
+	requirements.NoError(err)
+	msg, err := st.GetMessage(target)
+	requirements.NoError(err)
+	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "meeting_transcript", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{"codes@example.test"}}}})
+	requirements.NoError(err)
+	checkRelated(&target)
 }

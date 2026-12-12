@@ -1,7 +1,6 @@
 package query
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
@@ -10,11 +9,14 @@ import (
 )
 
 func TestResolveExploreMeetingsSelectsOnlyExactMeetingEntries(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
 	source := b.AddSource("archive@example.test")
 	emailID := b.AddMessage(MessageOpt{SourceID: source, Subject: "Mail"})
 	meetingID := b.AddMessage(MessageOpt{SourceID: source, Subject: "Meeting", MessageType: "meeting_transcript"})
+	copyID := b.AddMessage(MessageOpt{SourceID: source, Subject: "Copy", MessageType: "meeting_transcript"})
+	b.meetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", meetingID, meetingID, copyID, meetingID)
 	b.AddMessage(MessageOpt{SourceID: source, Subject: "Calendar", MessageType: "calendar_event"})
 	b.AddMessage(MessageOpt{SourceID: source, Subject: "Chat", MessageType: "google_chat", ConversationType: "chat"})
 	b.AddMessage(MessageOpt{SourceID: source, Subject: "Note", MessageType: "meeting_note"})
@@ -26,15 +28,16 @@ func TestResolveExploreMeetingsSelectsOnlyExactMeetingEntries(t *testing.T) {
 	}, 100)
 
 	require.NoError(t, err)
-	assertions.Equal(int64(6), result.SelectedCount)
+	assertions.Equal(int64(7), result.SelectedCount)
 	assertions.Equal(int64(1), result.MeetingCount)
-	assertions.Equal([]int64{meetingID}, result.MessageIDs)
+	assertions.Equal([]int64{meetingID, copyID}, result.MessageIDs)
 	assertions.NotContains(result.MessageIDs, emailID)
 	assertions.NotEmpty(result.CacheRevision)
 	assertions.False(result.LimitExceeded)
 }
 
 func TestResolveExploreMeetingsPreservesNilAndEmptySelectionSemantics(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -67,6 +70,7 @@ func TestResolveExploreMeetingsPreservesNilAndEmptySelectionSemantics(t *testing
 }
 
 func TestResolveExploreMeetingsDoesNotApplyExplorePageSize(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
 	source := b.AddSource("archive@example.test")
@@ -90,6 +94,7 @@ func TestResolveExploreMeetingsDoesNotApplyExplorePageSize(t *testing.T) {
 }
 
 func TestResolveExploreMeetingsHonorsRepeatedParticipantAndDomainGroups(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	source := b.AddSource("archive@example.test")
 	alice := b.AddParticipant("alice@alpha.example", "alpha.example", "Alice")
@@ -118,6 +123,7 @@ func TestResolveExploreMeetingsHonorsRepeatedParticipantAndDomainGroups(t *testi
 }
 
 func TestResolveExploreMeetingsUsesResolvedSearchCandidateAuthority(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
 	source := b.AddSource("archive@example.test")
@@ -126,7 +132,7 @@ func TestResolveExploreMeetingsUsesResolvedSearchCandidateAuthority(t *testing.T
 	generation := int64(17)
 	engine := b.BuildEngine()
 
-	result, err := engine.ResolveExploreMeetings(context.Background(), ExploreSelectionRequest{
+	result, err := engine.ResolveExploreMeetings(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{Search: SearchSpec{
 			Mode: SearchSemantic, Query: "launch", CandidateMessageIDs: []int64{second},
 			VectorGeneration: &generation,

@@ -94,6 +94,13 @@ var (
 	// of treating it as a permanent failure.
 	ErrEmbeddingTimeout = errors.New("embedding request timed out")
 
+	// ErrEmbeddingUnavailable is returned by the hybrid engine when the
+	// embedding endpoint failed for a reason other than a timeout or a
+	// canceled request, such as a refused connection or an error status
+	// that persisted through retries. Keyword search does not need the
+	// endpoint, so callers that can fall back to it may do so.
+	ErrEmbeddingUnavailable = errors.New("embedding endpoint unavailable")
+
 	// ErrIndexScopeMismatch is returned when a scoped embedding index
 	// is used without an equivalent structured filter. For example, an
 	// index built only for message_type=sms must not answer an unscoped

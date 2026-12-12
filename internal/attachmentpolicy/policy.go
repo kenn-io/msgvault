@@ -7,7 +7,7 @@ import (
 )
 
 // DefaultChatMaxBytes is the per-attachment size cap chat providers (Beeper,
-// Slack, Teams) apply when max_media_mb is unset. It is sized for the media
+// Slack, Teams, Matrix) apply when max_media_mb is unset. It is sized for the media
 // worth keeping from direct chats and small groups: long voice notes, screen
 // recordings, and phone video routinely clear 100 MiB, and the participant
 // cap already keeps large-room volume out. Discord keeps its own lower cap.
@@ -31,8 +31,11 @@ const (
 	SkipAccountPolicy        SkipReason = "account_policy"
 	SkipSizeCap              SkipReason = "size_cap"
 	SkipFetchFailure         SkipReason = "fetch_failure"
-	// SkipSourceUnavailable marks media the source network has permanently
-	// deleted, such as WhatsApp media past its server retention.
+	// SkipSourceUnavailable marks media the source reported missing, paired
+	// with StateUnavailable once confirmed permanently gone (such as
+	// WhatsApp media past its server retention) or with StateFailed while a
+	// provider still treats the loss as provisional and retries it. The
+	// state, not the reason alone, says which it is.
 	SkipSourceUnavailable SkipReason = "source_unavailable"
 )
 

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/operations"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -99,7 +100,9 @@ func (p *operationPass) finish(
 }
 
 func operationPublicError(ctx context.Context, runErr error) *operations.PublicError {
-	if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+	// A room policy change stops the pass on purpose, like a cancellation.
+	if errors.Is(runErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) ||
+		errors.Is(runErr, store.ErrConversationPolicyStale) {
 		return operations.FixedPublicError(operations.PublicErrorInvocationCancelled)
 	}
 	if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -216,6 +219,13 @@ func (o *messagePassOutcomes) counters(final bool) operations.InvocationCounters
 		Attempted: int64(len(o.attempted)), Succeeded: int64(len(o.succeeded)),
 		Failed: failed, Truncated: o.truncated,
 	}
+}
+
+// final returns the pass's counters and sets res.Failed to the messages that
+// stayed failed, so a failure a later scan recovered is not reported.
+func (o *messagePassOutcomes) final(res *RunResult) operations.InvocationCounters {
+	res.Failed = len(o.failed)
+	return o.counters(true)
 }
 
 func (o *messagePassOutcomes) checkpoint(ctx context.Context) {

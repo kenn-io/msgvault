@@ -133,7 +133,7 @@ var addTwilioCmd = &cobra.Command{
 		if err := runTwilioProbe(cmd.Context(), cmd.OutOrStdout(), client); err != nil {
 			return err
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 		if err != nil {
 			return err
 		}
@@ -142,7 +142,7 @@ var addTwilioCmd = &cobra.Command{
 			source.Identifier, accountEmail); err != nil {
 			return err
 		}
-		if err := runPostSourceCreateMigrationsForInvocation(st, state); err != nil {
+		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
 			return fmt.Errorf("post-source-create migrations: %w", err)
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nTwilio source %s registered.\n", source.Identifier)
@@ -158,6 +158,9 @@ var syncTwilioCmd = &cobra.Command{
 With no identifier, sync every configured [[twilio]] source. --limit bounds call
 processing, and a limited run that stops early prints the command that resumes
 it. --after uses a UTC date and implies --full. --probe reports sample counts without printing call evidence.
+Recordings are stored as WAV with a 1 GiB default cap per recording. Configure
+max_media_mb to change the cap. Oversized recordings are skipped; raise the cap
+and run --full to retry them.
 This command does not place calls or enable paid processing.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -190,7 +193,7 @@ This command does not place calls or enable paid processing.`,
 			return runTwilioProbe(cmd.Context(), cmd.OutOrStdout(), client)
 		}
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 		if err != nil {
 			return err
 		}
@@ -200,9 +203,17 @@ This command does not place calls or enable paid processing.`,
 		written := &twilio.ImportSummary{}
 		var errs []error
 		for _, source := range sources {
-			client, accountEmail, err := newTwilioSourceClient(source)
+			registered, err := requireTwilioRegistered(cmd.Context(), st, source.Identifier)
+			if err == nil && registered.MergedIntoSourceID != 0 {
+				if len(args) == 0 {
+					continue
+				}
+				err = fmt.Errorf("twilio source %q is retired: %w", source.Identifier, store.ErrSourceRetired)
+			}
+			var client *twilio.Client
+			var accountEmail string
 			if err == nil {
-				err = requireTwilioRegistered(st, source.Identifier)
+				client, accountEmail, err = newTwilioSourceClient(source)
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("twilio sync %s failed: %w", source.Identifier, err))
@@ -226,27 +237,32 @@ This command does not place calls or enable paid processing.`,
 	},
 }
 
-func requireTwilioRegistered(st *store.Store, identifier string) error {
-	if _, err := st.GetSourceByTypeAndIdentifier(twilio.SourceType, identifier); err != nil {
+func requireTwilioRegistered(ctx context.Context, st *store.Store, identifier string) (*store.Source, error) {
+	registered, err := st.GetSourceByTypeAndIdentifier(ctx, twilio.SourceType, identifier)
+	if err != nil {
 		if errors.Is(err, store.ErrSourceNotFound) {
-			return fmt.Errorf("twilio source %q is not registered; run msgvault add-twilio %s first", identifier, identifier)
+			return nil, fmt.Errorf("twilio source %q is not registered; run msgvault add-twilio %s first", identifier, identifier)
 		}
-		return err
+		return nil, err
 	}
-	return nil
+	return registered, nil
 }
 
 func runConfiguredTwilioSync(ctx context.Context, st *store.Store, source config.TwilioSource) error {
-	if err := requireTwilioRegistered(st, source.Identifier); err != nil {
-		return err
+	registered, err := requireTwilioRegistered(ctx, st, source.Identifier)
+	if err != nil {
+		return recordSyncAttempt(ctx, twilio.SourceType, source.Identifier, err)
+	}
+	if registered.MergedIntoSourceID != 0 {
+		return nil
 	}
 	state := invocationFromContext(ctx)
 	if state == nil || state.cfg == nil {
-		return errors.New("configuration is unavailable")
+		return recordSyncAttempt(ctx, twilio.SourceType, source.Identifier, errors.New("configuration is unavailable"))
 	}
 	client, accountEmail, err := newTwilioSourceClient(source)
 	if err != nil {
-		return err
+		return recordSyncAttempt(ctx, twilio.SourceType, source.Identifier, err)
 	}
 	summary, importErr := twilio.NewImporter(st, client).Import(ctx, twilio.ImportOptions{
 		Identifier: source.Identifier, AccountEmail: accountEmail,
@@ -257,6 +273,7 @@ func runConfiguredTwilioSync(ctx context.Context, st *store.Store, source config
 			state.logger.Warn("twilio sync diagnostic", "source", source.Identifier, "diagnostic", diagnostic)
 		}
 	}
+	_ = recordSyncAttempt(ctx, twilio.SourceType, source.Identifier, importErr)
 	refreshCtx := context.WithoutCancel(ctx)
 	refresh := func() error { return rebuildTwilioCacheAfterScheduledSync(refreshCtx, "twilio:"+source.Identifier) }
 	if importErr != nil {

@@ -1,7 +1,9 @@
 package query
 
 import (
+	"context"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
@@ -38,6 +41,7 @@ func emptyTargets(views ...ViewType) map[ViewType]bool {
 // TestMessageFilter_Clone verifies that Clone creates an independent copy
 // of the filter, especially the EmptyValueTargets map.
 func TestMessageFilter_Clone(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	// Create original filter with EmptyValueTargets
 	original := MessageFilter{
@@ -75,6 +79,7 @@ func TestMessageFilter_Clone(t *testing.T) {
 
 // TestMessageFilter_Clone_NilMap verifies Clone handles nil EmptyValueTargets.
 func TestMessageFilter_Clone_NilMap(t *testing.T) {
+	t.Parallel()
 	original := MessageFilter{Sender: "bob@example.com"}
 	clone := original.Clone()
 
@@ -88,6 +93,7 @@ func TestMessageFilter_Clone_NilMap(t *testing.T) {
 
 // TestMessageFilter_HasEmptyTargets verifies HasEmptyTargets checks for true values.
 func TestMessageFilter_HasEmptyTargets(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name   string
 		filter MessageFilter
@@ -127,7 +133,66 @@ func TestMessageFilter_HasEmptyTargets(t *testing.T) {
 	}
 }
 
+func TestListMessagesBySourceUsesSourceTimelineIndex(t *testing.T) {
+	t.Parallel()
+	st, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "source-timeline.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	env := &testEnv{TestDB: &dbtest.TestDB{DB: st.DB(), T: t}, Engine: NewSQLiteEngine(st.DB()), Ctx: t.Context()}
+	env.SeedStandardDataSet()
+	for _, tc := range []struct {
+		name   string
+		filter MessageFilter
+		index  string
+		scoped bool
+	}{
+		{"source", MessageFilter{}, "idx_messages_source_sent_at", true},
+		{"conversation", MessageFilter{ConversationID: new(int64(1))}, "idx_messages_conversation", false},
+		{"date range", MessageFilter{After: new(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC))}, "idx_messages_source_sent_at", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			dialect := &rebindRecordingDialect{Dialect: SQLiteQueryDialect{}}
+			engine := NewEngineWithDialect(env.DB, dialect)
+			if !tc.scoped {
+				tc.filter.SourceID = new(int64(1))
+			}
+			tc.filter.Sorting = MessageSorting{Field: MessageSortByDate, Direction: SortDesc}
+			tc.filter.Pagination = Pagination{Limit: 100}
+			ctx := env.Ctx
+			if tc.scoped {
+				ctx = sourcescope.WithSourceIDs(ctx, []int64{1})
+			}
+			_, err := engine.ListMessages(ctx, tc.filter)
+			require.NoError(err)
+			require.NotEmpty(dialect.queries)
+			args := make([]any, strings.Count(dialect.queries[0], "?"))
+			for i := range args {
+				args[i] = 1
+			}
+			rows, err := env.DB.QueryContext(env.Ctx, "EXPLAIN QUERY PLAN "+dialect.queries[0], args...)
+			require.NoError(err)
+			defer func() { require.NoError(rows.Close()) }()
+			var plan []string
+			for rows.Next() {
+				var id, parent, unused int
+				var detail string
+				require.NoError(rows.Scan(&id, &parent, &unused, &detail))
+				if parent == 0 {
+					plan = append(plan, detail)
+				}
+			}
+			require.NoError(rows.Err())
+			assert.Contains(strings.Join(plan, "\n"), "USING INDEX "+tc.index)
+			assert.NotContains(strings.Join(plan, "\n"), "USE TEMP B-TREE FOR ORDER BY")
+		})
+	}
+}
+
 func TestListMessages_Filters(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	tests := []struct {
@@ -215,6 +280,7 @@ func TestListMessages_Filters(t *testing.T) {
 }
 
 func TestListMessages_NoDuplicates(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	filter := MessageFilter{Recipient: "bob@company.org", RecipientName: "Bob"}
@@ -230,6 +296,7 @@ func TestListMessages_NoDuplicates(t *testing.T) {
 }
 
 func TestListMessagesWithLabels(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	messages := env.MustListMessages(MessageFilter{})
@@ -239,13 +306,14 @@ func TestListMessagesWithLabels(t *testing.T) {
 }
 
 func TestGetMessage(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
-	_, err := env.DB.Exec(`UPDATE messages SET is_from_me = TRUE WHERE id = 1`)
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET is_from_me = TRUE WHERE id = 1`)
 	require.NoError(err, "mark message as sent by the account owner")
-	_, err = env.DB.Exec(`UPDATE conversations SET title = 'Team chat' WHERE id = (SELECT conversation_id FROM messages WHERE id = 1)`)
+	_, err = env.DB.ExecContext(t.Context(), `UPDATE conversations SET title = 'Team chat' WHERE id = (SELECT conversation_id FROM messages WHERE id = 1)`)
 	require.NoError(err)
 
 	msg, err := env.Engine.GetMessage(env.Ctx, 1)
@@ -262,6 +330,7 @@ func TestGetMessage(t *testing.T) {
 }
 
 func TestGetMessageWithAttachments(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -281,11 +350,12 @@ func TestGetMessageWithAttachments(t *testing.T) {
 }
 
 func TestGetMessageWithURLBackedAttachment(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
-	_, err := env.DB.Exec(`
+	_, err := env.DB.ExecContext(t.Context(), `
 		INSERT INTO attachments (message_id, filename, mime_type, size, content_hash, storage_path)
 		VALUES (1, 'deck.pptx', 'reference', 0, '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'https://sp/deck.pptx')
 	`)
@@ -300,11 +370,12 @@ func TestGetMessageWithURLBackedAttachment(t *testing.T) {
 }
 
 func TestGetAttachmentClearsURLBackedContentHash(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
-	result, err := env.DB.Exec(`
+	result, err := env.DB.ExecContext(t.Context(), `
 		INSERT INTO attachments (message_id, filename, mime_type, size, content_hash, storage_path)
 		VALUES (1, 'recording.mp4', 'video/mp4', 0, 'abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd', 'https://sp/recording.mp4')
 	`)
@@ -315,17 +386,19 @@ func TestGetAttachmentClearsURLBackedContentHash(t *testing.T) {
 	att, err := env.Engine.GetAttachment(env.Ctx, attID)
 	require.NoError(err, "GetAttachment")
 	require.NotNil(att)
+	assert.Equal(int64(1), att.MessageID)
 	assert.Empty(att.ContentHash)
 	assert.Equal("https://sp/recording.mp4", att.URL)
 }
 
 func TestGetAttachmentsByHashUsesDialectRebind(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
 	hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-	_, err := env.DB.Exec(`
+	_, err := env.DB.ExecContext(t.Context(), `
 		INSERT INTO attachments (message_id, filename, mime_type, size, content_hash, storage_path)
 		VALUES (1, 'report.pdf', 'application/pdf', 123, ?, '01/report.pdf')
 	`, hash)
@@ -341,18 +414,19 @@ func TestGetAttachmentsByHashUsesDialectRebind(t *testing.T) {
 }
 
 func TestDuplicateCASAliasRetainsHashAcrossAttachmentQueries(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
 	hash := strings.Repeat("ab", 32)
 	storagePath := hash[:2] + "/" + hash
 
-	_, err := env.DB.Exec(`
+	_, err := env.DB.ExecContext(t.Context(), `
 		INSERT INTO attachments (message_id, filename, mime_type, size, content_hash, storage_path, source_attachment_id)
 		VALUES (1, 'owner.bin', 'application/octet-stream', 12, ?, ?, 'discord:owner')
 	`, hash, storagePath)
 	require.NoError(err)
-	aliasResult, err := env.DB.Exec(`
+	aliasResult, err := env.DB.ExecContext(t.Context(), `
 		INSERT INTO attachments (message_id, filename, mime_type, size, content_hash, storage_path, source_attachment_id)
 		VALUES (1, 'alias.bin', 'application/octet-stream', 12, '', ?, 'discord:alias')
 	`, storagePath)
@@ -380,6 +454,7 @@ func TestDuplicateCASAliasRetainsHashAcrossAttachmentQueries(t *testing.T) {
 }
 
 func TestGetMessageBySourceID(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	env := newTestEnv(t)
@@ -401,6 +476,7 @@ func TestGetMessageBySourceID(t *testing.T) {
 }
 
 func TestListAccounts(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	accounts, err := env.Engine.ListAccounts(env.Ctx)
@@ -410,6 +486,7 @@ func TestListAccounts(t *testing.T) {
 }
 
 func TestListAccountsLastSyncAt(t *testing.T) {
+	t.Parallel()
 	checks := assert.New(t)
 	must := require.New(t)
 	env := newTestEnv(t)
@@ -420,7 +497,7 @@ func TestListAccountsLastSyncAt(t *testing.T) {
 	checks.Nil(accounts[0].LastSyncAt, "never-synced source has no last sync time")
 
 	syncedAt := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	_, err = env.DB.Exec(`UPDATE sources SET last_sync_at = ? WHERE id = ?`, syncedAt, accounts[0].ID)
+	_, err = env.DB.ExecContext(t.Context(), `UPDATE sources SET last_sync_at = ? WHERE id = ?`, syncedAt, accounts[0].ID)
 	must.NoError(err, "set last_sync_at")
 
 	accounts, err = env.Engine.ListAccounts(env.Ctx)
@@ -431,6 +508,7 @@ func TestListAccountsLastSyncAt(t *testing.T) {
 }
 
 func TestGetTotalStats(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -443,6 +521,7 @@ func TestGetTotalStats(t *testing.T) {
 }
 
 func TestGetTotalStatsSourceDeletedBreakdown(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -471,6 +550,7 @@ func TestGetTotalStatsSourceDeletedBreakdown(t *testing.T) {
 // display_name. Otherwise drilling into a per-message sender-name bucket shows
 // a different name than the bucket it came from.
 func TestListMessagesFromNameUsesPerMessageDisplayName(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	env := newTestEnv(t)
@@ -504,6 +584,7 @@ func TestListMessagesFromNameUsesPerMessageDisplayName(t *testing.T) {
 // active/source-deleted breakdown alongside the total message count, so
 // /api/v1/text/stats reports non-zero breakdown fields.
 func TestGetTextStatsSourceDeletedBreakdown(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -525,6 +606,7 @@ func TestGetTextStatsSourceDeletedBreakdown(t *testing.T) {
 }
 
 func TestGetTotalStatsWithSourceID(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -553,6 +635,7 @@ func TestGetTotalStatsWithSourceID(t *testing.T) {
 }
 
 func TestGetTotalStatsWithInvalidSourceID(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -566,6 +649,7 @@ func TestGetTotalStatsWithInvalidSourceID(t *testing.T) {
 }
 
 func TestWithAttachmentsOnlyStats(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	allStats := env.MustGetTotalStats(StatsOptions{})
@@ -577,6 +661,7 @@ func TestWithAttachmentsOnlyStats(t *testing.T) {
 }
 
 func TestHideDeletedFromSourceSearchFast(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -604,6 +689,7 @@ func TestHideDeletedFromSourceSearchFast(t *testing.T) {
 }
 
 func TestHideDeletedFromSourceStats(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	allStats := env.MustGetTotalStats(StatsOptions{})
@@ -625,6 +711,7 @@ func TestHideDeletedFromSourceStats(t *testing.T) {
 // the same source-deletion visibility as plain stats: only
 // HideDeletedFromSource gates it, never a deletion scope the caller never set.
 func TestHideDeletedFromSourceStatsWithSearchQuery(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	// "Hello" matches messages 1 and 2; mark message 1 source-deleted.
@@ -638,6 +725,7 @@ func TestHideDeletedFromSourceStatsWithSearchQuery(t *testing.T) {
 }
 
 func TestDeletedMessagesIncludedWithFlag(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -670,6 +758,7 @@ func TestDeletedMessagesIncludedWithFlag(t *testing.T) {
 }
 
 func TestGetMessageIncludesDeleted(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -686,6 +775,7 @@ func TestGetMessageIncludesDeleted(t *testing.T) {
 }
 
 func TestGetMessageBySourceIDIncludesDeleted(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -702,18 +792,21 @@ func TestGetMessageBySourceIDIncludesDeleted(t *testing.T) {
 }
 
 func TestListMessages_MatchEmptySenderName_NotExists(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
 	env.AddMessage(dbtest.MessageOpts{Subject: "Ghost Message", SentAt: "2024-06-01 10:00:00"})
+	namelessSender := env.AddParticipant(dbtest.ParticipantOpts{})
+	env.AddMessage(dbtest.MessageOpts{Subject: "Nameless Direct Sender", SentAt: "2024-06-02 10:00:00"})
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET sender_id = ? WHERE id = ?`, namelessSender, env.LastMessageID())
+	require.NoError(t, err)
 
 	filter := MessageFilter{EmptyValueTargets: emptyTargets(ViewSenderNames)}
 	messages := env.MustListMessages(filter)
 
-	assert.Len(messages, 1, "messages with empty sender name")
-	if len(messages) > 0 {
-		assert.Equal("Ghost Message", messages[0].Subject)
-	}
+	require.Len(t, messages, 2, "messages with empty sender name")
+	assert.ElementsMatch([]string{"Ghost Message", "Nameless Direct Sender"}, []string{messages[0].Subject, messages[len(messages)-1].Subject})
 	for _, m := range messages {
 		assert.NotEqual("Hello World", m.Subject, "should not match message with valid sender")
 		assert.NotEqual("Re: Hello", m.Subject, "should not match message with valid sender")
@@ -721,6 +814,7 @@ func TestListMessages_MatchEmptySenderName_NotExists(t *testing.T) {
 }
 
 func TestMatchEmptySenderName_MixedFromRecipients(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	// Resolve participant IDs dynamically to avoid coupling to seed order.
@@ -729,7 +823,7 @@ func TestMatchEmptySenderName_MixedFromRecipients(t *testing.T) {
 	nullID := env.AddParticipant(dbtest.ParticipantOpts{Email: nil, DisplayName: nil, Domain: ""})
 	env.AddMessage(dbtest.MessageOpts{Subject: "Mixed From", SentAt: "2024-06-01 10:00:00", FromID: aliceID})
 	lastMsgID := env.LastMessageID()
-	_, err := env.DB.Exec(`INSERT INTO message_recipients (message_id, participant_id, recipient_type) VALUES (?, ?, 'from')`, lastMsgID, nullID)
+	_, err := env.DB.ExecContext(t.Context(), `INSERT INTO message_recipients (message_id, participant_id, recipient_type) VALUES (?, ?, 'from')`, lastMsgID, nullID)
 	require.NoError(t, err, "insert")
 
 	filter := MessageFilter{EmptyValueTargets: emptyTargets(ViewSenderNames)}
@@ -742,6 +836,7 @@ func TestMatchEmptySenderName_MixedFromRecipients(t *testing.T) {
 }
 
 func TestMatchEmptySenderName_CombinedWithDomain(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWithEmptyBuckets(t)
 
 	filter := MessageFilter{
@@ -754,6 +849,7 @@ func TestMatchEmptySenderName_CombinedWithDomain(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByFilter_Label(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	tests := []struct {
@@ -777,7 +873,31 @@ func TestGetDeletionTargetsByFilter_Label(t *testing.T) {
 	}
 }
 
+func TestGetDeletionTargetsByFilterExcludesPortableArchiveOnlyMarker(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+	env := newTestEnv(t)
+	_, err := env.DB.ExecContext(t.Context(), `
+		INSERT INTO source_merge_archive_only_messages (message_id) VALUES (1)
+	`)
+	require.NoError(err)
+
+	var provenanceCount int
+	require.NoError(env.DB.QueryRowContext(
+		t.Context(),
+		`SELECT COUNT(*) FROM source_merge_messages WHERE message_id = 1`,
+	).Scan(&provenanceCount))
+	assert.Zero(provenanceCount, "subset archives may retain a portable marker without merge provenance")
+
+	targets, err := deletionTargetSourceMessageIDs(env.Engine.GetDeletionTargetsByFilter(env.Ctx, MessageFilter{}))
+	require.NoError(err, "GetDeletionTargetsByFilter")
+	assert.NotContains(targets, "msg1", "portable archive-only markers must exclude provider deletion targets")
+	assert.Contains(targets, "msg2", "ordinary provider messages remain eligible")
+}
+
 func TestGetDeletionTargetsByFilter_DomainIsCaseInsensitive(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	env := newTestEnv(t)
@@ -791,8 +911,9 @@ func TestGetDeletionTargetsByFilter_DomainIsCaseInsensitive(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByFilter_ConversationID(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
-	_, err := env.DB.Exec(`
+	_, err := env.DB.ExecContext(t.Context(), `
 		INSERT INTO conversations (
 			id, source_id, source_conversation_id, conversation_type, title
 		) VALUES (2, 1, 'thread2', 'email_thread', 'Other Thread');
@@ -810,10 +931,11 @@ func TestGetDeletionTargetsByFilter_ConversationID(t *testing.T) {
 }
 
 func TestSQLiteEngine_ListIDScopesFastSearchAndDeletionLiterally(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	env := newTestEnv(t)
-	_, err := env.DB.Exec(`UPDATE messages SET list_id = CASE id
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET list_id = CASE id
 		WHEN 1 THEN '<dev_1@example.test>'
 		WHEN 2 THEN '<DEV_1@EXAMPLE.TEST>'
 		WHEN 3 THEN '<devA1@example.test>'
@@ -846,11 +968,12 @@ func TestSQLiteEngine_ListIDScopesFastSearchAndDeletionLiterally(t *testing.T) {
 }
 
 func TestSQLiteEngine_GetDeletionTargetsByAggregateSearch_List(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	env := newTestEnv(t)
 	listID := "<dev@example.test>"
-	_, err := env.DB.Exec(`UPDATE messages SET list_id = ? WHERE id IN (1, 2)`, listID)
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET list_id = ? WHERE id IN (1, 2)`, listID)
 	require.NoError(err)
 
 	targets, err := env.Engine.GetDeletionTargetsByAggregateSearch(
@@ -863,6 +986,7 @@ func TestSQLiteEngine_GetDeletionTargetsByAggregateSearch_List(t *testing.T) {
 }
 
 func TestSQLiteEngine_GetDeletionTargetsByAggregateSearch_TimeGranularity(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	tests := []struct {
 		name        string
@@ -896,6 +1020,7 @@ func TestSQLiteEngine_GetDeletionTargetsByAggregateSearch_TimeGranularity(t *tes
 }
 
 func TestGetDeletionTargetsByFilter_EmptyBuckets(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWithEmptyBuckets(t)
 
 	tests := []struct {
@@ -925,6 +1050,7 @@ func TestGetDeletionTargetsByFilter_EmptyBuckets(t *testing.T) {
 }
 
 func TestGetDeletionTargetsBySearchCombinesSearchFilterAndActiveScope(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	env.EnableFTS()
 	env.MarkDeletedBySourceID("msg2")
@@ -944,6 +1070,7 @@ func TestGetDeletionTargetsBySearchCombinesSearchFilterAndActiveScope(t *testing
 }
 
 func TestGetDeletionTargetsBySearchMatchesNormalFilterComposition(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	for _, mode := range []DeletionSearchMode{DeletionSearchFast, DeletionSearchDeep} {
@@ -962,6 +1089,7 @@ func TestGetDeletionTargetsBySearchMatchesNormalFilterComposition(t *testing.T) 
 }
 
 func TestDeepSearchAndDeletionUseExactRecipientPredicates(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	env := newTestEnv(t)
@@ -1013,6 +1141,7 @@ func TestDeepSearchAndDeletionUseExactRecipientPredicates(t *testing.T) {
 }
 
 func TestFastSearchAndDeletionUseExactViewPredicates(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	aliceID := env.MustLookupParticipant("alice@example.com")
 
@@ -1072,6 +1201,7 @@ func TestFastSearchAndDeletionUseExactViewPredicates(t *testing.T) {
 }
 
 func TestGetDeletionTargetsBySearchPreservesUnsupportedFilterPredicates(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWithEmptyBuckets(t)
 
 	targets, err := env.Engine.GetDeletionTargetsBySearch(env.Ctx,
@@ -1085,6 +1215,7 @@ func TestGetDeletionTargetsBySearchPreservesUnsupportedFilterPredicates(t *testi
 }
 
 func TestFastSearchAndDeletionKeepViewLabelExact(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	env := newTestEnv(t)
@@ -1114,6 +1245,7 @@ func TestFastSearchAndDeletionKeepViewLabelExact(t *testing.T) {
 }
 
 func TestDeepSearchDeletionKeepsViewDomainExact(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	env := newTestEnv(t)
@@ -1135,6 +1267,7 @@ func TestDeepSearchDeletionKeepsViewDomainExact(t *testing.T) {
 }
 
 func TestDeepSearchAndDeletionKeepExactViewFilters(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWithEmptyBuckets(t)
 	env.EnableFTS()
 
@@ -1178,6 +1311,7 @@ func TestDeepSearchAndDeletionKeepExactViewFilters(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByFilter_SenderName(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	ids, err := deletionTargetSourceMessageIDs(env.Engine.GetDeletionTargetsByFilter(env.Ctx, MessageFilter{SenderName: "Alice"}))
@@ -1186,6 +1320,7 @@ func TestGetDeletionTargetsByFilter_SenderName(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByFilter_AfterBefore(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -1215,7 +1350,7 @@ func TestGetDeletionTargetsByFilter_AfterBefore(t *testing.T) {
 // It returns the message subject. Used to prove that combining a Sender (email)
 // filter with a SenderName filter binds BOTH to the SAME from-row rather than
 // matching across different authors of a multi-author message.
-func addMultiAuthorMessage(env *testEnv, subject string) string {
+func addMultiAuthorMessage(ctx context.Context, env *testEnv, subject string) string {
 	authorAID := env.AddParticipant(dbtest.ParticipantOpts{
 		Email:       new("author-a@example.com"),
 		DisplayName: new("Author A"),
@@ -1230,7 +1365,8 @@ func addMultiAuthorMessage(env *testEnv, subject string) string {
 	// AddMessage's FromID inserts the first 'from' row (Author A); add the
 	// second 'from' row (Author B) manually so the message has two authors.
 	msgID := env.AddMessage(dbtest.MessageOpts{Subject: subject, SentAt: "2024-06-10 10:00:00", FromID: authorAID})
-	_, err := env.DB.Exec(
+	_, err := env.DB.ExecContext(
+		ctx,
 		`INSERT INTO message_recipients (message_id, participant_id, recipient_type) VALUES (?, ?, 'from')`,
 		msgID, authorBID,
 	)
@@ -1243,10 +1379,11 @@ func addMultiAuthorMessage(env *testEnv, subject string) string {
 // from-row of a multi-author message — a cross-row match (email on Author A,
 // name on Author B) must NOT match, while a same-row match still does.
 func TestListMessages_SenderEmailAndName_SameFromRow(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
-	subject := addMultiAuthorMessage(env, "Two Authors")
+	subject := addMultiAuthorMessage(t.Context(), env, "Two Authors")
 
 	// Cross-row: email on Author A's row, name on Author B's row. The pre-fix
 	// builder emitted two independent EXISTS and matched; the fix must not.
@@ -1272,11 +1409,12 @@ func TestListMessages_SenderEmailAndName_SameFromRow(t *testing.T) {
 // TestListMessages_SenderEmailAndName_SameFromRow for the GetDeletionTargetsByFilter
 // builder site (deletion/staging path).
 func TestGetDeletionTargetsByFilter_SenderEmailAndName_SameFromRow(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	env := newTestEnv(t)
 
-	addMultiAuthorMessage(env, "Two Authors GID")
+	addMultiAuthorMessage(t.Context(), env, "Two Authors GID")
 	crossRowMsgID := env.LastMessageID()
 	crossRowGmailID := fmt.Sprintf("msg%d", crossRowMsgID)
 
@@ -1326,6 +1464,7 @@ func addMultiRecipientMessage(env *testEnv, subject string) string {
 // to/cc/bcc row of a multi-recipient message — a cross-row match (email on
 // Recip A, name on Recip B) must NOT match, while a same-row match still does.
 func TestListMessages_RecipientEmailAndName_SameToRow(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -1355,6 +1494,7 @@ func TestListMessages_RecipientEmailAndName_SameToRow(t *testing.T) {
 // TestListMessages_RecipientEmailAndName_SameToRow for the GetDeletionTargetsByFilter
 // builder site (deletion/staging path).
 func TestGetDeletionTargetsByFilter_RecipientEmailAndName_SameToRow(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	env := newTestEnv(t)
@@ -1383,6 +1523,7 @@ func TestGetDeletionTargetsByFilter_RecipientEmailAndName_SameToRow(t *testing.T
 }
 
 func TestSQLiteRecipientPhoneFilter(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	phoneID := env.AddParticipant(dbtest.ParticipantOpts{
 		Phone:       new("+15551234567"),
@@ -1434,6 +1575,7 @@ func TestSQLiteRecipientPhoneFilter(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByFilter_RecipientName(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	ids, err := deletionTargetSourceMessageIDs(env.Engine.GetDeletionTargetsByFilter(env.Ctx, MessageFilter{RecipientName: "Bob"}))
@@ -1442,6 +1584,7 @@ func TestGetDeletionTargetsByFilter_RecipientName(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByFilter_RecipientName_WithMatchEmptyRecipient(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	filter := MessageFilter{
@@ -1454,6 +1597,7 @@ func TestGetDeletionTargetsByFilter_RecipientName_WithMatchEmptyRecipient(t *tes
 }
 
 func TestListMessages_ConversationIDFilter(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -1507,6 +1651,7 @@ func TestListMessages_ConversationIDFilter(t *testing.T) {
 // =============================================================================
 
 func TestListMessages_MatchEmptyFilters(t *testing.T) {
+	t.Parallel()
 	env := newTestEnvWithEmptyBuckets(t)
 
 	tests := []struct {
@@ -1602,6 +1747,7 @@ func TestListMessages_MatchEmptyFilters(t *testing.T) {
 }
 
 func TestRecipientAndRecipientNameAndMatchEmptyRecipient(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -1624,6 +1770,7 @@ func TestRecipientAndRecipientNameAndMatchEmptyRecipient(t *testing.T) {
 // TestRecipientNameFilter_IncludesBCC verifies that RecipientName filter includes BCC recipients.
 // Regression test for a bug where RecipientName only searched 'to' and 'cc' but not 'bcc'.
 func TestRecipientNameFilter_IncludesBCC(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	aliceID := env.AddParticipant(dbtest.ParticipantOpts{Email: new("alice-bcc@example.com"), DisplayName: new("Alice Sender"), Domain: "example.com"})
@@ -1679,6 +1826,7 @@ func TestRecipientNameFilter_IncludesBCC(t *testing.T) {
 // preserves both empty constraints. This tests the fix for the bug where
 // EmptyValueTarget could only hold one dimension.
 func TestMultipleEmptyTargets(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnvWithEmptyBuckets(t)
 
@@ -1775,6 +1923,7 @@ func TestMultipleEmptyTargets(t *testing.T) {
 // for a bug where SQLiteEngine.GetTotalStats ignored opts.SearchQuery, returning
 // global stats instead of search-filtered stats.
 func TestGetTotalStatsWithSearchQuery(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
@@ -1793,6 +1942,7 @@ func TestGetTotalStatsWithSearchQuery(t *testing.T) {
 }
 
 func TestGetTotalStats_SearchScope(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -1836,6 +1986,7 @@ func TestGetTotalStats_SearchScope(t *testing.T) {
 }
 
 func TestSQLiteMessageSummariesIncludeSourceID(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -1888,6 +2039,7 @@ func TestSQLiteMessageSummariesIncludeSourceID(t *testing.T) {
 // so a message on each side of the chunk boundary carries a label to prove
 // that pass is chunked as well, not just the base fetch.
 func TestGetMessageSummariesByIDs_ChunksLargeIDSetsAndPreservesOrder(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -1934,6 +2086,7 @@ func TestGetMessageSummariesByIDs_ChunksLargeIDSetsAndPreservesOrder(t *testing.
 }
 
 func TestGetTotalStats_SearchScopeCountsMatchingLabelsAndSources(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	source2 := env.AddSource(dbtest.SourceOpts{
 		Identifier: "second@example.com", DisplayName: "Second Account",
@@ -1976,7 +2129,8 @@ func TestGetTotalStats_SearchScopeCountsMatchingLabelsAndSources(t *testing.T) {
 		{messageID: message2, body: "ordinary nonmatching second body"},
 		{messageID: message3, body: "scopedbodyneedle appears only in the third body"},
 	} {
-		_, err := env.DB.Exec(
+		_, err := env.DB.ExecContext(
+			t.Context(),
 			`INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`,
 			fixture.messageID, fixture.body,
 		)
@@ -1990,7 +2144,7 @@ func TestGetTotalStats_SearchScopeCountsMatchingLabelsAndSources(t *testing.T) {
 		{messageID: message1, size: 11, path: "01/first"},
 		{messageID: message3, size: 33, path: "03/third"},
 	} {
-		_, err := env.DB.Exec(`
+		_, err := env.DB.ExecContext(t.Context(), `
 			INSERT INTO attachments (message_id, filename, mime_type, size, storage_path)
 			VALUES (?, 'transcript.txt', 'text/plain', ?, ?)
 		`, fixture.messageID, fixture.size, fixture.path)
@@ -2055,6 +2209,7 @@ func TestGetTotalStats_SearchScopeCountsMatchingLabelsAndSources(t *testing.T) {
 }
 
 func TestGetTotalStats_FilteredCountsMatchDuckDBPopulation(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	source2 := env.AddSource(dbtest.SourceOpts{Identifier: "second@example.com"})
 	source3 := env.AddSource(dbtest.SourceOpts{Identifier: "third@example.com"})
@@ -2146,6 +2301,7 @@ func TestGetTotalStats_FilteredCountsMatchDuckDBPopulation(t *testing.T) {
 }
 
 func TestSearchFastWithStats_SourceIDsMultiAndEmptyScopes(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -2185,10 +2341,11 @@ func TestSearchFastWithStats_SourceIDsMultiAndEmptyScopes(t *testing.T) {
 }
 
 func TestGetTotalStatsWithSearchQuery_MessageTypeFilter(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	env := newTestEnv(t)
 
-	_, err := env.DB.Exec(`UPDATE messages SET message_type = ? WHERE id = ?`, "sms", int64(2))
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET message_type = ? WHERE id = ?`, "sms", int64(2))
 	require.NoError(t, err, "mark message as sms")
 
 	stats := env.MustGetTotalStats(StatsOptions{SearchQuery: "message_type:sms Hello"})
@@ -2202,6 +2359,7 @@ func TestGetTotalStatsWithSearchQuery_MessageTypeFilter(t *testing.T) {
 // TestGetTotalStatsWithSearchQuery_FromFilter verifies that from: search
 // filters are applied correctly to stats.
 func TestGetTotalStatsWithSearchQuery_FromFilter(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	// "from:alice" should match 3 messages (ids 1,2,3)
@@ -2214,6 +2372,7 @@ func TestGetTotalStatsWithSearchQuery_FromFilter(t *testing.T) {
 // TestGetTotalStatsWithSearchQuery_Combined verifies that SearchQuery combines
 // with other StatsOptions filters (e.g., WithAttachmentsOnly).
 func TestGetTotalStatsWithSearchQuery_Combined(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	// "from:alice" matches 3 messages (ids 1,2,3), but only id=2 has attachments.
@@ -2227,6 +2386,7 @@ func TestGetTotalStatsWithSearchQuery_Combined(t *testing.T) {
 }
 
 func TestSearchFastWithStats_MessageTypeStats(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	env := newTestEnv(t)
@@ -2236,7 +2396,7 @@ func TestSearchFastWithStats_MessageTypeStats(t *testing.T) {
 		SentAt:       "2024-04-01 10:00:00",
 		SizeEstimate: 321,
 	})
-	_, err := env.DB.Exec(`UPDATE messages SET message_type = 'sms' WHERE id = ?`, smsID)
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET message_type = 'sms' WHERE id = ?`, smsID)
 	require.NoError(err, "set sms message_type")
 
 	q := search.Parse("message_type:sms")
@@ -2252,11 +2412,13 @@ func TestSearchFastWithStats_MessageTypeStats(t *testing.T) {
 }
 
 func TestGetMessageRaw(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 	rawMIME := []byte("From: test@example.com\r\nSubject: Test\r\n\r\nHello")
 
 	msgID := env.AddMessage(dbtest.MessageOpts{Subject: "Raw Test", SentAt: "2024-06-01 12:00:00"})
-	_, err := env.DB.Exec(
+	_, err := env.DB.ExecContext(
+		t.Context(),
 		`INSERT INTO message_raw (message_id, raw_data, raw_format, compression) VALUES (?, ?, 'mime', 'none')`,
 		msgID, rawMIME,
 	)
@@ -2268,6 +2430,7 @@ func TestGetMessageRaw(t *testing.T) {
 }
 
 func TestGetMessageRaw_NotFound(t *testing.T) {
+	t.Parallel()
 	env := newTestEnv(t)
 
 	got, err := env.Engine.GetMessageRaw(env.Ctx, 999999)
@@ -2276,17 +2439,20 @@ func TestGetMessageRaw_NotFound(t *testing.T) {
 }
 
 func TestGetMessageRaw_ServesDeletedFromSource(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	env := newTestEnv(t)
 	rawMIME := []byte("From: test@example.com\r\nSubject: Test\r\n\r\nHello")
 
 	msgID := env.AddMessage(dbtest.MessageOpts{Subject: "Deleted", SentAt: "2024-06-01 12:00:00"})
-	_, err := env.DB.Exec(
+	_, err := env.DB.ExecContext(
+		t.Context(),
 		`INSERT INTO message_raw (message_id, raw_data, raw_format, compression) VALUES (?, ?, 'mime', 'none')`,
 		msgID, rawMIME,
 	)
 	require.NoError(err, "insert message_raw")
-	_, err = env.DB.Exec(
+	_, err = env.DB.ExecContext(
+		t.Context(),
 		`UPDATE messages SET deleted_from_source_at = '2024-06-02 12:00:00' WHERE id = ?`,
 		msgID,
 	)
@@ -2298,17 +2464,20 @@ func TestGetMessageRaw_ServesDeletedFromSource(t *testing.T) {
 }
 
 func TestGetMessageRaw_FiltersInternallyDeleted(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	env := newTestEnv(t)
 	rawMIME := []byte("From: test@example.com\r\nSubject: Test\r\n\r\nHello")
 
 	msgID := env.AddMessage(dbtest.MessageOpts{Subject: "Dedup loser", SentAt: "2024-06-01 12:00:00"})
-	_, err := env.DB.Exec(
+	_, err := env.DB.ExecContext(
+		t.Context(),
 		`INSERT INTO message_raw (message_id, raw_data, raw_format, compression) VALUES (?, ?, 'mime', 'none')`,
 		msgID, rawMIME,
 	)
 	require.NoError(err, "insert message_raw")
-	_, err = env.DB.Exec(
+	_, err = env.DB.ExecContext(
+		t.Context(),
 		`UPDATE messages SET deleted_at = '2024-06-02 12:00:00' WHERE id = ?`,
 		msgID,
 	)
@@ -2323,11 +2492,13 @@ func TestGetMessageRaw_FiltersInternallyDeleted(t *testing.T) {
 // surfaces deleted_from_source_at via MessageDetail.DeletedAt so the API
 // can include it in detail responses.
 func TestGetMessage_PopulatesDeletedAt(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	env := newTestEnv(t)
 
 	msgID := env.AddMessage(dbtest.MessageOpts{Subject: "Soft-deleted", SentAt: "2024-06-01 12:00:00"})
-	_, err := env.DB.Exec(
+	_, err := env.DB.ExecContext(
+		t.Context(),
 		`UPDATE messages SET deleted_from_source_at = '2024-06-02 12:00:00' WHERE id = ?`,
 		msgID,
 	)
@@ -2340,6 +2511,7 @@ func TestGetMessage_PopulatesDeletedAt(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByMessageIDs(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -2366,6 +2538,7 @@ func TestGetDeletionTargetsByMessageIDs(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByMessageIDsPreservesDuplicateGmailIDSource(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -2377,7 +2550,7 @@ func TestGetDeletionTargetsByMessageIDsPreservesDuplicateGmailIDSource(t *testin
 		SourceID: sourceID, ConversationID: conversationID,
 		Subject: "Same remote ID", SentAt: "2024-06-01 12:00:00",
 	})
-	_, err := env.DB.Exec(`UPDATE messages SET source_message_id = 'msg1' WHERE id = ?`, messageID)
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET source_message_id = 'msg1' WHERE id = ?`, messageID)
 	require.NoError(err)
 
 	targets, err := env.Engine.GetDeletionTargetsByMessageIDs(env.Ctx, []int64{messageID})
@@ -2389,7 +2562,40 @@ func TestGetDeletionTargetsByMessageIDsPreservesDuplicateGmailIDSource(t *testin
 	}, targets[0])
 }
 
+func TestDeletionTargetResolversExcludeArchiveOnlyMergeHistory(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	// Subsets preserve this portable marker even when merge provenance is omitted.
+	_, err := env.DB.ExecContext(t.Context(), `INSERT INTO source_merge_archive_only_messages(message_id) VALUES (1)`)
+	require.NoError(t, err)
+	_, err = env.DB.ExecContext(t.Context(), `UPDATE messages SET list_id = ? WHERE id IN (1, 2)`, "<dev@example.test>")
+	require.NoError(t, err)
+	env.EnableFTS()
+
+	assertNoArchivedTarget := func(name string, targets []DeletionTarget, err error) {
+		t.Helper()
+		require.NoError(t, err, name)
+		for _, target := range targets {
+			assert.NotEqual(t, int64(1), target.MessageID, "%s must exclude archive-only merge history", name)
+		}
+	}
+
+	sourceID := int64(1)
+	targets, err := env.Engine.GetDeletionTargetsByFilter(env.Ctx, MessageFilter{SourceID: &sourceID})
+	assertNoArchivedTarget("filter", targets, err)
+	targets, err = env.Engine.GetDeletionTargetsByMessageIDs(env.Ctx, []int64{1, 2})
+	assertNoArchivedTarget("message IDs", targets, err)
+	for _, mode := range []DeletionSearchMode{DeletionSearchFast, DeletionSearchDeep} {
+		targets, err = env.Engine.GetDeletionTargetsBySearch(env.Ctx, search.Parse("Hello"), MessageFilter{}, mode)
+		assertNoArchivedTarget(string(mode), targets, err)
+	}
+	targets, err = env.Engine.GetDeletionTargetsByAggregateSearch(
+		env.Ctx, "Hello", MessageFilter{}, ViewLists, "<dev@example.test>")
+	assertNoArchivedTarget("aggregate search", targets, err)
+}
+
 func TestGetDeletionTargetsByFilterPreservesSource(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -2409,32 +2615,33 @@ func TestGetDeletionTargetsByFilterPreservesSource(t *testing.T) {
 }
 
 func TestGetDeletionTargetsByMessageIDs_ExcludesNonQualifying(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
 	env := newTestEnv(t)
 
 	// Non-Gmail source message.
-	_, err := env.DB.Exec(`INSERT INTO sources (id, source_type, identifier) VALUES (99, 'whatsapp', 'wa@example.com')`)
+	_, err := env.DB.ExecContext(t.Context(), `INSERT INTO sources (id, source_type, identifier) VALUES (99, 'whatsapp', 'wa@example.com')`)
 	require.NoError(err, "insert whatsapp source")
-	_, err = env.DB.Exec(`INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (901, 1, 99, 'wa-1', 'whatsapp', '2024-01-01')`)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (901, 1, 99, 'wa-1', 'whatsapp', '2024-01-01')`)
 	require.NoError(err, "insert whatsapp message")
 
 	// Remote-deleted and dedup-soft-deleted Gmail messages (source 1 = test@gmail.com).
-	_, err = env.DB.Exec(`INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, deleted_from_source_at) VALUES (902, 1, 1, 'gone-1', 'email', '2024-01-02', '2024-06-01')`)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, deleted_from_source_at) VALUES (902, 1, 1, 'gone-1', 'email', '2024-01-02', '2024-06-01')`)
 	require.NoError(err, "insert source-deleted message")
-	_, err = env.DB.Exec(`INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, deleted_at) VALUES (903, 1, 1, 'dedup-1', 'email', '2024-01-03', '2024-06-01')`)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, deleted_at) VALUES (903, 1, 1, 'dedup-1', 'email', '2024-01-03', '2024-06-01')`)
 	require.NoError(err, "insert dedup-deleted message")
-	_, err = env.DB.Exec(`INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (904, 1, 1, '', 'email', '2024-01-04')`)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (904, 1, 1, '', 'email', '2024-01-04')`)
 	require.NoError(err, "insert message without provider ID")
-	_, err = env.DB.Exec(`INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (905, 1, 1, 'legacy-empty', '', '2024-01-05')`)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (905, 1, 1, 'legacy-empty', '', '2024-01-05')`)
 	require.NoError(err, "insert legacy empty-type message")
-	_, err = env.DB.Exec(`INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (?, 1, 1, 'chat-1', ?, '2024-01-07')`, 907, store.MessageTypeGoogleChat)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (?, 1, 1, 'chat-1', ?, '2024-01-07')`, 907, store.MessageTypeGoogleChat)
 	require.NoError(err, "insert Gmail Chat message")
 
-	_, err = env.DB.Exec(`INSERT INTO sources (id, source_type, identifier) VALUES (98, 'msmail', 'm@example.com'), (97, 'imap', 'i@example.com')`)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO sources (id, source_type, identifier) VALUES (98, 'msmail', 'm@example.com'), (97, 'imap', 'i@example.com')`)
 	require.NoError(err, "insert msmail and imap sources")
-	_, err = env.DB.Exec(`INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (908, 1, 98, 'AAMk-1', 'email', '2024-01-08'), (909, 1, 97, 'INBOX|1', 'email', '2024-01-09')`)
+	_, err = env.DB.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at) VALUES (908, 1, 98, 'AAMk-1', 'email', '2024-01-08'), (909, 1, 97, 'INBOX|1', 'email', '2024-01-09')`)
 	require.NoError(err, "insert msmail and imap messages")
 
 	targets, err := env.Engine.GetDeletionTargetsByMessageIDs(env.Ctx, []int64{1, 901, 902, 903, 904, 905, 907, 908, 909})
@@ -2444,7 +2651,27 @@ func TestGetDeletionTargetsByMessageIDs_ExcludesNonQualifying(t *testing.T) {
 	assert.ElementsMatch([]string{"msg1", "legacy-empty", "AAMk-1"}, ids, "WhatsApp, IMAP, Gmail Chat, source-deleted, dedup-deleted, and provider-ID-less messages must be dropped")
 }
 
+func TestFetchLabelsForMessageListChunksIDLookups(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	// The bounded staging search can return 100,001 summaries, exceeding
+	// SQLite's 32,766-parameter limit for a single label lookup.
+	messages := make([]MessageSummary, MaxDeletionTargetSearchResults)
+	for i := range messages {
+		messages[i].ID = env.AddMessage(dbtest.MessageOpts{Subject: "label lookup"})
+	}
+	firstLabel := env.AddLabel(dbtest.LabelOpts{Name: "first chunk"})
+	lastLabel := env.AddLabel(dbtest.LabelOpts{Name: "last chunk"})
+	env.AddMessageLabel(messages[0].ID, firstLabel)
+	env.AddMessageLabel(messages[len(messages)-1].ID, lastLabel)
+
+	require.NoError(t, fetchLabelsForMessageList(env.Ctx, env.DB, SQLiteQueryDialect{}.Rebind, "", messages))
+	assert.Contains(t, messages[0].Labels, "first chunk")
+	assert.Contains(t, messages[len(messages)-1].Labels, "last chunk")
+}
+
 func TestGetDeletionTargetsByMessageIDs_LargeSelectionExceedsSingleQueryLimit(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 

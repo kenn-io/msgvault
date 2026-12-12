@@ -61,9 +61,11 @@ type CatalogIssue struct {
 	Kind        CatalogIssueKind
 	GuildID     string
 	ParentID    string
+	ParentName  string
 	StatusCode  int
 	DiscordCode int
 	Fatal       bool
+	Selected    bool
 	Err         error
 }
 
@@ -103,8 +105,9 @@ func DiscoverCatalog(
 // catalogScan selects how much archived-thread history discovery revisits.
 // The public profile admits selected parents and their public threads only.
 type catalogScan struct {
-	full       bool
-	publicOnly bool
+	full         bool
+	publicOnly   bool
+	knownParents map[string]string
 }
 
 // discoverCatalog's public profile never lets metadata for other channels
@@ -219,7 +222,8 @@ func discoverCatalog(
 			)
 			if scanErr != nil {
 				issue := newCatalogIssue(scope, guildID, parent.ID, scanErr)
-				if issue.Kind == CatalogIssueForbidden || issue.Kind == CatalogIssueUnknownChannel {
+				issue.ParentName = parent.Name
+				if issue.Kind == CatalogIssueForbidden || issue.Kind == CatalogIssueUnknownChannel || channelFetchFailure(scanErr) {
 					issue.Fatal = false
 				}
 				result.Issues = append(result.Issues, issue)
@@ -241,7 +245,35 @@ func discoverCatalog(
 		}
 	}
 
+	for id, parent := range scan.knownParents {
+		if _, found := threadParents[id]; !found {
+			threadParents[id] = parent
+		}
+	}
+	for i := range result.Issues {
+		if result.Issues[i].ParentID != "" {
+			result.Issues[i].Selected = archiveMayContainSelectedThread(guildConfig, result.Issues[i].ParentID, parents, threadParents)
+		}
+	}
 	return result, errors.Join(fatalErrors...)
+}
+
+func archiveMayContainSelectedThread(guild config.DiscordGuildConfig, parentID string, parents map[string]Channel, threadParents map[string]string) bool {
+	if ContainerIncluded(guild, "", parentID) {
+		return true
+	}
+	for _, id := range guild.Include {
+		if slices.Contains(guild.Exclude, id) {
+			continue
+		}
+		if _, isParent := parents[id]; isParent {
+			continue
+		}
+		if knownParent, known := threadParents[id]; !known || knownParent == parentID {
+			return true
+		}
+	}
+	return false
 }
 
 func discoverArchive(

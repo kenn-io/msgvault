@@ -8,7 +8,7 @@ export const KATA_RETRY_MS = 30_000;
 // Page-scoped integration settings apply only after a daemon restart.
 export class IntegrationReadiness {
   #probe: (signal: AbortSignal) => Promise<boolean | undefined>;
-  #ready = $state(false);
+  #ready = $state<boolean>();
   #started = false;
   #controller?: AbortController;
   #retry?: ReturnType<typeof setTimeout>;
@@ -22,8 +22,10 @@ export class IntegrationReadiness {
       this.#started = true;
       queueMicrotask(() => this.#check(true));
     }
-    return this.#ready;
+    return this.#ready === true;
   }
+
+  get absent(): boolean { this.ready; return this.#ready === false; }
 
   dispose(): void {
     this.#controller?.abort();
@@ -48,11 +50,16 @@ export class IntegrationReadiness {
 }
 
 export class KataReadiness extends IntegrationReadiness {
+  project = $state('');
+
   constructor(client: APIClient) {
+    let setProject: (value: string) => void = () => undefined;
     super(async signal => {
       const { data } = await getKataIntegrationStatus({ ...client, signal });
+      if (data?.project) setProject(data.project);
       return !data || data.state === 'unreachable' ? undefined : data.state === 'ready';
     });
+    setProject = value => { this.project = value; };
   }
 }
 

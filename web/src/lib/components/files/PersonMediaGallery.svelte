@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { Button } from '@kenn-io/kit-ui';
+  import { Button, overlayScrollbars } from '@kenn-io/kit-ui';
 
   import type { APIClient } from '../../api/client';
   import type { PersonFileSearchRow } from '../../explore/models';
+  import { formatDate } from '../../util/format';
   import MediaThumbnail from './MediaThumbnail.svelte';
 
   interface Props {
@@ -24,7 +25,7 @@
   }: Props = $props();
 </script>
 
-<section class="media-gallery" aria-label="Person media gallery" aria-busy={loading || loadingMore}>
+<section class="media-gallery" aria-label="Person media gallery" aria-busy={loading || loadingMore} {@attach overlayScrollbars()}>
   {#if loading && rows.length === 0}
     <p class="notice" role="status">Loading media…</p>
   {:else if error && rows.length === 0}
@@ -37,6 +38,7 @@
         <button
           type="button"
           class="media-card"
+          data-file-id={row.id}
           aria-label={`Open ${row.filename || `attachment ${row.id}`}`}
           onclick={(event) => onOpen?.(row, event.currentTarget)}
         >
@@ -68,13 +70,6 @@
 </section>
 
 <script lang="ts" module>
-  function formatDate(value: string): string {
-    const date = new Date(value);
-    return Number.isNaN(date.valueOf())
-      ? value
-      : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(date);
-  }
-
   function relationship(row: PersonFileSearchRow): string {
     const labels: string[] = [];
     if (row.person_provenance.directions?.includes('from_person')) labels.push('From them');

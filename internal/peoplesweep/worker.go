@@ -26,6 +26,10 @@ const (
 
 var ErrPersonSweepConsentRevoked = errors.New("person sweep provider consent is no longer active")
 
+// ErrPersonSweepDeferred leaves changed archive work immediately claimable.
+// The attempt was cancelled before provider preparation, without a failure.
+var ErrPersonSweepDeferred = errors.New("person sweep archive changed during status apply")
+
 const personSweepCleanupTimeout = 5 * time.Second
 
 type CompletedBatch struct {
@@ -50,8 +54,6 @@ type CursorAdvance struct {
 	NextSequence             int64
 	ExpectedReconcileKey     string
 	NextReconcileKey         string
-	ExpectedDocumentKey      string
-	NextDocumentKey          string
 	ExpectedBackstopUpperKey string
 	CapturedBackstopUpperKey string
 	ReconciliationDone       bool
@@ -83,6 +85,15 @@ type ApplyRequest struct {
 	CompletedAt  time.Time
 }
 
+// StatusOnlyApplyRequest commits evidence support before provider preparation.
+// The caller renews Lease first; applying it preserves ownership and cursors.
+type StatusOnlyApplyRequest struct {
+	AttemptID   string
+	Lease       Lease
+	Generation  personfacts.GenerationInput
+	CompletedAt time.Time
+}
+
 type ApplyMutationMetadata struct {
 	// BriefVersion is the person brief version this apply stored, or zero.
 	BriefVersion               int
@@ -103,18 +114,18 @@ type ApplyMutationMetadata struct {
 type ApplyResult struct {
 	Generation personfacts.GenerationResult
 	Mutations  ApplyMutationMetadata
+	// AttemptProjectedWrites includes writes committed by an earlier status phase.
+	AttemptProjectedWrites int
 }
 
 type sequenceCursorCoordinate struct {
-	Bound       string `json:"bound"`
-	Sequence    int64  `json:"sequence"`
-	DocumentKey string `json:"document_key,omitempty"`
+	Bound    string `json:"bound"`
+	Sequence int64  `json:"sequence"`
 }
 
 type sourceKeyCursorCoordinate struct {
-	Bound       string `json:"bound"`
-	SourceKey   string `json:"source_key"`
-	DocumentKey string `json:"document_key,omitempty"`
+	Bound     string `json:"bound"`
+	SourceKey string `json:"source_key"`
 }
 
 type encodedGenerationCursor struct {
@@ -168,51 +179,38 @@ func encodePersonFactSourceCursor(cursor GenerationCursor) (personfacts.SourceCu
 	var err error
 	switch cursor.Mode {
 	case GenerationCursorOptimistic:
-		if cursor.CursorFrom < 0 || !sweepSequenceCoordinateAdvanced(cursor.CursorFrom,
-			cursor.DocumentFromKey, cursor.CursorThrough, cursor.DocumentToKey) ||
+		if cursor.CursorFrom < 0 || cursor.CursorThrough <= cursor.CursorFrom ||
 			cursor.ReconcileFromKey != "" || cursor.ReconcileToKey != "" || cursor.BackstopUpperKey != "" {
 			return personfacts.SourceCursor{}, errors.New("person sweep optimistic cursor has an invalid range")
 		}
-		start, err = json.Marshal(sequenceCursorCoordinate{Bound: "exclusive", Sequence: cursor.CursorFrom,
-			DocumentKey: cursor.DocumentFromKey}, json.Deterministic(true))
+		start, err = json.Marshal(sequenceCursorCoordinate{Bound: "exclusive", Sequence: cursor.CursorFrom}, json.Deterministic(true))
 		if err == nil {
-			end, err = json.Marshal(sequenceCursorCoordinate{Bound: "inclusive", Sequence: cursor.CursorThrough,
-				DocumentKey: cursor.DocumentToKey}, json.Deterministic(true))
+			end, err = json.Marshal(sequenceCursorCoordinate{Bound: "inclusive", Sequence: cursor.CursorThrough}, json.Deterministic(true))
 		}
 	case GenerationCursorReconciliation:
 		if cursor.CursorFrom != 0 || cursor.CursorThrough != 0 ||
-			!sweepCursorCoordinateAdvanced(cursor.ReconcileFromKey, cursor.DocumentFromKey,
-				cursor.ReconcileToKey, cursor.DocumentToKey) || cursor.BackstopUpperKey != "" {
+			cursor.ReconcileToKey <= cursor.ReconcileFromKey || cursor.BackstopUpperKey != "" {
 			return personfacts.SourceCursor{}, errors.New("person sweep source-key cursor has an invalid range")
 		}
-		start, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "exclusive", SourceKey: cursor.ReconcileFromKey,
-			DocumentKey: cursor.DocumentFromKey}, json.Deterministic(true))
+		start, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "exclusive", SourceKey: cursor.ReconcileFromKey}, json.Deterministic(true))
 		if err == nil {
-			end, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "inclusive", SourceKey: cursor.ReconcileToKey,
-				DocumentKey: cursor.DocumentToKey}, json.Deterministic(true))
+			end, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "inclusive", SourceKey: cursor.ReconcileToKey}, json.Deterministic(true))
 		}
 	case GenerationCursorBackstop:
 		if cursor.CursorFrom != 0 || cursor.CursorThrough != 0 ||
-			!sweepCursorCoordinateAdvanced(cursor.ReconcileFromKey, cursor.DocumentFromKey,
-				cursor.ReconcileToKey, cursor.DocumentToKey) || cursor.BackstopUpperKey == "" ||
+			cursor.ReconcileToKey <= cursor.ReconcileFromKey || cursor.BackstopUpperKey == "" ||
 			cursor.ReconcileToKey > cursor.BackstopUpperKey {
 			return personfacts.SourceCursor{}, errors.New("person sweep backstop cursor has an invalid bounded range")
 		}
-		start, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "exclusive", SourceKey: cursor.ReconcileFromKey,
-			DocumentKey: cursor.DocumentFromKey}, json.Deterministic(true))
+		start, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "exclusive", SourceKey: cursor.ReconcileFromKey}, json.Deterministic(true))
 		if err == nil {
-			end, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "inclusive", SourceKey: cursor.ReconcileToKey,
-				DocumentKey: cursor.DocumentToKey}, json.Deterministic(true))
+			end, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "inclusive", SourceKey: cursor.ReconcileToKey}, json.Deterministic(true))
 		}
 	default:
 		return personfacts.SourceCursor{}, fmt.Errorf("person sweep cursor has unknown mode %q", cursor.Mode)
 	}
 	if err != nil {
 		return personfacts.SourceCursor{}, fmt.Errorf("encode person sweep cursor range: %w", err)
-	}
-	if cursor.Key.SourceLane != SourceDocumentText &&
-		(cursor.DocumentFromKey != "" || cursor.DocumentToKey != "") {
-		return personfacts.SourceCursor{}, errors.New("person sweep document continuation requires document text")
 	}
 	return personfacts.SourceCursor{Lane: lane, Start: string(start), End: string(end)}, nil
 }
@@ -223,7 +221,7 @@ func validateCursorKey(key CursorKey) error {
 	}
 	switch key.SourceLane {
 	case SourceConversationText, SourceMeetingText, SourceAttachmentCaption,
-		SourceAttachmentOCR, SourceDocumentText:
+		SourceAttachmentOCR:
 		return nil
 	default:
 		return fmt.Errorf("person sweep cursor key has unknown source lane %q", key.SourceLane)
@@ -247,35 +245,19 @@ func rejectOverlappingPersonFactCursors(cursors []encodedGenerationCursor) error
 				if ranges[i].CursorFrom != ranges[j].CursorFrom {
 					return ranges[i].CursorFrom < ranges[j].CursorFrom
 				}
-				if ranges[i].DocumentFromKey != ranges[j].DocumentFromKey {
-					return ranges[i].DocumentFromKey < ranges[j].DocumentFromKey
-				}
-				if ranges[i].CursorThrough != ranges[j].CursorThrough {
-					return ranges[i].CursorThrough < ranges[j].CursorThrough
-				}
-				return ranges[i].DocumentToKey < ranges[j].DocumentToKey
+				return ranges[i].CursorThrough < ranges[j].CursorThrough
 			}
 			if ranges[i].ReconcileFromKey != ranges[j].ReconcileFromKey {
 				return ranges[i].ReconcileFromKey < ranges[j].ReconcileFromKey
 			}
-			if ranges[i].DocumentFromKey != ranges[j].DocumentFromKey {
-				return ranges[i].DocumentFromKey < ranges[j].DocumentFromKey
-			}
-			if ranges[i].ReconcileToKey != ranges[j].ReconcileToKey {
-				return ranges[i].ReconcileToKey < ranges[j].ReconcileToKey
-			}
-			return ranges[i].DocumentToKey < ranges[j].DocumentToKey
+			return ranges[i].ReconcileToKey < ranges[j].ReconcileToKey
 		})
 		for i := 1; i < len(ranges); i++ {
 			if ranges[i].Mode == GenerationCursorOptimistic {
-				if ranges[i].CursorFrom < ranges[i-1].CursorThrough ||
-					(ranges[i].CursorFrom == ranges[i-1].CursorThrough &&
-						ranges[i].DocumentFromKey < ranges[i-1].DocumentToKey) {
+				if ranges[i].CursorFrom < ranges[i-1].CursorThrough {
 					return errors.New("person sweep cursor ranges overlap or duplicate")
 				}
-			} else if ranges[i].ReconcileFromKey < ranges[i-1].ReconcileToKey ||
-				(ranges[i].ReconcileFromKey == ranges[i-1].ReconcileToKey &&
-					ranges[i].DocumentFromKey < ranges[i-1].DocumentToKey) {
+			} else if ranges[i].ReconcileFromKey < ranges[i-1].ReconcileToKey {
 				return errors.New("person sweep cursor ranges overlap or duplicate")
 			}
 		}
@@ -328,26 +310,20 @@ func advanceMatchesCursor(advance CursorAdvance, cursor GenerationCursor) bool {
 	case GenerationCursorOptimistic:
 		return advance.ExpectedSequence == cursor.CursorFrom &&
 			advance.NextSequence == cursor.CursorThrough &&
-			advance.ExpectedDocumentKey == cursor.DocumentFromKey &&
-			advance.NextDocumentKey == cursor.DocumentToKey &&
 			advance.ExpectedReconcileKey == "" && advance.NextReconcileKey == "" &&
 			!advance.ReconciliationDone && !advance.BackstopComplete
 	case GenerationCursorReconciliation:
 		return advance.ExpectedSequence == advance.NextSequence &&
 			advance.ExpectedReconcileKey == cursor.ReconcileFromKey &&
 			advance.NextReconcileKey == cursor.ReconcileToKey &&
-			advance.ExpectedDocumentKey == cursor.DocumentFromKey &&
-			advance.NextDocumentKey == cursor.DocumentToKey && !advance.BackstopComplete
+			!advance.BackstopComplete
 	case GenerationCursorBackstop:
 		return advance.ExpectedSequence == advance.NextSequence &&
 			advance.ExpectedReconcileKey == cursor.ReconcileFromKey &&
 			advance.NextReconcileKey == cursor.ReconcileToKey &&
-			advance.ExpectedDocumentKey == cursor.DocumentFromKey &&
-			advance.NextDocumentKey == cursor.DocumentToKey &&
 			advance.CapturedBackstopUpperKey == cursor.BackstopUpperKey &&
 			!advance.ReconciliationDone &&
-			advance.BackstopComplete == (cursor.ReconcileToKey == cursor.BackstopUpperKey &&
-				cursor.DocumentToKey == "")
+			advance.BackstopComplete == (cursor.ReconcileToKey == cursor.BackstopUpperKey)
 	default:
 		return false
 	}
@@ -357,6 +333,7 @@ type WorkStore interface {
 	StartPersonSweepRun(ctx context.Context, input StartRun) (Run, error)
 	FinishPersonSweepRun(ctx context.Context, runID string, status RunStatus, completedAt time.Time) error
 	StartPersonSweepAttempt(ctx context.Context, input StartAttempt) error
+	RebindPersonSweepAttempt(ctx context.Context, lease Lease, attemptID string, cursors []GenerationCursor) error
 	ReconcilePersonSweepWorkContext(ctx context.Context, request GapRequest) (GapResult, error)
 	ClaimPersonSweep(ctx context.Context, request ClaimRequest) (*Lease, error)
 	RenewPersonSweep(ctx context.Context, lease Lease, duration time.Duration) (*Lease, error)
@@ -367,10 +344,15 @@ type WorkStore interface {
 	CompleteIdlePersonSweep(ctx context.Context, lease Lease, programFingerprint, catalogFingerprint string) error
 	FailPersonSweepWork(ctx context.Context, failure WorkFailure) error
 	FinalizePersonSweepFailure(ctx context.Context, input FailureFinalization) error
+	DeferPersonSweepAttempt(ctx context.Context, lease Lease, attemptID string, completedAt time.Time) error
 }
 
 type ClaimSink interface {
 	ApplyPersonSweep(ctx context.Context, request ApplyRequest) (ApplyResult, error)
+	ApplyPersonSweepStatusOnly(ctx context.Context, request StatusOnlyApplyRequest) (Lease, error)
+	PersonSweepEvidenceStatusesApplied(
+		ctx context.Context, personID int64, changes []personfacts.EvidenceStatusChange,
+	) (bool, error)
 }
 
 type CatalogSource interface {
@@ -498,10 +480,12 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 		}
 	}
 	var firstErr error
+	deferred := 0
+	deferredPeople := make([]int64, 0)
 	for result.PeopleAttempted < limit {
 		lease, claimErr := w.Store.ClaimPersonSweep(ctx, ClaimRequest{
 			WorkerID: w.WorkerID, LeaseDuration: w.Config.LeaseDuration,
-			AvailableAt: w.now(), PersonID: request.PersonID,
+			AvailableAt: w.now(), PersonID: request.PersonID, ExcludePersonIDs: deferredPeople,
 		})
 		if claimErr != nil {
 			firstErr = claimErr
@@ -525,9 +509,29 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 		result.PeopleAttempted++
 		person, personErr := w.runPerson(ctx, runID, *lease, request.Mode, request.Brief,
 			profile, catalog, now)
+		if errors.Is(personErr, ErrPersonSweepDeferred) {
+			deferred++
+			if w.forcedSinglePersonBrief(request) && result.PeopleSucceeded == 0 {
+				firstErr = personErr
+			}
+			if request.PersonID == 0 {
+				// The deferred row remains immediately claimable by the next run.
+				// Exclude it here so other due people can use this run's budget.
+				deferredPeople = append(deferredPeople, lease.PersonID)
+				continue
+			}
+			break
+		}
 		if personErr != nil {
 			if firstErr == nil {
 				firstErr = personErr
+			}
+			if errors.Is(personErr, ErrLeaseLost) {
+				// The claim that took the lease over finishes this run once it
+				// has no running attempt, so any later person would be claimed
+				// only to fail and be delayed. The person whose lease was lost
+				// is left for the next run.
+				break
 			}
 			continue
 		}
@@ -543,7 +547,8 @@ func (w *Worker) Run(ctx context.Context, request RunRequest) (RunResult, error)
 	status := RunSucceeded
 	if firstErr != nil && result.PeopleSucceeded == 0 {
 		status = RunFailed
-	} else if firstErr != nil || result.PeopleSucceeded != result.PeopleAttempted {
+	} else if firstErr != nil || (deferred > 0 && result.PeopleSucceeded > 0) ||
+		result.PeopleSucceeded+deferred != result.PeopleAttempted {
 		status = RunPartial
 	}
 	cleanupCtx, cancel := personSweepCleanupContext(ctx)
@@ -586,9 +591,41 @@ func (w *Worker) runPerson(
 	catalog personfacts.Catalog,
 	resolvedAt time.Time,
 ) (PersonRunResult, error) {
+	ctx, releaseLease := w.holdLease(ctx, lease)
+	defer releaseLease()
 	plan, err := w.planPersonBrief(ctx, lease.PersonID, briefMode, profile, resolvedAt)
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+	}
+	if plan.retireVersion > 0 {
+		retire := plan.retireOnly
+		if !retire {
+			window, windowErr := BuildBriefWindow(ctx, w.Archive,
+				w.briefWindowRequest(lease.PersonID, catalog, profile, plan, 0))
+			if windowErr != nil && !errors.Is(windowErr, ErrNoBriefEvidence) {
+				if fatal := briefFatalError(ctx, windowErr); fatal != nil {
+					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
+				}
+				plan.preflightFailure, plan.run = windowErr, true
+			}
+			retire = errors.Is(windowErr, ErrNoBriefEvidence)
+			if windowErr == nil {
+				plan.preflightWindow = &window
+				if briefEventMemoryChanged(plan, window) {
+					plan.run = true
+				}
+			}
+		}
+		if retire {
+			if err := w.Brief.RetirePersonSweepBrief(ctx, lease, plan.retireVersion, resolvedAt); err != nil {
+				if fatal := briefFatalError(ctx, err); fatal != nil {
+					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
+				}
+				plan.preflightFailure, plan.run = err, true
+			} else {
+				plan.run = false
+			}
+		}
 	}
 	keys := make([]CursorKey, 0, len(profile.AllowedSources))
 	for _, lane := range profile.AllowedSources {
@@ -603,29 +640,46 @@ func (w *Worker) runPerson(
 	// cap can make an assembly unschedulable outright, and a brief that cannot
 	// be reserved defers to the next run instead of failing the attempt.
 	maxBatches := min(w.Config.Budgets.MaxRequestsPerPerson,
-		int(w.Config.Budgets.MaxOutputTokensPerPerson/extractionMaxOutputTokens))
+		int(w.Config.Budgets.MaxOutputTokensPerPerson/int64(w.Config.ExtractionMaxOutputTokens)))
 	assemblyRequest := AssemblyRequest{PersonID: lease.PersonID, Cursors: cursors, Catalog: catalog,
 		Profile: profile, Now: resolvedAt, BackstopInterval: w.Config.BackstopInterval,
 		ForceBackstop: mode == RunBackstop}
-	buildAssembly := func(selected []Cursor, maxProgressWindows int, forceBackstop bool) (Assembly, error) {
+	assembler := Assembler{Source: w.Source, Context: w.Context,
+		MaxBytes: w.Config.EvidenceMaxBytes,
+		MaxItems: w.Config.EvidenceMaxItems, WindowLimit: w.Config.ChangeBatchSize,
+		MaxBatches: maxBatches, ContextPerTarget: w.Config.ContextPerTarget,
+		HistoricalMessageCap: w.Config.HistoricalMessageCap,
+		MaxOutputTokens:      w.Config.ExtractionMaxOutputTokens}
+	discoverAssembly := func(selected []Cursor, maxProgressWindows int, forceBackstop bool) (AssemblyProgress, error) {
 		request := assemblyRequest
 		request.Cursors = selected
 		request.ForceBackstop = request.ForceBackstop || forceBackstop
-		return (Assembler{Source: w.Source, Context: w.Context,
-			MaxBytes: w.Config.EvidenceMaxBytes,
-			MaxItems: w.Config.EvidenceMaxItems, WindowLimit: w.Config.ChangeBatchSize,
-			MaxBatches: maxBatches, MaxProgressWindows: maxProgressWindows,
-			ContextPerTarget:     w.Config.ContextPerTarget,
-			HistoricalMessageCap: w.Config.HistoricalMessageCap}).Build(ctx, request)
+		candidate := assembler
+		candidate.MaxProgressWindows = maxProgressWindows
+		return candidate.Discover(ctx, request)
 	}
-	assembly, err := buildAssembly(cursors, 0, false)
-	if err != nil && !errors.Is(err, ErrNoChangedSeed) {
+	buildPacket := func(selected []Cursor, progress AssemblyProgress, forceBackstop bool) (Assembly, error) {
+		request := assemblyRequest
+		request.Cursors = selected
+		request.ForceBackstop = request.ForceBackstop || forceBackstop
+		return assembler.BuildPacket(ctx, request, progress)
+	}
+	buildAssembly := func(selected []Cursor, maxProgressWindows int, forceBackstop bool) (Assembly, error) {
+		progress, err := discoverAssembly(selected, maxProgressWindows, forceBackstop)
+		if err != nil {
+			return Assembly{}, err
+		}
+		return buildPacket(selected, progress, forceBackstop)
+	}
+	progress, err := discoverAssembly(cursors, 0, false)
+	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
 	// forcedBackstop records that the assembly below came from the brief's
 	// fallback, so the batch-narrowing loop rebuilds it the same way.
 	forcedBackstop := false
-	if len(assembly.CursorEnvelope) == 0 && plan.run {
+	discoveryLimit := 0
+	if len(progress.CursorEnvelope) == 0 && plan.run {
 		// A person whose sweep is fully caught up has no cursor progress to
 		// bind a generation to, and every generation must name a source range.
 		// Re-reading one bounded backstop page gives the attempt a real range
@@ -633,39 +687,171 @@ func (w *Worker) runPerson(
 		// person the scheduled sweep already finished. The store bounds an
 		// empty archive with its zero source key, so that attempt can still
 		// succeed without a provider call or a new brief version.
-		if forced, forcedErr := buildAssembly(cursors, 1, true); forcedErr == nil &&
+		if forced, forcedErr := discoverAssembly(cursors, 1, true); forcedErr == nil &&
 			len(forced.CursorEnvelope) > 0 {
-			assembly, forcedBackstop = forced, true
+			progress, forcedBackstop, discoveryLimit = forced, true, 1
+		}
+	}
+	assembly := Assembly{Windows: progress.Windows, CursorEnvelope: progress.CursorEnvelope,
+		EvidenceStatusChanges: progress.EvidenceStatusChanges}
+	attemptID, attemptEnvelopeHash := "", ""
+	attemptStarted, statusOnlyBeforePacket, statusesAlreadyApplied := false, false, false
+	failAttemptOrClaim := func(cause error) error {
+		if attemptStarted {
+			return w.finalizeFailure(ctx, lease, attemptID, nil, nil, cause, resolvedAt)
+		}
+		return w.failClaim(ctx, lease, "", cause)
+	}
+	startAttempt := func(envelope []GenerationCursor) error {
+		hash, err := personSweepAttemptEnvelopeHash(envelope)
+		if err != nil {
+			return w.failClaim(ctx, lease, "", err)
+		}
+		attemptID = w.NewID()
+		if attemptID == "" {
+			return w.failClaim(ctx, lease, "",
+				errors.New("person sweep worker generated an empty attempt ID"))
+		}
+		if err := w.Store.StartPersonSweepAttempt(ctx, StartAttempt{ID: attemptID, RunID: runID,
+			PersonID: lease.PersonID, LeaseFence: lease.Fence, Mode: mode,
+			CursorEnvelope: envelope, EnvelopeHash: hash, StartedAt: resolvedAt}); err != nil {
+			return w.failClaim(ctx, lease, attemptID, err)
+		}
+		attemptStarted, attemptEnvelopeHash = true, hash
+		return nil
+	}
+	// applyStatusOnly commits support changes under a renewed lease without
+	// advancing cursors, so the next packet reads the updated projection.
+	applyStatusOnly := func(envelope []GenerationCursor, changes []personfacts.EvidenceStatusChange) error {
+		sourceCursors, _, err := PersonFactSourceCursors(envelope)
+		if err != nil {
+			return w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, resolvedAt)
+		}
+		renewed, err := w.Store.RenewPersonSweep(ctx, lease, w.Config.LeaseDuration)
+		if err != nil {
+			return w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, resolvedAt)
+		}
+		if renewed == nil {
+			return w.finalizeFailure(ctx, lease, attemptID, nil, nil, ErrLeaseLost, resolvedAt)
+		}
+		applied, err := w.Sink.ApplyPersonSweepStatusOnly(ctx, StatusOnlyApplyRequest{
+			AttemptID: attemptID, Lease: *renewed, CompletedAt: w.now(), Generation: personfacts.GenerationInput{
+				PersonID: lease.PersonID, SourceCursors: sourceCursors, ProgramID: ExtractionProgramID,
+				ProgramVersion: ExtractionProgramVersion, ProgramFingerprint: ProgramFingerprint(),
+				CatalogFingerprint: catalog.Fingerprint, Provider: StatusOnlyProvider,
+				ProviderVersion: StatusOnlyProviderVersion, Model: StatusOnlyModel,
+				ModelVersion: StatusOnlyModelVersion, ResolvedAt: resolvedAt,
+				Policy: personfacts.PolicyContext{AllowSensitive: profile.AllowSensitive,
+					ProviderPolicyFingerprint: profile.Fingerprint},
+				EvidenceStatusChanges: changes,
+			},
+		})
+		if err != nil {
+			return w.finalizeFailure(ctx, *renewed, attemptID, nil, nil, err, resolvedAt)
+		}
+		lease = applied
+		return nil
+	}
+	if hasEvidenceRetraction(progress.EvidenceStatusChanges) && len(progress.Seeds) > 0 &&
+		len(catalog.Targets) > 0 {
+		statusesAlreadyApplied, err = w.Sink.PersonSweepEvidenceStatusesApplied(
+			ctx, lease.PersonID, progress.EvidenceStatusChanges)
+		if err != nil {
+			return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+		}
+		if !statusesAlreadyApplied {
+			if err := startAttempt(progress.CursorEnvelope); err != nil {
+				return PersonRunResult{}, err
+			}
+			if err := applyStatusOnly(progress.CursorEnvelope, progress.EvidenceStatusChanges); err != nil {
+				return PersonRunResult{}, err
+			}
+			refreshed, refreshErr := discoverAssembly(cursors, discoveryLimit, forcedBackstop)
+			if refreshErr != nil {
+				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, refreshErr, resolvedAt)
+			}
+			if !reflect.DeepEqual(refreshed.CursorEnvelope, progress.CursorEnvelope) ||
+				!reflect.DeepEqual(refreshed.EvidenceStatusChanges, progress.EvidenceStatusChanges) {
+				return PersonRunResult{}, w.deferAttempt(ctx, lease, attemptID, resolvedAt)
+			}
+			progress = refreshed
+			assembly, err = buildPacket(cursors, progress, forcedBackstop)
+			if err != nil {
+				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, resolvedAt)
+			}
+			assembly.EvidenceStatusChanges = nil
+			statusOnlyBeforePacket = true
+			statusesAlreadyApplied = true
+		}
+	}
+	if !statusOnlyBeforePacket {
+		assembly, err = buildPacket(cursors, progress, forcedBackstop)
+		if err != nil && !errors.Is(err, ErrNoChangedSeed) {
+			return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+		}
+		if statusesAlreadyApplied {
+			assembly.EvidenceStatusChanges = nil
 		}
 	}
 	deferredCursorWork := false
+	selectedCursors, progressLimit := cursors, discoveryLimit
 	if len(assembly.Batches) > maxBatches {
 		bounded := false
 		for index := range cursors {
 			candidate, candidateErr := buildAssembly(cursors[index:index+1], 0, forcedBackstop)
 			if candidateErr != nil && !errors.Is(candidateErr, ErrNoChangedSeed) {
-				return PersonRunResult{}, w.failClaim(ctx, lease, "", candidateErr)
+				return PersonRunResult{}, failAttemptOrClaim(candidateErr)
 			}
 			if len(candidate.CursorEnvelope) == 0 {
 				continue
 			}
 			if len(candidate.Batches) > maxBatches {
 				candidate, candidateErr = buildAssembly(cursors[index:index+1], 1, forcedBackstop)
+				progressLimit = 1
 				if candidateErr != nil && !errors.Is(candidateErr, ErrNoChangedSeed) {
-					return PersonRunResult{}, w.failClaim(ctx, lease, "", candidateErr)
+					return PersonRunResult{}, failAttemptOrClaim(candidateErr)
 				}
 			}
 			if len(candidate.Batches) > maxBatches {
-				return PersonRunResult{}, w.failClaim(ctx, lease, "",
+				return PersonRunResult{}, failAttemptOrClaim(
 					errors.New("person sweep assembly exceeded its request batch limit"))
 			}
 			assembly, bounded = candidate, true
+			selectedCursors = cursors[index : index+1]
 			deferredCursorWork = true
 			break
 		}
 		if !bounded {
-			return PersonRunResult{}, w.failClaim(ctx, lease, "",
+			return PersonRunResult{}, failAttemptOrClaim(
 				errors.New("person sweep assembly could not select bounded cursor progress"))
+		}
+	}
+	// Narrowing rediscovers the selected lane, so its changes can repeat ones a
+	// status phase already committed. Drop them when all are committed. A change
+	// found after this attempt's status phase defers the attempt; on a retry the
+	// status phase below applies it.
+	if len(assembly.EvidenceStatusChanges) > 0 && (attemptStarted || statusesAlreadyApplied) {
+		applied, statusErr := w.Sink.PersonSweepEvidenceStatusesApplied(
+			ctx, lease.PersonID, assembly.EvidenceStatusChanges)
+		if statusErr != nil {
+			return PersonRunResult{}, failAttemptOrClaim(statusErr)
+		}
+		if applied {
+			assembly.EvidenceStatusChanges = nil
+		} else if attemptStarted {
+			return PersonRunResult{}, w.deferAttempt(ctx, lease, attemptID, resolvedAt)
+		}
+	}
+	if attemptStarted {
+		selectedHash, hashErr := personSweepAttemptEnvelopeHash(assembly.CursorEnvelope)
+		if hashErr != nil {
+			return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, hashErr, resolvedAt)
+		}
+		if selectedHash != attemptEnvelopeHash {
+			if err := w.Store.RebindPersonSweepAttempt(ctx, lease, attemptID, assembly.CursorEnvelope); err != nil {
+				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, resolvedAt)
+			}
+			attemptEnvelopeHash = selectedHash
 		}
 	}
 	if len(assembly.CursorEnvelope) == 0 {
@@ -674,34 +860,53 @@ func (w *Worker) runPerson(
 			// extraction caught up, finish the idle claim without an inference
 			// attempt. The store preserves work that arrived during assembly.
 			if err := w.Store.CompleteIdlePersonSweep(ctx, lease, ProgramFingerprint(), catalog.Fingerprint); err != nil {
-				return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+				return PersonRunResult{}, failAttemptOrClaim(err)
 			}
 			return PersonRunResult{PersonID: lease.PersonID}, nil
 		}
-		return PersonRunResult{}, w.failClaim(ctx, lease, "",
+		return PersonRunResult{}, failAttemptOrClaim(
 			errors.New("person sweep assembly has no cursor progress"))
 	}
 	sourceCursors, sourceHash, err := PersonFactSourceCursors(assembly.CursorEnvelope)
 	if err != nil {
-		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+		return PersonRunResult{}, failAttemptOrClaim(err)
 	}
 	advances, err := cursorAdvances(assembly.CursorEnvelope, cursors, sourceHash)
 	if err != nil {
-		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+		return PersonRunResult{}, failAttemptOrClaim(err)
 	}
-	attemptHash, err := personSweepAttemptEnvelopeHash(assembly.CursorEnvelope)
-	if err != nil {
-		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+	if attemptStarted {
+		attemptHash, err := personSweepAttemptEnvelopeHash(assembly.CursorEnvelope)
+		if err != nil {
+			return PersonRunResult{}, failAttemptOrClaim(err)
+		}
+		if attemptEnvelopeHash != attemptHash {
+			return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil,
+				errors.New("person sweep status phase changed its attempt cursor envelope"), resolvedAt)
+		}
+	} else if err := startAttempt(assembly.CursorEnvelope); err != nil {
+		return PersonRunResult{}, err
 	}
-	attemptID := w.NewID()
-	if attemptID == "" {
-		return PersonRunResult{}, w.failClaim(ctx, lease, "",
-			errors.New("person sweep worker generated an empty attempt ID"))
-	}
-	if err := w.Store.StartPersonSweepAttempt(ctx, StartAttempt{ID: attemptID, RunID: runID,
-		PersonID: lease.PersonID, LeaseFence: lease.Fence, Mode: mode,
-		CursorEnvelope: assembly.CursorEnvelope, EnvelopeHash: attemptHash, StartedAt: resolvedAt}); err != nil {
-		return PersonRunResult{}, w.failClaim(ctx, lease, attemptID, err)
+
+	// Extraction packets must see retractions in the profile before preparation,
+	// even when the evidence backs no current value. Brief packets read archive
+	// messages, so work without extraction keeps its single completion phase.
+	if len(assembly.Batches) > 0 && hasEvidenceRetraction(assembly.EvidenceStatusChanges) {
+		if err := applyStatusOnly(assembly.CursorEnvelope, assembly.EvidenceStatusChanges); err != nil {
+			return PersonRunResult{}, err
+		}
+		rebuilt, buildErr := buildAssembly(selectedCursors, progressLimit, forcedBackstop)
+		if buildErr != nil {
+			return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, buildErr, resolvedAt)
+		}
+		// A new journal range needs its own status phase. Leave it queued for
+		// retry rather than sending a packet over unapplied retractions.
+		if !reflect.DeepEqual(rebuilt.CursorEnvelope, assembly.CursorEnvelope) ||
+			!reflect.DeepEqual(rebuilt.EvidenceStatusChanges, assembly.EvidenceStatusChanges) {
+			return PersonRunResult{}, w.deferAttempt(ctx, lease, attemptID, resolvedAt)
+		}
+		assembly = rebuilt
+		assembly.EvidenceStatusChanges = nil
 	}
 
 	reservations := make([]BudgetReservation, 0, len(assembly.Batches)+2)
@@ -929,20 +1134,41 @@ func (w *Worker) runPerson(
 		briefRetryAt = completedAt.Add(personSweepRetryDelay(attemptID, lease.AttemptCount, 0,
 			w.Config.RetryBase, w.Config.RetryMax))
 	}
-	apply, applyErr := w.Sink.ApplyPersonSweep(ctx, ApplyRequest{Lease: lease, RunID: runID,
+	applyRequest := ApplyRequest{Lease: lease, RunID: runID,
 		AttemptID: attemptID, Generation: generation, CursorEnvelope: assembly.CursorEnvelope,
 		Batches: accounting.completedBatches, Usage: accounting.totalUsage,
 		Budget: w.Config.Budgets, CursorAdvances: advances,
 		DeferredCursorWork: deferredCursorWork, Brief: brief, BriefFailureClass: briefFailure,
-		BriefRetryAt: briefRetryAt, CompletedAt: completedAt})
+		BriefRetryAt: briefRetryAt, CompletedAt: completedAt}
+	apply, applyErr := w.Sink.ApplyPersonSweep(ctx, applyRequest)
+	if brief != nil && (errors.Is(applyErr, ErrBriefEventEvidenceChanged) ||
+		errors.Is(applyErr, ErrBriefEventMemoryChanged)) {
+		// The first apply refused before writing. Preserve paid usage and
+		// extraction, and let the normal brief-only retry retain its work.
+		briefFailure = briefFailureClass(applyErr)
+		applyRequest.Brief = nil
+		applyRequest.BriefFailureClass = briefFailure
+		applyRequest.BriefRetryAt = completedAt.Add(personSweepRetryDelay(attemptID,
+			lease.AttemptCount, 0, w.Config.RetryBase, w.Config.RetryMax))
+		apply, applyErr = w.Sink.ApplyPersonSweep(ctx, applyRequest)
+	}
 	if applyErr != nil {
 		return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
 			accounting.completedUsage, applyErr, resolvedAt)
 	}
 	return PersonRunResult{PersonID: lease.PersonID, AttemptID: attemptID,
-		ProjectedWrites: apply.Mutations.ProjectionRowsWritten, BriefVersion: apply.Mutations.BriefVersion,
+		ProjectedWrites: apply.AttemptProjectedWrites, BriefVersion: apply.Mutations.BriefVersion,
 		BriefFailureClass: briefFailure,
 		CursorAdvances:    advances, Usage: accounting.totalUsage}, nil
+}
+
+func hasEvidenceRetraction(changes []personfacts.EvidenceStatusChange) bool {
+	for _, change := range changes {
+		if !change.Supported {
+			return true
+		}
+	}
+	return false
 }
 
 type leaseHeartbeatResult struct {
@@ -953,6 +1179,54 @@ type leaseHeartbeatResult struct {
 // errLeaseHeartbeat distinguishes renewal failures from provider call errors.
 // Even a transient store error leaves lease ownership uncertain for this attempt.
 var errLeaseHeartbeat = errors.New("person sweep lease heartbeat failed")
+
+// holdLease renews lease in the background until the returned release
+// function runs. Assembly alone can outlast a lease on a large archive, and an
+// expired lease lets another claim take the person while this one still works
+// on it. Renewal never outlives the person's work, so a worker that dies still
+// gives the person up when its lease ends.
+//
+// The returned context is canceled only when the store reports the lease
+// lost. Any other renewal error is retried on the next tick: a renewal can
+// wait behind this worker's own save, which locks the work row, until a
+// database timeout ends it, and canceling then would roll back the save. Every
+// write checks the lease, so a lease that expires between ticks is caught by
+// the next renewal or write.
+func (w *Worker) holdLease(ctx context.Context, lease Lease) (context.Context, func()) {
+	leaseCtx, cancel := context.WithCancelCause(ctx)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	interval := max(time.Millisecond, w.Config.LeaseDuration/3)
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-leaseCtx.Done():
+				return
+			case <-ticker.C:
+				renewed, err := w.Store.RenewPersonSweep(leaseCtx, lease, w.Config.LeaseDuration)
+				if err == nil && renewed != nil {
+					lease = *renewed
+					continue
+				}
+				if err == nil || errors.Is(err, ErrLeaseLost) {
+					cancel(fmt.Errorf("%w: %w", errLeaseHeartbeat, ErrLeaseLost))
+					return
+				}
+			}
+		}
+	}()
+	return leaseCtx, func() {
+		close(stop)
+		// Cancel first so a renewal waiting on the database returns now.
+		cancel(nil)
+		<-done
+	}
+}
 
 func (w *Worker) runPreparedWithLeaseHeartbeat(
 	ctx context.Context,
@@ -1030,7 +1304,7 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 	for {
 		page, err := w.Store.ReconcilePersonSweepWorkContext(ctx, GapRequest{
 			ProgramFingerprint: ProgramFingerprint(), CatalogFingerprint: catalog.Fingerprint,
-			SourceLanes: profile.AllowedSources, AfterPersonID: after,
+			SourceLanes: profile.AllowedSources, AfterPersonID: after, PersonID: request.PersonID,
 			Limit: w.Config.WorkBatchSize, Now: now, BackstopInterval: w.Config.BackstopInterval,
 			ForceBackstop: request.Mode == RunBackstop,
 		})
@@ -1053,13 +1327,20 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 				if err != nil {
 					return fmt.Errorf("plan person %d brief work: %w", personID, err)
 				}
-				if plan.run {
+				if plan.run || plan.retireVersion > 0 {
 					// An enrolled person with no admissible text never produces a
 					// version. Check the bounded window before publishing work so
 					// such a person does not repeat backstop extraction every tick.
-					_, err := BuildBriefWindow(ctx, w.Archive,
-						w.briefWindowRequest(personID, catalog, profile, plan, 0))
-					if errors.Is(err, ErrNoBriefEvidence) {
+					var window BriefWindow
+					err := plan.preflightFailure
+					if err == nil && !plan.retireOnly {
+						window, err = BuildBriefWindow(ctx, w.Archive,
+							w.briefWindowRequest(personID, catalog, profile, plan, 0))
+					}
+					if errors.Is(err, ErrNoBriefEvidence) && plan.retireVersion == 0 {
+						continue
+					}
+					if err == nil && !plan.run && !plan.retireOnly && !briefEventMemoryChanged(plan, window) {
 						continue
 					}
 					if ctx.Err() != nil {
@@ -1093,19 +1374,16 @@ func cursorAdvances(envelope []GenerationCursor, cursors []Cursor, hash string) 
 		switch item.Mode {
 		case GenerationCursorOptimistic:
 			advance.ExpectedSequence, advance.NextSequence = item.CursorFrom, item.CursorThrough
-			advance.ExpectedDocumentKey, advance.NextDocumentKey = item.DocumentFromKey, item.DocumentToKey
 		case GenerationCursorReconciliation:
 			advance.ExpectedSequence, advance.NextSequence = current.OptimisticSequence, current.OptimisticSequence
 			advance.ExpectedReconcileKey, advance.NextReconcileKey = item.ReconcileFromKey, item.ReconcileToKey
-			advance.ExpectedDocumentKey, advance.NextDocumentKey = item.DocumentFromKey, item.DocumentToKey
-			advance.ReconciliationDone = item.ReconcileToKey >= current.ReconcileUpperKey && item.DocumentToKey == ""
+			advance.ReconciliationDone = item.ReconcileToKey >= current.ReconcileUpperKey
 		case GenerationCursorBackstop:
 			advance.ExpectedSequence, advance.NextSequence = current.OptimisticSequence, current.OptimisticSequence
 			advance.ExpectedReconcileKey, advance.NextReconcileKey = item.ReconcileFromKey, item.ReconcileToKey
-			advance.ExpectedDocumentKey, advance.NextDocumentKey = item.DocumentFromKey, item.DocumentToKey
 			advance.ExpectedBackstopUpperKey = current.BackstopUpperKey
 			advance.CapturedBackstopUpperKey = item.BackstopUpperKey
-			advance.BackstopComplete = item.ReconcileToKey == item.BackstopUpperKey && item.DocumentToKey == ""
+			advance.BackstopComplete = item.ReconcileToKey == item.BackstopUpperKey
 		default:
 			return nil, errors.New("person sweep generation cursor has unknown mode")
 		}
@@ -1120,6 +1398,7 @@ func (w *Worker) finalizeFailure(ctx context.Context, lease Lease, attemptID str
 	reservations []BudgetReservation, completed []CompletedUsage, cause error,
 	startedAt time.Time,
 ) error {
+	cause = withLeaseHeartbeatCause(ctx, cause)
 	class, retryAfter := classifyPersonSweepFailure(cause)
 	now := w.now()
 	retryAt := now.Add(personSweepRetryDelay(attemptID, lease.AttemptCount, retryAfter,
@@ -1152,7 +1431,20 @@ func (w *Worker) finalizePreflightFailure(ctx context.Context, lease Lease, atte
 		errors.Join(cause, releaseErr), startedAt)
 }
 
+// deferAttempt cancels a pre-provider attempt and leaves its work immediately
+// claimable. If the store cannot defer it, the attempt is finalized as failed
+// so the run can still finish.
+func (w *Worker) deferAttempt(ctx context.Context, lease Lease, attemptID string, startedAt time.Time) error {
+	cleanupCtx, cancel := personSweepCleanupContext(ctx)
+	defer cancel()
+	if err := w.Store.DeferPersonSweepAttempt(cleanupCtx, lease, attemptID, w.now()); err != nil {
+		return w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, startedAt)
+	}
+	return ErrPersonSweepDeferred
+}
+
 func (w *Worker) failClaim(ctx context.Context, lease Lease, attemptID string, cause error) error {
+	cause = withLeaseHeartbeatCause(ctx, cause)
 	if w.Store == nil || w.Clock == nil {
 		return cause
 	}
@@ -1167,6 +1459,17 @@ func (w *Worker) failClaim(ctx context.Context, lease Lease, attemptID string, c
 		return errors.Join(cause, err)
 	}
 	return cause
+}
+
+// withLeaseHeartbeatCause names a failed lease renewal as the reason work
+// stopped when that renewal is what canceled ctx. Otherwise the failure reads
+// as a plain cancellation and is classified as a timeout.
+func withLeaseHeartbeatCause(ctx context.Context, cause error) error {
+	heartbeat := context.Cause(ctx)
+	if !errors.Is(heartbeat, errLeaseHeartbeat) || errors.Is(cause, errLeaseHeartbeat) {
+		return cause
+	}
+	return fmt.Errorf("%w: %w", heartbeat, cause)
 }
 
 func personSweepCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {

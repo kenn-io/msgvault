@@ -24,11 +24,14 @@
     <a class="skip-link" href="#main">Skip to content</a>
     <header class="site-header">
       <a class="wordmark" href="/">
+        <img src="/favicon.svg" alt="" width="28" height="28">
         msgvault
       </a>
       <nav aria-label="Primary navigation">
-        <a href="/guide/">Guide</a>
-        <a href="/docs/">Docs</a>
+        <span class="site-nav-links">
+          <a href="/guide/">Guide</a>
+          <a href="/docs/">Docs</a>
+        </span>
         <a class="repo" href="https://github.com/kenn-io/msgvault">
           <span class="sr-only">msgvault on GitHub:</span>
           <svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true" fill="currentColor">
@@ -93,6 +96,17 @@
               0 2.18 1.1 2.16 2.42 0 1.34-.95 2.42-2.16 2.42Z"/>
           </svg>
         </a>
+        <details class="site-menu">
+          <summary aria-label="Menu">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M4 6h16M4 12h16M4 18h16"/>
+            </svg>
+          </summary>
+          <div class="site-menu-panel">
+            <a href="/guide/">Guide</a>
+            <a href="/docs/">Docs</a>
+          </div>
+        </details>
       </nav>
     </header>
 
@@ -133,7 +147,7 @@
           </div>
         </div>
         <p class="install-hint">Installers fetch the latest release and verify its SHA-256 checksum. Also on <a href="https://prefix.dev/channels/conda-forge/packages/msgvault">conda-forge</a>, or <a href="/docs/setup/">build from source</a>.<span data-install-status aria-live="polite"></span></p>
-        <p class="caption"><a href="/docs/changelog/#0210">See what changed in 0.21.0 and read the upgrade notes</a>.</p>
+        <p class="caption"><a href="/docs/changelog/#0260">See what changed in 0.26.0 and read the upgrade notes</a>.</p>
       </section>
 
       <section class="site-section" aria-labelledby="record-title">
@@ -149,9 +163,10 @@
         </figure>
         <ol class="ledger">
           <li><strong>Mail</strong><span>Gmail, IMAP, and Microsoft 365 sync; MBOX, Maildir, Apple Mail, PST, and EML imports.</span></li>
-          <li><strong>Chat</strong><span>Matrix, Slack, Teams, Discord, and chats available through Beeper Desktop; WhatsApp, iMessage, Google Voice, Messenger, and SMS imports.</span></li>
-          <li><strong>Meetings</strong><span>Granola, Plaud, Circleback, Omi, Notion AI Meeting Notes, and Muesli in the same searchable record.</span></li>
-          <li><strong>Calendar</strong><span>Google Calendar events, organizers, and attendees, read-only.</span></li>
+          <li><strong>Chat</strong><span>Matrix, Slack, Teams, Discord, Inline, Chatwoot, Facebook Page and Instagram inboxes, Telegram (builds from <code>main</code>), and chats available through Beeper Desktop; WhatsApp, Signal (builds from <code>main</code>), iMessage, Telegram, LINE (builds from <code>main</code>), Reddit (builds from <code>main</code>), X, Discord, Google Voice, Messenger, LinkedIn, TikTok, and SMS imports.</span></li>
+          <li><strong>Meetings</strong><span>Granola, Plaud, Pocket, Circleback, Omi, Twenty, Twilio, Bland, Notion AI Meeting Notes, Muesli, and Hex (builds from <code>main</code>) in the same searchable record.</span></li>
+          <li><strong>Social and feeds</strong><span>Facebook Page and Instagram comments, RSS, Atom, and JSON feeds, and messages from any other source through the import API.</span></li>
+          <li><strong>Calendar</strong><span>Google Calendar and Microsoft 365 or Outlook.com calendars (Microsoft builds from <code>main</code>), read-only, plus invitations found in archived email and imported .ics files.</span></li>
           <li><strong>Contacts</strong><span>Import contacts from a CardDAV address book and choose which saved profiles to sync back.</span></li>
         </ol>
       </section>
@@ -194,18 +209,18 @@
             <p class="section-index">03 / Browser</p>
             <h2 id="operation-title">Browse your archive.</h2>
           </div>
-          <p>Use the grouped sidebar to browse messages, files, and people. Press <kbd>/</kbd> to search from any page. Save the current view from Everything or Files, or share its URL with someone who has access to your archive. Use Back and Forward to return to earlier views.</p>
+          <p>Use the sidebar to open Messages, People, Files, and Sources. Press <kbd>/</kbd> to search from any page. Save the current view from Messages or Files, or share its URL with someone who has access to your archive. Use Back and Forward to return to earlier views.</p>
         </div>
         <figure class="capture">
-          <a href="/docs/assets/static/relationships-dark-comfortable-darwin.png" data-lightbox>
-            <img src="/docs/assets/static/relationships-dark-comfortable-darwin.png" alt="msgvault Relationships workspace showing ranked people, a relationship activity calendar, and a message timeline over public research data">
+          <a href="/docs/assets/generated/web/people-dark-comfortable.png" data-lightbox>
+            <img src="/docs/assets/generated/web/people-dark-comfortable.png" alt="msgvault People workspace showing a person list, their activity calendar, and their messages over public research data">
           </a>
-          <figcaption class="caption">The Relationships workspace over the public Enron research corpus. Select the image to inspect it at full size.</figcaption>
+          <figcaption class="caption">People over the public Enron research corpus. Select the image to inspect it at full size.</figcaption>
         </figure>
         <div class="placeholder-panel">
-          <p class="proof-tag">Directory and Operations</p>
-          <h3>The Directory workspace</h3>
-          <p>Maintain profiles, review identities and merges, publish contacts through CardDAV, and catch up with a saved conversation brief in Directory. Check syncs and background jobs in Operations. Update provider credentials in Settings, which shows changes that take effect after a restart. <a href="/docs/web-ui/">Explore the workspaces</a>.</p>
+          <p class="proof-tag">People and background jobs</p>
+          <h3>Keep profiles current and see what is running.</h3>
+          <p>Maintain profiles, review possible duplicates, publish contacts through CardDAV, and catch up with a saved conversation brief in <strong>People → Details</strong>. Add mail accounts or import mail files from Sources, open the status dot for running and failed jobs, or check Past runs for history. Update provider credentials and restart msgvault from Settings when a change needs a restart. <a href="/docs/web-ui/">Explore the workspaces</a>.</p>
         </div>
       </section>
 
@@ -313,7 +328,7 @@
           <article class="boundary">
             <p class="choice-label">Mail client</p>
             <h3>Handle day-to-day mail.</h3>
-            <p>Use a mail client to read, compose, and send mail. msgvault can prepare managed IMAP drafts and Gmail reply drafts for review there; it does not send mail.</p>
+            <p>Use a mail client to read, compose, and send mail. msgvault can prepare managed IMAP and Gmail drafts for review there; it does not send mail.</p>
           </article>
           <article class="boundary">
             <p class="choice-label">Export archive</p>

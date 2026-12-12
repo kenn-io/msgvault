@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -59,7 +60,7 @@ func TestConversationWindowIsAnchoredBoundedAndChronological(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, conversationID, ids := seedConversation(t, "email", 8)
-	req := httptest.NewRequest(http.MethodGet,
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		fmt.Sprintf("/api/v1/conversations/%d?anchor=%d&before=2&after=2", conversationID, ids[3]), nil)
 	w := httptest.NewRecorder()
 
@@ -86,7 +87,7 @@ func TestConversationWindowReturnsIndividualChatMessages(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	srv, conversationID, ids := seedConversation(t, "imessage", 3)
-	req := httptest.NewRequest(http.MethodGet,
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		fmt.Sprintf("/api/v1/conversations/%d?anchor=%d&before=1&after=1", conversationID, ids[1]), nil)
 	w := httptest.NewRecorder()
 
@@ -99,6 +100,80 @@ func TestConversationWindowReturnsIndividualChatMessages(t *testing.T) {
 	assert.Equal("imessage", response.Messages[0].MessageType)
 	assert.True(response.Messages[1].IsFromMe)
 	assert.Equal(ids[1], response.AnchorID)
+}
+
+func TestConversationWindowOnlyTitlesAnchor(t *testing.T) {
+	srv, conversationID, ids := seedConversation(t, "email", 3)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d?anchor=%d", conversationID, ids[1]), nil)
+	srv.Router().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var response ConversationResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
+	require.Len(t, response.Messages, 3)
+	assert.Empty(t, response.Messages[0].TabTitle)
+	assert.Equal(t, "Message 01", response.Messages[1].TabTitle)
+	assert.Empty(t, response.Messages[2].TabTitle)
+	for _, message := range response.Messages {
+		assert.Empty(t, message.ConversationTitle)
+	}
+}
+
+func TestMessageTabTitles(t *testing.T) {
+	for _, tc := range []struct {
+		name, conversationType, messageType, title, subject, body, want string
+		html                                                            bool
+	}{
+		{"verification", "email_thread", "email", "Conversation", "Your verification code is 123456", "", "Verification message", false},
+		{"verification in body", "email_thread", "email", "Conversation", "Account access", "Your verification code is 123456", "Verification message", false},
+		{"large ordinary body", "email_thread", "email", "Conversation", "Quarterly update", strings.Repeat("a", 1<<20), "Quarterly update", false},
+		{"large numeric subject", "email_thread", "email", "Conversation", "Quarterly sales 482913", strings.Repeat("a", 1<<20), "Quarterly sales 482913", false},
+		{"large body with sign-in link subject", "email_thread", "email", "Conversation", "https://example.com/auth/Abcdef1234567890", "Sign in " + strings.Repeat("a", 1<<20), "Verification message", false},
+		{"large body with embedded code", "email_thread", "email", "Conversation", "Account access", "Your verification code is 123456 " + strings.Repeat("a", 1<<20), "Verification message", false},
+		{"large HTML with embedded code", "email_thread", "email", "Conversation", "Account access", "<p>Your verification code is 123456</p>" + strings.Repeat("a", 1<<20), "Verification message", true},
+		{"large body with code cue", "email_thread", "email", "Conversation", "482913", "Your verification code " + strings.Repeat(" ", 1<<20), "Verification message", false},
+		{"verification title", "email_thread", "email", "Your verification code is 123456", "", "", "Verification message", false},
+		{"facebook", "public_comments", "facebook_comments", "Post text", "", "", "", false},
+		{"linkedin", "public_comments", "linkedin", "Post text", "", "", "", false},
+		{"tiktok", "public_comments", "tiktok_export", "https://example.com/video", "", "", "https://example.com/video", false},
+		{"chat", "direct_chat", "linkedin", "Chat title", "", "", "Chat title", false},
+		{"large HTML with code subject", "email_thread", "email", "Conversation", "482913", "Your verification code " + strings.Repeat(" ", 1<<20), "Verification message", true},
+		{"large ordinary HTML", "email_thread", "email", "Conversation", "Quarterly update", strings.Repeat("a", 1<<20), "Quarterly update", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource("test", "archive@example.com")
+			require.NoError(t, err)
+			conversationID, err := st.EnsureConversationWithType(source.ID, "conversation", tc.conversationType, tc.title)
+			require.NoError(t, err)
+			id, err := st.UpsertMessage(&store.Message{ConversationID: conversationID, SourceID: source.ID, SourceMessageID: "message", MessageType: tc.messageType, Subject: sql.NullString{String: tc.subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+			require.NoError(t, err)
+			text, html := sql.NullString{String: tc.body, Valid: true}, sql.NullString{}
+			if tc.html {
+				text, html = html, text
+			}
+			require.NoError(t, st.UpsertMessageBody(id, text, html))
+			srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+			for _, engine := range []bool{false, true} {
+				if engine {
+					srv.SetAnalyticsEngine(query.NewEngine(st.DB(), st.IsPostgreSQL()), AnalyticsModeSQL)
+				}
+				w := httptest.NewRecorder()
+				srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", id), nil))
+				require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+				var raw map[string]any
+				require.NoError(t, json.NewDecoder(w.Body).Decode(&raw))
+				assert.Equal(t, tc.want, raw["tab_title"], "engine=%t", engine)
+			}
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d?anchor=%d", conversationID, id), nil))
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var response ConversationResponse
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
+			require.Len(t, response.Messages, 1)
+			assert.Equal(t, tc.want, response.Messages[0].TabTitle)
+		})
+	}
 }
 
 func TestConversationWindowCapsInlineBodiesAndServesOmittedBodiesByID(t *testing.T) {
@@ -134,7 +209,7 @@ func TestConversationWindowCapsInlineBodiesAndServesOmittedBodiesByID(t *testing
 	}
 	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
 
-	req := httptest.NewRequest(http.MethodGet,
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		fmt.Sprintf("/api/v1/conversations/%d?anchor=%d", conversationID, ids[0]), nil)
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
@@ -162,7 +237,7 @@ func TestConversationWindowCapsInlineBodiesAndServesOmittedBodiesByID(t *testing
 	assert.Equal("Preview 2", response.Messages[2].Snippet)
 
 	// The omitted body is fully served by the single-message PK lookup.
-	req = httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", ids[2]), nil)
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", ids[2]), nil)
 	w = httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	require.Equal(http.StatusOK, w.Code)
@@ -190,7 +265,7 @@ func TestConversationWindowRejectsMissingOrForeignAnchor(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, target.path, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target.path, nil)
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			assert.Equal(t, http.StatusNotFound, w.Code)
@@ -204,7 +279,7 @@ func TestConversationWindowRejectsMissingOrForeignAnchor(t *testing.T) {
 func TestConversationWindowValidatesBounds(t *testing.T) {
 	t.Parallel()
 	srv, conversationID, ids := seedConversation(t, "email", 1)
-	req := httptest.NewRequest(http.MethodGet,
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		fmt.Sprintf("/api/v1/conversations/%d", conversationID), nil)
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
@@ -216,13 +291,13 @@ func TestConversationWindowValidatesBounds(t *testing.T) {
 		"start=2026-01-02T00:00:00Z&end=2026-01-01T00:00:00Z",
 		"start=2026-01-01T00:00:00Z&end=2026-01-01T00:00:00Z",
 	} {
-		req = httptest.NewRequest(http.MethodGet,
+		req = httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 			fmt.Sprintf("/api/v1/conversations/%d?anchor=%d&%s", conversationID, ids[0], query), nil)
 		w = httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code, query)
 	}
-	req = httptest.NewRequest(http.MethodGet,
+	req = httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		fmt.Sprintf("/api/v1/conversations/%d?anchor=bad", conversationID), nil)
 	w = httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
@@ -277,7 +352,7 @@ func TestConversationWindowScopesToTimeRangeExcludingOtherDays(t *testing.T) {
 
 	start := day2.Truncate(24 * time.Hour)
 	end := start.AddDate(0, 0, 1)
-	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf(
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf(
 		"/api/v1/conversations/%d?anchor=%d&start=%s&end=%s",
 		conversationID, ids[4], start.Format(time.RFC3339), end.Format(time.RFC3339),
 	), nil)
@@ -303,7 +378,7 @@ func TestConversationWindowRejectsAnchorOutsideTimeRange(t *testing.T) {
 
 	start := day2.Truncate(24 * time.Hour)
 	end := start.AddDate(0, 0, 1)
-	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf(
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf(
 		"/api/v1/conversations/%d?anchor=%d&start=%s&end=%s",
 		conversationID, ids[0], start.Format(time.RFC3339), end.Format(time.RFC3339),
 	), nil)
@@ -315,4 +390,29 @@ func TestConversationWindowRejectsAnchorOutsideTimeRange(t *testing.T) {
 	var response ErrorResponse
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 	assert.Equal(t, "conversation_anchor_outside_range", response.Error)
+}
+
+func TestConversationWindowCarriesExactParticipantIdentities(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	srv := NewServer(&config.Config{}, &participantConversationStore{mockStore: &mockStore{}}, nil, testLogger())
+	response := httptest.NewRecorder()
+	srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/conversations/7?anchor=42", nil))
+	require.Equal(http.StatusOK, response.Code, response.Body.String())
+	var result struct {
+		Messages []map[string]json.RawMessage `json:"messages"`
+	}
+	require.NoError(json.Unmarshal(response.Body.Bytes(), &result))
+	require.Len(result.Messages, 2)
+	assert.JSONEq(`11`, string(result.Messages[0]["from_participant_id"]))
+	assert.JSONEq(`[{"participant_id":22,"display":"Blair Example <blair@example.com>"}]`, string(result.Messages[0]["to_participants"]))
+	assert.NotContains(result.Messages[1], "from_participant_id")
+	assert.NotContains(result.Messages[1], "to_participants")
+}
+
+type participantConversationStore struct{ *mockStore }
+
+func (*participantConversationStore) ConversationExists(int64) (bool, error) { return true, nil }
+func (*participantConversationStore) GetConversationWindow(int64, int64, int, int) (*store.ConversationWindow, error) {
+	return &store.ConversationWindow{Messages: []store.APIMessage{{ID: 42, ConversationID: 7, From: "Alex Example <alex@example.com>", FromParticipantID: 11, To: []string{"Blair Example <blair@example.com>"}, ToParticipants: []store.ParticipantDisplay{{ParticipantID: 22, Display: "Blair Example <blair@example.com>"}}}, {ID: 43, ConversationID: 7}}, Total: 2}, nil
 }

@@ -1,53 +1,17 @@
 package cmd
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"io"
 	"os"
-	"strings"
 
-	"charm.land/huh/v2"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/identityops"
 	imapclient "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/oauth"
 )
-
-// passwordMethod describes how to read the password.
-type passwordMethod int
-
-const (
-	// passwordInteractive uses huh masked input with asterisk echo.
-	passwordInteractive passwordMethod = iota
-	// passwordNoPrompt means stdin is a TTY but no output TTY is
-	// available for the prompt. Fail with a clear error.
-	passwordNoPrompt
-	// passwordPipe reads from piped (non-terminal) stdin.
-	passwordPipe
-)
-
-// choosePasswordStrategy selects the password input method based on
-// which file descriptors are terminals. Returns the method and, for
-// passwordInteractive, the output file to render the TUI to.
-func choosePasswordStrategy(
-	stdinNative, stdinCygwin, stderrTTY, stdoutTTY bool,
-) (passwordMethod, *os.File) {
-	stdinTTY := stdinNative || stdinCygwin
-	if !stdinTTY {
-		return passwordPipe, nil
-	}
-	// Prefer stderr (keeps stdout clean); fall back to stdout.
-	switch {
-	case stderrTTY:
-		return passwordInteractive, os.Stderr
-	case stdoutTTY:
-		return passwordInteractive, os.Stdout
-	default:
-		return passwordNoPrompt, nil
-	}
-}
 
 var (
 	imapHost                 string
@@ -132,7 +96,7 @@ Examples:
 			}
 			fmt.Printf("Connected successfully as %s\n", profile.EmailAddress)
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 			if err != nil {
 				return err
 			}
@@ -156,37 +120,41 @@ Examples:
 			if err != nil {
 				return fmt.Errorf("serialize config: %w", err)
 			}
-			if err := s.UpdateSourceSyncConfig(source.ID, cfgJSON); err != nil {
+			if err := s.UpdateSourceSyncConfig(cmd.Context(), source.ID, cfgJSON); err != nil {
 				return fmt.Errorf("store config: %w", err)
 			}
 
 			// Set display name from username
-			if err := s.UpdateSourceDisplayName(source.ID, imapUsername); err != nil {
+			if err := updateSourceDisplayNameForRegistration(s, source.ID, imapUsername, logger); err != nil {
 				return fmt.Errorf("set display name: %w", err)
 			}
 
 			// Auto-default-identity must run BEFORE the legacy migration
 			// retry — see comment in account_identity.go.
-			if err := setDefaultIdentityOptOut(cmd, s, source, noDefaultIdentityAddImap); err != nil {
+			if err := setDefaultIdentityOptOut(cmd.Context(), cmd, s, source, noDefaultIdentityAddImap); err != nil {
 				return err
 			}
 			if !noDefaultIdentityAddImap {
-				confirmDefaultIdentity(cmd.OutOrStdout(), s, source.ID, imapUsername, imapUsername, "account-identifier", state.logger)
+				identityops.ConfirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, imapUsername, imapUsername, "account-identifier", state.logger)
 			}
-			if err := runPostSourceCreateMigrationsForInvocation(s, state); err != nil {
+			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
 				return fmt.Errorf("post-source-create migrations: %w", err)
 			}
 
+			if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
+				return err
+			}
 			fmt.Printf("\nIMAP account added successfully!\n")
 			fmt.Printf("  Identifier: %s\n", identifier)
 			fmt.Printf("  Note: Password stored on disk at %s\n", imapclient.CredentialsPath(cfg.TokensDir(), identifier))
 			fmt.Println()
 			fmt.Println("You can now run:")
-			fmt.Printf("  msgvault sync-full %s\n", identifier)
+			oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", identifier)...)
 
 			return nil
 		},
 	}
+	registerMailAccountResultFlag(cmd)
 	cmd.Flags().StringVar(&imapHost, "host", "", "IMAP server hostname (required)")
 	cmd.Flags().IntVar(&imapPort, "port", 0, "IMAP server port (default: 993 for TLS, 143 otherwise; matches defaults in internal/microsoft/imap package)")
 	cmd.Flags().StringVar(&imapUsername, "username", "", "IMAP username / email address (required)")
@@ -215,7 +183,7 @@ func readAddIMAPPassword(cmd *cobra.Command, announceEnv bool) (string, error) {
 	)
 	switch method {
 	case passwordInteractive:
-		return readPasswordInteractive(prompt, promptOut)
+		return readPasswordInteractive(prompt, promptOut, false)
 	case passwordNoPrompt:
 		return "", errors.New("cannot read password: no terminal available for prompt (try piping the password via stdin or setting MSGVAULT_IMAP_PASSWORD)")
 	case passwordPipe:
@@ -223,44 +191,6 @@ func readAddIMAPPassword(cmd *cobra.Command, announceEnv bool) (string, error) {
 	default:
 		return "", errors.New("cannot determine password input method")
 	}
-}
-
-// readPasswordFromPipe reads a password from a non-terminal reader
-// (e.g. piped stdin). Uses only the first line.
-func readPasswordFromPipe(r io.Reader) (string, error) {
-	scanner := bufio.NewScanner(r)
-	if !scanner.Scan() {
-		if err := scanner.Err(); err != nil {
-			return "", fmt.Errorf("read password: %w", err)
-		}
-		return "", errors.New("password is required")
-	}
-	password := strings.TrimRight(scanner.Text(), "\r\n")
-	if strings.TrimSpace(password) == "" {
-		return "", errors.New("password is required")
-	}
-	return password, nil
-}
-
-// readPasswordInteractive prompts for a password using a masked
-// input field with asterisk echo. The output writer controls where
-// the TUI renders (typically stderr to avoid polluting stdout).
-func readPasswordInteractive(prompt string, output io.Writer) (string, error) {
-	var password string
-	input := huh.NewInput().
-		Title(prompt).
-		EchoMode(huh.EchoModePassword).
-		Value(&password)
-	err := huh.NewForm(huh.NewGroup(input)).
-		WithOutput(output).
-		Run()
-	if err != nil {
-		return "", fmt.Errorf("read password: %w", err)
-	}
-	if strings.TrimSpace(password) == "" {
-		return "", errors.New("password is required")
-	}
-	return password, nil
 }
 
 func init() {

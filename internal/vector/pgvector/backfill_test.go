@@ -3,7 +3,6 @@
 package pgvector
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -19,7 +18,7 @@ import (
 func embedGenOf(t *testing.T, db *sql.DB, id int64) (val int64, isNull bool) {
 	t.Helper()
 	var v sql.NullInt64
-	require.NoError(t, db.QueryRow(`SELECT embed_gen FROM messages WHERE id = $1`, id).Scan(&v))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT embed_gen FROM messages WHERE id = $1`, id).Scan(&v))
 	return v.Int64, !v.Valid
 }
 
@@ -33,11 +32,11 @@ func TestBackfillEmbedGen_UpgradeStampsEmbeddedOnly(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
 	// The minimal PG test schema omits applied_migrations; create it so the
 	// ledger guard has somewhere to record.
-	_, err := db.Exec(`CREATE TABLE applied_migrations (
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE applied_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
@@ -46,7 +45,7 @@ func TestBackfillEmbedGen_UpgradeStampsEmbeddedOnly(t *testing.T) {
 
 	// 3 messages: 1 and 2 embedded under the active gen, 3 not.
 	for _, id := range []int64{1, 2, 3} {
-		_, err := db.Exec(`INSERT INTO messages (id) VALUES ($1)`, id)
+		_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES ($1)`, id)
 		require.NoError(
 			err, "insert message")
 	}
@@ -76,7 +75,7 @@ func TestBackfillEmbedGen_UpgradeStampsEmbeddedOnly(t *testing.T) {
 	require.NoError(
 		b.ActivateGeneration(ctx, gen, true), "activate (force)")
 
-	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen = NULL`)
+	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen = NULL, embedding_revision = 1`)
 	require.NoError(
 		err, "reset embed_gen to NULL (simulate upgrade)")
 
@@ -95,9 +94,17 @@ func TestBackfillEmbedGen_UpgradeStampsEmbeddedOnly(t *testing.T) {
 		v, isNull := embedGenOf(t, db, id)
 		assert.Falsef(isNull, "msg %d should be stamped", id)
 		assert.Equalf(int64(gen), v, "msg %d embed_gen", id)
+		var revision int64
+		require.NoError(db.QueryRowContext(ctx,
+			`SELECT embedding_revision FROM messages WHERE id = $1`, id).Scan(&revision))
+		assert.Zero(revision, "msg %d restores the artificial baseline for its current legacy vector", id)
 	}
 	_, isNull3 := embedGenOf(t, db, 3)
 	assert.True(isNull3, "msg 3 (un-embedded) stays NULL")
+	var revision3 int64
+	require.NoError(db.QueryRowContext(ctx,
+		`SELECT embedding_revision FROM messages WHERE id = 3`).Scan(&revision3))
+	assert.Equal(int64(1), revision3, "an unembedded legacy message keeps its baseline to reject copied stale vectors")
 
 	// Coverage is honest: only message 3 missing.
 	s, err := b.Stats(ctx, gen)
@@ -111,6 +118,52 @@ func TestBackfillEmbedGen_UpgradeStampsEmbeddedOnly(t *testing.T) {
 
 	_, isNull3Again := embedGenOf(t, db, 3)
 	assert.True(isNull3Again, "msg 3 still NULL after second backfill (ledger no-op)")
+}
+
+func TestBackfillEmbedGen_DoesNotCoverMismatchedLegacyVectorRevision(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	ctx := t.Context()
+	db := openPGTestDB(t)
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE applied_migrations (
+		name TEXT PRIMARY KEY,
+		applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`)
+	require.NoError(err)
+	for _, id := range []int64{1, 2} {
+		_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES ($1)`, id)
+		require.NoError(err)
+	}
+	_, err = db.ExecContext(ctx, `UPDATE messages SET embedding_revision=2 WHERE id=1`)
+	require.NoError(err)
+
+	b, err := Open(ctx, Options{DB: db, Dimension: 4})
+	require.NoError(err)
+	t.Cleanup(func() { _ = b.Close() })
+	gen, err := b.CreateGeneration(ctx, "legacy-revision", 4, "")
+	require.NoError(err)
+	require.NoError(b.Upsert(ctx, gen, []vector.Chunk{
+		{MessageID: 1, Vector: []float32{1, 0, 0, 0}, EmbeddingRevision: 0},
+		{MessageID: 2, Vector: []float32{0, 1, 0, 0}, EmbeddingRevision: 0},
+	}))
+	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen=$1`, int64(gen))
+	require.NoError(err)
+	require.NoError(b.ActivateGeneration(ctx, gen, true))
+	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen=NULL`)
+	require.NoError(err)
+	_, err = db.ExecContext(ctx, `DELETE FROM applied_migrations WHERE name=$1`, embedGenBackfillMigration)
+	require.NoError(err)
+
+	require.NoError(b.BackfillEmbedGenForUpgrade(ctx))
+	_, mismatchedIsNull := embedGenOf(t, db, 1)
+	assert.True(mismatchedIsNull, "a vector older than a real input revision cannot cover the message")
+	matched, matchedIsNull := embedGenOf(t, db, 2)
+	assert.False(matchedIsNull, "a vector at the current message revision covers the message")
+	assert.Equal(int64(gen), matched)
+	stats, err := b.Stats(ctx, gen)
+	require.NoError(err)
+	assert.Equal(int64(1), stats.PendingCount, "the mismatched message remains eligible for the backstop scan")
 }
 
 // TestBackfillEmbedGen_PreservesActiveGenPendingReembedSignal is the PG
@@ -127,9 +180,9 @@ func TestBackfillEmbedGen_PreservesActiveGenPendingReembedSignal(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
-	_, err := db.Exec(`CREATE TABLE applied_migrations (
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE applied_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
@@ -139,7 +192,7 @@ func TestBackfillEmbedGen_PreservesActiveGenPendingReembedSignal(t *testing.T) {
 	// msg 1: embedded AND pending-for-re-embed (stale) -> must stay NULL.
 	// msg 2: embedded, NO pending row (normal)         -> must be stamped.
 	for _, id := range []int64{1, 2} {
-		_, err := db.Exec(`INSERT INTO messages (id) VALUES ($1)`, id)
+		_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES ($1)`, id)
 		require.NoError(
 			err, "insert message")
 	}
@@ -180,7 +233,7 @@ func TestBackfillEmbedGen_PreservesActiveGenPendingReembedSignal(t *testing.T) {
 
 	// Simulate the upgrade: embed_gen NULL everywhere, ledger cleared so the
 	// next backfill runs (Open marked it at open time when no gen existed).
-	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen = NULL`)
+	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen = NULL, embedding_revision = 1`)
 	require.NoError(
 		err, "reset embed_gen")
 
@@ -200,6 +253,13 @@ func TestBackfillEmbedGen_PreservesActiveGenPendingReembedSignal(t *testing.T) {
 	v2, isNull2 := embedGenOf(t, db, 2)
 	assert.False(isNull2, "msg 2 (no pending row) must be stamped")
 	assert.Equal(int64(gen), v2, "msg 2 embed_gen = active")
+	var revision1, revision2 int64
+	require.NoError(db.QueryRowContext(ctx,
+		`SELECT embedding_revision FROM messages WHERE id = 1`).Scan(&revision1))
+	require.NoError(db.QueryRowContext(ctx,
+		`SELECT embedding_revision FROM messages WHERE id = 2`).Scan(&revision2))
+	assert.Equal(int64(1), revision1, "a pending re-embed retains the baseline revision to hide its stale vector")
+	assert.Zero(revision2, "a current legacy vector restores the artificial baseline revision")
 }
 
 // TestOpen_DropsDeadPendingEmbeddings pins that a normal writable Open drops
@@ -209,9 +269,9 @@ func TestBackfillEmbedGen_PreservesActiveGenPendingReembedSignal(t *testing.T) {
 func TestOpen_DropsDeadPendingEmbeddings(t *testing.T) {
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
-	_, err := db.Exec(`CREATE TABLE applied_migrations (
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE applied_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
@@ -253,16 +313,16 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 	assert := assert.New(t)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
-	_, err := db.Exec(`CREATE TABLE applied_migrations (
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE applied_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
 	require.NoError(
 		err, "create applied_migrations")
 
-	_, err = db.Exec(`INSERT INTO messages (id) VALUES (1)`)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES (1)`)
 	require.NoError(
 		err, "insert message")
 
@@ -289,6 +349,8 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 	_, err = db.ExecContext(ctx, `UPDATE messages SET embed_gen = NULL`)
 	require.NoError(
 		err, "reset embed_gen")
+	_, err = db.ExecContext(ctx, `UPDATE messages SET embedding_revision = 1 WHERE id = 1`)
+	require.NoError(err, "simulate the pre-backfill revision baseline")
 
 	_, err = db.ExecContext(ctx,
 		`DELETE FROM applied_migrations WHERE name = $1`, embedGenBackfillMigration)
@@ -298,9 +360,9 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 	// Install a fault that makes ONLY the ledger mark fail. The embed_gen
 	// UPDATE on messages still succeeds, so a non-atomic implementation would
 	// leave embed_gen stamped while the ledger stays unmarked.
-	_, err = db.Exec(`CREATE FUNCTION zz_fail_backfill_mark() RETURNS trigger AS $fn$
+	_, err = db.ExecContext(t.Context(), `CREATE FUNCTION zz_fail_backfill_mark() RETURNS trigger AS $fn$
 		BEGIN
-			IF NEW.name = '` + embedGenBackfillMigration + `' THEN
+			IF NEW.name = '`+embedGenBackfillMigration+`' THEN
 				RAISE EXCEPTION 'injected backfill mark failure';
 			END IF;
 			RETURN NEW;
@@ -309,7 +371,7 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 	require.NoError(
 		err, "create fault function")
 
-	_, err = db.Exec(`CREATE TRIGGER zz_fail_backfill_mark
+	_, err = db.ExecContext(t.Context(), `CREATE TRIGGER zz_fail_backfill_mark
 		BEFORE INSERT ON applied_migrations
 		FOR EACH ROW EXECUTE FUNCTION zz_fail_backfill_mark()`)
 	require.NoError(
@@ -323,15 +385,21 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 	_, isNull := embedGenOf(t, db, 1)
 	assert.True(isNull,
 		"embed_gen must be rolled back to NULL when the ledger mark fails (atomic)")
+	var revision int64
+	require.NoError(db.QueryRowContext(ctx,
+		`SELECT embedding_revision FROM messages WHERE id = 1`).Scan(&revision))
+	assert.Equal(int64(1), revision,
+		"revision baseline restoration must roll back with the failed backfill")
 	var marked int
-	require.NoError(db.QueryRow(
+	require.NoError(db.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM applied_migrations WHERE name = $1`,
 		embedGenBackfillMigration).Scan(&marked))
 	assert.Equal(0, marked, "ledger must stay unmarked when the backfill tx rolls back")
 
 	// Recovery: remove the fault and re-run. The migration was never marked,
 	// so the one-time backfill re-runs cleanly and now completes.
-	_, err = db.Exec(`DROP TRIGGER zz_fail_backfill_mark ON applied_migrations`)
+	_, err = db.ExecContext(t.Context(), `DROP TRIGGER zz_fail_backfill_mark ON applied_migrations`)
 	require.NoError(
 		err, "drop fault trigger")
 
@@ -341,7 +409,10 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 	v, isNull := embedGenOf(t, db, 1)
 	assert.False(isNull, "embed_gen stamped after clean re-run")
 	assert.Equal(int64(gen), v, "embed_gen references the active generation")
-	require.NoError(db.QueryRow(
+	require.NoError(db.QueryRowContext(ctx,
+		`SELECT embedding_revision FROM messages WHERE id = 1`).Scan(&revision))
+	assert.Zero(revision, "revision baseline restored when the clean backfill commits")
+	require.NoError(db.QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM applied_migrations WHERE name = $1`,
 		embedGenBackfillMigration).Scan(&marked))
 	assert.Equal(1, marked, "ledger marked after clean re-run")
@@ -355,11 +426,11 @@ func TestBackfillEmbedGen_StampAndMarkAtomic_RollbackOnMarkFailure(t *testing.T)
 func TestResetOrphanedEmbedGen_RecreateScenario(t *testing.T) {
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
 
 	for _, id := range []int64{1, 2} {
-		_, err := db.Exec(`INSERT INTO messages (id) VALUES ($1)`, id)
+		_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES ($1)`, id)
 		require.NoError(
 			err, "insert message")
 	}
@@ -388,6 +459,41 @@ func TestResetOrphanedEmbedGen_RecreateScenario(t *testing.T) {
 	}
 }
 
+// TestResetOrphanedEmbedGen_ClearsOrphanedDiagnostics keeps a reused generation
+// id from showing another generation's batch timings.
+func TestResetOrphanedEmbedGen_ClearsOrphanedDiagnostics(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	ctx := t.Context()
+	db := openPGTestDB(t)
+
+	b, err := Open(ctx, Options{DB: db, Dimension: 4})
+	require.NoError(err, "Open without the diagnostics table")
+	t.Cleanup(func() { _ = b.Close() })
+	gen, err := b.CreateGeneration(ctx, "fake", 4, "")
+	require.NoError(err)
+	_, err = db.ExecContext(ctx, `CREATE TABLE embedding_diagnostics (generation_id BIGINT PRIMARY KEY, snapshot TEXT NOT NULL)`)
+	require.NoError(err)
+	_, err = db.ExecContext(ctx, `INSERT INTO embedding_diagnostics (generation_id, snapshot) VALUES ($1, '{}'), (99, '{}')`, int64(gen))
+	require.NoError(err)
+
+	b2, err := Open(ctx, Options{DB: db, Dimension: 4})
+	require.NoError(err, "re-Open (writable)")
+	t.Cleanup(func() { _ = b2.Close() })
+
+	var kept []int64
+	rows, err := db.QueryContext(ctx, `SELECT generation_id FROM embedding_diagnostics ORDER BY generation_id`)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		require.NoError(rows.Scan(&id))
+		kept = append(kept, id)
+	}
+	require.NoError(rows.Err())
+	assert.Equal([]int64{int64(gen)}, kept)
+}
+
 // TestResetOrphanedEmbedGen_NoFalsePositive verifies the PG reset PRESERVES
 // stamps that reference a still-existing generation row (active or retired —
 // retire only flips state on PG, it does not delete the index_generations row).
@@ -395,11 +501,11 @@ func TestResetOrphanedEmbedGen_NoFalsePositive(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
 
 	for _, id := range []int64{1, 2} {
-		_, err := db.Exec(`INSERT INTO messages (id) VALUES ($1)`, id)
+		_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES ($1)`, id)
 		require.NoError(
 			err, "insert message")
 	}
@@ -451,10 +557,10 @@ func TestResetOrphanedEmbedGen_ReadOnly_Skipped(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
 
-	_, err := db.Exec(`INSERT INTO messages (id) VALUES (1)`)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES (1)`)
 	require.NoError(
 		err, "insert message")
 
@@ -491,10 +597,10 @@ func TestResetOrphanedEmbedGen_ReadOnly_Skipped(t *testing.T) {
 func TestResetOrphanedEmbedGen_SkipMigrate_Management_Resets(t *testing.T) {
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
 
-	_, err := db.Exec(`INSERT INTO messages (id) VALUES (1)`)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES (1)`)
 	require.NoError(
 		err, "insert message")
 
@@ -526,7 +632,7 @@ func TestResetOrphanedEmbedGen_SkipMigrate_Management_Resets(t *testing.T) {
 func pgRegclassExists(t *testing.T, db *sql.DB, rel string) bool {
 	t.Helper()
 	var name *string
-	require.NoError(t, db.QueryRow(`SELECT to_regclass($1)::text`, rel).Scan(&name))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT to_regclass($1)::text`, rel).Scan(&name))
 	return name != nil
 }
 
@@ -558,9 +664,9 @@ func TestManagementOpen_FiresUpgradeBackfill(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
-	_, err := db.Exec(`CREATE TABLE applied_migrations (
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE applied_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
@@ -569,7 +675,7 @@ func TestManagementOpen_FiresUpgradeBackfill(t *testing.T) {
 
 	// 3 messages: 1 and 2 embedded under the active gen, 3 not.
 	for _, id := range []int64{1, 2, 3} {
-		_, err := db.Exec(`INSERT INTO messages (id) VALUES ($1)`, id)
+		_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES ($1)`, id)
 		require.NoError(
 			err, "insert message")
 	}
@@ -644,7 +750,8 @@ func TestManagementOpen_FiresUpgradeBackfill(t *testing.T) {
 
 	// The ledger key is set so the one-time backfill never re-runs.
 	var marked int
-	require.NoError(db.QueryRow(
+	require.NoError(db.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM applied_migrations WHERE name = $1`,
 		embedGenBackfillMigration).Scan(&marked))
 	assert.Equal(1, marked, "backfill ledger key must be set after management open")
@@ -671,9 +778,9 @@ func TestReadOnlyOpen_PerformsNoWrites(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
-	_, err := db.Exec(`CREATE TABLE applied_migrations (
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE applied_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
@@ -681,7 +788,7 @@ func TestReadOnlyOpen_PerformsNoWrites(t *testing.T) {
 		err, "create applied_migrations")
 
 	for _, id := range []int64{1, 2} {
-		_, err := db.Exec(`INSERT INTO messages (id) VALUES ($1)`, id)
+		_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES ($1)`, id)
 		require.NoError(
 			err, "insert message")
 	}
@@ -744,7 +851,8 @@ func TestReadOnlyOpen_PerformsNoWrites(t *testing.T) {
 			"ReadOnly Open must NOT re-create embed_watermark (no schema apply)")
 	// No ledger mark.
 	var marked int
-	require.NoError(db.QueryRow(
+	require.NoError(db.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM applied_migrations WHERE name = $1`,
 		embedGenBackfillMigration).Scan(&marked))
 	assert.Equal(0, marked, "ReadOnly Open must NOT mark the backfill ledger")
@@ -770,7 +878,7 @@ func openLowTimeoutHandle(t *testing.T, db *sql.DB) *sql.DB {
 	// openPGTestDB as "<schema>,public"). Read it back so the low-timeout
 	// handle targets the SAME tables.
 	var searchPath string
-	require.NoError(t, db.QueryRow(`SHOW search_path`).Scan(&searchPath),
+	require.NoError(t, db.QueryRowContext(t.Context(), `SHOW search_path`).Scan(&searchPath),
 		"read search_path from test db")
 	require.NotEmpty(t, searchPath, "search_path must be set on the test db")
 
@@ -789,7 +897,7 @@ func openLowTimeoutHandle(t *testing.T, db *sql.DB) *sql.DB {
 	low.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = low.Close() })
 
-	_, err = low.Exec(fmt.Sprintf(`SET statement_timeout = '%dms'`, lowTimeoutMS))
+	_, err = low.ExecContext(t.Context(), fmt.Sprintf(`SET statement_timeout = '%dms'`, lowTimeoutMS))
 	require.NoError(t, err, "set low statement_timeout on low handle")
 	return low
 }
@@ -820,9 +928,9 @@ func TestBackfillEmbedGen_CompletesUnderLowStatementTimeout(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	db := openPGTestDB(t)
-	_, err := db.Exec(`CREATE TABLE applied_migrations (
+	_, err := db.ExecContext(t.Context(), `CREATE TABLE applied_migrations (
 		name TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 	)`)
@@ -908,14 +1016,16 @@ func TestBackfillEmbedGen_CompletesUnderLowStatementTimeout(t *testing.T) {
 		assert.Equalf(int64(gen), v, "msg %d embed_gen", id)
 	}
 	var stamped int64
-	require.NoError(db.QueryRow(
+	require.NoError(db.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM messages WHERE embed_gen = $1`, int64(gen)).Scan(&stamped))
 	assert.Equal(int64(lowTimeoutSeedRows), stamped,
 		"every embedded row stamped after the low-timeout backfill")
 
 	// And the ledger is marked so the one-time backfill never re-runs.
 	var marked int
-	require.NoError(db.QueryRow(
+	require.NoError(db.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM applied_migrations WHERE name = $1`,
 		embedGenBackfillMigration).Scan(&marked))
 	assert.Equal(1, marked, "backfill ledger marked after completing under low timeout")

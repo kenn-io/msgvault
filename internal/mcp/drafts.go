@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/sensitive"
+	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
 
 // DraftRunner runs managed draft commands with the caller's daemon credential.
@@ -66,6 +68,13 @@ var stableDraftDefinitions = func() map[string]toolDefinition {
 			"account": stringSchema("Gmail source account"),
 		}, "account"), stableDraftOutputSchema, draftToolHandler("draft-send-as", "account")),
 	}
+	for _, command := range []string{"draft-reply", "draft-compose", "draft-forward", "draft-edit"} {
+		definition := definitions[command]
+		definition.inputSchema.Properties["strict"] = booleanSchema("Refuse writes on lint errors")
+		definition.inputSchema.Properties["validate_only"] = booleanSchema("Validate without writing")
+		definition.description += " With validate_only, writes nothing."
+		definitions[command] = definition
+	}
 	openWorld := true
 	for _, definition := range definitions {
 		definition.annotations.OpenWorldHint = &openWorld
@@ -86,7 +95,7 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 					return toolErrorResult(err.Error()), nil
 				}
 				values = []string{strconv.FormatInt(id, 10)}
-			case "all":
+			case "all", "strict", "validate_only":
 				if enabled, _ := value.(bool); enabled {
 					values = []string{"true"}
 				}
@@ -108,7 +117,8 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 				request.Flags[strings.ReplaceAll(key, "_", "-")] = values
 			}
 		}
-		// Only removal asks, since stdio clients such as Claude Desktop cannot answer confirmation prompts.
+		// Removal always asks; content confirmation is an operator opt-in because
+		// some clients cannot answer confirmation prompts.
 		if command == "draft-delete" || command == "draft-recover" {
 			encoded, err := json.Marshal(args, json.Deterministic(true))
 			if err != nil {
@@ -119,11 +129,23 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 				return confirmationToolError(err)
 			}
 		}
+		findings := draftSensitiveFindings(args)
+		if validateOnly, _ := args["validate_only"].(bool); h.sensitiveConfirm && len(findings) > 0 && !validateOnly {
+			if err := req.confirmUserAction(ctx, sensitiveDraftConfirmationMessage(req.toolName, findings)); err != nil {
+				return confirmationToolError(err)
+			}
+		}
 		result, err := h.drafts.RunDraftCommand(ctx, request)
 		if err != nil {
 			if failure, ok := errors.AsType[*DraftCommandError](err); ok {
 				message := failure.Message
 				if stderr := strings.TrimSpace(failure.Stderr); stderr != "" {
+					var refusal struct {
+						Error string `json:"error"`
+					}
+					if json.Unmarshal([]byte(stderr), &refusal) == nil && refusal.Error == "draft_lint_failed" {
+						stderr = string(addSensitiveDraftWarnings(jsontext.Value(stderr), findings))
+					}
 					message += "\n" + stderr
 				}
 				return toolErrorResult(message), nil
@@ -134,6 +156,7 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 		if raw.IsValid() && len(raw) > 0 {
 			switch raw[0] {
 			case '{':
+				raw = addSensitiveDraftWarnings(raw, findings)
 				return &toolResult{text: string(raw), structuredContent: raw}, nil
 			case '[':
 				return jsonResult(map[string]jsontext.Value{"data": raw})
@@ -141,4 +164,80 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 		}
 		return nil, newInternalError("decode "+command+" output", errors.New("expected a JSON object or array"))
 	}
+}
+
+type draftFinding struct {
+	sensitive.Finding
+
+	Quoted bool `json:"quoted,omitzero"`
+}
+
+func draftSensitiveFindings(args map[string]any) []draftFinding {
+	var findings []draftFinding
+	for _, finding := range sensitive.Scan(stringArgument(args, "subject")) {
+		findings = append(findings, draftFinding{Finding: finding})
+	}
+	body := stringArgument(args, "body")
+	masked := preprocess.MaskReplyQuotes(body)
+	for _, finding := range sensitive.Scan(body) {
+		start := strings.LastIndexByte(body[:finding.Start], '\n') + 1
+		end := len(body)
+		if newline := strings.IndexByte(body[finding.End:], '\n'); newline >= 0 {
+			end = finding.End + newline
+		}
+		findings = append(findings, draftFinding{Finding: finding, Quoted: strings.TrimSpace(masked[start:end]) == ""})
+	}
+	return findings
+}
+
+// Prompts contain category labels and masked hints, never full sensitive values.
+func sensitiveDraftConfirmationMessage(toolName string, findings []draftFinding) string {
+	seen := make(map[string]bool)
+	var labels []string
+	for _, category := range []struct{ kind, label string }{
+		{"payment_card", "a payment card number"},
+		{"iban", "an IBAN"},
+		{"us_ssn", "a US Social Security number"},
+		{"api_key", "an API key or private key"},
+		{"password", "a password"},
+	} {
+		for _, finding := range findings {
+			if finding.Kind != category.kind {
+				continue
+			}
+			label := category.label
+			if finding.Hint != "" {
+				label += " " + finding.Hint
+			}
+			if finding.Quoted {
+				label += " (in quoted text)"
+			}
+			if !seen[label] {
+				labels = append(labels, label)
+				seen[label] = true
+			}
+		}
+	}
+	return "Approve " + toolName + "? The draft's subject or body may contain " + strings.Join(labels, ", ") + ". Approving creates or edits the draft; msgvault never sends."
+}
+
+// Preserve receipts if decoration fails: the mutation already succeeded.
+func addSensitiveDraftWarnings(raw jsontext.Value, findings []draftFinding) jsontext.Value {
+	if len(findings) == 0 {
+		return raw
+	}
+	var object map[string]jsontext.Value
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return raw
+	}
+	encodedWarnings, err := json.Marshal(findings)
+	if err != nil {
+		return raw
+	}
+	object["sensitive_content"] = encodedWarnings
+	encoded, err := json.Marshal(object, json.Deterministic(true))
+	if err != nil {
+		return raw
+	}
+	return encoded
 }

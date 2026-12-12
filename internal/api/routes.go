@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
@@ -26,6 +28,7 @@ const (
 )
 
 const (
+	queryParamLocation   = "query"
 	apiKeySecurityScheme = "apiKey"
 	cliRouteTag          = "CLI"
 )
@@ -98,13 +101,26 @@ func configureHuma() {
 		// The API uses encoding/json/v2, which encodes nil slices as empty
 		// arrays. Keep Huma's schemas aligned with that wire contract.
 		huma.DefaultArrayNullable = false
-		huma.NewError = func(status int, message string, _ ...error) huma.StatusError {
-			if message == "" {
-				message = http.StatusText(status)
-			}
-			return newAPIHTTPError(status, errorCodeForStatus(status), message)
-		}
 	})
+}
+
+// transformHumaError gives Huma's own errors, such as request validation
+// failures and huma.ErrorXXX results, this API's {error,message} envelope.
+// It runs only for this API. Replacing huma.NewError instead would change the
+// error responses of every other Huma API in the same process.
+func transformHumaError(ctx huma.Context, _ string, value any) (any, error) {
+	model, ok := value.(*huma.ErrorModel)
+	if !ok {
+		return value, nil
+	}
+	message := model.Detail
+	if message == "" {
+		message = http.StatusText(model.Status)
+	}
+	// huma.ErrorModel negotiates application/problem+json; the envelope
+	// is plain JSON.
+	ctx.SetHeader("Content-Type", "application/json")
+	return newAPIHTTPError(model.Status, errorCodeForStatus(model.Status), message), nil
 }
 
 func errorCodeForStatus(status int) string {
@@ -168,6 +184,7 @@ func (s *Server) setupHumaAPI(mux humago.Mux) huma.API {
 	// success and error bodies on the single bare {error,message} envelope the
 	// raw handlers already use, instead of the $schema-wrapped variant.
 	config.CreateHooks = nil
+	config.Transformers = append(config.Transformers, transformHumaError)
 	config.Components.Schemas.RegisterTypeAlias(
 		reflect.TypeFor[query.MessageSummary](),
 		reflect.TypeFor[CLIQueryMessageSummary](),
@@ -186,7 +203,38 @@ func (s *Server) setupHumaAPI(mux humago.Mux) huma.API {
 		},
 	}
 
-	return humago.New(mux, config)
+	api := humago.New(mux, config)
+	documentAPIErrors(api)
+	return api
+}
+
+// documentAPIErrors makes the OpenAPI document describe the error envelope
+// transformHumaError writes. Huma documents each operation's errors with the
+// type huma.NewError returns, which this API no longer replaces, so the hook
+// swaps that schema for apiHTTPError and drops Huma's own error types from
+// the components.
+func documentAPIErrors(api huma.API) {
+	registry := api.OpenAPI().Components.Schemas
+	envelope := registry.Schema(reflect.TypeFor[apiHTTPError](), true, "")
+	humaModel := registry.Schema(reflect.TypeFor[huma.ErrorModel](), true, "").Ref
+	humaDetail := registry.Schema(reflect.TypeFor[huma.ErrorDetail](), true, "").Ref
+	dropHumaErrors := func() {
+		for _, ref := range []string{humaModel, humaDetail} {
+			delete(registry.Map(), strings.TrimPrefix(ref, "#/components/schemas/"))
+		}
+	}
+	dropHumaErrors()
+	api.OpenAPI().OnAddOperation = append(api.OpenAPI().OnAddOperation,
+		func(_ *huma.OpenAPI, op *huma.Operation) {
+			for _, response := range op.Responses {
+				if media := response.Content["application/problem+json"]; media != nil &&
+					media.Schema != nil && media.Schema.Ref == humaModel {
+					delete(response.Content, "application/problem+json")
+					response.Content["application/json"] = &huma.MediaType{Schema: envelope}
+				}
+			}
+			dropHumaErrors()
+		})
 }
 
 func (s *Server) setupAPIV1Group(api huma.API) huma.API {
@@ -212,7 +260,7 @@ func (s *Server) humaAuthMiddleware(ctx huma.Context, next func(huma.Context)) {
 				writeHumaError(ctx, err.status, err.ErrorResponse.Error, err.Message)
 				return
 			}
-			if permission != "" {
+			if permission != "" && op.OperationID != "listChangedMessages" {
 				release, err := s.beginAgentRead(req, op.OperationID, auth.Grant, permission)
 				if err != nil {
 					writeHumaError(ctx, err.status, err.ErrorResponse.Error, err.Message)
@@ -255,7 +303,10 @@ func writeHumaError(ctx huma.Context, status int, code string, message string) {
 }
 
 func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
+	s.registerMCPCapabilitiesRoute(api, apiV1)
 	s.registerSessionRoutes(api)
+	s.registerDocbankAttachmentRoutes(apiV1)
+	s.registerMCPEventsRoutes(apiV1)
 	registerRawHumaJSONRoute[HealthResponse](api, huma.Operation{
 		OperationID: "health",
 		Method:      http.MethodGet,
@@ -301,20 +352,31 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	}, s.handleDaemonShutdown)
 
 	registerAPIV1RawHumaJSONRoute[StatsResponse](apiV1, "getStats", http.MethodGet, "/stats", "Get archive statistics", s.handleStats)
+	restartOp := rawAPIV1Operation("restartDaemon", http.MethodPost, "/daemon/restart", "Restart the daemon")
+	restartOp.Responses = rawHumaResponses(http.StatusAccepted)
+	registerRawHumaRoute(apiV1, restartOp, s.handleDaemonRestart)
 	s.registerImportJobRoutes(apiV1)
+	s.registerMailSignInRoutes(apiV1)
+	s.registerMailFileRoutes(apiV1)
+	s.registerLocalEmbeddingsRoutes(apiV1)
 	s.registerSettingsRoutes(apiV1)
 	s.registerCardDAVRoutes(apiV1)
 	s.registerSavedViewRoutes(apiV1)
 	s.registerExploreRoutes(apiV1)
 	s.registerFilesRoutes(apiV1)
-	s.registerDocumentSearchRoute(apiV1)
 	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchStatusResponse](apiV1, "getMediaSearchStatus", http.MethodGet, "/media/search/status", "Get recording transcript search configuration status", s.handleMediaSearchStatus)
-	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search source-selected transcripts as visible messages", s.documentSearchGuard("media search", s.handleMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
+	registerAPIV1RawHumaJSONRouteWithErrors[MediaSearchResponse](apiV1, "searchMedia", http.MethodGet, "/media/search", "Search recording transcripts and mirrored attachment text as visible messages", s.mediaSearchGuard(s.handleMediaSearch), http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity, http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusServiceUnavailable)
 	s.registerTelemetryRoutes(apiV1)
 	s.registerPersonProfileRoutes(apiV1)
 	s.registerPersonIdentityRoutes(apiV1)
+	s.registerContactRouteRoutes(apiV1)
+	s.registerDeliveryPolicyRoutes(apiV1)
+	s.registerEmailFamilyRoutes(apiV1)
 	s.registerPersonNetworkRoutes(apiV1)
 	s.registerPersonTrackingRoutes(apiV1)
+	s.registerPersonTierRoutes(apiV1)
+	s.registerEmailTagRoutes(apiV1)
+	s.registerMessageArchiveRoute(apiV1)
 	s.registerPersonAgendaRoutes(apiV1)
 	s.registerKataIssueRoutes(apiV1)
 	s.registerPersonBriefRoutes(apiV1)
@@ -322,6 +384,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	s.registerOrganizationRoutes(apiV1)
 	s.registerEmploymentRoutes(apiV1)
 	s.registerActivityRoutes(apiV1)
+	s.registerLoopRoutes(apiV1)
 	s.registerPersonProfileValueRoutes(apiV1)
 	s.registerCommunicationServiceRoutes(apiV1)
 	s.registerAttributeDefinitionRoutes(apiV1)
@@ -364,6 +427,13 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		http.StatusNotFound, http.StatusServiceUnavailable)
 	registerRawHumaRoute(apiV1, visualSearchOp, s.handleVisualSearch)
 	registerAPIV1RawHumaJSONRoute[visual.Status](apiV1, "getVisualAttachmentStatus", http.MethodGet, "/multimodal/status", "Get visual attachment embedding status", s.handleVisualStatus)
+	embeddingStatusOp := rawAPIV1Operation("getEmbeddingStatus", http.MethodGet, "/embeddings/status", "Get message embedding coverage and live batch diagnostics")
+	minimumSourceID := float64(1)
+	embeddingStatusOp.Parameters = []*huma.Param{{Name: "source_id", In: queryParamLocation, Description: "Filter eligible/current/pending by source ID; diagnostics, throughput, job, and failures remain run-wide; ETA is null", Schema: &huma.Schema{Type: "integer", Format: "int64", Minimum: &minimumSourceID}}}
+	embeddingStatusOp.Responses = jsonResponsesFor[vector.EmbeddingStatus](apiV1)
+	embeddingStatusOp.Responses["400"] = errorResponseFor(apiV1)
+	embeddingStatusOp.Responses["503"] = errorResponseFor(apiV1)
+	registerRawHumaRoute(apiV1, embeddingStatusOp, s.handleEmbeddingStatus)
 	registerAPIV1RawHumaJSONRouteWithRequest[visualBuildRequest, visual.Status](apiV1, "startVisualAttachmentBuild", http.MethodPost, "/multimodal/build", "Consent and run one bounded visual attachment embedding pass", s.handleVisualBuild)
 	registerAPIV1RawHumaJSONRoute[visual.Status](apiV1, "resumeVisualAttachmentBuild", http.MethodPost, "/multimodal/run", "Resume one bounded visual attachment embedding pass", s.handleVisualRun)
 	registerAPIV1RawHumaJSONRouteWithRequest[visualRetryRequest, visual.Status](apiV1, "retryVisualAttachmentOwner", http.MethodPost, "/multimodal/retry", "Retry one visual attachment owner", s.handleVisualRetry)
@@ -389,7 +459,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRouteWithErrors[cliMessageResponse](apiV1, "getCLIMessage", http.MethodGet, "/cli/message", "Get one message for CLI output", s.handleCLIMessage, http.StatusRequestEntityTooLarge)
 	registerAPIV1RawHumaJSONRouteWithErrors[cliOriginalMessageResponse](apiV1, "getCLIMessageOriginal", http.MethodGet, "/cli/message/original", "Get one message's original MIME for export", s.handleCLIMessageOriginal,
 		http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable)
-	registerAPIV1RawHumaJSONRouteWithErrors[query.ThreadPage](apiV1, "getCLIMessageThread", http.MethodGet, "/cli/message/thread", "List one conversation in chronological order for export", s.handleCLIMessageThread,
+	registerAPIV1RawHumaJSONRouteWithErrors[query.ThreadPage](apiV1, "getCLIMessageThread", http.MethodGet, "/cli/message/thread", "List one conversation in chronological order for export. SQLite compares instants to the millisecond, with ties in message-ID order.", s.handleCLIMessageThread,
 		http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusServiceUnavailable)
 	// Agent-token management routes: owner API key required.
 	registerAPIV1RawHumaJSONRouteWithRequest[agentTokenIssueRequest, agentTokenIssueResponse](apiV1, "issueAgentToken", http.MethodPost, "/agent-tokens", "Issue a restricted agent grant", s.handleIssueAgentToken, http.StatusCreated)
@@ -426,13 +496,30 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		s.handleCLIAttachment,
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
+		http.StatusForbidden,
 		http.StatusNotFound,
 		http.StatusRequestEntityTooLarge,
 		http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
 	)
+	registerAPIV1RawHumaBinaryRoute(
+		apiV1,
+		"exportCLIMessages",
+		http.MethodGet,
+		"/cli/messages/export",
+		"Stream messages in a time window as msgvault-message-export/1 JSON Lines",
+		"application/x-ndjson",
+		s.handleCLIMessageExport,
+		http.StatusBadRequest,
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusInternalServerError,
+		http.StatusServiceUnavailable,
+	)
 	registerAPIV1RawHumaJSONRoute[cliCollectionsResponse](apiV1, "listCLICollections", http.MethodGet, "/cli/collections", "List collections for CLI output", s.handleCLICollections)
 	registerAPIV1RawHumaJSONRoute[cliCollectionEnvelope](apiV1, "getCLICollection", http.MethodGet, "/cli/collection", "Get one collection for CLI output", s.handleCLICollection)
+	registerAPIV1RawHumaJSONRoute[cliCollectionMembersResponse](apiV1, "getCLICollectionMembers", http.MethodGet, "/cli/collection/members", "Get collection source IDs", s.handleCLICollectionMembers)
 	s.registerCLIAccountHumaRoutes(apiV1)
 	s.registerCLICollectionHumaRoutes(apiV1)
 	s.registerCLIIdentityHumaRoutes(apiV1)
@@ -444,9 +531,15 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRoute[MessageDetail](apiV1, "getMessage", http.MethodGet, "/messages/{id}", "Get one message", s.handleGetMessage)
 	registerAPIV1RawHumaJSONRoute[MessageRecordingsResponse](apiV1, "listMessageRecordings", http.MethodGet, "/messages/{id}/recordings", "List a message's recordings with transcript state", s.handleListMessageRecordings)
 	s.registerMeetingImportRoute(apiV1)
+	s.registerMessageImportRoute(apiV1)
 	s.registerMuesliImportRoute(apiV1)
+	s.registerHexImportRoute(apiV1)
 	s.registerMeetingRoutes(apiV1)
+	s.registerMeetingRecordRoute(apiV1)
+	s.registerMeetingSuggestionRoute(apiV1)
 	s.registerCalendarControlRoute(apiV1)
+	registerAPIV1RawHumaJSONRoute[store.ChatDiscoveryPage](apiV1, "searchChats", http.MethodGet, "/conversations/search", "Find archived chats by ranked name tokens", s.handleSearchChats)
+	s.registerCalendarEventsRoute(apiV1)
 	registerAPIV1RawHumaJSONRoute[ConversationResponse](apiV1, "getConversation", http.MethodGet, "/conversations/{id}", "Get a bounded containing conversation", s.handleGetConversation)
 	registerAPIV1RawHumaJSONRoute[AttachmentInfo](apiV1, "getAttachment", http.MethodGet, "/attachments/{id}", "Get attachment metadata", s.handleGetAttachment)
 	registerAPIV1RawHumaBinaryRoute(
@@ -473,6 +566,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		s.handleGetAttachmentContent,
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
+		http.StatusForbidden,
 		http.StatusNotFound,
 		http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
@@ -509,7 +603,10 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		http.StatusUnsupportedMediaType,
 		http.StatusBadGateway,
 	)
-	registerAPIV1RawHumaJSONOneOfRoute(apiV1, "searchMessages", http.MethodGet, "/search", "Search messages", s.handleSearch, reflect.TypeFor[SearchResult](), reflect.TypeFor[hybridSearchResponse]())
+	searchOp := rawAPIV1Operation("searchMessages", http.MethodGet, "/search", "Search messages")
+	searchOp.Responses = oneOfJSONResponses(apiV1, reflect.TypeFor[SearchResult](), reflect.TypeFor[hybridSearchResponse]())
+	searchOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = searchErrorResponseFor(apiV1)
+	registerRawHumaRoute(apiV1, searchOp, s.handleSearch)
 
 	for _, route := range []struct {
 		id, path, summary string
@@ -534,8 +631,9 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRoute[AggregateResponse](apiV1, "getSubAggregates", http.MethodGet, "/aggregates/sub", "Get nested aggregate rows", s.handleSubAggregates)
 	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "filterMessages", http.MethodGet, "/messages/filter", "List filtered messages", s.handleFilteredMessages)
 	// The change feed's error statuses are contract, not incident: a 400 means
-	// a cursor the consumer must abandon, while 401, 429, 500 and 503 are
-	// conditions to retry from the same cursor. Declaring them keeps that
+	// invalid input or an incompatible cursor; 404 and 422 describe a person
+	// scope that cannot be used. Other failures can be retried from the same
+	// cursor. Declaring them keeps that
 	// distinction in the generated client rather than in every consumer's
 	// hand-written decode.
 	//
@@ -550,6 +648,10 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 		"List messages whose content changed since a cursor", s.changeFeedGuard(s.handleMessageChanges),
 		http.StatusBadRequest,
 		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusConflict,
+		http.StatusUnprocessableEntity,
 		http.StatusTooManyRequests,
 		http.StatusInternalServerError,
 		http.StatusServiceUnavailable,
@@ -573,7 +675,10 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	registerAPIV1RawHumaJSONRoute[GmailIDsResponse](apiV1, "getGmailIDsByFilter", http.MethodGet, "/messages/gmail-ids", "List Gmail message IDs matching a filter", s.handleGmailIDsByFilter)
 	registerAPIV1RawHumaJSONRoute[TotalStatsResponse](apiV1, "getTotalStats", http.MethodGet, "/stats/total", "Get aggregate totals", s.handleTotalStats)
 	registerAPIV1RawHumaJSONRoute[FilteredMessagesResponse](apiV1, "searchMessagesByDomains", http.MethodGet, "/search/domains", "Search messages by participant domains", s.handleSearchByDomains)
-	registerAPIV1RawHumaJSONRoute[similarSearchResponse](apiV1, "findSimilarMessages", http.MethodGet, "/search/similar", "Find messages similar to a seed message", s.handleSimilarSearch)
+	similarOp := rawAPIV1Operation("findSimilarMessages", http.MethodGet, "/search/similar", "Find messages similar to a seed message")
+	similarOp.Responses = jsonResponsesFor[similarSearchResponse](apiV1)
+	similarOp.Responses[httpStatusKey(http.StatusServiceUnavailable)] = searchErrorResponseFor(apiV1)
+	registerRawHumaRoute(apiV1, similarOp, s.handleSimilarSearch)
 	registerAPIV1RawHumaJSONRoute[SearchFastResponse](apiV1, "fastSearch", http.MethodGet, "/search/fast", "Run fast aggregate search", s.handleFastSearch)
 	registerAPIV1RawHumaJSONRoute[DeepSearchResponse](apiV1, "deepSearch", http.MethodGet, "/search/deep", "Run full-text message search", s.handleDeepSearch)
 	registerAPIV1RawHumaJSONRoute[TextConversationsResponse](apiV1, "listTextConversations", http.MethodGet, "/text/conversations", "List text conversations", s.handleTextConversations)
@@ -584,8 +689,12 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 
 	registerAPIV1RawHumaJSONRoute[AccountListResponse](apiV1, "listAccounts", http.MethodGet, "/accounts", "List scheduler-configured accounts (with sync schedules); use /cli/accounts for all archived sources", s.handleListAccounts)
 	registerAPIV1RawHumaJSONRouteWithRequest[AddAccountRequest, StatusMessageResponse](apiV1, "addAccount", http.MethodPost, "/accounts", "Add an account", s.handleAddAccount, http.StatusOK, http.StatusCreated)
+	s.registerSourceSyncSettingsRoutes(apiV1)
 	registerAPIV1RawHumaJSONRoute[SourceStatusResponse](apiV1, "listSourceStatus", http.MethodGet, "/sources/status", "List source sync status", s.handleSourceStatus)
 	registerAPIV1RawHumaJSONRoute[SourceIdentitiesResponse](apiV1, "listSourceIdentities", http.MethodGet, "/sources/{source_id}/identities", "List confirmed identities for one source", s.handleSourceIdentities)
+	repairOp := rawAPIV1Operation("repairAccountAttribution", http.MethodPost, "/sources/{source_id}/account-attribution/repair", "Retry account matching for one source")
+	repairOp.Responses = rawHumaResponses(http.StatusAccepted)
+	registerRawHumaRoute(apiV1, repairOp, s.handleAccountAttributionRepair)
 	registerAPIV1RawHumaJSONRoute[TriggerSyncResponse](apiV1, "triggerSync", http.MethodPost, "/sync/{account}", "Trigger account sync", s.handleTriggerSync, http.StatusAccepted)
 	registerAPIV1RawHumaJSONRoute[SchedulerStatusResponse](apiV1, "getSchedulerStatus", http.MethodGet, "/scheduler/status", "Get scheduler status", s.handleSchedulerStatus)
 	registerAPIV1RawHumaJSONRouteWithRequest[TokenUploadRequest, StatusMessageResponse](apiV1, "uploadToken", http.MethodPost, "/auth/token/{email}", "Upload an OAuth token", s.handleUploadToken, http.StatusCreated)
@@ -680,20 +789,6 @@ func registerAPIV1RawHumaJSONRouteWithRequest[Req any, Resp any](
 	registerRawHumaRoute(api, op, handler)
 }
 
-func registerAPIV1RawHumaJSONOneOfRoute(
-	api huma.API,
-	operationID string,
-	method string,
-	path string,
-	summary string,
-	handler http.HandlerFunc,
-	responseTypes ...reflect.Type,
-) {
-	op := rawAPIV1Operation(operationID, method, path, summary)
-	op.Responses = oneOfJSONResponses(api, responseTypes...)
-	registerRawHumaRoute(api, op, handler)
-}
-
 //nolint:unparam // Retain method for symmetry with the other raw-route helpers and future non-GET binary endpoints.
 func registerAPIV1RawHumaBinaryRoute(
 	api huma.API,
@@ -772,6 +867,14 @@ func rawAPIV1Operation(operationID, method, path, summary string) huma.Operation
 
 func rawRouteParameters(operationID string) []*huma.Param {
 	switch operationID {
+	case "searchChats":
+		q := queryStringParam("q", "Name or title tokens; OR matching, exact matches ranked first", true)
+		limit := queryIntegerParam("limit", "Maximum results (default 20, max 100)")
+		minimum, maximum := float64(1), float64(100)
+		limit.Schema.Minimum, limit.Schema.Maximum = &minimum, &maximum
+		source := queryIntegerParam("source_id", "Restrict to one archived source")
+		source.Schema.Minimum = &minimum
+		return []*huma.Param{q, limit, source}
 	case "listOperationRuns":
 		kind := queryStringParam("kind", "Exact operation kind", false)
 		kind.Schema.Enum = stringsToAny(operationKindValues())
@@ -808,7 +911,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "searchCLI":
 		return append([]*huma.Param{
 			queryBooleanParam("include_snippet", "Include attachment names and bounded FTS match context"),
-			queryStringParam("q", "Search query", true),
+			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryIntegerParam(limitParam, "Maximum number of rows to return"),
 			queryIntegerParam("offset", "Zero-based row offset"),
 			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
@@ -816,44 +919,12 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}, scopeParams()...)
 	case "searchMedia":
 		return []*huma.Param{
-			queryStringParam("q", "Spoken words to find in transcripts", true),
-			queryStringParam("mode", "Lexical mode; semantic and hybrid are unavailable", false),
+			queryStringParam("q", "Words to find in recordings and attachments", true),
+			queryStringParam("mode", "Search mode for recordings and attachments: lexical (default), semantic, or hybrid", false),
 			queryIntegerParam("person_id", "Durable person ID"),
 			queryIntegerParam("participant_id", "Observed participant ID; selects its current Explore identity cluster; mutually exclusive with person_id"),
 			queryRefArrayParam("direction", "Person relation: from_person, to_person, or group"),
 			queryIntegerParam(limitParam, "Maximum occurrences to return, default 20, max 100"),
-		}
-	case "searchDocuments":
-		return []*huma.Param{
-			queryStringParam("q", "Extracted document content or filename query", true),
-			queryIntegerArrayParam("source_id", "Source IDs to include; repeat or comma-separate values"),
-			queryRefArrayParam("message_type", "Message types to include; repeat or comma-separate values"),
-			queryIntegerParam("attachment_id", "Exact attachment occurrence ID"),
-			queryIntegerParam("message_id", "Exact containing message ID"),
-			queryIntegerParam("person_id", "Durable person ID"),
-			queryIntegerParam("participant_id", "Observed participant ID; translated through its durable person when bound"),
-			queryRefArrayParam("direction", "Person relation; repeat or comma-separate from_person, to_person, or group"),
-			queryStringParam("after", "Only messages on or after an RFC3339 or YYYY-MM-DD date", false),
-			queryStringParam("before", "Only messages before an RFC3339 or YYYY-MM-DD date", false),
-			queryIntegerParam(limitParam, "Maximum results to return (default 20, max 100)"),
-			queryStringParam("cursor", "Opaque cursor from the previous document search page", false),
-			queryStringParam("mode", "Search mode: lexical (default and auto); semantic/hybrid send the query to the embedding provider", false),
-			queryIntegerParam("candidate_limit", "Maximum candidates (default/max: lexical 10000; semantic/hybrid 100/1000)"),
-		}
-	case "getDocumentIndexStatus":
-		mediaTypes := queryRefArrayParam("media_type", "Allowed document media types")
-		mediaTypes.Required = true
-		return []*huma.Param{
-			queryStringParam("profile_id", "Exact document extraction profile ID", true),
-			queryStringParam("input_key", "Exact extraction input key", true),
-			mediaTypes,
-			queryRefArrayParam("message_type", "Allowed message types"),
-		}
-	case "getDocumentVectorStatus":
-		return []*huma.Param{
-			queryIntegerParam("generation_id", "Generation whose bounded failures to inspect"),
-			queryStringParam("after_token", "Stable failure cursor token", false),
-			queryIntegerParam("limit", "Maximum failure diagnostics (default 20, max 1000)"),
 		}
 	case "getCLIMessage", "getCLIMessageRaw":
 		return []*huma.Param{queryStringParam("id", "Message numeric ID or source message ID", true)}
@@ -876,7 +947,15 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}
 	case "getCLIAttachment":
 		return []*huma.Param{queryStringParam("content_hash", "Attachment SHA-256 content hash", true)}
-	case "getCLICollection":
+	case "exportCLIMessages":
+		return []*huma.Param{
+			queryStringParam("start", "Inclusive RFC3339 lower bound", true),
+			queryStringParam("end", "Exclusive RFC3339 upper bound", true),
+			queryRefArrayParam("message_type", "Exact message type to include (repeatable)"),
+			queryRefArrayParam("source", "Source selector type:identifier from list-accounts (repeatable)"),
+			queryIntegerParam("person_id", "Export messages for the durable person's bound participants"),
+		}
+	case "getCLICollection", "getCLICollectionMembers":
 		return []*huma.Param{queryStringParam("name", "Collection name", true)}
 	case "buildCLICache":
 		return []*huma.Param{queryBooleanParam("full_rebuild", "Rebuild all cache files from scratch")}
@@ -900,6 +979,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			queryStringParam("before", "Only messages before this YYYY-MM-DD date", false),
 			queryIntegerParam(limitParam, "Maximum messages to sync"),
 			queryBooleanParam("noresume", "Ignore checkpoints and start fresh"),
+			queryBooleanParam("refresh_labels", "Refresh archived labels for one unrestricted Gmail source"),
 			queryRefArrayParam("folder", "IMAP folder names to include (repeatable)"),
 			queryRefArrayParam("skip-folder", "IMAP folder names to exclude (repeatable)"),
 		}
@@ -932,7 +1012,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		"reviewRejectIdentityMatchCandidate":
 		return []*huma.Param{pathIntegerParam("Identity match candidate ID")}
 	case "searchIntegrationTasks":
-		return []*huma.Param{queryStringParam("q", "Task title search within the configured project", true)}
+		return []*huma.Param{queryStringParam("q", "Task title search within the configured project; omit to list tasks", false)}
 	case "unlinkMessageTask":
 		return []*huma.Param{
 			pathIntegerParam("Archived email message ID"),
@@ -975,13 +1055,13 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}
 	case "searchMessages":
 		return mergeParams([]*huma.Param{
-			queryStringParam("q", "Search query", true),
-			queryStringParam("mode", "Search mode: fts, vector, or hybrid. conversation_id applies in every mode; other structured filter parameters require vector or hybrid", false),
-			queryIntegerParam("page", "One-based page number (default 1; values below 1 are clamped to 1). Non-numeric values are rejected with 400."),
-			queryIntegerParam("page_size", "Page size (default 20, max 100; out-of-range values are clamped). Non-numeric values are rejected with 400."),
-			queryIntegerParam("offset", "Zero-based ranking offset for vector or hybrid search (default 0)"),
-			queryBooleanParam("explain", "Include score explanation when mode is vector or hybrid"),
-			queryBooleanParam("include_matches", "Include scored semantic chunk excerpts for vector or hybrid results"),
+			queryStringParam("q", "Search query; fts (and auto when falling back to fts) accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text", true),
+			queryStringParam("mode", "Search mode: fts, vector, hybrid, or auto. auto runs hybrid when vector search is ready and falls back to fts otherwise. fts accepts standalone pipe-separated OR alternatives; vector and hybrid read pipes as text. conversation_id applies in every mode; other structured filter parameters require vector or hybrid execution", false),
+			queryIntegerParam("page", "One-based page number (default 1; values below 1 are clamped to 1). Rejected above 1 in vector or hybrid mode; converted to offset in auto mode when offset is omitted or 0. Non-numeric values are rejected with 400."),
+			queryIntegerParam("page_size", "Page size (default 20, max 100 for fts; out-of-range values are clamped). Non-numeric values are rejected with 400."),
+			queryIntegerParam("offset", "Zero-based ranking offset for vector, hybrid, or auto search (default 0)"),
+			queryBooleanParam("explain", "Include score explanation when hybrid or vector search runs"),
+			queryBooleanParam("include_matches", "Include scored semantic chunk excerpts when hybrid or vector search runs"),
 			queryNumberParam("min_score", "Minimum chunk score for included excerpts; does not filter ranked messages"),
 			queryStringParam("message_type", "Message type filter; repeat or comma-separate for multiple values", false),
 		}, scopeParams(), semanticMessageFilterParams())
@@ -1005,6 +1085,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		return append(messageFilterParams(),
 			queryStringParam("q", "Structured search query", false),
 			queryStringParam("search_mode", "Search mode: fast, deep, or aggregate; required with q", false),
+			queryIntegerParam("max_results", "Maximum results for bounded search-aware deletion resolution (max 100001)"),
 			queryStringParam("view_type", "Aggregate view type; required for aggregate search", false),
 			queryStringParam("aggregate_key", "Displayed aggregate row key; required for aggregate search", false),
 		)
@@ -1032,14 +1113,14 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "getTotalStats":
 		return mergeParams([]*huma.Param{
 			queryIntegerArrayParam("source_ids", "Source IDs; repeat the parameter for multiple sources"),
-			queryStringParam("search_query", "Search query", false),
+			queryStringParam("search_query", "Search query; full text accepts standalone pipe-separated OR alternatives", false),
 			queryBooleanParam("search_scope", "Include all message types when the search has no explicit message_type"),
 			queryStringParam("group_by", "Aggregate view type for grouping", false),
 		}, messageFilterScopeParams())
 	case "fastSearch":
 		params := append([]*huma.Param{
-			queryStringParam("q", "Search query", true),
-			queryStringParam("view_type", "Stats grouping view type", false),
+			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
+			queryStringParam("view_type", "Request aggregate stats grouped by this view; omit to skip stats", false),
 		}, messageFilterParams()...)
 		return params
 	case "deepSearch":
@@ -1055,7 +1136,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 			}
 		}
 		return append([]*huma.Param{
-			queryStringParam("q", "Search query", true),
+			queryStringParam("q", "Search query; full text accepts standalone pipe-separated OR alternatives", true),
 			queryStringParam("scope", "Exact search scope: body; omit for composite full-text search", false),
 		}, filterParams...)
 	case "listTextConversations":
@@ -1091,7 +1172,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 		}
 	case "listSourceStatus":
 		return []*huma.Param{queryStringParam("source_type", "Restrict to one source type", false)}
-	case "listSourceIdentities":
+	case "listSourceIdentities", "repairAccountAttribution":
 		return []*huma.Param{pathNamedIntegerParam("source_id", "Source ID")}
 	case "triggerSync":
 		return []*huma.Param{
@@ -1140,7 +1221,7 @@ func aggregateOptionParams() []*huma.Param {
 		queryIntegerArrayParam("source_ids", "Source IDs; repeat or comma-separate values"),
 		queryBooleanParam("attachments_only", "Only include messages with attachments"),
 		queryBooleanParam("hide_deleted", "Exclude deleted messages"),
-		queryStringParam("search_query", "Search query", false),
+		queryStringParam("search_query", "Search query; full text accepts standalone pipe-separated OR alternatives", false),
 		queryStringParam("after", "Lower date/time bound (RFC3339 or YYYY-MM-DD)", false),
 		queryStringParam("before", "Upper date/time bound (RFC3339 or YYYY-MM-DD)", false),
 	}
@@ -1202,6 +1283,10 @@ func semanticMessageFilterParams() []*huma.Param {
 // outside this server is allowed to depend on its contents.
 func changesParams() []*huma.Param {
 	return []*huma.Param{
+		queryIntegerParam("person_id", "Only messages sent by a linked identity of this person"),
+		queryIntegerArrayParam("source_id", "Source IDs; repeat for multiple sources (maximum 50)"),
+		queryIntegerArrayParam("conversation_id", "Conversation IDs; repeat for multiple conversations (maximum 50)"),
+		queryBooleanParam("incoming_only", "Best-effort incoming filter; direction corrections alone do not redeliver changes"),
 		queryStringParam("cursor",
 			"Opaque cursor from the next_cursor of the previous response, sent back "+
 				"verbatim. Do not parse, construct, compare, or order it; its contents may "+
@@ -1272,23 +1357,23 @@ func pathNamedIntegerParam(name, doc string) *huma.Param {
 }
 
 func queryStringParam(name, doc string, required bool) *huma.Param {
-	return param(name, "query", huma.TypeString, doc, required)
+	return param(name, queryParamLocation, huma.TypeString, doc, required)
 }
 
 func queryIntegerParam(name, doc string) *huma.Param {
-	p := param(name, "query", huma.TypeInteger, doc, false)
+	p := param(name, queryParamLocation, huma.TypeInteger, doc, false)
 	p.Schema.Format = formatInt64
 	return p
 }
 
 func queryIntegerArrayParam(name, doc string) *huma.Param {
-	p := param(name, "query", huma.TypeArray, doc, false)
+	p := param(name, queryParamLocation, huma.TypeArray, doc, false)
 	p.Schema.Items = &huma.Schema{Type: huma.TypeInteger, Format: formatInt64}
 	return p
 }
 
 func queryRefArrayParam(name, doc string) *huma.Param {
-	p := param(name, "query", huma.TypeArray, doc, false)
+	p := param(name, queryParamLocation, huma.TypeArray, doc, false)
 	p.Schema.Items = &huma.Schema{Type: huma.TypeString}
 	return p
 }
@@ -1300,11 +1385,11 @@ func queryRequiredIntegerParam(name, doc string) *huma.Param {
 }
 
 func queryBooleanParam(name, doc string) *huma.Param {
-	return param(name, "query", huma.TypeBoolean, doc, false)
+	return param(name, queryParamLocation, huma.TypeBoolean, doc, false)
 }
 
 func queryNumberParam(name, doc string) *huma.Param {
-	return param(name, "query", huma.TypeNumber, doc, false)
+	return param(name, queryParamLocation, huma.TypeNumber, doc, false)
 }
 
 func param(name, in, typ, doc string, required bool) *huma.Param {
@@ -1384,6 +1469,15 @@ func ndjsonResponsesFor[T any](api huma.API) map[string]*huma.Response {
 			},
 		},
 		"default": errorResponseFor(api),
+	}
+}
+
+func searchErrorResponseFor(api huma.API) *huma.Response {
+	return &huma.Response{
+		Description: http.StatusText(http.StatusServiceUnavailable),
+		Content: map[string]*huma.MediaType{
+			applicationJSONMediaType: {Schema: schemaFor[SearchErrorResponse](api)},
+		},
 	}
 }
 

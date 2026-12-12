@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -18,6 +19,23 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+// NamedPersonPromoter is optional. Legacy embedders retain the original
+// promotion schema; supporting backends preserve the daemon's structured receipt.
+type NamedPersonPromoter interface {
+	PromoteWithDisplayName(ctx context.Context, participantID int64, name *string) (*OperationResult, error)
+}
+
+var namedPromotionDefinition = sync.OnceValue(func() toolDefinition {
+	definition := promotePersonDefinition(nil)
+	definition.outputSchema = operationalOutputSchema(definition.outputSchema)
+	definition.description += " Optional display_name seeds a new profile; omitted or null uses observed names, empty leaves the name unset, and re-promotion preserves the existing name. A string name, including empty, requires confirmation."
+	definition.inputSchema = closedObject(map[string]*jsonschema.Schema{
+		toolArgParticipantID: safeIDSchema("Observed participant ID to promote"),
+		"display_name":       {Types: []string{"string", "null"}, Description: "Optional initial name; null uses the observed name, empty leaves it unset"},
+	}, toolArgParticipantID)
+	return definition
+})
 
 type searchPeopleResponse struct {
 	Rows          []searchPeopleRow `json:"rows"`
@@ -29,9 +47,12 @@ type searchPeopleResponse struct {
 type searchPeopleRow struct {
 	query.PersonSummary
 
-	PersonID        int64                  `json:"person_id,omitzero"`
-	VCardUID        string                 `json:"vcard_uid,omitzero"`
-	CardDAVBindings []store.CardDAVBinding `json:"carddav_bindings,omitzero"`
+	// Search rows omit sender relationship ceilings from both output and schema.
+	SenderClassCeiling      struct{}               `json:"-"`
+	SenderClassCeilingBasis struct{}               `json:"-"`
+	PersonID                int64                  `json:"person_id,omitzero"`
+	VCardUID                string                 `json:"vcard_uid,omitzero"`
+	CardDAVBindings         []store.CardDAVBinding `json:"carddav_bindings,omitzero"`
 }
 
 type searchPeopleCursor struct {
@@ -238,6 +259,10 @@ func (h *handlers) prepareCuratedPeopleSearch(
 		fingerprint:   peopleProfilesFingerprint(profiles),
 		hasProfiles:   len(profiles) > 0,
 	}
+	getContact := h.peopleBackend.GetContact
+	if summaryReader, ok := h.peopleBackend.(peoplebrowser.ContactSummaryReader); ok {
+		getContact = summaryReader.GetContactSummary
+	}
 	for _, profile := range profiles {
 		for _, participantID := range profile.ParticipantIDs {
 			prepared.byParticipant[participantID] = profile
@@ -249,19 +274,16 @@ func (h *handlers) prepareCuratedPeopleSearch(
 			Identifiers: []query.PersonIdentifier{}, SourceCounts: []query.SourceCount{},
 		}
 		for _, participantID := range profile.ParticipantIDs {
-			contact, contactErr := h.peopleBackend.GetContact(ctx, participantID)
+			contact, contactErr := getContact(ctx, participantID)
 			if contactErr != nil || contact == nil {
 				continue
 			}
-			if summary.ID == 0 {
+			if summary.ID == 0 || (summary.ActivityCount == 0 && contact.ActivityCount > 0) {
 				summary = *contact
+				summary.SenderCeilingReadout = store.SenderCeilingReadout{}
 			}
-			canonicalID := contact.ID
-			if contact.Cluster != nil {
-				canonicalID = contact.Cluster.CanonicalID
-			}
-			if personSummaryMatchesPeopleQuery(*contact, queryText) {
-				prepared.excludedIDs[canonicalID] = struct{}{}
+			if contact.ActivityCount > 0 && personSummaryMatchesPeopleQuery(*contact, queryText) {
+				prepared.excludedIDs[contact.CanonicalID()] = struct{}{}
 			}
 		}
 		if summary.ID == 0 && len(profile.ParticipantIDs) > 0 {
@@ -295,6 +317,7 @@ func (h *handlers) searchObservedPeoplePage(
 			if _, excluded := prepared.excludedIDs[summary.ID]; excluded {
 				continue
 			}
+			summary.SenderCeilingReadout = store.SenderCeilingReadout{}
 			row := searchPeopleRow{PersonSummary: summary}
 			if profile, exists := profileForPeopleSummary(summary, prepared.byParticipant); exists {
 				applyProfileToPeopleSummary(&row.PersonSummary, profile)
@@ -484,6 +507,25 @@ func (h *handlers) promotePerson(ctx context.Context, req toolRequest) (*toolRes
 	participantID, err := requiredPeopleID(req.GetArguments(), toolArgParticipantID)
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
+	}
+	if value := req.arguments["display_name"]; value != nil {
+		backend, ok := h.peopleBackend.(NamedPersonPromoter)
+		if !ok {
+			return toolErrorResult("named promotion is unavailable"), nil
+		}
+		name, ok := value.(string)
+		if !ok {
+			return toolErrorResult("display_name must be a string or null"), nil
+		}
+		message, err := json.Marshal(map[string]any{"operation": ToolPromotePerson, "participant_id": participantID, "display_name": name, "effect": "promote the participant's current identity cluster; seed the name only for a new profile; preserve an existing saved name"}, json.Deterministic(true))
+		if err != nil {
+			return nil, newInternalError("promote person disclosure", err)
+		}
+		if err := req.confirmUserAction(ctx, string(message)); err != nil {
+			return confirmationToolError(err)
+		}
+		result, err := backend.PromoteWithDisplayName(ctx, participantID, &name)
+		return operationalToolResponse(ToolPromotePerson, result, err)
 	}
 	person, err := h.peopleBackend.Promote(ctx, participantID)
 	if err != nil {

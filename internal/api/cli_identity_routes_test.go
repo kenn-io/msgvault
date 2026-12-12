@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/fastmail"
 	"go.kenn.io/msgvault/internal/gmail"
@@ -37,9 +38,24 @@ func (i *cliIdentityProviderInventory) ListIdentityRecords(context.Context) ([]f
 	return append([]fastmail.Record(nil), i.records...), i.err
 }
 
-type cliIdentityDiscoveryTestStore struct {
-	*store.Store
+type cliIdentityDiscoveryStoreBackend interface {
+	MessageStore
+	CLIStore
+	ContextCLIStore
+	ctxCLIStatsStore
+	virtualAccountLister
+	SourceStatusStore
+	SourceIdentityCatalogStore
+	accountAttributionRepairStore
+	accountAttributionRecoveryStore
+	accountops.SettingsStore
+	accountops.MergeStore
+}
 
+type cliIdentityDiscoveryTestStore struct {
+	cliIdentityDiscoveryStoreBackend
+
+	Store            *store.Store
 	page             store.IdentityDiscoveryPage
 	countErr         error
 	scanErr          error
@@ -126,7 +142,8 @@ func newCLIIdentityDiscoveryTestServer(
 	source, err := st.GetOrCreateSource("imap", "primary@example.test")
 	require.NoError(t, err)
 	wrapped := &cliIdentityDiscoveryTestStore{
-		Store: st,
+		cliIdentityDiscoveryStoreBackend: st,
+		Store:                            st,
 		page: store.IdentityDiscoveryPage{
 			Scanned:     2,
 			NextAfterID: 2,
@@ -147,7 +164,8 @@ func postDiscoverNDJSON(
 	body string,
 ) []identityops.DiscoverEvent {
 	t.Helper()
-	req := httptest.NewRequest(
+	req := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities/discover",
 		strings.NewReader(body),
@@ -186,7 +204,8 @@ func postIdentityImport(
 	body string,
 ) (*httptest.ResponseRecorder, identityops.ImportResult) {
 	t.Helper()
-	req := httptest.NewRequest(
+	req := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities/import",
 		strings.NewReader(body),
@@ -318,7 +337,8 @@ func TestCLIIdentityDiscoverProviderErrorsAreActionableAndRedacted(t *testing.T)
 		assertions := assert.New(t)
 		requirements := require.New(t)
 		srv, _, source := newCLIIdentityDiscoveryTestServer(t)
-		request := httptest.NewRequest(
+		request := httptest.NewRequestWithContext(
+			t.Context(),
 			http.MethodPost,
 			"/api/v1/cli/identities/discover",
 			strings.NewReader(fmt.Sprintf(`{"source_id":%d,"provider":true}`, source.ID)),
@@ -347,7 +367,8 @@ func TestCLIIdentityDiscoverProviderErrorsAreActionableAndRedacted(t *testing.T)
 		srv.fastmailInventoryFactory = func(string) fastmailIdentityInventory { return inventory }
 		var logs bytes.Buffer
 		srv.logger = slog.New(slog.NewJSONHandler(&logs, nil))
-		request := httptest.NewRequest(
+		request := httptest.NewRequestWithContext(
+			t.Context(),
 			http.MethodPost,
 			"/api/v1/cli/identities/discover",
 			strings.NewReader(fmt.Sprintf(`{"source_id":%d,"provider":true}`, source.ID)),
@@ -380,7 +401,8 @@ func TestCLIIdentityDiscoverStoreFailureIsInternalNotInvalid(t *testing.T) {
 	wrapped.listSourcesErr = errors.New("db unavailable: connection reset")
 	var logs bytes.Buffer
 	srv.logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	request := httptest.NewRequest(
+	request := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities/discover",
 		strings.NewReader(fmt.Sprintf(`{"source_id":%d,"provider":true}`, source.ID)),
@@ -418,7 +440,8 @@ func TestCLIIdentityDiscoverInventoryFailureLogsStatusBearingError(t *testing.T)
 	srv.fastmailInventoryFactory = func(string) fastmailIdentityInventory { return inventory }
 	var logs bytes.Buffer
 	srv.logger = slog.New(slog.NewJSONHandler(&logs, nil))
-	request := httptest.NewRequest(
+	request := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities/discover",
 		strings.NewReader(fmt.Sprintf(`{"source_id":%d,"provider":true}`, source.ID)),
@@ -506,7 +529,7 @@ func TestCLIIdentityImportRejectsInvalidRowsAndExplicitNonPositiveSourceID(t *te
 func TestCLIIdentityImportAccountRequiresUniqueSource(t *testing.T) {
 	t.Parallel()
 	srv, wrapped, source := newCLIIdentityDiscoveryTestServer(t)
-	_, err := wrapped.GetOrCreateSource("gmail", source.Identifier)
+	_, err := wrapped.Store.GetOrCreateSource("gmail", source.Identifier)
 	require.NoError(t, err)
 
 	resp, _ := postIdentityImport(t, srv, `{
@@ -563,7 +586,7 @@ func TestCLIIdentityDiscoverAccountAndSourceIDSelection(t *testing.T) {
 	assertions.Equal(source.ID, byAccount.SourceID)
 	assertions.Equal([]int64{source.ID, source.ID}, wrapped.scannedSourceIDs)
 
-	duplicate, err := wrapped.GetOrCreateSource("gmail", "primary@example.test")
+	duplicate, err := wrapped.Store.GetOrCreateSource("gmail", "primary@example.test")
 	require.NoError(t, err)
 	assertions.NotEqual(source.ID, duplicate.ID)
 	wrapped.scannedSourceIDs = nil
@@ -584,7 +607,8 @@ func TestCLIIdentityDiscoverStreamsSanitizedTerminalErrorAfterProgress(t *testin
 	var logs bytes.Buffer
 	srv.logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-	req := httptest.NewRequest(
+	req := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities/discover",
 		strings.NewReader(fmt.Sprintf(`{"source_id":%d}`, source.ID)),
@@ -637,7 +661,8 @@ func TestCLIIdentityDiscoverRejectsExplicitZeroSourceID(t *testing.T) {
 	for _, body := range tests {
 		t.Run(body, func(t *testing.T) {
 			srv, _, _ := newCLIIdentityDiscoveryTestServer(t)
-			req := httptest.NewRequest(
+			req := httptest.NewRequestWithContext(
+				t.Context(),
 				http.MethodPost,
 				"/api/v1/cli/identities/discover",
 				strings.NewReader(body),
@@ -683,7 +708,8 @@ func TestCLIIdentityDiscoverClassifiesContextErrorsBeforeStreaming(t *testing.T)
 		t.Run(test.name, func(t *testing.T) {
 			srv, wrapped, source := newCLIIdentityDiscoveryTestServer(t)
 			wrapped.countErr = test.err
-			req := httptest.NewRequest(
+			req := httptest.NewRequestWithContext(
+				t.Context(),
 				http.MethodPost,
 				"/api/v1/cli/identities/discover",
 				strings.NewReader(fmt.Sprintf(`{"source_id":%d}`, source.ID)),
@@ -704,9 +730,10 @@ func TestCLIIdentityDiscoverClassifiesContextErrorsBeforeStreaming(t *testing.T)
 func TestCLIIdentityDiscoverCancellationEmitsNoResult(t *testing.T) {
 	t.Parallel()
 	srv, wrapped, source := newCLIIdentityDiscoveryTestServer(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	wrapped.scanCancel = cancel
-	req := httptest.NewRequest(
+	req := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities/discover",
 		strings.NewReader(fmt.Sprintf(`{"source_id":%d}`, source.ID)),
@@ -743,7 +770,8 @@ func TestCLIIdentityDiscoverPartialApplyErrorSchedulesOneCacheRebuildWithoutResu
 		requirements.NoError(err)
 		return outcomes, applyErr
 	}
-	req := httptest.NewRequest(
+	req := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities/discover",
 		strings.NewReader(fmt.Sprintf(`{"source_id":%d,"apply":true}`, source.ID)),
@@ -768,7 +796,7 @@ func TestCLIIdentityDiscoverCancellationAfterCommitSchedulesOneCacheRebuildWitho
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	srv, wrapped, source := newCLIIdentityDiscoveryTestServer(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	wrapped.batchFunc = func(
 		ctx context.Context,
 		sourceID int64,
@@ -779,7 +807,8 @@ func TestCLIIdentityDiscoverCancellationAfterCommitSchedulesOneCacheRebuildWitho
 		cancel()
 		return outcomes, nil
 	}
-	req := httptest.NewRequest(
+	req := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities/discover",
 		strings.NewReader(fmt.Sprintf(`{"source_id":%d,"apply":true}`, source.ID)),
@@ -812,7 +841,7 @@ func TestCLIIdentityListSourceIDSelectsOneDuplicateAccount(t *testing.T) {
 	require.NoError(st.AddAccountIdentity(gmail.ID, "gmail-alias@example.test", "manual"))
 	require.NoError(st.AddAccountIdentity(imap.ID, "imap-alias@example.test", "manual"))
 
-	req := httptest.NewRequest(http.MethodGet,
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		"/api/v1/cli/identities?source_id="+strconv.FormatInt(gmail.ID, 10), nil)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
@@ -833,7 +862,7 @@ func TestCLIIdentityListRejectsSourceIDWithAccount(t *testing.T) {
 	source, err := st.GetOrCreateSource("gmail", "shared@example.test")
 	require.NoError(err)
 
-	req := httptest.NewRequest(http.MethodGet,
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet,
 		"/api/v1/cli/identities?source_id="+strconv.FormatInt(source.ID, 10)+"&account=shared@example.test", nil)
 	resp := httptest.NewRecorder()
 	srv.Router().ServeHTTP(resp, req)
@@ -856,7 +885,7 @@ func TestCLIIdentityListRejectsExplicitNonPositiveSourceID(t *testing.T) {
 		"source_id=0&account=alice@example.test",
 	} {
 		t.Run(rawQuery, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/api/v1/cli/identities?"+rawQuery, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/cli/identities?"+rawQuery, nil)
 			resp := httptest.NewRecorder()
 			srv.Router().ServeHTTP(resp, req)
 
@@ -879,7 +908,8 @@ func TestCLIIdentityMutationsSourceIDDisambiguateDuplicateAccounts(t *testing.T)
 	require.NoError(err)
 	require.NoError(st.AddAccountIdentity(imap.ID, "shared-alias@example.test", "manual"))
 
-	addReq := httptest.NewRequest(
+	addReq := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodPost,
 		"/api/v1/cli/identities",
 		strings.NewReader(fmt.Sprintf(`{"source_id":%d,"identifier":"shared-alias@example.test","signal":"manual"}`, gmail.ID)),
@@ -896,7 +926,8 @@ func TestCLIIdentityMutationsSourceIDDisambiguateDuplicateAccounts(t *testing.T)
 	require.NoError(err)
 	require.Len(imapIdentities, 1)
 
-	removeReq := httptest.NewRequest(
+	removeReq := httptest.NewRequestWithContext(
+		t.Context(),
 		http.MethodDelete,
 		"/api/v1/cli/identities",
 		strings.NewReader(fmt.Sprintf(`{"source_id":%d,"identifier":"shared-alias@example.test"}`, gmail.ID)),
@@ -991,12 +1022,12 @@ func TestCLIIdentityDiscoverGmailProfilePreviewAndApply(t *testing.T) {
 	assert := assert.New(t)
 	srv, wrapped, _ := newCLIIdentityDiscoveryTestServer(t)
 	wrapped.realDiscovery = true
-	source, err := wrapped.GetOrCreateSource("gmail", "OWNER@example.test")
+	source, err := wrapped.Store.GetOrCreateSource("gmail", "OWNER@example.test")
 	require.NoError(err)
-	other, err := wrapped.GetOrCreateSource("gmail", "other@example.test")
+	other, err := wrapped.Store.GetOrCreateSource("gmail", "other@example.test")
 	require.NoError(err)
 	// An IMAP source can use the same address; select the exact Gmail source.
-	imapSource, err := wrapped.GetOrCreateSource("imap", source.Identifier)
+	imapSource, err := wrapped.Store.GetOrCreateSource("imap", source.Identifier)
 	require.NoError(err)
 	var selectedSourceIDs []int64
 	srv.gmailProfileAddress = func(ctx context.Context, selected *store.Source) (string, error) {
@@ -1084,10 +1115,10 @@ func TestCLIIdentityDiscoverGmailProfileFailurePrecedesScan(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			srv, wrapped, _ := newCLIIdentityDiscoveryTestServer(t)
-			source, err := wrapped.GetOrCreateSource("gmail", "primary@example.test")
+			source, err := wrapped.Store.GetOrCreateSource("gmail", "primary@example.test")
 			require.NoError(err)
 			srv.gmailProfileAddress = tc.profile
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/cli/identities/discover", strings.NewReader(fmt.Sprintf(`{"source_id":%d,"provider":true,"apply":true}`, source.ID)))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/identities/discover", strings.NewReader(fmt.Sprintf(`{"source_id":%d,"provider":true,"apply":true}`, source.ID)))
 			req.Header.Set("Content-Type", "application/json")
 			resp := httptest.NewRecorder()
 			srv.Router().ServeHTTP(resp, req)

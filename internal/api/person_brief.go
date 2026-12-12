@@ -33,8 +33,9 @@ type PersonBriefStore interface {
 		ctx context.Context, personID int64, version int,
 	) (*store.PersonBrief, error)
 	ListPersonBriefVersionsContext(
-		ctx context.Context, personID int64, limit int,
+		ctx context.Context, personID int64, beforeVersion, limit int,
 	) ([]store.PersonBrief, error)
+	HasOlderPersonBriefVersionContext(ctx context.Context, personID int64, beforeVersion int) (bool, error)
 	ListPersonBriefEvidenceContext(
 		ctx context.Context, briefID int64,
 	) ([]store.PersonBriefEvidencePointer, error)
@@ -80,7 +81,7 @@ type PersonBriefSentence struct {
 
 // PersonBrief is one immutable brief version. It carries the paragraph, the
 // sentence-to-item map, the validated structure, and the cited archive items —
-// never an excerpt of the archive text the brief was derived from.
+// including short evidence-backed event quotes when present.
 type PersonBrief struct {
 	Version          int                                `json:"version"`
 	Status           string                             `json:"status"`
@@ -104,6 +105,7 @@ type PersonBrief struct {
 // PersonBriefVersionsResponse is the newest-first version history.
 type PersonBriefVersionsResponse struct {
 	Versions []PersonBrief `json:"versions"`
+	HasMore  bool          `json:"has_more"`
 }
 
 // RejectPersonBriefRequest records the owner's verdict on the current version.
@@ -133,8 +135,11 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	versions := rawAPIV1Operation("listPersonBriefVersions", http.MethodGet,
 		"/people/{id}/brief/versions", "List a person's brief version history")
 	addPersonIDParameter(&versions)
+	before := queryIntegerParam("before_version", "Only versions older than this one")
+	minimum := float64(1)
+	before.Schema.Minimum = &minimum
 	versions.Parameters = append(versions.Parameters,
-		queryIntegerParam(limitParam, "Maximum versions to return (default 20, max 200)"))
+		queryIntegerParam(limitParam, "Maximum versions to return (default 20, max 200)"), before)
 	versions.Responses = jsonResponsesFor[PersonBriefVersionsResponse](api)
 	addErrorResponses(api, versions.Responses, http.StatusBadRequest,
 		http.StatusNotFound, http.StatusServiceUnavailable)
@@ -212,12 +217,24 @@ func (s *Server) handleListPersonBriefVersions(w http.ResponseWriter, r *http.Re
 		}
 		limit = requested
 	}
-	rows, err := briefs.ListPersonBriefVersionsContext(r.Context(), personID, limit)
+	beforeVersion, _, err := queryInt(r, "before_version")
+	if err != nil || r.URL.Query().Has("before_version") && beforeVersion < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_before_version", "before_version must be positive")
+		return
+	}
+	rows, err := briefs.ListPersonBriefVersionsContext(r.Context(), personID, beforeVersion, limit)
 	if err != nil {
 		s.writePersonBriefError(w, err)
 		return
 	}
 	response := PersonBriefVersionsResponse{Versions: make([]PersonBrief, 0, len(rows))}
+	if len(rows) == limit {
+		response.HasMore, err = briefs.HasOlderPersonBriefVersionContext(r.Context(), personID, rows[len(rows)-1].Version)
+		if err != nil {
+			s.writePersonBriefError(w, err)
+			return
+		}
+	}
 	for _, row := range rows {
 		version, ok := s.personBriefDTO(w, r, briefs, row)
 		if !ok {
@@ -350,7 +367,7 @@ func (s *Server) personBriefDTO(
 	// first, because it must match the stored paragraph byte for byte, and
 	// only then is every prose string stripped of control characters and
 	// terminal escapes, the same way the TUI strips them before rendering.
-	sentences := s.personBriefSentences(brief, len(pointers))
+	sentences := s.personBriefSentences(brief, pointers)
 	for index := range sentences {
 		sentences[index].Text = textutil.SanitizeTerminal(sentences[index].Text)
 	}
@@ -393,7 +410,7 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 			textutil.SanitizeTerminal(output.LastMeaningfulInteraction.Summary)
 	}
 	for index := range output.Highlights {
-		output.Highlights[index].Text = textutil.SanitizeTerminal(output.Highlights[index].Text)
+		sanitizeBriefHighlight(&output.Highlights[index])
 	}
 	for index := range output.FollowUps {
 		output.FollowUps[index].Question = textutil.SanitizeTerminal(output.FollowUps[index].Question)
@@ -412,6 +429,18 @@ func (s *Server) sanitizedPersonBriefStructure(brief store.PersonBrief) jsontext
 		return personBriefJSON(brief.Structured)
 	}
 	return encoded
+}
+
+// sanitizeBriefHighlight leaves evidence identifiers untouched.
+func sanitizeBriefHighlight(highlight *peoplesweep.BriefHighlight) {
+	highlight.Text = textutil.SanitizeTerminal(highlight.Text)
+	if event := highlight.LifeEvent; event != nil {
+		event.Quote = textutil.SanitizeTerminal(event.Quote)
+		event.Question = textutil.SanitizeTerminal(event.Question)
+		if event.Resolution != nil {
+			event.Resolution.Quote = textutil.SanitizeTerminal(event.Resolution.Quote)
+		}
+	}
 }
 
 func personBriefJSON(raw jsontext.Value) jsontext.Value {
@@ -436,14 +465,13 @@ func personBriefJSON(raw jsontext.Value) jsontext.Value {
 //
 // Each sentence also carries the ordinals of the evidence pointers its own
 // structured item cites, recovered by peoplesweep.BriefCitationOrdinals from
-// the parser's citation order. That walk fails closed: when it cannot account
-// for exactly pointerCount pointers, every sentence gets no ordinals and a
-// client falls back to the version's whole evidence list.
+// exact saved evidence identities for v2. Legacy v1 uses the parser's citation
+// order and fails closed when the pointer count no longer matches.
 func (s *Server) personBriefSentences(
-	brief store.PersonBrief, pointerCount int,
+	brief store.PersonBrief, pointers []store.PersonBriefEvidencePointer,
 ) []PersonBriefSentence {
 	empty := []PersonBriefSentence{}
-	if brief.RendererPolicy != peoplesweep.BriefRendererPolicyV1 {
+	if brief.RendererPolicy != peoplesweep.BriefRendererPolicyV1 && brief.RendererPolicy != peoplesweep.BriefRendererPolicyV2 {
 		return empty
 	}
 	var output peoplesweep.BriefOutput
@@ -451,6 +479,13 @@ func (s *Server) personBriefSentences(
 		s.logger.Error("person brief structure could not be decoded",
 			"person_id", brief.PersonID, "version", brief.Version)
 		return empty
+	}
+	if brief.RendererPolicy == peoplesweep.BriefRendererPolicyV1 {
+		for _, highlight := range output.Highlights {
+			if highlight.LifeEvent != nil {
+				return empty
+			}
+		}
 	}
 	rendered, err := peoplesweep.RenderBrief(
 		peoplesweep.ParsedBrief{Output: output}, peoplesweep.BriefWindow{})
@@ -483,7 +518,14 @@ func (s *Server) personBriefSentences(
 		}
 		head = strings.TrimSuffix(brief.RenderedText, " "+tail)
 	}
-	citations, _ := peoplesweep.BriefCitationOrdinals(output, pointerCount)
+	citations, _ := peoplesweep.BriefCitationOrdinals(output, len(pointers))
+	if brief.RendererPolicy == peoplesweep.BriefRendererPolicyV2 {
+		ordinals := make(map[string]int, len(pointers))
+		for _, pointer := range pointers {
+			ordinals[pointer.PacketEvidenceID] = pointer.Ordinal
+		}
+		citations = peoplesweep.BriefCitationOrdinalsByID(output, ordinals)
+	}
 	sentences := make([]PersonBriefSentence, 0, len(rendered.Sentences))
 	for index, sentence := range rendered.Sentences {
 		text := sentence.Text

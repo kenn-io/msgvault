@@ -22,7 +22,9 @@ whole query is optional.
 
 | Operator | Meaning | Value format |
 |---|---|---|
-| `from:` `to:` `cc:` `bcc:` | address filter | full email, or bare domain (`from:example.com`) |
+| `from:` | sender filter | exact email, domain suffix, or name, address, or phone substring |
+| `to:` `cc:` `bcc:` | address filter | full email, or bare domain (`to:example.com`) |
+| `\|` | full-text OR between complete searches; up to 8 alternatives | `alpha beta \| gamma` |
 | `subject:` | subject substring | text |
 | `label:` (alias `l:`) | Gmail label | label name |
 | `list:` (alias `list-id:`) | List-Id literal substring | text; quote values containing spaces |
@@ -30,12 +32,12 @@ whole query is optional.
 | `before:` `after:` | sent date | `YYYY-MM-DD` |
 | `older_than:` `newer_than:` | relative age | `7d`, `2w`, `1m`, `1y` |
 | `larger:` `smaller:` | whole-message size | `5M`, `100K`, `1G` |
-| `message_type:` | source kind | `email`, `sms`, `mms`, `whatsapp`, `imessage`, `teams`, `fbmessenger`, `calendar_event`, `synctech_sms_call`, `google_voice_text`, `google_voice_call`, `google_voice_voicemail` |
+| `message_type:` | source kind | `email`, `sms`, `mms`, `whatsapp`, `signal`, `imessage`, `teams`, `fbmessenger`, `calendar_event`, `synctech_sms_call`, `google_voice_text`, `google_voice_call`, `google_voice_voicemail` |
 | `received:` | confirmed address that received the mail | full email |
 | `account:` | confirmed address that received or sent it, or owns the calendar event | full email |
 
 Bare words and `"quoted phrases"` are full-text terms, matched as
-prefixes and combined with AND (no OR/NEAR support). If a search
+prefixes and combined with AND within each `|` alternative. NEAR is unsupported. If a search
 returns nothing, retry with fewer terms or fewer filters.
 
 `--account` selects a whole archive source; `account:` matches only messages

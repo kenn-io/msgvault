@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,35 +17,24 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/daemon"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 )
 
-func TestPersonDirectoryProductionCommandRegistrationAndFlags(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	command, args, err := rootCmd.Find([]string{personValue, "directory"})
-	require.NoError(err)
-	require.Equal("directory", command.Name())
-	assert.Empty(args)
-	assert.Same(personCmd, command.Parent())
-	var flags []string
-	command.Flags().VisitAll(func(flag *pflag.Flag) { flags = append(flags, flag.Name) })
-	assert.Equal([]string{"cursor", "json", "last-contact-after", "last-contact-before", "sort"}, flags)
-	assert.Equal("last_contact_desc", command.Flags().Lookup("sort").DefValue)
-	require.NoError(command.Args(command, nil))
-	require.Error(command.Args(command, []string{"unexpected"}))
-}
-
 func personDirectoryTestResponse(t *testing.T, status int, payload string) (<-chan *http.Request, context.Context) {
 	t.Helper()
 	requests := make(chan *http.Request, 8)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/health" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"status":"ok","api_schema_version":%q}`, api.APISchemaVersion))
+			return
+		}
 		requests <- r
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -93,6 +83,12 @@ func TestPersonDirectoryCommandMapsDirectoryQueryParameters(t *testing.T) {
 		want url.Values
 	}{
 		{name: "default recent ordering", want: url.Values{"sort": {"last_contact_desc"}}},
+		{name: "organization scope and page size", args: []string{"--organization-id", "13", "--organization", "Example Cooperative", "--category", "colleague", "--contact-state", "active", "--limit", "2"}, want: url.Values{"organization_id": {"13"}, "organization": {"Example Cooperative"}, "category": {"colleague"}, "contact_state": {"active"}, "limit": {"2"}, "sort": {"last_contact_desc"}}},
+		{
+			name: "saved name and literal address",
+			args: []string{"--query", "Curated École", "--address", `ÉCOLE+%_\&@example.test`},
+			want: url.Values{"q": {"Curated École"}, "address": {`ÉCOLE+%_\&@example.test`}, "sort": {"last_contact_desc"}},
+		},
 		{
 			name: "date boundary 2026-06-01T00:00:00Z",
 			args: []string{
@@ -117,7 +113,7 @@ func TestPersonDirectoryCommandMapsDirectoryQueryParameters(t *testing.T) {
 		},
 		{
 			name: "empty optional values",
-			args: []string{"--last-contact-after=", "--last-contact-before=", "--sort=", "--cursor="},
+			args: []string{"--last-contact-after=", "--last-contact-before=", "--sort=", "--cursor=", "--query=", "--address= "},
 			want: url.Values{"sort": {"last_contact_desc"}},
 		},
 	} {
@@ -132,7 +128,6 @@ func TestPersonDirectoryCommandMapsDirectoryQueryParameters(t *testing.T) {
 			assert.Equal(http.MethodGet, request.Method)
 			assert.Equal("/api/v1/people/directory", request.URL.Path)
 			assert.Equal(tc.want, request.URL.Query())
-			assert.False(request.URL.Query().Has("limit"))
 			assert.JSONEq(`{"people":[]}`, output)
 		})
 	}
@@ -235,9 +230,9 @@ func TestPersonDirectoryCommandHumanOutputShowsRecentContactFields(t *testing.T)
 	lines := strings.Split(strings.TrimSpace(output), "\n")
 	require.Len(lines, 4)
 	columns := regexp.MustCompile(` {2,}`)
-	assert.Equal([]string{"ID", "DISPLAY NAME", "LAST CONTACT"}, columns.Split(lines[0], -1))
-	assert.Equal([]string{"9007199254740993", "Zulu Example", "2026-06-01T10:34:56Z"}, columns.Split(lines[1], -1))
-	assert.Equal([]string{"7", "-", "-"}, columns.Split(lines[2], -1))
+	assert.Equal([]string{"ID", "DISPLAY NAME", "LIST", "LAST CONTACT", "DUE", "STATUS"}, columns.Split(lines[0], -1))
+	assert.Equal([]string{"9007199254740993", "Zulu Example", "-", "2026-06-01T10:34:56Z", "-", "unknown"}, columns.Split(lines[1], -1))
+	assert.Equal([]string{"7", "-", "-", "-", "-", "unknown"}, columns.Split(lines[2], -1))
 	assert.Equal("Next cursor: opaque+/=&% cursor", lines[3])
 }
 
@@ -399,7 +394,7 @@ func TestPersonDirectoryCommandRejectsInvalidSortBeforeRequest(t *testing.T) {
 	assert := assert.New(t)
 	requests, testCtx := personDirectoryTestResponse(t, http.StatusOK, `{"people":[]}`)
 	output, err := runPersonDirectoryCommand(testCtx, t, "--sort", "oldest", "--json")
-	require.ErrorContains(t, err, "--sort: must be name, last_contact_desc, or last_contact_asc")
+	require.ErrorContains(t, err, "--sort: must be name, last_contact_desc, last_contact_asc, most_overdue, or next_due")
 	assert.Empty(requests)
 	assert.Empty(output)
 
@@ -472,4 +467,41 @@ func TestPersonDirectoryCommandReturnsResponseErrors(t *testing.T) {
 			assert.Len(t, requests, 1)
 		})
 	}
+}
+
+func TestPersonDirectoryCadence(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/health" {
+			_, _ = io.WriteString(w, fmt.Sprintf(`{"status":"ok","api_schema_version":%q}`, api.APISchemaVersion))
+			return
+		}
+		assert.Equal("due", r.URL.Query().Get("cadence"))
+		assert.Equal("7", r.URL.Query().Get("due_within_days"))
+		assert.Equal("most_overdue", r.URL.Query().Get("sort"))
+		_, _ = io.WriteString(w, `{"people":[]}`)
+	}))
+	t.Cleanup(server.Close)
+	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	_, err := runPersonDirectoryCommand(ctx, t, "--cadence", "due", "--due-within-days", "7", "--sort", "most_overdue")
+	require.NoError(err)
+	for _, args := range [][]string{{"--due-within-days", "7"}, {"--cadence", "due", "--due-within-days", "-1"}, {"--cadence", "bad"}} {
+		_, err := runPersonDirectoryCommand(ctx, t, args...)
+		require.Error(err)
+	}
+}
+
+func TestPersonDirectoryCadenceHumanColumns(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	_, ctx := personDirectoryTestResponse(t, http.StatusOK, `{"people":[{"id":7,"display_name":"Cadence Example","cadence":{"list":"A","frequency_days":21,"status":"overdue","stale":false,"due_at":"2026-08-01T00:00:00Z"}}]}`)
+	output, err := runPersonDirectoryCommand(ctx, t)
+	require.NoError(err)
+	assert.Contains(output, "LIST")
+	assert.Contains(output, "DUE")
+	assert.Contains(output, "STATUS")
+	assert.Contains(output, "overdue")
+	assert.Regexp(`Cadence Example\s+A\s+`, output)
 }

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -197,7 +198,7 @@ func TestCommandTokenFailuresAvoidReauthorization(t *testing.T) {
 				assert.NotContains(err.Error(), "add-account")
 			}
 			src := &store.Source{SourceType: "gmail", Identifier: "reader@example.com"}
-			_, _, err := newDaemonGmailClient(withInvocation(t.Context(), state), src.Identifier, src, cache, state)
+			_, _, err := newDaemonGmailClient(withInvocation(t.Context(), state), src.Identifier, src, cache, state, oauth.Scopes)
 			require.Error(err)
 			_, settingsHint := errors.AsType[*provideridentity.GmailCredentialError](err)
 			assert.False(settingsHint)
@@ -224,15 +225,13 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 				require.NoError(imaplib.SaveCredentials(state.cfg.TokensDir(), imapConfig.Identifier(), testutil.IMAPTestPassword))
 				encoded, err := imapConfig.ToJSON()
 				require.NoError(err)
-				st, err := store.Open(state.cfg.DatabaseDSN())
-				require.NoError(err)
-				require.NoError(st.InitSchema())
+				st := testutil.NewSQLiteTestStoreAt(t, state.cfg.DatabaseDSN())
 				src, err := st.GetOrCreateSource("gmail", "reader@example.com")
 				require.NoError(err)
 				require.NoError(st.UpdateSourceSyncCursor(src.ID, "1"))
 				healthy, err := st.GetOrCreateSource("imap", imapConfig.Identifier())
 				require.NoError(err)
-				require.NoError(st.UpdateSourceSyncConfig(healthy.ID, encoded))
+				require.NoError(st.UpdateSourceSyncConfig(t.Context(), healthy.ID, encoded))
 				require.NoError(st.Close())
 				cmd := &cobra.Command{}
 				cmd.SetContext(withInvocation(t.Context(), state))
@@ -257,7 +256,7 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 				st, err = store.Open(state.cfg.DatabaseDSN())
 				require.NoError(err)
 				defer func() { _ = st.Close() }()
-				synced, err := st.GetSourceByIdentifier(healthy.Identifier)
+				synced, err := st.GetSourceByIdentifier(t.Context(), healthy.Identifier)
 				require.NoError(err)
 				assert.True(synced.SyncCursor.Valid)
 			})
@@ -266,6 +265,22 @@ func TestCommandSyncReadFailurePreservesSuccessfulAccount(t *testing.T) {
 }
 
 func TestCommandDraftScopeGateUsesCheckedSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name, scope string
+		allowed     bool
+	}{{"draft write denied", oauth.ScopeGmailReadonly, false}, {"send-as list denied", oauth.ScopeGmailCompose, false}, {"both allowed", oauth.ScopeGmailModify, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, state := setupCommandOAuth(t)
+			putCommandToken(t, state, "reader@example.com", []string{tc.scope})
+			source := &store.Source{SourceType: "gmail", Identifier: "reader@example.com"}
+			err := gmailDraftScopeGate(withInvocation(t.Context(), state), state.cfg, source, oauth.ScopesGmailDraftWrite, oauth.ScopesGmailSendAsList)
+			if tc.allowed {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
 	for _, mode := range []string{"read-once", "fail", "empty-object"} {
 		t.Run(mode, func(t *testing.T) {
 			_, state := setupCommandOAuth(t)
@@ -330,11 +345,8 @@ func TestCommandForcePreflightFinalReadHonorsCancellation(t *testing.T) {
 	require.NoError(cmd.ParseFlags([]string{"--force"}))
 	const email = "reader@example.com"
 	putCommandToken(t, state, email, oauth.Scopes)
-	st, err := store.Open(state.cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
-	_, err = st.GetOrCreateSource("gmail", email)
+	st := testutil.NewSQLiteTestStoreAt(t, state.cfg.DatabaseDSN())
+	_, err := st.GetOrCreateSource("gmail", email)
 	require.NoError(err)
 	startStoreQueryAPIDaemon(t, state.cfg.Data.DataDir, st)
 	state.cfg.OAuth.Tokens.ReadCommand = testutil.SecretCommand(t, "read-then-wait")
@@ -354,6 +366,43 @@ func TestCommandForcePreflightFinalReadHonorsCancellation(t *testing.T) {
 		require.ErrorIs(err, context.Canceled)
 	case <-time.After(credentialCommandBudget):
 		require.FailNow("authorization read did not honor cancellation")
+	}
+}
+
+func TestSyncFullCredentialDiscoveryHonorsCancellation(t *testing.T) {
+	resetSyncFullFlagsForTest(t)
+	_, state := setupCommandOAuth(t)
+	state.cfg.OAuth.ClientSecretsCommand = testutil.SecretCommand(t, "client-after-wait")
+	st := testutil.NewSQLiteTestStoreAt(t, state.cfg.DatabaseDSN())
+	_, err := st.GetOrCreateSource("gmail", "reader@example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	ctx, cancel := context.WithCancel(withInvocation(t.Context(), state))
+	defer cancel()
+	command := &cobra.Command{Use: "sync-full", RunE: runSyncFullLocalForTest}
+	command.SetContext(ctx)
+	result := make(chan error, 1)
+	done := make(chan struct{})
+	go func() { defer close(done); result <- command.Execute() }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(15 * time.Second):
+			assert.Fail(t, "credential command did not stop")
+		}
+	}()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(os.Getenv("MSGVAULT_TEST_SECRET_ROOT"), "client-after-wait.started"))
+		return err == nil
+	}, 15*time.Second, 10*time.Millisecond)
+	cancel()
+	select {
+	case err := <-result:
+		require.ErrorIs(t, err, context.Canceled)
+		require.ErrorContains(t, err, "reader@example.test")
+	case <-time.After(15 * time.Second):
+		require.FailNow(t, "credential discovery did not stop")
 	}
 }
 
@@ -406,16 +455,16 @@ func headlessNativeArgs(t *testing.T, shell, fixture, line string) []string {
 	if err != nil {
 		t.Skipf("native shell unavailable: %s", shell)
 	}
-	tail := strings.TrimPrefix(line, "msgvault ")
+	tail := strings.TrimPrefix(strings.TrimPrefix(line, "'msgvault' "), "msgvault ")
 	var command *exec.Cmd
 	switch shell {
 	case "cmd":
-		command = exec.Command(path, "/d", "/c", ".\\"+filepath.Base(fixture)+" argv "+tail)
+		command = exec.CommandContext(t.Context(), path, "/d", "/c", ".\\"+filepath.Base(fixture)+" argv "+tail)
 		command.Dir = filepath.Dir(fixture)
 	case "pwsh":
-		command = exec.Command(path, "-NoProfile", "-NonInteractive", "-Command", "& '"+strings.ReplaceAll(fixture, "'", "''")+"' argv "+tail)
+		command = exec.CommandContext(t.Context(), path, "-NoProfile", "-NonInteractive", "-Command", "& '"+strings.ReplaceAll(fixture, "'", "''")+"' argv "+tail)
 	case "sh":
-		command = exec.Command(path, "-c", "exec \"$1\" argv "+tail, "sh", filepath.ToSlash(fixture))
+		command = exec.CommandContext(t.Context(), path, "-c", "exec \"$1\" argv "+tail, "sh", filepath.ToSlash(fixture))
 	}
 	data, err := command.CombinedOutput()
 	require.NoError(t, err, "%s", data)
@@ -474,6 +523,44 @@ func TestHeadlessCommandsPreserveNativeArguments(t *testing.T) {
 						assert.Equal(app, selected)
 					})
 				}
+			})
+		}
+	}
+	resetSyncFullFlagsForTest(t)
+	for _, identifier := range []string{"reader@example.com", "imap://reader$tag@host.example:143", "-reader@example.org"} {
+		var out bytes.Buffer
+		oauth.PrintHeadlessCommand(&out, oauth.HeadlessSyncArgs("sync-full", identifier)...)
+		var lines []string
+		for line := range strings.SplitSeq(out.String(), "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "msgvault ") {
+				lines = append(lines, strings.TrimSpace(line))
+			}
+		}
+		require.NotEmpty(t, lines)
+		for _, shell := range []string{"sh", "pwsh"} {
+			t.Run("sync/"+identifier+"/"+shell, func(t *testing.T) {
+				line := lines[0]
+				if shell == "pwsh" && len(lines) == 2 {
+					line = lines[1]
+				}
+				// Users extend the suggested command with flags such as --limit.
+				// After "--" only positional arguments follow, so the flag goes
+				// before it for an identifier that needs one.
+				got := headlessNativeArgs(t, shell, fixture, line)
+				if strings.HasPrefix(identifier, "-") {
+					require.Equal(t, []string{"sync-full", "--", identifier}, got)
+					got = slices.Insert(got, 1, "--limit", "100")
+				} else {
+					require.Equal(t, []string{"sync-full", identifier}, got)
+					got = append(got, "--limit", "100")
+				}
+				syncLimit = 0
+				cmd := &cobra.Command{Use: syncFullCmd.Use, Args: syncFullCmd.Args}
+				cmd.Flags().IntVar(&syncLimit, "limit", 0, "")
+				require.NoError(t, cmd.ParseFlags(got[1:]))
+				require.NoError(t, cmd.Args(cmd, cmd.Flags().Args()))
+				assert.Equal(t, []string{identifier}, cmd.Flags().Args())
+				assert.Equal(t, 100, syncLimit)
 			})
 		}
 	}

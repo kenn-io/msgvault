@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -50,8 +51,11 @@ type Store struct {
 	dbPath               string
 	sqliteFilesystemPath string
 	dialect              Dialect
-	readOnly             bool // Opened via OpenReadOnly; skips WAL checkpoint on close
-	fts5Available        bool // Whether FTS5 is available for full-text search
+	readOnly             bool        // Opened via OpenReadOnly; skips WAL checkpoint on close
+	fts5Available        atomic.Bool // Whether messages_fts exists and writes should maintain it
+	fts5SearchReady      atomic.Bool // Whether messages_fts is populated for search reads
+	schemaWriteUnready   atomic.Bool // True while deferred ON CONFLICT uniqueness migrations have not completed
+	evidenceErasePending atomic.Bool // True while deferred deleted-message evidence erasure has not completed
 	closeCleanup         func()
 	// directoryProjectionReady becomes true only after InitSchema has created
 	// the projection tables and dirty-marking triggers. Every writable Store
@@ -74,7 +78,9 @@ type Store struct {
 
 	// The daemon owns one Store. Consent changes wait for in-flight provider
 	// requests, without holding an archive transaction during network I/O.
-	personMatchConsentMu sync.RWMutex
+	personMatchConsentMu       sync.RWMutex
+	conversationPolicyMu       sync.RWMutex
+	conversationPolicyLockPath string
 
 	sqliteOptimizeMu sync.Mutex
 	// syncOptimizeMu guards lastSyncOptimize, which throttles the planner
@@ -83,10 +89,9 @@ type Store struct {
 	lastSyncOptimize time.Time
 	// syncOptimizeNow and checkpointRetryBackoff are test seams, nil in
 	// production.
-	syncOptimizeNow           func() time.Time
-	syncOptimizeHook          func()
-	checkpointRetryBackoff    []time.Duration
-	documentVectorOperationMu sync.Mutex
+	syncOptimizeNow        func() time.Time
+	syncOptimizeHook       func()
+	checkpointRetryBackoff []time.Duration
 	// Test-only seams into migration, backfill, and transaction paths, nil in
 	// production and settable only from test files. They belong to the
 	// Store rather than the package because more than one Store can be
@@ -108,6 +113,7 @@ type Store struct {
 	imapLabelRepairPerMessageHook         func(messageID int64)
 	attributionAfterLockHook              func(sourceIDs []int64)
 	accountAttributionAfterReadHook       func(messageID int64)
+	chatMembersAfterClaimHook             func()
 	cardDAVConflictResolveSnapshotHook    func()
 	cardDAVTombstonePrepareSnapshotHook   func()
 	cardDAVReviewPersonLockHook           func()
@@ -117,12 +123,16 @@ type Store struct {
 	identityMatchReviewAfterDecisionHook  func()
 	senderRepairMessageLockHook           func()
 	personOperationBeforeIdentityLockHook func()
+	sourceMergeBeforeIdentityLockHook     func()
+	sourceMergeAfterJournalCheckHook      func()
 	personMergeAfterSnapshotHook          func()
 	personMatchBlockingBeforeLockHook     func()
 	personEnrichmentClock                 func() time.Time
 	personEnrichmentBudgetBarrier         func()
 	personEnrichmentRunBarrier            func(phase string)
 	personEnrichmentTxBarrier             func(phase string)
+	ensureConversationFastPathHook        func()
+	policyCommitBeforeClaimHook           func()
 	personEnrichmentOwnershipBarrier      func(phase string, tx *loggedTx)
 	personNetworkSourceReadHook           func(limit, count int)
 	operationHistoryAfterAdapterReadHook  func(kind string)
@@ -135,7 +145,22 @@ type Store struct {
 	// accountRepairPageSizeOverride shrinks account-attribution repair pages in tests.
 	accountRepairPageSizeOverride     int
 	rfc822IDBackfillBatchSizeOverride int
+	// Zero means "use the production limit"; tests shrink these so paging and
+	// cap paths run against small fixtures.
+	filenameDiscoveryBatchSizeOverride    int
+	activityContactLockChunkOverride      int
+	docbankAttachmentPageSizeOverride     int
+	maxMeetingRawBytesOverride            int64
+	meetingSuggestionCandidateCapOverride int
+	personNetworkMaxNodesOverride         int
+	personNetworkMaxEdgesOverride         int
+	maxSenderRelationshipMessagesOverride int
 }
+
+// Hot import writes carry trigger programs whose compilation dominated CPU time.
+// Cache statements per connection; reset entries hold no transactions or locks.
+// 128 fits ~33-64 statements plus recipient variants; larger caches were no faster and use more memory.
+const sqliteStmtCacheParams = "&_stmt_cache_size=128"
 
 // synchronous=FULL + fullfsync=true protects WAL writes against OS/power crashes
 // (NORMAL only protects against process crashes). msgvault is commonly run as a
@@ -143,7 +168,18 @@ type Store struct {
 // give many opportunities to leave a torn page on disk; the write volume is tiny
 // so the durability cost is negligible. fullfsync is macOS-only (F_FULLFSYNC
 // fcntl) and a no-op on other platforms.
-const defaultSQLiteParams = "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=FULL&_fullfsync=true&_foreign_keys=ON"
+const defaultSQLiteParams = "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=FULL&_fullfsync=true&_foreign_keys=ON" + sqliteStmtCacheParams
+
+// sqlitePoolSize bounds open SQLite connections. All of them stay idle in the
+// pool: each connection has its own page cache and preloads the metadata FTS
+// tables when it opens, and RunIndependentReads uses several at once, so
+// closing and reopening extras would repeat that work on every request.
+const sqlitePoolSize = 4
+
+func setSQLitePoolSize(db *sql.DB) {
+	db.SetMaxOpenConns(sqlitePoolSize)
+	db.SetMaxIdleConns(sqlitePoolSize)
+}
 
 // IsPostgresURL returns true if the path looks like a PostgreSQL connection URL.
 // Exported so cmd-side helpers can decide whether to skip SQLite-only code
@@ -158,7 +194,7 @@ func IsPostgresURL(dbPath string) bool {
 // durability against OS crashes is irrelevant — and on slow-fsync platforms
 // like Windows CI runners, the production FULL setting can push bulk-import
 // tests past their timing tripwires.
-const testSQLiteParams = "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=OFF&_foreign_keys=ON"
+const testSQLiteParams = "?_journal_mode=WAL&_busy_timeout=30000&_synchronous=OFF&_foreign_keys=ON" + sqliteStmtCacheParams
 
 // Open opens or creates the database at the given path.
 // If dbPath is a postgres:// or postgresql:// URL, opens a PostgreSQL connection.
@@ -185,19 +221,15 @@ func OpenContext(ctx context.Context, dbPath string) (*Store, error) {
 //
 // Not for production use — a process crash mid-test can leave a corrupt
 // database, which is fine because tests recreate it from scratch.
-func OpenForTest(dbPath string) (*Store, error) {
+func OpenForTest(ctx context.Context, dbPath string) (*Store, error) {
 	if IsPostgresURL(dbPath) {
-		return openPostgres(dbPath)
+		return openPostgres(ctx, dbPath)
 	}
-	return openSQLite(dbPath, testSQLiteParams)
+	return openSQLiteContext(ctx, dbPath, testSQLiteParams)
 }
 
-// openSQLite opens a SQLite database at the given file path with the
+// openSQLiteContext opens a SQLite database at the given file path with the
 // supplied DSN parameters appended.
-func openSQLite(dbPath, params string) (*Store, error) {
-	return openSQLiteContext(context.Background(), dbPath, params)
-}
-
 func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -237,7 +269,7 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 	if dbPath == ":memory:" || strings.Contains(dbPath, ":memory:") {
 		db.SetMaxOpenConns(1)
 	} else {
-		db.SetMaxOpenConns(4)
+		setSQLitePoolSize(db)
 	}
 
 	dialect := &SQLiteDialect{}
@@ -258,6 +290,11 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 		syncExecutionLocks:   newSyncExecutionLockState(),
 	}
 
+	if err := s.initializeConversationPolicyFence(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
 	// Probe like the read-only opens do: a Store must know whether full-text
 	// search is available in the database it just opened. InitSchema re-probes
 	// after creating the FTS objects, so a caller that initializes a fresh
@@ -269,7 +306,7 @@ func openSQLiteContext(ctx context.Context, dbPath, params string) (*Store, erro
 		_ = db.Close()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -289,8 +326,8 @@ func appendSQLiteParams(dsn, params string) string {
 }
 
 // openPostgres opens a PostgreSQL database using the given connection URL.
-func openPostgres(dbURL string) (*Store, error) {
-	return OpenPostgresContext(context.Background(), dbURL)
+func openPostgres(ctx context.Context, dbURL string) (*Store, error) {
+	return OpenPostgresContext(ctx, dbURL)
 }
 
 // OpenPostgresContext opens PostgreSQL explicitly, accepting a URL or libpq keyword DSN.
@@ -343,7 +380,7 @@ func OpenPostgresContext(ctx context.Context, dbURL string) (*Store, error) {
 		cleanup()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
 		_ = db.Close()
 		cleanup()
@@ -411,7 +448,7 @@ func OpenReadOnlyContext(ctx context.Context, dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 
-	db.SetMaxOpenConns(4)
+	setSQLitePoolSize(db)
 
 	dialect := &SQLiteDialect{}
 	if err := dialect.InitConn(db); err != nil {
@@ -427,13 +464,17 @@ func OpenReadOnlyContext(ctx context.Context, dbPath string) (*Store, error) {
 		readOnly:             true,
 		syncExecutionLocks:   newSyncExecutionLockState(),
 	}
+	if err := s.initializeConversationPolicyFence(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 
 	available, err := dialect.FTSAvailable(ctx, db)
 	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -488,7 +529,7 @@ func openPostgresReadOnly(ctx context.Context, dbURL string) (*Store, error) {
 		cleanup()
 		return nil, fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
 	if err := s.detectDirectoryProjectionReadiness(ctx); err != nil {
 		_ = db.Close()
 		cleanup()
@@ -553,6 +594,22 @@ func OpenPostgresDB(dbURL string) (*sql.DB, func(), error) {
 
 const sqliteOptimizeTimeout = time.Second
 
+// sqliteSampledAnalysisLimit bounds the rows a sampled ANALYZE reads per index.
+var sqliteSampledAnalysisLimit = 1000
+
+// OverrideSampledAnalysisLimitForTest lowers the sampled ANALYZE limit so a
+// small fixture still yields statistics that differ from a full ANALYZE. It
+// returns a function that restores the previous limit.
+func OverrideSampledAnalysisLimitForTest(limit int) func() {
+	previous := sqliteSampledAnalysisLimit
+	sqliteSampledAnalysisLimit = limit
+	return func() { sqliteSampledAnalysisLimit = previous }
+}
+
+func sampledAnalysisLimitPragma() string {
+	return fmt.Sprintf("PRAGMA analysis_limit=%d", sqliteSampledAnalysisLimit)
+}
+
 // Close checkpoints the WAL (unless read-only) and closes the database.
 func (s *Store) Close() error {
 	if !s.readOnly {
@@ -560,12 +617,15 @@ func (s *Store) Close() error {
 			// Persist statistics for short-lived commands without draining a pool
 			// that may still have a checked-out connection during shutdown.
 			ctx, cancel := context.WithTimeout(context.Background(), sqliteOptimizeTimeout)
-			// Log maintenance errors here so expected deadlines do not also emit SQL warnings.
-			// Include 0x10 to bound ANALYZE even on a fresh connection without an analysis_limit.
-			_, err := s.db.DB.ExecContext(ctx, "PRAGMA optimize=0x10012")
+			conn, err := s.db.Conn(ctx)
 			if err == nil {
-				err = dropFTSDataStatistics(ctx, s.db.DB)
+				_, err = conn.ExecContext(ctx, sampledAnalysisLimitPragma())
+				if err == nil {
+					err = optimizeSQLiteStatistics(ctx, conn)
+				}
+				_ = conn.Close()
 			}
+			// Log maintenance errors here so expected deadlines do not also emit SQL warnings.
 			logSQLiteOptimizeError("store close", err)
 			cancel()
 		}
@@ -603,29 +663,34 @@ func (s *Store) CheckpointWALContext(ctx context.Context) error {
 // tables instead of relying on query history from whichever pooled connection
 // database/sql selects. PostgreSQL maintains planner statistics server-side.
 func (s *Store) optimizeSQLite(ctx context.Context) error {
-	return s.optimizeSQLiteWithin(ctx, sqliteOptimizeTimeout)
+	return s.optimizeSQLiteWithin(ctx, sqliteOptimizeTimeout, false)
 }
 
 // optimizeSQLiteWithin is optimizeSQLite with a caller-chosen budget covering
-// both the pool reservation and the statistics refresh.
-func (s *Store) optimizeSQLiteWithin(ctx context.Context, timeout time.Duration) error {
+// the pool reservation and sampled refresh. Full message analysis has its own budget.
+func (s *Store) optimizeSQLiteWithin(ctx context.Context, timeout time.Duration, full bool) error {
+	return s.sqlitePlannerStatisticsWithin(ctx, timeout, full, false)
+}
+
+// ReloadSQLitePlannerStatistics loads committed statistics on every serving connection.
+func (s *Store) ReloadSQLitePlannerStatistics(ctx context.Context) {
+	logSQLiteOptimizeError("child exit", s.sqlitePlannerStatisticsWithin(context.WithoutCancel(ctx), sqliteOptimizeTimeout, false, true))
+}
+
+func (s *Store) sqlitePlannerStatisticsWithin(ctx context.Context, timeout time.Duration, full, reloadOnly bool) (result error) {
 	if s.IsPostgreSQL() || s.readOnly {
 		return nil
 	}
 	// Maintenance is best-effort, and an active call is already performing the
 	// same update. Skip duplicates instead of making cancellation wait on it.
-	if !s.sqliteOptimizeMu.TryLock() {
-		return nil
+	if !reloadOnly {
+		if !s.sqliteOptimizeMu.TryLock() {
+			return nil
+		}
+		defer s.sqliteOptimizeMu.Unlock()
 	}
-	defer s.sqliteOptimizeMu.Unlock()
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	// Reserve every pool slot before refreshing statistics. ANALYZE loads its
-	// results only into the SQLite connection that runs it; holding every slot
-	// lets us reload each existing connection and prevents database/sql from
-	// opening an unrefreshed one concurrently. Connections opened after this
-	// point load the persistent sqlite_stat tables when they read the schema.
+	// Hold every pool slot to reload each connection's in-memory statistics.
+	// Connections opened later load the persistent statistics with the schema.
 	poolSize := max(1, s.db.Stats().MaxOpenConnections)
 	connections := make([]*sql.Conn, 0, poolSize)
 	defer func() {
@@ -633,34 +698,96 @@ func (s *Store) optimizeSQLiteWithin(ctx context.Context, timeout time.Duration)
 			_ = conn.Close()
 		}
 	}()
-	for range poolSize {
+	if full {
+		analyzeCtx, cancel := context.WithTimeout(ctx, dailyOptimizeTimeout)
+		conn, err := s.db.Conn(analyzeCtx)
+		if err == nil {
+			connections = append(connections, conn)
+			_, err = conn.ExecContext(analyzeCtx, "ANALYZE sqlite_schema; PRAGMA analysis_limit=0; ANALYZE messages")
+		}
+		cancel()
+		if err != nil {
+			result = fmt.Errorf("analyze SQLite messages: %w", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for len(connections) < poolSize {
 		conn, err := s.db.Conn(ctx)
 		if err != nil {
-			return fmt.Errorf("reserve SQLite connection pool for planner statistics: %w", err)
+			if reloadOnly {
+				return err
+			}
+			return errors.Join(result, fmt.Errorf("reserve SQLite connection pool for planner statistics: %w", err))
 		}
 		connections = append(connections, conn)
+		if reloadOnly {
+			logSQLiteOptimizeError("child exit", reloadSQLiteConnection(ctx, conn))
+		}
+	}
+	if reloadOnly {
+		return nil
 	}
 
 	// Bound each ANALYZE to a sample so a large archive refreshes its
 	// statistics in milliseconds rather than scanning every index.
 	for _, conn := range connections {
-		if _, err := conn.ExecContext(ctx, "PRAGMA analysis_limit=1000"); err != nil {
-			return fmt.Errorf("limit SQLite planner statistics analysis: %w", err)
+		if _, err := conn.ExecContext(ctx, sampledAnalysisLimitPragma()); err != nil {
+			return errors.Join(result, fmt.Errorf("limit SQLite planner statistics analysis: %w", err))
 		}
 	}
-	if _, err := connections[0].ExecContext(ctx, "PRAGMA optimize=0x10002"); err != nil {
-		return fmt.Errorf("optimize SQLite planner statistics: %w", err)
-	}
-	if err := dropFTSDataStatistics(ctx, connections[0]); err != nil {
-		return err
+	if err := optimizeSQLiteStatistics(ctx, connections[0]); err != nil {
+		result = errors.Join(result, fmt.Errorf("optimize SQLite planner statistics: %w", err))
 	}
 	for _, conn := range connections {
-		if _, err := conn.ExecContext(ctx, "ANALYZE sqlite_schema"); err != nil {
-			return fmt.Errorf("reload SQLite planner statistics: %w", err)
+		if err := reloadSQLiteConnection(ctx, conn); err != nil {
+			return errors.Join(result, fmt.Errorf("reload SQLite planner statistics: %w", err))
 		}
 	}
-	return nil
+	return result
 }
+
+func reloadSQLiteConnection(ctx context.Context, conn *sql.Conn) error {
+	_, err := conn.ExecContext(ctx, "ANALYZE sqlite_schema")
+	return err
+}
+
+// optimizeSQLiteStatistics runs the sampled ANALYZE statements PRAGMA optimize
+// selects across all tables, except on FTS5 _data tables. Those tables carry no
+// statistics (see dropFTSDataStatistics), so optimize always selects them; once
+// analyzed only to be dropped again, every pass rewrote sqlite_stat1 and could
+// leave free pages behind in an archive VACUUM had just compacted.
+func optimizeSQLiteStatistics(ctx context.Context, conn *sql.Conn) error {
+	// Acquire the write lock before reading so concurrent ingest cannot invalidate the snapshot.
+	_, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Release the transaction even if maintenance was canceled.
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	}()
+
+	var statements string
+	err = conn.QueryRowContext(ctx, `SELECT COALESCE(GROUP_CONCAT(optimize, ';'), '')
+		FROM pragma_optimize(0x10003) WHERE optimize NOT IN (
+			SELECT printf('ANALYZE "main"."%w_data"', name) FROM sqlite_master
+			WHERE `+sqliteFTS5TablePredicate+`
+		)`).Scan(&statements)
+	if err == nil && statements != "" {
+		_, err = conn.ExecContext(ctx, statements)
+	}
+	if err != nil {
+		return err
+	}
+	if err := dropFTSDataStatistics(ctx, conn); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
+}
+
+const sqliteFTS5TablePredicate = `type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE % USING fts5%'`
 
 // dropFTSDataStatistics keeps planner statistics off FTS5 _data shadow tables.
 // FTS5 merges segments by deleting rowid ranges from _data, and trigger-
@@ -669,6 +796,8 @@ func (s *Store) optimizeSQLiteWithin(ctx context.Context, timeout time.Duration)
 // a full scan, so ingest time grows with the square of the index size. FTS5
 // reaches these tables only through rowid and primary-key statements, so
 // statistics never improve their plans.
+// SQLite ignores NULL statistics, so rows left over from older archives are
+// nulled rather than deleted.
 func dropFTSDataStatistics(ctx context.Context, db contextStatementQuerier) error {
 	var analyzed bool
 	err := db.QueryRowContext(ctx,
@@ -680,9 +809,9 @@ func dropFTSDataStatistics(ctx context.Context, db contextStatementQuerier) erro
 	if !analyzed {
 		return nil
 	}
-	_, err = db.ExecContext(ctx, `DELETE FROM sqlite_stat1 WHERE tbl IN (
+	_, err = db.ExecContext(ctx, `UPDATE sqlite_stat1 SET stat = NULL WHERE stat IS NOT NULL AND tbl IN (
 		SELECT name || '_data' FROM sqlite_master
-		WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE % USING fts5%'
+		WHERE `+sqliteFTS5TablePredicate+`
 	)`)
 	if err != nil {
 		return fmt.Errorf("drop FTS5 planner statistics: %w", err)
@@ -690,8 +819,8 @@ func dropFTSDataStatistics(ctx context.Context, db contextStatementQuerier) erro
 	return nil
 }
 
-func (s *Store) optimizeSQLiteBestEffort(ctx context.Context, trigger string) {
-	logSQLiteOptimizeError(trigger, s.optimizeSQLite(ctx))
+func (s *Store) optimizeSQLiteBestEffort(ctx context.Context, trigger string, full bool) {
+	logSQLiteOptimizeError(trigger, s.optimizeSQLiteWithin(ctx, sqliteOptimizeTimeout, full))
 }
 
 // syncOptimizeInterval throttles the planner maintenance successful syncs
@@ -716,7 +845,7 @@ func (s *Store) optimizeAfterSync(ctx context.Context) {
 		if s.syncOptimizeHook != nil {
 			s.syncOptimizeHook()
 		}
-		s.optimizeSQLiteBestEffort(ctx, "successful sync")
+		s.optimizeSQLiteBestEffort(ctx, "successful sync", true)
 	}
 }
 
@@ -876,6 +1005,32 @@ func (s *Store) withTxContext(ctx context.Context, fn func(tx *loggedTx) error) 
 	return s.withTxOptionsContext(ctx, nil, fn)
 }
 
+// withSourceMaintenanceGateContext fences writers that acquire cascade-child
+// locks before parent FK checks or touch several maintenance tables in a
+// different order. Take sync_runs in ROW EXCLUSIVE mode before any such locks so
+// BeginExclusive waits without holding tables the writer still needs. SQLite
+// needs no extra lock; its ordinary transaction already serializes writers.
+func (s *Store) withSourceMaintenanceGateContext(ctx context.Context, fn func(tx *loggedTx) error) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.lockSyncMaintenanceGate(ctx, tx); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
+// withConversationPolicySourceMaintenanceGate publishes policy-checked work
+// that writes source cascade children. It takes the shared policy lock before
+// the maintenance gate, the order source removal and channel purge use.
+func (s *Store) withConversationPolicySourceMaintenanceGate(ctx context.Context, fn func(tx *loggedTx) error) error {
+	return s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
+		if err := s.lockSyncMaintenanceGate(ctx, tx); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
+}
+
 // withReadSnapshotContext gives a multi-statement aggregate read one stable,
 // read-only database snapshot. PostgreSQL needs REPEATABLE READ because its
 // default READ COMMITTED isolation takes a new snapshot for each statement.
@@ -901,6 +1056,12 @@ func (s *Store) withTxOptionsContext(
 	return s.withTxLockedContext(ctx, opts, nil, fn)
 }
 
+type pgManualTxKey struct{}
+
+func withPGManualTxContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pgManualTxKey{}, true)
+}
+
 // withTxLockedContext runs preFence after BEGIN and before the sync-generation
 // fence, so locks that must precede sync_runs are taken first.
 func (s *Store) withTxLockedContext(
@@ -909,7 +1070,20 @@ func (s *Store) withTxLockedContext(
 ) error {
 	start := time.Now()
 	slog.Debug("sql tx begin")
-	tx, err := s.db.BeginTx(ctx, opts)
+	tx := writableSnapshot(ctx, s.db.DB)
+	joined := tx != nil
+	var err error
+	if !joined {
+		evidenceErasePending := s.evidenceErasurePendingContext(ctx)
+		if opts == nil && ctx.Value(pgManualTxKey{}) == true && s.dialect != nil && s.IsPostgreSQL() {
+			tx, err = s.db.BeginManualTx(ctx)
+		} else {
+			tx, err = s.db.BeginTx(ctx, opts)
+		}
+		if err == nil {
+			tx.evidenceErasePending = evidenceErasePending
+		}
+	}
 	if err != nil {
 		level := slog.LevelWarn
 		if errors.Is(err, context.Canceled) {
@@ -920,17 +1094,26 @@ func (s *Store) withTxLockedContext(
 	}
 	if preFence != nil {
 		if err := preFence(tx); err != nil {
-			_ = tx.Rollback()
+			if !joined {
+				_ = tx.Rollback()
+			}
 			return err
 		}
 	}
-	if s.syncGeneration != nil && (opts == nil || !opts.ReadOnly) {
+	// A joined transaction that already passed the fence keeps the run's row
+	// locked until it commits, so the run cannot have stopped since.
+	if s.syncGeneration != nil && (opts == nil || !opts.ReadOnly) && (!joined || !tx.syncGenerationFenced) {
 		if err := s.fenceSyncGenerationTx(ctx, tx); err != nil {
-			_ = tx.Rollback()
+			if !joined {
+				_ = tx.Rollback()
+			}
 			return err
 		}
 	}
 	if err := fn(tx); err != nil {
+		if joined {
+			return err
+		}
 		if rbErr := tx.Rollback(); rbErr != nil {
 			slog.Warn("sql tx rollback failed",
 				"error", rbErr.Error(),
@@ -943,15 +1126,24 @@ func (s *Store) withTxLockedContext(
 		}
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		if !joined {
+			_ = tx.Rollback()
+		}
+		return err
+	}
+	if joined {
+		return nil
+	}
 	if s.directoryProjectionReady && !s.readOnly && (opts == nil || !opts.ReadOnly) {
 		if err := s.refreshDirectoryProjectionsBeforeCommitTx(ctx, tx); err != nil {
 			_ = tx.Rollback()
 			return err
 		}
-	}
-	if err := ctx.Err(); err != nil {
-		_ = tx.Rollback()
-		return err
+		if err := ctx.Err(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		slog.Warn("sql tx commit failed",
@@ -1001,13 +1193,18 @@ func (s *Store) withTxLockedContext(
 // (? → $N on PG) just like withTx. The reset statement itself has no
 // placeholders, so Rebind is a no-op on it.
 func (s *Store) runMaintenance(ctx context.Context, fn func(ctx context.Context, tx *loggedTx) error) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx := writableSnapshot(ctx, s.db.DB)
+	joined := tx != nil
+	var err error
+	if !joined {
+		tx, err = s.db.BeginTx(ctx, nil)
+	}
 	if err != nil {
 		return fmt.Errorf("begin maintenance tx: %w", err)
 	}
 	committed := false
 	defer func() {
-		if !committed {
+		if !committed && !joined {
 			_ = tx.Rollback()
 		}
 	}()
@@ -1025,6 +1222,9 @@ func (s *Store) runMaintenance(ctx context.Context, fn func(ctx context.Context,
 		return err
 	}
 
+	if joined {
+		return nil
+	}
 	if err := tx.Commit(); err != nil {
 		if errors.Is(err, sql.ErrTxDone) {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -1043,6 +1243,12 @@ const messagesAccountIndexDefinition = "ON messages(account_address, account_pat
 // rows without scanning the source; it holds only rows awaiting attribution.
 const messagesAccountPendingIndexDefinition = "ON messages(source_id, id) WHERE " + accountPendingPredicate
 
+// messagesEmailLinkagePendingIndexDefinition does the same for email linkage;
+// it holds only emails whose email_link_keys are not derived yet.
+const messagesEmailLinkagePendingIndexDefinition = "ON messages(source_id, id) WHERE " + emailLinkagePendingPredicate
+
+const messageRecipientsNormalizedEmailIndexDefinition = "ON message_recipients(LOWER(TRIM(email_address)), message_id) WHERE email_address IS NOT NULL AND TRIM(email_address) <> ''"
+
 // The first SQLite index build can take minutes, so log its start and finish.
 func (s *Store) ensureFromAddressIndex(ctx context.Context) error {
 	const name = "idx_message_recipients_email_from"
@@ -1057,6 +1263,30 @@ func (s *Store) ensureFromAddressIndex(ctx context.Context) error {
 	slog.Info("building index", slog.String("index", name), slog.String("table", "message_recipients"))
 	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
 		_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+name+` ON message_recipients(LOWER(email_address), message_id) WHERE recipient_type = 'from'`)
+		return err
+	}); err != nil {
+		return err
+	}
+	slog.Info("built index", slog.String("index", name), slog.Duration("elapsed", time.Since(started)))
+	return nil
+}
+
+// ensureMessageRecipientsNormalizedEmailIndex supports batched lookups by the
+// immutable recipient address snapshot. The address column is added by legacy
+// migrations, so this index is created after that migration loop.
+func (s *Store) ensureMessageRecipientsNormalizedEmailIndex(ctx context.Context) error {
+	const name = "idx_message_recipients_normalized_email"
+	var exists bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?)`, name).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	started := time.Now()
+	slog.Info("building index", slog.String("index", name), slog.String("table", "message_recipients"))
+	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+		_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+name+` `+messageRecipientsNormalizedEmailIndexDefinition)
 		return err
 	}); err != nil {
 		return err
@@ -1081,8 +1311,8 @@ func (s *Store) ensureFromAddressIndex(ctx context.Context) error {
 // INVALID during this run.
 //
 // Both an initial failure and a failed retry are logged and swallowed: a
-// future InitSchema call (the next process start) retries the same
-// idempotent build. SQLite has no CONCURRENTLY equivalent and does not need
+// full initializer run (upgrade, msgvault migrate, or setup) retries the
+// build. SQLite has no CONCURRENTLY equivalent and does not need
 // one — its index build over a working-set-sized archive is fast enough to
 // run inline in schema.sql — so this is a no-op there.
 func (s *Store) buildLargeIndexesConcurrently(ctx context.Context) {
@@ -1122,18 +1352,34 @@ func (s *Store) buildLargeIndexesConcurrently(ctx context.Context) {
 	// belongs here rather than inline in schema_pg.sql, where it would build
 	// under the pool-wide statement_timeout and could fail InitSchema outright.
 	concurrentIndexes := []struct{ name, definition string }{
+		{"idx_messages_conversation_id", "ON messages(conversation_id, id)"},
+		{"idx_messages_conversation_content_changed", "ON messages(conversation_id, content_changed_at)"},
+		{"idx_messages_conversation_timeline", "ON messages(conversation_id, COALESCE(sent_at, received_at, internal_date), id) WHERE deleted_at IS NULL"},
+		{"idx_messages_beeper_conversation", "ON messages(conversation_id, message_type) WHERE deleted_at IS NULL"},
 		{"idx_messages_source_id", "ON messages(source_id, id)"},
+		{"idx_messages_mbox_key", `ON messages(source_id, source_message_id COLLATE "C") WHERE source_message_id LIKE 'mbox-%'`},
+		{"idx_messages_source_sent_at", "ON messages(source_id, sent_at DESC, id DESC)"},
+		{"idx_messages_source_conversation_snowflake", "ON messages(source_id, conversation_id, LENGTH(source_message_id), source_message_id)"},
 		{"idx_messages_reply_to_message_id", "ON messages(reply_to_message_id) WHERE reply_to_message_id IS NOT NULL"},
 		{"idx_messages_account", messagesAccountIndexDefinition},
 		{"idx_messages_account_pending", messagesAccountPendingIndexDefinition},
+		{"idx_messages_email_linkage_pending", messagesEmailLinkagePendingIndexDefinition},
 		{rfc822CanonicalIndexName, s.dialect.RFC822CanonicalIDIndexDefinition()},
 		{"idx_participants_email_lower", "ON participants(LOWER(email_address))"},
 		{"idx_participant_identifiers_value_lower", "ON participant_identifiers(LOWER(identifier_value))"},
 		{"idx_person_match_scoring_contact_lookup", "ON participant_contact_observations(address_kind, normalized_value, participant_id) WHERE active_until IS NULL AND superseded_at IS NULL"},
 		{"idx_beeper_media_occurrences_source", "ON beeper_media_occurrences(source_type, source_identifier, source_message_id, destination_key)"},
 		{"idx_message_recipients_email_from", "ON message_recipients(LOWER(email_address), message_id) WHERE recipient_type = 'from'"},
+		{"idx_message_recipients_normalized_email", messageRecipientsNormalizedEmailIndexDefinition},
+		{"idx_source_merge_archive_only_original", "ON source_merge_archive_only_messages(original_source_message_id)"},
+		{"idx_calendar_events_series_id", "ON calendar_events(series_provider_id, message_id)"},
+		{"idx_calendar_events_ical_uid", "ON calendar_events(ical_uid)"},
+		{"idx_meeting_details_link_key", "ON meeting_details(link_key) WHERE link_key IS NOT NULL"},
 	}
 	for _, index := range concurrentIndexes {
+		if ctx.Err() != nil {
+			return
+		}
 		if dropErr := dropInvalidIndexConcurrently(ctx, conn, index.name); dropErr != nil {
 			slog.Warn("drop invalid leftover index failed", "index", index.name, "error", dropErr.Error())
 		}
@@ -1151,7 +1397,7 @@ func (s *Store) buildLargeIndexesConcurrently(ctx context.Context) {
 				slog.Warn("drop invalid leftover index failed", "index", index.name, "error", dropErr.Error())
 			}
 			if err := build(); err != nil {
-				slog.Warn("concurrent index build failed after retry; will retry on next start",
+				slog.Warn("index retry failed; retry on upgrade, msgvault migrate, or setup",
 					"index", index.name, "error", err.Error())
 			}
 		}
@@ -1202,10 +1448,6 @@ type chunkQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
 	Exec(query string, args ...any) (sql.Result, error)
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
-}
-
-func queryInChunks[T any](db chunkQuerier, ids []T, prefixArgs []any, queryTemplate string, fn func(*loggedRows) error) error {
-	return queryInChunksContext(context.Background(), db, ids, prefixArgs, queryTemplate, fn)
 }
 
 func queryInChunksContext[T any](ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate string, fn func(*loggedRows) error) error {
@@ -1286,20 +1528,12 @@ func insertInChunks(tx interface {
 	return nil
 }
 
-// execInChunks executes a parameterized DELETE/UPDATE with an IN-clause in chunks
-// to stay within SQLite's parameter limit. queryTemplate must contain a single %s
-// placeholder for the comma-separated "?" list. The prefix args are prepended before
-// each chunk's args (e.g., a message_id filter).
-func execInChunks[T any](db chunkQuerier, ids []T, prefixArgs []any, queryTemplate string) error {
-	return execInChunksContext(context.Background(), db, ids, prefixArgs, queryTemplate)
-}
-
-// execInChunksContext is the context-aware form of execInChunks: every chunk's
+// execInChunksContext executes a parameterized DELETE/UPDATE with an IN-clause
+// in chunks to stay within SQLite's parameter limit. queryTemplate must contain
+// a single %s placeholder for the comma-separated "?" list. The prefix args are
+// prepended before each chunk's args (e.g., a message_id filter). Every chunk's
 // statement carries ctx, and the walk stops at the next chunk boundary once it
-// is cancelled. Callers whose write scales with archive size — the legacy
-// calendar-attribution backfill in particular — must use this form, because a
-// chunked whole-table walk on a background context is unreachable by SIGINT and
-// SIGTERM for as long as any one chunk waits on a lock.
+// is cancelled.
 func execInChunksContext[T any](
 	ctx context.Context, db chunkQuerier, ids []T, prefixArgs []any, queryTemplate string,
 ) error {
@@ -1334,9 +1568,74 @@ func (s *Store) Rebind(query string) string {
 	return s.dialect.Rebind(query)
 }
 
-// FTS5Available returns whether FTS5 full-text search is available.
+// FTS5Available returns whether FTS5 tables exist and writes should maintain them.
 func (s *Store) FTS5Available() bool {
-	return s.fts5Available
+	if s.syncBase != nil {
+		return s.syncBase.fts5Available.Load()
+	}
+	return s.fts5Available.Load()
+}
+
+func (s *Store) setFTS5Available(available bool) {
+	if s.syncBase != nil {
+		s.syncBase.fts5Available.Store(available)
+		s.syncBase.fts5SearchReady.Store(available)
+		return
+	}
+	s.fts5Available.Store(available)
+	s.fts5SearchReady.Store(available)
+}
+
+// FTSSearchReady reports whether the full-text search index is populated for
+// search reads. During deferred SQLite FTS restoration, FTS5Available is true
+// so live writes maintain messages_fts while FTSSearchReady stays false until
+// backfill finishes.
+func (s *Store) FTSSearchReady() bool {
+	if s.syncBase != nil {
+		return s.syncBase.fts5SearchReady.Load()
+	}
+	return s.fts5SearchReady.Load()
+}
+
+func (s *Store) setFTSSearchReady(ready bool) {
+	if s.syncBase != nil {
+		s.syncBase.fts5SearchReady.Store(ready)
+		return
+	}
+	s.fts5SearchReady.Store(ready)
+}
+
+// SchemaWriteReady reports whether the uniqueness constraints required by live
+// ON CONFLICT write statements are installed. It is false on a legacy daemon
+// archive upgrade until the deferred uniqueness migrations complete.
+func (s *Store) SchemaWriteReady() bool {
+	if s.syncBase != nil {
+		return !s.syncBase.schemaWriteUnready.Load()
+	}
+	return !s.schemaWriteUnready.Load()
+}
+
+func (s *Store) setSchemaWriteReady(ready bool) {
+	if s.syncBase != nil {
+		s.syncBase.schemaWriteUnready.Store(!ready)
+		return
+	}
+	s.schemaWriteUnready.Store(!ready)
+}
+
+func (s *Store) evidenceErasurePending() bool {
+	if s.syncBase != nil {
+		return s.syncBase.evidenceErasePending.Load()
+	}
+	return s.evidenceErasePending.Load()
+}
+
+func (s *Store) setEvidenceErasurePending(pending bool) {
+	if s.syncBase != nil {
+		s.syncBase.evidenceErasePending.Store(pending)
+		return
+	}
+	s.evidenceErasePending.Store(pending)
 }
 
 // IsBusyError reports whether err indicates another process holds the
@@ -1427,6 +1726,46 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	if version > SchemaVersion {
 		return fmt.Errorf("archive schema version %d is newer than supported version %d", version, SchemaVersion)
 	}
+	if !s.IsPostgreSQL() && version == 0 {
+		fresh := false
+		err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			var tables bool
+			if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table')").Scan(&tables); err != nil {
+				return fmt.Errorf("inspect SQLite schema freshness: %w", err)
+			}
+			if tables {
+				return nil
+			}
+			fresh = true
+			return s.initSchemaContext(withWritableSnapshot(ctx, s.db.DB, tx))
+		})
+		if err != nil {
+			return err
+		}
+		if fresh {
+			s.optimizeSQLiteBestEffort(ctx, "schema initialization", false)
+			return nil
+		}
+	}
+	if err := s.initSchemaContext(ctx); err != nil {
+		return err
+	}
+	s.optimizeSQLiteBestEffort(ctx, "schema initialization", false)
+	return nil
+}
+
+func (s *Store) initSchemaContext(ctx context.Context) error {
+	return s.initSchemaPhasesContext(ctx, nil)
+}
+
+func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(context.Context) error) error {
+	runOrDefer := func(work func(context.Context) error) error {
+		if deferred != nil {
+			*deferred = append(*deferred, work)
+			return nil
+		}
+		return work(ctx)
+	}
 	// A missing messages table identifies a fresh PostgreSQL schema. Build the
 	// canonical Message-ID expression index inline after the schema files create
 	// the empty table: CREATE INDEX is cheap there, while making every fresh test
@@ -1456,6 +1795,16 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	}
 
 	// Load and execute schema files provided by the dialect.
+	// In deferred mode, non-unique CREATE INDEX statements are collected and
+	// scheduled after structural unique-index migrations so a failed later pass
+	// still leaves every ON CONFLICT target installed, and each index builds in
+	// its own maintenance transaction so PostgreSQL does not accumulate SHARE
+	// locks across tables.
+	type deferredSchemaFileIndexes struct {
+		filename string
+		stmts    []string
+	}
+	var deferredSchemaIndexes []deferredSchemaFileIndexes
 	for _, filename := range s.dialect.SchemaFiles() {
 		schema, err := schemaFS.ReadFile(filename)
 		if err != nil {
@@ -1465,8 +1814,31 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 		// PostgreSQL these statements queue behind any conflicting lock on the
 		// tables they touch, so a background context makes SIGINT and SIGTERM
 		// unable to reach an upgrade that has not started moving yet.
-		if _, err := s.db.ExecContext(ctx, string(schema)); err != nil {
-			return fmt.Errorf("execute %s: %w", filename, err)
+		if deferred == nil {
+			if _, err := s.db.ExecContext(ctx, string(schema)); err != nil {
+				return fmt.Errorf("execute %s: %w", filename, err)
+			}
+			continue
+		}
+		immediate, deferredIndexes := splitSchemaDDL(string(schema))
+		// Keep immediate DDL atomic in one transaction so PostgreSQL
+		// DROP TRIGGER / CREATE TRIGGER pairs never leave a window without
+		// guard triggers or drop triggers on cancellation.
+		if err := s.withTxContext(ctx, func(tx *loggedTx) error {
+			for _, stmt := range immediate {
+				if _, err := tx.ExecContext(ctx, stmt); err != nil {
+					return fmt.Errorf("execute %s: %w", filename, err)
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(deferredIndexes) > 0 {
+			deferredSchemaIndexes = append(deferredSchemaIndexes, deferredSchemaFileIndexes{
+				filename: filename,
+				stmts:    deferredIndexes,
+			})
 		}
 	}
 	if !s.IsPostgreSQL() {
@@ -1518,6 +1890,40 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	); err != nil {
 		return fmt.Errorf("migrate person sweep attempt brief failure class: %w", err)
 	}
+	if deferred != nil {
+		applied, err := s.IsMigrationAppliedContext(ctx, migrationPersonFactEvidenceErase, 1)
+		if err != nil {
+			return fmt.Errorf("check person fact evidence erasure migration: %w", err)
+		}
+		s.setEvidenceErasurePending(!applied)
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationPersonFactEvidenceErase, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					return s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction())
+				})
+			},
+		); err != nil {
+			return fmt.Errorf("erase person fact evidence of deleted messages: %w", err)
+		}
+		s.setEvidenceErasurePending(false)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationMatrixEncryptedEventsV1, 1, false,
+			s.registerLegacyMatrixPlaceholders,
+		); err != nil {
+			return fmt.Errorf("register Matrix placeholders: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	if err := s.ensureDirectoryProjectionInfrastructure(ctx); err != nil {
 		return err
 	}
@@ -1525,12 +1931,14 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// archive that predates it gets every person marked dirty and refreshed
 	// once. Later opens find the ledger entry and skip the backfill; triggers
 	// keep the projection current from then on.
-	if err := s.runOnceMigration(
-		ctx, migrationDirectoryProjectionV1, 1, false,
-		func(ctx context.Context) error {
-			return s.backfillDirectoryProjectionContext(ctx)
-		},
-	); err != nil {
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(
+			ctx, migrationDirectoryProjectionV1, 1, false,
+			func(ctx context.Context) error {
+				return s.backfillDirectoryProjectionContext(ctx)
+			},
+		)
+	}); err != nil {
 		return err
 	}
 	// Legacy databases may hold duplicate (message_id, content_hash)
@@ -1546,24 +1954,29 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// hatch disables it for this transaction (finding S1). They share one tx
 	// so the index is built against the just-deduped table. No-op timeout
 	// reset on SQLite.
-	if err := s.runOnceMigration(
-		ctx, migrationAttachmentsContentHashUnique, 1, false,
-		func(ctx context.Context) error {
-			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				if err := s.dedupeAttachmentsBeforeUniqueIndex(ctx, tx); err != nil {
-					return fmt.Errorf("dedupe attachments: %w", err)
-				}
-				if _, err := tx.ExecContext(ctx, `
-					CREATE UNIQUE INDEX IF NOT EXISTS idx_attachments_msg_content_hash
-					    ON attachments(message_id, content_hash)
-					    WHERE content_hash IS NOT NULL AND content_hash != ''
-				`); err != nil {
-					return fmt.Errorf("create idx_attachments_msg_content_hash: %w", err)
-				}
-				return nil
-			})
-		},
-	); err != nil {
+	if deferred != nil {
+		s.setSchemaWriteReady(false)
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(
+			ctx, migrationAttachmentsContentHashUnique, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					if err := s.dedupeAttachmentsBeforeUniqueIndex(ctx, tx); err != nil {
+						return fmt.Errorf("dedupe attachments: %w", err)
+					}
+					if _, err := tx.ExecContext(ctx, `
+						CREATE UNIQUE INDEX IF NOT EXISTS idx_attachments_msg_content_hash
+						    ON attachments(message_id, content_hash)
+						    WHERE content_hash IS NOT NULL AND content_hash != ''
+					`); err != nil {
+						return fmt.Errorf("create idx_attachments_msg_content_hash: %w", err)
+					}
+					return nil
+				})
+			},
+		)
+	}); err != nil {
 		return err
 	}
 
@@ -1573,14 +1986,16 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	if err := s.ensureIdentityMatchCandidateSourceSupportColumns(ctx); err != nil {
 		return fmt.Errorf("prepare identity match source support provenance: %w", err)
 	}
-	if err := s.runOnceMigration(
-		ctx, migrationIdentityMatchSourceSupport, 1, false,
-		func(ctx context.Context) error {
-			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				return s.backfillLegacyIdentityMatchSourceSupport(ctx, tx)
-			})
-		},
-	); err != nil {
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(
+			ctx, migrationIdentityMatchSourceSupport, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					return s.backfillLegacyIdentityMatchSourceSupport(ctx, tx)
+				})
+			},
+		)
+	}); err != nil {
 		return err
 	}
 
@@ -1592,8 +2007,13 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// matching unique constraint on upgraded DBs. Run a one-shot
 	// migration that dedupes phone rows, drops the index, and
 	// recreates it as UNIQUE.
-	if err := s.ensureParticipantsPhoneUniqueIndex(ctx); err != nil {
-		return fmt.Errorf("ensure idx_participants_phone unique: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.ensureParticipantsPhoneUniqueIndex(ctx); err != nil {
+			return fmt.Errorf("ensure idx_participants_phone unique: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Seed the open communication-service catalog. The catalog is
@@ -1632,25 +2052,55 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 			lastModifiedColumnAdded = true
 		}
 	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationPersonFactOutcomes, 1, false, s.backfillPersonFactOutcomes); err != nil {
+			return fmt.Errorf("backfill person fact outcomes: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := s.runOnceMigration(
+		ctx, migrationParticipantObservationIdentity, 1, false,
+		s.ensureParticipantObservationIdentityIndex,
+	); err != nil {
+		return fmt.Errorf("upgrade participant observation identity index: %w", err)
+	}
 	// account: and received: filter on the account columns, and each sync
 	// looks up pending rows; created here because the columns arrive through
 	// the legacy migrations above. PostgreSQL builds them concurrently in
 	// buildLargeIndexesConcurrently.
 	if !s.IsPostgreSQL() {
-		for _, index := range []struct{ name, definition string }{
-			{"idx_messages_account", messagesAccountIndexDefinition},
-			{"idx_messages_account_pending", messagesAccountPendingIndexDefinition},
-		} {
-			if _, err := s.db.ExecContext(ctx,
-				`CREATE INDEX IF NOT EXISTS `+index.name+` `+index.definition); err != nil {
-				return fmt.Errorf("create message index %s: %w", index.name, err)
+		if err := runOrDefer(func(ctx context.Context) error {
+			for _, index := range []struct{ name, definition string }{
+				{"idx_meeting_details_link_key", "ON meeting_details(link_key) WHERE link_key IS NOT NULL"},
+				{"idx_messages_account", messagesAccountIndexDefinition},
+				{"idx_messages_account_pending", messagesAccountPendingIndexDefinition},
+				{"idx_messages_email_linkage_pending", messagesEmailLinkagePendingIndexDefinition},
+			} {
+				if _, err := s.db.ExecContext(ctx,
+					`CREATE INDEX IF NOT EXISTS `+index.name+` `+index.definition); err != nil {
+					return fmt.Errorf("create message index %s: %w", index.name, err)
+				}
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
+	}
+	if err := s.runOnceMigration(ctx, "attribute_value_json", 1, false, s.migrateAttributeValueJSON); err != nil {
+		return err
 	}
 	if err := s.runOnceMigration(ctx, migrationCardDAVMultipleAccounts, 1, false, s.ensureCardDAVMultiAccountSchema); err != nil {
 		return fmt.Errorf("migrate CardDAV connections: %w", err)
 	}
 	if err := s.ensureCacheSourceAttribution(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureCacheSourceSizeAttribution(ctx); err != nil {
+		return err
+	}
+	if err := s.ensureCacheMessageRFC822Journal(ctx); err != nil {
 		return err
 	}
 	// Older runs predate typed checkpoints. Restore types only when the source
@@ -1703,6 +2153,27 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("migrate CardDAV display-name ownership: %w", err)
 	}
+	// A local create writes its publication before its resource. Existing SQLite
+	// timestamps have one-second resolution, so equal values are ambiguous: a
+	// remote card matched by the person's UID can also be published in the same
+	// second. Backfill only strict ordering evidence; newly created local
+	// resources set locally_published after publication succeeds. Desired and
+	// pending state do not affect origin.
+	if err := s.runOnceMigration(ctx, migrationCardDAVLocalPublicationOrigin, 1, false, func(ctx context.Context) error {
+		return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET locally_published = TRUE
+				WHERE EXISTS (
+					SELECT 1 FROM carddav_publications publication
+					WHERE publication.person_id = carddav_resources.person_id
+					  AND publication.address_book_id = carddav_resources.address_book_id
+					  AND publication.href = carddav_resources.href
+					  AND publication.created_at < carddav_resources.created_at
+				)`)
+			return err
+		})
+	}); err != nil {
+		return fmt.Errorf("migrate CardDAV local publication origin: %w", err)
+	}
 
 	// Organization domains written before IDNA normalization may still contain
 	// Unicode. Canonicalize them before fact resolution compares incoming ASCII
@@ -1728,21 +2199,27 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	`); err != nil {
 		return fmt.Errorf("index pending identity match applications: %w", err)
 	}
-	if err := s.ensureParticipantIdentifierServiceScopeIndex(ctx); err != nil {
-		return fmt.Errorf("create participant identifier service-scope index: %w", err)
-	}
-
-	// This one-shot backfill must run after LegacyColumnMigrations so upgraded
-	// databases have the nullable service/scope columns before they are read.
-	if err := s.ensureParticipantIdentifierServiceScope(ctx); err != nil {
-		return fmt.Errorf("classify participant identifier service scope: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.ensureParticipantIdentifierServiceScopeIndex(ctx); err != nil {
+			return fmt.Errorf("create participant identifier service-scope index: %w", err)
+		}
+		// This one-shot backfill must run after LegacyColumnMigrations so upgraded
+		// databases have the nullable service/scope columns before they are read.
+		if err := s.ensureParticipantIdentifierServiceScope(ctx); err != nil {
+			return fmt.Errorf("classify participant identifier service scope: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Stable source-part identity supersedes content hash for attachment rows
 	// that have it. The legacy hash index remains only for rows whose source
 	// cannot provide an occurrence key. This runs after the column migrations
 	// because upgraded archives do not have source_part_key before this point.
-	if err := s.ensureAttachmentOccurrenceUniqueIndexes(ctx); err != nil {
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.ensureAttachmentOccurrenceUniqueIndexes(ctx)
+	}); err != nil {
 		return err
 	}
 
@@ -1754,8 +2231,13 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// pre-existing sweep definitions transactionally, while this ordering keeps
 	// fresh and normally upgraded archives on the simple repair-before-install
 	// path. PostgreSQL does not rebuild the table but shares the ordering.
-	if err := s.ensureRecipientEnvelopeUniqueIndex(ctx); err != nil {
-		return fmt.Errorf("ensure idx_message_recipients_envelope unique: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.ensureRecipientEnvelopeUniqueIndex(ctx); err != nil {
+			return fmt.Errorf("ensure idx_message_recipients_envelope unique: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Create the message watermark, contextual embedding journal, and attachment
@@ -1853,17 +2335,60 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	); err != nil {
 		return fmt.Errorf("ensure person sweep change triggers: %w", err)
 	}
-	if err := s.runOnceMigration(
-		ctx, migrationActivityProjectionTriggers, 1, false,
-		func(ctx context.Context) error {
-			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				return s.dialect.EnsureActivityProjectionTriggers(
-					boundQuerier{ctx: ctx, q: tx},
-				)
-			})
-		},
-	); err != nil {
-		return fmt.Errorf("ensure activity projection triggers: %w", err)
+	// Replace callers before dropping the document helper they used. Each
+	// committed migration boundary must leave message writes usable.
+	if err := s.runOnceMigration(ctx, "drop_document_index_v1", 1, false, s.dropDocumentIndex); err != nil {
+		return err
+	}
+	activityTriggersApplied, err := s.IsMigrationAppliedContext(
+		ctx, migrationActivityProjectionTriggers, 1)
+	if err != nil {
+		return fmt.Errorf("check activity projection trigger migration: %w", err)
+	}
+	if !activityTriggersApplied && deferred != nil {
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			return s.dialect.EnsureActivityProjectionTriggers(
+				boundQuerier{ctx: ctx, q: tx},
+			)
+		}); err != nil {
+			return fmt.Errorf("ensure activity projection triggers: %w", err)
+		}
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationActivityProjectionTriggers, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					if deferred == nil {
+						if err := s.dialect.EnsureActivityProjectionTriggers(
+							boundQuerier{ctx: ctx, q: tx},
+						); err != nil {
+							return err
+						}
+					}
+					_, err := tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+						SELECT ae.message_id, 1, CURRENT_TIMESTAMP
+						FROM activity_events ae JOIN messages m ON m.id = ae.message_id
+						LEFT JOIN sources src ON src.id = m.source_id
+						WHERE `+s.activityUnsentSQL()))
+					return err
+				})
+			},
+		); err != nil {
+			return fmt.Errorf("ensure activity projection triggers: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationMessagesHiddenTextBackfill, 1, false, s.backfillMessagesHiddenText); err != nil {
+			return fmt.Errorf("backfill messages hidden text flags: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Gmail exposes archived chat transcripts as MIME messages carrying its
@@ -1871,14 +2396,16 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// made the archive present these transcripts as separate email items. Run
 	// after the message and activity triggers exist so reclassified rows
 	// invalidate analytical and relationship projections like a normal update.
-	if err := s.runOnceMigration(
-		ctx, migrationGmailChatClassification, 1, false,
-		func(ctx context.Context) error {
-			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				return s.classifyLegacyGmailChats(ctx, tx)
-			})
-		},
-	); err != nil {
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(
+			ctx, migrationGmailChatClassification, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					return s.classifyLegacyGmailChats(ctx, tx)
+				})
+			},
+		)
+	}); err != nil {
 		return err
 	}
 
@@ -1891,37 +2418,39 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// identity mutations can then update only rows whose derived attribution
 	// actually changes instead of rewriting an entire source to initialize NULL
 	// provenance.
-	if err := s.runOnceMigration(
-		ctx, migrationMessageAttributionProvenance, 1, false,
-		func(ctx context.Context) error {
-			return s.runMaintenance(
-				ctx,
-				func(ctx context.Context, tx *loggedTx) error {
-					if err := backfillLegacyMessageAttributionProvenance(ctx, tx); err != nil {
-						return err
-					}
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(
+			ctx, migrationMessageAttributionProvenance, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(
+					ctx,
+					func(ctx context.Context, tx *loggedTx) error {
+						if err := backfillLegacyMessageAttributionProvenance(ctx, tx); err != nil {
+							return err
+						}
 
-					// Published message shards used to trust the effective
-					// is_from_me value. The provenance migration changes cache
-					// inputs even when no identity is added or removed, so advance
-					// the account-identity revision in the same transaction as the
-					// repaired rows. Empty archives have no stale shards to
-					// invalidate.
-					var hasMessages bool
-					if err := tx.QueryRowContext(
-						ctx,
-						`SELECT EXISTS (SELECT 1 FROM messages)`,
-					).Scan(&hasMessages); err != nil {
-						return fmt.Errorf("check attribution migration cache impact: %w", err)
-					}
-					if !hasMessages {
-						return nil
-					}
-					return s.bumpAccountIdentityRevisionContext(ctx, tx)
-				},
-			)
-		},
-	); err != nil {
+						// Published message shards used to trust the effective
+						// is_from_me value. The provenance migration changes cache
+						// inputs even when no identity is added or removed, so advance
+						// the account-identity revision in the same transaction as the
+						// repaired rows. Empty archives have no stale shards to
+						// invalidate.
+						var hasMessages bool
+						if err := tx.QueryRowContext(
+							ctx,
+							`SELECT EXISTS (SELECT 1 FROM messages)`,
+						).Scan(&hasMessages); err != nil {
+							return fmt.Errorf("check attribution migration cache impact: %w", err)
+						}
+						if !hasMessages {
+							return nil
+						}
+						return s.bumpAccountIdentityRevisionContext(ctx, tx)
+					},
+				)
+			},
+		)
+	}); err != nil {
 		return err
 	}
 
@@ -1932,8 +2461,49 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// folds identity matches into is_from_me. On a pre-provenance archive
 	// the backfill would then read those identity-derived values as
 	// source-native, permanently mislabeling ownership provenance.
-	if err := s.ensureAccountIdentityAddressKeys(ctx); err != nil {
-		return fmt.Errorf("ensure account identity address keys: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.ensureAccountIdentityAddressKeys(ctx); err != nil {
+			return fmt.Errorf("ensure account identity address keys: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Mark schema writes ready only after required ON CONFLICT unique indexes,
+	// legacy attribution provenance, and account identity address keys are all
+	// installed so failed retries cannot expose writes to missing constraints
+	// or mislabeled message ownership.
+	if err := runOrDefer(func(context.Context) error {
+		s.setSchemaWriteReady(true)
+		return nil
+	}); err != nil {
+		return err
+	}
+	// Schedule non-unique schema-file indexes after write-readiness prerequisites
+	// above, with one maintenance transaction per statement so PostgreSQL
+	// releases each table's SHARE lock immediately.
+	if len(deferredSchemaIndexes) > 0 {
+		files := deferredSchemaIndexes
+		if err := runOrDefer(func(ctx context.Context) error {
+			for _, file := range files {
+				for _, stmt := range file.stmts {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+					if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+						if _, err := tx.ExecContext(ctx, stmt); err != nil {
+							return fmt.Errorf("execute deferred index from %s: %w", file.filename, err)
+						}
+						return nil
+					}); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 
 	// Identity discovery scans one source in message-ID order. On SQLite the
@@ -1947,11 +2517,16 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// statement_timeout escape hatch (CONCURRENTLY cannot run inside a
 	// transaction at all, so runMaintenance does not apply here). Carries ctx
 	// like every other statement in this method: a cancelled build leaves at
-	// worst an INVALID leftover, which the next start drops and rebuilds.
-	if s.beforeLargeIndexBuildHook != nil {
-		s.beforeLargeIndexBuildHook()
+	// worst an INVALID leftover, rebuilt on upgrade, msgvault migrate, or setup.
+	if err := runOrDefer(func(ctx context.Context) error {
+		if s.beforeLargeIndexBuildHook != nil {
+			s.beforeLargeIndexBuildHook()
+		}
+		s.buildLargeIndexesConcurrently(ctx)
+		return ctx.Err()
+	}); err != nil {
+		return err
 	}
-	s.buildLargeIndexesConcurrently(ctx)
 
 	// Partial expression indexes for live-message listing and date filtering.
 	// The first is a covering index for the ListMessages page
@@ -1977,60 +2552,125 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// one-time index build over a large table is not cut off by the pool-wide
 	// 30s statement_timeout (finding S1). IF NOT EXISTS is idempotent per start.
 	if !s.IsPostgreSQL() {
-		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-			if _, err := tx.ExecContext(ctx, `
+		indexes := func(ctx context.Context) error {
+			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_source_sent_at ON messages(coalesce(source_id, source_id), sent_at)`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_calendar_events_ical_uid ON calendar_events(ical_uid)`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id, id)`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+				CREATE INDEX IF NOT EXISTS idx_messages_source_conversation_snowflake
+				    ON messages(source_id, conversation_id, LENGTH(source_message_id), source_message_id)
+			`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+				CREATE INDEX IF NOT EXISTS idx_messages_conversation_content_changed
+				    ON messages(conversation_id, content_changed_at)
+			`); err != nil {
+					return err
+				}
+				// Beeper context guards on membership and title triggers seek live messages by conversation.
+				if _, err := tx.ExecContext(ctx, `
+				CREATE INDEX IF NOT EXISTS idx_messages_beeper_conversation
+				    ON messages(conversation_id, message_type) WHERE deleted_at IS NULL
+			`); err != nil {
+					return err
+				}
+				// Conversation windows retain source-deleted messages and seek by timestamp and ID.
+				if _, err := tx.ExecContext(ctx, `
+				CREATE INDEX IF NOT EXISTS idx_messages_conversation_timeline
+				    ON messages(conversation_id, COALESCE(sent_at, received_at, internal_date), id)
+				    WHERE deleted_at IS NULL
+			`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+				CREATE INDEX IF NOT EXISTS idx_messages_conversation_sent_at_julianday
+				    ON messages(conversation_id, NULLIF(julianday(sent_at), `+sqliteutil.ZeroTimeJulianDay+`), id, source_id)
+				    WHERE deleted_at IS NULL
+			`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_live_sent_at
 				    ON messages(COALESCE(sent_at, received_at, internal_date) DESC, id DESC)
 				    WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL
 			`); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `
+					return err
+				}
+				// Attachment searches include both live and source-deleted messages.
+				if _, err := tx.ExecContext(ctx, `
+				CREATE INDEX IF NOT EXISTS idx_messages_live_attachment_sent_at
+				    ON messages(has_attachments, COALESCE(sent_at, received_at, internal_date) DESC, id DESC)
+				    WHERE has_attachments = 1 AND deleted_at IS NULL
+			`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_sent_at_julianday
 				    ON messages(julianday(sent_at))
 			`); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_live_timestamp_julianday
 				    ON messages(julianday(COALESCE(sent_at, received_at, internal_date)))
 				    WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL
 			`)
-			return err
-		}); err != nil {
-			return fmt.Errorf("create live message timestamp indexes: %w", err)
-		}
+				return err
+			}); err != nil {
+				return fmt.Errorf("create live message timestamp indexes: %w", err)
+			}
 
-		// Partial indexes over the deletion timestamps. The analytics cache
-		// staleness check (cacheNeedsBuild) counts messages source-deleted or
-		// dedup-hidden since the last build on every daemon start, before the
-		// API server binds. Neither predicate is served by an existing index
-		// (idx_messages_deleted leads with source_id), so each COUNT was a
-		// full scan of the messages table — measured at ~4.5s on a cold page
-		// cache over a 2.5M-row archive, which was the entire cold-start
-		// latency of `msgvault search`. The partial form keeps the indexes
-		// proportional to the deleted rows only, so live-message insert and
-		// update paths pay no maintenance for them.
-		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-			if _, err := tx.ExecContext(ctx, `
+			// Partial indexes over the deletion timestamps. The analytics cache
+			// staleness check (cacheNeedsBuild) counts messages source-deleted or
+			// dedup-hidden since the last build on every daemon start, before the
+			// API server binds. Neither predicate is served by an existing index
+			// (idx_messages_deleted leads with source_id), so each COUNT was a
+			// full scan of the messages table — measured at ~4.5s on a cold page
+			// cache over a 2.5M-row archive, which was the entire cold-start
+			// latency of `msgvault search`. The partial form keeps the indexes
+			// proportional to the deleted rows only, so live-message insert and
+			// update paths pay no maintenance for them.
+			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				if _, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_deleted_from_source_at
 				    ON messages(deleted_from_source_at)
 				    WHERE deleted_from_source_at IS NOT NULL
 			`); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `
 				CREATE INDEX IF NOT EXISTS idx_messages_deleted_at
 				    ON messages(deleted_at)
 				    WHERE deleted_at IS NOT NULL
 			`)
-			return err
-		}); err != nil {
-			return fmt.Errorf("create deletion timestamp indexes: %w", err)
-		}
+				return err
+			}); err != nil {
+				return fmt.Errorf("create deletion timestamp indexes: %w", err)
+			}
 
-		if err := s.ensureFromAddressIndex(ctx); err != nil {
-			return fmt.Errorf("create identity From-envelope index: %w", err)
+			return nil
+		}
+		if err := runOrDefer(indexes); err != nil {
+			return err
+		}
+		if err := runOrDefer(func(ctx context.Context) error {
+			if err := s.ensureFromAddressIndex(ctx); err != nil {
+				return fmt.Errorf("create identity From-envelope index: %w", err)
+			}
+			if err := s.ensureMessageRecipientsNormalizedEmailIndex(ctx); err != nil {
+				return fmt.Errorf("create normalized recipient-envelope index: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
 		}
 	}
 
@@ -2045,32 +2685,37 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// the other one-time index builds above. SQLite keeps both in schema.sql —
 	// it has no statement_timeout. IF NOT EXISTS is idempotent per start.
 	if s.IsPostgreSQL() {
-		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-			if _, err := tx.ExecContext(ctx, `
-				CREATE INDEX IF NOT EXISTS idx_attachments_thumbnail_hash
-				    ON attachments(thumbnail_hash)
-			`); err != nil {
+		if err := runOrDefer(func(ctx context.Context) error {
+			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				if _, err := tx.ExecContext(ctx, `
+					CREATE INDEX IF NOT EXISTS idx_attachments_thumbnail_hash
+					    ON attachments(thumbnail_hash)
+				`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+					CREATE INDEX IF NOT EXISTS idx_attachments_thumbnail_path
+					    ON attachments(thumbnail_path)
+				`); err != nil {
+					return err
+				}
+				if _, err := tx.ExecContext(ctx, `
+					CREATE INDEX IF NOT EXISTS idx_attachments_content_hash_lower
+					    ON attachments(LOWER(content_hash))
+				`); err != nil {
+					return err
+				}
+				_, err := tx.ExecContext(ctx, `
+					CREATE INDEX IF NOT EXISTS idx_attachments_thumbnail_hash_lower
+					    ON attachments(LOWER(thumbnail_hash))
+				`)
 				return err
+			}); err != nil {
+				return fmt.Errorf("create attachment lookup indexes: %w", err)
 			}
-			if _, err := tx.ExecContext(ctx, `
-				CREATE INDEX IF NOT EXISTS idx_attachments_thumbnail_path
-				    ON attachments(thumbnail_path)
-			`); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `
-				CREATE INDEX IF NOT EXISTS idx_attachments_content_hash_lower
-				    ON attachments(LOWER(content_hash))
-			`); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, `
-				CREATE INDEX IF NOT EXISTS idx_attachments_thumbnail_hash_lower
-				    ON attachments(LOWER(thumbnail_hash))
-			`)
-			return err
+			return nil
 		}); err != nil {
-			return fmt.Errorf("create attachment lookup indexes: %w", err)
+			return err
 		}
 	}
 
@@ -2103,21 +2748,29 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// outside a transaction to avoid blocking writers, and that path also drops
 	// INVALID leftovers before retrying. SQLite has no concurrent DDL and creates
 	// it here. IF NOT EXISTS keeps every path idempotent.
-	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		if _, err := tx.ExecContext(ctx, `
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx, `
 			CREATE INDEX IF NOT EXISTS idx_messages_rfc822_message_id
 			    ON messages(rfc822_message_id)
-		`); err != nil {
+		`)
 			return err
-		}
-		if s.IsPostgreSQL() {
-			return nil
-		}
-		_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+
-			rfc822CanonicalIndexName+` `+s.dialect.RFC822CanonicalIDIndexDefinition())
-		return err
+		})
 	}); err != nil {
 		return fmt.Errorf("create rfc822 message id index: %w", err)
+	}
+	if !s.IsPostgreSQL() {
+		if err := runOrDefer(func(ctx context.Context) error {
+			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS `+rfc822CanonicalIndexName+` `+s.dialect.RFC822CanonicalIDIndexDefinition())
+				return err
+			}); err != nil {
+				return fmt.Errorf("create canonical rfc822 message id index: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 
 	// Backfill last_modified for rows that predate the column. SQLite cannot
@@ -2134,20 +2787,27 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// finds work after the first run. Run under runMaintenance so the
 	// full-table UPDATE on a large archive is not cut off by the pool-wide
 	// statement_timeout (no-op reset on SQLite).
-	if err := s.runOnceMigration(
-		ctx, migrationMessagesLastModifiedBackfill, 1, lastModifiedColumnAdded,
-		func(ctx context.Context) error {
-			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				_, err := tx.ExecContext(ctx,
-					`UPDATE messages SET last_modified = `+s.dialect.Now()+
-						` WHERE last_modified IS NULL`)
-				return err
-			}); err != nil {
-				return fmt.Errorf("backfill last_modified: %w", err)
-			}
-			return nil
-		},
-	); err != nil {
+	forceLastModifiedBackfill := lastModifiedColumnAdded
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationMessagesLastModifiedBackfill, 1, forceLastModifiedBackfill,
+			func(ctx context.Context) error {
+				if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					_, err := tx.ExecContext(ctx,
+						`UPDATE messages SET last_modified = `+s.dialect.Now()+
+							` WHERE last_modified IS NULL`)
+					return err
+				}); err != nil {
+					return fmt.Errorf("backfill last_modified: %w", err)
+				}
+				return nil
+			},
+		); err != nil {
+			return err
+		}
+		forceLastModifiedBackfill = false
+		return nil
+	}); err != nil {
 		return err
 	}
 
@@ -2155,21 +2815,46 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// could therefore create new NULLs after the original backfill completed.
 	// The shared message upsert now stamps inserts and updates explicitly;
 	// repair existing NULLs once, without changing valid concurrency tokens.
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runOnceMigration(
+			ctx, migrationMessagesLastModifiedNullRepair, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+					_, err := tx.ExecContext(ctx,
+						`UPDATE messages SET last_modified = `+s.dialect.Now()+
+							` WHERE last_modified IS NULL`)
+					if err != nil {
+						return fmt.Errorf("repair NULL last_modified: %w", err)
+					}
+					return nil
+				})
+			},
+		)
+	}); err != nil {
+		return err
+	}
+
+	// Pre-revision workers cleared embed_gen when source or contextual inputs
+	// changed. Their vectors and the new embedding_revision column both start
+	// at zero, so baseline unstamped messages once before a later rebuild can
+	// publish a new-generation vector and accidentally make an old-generation
+	// vector look current again.
 	if err := s.runOnceMigration(
-		ctx, migrationMessagesLastModifiedNullRepair, 1, false,
+		ctx, migrationMessageEmbeddingRevisionBaseline, 1, false,
 		func(ctx context.Context) error {
-			return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-				_, err := tx.ExecContext(ctx,
-					`UPDATE messages SET last_modified = `+s.dialect.Now()+
-						` WHERE last_modified IS NULL`)
-				if err != nil {
-					return fmt.Errorf("repair NULL last_modified: %w", err)
-				}
-				return nil
-			})
+			return s.backfillMessageEmbeddingRevisionBaseline(ctx)
 		},
 	); err != nil {
-		return err
+		return fmt.Errorf("backfill message embedding revisions: %w", err)
+	}
+
+	// Archives that classified rooms before derived cleanup existed have cold
+	// rooms whose vectors were never pruned, and no cleanup target to say so.
+	if err := s.runOnceMigration(
+		ctx, migrationConversationPolicyCleanupSeed, 1, false,
+		s.seedConversationPolicyCleanup,
+	); err != nil {
+		return fmt.Errorf("seed conversation policy cleanup: %w", err)
 	}
 
 	// Backfill content_changed_at for rows that predate the column, in
@@ -2179,20 +2864,24 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// and its sentinel ship in the same release. The ledger is marked only
 	// after every batch has committed, so an interrupted upgrade re-enters the
 	// loop on the next open rather than declaring itself done.
-	if err := s.runOnceMigration(
-		ctx, migrationMessagesContentChangedAtBackfill, 1, false,
-		func(ctx context.Context) error {
-			if err := s.backfillContentChangedAt(ctx); err != nil {
-				return fmt.Errorf("backfill content_changed_at: %w", err)
-			}
-			return nil
-		},
-	); err != nil {
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationMessagesContentChangedAtBackfill, 1, false,
+			func(ctx context.Context) error {
+				if err := s.backfillContentChangedAt(ctx); err != nil {
+					return fmt.Errorf("backfill content_changed_at: %w", err)
+				}
+				return nil
+			},
+		); err != nil {
+			return err
+		}
+		if s.initSchemaWindowHook != nil {
+			s.initSchemaWindowHook()
+		}
+		return nil
+	}); err != nil {
 		return err
-	}
-
-	if s.initSchemaWindowHook != nil {
-		s.initSchemaWindowHook()
 	}
 
 	// Keyset index for the content-change feed, on both backends. Composite
@@ -2200,13 +2889,29 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// Created here rather than in the schema files because those run before the
 	// ADD COLUMN migration above (cr2-10). Under runMaintenance: the one-time
 	// build over a large archive can exceed the pool-wide statement_timeout.
-	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		_, err := tx.ExecContext(ctx,
-			`CREATE INDEX IF NOT EXISTS idx_messages_content_changed_at
+	if err := runOrDefer(func(ctx context.Context) error {
+		return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx,
+				`CREATE INDEX IF NOT EXISTS idx_messages_content_changed_at
 			     ON messages(content_changed_at, id)`)
-		return err
+			return err
+		})
 	}); err != nil {
 		return fmt.Errorf("create content_changed_at index: %w", err)
+	}
+	// Incremental IMAP capture checks whether this index exists before hinting it.
+	if !s.IsPostgreSQL() {
+		if err := runOrDefer(func(ctx context.Context) error {
+			if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+				_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_messages_source_content_changed ON messages(source_id, content_changed_at)`)
+				return err
+			}); err != nil {
+				return fmt.Errorf("create source content_changed_at index: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 
 	// Create FTS indexes that depend on columns just added by the legacy
@@ -2225,10 +2930,15 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// off. Handed the raw transaction, whose Exec bottoms out in
 	// context.Background(), that wait ignores SIGINT and SIGTERM for as long as
 	// the lock is held.
-	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		return s.dialect.EnsureFTSIndex(boundQuerier{ctx: ctx, q: tx})
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			return s.dialect.EnsureFTSIndex(boundQuerier{ctx: ctx, q: tx})
+		}); err != nil {
+			return fmt.Errorf("ensure FTS index: %w", err)
+		}
+		return nil
 	}); err != nil {
-		return fmt.Errorf("ensure FTS index: %w", err)
+		return err
 	}
 
 	// Drop the obsolete partial index over messages needing embedding. It was
@@ -2240,12 +2950,21 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// stamp). DROP IF EXISTS is idempotent and portable across SQLite/PG; it
 	// cleans up any dev DB that already created the index. Run under
 	// runMaintenance to match the original CREATE's transaction context.
-	if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
-		_, err := tx.ExecContext(ctx,
-			`DROP INDEX IF EXISTS idx_messages_embed_gen`)
-		return err
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			_, err := tx.ExecContext(ctx,
+				`DROP INDEX IF EXISTS idx_messages_embed_gen`)
+			if err != nil {
+				return err
+			}
+			_, err = tx.ExecContext(ctx, `DROP INDEX IF EXISTS idx_sync_runs_completed`)
+			return err
+		}); err != nil {
+			return fmt.Errorf("drop obsolete indexes: %w", err)
+		}
+		return nil
 	}); err != nil {
-		return fmt.Errorf("drop idx_messages_embed_gen: %w", err)
+		return err
 	}
 
 	// Load the optional FTS schema, if the dialect keeps one separate.
@@ -2269,8 +2988,48 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	if err := s.ensureArchiveUIDContext(ctx); err != nil {
 		return err
 	}
-	if err := s.runOnceMigration(ctx, migrationMeetingProjectionV1, meetingProjectionVersion, false, s.backfillMeetingProjectionsContext); err != nil {
-		return fmt.Errorf("initialize meeting projections: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationMeetingProjectionV1, meetingProjectionVersion, false, s.backfillMeetingProjectionsContext); err != nil {
+			return fmt.Errorf("initialize meeting projections: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if deferred != nil {
+		if err := s.runMaintenance(ctx, s.installChatMembersSchema); err != nil {
+			return err
+		}
+		if err := s.runMaintenance(ctx, s.installSourceMessageCounts); err != nil {
+			return err
+		}
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runMaintenance(ctx, s.installChatMembersOwnerIndex); err != nil {
+			return err
+		}
+		if err := s.runOnceMigration(ctx, migrationChatMembers, 1, false, s.rebuildChatMembersContext); err != nil {
+			return fmt.Errorf("initialize chat members projection: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationSourceMessageCounts, 1, false, s.initSourceMessageCountsContext); err != nil {
+			return fmt.Errorf("initialize source message counts: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationCalendarEventProjectionV1, calendarEventProjectionVersion, false, s.backfillCalendarEventProjectionsContext); err != nil {
+			return fmt.Errorf("initialize calendar event projections: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	// Probe availability through the dialect so it works uniformly for
@@ -2278,14 +3037,56 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// like any other and carries ctx: it returns a bool, so a cancellation that
 	// was not reported as an error would be recorded as "search is unavailable"
 	// on a store the daemon is about to hand to callers.
-	available, err := s.dialect.FTSAvailable(ctx, s.db.DB)
+	available, err := s.dialect.FTSAvailable(ctx, ReadDBContext(ctx, s.db.DB))
 	if err != nil {
 		return fmt.Errorf("probe FTS availability: %w", err)
 	}
-	s.fts5Available = available
+	s.setFTS5Available(available)
+	if !s.IsPostgreSQL() {
+		rebuildRequired, err := s.ftsRebuildRequiredContext(ctx)
+		if err != nil {
+			return fmt.Errorf("read FTS rebuild state: %w", err)
+		}
+		if !available {
+			if !rebuildRequired {
+				hasFTSTable, err := s.sqliteFTSTableExistsContext(ctx)
+				if err != nil {
+					return fmt.Errorf("check messages_fts presence: %w", err)
+				}
+				if hasFTSTable {
+					if err := s.setFTSRebuildRequiredContext(ctx, true); err != nil {
+						return fmt.Errorf("record FTS rebuild marker: %w", err)
+					}
+				}
+			}
+		} else if rebuildRequired {
+			s.setFTSSearchReady(false)
+			if err := runOrDefer(func(ctx context.Context) error {
+				if !rebuildRequired {
+					return nil
+				}
+				s.setFTSSearchReady(false)
+				if _, err := s.RebuildFTSContext(ctx, nil); err != nil {
+					return fmt.Errorf("rebuild full-text search index: %w", err)
+				}
+				if err := s.setFTSRebuildRequiredContext(ctx, false); err != nil {
+					return fmt.Errorf("clear FTS rebuild marker: %w", err)
+				}
+				rebuildRequired = false
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+	}
 
-	if err := s.ensureMetadataFTS(ctx, available); err != nil {
-		return fmt.Errorf("initialize metadata substring index: %w", err)
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.ensureMetadataFTS(ctx, available); err != nil {
+			return fmt.Errorf("initialize metadata substring index: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
 	}
 
 	if err := s.EnsureSeededAttributeDefinitionsContext(ctx); err != nil {
@@ -2296,11 +3097,58 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 	// attributes, so it must run after LegacyColumnMigrations has added the
 	// attribute_definitions columns it selects and after seeding has installed
 	// the vCard mappings that decide which inferred facts are exportable.
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationCardDAVInferenceExportState, 1, false,
+			s.backfillCardDAVInferenceExportState,
+		); err != nil {
+			return fmt.Errorf("backfill CardDAV inference export state: %w", err)
+		}
+		if err := s.runOnceMigration(
+			ctx, migrationCardDAVInferenceExportStateV2, 1, false,
+			s.backfillCardDAVInferenceExportStateV2,
+		); err != nil {
+			return fmt.Errorf("backfill CardDAV inference export state for names and contacts: %w", err)
+		}
+		if err := s.runOnceMigration(ctx, migrationCardDAVInferenceExportStateV3, 1, false, s.backfillCardDAVInferenceExportStateV3); err != nil {
+			return fmt.Errorf("backfill CardDAV inference export state for bound cards: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	// Archived attachment bytes are named by their hash. Run after the legacy
+	// attachment columns and triggers exist so repaired rows reach the change
+	// journal.
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(
+			ctx, migrationAttachmentBytesHash, 1, false,
+			func(ctx context.Context) error {
+				return s.runMaintenance(ctx, s.enforceAttachmentBytesHash)
+			},
+		); err != nil {
+			return fmt.Errorf("enforce attachment bytes hash: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	if err := s.runOnceMigration(ctx, migrationAppleWhatsAppNameProvenance, 1, false, s.backfillAppleParticipantNamesContext); err != nil {
+		return fmt.Errorf("backfill Apple WhatsApp name provenance: %w", err)
+	}
 	if err := s.runOnceMigration(
-		ctx, migrationCardDAVInferenceExportState, 1, false,
-		s.backfillCardDAVInferenceExportState,
+		ctx, migrationNativeEmailObservationProvenance, 1, false,
+		s.backfillNativeEmailObservationProvenanceContext,
 	); err != nil {
-		return fmt.Errorf("backfill CardDAV inference export state: %w", err)
+		return fmt.Errorf("backfill native email observation provenance: %w", err)
+	}
+	if err := s.runOnceMigration(
+		ctx, migrationMessageImportSenderEvidence, 1, false,
+		s.backfillMessageImportSenderEvidenceContext,
+	); err != nil {
+		return fmt.Errorf("backfill message import sender evidence: %w", err)
 	}
 
 	// Reconcile the system relationship type catalog on every open: insert
@@ -2316,16 +3164,29 @@ func (s *Store) InitSchemaContext(ctx context.Context) error {
 		return fmt.Errorf("ensure default collection: %w", err)
 	}
 
-	// Schema initialization can add indexes to an existing archive. Refresh
-	// statistics after all schema work so SQLite can cost those indexes against
-	// the archive's actual data distribution.
-	s.optimizeSQLiteBestEffort(ctx, "schema initialization")
-
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
-		VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, strconv.Itoa(SchemaVersion)); err != nil {
-		return fmt.Errorf("record completed archive schema version: %w", err)
+	if err := s.ensureFilenameDiscoveryInfrastructure(ctx); err != nil {
+		return err
 	}
-	return nil
+
+	// Search requires policy rows for existing chats. Direct callers run this
+	// synchronously before publishing readiness; daemon upgrades defer it into
+	// the background upgrade pass before schema_version is stamped.
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationConversationPolicyBootstrap, 1, false, s.bootstrapConversationPolicy); err != nil {
+			return fmt.Errorf("initialize conversation policy: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	return runOrDefer(func(ctx context.Context) error {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value)
+			VALUES ('schema_version', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, strconv.Itoa(SchemaVersion)); err != nil {
+			return fmt.Errorf("record completed archive schema version: %w", err)
+		}
+		return nil
+	})
 }
 
 // runOnceMigration runs fn when the applied_migrations ledger has no entry for
@@ -2672,13 +3533,13 @@ func (s *Store) ensureAttachmentOccurrenceUniqueIndexes(ctx context.Context) err
 // Callers on hot request paths must not invoke it per request — see the
 // server-level memoization in handleCLISearch.
 func (s *Store) NeedsFTSBackfill() bool {
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return false
 	}
 	return s.dialect.FTSNeedsBackfill(s.db.DB)
 }
 func (s *Store) NeedsFTSBackfillContext(ctx context.Context) (bool, error) {
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return false, nil
 	}
 	return s.dialect.FTSNeedsBackfillContext(ctx, s.db.DB)
@@ -2694,7 +3555,7 @@ func (s *Store) NeedsFTSBackfillQuick() bool {
 // NeedsFTSBackfillQuickContext is the request-aware form of
 // NeedsFTSBackfillQuick.
 func (s *Store) NeedsFTSBackfillQuickContext(ctx context.Context) bool {
-	if !s.fts5Available {
+	if !s.FTS5Available() {
 		return false
 	}
 	return s.dialect.FTSNeedsBackfillQuick(ctx, s.db.DB)
@@ -2702,8 +3563,8 @@ func (s *Store) NeedsFTSBackfillQuickContext(ctx context.Context) bool {
 
 // Stats holds database statistics.
 //
-// MessageCount is the count of active messages: those still present in the
-// source account (deleted_at IS NULL AND deleted_from_source_at IS NULL).
+// MessageCount counts messages not deleted from the archive or source
+// (deleted_at IS NULL AND deleted_from_source_at IS NULL).
 // SourceDeletedCount is the count of archived messages that were deleted from
 // the source account but are retained in the archive (deleted_at IS NULL AND
 // deleted_from_source_at IS NOT NULL). The archive is the system of record,
@@ -2820,38 +3681,42 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 			return out
 		}
 
+		plainScope, plainArgs := s.incomingScopeClause(ctx, "messages.id", "messages.source_id")
+		messageScope, messageArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
+		withScope := func(scopeArgs []any) []any { return append(cloneArgs(), scopeArgs...) }
+
 		queries = []struct {
 			query string
 			args  []any
 			dest  *int64
 		}{
 			{
-				"SELECT COUNT(*) FROM messages WHERE " + LiveMessagesWhere("", true) + " AND " + inClause,
-				cloneArgs(),
+				"SELECT COUNT(*) FROM messages WHERE " + LiveMessagesWhere("", true) + " AND " + inClause + plainScope,
+				withScope(plainArgs),
 				&stats.MessageCount,
 			},
 			{
-				"SELECT COUNT(*) FROM messages WHERE " + SourceDeletedMessagesWhere("") + " AND " + inClause,
-				cloneArgs(),
+				"SELECT COUNT(*) FROM messages WHERE " + SourceDeletedMessagesWhere("") + " AND " + inClause + plainScope,
+				withScope(plainArgs),
 				&stats.SourceDeletedCount,
 			},
 			{
-				"SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE " + LiveMessagesWhere("", true) + " AND " + inClause,
-				cloneArgs(),
+				"SELECT COUNT(DISTINCT conversation_id) FROM messages WHERE " + LiveMessagesWhere("", true) + " AND " + inClause + plainScope,
+				withScope(plainArgs),
 				&stats.ThreadCount,
 			},
 			{
 				"SELECT COUNT(*) FROM attachments a WHERE EXISTS (" +
 					"SELECT 1 FROM messages m WHERE m.id = a.message_id AND " + LiveMessagesWhere("m", true) +
-					" AND m." + inClause + ")",
-				cloneArgs(),
+					" AND m." + inClause + messageScope + ")",
+				withScope(messageArgs),
 				&stats.AttachmentCount,
 			},
 			{
 				"SELECT COUNT(DISTINCT ml.label_id) FROM message_labels ml " +
 					"JOIN messages m ON m.id = ml.message_id WHERE " + LiveMessagesWhere("m", true) +
-					" AND m." + inClause,
-				cloneArgs(),
+					" AND m." + inClause + messageScope,
+				withScope(messageArgs),
 				&stats.LabelCount,
 			},
 		}
@@ -2865,19 +3730,23 @@ func (s *Store) GetStatsForScopeContext(ctx context.Context, sourceIDs []int64) 
 		stats.SourceCount = int64(len(seen))
 	}
 
-	for _, q := range queries {
-		var row *sql.Row
-		if len(q.args) > 0 {
-			row = s.db.QueryRowContext(ctx, q.query, q.args...)
-		} else {
-			row = s.db.QueryRowContext(ctx, q.query)
-		}
-		if err := row.Scan(q.dest); err != nil {
-			if s.dialect.IsNoSuchTableError(err) {
-				continue
+	reads := make([]func(context.Context) error, len(queries))
+	for i, q := range queries {
+		reads[i] = func(ctx context.Context) error {
+			var row *sql.Row
+			if len(q.args) > 0 {
+				row = s.db.QueryRowContext(ctx, q.query, q.args...)
+			} else {
+				row = s.db.QueryRowContext(ctx, q.query)
 			}
-			return nil, fmt.Errorf("get stats %q: %w", q.query, err)
+			if err := row.Scan(q.dest); err != nil && !s.dialect.IsNoSuchTableError(err) {
+				return fmt.Errorf("get stats %q: %w", q.query, err)
+			}
+			return nil
 		}
+	}
+	if err := RunIndependentReads(ctx, s.db.DB, reads...); err != nil {
+		return nil, err
 	}
 
 	// Scoped snapshots omit global size without acquiring a second connection.

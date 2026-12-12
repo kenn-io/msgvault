@@ -2,6 +2,10 @@
 
 package generated
 
+import (
+	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
+)
+
 type LoginSessionBody = SessionLoginRequest
 
 type AddAccountBody = AddAccountRequest
@@ -30,11 +34,19 @@ type BeginGoogleCardDAVAuthorizationBody = CardDAVGoogleAuthorizeRequest
 
 type CompleteGoogleCardDAVAuthorizationBody = CardDAVGoogleCallbackRequest
 
+type StartGoogleCardDAVSignInBody = CardDAVGoogleSignInRequest
+
+type BeginMicrosoftCardDAVAuthorizationBody = CardDAVMicrosoftAuthorizeRequest
+
+type ReconcileCardDAVParticipantBindingsBody = CardDAVParticipantBindingOptions
+
 type ApproveCardDAVPublicationBody = CardDAVPublicationApprovalRequest
 
 type SyncCardDAVBody = CardDAVSyncRequest
 
 type UpdateCLIAccountBody = UpdateRequest
+
+type MergeCLIAccountsBody = MergeRequest
 
 type PlanCLIAddCalendarBody = CLIAddCalendarPlanRequest
 
@@ -102,6 +114,8 @@ type GroupFilesBody = FileGroupsHTTPRequest
 
 type SearchFilesBody = FileSearchHTTPRequest
 
+type SuggestFilesBody = FileSuggestionHTTPRequest
+
 type LinkIdentityParticipantsBody = IdentityLinkRequest
 
 type ReviewAcceptIdentityMatchCandidateBody = DecideIdentityMatchReviewedRequest
@@ -116,9 +130,17 @@ type RunPersonMatchScoringBody = PersonMatchScoringRequest
 
 type UnlinkIdentityParticipantsBody = IdentityLinkRequest
 
+type ImportHexBody = HexRemoteRequest
+
+type ImportHexRecordingBody = runtime.File
+
 type ImportMeetingBody = MeetingImportRequest
 
+type ImportMessageBody = MessageImportRequest
+
 type ImportMuesliBody = MuesliRemoteRequest
+
+type ImportMuesliRecordingBody = runtime.File
 
 type CreateImportJobBody = ImportJobRequest
 
@@ -128,11 +150,25 @@ type CreateKataIssueBody = KataIssueCreateRequest
 
 type LinkKataEvidenceBody = KataEvidenceLinkRequest
 
+type SnoozeLoopBody = SnoozeLoopRequest
+
+type StartMailSignInBody = MailSignInRequest
+
+type McpEventsSubscribeBody = MCPEventsSubscribeRequest
+
+type McpEventsUnsubscribeBody = MCPEventsUnsubscribeRequest
+
 type ListMeetingActionItemsBody = MeetingActionsRequest
 
 type GetMeetingContextBody = MeetingContextRequest
 
+type DecideMeetingLinkBody = MeetingDecisionRequest
+
 type GetMeetingMetricsBody = MeetingMetricsRequest
+
+type ArchiveMessageBody = ArchiveChange
+
+type UpdateMessageTagsBody = MessageTagChange
 
 type CreateOrLinkMessageTaskBody = TaskLinkMutationRequest
 
@@ -160,6 +196,12 @@ type GetParticipantTimelineBody = ExploreHTTPRequest
 
 type CreatePersonBody = CreatePersonRequest
 
+type CreateStandalonePersonBody = PersonCreateInput
+
+type GetDeliveryPolicyBody = DeliveryPolicyQuery
+
+type WriteDeliveryPolicyBody = DeliveryPolicyWrite
+
 type SearchPeopleBody = PersonSearchRequest
 
 type PatchPersonBody = PatchPersonRequest
@@ -179,6 +221,8 @@ type RejectPersonBriefBody = RejectPersonBriefRequest
 type SetPersonFactPinBody = SetPersonFactPinRequest
 
 type SearchPersonFilesBody = PersonFileSearchHTTPRequest
+
+type SuggestPersonFilesBody = PersonFileSuggestionHTTPRequest
 
 type MergePersonsBody = MergePersonRequest
 
@@ -237,5 +281,7 @@ type SelectSettingsPeopleInferenceBody = PeopleInferenceSelectionRequest
 type PutSettingsPersonEnrichmentProviderBody = PersonEnrichmentProviderUpdate
 
 type PutSettingsProviderCredentialBody = ProviderCredentialWriteRequest
+
+type PutSourceSyncSettingsBody = MailSyncUpdate
 
 type CaptureTelemetryEventBody = TelemetryEventRequest

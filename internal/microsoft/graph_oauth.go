@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/msgraph"
 	"golang.org/x/oauth2"
@@ -29,6 +30,9 @@ const (
 	scopeGraphMailRead          = "https://graph.microsoft.com/Mail.Read"
 	scopeGraphMailReadWrite     = "https://graph.microsoft.com/Mail.ReadWrite"
 	scopeGraphContactsReadWrite = "https://graph.microsoft.com/Contacts.ReadWrite"
+	scopeGraphCalendarsRead     = "https://graph.microsoft.com/Calendars.Read"
+	// The mailbox time zone anchors all-day events and series without a zone.
+	scopeGraphMailboxSettingsRead = "https://graph.microsoft.com/MailboxSettings.Read"
 )
 
 // GraphScopes returns the OAuth scopes requested for Microsoft Teams ingestion
@@ -63,6 +67,12 @@ func GraphContactsScopes() []string {
 	return []string{scopeGraphContactsReadWrite, scopeGraphUserRead, scopeOfflineAccess, "openid", scopeEmail, scopeProfile}
 }
 
+// GraphCalendarScopes returns the OAuth scopes requested for read-only
+// calendar archiving via the Graph API.
+func GraphCalendarScopes() []string {
+	return []string{scopeGraphCalendarsRead, scopeGraphMailboxSettingsRead, scopeGraphUserRead, scopeOfflineAccess, "openid", scopeEmail, scopeProfile}
+}
+
 // GraphManager is a sibling of Manager that runs the same interactive browser
 // auth-code flow but requests Microsoft Graph scopes and persists tokens under
 // a "teams_" or "msmail_" filename prefix. It deliberately omits the IMAP scope-validation
@@ -72,12 +82,13 @@ func GraphContactsScopes() []string {
 // internal *Manager delegate; only token storage (filename prefix) and the
 // scope set differ. This keeps Manager's external behavior unchanged.
 type GraphManager struct {
-	clientID    string
-	tenantID    string
-	redirectURI string
-	tokensDir   string
-	logger      *slog.Logger
-	deviceCode  bool
+	clientID            string
+	tenantID            string
+	redirectURI         string
+	tokensDir           string
+	logger              *slog.Logger
+	deviceCode          bool
+	deviceCodePresenter func(string, string, time.Time)
 
 	// scopes, tokenPrefix and reauthCmd differ per capability: Teams or mail.
 	// reauthCmd is a format string that takes the account email.
@@ -119,11 +130,20 @@ func NewGraphContactsManager(clientID, tenantID, redirectURI, tokensDir string, 
 	return m
 }
 
+// NewGraphCalendarManager constructs a GraphManager for calendar archiving.
+// Its tokens are saved under an "mscalendar_" prefix.
+func NewGraphCalendarManager(clientID, tenantID, redirectURI, tokensDir string, logger *slog.Logger) *GraphManager {
+	m := newGraphManager(clientID, tenantID, redirectURI, tokensDir, logger)
+	m.scopes, m.tokenPrefix, m.reauthCmd = GraphCalendarScopes(), "mscalendar_", "msgvault add-calendar %s --microsoft"
+	return m
+}
+
 // NewGraphMailWriteManager is NewGraphMailManager with GraphMailWriteScopes.
 // It shares the "msmail_" token, so Authorize replaces the read-only grant.
 func NewGraphMailWriteManager(clientID, tenantID, redirectURI, tokensDir string, logger *slog.Logger) *GraphManager {
 	m := NewGraphMailManager(clientID, tenantID, redirectURI, tokensDir, logger)
 	m.scopes = GraphMailWriteScopes()
+	m.reauthCmd = "msgvault add-o365 %s --graph --mail-write"
 	return m
 }
 
@@ -150,20 +170,27 @@ func (m *GraphManager) UseDeviceCode() {
 	m.deviceCode = true
 }
 
+// UseDeviceCodePresenter sends the sign-in instructions to the caller.
+func (m *GraphManager) UseDeviceCodePresenter(presenter func(string, string, time.Time)) {
+	m.deviceCode = true
+	m.deviceCodePresenter = presenter
+}
+
 // delegate builds an internal *Manager used only for its reusable browser-flow
 // and ID-token verification logic. Token storage is handled by GraphManager
 // itself (with its own prefix), so the delegate's tokensDir is irrelevant.
 func (m *GraphManager) delegate() *Manager {
 	return &Manager{
-		clientID:        m.clientID,
-		tenantID:        m.tenantID,
-		redirectURI:     m.redirectURI,
-		tokensDir:       m.tokensDir,
-		logger:          m.logger,
-		deviceCode:      m.deviceCode,
-		authorityURL:    m.authorityURL,
-		browserFlowFn:   m.browserFlowFn,
-		verifyIDTokenFn: m.verifyIDTokenFn,
+		clientID:            m.clientID,
+		tenantID:            m.tenantID,
+		redirectURI:         m.redirectURI,
+		tokensDir:           m.tokensDir,
+		logger:              m.logger,
+		deviceCode:          m.deviceCode,
+		deviceCodePresenter: m.deviceCodePresenter,
+		authorityURL:        m.authorityURL,
+		browserFlowFn:       m.browserFlowFn,
+		verifyIDTokenFn:     m.verifyIDTokenFn,
 	}
 }
 

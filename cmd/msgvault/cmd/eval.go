@@ -624,7 +624,7 @@ func (e *evaluator) rankedVector(mode, qstr string, q *search.Query) ([]string, 
 // same malformed filter be dropped silently three times over.
 func (e *evaluator) ranked(mode, qstr string, q *search.Query) ([]string, error) {
 	switch mode {
-	case "fts":
+	case searchModeFTS:
 		return e.rankedFTS(q)
 	case "vector", "hybrid":
 		return e.rankedVector(mode, qstr, q)
@@ -737,6 +737,15 @@ func runEvalWithRerankerFactory(cmd *cobra.Command, _ []string, makeReranker eva
 			"\"<qid>\\t<query text>\" — spaces where tabs are expected is the usual cause",
 			evalTopics, topicsStats)
 	}
+	// Production search admits include:cold only for lexical search. Scoring
+	// it in another mode would report results no user can get.
+	if needVec || len(rerankOptions.Shapes) > 0 {
+		for _, topic := range topics {
+			if search.ParseOR(topic.Query).IncludeCold {
+				return usageErr(cmd, fmt.Errorf("topic %s: include:cold requires --modes fts without reranking", topic.ID))
+			}
+		}
+	}
 	if len(rerankOptions.Shapes) > 0 {
 		judgedTopics := 0
 		for _, topic := range topics {
@@ -778,6 +787,9 @@ func runEvalWithRerankerFactory(cmd *cobra.Command, _ []string, makeReranker eva
 	}
 	if err := runStartupMigrationsContext(ctx, s, state); err != nil {
 		return fmt.Errorf("startup migrations: %w", err)
+	}
+	if err := initializeConversationPolicy(ctx, s, cfg, time.Now()); err != nil {
+		return fmt.Errorf("initialize conversation policy: %w", err)
 	}
 	if err := requireFTS5ForModes(modes, s.FTS5Available()); err != nil {
 		return err
@@ -963,7 +975,7 @@ func parseEvalModes(spec string) (modes []string, needVec bool, err error) {
 			continue
 		}
 		switch m {
-		case "fts":
+		case searchModeFTS:
 		case "vector", "hybrid":
 			needVec = true
 		default:
@@ -1048,9 +1060,13 @@ func (e *evaluator) attachVector(ctx context.Context, mainStore *store.Store) (f
 	// paths do. The fingerprint folds in the scope, so an unresolved config
 	// would compute a different one and every query would fail as "index
 	// stale" on any archive that scopes embedding by account.
-	vecCfg, err := resolvedVectorConfig(mainStore, cfg.Vector)
+	vecCfg, err := resolvedVectorConfig(ctx, mainStore, cfg.Vector)
 	if err != nil {
 		return nil, fmt.Errorf("vector embed scope: %w", err)
+	}
+	vecCfg, err = resolveLocalVectorConfig(ctx, vecCfg)
+	if err != nil {
+		return nil, err
 	}
 	// Validate the resolved config with the same check serve runs before it
 	// opens anything. It names the offending key and value — including an
@@ -1072,10 +1088,7 @@ func (e *evaluator) attachVector(ctx context.Context, mainStore *store.Store) (f
 	if err != nil {
 		return nil, fmt.Errorf("load provider credentials: %w", err)
 	}
-	embeddingAPIKey, err := resolveProviderCredentialFromSnapshot(
-		credentialSnapshot, providercredentials.VectorEmbeddingsID,
-		vecCfg.Embeddings.Endpoint, vecCfg.Embeddings.APIKeyEnv,
-	)
+	embeddingAPIKey, err := resolveTextEmbeddingCredential(credentialSnapshot, vecCfg)
 	if err != nil {
 		return nil, fmt.Errorf("resolve text embedding credential: %w", err)
 	}
@@ -1093,6 +1106,7 @@ func (e *evaluator) attachVector(ctx context.Context, mainStore *store.Store) (f
 		return nil, fmt.Errorf("register sqlite-vec: %w", err)
 	}
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{
+		PolicyStore:     mainStore,
 		Path:            vecDBPath,
 		MainPath:        mainPath,
 		Dimension:       vecCfg.Embeddings.Dimension,

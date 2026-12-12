@@ -8,6 +8,7 @@ import type { SettingGroup } from "./settingGroup";
 export interface SettingsResponse {
   credential_etag: string;
   groups: SettingGroup[];
+  instance_id: string;
   pending_restart: boolean;
   person_enrichment_providers?: PersonEnrichmentProviderSetting[];
   settings: Setting[];

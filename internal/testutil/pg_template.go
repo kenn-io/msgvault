@@ -7,13 +7,18 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
+	"os"
 	"regexp"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
-	_ "github.com/jackc/pgx/v5/stdlib" // Register pgx driver for test setup
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -24,7 +29,7 @@ import (
 // database and every fixture is then a CREATE DATABASE ... TEMPLATE clone —
 // a file-level copy the server makes in tens of milliseconds. Each fixture
 // still gets a private, never-used database produced by the same InitSchema()
-// path, and drops it on cleanup.
+// path. A background worker drops clones after cleanup.
 //
 // Ownership of a template is a session-level advisory lock held on a
 // connection pinned for the life of the binary. The server releases it the
@@ -68,6 +73,10 @@ const (
 	// fixture down the per-schema path. An escape hatch for diagnosing whether
 	// cloning is implicated in a failure.
 	templateDisableEnv = "MSGVAULT_TEST_PG_TEMPLATE"
+
+	// pgInsufficientPrivilege is the SQLSTATE a role without CREATEDB gets
+	// from CREATE DATABASE.
+	pgInsufficientPrivilege = "42501"
 )
 
 // templateNamePattern and cloneNamePattern are the sole gates on what the
@@ -76,6 +85,119 @@ var (
 	templateNamePattern = regexp.MustCompile("^" + templateDBPrefix + "([0-9a-f]{8})_([0-9a-f]{16})$")
 	cloneNamePattern    = regexp.MustCompile("^" + cloneDBPrefix + "([0-9a-f]{8})_([0-9a-f]{16})_([0-9a-f]{16})$")
 )
+
+type cloneDrop struct {
+	dbURL, name string
+}
+
+var (
+	defaultCloneDrops = make(chan cloneDrop, 512)
+	cloneDrops        = defaultCloneDrops
+	cloneDropMu       sync.Mutex
+	cloneDropDrained  = make(chan struct{})
+
+	outsideBubbleMu       sync.Mutex
+	outsideBubbleRequests = make(chan func())
+	outsideBubbleReplies  = make(chan (<-chan any))
+)
+
+const maxPendingCloneDrops = 24
+
+func notifyCloneDropped() {
+	cloneDropMu.Lock()
+	close(cloneDropDrained)
+	cloneDropDrained = make(chan struct{})
+	cloneDropMu.Unlock()
+}
+
+// waitForCloneDropBackpressure paces new database clones when the background
+// drop queue has accumulated finished clones, keeping tmpfs usage bounded on
+// parallel bursts without blocking test cleanup.
+func waitForCloneDropBackpressure(ctx context.Context) {
+	for {
+		cloneDropMu.Lock()
+		if len(defaultCloneDrops) < maxPendingCloneDrops {
+			cloneDropMu.Unlock()
+			return
+		}
+		drained := cloneDropDrained
+		cloneDropMu.Unlock()
+		select {
+		case <-drained:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func init() {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	// Start outside any synctest bubble. pgx ties a connection's timers to the
+	// bubble that dialed it, so the worker dials its own session rather than
+	// reuse the owner or admin pool,
+	// either of which a fixture may have dialed inside a bubble.
+	go func() {
+		sessions := map[string]*sql.DB{}
+		for request := range cloneDrops {
+			session, ok := sessions[request.dbURL]
+			if !ok {
+				config, err := pgx.ParseConfig(request.dbURL)
+				if err != nil {
+					notifyCloneDropped()
+					continue
+				}
+				config.ConnectTimeout = 5 * time.Second
+				session = stdlib.OpenDB(*config)
+				sessions[request.dbURL] = session
+			}
+			dropCloneLogged(session, request.name, logger)
+			notifyCloneDropped()
+		}
+	}()
+
+	// Spawn a launcher goroutine outside any synctest bubble so shared
+	// PostgreSQL fixture setup (pgAdminDB, template builds, admin DDL, and
+	// net's lazy resolverConfig semaphore) never binds process-wide channels
+	// or goroutines to a caller's bubble. Per-fixture *store.Store handles
+	// still open and close in the caller's bubble so pgx connection timers
+	// stay within the bubble that created them.
+	go func() {
+		for fn := range outsideBubbleRequests {
+			done := make(chan any, 1)
+			outsideBubbleReplies <- done
+			go func() {
+				var panicVal any
+				defer func() { done <- panicVal }()
+				defer func() { panicVal = recover() }()
+				fn()
+			}()
+		}
+	}()
+}
+
+// runOutsideBubble runs fn in a goroutine outside any testing/synctest bubble
+// and waits for it to finish. Only the goroutine launch handoff is serialized;
+// fn runs concurrently and callers must not pass a bubble-owned context whose
+// Done channel fn might select on.
+func runOutsideBubble(fn func()) {
+	outsideBubbleMu.Lock()
+	outsideBubbleRequests <- fn
+	done := <-outsideBubbleReplies
+	outsideBubbleMu.Unlock()
+	if panicVal := <-done; panicVal != nil {
+		panic(panicVal)
+	}
+}
+
+// dropCloneLogged drops one clone within a minute and warns when it fails, so
+// a stalled or misconfigured server is visible while tests continue.
+func dropCloneLogged(session *sql.DB, name string, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := dropOwnedDatabaseOn(ctx, session, name); err != nil {
+		logger.Warn("drop PostgreSQL test clone", "database", name, "error", err)
+	}
+}
 
 var (
 	adminDBMu   sync.Mutex
@@ -97,7 +219,13 @@ func pgAdminDB(dbURL string) (*sql.DB, error) {
 		return db, nil
 	}
 
-	db, err := sql.Open("pgx", dbURL)
+	var (
+		db  *sql.DB
+		err error
+	)
+	runOutsideBubble(func() {
+		db, err = sql.Open("pgx", dbURL)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -108,15 +236,20 @@ func pgAdminDB(dbURL string) (*sql.DB, error) {
 	return db, nil
 }
 
+// errTemplateUnavailable marks a server where this role may not create
+// databases. Fixtures then use the per-schema path for the rest of the binary.
+var errTemplateUnavailable = errors.New("PostgreSQL test template unavailable")
+
 // pgTemplate is the per-binary template for one database URL.
 type pgTemplate struct {
 	dbURL string
+	build func(dbURL string) (scope, token string, owner *sql.Conn, err error)
 
-	mu    sync.Mutex
-	scope string    // lock scope of the configured database; set with token
-	token string    // set once the template is built
-	err   error     // set once building failed; the fixture falls back for good
-	owner *sql.Conn // pinned session holding the ownership lock; never closed
+	mu          sync.Mutex
+	scope       string    // lock scope of the configured database; set with token
+	token       string    // set once the template is built
+	unavailable error     // set once the server refused to create a database; fixtures fall back for good
+	owner       *sql.Conn // pinned session holding the ownership lock; never closed
 }
 
 // templateFor returns the template for a database URL, creating the record on
@@ -129,7 +262,7 @@ func templateFor(dbURL string) *pgTemplate {
 		return tmpl
 	}
 
-	tmpl := &pgTemplate{dbURL: dbURL}
+	tmpl := &pgTemplate{dbURL: dbURL, build: buildTemplate}
 	templates[dbURL] = tmpl
 
 	return tmpl
@@ -140,20 +273,43 @@ func (p *pgTemplate) name() string {
 	return templateDBPrefix + p.scope + "_" + p.token
 }
 
-// ensure builds the template on first use and reports whether it is usable. A
-// build failure — typically a role without CREATEDB — is remembered so later
-// fixtures fall straight back to the per-schema path.
+// ensure builds the template on first use and reports whether it is usable.
+// Only a role without the privilege to create databases is remembered, as
+// errTemplateUnavailable, so later fixtures fall straight back to the
+// per-schema path. Any other failure, such as a server that is still starting
+// up, is returned to this fixture alone and the next fixture builds again:
+// remembering it would silently run every later fixture on the per-schema
+// path, which replays the whole schema per test.
 func (p *pgTemplate) ensure() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	if p.token != "" || p.err != nil {
-		return p.err
+	if p.token != "" {
+		return nil
+	}
+	if p.unavailable != nil {
+		return p.unavailable
 	}
 
-	p.scope, p.token, p.owner, p.err = buildTemplate(p.dbURL)
+	var (
+		scope, token string
+		owner        *sql.Conn
+		err          error
+	)
+	runOutsideBubble(func() {
+		scope, token, owner, err = p.build(p.dbURL)
+	})
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == pgInsufficientPrivilege {
+		p.unavailable = fmt.Errorf("%w: %w", errTemplateUnavailable, err)
 
-	return p.err
+		return p.unavailable
+	}
+	if err != nil {
+		return fmt.Errorf("build PostgreSQL test template: %w", err)
+	}
+	p.scope, p.token, p.owner = scope, token, owner
+
+	return nil
 }
 
 // buildTemplate creates and initializes a template database, returning its
@@ -202,7 +358,7 @@ func buildTemplate(dbURL string) (string, string, *sql.Conn, error) {
 		return "", "", nil, fmt.Errorf("create template database: %w", err)
 	}
 	if err := initTemplate(ctx, admin, dbURL, name); err != nil {
-		dropOwnedDatabase(admin, name)
+		dropOwnedDatabase(ctx, admin, name)
 		release()
 
 		return "", "", nil, err
@@ -233,20 +389,20 @@ func initTemplate(ctx context.Context, admin *sql.DB, dbURL, name string) error 
 		return err
 	}
 
-	st, err := store.Open(withDatabase(dbURL, name))
+	st, err := store.OpenContext(ctx, withDatabase(dbURL, name))
 	if err != nil {
 		return fmt.Errorf("open template database: %w", err)
 	}
 	for _, extension := range extensions {
 		statement := "CREATE EXTENSION IF NOT EXISTS " + pgx.Identifier{extension}.Sanitize()
-		//nolint:gosec // extension names come from pg_extension and are quoted by pgx.Identifier.
+		// Extension names come from pg_extension and are quoted by pgx.Identifier.
 		if _, err := st.DB().ExecContext(ctx, statement); err != nil {
 			_ = st.Close()
 
 			return fmt.Errorf("install extension %s in template: %w", extension, err)
 		}
 	}
-	if err := st.InitSchema(); err != nil {
+	if err := st.InitSchemaContext(ctx); err != nil {
 		_ = st.Close()
 
 		return fmt.Errorf("init template schema: %w", err)
@@ -341,8 +497,8 @@ func ownedDatabaseParts(name string) (scope, token string, ok bool) {
 // msgvault_test_ schema cannot be named here whatever a caller passes in.
 // FORCE terminates a straggling session — a pool that has not finished
 // closing — rather than leaking the database over it.
-func dropOwnedDatabase(admin *sql.DB, name string) {
-	_ = dropOwnedDatabaseOn(context.Background(), admin, name)
+func dropOwnedDatabase(ctx context.Context, admin *sql.DB, name string) {
+	_ = dropOwnedDatabaseOn(ctx, admin, name)
 }
 
 // execer is the part of *sql.DB and *sql.Conn a drop needs.

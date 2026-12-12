@@ -163,3 +163,13 @@ export class VisibleLexicalCountCache {
     }
   }
 }
+
+export function staleSearchMessage(detail: string | undefined): string {
+  if (detail?.endsWith('retry in a moment for the recovery step')) return 'Search recovery is still being checked. Retry in a moment.';
+  if (detail?.endsWith('fix [vector.embed.scope] accounts and restart the daemon')) return 'Check the embedding account scope in Settings and restart.';
+  if (detail?.includes('the configured embedding scope now resolves to ')) return 'The embedding account scope changed. Restart, then rebuild the search index if the new scope is intended.';
+  if (detail?.includes('if this is a one-off account-scoped generation')) return 'Check the embedding account scope in Settings and restart, or rebuild the search index.';
+  return detail?.endsWith('to search with them')
+    ? 'Search by meaning needs a restart to use your saved settings.'
+    : 'The search index needs rebuilding.';
+}

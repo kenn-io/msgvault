@@ -54,6 +54,51 @@ func newStdioInvocationPolicy() *invocationPolicy {
 	return newInvocationPolicy(stdioToolCallsPerSecond, stdioToolCallBurst, stdioConcurrentToolCalls)
 }
 
+var (
+	errHTTPRequestCanceled = errors.New("http request canceled")
+	errHTTPRequestDeadline = errors.New("http request deadline exceeded")
+)
+
+// requestCancellationMiddleware joins the SDK method lifetime to its HTTP
+// request without replacing SDK values or explicit MCP cancellation. This is
+// safe for our stateless JSON responses, including older protocol clients that
+// the SDK's PropagateRequestCancellation option does not cover.
+func requestCancellationMiddleware(requestContext context.Context) sdkmcp.Middleware {
+	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+			deadline, hasDeadline := requestContext.Deadline()
+			if hasDeadline {
+				var deadlineCancel context.CancelFunc
+				ctx, deadlineCancel = context.WithDeadlineCause(ctx, deadline, errHTTPRequestDeadline)
+				defer deadlineCancel()
+			}
+			ctx, cancel := context.WithCancelCause(ctx)
+			stop := context.AfterFunc(requestContext, func() {
+				if errors.Is(requestContext.Err(), context.DeadlineExceeded) {
+					if hasDeadline {
+						return
+					}
+					cancel(errHTTPRequestDeadline)
+					return
+				}
+				cancel(errHTTPRequestCanceled)
+			})
+			defer stop()
+			defer cancel(nil)
+			if err := requestContext.Err(); err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					if !hasDeadline {
+						cancel(errHTTPRequestDeadline)
+					}
+				} else {
+					cancel(errHTTPRequestCanceled)
+				}
+			}
+			return next(ctx, method, req)
+		}
+	}
+}
+
 func errorIsolationMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 	return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
 		result, err := next(ctx, method, req)
@@ -204,5 +249,30 @@ func traceMiddleware(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
 		)
 		defer span.End()
 		return next(ctx, method, req)
+	}
+}
+
+// HTTP servers belong to one stateless request. Remove tools before the SDK
+// paginates its list, using the decoded method for every protocol version.
+func familyDiscoveryMiddleware(server *sdkmcp.Server, opts ServeOptions, allowWrites bool) sdkmcp.Middleware {
+	return func(next sdkmcp.MethodHandler) sdkmcp.MethodHandler {
+		return func(ctx context.Context, method string, req sdkmcp.Request) (sdkmcp.Result, error) {
+			if method == "tools/list" && opts.DiscoverFamilies != nil {
+				families := opts.DiscoverFamilies(ctx)
+				var hidden []string
+				for _, d := range operationCatalog(opts, nil) {
+					if !families.allows(d.name) {
+						hidden = append(hidden, d.name)
+					}
+				}
+				for _, d := range operationalCatalog(opts, allowWrites) {
+					if !families.allows(d.definition.name) {
+						hidden = append(hidden, d.definition.name)
+					}
+				}
+				server.RemoveTools(hidden...)
+			}
+			return next(ctx, method, req)
+		}
 	}
 }

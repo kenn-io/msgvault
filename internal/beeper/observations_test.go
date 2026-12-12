@@ -3,11 +3,14 @@ package beeper
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -31,7 +34,7 @@ func participantForBeeperUser(t *testing.T, st *store.Store, userID string) int6
 	require := require.New(t)
 
 	var participantID int64
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT participant_id FROM participant_identifiers
 		 WHERE identifier_type = ?
 		   AND (identifier_value = ? OR identifier_value LIKE ?)`),
@@ -49,13 +52,29 @@ func observationValues(
 	require := require.New(t)
 
 	observations, err := st.ListParticipantObservationsContext(
-		context.Background(), participantID, true)
+		t.Context(), participantID, true)
 	require.NoError(err, "ListParticipantObservationsContext")
 	values := make(map[store.ContactAddressKind]string, len(observations))
 	for _, observation := range observations {
 		values[observation.AddressKind] = observation.NormalizedValue
 	}
 	return values
+}
+
+func observationsOfKinds(
+	observations []store.ParticipantContactObservation, kinds ...store.ContactAddressKind,
+) []store.ParticipantContactObservation {
+	wanted := make(map[store.ContactAddressKind]struct{}, len(kinds))
+	for _, kind := range kinds {
+		wanted[kind] = struct{}{}
+	}
+	var selected []store.ParticipantContactObservation
+	for _, observation := range observations {
+		if _, ok := wanted[observation.AddressKind]; ok {
+			selected = append(selected, observation)
+		}
+	}
+	return selected
 }
 
 // observationChat builds a one-message chat whose participant list carries the
@@ -79,6 +98,7 @@ func observationChat(
 }
 
 func TestImportCapturesEveryObservedAddressForOneParticipant(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -96,13 +116,15 @@ func TestImportCapturesEveryObservedAddressForOneParticipant(t *testing.T) {
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 
-	summary, err := imp.Import(context.Background(), ImportOptions{AccountID: "telegram", NoMedia: true})
+	summary, err := imp.Import(t.Context(), ImportOptions{AccountID: "telegram", NoMedia: true})
 	require.NoError(err, "Import")
 	assert.Positive(summary.ObservationsRecorded, "capture must report what it recorded")
 
 	participantID := participantForBeeperUser(t, st, "@telegram_alice:beeper.local")
-	observations, err := st.ListParticipantObservationsContext(context.Background(), participantID, true)
+	observations, err := st.ListParticipantObservationsContext(t.Context(), participantID, true)
 	require.NoError(err, "ListParticipantObservationsContext")
+	observations = observationsOfKinds(observations,
+		store.ContactAddressPhone, store.ContactAddressEmail, store.ContactAddressUsername)
 	require.Len(observations, 3, "phone, email, and username all attach to one participant")
 
 	values := observationValues(t, st, participantID)
@@ -135,7 +157,7 @@ func observationOriginal(
 	t.Helper()
 	require := require.New(t)
 
-	observations, err := st.ListParticipantObservationsContext(context.Background(), participantID, true)
+	observations, err := st.ListParticipantObservationsContext(t.Context(), participantID, true)
 	require.NoError(err, "ListParticipantObservationsContext")
 	for _, observation := range observations {
 		if observation.AddressKind == kind {
@@ -147,6 +169,7 @@ func observationOriginal(
 }
 
 func TestImportRecordsAUsernameThePhoneServiceRejectsWithoutAService(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -166,12 +189,13 @@ func TestImportRecordsAUsernameThePhoneServiceRejectsWithoutAService(t *testing.
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "whatsapp", NoMedia: true})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "whatsapp", NoMedia: true})
 	require.NoError(err, "Import")
 
 	participantID := participantForBeeperUser(t, st, "@15550100001:beeper.local")
-	observations, err := st.ListParticipantObservationsContext(context.Background(), participantID, true)
+	observations, err := st.ListParticipantObservationsContext(t.Context(), participantID, true)
 	require.NoError(err, "ListParticipantObservationsContext")
+	observations = observationsOfKinds(observations, store.ContactAddressPhone, store.ContactAddressUsername)
 	require.Len(observations, 2)
 
 	byKind := map[store.ContactAddressKind]store.ParticipantContactObservation{}
@@ -191,10 +215,11 @@ func TestImportRecordsAUsernameThePhoneServiceRejectsWithoutAService(t *testing.
 }
 
 func TestProviderIdentityEvidencePreservesExactValueForPhoneService(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	recorder := newObservationRecorder(st)
 	sourceID := newBeeperTestSource(t, st, "whatsapp")
 	firstID, err := st.EnsureParticipantByIdentifier(
@@ -205,12 +230,12 @@ func TestProviderIdentityEvidencePreservesExactValueForPhoneService(t *testing.T
 	require.NoError(err, "ensure second participant")
 	cc := captureContext{SourceID: sourceID, AccountID: "whatsapp", Network: "WhatsApp"}
 
-	_, err = recorder.capture(ctx, firstID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, firstID, &User{
 		ID:  "@whatsapp_case_one:beeper.local",
 		Raw: []byte(`{"id":"@whatsapp_case_one:beeper.local","providerID":"NativeCaseID"}`),
 	}, cc)
 	require.NoError(err, "capture first provider identity")
-	_, err = newObservationRecorder(st).capture(ctx, secondID, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), secondID, &User{
 		ID:  "@whatsapp_case_two:beeper.local",
 		Raw: []byte(`{"id":"@whatsapp_case_two:beeper.local","providerID":"nativecaseid"}`),
 	}, cc)
@@ -238,6 +263,7 @@ func TestProviderIdentityEvidencePreservesExactValueForPhoneService(t *testing.T
 }
 
 func TestObservationDedupKeepsChangedProviderIdentity(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
@@ -254,14 +280,14 @@ func TestObservationDedupKeepsChangedProviderIdentity(t *testing.T) {
 		ID: "@provider-change:beeper.local", Username: "same-user",
 	}
 
-	first, err := recorder.capture(ctx, participantID, user, cc)
+	first, err := captureFullTestObservations(ctx, t, recorder, participantID, user, cc)
 	require.NoError(err)
 	require.Len(first, 1)
 	require.NotNil(first[0].Observation.ProviderUserID)
 	fallbackID := *first[0].Observation.ProviderUserID
 
 	user.Raw = []byte(`{"id":"@provider-change:beeper.local","providerID":"native-user-id"}`)
-	second, err := recorder.capture(ctx, participantID, user, cc)
+	second, err := captureFullTestObservations(ctx, t, recorder, participantID, user, cc)
 	require.NoError(err)
 	require.Len(second, 1,
 		"a changed provider identity must bypass run-local observation deduplication")
@@ -274,6 +300,7 @@ func TestObservationDedupKeepsChangedProviderIdentity(t *testing.T) {
 }
 
 func TestImportUsesRequestedAccountForObservationIdentityScope(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newFakeBeeper(t)
@@ -297,17 +324,19 @@ func TestImportUsesRequestedAccountForObservationIdentityScope(t *testing.T) {
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "account-a", NoMedia: true})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "account-a", NoMedia: true})
 	require.NoError(err, "import account-a")
-	_, err = imp.Import(context.Background(), ImportOptions{AccountID: "account-b", NoMedia: true})
+	_, err = imp.Import(t.Context(), ImportOptions{AccountID: "account-b", NoMedia: true})
 	require.NoError(err, "import account-b")
 
 	left := participantForBeeperUser(t, st, "@telegram_account_a:beeper.local")
 	right := participantForBeeperUser(t, st, "@telegram_account_b:beeper.local")
-	leftObservations, err := st.ListParticipantObservationsContext(context.Background(), left, true)
+	leftObservations, err := st.ListParticipantObservationsContext(t.Context(), left, true)
 	require.NoError(err, "list account-a observations")
-	rightObservations, err := st.ListParticipantObservationsContext(context.Background(), right, true)
+	rightObservations, err := st.ListParticipantObservationsContext(t.Context(), right, true)
 	require.NoError(err, "list account-b observations")
+	leftObservations = observationsOfKinds(leftObservations, store.ContactAddressProviderIdentity)
+	rightObservations = observationsOfKinds(rightObservations, store.ContactAddressProviderIdentity)
 	require.Len(leftObservations, 1)
 	require.Len(rightObservations, 1)
 	require.NotNil(leftObservations[0].ProviderUserID)
@@ -319,6 +348,7 @@ func TestImportUsesRequestedAccountForObservationIdentityScope(t *testing.T) {
 }
 
 func TestImportRegistersUnknownBridgeAndPreservesObservedValues(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -334,17 +364,18 @@ func TestImportRegistersUnknownBridgeAndPreservesObservedValues(t *testing.T) {
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "example-bridge", NoMedia: true})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "example-bridge", NoMedia: true})
 	require.NoError(err, "Import")
 
-	service, err := st.ResolveCommunicationServiceContext(context.Background(), "example-bridge")
+	service, err := st.ResolveCommunicationServiceContext(t.Context(), "example-bridge")
 	require.NoError(err, "the unknown bridge must have been registered")
 	assert.Equal("Example Bridge", service.DisplayLabel)
 	assert.False(service.IsSystem)
 
 	participantID := participantForBeeperUser(t, st, "@example-bridge_alice:beeper.local")
-	observations, err := st.ListParticipantObservationsContext(context.Background(), participantID, true)
+	observations, err := st.ListParticipantObservationsContext(t.Context(), participantID, true)
 	require.NoError(err, "ListParticipantObservationsContext")
+	observations = observationsOfKinds(observations, store.ContactAddressUsername)
 	require.Len(observations, 1)
 	assert.Equal("Alice.Example", observations[0].NormalizedValue,
 		"a 'none' strategy must not alter the observed value")
@@ -354,6 +385,7 @@ func TestImportRegistersUnknownBridgeAndPreservesObservedValues(t *testing.T) {
 }
 
 func TestImportClassifiesTheBeeperIdentifierAnchor(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -365,10 +397,10 @@ func TestImportClassifiesTheBeeperIdentifierAnchor(t *testing.T) {
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "slack", NoMedia: true})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "slack", NoMedia: true})
 	require.NoError(err, "Import")
 
-	slack, err := st.ResolveCommunicationServiceContext(context.Background(), "slack")
+	slack, err := st.ResolveCommunicationServiceContext(t.Context(), "slack")
 	require.NoError(err, "resolve slack")
 
 	var (
@@ -376,11 +408,11 @@ func TestImportClassifiesTheBeeperIdentifierAnchor(t *testing.T) {
 		scopeKind  *string
 		scopeValue *string
 	)
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT service_id, scope_kind, scope_value FROM participant_identifiers
 		 WHERE identifier_type = ? AND identifier_value = ?`),
 		participantIdentifierType,
-		providerFallbackUserID("slack", "@slack_alice:beeper.local"),
+		beeperidentity.Fallback("slack", "@slack_alice:beeper.local"),
 	).Scan(&serviceID, &scopeKind, &scopeValue), "read the anchor classification")
 	assert.Equal(slack.ID, serviceID,
 		"PR 3 leaves identifier_type 'beeper' unclassified; the bridge type is only knowable here")
@@ -391,10 +423,11 @@ func TestImportClassifiesTheBeeperIdentifierAnchor(t *testing.T) {
 }
 
 func TestAnchorClassificationRetriesAfterStoreFailureInTheSameRecorder(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	recorder := newObservationRecorder(st)
 	userID := "@slack_retry:beeper.local"
 	participantID, err := st.EnsureParticipantByIdentifier(
@@ -408,11 +441,11 @@ func TestAnchorClassificationRetriesAfterStoreFailureInTheSameRecorder(t *testin
 	user := &User{ID: userID, Username: "retry-user"}
 
 	releaseFailure := installAnchorClassificationFailure(t, st)
-	_, err = recorder.capture(ctx, participantID, user, cc)
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, user, cc)
 	require.ErrorContains(err, "forced anchor classification failure")
 	releaseFailure()
 
-	_, err = recorder.capture(ctx, participantID, user, cc)
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, user, cc)
 	require.NoError(err, "same-recorder retry")
 
 	service, err := st.ResolveCommunicationServiceContext(ctx, "slack")
@@ -422,7 +455,7 @@ func TestAnchorClassificationRetriesAfterStoreFailureInTheSameRecorder(t *testin
 		scopeKind sql.NullString
 		scope     sql.NullString
 	)
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT service_id, scope_kind, scope_value
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT service_id, scope_kind, scope_value
 		FROM participant_identifiers
 		WHERE identifier_type = ? AND identifier_value = ?`),
 		participantIdentifierType, userID,
@@ -440,36 +473,38 @@ func installAnchorClassificationFailure(t *testing.T, st *store.Store) func() {
 	require := require.New(t)
 
 	if st.IsPostgreSQL() {
-		_, err := st.DB().Exec(`CREATE FUNCTION fail_beeper_anchor_classification()
+		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_beeper_anchor_classification()
 			RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN
 				RAISE EXCEPTION 'forced anchor classification failure';
 			END;
 			$$`)
 		require.NoError(err, "create PostgreSQL failure function")
-		_, err = st.DB().Exec(`CREATE TRIGGER fail_beeper_anchor_classification
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_beeper_anchor_classification
 			BEFORE UPDATE OF service_id ON participant_identifiers
 			FOR EACH ROW EXECUTE FUNCTION fail_beeper_anchor_classification()`)
 		require.NoError(err, "create PostgreSQL failure trigger")
+		// Cleanup runs after t.Context() is canceled.
 		release := func() {
-			_, err := st.DB().Exec(`DROP TRIGGER IF EXISTS fail_beeper_anchor_classification
+			_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS fail_beeper_anchor_classification
 				ON participant_identifiers`)
 			require.NoError(err, "drop PostgreSQL failure trigger")
-			_, err = st.DB().Exec(`DROP FUNCTION IF EXISTS fail_beeper_anchor_classification()`)
+			_, err = st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP FUNCTION IF EXISTS fail_beeper_anchor_classification()`)
 			require.NoError(err, "drop PostgreSQL failure function")
 		}
 		t.Cleanup(release)
 		return release
 	}
 
-	_, err := st.DB().Exec(`CREATE TRIGGER fail_beeper_anchor_classification
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_beeper_anchor_classification
 		BEFORE UPDATE OF service_id ON participant_identifiers
 		FOR EACH ROW BEGIN
 			SELECT RAISE(ABORT, 'forced anchor classification failure');
 		END`)
 	require.NoError(err, "create SQLite failure trigger")
+	// Cleanup runs after t.Context() is canceled.
 	release := func() {
-		_, err := st.DB().Exec(`DROP TRIGGER IF EXISTS fail_beeper_anchor_classification`)
+		_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS fail_beeper_anchor_classification`)
 		require.NoError(err, "drop SQLite failure trigger")
 	}
 	t.Cleanup(release)
@@ -477,6 +512,7 @@ func installAnchorClassificationFailure(t *testing.T, st *store.Store) func() {
 }
 
 func TestImportCaptureIsIdempotentAcrossRuns(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -490,7 +526,7 @@ func TestImportCaptureIsIdempotentAcrossRuns(t *testing.T) {
 	))
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	first, err := imp.Import(ctx, ImportOptions{AccountID: "telegram", NoMedia: true})
 	require.NoError(err, "first Import")
@@ -504,10 +540,11 @@ func TestImportCaptureIsIdempotentAcrossRuns(t *testing.T) {
 	participantID := participantForBeeperUser(t, st, "@telegram_alice:beeper.local")
 	all, err := st.ListParticipantObservationsContext(ctx, participantID, false)
 	require.NoError(err, "ListParticipantObservationsContext")
-	assert.Len(all, 2, "history must not grow on a re-import either")
+	assert.Len(all, 3, "phone, username, and roster-name evidence must not grow on re-import")
 }
 
 func TestImportResetsRunLocalObservationDedupe(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -521,22 +558,24 @@ func TestImportResetsRunLocalObservationDedupe(t *testing.T) {
 	))
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	first, err := imp.Import(ctx, ImportOptions{AccountID: "telegram", NoMedia: true})
 	require.NoError(err, "first Import")
 	require.Equal(int64(3), first.ObservationsRecorded)
 
-	_, err = st.DB().Exec(`DELETE FROM participant_contact_observations`)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM participant_contact_observations`)
 	require.NoError(err, "remove observations between import runs")
 
-	second, err := imp.Import(ctx, ImportOptions{AccountID: "telegram", NoMedia: true})
+	// A full sync clears saved progress and matches the members again.
+	second, err := imp.Import(ctx, ImportOptions{AccountID: "telegram", NoMedia: true, Full: true})
 	require.NoError(err, "second Import")
 	assert.Equal(int64(3), second.ObservationsRecorded,
 		"a reusable Importer must start each import with empty run-local dedupe state")
 }
 
 func TestImportResetsRunLocalAnchorClassification(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newFakeBeeper(t)
@@ -547,7 +586,7 @@ func TestImportResetsRunLocalAnchorClassification(t *testing.T) {
 	f.addChat(observationChat("facebook", "Facebook", userID, self, participant))
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "telegram", NoMedia: true})
 	require.NoError(err, "import Telegram account")
@@ -557,10 +596,10 @@ func TestImportResetsRunLocalAnchorClassification(t *testing.T) {
 	require.NoError(err, "resolve Facebook")
 	readServiceID := func(accountID string) int64 {
 		var serviceID int64
-		require.NoError(st.DB().QueryRow(st.Rebind(
+		require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 			`SELECT service_id FROM participant_identifiers
 			 WHERE identifier_type = ? AND identifier_value = ?`),
-			participantIdentifierType, providerFallbackUserID(accountID, userID),
+			participantIdentifierType, beeperidentity.Fallback(accountID, userID),
 		).Scan(&serviceID), "read anchor service")
 		return serviceID
 	}
@@ -573,6 +612,7 @@ func TestImportResetsRunLocalAnchorClassification(t *testing.T) {
 }
 
 func TestImportUsesParticipantBridgePrefixBeforeOpaqueAccountFallback(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newFakeBeeper(t)
@@ -589,7 +629,7 @@ func TestImportUsesParticipantBridgePrefixBeforeOpaqueAccountFallback(t *testing
 	))
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "acct-opaque-7", NoMedia: true})
 	require.NoError(err, "import unknown bridge")
@@ -603,6 +643,7 @@ func TestImportUsesParticipantBridgePrefixBeforeOpaqueAccountFallback(t *testing
 		participantID := participantForBeeperUser(t, st, userID)
 		observations, err := st.ListParticipantObservationsContext(ctx, participantID, true)
 		require.NoError(err, "list observations for %s", userID)
+		observations = observationsOfKinds(observations, store.ContactAddressUsername)
 		require.Len(observations, 1)
 		require.NotNil(observations[0].ServiceSlug)
 		assert.Equal("mysterybridge", *observations[0].ServiceSlug)
@@ -610,6 +651,7 @@ func TestImportUsesParticipantBridgePrefixBeforeOpaqueAccountFallback(t *testing
 }
 
 func TestImportUsesEachParticipantsOwnBridgePrefix(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newFakeBeeper(t)
@@ -626,7 +668,7 @@ func TestImportUsesEachParticipantsOwnBridgePrefix(t *testing.T) {
 	))
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "acct-opaque-9", NoMedia: true})
 	require.NoError(err, "import mixed-prefix chat")
@@ -637,6 +679,7 @@ func TestImportUsesEachParticipantsOwnBridgePrefix(t *testing.T) {
 		participantID := participantForBeeperUser(t, st, userID)
 		observations, err := st.ListParticipantObservationsContext(ctx, participantID, true)
 		require.NoError(err, "list observations for %s", userID)
+		observations = observationsOfKinds(observations, store.ContactAddressUsername)
 		require.Len(observations, 1)
 		require.NotNil(observations[0].ServiceSlug)
 		assert.Equal(wantSlug, *observations[0].ServiceSlug)
@@ -644,6 +687,7 @@ func TestImportUsesEachParticipantsOwnBridgePrefix(t *testing.T) {
 }
 
 func TestImportDoesNotGuessChatPrefixWhenParticipantsDisagree(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newFakeBeeper(t)
@@ -664,7 +708,7 @@ func TestImportDoesNotGuessChatPrefixWhenParticipantsDisagree(t *testing.T) {
 	))
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "acct-opaque-10", NoMedia: true})
 	require.NoError(err, "import mixed-prefix chat")
@@ -676,6 +720,7 @@ func TestImportDoesNotGuessChatPrefixWhenParticipantsDisagree(t *testing.T) {
 		participantID := participantForBeeperUser(t, st, userID)
 		observations, err := st.ListParticipantObservationsContext(ctx, participantID, true)
 		require.NoError(err, "list observations for %s", userID)
+		observations = observationsOfKinds(observations, store.ContactAddressUsername)
 		require.Len(observations, 1)
 		require.NotNil(observations[0].ServiceSlug)
 		assert.Equal(wantSlug, *observations[0].ServiceSlug,
@@ -684,6 +729,7 @@ func TestImportDoesNotGuessChatPrefixWhenParticipantsDisagree(t *testing.T) {
 }
 
 func TestImportDoesNotUsePrefixConsensusFromIncompleteParticipants(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	f := newFakeBeeper(t)
@@ -701,7 +747,7 @@ func TestImportDoesNotUsePrefixConsensusFromIncompleteParticipants(t *testing.T)
 	f.setChatGetFailure("!partial-prefix:beeper.local", true)
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	_, err := imp.Import(ctx, ImportOptions{AccountID: "acct-partial-prefix", NoMedia: true})
 	require.ErrorContains(err, "partial Beeper sync")
@@ -712,6 +758,7 @@ func TestImportDoesNotUsePrefixConsensusFromIncompleteParticipants(t *testing.T)
 		participantID := participantForBeeperUser(t, st, userID)
 		observations, listErr := st.ListParticipantObservationsContext(ctx, participantID, true)
 		require.NoError(listErr, "list observations for %s", userID)
+		observations = observationsOfKinds(observations, store.ContactAddressUsername)
 		require.Len(observations, 1)
 		require.NotNil(observations[0].ServiceSlug)
 		assert.Equal(wantSlug, *observations[0].ServiceSlug,
@@ -720,6 +767,7 @@ func TestImportDoesNotUsePrefixConsensusFromIncompleteParticipants(t *testing.T)
 }
 
 func TestObservationDedupeKeyIncludesParticipantAndSource(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name            string
 		differentSource bool
@@ -732,7 +780,7 @@ func TestObservationDedupeKeyIncludesParticipantAndSource(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
-			ctx := context.Background()
+			ctx := t.Context()
 			recorder := newObservationRecorder(st)
 			firstParticipant, err := st.EnsureParticipantByIdentifier(
 				participantIdentifierType, "@telegram_first:beeper.local", "First Person")
@@ -750,12 +798,12 @@ func TestObservationDedupeKeyIncludesParticipantAndSource(t *testing.T) {
 			}
 			user := &User{ID: "@telegram_shared:beeper.local", Username: "@shared"}
 
-			first, err := recorder.capture(ctx, firstParticipant, user, captureContext{
+			first, err := captureFullTestObservations(ctx, t, recorder, firstParticipant, user, captureContext{
 				SourceID: firstSource, AccountID: "telegram-one", Network: "Telegram",
 			})
 			require.NoError(err, "first capture")
 			require.Len(first, 1)
-			second, err := recorder.capture(ctx, secondParticipant, user, captureContext{
+			second, err := captureFullTestObservations(ctx, t, recorder, secondParticipant, user, captureContext{
 				SourceID: secondSource, AccountID: "telegram-two", Network: "Telegram",
 			})
 			require.NoError(err, "second capture")
@@ -766,6 +814,7 @@ func TestObservationDedupeKeyIncludesParticipantAndSource(t *testing.T) {
 }
 
 func TestImportCapturesTheSelfParticipant(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 
@@ -780,7 +829,7 @@ func TestImportCapturesTheSelfParticipant(t *testing.T) {
 	imp, st, closeServer := newTestImporter(t, f)
 	defer closeServer()
 
-	_, err := imp.Import(context.Background(), ImportOptions{AccountID: "telegram", NoMedia: true})
+	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "telegram", NoMedia: true})
 	require.NoError(err, "Import")
 
 	selfID := participantForBeeperUser(t, st, "@telegram_me:beeper.local")
@@ -790,10 +839,11 @@ func TestImportCapturesTheSelfParticipant(t *testing.T) {
 }
 
 func TestSkippedInvalidObservationIsDeduplicatedWithinRecorderRun(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	st := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	recorder := newObservationRecorder(st)
 	participantID, err := st.EnsureParticipantByIdentifier(
 		participantIdentifierType, "@invalid_phone:beeper.local", "Test User")
@@ -805,13 +855,13 @@ func TestSkippedInvalidObservationIsDeduplicatedWithinRecorderRun(t *testing.T) 
 	}
 	user := &User{ID: "@invalid_phone:beeper.local", PhoneNumber: "not-a-phone"}
 
-	first, err := recorder.capture(ctx, participantID, user, cc)
+	first, err := captureFullTestObservations(ctx, t, recorder, participantID, user, cc)
 	requirements.NoError(err, "first capture")
 	assertions.Empty(first, "an invalid phone is skipped instead of persisted")
 	assertions.Len(recorder.seen, 1,
 		"the skipped address has no durable row or result, so the run-local key is the observable dedupe state")
 
-	second, err := recorder.capture(ctx, participantID, user, cc)
+	second, err := captureFullTestObservations(ctx, t, recorder, participantID, user, cc)
 	requirements.NoError(err, "second capture")
 	assertions.Empty(second, "the skipped address remains silent on a repeated capture")
 	assertions.Len(recorder.seen, 1, "the second capture must reuse the first skip decision")
@@ -822,10 +872,11 @@ func TestSkippedInvalidObservationIsDeduplicatedWithinRecorderRun(t *testing.T) 
 }
 
 func TestRenamedUsernameSupersedesTheOldValueOnTheSameAnchor(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	recorder := newObservationRecorder(st)
 	sourceID := newBeeperTestSource(t, st, "telegram")
 
@@ -834,7 +885,7 @@ func TestRenamedUsernameSupersedesTheOldValueOnTheSameAnchor(t *testing.T) {
 	require.NoError(err, "EnsureParticipantByIdentifier")
 	cc := captureContext{SourceID: sourceID, AccountID: "telegram", Network: "Telegram"}
 
-	_, err = recorder.capture(ctx, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
 		ID: "@telegram_alice:beeper.local", FullName: "Alice Example", Username: "@alice_old",
 	}, cc)
 	require.NoError(err, "first capture")
@@ -842,7 +893,7 @@ func TestRenamedUsernameSupersedesTheOldValueOnTheSameAnchor(t *testing.T) {
 	// A later run sees the renamed account. A fresh recorder mirrors a fresh
 	// process, so the run-local dedupe cache cannot mask the behaviour.
 	renamed := newObservationRecorder(st)
-	_, err = renamed.capture(ctx, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, renamed, participantID, &User{
 		ID: "@telegram_alice:beeper.local", FullName: "Alice Example", Username: "@alice_new",
 	}, cc)
 	require.NoError(err, "capture after rename")
@@ -858,10 +909,11 @@ func TestRenamedUsernameSupersedesTheOldValueOnTheSameAnchor(t *testing.T) {
 }
 
 func TestRenamedUsernameDoesNotSupersedeAnotherSource(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	participantID, err := st.EnsureParticipantByIdentifier(
 		participantIdentifierType, "@alice:beeper.local", "Alice Example")
 	require.NoError(err, "ensure participant")
@@ -875,15 +927,15 @@ func TestRenamedUsernameDoesNotSupersedeAnotherSource(t *testing.T) {
 	}
 	sharedProvider := []byte(`{"providerID":"tg-shared"}`)
 
-	_, err = newObservationRecorder(st).capture(ctx, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &User{
 		ID: "@telegram_one:beeper.local", Username: "@alice_old", Raw: sharedProvider,
 	}, firstAccount)
 	require.NoError(err, "capture first account")
-	_, err = newObservationRecorder(st).capture(ctx, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &User{
 		ID: "@telegram_two:beeper.local", Username: "@alice_other", Raw: sharedProvider,
 	}, secondAccount)
 	require.NoError(err, "capture second account")
-	_, err = newObservationRecorder(st).capture(ctx, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), participantID, &User{
 		ID: "@telegram_one:beeper.local", Username: "@alice_new", Raw: sharedProvider,
 	}, firstAccount)
 	require.NoError(err, "rename first account")
@@ -900,6 +952,7 @@ func TestRenamedUsernameDoesNotSupersedeAnotherSource(t *testing.T) {
 }
 
 func TestRenamedUsernameSupersessionRetriesAfterPartialWrite(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		freshRecorder bool
@@ -911,7 +964,7 @@ func TestRenamedUsernameSupersessionRetriesAfterPartialWrite(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			st := testutil.NewTestStore(t)
-			ctx := context.Background()
+			ctx := t.Context()
 			recorder := newObservationRecorder(st)
 			sourceID := newBeeperTestSource(t, st, "telegram")
 			participantID, err := st.EnsureParticipantByIdentifier(
@@ -921,7 +974,7 @@ func TestRenamedUsernameSupersessionRetriesAfterPartialWrite(t *testing.T) {
 				SourceID: sourceID, AccountID: "telegram", Network: "Telegram",
 			}
 
-			_, err = recorder.capture(ctx, participantID, &User{
+			_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
 				ID: "@telegram_alice:beeper.local", Username: "@alice_old",
 			}, cc)
 			require.NoError(err, "capture old username")
@@ -930,7 +983,7 @@ func TestRenamedUsernameSupersessionRetriesAfterPartialWrite(t *testing.T) {
 			renamed := &User{
 				ID: "@telegram_alice:beeper.local", Username: "@alice_new",
 			}
-			_, err = recorder.capture(ctx, participantID, renamed, cc)
+			_, err = captureFullTestObservations(ctx, t, recorder, participantID, renamed, cc)
 			require.ErrorContains(err, "forced rename supersede failure")
 
 			current, err := st.ListParticipantObservationsContext(ctx, participantID, true)
@@ -944,7 +997,7 @@ func TestRenamedUsernameSupersessionRetriesAfterPartialWrite(t *testing.T) {
 			if tc.freshRecorder {
 				recorder = newObservationRecorder(st)
 			}
-			retried, err := recorder.capture(ctx, participantID, renamed, cc)
+			retried, err := captureFullTestObservations(ctx, t, recorder, participantID, renamed, cc)
 			require.NoError(err, "retry renamed username")
 			require.Len(retried, 1, "the idempotent observation must still run rename repair")
 			assert.False(retried[0].Created)
@@ -957,6 +1010,59 @@ func TestRenamedUsernameSupersessionRetriesAfterPartialWrite(t *testing.T) {
 	}
 }
 
+func TestColdRoomUsernameDoesNotSupersedeFullRoomObservation(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	st := testutil.NewTestStore(t)
+	_, policyErr := st.ConfigureConversationPolicy(t.Context(), conversationpolicy.RecommendedSettings(), time.Now())
+	require.NoError(t, policyErr)
+	ctx := t.Context()
+	sourceID := newBeeperTestSource(t, st, "telegram")
+	participantID, err := st.EnsureParticipantByIdentifier(
+		participantIdentifierType, "@telegram_alice:beeper.local", "Alice Example",
+	)
+	requirements.NoError(err)
+	fullRoom := fullBeeperObservationRoom(t, st, sourceID)
+	coldRoom, err := st.EnsureConversation(t.Context(), sourceID, "cold-room", "Cold Room")
+	requirements.NoError(err)
+	recorder := newObservationRecorder(st)
+	userID := "@telegram_alice:beeper.local"
+	fullContext := captureContext{
+		ConversationID: fullRoom, SourceID: sourceID,
+		AccountID: "telegram", Network: "Telegram",
+	}
+	_, err = recorder.capture(ctx, participantID, &User{
+		ID: userID, Username: "@alice_old",
+	}, fullContext)
+	requirements.NoError(err)
+
+	coldContext := fullContext
+	coldContext.ConversationID = coldRoom
+	results, err := recorder.capture(ctx, participantID, &User{
+		ID: userID, Username: "@alice_new",
+	}, coldContext)
+	requirements.NoError(err)
+	requirements.Len(results, 1)
+	assertions.True(results[0].Created, "the Cold username remains a separate observation")
+
+	current, err := st.ListParticipantObservationsContext(ctx, participantID, true)
+	requirements.NoError(err)
+	requirements.Len(current, 2,
+		"a Cold rename must not close the previous username supported by a Full room")
+	assertions.ElementsMatch([]string{"alice_old", "alice_new"}, []string{
+		current[0].NormalizedValue, current[1].NormalizedValue,
+	})
+	for i := range current {
+		eligible, err := st.ObservationFullEligibleContext(ctx, current[i].Envelope.ID)
+		requirements.NoError(err)
+		if current[i].NormalizedValue == "alice_old" {
+			assertions.True(eligible, "the Full username remains eligible")
+		} else {
+			assertions.False(eligible, "the new Cold username remains stored but ineligible")
+		}
+	}
+}
+
 // installRenameSupersedeFailure makes the real database reject observation
 // close writes until the returned release function removes the trigger.
 func installRenameSupersedeFailure(t *testing.T, st *store.Store) func() {
@@ -964,39 +1070,41 @@ func installRenameSupersedeFailure(t *testing.T, st *store.Store) func() {
 	require := require.New(t)
 
 	if st.IsPostgreSQL() {
-		_, err := st.DB().Exec(`CREATE FUNCTION fail_beeper_username_supersede()
+		_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_beeper_username_supersede()
 			RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN
 				RAISE EXCEPTION 'forced rename supersede failure';
 			END;
 			$$`)
 		require.NoError(err, "create PostgreSQL failure function")
-		_, err = st.DB().Exec(`CREATE TRIGGER fail_beeper_username_supersede
+		_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_beeper_username_supersede
 			BEFORE UPDATE OF active_until ON participant_contact_observations
 			FOR EACH ROW WHEN (NEW.active_until IS NOT NULL)
 			EXECUTE FUNCTION fail_beeper_username_supersede()`)
 		require.NoError(err, "create PostgreSQL failure trigger")
 
+		// Cleanup runs after t.Context() is canceled.
 		release := func() {
-			_, err := st.DB().Exec(`DROP TRIGGER IF EXISTS fail_beeper_username_supersede
+			_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS fail_beeper_username_supersede
 				ON participant_contact_observations`)
 			require.NoError(err, "drop PostgreSQL failure trigger")
-			_, err = st.DB().Exec(`DROP FUNCTION IF EXISTS fail_beeper_username_supersede()`)
+			_, err = st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP FUNCTION IF EXISTS fail_beeper_username_supersede()`)
 			require.NoError(err, "drop PostgreSQL failure function")
 		}
 		t.Cleanup(release)
 		return release
 	}
 
-	_, err := st.DB().Exec(`CREATE TRIGGER fail_beeper_username_supersede
+	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_beeper_username_supersede
 		BEFORE UPDATE OF active_until ON participant_contact_observations
 		FOR EACH ROW WHEN NEW.active_until IS NOT NULL
 		BEGIN
 			SELECT RAISE(ABORT, 'forced rename supersede failure');
 		END`)
 	require.NoError(err, "create SQLite failure trigger")
+	// Cleanup runs after t.Context() is canceled.
 	release := func() {
-		_, err := st.DB().Exec(`DROP TRIGGER IF EXISTS fail_beeper_username_supersede`)
+		_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), `DROP TRIGGER IF EXISTS fail_beeper_username_supersede`)
 		require.NoError(err, "drop SQLite failure trigger")
 	}
 	t.Cleanup(release)
@@ -1004,10 +1112,11 @@ func installRenameSupersedeFailure(t *testing.T, st *store.Store) func() {
 }
 
 func TestMultipleUsernamesAndPhonesCoexistOnOneParticipant(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	recorder := newObservationRecorder(st)
 
 	participantID, err := st.EnsureParticipantByIdentifier(
@@ -1016,21 +1125,21 @@ func TestMultipleUsernamesAndPhonesCoexistOnOneParticipant(t *testing.T) {
 
 	// The same person seen on two bridged networks, and with a second phone
 	// number on one of them.
-	_, err = recorder.capture(ctx, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
 		ID: "@alice:beeper.local", Username: "@alice_tg", PhoneNumber: "+12025550123",
 	}, captureContext{
 		SourceID:  newBeeperTestSource(t, st, "telegram"),
 		AccountID: "telegram", Network: "Telegram",
 	})
 	require.NoError(err, "telegram capture")
-	_, err = recorder.capture(ctx, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
 		ID: "@alice:beeper.local", Username: "@alice_x",
 	}, captureContext{
 		SourceID:  newBeeperTestSource(t, st, "x"),
 		AccountID: "x", Network: "X",
 	})
 	require.NoError(err, "x capture")
-	_, err = recorder.capture(ctx, participantID, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, participantID, &User{
 		ID: "@alice:beeper.local", Username: "@alice_tg", PhoneNumber: "+12025550199",
 	}, captureContext{
 		SourceID:  newBeeperTestSource(t, st, "telegram"),
@@ -1060,10 +1169,11 @@ func TestMultipleUsernamesAndPhonesCoexistOnOneParticipant(t *testing.T) {
 }
 
 func TestRecycledUsernameDoesNotMergePeopleOrEraseHistory(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	sourceID := newBeeperTestSource(t, st, "telegram")
 	cc := captureContext{SourceID: sourceID, AccountID: "telegram", Network: "Telegram"}
 
@@ -1076,17 +1186,17 @@ func TestRecycledUsernameDoesNotMergePeopleOrEraseHistory(t *testing.T) {
 
 	// Alice held the handle, then renamed away from it.
 	first := newObservationRecorder(st)
-	_, err = first.capture(ctx, alice, &User{
+	_, err = captureFullTestObservations(ctx, t, first, alice, &User{
 		ID: "@telegram_alice:beeper.local", Username: "@shared",
 	}, cc)
 	require.NoError(err, "alice claims the handle")
-	_, err = newObservationRecorder(st).capture(ctx, alice, &User{
+	_, err = captureFullTestObservations(ctx, t, newObservationRecorder(st), alice, &User{
 		ID: "@telegram_alice:beeper.local", Username: "@alice_now",
 	}, cc)
 	require.NoError(err, "alice renames away")
 
 	// Someone else picks the handle up.
-	results, err := newObservationRecorder(st).capture(ctx, bob, &User{
+	results, err := captureFullTestObservations(ctx, t, newObservationRecorder(st), bob, &User{
 		ID: "@telegram_bob:beeper.local", Username: "@shared",
 	}, cc)
 	require.NoError(err, "bob reuses the handle")
@@ -1106,10 +1216,11 @@ func TestRecycledUsernameDoesNotMergePeopleOrEraseHistory(t *testing.T) {
 }
 
 func TestSameUsernameUnderDifferentStableIDsStaysAConflict(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	cc := captureContext{
 		SourceID: newBeeperTestSource(t, st, "telegram"), AccountID: "telegram", Network: "Telegram",
 	}
@@ -1122,12 +1233,12 @@ func TestSameUsernameUnderDifferentStableIDsStaysAConflict(t *testing.T) {
 	require.NoError(err, "ensure bob")
 
 	recorder := newObservationRecorder(st)
-	_, err = recorder.capture(ctx, alice, &User{
+	_, err = captureFullTestObservations(ctx, t, recorder, alice, &User{
 		ID: "@telegram_alice:beeper.local", Username: "@shared",
 	}, cc)
 	require.NoError(err, "alice records the handle")
 
-	results, err := recorder.capture(ctx, bob, &User{
+	results, err := captureFullTestObservations(ctx, t, recorder, bob, &User{
 		ID: "@telegram_bob:beeper.local", Username: "@shared",
 	}, cc)
 	require.NoError(err, "bob records the same live handle")
@@ -1143,4 +1254,111 @@ func TestSameUsernameUnderDifferentStableIDsStaysAConflict(t *testing.T) {
 	aliceCurrent, err := st.ListParticipantObservationsContext(ctx, alice, true)
 	require.NoError(err, "alice current")
 	assert.Len(aliceCurrent, 1, "neither observation is repointed or superseded by the collision")
+}
+
+func TestWhatsAppMergeCountsResolvedAddresses(t *testing.T) {
+	st, participant, owner, merge, err := whatsappMergeFixture(t)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		read func() (store.PersonMergeLabels, error)
+	}{
+		{"detail", func() (store.PersonMergeLabels, error) {
+			detail, err := st.GetPersonMergeContext(t.Context(), merge)
+			if err != nil {
+				return store.PersonMergeLabels{}, err
+			}
+			return detail.Labels, nil
+		}},
+		{"list", func() (store.PersonMergeLabels, error) {
+			page, err := st.ListPersonMergesContext(t.Context(), owner)
+			if err != nil {
+				return store.PersonMergeLabels{}, err
+			}
+			if len(page) != 1 {
+				return store.PersonMergeLabels{}, fmt.Errorf("got %d merges, want 1", len(page))
+			}
+			return page[0].Labels, nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			labels, err := tc.read()
+			require.NoError(t, err)
+			assert.Equal(t, 2, labels.AbsorbedAddressCount)
+			var keys []string
+			for _, address := range labels.Addresses {
+				if address.ParticipantID == participant {
+					keys = append(keys, address.IdentityKey)
+				}
+			}
+			assert.ElementsMatch(t, []string{`["phone","","","+12025550123"]`, `["whatsapp","","","+12025550123"]`}, keys)
+		})
+	}
+	t.Run("durable identifier", func(t *testing.T) {
+		user := &User{ID: "@garden-reader:beeper.local", FullName: "Reader", PhoneNumber: "+12025550123"}
+		again, err := newParticipantResolver(st, "garden").resolveUser(t.Context(), user)
+		require.NoError(t, err)
+		assert.Equal(t, participant, again)
+	})
+}
+
+func whatsappMergeFixture(t *testing.T) (*store.Store, int64, int64, int64, error) {
+	t.Helper()
+	st, ctx := testutil.NewTestStore(t), t.Context()
+	account := "garden"
+	user := &User{ID: "@garden-reader:beeper.local", FullName: "Reader", PhoneNumber: "+12025550123"}
+	participant, err := newParticipantResolver(st, account).resolveUser(ctx, user)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	_, err = newObservationRecorder(st).capture(ctx, participant, user, captureContext{SourceID: newBeeperTestSource(t, st, account), AccountID: account, Network: "WhatsApp"})
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	guest, _, err := st.CreatePersonFromParticipantContext(ctx, participant)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	_, err = st.AddPersonContactPointContext(ctx, guest.ID, store.PersonContactPointInput{AddressKind: store.ContactAddressPhone, ServiceSlug: new("whatsapp"), OriginalValue: "+12025550123", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser}})
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	guest, err = st.GetPersonContext(ctx, guest.ID)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	ownerID, err := st.EnsureParticipantContext(ctx, "owner@example.org", "Owner", "example.org")
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	ownerPerson, _, err := st.CreatePersonFromParticipantContext(ctx, ownerID)
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	merged, err := st.MergePersonsContext(ctx, store.PersonMergeRequest{SurvivorID: ownerPerson.ID, AbsorbedID: guest.ID, ExpectedSurvivorRevision: ownerPerson.Revision, ExpectedAbsorbedRevision: guest.Revision, IdempotencyKey: "whatsapp-merge", Actor: "test"})
+	if err != nil {
+		return nil, 0, 0, 0, err
+	}
+	return st, participant, ownerPerson.ID, merged.Merge.ID, nil
+}
+
+// Older identity tests exercise full-room behavior; provide exact provenance
+// explicitly rather than treating their account-wide observations as eligible.
+func captureFullTestObservations(ctx context.Context, t *testing.T, recorder *observationRecorder, pid int64, user *User, cc captureContext) ([]*store.RecordContactObservationResult, error) {
+	t.Helper()
+	if cc.ConversationID == 0 && cc.SourceID != 0 {
+		room, err := recorder.store.EnsureConversation(t.Context(), cc.SourceID, "identity-test-room", "Identity fixture")
+		require.NoError(t, err)
+		require.NoError(t, recorder.store.SetConversationPolicyOverride(ctx, cc.SourceID, "identity-test-room", conversationpolicy.Full))
+		cc.ConversationID = room
+	}
+	return recorder.capture(ctx, pid, user, cc)
+}
+
+func fullBeeperObservationRoom(t *testing.T, st *store.Store, sourceID int64) int64 {
+	t.Helper()
+	room, err := st.EnsureConversation(t.Context(), sourceID, "identity-test-room", "Identity fixture")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), sourceID, "identity-test-room", conversationpolicy.Full))
+	return room
 }

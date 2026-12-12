@@ -284,6 +284,30 @@ func (c *Client) ImportMeeting(
 	return nil, fmt.Errorf("import meeting: %w", err)
 }
 
+// ImportMessage accepts both documented success statuses. The generated
+// convenience method treats only 201 as success even though an idempotent
+// update returns 200.
+func (c *Client) ImportMessage(
+	ctx context.Context,
+	options *generated.ImportMessageRequestOptions,
+	reqEditors ...runtime.RequestEditorFn,
+) (*generated.ImportMessageResponseJSON, error) {
+	resp, err := c.ImportMessageWithResponse(ctx, options, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	if resp.JSON201 != nil {
+		return resp.JSON201, nil
+	}
+	if resp.JSON200 != nil {
+		return resp.JSON200, nil
+	}
+	err = runtime.NewClientAPIError(
+		fmt.Errorf("unexpected status code: %d", resp.StatusCode),
+		runtime.WithStatusCode(resp.StatusCode))
+	return nil, fmt.Errorf("import message: %w", err)
+}
+
 // ImportMuesli accepts both documented success statuses. The generated
 // convenience method treats only 201 as success; registration and idempotent
 // updates return 200.
@@ -309,6 +333,33 @@ func (c *Client) ImportMuesli(
 		fmt.Errorf("unexpected status code: %d", resp.StatusCode),
 		runtime.WithStatusCode(resp.StatusCode))
 	return nil, fmt.Errorf("import muesli: %w", err)
+}
+
+// ImportHex accepts both documented success statuses. The generated
+// convenience method treats only 201 as success; registration and idempotent
+// updates return 200.
+func (c *Client) ImportHex(
+	ctx context.Context,
+	options *generated.ImportHexRequestOptions,
+	reqEditors ...runtime.RequestEditorFn,
+) (*generated.ImportHexResponseJSON, error) {
+	resp, err := c.ImportHexWithResponse(ctx, options, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	if len(resp.Body) == 0 {
+		return nil, errors.New("import hex: empty response")
+	}
+	if resp.JSON201 != nil {
+		return resp.JSON201, nil
+	}
+	if resp.JSON200 != nil {
+		return resp.JSON200, nil
+	}
+	err = runtime.NewClientAPIError(
+		fmt.Errorf("unexpected status code: %d", resp.StatusCode),
+		runtime.WithStatusCode(resp.StatusCode))
+	return nil, fmt.Errorf("import hex: %w", err)
 }
 
 // StageDeletion accepts both documented success statuses. The generated
@@ -357,6 +408,29 @@ func (c *Client) CreatePerson(
 		fmt.Errorf("unexpected status code: %d", resp.StatusCode),
 		runtime.WithStatusCode(resp.StatusCode))
 	return nil, fmt.Errorf("create person: %w", err)
+}
+
+// CreateStandalonePerson accepts both documented creation successes: 201 for
+// a new person and 200 for an unchanged match with if_exists=return.
+func (c *Client) CreateStandalonePerson(
+	ctx context.Context,
+	options *generated.CreateStandalonePersonRequestOptions,
+	reqEditors ...runtime.RequestEditorFn,
+) (*generated.CreateStandalonePersonResponseJSON, error) {
+	resp, err := c.CreateStandalonePersonWithResponse(ctx, options, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	if resp.JSON201 != nil {
+		return resp.JSON201, nil
+	}
+	if resp.JSON200 != nil {
+		return resp.JSON200, nil
+	}
+	err = runtime.NewClientAPIError(
+		fmt.Errorf("unexpected status code: %d", resp.StatusCode),
+		runtime.WithStatusCode(resp.StatusCode))
+	return nil, fmt.Errorf("create standalone person: %w", err)
 }
 
 type httpClientDoer struct {

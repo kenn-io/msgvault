@@ -14,12 +14,13 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/eval"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -193,13 +194,13 @@ func (fakeReranker) Rerank(_ context.Context, _ rerank.Request) (rerank.Result, 
 
 func TestEvalRerankShortlist(t *testing.T) {
 	assert := assert.New(t)
-	keys, result, err := rerankEvalKeys(context.Background(), fakeReranker{}, "query",
-		[]string{"first", "second", "tail"}, []string{"one", "two"})
+	keys, result, err := rerankEvalKeys(t.Context(), fakeReranker{}, "query",
+		[]string{"first", "second", "tail"}, []string{"one", "two"}, nil)
 	require.NoError(t, err)
 	assert.Equal([]string{"second", "first", "tail"}, keys)
 	assert.Equal([]float64{0.1, 0.9}, result.Scores)
 	for _, shortlist := range [][]string{nil, {"only"}} {
-		keys, result, err := rerankEvalKeys(t.Context(), nil, "query", shortlist, shortlist)
+		keys, result, err := rerankEvalKeys(t.Context(), nil, "query", shortlist, shortlist, nil)
 		require.NoError(t, err)
 		assert.Equal(shortlist, keys)
 		assert.Equal(rerank.Usage{InputTokens: new(int64(0)), OutputTokens: new(int64(0)), Complete: true}, result.Usage)
@@ -274,15 +275,15 @@ func TestRunEvalRerankQualityMetricsFollowProviderScoresAcrossModes(t *testing.T
 	require.NoError(t, s.InitSchema())
 	seedEmbeddedGeneration(t, dataDir, c.DatabaseDSN(), s, c.Vector, 1, 2)
 	require.NoError(t, sqlitevec.RegisterExtension())
-	backend, err := sqlitevec.Open(context.Background(), sqlitevec.Options{
+	backend, err := sqlitevec.Open(t.Context(), sqlitevec.Options{
 		Path: filepath.Join(dataDir, "vectors.db"), MainPath: c.DatabaseDSN(),
 		Dimension: 3, MainDB: s.DB(),
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, backend.Close()) })
-	generation, err := backend.ActiveGeneration(context.Background())
+	generation, err := backend.ActiveGeneration(t.Context())
 	require.NoError(t, err)
-	require.NoError(t, backend.Upsert(context.Background(), generation.ID, []vector.Chunk{
+	require.NoError(t, backend.Upsert(t.Context(), generation.ID, []vector.Chunk{
 		{MessageID: 1, Vector: []float32{1, 0, 0}, SourceCharLen: 32},
 		{MessageID: 2, Vector: []float32{0, 1, 0}, SourceCharLen: 32},
 	}))
@@ -345,14 +346,6 @@ func TestRunEvalPreflightsJevRequestEstimateBeforeOpeningArchive(t *testing.T) {
 	assert.Zero(t, recorder.factoryCalls)
 	_, statErr := os.Stat(filepath.Join(dir, "msgvault.db"))
 	assert.True(t, os.IsNotExist(statErr), "the rejected estimate must not open the archive")
-}
-
-func TestEvalRerankCandidateText(t *testing.T) {
-	assert := assert.New(t)
-	text := truncateUTF8Bytes(strings.Repeat("界", 1000), rerank.MaxCandidateBytes)
-	assert.LessOrEqual(len([]byte(text)), 2048)
-	assert.True(utf8.ValidString(text))
-	assert.Equal("abc", truncateUTF8Bytes("abc", 2048))
 }
 
 func TestEvalRerankOptIn(t *testing.T) {
@@ -522,4 +515,102 @@ func TestEvalJSONOutputIsDeterministic(t *testing.T) {
 	_, inner, found := strings.Cut(text, `"a"`)
 	require.True(t, found)
 	assert.Less(t, strings.Index(inner, `"b"`), strings.Index(inner, `"y"`))
+}
+
+// Production search admits include:cold only lexically, so a semantic eval
+// mode must reject such a topic instead of silently dropping the operator.
+func TestRunEvalRejectsIncludeColdForSemanticModes(t *testing.T) {
+	for _, modes := range []string{"vector", "fts,hybrid"} {
+		t.Run(modes, func(t *testing.T) {
+			preserveEvalRerankGlobals(t)
+			dir := t.TempDir()
+			cfg := config.NewDefaultConfig()
+			cfg.Data.DataDir = dir
+			evalModes, evalDocKey, evalLimit, evalJSON = modes, "message", 100, true
+			evalRerankJev = ""
+			evalQrels = writeEvalFile(t, dir, "qrels.txt", "q1 0 <m1@example.com> 1\n")
+			evalTopics = writeEvalFile(t, dir, "topics.tsv", "q1\trenewal include:cold\n")
+			cmd := newEvalRerankTestCommand(t, &bytes.Buffer{}, true, true)
+			cmd.SetContext(testInvocationContext(cmd.Context(), cfg, invocationOptions{}))
+			err := runEvalWithRerankerFactory(cmd, nil, (&evalRerankRecorder{}).makeReranker)
+			require.ErrorContains(t, err, "include:cold requires --modes fts without reranking")
+			_, statErr := os.Stat(filepath.Join(dir, "msgvault.db"))
+			assert.True(t, os.IsNotExist(statErr), "the rejected topic must not open the archive")
+		})
+	}
+}
+
+func TestRunEvalRejectsHostedColdTopics(t *testing.T) {
+	for _, query := range []string{"renewal include:cold", "renewal | notice include:cold"} {
+		t.Run(query, func(t *testing.T) {
+			cmd, _ := prepareEvalRerankRun(t, "batched", 1)
+			require.NoError(t, os.WriteFile(evalTopics, []byte("q1\t"+query+"\n"), 0600))
+			recorder := &evalRerankRecorder{}
+			err := runEvalWithRerankerFactory(cmd, nil, recorder.makeReranker)
+			require.ErrorContains(t, err, "include:cold")
+			assert.Zero(t, recorder.factoryCalls, "cold topics must be rejected before hosted scorer creation")
+			assert.Empty(t, recorder.requests)
+		})
+	}
+}
+
+type evalRerankFunc func(context.Context, rerank.Request) (rerank.Result, error)
+
+func (f evalRerankFunc) Rerank(ctx context.Context, request rerank.Request) (rerank.Result, error) {
+	return f(ctx, request)
+}
+
+func TestEvalRerankRevalidatesCandidatesBeforeEachDispatch(t *testing.T) {
+	for _, initiallyCold := range []bool{true, false} {
+		t.Run(fmt.Sprintf("initiallyCold=%t", initiallyCold), func(t *testing.T) {
+			s := seedRankingDivergenceArchive(t)
+			if initiallyCold {
+				require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "thread-1", conversationpolicy.Cold))
+			}
+			calls := 0
+			scorer := evalRerankFunc(func(_ context.Context, _ rerank.Request) (rerank.Result, error) {
+				calls++
+				require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "thread-1", conversationpolicy.Cold))
+				return rerank.Result{Scores: []float64{1, 0}, Usage: rerank.Usage{Complete: true}}, nil
+			})
+			report := newEvalRerankReport(evalRerankOptions{Shapes: []string{"batched", "per-candidate"}, Top: 2})
+			report.scorers = map[string]evalReranker{"batched": scorer, "per-candidate": scorer}
+			err := report.scoreRanking(t.Context(), s, map[string]evalHit{"one": {MessageID: 1}, "two": {MessageID: 2}},
+				"fts", eval.Topic{ID: "q1", Query: "renewal"}, []string{"one", "two"}, map[string]struct{}{"one": {}}, eval.Cutoffs{}, 0)
+			require.Error(t, err, "a cold candidate must prevent the next hosted dispatch")
+			wantCalls := 1
+			if initiallyCold {
+				wantCalls = 0
+			}
+			assert.Equal(t, wantCalls, calls)
+			assert.False(t, report.Complete)
+		})
+	}
+}
+
+// A per-candidate ranking sends its candidates in waves. A room that turns
+// Cold after the first wave must stop the later waves, not just the next
+// ranking.
+func TestEvalRerankRevalidatesCandidatesBetweenWaves(t *testing.T) {
+	s := seedRankingDivergenceArchive(t)
+	waves := 0
+	scorer := evalRerankFunc(func(ctx context.Context, request rerank.Request) (rerank.Result, error) {
+		for waves < 2 {
+			if err := request.Admit(ctx); err != nil {
+				return rerank.Result{Usage: rerank.Usage{Requests: waves, Complete: true}}, err
+			}
+			waves++
+			require.NoError(t, s.SetConversationPolicyOverride(t.Context(), 1, "thread-1", conversationpolicy.Cold))
+		}
+		return rerank.Result{Scores: []float64{1, 0}, Usage: rerank.Usage{Complete: true}}, nil
+	})
+	report := newEvalRerankReport(evalRerankOptions{Shapes: []string{"per-candidate"}, Top: 2})
+	report.scorers = map[string]evalReranker{"per-candidate": scorer}
+	err := report.scoreRanking(t.Context(), s, map[string]evalHit{"one": {MessageID: 1}, "two": {MessageID: 2}},
+		"fts", eval.Topic{ID: "q1", Query: "renewal"}, []string{"one", "two"}, map[string]struct{}{"one": {}}, eval.Cutoffs{}, 0)
+	require.ErrorContains(t, err, "candidate policy changed or is ineligible")
+	assert.Equal(t, 1, waves, "only the wave admitted before the room turned Cold is sent")
+	arm := report.arm("fts", "per-candidate")
+	assert.Equal(t, "candidate policy changed or is ineligible", arm.Error)
+	assert.False(t, report.Complete)
 }

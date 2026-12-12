@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"go.kenn.io/msgvault/internal/contactcadence"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/personsearch"
@@ -69,20 +70,23 @@ type PeopleResponse struct {
 // DirectoryPeopleResponse is the non-sensitive, paginated Directory view of
 // durable person roots.
 type DirectoryPeopleResponse struct {
-	People     []store.DirectoryPersonSummary `json:"people"`
-	NextCursor string                         `json:"next_cursor,omitempty"`
+	CadencePresets  []contactcadence.Preset         `json:"cadence_presets,omitempty" nullable:"false"`
+	CadenceCoverage *store.DirectoryCadenceCoverage `json:"cadence_coverage,omitempty" doc:"People matching the other filters, counted by cadence before the cadence filter. Present only when the request uses a cadence filter or sort."`
+	People          []store.DirectoryPersonSummary  `json:"people"`
+	NextCursor      string                          `json:"next_cursor,omitempty"`
 }
 
 // PersonSearchEngine is the semantic people service consumed by the HTTP
 // route. Production installs the concrete personsearch engine with the vector
 // subsystem; tests can supply a focused service double.
 type PersonSearchEngine interface {
-	Search(ctx context.Context, query string, limit int) ([]personsearch.Result, error)
+	Search(ctx context.Context, query string, limit int, organizationID int64) ([]personsearch.Result, error)
 }
 
 type PersonSearchRequest struct {
-	Query string `json:"query" minLength:"1"`
-	Limit int    `json:"limit,omitzero" minimum:"0" maximum:"100" default:"20"`
+	Query          string `json:"query" minLength:"1"`
+	OrganizationID int64  `json:"organization_id,omitzero" minimum:"0"`
+	Limit          int    `json:"limit,omitzero" minimum:"0" maximum:"100" default:"20"`
 }
 
 type PersonSearchResult struct {
@@ -95,9 +99,10 @@ type PersonSearchResponse struct {
 }
 
 func (s *Server) registerPersonProfileRoutes(api huma.API) {
+	s.registerStandalonePersonRoute(api)
 	search := rawAPIV1Operation("searchPeople", http.MethodPost, "/people/search",
 		"Search durable people semantically")
-	search.Description = "Searches only the curated person vector corpus and returns durable person roots in relevance order."
+	search.Description = "Ranks supported current searchable non-sensitive profile fields, excluding private Notes and observations. Sends query text to the configured embedding provider under separate people consent. Optional organization_id restricts results to current employment at an active canonical organization. Ranking is not exhaustive."
 	search.RequestBody = jsonRequestBodyFor[PersonSearchRequest](api)
 	search.Responses = jsonResponsesFor[PersonSearchResponse](api)
 	addErrorResponses(api, search.Responses, http.StatusServiceUnavailable)
@@ -183,6 +188,10 @@ func (s *Server) handleSemanticPersonSearch(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_query", "query must contain non-whitespace text")
 		return
 	}
+	if request.OrganizationID < 0 {
+		writeError(w, http.StatusBadRequest, "invalid_organization_id", "organization_id must not be negative")
+		return
+	}
 	if request.Limit < 0 || request.Limit > maximumPersonSearchLimit {
 		writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be between 0 and 100")
 		return
@@ -205,9 +214,9 @@ func (s *Server) handleSemanticPersonSearch(w http.ResponseWriter, r *http.Reque
 			"Semantic person search is not configured on this server")
 		return
 	}
-	results, err := engine.Search(r.Context(), request.Query, request.Limit)
+	results, err := engine.Search(r.Context(), request.Query, request.Limit, request.OrganizationID)
 	if err != nil {
-		s.writePersonSearchError(w, err)
+		s.writePersonSearchError(r.Context(), w, err)
 		return
 	}
 	response := PersonSearchResponse{Results: make([]PersonSearchResult, len(results))}
@@ -217,7 +226,7 @@ func (s *Server) handleSemanticPersonSearch(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (s *Server) writePersonSearchError(w http.ResponseWriter, err error) {
+func (s *Server) writePersonSearchError(ctx context.Context, w http.ResponseWriter, err error) {
 	if s.writeIfContextError(w, err) {
 		return
 	}
@@ -234,8 +243,10 @@ func (s *Server) writePersonSearchError(w http.ResponseWriter, err error) {
 			"Semantic person search cannot verify the current semantic person embedding policy or exact consent; check the live configuration and consent store")
 	case errors.Is(err, vector.ErrNotEnabled):
 		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled", "Vector search is not configured")
-	case errors.Is(err, vector.ErrIndexStale):
+	case errors.Is(err, vector.ErrSemanticPersonEmbeddingRuntimeStale):
 		writeError(w, http.StatusServiceUnavailable, "index_stale", "The vector index does not match configured embedding settings")
+	case errors.Is(err, vector.ErrIndexStale):
+		s.writeIndexStale(ctx, w, err)
 	case errors.Is(err, personsearch.ErrPersonCoverageIncomplete):
 		var coverageErr *personsearch.CoverageIncompleteError
 		if errors.As(err, &coverageErr) && coverageErr.Rejected > 0 {
@@ -318,6 +329,7 @@ func (s *Server) handleGetPersonProfile(w http.ResponseWriter, r *http.Request) 
 		s.writePersonError(w, err)
 		return
 	}
+	s.fillPersonSenderCeiling(r.Context(), person)
 	writePerson(w, http.StatusOK, person)
 }
 
@@ -336,6 +348,7 @@ func (s *Server) handleGetPersonByUID(w http.ResponseWriter, r *http.Request) {
 		s.writePersonError(w, err)
 		return
 	}
+	s.fillPersonSenderCeiling(r.Context(), person)
 	writePerson(w, http.StatusOK, person)
 }
 
@@ -369,7 +382,7 @@ func (s *Server) handleDirectoryPeople(w http.ResponseWriter, r *http.Request) {
 		s.writeDirectoryPeopleError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, DirectoryPeopleResponse{People: page.People, NextCursor: page.NextCursor})
+	writeJSON(w, http.StatusOK, DirectoryPeopleResponse{People: page.People, NextCursor: page.NextCursor, CadencePresets: page.CadencePresets, CadenceCoverage: page.CadenceCoverage})
 }
 
 // directoryPeopleQuery reads each Directory query parameter once so the route
@@ -377,12 +390,28 @@ func (s *Server) handleDirectoryPeople(w http.ResponseWriter, r *http.Request) {
 func directoryPeopleQuery(values url.Values) (store.DirectoryPeopleQuery, error) {
 	query := store.DirectoryPeopleQuery{
 		Query:          values.Get("q"),
+		Address:        values.Get("address"),
 		Cursor:         values.Get("cursor"),
 		ContactState:   values.Get("contact_state"),
 		Category:       values.Get("category"),
 		Organization:   values.Get("organization"),
 		PrimaryChannel: values.Get("primary_channel"),
 		Sort:           values.Get("sort"),
+		Cadence:        values.Get("cadence"),
+	}
+	if values.Has("due_within_days") {
+		days, err := strconv.Atoi(strings.TrimSpace(values.Get("due_within_days")))
+		if err != nil {
+			return store.DirectoryPeopleQuery{}, fmt.Errorf("%w: due_within_days must be an integer", store.ErrInvalidDirectoryQuery)
+		}
+		query.DueWithinDays = &days
+	}
+	if value := strings.TrimSpace(values.Get("organization_id")); value != "" {
+		id, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return store.DirectoryPeopleQuery{}, fmt.Errorf("%w: organization_id must be a nonnegative integer", store.ErrInvalidDirectoryQuery)
+		}
+		query.OrganizationID = id
 	}
 	for _, field := range []struct {
 		name   string
@@ -505,6 +534,8 @@ func (s *Server) writePersonError(w http.ResponseWriter, err error) {
 			"Person enrichment is being sent; retry the change after it finishes")
 	case errors.Is(err, store.ErrParticipantNotFound), errors.Is(err, store.ErrInvalidParticipantID):
 		writeError(w, http.StatusBadRequest, "invalid_participant_id", err.Error())
+	case errors.Is(err, store.ErrInvalidPersonNameText):
+		writeError(w, http.StatusBadRequest, "invalid_profile_value", err.Error())
 	default:
 		s.logger.Error("person profile operation failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "person_profile_failed", "Person profile operation failed")
@@ -530,7 +561,7 @@ func addPersonIDParameter(operation *huma.Operation) {
 func addPersonUIDParameter(operation *huma.Operation) {
 	minimumLength := 1
 	operation.Parameters = append(operation.Parameters, &huma.Param{
-		Name: "uid", In: "query", Required: true,
+		Name: "uid", In: queryParamLocation, Required: true,
 		Description: "Exact vCard UID or CardDAV resource UID",
 		Schema:      &huma.Schema{Type: huma.TypeString, MinLength: &minimumLength},
 	})
@@ -541,22 +572,27 @@ func addDirectoryPeopleParameters(operation *huma.Operation) {
 	lastContactAfter.Schema.Format = "date-time"
 	lastContactBefore := queryStringParam("last_contact_before", "Return people contacted at or before this RFC3339 timestamp", false)
 	lastContactBefore.Schema.Format = "date-time"
-	sortParam := queryStringParam("sort", "Directory order: name, last_contact_desc, or last_contact_asc", false)
+	sortParam := queryStringParam("sort", "Directory order: name, last_contact_desc, last_contact_asc, most_overdue, or next_due", false)
 	sortParam.Schema.Enum = []any{
 		store.DirectoryPeopleSortName,
 		store.DirectoryPeopleSortLastContactDesc,
 		store.DirectoryPeopleSortLastContactAsc,
+		store.DirectoryPeopleSortMostOverdue, store.DirectoryPeopleSortNextDue,
 	}
 	operation.Parameters = append(operation.Parameters,
 		queryStringParam("q", "Lexical query over person names, contact points, and organizations", false),
+		queryStringParam("address", "Literal case-insensitive substring of current bound participant identities or curated contact points", false),
 		queryStringParam("cursor", "Opaque cursor returned by the previous Directory page", false),
 		queryIntegerParam("limit", "Maximum rows to return (default 50, max 100)"),
 		queryStringParam("contact_state", "Current contact state: active or inactive", false),
 		queryStringParam("category", "Current person category", false),
-		queryStringParam("organization", "Current organization", false),
+		queryStringParam("organization", "Current canonical organization name", false),
+		queryIntegerParam("organization_id", "Exact active canonical organization ID; current employment only, zero omits scope"),
 		queryStringParam("primary_channel", "Primary communication channel", false),
 		lastContactAfter,
 		lastContactBefore,
+		queryStringParam("cadence", "Cadence filter: overdue, due (includes overdue), no_list, or unknown", false),
+		queryIntegerParam("due_within_days", "UTC days ahead for cadence=due, 0..3660 (default 0)"),
 		sortParam,
 	)
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -24,9 +25,7 @@ func (s *Store) GetSourceByID(id int64) (*Source, error) {
 // GetSourceByIDContext is the request-aware form of GetSourceByID.
 func (s *Store) GetSourceByIDContext(ctx context.Context, id int64) (*Source, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT id, source_type, identifier, display_name, google_user_id,
-		       last_sync_at, sync_cursor, sync_config, oauth_app,
-		       created_at, updated_at
+		SELECT `+sourceCatalogColumns+`
 		FROM sources
 		WHERE id = ?
 	`, id)
@@ -42,11 +41,9 @@ func (s *Store) GetSourceByIDContext(ctx context.Context, id int64) (*Source, er
 }
 
 // GetSourceByTypeAndIdentifier resolves a source by its portable stable tuple.
-func (s *Store) GetSourceByTypeAndIdentifier(sourceType, identifier string) (*Source, error) {
-	row := s.db.QueryRow(`
-		SELECT id, source_type, identifier, display_name, google_user_id,
-		       last_sync_at, sync_cursor, sync_config, oauth_app,
-		       created_at, updated_at
+func (s *Store) GetSourceByTypeAndIdentifier(ctx context.Context, sourceType, identifier string) (*Source, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT `+sourceCatalogColumns+`
 		FROM sources
 		WHERE source_type = ? AND identifier = ?
 	`, sourceType, identifier)
@@ -67,9 +64,7 @@ func (s *Store) GetSourcesByIdentifier(
 	identifier string,
 ) ([]*Source, error) {
 	rows, err := s.db.Query(`
-		SELECT id, source_type, identifier, display_name,
-		       google_user_id, last_sync_at, sync_cursor, sync_config,
-		       oauth_app, created_at, updated_at
+		SELECT `+sourceCatalogColumns+`
 		FROM sources
 		WHERE identifier = ?
 		ORDER BY source_type
@@ -103,14 +98,15 @@ func (s *Store) GetSourcesByIdentifierOrDisplayNameContext(
 	ctx context.Context,
 	query string,
 ) ([]*Source, error) {
+	authorized, sourceArgs := sourceScopeClause(ctx, "id")
+	args := append([]any{query, query, strings.ToLower(query)}, sourceArgs...)
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, source_type, identifier, display_name,
-		       google_user_id, last_sync_at, sync_cursor, sync_config,
-		       oauth_app, created_at, updated_at
+		SELECT `+sourceCatalogColumns+`
 		FROM sources
-		WHERE LOWER(identifier) = LOWER(?) OR LOWER(display_name) = LOWER(?)
+		WHERE (LOWER(identifier) = LOWER(?) OR LOWER(display_name) = LOWER(?)
+ OR EXISTS (SELECT 1 FROM source_settings WHERE source_id = sources.id AND alias_key = ?))`+authorized+`
 		ORDER BY source_type
-	`, query, query)
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query sources: %w", err)
 	}
@@ -134,9 +130,7 @@ func (s *Store) GetSourcesByIdentifierOrDisplayNameContext(
 // matching rows if more than one source shares the same name.
 func (s *Store) GetSourcesByDisplayName(displayName string) ([]*Source, error) {
 	rows, err := s.db.Query(`
-		SELECT id, source_type, identifier, display_name,
-		       google_user_id, last_sync_at, sync_cursor, sync_config,
-		       oauth_app, created_at, updated_at
+		SELECT `+sourceCatalogColumns+`
 		FROM sources
 		WHERE display_name = ?
 		ORDER BY source_type
@@ -201,6 +195,45 @@ func (s *Store) GetSourcesByTypeAndAccountContext(
 	return matched, nil
 }
 
+// ErrSourceMergeParticipant protects source retirement and merge provenance.
+var ErrSourceMergeParticipant = errors.New("source has preserved merge history")
+
+// CheckSourceRemovalAllowedContext provides a read-only removal preflight.
+// Removal still checks under its identity lock before changing archive state.
+func (s *Store) CheckSourceRemovalAllowedContext(ctx context.Context, sourceID int64) error {
+	return s.requireSourceRemovalAllowed(ctx, s.db, sourceID)
+}
+
+func (s *Store) requireSourceRemovalAllowed(ctx context.Context, q contextStatementQuerier, sourceID int64) error {
+	var merged bool
+	if err := q.QueryRowContext(ctx, s.dialect.Rebind(`SELECT EXISTS (
+ SELECT 1 FROM source_merges WHERE from_source_id = ? OR into_source_id = ?
+)`), sourceID, sourceID).Scan(&merged); err != nil {
+		return fmt.Errorf("check source merge history: %w", err)
+	}
+	if merged {
+		return fmt.Errorf("source %d cannot be removed: %w", sourceID, ErrSourceMergeParticipant)
+	}
+	return nil
+}
+
+// AcquireSourceRemovalLockContext fences source merges while the caller checks
+// removal eligibility, cleans up provider credentials, and removes the source.
+// It must remain held through RemoveSourceSerialized, which rechecks eligibility
+// transactionally. Unlike sync execution acquisition, it leaves running rows
+// untouched so forced removal still observes them when deciding file cleanup.
+func (s *Store) AcquireSourceRemovalLockContext(ctx context.Context, sourceID int64) (func() error, error) {
+	lock, err := s.acquireSyncExecutionLock(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	execution := &SyncExecution{store: s.withoutSyncScope(), sourceID: sourceID, lock: lock}
+	if err := s.requireSourceRemovalAllowed(ctx, s.db, sourceID); err != nil {
+		return nil, errors.Join(err, execution.Release())
+	}
+	return execution.Release, nil
+}
+
 // RemoveSource deletes a source and all its associated data.
 // FTS5 rows are cleaned up explicitly (no FK cascade for virtual tables).
 // CASCADE handles conversations, messages, labels, attachments, sync state.
@@ -212,8 +245,22 @@ func (s *Store) GetSourcesByTypeAndAccountContext(
 // disables the pool-wide 30s statement_timeout for this tx (finding S1).
 // No-op timeout reset on SQLite.
 func (s *Store) RemoveSource(sourceID int64) error {
-	return s.runMaintenance(context.Background(), func(ctx context.Context, tx *loggedTx) error {
-		return s.removeSourceExec(ctx, tx, sourceID)
+	return s.runConversationPolicyMaintenance(context.Background(), func(ctx context.Context, tx *loggedTx) error {
+		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		// Same order as BeginExclusive: policy, identity row, then sync_runs.
+		if err := s.fenceMessageDeleteTx(ctx, tx); err != nil {
+			return err
+		}
+		state, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
+		if err != nil {
+			return err
+		}
+		if err = s.removeSourceExec(ctx, tx, sourceID); err != nil {
+			return err
+		}
+		return s.finishConversationPolicyLifecycleTx(ctx, tx, state)
 	})
 }
 
@@ -234,21 +281,45 @@ func (s *Store) RemoveSource(sourceID int64) error {
 func (s *Store) RemoveSourceSerialized(
 	ctx context.Context, sourceID int64,
 ) (hadActiveSync bool, packedMappingsRemoved int64, err error) {
+	if !s.IsPostgreSQL() {
+		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyExclusive)
+		if err != nil {
+			return false, 0, err
+		}
+		defer release()
+	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return false, 0, fmt.Errorf("acquire connection: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
 
-	if err := s.dialect.BeginExclusive(ctx, conn); err != nil {
-		return false, 0, fmt.Errorf("begin exclusive: %w", err)
+	var beginErr error
+	if pg, ok := s.dialect.(*PostgreSQLDialect); ok {
+		beginErr = pg.beginExclusive(ctx, conn, func() error { return s.LockPostgresConversationPolicyTx(ctx, conn, ConversationPolicyExclusive) })
+	} else {
+		beginErr = s.dialect.BeginExclusive(ctx, conn)
 	}
+	if beginErr != nil {
+		return false, 0, fmt.Errorf("begin exclusive: %w", beginErr)
+	}
+
 	committed := false
 	defer func() {
 		if !committed {
 			_, _ = conn.ExecContext(ctx, "ROLLBACK")
 		}
 	}()
+
+	tx := &loggedTx{manualConn: conn, rebind: s.Rebind, attribution: &attributionLockState{exclusive: true}}
+	policyState, err := s.captureSourceConversationPolicyTx(ctx, tx, sourceID)
+	if err != nil {
+		return false, 0, err
+	}
+
+	if err := s.requireSourceRemovalAllowed(ctx, conn, sourceID); err != nil {
+		return false, 0, err
+	}
 
 	var count int
 	if err := conn.QueryRowContext(ctx,
@@ -290,7 +361,7 @@ func (s *Store) RemoveSourceSerialized(
 		return hadActiveSync, 0, err
 	}
 
-	if s.fts5Available {
+	if s.FTS5Available() {
 		if _, err := conn.ExecContext(
 			ctx, s.dialect.FTSDeleteSQL(), sourceID,
 		); err != nil {
@@ -302,7 +373,14 @@ func (s *Store) RemoveSourceSerialized(
 	); err != nil {
 		return hadActiveSync, 0, err
 	}
+	if err := s.deleteSourceRepairMigrationsContext(ctx, conn.ExecContext, sourceID); err != nil {
+		return hadActiveSync, 0, err
+	}
 
+	ctx = context.WithValue(ctx, readSnapshotKey{}, &readSnapshot{db: s.db.DB, reader: conn})
+	if err := s.preservePurgedMeetingDecisionsWith(ctx, conn, `source_id = ?`, sourceID); err != nil {
+		return hadActiveSync, 0, fmt.Errorf("preserve meeting decisions: %w", err)
+	}
 	res, err := conn.ExecContext(
 		ctx, s.dialect.Rebind(`DELETE FROM sources WHERE id = ?`), sourceID,
 	)
@@ -315,6 +393,12 @@ func (s *Store) RemoveSourceSerialized(
 	}
 	if deletedSources == 0 {
 		return hadActiveSync, 0, fmt.Errorf("source %d: %w", sourceID, ErrSourceNotFound)
+	}
+	if err := s.invalidateEmailPushBinding(ctx, conn, sourceID); err != nil {
+		return hadActiveSync, 0, err
+	}
+	if err := s.eraseDeletedMessageEvidence(ctx, conn); err != nil {
+		return hadActiveSync, 0, err
 	}
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, conn); err != nil {
 		return hadActiveSync, 0, err
@@ -346,6 +430,10 @@ func (s *Store) RemoveSourceSerialized(
 			return hadActiveSync, 0, fmt.Errorf("count deleted packed blob mappings: %w", err)
 		}
 		packedMappingsRemoved += removed
+	}
+
+	if err := s.finishConversationPolicyLifecycleTx(ctx, tx, policyState); err != nil {
+		return hadActiveSync, 0, err
 	}
 
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -391,13 +479,18 @@ func (s *Store) removeSourceExec(
 	if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 		return err
 	}
+	// A merge holds the same lock through retirement and journal commit.
+	// Check eligibility only after any earlier merge has finished.
+	if err := s.requireSourceRemovalAllowed(ctx, tx, sourceID); err != nil {
+		return err
+	}
 	if err := s.lockProfileIdentityKeyTxContext(
 		ctx, tx, "source-contact-observation", sourceID,
 	); err != nil {
 		return err
 	}
-	if s.fts5Available {
-		if _, err := tx.Exec(s.dialect.FTSDeleteSQL(), sourceID); err != nil {
+	if s.FTS5Available() {
+		if _, err := tx.ExecContext(ctx, s.dialect.FTSDeleteSQL(), sourceID); err != nil {
 			return fmt.Errorf("delete FTS rows: %w", err)
 		}
 	}
@@ -406,7 +499,13 @@ func (s *Store) removeSourceExec(
 	); err != nil {
 		return err
 	}
-	res, err := tx.Exec(`DELETE FROM sources WHERE id = ?`, sourceID)
+	if err := s.deleteSourceRepairMigrationsContext(ctx, tx.ExecContext, sourceID); err != nil {
+		return err
+	}
+	if err := s.preservePurgedMeetingDecisions(ctx, tx, `source_id = ?`, sourceID); err != nil {
+		return fmt.Errorf("preserve meeting decisions: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM sources WHERE id = ?`, sourceID)
 	if err != nil {
 		return fmt.Errorf("delete source: %w", err)
 	}
@@ -416,6 +515,12 @@ func (s *Store) removeSourceExec(
 	}
 	if rows == 0 {
 		return fmt.Errorf("source %d: %w", sourceID, ErrSourceNotFound)
+	}
+	if err := s.invalidateEmailPushBinding(ctx, tx, sourceID); err != nil {
+		return err
+	}
+	if err := s.eraseDeletedMessageEvidence(ctx, tx.callerTransaction()); err != nil {
+		return err
 	}
 	if err := s.deleteUnsupportedObservationIdentityConflictsContext(ctx, tx); err != nil {
 		return err
@@ -432,12 +537,55 @@ func (s *Store) removeSourceExec(
 type sourceIdentityQuery func(context.Context, string, ...any) (rowsScanner, error)
 type sourceIdentityExec func(context.Context, string, ...any) (sql.Result, error)
 
+// Source IDs can be reused after removal. Clear repair completion and progress
+// in the removal transaction so a recreated source cannot inherit either.
+func (s *Store) deleteSourceRepairMigrationsContext(ctx context.Context, exec sourceIdentityExec, sourceID int64) error {
+	_, err := exec(ctx, s.Rebind(`DELETE FROM applied_migrations WHERE EXISTS (
+		SELECT 1 FROM (
+			SELECT 'rederive:' || source_type || ':' || identifier || ':' AS prefix
+			FROM sources WHERE id = ?
+		) repair_source
+		WHERE SUBSTR(name, 1, LENGTH(prefix)) = prefix
+		  AND SUBSTR(name, LENGTH(prefix) + 1) NOT LIKE '%:%'
+	)`), sourceID)
+	if err != nil {
+		return fmt.Errorf("delete source repair progress: %w", err)
+	}
+	return nil
+}
+
+// observationHasNoConflictingProviderBindingSQL keeps a stable provider ID
+// from supporting a current match when the same participant has a different
+// Full binding for the same source-scoped address.
+func observationHasNoConflictingProviderBindingSQL(observationAlias string) string {
+	return `NOT EXISTS (
+		SELECT 1 FROM participant_contact_observations contradictory
+		WHERE contradictory.participant_id = ` + observationAlias + `.participant_id
+		  AND contradictory.source_id = ` + observationAlias + `.source_id
+		  AND contradictory.address_kind = ` + observationAlias + `.address_kind
+		  AND (contradictory.service_id = ` + observationAlias + `.service_id OR
+			(contradictory.service_id IS NULL AND ` + observationAlias + `.service_id IS NULL))
+		  AND (contradictory.scope_kind = ` + observationAlias + `.scope_kind OR
+			(contradictory.scope_kind IS NULL AND ` + observationAlias + `.scope_kind IS NULL))
+		  AND (contradictory.scope_value = ` + observationAlias + `.scope_value OR
+			(contradictory.scope_value IS NULL AND ` + observationAlias + `.scope_value IS NULL))
+		  AND contradictory.normalized_value = ` + observationAlias + `.normalized_value
+		  AND (contradictory.source_ref = ` + observationAlias + `.source_ref OR
+			(contradictory.source_ref IS NULL AND ` + observationAlias + `.source_ref IS NULL))
+		  AND contradictory.provider_user_id IS NOT NULL
+		  AND contradictory.provider_user_id != c.normalized_value
+		  AND contradictory.active_until IS NULL
+		  AND contradictory.superseded_at IS NULL
+		  AND ` + FullObservationWhere("contradictory") + `
+	)`
+}
+
 // currentCandidateObservationPairSQL verifies the conjunctive observation
 // behind Beeper's generated participant matches. It deliberately derives the
 // pair from current observations instead of persisted source associations, so
 // legacy rows, alternate observations, and participant-merge rewrites all use
 // the same truth at cleanup time. The correlated candidate alias is `c`.
-const currentCandidateObservationPairSQL = `EXISTS (
+var currentCandidateObservationPairSQL = `EXISTS (
 	SELECT 1
 	FROM participant_contact_observations observation_left
 	JOIN participant_contact_observations observation_right ON TRUE
@@ -446,11 +594,17 @@ const currentCandidateObservationPairSQL = `EXISTS (
 	  AND observation_left.active_until IS NULL
 	  AND observation_left.superseded_at IS NULL
 	  AND observation_right.active_until IS NULL
-	  AND observation_right.superseded_at IS NULL
+	  AND observation_right.superseded_at IS NULL AND ` + FullObservationWhere("observation_left") + ` AND ` + FullObservationWhere("observation_right") + `
 	  AND (
+        (c.basis IN ('email','phone')
+         AND observation_left.address_kind=c.basis AND observation_right.address_kind=c.basis
+         AND observation_left.normalized_value=c.normalized_value AND observation_right.normalized_value=c.normalized_value)
+        OR
 		(c.basis = 'stable_provider_id'
 		 AND observation_left.provider_user_id = c.normalized_value
-		 AND observation_right.provider_user_id = c.normalized_value)
+		 AND observation_right.provider_user_id = c.normalized_value
+		 AND ` + observationHasNoConflictingProviderBindingSQL("observation_left") + `
+		 AND ` + observationHasNoConflictingProviderBindingSQL("observation_right") + `)
 		OR
 		(c.basis = 'service_scope_username'
 		 AND c.observation_conflict_origin IS NULL
@@ -483,12 +637,12 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesTxContext(
 		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
 			return tx.ExecContext(ctx, query, args...)
 		},
-		true,
+		true, 0,
 	)
 }
 
 func (s *Store) recomputeUnsupportedCurrentObservationIdentityMatchesTxContext(
-	ctx context.Context, tx *loggedTx,
+	ctx context.Context, tx *loggedTx, participantID int64,
 ) error {
 	return s.recomputeUnsupportedGeneratedIdentityMatchesContext(
 		ctx,
@@ -498,7 +652,7 @@ func (s *Store) recomputeUnsupportedCurrentObservationIdentityMatchesTxContext(
 		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
 			return tx.ExecContext(ctx, query, args...)
 		},
-		false,
+		false, participantID,
 	)
 }
 
@@ -514,7 +668,7 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
 		func(ctx context.Context, query string, args ...any) (sql.Result, error) {
 			return conn.ExecContext(ctx, s.dialect.Rebind(query), args...)
 		},
-		true,
+		true, 0,
 	)
 }
 
@@ -524,11 +678,26 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesConnContext(
 // before the candidate is removed; an explicit user decision remains durable
 // even when all of its archive support is gone. Generated Beeper matches
 // verify both current endpoint observations because a flat source union cannot
-// express that conjunction.
+// express that conjunction. Email/phone suggestions from independent producers
+// (such as historical Contacts review) need no observation pair; only chat-backed
+// email/phone suggestions enter pair cleanup. Source removal still withdraws
+// generated suggestions when their last source support disappears.
 func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 	ctx context.Context, query sourceIdentityQuery, exec sourceIdentityExec,
-	removeRowsWithoutSourceSupport bool,
+	removeRowsWithoutSourceSupport bool, participantID int64,
 ) error {
+	var evidenceScope, candidateScope string
+	var scopeArgs []any
+	if participantID != 0 {
+		touching := `SELECT id FROM identity_match_candidates WHERE left_kind = 'participant' AND left_id = ?
+			UNION ALL SELECT id FROM identity_match_candidates WHERE right_kind = 'participant' AND right_id = ?`
+		evidenceScope = ` AND identity_match_evidence.candidate_id IN (` + touching + `)`
+		candidateScope = ` AND c.id IN (` + touching + `)`
+		scopeArgs = []any{participantID, participantID}
+	}
+	if err := pruneIndependentMatchCorroboration(ctx, exec, candidateScope, scopeArgs); err != nil {
+		return err
+	}
 	var evidenceSourceUnsupportedSQL, candidateSourceUnsupportedSQL string
 	if removeRowsWithoutSourceSupport {
 		evidenceSourceUnsupportedSQL = `NOT EXISTS (
@@ -556,14 +725,19 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 	// removal also drops evidence without any remaining source support. Preserve
 	// an explicit candidate decision, not its stale archive explanation rows.
 	if _, err := exec(ctx, `DELETE FROM identity_match_evidence
-		WHERE source IN ('archive_observation', 'extraction', 'enrichment')
+		WHERE source IN ('archive_observation', 'extraction', 'enrichment')`+evidenceScope+`
 		  AND (
 			`+evidenceSourceUnsupportedSQL+`EXISTS (
 				SELECT 1 FROM identity_match_candidates c
 				WHERE c.id = identity_match_evidence.candidate_id
 				  AND c.left_kind = 'participant' AND c.right_kind = 'participant'
-				  AND c.observation_conflict_origin IS NULL
 				  AND (
+                    (identity_match_evidence.evidence_kind = 'conversation_membership'
+                     AND EXISTS (SELECT 1 FROM identity_match_evidence_sources es JOIN sources src ON src.id=es.source_id WHERE es.evidence_id=identity_match_evidence.id AND src.source_type IN ('beeper','slack','slackdump','discord','teams'))
+                     AND NOT EXISTS (SELECT 1 FROM conversations evidence_room
+                      WHERE identity_match_evidence.evidence_ref='conversation:' || CAST(evidence_room.id AS TEXT)
+                      AND `+FullConversationWhere("evidence_room")+`))
+                    OR
 					(identity_match_evidence.evidence_kind = 'stable_provider_id'
 					 AND c.basis = 'stable_provider_id'
 					 AND NOT EXISTS (
@@ -575,9 +749,11 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 						  AND observation_left.active_until IS NULL
 						  AND observation_left.superseded_at IS NULL
 						  AND observation_right.active_until IS NULL
-						  AND observation_right.superseded_at IS NULL
+						  AND observation_right.superseded_at IS NULL AND `+FullObservationWhere("observation_left")+` AND `+FullObservationWhere("observation_right")+`
 						  AND observation_left.provider_user_id = c.normalized_value
 						  AND observation_right.provider_user_id = c.normalized_value
+						  AND `+observationHasNoConflictingProviderBindingSQL("observation_left")+`
+						  AND `+observationHasNoConflictingProviderBindingSQL("observation_right")+`
 						  AND identity_match_evidence.detail = c.normalized_value
 					 ))
 					OR
@@ -593,7 +769,7 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 						  AND observation_left.active_until IS NULL
 						  AND observation_left.superseded_at IS NULL
 						  AND observation_right.active_until IS NULL
-						  AND observation_right.superseded_at IS NULL
+						  AND observation_right.superseded_at IS NULL AND `+FullObservationWhere("observation_left")+` AND `+FullObservationWhere("observation_right")+`
 						  AND observation_left.address_kind = 'username'
 						  AND observation_right.address_kind = 'username'
 						  AND observation_left.service_id = c.service_id
@@ -620,7 +796,8 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 					 ))
 					OR
 					(identity_match_evidence.evidence_kind IN ('phone', 'email')
-					 AND c.basis IN ('stable_provider_id', 'service_scope_username')
+                     AND NOT `+independentEmailEvidenceSupportSQL()+`
+					 AND (COALESCE(identity_match_evidence.evidence_ref,'') LIKE '`+observationPairRefPrefix+`%' OR c.basis IN ('stable_provider_id', 'service_scope_username') OR EXISTS (SELECT 1 FROM identity_match_evidence_sources es JOIN sources src ON src.id=es.source_id WHERE es.evidence_id=identity_match_evidence.id AND src.source_type IN ('beeper','slack','slackdump','discord','teams')))
 					 AND NOT EXISTS (
 						SELECT 1
 						FROM participant_contact_observations observation_left
@@ -630,7 +807,7 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 						  AND observation_left.active_until IS NULL
 						  AND observation_left.superseded_at IS NULL
 						  AND observation_right.active_until IS NULL
-						  AND observation_right.superseded_at IS NULL
+						  AND observation_right.superseded_at IS NULL AND `+FullObservationWhere("observation_left")+` AND `+FullObservationWhere("observation_right")+`
 						  AND observation_left.address_kind = identity_match_evidence.evidence_kind
 						  AND observation_right.address_kind = identity_match_evidence.evidence_kind
 						  AND observation_left.normalized_value = identity_match_evidence.detail
@@ -638,24 +815,33 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 					 ))
 				  )
 			)
-		  )`); err != nil {
+		  )`, scopeArgs...); err != nil {
 		return fmt.Errorf("delete unsupported identity match evidence: %w", err)
+	}
+	if err := retractUnsupportedGeneratedNameEvidenceContext(ctx, query, exec, candidateScope, scopeArgs); err != nil {
+		return err
 	}
 
 	rows, err := query(ctx, `SELECT c.id, c.left_kind, c.left_id,
 		c.right_kind, c.right_id
 		FROM identity_match_candidates c
-		WHERE c.source IN ('archive_observation', 'extraction', 'enrichment')
+		WHERE c.source IN ('archive_observation', 'extraction', 'enrichment')`+candidateScope+`
 		  AND (c.decided_by IS NULL OR c.decided_by <> ?)
 		  AND c.observation_conflict_origin IS NULL
 		  AND (
 			`+candidateSourceUnsupportedSQL+`(
 				c.left_kind = 'participant' AND c.right_kind = 'participant'
-				AND c.basis IN ('stable_provider_id', 'service_scope_username')
+				AND (c.basis IN ('stable_provider_id', 'service_scope_username')
+                     OR (c.basis IN ('email', 'phone') AND NOT `+independentContactMatchSupportSQL("")+` AND (COALESCE(c.source_ref,'') LIKE '`+observationPairRefPrefix+`%' OR EXISTS (
+                         SELECT 1 FROM identity_match_candidate_sources cs
+                         JOIN sources src ON src.id = cs.source_id
+                         WHERE cs.candidate_id = c.id
+                           AND src.source_type IN ('beeper','slack','slackdump','discord','teams')
+                     ))))
 				AND NOT `+currentCandidateObservationPairSQL+`
 			)
 		  )
-		ORDER BY c.id`, string(ProvenanceUser))
+		ORDER BY c.id`, append(scopeArgs, string(ProvenanceUser))...)
 	if err != nil {
 		return fmt.Errorf("list unsupported identity matches: %w", err)
 	}
@@ -687,14 +873,41 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 	for _, candidate := range unsupported {
 		unsupportedIDs[candidate.id] = struct{}{}
 	}
-	originalRows, err := query(ctx,
-		`SELECT participant_a, participant_b FROM participant_links`)
+	var originalEdges []linkEdge
+	if participantID != 0 {
+		originalEdges, err = s.loadComponentEdgesContext(ctx, query, participantID, participantID)
+	} else {
+		var originalRows rowsScanner
+		originalRows, err = query(ctx, `SELECT participant_a, participant_b FROM participant_links`)
+		if err == nil {
+			originalEdges, err = scanLinkEdges(originalRows)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("list participant links before source cleanup: %w", err)
 	}
-	originalEdges, err := scanLinkEdges(originalRows)
-	if err != nil {
-		return fmt.Errorf("scan participant links before source cleanup: %w", err)
+	var acceptedScope string
+	var acceptedScopeArgs []any
+	var linkScope string
+	if participantID != 0 {
+		// Use the component before withdrawing edges so accepted matches can
+		// reconnect participants on either side of a resulting split.
+		members := map[int64]struct{}{participantID: {}}
+		for _, edge := range originalEdges {
+			members[edge.a] = struct{}{}
+			members[edge.b] = struct{}{}
+		}
+		ids := make([]int64, 0, len(members))
+		for id := range members {
+			ids = append(ids, id)
+		}
+		slices.Sort(ids)
+		linkScope, acceptedScopeArgs = clusterEdgeFilter(ids)
+		marks := placeholders(len(ids))
+		acceptedScope = ` AND id IN (
+			SELECT id FROM identity_match_candidates WHERE left_kind = 'participant' AND left_id IN (` + marks + `)
+			UNION SELECT id FROM identity_match_candidates WHERE right_kind = 'participant' AND right_id IN (` + marks + `)
+		)`
 	}
 
 	type replacementOwner struct {
@@ -704,9 +917,9 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 	replacements := make(map[linkEdge]replacementOwner)
 	rows, err = query(ctx, `SELECT id, left_id, right_id, decided_by
 		FROM identity_match_candidates
-		WHERE left_kind = ? AND right_kind = ? AND state = ?
-		ORDER BY id`, IdentityMatchParticipant, IdentityMatchParticipant,
-		IdentityMatchStateAccepted)
+		WHERE left_kind = ? AND right_kind = ? AND state = ?`+acceptedScope+`
+		ORDER BY id`, append([]any{IdentityMatchParticipant, IdentityMatchParticipant,
+		IdentityMatchStateAccepted}, acceptedScopeArgs...)...)
 	if err != nil {
 		return fmt.Errorf("list supported accepted identity matches: %w", err)
 	}
@@ -775,8 +988,20 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 			return fmt.Errorf("delete unsupported identity match %d: %w", candidate.id, err)
 		}
 	}
+	currentQuery := `SELECT participant_a, participant_b FROM participant_links`
+	if participantID != 0 {
+		currentQuery += ` WHERE ` + linkScope
+	}
+	currentRows, err := query(ctx, currentQuery, acceptedScopeArgs...)
+	if err != nil {
+		return fmt.Errorf("list participant links after source cleanup: %w", err)
+	}
+	currentEdges, err := scanLinkEdges(currentRows)
+	if err != nil {
+		return fmt.Errorf("scan participant links after source cleanup: %w", err)
+	}
 	reapplied, err := reapplyAcceptedIdentityMatchesAfterSourceCleanupContext(
-		ctx, query, exec, originalEdges,
+		ctx, query, exec, originalEdges, currentEdges, acceptedScope, acceptedScopeArgs,
 	)
 	if err != nil {
 		return err
@@ -798,6 +1023,68 @@ func (s *Store) recomputeUnsupportedGeneratedIdentityMatchesContext(
 	return nil
 }
 
+// Keep the exact raw-name authority and the matcher's Unicode EqualFold rule.
+// Source associations alone cannot attest to a name, and a later supported raw
+// name must not launder an older generated explanation. Both operations use the
+// caller's transaction or pinned connection, including one-connection pools.
+// candidateScope, when set, limits the check to candidates (alias c) touching
+// one participant whose names changed.
+func retractUnsupportedGeneratedNameEvidenceContext(
+	ctx context.Context, query sourceIdentityQuery, exec sourceIdentityExec,
+	candidateScope string, scopeArgs []any,
+) error {
+	rows, err := query(ctx, `SELECT e.id, COALESCE(e.detail,''),
+        COALESCE(name_left.display_name,''), COALESCE(name_right.display_name,''),
+        (`+FullParticipantNameWhere("c.left_id", "name_left.display_name")+` AND `+FullParticipantNameWhere("c.right_id", "name_right.display_name")+`)
+        FROM identity_match_evidence e
+        JOIN identity_match_candidates c ON c.id=e.candidate_id
+        LEFT JOIN participants name_left ON name_left.id=c.left_id
+        LEFT JOIN participants name_right ON name_right.id=c.right_id
+        WHERE e.source IN ('archive_observation','extraction','enrichment')
+        AND e.evidence_kind='display_name'
+        AND c.left_kind='participant' AND c.right_kind='participant'
+        AND EXISTS (SELECT 1 FROM identity_match_evidence_sources es
+          JOIN sources src ON src.id=es.source_id WHERE es.evidence_id=e.id
+          AND src.source_type IN ('beeper','slack','slackdump','discord','teams'))`+candidateScope, scopeArgs...)
+	if err != nil {
+		return fmt.Errorf("list generated name evidence: %w", err)
+	}
+	var unsupported []int64
+	for rows.Next() {
+		var id int64
+		var detail, leftName, rightName string
+		var eligible bool
+		if err := rows.Scan(&id, &detail, &leftName, &rightName, &eligible); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan generated name evidence: %w", err)
+		}
+		if !eligible || leftName == "" || !strings.EqualFold(leftName, rightName) || !strings.EqualFold(leftName, detail) {
+			unsupported = append(unsupported, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("iterate generated name evidence: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("close generated name evidence: %w", err)
+	}
+	// Below both SQLite's and PostgreSQL's parameter limits. Close the read
+	// before any delete so the caller can own a single database connection.
+	const deleteChunkSize = 500
+	for start := 0; start < len(unsupported); start += deleteChunkSize {
+		chunk := unsupported[start:min(start+deleteChunkSize, len(unsupported))]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		if _, err := exec(ctx, `DELETE FROM identity_match_evidence WHERE id IN (`+sqlPlaceholders(len(args))+`)`, args...); err != nil {
+			return fmt.Errorf("delete unsupported generated name evidence: %w", err)
+		}
+	}
+	return nil
+}
+
 // reapplyAcceptedIdentityMatchesAfterSourceCleanupContext restores accepted
 // assertions that were previously redundant through an owned edge removed by
 // cleanup. Only pairs connected before cleanup are eligible, so this does not
@@ -806,22 +1093,14 @@ func reapplyAcceptedIdentityMatchesAfterSourceCleanupContext(
 	ctx context.Context,
 	query sourceIdentityQuery,
 	exec sourceIdentityExec,
-	originalEdges []linkEdge,
+	originalEdges, currentEdges []linkEdge,
+	acceptedScope string, acceptedScopeArgs []any,
 ) (bool, error) {
-	rows, err := query(ctx,
-		`SELECT participant_a, participant_b FROM participant_links`)
-	if err != nil {
-		return false, fmt.Errorf("list participant links after source cleanup: %w", err)
-	}
-	currentEdges, err := scanLinkEdges(rows)
-	if err != nil {
-		return false, fmt.Errorf("scan participant links after source cleanup: %w", err)
-	}
-	rows, err = query(ctx, `SELECT id, left_id, right_id
+	rows, err := query(ctx, `SELECT id, left_id, right_id
 		FROM identity_match_candidates
-		WHERE state = ? AND left_kind = ? AND right_kind = ?
-		ORDER BY id`, IdentityMatchStateAccepted,
-		IdentityMatchParticipant, IdentityMatchParticipant)
+		WHERE state = ? AND left_kind = ? AND right_kind = ?`+acceptedScope+`
+		ORDER BY id`, append([]any{IdentityMatchStateAccepted,
+		IdentityMatchParticipant, IdentityMatchParticipant}, acceptedScopeArgs...)...)
 	if err != nil {
 		return false, fmt.Errorf("list accepted identity matches after source cleanup: %w", err)
 	}
@@ -938,5 +1217,5 @@ func identityCandidateObservationMatchSQL(observationAlias string) string {
 			(` + observationAlias + `.scope_value IS NULL AND c.scope_value IS NULL))
 		AND ` + observationAlias + `.normalized_value = c.normalized_value
 		AND ` + observationAlias + `.active_until IS NULL
-		AND ` + observationAlias + `.superseded_at IS NULL`
+		AND ` + observationAlias + `.superseded_at IS NULL AND ` + FullObservationWhere(observationAlias)
 }

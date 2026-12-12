@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -726,37 +727,6 @@ func TestFooterShowsLoadedCountWhenNoTotalUnique(t *testing.T) {
 	assert.Contains(t, footer, "1/2", "Footer when TotalUnique is not set")
 }
 
-// TestViewTypePrefixFallback verifies viewTypePrefix handles all ViewType values.
-func TestViewTypePrefixFallback(t *testing.T) {
-	// Test known view types return expected prefixes
-	tests := []struct {
-		vt       query.ViewType
-		expected string
-	}{
-		{query.ViewSenders, "S"},
-		{query.ViewRecipients, "R"},
-		{query.ViewRecipientNames, "RN"},
-		{query.ViewDomains, "D"},
-		{query.ViewLabels, "L"},
-		{query.ViewLists, "LI"},
-		{query.ViewTime, "T"},
-	}
-
-	for _, tc := range tests {
-		got := viewTypePrefix(tc.vt)
-		assert.Equal(t, tc.expected, got, "viewTypePrefix(%v)", tc.vt)
-	}
-
-	// Test unknown view type - should return first char of String()
-	// Note: ViewType(999).String() returns "ViewType(999)" so we get "V"
-	// The "?" fallback in viewTypePrefix is defensive code for the edge case
-	// where String() returns empty, which doesn't happen with Go's stringer.
-	unknown := query.ViewType(999)
-	got := viewTypePrefix(unknown)
-	expectedFirstChar := string(unknown.String()[0]) // "V" from "ViewType(999)"
-	assert.Equal(t, expectedFirstChar, got, "viewTypePrefix(%v) first char of String()", unknown)
-}
-
 // TestListsViewRendersDistinctHeaderAndBreadcrumb verifies that mailing-list
 // aggregation cannot be confused with Gmail Labels in the visible UI.
 func TestListsViewRendersDistinctHeaderAndBreadcrumb(t *testing.T) {
@@ -835,6 +805,30 @@ func TestLayoutFitsTerminalHeight(t *testing.T) {
 				blankCount++
 			}
 			assert.LessOrEqual(blankCount, 1, "found trailing blank lines")
+		})
+	}
+}
+
+func TestBuildDetailLinesBodyAlternatives(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		html string
+		want string
+	}{
+		{"HTML without stored plain text", "", "<p>Delivery &amp; pickup</p>", "Delivery & pickup"},
+		{"empty", "", "", "(No text content)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			model := NewBuilder().WithSize(80, 24).Build()
+			model.messageDetail = &query.MessageDetail{BodyText: tt.text, BodyHTML: tt.html}
+
+			lines := model.buildDetailLines()
+			require.NotEmpty(lines)
+			assert.Equal(tt.want, lines[len(lines)-1])
 		})
 	}
 }
@@ -1081,6 +1075,31 @@ func TestHeaderUpdateNoticeNarrowTerminal(t *testing.T) {
 	assert.LessOrEqual(t, lineWidth, 40, "header line 1 width exceeds narrow terminal width")
 }
 
+// TestHeaderUpdateNoticeNamesUpgradeCommand verifies the notice names the
+// command that upgrades this build: brew for Homebrew, msgvault otherwise.
+func TestHeaderUpdateNoticeNamesUpgradeCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		distribution string
+		want         string
+		notWant      string
+	}{
+		{name: "self-updating build", want: "update: v2.0.0 — msgvault update", notWant: "brew"},
+		{name: "official download", distribution: "kenn", want: "update: v2.0.0 — msgvault update", notWant: "brew"},
+		{name: "homebrew build", distribution: "homebrew", want: "update: v2.0.0 — brew upgrade msgvault", notWant: "msgvault update"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			model := NewBuilder().WithSize(140, 24).WithDistribution(tc.distribution).Build()
+			updated, _ := model.Update(updateCheckMsg{version: "v2.0.0"})
+
+			title := stripANSI(asModel(t, updated).buildTitleBar())
+
+			assert.Contains(t, title, tc.want)
+			assert.NotContains(t, title, tc.notWant)
+		})
+	}
+}
+
 // TestAnalyticsNoticeShownWhileLoading verifies the info line explains slow
 // first loads when the daemon reported no analytics cache, and disappears
 // once data arrives.
@@ -1095,4 +1114,47 @@ func TestAnalyticsNoticeShownWhileLoading(t *testing.T) {
 	model.loading = false
 	assert.NotContains(t, model.View().Content, "Analytics cache not built",
 		"notice should disappear once loading completes")
+}
+
+func TestEmptyArchiveSourceSetup(t *testing.T) {
+	tests := []struct {
+		name    string
+		message accountsLoadedMsg
+		want    []string
+	}{
+		{name: "no sources", want: []string{"Gmail:", "msgvault add-account", "<email>", "web UI"}},
+		{name: "existing source", message: accountsLoadedMsg{accounts: []query.AccountInfo{{ID: 1, SourceType: "gmail", Identifier: "archive@example.com"}}}, want: []string{"No data"}},
+		{name: "failed source read", message: accountsLoadedMsg{err: errors.New("source read failed")}, want: []string{"No data"}},
+	}
+	for _, tt := range tests {
+		for _, size := range []struct{ width, height int }{{40, 30}} {
+			t.Run(fmt.Sprintf("%s/%dx%d", tt.name, size.width, size.height), func(t *testing.T) {
+				model := NewBuilder().WithSize(size.width, size.height).Build()
+				model.loading = false
+				noData := stripANSI(model.aggregateTableView())
+				assert.Contains(t, noData, "No data")
+				updated, _ := model.Update(tt.message)
+				model = asModel(t, updated)
+				view := stripANSI(model.aggregateTableView())
+				for _, want := range tt.want {
+					assert.Contains(t, view, want)
+				}
+				assert.Equal(t, strings.Count(noData, "\n"), strings.Count(view, "\n"))
+			})
+		}
+	}
+
+	for _, size := range []struct{ width, height int }{{30, 7}} {
+		t.Run(fmt.Sprintf("short terminal keeps the command and height/%dx%d", size.width, size.height), func(t *testing.T) {
+			model := NewBuilder().WithSize(size.width, size.height).Build()
+			model.loading = false
+			noData := stripANSI(model.aggregateTableView())
+			updated, _ := model.Update(accountsLoadedMsg{})
+			model = asModel(t, updated)
+			view := stripANSI(model.aggregateTableView())
+			assert.Contains(t, strings.Join(strings.Fields(view), " "), "msgvault add-account <email>")
+			assert.Contains(t, view, "web UI")
+			assert.Equal(t, strings.Count(noData, "\n"), strings.Count(view, "\n"))
+		})
+	}
 }

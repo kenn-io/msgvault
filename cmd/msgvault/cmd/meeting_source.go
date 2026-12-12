@@ -13,7 +13,7 @@ import (
 
 // registerMeetingSource registers a stable source label and confirms its
 // configured primary email even when the source already has aliases. Meeting
-// providers require a primary identity, so unlike confirmDefaultIdentity this
+// providers require a primary identity, so unlike ConfirmDefaultIdentity this
 // path is neither best-effort nor suppressed by existing identity rows.
 func registerMeetingSource(
 	out io.Writer,
@@ -30,7 +30,7 @@ func registerMeetingSource(
 	if err != nil {
 		return nil, fmt.Errorf("create source: %w", err)
 	}
-	if err := s.UpdateSourceDisplayName(source.ID, identifier); err != nil {
+	if err := updateSourceDisplayNameForRegistration(s, source.ID, identifier, nil); err != nil {
 		return nil, fmt.Errorf("set display name: %w", err)
 	}
 	if err := s.AddAccountIdentity(source.ID, primary, "account-email"); err != nil {
@@ -154,11 +154,14 @@ func (r meetingSyncRun) finishScheduled(
 // requireRegisteredMeetingSource stops a scheduled sync before the importer's
 // GetOrCreateSource would create a source the user never added.
 func requireRegisteredMeetingSource(
+	ctx context.Context,
 	st *store.Store, sourceType, identifier string, missing error,
-) error {
-	_, err := st.GetSourceByTypeAndIdentifier(sourceType, identifier)
+) (*store.Source, error) {
+	// The lookup is a short local read. It ignores cancellation, as it did
+	// before, so a canceled run still reports a missing registration.
+	source, err := st.GetSourceByTypeAndIdentifier(context.WithoutCancel(ctx), sourceType, identifier)
 	if errors.Is(err, store.ErrSourceNotFound) {
-		return missing
+		return nil, missing
 	}
-	return err
+	return source, err
 }

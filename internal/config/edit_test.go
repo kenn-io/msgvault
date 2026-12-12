@@ -1943,7 +1943,11 @@ func TestPinnedResolverCannotBeRedirectedByIntermediateSymlinkSwap(t *testing.T)
 		require.NoError(os.Symlink("second", link))
 	})
 	if err == nil {
-		assert.Equal(first, resolved)
+		// The resolver also follows system symlinks above the temp dir, such
+		// as /var -> /private/var on macOS.
+		resolvedFirst, evalErr := filepath.EvalSymlinks(first)
+		require.NoError(evalErr)
+		assert.Equal(resolvedFirst, resolved)
 	}
 	assert.True(swapped)
 	assert.Equal("[web]\ntheme = \"system\"\n", string(mustReadFile(t, first)))
@@ -2001,21 +2005,25 @@ func TestEditConfigRejectsInvalidSlackSchedule(t *testing.T) {
 	assert.Equal(before, string(got))
 }
 
-func TestEditConfigRejectsInvalidMatrixSchedule(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	path := filepath.Join(t.TempDir(), "config.toml")
-	before := "[matrix]\nenabled = true\nschedule = \"0 * * * *\"\n"
-	require.NoError(os.WriteFile(path, []byte(before), 0o600))
-	snapshot, err := ReadConfigFile(path)
-	require.NoError(err)
+func TestEditConfigRejectsInvalidChatSyncSchedule(t *testing.T) {
+	for _, table := range []string{"matrix", "telegram"} {
+		t.Run(table, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			path := filepath.Join(t.TempDir(), "config.toml")
+			before := "[" + table + "]\nenabled = true\nschedule = \"0 * * * *\"\n"
+			require.NoError(os.WriteFile(path, []byte(before), 0o600))
+			snapshot, err := ReadConfigFile(path)
+			require.NoError(err)
 
-	_, err = EditConfigFile(path, snapshot.ETag, []Edit{{Key: "matrix.schedule", Value: "not a cron"}})
-	require.ErrorIs(err, ErrInvalidConfigCandidate)
-	assert.Contains(err.Error(), "invalid matrix.schedule")
-	got, readErr := os.ReadFile(path)
-	require.NoError(readErr)
-	assert.Equal(before, string(got))
+			_, err = EditConfigFile(path, snapshot.ETag, []Edit{{Key: table + ".schedule", Value: "not a cron"}})
+			require.ErrorIs(err, ErrInvalidConfigCandidate)
+			assert.Contains(err.Error(), "invalid "+table+".schedule")
+			got, readErr := os.ReadFile(path)
+			require.NoError(readErr)
+			assert.Equal(before, string(got))
+		})
+	}
 }
 
 func TestEditConfigRejectsInvalidNotionMeetingsSchedule(t *testing.T) {
@@ -2223,24 +2231,51 @@ func TestEditConfigRejectsInvalidMuesliSchedule(t *testing.T) {
 	assert.Equal(before, string(got))
 }
 
-func TestEditConfigRejectsInvalidPlaudSchedule(t *testing.T) {
-	for kind, before := range map[string]string{
-		"plaud":  "[[plaud]]\nidentifier = \"work\"\naccount_email = \"owner@example.com\"\nschedule = \"15 */6 * * *\"\nenabled = true\n",
-		"twilio": "[[twilio]]\naccount_email='user@example.com'\naccount_sid='AC00000000000000000000000000000001'\nauth_token='synthetic'\nschedule='15 */6 * * *'\n",
+func TestEditConfigRejectsInvalidSourceSchedule(t *testing.T) {
+	for _, tc := range []struct{ name, before, key, errorKey, invalid string }{
+		{"plaud", "[[plaud]]\nidentifier = \"work\"\naccount_email = \"owner@example.com\"\nschedule = \"15 */6 * * *\"\nenabled = true\n", "plaud.schedule", "plaud[0].schedule", "not a cron"},
+		{"bland", "[[bland]]\naccount_email='user@example.com'\napi_key='synthetic'\nschedule='15 */6 * * *'\n", "bland.schedule", "bland[0].schedule", "not a cron"},
+		{"twilio", "[[twilio]]\naccount_email='user@example.com'\naccount_sid='AC00000000000000000000000000000001'\nauth_token='synthetic'\nschedule='15 */6 * * *'\n", "twilio.schedule", "twilio[0].schedule", "not a cron"},
+		{"github", "[github]\nschedule = '0 * * * *'\n", "github.schedule", "github.schedule", "invalid cron"},
+		{"imessage", "[imessage]\nschedule = '0 * * * *'\n", "imessage.schedule", "imessage.schedule", "invalid cron"},
+		{"whatsapp", "[[whatsapp_apple]]\nname = 'personal'\nphone = '+15550100'\nschedule = '0 * * * *'\n", "whatsapp_apple.schedule", "whatsapp_apple[0].schedule", "invalid cron"},
 	} {
-		t.Run(kind, func(t *testing.T) {
-			assert := assert.New(t)
+		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
+			assert := assert.New(t)
 			path := filepath.Join(t.TempDir(), "config.toml")
-			require.NoError(os.WriteFile(path, []byte(before), 0600))
+			require.NoError(os.WriteFile(path, []byte(tc.before), 0o600))
 			snapshot, err := ReadConfigFile(path)
 			require.NoError(err)
-			_, err = EditConfigFile(path, snapshot.ETag, []Edit{{Key: kind + ".schedule", Value: "not a cron"}})
+			_, err = EditConfigFile(path, snapshot.ETag, []Edit{{Key: tc.key, Value: tc.invalid}})
 			require.ErrorIs(err, ErrInvalidConfigCandidate)
-			assert.Contains(err.Error(), "invalid "+kind+"[0].schedule")
+			assert.Contains(err.Error(), "invalid "+tc.errorKey)
 			got, err := os.ReadFile(path)
 			require.NoError(err)
-			assert.Equal(before, string(got))
+			assert.Equal(tc.before, string(got))
 		})
+	}
+}
+
+func TestEditConfigFilePreservesConversationPolicy(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	for _, body := range []string{"", "[beeper]\nmax_participants=0\n[slack]\nmax_participants=17\n[discord]\nmax_participants=25\n[teams]\nmax_participants=31\n[conversation_policy]\nactivity_window_days=13\n[[conversation_policy.overrides]]\nsource_type='slack'\nsource_identifier='T_EXAMPLE:U_EXAMPLE'\nconversation_id='room'\ntier='cold'\n"} {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		requirements.NoError(os.WriteFile(path, []byte(body), 0600))
+		before, err := Load(path, "")
+		requirements.NoError(err)
+		snapshot, err := ReadConfigFile(path)
+		requirements.NoError(err)
+		_, err = EditConfigFile(path, snapshot.ETag, []Edit{{Key: "beeper.media_max_participants", Value: int64(12)}, {Key: "web.theme", Value: "dark"}})
+		requirements.NoError(err)
+		after, err := Load(path, "")
+		requirements.NoError(err)
+		assertions.Equal(before.ConversationPolicySettings(), after.ConversationPolicySettings())
+		if body == "" {
+			assertions.Zero(after.Beeper.MaxParticipants)
+			assertions.Equal(180, after.ConversationPolicy.ActivityWindowDays)
+		}
 	}
 }

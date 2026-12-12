@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/calsync"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"golang.org/x/oauth2"
 )
 
@@ -33,9 +33,7 @@ func TestBuildCache_IncludesCalendarEventsInModalityNeutralCache(t *testing.T) {
 	dbPath := filepath.Join(tmp, "msgvault.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
 
-	st, err := store.Open(dbPath)
-	require.NoError(err, "open store")
-	require.NoError(st.InitSchema(), "init schema")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	// An ordinary email: sender alice → recipient carol.
 	src, err := st.GetOrCreateSource("gmail", "alice@example.com")
@@ -72,7 +70,7 @@ func TestBuildCache_IncludesCalendarEventsInModalityNeutralCache(t *testing.T) {
 		Attendees: []gcal.Attendee{{Email: "bob@example.com", DisplayName: "Bob"}},
 	}}}
 	mock.FullSyncToken["primary"] = "T1"
-	_, err = calsync.New(mock, st, calsync.Options{AccountEmail: "dave@example.com"}).Full(context.Background())
+	_, err = calsync.New(mock, st, calsync.Options{AccountEmail: "dave@example.com"}).Full(t.Context())
 	require.NoError(err)
 
 	bobID, err := st.EnsureParticipant("bob@example.com", "Bob", "example.com")
@@ -80,7 +78,7 @@ func TestBuildCache_IncludesCalendarEventsInModalityNeutralCache(t *testing.T) {
 
 	require.NoError(st.Close())
 
-	result, err := buildCache(dbPath, analyticsDir, false)
+	result, err := buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "buildCache")
 	require.False(result.Skipped, "buildCache unexpectedly skipped")
 
@@ -91,12 +89,14 @@ func TestBuildCache_IncludesCalendarEventsInModalityNeutralCache(t *testing.T) {
 	// messages Parquet is modality-neutral: email and calendar event coexist.
 	msgPattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
 	var msgCount int
-	require.NoError(duckdb.QueryRow(
+	require.NoError(duckdb.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM read_parquet(?, hive_partitioning=true)`, msgPattern).Scan(&msgCount))
 	assert.Equal(2, msgCount, "email and calendar event should be exported")
 
 	var calCount int
-	require.NoError(duckdb.QueryRow(
+	require.NoError(duckdb.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM read_parquet(?, hive_partitioning=true) WHERE message_type = 'calendar_event'`,
 		msgPattern).Scan(&calCount))
 	assert.Equal(1, calCount, "calendar_event row in the messages Parquet")
@@ -104,17 +104,20 @@ func TestBuildCache_IncludesCalendarEventsInModalityNeutralCache(t *testing.T) {
 	// Both email recipients and event attendees are analytical participants.
 	recPattern := filepath.Join(analyticsDir, "message_recipients", "*.parquet")
 	var bobRows int
-	require.NoError(duckdb.QueryRow(
+	require.NoError(duckdb.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM read_parquet(?) WHERE participant_id = ?`, recPattern, bobID).Scan(&bobRows))
 	assert.Equal(1, bobRows, "calendar attendee should be exported")
 
 	var carolRows int
-	require.NoError(duckdb.QueryRow(
+	require.NoError(duckdb.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM read_parquet(?) WHERE participant_id = ?`, recPattern, carolID).Scan(&carolRows))
 	assert.Equal(1, carolRows, "email recipient must still be exported")
 
 	var calendarConversationRows int
-	require.NoError(duckdb.QueryRow(
+	require.NoError(duckdb.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM read_parquet(?) WHERE conversation_type = 'calendar'`,
 		filepath.Join(analyticsDir, "conversations", "*.parquet")).Scan(&calendarConversationRows))
 	assert.Equal(1, calendarConversationRows, "calendar conversation should be exported")
@@ -127,9 +130,7 @@ func TestBuildCache_AllCalendarEventsWritesAnalyticalCacheState(t *testing.T) {
 	dbPath := filepath.Join(tmp, "msgvault.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
 
-	st, err := store.Open(dbPath)
-	require.NoError(err, "open store")
-	require.NoError(st.InitSchema(), "init schema")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	mock := gcal.NewMockAPI()
 	mock.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
@@ -142,11 +143,11 @@ func TestBuildCache_AllCalendarEventsWritesAnalyticalCacheState(t *testing.T) {
 		End:       gcal.EventDateTime{DateTime: time.Date(2024, 5, 2, 9, 30, 0, 0, time.UTC)},
 	}}}
 	mock.FullSyncToken["primary"] = "T1"
-	_, err = calsync.New(mock, st, calsync.Options{AccountEmail: "alice@example.com"}).Full(context.Background())
+	_, err := calsync.New(mock, st, calsync.Options{AccountEmail: "alice@example.com"}).Full(t.Context())
 	require.NoError(err)
 	require.NoError(st.Close())
 
-	result, err := buildCache(dbPath, analyticsDir, false)
+	result, err := buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "buildCache should accept a calendar-only archive")
 	require.False(result.Skipped, "calendar-only database still advances cache state")
 	assert.Equal(int64(1), result.ExportedCount, "calendar events are part of the modality-neutral cache")
@@ -160,7 +161,7 @@ func TestBuildCache_AllCalendarEventsWritesAnalyticalCacheState(t *testing.T) {
 	staleness := cacheNeedsBuild(dbPath, analyticsDir)
 	require.False(staleness.NeedsBuild, "calendar-only cache state should not request repeated rebuilds: %+v", staleness)
 
-	result2, err := buildCache(dbPath, analyticsDir, false)
+	result2, err := buildCache(t.Context(), dbPath, analyticsDir, false)
 	require.NoError(err, "second buildCache should accept stable calendar-only state")
 	assert.True(result2.Skipped, "calendar-only cache should be skipped on the second build")
 }
@@ -191,7 +192,7 @@ func TestBuildCache_PreservesCalsyncUTF8ByteBoundary(t *testing.T) {
 		_, stored := syncCalendarBoundaryEvent(t, dbPath, boundarySummary, "TOKEN1")
 		require.Equal(boundarySnippet, stored, "exact SQLite snippet")
 
-		_, err := buildCache(dbPath, analyticsDir, false)
+		_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
 		require.NoError(err, "initial cache publication")
 		assertCalendarBoundarySnippetPublished(t, analyticsDir, boundarySnippet)
 	}
@@ -217,7 +218,7 @@ func TestBuildCache_PreservesCalsyncUTF8ByteBoundary(t *testing.T) {
 		oldID, stored := syncCalendarBoundaryEvent(t, dbPath, oldSummary, "TOKEN1")
 		require.Equal(oldSnippet, stored, "initial SQLite snippet")
 
-		_, err := buildCache(dbPath, analyticsDir, false)
+		_, err := buildCache(t.Context(), dbPath, analyticsDir, false)
 		require.NoError(err, "initial cache publication")
 		assertCalendarBoundarySnippetPublished(t, analyticsDir, oldSnippet)
 
@@ -225,7 +226,7 @@ func TestBuildCache_PreservesCalsyncUTF8ByteBoundary(t *testing.T) {
 		require.Equal(oldID, updatedID, "full sync must update the existing event row")
 		require.Equal(boundarySnippet, stored, "updated SQLite snippet")
 
-		_, err = buildCache(dbPath, analyticsDir, true)
+		_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
 		require.NoError(err, "explicit full cache publication")
 		assertCalendarBoundarySnippetPublished(t, analyticsDir, boundarySnippet)
 	})
@@ -301,12 +302,12 @@ func syncCalendarBoundaryEvent(
 
 	_, err = calsync.New(client, st, calsync.Options{
 		AccountEmail: cacheCalendarBoundaryAccount,
-	}).Full(context.Background())
+	}).Full(t.Context())
 	require.NoError(t, err, "full calendar sync")
 
 	var messageID int64
 	var stored sql.NullString
-	err = st.DB().QueryRow(`
+	err = st.DB().QueryRowContext(t.Context(), `
 		SELECT m.id, m.snippet
 		FROM messages m
 		JOIN sources s ON s.id = m.source_id
@@ -349,7 +350,7 @@ func readCalendarBoundarySnippet(t *testing.T, analyticsDir string) string {
 
 	pattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
 	var count int
-	require.NoError(duckDB.QueryRow(`
+	require.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT COUNT(*)
 		FROM read_parquet(?, hive_partitioning=true)
 		WHERE source_message_id = ? AND message_type = ?`,
@@ -360,7 +361,7 @@ func readCalendarBoundarySnippet(t *testing.T, analyticsDir string) string {
 	require.Equal(1, count, "boundary event must have exactly one Parquet row")
 
 	var got sql.NullString
-	require.NoError(duckDB.QueryRow(`
+	require.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT snippet
 		FROM read_parquet(?, hive_partitioning=true)
 		WHERE source_message_id = ? AND message_type = ?`,
@@ -370,4 +371,107 @@ func readCalendarBoundarySnippet(t *testing.T, analyticsDir string) string {
 	).Scan(&got), "read boundary snippet from Parquet")
 	require.True(got.Valid, "Parquet snippet must be non-NULL")
 	return got.String
+}
+
+func TestBuildCache_NormalizesCalendarEventOffsetsToUTC(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	paris, err := time.LoadLocation("Europe/Paris")
+	require.NoError(err)
+	newYork, err := time.LoadLocation("America/New_York")
+	require.NoError(err)
+
+	tmp := t.TempDir()
+	dbPath := filepath.Join(tmp, "msgvault.db")
+	analyticsDir := filepath.Join(tmp, "analytics")
+
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+
+	mock := gcal.NewMockAPI()
+	mock.Calendars = []gcal.Calendar{{ID: "primary", AccessRole: "owner"}}
+	mock.FullEvents["primary"] = [][]gcal.Event{{
+		{
+			ID:        "paris-morning",
+			Status:    gcal.StatusConfirmed,
+			Summary:   "Paris standup",
+			Organizer: gcal.Person{Email: "alice@example.com", DisplayName: "Alice", Self: true},
+			Start:     gcal.EventDateTime{DateTime: time.Date(2026, 3, 10, 9, 0, 0, 0, paris), TimeZone: "Europe/Paris"},
+			End:       gcal.EventDateTime{DateTime: time.Date(2026, 3, 10, 9, 30, 0, 0, paris), TimeZone: "Europe/Paris"},
+		},
+		{
+			ID:        "ny-new-years-eve",
+			Status:    gcal.StatusConfirmed,
+			Summary:   "New Year countdown",
+			Organizer: gcal.Person{Email: "alice@example.com", DisplayName: "Alice", Self: true},
+			Start:     gcal.EventDateTime{DateTime: time.Date(2025, 12, 31, 22, 30, 0, 0, newYork), TimeZone: "America/New_York"},
+			End:       gcal.EventDateTime{DateTime: time.Date(2025, 12, 31, 23, 30, 0, 0, newYork), TimeZone: "America/New_York"},
+		},
+		{
+			ID:                "cancelled-paris",
+			Status:            gcal.StatusCancelled,
+			RecurringEventID:  "series-1",
+			OriginalStartTime: gcal.EventDateTime{DateTime: time.Date(2026, 3, 11, 9, 0, 0, 0, paris), TimeZone: "Europe/Paris"},
+		},
+	}}
+	mock.FullSyncToken["primary"] = "T1"
+	_, err = calsync.New(mock, st, calsync.Options{AccountEmail: "alice@example.com"}).Full(t.Context())
+	require.NoError(err)
+
+	// Verify SQLite stores sent_at in UTC while metadata preserves the original offset.
+	var rawSentAt, metaJSON string
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT CAST(sent_at AS TEXT), metadata
+		FROM messages
+		WHERE source_message_id = 'paris-morning'`).Scan(&rawSentAt, &metaJSON))
+	assert.Contains(rawSentAt, "2026-03-10 08:00:00", "SQLite sent_at should be stored in UTC")
+	assert.NotContains(rawSentAt, "+01:00", "SQLite sent_at must not carry a non-UTC offset")
+	var meta map[string]any
+	require.NoError(json.Unmarshal([]byte(metaJSON), &meta))
+	assert.Equal("2026-03-10T09:00:00+01:00", meta["start"], "metadata.start preserves original offset")
+
+	require.NoError(st.Close())
+
+	result, err := buildCache(t.Context(), dbPath, analyticsDir, false)
+	require.NoError(err)
+	require.False(result.Skipped)
+
+	duckDB, err := sql.Open("duckdb", "")
+	require.NoError(err)
+	defer func() { _ = duckDB.Close() }()
+
+	pattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
+	type wantRow struct {
+		sentAt time.Time
+		year   int
+		month  int
+	}
+	want := map[string]wantRow{
+		"paris-morning":                 {time.Date(2026, 3, 10, 8, 0, 0, 0, time.UTC), 2026, 3},
+		"ny-new-years-eve":              {time.Date(2026, 1, 1, 3, 30, 0, 0, time.UTC), 2026, 1},
+		"series-1|2026-03-11T08:00:00Z": {time.Date(2026, 3, 11, 8, 0, 0, 0, time.UTC), 2026, 3},
+	}
+
+	rows, err := duckDB.QueryContext(t.Context(), `
+		SELECT source_message_id, sent_at, year, month
+		FROM read_parquet(?, hive_partitioning=true)
+		WHERE message_type = 'calendar_event'`, pattern)
+	require.NoError(err)
+	defer func() { _ = rows.Close() }()
+
+	seen := 0
+	for rows.Next() {
+		var smid string
+		var gotTime time.Time
+		var year, month int
+		require.NoError(rows.Scan(&smid, &gotTime, &year, &month))
+		w, ok := want[smid]
+		require.True(ok, "unexpected source_message_id %q", smid)
+		assert.Equal(w.sentAt, gotTime.UTC(), "sent_at for %s", smid)
+		assert.Equal(w.year, year, "year partition for %s", smid)
+		assert.Equal(w.month, month, "month for %s", smid)
+		seen++
+	}
+	require.NoError(rows.Err())
+	assert.Equal(len(want), seen)
 }

@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -61,6 +62,7 @@ type ImportSummary struct {
 	SyncRunID               int64
 	RepairRan               bool
 	ContainersProcessed     int64
+	Errors                  int64
 	MessagesProcessed       int64
 	MessagesAdded           int64
 	MessagesUpdated         int64
@@ -74,6 +76,7 @@ type ImportSummary struct {
 	CatalogIssues           []CatalogIssue
 	ContainerIssues         []ContainerIssue
 	processedMessageIDs     map[string]struct{}
+	failedChannels          map[string]struct{}
 }
 
 // ContainerIssueKind classifies a message-container scan that was skipped
@@ -82,6 +85,7 @@ type ImportSummary struct {
 type ContainerIssueKind string
 
 const (
+	ContainerIssueAPI            ContainerIssueKind = "api"
 	ContainerIssueForbidden      ContainerIssueKind = "forbidden"
 	ContainerIssueUnknownChannel ContainerIssueKind = "unknown_channel"
 )
@@ -90,6 +94,7 @@ const (
 // thread, or forum post. It intentionally contains no raw error or URL.
 type ContainerIssue struct {
 	ContainerID string
+	Name        string
 	Kind        ContainerIssueKind
 	StatusCode  int
 	DiscordCode int
@@ -146,6 +151,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	summary = &ImportSummary{
 		SourceID:            source.ID,
 		processedMessageIDs: make(map[string]struct{}),
+		failedChannels:      make(map[string]struct{}),
 	}
 	if opts.PublicChannels != nil {
 		if len(opts.PublicChannels) == 0 {
@@ -233,17 +239,43 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	}
 	if guild.Name != "" {
 		if err := imp.store.UpdateSourceDisplayNameContext(ctx, source.ID, guild.Name); err != nil {
-			return summary, fmt.Errorf("update Discord guild name: %w", err)
+			if !errors.Is(err, store.ErrSourceSettingsInvalid) {
+				return summary, fmt.Errorf("update Discord guild name: %w", err)
+			}
+			slog.WarnContext(ctx,
+				"Discord guild display name conflicts with another source selector; keeping current name",
+				"source_id", source.ID,
+			)
 		}
 	}
 
+	knownParents := make(map[string]string)
+	if len(opts.GuildConfig.Include) > 0 {
+		metadata, err := imp.store.ConversationMetadataBatchContext(ctx, source.ID, opts.GuildConfig.Include)
+		if err != nil {
+			return summary, fmt.Errorf("load selected Discord container metadata: %w", err)
+		}
+		for id, value := range metadata {
+			if parent, ok := storedContainerParent(value); ok && parent != "" {
+				knownParents[id] = parent
+			}
+		}
+	}
 	catalog, catalogErr := discoverCatalog(
 		ctx, imp.api, opts.GuildID, opts.GuildConfig, state.ThreadCatalog, catalogScan{
-			full:       opts.Full || !hadBaseline || opts.PublicChannels != nil,
-			publicOnly: opts.PublicChannels != nil,
+			full:         opts.Full || !hadBaseline || opts.PublicChannels != nil,
+			publicOnly:   opts.PublicChannels != nil,
+			knownParents: knownParents,
 		},
 	)
 	summary.CatalogIssues = append(summary.CatalogIssues, catalog.Issues...)
+	for _, issue := range catalog.Issues {
+		if !issue.Fatal && issue.Kind == CatalogIssueAPI && issue.Selected {
+			if err := imp.recordChannelFailure(ctx, syncID, issue.ParentID, issue.ParentName, issue.Err, summary); err != nil {
+				return summary, err
+			}
+		}
+	}
 	if catalogErr != nil {
 		return summary, fmt.Errorf("discover Discord catalog: %w", catalogErr)
 	}
@@ -278,9 +310,17 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 	// Resolve the floor before staging: the archived catalog has to record the
 	// membership this run's media policy is about to be evaluated against, so
 	// purge and retry selection later reach the same verdict sync did.
+	settings, err := imp.store.ConversationPolicySettingsContext(ctx)
+	if err != nil {
+		return summary, fmt.Errorf("read Discord conversation policy: %w", err)
+	}
 	floor := guildFloor{}
-	if media != nil {
-		floor = imp.guildParticipantFloor(ctx, opts, summary)
+	if media != nil || opts.MediaPolicy.MaxParticipants > 0 || settings.MaxParticipants[sourceTypeDiscord] > 0 {
+		floorOpts := opts
+		if floorOpts.MediaPolicy.MaxParticipants == 0 {
+			floorOpts.MediaPolicy.MaxParticipants = settings.MaxParticipants[sourceTypeDiscord]
+		}
+		floor = imp.guildParticipantFloor(ctx, floorOpts, summary)
 		// The floor is guild-wide, so its outcome lands on every conversation of
 		// the guild before staging rewrites this run's containers: purge and
 		// backfill then see the same resolved (or unresolved) membership.
@@ -288,7 +328,15 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 			return summary, err
 		}
 	}
-	if err := imp.stageCatalogContainers(ctx, source.ID, containers, state, floor); err != nil {
+	staged, err := imp.stageCatalogContainers(ctx, source.ID, containers, state, floor)
+	if err != nil {
+		return summary, err
+	}
+	conversationIDs, err := imp.store.ListConversationIDsContext(ctx, source.ID)
+	if err != nil {
+		return summary, err
+	}
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, conversationIDs, time.Now()); err != nil {
 		return summary, err
 	}
 	state.ThreadCatalog = catalog.ThreadCatalog
@@ -305,19 +353,25 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (summary *I
 				ParticipantCount: max(container.Channel.MemberCount, floor.count),
 			})
 		}
+		issueCount := len(summary.ContainerIssues)
 		if err := imp.importContainer(
-			ctx, source.ID, syncID, container, lowerBound, state, summary, media,
-			repairLower, floor,
+			ctx, source.ID, syncID, container, staged[container.Channel.ID], lowerBound, state, summary, media,
+			repairLower, opts.Full,
 		); err != nil {
 			return summary, fmt.Errorf("import Discord container %s: %w", container.Channel.ID, err)
 		}
-		summary.ContainersProcessed++
+		if len(summary.ContainerIssues) == issueCount || summary.ContainerIssues[len(summary.ContainerIssues)-1].Kind != ContainerIssueAPI {
+			summary.ContainersProcessed++
+		}
 		if opts.Progress != nil {
 			opts.Progress(fmt.Sprintf("Discord container %s: %d messages", container.Channel.ID, summary.MessagesProcessed))
 		}
 	}
 
 	if err := imp.resolveDeferredReplies(ctx, source.ID); err != nil {
+		return summary, err
+	}
+	if _, err := imp.store.RefreshConversationPolicyIfNeeded(ctx, conversationIDs, time.Now()); err != nil {
 		return summary, err
 	}
 	if err := imp.store.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
@@ -390,20 +444,44 @@ func (imp *Importer) ArchiveGuildMembership(ctx context.Context, sourceID int64,
 	return imp.archiveGuildFloor(ctx, sourceID, guildFloorFromLookup(count, lookupErr))
 }
 
+type stagedContainer struct {
+	conversationID   int64
+	hasAccessMarkers bool
+}
+
 func (imp *Importer) archiveGuildFloor(ctx context.Context, sourceID int64, floor guildFloor) error {
 	if !floor.archivable() {
 		return nil
 	}
-	conversationIDs, err := imp.store.ListConversationIDsContext(ctx, sourceID)
+	rows, err := imp.store.ListConversationMetadataContext(ctx, sourceID)
 	if err != nil {
 		return err
 	}
-	for _, conversationID := range conversationIDs {
-		if err := imp.reconcileArchivedParticipantFloor(ctx, conversationID, floor); err != nil {
-			return fmt.Errorf("archive guild membership for conversation %d: %w", conversationID, err)
+	type metadataUpdate struct {
+		conversationID int64
+		metadata       sql.NullString
+	}
+	var updates []metadataUpdate
+	for _, row := range rows {
+		next, changed, err := reconcileArchivedFloorMetadata(row.Metadata, floor)
+		if err != nil {
+			return fmt.Errorf("archive guild membership for conversation %d: %w", row.ID, err)
+		}
+		if changed {
+			updates = append(updates, metadataUpdate{conversationID: row.ID, metadata: next})
 		}
 	}
-	return nil
+	if len(updates) == 0 {
+		return nil
+	}
+	return imp.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
+		for _, update := range updates {
+			if err := imp.store.SetConversationMetadataContext(ctx, update.conversationID, update.metadata); err != nil {
+				return fmt.Errorf("archive guild membership for conversation %d: %w", update.conversationID, err)
+			}
+		}
+		return nil
+	})
 }
 
 // stageCatalogContainers makes every discovered container recoverable before
@@ -411,33 +489,83 @@ func (imp *Importer) archiveGuildFloor(ctx context.Context, sourceID int64, floo
 // and an empty per-container state entry together form the durable catalog.
 func (imp *Importer) stageCatalogContainers(ctx context.Context,
 	sourceID int64, containers []importerContainer, state *SyncState, floor guildFloor,
-) error {
-	for _, container := range containers {
+) (map[string]stagedContainer, error) {
+	staged := make(map[string]stagedContainer, len(containers))
+	if len(containers) == 0 {
+		return staged, nil
+	}
+	ids := make([]string, len(containers))
+	mappedMetadata := make([]jsontext.Value, len(containers))
+	for i, container := range containers {
 		if container.Channel.ID == "" {
-			return errors.New("catalog container has an empty ID")
+			return nil, errors.New("catalog container has an empty ID")
 		}
-		conversationID, err := imp.store.EnsureConversationWithTypeContext(ctx,
-			sourceID, container.Channel.ID, discordConversationType, container.Channel.Name,
-		)
-		if err != nil {
-			return fmt.Errorf("stage Discord container %s: ensure conversation: %w", container.Channel.ID, err)
-		}
-		// A preserved container keeps its archived metadata; its floor was
-		// already reconciled guild-wide before staging.
+		ids[i] = container.Channel.ID
 		if !container.preserveMetadata {
 			mapped, err := mapConversation(&container.Channel)
 			if err != nil {
-				return fmt.Errorf("stage Discord container %s: %w", container.Channel.ID, err)
+				return nil, fmt.Errorf("stage Discord container %s: %w", container.Channel.ID, err)
 			}
-			if err := imp.setConversationCatalogMetadata(ctx, conversationID, mapped.Metadata, floor); err != nil {
-				return fmt.Errorf("stage Discord container %s: %w", container.Channel.ID, err)
+			mappedMetadata[i] = mapped.Metadata
+		}
+	}
+	existingMetadata, err := imp.store.ConversationMetadataBatchContext(ctx, sourceID, ids)
+	if err != nil {
+		return nil, fmt.Errorf("stage Discord catalog metadata: %w", err)
+	}
+	// A new room gets its first policy tier under the exclusive policy lock,
+	// which the source transaction's shared lock would block. Create new
+	// rooms first; the transaction then updates every room under the shared
+	// lock.
+	for _, container := range containers {
+		if _, exists := existingMetadata[container.Channel.ID]; exists {
+			continue
+		}
+		if _, err := imp.store.EnsureConversationWithTypeContext(ctx,
+			sourceID, container.Channel.ID, discordConversationType, container.Channel.Name,
+		); err != nil {
+			return nil, fmt.Errorf("stage Discord container %s: create conversation: %w", container.Channel.ID, err)
+		}
+	}
+	if err := imp.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
+		for i, container := range containers {
+			conversationID, err := imp.store.EnsureConversationWithTypeContext(ctx,
+				sourceID, container.Channel.ID, discordConversationType, container.Channel.Name,
+			)
+			if err != nil {
+				return fmt.Errorf("stage Discord container %s: ensure conversation: %w", container.Channel.ID, err)
+			}
+			stored := existingMetadata[container.Channel.ID]
+			hasMarkers := metadataHasAccessMarkers(stored)
+			// A preserved container keeps its archived metadata; its floor was
+			// already reconciled guild-wide before staging.
+			if !container.preserveMetadata {
+				next, nextHasMarkers, changed, err := mergeCatalogMetadata(mappedMetadata[i], stored, floor)
+				if err != nil {
+					return fmt.Errorf("stage Discord container %s: %w", container.Channel.ID, err)
+				}
+				hasMarkers = nextHasMarkers
+				if changed {
+					if err := imp.store.SetConversationMetadataContext(ctx, conversationID, next); err != nil {
+						return fmt.Errorf("stage Discord container %s: %w", container.Channel.ID, err)
+					}
+				}
+			}
+			staged[container.Channel.ID] = stagedContainer{
+				conversationID:   conversationID,
+				hasAccessMarkers: hasMarkers,
 			}
 		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	for _, container := range containers {
 		if _, exists := state.Containers[container.Channel.ID]; !exists {
 			state.Containers[container.Channel.ID] = ContainerState{}
 		}
 	}
-	return nil
+	return staged, nil
 }
 
 func (imp *Importer) initialState(ctx context.Context, sourceID int64, full bool, lowerBound string) (*SyncState, bool, error) {
@@ -522,6 +650,10 @@ func (imp *Importer) importerContainers(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("load stored Discord container metadata: %w", err)
 	}
+	storedTitles, err := imp.store.ConversationTitlesBatchContext(ctx, sourceID, storedIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load stored Discord container titles: %w", err)
+	}
 
 	// A thread can disappear from the active/archived catalog while remaining
 	// accessible. Recover its archived parent before reapplying today's filters;
@@ -543,7 +675,7 @@ func (imp *Importer) importerContainers(ctx context.Context,
 		}
 		containers = append(containers, importerContainer{
 			Channel: Channel{
-				ID: containerID, GuildID: guildID,
+				ID: containerID, GuildID: guildID, Name: storedTitles[containerID],
 				MemberCount: storedContainerMemberCount(storedMetadata[containerID]),
 			},
 			preserveMetadata: true,
@@ -636,33 +768,29 @@ func (imp *Importer) importContainer(
 	ctx context.Context,
 	sourceID, syncID int64,
 	container importerContainer,
+	staged stagedContainer,
 	lowerBound string,
 	state *SyncState,
 	summary *ImportSummary,
 	media *MediaArchiver,
 	repairLower string,
-	floor guildFloor,
+	full bool,
 ) error {
 	if container.Channel.ID == "" {
 		return errors.New("catalog container has an empty ID")
 	}
-	conversationTitle := container.Channel.Name
-	conversationID, err := imp.store.EnsureConversationWithTypeContext(ctx,
-		sourceID, container.Channel.ID, discordConversationType, conversationTitle,
-	)
-	if err != nil {
-		return fmt.Errorf("ensure conversation: %w", err)
-	}
-	if !container.preserveMetadata {
-		mapped, err := mapConversation(&container.Channel)
+	conversationID := staged.conversationID
+	if conversationID == 0 {
+		var err error
+		conversationID, err = imp.store.EnsureConversationWithTypeContext(ctx,
+			sourceID, container.Channel.ID, discordConversationType, container.Channel.Name,
+		)
 		if err != nil {
-			return err
-		}
-		if err := imp.setConversationCatalogMetadata(ctx, conversationID, mapped.Metadata, floor); err != nil {
-			return err
+			return fmt.Errorf("ensure conversation: %w", err)
 		}
 	}
 
+	var err error
 	containerState := state.Containers[container.Channel.ID]
 	// Publish the retry bit before the first remote probe. It survives process
 	// interruption and unclassified transient errors, then clears only after
@@ -682,7 +810,7 @@ func (imp *Importer) importContainer(
 			lowerBound, &containerState, state, summary, media,
 		); err != nil {
 			return imp.handleContainerError(ctx,
-				syncID, conversationID, container.Channel.ID, err, state, summary,
+				syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 			)
 		}
 	}
@@ -701,19 +829,21 @@ func (imp *Importer) importContainer(
 		&containerState, state, summary, media,
 	); err != nil {
 		return imp.handleContainerError(ctx,
-			syncID, conversationID, container.Channel.ID, err, state, summary,
+			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 		)
 	}
 	if err := imp.reconcile(
 		ctx, sourceID, conversationID, container.Channel.ID,
-		containerState.RepairLower, summary, media,
+		containerState.RepairLower, full, summary, media,
 	); err != nil {
 		return imp.handleContainerError(ctx,
-			syncID, conversationID, container.Channel.ID, err, state, summary,
+			syncID, conversationID, container.Channel.ID, container.Channel.Name, err, state, summary,
 		)
 	}
-	if err := imp.clearContainerAccessMarkers(ctx, conversationID); err != nil {
-		return err
+	if staged.hasAccessMarkers {
+		if err := imp.clearContainerAccessMarkers(ctx, conversationID); err != nil {
+			return err
+		}
 	}
 	containerState.RetryRequired = false
 	containerState.RepairLower = ""
@@ -840,6 +970,9 @@ func (imp *Importer) forward(
 		if err != nil {
 			return fmt.Errorf("page forward after %s: %w", after, err)
 		}
+		if len(page) == 0 {
+			return nil
+		}
 		pageMax := ""
 		for _, message := range page {
 			if err := validateDiscordMessage(containerID, message); err != nil {
@@ -910,6 +1043,7 @@ func (imp *Importer) reconcile(
 	ctx context.Context,
 	sourceID, conversationID int64,
 	containerID, lower string,
+	full bool,
 	summary *ImportSummary,
 	media *MediaArchiver,
 ) error {
@@ -974,7 +1108,14 @@ func (imp *Importer) reconcile(
 		// MaxUint64 has no successor. If it is the remote head, retain that
 		// already-fetched object and enumerate the strict remainder below it.
 		if remoteHead == upper {
-			if err := imp.persistPage(ctx, sourceID, conversationID, head, summary, media); err != nil {
+			toPersist := head
+			if !full {
+				toPersist, err = imp.filterChangedReconcileMessages(ctx, sourceID, conversationID, head)
+				if err != nil {
+					return err
+				}
+			}
+			if err := imp.persistPage(ctx, sourceID, conversationID, toPersist, summary, media); err != nil {
 				return err
 			}
 			if err := stageRemoteID(remoteHead); err != nil {
@@ -993,7 +1134,14 @@ func (imp *Importer) reconcile(
 		if err != nil {
 			return err
 		}
-		if err := imp.persistPage(ctx, sourceID, conversationID, eligible, summary, media); err != nil {
+		toPersist := eligible
+		if !full && len(eligible) > 0 {
+			toPersist, err = imp.filterChangedReconcileMessages(ctx, sourceID, conversationID, eligible)
+			if err != nil {
+				return err
+			}
+		}
+		if err := imp.persistPage(ctx, sourceID, conversationID, toPersist, summary, media); err != nil {
 			return err
 		}
 		for _, message := range eligible {
@@ -1123,14 +1271,23 @@ func filterRepairPage(
 
 func (imp *Importer) handleContainerError(ctx context.Context,
 	syncID, conversationID int64,
-	containerID string,
+	containerID, name string,
 	importErr error,
 	state *SyncState,
 	summary *ImportSummary,
 ) error {
 	marker, reason, ok := containerAccessMarker(importErr)
 	if !ok {
-		return importErr
+		issue, classified := newContainerIssue(containerID, importErr)
+		if !classified {
+			return importErr
+		}
+		issue.Name = name
+		summary.ContainerIssues = append(summary.ContainerIssues, issue)
+		if err := imp.recordChannelFailure(ctx, syncID, containerID, name, importErr, summary); err != nil {
+			return errors.Join(importErr, err)
+		}
+		return imp.saveCheckpoint(ctx, syncID, state, summary)
 	}
 	if err := imp.setContainerAccessMarker(ctx, conversationID, marker, reason); err != nil {
 		return errors.Join(importErr, err)
@@ -1145,6 +1302,31 @@ func (imp *Importer) handleContainerError(ctx context.Context,
 	return nil
 }
 
+func channelFetchFailure(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusBadRequest || apiErr.StatusCode >= 500 && apiErr.StatusCode <= 599)
+}
+
+// recordChannelFailure counts and lists each failed channel once per run.
+func (imp *Importer) recordChannelFailure(ctx context.Context, syncID int64, channelID, name string, err error, summary *ImportSummary) error {
+	if _, seen := summary.failedChannels[channelID]; seen {
+		return nil
+	}
+	summary.failedChannels[channelID] = struct{}{}
+	summary.Errors++
+	label := channelID
+	if name != "" {
+		label = fmt.Sprintf("%s (%s)", name, channelID)
+	}
+	if recordErr := imp.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID: syncID, SourceMessageID: channelID, Phase: "fetch", Status: store.SyncRunItemStatusError,
+		ErrorKind: "discord_fetch_error", ErrorMessage: "Discord channel " + label + ": " + err.Error(),
+	}); recordErr != nil {
+		return fmt.Errorf("record Discord channel failure: %w", recordErr)
+	}
+	return nil
+}
+
 func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
@@ -1154,6 +1336,10 @@ func newContainerIssue(containerID string, err error) (ContainerIssue, bool) {
 		ContainerID: containerID,
 		StatusCode:  apiErr.StatusCode,
 		DiscordCode: apiErr.Code,
+	}
+	if channelFetchFailure(err) {
+		issue.Kind = ContainerIssueAPI
+		return issue, true
 	}
 	switch apiErr.StatusCode {
 	case http.StatusForbidden:
@@ -1212,34 +1398,122 @@ func (imp *Importer) setContainerAccessMarker(ctx context.Context,
 	return imp.writeContainerMetadata(ctx, conversationID, metadata)
 }
 
-func (imp *Importer) setConversationCatalogMetadata(ctx context.Context,
-	conversationID int64, catalogMetadata jsontext.Value, floor guildFloor,
-) error {
+func sameJSON(left, right jsontext.Value) bool {
+	if bytes.Equal(left, right) {
+		return true
+	}
+	if len(left) == 0 || len(right) == 0 {
+		return false
+	}
+	ca, cb := slices.Clone(left), slices.Clone(right)
+	if ca.Canonicalize() != nil || cb.Canonicalize() != nil {
+		return false
+	}
+	return bytes.Equal(ca, cb)
+}
+
+func metadataHasAccessMarkers(stored sql.NullString) bool {
+	if !stored.Valid || strings.TrimSpace(stored.String) == "" || !jsontext.Value([]byte(stored.String)).IsValid() {
+		return false
+	}
+	var existing map[string]jsontext.Value
+	if err := json.Unmarshal([]byte(stored.String), &existing); err != nil {
+		return false
+	}
+	for _, key := range []string{
+		"container_inaccessible_since", "container_missing_since", "container_missing_reason",
+	} {
+		if _, ok := existing[key]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeCatalogMetadata(
+	catalogMetadata jsontext.Value, stored sql.NullString, floor guildFloor,
+) (next sql.NullString, hasAccessMarkers bool, changed bool, err error) {
 	metadata := make(map[string]jsontext.Value)
 	if len(catalogMetadata) != 0 {
 		if err := json.Unmarshal(catalogMetadata, &metadata); err != nil {
-			return fmt.Errorf("decode mapped Discord conversation metadata: %w", err)
+			return sql.NullString{}, false, false, fmt.Errorf("decode mapped Discord conversation metadata: %w", err)
 		}
-	}
-	stored, err := imp.store.GetConversationMetadataContext(ctx, conversationID)
-	if err != nil {
-		return err
 	}
 	var existing map[string]jsontext.Value
 	if stored.Valid && jsontext.Value([]byte(stored.String)).IsValid() {
 		if err := json.Unmarshal([]byte(stored.String), &existing); err != nil {
-			return fmt.Errorf("decode stored Discord conversation metadata: %w", err)
+			return sql.NullString{}, false, false, fmt.Errorf("decode stored Discord conversation metadata: %w", err)
 		}
 		for _, key := range []string{
 			"container_inaccessible_since", "container_missing_since", "container_missing_reason",
 		} {
 			if value, ok := existing[key]; ok {
 				metadata[key] = value
+				hasAccessMarkers = true
 			}
 		}
 	}
 	applyParticipantFloor(metadata, existing, floor)
-	return imp.writeContainerMetadata(ctx, conversationID, metadata)
+	encoded, err := json.Marshal(metadata, json.Deterministic(true))
+	if err != nil {
+		return sql.NullString{}, false, false, fmt.Errorf("encode Discord conversation metadata: %w", err)
+	}
+	next = sql.NullString{String: string(encoded), Valid: len(metadata) != 0}
+	switch {
+	case !stored.Valid && !next.Valid:
+		changed = false
+	case stored.Valid != next.Valid:
+		changed = true
+	default:
+		changed = !sameJSON(jsontext.Value(stored.String), jsontext.Value(next.String))
+	}
+	return next, hasAccessMarkers, changed, nil
+}
+
+// filterChangedReconcileMessages skips messages that are already archived with
+// the exact same raw payload, no attachments on either side, no source
+// tombstone, and no unlinked reply reference. Callers still stage every remote
+// ID so unchanged messages are never tombstoned.
+func (imp *Importer) filterChangedReconcileMessages(
+	ctx context.Context, sourceID, conversationID int64, eligible []Message,
+) ([]Message, error) {
+	if len(eligible) == 0 {
+		return nil, nil
+	}
+	ids := make([]string, len(eligible))
+	for i := range eligible {
+		ids[i] = eligible[i].ID
+	}
+	archived, err := imp.store.StoredMessagesContext(ctx, sourceID, discordRawFormat, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load archived Discord messages for repair: %w", err)
+	}
+	changed := make([]Message, 0, len(eligible))
+	for i := range eligible {
+		message := &eligible[i]
+		prior, ok := archived[message.ID]
+		if !ok ||
+			prior.ConversationID != conversationID ||
+			prior.DeletedFromSourceAt.Valid ||
+			len(message.Attachments) > 0 ||
+			prior.HasAttachments ||
+			(message.MessageReference != nil && message.MessageReference.MessageID != "" && !prior.ReplyToMessageID.Valid) {
+			changed = append(changed, *message)
+			continue
+		}
+		raw := message.Raw
+		if len(raw) == 0 {
+			marshaled, err := json.Marshal(message, json.Deterministic(true))
+			if err != nil {
+				return nil, fmt.Errorf("marshal Discord raw message: %w", err)
+			}
+			raw = marshaled
+		}
+		if !sameJSON(prior.Raw, raw) {
+			changed = append(changed, *message)
+		}
+	}
+	return changed, nil
 }
 
 // applyParticipantFloor records the membership media policy weighed this
@@ -1295,30 +1569,26 @@ func applyMembershipMarker(metadata, archived map[string]jsontext.Value, floor g
 	}
 }
 
-// reconcileArchivedParticipantFloor records a guild lookup outcome on a
+// reconcileArchivedFloorMetadata computes the updated metadata for a
 // conversation whose archived metadata is otherwise left alone: the larger of
 // the container's own archived membership and the floor Discord answered with,
 // or the unresolved marker when it did not answer. Lowering matters as much as
 // raising — a guild that shrank below the limit must relax the exclusions its
 // earlier size produced, or retry and purge keep weighing a count no run can
 // correct. Every other archived key is left alone.
-func (imp *Importer) reconcileArchivedParticipantFloor(ctx context.Context, conversationID int64, floor guildFloor) error {
+func reconcileArchivedFloorMetadata(stored sql.NullString, floor guildFloor) (sql.NullString, bool, error) {
 	if !floor.archivable() {
-		return nil
-	}
-	stored, err := imp.store.GetConversationMetadataContext(ctx, conversationID)
-	if err != nil {
-		return err
+		return sql.NullString{}, false, nil
 	}
 	metadata := make(map[string]jsontext.Value)
 	if stored.Valid && strings.TrimSpace(stored.String) != "" {
 		// A legacy opaque payload has no mergeable object. Preserving it whole
 		// matters more than a floor the next catalog refresh will record anyway.
 		if !jsontext.Value([]byte(stored.String)).IsValid() {
-			return nil
+			return sql.NullString{}, false, nil
 		}
 		if err := json.Unmarshal([]byte(stored.String), &metadata); err != nil {
-			return fmt.Errorf("decode Discord conversation metadata: %w", err)
+			return sql.NullString{}, false, fmt.Errorf("decode Discord conversation metadata: %w", err)
 		}
 	}
 	reconciled := make(map[string]jsontext.Value, len(metadata)+2)
@@ -1328,13 +1598,15 @@ func (imp *Importer) reconcileArchivedParticipantFloor(ctx context.Context, conv
 		reconciled["member_count"] = jsontext.Value(strconv.Itoa(count))
 	}
 	applyMembershipMarker(reconciled, metadata, floor)
-	unchanged := maps.EqualFunc(metadata, reconciled, func(left, right jsontext.Value) bool {
-		return bytes.Equal(left, right)
-	})
+	unchanged := maps.EqualFunc(metadata, reconciled, sameJSON)
 	if unchanged {
-		return nil
+		return sql.NullString{}, false, nil
 	}
-	return imp.writeContainerMetadata(ctx, conversationID, reconciled)
+	encoded, err := json.Marshal(reconciled, json.Deterministic(true))
+	if err != nil {
+		return sql.NullString{}, false, fmt.Errorf("encode Discord conversation metadata: %w", err)
+	}
+	return sql.NullString{String: string(encoded), Valid: len(reconciled) != 0}, true, nil
 }
 
 func metadataCount(metadata map[string]jsontext.Value, key string) int {
@@ -1470,6 +1742,11 @@ func filterBackfillPage(
 	return eligible, pageMin, pageMax, reachedLower, nil
 }
 
+// persistPage writes one fetched page. Participants resolve first in their
+// own short transaction, because creating one takes the archive-wide identity
+// lock. Every message write for the page then commits in one transaction, so
+// a failure leaves none of the page and the next sync replays it. Attachment
+// downloads run after that commit, so no transaction waits on the network.
 func (imp *Importer) persistPage(
 	ctx context.Context,
 	sourceID, conversationID int64,
@@ -1477,155 +1754,273 @@ func (imp *Importer) persistPage(
 	summary *ImportSummary,
 	media *MediaArchiver,
 ) error {
-	ids := make([]string, 0, len(page))
-	for _, message := range page {
-		ids = append(ids, message.ID)
+	if len(page) == 0 {
+		return nil
 	}
-	existing, err := imp.store.MessageExistsBatchContext(ctx, sourceID, ids)
+	ids := make([]string, 0, len(page))
+	mapped := make([]mappedMessage, len(page))
+	for i := range page {
+		ids = append(ids, page[i].ID)
+		var err error
+		mapped[i], err = mapMessage(&page[i], conversationID, sourceID)
+		if err != nil {
+			return err
+		}
+	}
+	participants, err := imp.ensurePageParticipants(ctx, conversationID, mapped)
 	if err != nil {
-		return fmt.Errorf("load existing Discord messages: %w", err)
+		return err
 	}
 
-	for i := range page {
-		message := &page[i]
-		_, alreadyProcessed := summary.processedMessageIDs[message.ID]
-		mapped, err := mapMessage(message, conversationID, sourceID)
+	type messageDownloads struct {
+		sourceMessageID string
+		plan            attachmentPlan
+	}
+	var existing map[string]int64
+	var downloads []messageDownloads
+	var mediaPending int64
+	err = imp.store.WithSourceWriteTxContext(ctx, sourceID, func(ctx context.Context) error {
+		var err error
+		existing, err = imp.store.MessageExistsBatchContext(ctx, sourceID, ids)
 		if err != nil {
-			return err
+			return fmt.Errorf("load existing Discord messages: %w", err)
 		}
-		recipients, participantIDs, senderID, fromLabel, mentionLabels, err := imp.resolveRecipients(ctx, mapped.Recipients)
-		if err != nil {
-			return err
-		}
-		if senderID != 0 {
-			mapped.Message.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
-		}
-		metadata := sql.NullString{String: string(mapped.Metadata), Valid: len(mapped.Metadata) != 0}
-		messageID, err := imp.store.PersistMessageContext(ctx, &store.MessagePersistData{
-			Message:        &mapped.Message,
-			Metadata:       &metadata,
-			BodyText:       sql.NullString{String: mapped.BodyText, Valid: mapped.BodyText != ""},
-			RawMIME:        mapped.Raw,
-			RawFormat:      mapped.RawFormat,
-			Recipients:     recipients,
-			PreserveLabels: true,
-			FTS: &store.FTSDoc{
-				Body: mapped.BodyText, FromAddr: fromLabel, ToAddrs: strings.Join(mentionLabels, " "),
-			},
-		})
-		if err != nil {
-			return fmt.Errorf("persist Discord message %s: %w", message.ID, err)
-		}
-		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, message.ID); err != nil {
-			return fmt.Errorf("clear Discord message %s tombstone: %w", message.ID, err)
-		}
-		if mapped.Edited {
-			if err := imp.store.SetMessageEditedContext(ctx, messageID); err != nil {
-				return fmt.Errorf("mark Discord message %s edited: %w", message.ID, err)
-			}
-		}
-		for _, participantID := range participantIDs {
-			if err := imp.store.EnsureConversationParticipantContext(ctx, conversationID, participantID, "member"); err != nil {
-				return fmt.Errorf("persist Discord conversation participant: %w", err)
-			}
-		}
-		if media != nil {
-			conversation, err := imp.store.AttachmentConversationContext(ctx, messageID)
-			if err != nil {
-				return fmt.Errorf("load Discord message %s media conversation: %w", message.ID, err)
-			}
-			if conversation.ParticipantCount < media.conversation.ParticipantCount {
-				conversation.ParticipantCount = media.conversation.ParticipantCount
-			}
-			media.SetPolicy(media.policy, conversation)
-			result, err := media.persistAttachments(
-				ctx, messageID, message.Attachments, !alreadyProcessed, message.Flags,
-			)
-			if err != nil {
-				return fmt.Errorf("persist Discord message %s media metadata: %w", message.ID, err)
-			}
-			for _, item := range result.Items {
-				switch item.Outcome {
-				case MediaDownloaded:
-					summary.MediaDownloaded++
-				case MediaPending, MediaUnrecoverable:
-					summary.MediaPending++
-				case MediaSkipped:
-					summary.MediaSkipped++
+		// Ensure every unique participant observed on this page once before
+		// persisting messages, so media policy sees the final conversation
+		// membership and repeated authors do not re-issue participant upserts.
+		seenConversationParticipants := make(map[int64]struct{}, len(participants))
+		for i := range mapped {
+			for _, recipient := range mapped[i].Recipients {
+				participantID := participants[participantIdentifier(recipient.Participant)]
+				if participantID == 0 {
+					continue
+				}
+				if _, ok := seenConversationParticipants[participantID]; ok {
+					continue
+				}
+				seenConversationParticipants[participantID] = struct{}{}
+				if err := imp.store.EnsureConversationParticipantContext(ctx, conversationID, participantID, "member"); err != nil {
+					return fmt.Errorf("persist Discord conversation participant: %w", err)
 				}
 			}
-		} else {
-			// Without an attachments directory nothing downloads, but an earlier
-			// run may already have archived these files. Keep their stored state.
-			existingAttachments, err := imp.store.MessageDiscordAttachmentsContext(ctx, messageID)
-			if err != nil {
-				return fmt.Errorf("load Discord message %s attachment metadata: %w", message.ID, err)
+		}
+
+		mediaPolicyRefreshed := false
+		seen := make(map[string]struct{}, len(page))
+		for i := range page {
+			message := &page[i]
+			current := &mapped[i]
+			_, alreadyProcessed := summary.processedMessageIDs[message.ID]
+			if _, ok := seen[message.ID]; ok {
+				alreadyProcessed = true
 			}
-			pendingCount := 0
-			for i := range mapped.Attachments {
-				ref := &mapped.Attachments[i]
-				previous, seen := existingAttachments[ref.SourceAttachmentID]
-				stored := false
-				if seen {
-					stored = keepArchivedAttachment(ref, previous)
-					if !stored {
-						ref.State = previous.State
-						ref.SkipReason = previous.SkipReason
+			seen[message.ID] = struct{}{}
+			_, existed := existing[message.ID]
+			recipients, senderID, fromLabel, mentionLabels := pageRecipients(current.Recipients, participants)
+			if senderID != 0 {
+				current.Message.SenderID = sql.NullInt64{Int64: senderID, Valid: true}
+			}
+			metadata := sql.NullString{String: string(current.Metadata), Valid: len(current.Metadata) != 0}
+			messageID, err := imp.store.PersistMessageContext(ctx, &store.MessagePersistData{
+				Message:        &current.Message,
+				Metadata:       &metadata,
+				BodyText:       sql.NullString{String: current.BodyText, Valid: current.BodyText != ""},
+				RawMIME:        current.Raw,
+				RawFormat:      current.RawFormat,
+				Recipients:     recipients,
+				PreserveLabels: true,
+				FTS: &store.FTSDoc{
+					Body: current.BodyText, FromAddr: fromLabel, ToAddrs: strings.Join(mentionLabels, " "),
+				},
+			})
+			if err != nil {
+				return fmt.Errorf("persist Discord message %s: %w", message.ID, err)
+			}
+			if existed {
+				if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, sourceID, message.ID); err != nil {
+					return fmt.Errorf("clear Discord message %s tombstone: %w", message.ID, err)
+				}
+			}
+			if current.Edited {
+				if err := imp.store.SetMessageEditedContext(ctx, messageID); err != nil {
+					return fmt.Errorf("mark Discord message %s edited: %w", message.ID, err)
+				}
+			}
+			if existed || alreadyProcessed || len(message.Attachments) > 0 {
+				if media != nil {
+					if len(message.Attachments) > 0 && !mediaPolicyRefreshed {
+						conversation, err := imp.store.AttachmentConversationContext(ctx, messageID)
+						if err != nil {
+							return fmt.Errorf("load Discord message %s media conversation: %w", message.ID, err)
+						}
+						if conversation.ParticipantCount < media.conversation.ParticipantCount {
+							conversation.ParticipantCount = media.conversation.ParticipantCount
+						}
+						media.SetPolicy(media.policy, conversation)
+						mediaPolicyRefreshed = true
+					}
+					plan, err := media.prepareAttachments(
+						ctx, messageID, message.Attachments, !alreadyProcessed, message.Flags,
+					)
+					if err != nil {
+						return fmt.Errorf("persist Discord message %s media metadata: %w", message.ID, err)
+					}
+					if len(plan.work) > 0 {
+						downloads = append(downloads, messageDownloads{sourceMessageID: message.ID, plan: plan})
+					}
+				} else {
+					// Without an attachments directory nothing downloads, but an earlier
+					// run may already have archived these files. Keep their stored state.
+					existingAttachments, err := imp.store.MessageDiscordAttachmentsContext(ctx, messageID)
+					if err != nil {
+						return fmt.Errorf("load Discord message %s attachment metadata: %w", message.ID, err)
+					}
+					for i := range current.Attachments {
+						ref := &current.Attachments[i]
+						previous, seen := existingAttachments[ref.SourceAttachmentID]
+						stored := false
+						if seen {
+							stored = keepArchivedAttachment(ref, previous)
+							if !stored {
+								ref.State = previous.State
+								ref.SkipReason = previous.SkipReason
+							}
+						}
+						if !stored && (!alreadyProcessed || !seen) {
+							mediaPending++
+						}
+					}
+					if len(existingAttachments) > 0 || len(current.Attachments) > 0 {
+						if err := imp.store.ReplaceMessageDiscordAttachmentsContext(ctx, messageID, current.Attachments); err != nil {
+							return fmt.Errorf("persist Discord message %s attachment metadata: %w", message.ID, err)
+						}
+						if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
+							return fmt.Errorf("recompute Discord message %s attachment metadata: %w", message.ID, err)
+						}
 					}
 				}
-				if !stored && (!alreadyProcessed || !seen) {
-					pendingCount++
+			}
+
+			if reference := message.MessageReference; reference != nil && reference.MessageID != "" {
+				if err := imp.store.SetReplyToContext(ctx, sourceID, message.ID, reference.MessageID); err != nil {
+					return fmt.Errorf("link Discord reply %s: %w", message.ID, err)
 				}
 			}
-			if err := imp.store.ReplaceMessageDiscordAttachmentsContext(ctx, messageID, mapped.Attachments); err != nil {
-				return fmt.Errorf("persist Discord message %s attachment metadata: %w", message.ID, err)
-			}
-			if err := imp.store.RecomputeMessageAttachmentStatsContext(ctx, messageID); err != nil {
-				return fmt.Errorf("recompute Discord message %s attachment metadata: %w", message.ID, err)
-			}
-			summary.MediaPending += int64(pendingCount)
 		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 
-		if reference := message.MessageReference; reference != nil && reference.MessageID != "" {
-			if err := imp.store.SetReplyToContext(ctx, sourceID, message.ID, reference.MessageID); err != nil {
-				return fmt.Errorf("link Discord reply %s: %w", message.ID, err)
-			}
+	// Count only after the page commits, so a rolled-back page counts nothing.
+	for _, message := range page {
+		if _, counted := summary.processedMessageIDs[message.ID]; counted {
+			continue
 		}
-		if _, counted := summary.processedMessageIDs[message.ID]; !counted {
-			summary.processedMessageIDs[message.ID] = struct{}{}
-			summary.MessagesProcessed++
-			if _, ok := existing[message.ID]; ok {
-				summary.MessagesUpdated++
-			} else {
-				summary.MessagesAdded++
+		summary.processedMessageIDs[message.ID] = struct{}{}
+		summary.MessagesProcessed++
+		if _, ok := existing[message.ID]; ok {
+			summary.MessagesUpdated++
+		} else {
+			summary.MessagesAdded++
+		}
+	}
+	summary.MediaPending += mediaPending
+	for _, pending := range downloads {
+		result, err := media.downloadAttachments(ctx, pending.plan)
+		if err != nil {
+			return fmt.Errorf("persist Discord message %s media metadata: %w", pending.sourceMessageID, err)
+		}
+		for _, item := range result.Items {
+			switch item.Outcome {
+			case MediaDownloaded:
+				summary.MediaDownloaded++
+			case MediaPending, MediaUnrecoverable:
+				summary.MediaPending++
+			case MediaSkipped:
+				summary.MediaSkipped++
 			}
 		}
 	}
+	// Tiers refresh once after the whole walk and deferred reply repair. A
+	// refresh per page rescanned the room's stored history every 100
+	// messages under the exclusive policy lock. If the import stops early,
+	// the activity hints these writes left are drained by the next refresh.
 	return nil
 }
 
-func (imp *Importer) resolveRecipients(ctx context.Context,
-	observations []recipientObservation,
-) ([]store.RecipientSet, []int64, int64, string, []string, error) {
+// ensurePageParticipants resolves every participant a page observes, in the
+// order the messages observe them. A Full room records each profile fact
+// against the room. When the room's policy refuses that write, the
+// participant keeps only its bare identifier, and those resolve in one
+// transaction.
+func (imp *Importer) ensurePageParticipants(ctx context.Context, conversationID int64,
+	mapped []mappedMessage,
+) (map[store.ParticipantIdentifier]int64, error) {
+	var identifiers []store.ParticipantIdentifier
+	seen := make(map[store.ParticipantIdentifier]struct{})
+	for i := range mapped {
+		for _, recipient := range mapped[i].Recipients {
+			identifier := participantIdentifier(recipient.Participant)
+			if _, ok := seen[identifier]; ok {
+				continue
+			}
+			seen[identifier] = struct{}{}
+			identifiers = append(identifiers, identifier)
+		}
+	}
+	resolved := make(map[store.ParticipantIdentifier]int64, len(identifiers))
+	var refused, bare []store.ParticipantIdentifier
+	for _, identifier := range identifiers {
+		resolution, err := imp.store.ResolveConversationParticipantContext(ctx, conversationID, store.ConversationParticipantIdentity{
+			IdentifierType:  identifier.Type,
+			IdentifierValue: identifier.Value,
+			DisplayName:     identifier.DisplayName,
+		})
+		if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
+			// Archive stable identity and per-message presentation even when the
+			// originating room no longer admits shared profile writes.
+			refused = append(refused, identifier)
+			bare = append(bare, store.ParticipantIdentifier{Type: identifier.Type, Value: identifier.Value})
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("resolve Discord participant: %w", err)
+		}
+		resolved[identifier] = resolution.ParticipantID
+	}
+	participantIDs, err := imp.store.EnsureParticipantsByIdentifierContext(ctx, bare)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Discord participant: %w", err)
+	}
+	for i, identifier := range refused {
+		resolved[identifier] = participantIDs[i]
+	}
+	return resolved, nil
+}
+
+func participantIdentifier(observation participantObservation) store.ParticipantIdentifier {
+	return store.ParticipantIdentifier{
+		Type:        observation.IdentifierType,
+		Value:       observation.IdentifierValue,
+		DisplayName: observation.ParticipantLabel,
+	}
+}
+
+func pageRecipients(observations []recipientObservation,
+	resolved map[store.ParticipantIdentifier]int64,
+) ([]store.RecipientSet, int64, string, []string) {
 	sets := map[string]*store.RecipientSet{
 		"from":    {Type: "from"},
 		"mention": {Type: "mention"},
 	}
-	seenParticipants := map[int64]struct{}{}
-	var participants []int64
 	var senderID int64
 	var fromLabel string
 	var mentionLabels []string
 	for _, recipient := range observations {
 		observation := recipient.Participant
-		participantID, err := imp.store.EnsureParticipantByIdentifierContext(ctx,
-			observation.IdentifierType,
-			observation.IdentifierValue,
-			observation.ParticipantLabel,
-		)
-		if err != nil {
-			return nil, nil, 0, "", nil, fmt.Errorf("resolve Discord participant: %w", err)
-		}
+		participantID := resolved[participantIdentifier(observation)]
 		set := sets[recipient.Type]
 		if set == nil {
 			set = &store.RecipientSet{Type: recipient.Type}
@@ -1637,10 +2032,6 @@ func (imp *Importer) resolveRecipients(ctx context.Context,
 			label = observation.ParticipantLabel
 		}
 		set.DisplayNames = append(set.DisplayNames, label)
-		if _, ok := seenParticipants[participantID]; !ok {
-			seenParticipants[participantID] = struct{}{}
-			participants = append(participants, participantID)
-		}
 		switch recipient.Type {
 		case "from":
 			senderID = participantID
@@ -1649,36 +2040,11 @@ func (imp *Importer) resolveRecipients(ctx context.Context,
 			mentionLabels = append(mentionLabels, label)
 		}
 	}
-	return []store.RecipientSet{*sets["from"], *sets["mention"]}, participants, senderID, fromLabel, mentionLabels, nil
+	return []store.RecipientSet{*sets["from"], *sets["mention"]}, senderID, fromLabel, mentionLabels
 }
 
 func (imp *Importer) resolveDeferredReplies(ctx context.Context, sourceID int64) error {
-	afterID := int64(0)
-	for {
-		unresolved, err := imp.store.ListUnresolvedMessageRepliesAfterContext(ctx,
-			sourceID, discordMessageType, afterID, imp.pageSize,
-		)
-		if err != nil {
-			return err
-		}
-		for _, reply := range unresolved {
-			var metadata struct {
-				ReferencedMessageID string `json:"referenced_message_id"`
-			}
-			if err := json.Unmarshal([]byte(reply.Metadata), &metadata); err != nil {
-				return fmt.Errorf("decode Discord reply metadata for %s: %w", reply.SourceMessageID, err)
-			}
-			if metadata.ReferencedMessageID != "" {
-				if err := imp.store.SetReplyToContext(ctx, sourceID, reply.SourceMessageID, metadata.ReferencedMessageID); err != nil {
-					return fmt.Errorf("resolve deferred Discord reply %s: %w", reply.SourceMessageID, err)
-				}
-			}
-			afterID = reply.MessageID
-		}
-		if len(unresolved) < imp.pageSize {
-			return nil
-		}
-	}
+	return imp.store.ResolveDeferredMessageRepliesContext(ctx, sourceID, discordMessageType, imp.pageSize)
 }
 
 func (imp *Importer) saveCheckpoint(ctx context.Context,
@@ -1709,6 +2075,7 @@ func (imp *Importer) checkpoint(state *SyncState, summary *ImportSummary) *store
 		MessagesProcessed: summary.MessagesProcessed,
 		MessagesAdded:     summary.MessagesAdded,
 		MessagesUpdated:   summary.MessagesUpdated,
+		ErrorsCount:       summary.Errors,
 	}
 }
 

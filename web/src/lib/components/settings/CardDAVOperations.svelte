@@ -4,6 +4,7 @@
     Card,
     Checkbox,
     Chip,
+    ScrollBox,
     SettingsSection,
     Spinner,
     StatusDot,
@@ -12,26 +13,28 @@
     type ChipTone,
   } from '@kenn-io/kit-ui';
   import { getContext } from 'svelte';
+  import { cardDAVRepairCopy } from '../../carddav/account-settings';
+  import CardDAVBindingConflicts from './CardDAVBindingConflicts.svelte';
   import { scheduleSummary } from '../../settings/cron';
 
   import type { CardDAVBook, CardDAVBookRoles, CardDAVController } from '../../carddav/controller.svelte';
   import type {
     CardDAVRunResponse as GeneratedCardDAVRunResponse,
-    CardDAVStatusResponse as GeneratedCardDAVStatusResponse,
   } from '../../api/generated/models';
 
   type CardDAVRun = GeneratedCardDAVRunResponse;
-  type RepairReason = NonNullable<GeneratedCardDAVStatusResponse['repair_reason']>;
 
   let {
     controller,
     syncConnection = undefined,
     connectionReady = true,
+    onStatusChange = () => undefined,
     onOpenOperations: providedOpenOperations = undefined
   }: {
     controller: CardDAVController;
     syncConnection?: string;
     connectionReady?: boolean;
+    onStatusChange?: () => void;
     onOpenOperations?: () => void;
   } = $props();
   const shellOpenOperations = getContext<(() => void) | undefined>('msgvault:open-carddav-operations');
@@ -39,17 +42,6 @@
   function openOperations(): void {
     (providedOpenOperations ?? shellOpenOperations)?.();
   }
-
-  const repairCopy: Record<RepairReason, string> = {
-    account_missing: 'CardDAV account discovery is missing. Test and save the account again.',
-    credential_missing: 'No CardDAV credential is stored. Connect the account in CardDAV settings and save it.',
-    credential_mismatch: 'The stored credential belongs to different CardDAV account settings. Connect the account again and save.',
-    credential_unavailable: 'The stored credential cannot be read right now. Check that its credential store is available, then try again. For password-based accounts, reconnect the provider account or save its password again in CardDAV settings.',
-    google_authorization_required: 'Check the selected OAuth app\'s client settings. Connect Google in CardDAV account settings, or run msgvault carddav authorize-google with your account email and OAuth app, then try again.',
-    microsoft_authorization_required: 'Run msgvault carddav authorize-microsoft with your account email, then try again.',
-    runtime_unavailable:
-      'CardDAV is configured but unavailable in this daemon session. Test and save the account again, or restart the daemon.',
-  };
 
   function changeRole(book: CardDAVBook, field: keyof CardDAVBookRoles, checked: boolean): void {
     const next = { ...controller.rolesFor(book), [field]: checked };
@@ -82,7 +74,7 @@
   }
 </script>
 
-<SettingsSection title="CardDAV status" description="Runtime, credential, scheduler, and recent synchronization state.">
+<SettingsSection title="CardDAV status">
   <div class="section-state" aria-busy={controller.statusLoading}>
     {#if controller.statusLoading}<p class="working">
         <Spinner size={14} label="Loading CardDAV status" /> Loading CardDAV status…
@@ -108,28 +100,37 @@
           ><span aria-hidden="true"><StatusDot status={status.credential_configured ? 'idle' : 'unclean'} /></span>
           {status.credential_configured ? 'Credential ready' : 'Credential needs attention'}</span
         >
-        <span>{status.enabled ? 'Scheduled sync enabled' : 'Scheduled sync disabled'}</span>
-        <span
+        <span class="status-detail">{status.enabled ? 'Scheduled sync enabled' : 'Scheduled sync disabled'}</span>
+        <span class="status-detail"
           >{#if status.scheduled && status.schedule}Scheduled · <span title={status.schedule}
               >{scheduleSummary(status.schedule)}</span
             >{:else if status.scheduled}Scheduled · Schedule unavailable{:else}Manual sync only{/if}</span
         >
         {#if status.next_scheduled_at}
-          <span
+          <span class="status-detail"
             >Next run <time datetime={status.next_scheduled_at} title={status.next_scheduled_at}
               >{formatTimestamp(status.next_scheduled_at)}</time
             ></span
           >
         {/if}
       </div>
-      {#if status.repair_reason}<p class="notice notice--error" role="alert">{repairCopy[status.repair_reason]}</p>{/if}
-      {#if status.active}
+      {#if status.repair_reason}<p class="notice notice--error" role="alert">{cardDAVRepairCopy[status.repair_reason]}</p>{/if}
+      {#if status.queued_at}
+        <p class="helper">
+          Queued since <time datetime={status.queued_at} title={status.queued_at}
+            >{formatTimestamp(status.queued_at)}</time
+          >
+        </p>
+      {/if}
+      {#if status.active || status.scheduler_running}
         <div class="run-summary" aria-label="Active CardDAV sync">
           <span class="working"><Spinner size={14} label="CardDAV sync running" /> Running</span>
-          <strong>{counters(status.active)}</strong>
-          <time datetime={status.active.started_at} title={status.active.started_at}
-            >Started {formatTimestamp(status.active.started_at)}</time
-          >
+          {#if status.active}
+            <strong>{counters(status.active)}</strong>
+            <time datetime={status.active.started_at} title={status.active.started_at}
+              >Started {formatTimestamp(status.active.started_at)}</time
+            >
+          {/if}
         </div>
       {:else if status.latest}
         <div class="run-summary" aria-label="Latest CardDAV sync">
@@ -157,6 +158,15 @@
     {/if}
     {#if controller.syncError}<p class="notice notice--error" role="alert">{controller.syncError}</p>{/if}
     {#if controller.syncStatus}<p class="notice notice--success" role="status">{controller.syncStatus}</p>{/if}
+    {#if (controller.bindingConflicts ?? 0) > 0}
+      <div class="notice notice--warning">
+        <CardDAVBindingConflicts {controller}>
+          {#snippet sentence()}<span role="status"
+              >{controller.bindingConflicts?.toLocaleString()} CardDAV binding {controller.bindingConflicts === 1 ? 'conflict' : 'conflicts'} archive‑wide as of the last manual sync.</span
+            >{/snippet}
+        </CardDAVBindingConflicts>
+      </div>
+    {/if}
     {#if controller.syncUnknown}
       <div class="notice notice--error" role="alert">
         <span>Current CardDAV sync state is unknown. Refresh state before starting another sync.</span>
@@ -173,23 +183,14 @@
       <Button
         label={controller.syncPending ? 'Checking CardDAV state…' : 'Sync now'}
         disabled={!controller.canSync || !connectionReady}
-        onclick={() => void controller.sync(false, syncConnection)}
-      />
-      <Button
-        label={controller.syncPending ? 'Checking CardDAV state…' : 'Full sync'}
-        disabled={!controller.canSync || !connectionReady}
-        tone="info"
-        onclick={() => void controller.sync(true, syncConnection)}
+        onclick={async () => { await controller.sync(syncConnection); onStatusChange(); }}
       />
       <Button label="View CardDAV operations" surface="soft" onclick={openOperations} />
     </div>
   </div>
 </SettingsSection>
 
-<SettingsSection
-  title="Address books"
-  description="Choose which discovered books participate in synchronization, lookup, and publication."
->
+<SettingsSection title="Address books">
   <div class="section-state" aria-busy={controller.booksLoading}>
     <p class="helper">
       The archive has one write target across all CardDAV connections. Applying “Publish here” to a book
@@ -207,7 +208,7 @@
     {#if controller.bookError}<p class="notice notice--error" role="alert">{controller.bookError}</p>{/if}
     {#if controller.bookStatus}<p class="notice notice--success" role="status">{controller.bookStatus}</p>{/if}
     {#if controller.booksUnknown}<p class="notice notice--error" role="alert">
-        Current address-book roles are unknown. Retry book state before editing.
+        Couldn't load address book settings. Retry before editing.
       </p>{/if}
     {#if !controller.booksLoading && controller.books.length === 0}<p>No discovered address books.</p>{/if}
     <div class="book-list">
@@ -216,7 +217,7 @@
         {@const draft = controller.bookDraft(book.id)}
         <Card level="default" padding="sm" class="book-card" ariaLabel={`Address book ${book.name}`} title={book.name}>
           {#snippet actions()}{#if book.needs_full_reconcile}<Chip size="sm" tone="warning" uppercase={false}
-                >Full reconciliation required</Chip
+                >Address book will be rechecked on next sync</Chip
               >{/if}{/snippet}
           {#if book.connection}<p>Connection: {book.connection}</p>{/if}
           <div class="role-controls">
@@ -259,7 +260,7 @@
   </div>
 </SettingsSection>
 
-<SettingsSection title="Sync history" description="Recent manual and scheduled CardDAV runs.">
+<SettingsSection title="Sync history">
   <div class="section-state" aria-busy={controller.runsLoading || controller.runsPageLoading}>
     {#if controller.runsLoading}<p class="working">
         <Spinner size={14} label="Loading CardDAV sync history" /> Loading sync history…
@@ -275,9 +276,11 @@
     {/if}
     {#if !controller.runsLoading && controller.runs.length === 0}<p>No CardDAV sync history yet.</p>{/if}
     {#if controller.runs.length > 0}
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex (the overflow region must accept keyboard focus) -->
-      <div class="history-scroll" role="region" aria-label="Scrollable CardDAV sync history" tabindex="0">
-        <Table ariaLabel="CardDAV sync history" zebra={false} class="history-table">
+      {#if controller.runs.some((run) => (run.binding_conflicts ?? 0) > 0)}
+        <p class="helper">Review archive-wide binding conflicts with <code>msgvault carddav bind-participants --dry-run</code>.</p>
+      {/if}
+      <ScrollBox class="history-scroll" axis="x" label="Scrollable CardDAV sync history">
+        <Table ariaLabel="CardDAV sync history" zebra={false} class="history-table" unsorted>
           {#snippet header()}
             <TableHeaderCell label="Connection" />
             <TableHeaderCell label="Result" />
@@ -301,14 +304,16 @@
               >
               <td>{historyRun.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}</td>
               <td
-                >{counters(historyRun)}{#if historyRun.error_message}<span class="error-copy"
+                >{counters(historyRun)}{#if historyRun.binding_conflicts !== undefined && historyRun.binding_conflicts > 0}<span class="conflict-copy"
+                    >{historyRun.binding_conflicts.toLocaleString()} binding conflict{historyRun.binding_conflicts === 1 ? '' : 's'} archive‑wide as of this run</span
+                  >{/if}{#if historyRun.error_message}<span class="error-copy"
                     >{historyRun.error_message}</span
                   >{/if}</td
               >
             </tr>
           {/each}
         </Table>
-      </div>
+      </ScrollBox>
     {/if}
     {#if controller.runsPageError}<p class="notice notice--error" role="alert">{controller.runsPageError}</p>{/if}
     {#if controller.nextBeforeID !== undefined || controller.runsPageError}
@@ -344,6 +349,10 @@
     align-items: center;
     gap: var(--space-2);
   }
+  /* StatusDot's 6px width plus the gap beside it. */
+  .status-detail {
+    padding-inline-start: calc(6px + var(--space-2));
+  }
   .actions,
   .role-controls {
     display: flex;
@@ -360,6 +369,10 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-sm);
+  }
+  .helper code {
+    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
   }
   .notice {
     display: flex;
@@ -381,21 +394,30 @@
     background: var(--status-success-bg);
     color: var(--status-success-ink);
   }
+  .notice--warning {
+    border-color: var(--status-warning-ink);
+    background: var(--status-warning-bg);
+    color: var(--status-warning-ink);
+  }
   .error-copy {
     display: block;
     color: var(--text-danger);
     font-size: var(--font-size-sm);
   }
-  .history-scroll {
-    overflow: auto;
+  .conflict-copy {
+    display: block;
+    font-size: var(--font-size-sm);
+  }
+  :global(.kit-scrollbox.history-scroll) {
     border: 1px solid var(--border-muted);
     border-radius: var(--radius-md);
   }
-  .history-scroll:focus-visible {
+  :global(.history-scroll .kit-scrollbox__viewport:focus-visible) {
     outline: var(--focus-ring);
-    outline-offset: var(--focus-ring-offset, 2px);
+    outline-offset: -2px;
   }
-  .history-scroll :global(.history-table) {
+  :global(.history-scroll .history-table),
+  :global(.history-scroll .history-table .kit-table-viewport) {
     overflow: visible;
     flex: none;
   }

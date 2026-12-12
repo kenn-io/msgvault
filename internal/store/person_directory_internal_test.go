@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/base64"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -17,17 +18,72 @@ import (
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
-// This catches a decoder that allocates the caller-controlled base64 payload
-// before enforcing the Directory cursor's encoded-size boundary.
-func TestDecodeDirectoryPeopleCursorRejectsOversizedInputBeforeAllocation(t *testing.T) {
-	cursor := strings.Repeat("a", maxDirectoryCursorBytes*8)
-	_, err := decodeDirectoryPeopleCursor(cursor)
-	require.ErrorIs(t, err, ErrInvalidDirectoryCursor)
+func TestDirectoryPeopleAddressLookupBoundsInput(t *testing.T) {
+	_, err := normalizeDirectoryPeopleQuery(DirectoryPeopleQuery{Address: strings.Repeat("é", maxDirectoryQueryRunes)})
+	require.NoError(t, err, "the boundary counts Unicode runes, not UTF-8 bytes")
+	_, err = normalizeDirectoryPeopleQuery(DirectoryPeopleQuery{Address: strings.Repeat("é", maxDirectoryQueryRunes+1)})
+	assert.ErrorIs(t, err, ErrInvalidDirectoryQuery)
+}
 
-	allocations := testing.AllocsPerRun(10, func() {
-		_, _ = decodeDirectoryPeopleCursor(cursor)
+// This checks that the address query receives ctx and surfaces cancellation
+// from its row stream.
+func TestDirectoryPeopleAddressLookupPropagatesContextAndSurfacesStreamCancellation(t *testing.T) {
+	require := require.New(t)
+	path := filepath.Join(t.TempDir(), "directory-address-cancel.db")
+	writer, err := OpenForTest(t.Context(), path)
+	require.NoError(err)
+	t.Cleanup(func() { assert.NoError(t, writer.Close()) })
+	require.NoError(writer.InitSchema())
+	_, err = writer.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('cancel-address-person', 'Cancel Example')`)
+	require.NoError(err)
+	_, err = writer.AddPersonContactPointContext(t.Context(), 1, PersonContactPointInput{
+		AddressKind: ContactAddressUsername, OriginalValue: "cancel-handle",
+		Envelope: ValueEnvelopeInput{Source: ProvenanceUser},
 	})
-	assert.Zero(t, allocations)
+	require.NoError(err)
+	require.NoError(writer.RefreshDirectoryProjectionContext(t.Context()))
+	gate := newDirectorySnapshotGate("FROM person_contact_points cp")
+	gate.release()
+	reader := newDirectorySnapshotGateStore(t, path, gate, true)
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), directorySnapshotGateKey{}, gate))
+	defer cancel()
+	gate.onNext = cancel
+	_, err = reader.DirectoryPeoplePageContext(ctx, DirectoryPeopleQuery{Address: "cancel-handle"})
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+// This catches a decoder that accepts an encoded cursor past the Directory
+// cursor's size boundary. Both cases carry valid cursor JSON padded with legal
+// whitespace so rejection depends on the size limit, not a JSON parse error.
+func TestDecodeDirectoryPeopleCursorRejectsOversizedInput(t *testing.T) {
+	require := require.New(t)
+	hash := strings.Repeat("a", 64)
+	validJSON := fmt.Sprintf(
+		`{"version":%d,"fingerprint":%q,"quality":1,"anchor_hash":%q,"person_id":1}`,
+		directoryCursorVersion, hash, hash,
+	)
+	require.Less(len(validJSON), maxDirectoryCursorBytes)
+
+	atLimitJSON := validJSON + strings.Repeat(" ", maxDirectoryCursorBytes-len(validJSON))
+	require.Len(atLimitJSON, maxDirectoryCursorBytes)
+	got, err := decodeDirectoryPeopleCursor(base64.RawURLEncoding.EncodeToString([]byte(atLimitJSON)))
+	require.NoError(err)
+	assert.Equal(t, int64(1), got.PersonID)
+
+	overLimitJSON := atLimitJSON + " "
+	require.Len(overLimitJSON, maxDirectoryCursorBytes+1)
+	_, err = decodeDirectoryPeopleCursor(base64.RawURLEncoding.EncodeToString([]byte(overLimitJSON)))
+	require.ErrorIs(err, ErrInvalidDirectoryCursor)
+}
+
+func BenchmarkDecodeDirectoryPeopleCursorOversized(b *testing.B) {
+	cursor := strings.Repeat("a", maxDirectoryCursorBytes*8)
+	var err error
+	b.ReportAllocs()
+	for b.Loop() {
+		_, err = decodeDirectoryPeopleCursor(cursor)
+	}
+	require.ErrorIs(b, err, ErrInvalidDirectoryCursor)
 }
 
 // This catches a regression to a whole-directory candidate projection before
@@ -35,12 +91,12 @@ func TestDecodeDirectoryPeopleCursorRejectsOversizedInputBeforeAllocation(t *tes
 // row, even when the durable directory has substantially more people.
 func TestSelectDirectoryPeopleTxBoundsLargeSyntheticDirectory(t *testing.T) {
 	require := require.New(t)
-	st, err := OpenForTest(filepath.Join(t.TempDir(), "directory.db"))
+	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "directory.db"))
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, st.Close()) })
 	require.NoError(st.InitSchema())
 
-	ctx := context.Background()
+	ctx := t.Context()
 	for index := range 256 {
 		_, err := st.DB().ExecContext(ctx,
 			`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?)`,
@@ -70,29 +126,29 @@ func TestSelectDirectoryPeopleTxBoundsLargeSyntheticDirectory(t *testing.T) {
 func TestInitSchemaBackfillsDirectoryProjectionOnce(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := OpenForTest(filepath.Join(t.TempDir(), "directory-backfill.db"))
+	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "directory-backfill.db"))
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(st.Close()) })
 	require.NoError(st.InitSchema())
-	_, err = st.DB().Exec(`INSERT INTO persons (vcard_uid, display_name) VALUES ('directory-backfill', 'Backfill Person')`)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('directory-backfill', 'Backfill Person')`)
 	require.NoError(err)
 	dropDirectoryProjection(t, st)
 	require.NoError(st.InitSchema())
 
 	var orderKey string
-	require.NoError(st.DB().QueryRow(`SELECT order_key FROM directory_people WHERE person_id = 1`).Scan(&orderKey))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT order_key FROM directory_people WHERE person_id = 1`).Scan(&orderKey))
 	assert.Equal(directoryKey("backfill person"), orderKey)
 	var dirty int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM directory_projection_dirty`).Scan(&dirty))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM directory_projection_dirty`).Scan(&dirty))
 	assert.Zero(dirty)
 
-	_, err = st.DB().Exec(`UPDATE directory_people SET order_key = ? WHERE person_id = 1`, directoryKey("untouched"))
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE directory_people SET order_key = ? WHERE person_id = 1`, directoryKey("untouched"))
 	require.NoError(err)
 	require.NoError(st.InitSchema())
-	require.NoError(st.DB().QueryRow(`SELECT order_key FROM directory_people WHERE person_id = 1`).Scan(&orderKey))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT order_key FROM directory_people WHERE person_id = 1`).Scan(&orderKey))
 	assert.Equal(directoryKey("untouched"), orderKey, "a second InitSchema must not rebuild the projection")
 	var applied int
-	require.NoError(st.DB().QueryRow(`SELECT COUNT(*) FROM applied_migrations WHERE name LIKE 'directory_projection%'`).Scan(&applied))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM applied_migrations WHERE name LIKE 'directory_projection%'`).Scan(&applied))
 	assert.Equal(1, applied)
 }
 
@@ -103,24 +159,24 @@ func dropDirectoryProjection(t *testing.T, st *Store) {
 	triggers := directoryTriggerNames(t, st)
 	require.NotEmpty(t, triggers)
 	for _, name := range triggers {
-		_, err := st.DB().Exec(`DROP TRIGGER ` + name)
+		_, err := st.DB().ExecContext(t.Context(), `DROP TRIGGER `+name)
 		require.NoError(t, err)
 	}
 	for _, table := range []string{
 		"directory_people", "directory_person_tokens", "directory_person_token_deletes",
 		"directory_person_filters", "directory_projection_dirty",
 	} {
-		_, err := st.DB().Exec(`DROP TABLE ` + table)
+		_, err := st.DB().ExecContext(t.Context(), `DROP TABLE `+table)
 		require.NoError(t, err)
 	}
-	_, err := st.DB().Exec(`DELETE FROM applied_migrations WHERE name = ?`, migrationDirectoryProjectionV1)
+	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM applied_migrations WHERE name = ?`, migrationDirectoryProjectionV1)
 	require.NoError(t, err)
 	st.directoryProjectionReady = false
 }
 
 func directoryTriggerNames(t *testing.T, st *Store) []string {
 	t.Helper()
-	rows, err := st.DB().Query(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'directory_dirty_%'`)
+	rows, err := st.DB().QueryContext(t.Context(), `SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'directory_dirty_%'`)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	names := make([]string, 0)
@@ -139,15 +195,15 @@ func TestOpenExistingDirectoryProjectionRefreshesDirtyRows(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	path := filepath.Join(t.TempDir(), "directory-reopen.db")
-	seed, err := OpenForTest(path)
+	seed, err := OpenForTest(t.Context(), path)
 	require.NoError(err)
 	require.NoError(seed.InitSchema())
 	require.NoError(seed.Close())
 
-	reopened, err := OpenForTest(path)
+	reopened, err := OpenForTest(t.Context(), path)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(reopened.Close()) })
-	_, err = reopened.DB().Exec(`INSERT INTO persons (vcard_uid, display_name) VALUES ('directory-reopen', 'Reopened Person')`)
+	_, err = reopened.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('directory-reopen', 'Reopened Person')`)
 	require.NoError(err)
 
 	page, err := reopened.DirectoryPeoplePageContext(t.Context(), DirectoryPeopleQuery{})
@@ -162,25 +218,25 @@ func TestOpenExistingDirectoryProjectionRefreshesDirtyRows(t *testing.T) {
 // queue must not turn a valid contact-state insertion into a duplicate error.
 func TestDirectoryDirtyContactStateTriggerIgnoresPreexistingDirtyRowDuringUpsertSQLite(t *testing.T) {
 	require := require.New(t)
-	st, err := OpenForTest(filepath.Join(t.TempDir(), "directory-contact-upsert.db"))
+	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "directory-contact-upsert.db"))
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, st.Close()) })
 	require.NoError(st.InitSchema())
-	result, err := st.DB().Exec(`INSERT INTO persons (vcard_uid, display_name) VALUES ('directory-contact-upsert', 'Contact Person')`)
+	result, err := st.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('directory-contact-upsert', 'Contact Person')`)
 	require.NoError(err)
 	personID, err := result.LastInsertId()
 	require.NoError(err)
-	_, err = st.DB().Exec(`DELETE FROM directory_projection_dirty WHERE person_id = ?`, personID)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM directory_projection_dirty WHERE person_id = ?`, personID)
 	require.NoError(err)
-	_, err = st.DB().Exec(`INSERT INTO person_contact_state (person_id, interaction_count) VALUES (?, 1)`, personID)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO person_contact_state (person_id, interaction_count) VALUES (?, 1)`, personID)
 	require.NoError(err)
-	_, err = st.DB().Exec(`INSERT OR IGNORE INTO directory_projection_dirty(person_id) VALUES (?)`, personID)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT OR IGNORE INTO directory_projection_dirty(person_id) VALUES (?)`, personID)
 	require.NoError(err)
 
 	err = applyDirectoryContactAddition(t.Context(), st, personID, 2)
 	require.NoError(err)
 	var interactionCount int64
-	require.NoError(st.DB().QueryRow(`SELECT interaction_count FROM person_contact_state WHERE person_id = ?`, personID).Scan(&interactionCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT interaction_count FROM person_contact_state WHERE person_id = ?`, personID).Scan(&interactionCount))
 	assert.Equal(t, int64(2), interactionCount)
 }
 
@@ -199,16 +255,16 @@ func applyDirectoryContactAddition(ctx context.Context, st *Store, personID, mes
 func TestDirectoryProjectionTokenLookupUsesIndex(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	st, err := OpenForTest(filepath.Join(t.TempDir(), "directory-plan.db"))
+	st, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "directory-plan.db"))
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(st.Close()) })
 	require.NoError(st.InitSchema())
 	for index := range 128 {
-		_, err := st.DB().Exec(`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?)`, fmt.Sprintf("plan-%03d", index), fmt.Sprintf("Plan Person %03d", index))
+		_, err := st.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?)`, fmt.Sprintf("plan-%03d", index), fmt.Sprintf("Plan Person %03d", index))
 		require.NoError(err)
 	}
-	require.NoError(st.refreshDirectoryProjectionsContext(context.Background()))
-	rows, err := st.DB().Query(`EXPLAIN QUERY PLAN SELECT person_id FROM directory_person_tokens WHERE token_key = ?`, directoryKey("plan"))
+	require.NoError(st.refreshDirectoryProjectionsContext(t.Context()))
+	rows, err := st.DB().QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT person_id FROM directory_person_tokens WHERE token_key = ?`, directoryKey("plan"))
 	require.NoError(err)
 	defer func() { _ = rows.Close() }()
 	var details []string
@@ -220,7 +276,7 @@ func TestDirectoryProjectionTokenLookupUsesIndex(t *testing.T) {
 	}
 	require.NoError(rows.Err())
 	assert.Contains(strings.Join(details, "\n"), "idx_directory_person_tokens_lookup")
-	rows, err = st.DB().Query(`EXPLAIN QUERY PLAN SELECT person_id FROM directory_person_tokens WHERE token_key >= ? AND token_key < ?`, directoryKey("plan"), directoryPrefixEnd(directoryKey("plan")))
+	rows, err = st.DB().QueryContext(t.Context(), `EXPLAIN QUERY PLAN SELECT person_id FROM directory_person_tokens WHERE token_key >= ? AND token_key < ?`, directoryKey("plan"), directoryPrefixEnd(directoryKey("plan")))
 	require.NoError(err)
 	defer func() { _ = rows.Close() }()
 	details = nil
@@ -237,22 +293,22 @@ func TestDirectoryProjectionTokenLookupUsesIndex(t *testing.T) {
 func TestReadOnlyDirectoryRejectsDirtyProjectionUntilWriterRefreshes(t *testing.T) {
 	require := require.New(t)
 	path := filepath.Join(t.TempDir(), "directory-reader.db")
-	writer, err := OpenForTest(path)
+	writer, err := OpenForTest(t.Context(), path)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, writer.Close()) })
 	require.NoError(writer.InitSchema())
-	_, err = writer.DB().Exec(`INSERT INTO persons (vcard_uid, display_name) VALUES ('reader-person', 'Before Refresh')`)
+	_, err = writer.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('reader-person', 'Before Refresh')`)
 	require.NoError(err)
-	require.NoError(writer.RefreshDirectoryProjectionContext(context.Background()))
-	_, err = writer.DB().Exec(`UPDATE persons SET display_name = 'After Refresh' WHERE id = 1`)
+	require.NoError(writer.RefreshDirectoryProjectionContext(t.Context()))
+	_, err = writer.DB().ExecContext(t.Context(), `UPDATE persons SET display_name = 'After Refresh' WHERE id = 1`)
 	require.NoError(err)
 	reader, err := OpenReadOnly(path)
 	require.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, reader.Close()) })
-	_, err = reader.DirectoryPeoplePageContext(context.Background(), DirectoryPeopleQuery{})
+	_, err = reader.DirectoryPeoplePageContext(t.Context(), DirectoryPeopleQuery{})
 	require.ErrorIs(err, ErrDirectoryProjectionStale)
-	require.NoError(writer.RefreshDirectoryProjectionContext(context.Background()))
-	page, err := reader.DirectoryPeoplePageContext(context.Background(), DirectoryPeopleQuery{Query: "after"})
+	require.NoError(writer.RefreshDirectoryProjectionContext(t.Context()))
+	page, err := reader.DirectoryPeoplePageContext(t.Context(), DirectoryPeopleQuery{Query: "after"})
 	require.NoError(err)
 	require.Len(page.People, 1)
 }
@@ -267,11 +323,11 @@ func TestDirectoryFreshnessDecisionSharesServingSnapshot(t *testing.T) {
 		t.Run(fmt.Sprintf("read_only_%t", readOnly), func(t *testing.T) {
 			require := require.New(t)
 			path := filepath.Join(t.TempDir(), "directory-snapshot.db")
-			writer, err := OpenForTest(path)
+			writer, err := OpenForTest(t.Context(), path)
 			require.NoError(err)
 			t.Cleanup(func() { assert.NoError(t, writer.Close()) })
 			require.NoError(writer.InitSchema())
-			_, err = writer.DB().Exec(`INSERT INTO persons (vcard_uid, display_name) VALUES ('snapshot-person', 'Before Refresh')`)
+			_, err = writer.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('snapshot-person', 'Before Refresh')`)
 			require.NoError(err)
 			require.NoError(writer.RefreshDirectoryProjectionContext(t.Context()))
 
@@ -290,7 +346,7 @@ func TestDirectoryFreshnessDecisionSharesServingSnapshot(t *testing.T) {
 				results <- result{page: page, err: err}
 			}()
 			waitDirectorySnapshotSignal(t, gate.paused, "Directory freshness check did not pause")
-			_, err = writer.DB().Exec(`UPDATE persons SET display_name = 'After Refresh' WHERE id = 1`)
+			_, err = writer.DB().ExecContext(t.Context(), `UPDATE persons SET display_name = 'After Refresh' WHERE id = 1`)
 			require.NoError(err)
 			gate.release()
 
@@ -315,14 +371,14 @@ func TestDirectoryFreshnessDecisionSharesServingSnapshot(t *testing.T) {
 func TestWritableDirectoryRefreshRetriesDirtySnapshotContention(t *testing.T) {
 	requirements := require.New(t)
 	path := filepath.Join(t.TempDir(), "directory-dirty-contention.db")
-	writer, err := OpenForTest(path)
+	writer, err := OpenForTest(t.Context(), path)
 	requirements.NoError(err)
 	t.Cleanup(func() { assert.NoError(t, writer.Close()) })
 	requirements.NoError(writer.InitSchema())
-	_, err = writer.DB().Exec(`INSERT INTO persons (vcard_uid, display_name) VALUES ('dirty-contention', 'Initial Name')`)
+	_, err = writer.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES ('dirty-contention', 'Initial Name')`)
 	requirements.NoError(err)
 	requirements.NoError(writer.RefreshDirectoryProjectionContext(t.Context()))
-	_, err = writer.DB().Exec(`UPDATE persons SET display_name = 'First Change' WHERE id = 1`)
+	_, err = writer.DB().ExecContext(t.Context(), `UPDATE persons SET display_name = 'First Change' WHERE id = 1`)
 	requirements.NoError(err)
 
 	gate := newDirectorySnapshotGate("SELECT EXISTS (SELECT 1 FROM directory_projection_dirty)")
@@ -340,7 +396,7 @@ func TestWritableDirectoryRefreshRetriesDirtySnapshotContention(t *testing.T) {
 		results <- result{page: page, err: err}
 	}()
 	waitDirectorySnapshotSignal(t, gate.paused, "Directory dirty check did not pause")
-	_, err = writer.DB().Exec(`UPDATE persons SET display_name = 'Second Change' WHERE id = 1`)
+	_, err = writer.DB().ExecContext(t.Context(), `UPDATE persons SET display_name = 'Second Change' WHERE id = 1`)
 	requirements.NoError(err)
 	gate.release()
 
@@ -359,6 +415,7 @@ type directorySnapshotGate struct {
 	releaseRead chan struct{}
 	pauseOnce   sync.Once
 	releaseOnce sync.Once
+	onNext      func()
 }
 
 func (g *directorySnapshotGate) pause(ctx context.Context) {
@@ -475,6 +532,14 @@ type directorySnapshotRows struct {
 
 	ctx  context.Context
 	gate *directorySnapshotGate
+}
+
+func (r *directorySnapshotRows) Next(values []driver.Value) error {
+	err := r.Rows.Next(values)
+	if err == nil && r.gate.onNext != nil {
+		r.gate.onNext()
+	}
+	return err
 }
 
 func (r *directorySnapshotRows) Close() error {

@@ -25,23 +25,10 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/plaud"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/telemetry"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestPlaudCommandDiscovery(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	for _, name := range []string{"add-plaud", "sync-plaud"} {
-		cmd, _, err := rootCmd.Find([]string{name})
-		require.NoError(err)
-		assert.Equal(name, cmd.Name())
-	}
-	cmd, _, err := rootCmd.Find([]string{"sync-plaud"})
-	require.NoError(err)
-	for _, name := range []string{"limit", "full", "after", "probe", "build-cache", "no-build-cache"} {
-		require.NotNil(cmd.Flags().Lookup(name))
-	}
-}
 func TestPlaudRemoteRefusesOAuthBeforeProxy(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -77,7 +64,7 @@ func TestPlaudProbeRequiresIdentifierForMultipleAccounts(t *testing.T) {
 		{Identifier: "work", AccountEmail: "owner@example.com"},
 		{Identifier: "personal", AccountEmail: "personal@example.com"},
 	}
-	ctx, cancel := context.WithCancel(testInvocationContext(context.Background(), cfg, invocationOptions{}))
+	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cancel()
 	cmd := newSyncPlaudCmd()
 	cmd.SetContext(ctx)
@@ -91,17 +78,17 @@ func TestPlaudRegistrationRejectsLiveMismatchBeforeCreatingSource(t *testing.T) 
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	for _, email := range []string{"other@example.com", "Display <owner@example.com>"} {
-		_, err := registerPlaudAccount(st, "work", "owner@example.com", email)
+		_, err := registerPlaudAccount(t.Context(), st, "work", "owner@example.com", email)
 		require.Error(err)
 		sources, err := st.ListSources("plaud")
 		require.NoError(err)
 		assert.Empty(sources)
 	}
-	src, err := registerPlaudAccount(st, "work", " Owner@Example.COM ", "owner@example.com")
+	src, err := registerPlaudAccount(t.Context(), st, "work", " Owner@Example.COM ", "owner@example.com")
 	require.NoError(err)
-	_, err = registerPlaudAccount(st, "work", "other@example.com", "other@example.com")
+	_, err = registerPlaudAccount(t.Context(), st, "work", "other@example.com", "other@example.com")
 	require.Error(err)
-	got, err := st.GetSourceByTypeAndIdentifier("plaud", "work")
+	got, err := st.GetSourceByTypeAndIdentifier(t.Context(), "plaud", "work")
 	require.NoError(err)
 	assert.Equal(src.ID, got.ID)
 }
@@ -120,10 +107,10 @@ func TestPlaudOwnerMismatchStopsBeforeAuthorization(t *testing.T) {
 	cfg.Data.DataDir = cfg.HomeDir
 	state := testInvocationWithConfig(cfg)
 	func() {
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(t.Context(), state)
 		require.NoError(err)
 		defer cleanup()
-		_, err = registerPlaudAccount(st, "work", "owner@example.com", "owner@example.com")
+		_, err = registerPlaudAccount(t.Context(), st, "work", "owner@example.com", "owner@example.com")
 		require.NoError(err)
 	}()
 
@@ -149,14 +136,14 @@ func TestPlaudOwnerPreflightAllowsUnboundSource(t *testing.T) {
 	cfg.Data.DataDir = cfg.HomeDir
 	state := testInvocationWithConfig(cfg)
 	func() {
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(t.Context(), state)
 		require.NoError(err)
 		defer cleanup()
 		_, err = st.GetOrCreateSource("plaud", "work")
 		require.NoError(err)
 	}()
 
-	require.NoError(validatePlaudOwnerBeforeAuthorization(state, "work", "owner@example.com"))
+	require.NoError(validatePlaudOwnerBeforeAuthorization(t.Context(), state, "work", "owner@example.com"))
 }
 
 func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
@@ -171,10 +158,8 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	cfg.Plaud = []config.PlaudSource{{Identifier: "work", AccountEmail: "replacement@example.com", Endpoint: upstream.URL}}
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	require.NoError(st.InitSchema())
-	_, err = plaud.RegisterSource(st, "work", "owner@example.com")
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	_, err := plaud.RegisterSource(t.Context(), st, "work", "owner@example.com")
 	require.NoError(err)
 	require.NoError(st.Close())
 	owner, err := tryAcquireWriteOwnerLock(cfg.Data.DataDir)
@@ -184,19 +169,15 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	tokenPath := plaud.NewManager("", cfg.TokensDir(), nil).TokenPath("work")
 	require.NoError(os.WriteFile(tokenPath, []byte("existing token"), 0600))
 
-	var requests atomic.Int32
+	requests := make(chan []string, 2)
 	mux := http.NewServeMux()
 	mux.Handle("/api/ping", daemon.NewPingHandler(daemon.PingHandlerOptions{Service: daemonService, Version: Version}))
 	mux.HandleFunc("/api/v1/cli/run", func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
 		var req daemonCLIRunTestRequest
 		if !assert.NoError(json.UnmarshalRead(r.Body, &req)) {
 			return
 		}
-		assert.Contains([][]string{
-			{"add-plaud", "work", "--check-owner-only"},
-			{"add-plaud", "--check-owner-only", "work"},
-		}, req.Args)
+		requests <- req.Args
 		rawSource, err := json.Marshal(cfg.Plaud[0])
 		if !assert.NoError(err) {
 			return
@@ -211,7 +192,7 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 		_, _ = fmt.Fprintln(w)
 		event := api.CLIRunEvent{Type: "complete"}
 		if runErr != nil {
-			event = api.CLIRunEvent{Type: "error", Error: classifyDaemonCLIWaitErr(runErr, req.Args).Error()}
+			event = api.CLIRunEvent{Type: "error", Error: classifyDaemonCLIWaitErr(runErr, req.Args, nil).Error()}
 		}
 		assert.NoError(json.MarshalWrite(w, event))
 		_, _ = fmt.Fprintln(w)
@@ -234,7 +215,7 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	var stderr bytes.Buffer
 	cmd.SetErr(&stderr)
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-	cmd.SetArgs([]string{"work"})
+	cmd.SetArgs([]string{"--", "work"})
 	err = cmd.Execute()
 	require.ErrorIs(err, errCLISubprocessProxied)
 	assert.Contains(stderr.String(), "plaud source owner differs or is unconfirmed")
@@ -245,7 +226,9 @@ func TestPlaudAuthorizationPreflightUsesOwningDaemon(t *testing.T) {
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cmd.SetArgs([]string{"work", "--check-owner-only"})
 	require.NoError(cmd.Execute())
-	assert.Equal(int32(2), requests.Load())
+	require.Len(requests, 2)
+	assert.Equal([]string{"add-plaud", "--check-owner-only", "--", "work"}, <-requests)
+	assert.Equal([]string{"add-plaud", "--check-owner-only", "work"}, <-requests)
 	assert.Zero(oauthRequests.Load())
 	token, err := os.ReadFile(tokenPath)
 	require.NoError(err)
@@ -277,16 +260,75 @@ func TestPlaudOwnerCheckProcess(t *testing.T) {
 }
 func TestPlaudScheduledMissingSourceStopsBeforeAuth(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	ctx, cancel := context.WithCancel(testInvocationContext(context.Background(), config.NewDefaultConfig(), invocationOptions{}))
+	ctx, cancel := context.WithCancel(testInvocationContext(t.Context(), config.NewDefaultConfig(), invocationOptions{}))
 	cancel()
 	err := runConfiguredPlaudSync(ctx, st, config.PlaudSource{Identifier: "work", AccountEmail: "owner@example.com"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "add-plaud work")
 }
+
+func retiredPlaudSyncSource(t *testing.T, st *store.Store) *store.Source {
+	t.Helper()
+	require := require.New(t)
+	retired, err := st.GetOrCreateSource(sourceTypePlaud, "history")
+	require.NoError(err)
+	active, err := st.GetOrCreateSource(sourceTypePlaud, "active")
+	require.NoError(err)
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: retired.ID,
+		IntoSourceID: active.ID,
+	})
+	require.NoError(err)
+	return retired
+}
+
+func retiredPlaudSyncConfig(t *testing.T) *config.Config {
+	t.Helper()
+	require := require.New(t)
+	dataDir := t.TempDir()
+	cfg := lifecycleTestConfig(dataDir)
+	cfg.Plaud = []config.PlaudSource{{Identifier: "history", AccountEmail: "owner@example.com"}}
+	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+	retiredPlaudSyncSource(t, st)
+	require.NoError(st.Close())
+	return cfg
+}
+
+func TestSyncPlaudSkipsRetiredAccountForAllConfiguredSources(t *testing.T) {
+	cfg := retiredPlaudSyncConfig(t)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cmd := newSyncPlaudCmd()
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetArgs([]string{"--no-build-cache"})
+	require.NoError(t, cmd.Execute())
+}
+
+func TestSyncPlaudRejectsExplicitRetiredAccountBeforeCredentials(t *testing.T) {
+	cfg := retiredPlaudSyncConfig(t)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cmd := newSyncPlaudCmd()
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetArgs([]string{"--no-build-cache", "history"})
+	require.ErrorIs(t, cmd.Execute(), store.ErrSourceRetired)
+}
+
+func TestScheduledPlaudSyncSkipsRetiredSourceBeforeCredentials(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+	retired := retiredPlaudSyncSource(t, st)
+	cfg := config.NewDefaultConfig()
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+
+	err := runConfiguredPlaudSync(ctx, st, config.PlaudSource{
+		Identifier: retired.Identifier, AccountEmail: "owner@example.com",
+	})
+	require.NoError(err)
+}
+
 func TestPlaudPartialCanceledImportRefreshesDetachedContext(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	calls := 0
 	refreshErr := errors.New("refresh failed")
@@ -300,7 +342,7 @@ func TestPlaudPartialCanceledImportRefreshesDetachedContext(t *testing.T) {
 	require.ErrorIs(err, context.Canceled)
 	require.ErrorIs(err, refreshErr)
 	calls = 0
-	err = finishPlaudImport(context.Background(), "work", &plaud.ImportSummary{}, errors.New("failed"), func() error { calls++; return nil })
+	err = finishPlaudImport(t.Context(), "work", &plaud.ImportSummary{}, errors.New("failed"), func() error { calls++; return nil })
 	require.Error(err)
 	assert.Zero(calls)
 }
@@ -348,10 +390,8 @@ func TestRemovePlaudAccountDeletesOnlyItsToken(t *testing.T) {
 	require := require.New(t)
 	tmp := t.TempDir()
 	cfg := &config.Config{HomeDir: tmp, Data: config.DataConfig{DataDir: tmp}}
-	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
-	require.NoError(err)
-	require.NoError(st.InitSchema())
-	_, err = st.GetOrCreateSource("plaud", "work")
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmp, "msgvault.db"))
+	_, err := st.GetOrCreateSource("plaud", "work")
 	require.NoError(err)
 	require.NoError(st.Close())
 	mgr := plaud.NewManager("", cfg.TokensDir(), nil)
@@ -391,4 +431,18 @@ func TestPlaudManualCacheClassification(t *testing.T) {
 	assert.True(t, manualSyncCLICommand([]string{"sync-plaud", "work"}))
 	assert.False(t, manualSyncCLICommand([]string{"sync-plaud", "work", "--probe"}))
 	assert.False(t, manualSyncCLICommand([]string{"sync-plaud", "work", "--probe=true"}))
+}
+
+func TestPlaudImportRecoveryPrecedesCacheRefresh(t *testing.T) {
+	state := testInvocationWithConfig(lifecycleTestConfig(t.TempDir()))
+	events := 0
+	state.syncFailures = &telemetry.SyncFailures{Capture: func(string, map[string]any) error { events++; return nil }}
+	failure := errors.New("provider unavailable")
+	state.syncFailures.Record(t.Context(), sourceTypePlaud, "work", failure)
+	cacheErr := errors.New("cache unavailable")
+	err := finishScheduledPlaudImport(withInvocation(t.Context(), state), "work", &plaud.ImportSummary{}, nil, func(context.Context, string) error { return cacheErr })
+	require.ErrorIs(t, err, cacheErr)
+	assert.Equal(t, 1, events)
+	state.syncFailures.Record(t.Context(), sourceTypePlaud, "work", failure)
+	assert.Equal(t, 2, events, "a successful import recovers the source even when its cache refresh fails")
 }

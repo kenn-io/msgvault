@@ -15,15 +15,14 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"go.kenn.io/docbank/document/mistral"
+	"go.kenn.io/kit/agentsetup"
+	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/documentindex"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
-	vectordocument "go.kenn.io/msgvault/internal/vector/document"
 	"go.kenn.io/msgvault/internal/vector/pgvector"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
 )
@@ -41,8 +40,6 @@ const (
 	laneTextSearch      = "text_search"
 	lanePersonSearch    = "person_search"
 	laneVisualSearch    = "visual_search"
-	laneDocuments       = "documents"
-	laneDocumentVectors = "document_vectors"
 	lanePeopleInference = "people_inference"
 	laneActivity        = "activity"
 	laneMediaPolicy     = "media_policy"
@@ -61,13 +58,18 @@ const (
 	setupOllamaTextDim     = 768
 	setupOllamaDocPrefix   = "search_document: "
 	setupOllamaQueryPrefix = "search_query: "
+	setupGeminiModel       = "gemini-embedding-2"
+	setupGeminiDocPrefix   = "title: none | text: "
+	setupGeminiQueryPrefix = vector.GeminiQueryPrefix
+	setupServerTextBuild   = "text index build"
+	setupServerTextRetry   = "rerun the same `msgvault setup providers` command"
+	setupServerVisualBuild = "msgvault multimodal build --yes"
 	setupOllamaMaxInput    = 2000
 	setupEmbedCron         = "*/15 * * * *"
 	setupOllamaProfile     = "ollama"
 	setupPostureDeclared   = "provider-declared"
 
-	setupVoyageManifestName  = "voyage-capabilities.json"
-	setupMistralManifestName = "mistral-capabilities.json"
+	setupVoyageManifestName = "voyage-capabilities.json"
 )
 
 // laneStatus is one row of the provider report. It answers, for one lane:
@@ -78,6 +80,8 @@ type laneStatus struct {
 	State           string            `json:"state"`
 	Provider        string            `json:"provider,omitempty"`
 	Model           string            `json:"model,omitempty"`
+	Endpoint        string            `json:"endpoint,omitempty"`
+	Dimension       int               `json:"dimension,omitzero"`
 	Schedule        string            `json:"schedule,omitempty"`
 	Consent         string            `json:"consent,omitempty"`
 	ConsentPurposes map[string]string `json:"consent_purposes,omitempty"`
@@ -87,9 +91,10 @@ type laneStatus struct {
 
 // laneReport is the complete report printed by both setup subcommands.
 type laneReport struct {
-	ConfigPath string       `json:"config_path"`
-	Lanes      []laneStatus `json:"lanes"`
-	MCPTools   []string     `json:"mcp_tools_live"`
+	ConfigPath string           `json:"config_path"`
+	Lanes      []laneStatus     `json:"lanes"`
+	MCPTools   []string         `json:"mcp_tools_live"`
+	Agents     []agentsetup.Row `json:"agents,omitempty"`
 }
 
 // setupConsentState is a best-effort view of recorded consents. A nil
@@ -97,12 +102,9 @@ type laneReport struct {
 // incompatibility, PostgreSQL unreachable) and every consent is reported as
 // unknown rather than missing.
 type setupConsentState struct {
-	Documents         bool
-	Visual            bool
-	PersonInference   bool
-	PersonSemantic    bool
-	DocumentEmbedding bool
-	QueryEmbedding    bool
+	Visual          bool
+	PersonInference bool
+	PersonSemantic  bool
 }
 
 // setupEnvironment is what the report needs beyond the loaded config: the
@@ -112,6 +114,7 @@ type setupEnvironment struct {
 	fileExists  func(string) bool
 	consent     *setupConsentState
 	credentials providercredentials.Snapshot
+	googleADC   func() error
 }
 
 func (e setupEnvironment) hasEnv(name string) bool {
@@ -120,6 +123,16 @@ func (e setupEnvironment) hasEnv(name string) bool {
 	}
 	value, ok := e.lookupEnv(name)
 	return ok && strings.TrimSpace(value) != ""
+}
+
+func (e setupEnvironment) googleCredentialError() error {
+	if e.googleADC != nil {
+		return e.googleADC()
+	}
+	if _, err := embedclient.GoogleHTTPClient(); err != nil {
+		return fmt.Errorf("create Google embedding client: %w", err)
+	}
+	return nil
 }
 
 func (e setupEnvironment) reportMissingCredential(lane *laneStatus, name string) {
@@ -209,11 +222,6 @@ func setupVisualManifestError(cfg *config.Config, env setupEnvironment) error {
 	return nil
 }
 
-// setupMistralManifestPath is the recommended Mistral capability manifest path.
-func setupMistralManifestPath(cfg *config.Config) string {
-	return filepath.Join(cfg.HomeDir, setupMistralManifestName)
-}
-
 // readSetupConsentState opens the archive read-only and reads every consent
 // the report shows. Failures return nil so a report never blocks on the
 // archive; the caller renders those consents as unknown.
@@ -221,7 +229,7 @@ func readSetupConsentState(ctx context.Context, cfg *config.Config) *setupConsen
 	if cfg == nil {
 		return nil
 	}
-	st, err := store.OpenReadOnly(cfg.DatabaseDSN())
+	st, err := store.OpenReadOnlyContext(ctx, cfg.DatabaseDSN())
 	if err != nil {
 		return nil
 	}
@@ -234,19 +242,6 @@ func readSetupConsentState(ctx context.Context, cfg *config.Config) *setupConsen
 // hide the others.
 func setupConsentFromStore(ctx context.Context, cfg *config.Config, st *store.Store) *setupConsentState {
 	state := &setupConsentState{}
-	if cfg.Vector.Enabled && cfg.Attachments.Documents.Index.Embeddings.Enabled {
-		if target, err := st.GetDocumentVectorTargetProfileID(ctx); err == nil {
-			if fingerprint, err := vectordocument.EgressFingerprint(target, cfg.Vector); err == nil {
-				consent, err := st.GetDocumentVectorConsent(ctx, fingerprint)
-				state.DocumentEmbedding = err == nil && consent != nil && consent.Purpose == "document_embedding"
-			}
-			if fingerprint, err := vectordocument.QueryEgressFingerprint(target, cfg.Vector); err == nil {
-				consent, err := st.GetDocumentVectorConsent(ctx, fingerprint)
-				state.QueryEmbedding = err == nil && consent != nil && consent.Purpose == "query_embedding"
-			}
-		}
-	}
-	state.Documents = setupDocumentConsent(ctx, cfg, st)
 	state.Visual = setupVisualConsent(ctx, cfg, st)
 	if cfg.People.Sweep.Enabled {
 		if profile, err := cfg.People.Sweep.Profile(); err == nil {
@@ -265,45 +260,28 @@ func setupConsentFromStore(ctx context.Context, cfg *config.Config, st *store.St
 	return state
 }
 
-func setupDocumentConsent(ctx context.Context, cfg *config.Config, st *store.Store) bool {
-	if !cfg.Attachments.Documents.Enabled {
-		return false
-	}
-	var manifest mistral.CapabilityManifest
-	if cfg.Attachments.Documents.Provider == documentindex.ProviderMistral {
-		var err error
-		manifest, err = loadDocumentCapabilityManifest(setupMistralManifestPath(cfg))
-		if err != nil {
-			return false
-		}
-	}
-	_, profile, err := documentProfileForConfig(&cfg.Attachments.Documents, manifest)
-	if err != nil {
-		return false
-	}
-	consented, err := st.HasMatchingDocumentProviderConsent(ctx, profile)
-	return err == nil && consented
-}
-
 func setupVisualConsent(ctx context.Context, cfg *config.Config, st *store.Store) bool {
 	if !cfg.Vector.Multimodal.Enabled {
 		return false
 	}
-	vecCfg, err := resolvedVectorConfig(st, cfg.Vector)
+	vecCfg, err := resolvedVectorConfig(ctx, st, cfg.Vector)
 	if err != nil {
 		return false
 	}
-	providerConfig, err := visualVoyageConfig(vecCfg)
-	if err != nil {
-		return false
-	}
-	policy, err := providerConfig.Policy()
-	if err != nil {
-		return false
-	}
-	policyFingerprint, err := policy.Fingerprint(providerConfig.Manifest)
-	if err != nil {
-		return false
+	policyFingerprint := vecCfg.MultimodalGenerationFingerprint()
+	if vecCfg.Multimodal.Provider == "voyage" {
+		providerConfig, err := visualVoyageConfig(vecCfg)
+		if err != nil {
+			return false
+		}
+		policy, err := providerConfig.Policy()
+		if err != nil {
+			return false
+		}
+		policyFingerprint, err = policy.Fingerprint(providerConfig.Manifest)
+		if err != nil {
+			return false
+		}
 	}
 	fingerprint := vecCfg.MultimodalGenerationFingerprint()
 	for _, read := range []func(context.Context) (store.VisualGeneration, error){st.ActiveVisualGeneration, st.BuildingVisualGeneration} {
@@ -341,6 +319,13 @@ func embeddingProviderName(endpoint string) string {
 	return "custom"
 }
 
+func textEmbeddingProviderName(embeddings vector.EmbeddingsConfig) string {
+	if embeddings.LocalOnly {
+		return "local"
+	}
+	return embeddingProviderName(embeddings.Endpoint)
+}
+
 func embedScheduleSummary(schedule vector.EmbedScheduleConfig) string {
 	parts := []string{}
 	if schedule.Cron != "" {
@@ -363,8 +348,6 @@ func buildLaneReport(cfg *config.Config, env setupEnvironment) laneReport {
 		textSearchLane(cfg, env),
 		personSearchLane(cfg, env),
 		visualSearchLane(cfg, env),
-		documentsLane(cfg, env),
-		documentVectorsLane(cfg, env),
 		peopleInferenceLane(cfg, env),
 		activityLane(cfg),
 		mediaPolicyLane(cfg),
@@ -374,12 +357,16 @@ func buildLaneReport(cfg *config.Config, env setupEnvironment) laneReport {
 }
 
 func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
-	lane := laneStatus{Lane: laneTextSearch, Label: "Text search (messages, chats, meetings)"}
+	lane := laneStatus{Lane: laneTextSearch, Label: "Search by meaning (messages, chats, meetings)"}
 	embeddings := cfg.Vector.Embeddings
+	if cfg.Vector.Enabled || embeddings.Endpoint != "" || embeddings.Model != "" {
+		lane.Provider, lane.Model, lane.Dimension = textEmbeddingProviderName(embeddings), embeddings.Model, embeddings.Dimension
+		if !embeddings.LocalOnly {
+			lane.Endpoint = consentEndpoint(embeddings.Endpoint, false)
+		}
+	}
 	if cfg.Vector.Enabled {
 		lane.State = laneStateOn
-		lane.Provider = embeddingProviderName(embeddings.Endpoint)
-		lane.Model = embeddings.Model
 		lane.Schedule = embedScheduleSummary(cfg.Vector.Embed.Schedule)
 		if embeddings.EffectiveAPIFormat() == vector.APIFormatVoyageContextual {
 			lane.Reason = "conversation windows and turn-aware meeting chunks share one contextual generation"
@@ -390,7 +377,9 @@ func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 			lane.State = laneStatePending
 			lane.Reason += "; " + unavailable
 		}
-		env.reportVectorCredential(&lane, providercredentials.VectorEmbeddingsID, embeddings.Endpoint, embeddings.APIKeyEnv)
+		if !embeddings.LocalOnly {
+			env.reportVectorCredential(&lane, providercredentials.VectorEmbeddingsID, embeddings.Endpoint, embeddings.APIKeyEnv)
+		}
 		return lane
 	}
 	lane.State = laneStateOff
@@ -402,8 +391,8 @@ func textSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 		lane.Reason = "an embedding key is present but the lane is not configured"
 		lane.Next = []string{"msgvault setup providers"}
 	default:
-		lane.Reason = "no embedding provider; set " + setupVoyageKeyEnv + " (recommended) or " +
-			setupOpenAIKeyEnv + ", or run Ollama with " + setupOllamaTextModel + ", then run `msgvault setup providers`"
+		lane.Reason = "keyword search works; set up search by meaning for semantic matches"
+		lane.Next = []string{"msgvault setup providers --local-embeddings"}
 	}
 	return lane
 }
@@ -413,13 +402,13 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	switch {
 	case cfg.Vector.Enabled && cfg.Vector.People.Enabled:
 		lane.State = laneStateOn
-		lane.Provider = embeddingProviderName(cfg.Vector.Embeddings.Endpoint)
-		lane.Model = cfg.Vector.Embeddings.Model
+		text := textSearchLane(cfg, env)
+		lane.Provider, lane.Model, lane.Endpoint, lane.Dimension = text.Provider, text.Model, text.Endpoint, text.Dimension
 		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.PersonSemantic })
-		lane.Reason = "one curated document per person rides the text-search generation"
-		if text := textSearchLane(cfg, env); text.State != laneStateOn {
+		lane.Reason = "one curated document per person is embedded for search by meaning"
+		if text.State != laneStateOn {
 			lane.State = laneStatePending
-			lane.Reason += "; text search is not ready: " + text.Reason
+			lane.Reason += "; search by meaning is not ready: " + text.Reason
 		}
 		if lane.Consent != consentActive {
 			lane.State = laneStatePending
@@ -430,7 +419,7 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 		lane.Reason = "set [vector.people] enabled = true with explicit retention and training postures"
 	default:
 		lane.State = laneStateOff
-		lane.Reason = "requires the text-search lane"
+		lane.Reason = "requires search by meaning"
 	}
 	return lane
 }
@@ -438,15 +427,33 @@ func personSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 	lane := laneStatus{Lane: laneVisualSearch, Label: "Visual attachment search"}
 	multimodal := cfg.Vector.Multimodal
-	if multimodal.Enabled {
-		lane.State = laneStateOn
+	if multimodal.Enabled || cfg.MultimodalConfigured {
 		lane.Provider = multimodal.Provider
 		lane.Model = multimodal.Model
+		lane.Endpoint = consentEndpoint(multimodal.Endpoint, false)
+		lane.Dimension = multimodal.Dimension
+	}
+	if multimodal.Enabled {
+		lane.State = laneStateOn
 		lane.Schedule = embedScheduleSummary(multimodal.Schedule)
 		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.Visual })
 		if _, unavailable := setupVectorBackend(cfg); unavailable != "" {
 			lane.State, lane.Reason = laneStatePending, unavailable
 			env.reportVectorCredential(&lane, providercredentials.VectorMultimodalID, multimodal.Endpoint, multimodal.APIKeyEnv)
+			return lane
+		}
+		if multimodal.UsesKit() {
+			lane.Reason = "Endpoint: " + lane.Endpoint
+			if multimodal.Provider == "vertex" && env.googleCredentialError() != nil {
+				lane.State = laneStatePending
+				lane.Reason += "; Google Application Default Credentials are unavailable"
+			} else if multimodal.Provider == "kit" {
+				env.reportVectorCredential(&lane, providercredentials.VectorMultimodalID, multimodal.Endpoint, multimodal.APIKeyEnv)
+			}
+			if lane.State != laneStatePending && lane.Consent != consentActive {
+				lane.State = laneStatePending
+				lane.Next = []string{"msgvault multimodal build --yes"}
+			}
 			return lane
 		}
 		if multimodal.CapabilitiesFile == "" {
@@ -472,9 +479,13 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 		return lane
 	}
 	lane.State = laneStateOff
+	if multimodal.UsesKit() {
+		lane.Reason = "Endpoint: " + lane.Endpoint
+		return lane
+	}
 	if err := multimodal.Validate(); err != nil {
 		lane.State = laneStatePending
-		lane.Reason = "invalid visual configuration: " + err.Error()
+		lane.Reason = "invalid visual configuration: " + strings.ReplaceAll(err.Error(), fmt.Sprintf("%q", multimodal.Endpoint), fmt.Sprintf("%q", lane.Endpoint))
 		return lane
 	}
 	if !env.hasEnv(multimodal.APIKeyEnv) {
@@ -498,105 +509,6 @@ func visualSearchLane(cfg *config.Config, env setupEnvironment) laneStatus {
 
 func visualProbeCommand(cfg *config.Config) string {
 	return "msgvault multimodal probe --seeds <private-seed-dir> --out " + setupVoyageManifestPath(cfg) + " --yes"
-}
-
-func documentsLane(cfg *config.Config, env setupEnvironment) laneStatus {
-	lane := laneStatus{Lane: laneDocuments, Label: "Document attachments (extraction and lexical search)"}
-	documents := cfg.Attachments.Documents
-	if documents.Provider == documentindex.ProviderDocling {
-		lane.Provider, lane.Model = documents.Provider, documents.Model
-		lane.Reason = fmt.Sprintf("operator-controlled endpoint %s; retention=%s, training=%s; uploads are manual-only", documents.Endpoint, documents.RetentionPosture, documents.TrainingPosture)
-		if !documents.Enabled {
-			lane.State = laneStateOff
-			lane.Reason += "; set [attachments.documents] enabled = true"
-			return lane
-		}
-		lane.State = laneStateOn
-		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.Documents })
-		if lane.Consent != consentActive {
-			lane.State = laneStatePending
-			lane.Next = []string{"msgvault documents consent-docling --yes", "msgvault documents build --yes"}
-		}
-		if documents.APIKeyEnv != "" {
-			env.reportMissingCredential(&lane, documents.APIKeyEnv)
-		}
-		return lane
-	}
-	manifest := setupMistralManifestPath(cfg)
-	if documents.Enabled {
-		lane.State = laneStateOn
-		lane.Provider = documents.Provider
-		lane.Model = documents.Model
-		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.Documents })
-		lane.Reason = fmt.Sprintf("region %s; retention=%s, training=%s; uploads are manual-only",
-			documents.Region, documents.RetentionPosture, documents.TrainingPosture)
-		if lane.Consent != consentActive {
-			lane.State = laneStatePending
-			if env.exists(manifest) {
-				lane.Next = []string{
-					"msgvault documents consent-mistral --capabilities " + manifest + " --yes",
-					"msgvault documents build --capabilities " + manifest + " --yes",
-				}
-			} else {
-				lane.Next = []string{
-					"msgvault documents probe-mistral --fixtures <private-fixture-dir> > " + manifest,
-					"msgvault documents consent-mistral --capabilities " + manifest + " --yes",
-				}
-			}
-		}
-		env.reportMissingCredential(&lane, documents.APIKeyEnv)
-		return lane
-	}
-	lane.State = laneStateOff
-	if env.hasEnv(documents.APIKeyEnv) {
-		lane.State = laneStatePending
-		lane.Reason = "key present but the lane is not configured"
-		lane.Next = []string{"msgvault setup providers"}
-		return lane
-	}
-	lane.Reason = "needs " + documents.APIKeyEnv + "; or configure a self-hosted Docling endpoint"
-	return lane
-}
-
-func documentVectorsLane(cfg *config.Config, env setupEnvironment) laneStatus {
-	lane := laneStatus{Lane: laneDocumentVectors, Label: "Document semantic search"}
-	documents := cfg.Attachments.Documents
-	switch {
-	case documents.Enabled && documents.Index.Embeddings.Enabled:
-		lane.State = laneStateOn
-		lane.Provider = embeddingProviderName(cfg.Vector.Embeddings.Endpoint)
-		lane.Model = cfg.Vector.Embeddings.Model
-		lane.Schedule = embedScheduleSummary(cfg.Vector.Embed.Schedule)
-		lane.Reason = "document chunks and search query text are sent to the text-search provider under separate consents"
-		if text := textSearchLane(cfg, env); text.State != laneStateOn {
-			lane.State = laneStatePending
-			lane.Reason += "; text search is not ready: " + text.Reason
-		}
-		lane.ConsentPurposes = map[string]string{
-			"document_embedding": env.consentState(func(s setupConsentState) bool { return s.DocumentEmbedding }),
-			"query_embedding":    env.consentState(func(s setupConsentState) bool { return s.QueryEmbedding }),
-		}
-		lane.Consent = env.consentState(func(s setupConsentState) bool { return s.DocumentEmbedding && s.QueryEmbedding })
-		if lane.Consent != consentActive {
-			lane.State = laneStatePending
-		}
-		if lane.ConsentPurposes["document_embedding"] != consentActive {
-			lane.Next = append(lane.Next, "msgvault documents vectors consent --yes")
-		}
-		if lane.ConsentPurposes["query_embedding"] != consentActive {
-			lane.Next = append(lane.Next, "msgvault documents vectors consent --purpose queries --yes")
-		}
-	case documents.Enabled && !cfg.Vector.Enabled:
-		lane.State = laneStateOff
-		lane.Reason = "requires the text-search lane"
-	case documents.Enabled:
-		lane.State = laneStateOff
-		lane.Reason = "set [attachments.documents.index.embeddings] enabled = true"
-	default:
-		lane.State = laneStateOff
-		lane.Reason = "requires the document lane"
-	}
-	return lane
 }
 
 func peopleInferenceLane(cfg *config.Config, env setupEnvironment) laneStatus {
@@ -678,9 +590,11 @@ func mediaPolicyLane(cfg *config.Config) laneStatus {
 	lane := laneStatus{Lane: laneMediaPolicy, Label: "Chat media collection", State: laneStateOn}
 	summaries := []string{
 		"beeper " + mediaPolicySummary(cfg.Beeper.MediaPolicy("")),
+		"matrix " + mediaPolicySummary(cfg.Matrix.MediaPolicy("")),
 		"slack " + mediaPolicySummary(cfg.Slack.MediaPolicy("")),
 		"discord " + mediaPolicySummary(cfg.Discord.MediaPolicy("")),
 		"teams " + mediaPolicySummary(cfg.Teams.MediaPolicy("")),
+		"imessage " + mediaPolicySummary(cfg.IMessage.MediaPolicy()),
 	}
 	lane.Reason = strings.Join(summaries, "; ")
 	return lane
@@ -708,9 +622,6 @@ func liveMCPTools(cfg *config.Config) []string {
 	}
 	if cfg.Vector.Multimodal.Enabled {
 		tools = append(tools, "search_visual_attachments")
-	}
-	if cfg.Attachments.Documents.Enabled {
-		tools = append(tools, "search_document_attachments")
 	}
 	return tools
 }
@@ -745,6 +656,12 @@ func writeLaneReport(w io.Writer, report laneReport, jsonOutput bool) error {
 	}
 	_, _ = fmt.Fprintln(w)
 	_, _ = fmt.Fprintf(w, "MCP tools live with this configuration: %s\n", strings.Join(report.MCPTools, ", "))
+	if len(report.Agents) > 0 {
+		_, _ = fmt.Fprintln(w, "\nAgents:")
+		if err := (agentsetup.Report{Rows: report.Agents}).WriteText(w, ""); err != nil {
+			return fmt.Errorf("write agent report: %w", err)
+		}
+	}
 	_, _ = fmt.Fprintf(w, "Config: %s\n", report.ConfigPath)
 	return nil
 }

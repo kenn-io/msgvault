@@ -1,3 +1,4 @@
+import type { RelationshipsHTTPRequest } from '../api/generated/models';
 import type {
   DomainContextSummaryHTTPResponse as GeneratedDomainContextSummaryHTTPResponse,
   DomainSummary as GeneratedDomainSummary,
@@ -33,9 +34,11 @@ import type {
   PersonIdentifier as GeneratedPersonIdentifier,
   PersonSummary as GeneratedPersonSummary,
   SearchProvenance as GeneratedSearchProvenance,
+  SavedViewStateEnvelopeGroupingItem,
   SourceIdentitiesResponse as GeneratedSourceIdentitiesResponse,
   SourceIdentityResponse as GeneratedSourceIdentityResponse,
 } from '../api/generated/models';
+import { trimAttributeText } from '../directory/attribute-text';
 import type { SettingsNavigationAuthority } from '../carddav/navigation';
 
 export type EntryRow = GeneratedEntryRow;
@@ -54,6 +57,10 @@ export type PersonFileSearchRow = GeneratedPersonFileSearchRow;
 export type PersonFileProvenance = GeneratedPersonFileProvenance;
 export type PersonFileDirection = NonNullable<PersonFileSearchRequest['directions']>[number];
 export interface FileViewerTarget {
+  occurred_at?: FileSearchRow['occurred_at'];
+  containing_title?: FileSearchRow['containing_title'];
+  participant_labels?: FileSearchRow['participant_labels'];
+  mime_family?: FileSearchRow['mime_family'];
   id: FileSearchRow['id'];
   key?: FileSearchRow['key'];
   entry_key?: FileSearchRow['entry_key'];
@@ -69,7 +76,8 @@ export type FileSearchSort = {
   direction: 'asc' | 'desc';
 };
 export type FileMIMEFamily = 'image' | 'pdf' | 'audio' | 'video' | 'text' | 'document' | 'archive' | 'other';
-export type ExploreGroupDimension = GeneratedExploreGroupDimension;
+export type ExploreGroupDimension = SavedViewStateEnvelopeGroupingItem;
+export type ExploreRequestGroupDimension = GeneratedExploreGroupDimension;
 export type ExploreGroupRow = GeneratedExploreGroupRow;
 export type ExploreGroupsResponse = GeneratedExploreGroupsHTTPResponse;
 export type ExplorePredicate = GeneratedExploreHTTPRequest;
@@ -77,7 +85,7 @@ export type ExplorePredicate = GeneratedExploreHTTPRequest;
  * Predicate for the groups listing: the shared explore predicate plus the
  * groups-only exact-key filter (see ExploreGroupsHTTPRequest.group_key).
  */
-export type ExploreGroupsPredicate = ExplorePredicate & Pick<GeneratedExploreGroupsHTTPRequest, 'group_key'>;
+export type ExploreGroupsPredicate = ExplorePredicate & Pick<GeneratedExploreGroupsHTTPRequest, 'group_key' | 'sent_only' | 'timezone'>;
 export type ExploreResponse = GeneratedExploreHTTPResponse;
 export type ExploreSearchMode = NonNullable<ExplorePredicate['search_mode']>;
 export type OperationStatusAuthority = Exclude<
@@ -100,21 +108,15 @@ export type IdentitySearchSort = GeneratedIdentitySearchSort;
 
 export type ExploreWorkspace =
   | 'everything'
-  | 'directory'
-  | 'directory_review'
   | 'files'
-  | 'operations'
   | 'relationships'
-  | 'saved_views'
   | 'sources'
   | 'deletions'
   | 'settings';
 export type OperationKind = GeneratedOperationKind;
 export type OperationLane = GeneratedOperationLane;
 export type OperationState = GeneratedOperationState;
-export type DirectoryReviewKind = 'identity' | 'fact' | 'relationship';
 export type IdentityReviewState = 'candidate' | 'conflict' | 'accepted' | 'rejected';
-export type RelationshipReviewState = 'pending' | 'accepted' | 'rejected';
 export type RelationshipFacet = 'people' | 'domains';
 export type ExploreColumn = 'kind' | 'people' | 'title' | 'excerpt' | 'time' | 'attachments' | 'size';
 
@@ -123,6 +125,11 @@ export const DEFAULT_EXPLORE_COLUMNS: ExploreColumn[] = ['kind', 'people', 'titl
 export interface ExploreScrollAnchor {
   key: string;
   offset: number;
+}
+
+export const DUE_WITHIN_MAX = 3660;
+export function validDueWithin(value: number): boolean {
+  return Number.isInteger(value) && value >= 0 && value <= DUE_WITHIN_MAX;
 }
 
 /** Browser-restorable exploration context. Bulk selection is session-only. */
@@ -138,9 +145,7 @@ export interface ExploreURLState {
   directoryLastContactBefore: string;
   directorySort: 'name' | 'last_contact_desc' | 'last_contact_asc';
   directoryPersonID: number | null;
-  reviewKind: DirectoryReviewKind;
   identityState: IdentityReviewState;
-  relationshipReviewState: RelationshipReviewState;
   query: string;
   searchMode: ExploreSearchMode;
   filters: ExploreFilter[];
@@ -159,7 +164,13 @@ export interface ExploreURLState {
   relationshipFacet: RelationshipFacet;
   relationshipTarget: string | null;
   relationshipShowAll: boolean;
+  relationshipCadence: NonNullable<RelationshipsHTTPRequest['cadence']> | '';
+  relationshipDueWithinDays: number | null;
   relationshipFiles: boolean;
+  relationshipSaved: boolean;
+  peopleDuplicates: boolean;
+  relationshipSort: 'closest' | 'recent' | 'name' | 'last_contact_asc';
+  operationHistory: boolean;
   operationLane: '' | OperationLane;
   operationKind: '' | OperationKind;
   operationState: '' | OperationState;
@@ -205,13 +216,35 @@ export function isEmailMessageType(messageType: string): boolean {
   return messageType === '' || messageType === 'email';
 }
 
-export function isValidSourceID(value: string | undefined): value is string {
-  if (value === undefined || !/^\d+$/.test(value)) return false;
-  const parsed = Number(value);
-  return Number.isSafeInteger(parsed) && parsed > 0;
+/** Reads a saved identity direction the way the API does; undefined when it is not one. */
+export function identityDirection(value: string | undefined): IdentityDirection | undefined {
+  // Go lowers U+0130 to plain "i"; JS leaves a combining dot.
+  const direction = value === undefined ? '' : trimAttributeText(value).replaceAll('\u0130', 'i').toLowerCase();
+  return direction === 'any' || direction === 'sender' || direction === 'recipient' ? direction : undefined;
+}
+
+/** Returns the stored value of the one source filter whose trimmed values are all equal. */
+export function singleSourceValue(filters: ExploreFilter[]): string | undefined {
+  const sources = filters.filter((filter) => filter.dimension === 'source');
+  const values = sources.length === 1 ? sources[0]!.values : [];
+  return values.length > 0 && values.every((value) => trimAttributeText(value) === trimAttributeText(values[0]!)) ? values[0] : undefined;
+}
+
+/** Reads a filter ID the way the API does: trimmed, positive int64, "01" and "+1" allowed. */
+export function filterID(value: string | undefined): bigint | undefined {
+  const text = value === undefined ? undefined : trimAttributeText(value);
+  if (text === undefined || !/^\+?\d+$/.test(text)) return undefined;
+  const id = BigInt(text);
+  return id > 0n && id <= 9223372036854775807n ? id : undefined;
+}
+
+export function sameFilterID(a: string | undefined, b: string | undefined): boolean {
+  const id = filterID(a);
+  return id !== undefined && id === filterID(b);
 }
 
 export interface ExploreResult {
+  warnings?: string[];
   rows: EntryRow[];
   totalCount?: number;
   cacheRevision: string;
@@ -224,7 +257,11 @@ export interface ExploreResult {
   nextCursor?: string;
 }
 
+export type ExploreGroupOverview = NonNullable<ExploreGroupsResponse['overview']>;
+
 export interface ExploreGroupResult {
+  overview?: ExploreGroupOverview;
+  warnings?: string[];
   rows: ExploreGroupRow[];
   totalCount: number;
   cacheRevision: string;

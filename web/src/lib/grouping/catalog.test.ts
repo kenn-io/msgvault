@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import { ExploreGroupDimension } from '../api/generated/models';
 
 import {
-  GROUPING_CATALOG,
   groupingByDimension,
   groupingOptions,
   isGroupingDimension,
@@ -11,22 +10,9 @@ import {
 } from './catalog';
 
 describe('universal grouping catalog', () => {
-  it('is the ordered source of truth for every canonical analytical group', () => {
-    expect(GROUPING_CATALOG.map((entry) => entry.concept)).toEqual([
-      'people',
-      'identifiers',
-      'domains',
-      'time',
-      'source',
-      'modality',
-      'kind',
-      'mailing_lists',
-      'labels',
-      'attachment_facts',
-      'conversation'
-    ]);
+  it('covers every requestable OpenAPI exploration dimension', () => {
     expect(new Set(groupingOptions().map((entry) => entry.value))).toEqual(
-      new Set(Object.values(ExploreGroupDimension))
+      new Set(Object.values(ExploreGroupDimension).filter((dimension) => dimension !== 'day'))
     );
     expect(groupingByDimension('participant')).toMatchObject({
       label: 'People',
@@ -37,12 +23,6 @@ describe('universal grouping catalog', () => {
   });
 
   it('keeps unsupported concepts visible but incapable of forming API requests', () => {
-    for (const concept of ['identifiers', 'labels', 'attachment_facts', 'conversation'] as const) {
-      const entry = GROUPING_CATALOG.find((candidate) => candidate.concept === concept);
-      expect(entry).toMatchObject({ requestable: false });
-      expect(entry?.unavailableReason).toBeTruthy();
-      expect(entry?.requestDimensions).toEqual([]);
-    }
     expect(groupingOptions({ includeUnavailable: true })).toEqual(expect.arrayContaining([
       expect.objectContaining({
         value: 'unavailable:labels',
@@ -52,6 +32,7 @@ describe('universal grouping catalog', () => {
       expect.objectContaining({ value: 'unavailable:attachment_facts', disabled: true })
     ]));
     expect(isGroupingDimension('unknown')).toBe(false);
+    expect(isGroupingDimension('day')).toBe(false);
   });
 
   it('validates URL and Saved View grouping without accepting unknown dimensions', () => {

@@ -3,6 +3,6 @@
  */
 
 /**
- * Event properties; the daemon drops any its allowlist omits
+ * Allowlisted event properties; unknown properties are stripped
  */
 export type TelemetryEventRequestProperties = { [key: string]: unknown };

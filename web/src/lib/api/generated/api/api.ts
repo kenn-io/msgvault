@@ -13,6 +13,9 @@ import type {
   AppendPersonNotePathParameters,
   AppendPersonNoteRequest,
   ApproveCardDAVPublicationPathParameters,
+  ArchiveChange,
+  ArchiveMessagePathParameters,
+  ArchiveResult,
   AttachmentInfo,
   AttributeDefinition,
   AttributeDefinitionsResponse,
@@ -40,6 +43,7 @@ import type {
   CacheStats,
   CancelDeletionPathParameters,
   CancelDeletionResponse,
+  CancelMicrosoftCardDAVAuthorizationPathParameters,
   CancelSettingsPeopleCodexLoginPathParameters,
   CardDAVAccountRequest,
   CardDAVAccountResponse,
@@ -53,6 +57,12 @@ import type {
   CardDAVGoogleAuthorizeRequest,
   CardDAVGoogleAuthorizeResponse,
   CardDAVGoogleCallbackRequest,
+  CardDAVGoogleSignInRequest,
+  CardDAVMicrosoftAuthorizationStatus,
+  CardDAVMicrosoftAuthorizeRequest,
+  CardDAVMicrosoftAuthorizeResponse,
+  CardDAVParticipantBindingOptions,
+  CardDAVParticipantBindingResult,
   CardDAVPublicationApprovalRequest,
   CardDAVPublicationPreviewResponse,
   CardDAVPublicationResponse,
@@ -62,6 +72,7 @@ import type {
   CardDAVSyncRequest,
   Catalog,
   ChangesResponse,
+  ChatDiscoveryPage,
   CheckSettingsPeopleInferenceProviderPathParameters,
   ClearOrganizationAttributeParams,
   ClearOrganizationAttributePathParameters,
@@ -69,6 +80,7 @@ import type {
   ClearPersonAttributePathParameters,
   CliAccountsResponse,
   CliCollectionEnvelope,
+  CliCollectionMembersResponse,
   CliCollectionsResponse,
   CliInitDBResponse,
   CliMessageResponse,
@@ -79,6 +91,7 @@ import type {
   CommunicationService,
   CommunicationServicesResponse,
   ConsentSettingsPeopleInferenceProviderPathParameters,
+  ContactCandidatePage,
   ContactState,
   ConversationResponse,
   CreateAttributeDefinitionRequest,
@@ -111,22 +124,31 @@ import type {
   DeleteSettingsPeopleInferenceProviderPathParameters,
   DeleteSettingsProviderCredentialPathParameters,
   DeletionManifestDetail,
+  DeliveryPolicyQuery,
+  DeliveryPolicyReceipt,
+  DeliveryPolicyState,
+  DeliveryPolicyWrite,
   DirectoryPeopleResponse,
   DiscoverEvent,
   DiscoverRequest,
-  DocumentIndexStatusResponse,
-  DocumentSearchResponse,
-  DocumentVectorOperationsResponse,
+  DocbankAttachmentBackfillResponse,
+  DocbankAttachmentStatus,
   DomainSummary,
+  EmailFamily,
+  EmbeddingStatus,
   Employment,
   EmploymentBody,
   EmploymentsResponse,
   EndEmploymentBody,
   EndEmploymentPathParameters,
+  ExplainPersonTierPathParameters,
+  ExportCLIMessagesParams,
+  FactSummary,
   FastSearchParams,
   FileMetadataResponse,
   FilterMessagesParams,
   FilteredMessagesResponse,
+  FindContactCandidatesParams,
   FindKataIssuesParams,
   FindSimilarMessagesParams,
   GeneratePersonBriefPathParameters,
@@ -137,6 +159,7 @@ import type {
   GetAttachmentPathParameters,
   GetAttributeDefinitionPathParameters,
   GetCLIAttachmentParams,
+  GetCLICollectionMembersParams,
   GetCLICollectionParams,
   GetCLIMessageOriginalParams,
   GetCLIMessageParams,
@@ -150,9 +173,9 @@ import type {
   GetConversationParams,
   GetConversationPathParameters,
   GetDeletionPathParameters,
-  GetDocumentIndexStatusParams,
-  GetDocumentVectorStatusParams,
   GetDomainPathParameters,
+  GetEmailFamilyPathParameters,
+  GetEmbeddingStatusParams,
   GetEmploymentPathParameters,
   GetFileContentPathParameters,
   GetFilePathParameters,
@@ -164,10 +187,14 @@ import type {
   GetMessageInlinePartParams,
   GetMessageInlinePartPathParameters,
   GetMessagePathParameters,
+  GetMessageTagsParams,
+  GetMessageTagsPathParameters,
+  GetMicrosoftCardDAVAuthorizationPathParameters,
   GetOperationRunPathParameters,
   GetOrganizationHistoryPathParameters,
   GetOrganizationPathParameters,
   GetOrganizationProfileMediaContentPathParameters,
+  GetParticipantParams,
   GetParticipantPathParameters,
   GetPersonActivityDayParams,
   GetPersonActivityDayPathParameters,
@@ -175,8 +202,10 @@ import type {
   GetPersonBriefPathParameters,
   GetPersonByUIDParams,
   GetPersonContactStatePathParameters,
+  GetPersonFactSummaryPathParameters,
   GetPersonMergePathParameters,
   GetPersonMergeSnapshotPathParameters,
+  GetPersonMessagingRoutesParams,
   GetPersonNetworkParams,
   GetPersonNetworkPathParameters,
   GetPersonProfileHistoryPathParameters,
@@ -189,12 +218,15 @@ import type {
   GetSavedViewPathParameters,
   GetSettingsPeopleCodexLoginPathParameters,
   GetSettingsPeopleCodexModelsPathParameters,
+  GetSourceSyncSettingsPathParameters,
   GetSubAggregatesParams,
   GetTextAggregatesParams,
   GetTextStatsParams,
   GetTotalStatsParams,
   GmailIDsResponse,
   HealthResponse,
+  HexRemoteRequest,
+  HexRemoteResult,
   HybridSearchResponse,
   IdentityLinkRequest,
   IdentityLinkResponse,
@@ -202,8 +234,10 @@ import type {
   IdentityMatchCandidate,
   IdentityMatchCandidatesResponse,
   IdentityMatchRejectResponse,
+  ImportHexRecordingParams,
   ImportJobRequest,
   ImportJobResponse,
+  ImportMuesliRecordingParams,
   KataEvidenceLinkRequest,
   KataEvidencePrepareRequest,
   KataEvidencePrepareResponse,
@@ -224,9 +258,11 @@ import type {
   ListDeletionsResponse,
   ListDirectoryPeopleParams,
   ListIdentityMatchCandidatesParams,
+  ListLoopsParams,
   ListMessageRecordingsPathParameters,
   ListMessageTasksPathParameters,
   ListMessagesParams,
+  ListOpenKataIssuesParams,
   ListOperationRunsParams,
   ListOrganizationAttributesParams,
   ListOrganizationAttributesPathParameters,
@@ -265,7 +301,23 @@ import type {
   ListTextConversationMessagesParams,
   ListTextConversationMessagesPathParameters,
   ListTextConversationsParams,
+  LocalEmbeddingsStatus,
+  LoopDecisionResponse,
+  LoopListResponse,
+  MCPCapabilities,
+  MCPEventsSubscribeRequest,
+  MCPEventsSubscribeResult,
+  MCPEventsUnsubscribeRequest,
+  MCPEventsUnsubscribeResult,
+  MailFilesResponse,
+  MailSignInEvent,
+  MailSignInRequest,
+  MailSignInStatus,
+  MailSyncSettings,
+  MailSyncUpdate,
   Manifest,
+  MarkLoopDoneParams,
+  MarkLoopDonePathParameters,
   MediaSearchResponse,
   MediaSearchStatusResponse,
   MeetingImportRequest,
@@ -275,8 +327,12 @@ import type {
   MergePersonRequest,
   MergePersonsPathParameters,
   MessageDetail,
+  MessageImportRequest,
+  MessageImportResponse,
   MessageListResponse,
   MessageRecordingsResponse,
+  MessageTagChange,
+  MessageTagResult,
   MuesliRemoteRequest,
   MuesliRemoteResult,
   OperationRunDetail,
@@ -329,6 +385,7 @@ import type {
   PersonBriefEnrollment,
   PersonBriefRun,
   PersonBriefVersionsResponse,
+  PersonCreateInput,
   PersonDayPage,
   PersonDaysPage,
   PersonEnrichmentProviderUpdate,
@@ -351,6 +408,7 @@ import type {
   PersonMergeReviewCandidate,
   PersonMergeSnapshotResponse,
   PersonMergesResponse,
+  PersonMessagingRoutesPage,
   PersonNetwork,
   PersonProfileHistory,
   PersonProfilePatchRequest,
@@ -360,6 +418,8 @@ import type {
   PersonSearchResponse,
   PersonSplitResult,
   PersonSummary,
+  PersonTierExplanation,
+  PersonTierPreview,
   PersonTracking,
   PreviewCardDAVPublicationPathParameters,
   ProviderCredentialResponse,
@@ -373,6 +433,7 @@ import type {
   PutSettingsPeopleInferencePresetPathParameters,
   PutSettingsPersonEnrichmentProviderPathParameters,
   PutSettingsProviderCredentialPathParameters,
+  PutSourceSyncSettingsPathParameters,
   QueryRequest,
   QueryResult,
   RejectPersonBriefPathParameters,
@@ -381,6 +442,8 @@ import type {
   RelationshipType,
   RelationshipTypesResponse,
   RemoteImageRequest,
+  ReopenLoopPathParameters,
+  RepairAccountAttributionPathParameters,
   ResolveCardDAVConflictPathParameters,
   ReviewAcceptIdentityMatchCandidatePathParameters,
   ReviewRejectIdentityMatchCandidatePathParameters,
@@ -395,7 +458,7 @@ import type {
   SavedViewsResponse,
   SchedulerStatusResponse,
   SearchCLIParams,
-  SearchDocumentsParams,
+  SearchChatsParams,
   SearchFastResponse,
   SearchIntegrationTasksParams,
   SearchMediaParams,
@@ -416,6 +479,9 @@ import type {
   SettingsPatchRequest,
   SettingsResponse,
   SimilarSearchResponse,
+  SnoozeLoopParams,
+  SnoozeLoopPathParameters,
+  SnoozeLoopRequest,
   SourceIdentitiesResponse,
   SourceStatusResponse,
   SplitPersonMergePathParameters,
@@ -447,8 +513,10 @@ import type {
   TriggerSyncResponse,
   UnlinkMessageTaskPathParameters,
   UnlinkPersonAgendaItemPathParameters,
+  UnpublishCardDAVPersonParams,
   UnpublishCardDAVPersonPathParameters,
   UpdateCardDAVBookRolesPathParameters,
+  UpdateMessageTagsPathParameters,
   UpdatePersonAgendaItemPathParameters,
   UploadTokenPathParameters,
   VerifyCLIParams,
@@ -457,8 +525,8 @@ import type {
 } from "../models";
 
 import { orvalFetch } from "../../runtime";
-import { orvalText } from "../../runtime";
 import { orvalStream } from "../../runtime";
+import { orvalText } from "../../runtime";
 
 type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
 
@@ -894,16 +962,103 @@ export const completeGoogleCardDAVAuthorization = (
   );
 };
 /**
+ * @summary Sign in to Google Contacts through the daemon's loopback callback
+ */
+export const startGoogleCardDAVSignIn = (
+  cardDAVGoogleSignInRequest: CardDAVGoogleSignInRequest,
+  options?: SecondParameter<typeof orvalStream<MailSignInEvent>>,
+) => {
+  return orvalStream<MailSignInEvent>(
+    {
+      url: `/api/v1/carddav/google/sign-in`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cardDAVGoogleSignInRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Start Microsoft Contacts authorization
+ */
+export const beginMicrosoftCardDAVAuthorization = (
+  cardDAVMicrosoftAuthorizeRequest: CardDAVMicrosoftAuthorizeRequest,
+  options?: SecondParameter<
+    typeof orvalFetch<CardDAVMicrosoftAuthorizeResponse>
+  >,
+) => {
+  return orvalFetch<CardDAVMicrosoftAuthorizeResponse>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cardDAVMicrosoftAuthorizeRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Cancel Microsoft Contacts authorization
+ */
+export const cancelMicrosoftCardDAVAuthorization = (
+  { state }: CancelMicrosoftCardDAVAuthorizationPathParameters,
+  options?: SecondParameter<typeof orvalFetch<StatusMessageResponse>>,
+) => {
+  return orvalFetch<StatusMessageResponse>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize/${encodeURIComponent(String(state))}`,
+      method: "DELETE",
+    },
+    options,
+  );
+};
+/**
+ * @summary Get Microsoft Contacts authorization
+ */
+export const getMicrosoftCardDAVAuthorization = (
+  { state }: GetMicrosoftCardDAVAuthorizationPathParameters,
+  options?: SecondParameter<
+    typeof orvalFetch<CardDAVMicrosoftAuthorizationStatus>
+  >,
+) => {
+  return orvalFetch<CardDAVMicrosoftAuthorizationStatus>(
+    {
+      url: `/api/v1/carddav/microsoft/authorize/${encodeURIComponent(String(state))}`,
+      method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Preview, reconcile, or undo automatic CardDAV participant memberships
+ */
+export const reconcileCardDAVParticipantBindings = (
+  cardDAVParticipantBindingOptions: CardDAVParticipantBindingOptions,
+  options?: SecondParameter<typeof orvalFetch<CardDAVParticipantBindingResult>>,
+) => {
+  return orvalFetch<CardDAVParticipantBindingResult>(
+    {
+      url: `/api/v1/carddav/participant-bindings`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cardDAVParticipantBindingOptions,
+    },
+    options,
+  );
+};
+/**
  * @summary Unpublish a person from CardDAV
  */
 export const unpublishCardDAVPerson = (
   { personId }: UnpublishCardDAVPersonPathParameters,
+  params?: UnpublishCardDAVPersonParams,
   options?: SecondParameter<typeof orvalFetch<CardDAVPublicationResponse>>,
 ) => {
   return orvalFetch<CardDAVPublicationResponse>(
     {
       url: `/api/v1/carddav/publications/${encodeURIComponent(String(personId))}`,
       method: "DELETE",
+      params,
     },
     options,
   );
@@ -1095,6 +1250,18 @@ export const getCLICollection = (
   );
 };
 /**
+ * @summary Get collection source IDs
+ */
+export const getCLICollectionMembers = (
+  params: GetCLICollectionMembersParams,
+  options?: SecondParameter<typeof orvalFetch<CliCollectionMembersResponse>>,
+) => {
+  return orvalFetch<CliCollectionMembersResponse>(
+    { url: `/api/v1/cli/collection/members`, method: "GET", params },
+    options,
+  );
+};
+/**
  * @summary List collections for CLI output
  */
 export const listCLICollections = (
@@ -1226,7 +1393,7 @@ export const getCLIMessageRaw = (
   );
 };
 /**
- * @summary List one conversation in chronological order for export
+ * @summary List one conversation in chronological order for export. SQLite compares instants to the millisecond, with ties in message-ID order.
  */
 export const getCLIMessageThread = (
   params?: GetCLIMessageThreadParams,
@@ -1234,6 +1401,23 @@ export const getCLIMessageThread = (
 ) => {
   return orvalFetch<ThreadPage>(
     { url: `/api/v1/cli/message/thread`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * @summary Stream messages in a time window as msgvault-message-export/1 JSON Lines
+ */
+export const exportCLIMessages = (
+  params: ExportCLIMessagesParams,
+  options?: SecondParameter<typeof orvalFetch<Blob>>,
+) => {
+  return orvalFetch<Blob>(
+    {
+      url: `/api/v1/cli/messages/export`,
+      method: "GET",
+      params,
+      responseType: "blob",
+    },
     options,
   );
 };
@@ -1403,6 +1587,18 @@ export const getRemoteImage = (
   );
 };
 /**
+ * @summary Find archived chats by ranked name tokens
+ */
+export const searchChats = (
+  params: SearchChatsParams,
+  options?: SecondParameter<typeof orvalFetch<ChatDiscoveryPage>>,
+) => {
+  return orvalFetch<ChatDiscoveryPage>(
+    { url: `/api/v1/conversations/search`, method: "GET", params },
+    options,
+  );
+};
+/**
  * @summary Get a bounded containing conversation
  */
 export const getConversation = (
@@ -1416,6 +1612,17 @@ export const getConversation = (
       method: "GET",
       params,
     },
+    options,
+  );
+};
+/**
+ * @summary Restart the daemon
+ */
+export const restartDaemon = (
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    { url: `/api/v1/daemon/restart`, method: "POST" },
     options,
   );
 };
@@ -1546,55 +1753,6 @@ export const getDeletion = (
   );
 };
 /**
- * @summary Search extracted document attachments
- */
-export const searchDocuments = (
-  params: SearchDocumentsParams,
-  options?: SecondParameter<typeof orvalFetch<DocumentSearchResponse>>,
-) => {
-  return orvalFetch<DocumentSearchResponse>(
-    { url: `/api/v1/documents/search`, method: "GET", params },
-    options,
-  );
-};
-/**
- * @summary Get extracted document index status
- */
-export const getDocumentIndexStatus = (
-  params: GetDocumentIndexStatusParams,
-  options?: SecondParameter<typeof orvalFetch<DocumentIndexStatusResponse>>,
-) => {
-  return orvalFetch<DocumentIndexStatusResponse>(
-    { url: `/api/v1/documents/status`, method: "GET", params },
-    options,
-  );
-};
-/**
- * @summary Get extracted document index status for the selected durable profile
- */
-export const getCurrentDocumentIndexStatus = (
-  options?: SecondParameter<typeof orvalFetch<DocumentIndexStatusResponse>>,
-) => {
-  return orvalFetch<DocumentIndexStatusResponse>(
-    { url: `/api/v1/documents/status/current`, method: "GET" },
-    options,
-  );
-};
-/**
- * @summary Get document vector generation, consent, usage, and failure status
- */
-export const getDocumentVectorStatus = (
-  params?: GetDocumentVectorStatusParams,
-  options?: SecondParameter<
-    typeof orvalFetch<DocumentVectorOperationsResponse>
-  >,
-) => {
-  return orvalFetch<DocumentVectorOperationsResponse>(
-    { url: `/api/v1/documents/vectors/status`, method: "GET", params },
-    options,
-  );
-};
-/**
  * @summary Get one analytical domain
  */
 export const getDomain = (
@@ -1606,6 +1764,40 @@ export const getDomain = (
       url: `/api/v1/domains/${encodeURIComponent(String(domain))}`,
       method: "GET",
     },
+    options,
+  );
+};
+/**
+ * @summary Get local search setup
+ */
+export const getLocalEmbeddings = (
+  options?: SecondParameter<typeof orvalFetch<LocalEmbeddingsStatus>>,
+) => {
+  return orvalFetch<LocalEmbeddingsStatus>(
+    { url: `/api/v1/embeddings/local`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary Turn on local search
+ */
+export const enableLocalEmbeddings = (
+  options?: SecondParameter<typeof orvalFetch<LocalEmbeddingsStatus>>,
+) => {
+  return orvalFetch<LocalEmbeddingsStatus>(
+    { url: `/api/v1/embeddings/local`, method: "POST" },
+    options,
+  );
+};
+/**
+ * @summary Get message embedding coverage and live batch diagnostics
+ */
+export const getEmbeddingStatus = (
+  params?: GetEmbeddingStatusParams,
+  options?: SecondParameter<typeof orvalFetch<EmbeddingStatus>>,
+) => {
+  return orvalFetch<EmbeddingStatus>(
+    { url: `/api/v1/embeddings/status`, method: "GET", params },
     options,
   );
 };
@@ -1743,6 +1935,17 @@ export const getHealth = (
 ) => {
   return orvalFetch<HealthResponse>(
     { url: `/api/v1/health`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary Refresh identity datasets
+ */
+export const refreshIdentityCache = (
+  options?: SecondParameter<typeof orvalFetch<IdentityLinkResponse>>,
+) => {
+  return orvalFetch<IdentityLinkResponse>(
+    { url: `/api/v1/identity/cache-refresh`, method: "POST" },
     options,
   );
 };
@@ -1927,6 +2130,42 @@ export const unlinkIdentityParticipants = (
   );
 };
 /**
+ * @summary Import one recorder-local Hex meeting
+ */
+export const importHex = (
+  hexRemoteRequest: HexRemoteRequest,
+  options?: SecondParameter<typeof orvalFetch<HexRemoteResult>>,
+) => {
+  return orvalFetch<HexRemoteResult>(
+    {
+      url: `/api/v1/import/hex`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: hexRemoteRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Stream retained audio for an archived Hex meeting
+ */
+export const importHexRecording = (
+  importHexRecordingBody: Blob,
+  params: ImportHexRecordingParams,
+  options?: SecondParameter<typeof orvalFetch<HexRemoteResult>>,
+) => {
+  return orvalFetch<HexRemoteResult>(
+    {
+      url: `/api/v1/import/hex/recording`,
+      method: "POST",
+      headers: { "Content-Type": "audio/wav" },
+      data: importHexRecordingBody,
+      params,
+    },
+    options,
+  );
+};
+/**
  * @summary Import one meeting
  */
 export const importMeeting = (
@@ -1944,6 +2183,23 @@ export const importMeeting = (
   );
 };
 /**
+ * @summary Import one message
+ */
+export const importMessage = (
+  messageImportRequest: MessageImportRequest,
+  options?: SecondParameter<typeof orvalFetch<MessageImportResponse>>,
+) => {
+  return orvalFetch<MessageImportResponse>(
+    {
+      url: `/api/v1/import/message`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: messageImportRequest,
+    },
+    options,
+  );
+};
+/**
  * @summary Import one recorder-local Muesli meeting
  */
 export const importMuesli = (
@@ -1956,6 +2212,25 @@ export const importMuesli = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: muesliRemoteRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Stream retained audio for an archived Muesli meeting
+ */
+export const importMuesliRecording = (
+  importMuesliRecordingBody: Blob,
+  params: ImportMuesliRecordingParams,
+  options?: SecondParameter<typeof orvalFetch<MuesliRemoteResult>>,
+) => {
+  return orvalFetch<MuesliRemoteResult>(
+    {
+      url: `/api/v1/import/muesli/recording`,
+      method: "POST",
+      headers: { "Content-Type": "audio/mp4" },
+      data: importMuesliRecordingBody,
+      params,
     },
     options,
   );
@@ -1988,6 +2263,33 @@ export const getImportJob = (
     {
       url: `/api/v1/imports/${encodeURIComponent(String(jobId))}`,
       method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Read attachment mirror status
+ */
+export const getDocbankAttachmentStatus = (
+  options?: SecondParameter<typeof orvalFetch<DocbankAttachmentStatus>>,
+) => {
+  return orvalFetch<DocbankAttachmentStatus>(
+    { url: `/api/v1/integrations/docbank/attachments`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary Retry failures and restart attachment mirror discovery
+ */
+export const backfillDocbankAttachments = (
+  options?: SecondParameter<
+    typeof orvalFetch<DocbankAttachmentBackfillResponse>
+  >,
+) => {
+  return orvalFetch<DocbankAttachmentBackfillResponse>(
+    {
+      url: `/api/v1/integrations/docbank/attachments/backfill`,
+      method: "POST",
     },
     options,
   );
@@ -2075,6 +2377,18 @@ export const linkKataEvidence = (
   );
 };
 /**
+ * @summary List or search Kata issues in the configured project
+ */
+export const listOpenKataIssues = (
+  params?: ListOpenKataIssuesParams,
+  options?: SecondParameter<typeof orvalFetch<KataIssueListResponse>>,
+) => {
+  return orvalFetch<KataIssueListResponse>(
+    { url: `/api/v1/integrations/kata/open-issues`, method: "GET", params },
+    options,
+  );
+};
+/**
  * @summary Get Kata person agenda availability
  */
 export const getKataIntegrationStatus = (
@@ -2089,7 +2403,7 @@ export const getKataIntegrationStatus = (
  * @summary Search tasks in the configured project
  */
 export const searchIntegrationTasks = (
-  params: SearchIntegrationTasksParams,
+  params?: SearchIntegrationTasksParams,
   options?: SecondParameter<typeof orvalFetch<TaskSearchResponse>>,
 ) => {
   return orvalFetch<TaskSearchResponse>(
@@ -2120,7 +2434,155 @@ export const testTaskIntegration = (
   );
 };
 /**
- * @summary Search source-selected transcripts as visible messages
+ * @summary List conversations waiting on a reply
+ */
+export const listLoops = (
+  params?: ListLoopsParams,
+  options?: SecondParameter<typeof orvalFetch<LoopListResponse>>,
+) => {
+  return orvalFetch<LoopListResponse>(
+    { url: `/api/v1/loops`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * @summary Mark a loop done
+ */
+export const markLoopDone = (
+  { messageId }: MarkLoopDonePathParameters,
+  params?: MarkLoopDoneParams,
+  options?: SecondParameter<typeof orvalFetch<LoopDecisionResponse>>,
+) => {
+  return orvalFetch<LoopDecisionResponse>(
+    {
+      url: `/api/v1/loops/${encodeURIComponent(String(messageId))}/done`,
+      method: "POST",
+      params,
+    },
+    options,
+  );
+};
+/**
+ * @summary Clear a loop decision
+ */
+export const reopenLoop = (
+  { messageId }: ReopenLoopPathParameters,
+  options?: SecondParameter<typeof orvalFetch<LoopDecisionResponse>>,
+) => {
+  return orvalFetch<LoopDecisionResponse>(
+    {
+      url: `/api/v1/loops/${encodeURIComponent(String(messageId))}/reopen`,
+      method: "POST",
+    },
+    options,
+  );
+};
+/**
+ * @summary Hide a loop until a later time
+ */
+export const snoozeLoop = (
+  { messageId }: SnoozeLoopPathParameters,
+  snoozeLoopRequest: SnoozeLoopRequest,
+  params?: SnoozeLoopParams,
+  options?: SecondParameter<typeof orvalFetch<LoopDecisionResponse>>,
+) => {
+  return orvalFetch<LoopDecisionResponse>(
+    {
+      url: `/api/v1/loops/${encodeURIComponent(String(messageId))}/snooze`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: snoozeLoopRequest,
+      params,
+    },
+    options,
+  );
+};
+/**
+ * @summary List mail files in Downloads
+ */
+export const listMailFiles = (
+  options?: SecondParameter<typeof orvalFetch<MailFilesResponse>>,
+) => {
+  return orvalFetch<MailFilesResponse>(
+    { url: `/api/v1/mail-files`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary Get mail sign-in settings
+ */
+export const getMailSignIn = (
+  options?: SecondParameter<typeof orvalFetch<MailSignInStatus>>,
+) => {
+  return orvalFetch<MailSignInStatus>(
+    { url: `/api/v1/mail-sign-in`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary Sign in to mail
+ */
+export const startMailSignIn = (
+  mailSignInRequest: MailSignInRequest,
+  options?: SecondParameter<typeof orvalStream<MailSignInEvent>>,
+) => {
+  return orvalStream<MailSignInEvent>(
+    {
+      url: `/api/v1/mail-sign-in`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mailSignInRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Subscribe to native MCP Events
+ */
+export const mcpEventsSubscribe = (
+  mCPEventsSubscribeRequest: MCPEventsSubscribeRequest,
+  options?: SecondParameter<typeof orvalFetch<MCPEventsSubscribeResult>>,
+) => {
+  return orvalFetch<MCPEventsSubscribeResult>(
+    {
+      url: `/api/v1/mcp-events/subscribe`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mCPEventsSubscribeRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Unsubscribe from native MCP Events
+ */
+export const mcpEventsUnsubscribe = (
+  mCPEventsUnsubscribeRequest: MCPEventsUnsubscribeRequest,
+  options?: SecondParameter<typeof orvalFetch<MCPEventsUnsubscribeResult>>,
+) => {
+  return orvalFetch<MCPEventsUnsubscribeResult>(
+    {
+      url: `/api/v1/mcp-events/unsubscribe`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: mCPEventsUnsubscribeRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Describe supported MCP daemon operations
+ */
+export const getMCPCapabilities = (
+  options?: SecondParameter<typeof orvalFetch<MCPCapabilities>>,
+) => {
+  return orvalFetch<MCPCapabilities>(
+    { url: `/api/v1/mcp/capabilities`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary Search recording transcripts and mirrored attachment text as visible messages
  */
 export const searchMedia = (
   params: SearchMediaParams,
@@ -2206,6 +2668,39 @@ export const getMessage = (
   );
 };
 /**
+ * @summary Set a Gmail message or Beeper chat archive state
+ */
+export const archiveMessage = (
+  { id }: ArchiveMessagePathParameters,
+  archiveChange: ArchiveChange,
+  options?: SecondParameter<typeof orvalFetch<ArchiveResult>>,
+) => {
+  return orvalFetch<ArchiveResult>(
+    {
+      url: `/api/v1/messages/${encodeURIComponent(String(id))}/archive`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: archiveChange,
+    },
+    options,
+  );
+};
+/**
+ * @summary Read the other archived copies, replies and forwards of an email
+ */
+export const getEmailFamily = (
+  { id }: GetEmailFamilyPathParameters,
+  options?: SecondParameter<typeof orvalFetch<EmailFamily>>,
+) => {
+  return orvalFetch<EmailFamily>(
+    {
+      url: `/api/v1/messages/${encodeURIComponent(String(id))}/family`,
+      method: "GET",
+    },
+    options,
+  );
+};
+/**
  * @summary Get an inline MIME part
  */
 export const getMessageInlinePart = (
@@ -2234,6 +2729,41 @@ export const listMessageRecordings = (
     {
       url: `/api/v1/messages/${encodeURIComponent(String(id))}/recordings`,
       method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Read native email tags
+ */
+export const getMessageTags = (
+  { id }: GetMessageTagsPathParameters,
+  params?: GetMessageTagsParams,
+  options?: SecondParameter<typeof orvalFetch<MessageTagResult>>,
+) => {
+  return orvalFetch<MessageTagResult>(
+    {
+      url: `/api/v1/messages/${encodeURIComponent(String(id))}/tags`,
+      method: "GET",
+      params,
+    },
+    options,
+  );
+};
+/**
+ * @summary Add or remove native email tags
+ */
+export const updateMessageTags = (
+  { id }: UpdateMessageTagsPathParameters,
+  messageTagChange: MessageTagChange,
+  options?: SecondParameter<typeof orvalFetch<MessageTagResult>>,
+) => {
+  return orvalFetch<MessageTagResult>(
+    {
+      url: `/api/v1/messages/${encodeURIComponent(String(id))}/tags`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: messageTagChange,
     },
     options,
   );
@@ -2620,12 +3150,14 @@ export const completeParticipants = (
  */
 export const getParticipant = (
   { id }: GetParticipantPathParameters,
+  params?: GetParticipantParams,
   options?: SecondParameter<typeof orvalFetch<PersonSummary>>,
 ) => {
   return orvalFetch<PersonSummary>(
     {
       url: `/api/v1/participants/${encodeURIComponent(String(id))}`,
       method: "GET",
+      params,
     },
     options,
   );
@@ -2689,6 +3221,72 @@ export const getPersonByUID = (
   );
 };
 /**
+ * @summary Find durable people by saved or observed names without selecting a duplicate
+ */
+export const findContactCandidates = (
+  params: FindContactCandidatesParams,
+  options?: SecondParameter<typeof orvalFetch<ContactCandidatePage>>,
+) => {
+  return orvalFetch<ContactCandidatePage>(
+    { url: `/api/v1/people/contact-candidates`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * Creates a durable profile with a new vCard UID and user-curated contact data. With if_exists=return, returns a single matching person without updating it; otherwise refuses existing contacts. A title requires an organization. Does not publish to CardDAV.
+ * @summary Create a person without message participants
+ */
+export const createStandalonePerson = (
+  personCreateInput: PersonCreateInput,
+  options?: SecondParameter<typeof orvalFetch<Person>>,
+) => {
+  return orvalFetch<Person>(
+    {
+      url: `/api/v1/people/create`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: personCreateInput,
+    },
+    options,
+  );
+};
+/**
+ * Returns stored and effective policy, inheritance source, canonical UID, saved address, and delivery policy revision. Pass that revision as expected_revision on a write. Omit endpoint to inspect the person-wide default.
+ * @summary Inspect an exact contact delivery policy
+ */
+export const getDeliveryPolicy = (
+  deliveryPolicyQuery: DeliveryPolicyQuery,
+  options?: SecondParameter<typeof orvalFetch<DeliveryPolicyState>>,
+) => {
+  return orvalFetch<DeliveryPolicyState>(
+    {
+      url: `/api/v1/people/delivery-policy/read`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: deliveryPolicyQuery,
+    },
+    options,
+  );
+};
+/**
+ * Owner only. Sets draft_only or send_allowed, or clears an override when clear is true. Requires expected_revision from getDeliveryPolicy and a reason. Approving the person-wide default requires scope_acknowledgement person_all_routes.
+ * @summary Set or clear a contact delivery policy
+ */
+export const writeDeliveryPolicy = (
+  deliveryPolicyWrite: DeliveryPolicyWrite,
+  options?: SecondParameter<typeof orvalFetch<DeliveryPolicyReceipt>>,
+) => {
+  return orvalFetch<DeliveryPolicyReceipt>(
+    {
+      url: `/api/v1/people/delivery-policy/write`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: deliveryPolicyWrite,
+    },
+    options,
+  );
+};
+/**
  * Returns one stable, non-sensitive page of promoted durable people.
  * @summary Query durable people for the Directory
  */
@@ -2702,7 +3300,19 @@ export const listDirectoryPeople = (
   );
 };
 /**
- * Searches only the curated person vector corpus and returns durable person roots in relevance order.
+ * @summary Read one person's archived messaging routes and contact evidence by stable UID
+ */
+export const getPersonMessagingRoutes = (
+  params: GetPersonMessagingRoutesParams,
+  options?: SecondParameter<typeof orvalFetch<PersonMessagingRoutesPage>>,
+) => {
+  return orvalFetch<PersonMessagingRoutesPage>(
+    { url: `/api/v1/people/messaging-routes`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * Ranks supported current searchable non-sensitive profile fields, excluding private Notes and observations. Sends query text to the configured embedding provider under separate people consent. Optional organization_id restricts results to current employment at an active canonical organization. Ranking is not exhaustive.
  * @summary Search durable people semantically
  */
 export const searchPeople = (
@@ -2716,6 +3326,17 @@ export const searchPeople = (
       headers: { "Content-Type": "application/json" },
       data: personSearchRequest,
     },
+    options,
+  );
+};
+/**
+ * @summary List saved people in tier 1 or 2
+ */
+export const previewPersonTiers = (
+  options?: SecondParameter<typeof orvalFetch<PersonTierPreview>>,
+) => {
+  return orvalFetch<PersonTierPreview>(
+    { url: `/api/v1/people/tiers`, method: "GET" },
     options,
   );
 };
@@ -3171,6 +3792,21 @@ export const setPersonFactPin = (
   );
 };
 /**
+ * @summary Get person fact summary
+ */
+export const getPersonFactSummary = (
+  { id }: GetPersonFactSummaryPathParameters,
+  options?: SecondParameter<typeof orvalFetch<FactSummary>>,
+) => {
+  return orvalFetch<FactSummary>(
+    {
+      url: `/api/v1/people/${encodeURIComponent(String(id))}/fact-summary`,
+      method: "GET",
+    },
+    options,
+  );
+};
+/**
  * Lists the identities of the person's current participants. Email addresses are supported draft recipients; phone numbers and chat identifiers are not. Curated contact points and postal addresses are not listed.
  * @summary List a durable person's archived identities
  */
@@ -3358,6 +3994,21 @@ export const splitPersonMerge = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: splitPersonRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Show every count behind one person's tier
+ */
+export const explainPersonTier = (
+  { id }: ExplainPersonTierPathParameters,
+  options?: SecondParameter<typeof orvalFetch<PersonTierExplanation>>,
+) => {
+  return orvalFetch<PersonTierExplanation>(
+    {
+      url: `/api/v1/people/${encodeURIComponent(String(id))}/tier`,
+      method: "GET",
     },
     options,
   );
@@ -3709,6 +4360,7 @@ export const getSavedView = (
   );
 };
 /**
+ * Sending canonical_state without schema_version keeps the stored schema version, so schema 1 keeps pipes as literal text. Send schema_version 2 to adopt pipe OR, or 3 for local date offsets.
  * @summary Update a shared analytical Saved View
  */
 export const patchSavedView = (
@@ -4142,6 +4794,21 @@ export const listSourceStatus = (
   );
 };
 /**
+ * @summary Retry account matching for one source
+ */
+export const repairAccountAttribution = (
+  { sourceId }: RepairAccountAttributionPathParameters,
+  options?: SecondParameter<typeof orvalFetch<void>>,
+) => {
+  return orvalFetch<void>(
+    {
+      url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/account-attribution/repair`,
+      method: "POST",
+    },
+    options,
+  );
+};
+/**
  * @summary List confirmed identities for one source
  */
 export const listSourceIdentities = (
@@ -4152,6 +4819,39 @@ export const listSourceIdentities = (
     {
       url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/identities`,
       method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Read or update mail account sync settings
+ */
+export const getSourceSyncSettings = (
+  { sourceId }: GetSourceSyncSettingsPathParameters,
+  options?: SecondParameter<typeof orvalFetch<MailSyncSettings>>,
+) => {
+  return orvalFetch<MailSyncSettings>(
+    {
+      url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/sync-settings`,
+      method: "GET",
+    },
+    options,
+  );
+};
+/**
+ * @summary Read or update mail account sync settings
+ */
+export const putSourceSyncSettings = (
+  { sourceId }: PutSourceSyncSettingsPathParameters,
+  mailSyncUpdate: MailSyncUpdate,
+  options?: SecondParameter<typeof orvalFetch<MailSyncSettings>>,
+) => {
+  return orvalFetch<MailSyncSettings>(
+    {
+      url: `/api/v1/sources/${encodeURIComponent(String(sourceId))}/sync-settings`,
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      data: mailSyncUpdate,
     },
     options,
   );
@@ -4197,7 +4897,7 @@ export const triggerSync = (
   );
 };
 /**
- * @summary Report a web or terminal UI usage event
+ * @summary Record an interface event
  */
 export const captureTelemetryEvent = (
   telemetryEventRequest: TelemetryEventRequest,

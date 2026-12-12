@@ -2,6 +2,8 @@ package slack
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -31,13 +33,88 @@ type participantResolver struct {
 	// block a later email-based dedup (Beeper precedent).
 	rich     map[string]int64
 	fallback map[string]int64
+	// page holds the participants resolved for the page being written. Room
+	// admission takes the exclusive policy lock, which the page transaction's
+	// shared lock blocks, so a page's participants are resolved before it
+	// opens and read from here inside it.
+	page map[string]int64
+	// resolving collects a page's participants while resolvePage runs. A
+	// later resolution can fold an earlier participant into another one, so
+	// reported merges repoint the entries already collected.
+	resolving map[string]int64
+	// merged maps retired participant IDs to their surviving IDs within this
+	// run so snapshots cached before a later merge (such as DM recipients)
+	// never reference a deleted participant row.
+	merged map[int64]int64
 }
 
 func newParticipantResolver(s *store.Store, teamID string) *participantResolver {
 	return &participantResolver{
 		store: s, teamID: teamID,
 		users: map[string]User{}, rich: map[string]int64{}, fallback: map[string]int64{},
+		merged: map[int64]int64{},
 	}
+}
+
+func (r *participantResolver) recordMerge(oldID, newID int64) {
+	if oldID == 0 || newID == 0 || oldID == newID {
+		return
+	}
+	if r.merged == nil {
+		r.merged = map[int64]int64{}
+	}
+	for k, v := range r.merged {
+		if v == oldID {
+			r.merged[k] = newID
+		}
+	}
+	r.merged[oldID] = newID
+	for _, cache := range []map[string]int64{r.resolving, r.rich, r.fallback} {
+		for k, pid := range cache {
+			if pid == oldID {
+				cache[k] = newID
+			}
+		}
+	}
+}
+
+func (r *participantResolver) currentID(pid int64) int64 {
+	if pid == 0 || len(r.merged) == 0 {
+		return pid
+	}
+	if next, ok := r.merged[pid]; ok {
+		return next
+	}
+	return pid
+}
+
+// currentMembership repoints members and direct recipients collected before a
+// later member's resolution merged them away, then drops the duplicates that
+// merge leaves. Saving a retired ID would reference a deleted participant.
+func (r *participantResolver) currentMembership(
+	members []store.ConversationParticipantRef, recipients []messageRecipient,
+) ([]store.ConversationParticipantRef, []messageRecipient) {
+	seenMembers := make(map[int64]struct{}, len(members))
+	current := members[:0]
+	for _, member := range members {
+		member.ParticipantID = r.currentID(member.ParticipantID)
+		if _, ok := seenMembers[member.ParticipantID]; ok {
+			continue
+		}
+		seenMembers[member.ParticipantID] = struct{}{}
+		current = append(current, member)
+	}
+	seenRecipients := make(map[int64]struct{}, len(recipients))
+	currentRecipients := recipients[:0]
+	for _, recipient := range recipients {
+		recipient.id = r.currentID(recipient.id)
+		if _, ok := seenRecipients[recipient.id]; ok {
+			continue
+		}
+		seenRecipients[recipient.id] = struct{}{}
+		currentRecipients = append(currentRecipients, recipient)
+	}
+	return current, currentRecipients
 }
 
 // identifierValue namespaces a Slack user ID with its workspace.
@@ -92,88 +169,172 @@ func (r *participantResolver) displayName(userID string) string {
 	return ""
 }
 
-// resolveID resolves a Slack user ID to a participant ID, creating the
-// participant if needed. Unknown IDs (Slack Connect guests, departed users
-// missing from users.list) resolve by bare identifier with no display name.
-func (r *participantResolver) resolveID(ctx context.Context, userID string) (int64, error) {
+// resolveID uses fetched directory metadata only after live room admission.
+func (r *participantResolver) resolveID(ctx context.Context, userID string, room int64) (int64, error) {
 	if userID == "" {
 		return 0, nil
 	}
-	if pid, ok := r.rich[userID]; ok {
-		return pid, nil
+	u := r.users[userID]
+	email := ""
+	if !u.IsBot && strings.Contains(u.Profile.Email, "@") {
+		email = u.Profile.Email
 	}
-	if pid, ok := r.fallback[userID]; ok {
-		return pid, nil
-	}
-	u, known := r.users[userID]
-	if known && strings.Contains(u.Profile.Email, "@") && !u.IsBot {
-		pid, err := r.byEmail(ctx, u.Profile.Email, u.DisplayName())
-		if err != nil {
-			return 0, err
-		}
-		if err := r.recordRich(ctx, userID, pid); err != nil {
-			return 0, err
-		}
-		return pid, nil
-	}
-	name := ""
-	if known {
-		name = u.DisplayName()
-	}
-	pid, err := r.store.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, r.identifierValue(userID), name)
-	if err != nil {
-		return 0, err
-	}
-	r.fallback[userID] = pid
-	return pid, nil
+	return r.resolveIdentity(ctx, room, userID, u.DisplayName(), email)
 }
 
-// recordRich persists the Slack user ID as an identifier of the email-based
-// participant, so later runs resolve bare sightings to the same person. A
-// prior weak (bare-ID) owner is the same Slack user seen with less metadata:
-// its history is merged into the rich participant rather than left split.
-func (r *participantResolver) recordRich(ctx context.Context, userID string, pid int64) error {
-	value := r.identifierValue(userID)
-	prev, _, err := r.store.ParticipantByIdentifierContext(ctx, participantIdentifierType, value)
-	if err != nil {
-		return err
-	}
-	if prev != 0 && prev != pid {
-		if err := r.store.MergeParticipantsContext(ctx, prev, pid); err != nil {
-			return err
-		}
-	}
-	if err := r.store.SetParticipantIdentifierContext(ctx, pid, participantIdentifierType, value); err != nil {
-		return err
-	}
-	r.rich[userID] = pid
-	delete(r.fallback, userID)
-	return nil
-}
-
-// resolveBot resolves a bot sender (bot_id + optional username). Bots never
-// dedup by email; they are namespaced by bot ID.
-func (r *participantResolver) resolveBot(ctx context.Context, botID, username string) (int64, error) {
+func (r *participantResolver) resolveBot(ctx context.Context, botID, username string, room int64) (int64, error) {
 	if botID == "" {
 		return 0, nil
 	}
-	key := "bot:" + botID
-	if pid, ok := r.fallback[key]; ok {
-		return pid, nil
+	return r.resolveIdentity(ctx, room, "bot:"+botID, username, "")
+}
+
+func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, key, name, email string) (int64, error) {
+	if r.page != nil {
+		if pid, ok := r.page[key]; ok {
+			return pid, nil
+		}
+		return 0, fmt.Errorf("slack participant %q was not resolved before page write", key)
 	}
-	pid, err := r.store.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, r.identifierValue(key), username)
+	input := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: r.identifierValue(key), DisplayName: name, Email: email}
+	result, err := r.store.ResolveConversationParticipantContext(ctx, room, input)
+	if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
+		pid, fallbackErr := r.store.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, input.IdentifierValue, "")
+		if fallbackErr == nil {
+			r.fallback[key] = pid
+		}
+		return pid, fallbackErr
+	}
 	if err != nil {
 		return 0, err
 	}
-	r.fallback[key] = pid
-	return pid, nil
+	if merged := result.MergedParticipantID; merged != 0 {
+		r.recordMerge(merged, result.ParticipantID)
+	}
+	// A cached PID is never admission authority. Publish only committed results.
+	if email != "" {
+		r.rich[key] = result.ParticipantID
+		delete(r.fallback, key)
+	} else {
+		r.fallback[key] = result.ParticipantID
+	}
+	return result.ParticipantID, nil
 }
 
-func (r *participantResolver) byEmail(ctx context.Context, email, displayName string) (int64, error) {
-	email = strings.ToLower(email)
-	domain := ""
-	if at := strings.LastIndex(email, "@"); at >= 0 {
-		domain = email[at+1:]
+// resolvePage resolves every participant a page's messages (and optional extra
+// user IDs such as direct-chat recipients) name, before the page transaction
+// opens, and serves them to that page's writes.
+func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs []Message, extraUserIDs ...string) error {
+	r.page = nil
+	r.resolving = make(map[string]int64)
+	defer func() { r.resolving = nil }()
+
+	type pendingParticipant struct {
+		key   string
+		name  string
+		email string
+		input store.ConversationParticipantIdentity
 	}
-	return r.store.EnsureParticipantContext(ctx, email, displayName, domain)
+	seen := make(map[string]struct{})
+	var pending []pendingParticipant
+	addUser := func(uid string) {
+		if uid == "" {
+			return
+		}
+		if _, ok := seen[uid]; ok {
+			return
+		}
+		seen[uid] = struct{}{}
+		u := r.users[uid]
+		email := ""
+		if !u.IsBot && strings.Contains(u.Profile.Email, "@") {
+			email = u.Profile.Email
+		}
+		name := u.DisplayName()
+		pending = append(pending, pendingParticipant{
+			key:   uid,
+			name:  name,
+			email: email,
+			input: store.ConversationParticipantIdentity{
+				IdentifierType:  participantIdentifierType,
+				IdentifierValue: r.identifierValue(uid),
+				DisplayName:     name,
+				Email:           email,
+			},
+		})
+	}
+	for i := range msgs {
+		m := &msgs[i]
+		if m.User != "" {
+			addUser(m.User)
+		} else if m.BotID != "" {
+			key := "bot:" + m.BotID
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				pending = append(pending, pendingParticipant{
+					key:  key,
+					name: m.Username,
+					input: store.ConversationParticipantIdentity{
+						IdentifierType:  participantIdentifierType,
+						IdentifierValue: r.identifierValue(key),
+						DisplayName:     m.Username,
+					},
+				})
+			}
+		}
+		for _, uid := range m.MentionedUserIDs() {
+			addUser(uid)
+		}
+		for _, rc := range m.Reactions {
+			for _, uid := range rc.Users {
+				addUser(uid)
+			}
+		}
+	}
+	for _, uid := range extraUserIDs {
+		addUser(uid)
+	}
+	if len(pending) == 0 {
+		r.page = r.resolving
+		return nil
+	}
+
+	inputs := make([]store.ConversationParticipantIdentity, len(pending))
+	for i, p := range pending {
+		inputs[i] = p.input
+	}
+	results, err := r.store.ResolveConversationParticipantsContext(ctx, room, inputs)
+	for _, res := range results {
+		if res.MergedParticipantID != 0 {
+			r.recordMerge(res.MergedParticipantID, res.ParticipantID)
+		}
+	}
+	if err == nil {
+		for i, p := range pending {
+			pid := r.currentID(results[i].ParticipantID)
+			if p.email != "" {
+				r.rich[p.key] = pid
+				delete(r.fallback, p.key)
+			} else {
+				r.fallback[p.key] = pid
+			}
+			r.resolving[p.key] = pid
+		}
+		r.page = r.resolving
+		return nil
+	}
+	if !errors.Is(err, store.ErrConversationPolicyStale) && !errors.Is(err, store.ErrPersonBindingConflict) {
+		return err
+	}
+	// Fall back per participant so room policy staleness or a single binding
+	// conflict degrades cleanly to bare archival identifiers.
+	for _, p := range pending {
+		pid, resolveErr := r.resolveIdentity(ctx, room, p.key, p.name, p.email)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		r.resolving[p.key] = pid
+	}
+	r.page = r.resolving
+	return nil
 }

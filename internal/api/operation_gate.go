@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"go.kenn.io/msgvault/internal/cligrammar"
 )
 
 const cliRunGateInspectionMaxBytes = 1 << 20
@@ -23,6 +25,8 @@ const cliRunGateInspectionMaxBytes = 1 << 20
 var operationGateWaitLimit = 10 * time.Second
 
 var errCLIRunGateInspectionBodyTooLarge = errors.New("cli run request body is too large to inspect before routing")
+
+var errMutationGateBusy = errors.New("archive is busy or shutting down")
 
 // OperationGate serializes daemon-owned mutating work.
 type OperationGate interface {
@@ -268,6 +272,25 @@ func (g *SerialOperationGate) state() (chan struct{}, chan struct{}) {
 	return g.sem, g.drainCh
 }
 
+type operationGateReleaseKey struct{}
+
+func withOperationGateRelease(ctx context.Context, release func()) context.Context {
+	return context.WithValue(ctx, operationGateReleaseKey{}, release)
+}
+
+// releaseOperationGate releases the middleware-acquired operation gate early,
+// after all archive mutations for the request have committed. Later deferred
+// cleanup in operationGateMiddleware is a no-op because the stored release
+// callback is wrapped in sync.Once.
+func releaseOperationGate(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if release, ok := ctx.Value(operationGateReleaseKey{}).(func()); ok && release != nil {
+		release()
+	}
+}
+
 // operationGateMiddleware serializes mutating requests behind the operation
 // gate. authorized guards gate state from unauthenticated callers: requests
 // that fail it pass straight through — without registering as request
@@ -276,6 +299,10 @@ func (g *SerialOperationGate) state() (chan struct{}, chan struct{}) {
 // request. The cached request security identifies delegated callers so their
 // busy responses omit the holder label.
 func operationGateMiddleware(gate OperationGate, authorized func(*http.Request) bool) func(http.Handler) http.Handler {
+	return operationGateMiddlewareWithUpgradeFailed(gate, authorized, nil)
+}
+
+func operationGateMiddlewareWithUpgradeFailed(gate OperationGate, authorized func(*http.Request) bool, upgradeFailed func() bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		if gate == nil {
 			return next
@@ -303,11 +330,13 @@ func operationGateMiddleware(gate OperationGate, authorized func(*http.Request) 
 			}
 			done, ok := beginGateWorkBounded(r.Context(), gate, label)
 			if !ok {
-				writeOperationGateBusy(w, r, gate)
+				writeOperationGateBusyWithUpgradeFailed(w, r, gate, upgradeFailed)
 				return
 			}
-			defer done()
-			next.ServeHTTP(w, r)
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(done) }
+			defer release()
+			next.ServeHTTP(w, r.WithContext(withOperationGateRelease(r.Context(), release)))
 		})
 	}
 }
@@ -324,7 +353,24 @@ func beginGateWorkBounded(ctx context.Context, gate OperationGate, label string)
 	return gate.BeginWorkContext(waitCtx)
 }
 
+func (s *Server) beginMutation(label string) func(context.Context) (func(), error) {
+	return func(ctx context.Context) (func(), error) {
+		if s.operationGate == nil {
+			return func() {}, nil
+		}
+		done, ok := beginGateWorkBounded(ctx, s.operationGate, label)
+		if !ok {
+			return nil, errMutationGateBusy
+		}
+		return done, nil
+	}
+}
+
 func writeOperationGateBusy(w http.ResponseWriter, r *http.Request, gate OperationGate) {
+	writeOperationGateBusyWithUpgradeFailed(w, r, gate, nil)
+}
+
+func writeOperationGateBusyWithUpgradeFailed(w http.ResponseWriter, r *http.Request, gate OperationGate, upgradeFailed func() bool) {
 	lg, ok := gate.(LabeledOperationGate)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "server_busy", "server is busy or shutting down")
@@ -338,8 +384,12 @@ func writeOperationGateBusy(w http.ResponseWriter, r *http.Request, gate Operati
 	security, _ := securityFromRequest(r)
 	if security.auth.Mode != AuthModeDelegated && security.auth.Mode != AuthModeRemoteClient {
 		if label, since, held := lg.Holder(); held && label != "" {
-			message = fmt.Sprintf("%s has been running for %s",
-				label, time.Since(since).Round(time.Second))
+			if label == "archive upgrade" && upgradeFailed != nil && upgradeFailed() {
+				message = "archive upgrade failed and is retrying every minute; writes stay paused until it succeeds. Check the daemon log."
+			} else {
+				message = fmt.Sprintf("%s has been running for %s",
+					label, time.Since(since).Round(time.Second))
+			}
 		}
 	}
 	writeError(w, http.StatusServiceUnavailable, "operation_in_progress", message)
@@ -353,7 +403,8 @@ func writeOperationGateBusy(w http.ResponseWriter, r *http.Request, gate Operati
 // and runs schema init/migrations.
 //
 // Backup freeze begin, meeting import, and historical import jobs coordinate
-// the gate in their handlers.
+// the gate in their handlers. Local search acquires it in its controller after
+// installing shared files.
 // Meeting import first reads and validates its bounded request body so a slow
 // authenticated upload cannot hold the gate. Backup freeze end bypasses the
 // gate so it can release the freeze held by begin. Routing these through the
@@ -362,6 +413,12 @@ func writeOperationGateBusy(w http.ResponseWriter, r *http.Request, gate Operati
 // DELETE /api/v1/agent-tokens/{id} uses a dynamic path; its exemption is
 // handled by the strings.HasPrefix check in operationGateRequest below.
 var operationGateExemptPaths = map[string]bool{
+	"/api/v1/daemon/restart": true,
+	// MCP envelopes delegate gate acquisition to their nested API requests.
+	"/mcp":                   true,
+	"/mcp/writes":            true,
+	mcpEventsSubscribePath:   true,
+	mcpEventsUnsubscribePath: true,
 	// Calendar control acquires the gate after parsing, authorization, and preview.
 	"/api/v1/calendar/control": true,
 	// Scoring coordinates the gate around local mutations, never provider I/O.
@@ -370,14 +427,20 @@ var operationGateExemptPaths = map[string]bool{
 	"/api/v1/identity/scoring/revoke":  true,
 	"/api/v1/carddav/google/authorize": true,
 	"/api/v1/carddav/google/callback":  true,
+	"/api/v1/carddav/google/sign-in":   true,
 	queryEndpointPath:                  true,
 	archiveQueryEndpointPath:           true,
 	sessionPath:                        true,
 	agentTokensPath:                    true,
 	sessionLoginPath:                   true,
 	importJobsEndpointPath:             true,
+	localEmbeddingsEndpointPath:        true,
 	meetingImportEndpointPath:          true,
+	messageImportEndpointPath:          true,
 	muesliImportEndpointPath:           true,
+	hexImportEndpointPath:              true,
+	muesliRecordingEndpointPath:        true,
+	hexRecordingEndpointPath:           true,
 	"/api/v1/cli/add-calendar/plan":    true,
 	"/api/v1/cli/delete-staged/plan":   true,
 	"/api/v1/cli/embeddings/plan":      true,
@@ -404,11 +467,13 @@ var operationGateExemptPaths = map[string]bool{
 // registerSearchCoverageRoute (the OpenAPI "Exploration" tag), so a new
 // analytical route forces a conscious classification decision here.
 //
-// The remote-image proxy and CardDAV account test are the non-Exploration
+// The remote-image proxy and CardDAV account test are non-Exploration
 // entries. Both perform SSRF-validated outbound reads without changing
 // archive or persistent configuration state, so they must stay available
-// while a long archive operation holds the gate. Kata evidence preparation
-// only reads message bodies and extracted document text.
+// while a long archive operation holds the gate. Meeting actions, context,
+// and metrics are also non-Exploration read routes. Kata evidence preparation
+// only reads message bodies and Docbank renditions. Message tag reads and
+// previews bypass the gate here; their handler takes it for actual writes.
 const cardDAVAccountTestPath = "/api/v1/carddav/account/test"
 
 var readOnlyPostRoutePatterns = []string{
@@ -416,12 +481,17 @@ var readOnlyPostRoutePatterns = []string{
 	remoteImagePath,
 	cardDAVAccountTestPath,
 	kataEvidencePreparePath,
+	"/api/v1/messages/{id}/tags",
+	"/api/v1/messages/{id}/archive",
+	"/api/v1/people/delivery-policy/read",
 	"/api/v1/explore",
 	"/api/v1/explore/groups",
 	"/api/v1/explore/preflight",
 	"/api/v1/explore/match-counts",
 	"/api/v1/explore/files",
 	"/api/v1/files/search",
+	"/api/v1/files/suggest",
+	"/api/v1/people/{id}/files/suggest",
 	// Visual attachment search reads the committed vector index and calls
 	// the embedding provider; it mutates nothing, and gating it would hold
 	// pure reads (and the mutation gate) hostage to provider latency.
@@ -440,7 +510,13 @@ var readOnlyPostRoutePatterns = []string{
 	"/api/v1/relationships",
 	"/api/v1/relationships/{id}/calendar",
 	"/api/v1/relationships/{id}/timeline",
+	// Meeting actions, context, and metrics read archived meeting rows in a read snapshot.
+	"/api/v1/meetings/actions",
+	"/api/v1/meetings/context",
+	"/api/v1/meetings/metrics",
 	"/api/v1/search/coverage",
+	// Account matching retry only queues work; its coordinator takes the gate.
+	"/api/v1/sources/{source_id}/account-attribution/repair",
 }
 
 var (
@@ -448,8 +524,8 @@ var (
 	readOnlyPostRouteMux  *http.ServeMux
 )
 
-// readOnlyPostRouteRequest reports whether r targets one of the read-only
-// analytical POST routes. Matching goes through a net/http ServeMux built
+// readOnlyPostRouteRequest reports whether r targets a POST route that bypasses
+// the middleware gate. Matching goes through a net/http ServeMux built
 // from readOnlyPostRoutePatterns so the path-parameter routes ({id},
 // {domain}) match with the same semantics as the API router itself.
 func readOnlyPostRouteRequest(r *http.Request) bool {
@@ -519,7 +595,7 @@ func operationGateRequest(r *http.Request, auth requestAuthentication) (bool, st
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false, "", nil
 	}
-	if operationGateExemptPaths[r.URL.Path] || strings.HasPrefix(r.URL.Path, agentTokensPath+"/") {
+	if operationGateExemptPaths[r.URL.Path] || strings.HasPrefix(r.URL.Path, agentTokensPath+"/") || strings.HasPrefix(r.URL.Path, "/api/v1/carddav/microsoft/authorize") {
 		return false, "", nil
 	}
 	if readOnlyPostRouteRequest(r) {
@@ -530,7 +606,7 @@ func operationGateRequest(r *http.Request, auth requestAuthentication) (bool, st
 	}
 	// Provider handlers take the gate only for their local mutations. Device
 	// authorization and synthetic network checks must not block archive work.
-	if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/settings/people-inference/codex/login" ||
+	if r.Method == http.MethodPost && (r.URL.Path == "/api/v1/mail-sign-in" || r.URL.Path == "/api/v1/settings/people-inference/codex/login" ||
 		(strings.HasPrefix(r.URL.Path, "/api/v1/settings/people-inference/providers/") && strings.HasSuffix(r.URL.Path, "/check"))) {
 		return false, "", nil
 	}
@@ -585,13 +661,24 @@ func cliRepairMessageGateDecision(r *http.Request) (label string, skip bool, err
 // cliRunReadOnlyCommands are proxied CLI commands that only read. Keys are
 // the leading command-path words of CLIRunRequest args (flags follow them).
 var cliRunReadOnlyCommands = map[string]bool{
-	"draft-get":        true,
-	"draft-send-as":    true,
-	"logs":             true,
-	"list-deletions":   true,
-	"show-deletion":    true,
-	"embeddings list":  true,
-	"documents search": true,
+	"attachment verify":        true,
+	"diagnose-gmail-inventory": true,
+	"export-messages":          true,
+	"export-discord":           true,
+	"list-folders":             true,
+	"list-telegram-chats":      true,
+	"policy list":              true,
+	"draft-get":                true,
+	"draft-send-as":            true,
+	"logs":                     true,
+	"list-deletions":           true,
+	"show-deletion":            true,
+	"embeddings list":          true,
+	"embeddings status":        true,
+	"doctor fts":               true,
+	// Tier previews only read.
+	"person tiers preview": true,
+	"person tiers explain": true,
 }
 
 // cliRunSelfGatedCommands are proxied CLI commands that acquire the
@@ -599,8 +686,30 @@ var cliRunReadOnlyCommands = map[string]bool{
 // create" brackets its own work with the backup freeze begin/end endpoints
 // (see handleBackupFreezeBegin), so the middleware must skip it exactly like
 // a read-only command or the two acquisitions would deadlock each other.
+// Embeddings optimize coordinates its own gate leases between copy batches.
 var cliRunSelfGatedCommands = map[string]bool{
 	"backup create": true,
+}
+
+// IsCLIRunEmbeddingsOptimize identifies the optimize command path using the
+// same flag handling as gate inspection. The daemon must handle every matched
+// invocation locally, including invalid arguments, rather than launching an
+// ungated generic CLI subprocess.
+func IsCLIRunEmbeddingsOptimize(args []string) bool {
+	return len(args) > 0 && cliRunCommandWords(args) == "embeddings optimize"
+}
+
+// IsCLIRunEmbeddingsBuild identifies commands coordinated by the daemon.
+func IsCLIRunEmbeddingsBuild(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch cliRunCommandWords(args) {
+	case "embeddings build", "embeddings resume", "build-embeddings":
+		return true
+	default:
+		return false
+	}
 }
 
 func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label string, skip bool, err error) {
@@ -622,13 +731,14 @@ func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label stri
 		Args []string `json:"args"`
 	}
 	if json.Unmarshal(body, &req) == nil && len(req.Args) > 0 {
+		req.Args = cligrammar.Legacy(req.Args)
 		// Delegated callers are admitted by the same command and permission
 		// predicate as the handler, so rejected work never takes a gate slot.
 		if auth.Mode == AuthModeDelegated && !delegatedCLIRunAdmitted(req.Args, auth.Grant) {
 			return "", true, nil
 		}
 		command := cliRunCommandWords(req.Args)
-		if cliRunReadOnlyCommands[command] || cliRunSelfGatedCommands[command] {
+		if cliRunReadOnlyCommands[command] || cliRunSelfGatedCommands[command] || IsCLIRunEmbeddingsOptimize(req.Args) || IsCLIRunEmbeddingsBuild(req.Args) {
 			return "", true, nil
 		}
 		if command != "" {
@@ -645,21 +755,45 @@ func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label stri
 // cliRunCommandGroups are proxied parent commands whose second arg is a
 // subcommand name rather than a positional value.
 var cliRunCommandGroups = map[string]bool{
+	"attachment": true,
+	"policy":     true,
 	"embeddings": true,
 	"backup":     true,
-	"documents":  true,
+	"doctor":     true,
 }
 
-// cliRunCommandWords extracts the command path from proxied args. Positional
-// values and flags follow the command path, so only a known group consumes a
-// second word.
+// cliRunCommandWords extracts the command path while consuming supported flags and their values.
 func cliRunCommandWords(args []string) string {
 	first := args[0]
 	if strings.HasPrefix(first, "-") {
 		return ""
 	}
-	if cliRunCommandGroups[first] && len(args) > 1 && !strings.HasPrefix(args[1], "-") {
-		return first + " " + args[1]
+	if first == cliRunPersonCommand && len(args) > 2 && args[1] == "tiers" {
+		return first + " tiers " + args[2]
+	}
+	if !cliRunCommandGroups[first] {
+		return first
+	}
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			return first + " " + arg
+		}
+		name, _, hasValue := strings.Cut(arg, "=")
+		switch name {
+		case "--json", "--watch", "--verbose", "-v", "--local", "--no-log-file", "--log-sql", "--help", "-h":
+		case "--source", "--interval", "--config", "--home", "--log-file", "--log-level", "--log-sql-slow-ms":
+			if !hasValue {
+				i++
+			}
+		default:
+			// Cobra accepts repeated boolean shorthand, such as -vv.
+			if strings.HasPrefix(name, "-v") && strings.Trim(name[1:], "v") == "" {
+				continue
+			}
+			// Unknown flags stay gated because their next argument may be a value.
+			return first
+		}
 	}
 	return first
 }

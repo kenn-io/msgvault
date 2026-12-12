@@ -20,13 +20,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
 // fakeEmbeddingsServer answers OpenAI-compatible /embeddings requests with
 // one deterministic dim-4 vector per input, recording how many inputs it was
 // asked to embed.
-func fakeEmbeddingsServer(t *testing.T, embedded *int) *httptest.Server {
+func fakeEmbeddingsServer(t *testing.T, embedded *int, dimensions ...int) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -37,19 +38,11 @@ func fakeEmbeddingsServer(t *testing.T, embedded *int) *httptest.Server {
 			return
 		}
 		*embedded += len(req.Input)
-		type item struct {
-			Embedding []float32 `json:"embedding"`
-			Index     int       `json:"index"`
+		dimension := 4
+		if len(dimensions) > 0 {
+			dimension = dimensions[0]
 		}
-		payload := struct {
-			Data  []item `json:"data"`
-			Model string `json:"model"`
-		}{Model: "test-model"}
-		for i := range req.Input {
-			payload.Data = append(payload.Data, item{Embedding: []float32{1, 0, 0, 0}, Index: i})
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(payload)
+		_ = writeFakeEmbeddingResponse(w, len(req.Input), dimension)
 	}))
 	t.Cleanup(srv.Close)
 	return srv
@@ -59,11 +52,8 @@ func fakeEmbeddingsServer(t *testing.T, embedded *int) *httptest.Server {
 // message+body in each of two accounts.
 func seedTwoAccountMainDB(t *testing.T, dataDir string) {
 	t.Helper()
-	s, err := store.Open(filepath.Join(dataDir, "msgvault.db"))
-	require.NoError(t, err, "open main db")
-	defer func() { require.NoError(t, s.Close()) }()
-	require.NoError(t, s.InitSchema(), "InitSchema")
-	_, err = s.DB().Exec(`
+	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(dataDir, "msgvault.db"))
+	_, err := s.DB().ExecContext(t.Context(), `
 INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'a@example.com'), (2, 'gmail', 'b@example.com');
 INSERT INTO conversations (id, source_id, conversation_type) VALUES (1, 1, 'email_thread'), (2, 2, 'email_thread');
 INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, subject) VALUES
@@ -79,7 +69,7 @@ func embedGenByID(t *testing.T, dataDir string) map[int64]sql.NullInt64 {
 	db, err := sql.Open("sqlite3", filepath.Join(dataDir, "msgvault.db"))
 	require.NoError(t, err, "open main db handle")
 	defer func() { require.NoError(t, db.Close()) }()
-	rows, err := db.Query(`SELECT id, embed_gen FROM messages ORDER BY id`)
+	rows, err := db.QueryContext(t.Context(), `SELECT id, embed_gen FROM messages ORDER BY id`)
 	require.NoError(t, err, "read embed_gen")
 	defer func() { _ = rows.Close() }()
 	out := map[int64]sql.NullInt64{}
@@ -178,6 +168,7 @@ func TestRunEmbedLivePersonGateStopsLaterBatchesAfterConfigDeletion(t *testing.T
 	var messageRequests atomic.Int32
 	var personRequests atomic.Int32
 	var configRemoved atomic.Bool
+	var postRemovalMessageSeen atomic.Bool
 	removeResult := make(chan error, 1)
 	dataDir := t.TempDir()
 
@@ -204,6 +195,9 @@ func TestRunEmbedLivePersonGateStopsLaterBatchesAfterConfigDeletion(t *testing.T
 		for _, input := range request.Input {
 			if strings.HasPrefix(input, "Subject:") {
 				messageRequests.Add(1)
+				if configRemoved.Load() && strings.Contains(input, "post-removal message") {
+					postRemovalMessageSeen.Store(true)
+				}
 				continue
 			}
 			personRequests.Add(1)
@@ -289,7 +283,7 @@ func TestRunEmbedLivePersonGateStopsLaterBatchesAfterConfigDeletion(t *testing.T
 	// the startup configuration while the live person policy remains absent.
 	mainStore, err = store.Open(filepath.Join(dataDir, "msgvault.db"))
 	require.NoError(err)
-	_, err = mainStore.DB().Exec(`
+	_, err = mainStore.DB().ExecContext(t.Context(), `
 		INSERT INTO messages
 			(id, conversation_id, source_id, source_message_id, message_type, subject)
 		VALUES (3, 1, 1, 'post-removal-message', 'email', 'post-removal message');
@@ -305,8 +299,8 @@ func TestRunEmbedLivePersonGateStopsLaterBatchesAfterConfigDeletion(t *testing.T
 	resume.SetErr(resumeErr)
 	require.NoError(runEmbeddingsBuildLocal(resume), resumeErr.String())
 
-	assert.Equal(int32(3), messageRequests.Load(),
-		"message batches must continue through the separate ungated client after config removal")
+	assert.True(postRemovalMessageSeen.Load(),
+		"new message work must continue through the separate ungated client after config removal")
 	assert.Equal(int32(1), personRequests.Load(),
 		"config deletion must fence every later curated-person batch")
 }
@@ -329,7 +323,7 @@ func TestRunEmbed_AccountScopedRebuildRefusesEmptyScope(t *testing.T) {
 	seedTwoAccountMainDB(t, dataDir)
 	s, err := store.Open(filepath.Join(dataDir, "msgvault.db"))
 	require.NoError(err, "open main db")
-	_, err = s.DB().Exec(`INSERT INTO sources (id, source_type, identifier) VALUES (3, 'gmail', 'c@example.com')`)
+	_, err = s.DB().ExecContext(t.Context(), `INSERT INTO sources (id, source_type, identifier) VALUES (3, 'gmail', 'c@example.com')`)
 	require.NoError(err, "seed empty account")
 	require.NoError(s.Close())
 

@@ -1,0 +1,1 @@
+Reject CardDAV mutations during archive upgrade with carddav_paused_for_upgrade

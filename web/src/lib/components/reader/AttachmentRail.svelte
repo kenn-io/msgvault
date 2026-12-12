@@ -1,32 +1,26 @@
 <script lang="ts">
+  import { Button } from '@kenn-io/kit-ui';
+  import { formatBytes, formatShortDate } from '../../util/format';
   import type { ExploreFileFact } from '../../explore/models';
 
   let {
     files,
     totalCount = 0,
     loading = false,
-    error = ''
+    error = '',
+    onRetry = undefined
   }: {
     files: ExploreFileFact[];
     totalCount?: number;
     loading?: boolean;
     error?: string;
+    onRetry?: () => void;
   } = $props();
 
   const chronological = $derived([...files].sort((left, right) =>
     Date.parse(left.occurred_at) - Date.parse(right.occurred_at) || left.key.localeCompare(right.key)
   ));
 
-  function bytes(value: number): string {
-    if (value < 1024) return `${value} B`;
-    if (value < 1024 * 1024) return `${Math.round(value / 1024)} KB`;
-    return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-  }
-
-  function date(value: string): string {
-    const parsed = new Date(value);
-    return Number.isNaN(parsed.valueOf()) ? value : parsed.toLocaleDateString();
-  }
 </script>
 
 <section class="attachment-rail" aria-label="Chronological files">
@@ -38,14 +32,15 @@
     <p role="status">Loading file facts…</p>
   {:else if error}
     <p role="alert">{error}</p>
+    {#if onRetry}<div><Button label="Retry" size="sm" surface="soft" onclick={onRetry} /></div>{/if}
   {:else if chronological.length === 0}
     <p>No files in this context.</p>
   {:else}
     <ol>
       {#each chronological as file (file.key)}
         <li>
-          <div><strong>{file.filename || '(unnamed file)'}</strong><span>{bytes(file.size)}</span></div>
-          <div><time datetime={file.occurred_at} data-mono>{date(file.occurred_at)}</time><span>{file.title || file.source_identifier}</span></div>
+          <div><strong>{file.filename || '(unnamed file)'}</strong><span>{formatBytes(file.size)}</span></div>
+          <div><time datetime={file.occurred_at} data-mono>{formatShortDate(file.occurred_at)}</time><span>{file.title || file.source_identifier}</span></div>
         </li>
       {/each}
     </ol>

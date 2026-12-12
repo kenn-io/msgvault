@@ -100,37 +100,36 @@ describe('CardDAVPublicationControl', () => {
     expect(onOpenSettings).toHaveBeenCalledOnce();
   });
 
-  it('keeps a non-CardDAV-unavailable server failure actionable with the existing retry', async () => {
-    let reads = 0;
-    const fetchFn = vi.fn<typeof fetch>(async () => {
-      reads += 1;
-      if (reads === 1) {
-        return Response.json({ error: 'carddav_runtime_failed', message: unsafe.private_marker }, { status: 503 });
+  it('keeps a read failure actionable with the existing retry', async () => {
+    const cases: Array<{ serverError: boolean; firstCall: () => Promise<Response> }> = [
+      {
+        serverError: true,
+        firstCall: async () => Response.json(
+          { error: 'carddav_runtime_failed', message: unsafe.private_marker },
+          { status: 503 }
+        )
+      },
+      {
+        serverError: false,
+        firstCall: async () => { throw new TypeError('synthetic connection reset'); }
       }
-      return Response.json(state('unpublished'));
-    });
-    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+    ];
+    for (const { serverError, firstCall } of cases) {
+      let reads = 0;
+      const fetchFn = vi.fn<typeof fetch>(async () => {
+        reads += 1;
+        if (reads === 1) return firstCall();
+        return Response.json(state('unpublished'));
+      });
+      const { unmount } = render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Unable to load CardDAV publication state.');
-    expect(document.body.textContent).not.toContain(unsafe.private_marker);
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry CardDAV publication state' }));
-    expect(await screen.findByRole('switch', { name: 'Publish person to CardDAV' })).toBeDefined();
-    expect(reads).toBe(2);
-  });
-
-  it('keeps a transport read failure actionable with the existing retry', async () => {
-    let reads = 0;
-    const fetchFn = vi.fn<typeof fetch>(async () => {
-      reads += 1;
-      if (reads === 1) throw new TypeError('synthetic connection reset');
-      return Response.json(state('unpublished'));
-    });
-    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
-
-    expect((await screen.findByRole('alert')).textContent).toContain('Unable to load CardDAV publication state.');
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry CardDAV publication state' }));
-    expect(await screen.findByRole('switch', { name: 'Publish person to CardDAV' })).toBeDefined();
-    expect(reads).toBe(2);
+      expect((await screen.findByRole('alert')).textContent).toContain('Unable to load CardDAV publication state.');
+      if (serverError) expect(document.body.textContent).not.toContain(unsafe.private_marker);
+      await fireEvent.click(screen.getByRole('button', { name: 'Retry CardDAV publication state' }));
+      expect(await screen.findByRole('switch', { name: 'Publish person to CardDAV' })).toBeDefined();
+      expect(reads).toBe(2);
+      unmount();
+    }
   });
 
   it('announces a clean mutation once and preserves focus on its connected intent control', async () => {
@@ -157,29 +156,251 @@ describe('CardDAVPublicationControl', () => {
     expect(reads).toBe(1);
   });
 
-  it('shows the CLI review and approval steps when inferred changes block publication', async () => {
-    const onAnnounce = vi.fn();
+  function reviewFetch(approve: (body: { approval_token: string }) => Response, previews: Response[] = []) {
+    const approvals: string[] = [];
+    let previewCount = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = input instanceof Request ? input : new Request(input);
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/preview')) {
+        previewCount += 1;
+        return previews.shift() ?? Response.json(preview(previewCount));
+      }
+      if (path.endsWith('/approve')) {
+        const body = await request.json() as { approval_token: string };
+        approvals.push(body.approval_token);
+        return approve(body);
+      }
       if (request.method === 'POST') return Response.json({
         error: 'carddav_inference_review_required', message: unsafe.private_marker
       }, { status: 409 });
       return Response.json(state('unpublished'));
     });
-    render(CardDAVPublicationControl, {
-      client: createAPIClient(fetchFn), personID: 7, onAnnounce
+    return { fetchFn, approvals };
+  }
+
+  function preview(n: number) {
+    return {
+      person_id: 7, kind: 'current', review_required: true, approval_token: `token-${n}`,
+      address_book: { id: 5, name: 'Synthetic contacts' },
+      vcard: `BEGIN:VCARD\nFN:Ada Example\nTITLE:Engineer ${n}\nEND:VCARD`
+    };
+  }
+
+  it('opens Review changes when inferred changes block publication and publishes the approved card', async () => {
+    const onAnnounce = vi.fn();
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')));
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7, onAnnounce });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+
+    const review = await screen.findByRole('dialog', { name: 'Review changes' });
+    expect(review.textContent).toContain('TITLE:Engineer 1');
+    expect(review.textContent).toContain('Some details were added automatically.');
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Review changes' })));
+    expect(document.body.textContent).not.toContain(unsafe.private_marker);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+
+    expect(await screen.findByRole('switch', { name: 'Remove person from CardDAV' })).toBeDefined();
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
+    expect(approvals).toEqual(['token-1']);
+    await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Published this person to CardDAV in Synthetic contacts.'));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Remove person from CardDAV' })));
+  });
+
+  it('shows the new card when it changed before approval and approves that one', async () => {
+    const { fetchFn, approvals } = reviewFetch(({ approval_token }) => approval_token === 'token-1'
+      ? Response.json({ error: 'carddav_review_stale', message: 'stale' }, { status: 409 })
+      : Response.json(state('published')));
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    await screen.findByText(/TITLE:Engineer 1/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+
+    await screen.findByText(/TITLE:Engineer 2/);
+    expect(screen.getByText('The contact card changed. Check it again before publishing.')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+
+    expect(await screen.findByRole('switch', { name: 'Remove person from CardDAV' })).toBeDefined();
+    expect(approvals).toEqual(['token-1', 'token-2']);
+  });
+
+  it('announces when the contact card changes after a stale approval', async () => {
+    const onAnnounce = vi.fn();
+    const { fetchFn } = reviewFetch(({ approval_token }) => approval_token === 'token-1'
+      ? Response.json({ error: 'carddav_review_stale', message: 'stale' }, { status: 409 })
+      : Response.json(state('published')));
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7, onAnnounce });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    await screen.findByText(/TITLE:Engineer 1/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    await screen.findByText(/TITLE:Engineer 2/);
+    await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('The contact card changed. Check it again before publishing.'));
+  });
+
+  it('re-announces when the card changes on a second stale approval', async () => {
+    const onAnnounce = vi.fn();
+    let approvalCount = 0;
+    const { fetchFn } = reviewFetch(() => {
+      approvalCount++;
+      return approvalCount < 3
+        ? Response.json({ error: 'carddav_review_stale', message: 'stale' }, { status: 409 })
+        : Response.json(state('published'));
     });
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7, onAnnounce });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    await screen.findByText(/TITLE:Engineer 1/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    await screen.findByText(/TITLE:Engineer 2/);
+    const countAfterFirstStale = await waitFor(() => {
+      expect(onAnnounce).toHaveBeenCalledWith('The contact card changed. Check it again before publishing.');
+      return onAnnounce.mock.calls.length;
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    await screen.findByText(/TITLE:Engineer 3/);
+    await waitFor(() => expect(onAnnounce.mock.calls.length).toBeGreaterThan(countAfterFirstStale));
+    expect(onAnnounce).toHaveBeenLastCalledWith('The contact card changed. Check it again before publishing.');
+  });
+
+  it("shows the server's reason in place of the review when the card can't be previewed", async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ error: 'carddav_publication_pending', message: 'A CardDAV write for this person is still pending.' }, { status: 409 })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
 
     await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
 
     const alert = await screen.findByRole('alert');
-    expect(alert.textContent).toContain('Inferred profile changes need review.');
-    expect(alert.textContent).toContain('msgvault person publish 7 --preview');
-    expect(alert.textContent).toContain('msgvault person publish 7 --approve <token>');
-    expect(alert.textContent).not.toContain(unsafe.private_marker);
+    expect(alert.textContent).toContain('A CardDAV write for this person is still pending.');
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
     expect((screen.getByRole('switch') as HTMLInputElement).checked).toBe(false);
-    expect(onAnnounce).not.toHaveBeenCalled();
-    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(approvals).toEqual([]);
+  });
+
+  it('refuses to review a card whose preview kind it does not know', async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ ...preview(1), kind: 'superseded' })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('Unable to load the contact card for review.');
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
+    expect(approvals).toEqual([]);
+  });
+
+  it('closes Review changes on Cancel or Escape without approving', async () => {
+    const dismissals: Array<{ cancel: boolean; dismiss: () => Promise<void> }> = [
+      {
+        cancel: true,
+        dismiss: async () => { await fireEvent.click(screen.getByRole('button', { name: 'Cancel' })); }
+      },
+      {
+        cancel: false,
+        dismiss: async () => { await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' }); }
+      }
+    ];
+    for (const { cancel, dismiss } of dismissals) {
+      const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')));
+      const { unmount } = render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+      const toggle = await screen.findByRole('switch', { name: 'Publish person to CardDAV' }) as HTMLInputElement;
+      toggle.focus();
+      await fireEvent.click(toggle);
+      await screen.findByRole('dialog', { name: 'Review changes' });
+      await dismiss();
+
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull());
+      if (cancel) expect(toggle.checked).toBe(false);
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('switch', { name: 'Publish person to CardDAV' })));
+      expect(approvals).toEqual([]);
+      unmount();
+    }
+  });
+
+  it('retries the failed preview when asked to retry publication and approves it', async () => {
+    const { fetchFn, approvals } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ error: 'internal', message: 'Synthetic preview failure.' }, { status: 503 })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Synthetic preview failure.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry CardDAV publication' }));
+
+    const review = await screen.findByRole('dialog', { name: 'Review changes' });
+    expect(review.textContent).toContain('TITLE:Engineer 2');
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    expect(await screen.findByRole('switch', { name: 'Remove person from CardDAV' })).toBeDefined();
+    expect(approvals).toEqual(['token-2']);
+  });
+
+  it('names the address book from the preview, which approval publishes to', async () => {
+    const { fetchFn } = reviewFetch(() => Response.json(state('published')), [
+      Response.json({ ...preview(1), address_book: { id: 6, name: 'Work' } })
+    ]);
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+
+    const review = await screen.findByRole('dialog', { name: 'Review changes' });
+    expect(review.textContent).toContain('Publishes to Work.');
+    expect(review.textContent).not.toContain('Synthetic contacts');
+  });
+
+  it('offers the conflict a preview finds in place of a review the approval would not publish', async () => {
+    let reads = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/preview')) return Response.json({ ...preview(1), kind: 'conflict', conflict_id: 3 });
+      if (request.method === 'POST') return Response.json({ error: 'carddav_inference_review_required' }, { status: 409 });
+      reads += 1;
+      return Response.json(reads === 1 ? state('unpublished') : state('conflict', { conflict_id: 3 }));
+    });
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+
+    expect(await screen.findByRole('button', { name: 'Review CardDAV conflict 3' })).toBeDefined();
+    expect(screen.queryByRole('dialog', { name: 'Review changes' })).toBeNull();
+  });
+
+  it('retries a failed preview of a changed card by showing that card, never publishing it unseen', async () => {
+    const posts: string[] = [];
+    let previews = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      const path = new URL(request.url).pathname;
+      if (path.endsWith('/preview')) {
+        previews += 1;
+        return previews === 2
+          ? Response.json({ error: 'internal', message: 'Synthetic preview failure.' }, { status: 503 })
+          : Response.json(preview(previews));
+      }
+      if (request.method !== 'POST') return Response.json(state('unpublished'));
+      posts.push(path);
+      if (path.endsWith('/approve')) return Response.json({ error: 'carddav_review_stale' }, { status: 409 });
+      return posts.length === 1
+        ? Response.json({ error: 'carddav_inference_review_required' }, { status: 409 })
+        : Response.json(state('published'));
+    });
+    render(CardDAVPublicationControl, { client: createAPIClient(fetchFn), personID: 7 });
+
+    await fireEvent.click(await screen.findByRole('switch', { name: 'Publish person to CardDAV' }));
+    await screen.findByText(/TITLE:Engineer 1/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Approve and publish' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Synthetic preview failure.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry CardDAV publication' }));
+
+    const review = await screen.findByRole('dialog', { name: 'Review changes' });
+    expect(review.textContent).toContain('TITLE:Engineer 3');
+    expect(review.textContent).toContain('The contact card changed. Check it again before publishing.');
+    expect(posts.filter((path) => !path.endsWith('/approve'))).toHaveLength(1);
   });
 
   it('uses a connected heading fallback and truthful status when clean success returns pending', async () => {

@@ -1,0 +1,3 @@
+### New features
+
+- MCP clients can review and undo person merges. `list_person_merges` and `get_person_merge` read a person's merge history and one merge's participants, review candidates, splits, and moved rows (500 rows per call). With `--allow-person-merges`, `decide_person_merge_candidate` accepts or rejects a conflicting attribute value, and its approval shows the current, survivor, and absorbed values; `split_person_merge` moves absorbed participants back out into a new person. Both writes need client confirmation and an exact person ETag, and over HTTP also need `--http-allow-writes` and protocol `2026-07-28` or newer.

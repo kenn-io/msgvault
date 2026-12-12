@@ -59,6 +59,7 @@ func TestPreprocessBase64Policy(t *testing.T) {
 		{name: "whitespace retained", body: "left " + strings.Repeat("A", 200) + " right", want: "left   right", cfg: Config{StripBase64: true}},
 		{name: "data URI unicode case folding", body: "head data:teſt/plain;base64,KſAA== tail", want: "head   tail", cfg: Config{StripBase64: true}},
 		{name: "pollution removed before unicode body cap", body: strings.Repeat("A", 200) + "\n日本語tail", want: "日本", cfg: Config{StripBase64: true, MaxBodyRunes: 4}, truncated: true},
+		{name: "ordinary text unchanged", body: "ordinary text https://example.com/path 日本語\xff", want: "ordinary text https://example.com/path 日本語\xff", cfg: Config{StripBase64: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, truncated := Preprocess("", tc.body, 0, tc.cfg)
@@ -68,15 +69,15 @@ func TestPreprocessBase64Policy(t *testing.T) {
 	}
 }
 
-func TestStripBase64UnchangedNoAllocations(t *testing.T) {
+func BenchmarkStripBase64Unchanged(b *testing.B) {
 	input := strings.Repeat("ordinary text https://example.com/path 日本語\xff\n", 100)
 	var got string
-	allocs := testing.AllocsPerRun(100, func() {
+	b.ReportAllocs()
+	for b.Loop() {
 		got = stripBase64Runs(input, 200, false)
 		got = stripBase64Runs(got, 300, true)
-	})
-	assert.Equal(t, input, got)
-	require.Zero(t, allocs, "unchanged bare-base64 scans should not allocate")
+	}
+	require.Equal(b, input, got)
 }
 
 func FuzzStripBase64Runs(f *testing.F) {

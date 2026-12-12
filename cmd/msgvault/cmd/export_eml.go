@@ -47,7 +47,7 @@ skip and when the account last synced.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		id, err := resolveMessageIDArg(args[0])
 		if err != nil {
-			return err
+			return validationErr(cmd, err)
 		}
 		if exportEMLThread {
 			return runExportEMLThread(cmd, id, exportEMLAccount, exportEMLOutput)
@@ -81,10 +81,17 @@ func runExportEMLHTTP(cmd *cobra.Command, messageRef, outputPath string) error {
 
 	rawData, sourceMessageID, err := s.GetCLIMessageRaw(cmd.Context(), messageRef)
 	if errors.Is(err, store.ErrMessageNotFound) {
-		return fmt.Errorf("message not found: %s", messageRef)
+		return notFoundMessageErr(messageRef)
 	}
 	if errors.Is(err, daemonclient.ErrMessageRawNotFound) {
-		return fmt.Errorf("get raw message data: %w (message may not have raw data stored)", err)
+		return &cliError{
+			Kind:     cliNotFoundKind,
+			Code:     "raw_message_not_found",
+			Message:  fmt.Sprintf("get raw message data: %v (message may not have raw data stored)", err),
+			Hint:     hintForAPICode("raw_message_not_found"),
+			ExitCode: 4,
+			Err:      err,
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("get raw message data: %w", err)
@@ -145,7 +152,7 @@ func runExportEMLThread(cmd *cobra.Command, messageRef, account, outputDir strin
 		header, err = engine.ListThread(cmd.Context(), query.ThreadQuery{MessageRef: ref, All: true})
 	}
 	if errors.Is(err, store.ErrMessageNotFound) {
-		return fmt.Errorf("message not found: %s", messageRef)
+		return notFoundMessageErr(messageRef)
 	}
 	if errors.Is(err, query.ErrAmbiguousReference) {
 		return fmt.Errorf("list thread: %w; pass --account", err)

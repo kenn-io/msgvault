@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,7 +25,7 @@ import (
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
@@ -202,7 +203,7 @@ func TestActivateBuiltGeneration_ContextualBehavior(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			activated, err := activateBuiltGeneration(t.Context(), backend,
 				cliConvergenceChecker{state: state}, 7, vector.APIFormatVoyageContextual,
-				&stdout, &stderr)
+				&stdout, &stderr, false)
 			require.NoError(err)
 			assert.False(activated)
 			assert.Empty(backend.activateCalls)
@@ -216,7 +217,7 @@ func TestActivateBuiltGeneration_ContextualBehavior(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
 		cliConvergenceChecker{state: complete}, 7, vector.APIFormatVoyageContextual,
-		&stdout, &stderr)
+		&stdout, &stderr, false)
 	require.NoError(err)
 	assert.True(activated)
 	assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -237,11 +238,18 @@ func TestActivateBuiltGeneration_OpenAILegacyHintUnchanged(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr, false)
 	require.NoError(err)
 	assert.False(activated)
 	assert.Empty(backend.activateCalls)
 	assert.Equal(remainingCoverageHint(7, 3), stderr.String())
+}
+
+func TestActivateBuiltGenerationSetupRejectsIncomplete(t *testing.T) {
+	state := scheduler.ConvergenceResult{MessageCoverageMissing: 3, PersonCoverageComplete: true, ReconciliationComplete: true}
+	activated, err := activateBuiltGeneration(t.Context(), &cliActivationBackend{}, cliConvergenceChecker{state: state}, 7, vector.APIFormatKit, io.Discard, io.Discard, true)
+	require.ErrorContains(t, err, "3 message(s) needing embedding")
+	assert.False(t, activated)
 }
 
 func TestActivateBuiltGeneration_OpenAICompleteUsesLegacyActivation(t *testing.T) {
@@ -255,7 +263,7 @@ func TestActivateBuiltGeneration_OpenAICompleteUsesLegacyActivation(t *testing.T
 	}
 	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr, false)
 	require.NoError(err)
 	assert.True(activated)
 	assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -279,7 +287,7 @@ func TestActivateBuiltGenerationOpenAIReportsPersonCoverage(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	activated, err := activateBuiltGeneration(t.Context(), backend,
-		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr)
+		cliConvergenceChecker{state: state}, 7, vector.APIFormatOpenAI, &stdout, &stderr, false)
 	require.NoError(err)
 	assert.False(activated)
 	assert.Empty(backend.activateCalls)
@@ -315,7 +323,7 @@ func TestActivateBuiltGeneration_ContextualLifecycleErrorsDoNotActivateAnotherGe
 		backend := &cliActivationBackend{}
 		activated, err := activateBuiltGeneration(t.Context(), backend,
 			cliConvergenceChecker{err: vector.ErrGenerationRetired}, 7,
-			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{})
+			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{}, false)
 		assert.False(t, activated)
 		require.ErrorIs(t, err, vector.ErrGenerationRetired)
 		assert.Empty(t, backend.activateCalls)
@@ -326,7 +334,7 @@ func TestActivateBuiltGeneration_ContextualLifecycleErrorsDoNotActivateAnotherGe
 		backend := &cliActivationBackend{activateErr: vector.ErrGenerationRetired}
 		activated, err := activateBuiltGeneration(t.Context(), backend,
 			cliConvergenceChecker{state: complete}, 7,
-			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{})
+			vector.APIFormatVoyageContextual, &bytes.Buffer{}, &bytes.Buffer{}, false)
 		assert.False(activated)
 		require.ErrorIs(err, vector.ErrGenerationRetired)
 		assert.Equal([]vector.GenerationID{7}, backend.activateCalls)
@@ -349,8 +357,6 @@ func setupVectorFeaturesFixture(
 	c.Vector.Embeddings.Model = "text-embedding-test"
 	c.Vector.Embeddings.Dimension = 4
 	c.Vector.Embeddings.APIFormat = apiFormat
-	c.Attachments.Documents.Index.Embeddings.Enabled = true
-	c.Attachments.Documents.Index.Embeddings.Profile = "vector.embeddings"
 	if apiFormat == vector.APIFormatVoyageContextual {
 		c.Vector.Embeddings.Model = "voyage-context-4"
 	}
@@ -361,10 +367,7 @@ func setupVectorFeaturesFixture(
 	testCtx := withTestConfig(t, c)
 	_ = testCtx
 
-	s, err := store.Open(mainPath)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	require.NoError(t, s.InitSchema())
+	s := testutil.NewSQLiteTestStoreAt(t, mainPath)
 	if c.Vector.People.Enabled {
 		semanticProfile, err := c.Vector.SemanticPersonEmbeddingProfile()
 		require.NoError(t, err)
@@ -375,28 +378,6 @@ func setupVectorFeaturesFixture(
 		)
 		require.NoError(t, err)
 	}
-	fingerprint := strings.Repeat("d", 64)
-	profile := store.DocumentExtractionProfile{
-		ID: "profile-" + fingerprint, Fingerprint: fingerprint, Provider: "synthetic",
-		Endpoint: "https://documents.example.test/v1", Region: localValue, Model: "extract-test",
-		RetentionPosture: "standard", TrainingPosture: "opted-out",
-		AllowedMediaTypes: []string{"application/pdf"}, PolicyJSON: []byte(`{"policy":1}`),
-	}
-	_, err = s.EnsureDocumentExtractionProfile(testCtx, profile)
-	require.NoError(t, err)
-	_, err = s.DB().Exec(s.Rebind(`UPDATE document_index_state SET target_profile_id = ? WHERE singleton = 1`), profile.ID)
-	require.NoError(t, err)
-	spec, err := configuredDocumentVectorSpec(testCtx, s)
-	require.NoError(t, err)
-	documentConsent, err := configuredDocumentVectorConsentSpec(spec, invocationFromContext(testCtx), "document_embedding")
-	require.NoError(t, err)
-	queryConsent, err := configuredDocumentVectorConsentSpec(spec, invocationFromContext(testCtx), "query_embedding")
-	require.NoError(t, err)
-	for _, consentSpec := range []store.DocumentVectorConsentSpec{documentConsent, queryConsent} {
-		_, _, err = s.RecordDocumentVectorConsent(testCtx, consentSpec, time.Now())
-		require.NoError(t, err)
-	}
-
 	vf, err := setupVectorFeatures(testCtx, s, mainPath, readOnly)
 	require.NoError(t, err)
 	require.NotNil(t, vf)
@@ -404,39 +385,9 @@ func setupVectorFeaturesFixture(
 	return vf
 }
 
-func TestSetupVectorFeaturesDocumentClientRejectsCrossOriginRedirects(t *testing.T) {
-	for _, apiFormat := range []vector.EmbeddingAPIFormat{vector.APIFormatOpenAI, vector.APIFormatVoyageContextual} {
-		t.Run(string(apiFormat), func(t *testing.T) {
-			var targetRequests atomic.Int32
-			target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
-				targetRequests.Add(1)
-			}))
-			t.Cleanup(target.Close)
-			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Location", target.URL+"/outside-consent")
-				w.WriteHeader(http.StatusTemporaryRedirect)
-			}))
-			t.Cleanup(origin.Close)
-
-			vf := setupVectorFeaturesFixture(t, apiFormat, false, func(c *config.Config) {
-				c.Vector.Embeddings.Endpoint = origin.URL
-			})
-			_, err := vf.SemanticClient.EmbedDocuments(t.Context(), []vector.DocumentInput{{
-				Chunks: []string{"private attachment text"},
-			}})
-
-			require.ErrorIs(t, err, embed.ErrEmbeddingProviderRedirect)
-			_, err = vf.DocumentQueryClient.EmbedQuery(t.Context(), "private query text")
-			require.ErrorIs(t, err, embed.ErrEmbeddingProviderRedirect)
-			assert.Zero(t, targetRequests.Load(), "attachment text must not reach the redirect target")
-		})
-	}
-}
-
 func TestSetupVectorFeatures_AppliesOpenAIEmbeddingPrefixes(t *testing.T) {
 	check := assert.New(t)
 	must := require.New(t)
-	maxChunk := strings.Repeat("x", 2000)
 	var calls [][]string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var request struct {
@@ -458,45 +409,26 @@ func TestSetupVectorFeatures_AppliesOpenAIEmbeddingPrefixes(t *testing.T) {
 	t.Cleanup(server.Close)
 	vf := setupVectorFeaturesFixture(t, vector.APIFormatOpenAI, false, func(c *config.Config) {
 		c.Vector.Embeddings.Endpoint = server.URL
-		c.Vector.Embeddings.MaxInputChars = len(maxChunk)
-		c.Vector.Embeddings.DocumentPrefix = "search_document: "
 		c.Vector.Embeddings.QueryPrefix = "search_query: "
 		c.Vector.People = vector.PeopleConfig{
 			Enabled: true, RetentionPosture: "zero_data_retention", TrainingPosture: "no_training",
 		}
 	})
 
-	_, err := vf.SemanticClient.EmbedDocuments(t.Context(), []vector.DocumentInput{
-		{Chunks: []string{"first chunk", "second chunk"}},
-	})
-	must.NoError(err)
-	_, err = vf.DocumentQueryClient.EmbedQuery(t.Context(), "document query")
-	must.NoError(err)
-	_, err = vf.HybridEngine.EmbedQuery(t.Context(), "message query")
+	_, err := vf.HybridEngine.EmbedQuery(t.Context(), "message query")
 	must.NoError(err)
 	_, err = vf.PersonQueryClient.EmbedQuery(t.Context(), "person query")
 	must.NoError(err)
-	_, err = vf.SemanticClient.EmbedDocuments(t.Context(), []vector.DocumentInput{
-		{Chunks: []string{maxChunk}},
-	})
-	must.NoError(err)
 
 	check.Equal([][]string{
-		{"search_document: first chunk", "search_document: second chunk"},
-		{"search_query: document query"},
 		{"search_query: message query"},
 		{"search_query: person query"},
-		{"search_document: " + maxChunk},
 	}, calls)
-	must.Len(calls, 5)
-	must.Len(calls[4], 1)
-	check.Len(calls[4][0], len(maxChunk)+len("search_document: "))
 }
 
 func TestSetupVectorFeatures_AppliesVoyageEmbeddingPrefixes(t *testing.T) {
 	check := assert.New(t)
 	must := require.New(t)
-	maxChunk := strings.Repeat("x", 2000)
 	type voyageCall struct {
 		Inputs    [][]string `json:"inputs"`
 		InputType string     `json:"input_type"`
@@ -524,40 +456,21 @@ func TestSetupVectorFeatures_AppliesVoyageEmbeddingPrefixes(t *testing.T) {
 	t.Cleanup(server.Close)
 	vf := setupVectorFeaturesFixture(t, vector.APIFormatVoyageContextual, false, func(c *config.Config) {
 		c.Vector.Embeddings.Endpoint = server.URL
-		c.Vector.Embeddings.MaxInputChars = len(maxChunk)
-		c.Vector.Embeddings.DocumentPrefix = "search_document: "
 		c.Vector.Embeddings.QueryPrefix = "search_query: "
 		c.Vector.People = vector.PeopleConfig{
 			Enabled: true, RetentionPosture: "zero_data_retention", TrainingPosture: "no_training",
 		}
 	})
 
-	_, err := vf.SemanticClient.EmbedDocuments(t.Context(), []vector.DocumentInput{
-		{Chunks: []string{"first chunk", "second chunk"}},
-	})
-	must.NoError(err)
-	_, err = vf.DocumentQueryClient.EmbedQuery(t.Context(), "document query")
-	must.NoError(err)
-	_, err = vf.HybridEngine.EmbedQuery(t.Context(), "message query")
+	_, err := vf.HybridEngine.EmbedQuery(t.Context(), "message query")
 	must.NoError(err)
 	_, err = vf.PersonQueryClient.EmbedQuery(t.Context(), "person query")
 	must.NoError(err)
-	_, err = vf.SemanticClient.EmbedDocuments(t.Context(), []vector.DocumentInput{
-		{Chunks: []string{maxChunk}},
-	})
-	must.NoError(err)
 
 	check.Equal([]voyageCall{
-		{InputType: "document", Inputs: [][]string{{"search_document: first chunk", "search_document: second chunk"}}},
-		{InputType: "query", Inputs: [][]string{{"search_query: document query"}}},
 		{InputType: "query", Inputs: [][]string{{"search_query: message query"}}},
 		{InputType: "query", Inputs: [][]string{{"search_query: person query"}}},
-		{InputType: "document", Inputs: [][]string{{"search_document: " + maxChunk}}},
 	}, calls)
-	must.Len(calls, 5)
-	must.Len(calls[4].Inputs, 1)
-	must.Len(calls[4].Inputs[0], 1)
-	check.Len(calls[4].Inputs[0][0], len(maxChunk)+len("search_document: "))
 }
 
 func TestSetupVectorFeaturesUsesStoredCredentialSnapshotWithoutEnvironment(t *testing.T) {
@@ -589,7 +502,7 @@ func TestSetupVectorFeaturesUsesStoredCredentialSnapshotWithoutEnvironment(t *te
 		providercredentials.VectorEmbeddingsID, provider.URL, "stored-after-startup")
 	require.NoError(t, err)
 
-	_, err = vf.DocumentQueryClient.EmbedQuery(t.Context(), "private query")
+	_, err = vf.HybridEngine.EmbedQuery(t.Context(), "private query")
 	require.NoError(t, err)
 	assert.Equal(t, "Bearer stored-at-startup", authorization)
 }
@@ -625,7 +538,7 @@ func assertConfiguredPersonSearchEngine(t *testing.T, vf *vectorFeatures) {
 	t.Helper()
 	require.NotNil(t, vf.PersonSearchEngine,
 		"every embedding API format must install semantic person search")
-	_, err := vf.PersonSearchEngine.Search(t.Context(), "synthetic person", 1)
+	_, err := vf.PersonSearchEngine.Search(t.Context(), "synthetic person", 1, 0)
 	require.ErrorIs(t, err, vector.ErrSemanticPersonEmbeddingsDisabled,
 		"the person engine must enforce the default-off curated-person policy")
 }
@@ -679,10 +592,7 @@ func TestConfiguredConvergenceRequiresExactPersonRevisionsAndAllowsZeroPeople(t 
 		Enabled: true, RetentionPosture: "zero_data_retention", TrainingPosture: "no_training",
 	}
 
-	mainStore, err := store.Open(mainPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = mainStore.Close() })
-	require.NoError(mainStore.InitSchema())
+	mainStore := testutil.NewSQLiteTestStoreAt(t, mainPath)
 	semanticProfile, err := c.Vector.SemanticPersonEmbeddingProfile()
 	require.NoError(err)
 	_, err = mainStore.EnsurePersonSemanticEmbeddingProfile(t.Context(), semanticProfile)
@@ -706,7 +616,7 @@ func TestConfiguredConvergenceRequiresExactPersonRevisionsAndAllowsZeroPeople(t 
 	require.NoError(err)
 	personChecker, ok := checker.(personsearch.CoverageChecker)
 	require.True(ok, "configured convergence must expose the person-only readiness check")
-	_, err = mainStore.DB().Exec(`
+	_, err = mainStore.DB().ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (1, 'gmail', 'person-coverage@example.test');
 		INSERT INTO conversations (id, source_id, conversation_type) VALUES (1, 1, 'email_thread');
 		INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type)
@@ -720,7 +630,7 @@ func TestConfiguredConvergenceRequiresExactPersonRevisionsAndAllowsZeroPeople(t 
 	state, err := checker.CheckConvergence(t.Context(), gen)
 	require.NoError(err)
 	assert.False(state.MessageCoverageComplete, "precondition: message coverage is incomplete")
-	_, err = mainStore.DB().Exec(`UPDATE messages SET embed_gen = ? WHERE id = 1`, gen)
+	_, err = mainStore.DB().ExecContext(t.Context(), `UPDATE messages SET embed_gen = ? WHERE id = 1`, gen)
 	require.NoError(err)
 
 	state, err = checker.CheckConvergence(t.Context(), gen)
@@ -728,17 +638,17 @@ func TestConfiguredConvergenceRequiresExactPersonRevisionsAndAllowsZeroPeople(t 
 	assert.True(state.PersonCoverageComplete)
 	assert.Zero(state.PersonCoverageMismatched)
 	assert.True(state.Complete(), "zero-person archive must converge")
-	_, err = mainStore.DB().Exec(`INSERT INTO persons (vcard_uid) VALUES (?)`,
+	_, err = mainStore.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid) VALUES (?)`,
 		"urn:uuid:00000000-0000-0000-0000-000000000000")
 	require.NoError(err)
 	state, err = checker.CheckConvergence(t.Context(), gen)
 	require.NoError(err)
 	assert.True(state.Complete(), "person without semantic text must not require a vector")
-	_, err = mainStore.DB().Exec(`DELETE FROM persons WHERE vcard_uid = ?`,
+	_, err = mainStore.DB().ExecContext(t.Context(), `DELETE FROM persons WHERE vcard_uid = ?`,
 		"urn:uuid:00000000-0000-0000-0000-000000000000")
 	require.NoError(err)
 
-	_, err = mainStore.DB().Exec(`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?)`,
+	_, err = mainStore.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?)`,
 		"urn:uuid:00000000-0000-0000-0000-000000000001", "Synthetic Person")
 	require.NoError(err)
 	documents, err := mainStore.ListPersonSemanticDocumentsContext(t.Context())
@@ -766,7 +676,7 @@ func TestConfiguredConvergenceRequiresExactPersonRevisionsAndAllowsZeroPeople(t 
 	require.NoError(err)
 	assert.True(state.Complete())
 
-	_, err = mainStore.DB().Exec(`UPDATE persons SET display_name = ? WHERE id = ?`,
+	_, err = mainStore.DB().ExecContext(t.Context(), `UPDATE persons SET display_name = ? WHERE id = ?`,
 		"Synthetic Person Updated", documents[0].PersonID)
 	require.NoError(err)
 	state, err = checker.CheckConvergence(t.Context(), gen)
@@ -775,7 +685,7 @@ func TestConfiguredConvergenceRequiresExactPersonRevisionsAndAllowsZeroPeople(t 
 	assert.Equal(int64(1), state.PersonCoverageMismatched)
 	assert.False(state.Complete(), "stale exact digest must block activation")
 
-	_, err = mainStore.DB().Exec(`DELETE FROM persons WHERE id = ?`, documents[0].PersonID)
+	_, err = mainStore.DB().ExecContext(t.Context(), `DELETE FROM persons WHERE id = ?`, documents[0].PersonID)
 	require.NoError(err)
 	state, err = checker.CheckConvergence(t.Context(), gen)
 	require.NoError(err)
@@ -792,7 +702,7 @@ func TestConfiguredConvergenceRequiresExactPersonRevisionsAndAllowsZeroPeople(t 
 // discover and embed.
 func openTestBackend(t *testing.T) *sqlitevec.Backend {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	require.NoError(t, sqlitevec.RegisterExtension(), "RegisterExtension")
 
 	dir := t.TempDir()
@@ -806,9 +716,9 @@ CREATE TABLE messages (
     deleted_at DATETIME,
     deleted_from_source_at DATETIME
 );`
-	_, err = main.Exec(schema)
+	_, err = main.ExecContext(t.Context(), schema)
 	require.NoError(t, err, "schema")
-	_, err = main.Exec(`INSERT INTO messages (id) VALUES (1)`)
+	_, err = main.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES (1)`)
 	require.NoError(t, err, "seed")
 	b, err := sqlitevec.Open(ctx, sqlitevec.Options{
 		Path:      filepath.Join(dir, "vectors.db"),
@@ -831,6 +741,70 @@ func openStderrSink(t *testing.T) *os.File {
 	return f
 }
 
+func TestSetupGenerationReplacesInterruptedBuild(t *testing.T) {
+	ctx := t.Context()
+	backend := openTestBackend(t)
+	active, err := backend.CreateGeneration(ctx, "active", 4, "active:4:p1-111111:c100:e1")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(ctx, active, true))
+	_, err = backend.CreateGeneration(ctx, "old", 4, "old:4:p1-111111:c100:e1")
+	require.NoError(t, err)
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	_, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	current, err := backend.ActiveGeneration(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, active, current.ID)
+}
+
+func TestSetupGenerationPreservesNewerBuildingPolicy(t *testing.T) {
+	backend := openTestBackend(t)
+	original, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
+	require.NoError(t, err)
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
+	require.ErrorContains(t, err, "unknown or newer embedding policy")
+	building, err := backend.BuildingGeneration(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, building)
+	assert.Equal(t, original, building.ID)
+}
+
+func TestReviewSwitchRejectsNewerActiveGeneration(t *testing.T) {
+	testSwitchRejectsNewerActiveGeneration(t, openTestBackend(t))
+}
+
+func testSwitchRejectsNewerActiveGeneration(t *testing.T, backend vector.Backend) {
+	t.Helper()
+	active, err := backend.CreateGeneration(t.Context(), "model", 4, "model:4:p2-111111:c100:e1")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(t.Context(), active, true))
+	opts := embedGenerationOpts{FullRebuild: true, SetupIfNeeded: true, Model: "new", Dimension: 4, Fingerprint: "new:4:p1-111111:c100:e1", Stderr: openStderrSink(t)}
+	_, _, err = pickEmbedGeneration(t.Context(), backend, opts)
+	require.ErrorContains(t, err, "unknown or newer embedding policy")
+	current, err := backend.ActiveGeneration(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, active, current.ID)
+	building, err := backend.BuildingGeneration(t.Context())
+	require.NoError(t, err)
+	assert.Nil(t, building)
+}
+
+func TestSetupGenerationReusesCompletedBuild(t *testing.T) {
+	ctx := t.Context()
+	backend := openTestBackend(t)
+	opts := embedGenerationOpts{SetupIfNeeded: true, Model: "server", Dimension: 4, Fingerprint: "server:4", Stderr: openStderrSink(t)}
+	gen, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.True(t, building)
+	require.NoError(t, backend.ActivateGeneration(ctx, gen, true))
+	retried, building, err := pickEmbedGeneration(ctx, backend, opts)
+	require.NoError(t, err)
+	assert.Equal(t, gen, retried)
+	assert.False(t, building)
+}
+
 // TestPickEmbedGeneration_ResumesBuildingGeneration covers the main
 // recovery path: after a partial full-rebuild, running `msgvault
 // embed` (without --full-rebuild) must return the existing building
@@ -840,7 +814,7 @@ func openStderrSink(t *testing.T) *os.File {
 func TestPickEmbedGeneration_ResumesBuildingGeneration(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	b := openTestBackend(t)
 
 	// Simulate an interrupted full rebuild: a building generation
@@ -864,7 +838,7 @@ func TestPickEmbedGeneration_ResumesBuildingGeneration(t *testing.T) {
 // "fresh install" path: default-mode embed with no generations must
 // surface a clear hint rather than silently doing nothing.
 func TestPickEmbedGeneration_NoGenerations_HintsFullRebuild(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	b := openTestBackend(t)
 
 	_, _, err := pickEmbedGeneration(ctx, b, embedGenerationOpts{
@@ -886,7 +860,7 @@ func TestPickEmbedGeneration_NoGenerations_HintsFullRebuild(t *testing.T) {
 // dimension than the current config — continuing would silently
 // embed against the wrong model.
 func TestPickEmbedGeneration_ResumeFingerprintMismatch(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	b := openTestBackend(t)
 	_, err := b.CreateGeneration(ctx, "old-model", 4, "")
 	require.NoError(t, err, "CreateGeneration")
@@ -912,7 +886,7 @@ func TestPickEmbedGeneration_ResumeFingerprintMismatch(t *testing.T) {
 func TestPickEmbedGeneration_PrefersBuildingOverActive_MatchingFingerprint(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	b := openTestBackend(t)
 
 	// Build state: an active generation exists, and a second building
@@ -944,7 +918,7 @@ func TestPickEmbedGeneration_PrefersBuildingOverActive_MatchingFingerprint(t *te
 // without any warning. The new precedence-then-mismatch flow should
 // either resume a matching build or refuse with a clear error.
 func TestPickEmbedGeneration_RejectsBuildingWithMismatchedFingerprint(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	b := openTestBackend(t)
 
 	// State: building generation exists for an old model. No active
@@ -966,7 +940,7 @@ func TestPickEmbedGeneration_RejectsBuildingWithMismatchedFingerprint(t *testing
 func TestPickEmbedGeneration_ContextualRejectsWrongGenerationFingerprint(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	backend := openTestBackend(t)
 	_, err := backend.CreateGeneration(ctx, "voyage-context-4", 4,
 		"voyage-context-4:4:p1-111111:c32768:e1:avoyage-contextual:v0")
@@ -999,7 +973,7 @@ func TestPickEmbedGeneration_ContextualRejectsWrongGenerationFingerprint(t *test
 func TestPickEmbedGeneration_StaleActivePlusMatchingBuilding(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	b := openTestBackend(t)
 
 	staleActive, err := b.CreateGeneration(ctx, "old-model", 4, "")
@@ -1030,7 +1004,7 @@ func TestPickEmbedGeneration_StaleActivePlusMatchingBuilding(t *testing.T) {
 // missed this active-also-matches case.
 func TestPickEmbedGeneration_ActivePlusMismatchedBuildingRejected(t *testing.T) {
 	require := require.New(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	b := openTestBackend(t)
 
 	matchingActive, err := b.CreateGeneration(ctx, "fake", 4, "")
@@ -1053,7 +1027,7 @@ func TestPickEmbedGeneration_ActivePlusMismatchedBuildingRejected(t *testing.T) 
 // TestPickEmbedGeneration_FullRebuildAbortsWhenDeclined verifies the
 // Confirm hook short-circuits when the user declines a rebuild.
 func TestPickEmbedGeneration_FullRebuildAbortsWhenDeclined(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	b := openTestBackend(t)
 
 	_, _, err := pickEmbedGeneration(ctx, b, embedGenerationOpts{

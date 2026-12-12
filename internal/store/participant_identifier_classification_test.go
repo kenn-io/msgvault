@@ -17,7 +17,7 @@ func assertParticipantIdentifierClassification(
 ) {
 	t.Helper()
 	var gotService, gotScopeKind, gotScopeValue sql.NullString
-	err := st.DB().QueryRow(st.Rebind(`SELECT cs.slug, pi.scope_kind, pi.scope_value
+	err := st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT cs.slug, pi.scope_kind, pi.scope_value
 		FROM participant_identifiers pi
 		LEFT JOIN communication_services cs ON cs.id = pi.service_id
 		WHERE pi.identifier_type = ? AND pi.identifier_value = ?`),
@@ -37,15 +37,16 @@ func TestParticipantIdentifierWritePathsClassifyServiceAndScope(t *testing.T) {
 	f := storetest.New(t)
 	st := f.Store
 
-	_, err := st.EnsureParticipantByPhone(
-		"+15550100001", "Test User", "whatsapp",
-	)
-	require.NoError(err)
-	assertParticipantIdentifierClassification(
-		t, st, "whatsapp", "+15550100001", "whatsapp", "", "",
-	)
+	for _, tc := range []struct{ service, phone string }{
+		{"whatsapp", "+15550100001"},
+		{"signal", "+15550100004"},
+	} {
+		_, err := st.EnsureParticipantByPhone(t.Context(), tc.phone, "Test User", tc.service)
+		require.NoError(err)
+		assertParticipantIdentifierClassification(t, st, tc.service, tc.phone, tc.service, "", "")
+	}
 
-	_, err = st.EnsureParticipantByIdentifier(
+	_, err := st.EnsureParticipantByIdentifier(
 		"discord_user_id", "discord-user-1", "Test User",
 	)
 	require.NoError(err)
@@ -71,9 +72,19 @@ func TestParticipantIdentifierWritePathsClassifyServiceAndScope(t *testing.T) {
 		scopeKind       string
 		scopeValue      string
 	}{
+		{"inline", "api.inline.chat:user:42", "inline", "server", "api.inline.chat"},
+		{"inline", "42", "", "", ""},
+		{"inline", "api.inline.chat:user:042", "", "", ""},
+		{"inline", "example.com:user:42", "", "", ""},
+		{"telegram", "user42", "telegram", "", ""},
+		{"signal_aci", "00000000-0000-4000-8000-000000000001", "signal", "", ""},
+		{"signal_pni", "00000000-0000-4000-8000-000000000002", "signal", "", ""},
+		{"reddit", "fictional_owner", "reddit", "", ""},
 		{"matrix", "@alice:matrix.example:8448", "matrix", "server", "matrix.example:8448"},
 		{"matrix", "alice-without-server", "", "", ""},
 		{"slack", "user-without-workspace", "", "", ""},
+		{"irc", "example:alex", "irc", "network", "example"},
+		{"irc", "nick-without-network", "", "", ""},
 		{"synctech_sms", "22000", "sms", "", ""},
 		{"google_voice", "+15550100002", "google-voice", "", ""},
 		{"beeper", "@alice:beeper.local", "", "", ""},
@@ -103,11 +114,11 @@ func TestParticipantIdentifierServiceScopeV2RepairsAlreadyMigratedRows(t *testin
 		"slack", "T-REPAIR:U-REPAIR", "Test User",
 	)
 	require.NoError(err)
-	_, err = st.DB().Exec(`UPDATE participant_identifiers
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE participant_identifiers
 		SET service_id = NULL, scope_kind = NULL, scope_value = NULL
 		WHERE identifier_value IN ('+15550100003', 'T-REPAIR:U-REPAIR')`)
 	require.NoError(err)
-	_, err = st.DB().Exec(st.Rebind(
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(
 		`DELETE FROM applied_migrations WHERE name = ?`),
 		"participant_identifiers_service_scope_v2",
 	)

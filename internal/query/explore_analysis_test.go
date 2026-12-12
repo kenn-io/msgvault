@@ -1,7 +1,6 @@
 package query
 
 import (
-	"context"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,6 +11,7 @@ import (
 )
 
 func TestExploreGroupsAggregatesCompleteLogicalPopulation(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -21,7 +21,7 @@ func TestExploreGroupsAggregatesCompleteLogicalPopulation(t *testing.T) {
 	b.AddMessage(MessageOpt{SourceID: first, Subject: "Two", SizeEstimate: 200})
 	b.AddMessage(MessageOpt{SourceID: second, Subject: "Three", SizeEstimate: 300})
 
-	result, err := b.BuildEngine().ExploreGroups(context.Background(), ExploreGroupRequest{
+	result, err := b.BuildEngine().ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore: ExploreRequest{}, Dimension: "source",
 		Sort: SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 1},
 	})
@@ -34,7 +34,157 @@ func TestExploreGroupsAggregatesCompleteLogicalPopulation(t *testing.T) {
 	assertions.NotEmpty(result.CacheRevision)
 }
 
+func TestExploreGroupTimezoneValidationAndCalendarBuckets(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	groupBuilder := NewTestDataBuilder(t)
+	groupSource := groupBuilder.AddSourceWithType("archive@example.org", "gmail")
+	for _, instant := range []string{"2024-05-30T02:00:00Z", "2024-05-31T02:00:00Z", "2024-06-01T02:00:00Z", "2024-07-01T02:00:00Z", "2025-01-01T02:00:00Z"} {
+		at, err := time.Parse(time.RFC3339, instant)
+		requirements.NoError(err)
+		groupBuilder.AddMessage(MessageOpt{SourceID: groupSource, SentAt: at})
+	}
+	groupEngine := groupBuilder.BuildEngine()
+	result, err := groupEngine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "source", Timezone: "Invalid/Zone"})
+	requirements.NoError(err)
+	requirements.Len(result.Rows, 1)
+	assertions.Equal(strconv.FormatInt(groupSource, 10), result.Rows[0].Key)
+	assertions.Equal(int64(5), result.Rows[0].Count)
+	for _, dimension := range []string{"day", "month", "year"} {
+		for _, timezone := range []string{"Invalid/Zone", "Local"} {
+			_, err := groupEngine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: dimension, Timezone: timezone})
+			requirements.ErrorContains(err, "invalid timezone")
+			requirements.ErrorIs(err, ErrInvalidExploreRequest)
+		}
+	}
+	month := ExploreGroupRequest{Dimension: "month", Timezone: "America/New_York", Sort: SortSpec{Field: "key", Direction: "desc"}, Page: PageSpec{Limit: 1}}
+	var total int64
+	for offset := range 3 {
+		month.Page.Offset = offset
+		page, err := groupEngine.ExploreGroups(t.Context(), month)
+		requirements.NoError(err)
+		requirements.Len(page.Rows, 1)
+		assertions.Equal(int64(5), page.Rows[0].TotalItems)
+		total += page.Rows[0].Count
+		if offset == 2 {
+			assertions.Equal("2024-05", page.Rows[0].Key)
+			assertions.Equal(int64(3), page.Rows[0].Count)
+		}
+	}
+	assertions.Equal(int64(5), total)
+
+	localYear, err := groupEngine.ExploreGroups(t.Context(), ExploreGroupRequest{
+		Dimension: "year", Timezone: "America/New_York", Page: PageSpec{Limit: 10},
+	})
+	requirements.NoError(err)
+	requirements.Len(localYear.Rows, 1)
+	assertions.Equal("2024", localYear.Rows[0].Key)
+}
+
+func TestEmailInvitesAppearInExploreButNotActivity(t *testing.T) {
+	assertions, requirements := assert.New(t), require.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("owner@example.test", "gmail")
+	organizer := b.AddParticipant("organizer@example.test", "example.test", "Organizer")
+	attendee := b.AddParticipant("guest@other.test", "other.test", "Guest")
+	b.AddOwnerParticipant(source, organizer)
+	nativeSource := b.AddSourceWithType("calendar@example.test", "gcal")
+	mail := b.AddMessage(MessageOpt{SourceID: source, MessageType: "email", SentAt: time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)})
+	b.AddFrom(mail, organizer, "Organizer")
+	b.AddTo(mail, attendee, "Guest")
+	native := b.AddMessage(MessageOpt{SourceID: nativeSource, MessageType: "calendar_event", SentAt: time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC)})
+	b.AddFrom(native, organizer, "Organizer")
+	b.AddTo(native, attendee, "Guest")
+	event := b.AddMessage(MessageOpt{SourceID: source, MessageType: "calendar_event", ArchiveOnly: true, SentAt: time.Date(2030, 7, 12, 12, 0, 0, 0, time.UTC)})
+	b.AddFrom(event, organizer, "Organizer")
+	b.AddTo(event, attendee, "Guest")
+	engine := b.BuildEngine()
+	after := time.Date(2029, 1, 1, 0, 0, 0, 0, time.UTC)
+	filter := ExploreRequest{Context: Context{MessageTypes: []string{"calendar_event"}, After: &after}, Page: PageSpec{Limit: 10}}
+	people, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Explore: filter, Dimension: "participant", Page: PageSpec{Limit: 10}})
+	requirements.NoError(err)
+	requirements.Len(people.Rows, 2)
+	assertions.ElementsMatch([]string{strconv.FormatInt(organizer, 10), strconv.FormatInt(attendee, 10)}, []string{people.Rows[0].Key, people.Rows[1].Key})
+	domains, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Explore: filter, Dimension: "domain", Page: PageSpec{Limit: 10}})
+	requirements.NoError(err)
+	requirements.Len(domains.Rows, 2)
+	assertions.ElementsMatch([]string{"example.test", "other.test"}, []string{domains.Rows[0].Key, domains.Rows[1].Key})
+	filter.Context.ParticipantIDs = []int64{attendee}
+	result, err := engine.Explore(t.Context(), filter)
+	requirements.NoError(err)
+	assertions.Equal(int64(1), result.TotalCount)
+	filter.SentOnly = true
+	result, err = engine.Explore(t.Context(), filter)
+	requirements.NoError(err)
+	assertions.Zero(result.TotalCount)
+	filter.SentOnly = false
+	filter.PersonInteractionsOnly = true
+	result, err = engine.Explore(t.Context(), filter)
+	requirements.NoError(err)
+	assertions.Zero(result.TotalCount)
+	for _, context := range []Context{{}, {After: new(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}} {
+		people, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Explore: ExploreRequest{Context: context}, Query: "guest@other.test"})
+		requirements.NoError(err)
+		requirements.Len(people.Rows, 1)
+		assertions.Equal(int64(2), people.Rows[0].ActivityCount)
+		domains, err := engine.SearchDomains(t.Context(), DomainSearchRequest{Explore: ExploreRequest{Context: context}, Query: "other.test"})
+		requirements.NoError(err)
+		requirements.Len(domains.Rows, 1)
+		assertions.Equal(int64(2), domains.Rows[0].ActivityCount)
+	}
+	timeline, err := engine.RelationshipTimeline(t.Context(), RelationshipTimelineRequest{CanonicalID: attendee, Timezone: "UTC", Limit: 10})
+	requirements.NoError(err)
+	assertions.Len(timeline.Rows, 2)
+	calendar, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: attendee, Year: 2026, Timezone: "UTC"})
+	requirements.NoError(err)
+	assertions.Equal("2026-07-11", calendar.EffectiveDate)
+}
+
+func TestPersonGroupLabelAvoidsParticipantPageProduct(t *testing.T) {
+	t.Parallel()
+	for _, files := range []bool{false, true} {
+		name := "messages"
+		if files {
+			name = "files"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b := NewTestDataBuilder(t)
+			source := b.AddSourceWithType("owner@example.test", "gmail")
+			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+			b.AddOwnerParticipant(source, owner)
+			for i := range 40 {
+				person := b.AddParticipant("person"+strconv.Itoa(i)+"@example.test", "example.test", "Person "+strconv.Itoa(i))
+				curated := "Curated person " + strconv.Itoa(i)
+				addPersonOverride(b, person, int64(i+1), &curated)
+				message := b.AddMessage(MessageOpt{SourceID: source, IsFromMe: true})
+				b.AddFrom(message, owner, "Owner")
+				b.AddTo(message, person, "")
+				b.AddAttachmentWithMIME(int64(1000+i), message, 10, "file.pdf", "application/pdf")
+			}
+			engine := b.BuildEngine()
+			var groups int
+			profile, err := profileQuery(t, engine, func() error {
+				if files {
+					result, err := engine.GroupFiles(t.Context(), FileGroupRequest{Dimension: "participant"})
+					groups = len(result.Rows)
+					return err
+				}
+				result, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
+					Dimension: "participant", Page: PageSpec{Limit: 500},
+				})
+				groups = len(result.Rows)
+				return err
+			})
+			require.NoError(t, err)
+			require.Equal(t, 41, groups)
+			assert.LessOrEqual(t, profile.maxCardinality(), 4*41, "label lookup must avoid pairing every participant with every page group")
+		})
+	}
+}
+
 func TestExploreAttachmentByteEstimates(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name, sourceType, messageType string
 		sizeEstimate, wantBytes       int64
@@ -42,6 +192,8 @@ func TestExploreAttachmentByteEstimates(t *testing.T) {
 		{"beeper includes attachments", "beeper", "whatsapp", 12, 12},
 		{"slack includes attachments", "slack", "slack", 12, 12},
 		{"teams includes attachments", "teams", "teams", 12, 12},
+		{"inline includes attachments", "inline", "inline", 12, 12},
+		{"matrix includes attachments", "matrix", "matrix", 12, 12},
 		{"known attachments bound incomplete estimates", "teams", "teams", 0, 7},
 		{"body-only chat adds attachments", "imessage", "imessage", 5, 12},
 		{"email accounting is unchanged", "gmail", "email", 100, 107},
@@ -76,6 +228,7 @@ func TestExploreAttachmentByteEstimates(t *testing.T) {
 // mailing-list dimension that drops empty values, splits case variants into
 // separate rows, or applies a broader-than-exact drill predicate.
 func TestExploreGroupsMailingListsPreserveAggregateDrillPopulation(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -91,7 +244,7 @@ func TestExploreGroupsMailingListsPreserveAggregateDrillPopulation(t *testing.T)
 	b.AddMessage(MessageOpt{Subject: "Missing", SizeEstimate: 800})
 	engine := b.BuildEngine()
 
-	grouped, err := engine.ExploreGroups(context.Background(), ExploreGroupRequest{
+	grouped, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore: ExploreRequest{}, Dimension: "mailing_list",
 		Sort: SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
@@ -123,6 +276,7 @@ func TestExploreGroupsMailingListsPreserveAggregateDrillPopulation(t *testing.T)
 // drilling into 'email' (the filter that group row applies) must reproduce
 // the group row's count.
 func TestExploreGroupsMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -133,7 +287,7 @@ func TestExploreGroupsMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 	b.AddMessage(MessageOpt{Subject: "calendar", MessageType: messageTypeCalendar, SentAt: base.Add(2 * time.Hour)})
 	engine := b.BuildEngine()
 
-	result, err := engine.ExploreGroups(context.Background(), ExploreGroupRequest{
+	result, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore: ExploreRequest{}, Dimension: messageTypeDimension,
 		Sort: SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
@@ -146,11 +300,37 @@ func TestExploreGroupsMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 	assertions.Equal(messageTypeCalendar, result.Rows[1].Key)
 	assertions.Equal(int64(1), result.Rows[1].Count)
 
-	drilled, err := engine.Explore(context.Background(), ExploreRequest{
+	drilled, err := engine.Explore(t.Context(), ExploreRequest{
 		Context: Context{MessageTypes: []string{messageTypeEmail}}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
 	assertions.Equal(result.Rows[0].Count, drilled.TotalCount, "drill-down filter must reproduce the group count")
+}
+
+func TestExploreMessageTypeGroupsUseLatestConversationMessage(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("archive@example.com")
+	base := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
+	b.AddMessage(MessageOpt{SourceID: source, ConversationID: 101, Subject: "Older SMS", MessageType: "sms", SentAt: base})
+	b.AddMessage(MessageOpt{SourceID: source, ConversationID: 101, Subject: "Newer MMS", MessageType: "mms", SentAt: base.Add(time.Hour)})
+	engine := b.BuildEngine()
+
+	groups, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
+		Explore: ExploreRequest{}, Dimension: messageTypeDimension, Page: PageSpec{Limit: 50},
+	})
+	require.NoError(err)
+	require.Len(groups.Rows, 1)
+	assert.Equal("mms", groups.Rows[0].Key)
+	assert.Equal(int64(1), groups.Rows[0].Count)
+
+	entries, err := engine.Explore(t.Context(), ExploreRequest{
+		Context: Context{MessageTypes: []string{"sms"}}, Page: PageSpec{Limit: 50},
+	})
+	require.NoError(err)
+	require.Len(entries.Rows, 1)
+	assert.Equal("sms", entries.Rows[0].MessageType)
 }
 
 // TestExploreGroupsGroupKeyReturnsExactGroupRegardlessOfRank pins the
@@ -158,6 +338,7 @@ func TestExploreGroupsMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 // must be returned even when other groups outrank it, so a top-N page can
 // never make a valid selection look unavailable.
 func TestExploreGroupsGroupKeyReturnsExactGroupRegardlessOfRank(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -170,7 +351,7 @@ func TestExploreGroupsGroupKeyReturnsExactGroupRegardlessOfRank(t *testing.T) {
 	b.AddTo(second, alice, "")
 	b.AddCc(second, bob, "")
 
-	result, err := b.BuildEngine().ExploreGroups(context.Background(), ExploreGroupRequest{
+	result, err := b.BuildEngine().ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore: ExploreRequest{}, Dimension: "participant", GroupKey: strconv.FormatInt(bob, 10),
 		Sort: SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 1},
 	})
@@ -184,13 +365,14 @@ func TestExploreGroupsGroupKeyReturnsExactGroupRegardlessOfRank(t *testing.T) {
 }
 
 func TestExploreGroupsGroupKeyWithoutMatchReturnsZeroRows(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
 	b.AddSource("archive@example.com")
 	b.AddMessage(MessageOpt{Subject: "One"})
 
-	result, err := b.BuildEngine().ExploreGroups(context.Background(), ExploreGroupRequest{
+	result, err := b.BuildEngine().ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore: ExploreRequest{}, Dimension: "source", GroupKey: "999",
 		Sort: SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
@@ -201,6 +383,7 @@ func TestExploreGroupsGroupKeyWithoutMatchReturnsZeroRows(t *testing.T) {
 }
 
 func TestExploreGroupsGroupKeyComposesWithContextFilters(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -214,7 +397,7 @@ func TestExploreGroupsGroupKeyComposesWithContextFilters(t *testing.T) {
 	b.AddTo(inSecond, carol, "")
 	engine := b.BuildEngine()
 
-	filtered, err := engine.ExploreGroups(context.Background(), ExploreGroupRequest{
+	filtered, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore:   ExploreRequest{Context: Context{SourceIDs: []int64{first}}},
 		Dimension: "domain", GroupKey: "example.net",
 		Sort: SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 10},
@@ -223,8 +406,15 @@ func TestExploreGroupsGroupKeyComposesWithContextFilters(t *testing.T) {
 	requirements.Len(filtered.Rows, 1)
 	assertions.Equal("example.net", filtered.Rows[0].Key)
 	assertions.Equal(int64(1), filtered.Rows[0].Count, "the source filter must scope the keyed group's count")
+	requirements.NotNil(filtered.Overview)
+	var filteredActivity int64
+	for _, bucket := range filtered.Overview.Activity {
+		filteredActivity += bucket.Count
+	}
+	assertions.Equal(int64(1), filteredActivity)
+	assertions.Equal([]ExploreGroupCoParticipant{{Key: strconv.FormatInt(bob, 10), Label: "Bob Example", Count: 1}}, filtered.Overview.CoParticipants)
 
-	unfiltered, err := engine.ExploreGroups(context.Background(), ExploreGroupRequest{
+	unfiltered, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore: ExploreRequest{}, Dimension: "domain", GroupKey: "example.net",
 		Sort: SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
@@ -234,6 +424,7 @@ func TestExploreGroupsGroupKeyComposesWithContextFilters(t *testing.T) {
 }
 
 func TestExploreGroupsParticipantLabelsUseDurableIdentityPrecedence(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -255,7 +446,7 @@ func TestExploreGroupsParticipantLabelsUseDurableIdentityPrecedence(t *testing.T
 	fifth := b.AddMessage(MessageOpt{SourceID: source, Subject: "Stable ID"})
 	b.AddTo(fifth, stableID, "")
 
-	result, err := b.BuildEngine().ExploreGroups(context.Background(), ExploreGroupRequest{
+	result, err := b.BuildEngine().ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore: ExploreRequest{}, Dimension: "participant",
 		Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
@@ -296,11 +487,12 @@ func linkedParticipantExploreFixture(t *testing.T) (b *TestDataBuilder, alice, a
 }
 
 func TestExploreGroupsMergesLinkedParticipantIdentities(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b, _, _ := linkedParticipantExploreFixture(t)
 
-	result, err := b.BuildEngine().ExploreGroups(context.Background(), ExploreGroupRequest{
+	result, err := b.BuildEngine().ExploreGroups(t.Context(), ExploreGroupRequest{
 		Explore: ExploreRequest{}, Dimension: "participant",
 		Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
@@ -316,7 +508,61 @@ func TestExploreGroupsMergesLinkedParticipantIdentities(t *testing.T) {
 	}, result.Rows)
 }
 
+func TestExploreGroupsDraftOnlyClusterUsesCanonicalLabelPolicy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, curated, want string
+		files               bool
+	}{
+		{name: "named_alias", want: "Alice Alias"},
+		{name: "curated_name", curated: "Alice Curated", want: "Alice Curated"},
+		{name: "files_named_alias", want: "Alice Alias", files: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			b := NewTestDataBuilder(t)
+			source := b.AddSourceWithType("owner@example.test", "gmail")
+			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+			b.AddOwnerParticipant(source, owner)
+			canonical := b.AddParticipant("alice@example.test", "example.test", "")
+			alias := b.AddParticipant("alias@example.test", "example.test", "Alice Alias")
+			b.LinkCluster(canonical, alias)
+			if tc.curated != "" {
+				addPersonOverride(b, alias, 10, &tc.curated)
+			}
+			draft := b.AddMessage(MessageOpt{SourceID: source, IsFromMe: true})
+			b.AddFrom(draft, owner, "Owner")
+			b.AddTo(draft, alias, "Alice Alias")
+			b.unsentMessages = "(SELECT " + strconv.FormatInt(draft, 10) + "::BIGINT AS message_id)"
+			b.AddAttachmentWithMIME(401, draft, 55, "draft.pdf", "application/pdf")
+			engine := b.BuildEngine()
+			if tc.files {
+				groups, err := engine.GroupFiles(t.Context(), FileGroupRequest{Dimension: "participant"})
+				require.NoError(err)
+				var label string
+				for _, row := range groups.Rows {
+					if row.Key == strconv.FormatInt(canonical, 10) {
+						label = row.Label
+						assert.Equal(int64(1), row.Count)
+					}
+				}
+				assert.Equal(tc.want, label)
+				return
+			}
+			groups, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
+				Dimension: "participant", GroupKey: strconv.FormatInt(canonical, 10),
+			})
+			require.NoError(err)
+			require.Len(groups.Rows, 1)
+			assert.Equal(tc.want, groups.Rows[0].Label)
+			assert.Equal(int64(1), groups.Rows[0].Count)
+		})
+	}
+}
+
 func TestExploreGroupsPreservesFilteredChatAndRosterMembership(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	b.AddSource("archive@example.test")
 	alice := b.AddParticipant("alice@alpha.example.test", "alpha.example.test", "Alice")
@@ -366,12 +612,13 @@ func TestExploreGroupsPreservesFilteredChatAndRosterMembership(t *testing.T) {
 }
 
 func TestExploreParticipantFilterMatchesLinkedAliases(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b, alice, alias := linkedParticipantExploreFixture(t)
 	engine := b.BuildEngine()
 
-	byCanonical, err := engine.Explore(context.Background(), ExploreRequest{
+	byCanonical, err := engine.Explore(t.Context(), ExploreRequest{
 		Context: Context{ParticipantIDs: []int64{alice}}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
@@ -379,13 +626,13 @@ func TestExploreParticipantFilterMatchesLinkedAliases(t *testing.T) {
 	assertions.Equal("source:1:message:msg2", byCanonical.Rows[0].Key, "alias-only entry")
 	assertions.Equal("source:1:message:msg1", byCanonical.Rows[1].Key)
 
-	byAlias, err := engine.Explore(context.Background(), ExploreRequest{
+	byAlias, err := engine.Explore(t.Context(), ExploreRequest{
 		Context: Context{ParticipantIDs: []int64{alias}}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
 	assertions.Len(byAlias.Rows, 2, "a member ID widens to its whole cluster")
 
-	stats, err := engine.ExploreSelectionStats(context.Background(), ExploreSelectionRequest{
+	stats, err := engine.ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{Context: Context{ParticipantIDs: []int64{alice}}},
 	})
 	requirements.NoError(err)
@@ -393,6 +640,7 @@ func TestExploreParticipantFilterMatchesLinkedAliases(t *testing.T) {
 }
 
 func TestExploreSelectionStatsCoversPredicateAndExclusions(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
 	source := b.AddSource("archive@example.com")
@@ -400,7 +648,7 @@ func TestExploreSelectionStatsCoversPredicateAndExclusions(t *testing.T) {
 	b.AddAttachment(first, 10, "one.txt")
 	b.AddMessage(MessageOpt{SourceID: source, Subject: "Two", SizeEstimate: 200})
 
-	result, err := b.BuildEngine().ExploreSelectionStats(context.Background(), ExploreSelectionRequest{
+	result, err := b.BuildEngine().ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{}, ExcludedKeys: []string{"source:1:message:msg1"},
 	})
 	require.NoError(t, err)
@@ -410,6 +658,7 @@ func TestExploreSelectionStatsCoversPredicateAndExclusions(t *testing.T) {
 }
 
 func TestExploreSelectionStatsCountsPerEntryActionSupport(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -420,7 +669,7 @@ func TestExploreSelectionStatsCountsPerEntryActionSupport(t *testing.T) {
 	b.AddMessage(MessageOpt{SourceID: gmail, Subject: "Open only"})
 	b.AddMessage(MessageOpt{SourceID: imap, Subject: "Neither"})
 
-	result, err := b.BuildEngine().ExploreSelectionStats(context.Background(), ExploreSelectionRequest{
+	result, err := b.BuildEngine().ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{},
 	})
 	requirements.NoError(err)
@@ -430,6 +679,7 @@ func TestExploreSelectionStatsCountsPerEntryActionSupport(t *testing.T) {
 }
 
 func TestExploreSelectionStatsCanResolveExactDeletableMessageIDs(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -437,7 +687,7 @@ func TestExploreSelectionStatsCanResolveExactDeletableMessageIDs(t *testing.T) {
 	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "One"})
 	second := b.AddMessage(MessageOpt{SourceID: source, Subject: "Two"})
 
-	result, err := b.BuildEngine().ExploreSelectionStats(context.Background(), ExploreSelectionRequest{
+	result, err := b.BuildEngine().ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{}, ExcludedKeys: []string{"source:1:message:msg1"},
 		IncludeDeletableMessageIDs: true,
 	})
@@ -449,6 +699,7 @@ func TestExploreSelectionStatsCanResolveExactDeletableMessageIDs(t *testing.T) {
 
 // Gmail and Graph mail can be deleted at the source. IMAP mail cannot.
 func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -457,13 +708,13 @@ func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
 	b.AddMessage(MessageOpt{SourceID: b.AddSourceWithType("i@example.com", "imap"), Subject: "Three"})
 	engine := b.BuildEngine()
 
-	result, err := engine.ExploreSelectionStats(context.Background(), ExploreSelectionRequest{
+	result, err := engine.ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 		IncludeDeletableMessageIDs: true,
 	})
 	requirements.NoError(err)
 	assertions.ElementsMatch([]int64{gmailMsg, msmailMsg}, result.DeletableMessageIDs)
 
-	targets, err := engine.GetDeletionTargetsByFilter(context.Background(), MessageFilter{})
+	targets, err := engine.GetDeletionTargetsByFilter(t.Context(), MessageFilter{})
 	requirements.NoError(err)
 	ids, err := deletionTargetSourceMessageIDs(targets, nil)
 	requirements.NoError(err)
@@ -471,6 +722,7 @@ func TestDeletionCoversGmailAndMSMailOnly(t *testing.T) {
 }
 
 func TestExploreSelectionStatsExcludesDedupHiddenDeletionTargets(t *testing.T) {
+	t.Parallel()
 	for _, deletion := range []DeletionFilter{DeletionAny, DeletionActive} {
 		t.Run(string(deletion), func(t *testing.T) {
 			assertions := assert.New(t)
@@ -482,7 +734,7 @@ func TestExploreSelectionStatsExcludesDedupHiddenDeletionTargets(t *testing.T) {
 			b.AddMessage(MessageOpt{SourceID: source, Subject: "Hidden duplicate", InternalDeletedAt: &hiddenAt})
 			engine := b.BuildEngine()
 
-			stats, err := engine.ExploreSelectionStats(context.Background(), ExploreSelectionRequest{
+			stats, err := engine.ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 				Explore:                    ExploreRequest{Context: Context{Deletion: deletion}},
 				IncludeDeletableMessageIDs: true,
 			})
@@ -491,7 +743,7 @@ func TestExploreSelectionStatsExcludesDedupHiddenDeletionTargets(t *testing.T) {
 			assertions.Equal(int64(1), stats.DeletableCount, "only the live message can be staged")
 			assertions.Equal([]int64{live}, stats.DeletableMessageIDs)
 
-			targets, err := engine.GetDeletionTargetsByMessageIDs(context.Background(), stats.DeletableMessageIDs)
+			targets, err := engine.GetDeletionTargetsByMessageIDs(t.Context(), stats.DeletableMessageIDs)
 			requirements.NoError(err)
 			requirements.Len(targets, 1)
 			assertions.Equal(stats.DeletableCount, int64(len(targets)), "preflight and staging resolve the same subset")
@@ -500,6 +752,7 @@ func TestExploreSelectionStatsExcludesDedupHiddenDeletionTargets(t *testing.T) {
 }
 
 func TestExploreSelectionStatsCanResolveExactRawExportMessageID(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -507,14 +760,14 @@ func TestExploreSelectionStatsCanResolveExactRawExportMessageID(t *testing.T) {
 	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "One"})
 	b.AddMessage(MessageOpt{SourceID: source, Subject: "Two"})
 
-	result, err := b.BuildEngine().ExploreSelectionStats(context.Background(), ExploreSelectionRequest{
+	result, err := b.BuildEngine().ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{}, IncludedKeys: []string{"source:1:message:msg1"},
 	})
 	requirements.NoError(err)
 	requirements.NotNil(result.RawExportMessageID)
 	assertions.Equal(first, *result.RawExportMessageID)
 
-	bulk, err := b.BuildEngine().ExploreSelectionStats(context.Background(), ExploreSelectionRequest{
+	bulk, err := b.BuildEngine().ExploreSelectionStats(t.Context(), ExploreSelectionRequest{
 		Explore: ExploreRequest{},
 	})
 	requirements.NoError(err)
@@ -523,6 +776,7 @@ func TestExploreSelectionStatsCanResolveExactRawExportMessageID(t *testing.T) {
 }
 
 func TestExploreFilesReturnsBoundedChronologicalAttachmentFacts(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -532,7 +786,7 @@ func TestExploreFilesReturnsBoundedChronologicalAttachmentFacts(t *testing.T) {
 	newer := b.AddMessage(MessageOpt{SourceID: source, Subject: "Newer", SentAt: time.Date(2026, 7, 18, 11, 0, 0, 0, time.UTC)})
 	b.AddAttachmentWithMIME(77, newer, 20, "newer.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().ExploreFiles(context.Background(), ExploreFilesRequest{
+	result, err := b.BuildEngine().ExploreFiles(t.Context(), ExploreFilesRequest{
 		Explore: ExploreRequest{}, Page: PageSpec{Limit: 1},
 	})
 	requirements.NoError(err)
@@ -548,6 +802,7 @@ func TestExploreFilesReturnsBoundedChronologicalAttachmentFacts(t *testing.T) {
 }
 
 func TestExploreFilesUsesDurableAttachmentIdentityForDuplicateMetadataPages(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -557,12 +812,12 @@ func TestExploreFilesUsesDurableAttachmentIdentityForDuplicateMetadataPages(t *t
 	b.AddAttachmentWithID(42, message, 10, "same.txt")
 	engine := b.BuildEngine()
 
-	first, err := engine.ExploreFiles(context.Background(), ExploreFilesRequest{
+	first, err := engine.ExploreFiles(t.Context(), ExploreFilesRequest{
 		Explore: ExploreRequest{}, Page: PageSpec{Limit: 1},
 	})
 	requirements.NoError(err)
 	requirements.Len(first.Files, 1)
-	second, err := engine.ExploreFiles(context.Background(), ExploreFilesRequest{
+	second, err := engine.ExploreFiles(t.Context(), ExploreFilesRequest{
 		Explore: ExploreRequest{}, Page: PageSpec{Limit: 1, Offset: 1},
 	})
 	requirements.NoError(err)
@@ -573,6 +828,7 @@ func TestExploreFilesUsesDurableAttachmentIdentityForDuplicateMetadataPages(t *t
 }
 
 func TestExploreMatchCountsBatchesExactLogicalRowCounts(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
 	source := b.AddSourceWithType("+15550000000", messageTypeIMessage)
@@ -581,7 +837,7 @@ func TestExploreMatchCountsBatchesExactLogicalRowCounts(t *testing.T) {
 	second := b.AddMessage(MessageOpt{SourceID: source, ConversationID: conversationID, MessageType: messageTypeIMessage, ConversationType: "direct_chat"})
 	b.AddMessage(MessageOpt{SourceID: source, ConversationID: conversationID, MessageType: messageTypeIMessage, ConversationType: "direct_chat"})
 
-	result, err := b.BuildEngine().ExploreMatchCounts(context.Background(), ExploreMatchCountsRequest{
+	result, err := b.BuildEngine().ExploreMatchCounts(t.Context(), ExploreMatchCountsRequest{
 		Explore: ExploreRequest{Search: SearchSpec{
 			Mode: SearchFullText, Query: "alpha", CandidateMessageIDs: []int64{first, second}, LexicalIndexRevision: "fts5:test",
 		}},
@@ -590,4 +846,131 @@ func TestExploreMatchCountsBatchesExactLogicalRowCounts(t *testing.T) {
 	require.NoError(t, err)
 	assertions.Equal(map[string]int64{"source:1:conversation:700": 2}, result.Counts)
 	assertions.NotEmpty(result.CacheRevision)
+}
+
+func TestExploreDayGroupsCountSentMessagesBeforeChatCollapse(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("archive@example.com", "slack")
+	alice := b.AddParticipant("alice@example.net", "example.net", "Alice Example")
+	bob := b.AddParticipant("bob@example.net", "example.net", "Bob Example")
+	for _, instant := range []string{"2023-12-31T23:59:59Z", "2024-01-01T00:00:00Z", "2024-01-01T23:59:59Z", "2024-02-29T12:00:00Z", "2025-01-01T00:00:00Z"} {
+		at, err := time.Parse(time.RFC3339, instant)
+		require.NoError(err)
+		id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 50, MessageType: "slack", SentAt: at, SizeEstimate: 10})
+		b.AddFrom(id, alice, "Alice Example")
+		b.AddTo(id, bob, "Bob Example")
+		if instant == "2024-01-01T00:00:00Z" {
+			b.AddAttachment(id, 15, "notes.txt")
+		}
+	}
+	draft := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 50, MessageType: "slack", SentAt: time.Date(2024, 3, 1, 12, 0, 0, 0, time.UTC)})
+	b.AddFrom(draft, alice, "Alice Example")
+	b.unsentMessages = "(SELECT " + strconv.FormatInt(draft, 10) + "::BIGINT AS message_id)"
+	engine := b.BuildEngine()
+	context := Context{Domains: []string{"example.net"}, After: new(time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)), Before: new(time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))}
+	result, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{
+		Explore: ExploreRequest{Context: context, SentOnly: true}, Dimension: "day",
+		Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 366},
+	})
+	require.NoError(err)
+	require.Len(result.Rows, 2)
+	assert.Equal("2024-01-01", result.Rows[0].Key)
+	assert.Equal(int64(2), result.Rows[0].Count)
+	assert.Equal(int64(25), result.Rows[0].EstimatedBytes)
+	assert.Equal("2024-02-29", result.Rows[1].Key)
+	assert.Equal(int64(1), result.Rows[1].Count)
+	local, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Explore: ExploreRequest{Context: context, SentOnly: true}, Dimension: "day", Timezone: "America/New_York", Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 366}})
+	require.NoError(err)
+	require.Len(local.Rows, 3)
+	assert.Equal("2023-12-31", local.Rows[0].Key)
+}
+
+func TestExploreGroupOverviewMembershipAndTimeBuckets(t *testing.T) {
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("owner@example.com", "gmail")
+	other := b.AddSourceWithType("other@example.org", "gmail")
+	owner := b.AddParticipant("owner@example.com", "example.com", "Owner")
+	b.AddOwnerParticipant(source, owner)
+	person := b.AddParticipant("person@example.net", "example.net", "Person Example")
+	alias := b.AddParticipant("alias@example.net", "example.net", "Person Alias")
+	b.LinkCluster(person, alias)
+	silent := b.AddParticipant("silent@example.org", "example.org", "Silent Example")
+	outsider := b.AddParticipant("outside@example.org", "example.org", "Outside Example")
+	upper, lower := "<List@Example.com>", "<list@example.com>"
+	at := time.Date(2024, 6, 1, 2, 0, 0, 0, time.UTC)
+	first := b.AddMessage(MessageOpt{SourceID: source, SentAt: at, ListID: &upper, IsFromMe: true, SizeEstimate: 100})
+	b.AddFrom(first, owner, "Owner")
+	b.AddTo(first, person, "Person Example")
+	second := b.AddMessage(MessageOpt{SourceID: source, SentAt: at.Add(-24 * time.Hour), ListID: &lower, IsFromMe: true, SizeEstimate: 200})
+	b.AddFrom(second, owner, "Owner")
+	b.AddTo(second, alias, "Person Alias")
+	chat := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "chat", MessageType: "chat", SentAt: at.Add(-48 * time.Hour), SenderID: &person, SizeEstimate: 20})
+	b.AddFrom(chat, person, "Person Example")
+	speaker := b.AddParticipant("speaker@example.edu", "example.edu", "Other Speaker")
+	b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "chat", MessageType: "chat", SentAt: at.Add(-47 * time.Hour), SenderID: &speaker, SizeEstimate: 30})
+	b.AddConversationParticipant(900, silent)
+	unrelated := b.AddMessage(MessageOpt{SourceID: other, SentAt: at.AddDate(0, 1, 0)})
+	b.AddFrom(unrelated, outsider, "Outside Example")
+	engine := b.BuildEngine()
+	// Start with an unfiltered keyed source: its people must come from that source alone.
+	sourceDetail, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "source", GroupKey: strconv.FormatInt(source, 10)})
+	requirements.NoError(err)
+	requirements.NotNil(sourceDetail.Overview)
+	assertions.Equal(at.Add(-47*time.Hour), sourceDetail.Overview.FirstAt)
+	assertions.Equal([]ExploreGroupCoParticipant{{Key: strconv.FormatInt(person, 10), Label: "Person Example", Count: 3}, {Key: strconv.FormatInt(silent, 10), Label: "Silent Example", Count: 1}, {Key: strconv.FormatInt(speaker, 10), Label: "Other Speaker", Count: 1}}, sourceDetail.Overview.CoParticipants)
+	for _, dimension := range []string{"participant", "domain", "source", "kind", "message_type", "mailing_list", "year", "month"} {
+		t.Run(dimension, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			request := ExploreGroupRequest{Dimension: dimension, Timezone: "America/New_York", Page: PageSpec{Limit: 100}}
+			page, err := engine.ExploreGroups(t.Context(), request)
+			require.NoError(err)
+			require.NotEmpty(page.Rows)
+			assert.Nil(page.Overview)
+			foundHistorical := false
+			for _, row := range page.Rows {
+				request.GroupKey = row.Key
+				detail, err := engine.ExploreGroups(t.Context(), request)
+				require.NoError(err)
+				require.NotNil(detail.Overview)
+				if dimension == "participant" && row.Key == strconv.FormatInt(person, 10) || dimension == "domain" && row.Key == "example.net" {
+					foundHistorical = true
+					require.Len(detail.Rows, 1)
+					assert.Equal(row, detail.Rows[0])
+					assert.Equal(int64(3), row.Count)
+					assert.Equal(int64(350), row.EstimatedBytes)
+					assert.Equal(at, row.LatestAt)
+					assert.Equal(at.Add(-47*time.Hour), detail.Overview.FirstAt)
+					assert.Contains(detail.Overview.CoParticipants, ExploreGroupCoParticipant{Key: strconv.FormatInt(speaker, 10), Label: "Other Speaker", Count: 1})
+					assert.Contains(detail.Overview.CoParticipants, ExploreGroupCoParticipant{Key: strconv.FormatInt(silent, 10), Label: "Silent Example", Count: 1})
+				}
+				var count int64
+				for _, bucket := range detail.Overview.Activity {
+					count += bucket.Count
+				}
+				assert.Equal(row.Count, count)
+				assert.False(detail.Overview.FirstAt.IsZero())
+				assert.False(detail.Overview.FirstAt.After(row.LatestAt))
+				for _, co := range detail.Overview.CoParticipants {
+					assert.NotEqual(strconv.FormatInt(owner, 10), co.Key)
+					if dimension == "participant" {
+						assert.NotEqual(row.Key, co.Key)
+					}
+				}
+			}
+			if dimension == "participant" || dimension == "domain" {
+				require.True(foundHistorical)
+			}
+		})
+	}
+
+	month := ExploreGroupRequest{Dimension: "month", Timezone: "America/New_York", GroupKey: "2024-05"}
+	detail, err := engine.ExploreGroups(t.Context(), month)
+	requirements.NoError(err)
+	assertions.Equal(at.Add(-47*time.Hour), detail.Overview.FirstAt)
+	assertions.Equal([]ExploreGroupActivity{{Bucket: "2024-05-29", Count: 1}, {Bucket: "2024-05-30", Count: 1}, {Bucket: "2024-05-31", Count: 1}}, detail.Overview.Activity)
 }

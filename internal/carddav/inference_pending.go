@@ -35,7 +35,7 @@ func (s *Service) pendingPublicationSourceUnlocked(ctx context.Context, personID
 	if err := s.requireOwnBook(ctx, identity.AddressBookID); err != nil {
 		return nil, err
 	}
-	pending, err := s.store.RefreshCardDAVPublicationFenceContext(ctx, personID)
+	pending, err := s.store.RefreshCardDAVPublicationFenceContext(ctx, personID, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -93,11 +93,11 @@ func (s *Service) publishReviewedPendingUnlocked(ctx context.Context, personID i
 	return s.executeMutation(ctx, pending)
 }
 
-func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *store.CardDAVPublication) error {
+func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *store.CardDAVPublication, expectedBookID int64) error {
 	if err := s.requireOwnBook(ctx, pending.AddressBookID); err != nil {
 		return err
 	}
-	pending, err := s.store.RefreshCardDAVPublicationFenceContext(ctx, pending.PersonID)
+	pending, err := s.store.RefreshCardDAVPublicationFenceContext(ctx, pending.PersonID, expectedBookID)
 	if err != nil {
 		return err
 	}
@@ -108,5 +108,5 @@ func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *stor
 	if absent {
 		return s.store.CancelAbsentCardDAVCreateContext(ctx, *pending)
 	}
-	return s.mutateUnlocked(ctx, Mutation{PersonID: pending.PersonID, Desired: false})
+	return s.mutateUnlocked(ctx, Mutation{PersonID: pending.PersonID, Desired: false, ExpectedAddressBookID: expectedBookID})
 }

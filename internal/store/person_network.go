@@ -150,6 +150,20 @@ type personNetworkHydratedEdge struct {
 	targetNode NetworkNode
 }
 
+func (s *Store) personNetworkMaxNodes() int {
+	if s.personNetworkMaxNodesOverride > 0 {
+		return s.personNetworkMaxNodesOverride
+	}
+	return maxPersonNetworkNodes
+}
+
+func (s *Store) personNetworkMaxEdges() int {
+	if s.personNetworkMaxEdgesOverride > 0 {
+		return s.personNetworkMaxEdgesOverride
+	}
+	return maxPersonNetworkEdges
+}
+
 // readLayer reads the next hop's candidates in public order. The edge budget
 // is charged only against distinct edges that no earlier hop admitted, so an
 // edge read from both of its frontier endpoints, or already present in the
@@ -157,7 +171,7 @@ type personNetworkHydratedEdge struct {
 func (t *personNetworkTraversal) readLayer(
 	frontier []NetworkNode, hop int,
 ) ([]personNetworkCandidate, error) {
-	remaining := maxPersonNetworkEdges - len(t.edges)
+	remaining := t.store.personNetworkMaxEdges() - len(t.edges)
 	limit := remaining + 1
 	sources, err := t.store.readPersonNetworkLayerSources(
 		t.ctx, frontier, t.seen, t.opts.IncludeEnded, limit)
@@ -178,14 +192,16 @@ func (t *personNetworkTraversal) readLayer(
 // the first node or edge omission keeps admission deterministic even when the
 // edge budget underfills the node cap.
 func (t *personNetworkTraversal) admit(candidates []personNetworkCandidate) []NetworkNode {
+	maxNodes := t.store.personNetworkMaxNodes()
+	maxEdges := t.store.personNetworkMaxEdges()
 	next := make([]NetworkNode, 0)
 	for _, candidate := range candidates {
 		_, nodeExists := t.nodes[candidate.node.ID]
-		if !nodeExists && len(t.nodes) >= maxPersonNetworkNodes {
+		if !nodeExists && len(t.nodes) >= maxNodes {
 			t.truncated = true
 			break
 		}
-		if len(t.edges) >= maxPersonNetworkEdges {
+		if len(t.edges) >= maxEdges {
 			t.truncated = true
 			break
 		}

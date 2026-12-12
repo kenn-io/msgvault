@@ -1,8 +1,8 @@
 package query
 
 import (
-	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -16,6 +16,7 @@ import (
 const relationshipTestTimezoneUTCPlus14 = "Pacific/Kiritimati"
 
 func TestRelationshipCalendarReturnsLocalDaysAndCachedTemperatureSummary(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	engine, canonicalID, _, _ := buildTimelineFixture(t)
@@ -82,6 +83,7 @@ func TestRelationshipCalendarReturnsLocalDaysAndCachedTemperatureSummary(t *test
 }
 
 func TestRelationshipCalendarValidatesIdentityYearAndTimezone(t *testing.T) {
+	t.Parallel()
 	engine := NewTestDataBuilder(t).BuildEngine()
 	tests := []RelationshipCalendarRequest{
 		{CanonicalID: 0, Year: 2026, Timezone: "UTC"},
@@ -89,12 +91,13 @@ func TestRelationshipCalendarValidatesIdentityYearAndTimezone(t *testing.T) {
 		{CanonicalID: 1, Year: 2026, Timezone: "Mars/Olympus_Mons"},
 	}
 	for _, request := range tests {
-		_, err := engine.RelationshipCalendar(context.Background(), request)
+		_, err := engine.RelationshipCalendar(t.Context(), request)
 		assert.ErrorIs(t, err, ErrInvalidExploreRequest, request)
 	}
 }
 
 func TestRelationshipCalendarValidationUsesRequestedTimezoneYear(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2025, time.December, 31, 10, 30, 0, 0, time.UTC)
 	_, _, err := validateRelationshipCalendarRequestAt(RelationshipCalendarRequest{
 		CanonicalID: 1, Year: 2026, Timezone: relationshipTestTimezoneUTCPlus14,
@@ -108,6 +111,7 @@ func TestRelationshipCalendarValidationUsesRequestedTimezoneYear(t *testing.T) {
 }
 
 func TestRelationshipCalendarAllowsCurrentYearBeyondStaleCacheWatermark(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	currentYear := time.Now().UTC().Year()
@@ -137,6 +141,7 @@ func TestRelationshipCalendarAllowsCurrentYearBeyondStaleCacheWatermark(t *testi
 }
 
 func TestRelationshipCalendarReadsBothUTCPartitionsAtLocalYearBoundary(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
@@ -170,7 +175,74 @@ func TestRelationshipCalendarReadsBothUTCPartitionsAtLocalYearBoundary(t *testin
 	assert.Equal(t, int64(1), byDate["2026-01-02"].Total)
 }
 
+func TestRelationshipCalendarUsesArchiveWideMeetingCopyForAnnualScore(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		personOnFirstCopy    bool
+		wantCalendarMeetings int64
+		wantAnnual2025       bool
+	}{
+		{name: "earlier copy represents the group", personOnFirstCopy: true, wantCalendarMeetings: 0, wantAnnual2025: true},
+		{name: "person only appears on selected copy", personOnFirstCopy: false, wantCalendarMeetings: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := NewTestDataBuilder(t)
+			firstSource := b.AddSourceWithType("first@example.test", "granola")
+			secondSource := b.AddSourceWithType("second@example.test", "zoom")
+			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+			person := b.AddParticipant("person@example.test", "example.test", "Person")
+			b.AddOwnerParticipant(firstSource, owner)
+			b.AddOwnerParticipant(secondSource, owner)
+			first := b.AddMessage(MessageOpt{
+				SourceID: firstSource, MessageType: "meeting_transcript",
+				SentAt: time.Date(2025, time.December, 31, 23, 0, 0, 0, time.UTC),
+			})
+			second := b.AddMessage(MessageOpt{
+				SourceID: secondSource, MessageType: "meeting_transcript",
+				SentAt: time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC),
+			})
+			b.AddFrom(first, owner, "Owner")
+			if tc.personOnFirstCopy {
+				b.AddTo(first, person, "Person")
+			}
+			b.AddTo(second, person, "Person")
+			b.meetingGroups = fmt.Sprintf(
+				"(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)",
+				first, first, second, first,
+			)
+			engine := b.BuildEngine()
+
+			calendar, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
+				CanonicalID: person, Year: 2026, Timezone: "UTC",
+			})
+			require.NoError(t, err)
+			var calendarMeetings int64
+			for _, day := range calendar.Days {
+				calendarMeetings += day.Meetings
+			}
+			assert.Equal(t, tc.wantCalendarMeetings, calendarMeetings)
+
+			var annual2025 *identityindex.AnnualTemperatureSummary
+			for index := range calendar.Annual {
+				if calendar.Annual[index].Year == 2025 {
+					annual2025 = &calendar.Annual[index]
+					break
+				}
+			}
+			if tc.wantAnnual2025 {
+				require.NotNil(t, annual2025)
+				assert.InDelta(t, 1.0, annual2025.Signals.MeetingSignal, 0,
+					"the annual score keeps the archive-wide selected copy in its year")
+			} else {
+				assert.Nil(t, annual2025)
+			}
+		})
+	}
+}
+
 func TestRelationshipCalendarUsesSnapshotInstantForLatestLocalDay(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	effectiveAt := time.Date(2025, time.December, 31, 23, 30, 0, 0, time.UTC)
@@ -211,10 +283,13 @@ func TestRelationshipCalendarUsesSnapshotInstantForLatestLocalDay(t *testing.T) 
 }
 
 func TestRelationshipCalendarRejectsMissingAndOwnerPeople(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
 	b := NewTestDataBuilder(t)
 	sourceID := b.AddSourceWithType("owner@example.test", "gmail")
 	ownerID := b.AddParticipant("owner@example.test", "example.test", "Owner")
 	personID := b.AddParticipant("person@example.test", "example.test", "Person")
+	draftRecipient := b.AddParticipant("draft@example.test", "example.test", "Draft recipient")
 	b.AddOwnerParticipant(sourceID, ownerID)
 	messageID := b.AddMessage(MessageOpt{
 		SourceID: sourceID, MessageType: "email",
@@ -222,17 +297,25 @@ func TestRelationshipCalendarRejectsMissingAndOwnerPeople(t *testing.T) {
 	})
 	b.AddFrom(messageID, ownerID, "Owner")
 	b.AddTo(messageID, personID, "Person")
+	draft := b.AddMessage(MessageOpt{
+		SourceID: sourceID, MessageType: "email", IsFromMe: true,
+		SentAt: time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC),
+	})
+	b.AddFrom(draft, ownerID, "Owner")
+	b.AddTo(draft, draftRecipient, "Draft recipient")
+	b.unsentMessages = fmt.Sprintf("(SELECT %d::BIGINT AS message_id)", draft)
 	engine := b.BuildEngine()
 
-	for _, canonicalID := range []int64{ownerID, 999_999} {
+	for _, canonicalID := range []int64{ownerID, 999_999, draftRecipient} {
 		_, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{
 			CanonicalID: canonicalID, Year: 2026, Timezone: "UTC",
 		})
-		assert.ErrorIs(t, err, ErrRelationshipPersonNotFound, canonicalID)
+		assert.ErrorIs(err, ErrRelationshipPersonNotFound, canonicalID)
 	}
 }
 
 func TestRelationshipCalendarHandlesExtremeOffsetsDSTFractionalOffsetsAndLeapDays(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	b := NewTestDataBuilder(t)
 	sourceID := b.AddSourceWithType("owner@example.test", "imessage")
@@ -291,6 +374,7 @@ func TestRelationshipCalendarHandlesExtremeOffsetsDSTFractionalOffsetsAndLeapDay
 }
 
 func TestRelationshipCalendarDeduplicatesLinkedAliasEdgesPerMessage(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -321,4 +405,83 @@ func TestRelationshipCalendarDeduplicatesLinkedAliasEdgesPerMessage(t *testing.T
 		}
 	}
 	require.Fail("calendar day missing")
+}
+
+func TestRelationshipCalendarAndTimelineReadOnlySubjectAndOwnerRows(t *testing.T) {
+	const rosterSize = 150
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("owner@example.test", "imessage")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	b.AddOwnerParticipant(source, owner)
+	members := []int64{owner}
+	for i := range rosterSize {
+		member := b.AddParticipant(fmt.Sprintf("person-%d@example.test", i), "example.test", "Person")
+		members = append(members, member)
+	}
+	for _, member := range members {
+		b.AddConversationParticipant(900, member)
+	}
+	start := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	const messages = 200
+	for i := range messages {
+		sender := members[i%(rosterSize+1)]
+		id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "group_chat",
+			MessageType: "imessage", SentAt: start.Add(time.Duration(i) * time.Minute), IsFromMe: sender == owner, SenderID: &sender})
+		b.AddFrom(id, sender, "Sender")
+		if sender == owner {
+			b.AddTo(id, members[1], "Person")
+		}
+	}
+	engine := b.BuildEngine()
+	t.Run("Calendar", func(t *testing.T) {
+		profile, err := profileQuery(t, engine, func() error {
+			response, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: members[1], Year: 2025})
+			if err == nil {
+				require.NotEmpty(t, response.Days)
+				assert.Equal(t, int64(4), response.Days[0].Total)
+				assert.Equal(t, int64(2), response.Days[0].Sent)
+				assert.Equal(t, int64(2), response.Days[0].Received)
+				assert.Equal(t, int64(4), response.Days[0].Chat)
+			}
+			return err
+		})
+		require.NoError(t, err)
+		require.Positive(t, profile.maxCardinality())
+		assert.Less(t, profile.maxCardinality(), 10*messages)
+	})
+	t.Run("Timeline", func(t *testing.T) {
+		profile, err := profileQuery(t, engine, func() error {
+			_, err := engine.RelationshipTimeline(t.Context(), RelationshipTimelineRequest{CanonicalID: members[1]})
+			return err
+		})
+		require.NoError(t, err)
+		require.Positive(t, profile.maxCardinality())
+		assert.Less(t, profile.maxCardinality(), 10*messages)
+	})
+}
+
+func TestRelationshipCalendarKeepsSourceNativeOwnerWithoutOwnerParticipants(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("archive@example.test", "imessage")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	subject := b.AddParticipant("person@example.test", "example.test", "Person")
+	start := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
+	for i := range 2 {
+		id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat",
+			MessageType: "imessage", SentAt: start.AddDate(0, 0, i), IsFromMe: true, SenderID: &owner})
+		b.AddFrom(id, owner, "Owner")
+		b.AddTo(id, subject, "Person")
+	}
+	b.AddConversationParticipant(900, owner)
+	b.AddConversationParticipant(900, subject)
+	engine := b.BuildEngine()
+	calendar, err := engine.RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: subject, Year: 2025})
+	require.NoError(err)
+	require.Len(calendar.Days, 2)
+	for _, day := range calendar.Days {
+		assert.Equal(int64(1), day.Sent)
+		assert.Equal(int64(1), day.Total)
+	}
 }

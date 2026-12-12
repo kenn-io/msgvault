@@ -56,7 +56,7 @@ type deleteSavedViewResponse struct {
 func listSavedViewsDefinition(_ *handlers) toolDefinition {
 	return savedViewTool(readDefinition(
 		ToolListSavedViews,
-		"List persistent reusable msgvault Saved Views with their complete definitions so an agent can choose an existing view.",
+		"List Saved Views with their complete definitions.",
 		closedObject(map[string]*jsonschema.Schema{}),
 		outputSchemaFor[listSavedViewsResponse](),
 		(*handlers).listSavedViews,
@@ -78,11 +78,12 @@ func getSavedViewDefinition(_ *handlers) toolDefinition {
 func runSavedViewDefinition(_ *handlers) toolDefinition {
 	return savedViewTool(readDefinition(
 		ToolRunSavedView,
-		"Run a persistent reusable msgvault Saved View through its canonical Explore query. Prefer this tool over manually reconstructing a known Saved View. Returns typed entries, groups, or files according to the saved definition; semantic and hybrid views require vector search.",
+		"Run a Saved View instead of rebuilding its Explore query. The definition selects typed entries, groups, or files. Semantic and hybrid views need vector search. Month and Year groups sort newest first, others by descending count.",
 		closedObject(map[string]*jsonschema.Schema{
-			"id":     safeIDSchema("Stable Saved View ID returned by list_saved_views"),
-			"limit":  searchLimitProperty(),
-			"cursor": stringSchema("Opaque next_cursor from the previous run_saved_view page; omit for the first page"),
+			"id":       safeIDSchema("Stable Saved View ID returned by list_saved_views"),
+			"limit":    searchLimitProperty(),
+			"cursor":   stringSchema("Opaque next_cursor from the previous run_saved_view page; omit for the first page"),
+			"timezone": stringSchema("IANA timezone for calendar groups; defaults to UTC and must match between pages"),
 		}, "id"),
 		outputSchemaFor[runSavedViewResponse](),
 		(*handlers).runSavedView,
@@ -97,7 +98,7 @@ func createSavedViewDefinition(_ *handlers) toolDefinition {
 			"name":            stringSchema("Unique Saved View name"),
 			"description":     stringSchema("Optional description that helps agents choose the Saved View"),
 			"canonical_state": savedViewStateInputSchema(),
-			"schema_version":  boundedIntegerSchema("Saved View schema version; currently must be 1", 1, 1),
+			"schema_version":  boundedIntegerSchema("Use 3 for local date bounds with numeric offsets, or 2 for UTC bounds; 1 preserves legacy literal pipes", 1, store.CurrentSavedViewSchemaVersion),
 		}, "name", "canonical_state", "schema_version"),
 		outputSchemaFor[savedViewDefinition](),
 		(*handlers).createSavedView,
@@ -107,14 +108,14 @@ func createSavedViewDefinition(_ *handlers) toolDefinition {
 func updateSavedViewDefinition(_ *handlers) toolDefinition {
 	return savedViewTool(writeDefinition(
 		ToolUpdateSavedView,
-		"Patch mutable fields on a persistent reusable msgvault Saved View. Supply the latest revision from list_saved_views or get_saved_view; an empty description clears it. Returns the updated view.",
+		"Patch a Saved View using the latest revision from list_saved_views or get_saved_view. Empty description clears it. Omit schema_version to keep it. Schema 1 treats pipes literally, 2 and 3 use pipe OR. Returns the updated view.",
 		closedObject(map[string]*jsonschema.Schema{
 			"id":              safeIDSchema("Stable Saved View ID"),
 			"revision":        safeIDSchema("Latest Saved View revision for optimistic concurrency"),
 			"name":            stringSchema("Replacement Saved View name"),
 			"description":     stringSchema("Replacement description; use an empty string to clear it"),
 			"canonical_state": savedViewStateInputSchema(),
-			"schema_version":  boundedIntegerSchema("Replacement schema version; currently must be 1", 1, 1),
+			"schema_version":  boundedIntegerSchema("Omit to keep the stored version; use 3 for local date bounds with numeric offsets, or 2 for UTC bounds", 1, store.CurrentSavedViewSchemaVersion),
 		}, "id", "revision"),
 		outputSchemaFor[savedViewDefinition](),
 		(*handlers).updateSavedView,
@@ -124,7 +125,7 @@ func updateSavedViewDefinition(_ *handlers) toolDefinition {
 func deleteSavedViewDefinition(_ *handlers) toolDefinition {
 	return savedViewTool(destructiveWriteDefinition(
 		ToolDeleteSavedView,
-		"Delete a persistent reusable msgvault Saved View definition. This does not delete archive messages. Supply the latest revision for optimistic concurrency.",
+		"Delete a Saved View using its latest revision. Archive messages are kept.",
 		closedObject(map[string]*jsonschema.Schema{
 			"id":       safeIDSchema("Stable Saved View ID"),
 			"revision": safeIDSchema("Latest Saved View revision for optimistic concurrency"),
@@ -172,7 +173,8 @@ func (h *handlers) runSavedView(ctx context.Context, req toolRequest) (*toolResu
 		return toolErrorResult(err.Error()), nil
 	}
 	cursor, _ := args["cursor"].(string)
-	page, err := h.savedViews.RunSavedView(ctx, id, searchLimitArg(args), cursor)
+	timezone, _ := args["timezone"].(string)
+	page, err := h.savedViews.RunSavedView(ctx, id, searchLimitArg(args), cursor, timezone)
 	if err != nil {
 		return savedViewHandlerError("run Saved View", err)
 	}
@@ -361,7 +363,7 @@ func savedViewStateArgument(
 
 func savedViewStateInputSchema() *jsonschema.Schema {
 	one := 1
-	filterValues := arraySchema(stringSchema("Exact filter value; numeric IDs use decimal strings"))
+	filterValues := arraySchema(stringSchema("Exact values. IDs are decimal strings. inbox_state: inbox, outside, unknown. read_state: unread, read, unknown. Sync reports provider state separately from local read state. unknown means missing metadata."))
 	filterValues.MinItems = &one
 	return closedObject(map[string]*jsonschema.Schema{
 		"query":       stringSchema("Optional full-text, semantic, or hybrid query"),

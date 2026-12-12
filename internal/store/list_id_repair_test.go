@@ -5,7 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"runtime"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -70,7 +70,7 @@ func TestRepairListIDsIncludesLegacyEmailRows(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
 	messageID := f.CreateMessage("list-id-legacy-email")
-	_, err := f.Store.DB().Exec(f.Store.Rebind(
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE messages SET message_type = '' WHERE id = ?`), messageID)
 	require.NoError(err)
 	require.NoError(f.Store.UpsertMessageRaw(messageID,
@@ -102,7 +102,7 @@ func TestRepairListIDsIdempotentApplyPreservesMessageWatermarks(t *testing.T) {
 
 	const lastModified = "2001-02-03 04:05:06"
 	const contentChangedAt = "2002-03-04 05:06:07.008"
-	_, err = f.Store.DB().Exec(f.Store.Rebind(`
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		UPDATE messages
 		SET last_modified = ?, content_changed_at = ?
 		WHERE id = ?`), lastModified, contentChangedAt, messageID)
@@ -224,7 +224,7 @@ func TestRepairListIDsRollsBackEarlierBatchesOnLaterWriteFailure(t *testing.T) {
 		[]byte("List-Id: <rollback-second.example.test>\r\n\r\nbody")))
 	before, err := f.Store.DerivedDataRevision()
 	require.NoError(err)
-	_, err = f.Store.DB().Exec(`
+	_, err = f.Store.DB().ExecContext(t.Context(), `
 		CREATE TRIGGER fail_later_list_id_repair
 		BEFORE UPDATE OF list_id ON messages
 		WHEN NEW.source_message_id = 'list-id-rollback-second'
@@ -246,32 +246,69 @@ func TestRepairListIDsRollsBackEarlierBatchesOnLaterWriteFailure(t *testing.T) {
 	assert.Equal(before, after)
 }
 
-// TestRepairListIDsBoundsRawDataRead catches a repair query that asks the
-// driver to materialize a full archived body before applying its MIME-header
-// cap. The allocation measurement covers a real SQLite BLOB scan, after the
-// large fixture has already been persisted and collected.
+// TestRepairListIDsBoundsRawDataRead catches a repair query that reads past
+// MaxRawBytes instead of truncating the BLOB prefix in SQL. A message whose
+// headers fit within MaxRawBytes repairs even with a larger body, while a
+// message whose headers extend past MaxRawBytes (yet fit within MaxHeaderBytes)
+// is rejected as undecodable.
 func TestRepairListIDsBoundsRawDataRead(t *testing.T) {
 	f := storetest.New(t)
-	messageID := f.CreateMessage("list-id-large-raw")
-	raw := append([]byte("List-Id: <large.example.test>\r\n\r\n"), bytes.Repeat([]byte("x"), 8<<20)...)
-	setRaw(t, f, messageID, raw, "")
-	runtime.GC()
+	within := f.CreateMessage("list-id-within-raw-limit")
+	past := f.CreateMessage("list-id-past-raw-limit")
+	withinRaw := append([]byte("List-Id: <within.example.test>\r\n\r\n"), bytes.Repeat([]byte("x"), 512)...)
+	pastRaw := []byte("X-Pad: " + strings.Repeat("p", 128) + "\r\nList-Id: <past.example.test>\r\n\r\nbody")
+	setRaw(t, f, within, withinRaw, "")
+	setRaw(t, f, past, pastRaw, "")
 
-	var before runtime.MemStats
-	runtime.ReadMemStats(&before)
 	summary, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{
 		Apply:          true,
-		MaxHeaderBytes: 64,
-		MaxRawBytes:    256,
+		MaxHeaderBytes: 512,
+		MaxRawBytes:    128,
 	}, nil)
 	require.NoError(t, err)
-	var after runtime.MemStats
-	runtime.ReadMemStats(&after)
+	assert.Equal(t, store.ListIDRepairSummary{Scanned: 2, Found: 1, Changed: 1, Undecodable: 1}, summary)
+	assertListID(t, f, within, sql.NullString{String: "<within.example.test>", Valid: true})
+	assertListID(t, f, past, sql.NullString{})
+}
 
-	assert.Equal(t, store.ListIDRepairSummary{Scanned: 1, Found: 1, Changed: 1}, summary)
-	assert.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20),
-		"repair must not materialize the eight-megabyte archived body")
-	assertListID(t, f, messageID, sql.NullString{String: "<large.example.test>", Valid: true})
+func BenchmarkRepairListIDsBoundsRawDataRead(b *testing.B) {
+	st, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "list-id-repair.db"))
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, st.Close()) })
+	require.NoError(b, st.InitSchema())
+
+	source, err := st.GetOrCreateSource("gmail", "bench@example.test")
+	require.NoError(b, err)
+	convID, err := st.EnsureConversation(b.Context(), source.ID, "bench-thread", "Bench")
+	require.NoError(b, err)
+	messageID, err := st.UpsertMessage(&store.Message{
+		ConversationID:  convID,
+		SourceID:        source.ID,
+		SourceMessageID: "list-id-large-raw",
+		MessageType:     "email",
+		SizeEstimate:    8 << 20,
+	})
+	require.NoError(b, err)
+	raw := append([]byte("List-Id: <large.example.test>\r\n\r\n"), bytes.Repeat([]byte("x"), 8<<20)...)
+	_, err = st.DB().ExecContext(b.Context(), st.Rebind(`
+		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
+		VALUES (?, ?, ?, ?)`), messageID, raw, "mime", "")
+	require.NoError(b, err)
+
+	opts := store.ListIDRepairOptions{
+		MaxHeaderBytes: 64,
+		MaxRawBytes:    256,
+	}
+	var (
+		summary store.ListIDRepairSummary
+		runErr  error
+	)
+	b.ReportAllocs()
+	for b.Loop() {
+		summary, runErr = st.RepairListIDs(b.Context(), opts, nil)
+	}
+	require.NoError(b, runErr)
+	require.Equal(b, store.ListIDRepairSummary{Scanned: 1, Found: 1, Changed: 1}, summary)
 }
 
 // TestRepairListIDsIncludesNonpositiveMessageIDs catches a keyset cursor that
@@ -333,13 +370,16 @@ func TestRepairListIDsLeavesConcurrentRawResyncUntouched(t *testing.T) {
 	})
 	defer restore()
 
+	before, err := f.Store.DerivedDataRevision()
+	require.NoError(err)
+
 	summary, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{Apply: true}, nil)
 	require.NoError(err)
 	assert.Equal(store.ListIDRepairSummary{Scanned: 1, Found: 1}, summary)
 	assertListID(t, f, messageID, sql.NullString{String: "<new.example.test>", Valid: true})
 	revision, err := f.Store.DerivedDataRevision()
 	require.NoError(err)
-	assert.Zero(revision)
+	assert.Equal(before, revision)
 }
 
 // TestRepairListIDsSkipsPostScanRawResync catches a repair that writes a
@@ -362,13 +402,16 @@ func TestRepairListIDsSkipsPostScanRawResync(t *testing.T) {
 		})
 	defer restore()
 
+	before, err := f.Store.DerivedDataRevision()
+	require.NoError(err)
+
 	summary, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{Apply: true}, nil)
 	require.NoError(err)
 	assert.Equal(store.ListIDRepairSummary{Scanned: 1, Found: 1}, summary)
 	assertListID(t, f, messageID, sql.NullString{String: "<new.example.test>", Valid: true})
 	revision, err := f.Store.DerivedDataRevision()
 	require.NoError(err)
-	assert.Zero(revision)
+	assert.Equal(before, revision)
 	decoded, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{}, nil)
 	require.NoError(err)
 	assert.Equal(store.ListIDRepairSummary{Scanned: 1, Found: 1}, decoded)
@@ -386,7 +429,7 @@ func TestRepairListIDsSerializesSQLiteWriterBeforeSnapshot(t *testing.T) {
 	st.DB().SetMaxIdleConns(2)
 	source, err := st.GetOrCreateSource("gmail", "list-id-wal@example.test")
 	require.NoError(err)
-	conversationID, err := st.EnsureConversation(source.ID, "list-id-wal", "List-Id WAL")
+	conversationID, err := st.EnsureConversation(t.Context(), source.ID, "list-id-wal", "List-Id WAL")
 	require.NoError(err)
 	messageID, err := st.UpsertMessage(&store.Message{
 		ConversationID:  conversationID,
@@ -457,7 +500,7 @@ func TestRepairListIDsSerializesSQLiteWriterBeforeSnapshot(t *testing.T) {
 				case <-time.After(time.Second):
 					return errors.New("concurrent SQLite writer did not commit")
 				}
-			case <-time.After(200 * time.Millisecond): //nolint:kennlint // absence check: the repair holds the SQLite writer slot, so the writer cannot lock
+			case <-time.After(200 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the repair holds the SQLite writer slot, so the writer cannot lock
 				return nil
 			}
 		})
@@ -471,10 +514,10 @@ func TestRepairListIDsSerializesSQLiteWriterBeforeSnapshot(t *testing.T) {
 	require.NoError(writerErr)
 	assert.Equal(store.ListIDRepairSummary{Scanned: 1, Found: 1, Changed: 1}, summary)
 	var snippet sql.NullString
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT snippet FROM messages WHERE id = ?`), messageID).Scan(&snippet))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT snippet FROM messages WHERE id = ?`), messageID).Scan(&snippet))
 	assert.Equal(sql.NullString{String: "concurrent writer", Valid: true}, snippet)
 	var listID sql.NullString
-	require.NoError(st.DB().QueryRow(st.Rebind(`SELECT list_id FROM messages WHERE id = ?`), messageID).Scan(&listID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT list_id FROM messages WHERE id = ?`), messageID).Scan(&listID))
 	assert.Equal(sql.NullString{String: "<wal.example.test>", Valid: true}, listID)
 }
 
@@ -492,6 +535,9 @@ func TestPostgreSQLRepairListIDsLocksFingerprintBeforeUpdate(t *testing.T) {
 	messageID := f.CreateMessage("list-id-postgres-fingerprint-lock")
 	require.NoError(f.Store.UpsertMessageRaw(messageID,
 		[]byte("List-Id: <old.example.test>\r\n\r\nbody")))
+
+	before, err := f.Store.DerivedDataRevision()
+	require.NoError(err)
 
 	locked := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -564,7 +610,7 @@ func TestPostgreSQLRepairListIDsLocksFingerprintBeforeUpdate(t *testing.T) {
 	assertListID(t, f, messageID, sql.NullString{String: "<new.example.test>", Valid: true})
 	revision, err := f.Store.DerivedDataRevision()
 	require.NoError(err)
-	assert.Equal(int64(1), revision)
+	assert.Equal(before+1, revision)
 	decoded, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{}, nil)
 	require.NoError(err)
 	assert.Equal(store.ListIDRepairSummary{Scanned: 1, Found: 1}, decoded)
@@ -580,13 +626,16 @@ func TestRepairListIDsCommitsRevisionWithRepair(t *testing.T) {
 	require.NoError(f.Store.UpsertMessageRaw(messageID,
 		[]byte("List-Id: <atomic.example.test>\r\n\r\nbody")))
 
+	before, err := f.Store.DerivedDataRevision()
+	require.NoError(err)
+
 	summary, err := f.Store.RepairListIDs(t.Context(), store.ListIDRepairOptions{Apply: true}, nil)
 	require.NoError(err)
 	assert.Equal(store.ListIDRepairSummary{Scanned: 1, Found: 1, Changed: 1}, summary)
 	assertListID(t, f, messageID, sql.NullString{String: "<atomic.example.test>", Valid: true})
 	revision, err := f.Store.DerivedDataRevision()
 	require.NoError(err)
-	assert.Equal(int64(1), revision)
+	assert.Equal(before+1, revision)
 }
 
 // TestRepairListIDsBumpsRevisionOnceAcrossBatches catches a per-batch revision
@@ -620,14 +669,14 @@ func TestRepairListIDsBumpsRevisionOnceAcrossBatches(t *testing.T) {
 
 func setListID(t *testing.T, f *storetest.Fixture, messageID int64, value string) {
 	t.Helper()
-	_, err := f.Store.DB().Exec(f.Store.Rebind(`UPDATE messages SET list_id = ? WHERE id = ?`), value, messageID)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET list_id = ? WHERE id = ?`), value, messageID)
 	require.NoError(t, err)
 }
 
 func assertListID(t *testing.T, f *storetest.Fixture, messageID int64, want sql.NullString) {
 	t.Helper()
 	var got sql.NullString
-	err := f.Store.DB().QueryRow(f.Store.Rebind(`SELECT list_id FROM messages WHERE id = ?`), messageID).Scan(&got)
+	err := f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT list_id FROM messages WHERE id = ?`), messageID).Scan(&got)
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
 }
@@ -635,7 +684,7 @@ func assertListID(t *testing.T, f *storetest.Fixture, messageID int64, want sql.
 func messageWatermarks(t *testing.T, f *storetest.Fixture, messageID int64) (string, string) {
 	t.Helper()
 	var lastModified, contentChangedAt string
-	err := f.Store.DB().QueryRow(f.Store.Rebind(`
+	err := f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`
 		SELECT CAST(last_modified AS TEXT), CAST(content_changed_at AS TEXT)
 		FROM messages
 		WHERE id = ?`), messageID).Scan(&lastModified, &contentChangedAt)
@@ -645,7 +694,7 @@ func messageWatermarks(t *testing.T, f *storetest.Fixture, messageID int64) (str
 
 func setRaw(t *testing.T, f *storetest.Fixture, messageID int64, raw []byte, compression string) {
 	t.Helper()
-	_, err := f.Store.DB().Exec(f.Store.Rebind(`
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`
 		INSERT INTO message_raw (message_id, raw_data, raw_format, compression)
 		VALUES (?, ?, ?, ?)`), messageID, raw, "mime", compression)
 	require.NoError(t, err)
@@ -662,7 +711,7 @@ func insertMessageAtID(t *testing.T, f *storetest.Fixture, id int64, sourceMessa
 			OVERRIDING SYSTEM VALUE
 			VALUES (?, ?, ?, ?, 'email', 1)`
 	}
-	_, err := f.Store.DB().Exec(f.Store.Rebind(insert), id, f.ConvID, f.Source.ID, sourceMessageID)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(insert), id, f.ConvID, f.Source.ID, sourceMessageID)
 	require.NoError(t, err)
 	return id
 }

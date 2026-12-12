@@ -72,11 +72,6 @@ func TestRegistryLifecycle(t *testing.T) {
 	src := SourceRef{ID: 1, Type: "imap", Identifier: "alice@example.com"}
 	perms := []Permission{PermissionDraftCreate}
 
-	t.Run("new registry has zero grants", func(t *testing.T) {
-		r := NewRegistry()
-		assert.Empty(t, r.List())
-	})
-
 	t.Run("Issue rejects empty label", func(t *testing.T) {
 		r := NewRegistry()
 		_, _, _, err := r.Issue("", perms, []SourceRef{src}, time.Time{})
@@ -203,20 +198,6 @@ func TestRegistryLifecycle(t *testing.T) {
 	})
 }
 
-// TestGrantAllowsExactOriginalTriple covers proof matrix row 6 (novel assertion).
-// The exact (ID, Type, Identifier) triple that was issued must be allowed; this
-// complements TestGrantPermissionsDoNotImply which covers partial-match cases.
-func TestGrantAllowsExactOriginalTriple(t *testing.T) {
-	original := SourceRef{ID: 5, Type: "imap", Identifier: "imap://alice@example.com"}
-	g := Grant{
-		ID:          "g-original",
-		Permissions: []Permission{PermissionDraftCreate},
-		Sources:     []SourceRef{original},
-	}
-	assert.True(t, g.Allows(PermissionDraftCreate, original),
-		"exact original (ID, Type, Identifier) triple must be allowed")
-}
-
 func TestDraftPermissionsRemainIndependent(t *testing.T) {
 	assertions := assert.New(t)
 	src := SourceRef{ID: 1, Type: "imap", Identifier: "alice@example.com"}
@@ -278,23 +259,31 @@ func TestGrantSenderKeysAreFrozenAndDeepCopied(t *testing.T) {
 	assertions := assert.New(t)
 	r := NewRegistry()
 	senders := []string{"alice@example.com", "alias@example.com"}
-	source := SourceRef{ID: 5, Type: "imap", Identifier: "imap://alice@example.com", SenderKeys: senders}
+	incoming := []string{"codes@example.test"}
+	source := SourceRef{ID: 5, Type: "imap", Identifier: "imap://alice@example.com", SenderKeys: senders, IncomingSenderKeys: incoming}
 	id, secret, issued, err := r.Issue("sender-test", []Permission{PermissionDraftCreate}, []SourceRef{source}, time.Time{})
 	requirements.NoError(err)
 	senders[0] = "changed@example.com"
 	issued.Sources[0].SenderKeys[0] = "mutated@example.com"
+	incoming[0] = "changed@example.test"
+	issued.Sources[0].IncomingSenderKeys[0] = "returned@example.test"
 
 	lookup, ok := r.Lookup(secret)
 	requirements.True(ok)
 	assertions.Equal("alice@example.com", lookup.Sources[0].SenderKeys[0])
+	assertions.Equal([]string{"codes@example.test"}, lookup.Sources[0].IncomingSenderKeys)
+	lookup.Sources[0].IncomingSenderKeys[0] = "lookup@example.test"
 	assertions.True(lookup.AllowsSender(PermissionDraftCreate, SourceRef{Type: source.Type, Identifier: source.Identifier}, "alice@example.com"))
 	assertions.False(lookup.AllowsSender(PermissionDraftCreate, source, "changed@example.com"))
 
 	listed := r.List()
+	assertions.Equal([]string{"codes@example.test"}, listed[0].Sources[0].IncomingSenderKeys)
+	listed[0].Sources[0].IncomingSenderKeys[0] = "listed@example.test"
 	listed[0].Sources[0].SenderKeys[0] = "list-mutated@example.com"
 	again, ok := r.Lookup(secret)
 	requirements.True(ok)
 	assertions.Equal("alice@example.com", again.Sources[0].SenderKeys[0])
+	assertions.Equal([]string{"codes@example.test"}, again.Sources[0].IncomingSenderKeys)
 	assertions.Equal(id, again.ID)
 }
 

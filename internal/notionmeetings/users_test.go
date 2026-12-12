@@ -50,7 +50,7 @@ func TestImporterOrdinarySyncUpdatesAndPreservesOnlyFailedAttendees(t *testing.T
 	require.NoError(err)
 	assert.Equal(int64(1), second.MeetingsUpdated)
 	var messageID int64
-	require.NoError(st.DB().QueryRow(`SELECT id FROM messages WHERE source_message_id = 'meeting-1'`).Scan(&messageID))
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'meeting-1'`).Scan(&messageID))
 	recipients, err := st.GetMessageRecipientsContext(t.Context(), messageID, "to")
 	require.NoError(err)
 	require.Len(recipients, 2)
@@ -104,12 +104,12 @@ func TestHydratorOptionalLocalBudgetsDoNotPoisonCache(t *testing.T) {
 			meeting.MeetingNotes.CalendarEvent.Attendees = []string{"user-1"}
 			if budget == "requests" {
 				pages := map[string]*BlockPage{}
-				for i := range maxHydrationRequests - 5 {
+				for i := range maxHydrationRequests - 4 {
 					cursor := ""
 					if i > 0 {
 						cursor = strconv.Itoa(i)
 					}
-					pages[cursor] = &BlockPage{HasMore: i < maxHydrationRequests-6, NextCursor: strconv.Itoa(i + 1)}
+					pages[cursor] = &BlockPage{HasMore: i < maxHydrationRequests-5, NextCursor: strconv.Itoa(i + 1)}
 				}
 				source.children["notes-1"] = pages
 			} else {

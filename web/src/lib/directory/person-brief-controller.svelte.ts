@@ -187,6 +187,15 @@ export class PersonBriefController {
     await this.loadEnrollmentAndBrief(personID);
   }
 
+  async refresh(): Promise<void> {
+    const personID = this.personID;
+    if (personID === undefined || this.disposed || this.pending !== null) return;
+    const context = this.contextGeneration;
+    await this.loadEnrollmentAndBrief(personID);
+    if (!this.current(context, personID)) return;
+    await this.refreshVersions(personID);
+  }
+
   async retryBrief(): Promise<void> {
     const personID = this.personID;
     if (personID === undefined || this.disposed || this.briefLoading || this.pending !== null) return;
@@ -310,15 +319,15 @@ export class PersonBriefController {
         return failed;
       }
       if (run.brief_version <= 0) {
-        this.runOutcome = `No new brief version. Reason: ${briefFailureClassLabel(run.brief_failure_class)}.`;
-        this.announcement = this.runOutcome;
-        return confirmed;
+        this.runOutcome = run.brief_failure_class
+          ? `No new brief version. Reason: ${briefFailureClassLabel(run.brief_failure_class)}.`
+          : 'No new brief version.';
+      } else {
+        this.runOutcome = `Brief version ${run.brief_version} generated.`;
       }
-      this.runOutcome = `Brief version ${run.brief_version} generated.`;
       this.announcement = this.runOutcome;
       this.endMutation(context, mutation, personID, abort);
-      await this.loadBrief(personID);
-      await this.refreshVersions(personID);
+      await Promise.all([this.loadBrief(personID), this.refreshVersions(personID)]);
       return confirmed;
     } catch {
       if (!this.currentMutation(context, mutation, personID, abort.signal)) return ignored;
@@ -381,6 +390,15 @@ export class PersonBriefController {
   }
 
   private beginMutation(action: PersonBriefPending): AbortController {
+    // A refresh started before this write must not restore pre-mutation state.
+    this.enrollmentGeneration += 1;
+    this.briefGeneration += 1;
+    this.enrollmentAbort?.abort();
+    this.briefAbort?.abort();
+    this.enrollmentAbort = undefined;
+    this.briefAbort = undefined;
+    this.enrollmentLoading = false;
+    this.briefLoading = false;
     this.mutationAbort?.abort();
     const abort = new AbortController();
     this.mutationAbort = abort;
@@ -401,8 +419,9 @@ export class PersonBriefController {
   }
 
   private async loadEnrollmentAndBrief(personID: number): Promise<void> {
+    const mutation = this.mutationGeneration;
     if (!(await this.loadEnrollment(personID))) return;
-    if (!this.enrollment?.enrolled) return;
+    if (mutation !== this.mutationGeneration || !this.enrollment?.enrolled) return;
     await this.loadBrief(personID);
   }
 
@@ -687,7 +706,7 @@ function safeSentences(
     keys.add(key);
     const cited = safeSentenceEvidence(value.evidence_ordinals, byOrdinal);
     if (!cited) return undefined;
-    const item = structuredItem(structured, value.kind, value.index);
+    const item = structuredItem(structured, value.kind, value.index, value.text);
     sentences.push({
       key,
       kind: value.kind,
@@ -746,6 +765,7 @@ function structuredItem(
   structured: unknown,
   kind: string,
   index: number,
+  sentenceText: string,
 ): { detail: string; meta: string[] } | undefined {
   const document = record(structured);
   if (!document) return undefined;
@@ -756,7 +776,11 @@ function structuredItem(
   }
   if (kind === 'highlight') {
     const item = itemAt(document, 'highlights', index);
-    const detail = text(item?.text);
+    const event = record(item?.life_event);
+    const state = event?.state;
+    const eventState = (state === 'upcoming' || state === 'follow_up' || state === 'resolved') &&
+      text(event?.anchor_id) && text(event?.quote) && text(event?.question);
+    const detail = (eventState && text(sentenceText)) || text(item?.text);
     if (!item || !detail) return undefined;
     const meta: string[] = [];
     const speaker = speakerLabels[String(item.speaker)];

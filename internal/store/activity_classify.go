@@ -13,7 +13,10 @@ type ActivityClassification struct {
 	Direction     ActivityDirection
 	OwnerSourceID *int64
 	OwnerAddress  string
-	Persons       []ActivityEventPerson
+	// Broadcast reports that the people on the message, counting each resolved
+	// person once and leaving out the owner, outnumber the direct limit.
+	Broadcast bool
+	Persons   []ActivityEventPerson
 }
 
 // ClassifyActivityCandidate applies the same pure rules used by the external
@@ -35,30 +38,78 @@ func ClassifyActivityCandidate(
 		result.RefKind = RefKindMeeting
 	}
 
-	owningSenderIndex := -1
-	for index, counterpart := range counterparts {
-		if counterpart.RecipientType == "from" && counterpart.IsOwner {
-			owningSenderIndex = index
-			break
-		}
-	}
-	switch {
-	case candidate.SourceIsFromMe || owningSenderIndex >= 0:
-		result.Direction = DirectionOutbound
-		if owningSenderIndex >= 0 {
-			result.OwnerAddress = counterparts[owningSenderIndex].OwnerAddress
-		}
-	case activityOwnerAmongNonSenders(counterparts):
-		result.Direction = DirectionInbound
-		result.OwnerAddress = firstActivityNonSenderOwnerAddress(counterparts)
-	default:
-		result.Direction = DirectionObserved
-	}
+	result.Direction, result.OwnerAddress = activityDirection(candidate.SourceIsFromMe, counterparts)
 	if result.Direction != DirectionObserved && candidate.SourceID > 0 {
 		sourceID := candidate.SourceID
 		result.OwnerSourceID = &sourceID
 	}
 
+	ownerLinked := activityOwnerLinked(counterparts)
+
+	nonOwnerIDs := make(map[audienceKey]struct{}, len(counterparts))
+	for _, counterpart := range counterparts {
+		if ownerLinked(counterpart) {
+			continue
+		}
+		nonOwnerIDs[activityAudienceKey(counterpart)] = struct{}{}
+	}
+	broadcast := len(nonOwnerIDs) > maxDirectCounterparts
+	result.Broadcast = broadcast
+	for _, counterpart := range counterparts {
+		if ownerLinked(counterpart) || counterpart.PersonID == nil {
+			continue
+		}
+		isSender := counterpart.RecipientType == recipientTypeFrom
+		result.Persons = append(result.Persons, ActivityEventPerson{
+			PersonID: *counterpart.PersonID,
+			Role:     classifiedActivityRole(counterpart.RecipientType, isSender, meeting),
+			Evidence: classifiedActivityEvidence(result.Direction, isSender, broadcast),
+		})
+	}
+	result.Persons = strongestClassifiedActivityLinks(result.Persons)
+	return result
+}
+
+// activityDirection applies owner-relative direction to counterpart evidence.
+func activityDirection(sourceIsFromMe bool, counterparts []ActivityCounterpart) (direction ActivityDirection, ownerAddress string) {
+	owningSenderIndex := -1
+	for index, counterpart := range counterparts {
+		if counterpart.RecipientType == recipientTypeFrom && counterpart.IsOwner {
+			owningSenderIndex = index
+			break
+		}
+	}
+	switch {
+	case sourceIsFromMe || owningSenderIndex >= 0:
+		direction = DirectionOutbound
+		if owningSenderIndex >= 0 {
+			ownerAddress = counterparts[owningSenderIndex].OwnerAddress
+		}
+	case activityOwnerAmongNonSenders(counterparts):
+		direction = DirectionInbound
+		ownerAddress = firstActivityNonSenderOwnerAddress(counterparts)
+	default:
+		direction = DirectionObserved
+	}
+	return direction, ownerAddress
+}
+
+type audienceKey struct {
+	person bool
+	id     int64
+}
+
+func activityAudienceKey(counterpart ActivityCounterpart) audienceKey {
+	if counterpart.PersonID != nil {
+		return audienceKey{person: true, id: *counterpart.PersonID}
+	}
+	return audienceKey{id: counterpart.ParticipantID}
+}
+
+// activityOwnerLinked reports whether a counterpart of the message is the
+// owner, or shares a participant or person with one of its owner
+// counterparts, such as an alias linked to the owner's person.
+func activityOwnerLinked(counterparts []ActivityCounterpart) func(ActivityCounterpart) bool {
 	ownerParticipants := make(map[int64]struct{}, len(counterparts))
 	ownerPersons := make(map[int64]struct{}, len(counterparts))
 	for _, counterpart := range counterparts {
@@ -70,7 +121,7 @@ func ClassifyActivityCandidate(
 			ownerPersons[*counterpart.PersonID] = struct{}{}
 		}
 	}
-	ownerLinked := func(counterpart ActivityCounterpart) bool {
+	return func(counterpart ActivityCounterpart) bool {
 		if counterpart.IsOwner {
 			return true
 		}
@@ -83,36 +134,6 @@ func ClassifyActivityCandidate(
 		_, owned := ownerPersons[*counterpart.PersonID]
 		return owned
 	}
-
-	type audienceKey struct {
-		person bool
-		id     int64
-	}
-	nonOwnerIDs := make(map[audienceKey]struct{}, len(counterparts))
-	for _, counterpart := range counterparts {
-		if ownerLinked(counterpart) {
-			continue
-		}
-		key := audienceKey{id: counterpart.ParticipantID}
-		if counterpart.PersonID != nil {
-			key = audienceKey{person: true, id: *counterpart.PersonID}
-		}
-		nonOwnerIDs[key] = struct{}{}
-	}
-	broadcast := len(nonOwnerIDs) > maxDirectCounterparts
-	for _, counterpart := range counterparts {
-		if ownerLinked(counterpart) || counterpart.PersonID == nil {
-			continue
-		}
-		isSender := counterpart.RecipientType == "from"
-		result.Persons = append(result.Persons, ActivityEventPerson{
-			PersonID: *counterpart.PersonID,
-			Role:     classifiedActivityRole(counterpart.RecipientType, isSender, meeting),
-			Evidence: classifiedActivityEvidence(result.Direction, isSender, broadcast),
-		})
-	}
-	result.Persons = strongestClassifiedActivityLinks(result.Persons)
-	return result
 }
 
 func collapseActivityCounterparts(counterparts []ActivityCounterpart) []ActivityCounterpart {
@@ -165,7 +186,7 @@ func activityChannelFor(conversationType string, meeting bool) ActivityChannel {
 
 func activityOwnerAmongNonSenders(counterparts []ActivityCounterpart) bool {
 	for _, counterpart := range counterparts {
-		if counterpart.RecipientType != "from" && counterpart.IsOwner {
+		if counterpart.RecipientType != recipientTypeFrom && counterpart.IsOwner {
 			return true
 		}
 	}
@@ -174,7 +195,7 @@ func activityOwnerAmongNonSenders(counterparts []ActivityCounterpart) bool {
 
 func firstActivityNonSenderOwnerAddress(counterparts []ActivityCounterpart) string {
 	for _, counterpart := range counterparts {
-		if counterpart.RecipientType != "from" && counterpart.IsOwner {
+		if counterpart.RecipientType != recipientTypeFrom && counterpart.IsOwner {
 			return counterpart.OwnerAddress
 		}
 	}

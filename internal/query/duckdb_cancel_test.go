@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -19,15 +20,15 @@ func TestQuerySQLHonorsContextCancellation(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 
-	engine, err := NewDuckDBEngine("", "", nil)
+	engine, err := NewDuckDBEngine(t.Context(), "", "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { _ = engine.Close() })
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	// Cancel shortly after the query starts. Uncancelled, the cross join
 	// below (1e6 x 1e6 rows) would run for many minutes.
 	go func() {
-		time.Sleep(100 * time.Millisecond) //nolint:kennlint // lets DuckDB start the query in cgo
+		time.Sleep(100 * time.Millisecond) //nolint:kennlint // sleeptest: lets DuckDB start the query in cgo
 		cancel()
 	}()
 
@@ -36,14 +37,10 @@ func TestQuerySQLHonorsContextCancellation(t *testing.T) {
 		FROM range(1000000) a, range(1000000) b
 		WHERE (a.range * b.range) % 7 = 0`
 
-	start := time.Now()
 	_, err = engine.QuerySQL(ctx, slowSQL)
-	elapsed := time.Since(start)
 
 	require.Error(err, "cancelled slow query must return an error")
-	assert.Less(elapsed, 30*time.Second,
-		"cancelled query should abort promptly, not run to completion")
-	assert.Error(ctx.Err(), "context should be cancelled")
+	assert.ErrorIs(err, context.Canceled, "the query must stop because of the cancellation")
 }
 
 // TestDuckDBQueryConcurrencyCap verifies the engine admits at most
@@ -52,31 +49,33 @@ func TestQuerySQLHonorsContextCancellation(t *testing.T) {
 // context error, then succeeds once the slot is released.
 func TestDuckDBQueryConcurrencyCap(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	require.Equal(1, duckDBQueryConcurrency, "test assumes a cap of 1")
+	require.Equal(t, 1, duckDBQueryConcurrency, "test assumes a cap of 1")
 
-	engine, err := NewDuckDBEngine("", "", nil)
-	require.NoError(err)
+	engine, err := NewDuckDBEngine(t.Context(), "", "", nil)
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = engine.Close() })
 
-	release1, err := engine.acquireQuerySlot(context.Background())
-	require.NoError(err)
+	synctest.Test(t, func(t *testing.T) {
+		req := require.New(t)
+		check := assert.New(t)
 
-	// The slot is held: a second acquirer must wait, and its context deadline
-	// must free it rather than block forever.
-	waitCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond) //nolint:kennlint // the deadline is the expected result; the held query slot keeps the second acquirer waiting
-	defer cancel()
-	start := time.Now()
-	_, err = engine.acquireQuerySlot(waitCtx)
-	elapsed := time.Since(start)
-	require.ErrorIs(err, context.DeadlineExceeded,
-		"second acquire must fail with the waiter's context deadline")
-	assert.Less(elapsed, 2*time.Second, "waiter should return near its deadline")
+		release1, err := engine.acquireQuerySlot(t.Context())
+		req.NoError(err)
 
-	// Freeing a slot lets a new acquirer through.
-	release1()
-	release2, err := engine.acquireQuerySlot(context.Background())
-	require.NoError(err, "acquire must succeed after a slot is released")
-	release2()
+		// The slot is held: a second acquirer must wait, and its context deadline
+		// must free it rather than block forever.
+		waitCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		start := time.Now()
+		_, err = engine.acquireQuerySlot(waitCtx)
+		req.ErrorIs(err, context.DeadlineExceeded,
+			"second acquire must fail with the waiter's context deadline")
+		check.Equal(100*time.Millisecond, time.Since(start), "waiter should block until its deadline")
+
+		// Freeing a slot lets a new acquirer through.
+		release1()
+		release2, err := engine.acquireQuerySlot(t.Context())
+		req.NoError(err, "acquire must succeed after a slot is released")
+		release2()
+	})
 }

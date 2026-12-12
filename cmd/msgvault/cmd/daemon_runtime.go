@@ -4,15 +4,23 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/shirou/gopsutil/v4/process"
+	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -21,6 +29,7 @@ import (
 	"go.kenn.io/msgvault/internal/update"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/mod/semver"
 )
 
 const (
@@ -35,7 +44,10 @@ const (
 	runtimeCreateTime               = "create_time"
 	runtimeShutdownToken            = "shutdown_token"
 	runtimeStartupPhase             = "startup_phase"
-	minimumDaemonAPISchemaVersion   = "3.0.0"
+	runtimeBackground               = "background"
+	runtimePersistent               = "persistent"
+	runtimeIdleTimeout              = "idle_timeout"
+	runtimeBackgroundValue          = "true"
 	runtimeStartupCacheBuildOutcome = "startup_cache_build_outcome"
 	daemonProbeTick                 = 250 * time.Millisecond
 )
@@ -74,7 +86,7 @@ func daemonRuntimeStore(dataDir string) daemon.RuntimeStore {
 	return daemon.RuntimeStore{Dir: dataDir}
 }
 
-func writeDaemonRuntime(dataDir string, host string, port int, version string, apiKey string) (daemon.RuntimeRecord, string, error) {
+func writeDaemonRuntime(dataDir string, host string, port int, version string, apiKey string, idleTimeout time.Duration) (daemon.RuntimeRecord, string, error) {
 	shutdownToken, err := newDaemonShutdownToken()
 	if err != nil {
 		return daemon.RuntimeRecord{}, "", fmt.Errorf("create shutdown token: %w", err)
@@ -85,6 +97,7 @@ func writeDaemonRuntime(dataDir string, host string, port int, version string, a
 	}
 	rec := daemon.NewRuntimeRecord(daemonService, version, ep)
 	rec.Metadata = map[string]string{
+		runtimeIdleTimeout:      idleTimeout.String(),
 		runtimeHost:             host,
 		runtimePort:             strconv.Itoa(port),
 		runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
@@ -95,6 +108,10 @@ func writeDaemonRuntime(dataDir string, host string, port int, version string, a
 	}
 	if createTime, ok := processCreateTimeMillisForRun(os.Getpid()); ok {
 		rec.Metadata[runtimeCreateTime] = strconv.FormatInt(createTime, 10)
+	}
+	if os.Getenv(serveBackgroundChildEnv) == "1" {
+		rec.Metadata[runtimeBackground] = runtimeBackgroundValue
+		rec.Metadata[runtimePersistent] = strconv.FormatBool(os.Getenv(servePersistentChildEnv) == runtimeBackgroundValue)
 	}
 	if _, err := daemonRuntimeStore(dataDir).Write(rec); err != nil {
 		return daemon.RuntimeRecord{}, "", fmt.Errorf("write daemon runtime record: %w", err)
@@ -125,16 +142,12 @@ func removeDaemonRuntime(dataDir string) {
 	}
 }
 
-func findDaemonRuntime(dataDir string) *DaemonRuntime {
-	rt, err := findCompatibleDaemonRuntime(dataDir)
+func findDaemonRuntime(ctx context.Context, dataDir string) *DaemonRuntime {
+	rt, err := findCompatibleDaemonRuntimeContext(ctx, dataDir)
 	if err != nil {
 		return nil
 	}
 	return rt
-}
-
-func findCompatibleDaemonRuntime(dataDir string) (*DaemonRuntime, error) {
-	return findCompatibleDaemonRuntimeContext(context.Background(), dataDir)
 }
 
 func findCompatibleDaemonRuntimeContext(ctx context.Context, dataDir string) (*DaemonRuntime, error) {
@@ -172,8 +185,8 @@ func findAnyDaemonRuntimeContext(ctx context.Context, dataDir string) *DaemonRun
 	return rt
 }
 
-func findIncompatibleDaemonRuntime(dataDir string) (*DaemonRuntime, bool, error) {
-	rt, found, err := findRespondingDaemonRuntime(context.Background(), dataDir, func(_ *DaemonRuntime, compatErr error) bool {
+func findIncompatibleDaemonRuntime(ctx context.Context, dataDir string) (*DaemonRuntime, bool, error) {
+	rt, found, err := findRespondingDaemonRuntime(ctx, dataDir, func(_ *DaemonRuntime, compatErr error) bool {
 		return compatErr != nil
 	})
 	if err != nil {
@@ -187,7 +200,7 @@ func findIncompatibleDaemonRuntime(dataDir string) (*DaemonRuntime, bool, error)
 // to lifecycle decisions: the ownership lock and a matching public ping show
 // that a daemon still owns the data directory, but do not authorize sending an
 // API key or signaling its PID.
-func findLegacyDaemonRuntimeForLifecycle(dataDir string) (*DaemonRuntime, bool, error) {
+func findLegacyDaemonRuntimeForLifecycle(ctx context.Context, dataDir string) (*DaemonRuntime, bool, error) {
 	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
 	if err != nil {
 		return nil, false, fmt.Errorf("inspect daemon ownership: %w", err)
@@ -195,11 +208,10 @@ func findLegacyDaemonRuntimeForLifecycle(dataDir string) (*DaemonRuntime, bool, 
 	if !ownershipHeld {
 		return nil, false, nil
 	}
-	records, err := listLiveDaemonRuntimeRecords(dataDir)
+	records, err := listLiveDaemonRuntimeRecordsContext(ctx, dataDir)
 	if err != nil {
 		return nil, false, err
 	}
-	ctx := context.Background()
 	for _, rec := range records {
 		identity := runtimeRecordIdentity(rec)
 		if identity != createTimeSkew && identity != createTimeUnknown {
@@ -292,6 +304,11 @@ func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([
 	if err != nil {
 		return nil, fmt.Errorf("list daemon runtimes: %w", err)
 	}
+	if len(records) == 0 {
+		// Probing takes the ownership lock briefly. Leave startup free to claim
+		// it while there are no runtime records to validate.
+		return records, nil
+	}
 	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
 	if err != nil {
 		return nil, fmt.Errorf("inspect daemon ownership: %w", err)
@@ -299,6 +316,9 @@ func listLiveDaemonRuntimeRecordsContext(ctx context.Context, dataDir string) ([
 	alive := make([]daemon.RuntimeRecord, 0, len(records))
 	for _, rec := range records {
 		if rec.Service != "" && rec.Service != daemonService {
+			continue
+		}
+		if daemon.RuntimeProcessScope(rec) != daemon.ProcessScopeLocal {
 			continue
 		}
 		if !daemon.ProcessAlive(rec.PID) {
@@ -393,10 +413,13 @@ func apiSchemaCompatibilityError(peerVersion string) error {
 			peerVersion, api.APISchemaVersion,
 		)
 	}
-	if !daemonclient.APISchemaVersionAtLeast(peerVersion, minimumDaemonAPISchemaVersion) {
+	// The CLI and its daemon run the same release. A newer daemon of the
+	// same major version only adds to the contract, but an older one may lack
+	// routes and fields this CLI relies on without checking for them.
+	if !daemonclient.APISchemaVersionAtLeast(peerVersion, api.APISchemaVersion) {
 		return fmt.Errorf(
-			"daemon API schema version %q is incompatible: this CLI requires API schema %s or newer",
-			peerVersion, minimumDaemonAPISchemaVersion,
+			"daemon API schema version %q is older than this CLI's API schema %s; upgrade the daemon",
+			peerVersion, api.APISchemaVersion,
 		)
 	}
 	return nil
@@ -425,10 +448,12 @@ func probeRuntime(
 	return info, nil
 }
 
+var daemonProbeTimeout = 500 * time.Millisecond
+
 func probeDaemonRuntimeRecord(ctx context.Context, rec daemon.RuntimeRecord) (daemon.PingInfo, error) {
 	return probeRuntime(ctx, rec, daemon.ProbeOptions{
 		ExpectedService: daemonService,
-		Timeout:         500 * time.Millisecond,
+		Timeout:         daemonProbeTimeout,
 	})
 }
 
@@ -502,7 +527,7 @@ func proveDaemonRuntimeIdentity(ctx context.Context, rec daemon.RuntimeRecord) (
 // (PID reuse). An indeterminate or tolerance-skewed comparison keeps the
 // record, but an affirmative mismatch is never overridden by the
 // unauthenticated HTTP ping at the recorded address. This function never
-// deletes the record file: genuinely dead PIDs are reaped by CleanupDead,
+// deletes the record file: processes proven gone are reaped by CleanupDead,
 // and anything else is left in place for inspection.
 func runtimeRecordIdentityMismatched(rec daemon.RuntimeRecord) bool {
 	return runtimeRecordIdentity(rec) == createTimeMismatch
@@ -627,11 +652,119 @@ func shouldUpgradeDaemonRuntimeToNewer(rt *DaemonRuntime, currentVersion string)
 	if rt.Record.Version == "" {
 		return !update.IsDevBuildVersion(currentVersion)
 	}
+	if cli, daemon, source := sourceBuildVersions(rt, currentVersion); source {
+		release := !update.IsDevBuildVersion(rt.Record.Version) && !strings.HasSuffix(rt.Record.Version, "-dirty")
+		return semver.IsValid(cli) && semver.IsValid(daemon) && (update.IsNewer(cli, daemon) || release && !update.IsNewer(daemon, cli))
+	}
 	return update.IsNewer(currentVersion, rt.Record.Version)
 }
 
+// sourceBuildVersions reports whether currentVersion is a source build, a dirty
+// build of a tag included, and returns both versions in semver form without
+// their dirty suffixes.
+func sourceBuildVersions(rt *DaemonRuntime, currentVersion string) (cli, daemon string, source bool) {
+	if rt == nil || !update.IsDevBuildVersion(currentVersion) && !strings.HasSuffix(currentVersion, "-dirty") {
+		return "", "", false
+	}
+	cli = "v" + strings.TrimPrefix(strings.TrimSuffix(currentVersion, "-dirty"), "v")
+	daemon = "v" + strings.TrimPrefix(strings.TrimSuffix(rt.Record.Version, "-dirty"), "v")
+	return cli, daemon, true
+}
+
+// shouldReportRetainedDaemonVersion covers a kept daemon the default policy
+// would replace, and another source build of this CLI's release, which is kept
+// because version strings can't tell which of two source builds is newer.
+func shouldReportRetainedDaemonVersion(rt *DaemonRuntime, currentVersion string) bool {
+	if shouldUpgradeDaemonRuntimeWithPolicy(rt, currentVersion, config.DaemonAutoRestartNewer) {
+		return true
+	}
+	cli, daemon, source := sourceBuildVersions(rt, currentVersion)
+	return source && semver.IsValid(cli) && semver.IsValid(daemon) && rt.Record.Version != currentVersion &&
+		!update.IsNewer(cli, daemon) && !update.IsNewer(daemon, cli)
+}
+
+func reportRetainedDaemonVersion(ctx context.Context, w io.Writer, rt *DaemonRuntime) bool {
+	if shouldReportRetainedDaemonVersion(rt, Version) {
+		consequence := "use this version"
+		if rt.Record.Metadata[runtimePersistent] != runtimeBackgroundValue && rt.Record.Metadata[runtimeBackground] == runtimeBackgroundValue {
+			consequence += " and keep it running until stopped"
+		}
+		_, _ = fmt.Fprintf(w, "msgvault: daemon %s is running; this CLI is %s. Run %s to %s.\n", rt.Record.Version, Version, daemonRestartCommand(ctx), consequence)
+		return true
+	}
+	return false
+}
+
+func daemonRestartCommand(ctx context.Context) string {
+	options := optionsFromContext(ctx)
+	args := invocationGlobalArgs(invocationOptions{cfgFile: options.cfgFile, homeDir: options.homeDir})
+	restart, _ := formatNativeCommand(append(args, "daemon", "restart"))
+	return restart
+}
+
+func formatNativeCommand(args []string) (string, error) {
+	return formatCommand(nativeCommandExecutable(), args, runtime.GOOS)
+}
+
+func formatCommand(executable string, args []string, goos string) (string, error) {
+	if executable == "" {
+		return "", errors.New("executable is empty")
+	}
+	values := append([]string{executable}, args...)
+
+	var parts, assignments []string
+	for i, value := range values {
+		if !utf8.ValidString(value) || strings.IndexFunc(value, unicode.IsControl) >= 0 || (goos == "windows" && strings.ContainsAny(value, "\u2018\u2019\u201c\u201d")) {
+			if goos == "windows" {
+				var chars []string
+				for _, char := range utf16.Encode([]rune(value)) {
+					chars = append(chars, fmt.Sprintf("0x%04x", char))
+				}
+				parts = append(parts, "([string]::new([char[]]@("+strings.Join(chars, ",")+")))")
+			} else {
+				var encoded strings.Builder
+				for _, b := range []byte(value) {
+					fmt.Fprintf(&encoded, "\\0%03o", b)
+				}
+				name := fmt.Sprintf("_msgvault_arg_%d", i)
+				// The suffix keeps command substitution from dropping trailing newlines.
+				assignments = append(assignments, fmt.Sprintf("%s=$(printf '%%b_' '%s')", name, encoded.String()))
+				parts = append(parts, "\"${"+name+"%_}\"")
+			}
+			continue
+		}
+		quoted, _ := agenthook.BuildCommand("x", value)
+		if goos == "windows" {
+			parts = append(parts, strings.TrimPrefix(quoted.PowerShell, "& 'x' "))
+		} else {
+			parts = append(parts, strings.TrimPrefix(quoted.POSIX, "x "))
+		}
+	}
+	line := strings.Join(parts, " ")
+	if goos == "windows" {
+		return "& " + line, nil
+	}
+	if len(assignments) != 0 {
+		return "( " + strings.Join(assignments, "; ") + "; " + line + " )", nil
+	}
+	return line, nil
+}
+
+func nativeCommandExecutable() string {
+	executable, err := daemonCLIExecutableResolver()
+	if err != nil {
+		executable = os.Args[0]
+	}
+	return executable
+}
+
+// shouldUpgradeIncompatibleDaemonRuntimeWithPolicy reports whether to replace
+// a local daemon this CLI cannot use. Unless restarts are turned off, a daemon
+// with an older API schema is always replaced, even when binary versions
+// cannot be ordered (two source builds of one release), so a CLI in the
+// default mode never stops on a daemon it could restart.
 func shouldUpgradeIncompatibleDaemonRuntimeWithPolicy(rt *DaemonRuntime, currentVersion string, policy string) bool {
-	if !shouldUpgradeDaemonRuntimeWithPolicy(rt, currentVersion, policy) {
+	if rt == nil || rt.API > daemonAPIVersion {
 		return false
 	}
 	if rt.APISchemaVersion != "" {
@@ -641,7 +774,11 @@ func shouldUpgradeIncompatibleDaemonRuntimeWithPolicy(rt *DaemonRuntime, current
 			return false
 		}
 	}
-	return rt.API <= daemonAPIVersion
+	if policy != config.DaemonAutoRestartNever &&
+		!daemonclient.APISchemaVersionAtLeast(rt.APISchemaVersion, api.APISchemaVersion) {
+		return true
+	}
+	return shouldUpgradeDaemonRuntimeWithPolicy(rt, currentVersion, policy)
 }
 
 func localDaemonAPIClient(baseURL, apiKey string) (*apiclient.Client, error) {

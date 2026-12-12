@@ -74,6 +74,11 @@ func (s *Store) GetMeetingContextContext(
 	if scope.MessageIDs != nil {
 		ids = normalizedSignedIDs(*scope.MessageIDs)
 	}
+	subtitles := options.Format == meetingcontent.FormatSRT || options.Format == meetingcontent.FormatVTT
+	if subtitles && len(ids) != 1 {
+		return nil, fmt.Errorf("%w: exactly one distinct meeting ID is required", meetingcontent.ErrInvalidSubtitles)
+	}
+	var result *meetingcontent.PacketResult
 	var archiveUID string
 	entries := make([]meetingcontent.Entry, 0, len(ids))
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
@@ -84,6 +89,17 @@ func (s *Store) GetMeetingContextContext(
 		}
 		if err := s.validateMeetingContextIDs(ctx, tx, ids, scope.Deletion); err != nil {
 			return err
+		}
+		if subtitles {
+			format, raw, rawErr := s.loadMeetingRaw(ctx, tx, ids[0])
+			if errors.Is(rawErr, errMeetingRawTooLarge) || errors.Is(rawErr, errInvalidMeetingRaw) {
+				return fmt.Errorf("%w: transcript timing unavailable", meetingcontent.ErrInvalidSubtitles)
+			}
+			if rawErr != nil {
+				return rawErr
+			}
+			result, rawErr = meetingcontent.RenderSubtitles(format, raw, options)
+			return rawErr
 		}
 		for _, id := range ids {
 			row, loadErr := s.loadMeetingContextRow(ctx, tx, id, options.IncludeTranscript)
@@ -101,7 +117,13 @@ func (s *Store) GetMeetingContextContext(
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, meetingcontent.ErrInvalidSubtitles) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("get meeting context: %w", err)
+	}
+	if subtitles {
+		return result, nil
 	}
 	return meetingcontent.Render(archiveUID, entries, options)
 }
@@ -284,6 +306,22 @@ func (s *Store) loadMeetingContextRow(
 func (s *Store) loadMeetingTranscript(
 	ctx context.Context, tx *loggedTx, id int64, metadata sql.NullString,
 ) (meetingcontent.Transcript, error) {
+	format, raw, err := s.loadMeetingRaw(ctx, tx, id)
+	if errors.Is(err, errMeetingRawTooLarge) {
+		return meetingcontent.Transcript{State: meetingcontent.StateUnavailable, Reason: "raw_too_large"}, nil
+	}
+	if errors.Is(err, errInvalidMeetingRaw) {
+		return meetingcontent.Transcript{State: meetingcontent.StateUnavailable, Reason: "invalid_raw"}, nil
+	}
+	if err != nil {
+		return meetingcontent.Transcript{}, err
+	}
+	return meetingcontent.Decode(format, raw, []byte(metadata.String)).Transcript, nil
+}
+
+var errInvalidMeetingRaw = errors.New("invalid meeting raw")
+
+func (s *Store) loadMeetingRaw(ctx context.Context, tx *loggedTx, id int64) (string, []byte, error) {
 	var compressed []byte
 	var format string
 	var compression sql.NullString
@@ -291,86 +329,30 @@ func (s *Store) loadMeetingTranscript(
 		SELECT raw_data, raw_format, compression
 		FROM message_raw WHERE message_id = ?`, id).Scan(&compressed, &format, &compression)
 	if errors.Is(err, sql.ErrNoRows) {
-		return meetingcontent.Decode("", nil, []byte(metadata.String)).Transcript, nil
+		return "", nil, nil
 	}
 	if err != nil {
-		return meetingcontent.Transcript{}, fmt.Errorf("load meeting transcript %d: %w", id, err)
+		return "", nil, fmt.Errorf("load meeting transcript %d: %w", id, err)
 	}
 	raw, _, err := decodeMessageRawBounded(compressed, compression, maxMeetingRawBytes, errMeetingRawTooLarge)
-	if err != nil {
-		reason := "invalid_raw"
-		if errors.Is(err, errMeetingRawTooLarge) {
-			reason = "raw_too_large"
-		}
-		return meetingcontent.Transcript{State: meetingcontent.StateUnavailable, Reason: reason}, nil
+	if errors.Is(err, errMeetingRawTooLarge) {
+		return "", nil, err
 	}
-	return meetingcontent.Decode(format, raw, []byte(metadata.String)).Transcript, nil
+	if err != nil {
+		return "", nil, errInvalidMeetingRaw
+	}
+	return format, raw, nil
 }
 
-func loadMeetingContextParticipants(
-	ctx context.Context, tx *loggedTx, id int64,
-) ([]meetingcontent.Participant, error) {
-	participants := make([]meetingcontent.Participant, 0)
-	seen := make(map[string]struct{})
-	seenRoleID := make(map[string]struct{})
-	rows, err := tx.QueryContext(ctx, `
-		SELECT mr.participant_id,
-			COALESCE(NULLIF(mr.display_name, ''), NULLIF(p.display_name, ''), ''),
-			COALESCE(NULLIF(mr.email_address, ''), NULLIF(p.email_address, ''), ''),
-			COALESCE(p.phone_number, ''),
-			LOWER(mr.recipient_type)
-		FROM message_recipients mr
-		JOIN participants p ON p.id = mr.participant_id
-		WHERE mr.message_id = ?
-		ORDER BY mr.id`, id)
+func loadMeetingContextParticipants(ctx context.Context, tx *loggedTx, id int64) ([]meetingcontent.Participant, error) {
+	participants, err := loadMeetingContextParticipantsPage(ctx, tx, []int64{id})
 	if err != nil {
-		return nil, fmt.Errorf("load meeting recipients %d: %w", id, err)
+		return nil, err
 	}
-	for rows.Next() {
-		var participant meetingcontent.Participant
-		var participantID int64
-		if scanErr := rows.Scan(&participantID, &participant.Name, &participant.Email, &participant.Phone, &participant.Role); scanErr != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("scan meeting recipient %d: %w", id, scanErr)
-		}
-		participant.ParticipantID = new(participantID)
-		seenRoleID[meetingParticipantRoleIDKey(participant.Role, participantID)] = struct{}{}
-		key := meetingParticipantKey(participant)
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		participants = append(participants, participant)
+	if participants[id] == nil {
+		return []meetingcontent.Participant{}, nil
 	}
-	if iterationErr := rows.Err(); iterationErr != nil {
-		_ = rows.Close()
-		return nil, fmt.Errorf("iterate meeting recipients %d: %w", id, iterationErr)
-	}
-	if closeErr := rows.Close(); closeErr != nil {
-		return nil, fmt.Errorf("close meeting recipients %d: %w", id, closeErr)
-	}
-
-	var sender meetingcontent.Participant
-	var senderID int64
-	err = tx.QueryRowContext(ctx, `
-		SELECT p.id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''),
-			COALESCE(p.phone_number, '')
-		FROM messages m
-		JOIN participants p ON p.id = m.sender_id
-		WHERE m.id = ?`, id).Scan(&senderID, &sender.Name, &sender.Email, &sender.Phone)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("load meeting sender %d: %w", id, err)
-	}
-	if err == nil {
-		sender.ParticipantID = new(senderID)
-		sender.Role = meetingSenderRole
-		key := meetingParticipantKey(sender)
-		_, archived := seenRoleID[meetingParticipantRoleIDKey(sender.Role, senderID)]
-		if _, exists := seen[key]; !exists && !archived {
-			participants = append(participants, sender)
-		}
-	}
-	return participants, nil
+	return participants[id], nil
 }
 
 func meetingParticipantRoleIDKey(role string, participantID int64) string {
@@ -593,4 +575,61 @@ func nullableFloatPointer(value sql.NullFloat64) *float64 {
 	}
 	result := value.Float64
 	return &result
+}
+func loadMeetingContextParticipantsPage(ctx context.Context, r interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*loggedRows, error)
+}, ids []int64) (map[int64][]meetingcontent.Participant, error) {
+	out := make(map[int64][]meetingcontent.Participant, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, 2*len(ids)+1)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	args = append(args, meetingSenderRole)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	marks := placeholders(len(ids))
+	rows, err := r.QueryContext(ctx, `SELECT mr.message_id, p.id,
+ COALESCE(NULLIF(mr.display_name, ''), NULLIF(p.display_name, ''), ''),
+ COALESCE(NULLIF(mr.email_address, ''), NULLIF(p.email_address, ''), ''),
+ COALESCE(p.phone_number, ''), LOWER(mr.recipient_type), 0 AS position, mr.id AS ordinal
+ FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id IN (`+marks+`)
+ UNION ALL
+ SELECT m.id, p.id, COALESCE(p.display_name, ''), COALESCE(p.email_address, ''), COALESCE(p.phone_number, ''), ?, 1, 0
+ FROM messages m JOIN participants p ON p.id = m.sender_id WHERE m.id IN (`+marks+`)
+ ORDER BY 1, 7, 8`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("load meeting participants: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	seen := map[int64]map[string]bool{}
+	seenRoleID := map[int64]map[string]bool{}
+	for rows.Next() {
+		var id, participantID, ordinal int64
+		var position int
+		var participant meetingcontent.Participant
+		if err := rows.Scan(&id, &participantID, &participant.Name, &participant.Email, &participant.Phone, &participant.Role, &position, &ordinal); err != nil {
+			return nil, err
+		}
+		participant.ParticipantID = new(participantID)
+		if seen[id] == nil {
+			seen[id], seenRoleID[id] = map[string]bool{}, map[string]bool{}
+		}
+		key := meetingParticipantKey(participant)
+		roleID := meetingParticipantRoleIDKey(participant.Role, participantID)
+		archived := seenRoleID[id][roleID]
+		seenRoleID[id][roleID] = true
+		if seen[id][key] || position == 1 && archived {
+			continue
+		}
+		seen[id][key] = true
+		out[id] = append(out[id], participant)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

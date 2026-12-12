@@ -1,8 +1,8 @@
 package store_test
 
 import (
-	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"math"
 	"os"
@@ -15,19 +15,237 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+func TestInitSchemaUnlessCurrentPostgreSQLRepairs(t *testing.T) {
+	for _, repair := range []string{"default collection", "account identity keys", "system seeds"} {
+		t.Run(repair, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			f := storetest.New(t)
+			if !f.Store.IsPostgreSQL() {
+				t.Skip("requires PostgreSQL")
+			}
+			ctx := t.Context()
+			switch repair {
+			case "default collection":
+				_, err := f.Store.DB().ExecContext(ctx, `DELETE FROM collection_sources WHERE source_id = $1`, f.Source.ID)
+				require.NoError(err)
+
+				require.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
+				collection, err := f.Store.GetCollectionByNameContext(ctx, store.DefaultCollectionName)
+				require.NoError(err)
+				assert.Equal([]int64{f.Source.ID}, collection.SourceIDs)
+			case "account identity keys":
+				require.NoError(f.Store.AddAccountIdentityContext(ctx, f.Source.ID, "Alice@Example.com", "manual"))
+				// A previous-release writer omits address_key, leaving its default ''.
+				_, err := f.Store.DB().ExecContext(ctx,
+					`INSERT INTO account_identities (source_id, address, source_signal) VALUES ($1, 'alice@example.com', 'header')`, f.Source.ID)
+				require.NoError(err)
+
+				require.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
+				identities, err := f.Store.ListAccountIdentitiesContext(ctx, f.Source.ID)
+				require.NoError(err)
+				assert.Len(identities, 1, "current archives repair case variants left by previous-release writers")
+			case "system seeds":
+				definition, err := f.Store.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
+				require.NoError(err)
+				_, err = f.Store.DB().ExecContext(ctx,
+					`UPDATE attribute_definitions SET options = '{"max_length":120}' WHERE universal_id = $1`, definition.UniversalID)
+				require.NoError(err)
+				_, err = f.Store.DB().ExecContext(ctx, `UPDATE relationship_types SET is_symmetric = FALSE WHERE slug = 'neighbor'`)
+				require.NoError(err)
+
+				require.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
+				definition, err = f.Store.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
+				require.NoError(err)
+				require.NotNil(definition.Options)
+				assert.Equal(280, definition.Options.MaxLength)
+				repaired, err := f.Store.GetRelationshipTypeBySlugContext(ctx, "neighbor")
+				require.NoError(err)
+				assert.True(repaired.IsSymmetric)
+			}
+		})
+	}
+}
+
+func TestInitSchemaUnlessCurrentPostgreSQLFallsThroughToFullInitializer(t *testing.T) {
+	for _, version := range []int{store.SchemaVersion - 1, store.SchemaVersion + 1} {
+		t.Run(strconv.Itoa(version), func(t *testing.T) {
+			require := require.New(t)
+			f := storetest.New(t)
+			if !f.Store.IsPostgreSQL() {
+				t.Skip("requires PostgreSQL")
+			}
+			ctx := t.Context()
+			if version < store.SchemaVersion {
+				_, err := f.Store.DB().ExecContext(ctx, `DROP INDEX idx_identity_match_candidates_right`)
+				require.NoError(err)
+			}
+			_, err := f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = $1 WHERE key = 'schema_version'`, strconv.Itoa(version))
+			require.NoError(err)
+
+			err = f.Store.InitSchemaUnlessCurrentContext(ctx)
+			if version > store.SchemaVersion {
+				require.ErrorContains(err, "newer")
+				got, err := f.Store.SchemaVersionContext(ctx)
+				require.NoError(err)
+				assert.Equal(t, version, got)
+				return
+			}
+			require.NoError(err)
+			got, err := f.Store.SchemaVersionContext(ctx)
+			require.NoError(err)
+			assert.Equal(t, store.SchemaVersion, got)
+			var indexes int
+			require.NoError(f.Store.DB().QueryRowContext(ctx,
+				`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_identity_match_candidates_right'`).Scan(&indexes))
+			assert.Equal(t, 1, indexes, "upgrading an archive recreates missing schema objects")
+		})
+	}
+}
+
+func TestSchemaVersionIndexUpgrade(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	index := "idx_calendar_events_series_id"
+	query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_calendar_events_series_id'`
+	if f.Store.IsPostgreSQL() {
+		index = "idx_identity_match_candidates_right"
+		query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_identity_match_candidates_right'`
+	}
+	_, err := f.Store.DB().ExecContext(t.Context(), "DROP INDEX "+index)
+	require.NoError(err)
+	require.NoError(f.Store.InitSchemaContext(t.Context()))
+	require.NoError(f.Store.ValidateSchemaContext(t.Context()))
+	var count int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), query).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
+func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	_, err := f.Store.DB().ExecContext(ctx, `CREATE INDEX idx_sync_runs_completed ON sync_runs(source_id, completed_at DESC, id DESC) WHERE status = 'completed'`)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.InitSchemaContext(ctx))
+	query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`
+	if f.Store.IsPostgreSQL() {
+		query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ?`
+	}
+	for name, want := range map[string]int{"idx_sync_runs_completed": 0, "idx_sync_runs_completed_order": 1} {
+		var count int
+		require.NoError(t, f.Store.DB().QueryRowContext(ctx, f.Store.Rebind(query), name).Scan(&count))
+		assert.Equal(t, want, count, name)
+	}
+}
+
+func TestSchemaVersionMeetingDecisionsPreviousUpgrade(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+	ctx := t.Context()
+	_, err := f.Store.DB().ExecContext(ctx, `DROP TABLE meeting_copy_survivors`)
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(ctx, `DROP TABLE meeting_link_decisions`)
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = '46' WHERE key = 'schema_version'`)
+	require.NoError(err)
+	require.Error(f.Store.ValidateSchemaContext(ctx))
+	require.NoError(f.Store.InitSchemaUnlessCurrentContext(ctx))
+	var count int
+	require.NoError(f.Store.DB().QueryRowContext(ctx, `SELECT count(*) FROM meeting_link_decisions`).Scan(&count))
+	require.Zero(count)
+	require.NoError(f.Store.DB().QueryRowContext(ctx, `SELECT count(*) FROM meeting_copy_survivors`).Scan(&count))
+	require.Zero(count)
+	version, err := f.Store.SchemaVersionContext(ctx)
+	require.NoError(err)
+	require.Equal(store.SchemaVersion, version)
+	require.NoError(f.Store.ValidateSchemaContext(ctx))
+}
+
+func TestSchemaVersionDocbankUpgrade(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	_, err := f.Store.DB().ExecContext(t.Context(), "DROP TABLE docbank_attachment_deliveries")
+	require.NoError(err)
+	_, err = f.Store.DB().ExecContext(t.Context(), "UPDATE archive_metadata SET value='9' WHERE key='schema_version'")
+	require.NoError(err)
+	require.Error(f.Store.ValidateSchemaContext(t.Context()))
+	require.NoError(f.Store.InitSchemaContext(t.Context()))
+	version, err := f.Store.SchemaVersionContext(t.Context())
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+	var count int
+	require.NoError(f.Store.DB().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM docbank_attachment_deliveries").Scan(&count))
+	assert.Zero(count)
+}
+
+func TestSchemaVersionFactOutcomeUpgradeFrom45(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	_, err := f.Store.DB().ExecContext(ctx, "ALTER TABLE person_fact_decisions DROP COLUMN outcome")
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(ctx, "UPDATE archive_metadata SET value='45' WHERE key='schema_version'")
+	require.NoError(t, err)
+	require.Error(t, f.Store.ValidateSchemaContext(ctx))
+	require.NoError(t, f.Store.InitSchemaUnlessCurrentContext(ctx))
+	require.NoError(t, f.Store.ValidateSchemaContext(ctx))
+	var count int
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, "SELECT COUNT(outcome) FROM person_fact_decisions").Scan(&count))
+	assert.Zero(t, count)
+}
+
+func TestSchemaVersionAddsDisplayNameOwnerOnUpgrade(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	_, err := s.DB().ExecContext(t.Context(), s.Rebind("UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'"),
+		strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+	var ownerColumns int
+	require.NoError(s.DB().QueryRowContext(t.Context(), displayNameOwnerColumnCountQuery()).Scan(&ownerColumns))
+	if ownerColumns > 0 {
+		_, err = s.DB().ExecContext(t.Context(), `ALTER TABLE persons DROP COLUMN display_name_source_name_id`)
+		require.NoError(err)
+	}
+	_, err = s.DB().ExecContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
+		VALUES ('legacy-name-owner-upgrade', 'Legacy Example')`)
+	require.NoError(err)
+
+	require.NoError(s.InitSchemaContext(t.Context()))
+	ownerColumns = 0
+	require.NoError(s.DB().QueryRowContext(t.Context(), displayNameOwnerColumnCountQuery()).Scan(&ownerColumns))
+	assert.Equal(1, ownerColumns)
+	var displayName string
+	require.NoError(s.DB().QueryRowContext(t.Context(), `SELECT display_name FROM persons
+		WHERE vcard_uid = 'legacy-name-owner-upgrade'`).Scan(&displayName))
+	assert.Equal("Legacy Example", displayName,
+		"schema upgrade keeps the existing curated display name")
+}
+
+func displayNameOwnerColumnCountQuery() string {
+	if store.IsPostgresURL(os.Getenv("MSGVAULT_TEST_DB")) {
+		return `SELECT COUNT(*) FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = 'persons'
+			AND column_name = 'display_name_source_name_id'`
+	}
+	return `SELECT COUNT(*) FROM pragma_table_info('persons')
+		WHERE name = 'display_name_source_name_id'`
+}
 
 func TestSchemaVersionSQLiteFailedUpgrade(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	s, err := store.OpenForTest(filepath.Join(t.TempDir(), "archive.db"))
+	s, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "archive.db"))
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(s.Close()) })
-	_, err = s.DB().Exec("CREATE TABLE archive_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE messages (wrong_column TEXT)")
+	_, err = s.DB().ExecContext(t.Context(), "CREATE TABLE archive_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE messages (wrong_column TEXT)")
 	require.NoError(err)
-	require.Error(s.InitSchemaContext(context.Background()))
+	require.Error(s.InitSchemaContext(t.Context()))
 	var markers int
-	require.NoError(s.DB().QueryRow("SELECT count(*) FROM archive_metadata WHERE key='schema_version'").Scan(&markers))
+	require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM archive_metadata WHERE key='schema_version'").Scan(&markers))
 	assert.Zero(markers, "failed upgrade must not certify completion")
 }
 
@@ -36,24 +254,24 @@ func TestSchemaVersionSQLiteFutureArchive(t *testing.T) {
 		t.Run(strconv.FormatInt(version, 10), func(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
-			s, err := store.OpenForTest(filepath.Join(t.TempDir(), "future.db"))
+			s, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "future.db"))
 			require.NoError(err)
 			t.Cleanup(func() { require.NoError(s.Close()) })
-			_, err = s.DB().Exec("CREATE TABLE archive_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+			_, err = s.DB().ExecContext(t.Context(), "CREATE TABLE archive_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 			require.NoError(err)
-			_, err = s.DB().Exec("INSERT INTO archive_metadata (key, value) VALUES ('schema_version', ?)", version)
+			_, err = s.DB().ExecContext(t.Context(), "INSERT INTO archive_metadata (key, value) VALUES ('schema_version', ?)", version)
 			require.NoError(err)
-			_, err = s.DB().Exec("CREATE TABLE sentinel (value TEXT); INSERT INTO sentinel VALUES ('keep')")
+			_, err = s.DB().ExecContext(t.Context(), "CREATE TABLE sentinel (value TEXT); INSERT INTO sentinel VALUES ('keep')")
 			require.NoError(err)
-			require.ErrorContains(s.InitSchemaContext(context.Background()), "newer")
+			require.ErrorContains(s.InitSchemaContext(t.Context()), "newer")
 			var got int64
-			require.NoError(s.DB().QueryRow("SELECT value FROM archive_metadata WHERE key='schema_version'").Scan(&got))
+			require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT value FROM archive_metadata WHERE key='schema_version'").Scan(&got))
 			assert.Equal(version, got)
 			var value string
-			require.NoError(s.DB().QueryRow("SELECT value FROM sentinel").Scan(&value))
+			require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT value FROM sentinel").Scan(&value))
 			assert.Equal("keep", value)
 			var tables int
-			require.NoError(s.DB().QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='messages'").Scan(&tables))
+			require.NoError(s.DB().QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='messages'").Scan(&tables))
 			assert.Zero(tables, "future archive must be refused before schema DDL")
 		})
 	}
@@ -63,7 +281,7 @@ func TestSchemaVersionLegacyMarker(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	s := testutil.NewTestStore(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	version, err := s.SchemaVersionContext(ctx)
 	require.NoError(err)
 	assert.Equal(store.SchemaVersion, version)
@@ -71,7 +289,7 @@ func TestSchemaVersionLegacyMarker(t *testing.T) {
 	version, err = s.SchemaVersionContext(ctx)
 	require.NoError(err)
 	assert.Equal(store.SchemaVersion, version)
-	_, err = s.DB().Exec("DELETE FROM archive_metadata WHERE key='schema_version'")
+	_, err = s.DB().ExecContext(t.Context(), "DELETE FROM archive_metadata WHERE key='schema_version'")
 	require.NoError(err)
 	version, err = s.SchemaVersionContext(ctx)
 	require.NoError(err)
@@ -82,6 +300,78 @@ func TestSchemaVersionLegacyMarker(t *testing.T) {
 	assert.Equal(store.SchemaVersion, version)
 }
 
+func TestSchemaVersionInlineServiceUpgrade(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		version              int
+		missingInline        bool
+		missingRouteFailures bool
+	}{
+		{name: "legacy6", version: 6, missingInline: true, missingRouteFailures: true},
+		{name: "upstream11", version: 11, missingInline: true},
+		{name: "inline7", version: 7, missingRouteFailures: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			s := testutil.NewTestStore(t)
+			ctx := t.Context()
+			uid, err := s.ArchiveUIDContext(ctx)
+			require.NoError(err)
+
+			// Archives missing the Inline seed or the route-failure table
+			// need setup before runtime readers can open them.
+			if tc.missingInline {
+				_, err = s.DB().ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = 'communication_services_inline_v1'`)
+				require.NoError(err)
+				_, err = s.DB().ExecContext(ctx, `DELETE FROM communication_services WHERE slug = 'inline'`)
+				require.NoError(err)
+			}
+			if tc.missingRouteFailures {
+				_, err = s.DB().ExecContext(ctx, `DROP TABLE source_messaging_route_failures`)
+				require.NoError(err)
+			}
+			_, err = s.DB().ExecContext(ctx, s.Rebind(`UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`), strconv.Itoa(tc.version))
+			require.NoError(err)
+
+			require.ErrorContains(s.ValidateSchemaContext(ctx), "run setup")
+			version, err := s.SchemaVersionContext(ctx)
+			require.NoError(err)
+			assert.Equal(tc.version, version, "read-only validation must leave the old completion marker alone")
+			if tc.missingInline {
+				_, err = s.ResolveCommunicationServiceContext(ctx, "inline")
+				require.ErrorIs(err, store.ErrServiceNotFound, "read-only validation must not seed the missing service")
+			}
+			if tc.missingRouteFailures {
+				var rows int
+				err = s.DB().QueryRowContext(ctx, `SELECT count(*) FROM source_messaging_route_failures`).Scan(&rows)
+				require.Error(err, "read-only validation must not create the missing route-failure table")
+			}
+
+			require.NoError(s.InitSchemaContext(ctx))
+			require.NoError(s.ValidateSchemaContext(ctx))
+			version, err = s.SchemaVersionContext(ctx)
+			require.NoError(err)
+			assert.Equal(store.SchemaVersion, version)
+			service, err := s.ResolveCommunicationServiceContext(ctx, "inline")
+			require.NoError(err)
+			assert.True(service.IsSystem)
+			assert.Equal(store.ScopePolicyRequired, service.ScopePolicy)
+			var applied int
+			require.NoError(s.DB().QueryRowContext(ctx,
+				`SELECT count(*) FROM applied_migrations WHERE name = 'communication_services_inline_v1'`,
+			).Scan(&applied))
+			assert.Equal(1, applied)
+			var failures int
+			require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM source_messaging_route_failures`).Scan(&failures))
+			assert.Zero(failures)
+			again, err := s.ArchiveUIDContext(ctx)
+			require.NoError(err)
+			assert.Equal(uid, again, "setup must preserve the archive identity")
+		})
+	}
+}
+
 func TestSchemaVersionMalformedAndFuture(t *testing.T) {
 	req := require.New(t)
 	check := assert.New(t)
@@ -90,17 +380,17 @@ func TestSchemaVersionMalformedAndFuture(t *testing.T) {
 		t.Run(value, func(t *testing.T) {
 			req := require.New(t)
 			check := assert.New(t)
-			_, err := s.DB().Exec(s.Rebind("UPDATE archive_metadata SET value = ? WHERE key='schema_version'"), value)
+			_, err := s.DB().ExecContext(t.Context(), s.Rebind("UPDATE archive_metadata SET value = ? WHERE key='schema_version'"), value)
 			req.NoError(err)
-			req.Error(s.InitSchemaContext(context.Background()))
+			req.Error(s.InitSchemaContext(t.Context()))
 			var got string
-			req.NoError(s.DB().QueryRow("SELECT value FROM archive_metadata WHERE key='schema_version'").Scan(&got))
+			req.NoError(s.DB().QueryRowContext(t.Context(), "SELECT value FROM archive_metadata WHERE key='schema_version'").Scan(&got))
 			check.Equal(value, got)
 		})
 	}
-	_, err := s.DB().Exec("DROP TABLE archive_metadata")
+	_, err := s.DB().ExecContext(t.Context(), "DROP TABLE archive_metadata")
 	req.NoError(err)
-	version, err := s.SchemaVersionContext(context.Background())
+	version, err := s.SchemaVersionContext(t.Context())
 	req.NoError(err)
 	check.Zero(version, "missing legacy metadata must not be created by probe")
 }
@@ -110,18 +400,132 @@ func TestSchemaVersionMalformedAndFuture(t *testing.T) {
 // Append only.
 var (
 	schemaContractDigests = []string{
-		1: "08c288dc75ccc5c75f4513cf92a10f34a75b5e918f7ceea83bf870040e252358",
-		2: "ad86bbf0db74619be9eaefae6f34bcaad37f3520a9a302810c0fc867735cd4c1",
-		3: "bde397bba4bf884c55327b3956af11cd69400f7fdfdf60b34a05eaeeb5534b84",
-		4: "ed0092e4f507e327350bb9bbf2f0cfcd3cb8e53c9ca57f509c514e7e3f68579e",
-		5: "ed0092e4f507e327350bb9bbf2f0cfcd3cb8e53c9ca57f509c514e7e3f68579e",
+		1:  "08c288dc75ccc5c75f4513cf92a10f34a75b5e918f7ceea83bf870040e252358",
+		2:  "ad86bbf0db74619be9eaefae6f34bcaad37f3520a9a302810c0fc867735cd4c1",
+		3:  "bde397bba4bf884c55327b3956af11cd69400f7fdfdf60b34a05eaeeb5534b84",
+		4:  "ed0092e4f507e327350bb9bbf2f0cfcd3cb8e53c9ca57f509c514e7e3f68579e",
+		5:  "ed0092e4f507e327350bb9bbf2f0cfcd3cb8e53c9ca57f509c514e7e3f68579e",
+		6:  "c4e06b60819045ffe63afda9caeb916e2b5f9d3b77f7ffc7c06b037625a8a2b7",
+		7:  "4556a30227e7e696a688d1e96d71c565304c6119e6964d8933085c47a42dad34",
+		8:  "9580fe5b37f693d1711c74b31f6651268c99a6016039fcf023821502853793fd",
+		9:  "c07287fd6b88c73e3e34d8a2b23ed064916d4ea290bbe416561860e992f4ec53",
+		10: "da0cc2d980a72019a4b62685f0938c23248237b5dad6e98e6e58756cf0a445aa",
+		11: "d3b5779bbd283bb4a6ccc932233bdbf7b4ea4d6c2453d43cf011a052a13c1064",
+		12: "77b6d3434f3091970112c2a27f20f8b9e940c0a71b5a16b280d552b3857412b5",
+		13: "c5ccb9e5b3659b94a2d66acfd0cf8ea323e70abb3000f3c5792c10ecf79f85b8",
+		14: "1092127cfc654d884f52634204dee6d04d5c4c9d966fe997263d064c871a21ee",
+		15: "571660ef3e1c045c57ada148b252d90acd7ef291458a7a46a1327b1034dde653",
+		16: "62de77a40a4f77177c2bab8d38ee3df0c1c269ca2818c11ae95ad3f0a7e23656",
+		17: "b8cd27ce189a5c7be16d8bef6208a46e622cf796362eb40ba19043fd5fa08bdf",
+		18: "aa3901c4c46a3dbf2575830f2ff6fc16f2f9f66ce8e2c395c8657663db56b8f0",
+		19: "5cf89cccb1daee63eb6ed983101263511b6f06990c4c4677e0ecc186166bf209",
+		24: "743ff4c80a91bd368adb9c140b5f099cef3b604e97a32a4d1a7a7356f77efb48",
+		25: "b47d58c3e09db075a9e66df4c1544e406781e5944e6ec8426e7eb5f95549e51f",
+		27: "0fa85360e177bed150718440d3aea27b8d0eb71b70859608239ddafa26526abd",
+		28: "fa82fa81b7c53e7043ceb4d98855155372ae81d7dbb916c6e4e13957543e6f23",
+		29: "d99ea22b46701498162c909cb7a0f2404f6487e42e0ba0bcf8769c58d0814194",
+		30: "41d1794a318cda45f41e498843ee7f7bff6d96ab206b4ed9dfc4d52dc52ea270",
+		31: "cad2b896394a3b1df1cb8b71cc2db52e893623272d87e1ede64ad757e6aba500",
+		32: "67195ce591cb53fde19ccf89d46f57a8d1cba7fcb96efd0b1d120dcde4c0dceb",
+		33: "7158a0bdc0768658194eacd650486e790f43ce0ab26f9aeffcd01843e3958ecb",
+		34: "46790542c505c944c29e50066f1875ac7cfe3ea42cccf0b0ec098ff23ca5d1eb",
+		35: "20e21e50260dd31c150213d13e0600661424e54885c9938e6895314dde23a2aa",
+		36: "ad076c4da9652ccf15eb7cb0a55cf57d6ec49f8c5db885db0bc44cac836c79ce",
+		37: "f6d6ae3d753476a4261d54df5d413994ec987dc34137fccf421f215bf0a11b7e",
+		38: "ac18227f57322ed8e822c5406000375e7e3aa2b47c73246ba36e9b0628c9bb66",
+		39: "3b4a4d69ac0ae321fddcd1836b788118f5a7f25cda49d89ef8c327bd7338288d",
+		40: "a26d72acc985ec3ca25ab69f8173b6fc2fb050f26298e162a0cc1358abeda0f9",
+		41: "87805b27cac30a9b23f779a8bec0c9d5bf5d5cc463b286fb63f645e60567aa56",
+		42: "d59c2905aca47c18220182ebf5ada7a8e781f5bda3d2cb65d6bdd6d66fd2d936",
+		43: "81541e5c85e1846374020de19a42c4a481af1554161331bb68890c3d0975057b",
+		44: "053a17f434e83a1e31845b1fe434b0f4a46eaf43c2ef9accd915b34323410c7d",
+		45: "976143b6a16bea27c9ddbf2e2c23e3909e3c0fd48b3a3ec65f877afd88c278dd",
+		46: "b461fc6b400cfef51c90d20946d31003ec68190467c137e3eb6adf29af2a881f",
+		47: "446ac2e639d0c49992e416072be4c2d80544325b30d1e90d6e5cee0db2ea7896",
+		48: "07dd36cdfff6c46735a6db924e0f9e3701dd68d8fec798f196c894ba7cdc948d",
+		49: "aba299e2311d826c1db938c2461c3bc9a8d844065695c4f6548af4e0d9a32df8",
+		50: "347d939adf66868ab2e3e0428fb71339805a692ef2d96da15f831d51ac2f91ee",
+		51: "be6aeefda5719ca9d57a36685681616c98dcf69b88532f64a48edafb87b32542",
+		52: "3c63d99a3e32b40e22fc4a247bd230991b69cafb8915715979808079fc1d7e2b",
+		53: "c485d329120714c22ffb5d776959e79c4e532b1e692f4e595175864a8641ec18",
+		54: "38d996c20f84a709ef4767ca61122ac2da4082639134c7bfd04dce9532ae18ed",
+		55: "b083b22e40f0df982448a724e273fbe00051560d023afb80d0f928fce1d86a03",
+		56: "0cdb5a3252457cad8382cf6012f01a6ba5dd25b912dcf06d2322d64d6060033d",
+		57: "c04e56628dbe6bbf7358c9127091464444d8451f02b47c741d0e2f37f7c50e6c",
+		58: "2b55e4b0eab4ce62cd8c512d0f811f09d7d528802aab60674e6a95e5d57c21c9",
+		59: "2b55e4b0eab4ce62cd8c512d0f811f09d7d528802aab60674e6a95e5d57c21c9",
+		60: "3968016b63778e461bf2a41a1984c33e0fcc7625beaec5da9679c5462554e9d0",
+		61: "65a209571eed875bdfa9d7091968ae331fad07dcd19aa86de91fd39aef8ad5f9",
+		62: "7cccbfb3295f022af58461c4e5a2858d1bdfaa6bd2d95efffe47efe4a64ef6d0",
+		63: "a14a70cc895306bc01f59ccf548068f22428a0ff63fe4dfc551996ec30c73a69",
+		64: "48f5b98789087105b9a1941abaa7ee036e019424f5fe4cf001d0eb981b559b4e",
+		65: "b61f0397b229e6861f42d17ab38cee1a6622d4124be1173ef0060d7f527f2862",
+		66: "36381a771307cf228f945bcdd08b2c8bcd1da92f8d01f906b5f44c0a9ccda986",
+		67: "bfa947d947e2ec3726954184ccfeccc1b748469b38f3dfc8d7b1f2b7b6f5ada8",
 	}
 	schemaContractPostgresDigests = []string{
-		1: "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
-		2: "7f207ef54527a376aebc79ee9c2217e3af0bfb1171ed98af2ef5504ea7dec7ca",
-		3: "a60a2d5f70be37cbfd6ea4bf8c264be5d70f1dec16dd87d611ead7c0b01ec823",
-		4: "68f409716bd517ddda67402e966ff5d8fb2d00326ffef42fedccb77a0f11584c",
-		5: "68f409716bd517ddda67402e966ff5d8fb2d00326ffef42fedccb77a0f11584c",
+		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
+		2:  "7f207ef54527a376aebc79ee9c2217e3af0bfb1171ed98af2ef5504ea7dec7ca",
+		3:  "a60a2d5f70be37cbfd6ea4bf8c264be5d70f1dec16dd87d611ead7c0b01ec823",
+		4:  "68f409716bd517ddda67402e966ff5d8fb2d00326ffef42fedccb77a0f11584c",
+		5:  "68f409716bd517ddda67402e966ff5d8fb2d00326ffef42fedccb77a0f11584c",
+		6:  "9a63d5ae5ad40ebca9500de9b3de10cdbce185d7ca8f0039e49db3b22e2f2fc0",
+		7:  "dd594306d490f5788e087fc49fb223370d2d5cf6d0d457666770d45adf59b7d5",
+		8:  "eeda778f8f171d2f2eb0b1d9dd00d725a40a7c05832738f1fb295f57bb892f1d",
+		9:  "3291ad98ccf60a283854288956d5784dc2c1ce122f521aa8123b200ae16791c6",
+		10: "abe822a2b3ba31bca556d4da218fd6542b3e4ba95acf4731231f47fc6a2a44f8",
+		11: "0a64c9d206531b241d1066d3426dd21f6334d1e2c99468d838b8dac4a794cf70",
+		12: "21a6d84fac2dd2c3c1d04d23e56e6fc977dfb4431a11beed75678274fbdf11b3",
+		13: "da8aa0a2023db284656a471e2640b80ec2be2a5d110136cb8e62f81739a384ac",
+		14: "00ca50153fc0f90dc588225b0ce9b9097caf71dc42a47e73e7d03f2bfc460a93",
+		15: "47f70765d8793d9fdbbe65b259829caffb39d737d386216820f3067d4771c244",
+		16: "ccfde395fe0b24f87e1a32375c67eab640f768083de3e3e5ef965ab918b08903",
+		17: "08e0d79f0aced4f968ff10240fbd16b8af90bab114e8ac15e2dde7500c8eed86",
+		18: "0b50a4dde53b4c696b678b26f07bf34d09809231d76c264603a00fc1865b9f07",
+		19: "bc49846bd633ccbd5930a60cd90fdc50ce392b354b1789936df543306efa36a1",
+		24: "ba816feeaa25dde2fdc93221f47c84bf283e2798c4b92cec1534cd087b3df552",
+		25: "b8d1c951733d7fd80dcac39ed8bb38fccd11e622712c8f7b108b2f16dc2f3d3f",
+		27: "21dcda6fd8282b00a610c195484955ad74cf5d82745e3cfd70ebae94c1882c31",
+		28: "8635b895db8e63c0047919852ebd9d06969867b5ee9dbe0d5864775ee39b1357",
+		29: "9b5dde3f88bebb178ad918e86607113f312fdda56bd859b72450286e1a1f6182",
+		30: "9b5dde3f88bebb178ad918e86607113f312fdda56bd859b72450286e1a1f6182",
+		31: "f4b83986f7def2d4f1f49dce1074b828bb0bb2a3ff042ced1a512b8443407c90",
+		32: "d1947235dc5ffd4d0c8f611722e887faa3464bfaa8565e8713af1701e128b947",
+		33: "d1947235dc5ffd4d0c8f611722e887faa3464bfaa8565e8713af1701e128b947",
+		34: "7a1753c30acf49ee4b97ec23e42228cd94f70b0f3dca308bffd0f038d5461f59",
+		35: "7a1753c30acf49ee4b97ec23e42228cd94f70b0f3dca308bffd0f038d5461f59",
+		36: "9bd56e75e273ac9afb7f9acdd76732b2494d011b57f88951951d9be1649824d1",
+		37: "7620e8c5b65db28a3b5bd6a0f709e53df28c5d7ee2fae42454e372508d9bc10e",
+		38: "5244b660c5b79ef46144ba5a9fa9470f84a15fe6b2cb1a3ffd11d2a39157ec32",
+		39: "77f763ebf58ff6f1df95dac4e187489afb6cc3521177cac60e7eef0894a8306a",
+		40: "fd168ca80dd687aba404bf05be9a932eb5530303b9ac0cd73f91cc7ee01c14f2",
+		41: "f5438190c64d99d1f9d8f85e6a2d0508a8296aae5dfc5b389c5a1dc3e16c59d6",
+		42: "f3cc0baedce3bb1638cc4a4ecf5443039c176fd069c25975397bb35c41c26167",
+		43: "663fab118e92dbefaf81cd6b9fe01b91643048581f26a756ed3607993c9d1de6",
+		44: "90c8894dd03273a01e067bb094b20f58c97d009d003aa0953d456a1ced6443aa",
+		45: "944577f5687a62a6defc5df8a5e39abd24a3ca1ad42791f9bda550cdbd1dc36d",
+		46: "b66d14fe605ee1d2b7500ed949a5bc40dc60c068a45dafd41099df66312e223b",
+		47: "7f0413f60ff0523e71e0a7c2fbd6e52ff87148c1807e6b7d792bafeecb61bc5a",
+		48: "88e0cabb45d64a8274c254a16a8c5990205c16f8eeca807a579cb38d336bcf04",
+		49: "26e862477d035b98f3c45c39dc90d03383e5adc4bd148790c0efd0b27900ce8c",
+		50: "504e4433a0f6934a24e064cd5605296ec98e2baced32c20584932552130b2f67",
+		51: "a65d923d424b937fa2e2c8a9fc4f1c4ad520e2a529bd3133757c69583008e673",
+		52: "5e8fb6be0c8d3d43ac51d8944eb6ff54dddb40305690ac6ddfb6526c7b495f20",
+		53: "c855654fa827bae1481e147fb34676bf914a72419e57980592b0b4ea427142e8",
+		54: "30e7184196e70d2d3d9de5745c7ca5fdd295db46d350b702f9bba185cc7f3b57",
+		55: "92dba0105ebf19b1405cf6398edbe46dbbd755de89a9d877e96610e4d0a9c9e2",
+		56: "cc39849ff3ca30ca855f283580614a89a8f4a311ab362418fedbbc926afcf556",
+		57: "cc39849ff3ca30ca855f283580614a89a8f4a311ab362418fedbbc926afcf556",
+		58: "02bc7b6ba5adb96d796869cda3dc6c035eea61d24ef38aa4ebc78a460db9c9c1",
+		59: "652d7e38714e9de61c8af73a8b9cdf4e061ed0f088b8752788d86a54254da962",
+		60: "8acf22c84be0c36927982e7122bbd0ad59280cd1ff00ebae2588d918e0bf56ba",
+		61: "50977c3ec451d0c20fd81333bc7cabb639ca16265901798b6982d564b353da48",
+		62: "c8dfd4a27b5ee00d643b3a66e9817877a9a45e6baa5c7c8488918a8641664973",
+		63: "c8dfd4a27b5ee00d643b3a66e9817877a9a45e6baa5c7c8488918a8641664973",
+		64: "f313e1eb7bbe4564f00c54df304a5a8e4976af63b96480d07fe70657a934559e",
+		65: "8f306a1a35648a600b1b84279e3205776f947eb32e76aa1c94af18a851193d6b",
+		66: "8f306a1a35648a600b1b84279e3205776f947eb32e76aa1c94af18a851193d6b",
+		67: "f12792f5d173604d80a8d5023291d4aa0064a575e7c9bd19165fa31dbb4fed13",
 	}
 )
 
@@ -205,10 +609,10 @@ SELECT replace(def, (SELECT nspname FROM ns) || '.', '') FROM (
 // schema_sqlite.sql instead.
 func schemaContractDigest(t *testing.T) string {
 	t.Helper()
-	s, err := store.OpenForTest(filepath.Join(t.TempDir(), "contract.db"))
+	s, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "contract.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	require.NoError(t, s.InitSchemaContext(context.Background()))
+	require.NoError(t, s.InitSchemaContext(t.Context()))
 	var parts []string
 	for _, object := range queryStrings(t, s, `SELECT type || ' ' || name || ' ' || sql FROM sqlite_master
 		WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite!_%' ESCAPE '!' AND name NOT LIKE '%!_fts%' ESCAPE '!'
@@ -234,7 +638,7 @@ func schemaContractDigest(t *testing.T) string {
 
 func queryStrings(t *testing.T, s *store.Store, query string) []string {
 	t.Helper()
-	rows, err := s.DB().Query(query)
+	rows, err := s.DB().QueryContext(t.Context(), query)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var out []string
@@ -284,4 +688,611 @@ func normalizeSQL(sql string) string {
 func TestNormalizeSQL(t *testing.T) {
 	assert.Equal(t, "CREATE TABLE t ( a TEXT DEFAULT ' -- x  ' );", normalizeSQL("-- note\r\nCREATE  TABLE t (\r\n  a TEXT DEFAULT ' -- x  ' -- trailing\r\n);\r\n"))
 	assert.NotEqual(t, normalizeSQL("SELECT ' '"), normalizeSQL("SELECT '  '"))
+}
+
+func TestInitSchemaUnlessCurrentSQLiteFastPath(t *testing.T) {
+	for _, repair := range []string{"default collection", "account identity keys", "system seeds", "skips schema DDL"} {
+		t.Run(repair, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			s := testutil.NewTestStore(t)
+			if s.IsPostgreSQL() {
+				t.Skip("SQLite-specific fast path test")
+			}
+			ctx := t.Context()
+			src, err := s.GetOrCreateSource("gmail", "sqlite-fast@example.com")
+			require.NoError(err)
+			switch repair {
+			case "default collection":
+				_, err = s.DB().ExecContext(ctx, `DELETE FROM collection_sources WHERE source_id = ?`, src.ID)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				collection, err := s.GetCollectionByNameContext(ctx, store.DefaultCollectionName)
+				require.NoError(err)
+				assert.Equal([]int64{src.ID}, collection.SourceIDs)
+			case "account identity keys":
+				require.NoError(s.AddAccountIdentityContext(ctx, src.ID, "Alice@Example.com", "manual"))
+				_, err = s.DB().ExecContext(ctx,
+					`INSERT INTO account_identities (source_id, address, source_signal) VALUES (?, 'alice@example.com', 'header')`, src.ID)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				identities, err := s.ListAccountIdentitiesContext(ctx, src.ID)
+				require.NoError(err)
+				assert.Len(identities, 1)
+			case "system seeds":
+				definition, err := s.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
+				require.NoError(err)
+				_, err = s.DB().ExecContext(ctx,
+					`UPDATE attribute_definitions SET options = '{"max_length":120}' WHERE universal_id = ?`, definition.UniversalID)
+				require.NoError(err)
+				_, err = s.DB().ExecContext(ctx, `UPDATE relationship_types SET is_symmetric = FALSE WHERE slug = 'neighbor'`)
+				require.NoError(err)
+
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				definition, err = s.GetAttributeDefinitionBySlugContext(ctx, store.AttributeObjectPerson, store.AttributeSlugAskMeAbout)
+				require.NoError(err)
+				require.NotNil(definition.Options)
+				assert.Equal(280, definition.Options.MaxLength)
+				repaired, err := s.GetRelationshipTypeBySlugContext(ctx, "neighbor")
+				require.NoError(err)
+				assert.True(repaired.IsSymmetric)
+			case "skips schema DDL":
+				_, err = s.DB().ExecContext(ctx, `DROP INDEX idx_messages_source_sent_at`)
+				require.NoError(err)
+
+				finish, err := s.PrepareSchemaForDaemonContext(ctx)
+				require.NoError(err)
+				assert.Nil(finish, "current SQLite archive returns no deferred work")
+				var count int
+				require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+				assert.Zero(count, "steady-state SQLite fast path must skip full schema DDL")
+
+				// Lowering schema_version triggers the full upgrade path again.
+				_, err = s.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = ? WHERE key = 'schema_version'`, strconv.Itoa(store.SchemaVersion-1))
+				require.NoError(err)
+				require.NoError(s.InitSchemaUnlessCurrentContext(ctx))
+				require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_messages_source_sent_at'`).Scan(&count))
+				assert.Equal(1, count)
+			}
+		})
+	}
+}
+
+func TestPrepareSchemaForDaemonDefersHeavyBackfillsAndIndexes(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific deferred upgrade test")
+	}
+	ctx := t.Context()
+	src, err := s.GetOrCreateSource("gmail", "upgrade-defer@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-1", "Subject")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-1",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Deferred upgrade test", Valid: true},
+	})
+	require.NoError(err)
+
+	// Simulate an older archive missing heavy indexes (both schema.sql and Go
+	// indexes) and unapplied full-table backfills.
+	deferredIndexes := []string{
+		"idx_attachments_storage_path",
+		"idx_message_recipients_email_from",
+		"idx_message_recipients_normalized_email",
+		"idx_messages_rfc822_message_id_canonical",
+		"idx_messages_source_content_changed",
+		"idx_messages_source_owner",
+	}
+	for _, idx := range deferredIndexes {
+		_, err = s.DB().ExecContext(ctx, `DROP INDEX IF EXISTS `+idx)
+		require.NoError(err)
+	}
+	_, err = s.DB().ExecContext(ctx, `
+		DELETE FROM applied_migrations WHERE name IN (
+			'messages_content_changed_at_backfill',
+			'messages_last_modified_backfill',
+			'messages_last_modified_null_repair',
+			'source_message_counts_v1',
+			'directory_projection_v1',
+			'meeting_projection_v1',
+			'calendar_event_projection_v1',
+			'attachment_bytes_hash_v1',
+			'matrix_encrypted_events_v1'
+		);
+		DROP TABLE source_message_counts;
+		DROP TABLE chat_members;
+		UPDATE messages SET content_changed_at = NULL, last_modified = NULL WHERE id = ?;
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, msgID, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+	assert.False(s.SchemaWriteReady(), "legacy archive must mark schema writes unready until deferred uniqueness migrations complete")
+
+	// Synchronous phase installs runtime tables without running heavy indexes or backfills.
+	counts, err := s.SourceMessageCountsContext(ctx)
+	require.NoError(err, "source_message_counts table must exist for runtime reads before finish runs")
+	assert.Empty(counts, "source_message_counts recount must be deferred")
+
+	var chatMembersTable int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='chat_members'`).Scan(&chatMembersTable))
+	assert.Equal(1, chatMembersTable, "chat_members table must exist before finish runs")
+
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&count))
+		assert.Zero(count, "index %s must not be built synchronously before HTTP starts", idx)
+	}
+
+	var contentChangedAt, lastModified *string
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT content_changed_at, last_modified FROM messages WHERE id = ?`, msgID).Scan(&contentChangedAt, &lastModified))
+	assert.Nil(contentChangedAt, "content_changed_at backfill must be deferred")
+	assert.Nil(lastModified, "last_modified backfill must be deferred")
+
+	version, err := s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion-1, version)
+	matrixAppliedBefore, err := s.IsMigrationAppliedContext(ctx, "matrix_encrypted_events_v1", 1)
+	require.NoError(err)
+	assert.False(matrixAppliedBefore, "Matrix placeholder migration must be deferred")
+
+	// Running finish completes all deferred indexes, backfills, and stamps SchemaVersion.
+	require.NoError(finish(ctx))
+	assert.True(s.SchemaWriteReady(), "schema writes must become ready once deferred uniqueness migrations complete")
+	matrixAppliedAfter, err := s.IsMigrationAppliedContext(ctx, "matrix_encrypted_events_v1", 1)
+	require.NoError(err)
+	assert.True(matrixAppliedAfter, "Matrix placeholder migration must run during finish")
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='index' AND name=?`, idx).Scan(&count))
+		assert.Equal(1, count, "index %s must exist after finish completes", idx)
+	}
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT content_changed_at, last_modified FROM messages WHERE id = ?`, msgID).Scan(&contentChangedAt, &lastModified))
+	assert.NotNil(contentChangedAt, "content_changed_at must be backfilled after finish")
+	assert.NotNil(lastModified, "last_modified must be backfilled after finish")
+
+	counts, err = s.SourceMessageCountsContext(ctx)
+	require.NoError(err)
+	assert.Equal(int64(1), counts[src.ID].Live)
+
+	version, err = s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+}
+
+func TestPrepareSchemaForDaemonPostgreSQLDefersWork(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	if !f.Store.IsPostgreSQL() {
+		t.Skip("requires PostgreSQL")
+	}
+	ctx := t.Context()
+	deferredIndexes := []string{
+		"idx_messages_source_sent_at",
+		"idx_attachments_thumbnail_hash",
+		"idx_attachments_storage_path",
+		"messages_search_fts_idx",
+	}
+	for _, idx := range deferredIndexes {
+		var preCount int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&preCount))
+		require.Equal(1, preCount, "precondition: PostgreSQL index %s must exist before drop", idx)
+		_, err := f.Store.DB().ExecContext(ctx, `DROP INDEX IF EXISTS `+idx)
+		require.NoError(err)
+	}
+	_, err := f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = $1 WHERE key = 'schema_version'`, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := f.Store.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish, "PostgreSQL upgrade must return deferred background work")
+
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&count))
+		assert.Zero(count, "PostgreSQL index %s must be deferred", idx)
+	}
+	version, err := f.Store.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion-1, version)
+
+	require.NoError(finish(ctx))
+	for _, idx := range deferredIndexes {
+		var count int
+		require.NoError(f.Store.DB().QueryRowContext(ctx,
+			`SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = $1`, idx).Scan(&count))
+		assert.Equal(1, count, "PostgreSQL index %s must exist after finish", idx)
+	}
+	version, err = f.Store.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+}
+
+func TestPrepareSchemaForDaemonWritesSucceedAfterPartialFailure(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific deferred upgrade retry test")
+	}
+	ctx := t.Context()
+	src, err := s.GetOrCreateSource("gmail", "retry-writers@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-retry", "Retry")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-retry",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Retry writers", Valid: true},
+	})
+	require.NoError(err)
+
+	// Simulate an upgrade missing ON CONFLICT unique indexes plus a failing
+	// deferred schema-file index (a conflicting table blocks CREATE INDEX IF
+	// NOT EXISTS idx_attachments_storage_path). If deferred schema indexes ran
+	// before the unique-index migrations, finish would fail before installing
+	// the ON CONFLICT targets and writers below would fail.
+	_, err = s.DB().ExecContext(ctx, `
+		DROP INDEX IF EXISTS idx_attachments_msg_source_part;
+		DROP INDEX IF EXISTS idx_attachments_msg_content_hash;
+		DROP INDEX IF EXISTS idx_participants_phone;
+		DROP INDEX IF EXISTS idx_attachments_storage_path;
+		CREATE TABLE idx_attachments_storage_path (id INTEGER PRIMARY KEY);
+		DELETE FROM applied_migrations WHERE name IN (
+			'attachments_content_hash_unique_index',
+			'attachment_occurrence_unique_indexes_v1',
+			'participants_phone_unique_index'
+		);
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+	assert.False(s.SchemaWriteReady(), "legacy archive must mark schema writes unready until deferred uniqueness migrations complete")
+
+	// First pass fails inside the deferred schema-file index step, after
+	// structural ON CONFLICT unique indexes have already run.
+	require.ErrorContains(finish(ctx), "idx_attachments_storage_path")
+
+	// Writers running between retry attempts must succeed without ON CONFLICT errors.
+	require.NoError(s.UpsertAttachment(ctx, msgID, "doc.txt", "text/plain", "aa/hash1", "hash1", 5))
+	_, err = s.EnsureParticipantByPhone(ctx, "+15550100001", "Synthetic Phone", "phone")
+	require.NoError(err)
+
+	// Clearing the conflicting table lets the retry finish and certify SchemaVersion.
+	_, err = s.DB().ExecContext(ctx, `DROP TABLE idx_attachments_storage_path`)
+	require.NoError(err)
+	require.NoError(finish(ctx))
+	version, err := s.SchemaVersionContext(ctx)
+	require.NoError(err)
+	assert.Equal(store.SchemaVersion, version)
+}
+
+func TestSQLiteCurrentVersionFTSCapabilityReconciliation(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite-specific FTS5 capability switch test")
+
+	prepareNonFTSArchive := func(t *testing.T) string {
+		t.Helper()
+		require := require.New(t)
+		ctx := t.Context()
+		dbPath := filepath.Join(t.TempDir(), "capability-switch.db")
+		seed, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		require.NoError(seed.InitSchemaContext(ctx))
+		src, err := seed.GetOrCreateSource("gmail", "fts-capability@example.com")
+		require.NoError(err)
+		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-cap", "FTS Capability")
+		require.NoError(err)
+		msgID, err := seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-cap",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Capability Restore Subject", Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(msgID, sql.NullString{String: "CapabilityBodyOnlyNeedle appears only in the body", Valid: true}, sql.NullString{}))
+
+		partialMsgID, err := seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-cap-partial",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Partial Backfill Subject", Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(partialMsgID, sql.NullString{String: "StalePartialBackfillNeedle before live edit", Valid: true}, sql.NullString{}))
+
+		// Simulate a current-version archive created by a build without FTS5:
+		// messages_fts and metadata FTS objects are absent while schema_version
+		// is already at SchemaVersion.
+		_, err = seed.DB().ExecContext(ctx, `
+			DROP TABLE IF EXISTS messages_fts;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_update;
+			DROP TRIGGER IF EXISTS messages_metadata_fts_delete;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_update;
+			DROP TRIGGER IF EXISTS participants_metadata_fts_delete;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_insert;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_update;
+			DROP TRIGGER IF EXISTS recipients_metadata_fts_delete;
+			DROP TABLE IF EXISTS messages_metadata_fts;
+			DROP TABLE IF EXISTS participants_metadata_fts;
+			DROP TABLE IF EXISTS recipients_metadata_fts;
+			DELETE FROM archive_metadata WHERE key = 'metadata_fts_version';
+		`)
+		require.NoError(err)
+		require.NoError(seed.Close())
+		return dbPath
+	}
+
+	t.Run("InitSchemaUnlessCurrentContext restores and backfills messages_fts and metadata FTS", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		dbPath := prepareNonFTSArchive(t)
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+		require.False(reopened.FTS5Available(), "precondition: messages_fts missing before reconciliation")
+
+		require.NoError(reopened.InitSchemaUnlessCurrentContext(ctx))
+		assert.True(reopened.FTS5Available(), "messages_fts must be restored and populated on an FTS5-capable build")
+
+		var ftsTable int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type='table' AND name='messages_fts'`).Scan(&ftsTable))
+		assert.Equal(1, ftsTable)
+
+		// Body-only search must find the pre-existing message with no manual CLI backfill.
+		matches, _, err := reopened.SearchMessagesContext(ctx, "CapabilityBodyOnlyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(matches, 1, "body-only term must be searchable immediately after direct reconciliation")
+
+		var metaVersion string
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
+		assert.Equal("2", metaVersion)
+	})
+
+	t.Run("PrepareSchemaForDaemonContext keeps fallback until finish backfills messages_fts", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+		dbPath := prepareNonFTSArchive(t)
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+		require.False(reopened.FTS5Available(), "precondition: messages_fts missing before reconciliation")
+
+		finish, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		require.NotNil(finish, "FTS backfill and metadata FTS rebuild must be deferred into background upgrade work")
+		assert.True(reopened.FTS5Available(), "FTS5 write maintenance must turn on as soon as messages_fts exists")
+		assert.False(reopened.FTSSearchReady(), "FTS5 search reads must stay on subject/snippet fallback until finish backfills messages_fts")
+
+		// Subject search still finds existing messages via the fallback before finish runs.
+		fallbackMatches, _, err := reopened.SearchMessagesContext(ctx, "Capability Restore Subject", 0, 10)
+		require.NoError(err)
+		assert.Len(fallbackMatches, 1, "subject fallback search must find existing messages while FTS backfill is deferred")
+
+		// Simulate one row already backfilled by an interrupted earlier pass,
+		// then edit its body while backfill is still pending. FTS write
+		// maintenance must update messages_fts so the final backfill pass
+		// backfills missing rows without leaving stale text behind.
+		var partialMsgID int64
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT id FROM messages WHERE source_message_id = 'msg-fts-cap-partial'`).Scan(&partialMsgID))
+		_, err = reopened.DB().ExecContext(ctx, `INSERT INTO messages_fts (rowid, subject, body, from_addr, to_addr, cc_addr) VALUES (?, 'Partial Backfill Subject', 'StalePartialBackfillNeedle before live edit', '', '', '')`, partialMsgID)
+		require.NoError(err)
+		require.NoError(reopened.UpsertMessageBody(partialMsgID, sql.NullString{String: "UpdatedPartialBackfillNeedle after live edit", Valid: true}, sql.NullString{}))
+
+		var metaVersionCount int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersionCount))
+		assert.Zero(metaVersionCount, "3-table metadata FTS rebuild must stay deferred until finish runs")
+
+		require.NoError(finish(ctx))
+		assert.True(reopened.FTS5Available())
+		assert.True(reopened.FTSSearchReady(), "FTS5 search must become ready once finish backfills messages_fts")
+
+		// Body-only search must find both the deferred backfilled row and the live-edited row, never the stale text.
+		bodyMatches, _, err := reopened.SearchMessagesContext(ctx, "CapabilityBodyOnlyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(bodyMatches, 1, "body-only term must be searchable after deferred finish completes")
+
+		updatedMatches, _, err := reopened.SearchMessagesContext(ctx, "UpdatedPartialBackfillNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(updatedMatches, 1, "live-edited row must be updated in messages_fts while backfill is pending")
+
+		staleMatches, _, err := reopened.SearchMessagesContext(ctx, "StalePartialBackfillNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(staleMatches, "overwritten body text must not remain stale in messages_fts")
+
+		var metaVersion string
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&metaVersion))
+		assert.Equal("2", metaVersion)
+
+		// Steady-state restart once reconciled returns no deferred work.
+		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		assert.Nil(finishAgain, "reconciled steady-state SQLite archive must return no deferred work")
+		assert.True(reopened.FTSSearchReady())
+	})
+
+	t.Run("PrepareSchemaForDaemonContext rebuilds stale messages_fts when fts_rebuild_required is set", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		ctx := t.Context()
+
+		dbPath := filepath.Join(t.TempDir(), "capability-rebuild.db")
+		seed, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		require.NoError(seed.InitSchemaContext(ctx))
+		src, err := seed.GetOrCreateSource("gmail", "fts-rebuild@example.com")
+		require.NoError(err)
+		convID, err := seed.EnsureConversation(ctx, src.ID, "thread-fts-rebuild", "FTS Rebuild")
+		require.NoError(err)
+		msgID, err := seed.UpsertMessage(&store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "msg-fts-rebuild",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "Stale NonFTS Subject", Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(seed.UpsertMessageBody(msgID, sql.NullString{String: "ObsoleteNonFTSBodyNeedle", Valid: true}, sql.NullString{}))
+		require.NoError(seed.IndexStoredMessageContext(ctx, msgID))
+
+		// Confirm messages_fts actually holds the original body term before the
+		// simulated non-FTS5 edit so missing-row backfill alone could not pass.
+		beforeMatches, _, err := seed.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		require.Len(beforeMatches, 1, "precondition: messages_fts must index the original body before the non-FTS5 edit")
+
+		// Simulate a non-FTS5 build editing message_bodies without updating
+		// messages_fts and recording fts_rebuild_required = '1'.
+		_, err = seed.DB().ExecContext(ctx, `
+			UPDATE message_bodies SET body_text = 'CurrentAfterNonFTSBodyNeedle' WHERE message_id = ?;
+			INSERT INTO archive_metadata (key, value) VALUES ('fts_rebuild_required', '1')
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value;
+		`, msgID)
+		require.NoError(err)
+		require.NoError(seed.Close())
+
+		reopened, err := store.OpenForTest(ctx, dbPath)
+		require.NoError(err)
+		defer func() { _ = reopened.Close() }()
+
+		finish, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		require.NotNil(finish, "fts_rebuild_required must defer a full messages_fts rebuild")
+		assert.True(reopened.FTS5Available())
+		assert.False(reopened.FTSSearchReady(), "search must use fallback until stale messages_fts is rebuilt")
+
+		// While the deferred rebuild is pending, fallback search must match the
+		// current subject and must not return obsolete terms from stale messages_fts.
+		subjectFallback, _, err := reopened.SearchMessagesContext(ctx, "Stale NonFTS Subject", 0, 10)
+		require.NoError(err)
+		assert.Len(subjectFallback, 1, "subject fallback search must work before deferred FTS rebuild completes")
+		obsoleteBeforeRebuild, _, err := reopened.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(obsoleteBeforeRebuild, "fallback search must not match obsolete body text from stale messages_fts")
+
+		require.NoError(finish(ctx))
+		assert.True(reopened.FTSSearchReady())
+
+		currentMatches, _, err := reopened.SearchMessagesContext(ctx, "CurrentAfterNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Len(currentMatches, 1, "rebuilt messages_fts must match updated body text")
+
+		obsoleteMatches, _, err := reopened.SearchMessagesContext(ctx, "ObsoleteNonFTSBodyNeedle", 0, 10)
+		require.NoError(err)
+		assert.Empty(obsoleteMatches, "rebuilt messages_fts must not retain obsolete body text")
+
+		var markerCount int
+		require.NoError(reopened.DB().QueryRowContext(ctx, `SELECT count(*) FROM archive_metadata WHERE key = 'fts_rebuild_required'`).Scan(&markerCount))
+		assert.Zero(markerCount, "fts_rebuild_required marker must be cleared after rebuild")
+
+		finishAgain, err := reopened.PrepareSchemaForDaemonContext(ctx)
+		require.NoError(err)
+		assert.Nil(finishAgain, "healthy steady-state restart after rebuild must return no deferred work")
+	})
+}
+
+func TestPrepareSchemaForDaemonDefersActivityProjectionRequeue(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	s := testutil.NewTestStore(t)
+	if s.IsPostgreSQL() {
+		t.Skip("SQLite-specific activity trigger deferral test")
+	}
+	ctx := t.Context()
+
+	src, err := s.GetOrCreateSource("gmail", "activity-defer@example.com")
+	require.NoError(err)
+	convID, err := s.EnsureConversation(ctx, src.ID, "thread-activity-defer", "Activity Defer")
+	require.NoError(err)
+	msgID, err := s.UpsertMessage(&store.Message{
+		SourceID:        src.ID,
+		ConversationID:  convID,
+		SourceMessageID: "msg-activity-defer",
+		MessageType:     "email",
+		Subject:         sql.NullString{String: "Draft message", Valid: true},
+	})
+	require.NoError(err)
+
+	// Mark message as unsent with an existing activity_events row so the
+	// activity_projection_triggers_v6 migration's requeue scan has a real row
+	// to enqueue, then clear the queue and install a stale blanket trigger.
+	_, err = s.DB().ExecContext(ctx, `
+		UPDATE messages SET is_sent = 0 WHERE id = ?;
+		INSERT INTO activity_events (
+			message_id, ref_kind, source_id, conversation_id, channel,
+			occurred_at, date_origin, date_precision, timezone, utc_offset_minutes,
+			local_date, direction, owner_source_id, owner_address,
+			projected_last_modified, projected_identity_revision, projected_account_identity_revision
+		) VALUES (
+			?, 'message', ?, ?, 'email',
+			'2026-01-01 00:00:00', 'sent_at', 'timestamp', 'UTC', 0,
+			'2026-01-01', 'outbound', ?, 'activity-defer@example.com',
+			'2026-01-01 00:00:00', 0, 0
+		);
+		DELETE FROM activity_projection_queue;
+		DROP TRIGGER IF EXISTS trg_activity_queue_messages_update;
+		CREATE TRIGGER trg_activity_queue_messages_update
+		AFTER UPDATE ON messages FOR EACH ROW
+		BEGIN
+			INSERT INTO activity_projection_queue (message_id, revision, queued_at)
+			VALUES (NEW.id, 1, CURRENT_TIMESTAMP)
+			ON CONFLICT(message_id) DO UPDATE SET revision = activity_projection_queue.revision + 1;
+		END;
+		DELETE FROM applied_migrations WHERE name = 'activity_projection_triggers_v6';
+		UPDATE archive_metadata SET value = ? WHERE key = 'schema_version';
+	`, msgID, msgID, src.ID, convID, src.ID, strconv.Itoa(store.SchemaVersion-1))
+	require.NoError(err)
+
+	finish, err := s.PrepareSchemaForDaemonContext(ctx)
+	require.NoError(err)
+	require.NotNil(finish)
+
+	// Trigger DDL must already be repaired synchronously (scoped UPDATE OF),
+	// while the activity_events JOIN messages requeue scan stays deferred.
+	var triggerSQL string
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE type='trigger' AND name='trg_activity_queue_messages_update'`).Scan(&triggerSQL))
+	assert.Contains(triggerSQL, "UPDATE OF", "activity trigger DDL must be installed synchronously")
+
+	var queuedBefore int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM activity_projection_queue WHERE message_id = ?`, msgID).Scan(&queuedBefore))
+	assert.Zero(queuedBefore, "activity projection requeue scan must stay deferred until finish runs")
+
+	appliedBefore, err := s.IsMigrationAppliedContext(ctx, "activity_projection_triggers_v6", 1)
+	require.NoError(err)
+	assert.False(appliedBefore)
+
+	require.NoError(finish(ctx))
+
+	var queuedAfter int
+	require.NoError(s.DB().QueryRowContext(ctx, `SELECT count(*) FROM activity_projection_queue WHERE message_id = ?`, msgID).Scan(&queuedAfter))
+	assert.Equal(1, queuedAfter, "finish must execute the deferred activity projection requeue scan")
+
+	appliedAfter, err := s.IsMigrationAppliedContext(ctx, "activity_projection_triggers_v6", 1)
+	require.NoError(err)
+	assert.True(appliedAfter)
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/httpretry"
+	"go.kenn.io/msgvault/internal/store"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/errgroup"
@@ -48,6 +49,11 @@ type Client struct {
 
 // ClientOption configures a Client.
 type ClientOption func(*Client)
+
+// WithHTTPClient sets the HTTP client used for Gmail requests.
+func WithHTTPClient(client *http.Client) ClientOption {
+	return func(c *Client) { c.httpClient = client }
+}
 
 // WithLogger sets the logger for the client.
 func WithLogger(logger *slog.Logger) ClientOption {
@@ -717,7 +723,7 @@ func (c *Client) ListLabels(ctx context.Context) ([]*Label, error) {
 			ID:                    l.ID,
 			Name:                  l.Name,
 			Type:                  l.Type,
-			SystemRole:            SystemRoleForLabelID(l.ID),
+			SystemRole:            store.GmailSystemRoleForLabelID(l.ID),
 			MessagesTotal:         l.MessagesTotal,
 			MessagesUnread:        l.MessagesUnread,
 			MessageListVisibility: l.MessageListVisibility,
@@ -727,8 +733,14 @@ func (c *Client) ListLabels(ctx context.Context) ([]*Label, error) {
 	return labels, nil
 }
 
-// ListMessages returns message IDs matching the query.
+// ListMessages returns message IDs matching the query, including Spam and Trash.
+// Callers can explicitly exclude those labels with the Gmail query.
 func (c *Client) ListMessages(ctx context.Context, query string, pageToken string) (*MessageListResponse, error) {
+	return c.listMessages(ctx, query, pageToken, true)
+}
+
+// ListMessagesExcludingSpamTrash lists messages matching the query outside Spam and Trash.
+func (c *Client) ListMessagesExcludingSpamTrash(ctx context.Context, query, pageToken string) (*MessageListResponse, error) {
 	return c.listMessages(ctx, query, pageToken, false)
 }
 
@@ -741,9 +753,7 @@ func (c *Client) ListCompleteMessageSnapshot(ctx context.Context, pageToken stri
 func (c *Client) listMessages(ctx context.Context, query, pageToken string, includeSpamTrash bool) (*MessageListResponse, error) {
 	params := url.Values{}
 	params.Set("maxResults", "500")
-	if includeSpamTrash {
-		params.Set("includeSpamTrash", "true")
-	}
+	params.Set("includeSpamTrash", strconv.FormatBool(includeSpamTrash))
 	if query != "" {
 		params.Set("q", query)
 	}

@@ -105,6 +105,9 @@ func loadScoringEvidenceSnapshotTx(
 	if err != nil {
 		return err
 	}
+	if candidate.Evidence, err = dropUnsupportedGeneratedNameEvidence(ctx, tx, candidate.Evidence); err != nil {
+		return err
+	}
 	usedBytes := 0
 	if candidate.NormalizedValue != nil {
 		usedBytes = len(*candidate.NormalizedValue)
@@ -220,7 +223,7 @@ func loadScoringSourceSupportTx(
 	return nil
 }
 
-func populateIdentityMatchScoringSnapshot(
+func (s *Store) populateIdentityMatchScoringSnapshot(
 	ctx context.Context, tx *loggedTx, candidate *IdentityMatchCandidate,
 ) (PersonMatchPairSummaries, error) {
 	if candidate.LeftKind == IdentityMatchParticipant && candidate.RightKind == IdentityMatchParticipant {
@@ -242,7 +245,7 @@ func populateIdentityMatchScoringSnapshot(
 	} else {
 		candidate.Blocker = "endpoint_unsupported"
 	}
-	summaries, err := personMatchPairSummariesContext(ctx, tx, candidate.LeftID, candidate.RightID)
+	summaries, err := s.personMatchPairSummariesContext(ctx, tx, candidate.LeftID, candidate.RightID)
 	if err != nil {
 		return PersonMatchPairSummaries{}, err
 	}
@@ -394,7 +397,7 @@ func (s *Store) ClaimNextIdentityMatchJudgmentContext(
 							return err
 						}
 					}
-					summaries, err := populateIdentityMatchScoringSnapshot(ctx, tx, candidate)
+					summaries, err := s.populateIdentityMatchScoringSnapshot(ctx, tx, candidate)
 					if err != nil {
 						return err
 					}
@@ -532,7 +535,7 @@ func (s *Store) RecordIdentityMatchJudgmentContext(
 				return err
 			}
 		}
-		if _, err := populateIdentityMatchScoringSnapshot(ctx, tx, candidate); err != nil {
+		if _, err := s.populateIdentityMatchScoringSnapshot(ctx, tx, candidate); err != nil {
 			return err
 		}
 		status := input.Status

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 )
 
 var (
@@ -91,7 +93,7 @@ Examples:
 				return fmt.Errorf("save beeper token: %w", err)
 			}
 
-			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+			s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 			if err != nil {
 				return err
 			}
@@ -107,18 +109,25 @@ Examples:
 				if err != nil {
 					return fmt.Errorf("create source for %s: %w", acct.AccountID, err)
 				}
-				if err := s.UpdateSourceDisplayName(source.ID, beeperSourceDisplayName(acct)); err != nil {
-					return fmt.Errorf("set display name for %s: %w", acct.AccountID, err)
+				displayName, keepName := beeperRegistrationDisplayName(source.DisplayName, acct)
+				if !keepName {
+					if err := updateSourceDisplayNameForRegistration(s, source.ID, displayName, state.logger); err != nil {
+						return fmt.Errorf("set display name for %s: %w", acct.AccountID, err)
+					}
 				}
 				if !noDefaultIdentityAddBeeper {
-					confirmDefaultIdentity(cmd.OutOrStdout(), s, source.ID,
+					identityops.ConfirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID,
 						acct.AccountID, beeperSelfIdentity(acct), "account-identifier", state.logger)
 				}
-				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Added %s (%s)%s\n",
-					acct.AccountID, beeperSourceDisplayName(acct), beeperAccountOrigin(acct))
+				nameNote := ""
+				if keepName {
+					nameNote = "; kept existing display name"
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Added %s (%s%s)%s\n",
+					acct.AccountID, displayName, nameNote, beeperAccountOrigin(acct))
 				added++
 			}
-			if err := runPostSourceCreateMigrationsForInvocation(s, state); err != nil {
+			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
 				return fmt.Errorf("post-source-create migrations: %w", err)
 			}
 
@@ -149,6 +158,19 @@ func beeperSourceDisplayName(acct beeper.Account) string {
 		return "Beeper " + acct.Network
 	}
 	return "Beeper " + acct.AccountID
+}
+
+// beeperRegistrationDisplayName picks the display name add-beeper leaves on a
+// source and reports whether that is the source's current name. Re-running
+// add-beeper to install a new token must not undo names set with
+// update-account, so only an empty name or one add-beeper itself would have
+// set gets the account's current default.
+func beeperRegistrationDisplayName(current sql.NullString, acct beeper.Account) (string, bool) {
+	name := strings.TrimSpace(current.String)
+	if name == "" || name == "Beeper "+acct.Network || name == "Beeper "+acct.AccountID {
+		return beeperSourceDisplayName(acct), false
+	}
+	return current.String, true
 }
 
 // beeperAccountOrigin annotates accounts that only chat data revealed, so it
@@ -203,7 +225,7 @@ func readAddBeeperToken(cmd *cobra.Command) (string, error) {
 	)
 	switch method {
 	case passwordInteractive:
-		return readPasswordInteractive(prompt, promptOut)
+		return readPasswordInteractive(prompt, promptOut, false)
 	case passwordNoPrompt:
 		return "", errors.New("cannot read token: no terminal available for prompt (try --token-file, piping the token via stdin, or setting MSGVAULT_BEEPER_TOKEN)")
 	case passwordPipe:

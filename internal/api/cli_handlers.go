@@ -19,21 +19,26 @@ import (
 	"strings"
 	"time"
 
+	"github.com/spf13/pflag"
 	"go.kenn.io/msgvault/internal/accountops"
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/cacheops"
+	"go.kenn.io/msgvault/internal/cligrammar"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
 	"go.kenn.io/msgvault/internal/identityops"
+	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/provideridentity"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -45,6 +50,7 @@ type CLIStore interface {
 	GetSourcesByIdentifierOrDisplayName(query string) ([]*store.Source, error)
 	GetSourcesByTypeAndAccount(sourceType, accountEmail string) ([]*store.Source, error)
 	GetCollectionByName(name string) (*store.CollectionWithSources, error)
+	GetCollectionSourceIDs(name string) ([]int64, error)
 	ListCollections() ([]*store.CollectionWithSources, error)
 	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
 	AddSourcesToCollection(name string, sourceIDs []int64) error
@@ -56,8 +62,7 @@ type CLIStore interface {
 	ListAccountIdentities(sourceID int64) ([]store.AccountIdentity, error)
 	AddAccountIdentity(sourceID int64, address, signal string) error
 	RemoveAccountIdentity(sourceID int64, address string) (int64, error)
-	CountMessagesForSource(sourceID int64) (int64, error)
-	CountSourceDeletedMessages(sourceIDs ...int64) (int64, error)
+	SourceMessageCountsContext(ctx context.Context) (map[int64]store.SourceMessageCounts, error)
 	NeedsFTSBackfill() bool
 	NeedsFTSBackfillQuick() bool
 	BackfillFTS(progress func(done, total int64)) (int64, error)
@@ -80,6 +85,7 @@ type ContextCLIStore interface {
 	GetSourcesByIdentifierOrDisplayNameContext(ctx context.Context, query string) ([]*store.Source, error)
 	GetSourcesByTypeAndAccountContext(ctx context.Context, sourceType, accountEmail string) ([]*store.Source, error)
 	GetCollectionByNameContext(ctx context.Context, name string) (*store.CollectionWithSources, error)
+	GetCollectionSourceIDsContext(ctx context.Context, name string) ([]int64, error)
 	ListCollectionsContext(ctx context.Context) ([]*store.CollectionWithSources, error)
 	CreateCollectionContext(
 		ctx context.Context,
@@ -116,10 +122,9 @@ type ContextCLIStore interface {
 		sourceID int64,
 		candidates []store.IdentityConfirmation,
 	) ([]store.IdentityConfirmationOutcome, error)
-	CountMessagesForSourceContext(ctx context.Context, sourceID int64) (int64, error)
-	CountSourceDeletedMessagesContext(ctx context.Context, sourceIDs ...int64) (int64, error)
 	NeedsFTSBackfillQuickContext(ctx context.Context) bool
 	NeedsFTSBackfillContext(ctx context.Context) (bool, error)
+	BackfillFTSContext(ctx context.Context, progress func(done, total int64)) (int64, error)
 	RebuildFTSContext(ctx context.Context, progress func(done, total int64)) (int64, error)
 }
 
@@ -164,6 +169,10 @@ func (s *requestCLIStore) GetSourcesByTypeAndAccount(
 
 func (s *requestCLIStore) GetCollectionByName(name string) (*store.CollectionWithSources, error) {
 	return s.contextStore.GetCollectionByNameContext(s.ctx, name)
+}
+
+func (s *requestCLIStore) GetCollectionSourceIDs(name string) ([]int64, error) {
+	return s.contextStore.GetCollectionSourceIDsContext(s.ctx, name)
 }
 
 func (s *requestCLIStore) ListCollections() ([]*store.CollectionWithSources, error) {
@@ -256,16 +265,12 @@ func (s *requestCLIStore) MergeConfirmedAccountIdentitySignalsContext(
 	return s.contextStore.MergeConfirmedAccountIdentitySignalsContext(s.ctx, sourceID, candidates)
 }
 
-func (s *requestCLIStore) CountMessagesForSource(sourceID int64) (int64, error) {
-	return s.contextStore.CountMessagesForSourceContext(s.ctx, sourceID)
-}
-
-func (s *requestCLIStore) CountSourceDeletedMessages(sourceIDs ...int64) (int64, error) {
-	return s.contextStore.CountSourceDeletedMessagesContext(s.ctx, sourceIDs...)
-}
-
 func (s *requestCLIStore) NeedsFTSBackfillQuick() bool {
 	return s.contextStore.NeedsFTSBackfillQuickContext(s.ctx)
+}
+
+func (s *requestCLIStore) BackfillFTS(progress func(done, total int64)) (int64, error) {
+	return s.contextStore.BackfillFTSContext(s.ctx, progress)
 }
 
 func (s *requestCLIStore) RebuildFTS(
@@ -464,20 +469,21 @@ type CLICacheBuildEvent struct {
 }
 
 type CLISyncRequest struct {
-	Full         bool
-	BuildCache   bool
-	NoBuildCache bool
-	Email        string
-	SourceID     int64
-	SourceIDSet  bool
-	Query        string
-	NoResume     bool
-	Before       string
-	After        string
-	Limit        int
-	OperationID  string
-	Folders      []string
-	SkipFolders  []string
+	Full          bool
+	BuildCache    bool
+	NoBuildCache  bool
+	Email         string
+	SourceID      int64
+	SourceIDSet   bool
+	Query         string
+	NoResume      bool
+	RefreshLabels bool
+	Before        string
+	After         string
+	Limit         int
+	OperationID   string
+	Folders       []string
+	SkipFolders   []string
 }
 
 type CLISyncEvent struct {
@@ -679,6 +685,8 @@ type cliDeleteDedupedExecuteResponse struct {
 }
 
 type cliSearchResponse struct {
+	HasMore          bool                   `json:"has_more,omitzero"`
+	Hints            []query.SearchHint     `json:"hints,omitempty"`
 	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
 	Results          []query.MessageSummary `json:"results"`
 	ScopeLabel       string                 `json:"scope_label,omitempty"`
@@ -705,14 +713,6 @@ type CLIQueryMessageSummary query.MessageSummary
 
 type cliAccountsResponse struct {
 	Accounts []cliAccountResponse `json:"accounts"`
-	// Stale reports message counts served from an earlier snapshot because
-	// fresh counts did not finish in time; AsOf says when it was taken.
-	Stale bool      `json:"stale,omitempty"`
-	AsOf  time.Time `json:"as_of,omitzero"`
-	// CountsPending reports that the first count refresh is still running, so
-	// every count is a zero placeholder. Only callers sending
-	// apiprotocol.AllowPendingCountsHeader get it.
-	CountsPending bool `json:"counts_pending,omitempty"`
 	// VirtualAccountsUnavailable reports that the catalog read failed, timed
 	// out, or was served from an earlier snapshot. Accounts then carry the
 	// last known virtual_accounts, if any, which can miss identities confirmed
@@ -720,30 +720,25 @@ type cliAccountsResponse struct {
 	VirtualAccountsUnavailable bool `json:"virtual_accounts_unavailable,omitempty"`
 }
 
-// sourceMessageCounter is implemented by stores that count every source's
-// messages in one pass.
-type sourceMessageCounter interface {
-	CountMessagesBySourceContext(ctx context.Context) (map[int64]store.SourceMessageCounts, error)
-}
-
 // virtualAccountLister reads the virtual account catalog. Its freshness
 // depends on the confirmed identities, so a store that offers the catalog
-// also reports the revision that changes when one is added or removed.
+// also reports the revision that changes when one is added or removed or any
+// transaction rewrites a message's attribution.
 type virtualAccountLister interface {
 	ListVirtualAccountsContext(ctx context.Context) (map[int64][]store.VirtualAccount, error)
-	AccountIdentityRevisionContext(ctx context.Context) (int64, error)
+	AccountCatalogRevisionContext(ctx context.Context) (int64, error)
 }
 
 // virtualAccountCatalogFreshFor is how long a completed catalog read serves
 // as current. Confirming or removing an identity starts a new read at once.
 const virtualAccountCatalogFreshFor = 2 * time.Minute
 
-// virtualAccountCatalogVersion is the identity revision a catalog read
-// depends on, so a read from before an identity change is never fresh.
+// virtualAccountCatalogVersion is the catalog revision a read depends on, so a
+// read from before an identity or attribution change is never fresh.
 func (s *Server) virtualAccountCatalogVersion(ctx context.Context, lister virtualAccountLister) string {
-	revision, err := lister.AccountIdentityRevisionContext(ctx)
+	revision, err := lister.AccountCatalogRevisionContext(ctx)
 	if err != nil {
-		s.logger.Warn("reading account identity revision for the account catalog", "error", err)
+		s.logger.Warn("reading account catalog revision", "error", err)
 		return ""
 	}
 	return strconv.FormatInt(revision, 10)
@@ -868,36 +863,48 @@ type cliAccountResponse struct {
 	Type               string     `json:"type"`
 	DisplayName        string     `json:"display_name"`
 	OAuthApp           string     `json:"oauth_app,omitempty"`
+	AuthMethod         string     `json:"auth_method,omitempty"`
 	MessageCount       int64      `json:"message_count"`
 	SourceDeletedCount int64      `json:"source_deleted_count"`
 	LastSync           *time.Time `json:"last_sync"`
 	// VirtualAccounts lists the source's confirmed identities and its
 	// unattributed rows, each with live counts, for account pickers.
-	VirtualAccounts []store.VirtualAccount `json:"virtual_accounts,omitempty"`
+	VirtualAccounts    []store.VirtualAccount `json:"virtual_accounts,omitempty"`
+	Identifier         string                 `json:"identifier"`
+	Alias              string                 `json:"alias"`
+	HistoryOnly        bool                   `json:"history_only"`
+	ReanchorRequired   bool                   `json:"reanchor_required"`
+	MergedIntoSourceID int64                  `json:"merged_into_source_id"`
 }
 
 type cliMessageResponse struct {
-	ID                   int64                  `json:"id"`
-	SourceMessageID      string                 `json:"source_message_id"`
-	RFC822MessageID      string                 `json:"rfc822_message_id,omitempty"`
-	ConversationID       int64                  `json:"conversation_id"`
-	SourceConversationID string                 `json:"source_conversation_id"`
-	Subject              string                 `json:"subject"`
-	MessageType          string                 `json:"message_type,omitempty"`
-	Snippet              string                 `json:"snippet"`
-	SentAt               time.Time              `json:"sent_at"`
-	ReceivedAt           *time.Time             `json:"received_at"`
-	DeletedAt            *time.Time             `json:"deleted_at"`
-	SizeEstimate         int64                  `json:"size_estimate"`
-	HasAttachments       bool                   `json:"has_attachments"`
-	From                 []cliMessageAddress    `json:"from"`
-	To                   []cliMessageAddress    `json:"to"`
-	Cc                   []cliMessageAddress    `json:"cc"`
-	Bcc                  []cliMessageAddress    `json:"bcc"`
-	Labels               []string               `json:"labels"`
-	Attachments          []cliMessageAttachment `json:"attachments"`
-	BodyText             string                 `json:"body_text"`
-	BodyHTML             string                 `json:"body_html"`
+	senderclass.Readout
+
+	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
+	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
+	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
+	ID                   int64                     `json:"id"`
+	SourceMessageID      string                    `json:"source_message_id"`
+	RFC822MessageID      string                    `json:"rfc822_message_id,omitempty"`
+	ConversationID       int64                     `json:"conversation_id"`
+	SourceConversationID string                    `json:"source_conversation_id"`
+	Subject              string                    `json:"subject"`
+	MessageType          string                    `json:"message_type,omitempty"`
+	Snippet              string                    `json:"snippet"`
+	SentAt               time.Time                 `json:"sent_at"`
+	ReceivedAt           *time.Time                `json:"received_at"`
+	DeletedAt            *time.Time                `json:"deleted_at"`
+	SizeEstimate         int64                     `json:"size_estimate"`
+	HasAttachments       bool                      `json:"has_attachments"`
+	HiddenTextPresent    bool                      `json:"hidden_text_present"`
+	From                 []cliMessageAddress       `json:"from"`
+	To                   []cliMessageAddress       `json:"to"`
+	Cc                   []cliMessageAddress       `json:"cc"`
+	Bcc                  []cliMessageAddress       `json:"bcc"`
+	Labels               []string                  `json:"labels"`
+	Attachments          []cliMessageAttachment    `json:"attachments"`
+	BodyText             string                    `json:"body_text"`
+	BodyHTML             string                    `json:"body_html"`
 }
 
 type cliMessageAddress struct {
@@ -906,12 +913,13 @@ type cliMessageAddress struct {
 }
 
 type cliMessageAttachment struct {
-	ID          int64  `json:"id"`
-	Filename    string `json:"filename"`
-	MimeType    string `json:"mime_type"`
-	Size        int64  `json:"size"`
-	ContentHash string `json:"content_hash"`
-	URL         string `json:"url,omitempty"`
+	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID          int64                        `json:"id"`
+	Filename    string                       `json:"filename"`
+	MimeType    string                       `json:"mime_type"`
+	Size        int64                        `json:"size"`
+	ContentHash string                       `json:"content_hash"`
+	URL         string                       `json:"url,omitempty"`
 }
 
 type cliScope struct {
@@ -939,7 +947,7 @@ func (s cliScope) displayName() string {
 }
 
 func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
-	if s.requestAuthentication(r).Grant != nil {
+	if agentReadScoped(r) {
 		s.agentScopedStats(w, r, true)
 		return
 	}
@@ -973,7 +981,7 @@ func (s *Server) handleCLIStats(w http.ResponseWriter, r *http.Request) {
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
-	scope, err := resolveCLIStatsScope(cliStore, account, collection)
+	scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, collection)
 	if err != nil {
 		writeAPIHTTPError(w, s.cliScopeError(err))
 		return
@@ -1217,6 +1225,30 @@ func parseCLISyncRequest(r *http.Request, full bool) (CLISyncRequest, *apiHTTPEr
 		}
 		req.Limit = limit
 	}
+	if raw, present := values["refresh_labels"]; present {
+		if len(raw) != 1 {
+			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "refresh_labels must appear once")
+		}
+		refresh, err := strconv.ParseBool(raw[0])
+		if err != nil {
+			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "refresh_labels must be a boolean")
+		}
+		req.RefreshLabels = refresh
+	}
+	if req.RefreshLabels {
+		if !full {
+			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires sync-full")
+		}
+		if (strings.TrimSpace(req.Email) == "" && !req.SourceIDSet) || len(values["email"]) > 1 || (req.SourceIDSet && values.Has("email")) {
+			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_source_selector", "label refresh requires one explicit Gmail account or source_id")
+		}
+		if slices.ContainsFunc([]string{"query", "before", "after", "folder", "skip-folder"}, values.Has) {
+			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires an unfiltered full sync")
+		}
+		if raw, present := values["limit"]; present && (len(raw) != 1 || raw[0] == "" || req.Limit != 0) {
+			return CLISyncRequest{}, newAPIHTTPError(http.StatusBadRequest, "invalid_refresh_labels", "label refresh requires an unlimited full sync")
+		}
+	}
 	return req, nil
 }
 
@@ -1380,6 +1412,7 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_args", "args must not be empty")
 		return
 	}
+	req.Args = cligrammar.Legacy(req.Args)
 	if !cliRunCommandAllowed(req.Args) {
 		writeError(w, http.StatusBadRequest, "command_not_allowed", "command is not allowed through the daemon CLI runner")
 		return
@@ -1394,6 +1427,15 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if cliRunArgsContainFlag(req.Args, "grant-decided") {
 		writeError(w, http.StatusBadRequest, "invalid_args", "--grant-decided is not accepted through the daemon CLI runner")
+		return
+	}
+	// A proxied watch would keep a daemon subprocess polling until the
+	// request is cancelled; status callers poll the endpoint themselves. Only
+	// `embeddings status` has --watch, and a flag can precede the subcommand,
+	// so the whole group is checked.
+	if req.Args[0] == "embeddings" && cliRunArgsContainFlag(req.Args, "watch") {
+		writeError(w, http.StatusBadRequest, "invalid_args",
+			"--watch is not accepted through the daemon CLI runner; poll GET /api/v1/embeddings/status instead")
 		return
 	}
 	if proof := r.Header.Get(apiprotocol.DaemonRuntimeTokenHeader); proof != "" {
@@ -1412,11 +1454,11 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeEvent := newCLINDJSONEventWriter[CLIRunEvent](w)
-	if err := runner.RunCLICommand(r.Context(), req, writeEvent); err != nil {
+	if err := runner.RunCLICommand(s.WithPublishedVectorConfig(r.Context()), req, writeEvent); err != nil {
 		if coded, ok := errors.AsType[*CLIRunCodedError](err); ok {
 			s.logger.Error("failed to run CLI command", "command", req.Args[0], "error_code", coded.Code, "cause", coded.Err)
 		} else {
-			s.logger.Error("failed to run CLI command", "args", req.Args, "error", err)
+			s.logger.Error("failed to run CLI command", "args", RedactedCLIRunArgs(req.Args), "error", err)
 		}
 		if writeErr := writeEvent(CLIRunEvent{Type: cliStreamEventTypeError, Error: err.Error()}); writeErr != nil {
 			s.logger.Error("failed to stream CLI run error event", "error", writeErr)
@@ -1429,6 +1471,12 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
+	if name == clirun.EnvInlineOAuth {
+		return len(args) > 0 && args[0] == "add-inline"
+	}
+	if name == clirun.EnvTelegramLogin {
+		return len(args) > 0 && args[0] == "add-telegram"
+	}
 	if IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
 		return false
 	}
@@ -1446,9 +1494,11 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 		if enrichmentRun {
 			return s.cliRunPersonEnrichmentRunEnvAllowed(args, name)
 		}
-		personSuppression := args[1] == "enrichment" && args[2] == "suppress" &&
-			cliRunArgsContainFlag(args, "person")
-		return personSuppression && s.cfg != nil &&
+		if args[1] != "enrichment" || args[2] != "suppress" {
+			return false
+		}
+		flags, ok := cliRunPersonEnrichmentFlags(args[2:])
+		return ok && flags.Changed("person") && s.cfg != nil &&
 			s.cfg.People.Enrichment.SuppressionKeyEnv != "" &&
 			s.cfg.People.Enrichment.SuppressionKeyEnv == name
 	}
@@ -1461,26 +1511,18 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 // Local onboarding may supply the selected profile's key for one synthetic
 // check. Ordinary checks continue to use daemon-owned credentials.
 func (s *Server) cliRunSavedProviderCheckEnvAllowed(args []string, name string) bool {
-	fingerprint, ok := cliRunFlagValue(args, "if-fingerprint")
-	if !ok || !cliRunPersonProviderArgsAllowed("check", args[3:]) {
+	flags, ok := cliRunPersonProviderFlags("check", args[3:])
+	if !ok || !flags.Changed("if-fingerprint") {
 		return false
 	}
-	var profileName string
-	for i := 3; i < len(args); i++ {
-		if args[i] == "--if-fingerprint" {
-			i++
-		} else if !strings.HasPrefix(args[i], "--") {
-			profileName = args[i]
-		}
-	}
 	sweep, ok := s.currentPeopleSweepConfig()
-	if !ok || profileName == "" {
+	if !ok {
 		return false
 	}
 	sweep.Enabled = true
-	sweep.Provider = peoplesweep.ProviderSelection{Name: profileName}
+	sweep.Provider = peoplesweep.ProviderSelection{Name: flags.Arg(0)}
 	profile, err := sweep.Profile()
-	return err == nil && profile.Fingerprint == fingerprint &&
+	return err == nil && profile.Fingerprint == flags.Lookup("if-fingerprint").Value.String() &&
 		profile.Auth != peoplesweep.AuthNone && profile.Credential == peoplesweep.CredentialEnv &&
 		profile.CredentialRef == name
 }
@@ -1492,10 +1534,11 @@ func (s *Server) cliRunPersonEnrichmentRunEnvAllowed(args []string, name string)
 	if suppressionEnv := s.cfg.People.Enrichment.SuppressionKeyEnv; suppressionEnv != "" && suppressionEnv == name {
 		return true
 	}
-	providerName, ok := cliRunFlagValue(args, "provider")
+	flags, ok := cliRunPersonEnrichmentFlags(args[2:])
 	if !ok {
 		return false
 	}
+	providerName := flags.Lookup("provider").Value.String()
 	for _, provider := range s.cfg.People.Enrichment.Providers {
 		if provider.Enabled && provider.Name == providerName &&
 			provider.APIKeyEnv != "" && provider.APIKeyEnv == name {
@@ -1503,19 +1546,6 @@ func (s *Server) cliRunPersonEnrichmentRunEnvAllowed(args []string, name string)
 		}
 	}
 	return false
-}
-
-func cliRunFlagValue(args []string, name string) (string, bool) {
-	flag := "--" + name
-	for i, arg := range args {
-		if value, ok := strings.CutPrefix(arg, flag+"="); ok {
-			return value, value != ""
-		}
-		if arg == flag && i+1 < len(args) {
-			return args[i+1], args[i+1] != ""
-		}
-	}
-	return "", false
 }
 
 func cliRunArgsContainFlag(args []string, name string) bool {
@@ -1526,6 +1556,25 @@ func cliRunArgsContainFlag(args []string, name string) bool {
 		}
 	}
 	return false
+}
+
+// RedactedCLIRunArgs returns args for logging. For `comment reply` it
+// replaces the reply text given with --body by a placeholder; other commands'
+// args are returned as they are.
+func RedactedCLIRunArgs(args []string) []string {
+	if len(args) < 2 || args[0] != "comment" || args[1] != "reply" {
+		return args
+	}
+	redacted := slices.Clone(args)
+	for i, arg := range redacted {
+		switch {
+		case arg == "--body" && i+1 < len(redacted):
+			redacted[i+1] = "[redacted]"
+		case strings.HasPrefix(arg, "--body="):
+			redacted[i] = "--body=[redacted]"
+		}
+	}
+	return redacted
 }
 
 func (s *Server) handleCLIAddCalendarPlan(w http.ResponseWriter, r *http.Request) {
@@ -1566,7 +1615,7 @@ func (s *Server) handleCLIEmbeddingsPlan(w http.ResponseWriter, r *http.Request)
 	if !requireSingleJSONValue(w, dec, "invalid_request") {
 		return
 	}
-	resp, err := planner.PlanCLIEmbeddings(r.Context(), req)
+	resp, err := planner.PlanCLIEmbeddings(s.WithPublishedVectorConfig(r.Context()), req)
 	if err != nil {
 		writeAPIHTTPError(w, newAPIHTTPError(http.StatusBadRequest, "embeddings_plan_failed", err.Error()))
 		return
@@ -1663,16 +1712,32 @@ const cliRunPersonCommand = "person"
 // cliRunCommandAllowed reports whether a proxied CLI command may run through
 // the daemon CLI runner. Most commands are admitted by their leading word
 // alone; command groups whose subcommand matters are checked against their
-// nested command path. Backup admits only the frozen create path, documents
-// admits only mutations that must run under the daemon's writer lock, and
-// person admits only the provider consent boundary and sweep operations.
-// cliRunStatusSubcommand is the read-only status subcommand shared by the
-// document and document-vector command groups.
-const cliRunStatusSubcommand = "status"
+// nested command path. Backup admits only the frozen create path, and person
+// admits only the provider consent boundary and sweep operations.
 
 func cliRunCommandAllowed(args []string) bool {
 	if len(args) == 0 {
 		return false
+	}
+	if args[0] == "source" {
+		if len(args) < 3 {
+			return false
+		}
+		switch args[1] {
+		case "facebook-comments", "instagram-comments", "instagram-mentions", "facebook-messages", "instagram-messages":
+			return args[2] == "add" || args[2] == "sync"
+		case "github":
+			return args[2] == "sync"
+		case "feeds":
+			switch args[2] {
+			case "add", "list", "remove", "sync":
+				return true
+			}
+		}
+		return false
+	}
+	if args[0] == "comment" {
+		return len(args) >= 2 && (args[1] == "moderate" || args[1] == "reply")
 	}
 	// Internal subprocess commands are callable only by their owning public
 	// command on the daemon host, never through the generic HTTP runner.
@@ -1688,30 +1753,14 @@ func cliRunCommandAllowed(args []string) bool {
 	if IsCLIRunDraftLifecycle(args) {
 		return len(args) >= 2
 	}
+	if args[0] == "attachment" {
+		return len(args) >= 2 && args[1] == "verify"
+	}
 	if args[0] == "backup" {
 		return len(args) >= 2 && args[1] == "create"
 	}
-	if args[0] == "documents" {
-		if len(args) < 2 {
-			return false
-		}
-		if args[1] == "vectors" {
-			if len(args) < 3 {
-				return false
-			}
-			switch args[2] {
-			case "build", "consent", "rebuild", "resume", "retire", "retry", cliRunStatusSubcommand:
-				return true
-			default:
-				return false
-			}
-		}
-		switch args[1] {
-		case "build", "consent-mistral", "consent-docling", "purge-derived", "resume", "retire", "retry", cliRunStatusSubcommand:
-			return true
-		default:
-			return false
-		}
+	if args[0] == "doctor" {
+		return len(args) >= 2 && args[1] == "fts"
 	}
 	if args[0] == cliRunPersonCommand {
 		if len(args) < 3 {
@@ -1728,6 +1777,11 @@ func cliRunCommandAllowed(args []string) bool {
 			case "run", "status", "history":
 				return true
 			}
+		case "tiers":
+			switch args[2] {
+			case "preview", "explain":
+				return true
+			}
 		}
 		return false
 	}
@@ -1737,23 +1791,30 @@ func cliRunCommandAllowed(args []string) bool {
 		"activity",
 		"add-beeper",
 		"add-matrix",
+		"add-telegram",
 		"add-calendar",
 		"add-circleback",
+		"add-chatwoot",
 		"add-plaud",
 		"add-twenty",
+		"add-pocket",
 		"add-discord",
 		"add-granola",
 		"add-omi",
 		"add-imap",
+		"add-inline",
 		"add-muesli",
+		"add-hex",
 		"add-notion-meetings",
 		"add-o365",
 		"add-slack",
 		"add-synctech-sms-drive",
 		"add-teams",
 		"add-twilio",
+		"add-bland",
 		"backfill-beeper-media",
 		"backfill-discord-media",
+		"backfill-inline-media",
 		"backfill-slack-media",
 		"backfill-teams-media",
 		"build-embeddings",
@@ -1764,25 +1825,39 @@ func cliRunCommandAllowed(args []string) bool {
 		"embeddings",
 		"export-discord",
 		"export-messages",
+		"diagnose-gmail-inventory",
 		"gc",
 		"import",
 		"import-maildir",
+		"import-ics",
 		"import-eml",
 		"import-emlx",
 		"import-gvoice",
 		"import-imazing-csv",
 		"import-imessage",
 		"import-mbox",
+		"import-messages",
 		"import-messenger",
 		"import-pst",
+		"import-signal",
 		"import-slackdump",
+		"import-telegram",
+		"import-reddit",
+		"import-tiktok",
+		"import-discord-package",
+		"import-linkedin",
+		"import-line",
+		"import-x",
 		"import-synctech-sms",
 		"import-whatsapp",
 		"list-deletions",
 		"list-folders",
+		"list-telegram-chats",
 		"logs",
 		"pack-attachments",
 		"purge-excluded-media",
+		"policy",
+		"repair-attachment-roles",
 		"repair-dates",
 		"repair-identity",
 		"repair-labels",
@@ -1794,19 +1869,25 @@ func cliRunCommandAllowed(args []string) bool {
 		"show-deletion",
 		"sync-beeper",
 		"sync-matrix",
+		"sync-telegram",
 		"sync-calendar",
 		"sync-circleback",
+		"sync-chatwoot",
 		"sync-plaud",
 		"sync-twenty",
+		"sync-pocket",
 		"sync-discord",
 		"sync-granola",
+		"sync-inline",
 		"sync-muesli",
+		"sync-hex",
 		"sync-omi",
 		"sync-notion-meetings",
 		"sync-slack",
 		"sync-synctech-sms",
 		"sync-teams",
-		"sync-twilio":
+		"sync-twilio",
+		"sync-bland":
 		return true
 	default:
 		return false
@@ -1814,102 +1895,61 @@ func cliRunCommandAllowed(args []string) bool {
 }
 
 func cliRunPersonProviderArgsAllowed(operation string, args []string) bool {
-	boolFlags := map[string]bool{}
-	valueFlags := map[string]bool{}
-	maxPositionals := 0
+	_, ok := cliRunPersonProviderFlags(operation, args)
+	return ok
+}
+
+// cliRunPersonProviderFlags parses and checks the arguments of a person
+// provider operation, so credential forwarding reads the same values.
+func cliRunPersonProviderFlags(operation string, args []string) (*pflag.FlagSet, bool) {
+	flags := clirun.NewFlagSet()
+	maxPositionals := 1
 	switch operation {
 	case "list":
-		boolFlags["json"] = true
+		maxPositionals = 0
+		flags.Bool("json", false, "")
 	case "status":
-		maxPositionals = 1
-		for _, name := range []string{"all", "json", "semantic-embeddings"} {
-			boolFlags[name] = true
-		}
+		flags.Bool("all", false, "")
+		flags.Bool("json", false, "")
+		flags.Bool("semantic-embeddings", false, "")
 	case "consent":
-		maxPositionals = 1
-		for _, name := range []string{"yes", "json", "semantic-embeddings"} {
-			boolFlags[name] = true
-		}
+		flags.Bool("yes", false, "")
+		flags.Bool("json", false, "")
+		flags.Bool("semantic-embeddings", false, "")
 	case "revoke":
-		maxPositionals = 1
-		for _, name := range []string{"all", "json", "semantic-embeddings"} {
-			boolFlags[name] = true
-		}
-		valueFlags["if-fingerprint"] = true
-		valueFlags["fingerprint"] = true
+		flags.Bool("all", false, "")
+		flags.Bool("json", false, "")
+		flags.Bool("semantic-embeddings", false, "")
+		flags.String("if-fingerprint", "", "")
+		flags.String("fingerprint", "", "")
 	case "history":
-		maxPositionals = 1
-		boolFlags["json"] = true
-		valueFlags["limit"] = true
-		valueFlags["person"] = true
+		flags.Bool("json", false, "")
+		flags.Int("limit", 0, "")
+		flags.Int64("person", 0, "")
 	case "check":
-		maxPositionals = 1
-		boolFlags["json"] = true
-		valueFlags["if-fingerprint"] = true
+		flags.Bool("json", false, "")
+		flags.String("if-fingerprint", "", "")
 	case "reverify":
-		maxPositionals = 1
-		boolFlags["yes"] = true
-		boolFlags["json"] = true
+		flags.Bool("yes", false, "")
+		flags.Bool("json", false, "")
 	default:
-		return false
+		return nil, false
 	}
-
-	positionals := 0
-	guardedRevoke := false
-	pendingValueFlag := ""
-	consumeValue := func(name, value string) bool {
-		if value == "" || strings.HasPrefix(value, "-") {
-			return false
-		}
-		if name == "if-fingerprint" && !validPersonProviderFingerprint(value) {
-			return false
-		}
-		guardedRevoke = guardedRevoke || name == "if-fingerprint"
-		return true
+	if clirun.Parse(flags, args) != nil || flags.NArg() > maxPositionals {
+		return nil, false
 	}
-	for _, argument := range args {
-		if pendingValueFlag != "" {
-			if !consumeValue(pendingValueFlag, argument) {
-				return false
-			}
-			pendingValueFlag = ""
-			continue
-		}
-		if !strings.HasPrefix(argument, "--") {
-			positionals++
-			if positionals > maxPositionals || peoplesweep.ValidateProviderProfileName(argument) != nil {
-				return false
-			}
-			continue
-		}
-		nameValue := strings.TrimPrefix(argument, "--")
-		name, value, hasValue := strings.Cut(nameValue, "=")
-		if boolFlags[name] {
-			if hasValue {
-				if _, err := strconv.ParseBool(value); err != nil {
-					return false
-				}
-			}
-			continue
-		}
-		if !valueFlags[name] {
-			return false
-		}
-		if !hasValue {
-			pendingValueFlag = name
-			continue
-		}
-		if !consumeValue(name, value) {
-			return false
+	for _, profile := range flags.Args() {
+		if peoplesweep.ValidateProviderProfileName(profile) != nil {
+			return nil, false
 		}
 	}
-	if pendingValueFlag != "" {
-		return false
+	for _, name := range []string{"if-fingerprint", "fingerprint"} {
+		if flags.Changed(name) && !validPersonProviderFingerprint(flags.Lookup(name).Value.String()) {
+			return nil, false
+		}
 	}
-	if guardedRevoke && positionals != 1 {
-		return false
-	}
-	return true
+	// A guarded revoke or check names the profile whose fingerprint it guards.
+	return flags, !flags.Changed("if-fingerprint") || flags.NArg() == 1
 }
 
 func validPersonProviderFingerprint(fingerprint string) bool {
@@ -1925,100 +1965,69 @@ func validPersonProviderFingerprint(fingerprint string) bool {
 }
 
 func cliRunPersonEnrichmentAllowed(args []string) bool {
+	_, ok := cliRunPersonEnrichmentFlags(args)
+	return ok
+}
+
+// cliRunPersonEnrichmentFlags parses and checks the arguments of a person
+// enrichment operation, so credential forwarding reads the same values.
+func cliRunPersonEnrichmentFlags(args []string) (*pflag.FlagSet, bool) {
 	if len(args) == 0 {
-		return false
+		return nil, false
 	}
-	operation := args[0]
-	values, positionals, ok := cliRunStrictFlagValues(args[1:])
-	if !ok {
-		return false
-	}
-	allowed := func(names ...string) bool {
-		set := make(map[string]struct{}, len(names)+4)
-		for _, name := range names {
-			set[name] = struct{}{}
-		}
-		for _, name := range []string{"log-level", "verbose", "log-sql", "log-sql-slow-ms"} {
-			set[name] = struct{}{}
-		}
-		for name := range values {
-			if _, exists := set[name]; !exists {
-				return false
-			}
-		}
-		return true
-	}
-	switch operation {
+	flags := clirun.NewFlagSet()
+	parsed := func() bool { return clirun.Parse(flags, args[1:]) == nil }
+	switch args[0] {
 	case "status":
-		return len(positionals) == 0 && allowed("limit", "json")
+		flags.Int("limit", 0, "")
+		flags.Bool("json", false, "")
+		return flags, parsed() && flags.NArg() == 0
 	case "profiles":
-		return len(positionals) == 0 && allowed("json")
+		flags.Bool("json", false, "")
+		return flags, parsed() && flags.NArg() == 0
 	case "consent":
-		return len(positionals) == 1 && isLowerSHA256(positionals[0]) && allowed("json")
+		flags.Bool("json", false, "")
+		return flags, parsed() && flags.NArg() == 1 && isLowerSHA256(flags.Arg(0))
 	case "revoke":
-		return len(positionals) <= 1 && allowed("all", "json") &&
-			(len(positionals) == 0 || isLowerSHA256(positionals[0]))
+		flags.Bool("all", false, "")
+		flags.Bool("json", false, "")
+		return flags, parsed() && flags.NArg() <= 1 && (flags.NArg() == 0 || isLowerSHA256(flags.Arg(0)))
 	case "run":
-		return len(positionals) == 0 && allowed("person", "provider", "idempotency-key", "json") &&
-			cliRunPositiveInt(values["person"]) && cliRunSafeToken(values["provider"]) &&
-			cliRunSafeToken(values["idempotency-key"])
+		person := flags.Int64("person", 0, "")
+		provider := flags.String("provider", "", "")
+		idempotencyKey := flags.String("idempotency-key", "", "")
+		flags.Bool("json", false, "")
+		return flags, parsed() && flags.NArg() == 0 && *person > 0 &&
+			cliRunSafeToken(*provider) && cliRunSafeToken(*idempotencyKey)
 	case "suppress":
-		if len(positionals) != 0 || !allowed(
-			"person", "provider-namespace", "identifier-class", "normalization-version",
-			"key-id", "digest", "reason", "actor") {
-			return false
+		person := flags.Int64("person", 0, "")
+		namespace := flags.String("provider-namespace", "", "")
+		class := flags.String("identifier-class", "", "")
+		version := flags.String("normalization-version", "", "")
+		keyID := flags.String("key-id", "", "")
+		digest := flags.String("digest", "", "")
+		reason := flags.String("reason", "", "")
+		actor := flags.String("actor", "", "")
+		if !parsed() || flags.NArg() != 0 {
+			return nil, false
 		}
-		if person := values["person"]; person != "" {
-			return cliRunPositiveInt(person) && values["provider-namespace"] == "" &&
-				values["identifier-class"] == "" && values["normalization-version"] == "" &&
-				values["key-id"] == "" && values["digest"] == "" && values["actor"] == "" &&
-				(values["reason"] == "opt_out" || values["reason"] == "data_subject_request")
+		validReason := *reason == "opt_out" || *reason == "data_subject_request"
+		if flags.Changed("person") {
+			return flags, *person > 0 && *namespace == "" && *class == "" && *version == "" &&
+				*keyID == "" && *digest == "" && *actor == "" && validReason
 		}
-		namespace := values["provider-namespace"]
-		kind, fingerprint, found := strings.Cut(namespace, ":")
-		class := values["identifier-class"]
+		kind, fingerprint, found := strings.Cut(*namespace, ":")
 		versionByClass := map[string]string{
 			"email": "email-v1", "phone": "phone-v1", "public_profile_url": "public-url-v1",
 			"provider_person_id": "provider-person-id-v1", "name_company": "name-company-v1",
 		}
-		version, validClass := versionByClass[class]
-		return found && (kind == "exa" || kind == "sixtyfour") && isLowerSHA256(fingerprint) &&
-			validClass && values["normalization-version"] == version &&
-			isLowerSHA256(values["key-id"]) && isLowerSHA256(values["digest"]) &&
-			(values["reason"] == "opt_out" || values["reason"] == "data_subject_request") &&
-			values["actor"] == "cli"
+		wantVersion, validClass := versionByClass[*class]
+		return flags, found && (kind == "exa" || kind == "sixtyfour") && isLowerSHA256(fingerprint) &&
+			validClass && *version == wantVersion &&
+			isLowerSHA256(*keyID) && isLowerSHA256(*digest) && validReason && *actor == "cli"
 	default:
-		return false
+		return nil, false
 	}
-}
-
-func cliRunStrictFlagValues(args []string) (map[string]string, []string, bool) {
-	values := make(map[string]string)
-	positionals := make([]string, 0)
-	for _, arg := range args {
-		if !strings.HasPrefix(arg, "--") {
-			positionals = append(positionals, arg)
-			continue
-		}
-		nameValue := strings.TrimPrefix(arg, "--")
-		name, value, hasValue := strings.Cut(nameValue, "=")
-		if name == "" {
-			return nil, nil, false
-		}
-		if !hasValue {
-			value = "true"
-		}
-		if _, duplicate := values[name]; duplicate {
-			return nil, nil, false
-		}
-		values[name] = value
-	}
-	return values, positionals, true
-}
-
-func cliRunPositiveInt(value string) bool {
-	parsed, err := strconv.ParseInt(value, 10, 64)
-	return err == nil && parsed > 0
 }
 
 func cliRunSafeToken(value string) bool {
@@ -2079,7 +2088,6 @@ func (s *Server) cliRunEnvAllowed(name string) bool {
 	}
 	for _, keyEnv := range []string{
 		s.cfg.Vector.Embeddings.APIKeyEnv,
-		s.cfg.Attachments.Documents.APIKeyEnv,
 		s.configuredPeopleProviderKeyEnv(),
 		s.cfg.People.Enrichment.SuppressionKeyEnv,
 	} {
@@ -2118,7 +2126,7 @@ func (s *Server) currentPeopleSweepConfig() (peoplesweep.Config, bool) {
 	if !snapshot.Exists {
 		return s.cfg.People.Sweep, true
 	}
-	loaded, err := config.LoadConfigFile(snapshot, s.cfg.HomeDir)
+	loaded, err := config.LoadClientConfigFile(snapshot, s.cfg.HomeDir)
 	if err != nil {
 		return peoplesweep.Config{}, false
 	}
@@ -2392,7 +2400,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	offset := max(parseCLISearchInt(r.URL.Query().Get("offset"), 0), 0)
 
 	queryStr := r.URL.Query().Get("q")
-	parsed := search.Parse(queryStr)
+	parsed := search.ParseOR(queryStr)
 	if err := parsed.Err(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
@@ -2413,15 +2421,14 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var scope cliScope
-	grant := s.requestAuthentication(r).Grant
-	admitted, _ := r.Context().Value(agentReadScopeKey{}).(agentReadScope)
-	if grant != nil {
+	admitted, scoped := r.Context().Value(agentReadScopeKey{}).(agentReadScope)
+	if scoped {
 		scope = admitted.scope
 		if scope.Collection != nil {
 			collection = scope.Collection.Name
 		}
 	} else if account != "" || collection != "" {
-		scope, err = resolveCLIStatsScope(cliStore, account, collection)
+		scope, err = resolveCLIStatsScope(r.Context(), cliStore, account, collection)
 		if err != nil {
 			writeAPIHTTPError(w, s.cliScopeError(err))
 			return
@@ -2438,7 +2445,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "empty_search", "empty search query")
 		return
 	}
-	if grant != nil {
+	if scoped {
 		parsed.AccountIDs = admitted.ids
 	}
 	resp := cliSearchResponse{
@@ -2446,17 +2453,17 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		ScopeSourceCount: len(scope.sourceIDs()),
 	}
 
-	if grant != nil {
+	if scoped {
 		resp.ScopeSourceCount = admitted.sourceCount()
 		if admitted.scope.Account.Input == "" {
-			resp.ScopeLabel = "agent grant"
+			resp.ScopeLabel = s.agentReadScopeLabel(r)
 		}
 	}
 	resp.IndexState = admitted.indexState
-	if grant == nil {
+	if !scoped {
 		resp.IndexState = s.ensureCLISearchIndexAsync(cliStore, true)
 	}
-	results, err := s.queryEngineForContext(r.Context()).Search(r.Context(), parsed, limit, offset)
+	results, err := s.queryEngineForContext(r.Context()).Search(r.Context(), parsed, limit+1, offset)
 	if err != nil {
 		if s.writeIfContextError(w, err) {
 			return
@@ -2464,6 +2471,10 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		s.logger.Error("CLI search failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
 		return
+	}
+	resp.HasMore = len(results) > limit
+	if resp.HasMore {
+		results = results[:limit]
 	}
 	if includeSnippet {
 		metadata, err := s.searchMetadata(r.Context(), resultIDs(results), parsed, true)
@@ -2478,8 +2489,12 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if !s.maskQuerySummaries(w, r, results) {
+		return
+	}
+	// Search leaves summary BodyText empty; /cli/message serves full bodies.
 	resp.Results = results
-	if grant == nil && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
+	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&
 		parsed.DeletionScope != search.DeletionScopeDeleted && parsed.DeletionScope != search.DeletionScopeAny {
 		resp.HybridAvailable = s.hybridHintAvailable(r.Context(), parsed.MessageTypes)
@@ -2537,10 +2552,26 @@ func (s *Server) ensureCLISearchIndexAsync(cliStore CLIStore, mayRepair bool) st
 	if bound, ok := cliStore.(*requestCLIStore); ok {
 		cliStore = bound.CLIStore
 	}
+	s.importMu.Lock()
+	if s.importsClosed {
+		s.importMu.Unlock()
+		return state
+	}
+	finishIdle, ok := s.idleTracker.BeginMaintenanceWorkContext(s.importContext)
+	if !ok {
+		s.importMu.Unlock()
+		return state
+	}
+	s.importWG.Add(1)
+	s.importMu.Unlock()
 	s.ftsEnsureMayRepair = mayRepair
 	s.ftsEnsureRunning.Store(true)
 	s.ftsIndexState.Store(state)
-	go s.runCLISearchIndexEnsure(cliStore, knownIncomplete, !mayRepair)
+	go func() {
+		defer s.importWG.Done()
+		defer finishIdle()
+		s.runCLISearchIndexEnsure(cliStore, knownIncomplete, !mayRepair)
+	}()
 	return state
 }
 
@@ -2768,68 +2799,34 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 	if s.requestAuthentication(r).Grant != nil {
 		sources = slices.DeleteFunc(sources, func(src *store.Source) bool { return !slices.Contains(agentReadSourceIDs(r), src.ID) })
 	}
-	var grouped map[int64]store.SourceMessageCounts
-	var response cliAccountsResponse
-	if counter, ok := s.store.(sourceMessageCounter); ok && s.requestAuthentication(r).Grant == nil {
-		grouped, response.AsOf, response.Stale, err = s.accountCountSnapshots.get(
-			r.Context(), s.importContext, "", s.statsSnapshotWait, counter.CountMessagesBySourceContext,
-		)
-		// Older clients can't tell placeholder zeros from real counts, so only opted-in callers get them.
-		allowPending := r.Header.Get(apiprotocol.AllowPendingCountsHeader) == "true"
-		response.CountsPending = allowPending && errors.Is(err, errSnapshotWaitTimeout)
-		if err != nil && !response.CountsPending {
-			if s.writeIfContextError(w, err) {
-				return
-			}
-			s.logger.Error("failed to count CLI account messages", "error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list accounts")
+	counts, err := cliStore.SourceMessageCountsContext(r.Context())
+	if err != nil {
+		if s.writeIfContextError(w, err) {
 			return
 		}
+		s.logger.Error("failed to count CLI account messages", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list accounts")
+		return
 	}
-
 	accounts := make([]cliAccountResponse, 0, len(sources))
 	for _, src := range sources {
-		if response.CountsPending {
-			accounts = append(accounts, newCLIAccountResponse(src, 0, 0))
-			continue
-		}
-		if grouped != nil {
-			accounts = append(accounts, newCLIAccountResponse(src, grouped[src.ID].Live, grouped[src.ID].SourceDeleted))
-			continue
-		}
-		count, err := cliStore.CountMessagesForSource(src.ID)
-		if err != nil {
-			s.logger.Error("failed to count CLI account messages",
-				"source_id", src.ID,
-				"identifier", src.Identifier,
-				"error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list accounts")
-			return
-		}
-		sourceDeleted, err := cliStore.CountSourceDeletedMessages(src.ID)
-		if err != nil {
-			s.logger.Error("failed to count CLI account source-deleted messages",
-				"source_id", src.ID,
-				"identifier", src.Identifier,
-				"error", err)
-			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to list accounts")
-			return
-		}
-		accounts = append(accounts, newCLIAccountResponse(src, count, sourceDeleted))
+		accounts = append(accounts, newCLIAccountResponse(src, counts[src.ID].Live, counts[src.ID].SourceDeleted))
 	}
 
+	var response cliAccountsResponse
 	if lister, ok := s.store.(virtualAccountLister); ok {
 		var virtual map[int64][]store.VirtualAccount
 		var stale bool
 		var err error
-		if s.requestAuthentication(r).Grant != nil {
-			// An agent reads the catalog inside its authorization snapshot:
+		if s.sourceScopedRead(r) {
+			// Scoped readers use their authorization snapshot:
 			// the shared cache may predate a source whose ID was reused.
 			virtual, err = lister.ListVirtualAccountsContext(r.Context())
 		} else {
 			virtual, _, stale, err = s.virtualAccountSnapshots.getVersion(
 				r.Context(), s.importContext, "", s.virtualAccountCatalogVersion(r.Context(), lister),
-				s.statsSnapshotWait, lister.ListVirtualAccountsContext,
+				s.statsSnapshotWait, r.Header.Get(apiprotocol.AllowPendingCountsHeader) == "true",
+				lister.ListVirtualAccountsContext,
 			)
 		}
 		// The catalog is extra detail; a slow or failed read still returns
@@ -2846,17 +2843,32 @@ func (s *Server) handleCLIAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if s.sourceScopedRead(r) {
+		// A merge target outside the authorized sources stays hidden.
+		for i := range accounts {
+			if !slices.ContainsFunc(sources, func(src *store.Source) bool { return src.ID == accounts[i].MergedIntoSourceID }) {
+				accounts[i].MergedIntoSourceID = 0
+			}
+		}
+	}
 	response.Accounts = accounts
 	writeJSON(w, http.StatusOK, response)
 }
 
 func newCLIAccountResponse(src *store.Source, count, sourceDeleted int64) cliAccountResponse {
 	account := cliAccountResponse{
+		Identifier: src.Identifier, Alias: src.Alias, HistoryOnly: src.HistoryOnly,
+		ReanchorRequired: src.ReanchorRequired, MergedIntoSourceID: src.MergedIntoSourceID,
 		ID:                 src.ID,
 		Email:              src.Identifier,
 		Type:               src.SourceType,
 		MessageCount:       count,
 		SourceDeletedCount: sourceDeleted,
+	}
+	if src.SourceType == "imap" && src.SyncConfig.Valid {
+		if cfg, err := imapclient.ConfigFromJSON(src.SyncConfig.String); err == nil {
+			account.AuthMethod = string(cfg.EffectiveAuthMethod())
+		}
 	}
 	if src.DisplayName.Valid {
 		account.DisplayName = src.DisplayName.String
@@ -2881,7 +2893,13 @@ func (s *Server) updateCLIAccount(
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
 
-	result, err := accountops.UpdateDisplayName(cliStore, req)
+	var result accountops.UpdateResult
+	var err error
+	if settings, ok := s.store.(accountops.SettingsStore); ok {
+		result, err = accountops.UpdateAccount(ctx, settings, req)
+	} else {
+		result, err = accountops.UpdateDisplayName(ctx, cliStore, req)
+	}
 	if err != nil {
 		return accountops.UpdateResult{}, s.operationError(
 			err,
@@ -2956,6 +2974,35 @@ func (s *Server) handleCLICollection(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, cliCollectionEnvelope{Collection: item})
 }
 
+type cliCollectionMembersResponse struct {
+	Name      string  `json:"name"`
+	SourceIDs []int64 `json:"source_ids"`
+}
+
+func (s *Server) handleCLICollectionMembers(w http.ResponseWriter, r *http.Request) {
+	cliStore, apiErr := s.cliStore()
+	if apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return
+	}
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		writeError(w, http.StatusBadRequest, "missing_name", "Collection name is required")
+		return
+	}
+	ids, err := bindCLIStoreContext(r.Context(), cliStore).GetCollectionSourceIDs(name)
+	if errors.Is(err, store.ErrCollectionNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "Collection not found")
+		return
+	}
+	if err != nil {
+		s.logger.Error("failed to get collection members", "name", name, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve collection")
+		return
+	}
+	writeJSON(w, http.StatusOK, cliCollectionMembersResponse{Name: name, SourceIDs: ids})
+}
+
 func (s *Server) createCLICollection(
 	ctx context.Context,
 	req collectionops.CreateRequest,
@@ -2965,7 +3012,7 @@ func (s *Server) createCLICollection(
 		return collectionops.MutationResult{}, apiErr
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
-	result, err := collectionops.Create(cliStore, req)
+	result, err := collectionops.Create(ctx, cliStore, req)
 	if err != nil {
 		return collectionops.MutationResult{}, s.operationError(
 			err,
@@ -2986,7 +3033,7 @@ func (s *Server) addCLICollectionSources(
 		return collectionops.MutationResult{}, apiErr
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
-	result, err := collectionops.AddSources(cliStore, name, req)
+	result, err := collectionops.AddSources(ctx, cliStore, name, req)
 	if err != nil {
 		return collectionops.MutationResult{}, s.operationError(
 			err,
@@ -3007,7 +3054,7 @@ func (s *Server) removeCLICollectionSources(
 		return collectionops.MutationResult{}, apiErr
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
-	result, err := collectionops.RemoveSources(cliStore, name, req)
+	result, err := collectionops.RemoveSources(ctx, cliStore, name, req)
 	if err != nil {
 		return collectionops.MutationResult{}, s.operationError(
 			err,
@@ -3082,7 +3129,7 @@ func (s *Server) getCLIIdentities(
 	var sourceIDs []int64
 	switch {
 	case sourceIDSet:
-		src, err := identityops.ResolveSource(cliStore, identityops.SourceSelector{SourceID: sourceID})
+		src, err := identityops.ResolveSource(ctx, cliStore, identityops.SourceSelector{SourceID: sourceID})
 		if err != nil {
 			return cliIdentitiesResponse{}, s.cliScopeError(err)
 		}
@@ -3095,7 +3142,7 @@ func (s *Server) getCLIIdentities(
 				"primary_only requires account scope",
 			)
 		}
-		scope, err := resolveCLIAccountScope(cliStore, account)
+		scope, err := resolveCLIAccountScope(ctx, cliStore, account)
 		if err != nil {
 			return cliIdentitiesResponse{}, s.cliScopeError(err)
 		}
@@ -3108,7 +3155,7 @@ func (s *Server) getCLIIdentities(
 		}
 		sourceIDs = []int64{scope.Account.Source.ID}
 	case account != "" || collection != "":
-		scope, err := resolveCLIStatsScope(cliStore, account, collection)
+		scope, err := resolveCLIStatsScope(ctx, cliStore, account, collection)
 		if err != nil {
 			return cliIdentitiesResponse{}, s.cliScopeError(err)
 		}
@@ -3150,7 +3197,7 @@ func (s *Server) addCLIIdentity(ctx context.Context, req identityops.AddRequest)
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
 
-	result, err := identityops.Add(cliStore, req)
+	result, err := identityops.Add(ctx, cliStore, req)
 	if err != nil {
 		return identityops.AddResult{}, s.operationError(
 			err,
@@ -3246,7 +3293,7 @@ func (s *Server) handleCLIIdentityDiscover(w http.ResponseWriter, r *http.Reques
 
 	var externalEvidence []identityops.ExternalEvidence
 	if req.Provider {
-		source, resolveErr := identityops.ResolveSource(discoveryStore, req.SourceSelector)
+		source, resolveErr := identityops.ResolveSource(r.Context(), discoveryStore, req.SourceSelector)
 		if resolveErr != nil {
 			writeAPIHTTPError(w, s.operationError(
 				resolveErr,
@@ -3395,7 +3442,7 @@ func (s *Server) removeCLIIdentity(ctx context.Context, req identityops.RemoveRe
 	}
 	cliStore = bindCLIStoreContext(ctx, cliStore)
 
-	result, err := identityops.Remove(cliStore, req)
+	result, err := identityops.Remove(ctx, cliStore, req)
 	if err != nil {
 		return identityops.RemoveResult{}, s.operationError(
 			err,
@@ -3499,6 +3546,13 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	from := ""
+	if len(msg.From) == 1 {
+		from = msg.From[0].Email
+	}
+	msg.SenderAuth = s.senderAuth(r.Context(), msg.ID, msg.SourceID, msg.MessageType, from)
+	msg.Readout = s.senderClass(r.Context(), msg.ID, from, msg.SenderAuth)
+	s.maskMessageDetail(r, msg)
 	writeJSON(w, http.StatusOK, cliMessageResponseFromQuery(msg))
 }
 
@@ -3573,16 +3627,18 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_content_hash", err.Error())
 		return
 	}
+	var attachments []query.AttachmentInfo
 	if s.requestAuthentication(r).Grant != nil {
-		if _, apiErr := s.attachmentCandidatesForRequest(r, contentHash); apiErr != nil {
+		var apiErr *apiHTTPError
+		attachments, apiErr = s.attachmentCandidatesForRequest(r, contentHash)
+		if apiErr != nil {
 			writeAPIHTTPError(w, apiErr)
 			return
 		}
 	}
 
-	releaseReadSnapshot(r)
 	if s.blobStore != nil {
-		rc, size, err := s.blobStore.OpenStream(r.Context(), contentHash)
+		rc, size, err := s.blobStore.OpenStream(store.WithoutReadSnapshotContext(r.Context()), contentHash)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				writeError(w, http.StatusNotFound, "not_found", "Attachment not found")
@@ -3597,11 +3653,20 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusRequestEntityTooLarge, "remote_attachment_too_large", "Attachment exceeds the remote client byte limit")
 			return
 		}
+		reader, _, apiErr := s.textAttachmentReader(w, r, rc, attachments)
+		if reader == nil {
+			_ = rc.Close()
+			if apiErr != nil {
+				writeAPIHTTPError(w, apiErr)
+			}
+			return
+		}
+		releaseReadSnapshot(r)
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		w.Header().Set("X-Msgvault-Content-Hash", contentHash)
 		w.WriteHeader(http.StatusOK)
-		_, copyErr := io.Copy(w, rc)
+		_, copyErr := io.Copy(w, reader)
 		if err := errors.Join(copyErr, rc.Close()); err != nil {
 			s.logger.Error("failed to write CLI attachment", "content_hash", contentHash, "error", err)
 		}
@@ -3642,10 +3707,19 @@ func (s *Server) handleCLIAttachment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	reader, _, apiErr := s.textAttachmentReader(w, r, f, attachments)
+	if reader == nil {
+		if apiErr != nil {
+			writeAPIHTTPError(w, apiErr)
+		}
+		return
+	}
+	releaseReadSnapshot(r)
+
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("X-Msgvault-Content-Hash", contentHash)
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.Copy(w, f); err != nil {
+	if _, err := io.Copy(w, reader); err != nil {
 		s.logger.Error("failed to write CLI attachment", "content_hash", contentHash, "error", err)
 	}
 }
@@ -3682,6 +3756,9 @@ func (s *Server) resolveCLIMessage(r *http.Request, idStr string) (*query.Messag
 
 func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 	return cliMessageResponse{
+		Readout:              msg.Readout,
+		SenderAuth:           msg.SenderAuth,
+		Calendar:             msg.Calendar,
 		ID:                   msg.ID,
 		SourceMessageID:      msg.SourceMessageID,
 		RFC822MessageID:      msg.RFC822MessageID,
@@ -3689,12 +3766,14 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		SourceConversationID: msg.SourceConversationID,
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
+		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,
 		ReceivedAt:           msg.ReceivedAt,
 		DeletedAt:            msg.DeletedAt,
 		SizeEstimate:         msg.SizeEstimate,
 		HasAttachments:       msg.HasAttachments,
+		HiddenTextPresent:    msg.HiddenTextPresent,
 		From:                 cliMessageAddresses(msg.From),
 		To:                   cliMessageAddresses(msg.To),
 		Cc:                   cliMessageAddresses(msg.Cc),
@@ -3723,6 +3802,7 @@ func cliMessageAttachments(atts []query.AttachmentInfo) []cliMessageAttachment {
 			MimeType:    att.MimeType,
 			Size:        att.Size,
 			ContentHash: att.ContentHash,
+			Docbank:     att.Docbank,
 			URL:         att.URL,
 		}
 	}
@@ -3836,12 +3916,12 @@ func statsResponseFromStore(stats *store.Stats) StatsResponse {
 	}
 }
 
-func resolveCLIStatsScope(st CLIStore, account, collection string) (cliScope, error) {
+func resolveCLIStatsScope(ctx context.Context, st CLIStore, account, collection string) (cliScope, error) {
 	switch {
 	case account != "" && collection != "":
 		return cliScope{}, opserr.Invalid(errMutuallyExclusiveScope)
 	case account != "":
-		return resolveCLIAccountScope(st, account)
+		return resolveCLIAccountScope(ctx, st, account)
 	case collection != "":
 		return resolveCLICollectionScope(st, collection)
 	default:
@@ -3860,15 +3940,23 @@ func cliEmptyScopeMessage(account, collection string) string {
 	}
 }
 
-func resolveCLIAccountScope(st CLIStore, input string) (cliScope, error) {
-	scope, err := collectionops.ResolveAccount(st, input)
+func resolveCLIAccountScope(ctx context.Context, st CLIStore, input string) (cliScope, error) {
+	scope, err := collectionops.ResolveAccountContext(ctx, st, input)
 	return cliScope{Account: scope}, err
 }
 
 func resolveCLICollectionScope(st CLIStore, input string) (cliScope, error) {
+	ids, err := st.GetCollectionSourceIDs(input)
+	if err != nil {
+		return resolveMissingCLICollectionScope(st, input, err)
+	}
+	return cliScope{Account: collectionops.Scope{Input: input}, Collection: &store.CollectionWithSources{Name: input, SourceIDs: ids}}, nil
+}
+
+func resolveMissingCLICollectionScope(st CLIStore, input string, lookupErr error) (cliScope, error) {
+	if !errors.Is(lookupErr, store.ErrCollectionNotFound) {
+		return cliScope{}, opserr.Internal(fmt.Errorf("look up collection %q: %w", input, lookupErr))
+	}
 	collScope, err := collectionops.ResolveCollection(st, input)
-	return cliScope{
-		Account:    collectionops.Scope{Input: collScope.Input},
-		Collection: collScope.Collection,
-	}, err
+	return cliScope{Account: collectionops.Scope{Input: collScope.Input}, Collection: collScope.Collection}, err
 }

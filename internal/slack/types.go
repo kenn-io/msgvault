@@ -346,10 +346,14 @@ type ImportSummary struct {
 	AttachmentsSkipped     int
 	FetchErrors            int
 	Errors                 int
+	FirstMediaError        string
 	// UnavailableChannels lists selected ChannelIDs the credential user's
 	// conversation listing did not return. The run skips them without
 	// failing; their archived history is unchanged.
 	UnavailableChannels []string
 	Duration            time.Duration
 	processedMessageIDs map[string]struct{}
+	RefusedChannels     []string
+	refusedFetches      int
+	refusedRecorded     map[string]bool
 }

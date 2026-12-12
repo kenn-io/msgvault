@@ -230,7 +230,11 @@ func (s *Store) loadCardDAVConflictReviewSourceTx(ctx context.Context, tx *logge
 	if err != nil {
 		return nil, err
 	}
-	return &CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Inference: inference, ConnectionGeneration: account.ConnectionGeneration, Book: book, Publication: publication, Resource: resource, Envelope: envelope, Conflict: conflict}, nil
+	hasImportedNames, err := s.hasCardDAVImportedNameHistoryTx(ctx, tx, book.ID, *resource.PersonID, resource.Href)
+	if err != nil {
+		return nil, err
+	}
+	return &CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Inference: inference, ConnectionGeneration: account.ConnectionGeneration, Book: book, Publication: publication, Resource: resource, Envelope: envelope, Conflict: conflict, HasImportedNameHistory: hasImportedNames}, nil
 }
 
 func CardDAVConflictReviewFence(source *CardDAVPublicationReviewSource, body []byte) CardDAVReviewArtifactFence {
@@ -254,6 +258,10 @@ func (s *Store) lockCardDAVConflictReviewTx(ctx context.Context, tx *loggedTx, c
 	if _, err := s.lockCardDAVConflictResolutionBookTx(ctx, tx, identity.AddressBookID); err != nil {
 		return nil, err
 	}
+	if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+		return nil, err
+	}
+
 	// The mapping probe only determines which person must be locked; its identity
 	// is checked again after acquiring the resource lock.
 	var personID sql.NullInt64

@@ -33,6 +33,7 @@ func escapedCardData(body []byte) string {
 }
 
 func TestPullConflictBlocksOnlyMappingAndAdvancesBookFence(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -122,6 +123,7 @@ func TestPullConflictBlocksOnlyMappingAndAdvancesBookFence(t *testing.T) {
 }
 
 func TestPullConflictCapturesLocalEditAgainstRemoteDelete(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -184,6 +186,7 @@ func TestPullConflictCapturesLocalEditAgainstRemoteDelete(t *testing.T) {
 }
 
 func TestPullConflictCapturesLocalDeleteAgainstRemoteEdit(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -249,6 +252,7 @@ func TestPullConflictCapturesLocalDeleteAgainstRemoteEdit(t *testing.T) {
 }
 
 func TestPullAppliesEquivalentConcurrentOutcomesWithoutConflict(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -315,6 +319,7 @@ func TestPullAppliesEquivalentConcurrentOutcomesWithoutConflict(t *testing.T) {
 }
 
 func TestKeepRemoteReimportsSubscribedCardAfterLocalDeleteWithoutPublicationReplay(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -356,6 +361,7 @@ func TestKeepRemoteReimportsSubscribedCardAfterLocalDeleteWithoutPublicationRepl
 }
 
 func TestKeepRemoteRebasesBoundImportedProjectionWithoutPublicationReplay(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -458,6 +464,7 @@ func TestKeepRemoteRebasesBoundImportedProjectionWithoutPublicationReplay(t *tes
 }
 
 func TestKeepRemoteRebasesImportedPersonCleanupBaseline(t *testing.T) {
+	t.Parallel()
 	removeFormattedName := func(t *testing.T, st *store.Store, personID int64) {
 		t.Helper()
 		names, err := st.ListPersonNamesContext(t.Context(), personID, true)
@@ -545,6 +552,7 @@ func TestKeepRemoteRebasesImportedPersonCleanupBaseline(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
 
@@ -789,6 +797,7 @@ func oversizedConflictCard(uid string) []byte {
 }
 
 func TestConditional412CapturesConflictAndKeepLocalRefetchesCurrentETag(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -796,7 +805,6 @@ func TestConditional412CapturesConflictAndKeepLocalRefetchesCurrentETag(t *testi
 	server := httptest.NewServer(fixture.handler(t))
 	t.Cleanup(server.Close)
 	service, st, personID, book := seededMutationServiceForServer(t, server)
-	service.dav().client.requestTimeout = 250 * time.Millisecond
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	_, err := st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: "alice-local@example.test",
@@ -841,6 +849,7 @@ func TestConditional412CapturesConflictAndKeepLocalRefetchesCurrentETag(t *testi
 		is_write_target = FALSE, is_subscribed = TRUE, can_update = TRUE WHERE id = ?`), book.ID)
 	require.NoError(err)
 
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.ResolveConflict(t.Context(), conflictErr.ID, ResolutionKeepLocal))
 	fixture.mu.Lock()
 	putsAfterTimeout := fixture.puts
@@ -859,6 +868,7 @@ func TestConditional412CapturesConflictAndKeepLocalRefetchesCurrentETag(t *testi
 }
 
 func TestSyncSkipsConflictedPublicationAndStillAdvancesToken(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -905,6 +915,7 @@ func TestSyncSkipsConflictedPublicationAndStillAdvancesToken(t *testing.T) {
 }
 
 func TestSyncAbortsPullAfterPendingPublicationRecoveryFailure(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -912,7 +923,6 @@ func TestSyncAbortsPullAfterPendingPublicationRecoveryFailure(t *testing.T) {
 	server := httptest.NewServer(fixture.handler(t))
 	t.Cleanup(server.Close)
 	service, st, personID, book := seededMutationServiceForServer(t, server)
-	service.dav().client.requestTimeout = 250 * time.Millisecond
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	_, err := st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: "alice-local@example.test",
@@ -922,6 +932,7 @@ func TestSyncAbortsPullAfterPendingPublicationRecoveryFailure(t *testing.T) {
 	fixture.mu.Lock()
 	fixture.timeoutPut = true
 	fixture.mu.Unlock()
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.PublishPerson(t.Context(), personID))
 	pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
 	require.NoError(err)
@@ -1029,12 +1040,13 @@ func seedUnpublishConflict(
 }
 
 func TestKeepLocalTombstoneTimeoutPersistsIntentAndRecoversWithoutReplay(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	fixture := &conflictMutationServer{timeoutDelete: true}
 	service, st, book, mapping, conflict := seedLocalTombstoneConflict(t, fixture)
-	service.dav().client.requestTimeout = 250 * time.Millisecond
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 
 	require.Error(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 	pending, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
@@ -1059,12 +1071,13 @@ func TestKeepLocalTombstoneTimeoutPersistsIntentAndRecoversWithoutReplay(t *test
 }
 
 func TestPullTombstoneCompletesTimedOutKeepLocalWithoutDeleteReplay(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	fixture := &conflictMutationServer{timeoutDelete: true, syncToken: "token-after-tombstone"}
 	service, st, book, mapping, conflict := seedLocalTombstoneConflict(t, fixture)
-	service.dav().client.requestTimeout = 250 * time.Millisecond
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	_, err := st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
 		SET supports_sync_collection = TRUE WHERE id = ?`), book.ID)
 	require.NoError(err)
@@ -1092,6 +1105,7 @@ func TestPullTombstoneCompletesTimedOutKeepLocalWithoutDeleteReplay(t *testing.T
 }
 
 func TestKeepLocalTombstoneDefinitiveRejectionRestoresFence(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1117,6 +1131,7 @@ func TestKeepLocalTombstoneDefinitiveRejectionRestoresFence(t *testing.T) {
 }
 
 func TestKeepLocalTombstoneThrottleClearsIntentAndPersistsGate(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1143,6 +1158,7 @@ func TestKeepLocalTombstoneThrottleClearsIntentAndPersistsGate(t *testing.T) {
 }
 
 func TestKeepLocalUnpublishConflictRetainsPersonAndClearsPublication(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1163,12 +1179,13 @@ func TestKeepLocalUnpublishConflictRetainsPersonAndClearsPublication(t *testing.
 }
 
 func TestPullTombstoneCompletesTimedOutUnpublishAndRetainsPerson(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	fixture := &conflictMutationServer{timeoutDelete: true, syncToken: "token-after-unpublish"}
 	service, st, personID, book, mapping, conflict := seedUnpublishConflict(t, fixture)
-	service.dav().client.requestTimeout = 250 * time.Millisecond
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	_, err := st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
 		SET supports_sync_collection = TRUE WHERE id = ?`), book.ID)
 	require.NoError(err)
@@ -1203,12 +1220,13 @@ func TestPullTombstoneCompletesTimedOutUnpublishAndRetainsPerson(t *testing.T) {
 }
 
 func TestPullRefreshSupersedesTimedOutTombstoneIntentBeforeFreshDelete(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	fixture := &conflictMutationServer{timeoutDelete: true}
 	service, st, book, mapping, conflict := seedLocalTombstoneConflict(t, fixture)
-	service.dav().client.requestTimeout = 250 * time.Millisecond
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 	pending, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
 	require.NoError(err)
@@ -1249,12 +1267,13 @@ func TestPullRefreshSupersedesTimedOutTombstoneIntentBeforeFreshDelete(t *testin
 }
 
 func TestDirectConflictRefreshDoesNotSupersedePendingTombstoneIntent(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	fixture := &conflictMutationServer{timeoutDelete: true}
 	service, st, book, mapping, conflict := seedLocalTombstoneConflict(t, fixture)
-	service.dav().client.requestTimeout = 250 * time.Millisecond
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal))
 	pending, err := st.GetCardDAVConflictContext(t.Context(), conflict.ID)
 	require.NoError(err)
@@ -1276,6 +1295,7 @@ func TestDirectConflictRefreshDoesNotSupersedePendingTombstoneIntent(t *testing.
 }
 
 func TestKeepLocalTombstone412RefreshesConflictBeforeExplicitRetry(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1303,6 +1323,7 @@ func TestKeepLocalTombstone412RefreshesConflictBeforeExplicitRetry(t *testing.T)
 }
 
 func TestKeepLocalTombstoneCanonicalCommitHonorsBookFence(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1331,6 +1352,7 @@ func TestKeepLocalTombstoneCanonicalCommitHonorsBookFence(t *testing.T) {
 }
 
 func TestOversized412RestoresMappingFenceAndClearsKnownUnappliedIntent(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1366,6 +1388,7 @@ func TestOversized412RestoresMappingFenceAndClearsKnownUnappliedIntent(t *testin
 }
 
 func TestOversizedCreateCollisionCanBeCanceledWithoutDeletingRemote(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	remoteBody := oversizedConflictCard("remote-owner")
@@ -1409,6 +1432,7 @@ func TestOversizedCreateCollisionCanBeCanceledWithoutDeletingRemote(t *testing.T
 }
 
 func TestOversizedAmbiguousRecoveryRebasesAndRetainsReadOnlyIntent(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1416,7 +1440,6 @@ func TestOversizedAmbiguousRecoveryRebasesAndRetainsReadOnlyIntent(t *testing.T)
 	server := httptest.NewServer(fixture.handler(t))
 	t.Cleanup(server.Close)
 	service, st, personID, book := seededMutationServiceForServer(t, server)
-	service.dav().client.requestTimeout = 250 * time.Millisecond
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	_, err := st.AddPersonContactPointContext(t.Context(), personID, store.PersonContactPointInput{
 		AddressKind: store.ContactAddressEmail, OriginalValue: "recovery-local@example.test",
@@ -1426,6 +1449,7 @@ func TestOversizedAmbiguousRecoveryRebasesAndRetainsReadOnlyIntent(t *testing.T)
 	fixture.mu.Lock()
 	fixture.timeoutPut = true
 	fixture.mu.Unlock()
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.PublishPerson(t.Context(), personID))
 	// The short deadline above exercises an ambiguous write. Recovery reads a
 	// deliberately oversized response and needs the normal request deadline.
@@ -1461,14 +1485,17 @@ func TestOversizedAmbiguousRecoveryRebasesAndRetainsReadOnlyIntent(t *testing.T)
 }
 
 func TestResolveConflictRejectsChoicesOutsideExactContract(t *testing.T) {
+	t.Parallel()
 	service := &Service{}
 	err := service.ResolveConflict(t.Context(), 1, ResolutionChoice("merge"))
 	require.ErrorIs(t, err, ErrInvalidResolutionChoice)
 }
 
 func TestConditionalDelete412KeepRemoteRevalidatesCanonicalCard(t *testing.T) {
+	t.Parallel()
 	for _, invalid := range []bool{false, true} {
 		t.Run(fmt.Sprintf("invalid=%t", invalid), func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
 
@@ -1478,7 +1505,8 @@ func TestConditionalDelete412KeepRemoteRevalidatesCanonicalCard(t *testing.T) {
 			service, st, personID, book := seededMutationServiceForServer(t, server)
 			require.NoError(service.PublishPerson(t.Context(), personID))
 			fixture.mu.Lock()
-			fixture.body = conflictCard("person", "Alice Remote")
+			// Change residue without displacing the locally owned name.
+			fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"), []byte("X-REMOTE:first\r\nEND:VCARD"), 1)
 			if invalid {
 				fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"), []byte("EMAIL;PREF=0:invalid@example.test\r\nEND:VCARD"), 1)
 			}
@@ -1496,7 +1524,7 @@ func TestConditionalDelete412KeepRemoteRevalidatesCanonicalCard(t *testing.T) {
 			assert.Equal(fixture.body, conflict.RemoteBody)
 			fixture.mu.Lock()
 			requestsBefore := fixture.puts + fixture.gets + fixture.deletes
-			fixture.body = conflictCard("person", "Alice Newer Remote")
+			fixture.body = bytes.Replace(conflict.RemoteBody, []byte("X-REMOTE:first"), []byte("X-REMOTE:second"), 1)
 			fixture.etag = `"remote-3"`
 			fixture.mu.Unlock()
 
@@ -1547,6 +1575,7 @@ func TestConditionalDelete412KeepRemoteRevalidatesCanonicalCard(t *testing.T) {
 }
 
 func TestPullRefreshPreservesUnpublishTombstoneUntilKeepRemoteCancelsIt(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1556,7 +1585,7 @@ func TestPullRefreshPreservesUnpublishTombstoneUntilKeepRemoteCancelsIt(t *testi
 	service, st, personID, _ := seededMutationServiceForServer(t, server)
 	require.NoError(service.PublishPerson(t.Context(), personID))
 	fixture.mu.Lock()
-	fixture.body = conflictCard("person", "Alice Remote")
+	fixture.body = bytes.Replace(fixture.body, []byte("END:VCARD"), []byte("X-REMOTE:first\r\nEND:VCARD"), 1)
 	fixture.etag = `"remote-2"`
 	fixture.delete412 = true
 	fixture.mu.Unlock()
@@ -1567,8 +1596,8 @@ func TestPullRefreshPreservesUnpublishTombstoneUntilKeepRemoteCancelsIt(t *testi
 	require.NoError(err)
 	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, new("Alice Local After Unpublish"))
 	require.NoError(err)
-	latest := conflictCard("person", "Alice Remote Refreshed")
 	fixture.mu.Lock()
+	latest := bytes.Replace(fixture.body, []byte("X-REMOTE:first"), []byte("X-REMOTE:second"), 1)
 	fixture.body = latest
 	fixture.etag = `"remote-3"`
 	fixture.mu.Unlock()
@@ -1594,6 +1623,7 @@ func TestPullRefreshPreservesUnpublishTombstoneUntilKeepRemoteCancelsIt(t *testi
 }
 
 func TestConditionalDelete412WithCanonicalTombstoneCommitsCleanup(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 
 	fixture := &conflictMutationServer{}
@@ -1617,6 +1647,7 @@ func TestConditionalDelete412WithCanonicalTombstoneCommitsCleanup(t *testing.T) 
 }
 
 func TestAmbiguousUpdateRecoveryCapturesConflictWithoutReplay(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1629,6 +1660,7 @@ func TestAmbiguousUpdateRecoveryCapturesConflictWithoutReplay(t *testing.T) {
 	})
 	require.NoError(err)
 	fixture.timeout = true
+	service.dav().client.requestTimeout = 250 * time.Millisecond //nolint:kennlint // deadlinetest: the fixture withholds the mutation response until expiry to test recovery without replay
 	require.Error(service.PublishPerson(t.Context(), personID))
 	putsBeforeRecovery := fixture.puts
 	fixture.mu.Lock()
@@ -1648,6 +1680,7 @@ func TestAmbiguousUpdateRecoveryCapturesConflictWithoutReplay(t *testing.T) {
 }
 
 func TestKeepLocalRecordsLineMappingSoNextSyncDoesNotDuplicateEmail(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -1681,6 +1714,7 @@ func TestKeepLocalRecordsLineMappingSoNextSyncDoesNotDuplicateEmail(t *testing.T
 }
 
 func TestRemoteContactImportPreservesMetadata(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, first, second, value, before, after, next string
 		kind                                            store.ContactAddressKind
@@ -1702,6 +1736,7 @@ func TestRemoteContactImportPreservesMetadata(t *testing.T) {
 		{name: "decoded-properties", wantValues: []string{"e1@example.test", "e2b@example.test", "+12025550103"}, before: "EMAIL:e2@example.test", after: "EMAIL;VALUE=uri:MAILTO:e2b@example.test\r\nTEL;VALUE=text:TeL:+12025550103", value: "e2b@example.test", kind: store.ContactAddressEmail, decoded: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
 			initial := publishedImportCard()
@@ -1826,8 +1861,10 @@ func TestRemoteContactImportPreservesMetadata(t *testing.T) {
 }
 
 func TestPublishedImportLocalRenameSurvivesRemoteRename(t *testing.T) {
+	t.Parallel()
 	for _, published := range []bool{false, true} {
 		t.Run(fmt.Sprintf("local rename published=%t", published), func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
 			fixture, service, st, personID := publishedImportFixture(t)
@@ -1913,8 +1950,10 @@ func (f *mutationFixture) setRemote(body []byte, etag string) {
 }
 
 func TestRemoteEditAcrossPublishedBooksCreatesConflict(t *testing.T) {
+	t.Parallel()
 	for _, merge := range []bool{true, false} {
 		t.Run(fmt.Sprintf("merge=%t", merge), func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
 			primary := &mutationFixture{body: publishedImportCard(), etag: `"primary-1"`}
@@ -1943,7 +1982,7 @@ func TestRemoteEditAcrossPublishedBooksCreatesConflict(t *testing.T) {
 			})
 			require.NoError(err)
 			require.Len(books, 2)
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: !merge}))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{IsSubscribed: true, IsWriteTarget: !merge}, nil))
 			_, err = service.Sync(t.Context(), SyncOptions{Full: true})
 			require.NoError(err)
 			first, err := st.GetCardDAVResourceContext(t.Context(), books[0].ID, books[0].CanonicalURL+"person.vcf")
@@ -1996,6 +2035,7 @@ func TestRemoteEditAcrossPublishedBooksCreatesConflict(t *testing.T) {
 }
 
 func TestPublishedImportRemoteOwnership(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, before, after string
 		local, conflict     bool
@@ -2016,6 +2056,7 @@ func TestPublishedImportRemoteOwnership(t *testing.T) {
 		{"legacy-geo", "EMAIL:e2@example.test", "EMAIL:e2b@example.test\r\nGEO:north;west", false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
 			initial := publishedImportCard()
@@ -2149,6 +2190,9 @@ func TestPublishedImportRemoteOwnership(t *testing.T) {
 					person, err = st.GetPersonContext(t.Context(), personID)
 					require.NoError(err)
 					assert.Equal(new("Alice"), person.DisplayName)
+					conflicts, err := service.ListConflicts(t.Context())
+					require.NoError(err)
+					assert.Empty(conflicts)
 				default:
 					assert.Equal(new("Alice Remote"), person.DisplayName)
 				}
@@ -2188,6 +2232,7 @@ func TestPublishedImportRemoteOwnership(t *testing.T) {
 }
 
 func TestMalformedPreferenceDoesNotBlockReadableCards(t *testing.T) {
+	t.Parallel()
 	t.Run("readable cards", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
@@ -2237,6 +2282,7 @@ func TestMalformedPreferenceDoesNotBlockReadableCards(t *testing.T) {
 }
 
 func TestPublishedImportRetainsPreferenceHashBaseline(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	body := bytes.Replace(publishedImportCard(), []byte("EMAIL:e2@example.test"), []byte("EMAIL;PREF=01:e2@example.test"), 1)
@@ -2256,29 +2302,23 @@ func TestPublishedImportRetainsPreferenceHashBaseline(t *testing.T) {
 	assert.Contains(string(fixture.body), "PREF=01")
 }
 
-func TestPhoneURIIdentityReusesImportedPerson(t *testing.T) {
-	for _, tc := range []struct {
-		phone, second string
-		distinct      bool
-	}{
-		{"+12025550102", "+12025550102", false},
-		{"tel:+12025550102;ext=42", "tel:+12025550102;ext=42", false},
-		{"tel:5550102;phone-context=+1202;ext=42", "tel:5550102;phone-context=+1202;ext=42", false},
-		{"tel:5550102;phone-context=+1202;ext=42", "tel:+12025550102;ext=42", false},
-		{"tel:5550102;phone-context=+1202;ext=42", "TEL:5550102;EXT=42;PHONE-CONTEXT=+1202", false},
-		{"tel:+12025550102;ext=42;isub=7", "tel:+12025550102;ISUB=7;EXT=42", false},
-		{"tel:+12025550102;ext=42", "tel:+12025550102;ext=43", true},
-		{"tel:+12025550102;ext=42", "+12025550102", true},
+func TestPhoneURIContactPointImportNormalization(t *testing.T) {
+	t.Parallel()
+	for _, phone := range []string{
+		"+12025550102",
+		"tel:+12025550102;ext=42",
+		"tel:5550102;phone-context=+1202;ext=42",
+		"tel:+12025550102;ext=42;isub=7",
 	} {
-		phone := tc.phone
-		t.Run(phone+"/"+tc.second, func(t *testing.T) {
+		t.Run(phone, func(t *testing.T) {
+			t.Parallel()
 			assert := assert.New(t)
 			require := require.New(t)
-			card := func(uid, phone string) []byte {
-				return []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:" + uid + "\r\nTEL:" + phone + "\r\nEND:VCARD\r\n")
+			card := func(phone string) []byte {
+				return []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:first\r\nFN:first\r\nTEL:" + phone + "\r\nEND:VCARD\r\n")
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				writeDAVXML(t, w, syncResponse(cardResponseRaw("/books/personal/first.vcf", `"one"`, escapedCardData(card("first", phone)))+cardResponseRaw("/books/personal/second.vcf", `"one"`, escapedCardData(card("second", tc.second))), ""))
+				writeDAVXML(t, w, syncResponse(cardResponseRaw("/books/personal/first.vcf", `"one"`, escapedCardData(card(phone))), ""))
 			}))
 			t.Cleanup(server.Close)
 			service, st, book := newPullService(t, server, false)
@@ -2287,20 +2327,55 @@ func TestPhoneURIIdentityReusesImportedPerson(t *testing.T) {
 			first, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"first.vcf")
 			require.NoError(err)
 			require.NotNil(first.PersonID)
-			second, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"second.vcf")
-			require.NoError(err)
-			if !tc.distinct {
-				assert.Equal(first.PersonID, second.PersonID)
-			} else {
-				require.NotNil(second.PersonID)
-				assert.NotEqual(*first.PersonID, *second.PersonID)
-			}
 			points, err := st.ListPersonContactPointsContext(t.Context(), *first.PersonID, true)
 			require.NoError(err)
 			require.Len(points, 1)
 			assert.Equal("+12025550102", points[0].NormalizedValue)
 			if strings.HasPrefix(phone, "tel:") {
 				assert.Equal(new(phone), points[0].URI)
+			}
+		})
+	}
+}
+
+func TestPhoneURIContactPointMatchingThroughSync(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		local, remote string
+		matches       bool
+	}{
+		{"tel:5550102;phone-context=+1202;ext=42", "tel:+12025550102;ext=42", true},
+		{"tel:5550102;phone-context=+1202;ext=42", "TEL:5550102;EXT=42;PHONE-CONTEXT=+1202", true},
+		{"tel:+12025550102;ext=42;isub=7", "tel:+12025550102;ISUB=7;EXT=42", true},
+		{"tel:+12025550102;ext=42", "tel:+12025550102;ext=43", false},
+		{"tel:+12025550102;ext=42", "+12025550102", false},
+	} {
+		t.Run(tc.local+"/"+tc.remote, func(t *testing.T) {
+			t.Parallel()
+			card := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:remote\r\nFN:remote\r\nTEL:" + tc.remote + "\r\nEND:VCARD\r\n")
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeDAVXML(t, w, syncResponse(cardResponseRaw("/books/personal/remote.vcf", `"one"`, escapedCardData(card)), ""))
+			}))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, false)
+			participant, err := st.EnsureParticipant("local@example.test", "Local", "example.test")
+			require.NoError(t, err)
+			person, _, err := st.CreatePersonFromParticipant(participant)
+			require.NoError(t, err)
+			_, err = st.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
+				AddressKind: store.ContactAddressPhone, OriginalValue: "+12025550102", URI: &tc.local,
+				Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+			})
+			require.NoError(t, err)
+			_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+			require.NoError(t, err)
+			resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, book.CanonicalURL+"remote.vcf")
+			require.NoError(t, err)
+			require.NotNil(t, resource.PersonID)
+			if tc.matches {
+				assert.Equal(t, person.ID, *resource.PersonID)
+			} else {
+				assert.NotEqual(t, person.ID, *resource.PersonID)
 			}
 		})
 	}

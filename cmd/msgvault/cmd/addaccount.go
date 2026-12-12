@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -395,7 +396,7 @@ func lookupGmailAccountBinding(ctx context.Context, email string) (sql.NullStrin
 		return sql.NullString{}, false, err
 	}
 	defer func() { _ = st.Close() }()
-	accounts, _, err := st.GetCLIAccounts(ctx)
+	accounts, err := st.GetCLIAccounts(ctx)
 	if err != nil {
 		return sql.NullString{}, false, fmt.Errorf("look up existing source: %w", err)
 	}
@@ -423,8 +424,12 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 	oauthAppExplicit := cmd.Flags().Changed("oauth-app")
 	var clientSecretsPath config.OAuthApp
 
+	// Local archive reads and writes ignore cancellation, as they did before;
+	// cancellation stops the OAuth exchange.
+	storeCtx := context.WithoutCancel(ctx)
+
 	// Initialize database (in case it's new)
-	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+	s, cleanup, err := openWritableStoreAndInitForIngestInvocation(storeCtx, state)
 	if err != nil {
 		return err
 	}
@@ -513,26 +518,30 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		// stale named-app pointer.
 		if resolvedApp != "" {
 			newApp := sql.NullString{String: resolvedApp, Valid: true}
-			if saErr := s.UpdateSourceOAuthApp(source.ID, newApp); saErr != nil {
+			if saErr := s.UpdateSourceOAuthApp(storeCtx, source.ID, newApp); saErr != nil {
 				return fmt.Errorf("update oauth app binding: %w", saErr)
 			}
 		} else if bindingChanged {
-			if saErr := s.UpdateSourceOAuthApp(source.ID, sql.NullString{}); saErr != nil {
+			if saErr := s.UpdateSourceOAuthApp(storeCtx, source.ID, sql.NullString{}); saErr != nil {
 				return fmt.Errorf("clear oauth app binding: %w", saErr)
 			}
 		}
 		if accountDisplayName != "" {
-			if saErr := s.UpdateSourceDisplayName(source.ID, accountDisplayName); saErr != nil {
+			if saErr := updateSourceDisplayNameForRegistration(s, source.ID, accountDisplayName, state.logger); saErr != nil {
 				return fmt.Errorf("set display name: %w", saErr)
 			}
 		}
 
-		if err := setDefaultIdentityOptOut(cmd, s, source, noDefaultIdentityAddAccount); err != nil {
+		if err := setDefaultIdentityOptOut(storeCtx, cmd, s, source, noDefaultIdentityAddAccount); err != nil {
 			return err
 		}
 
+		if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
+			return err
+		}
 		fmt.Printf("Account %s authorized via service account.\n", email)
-		fmt.Println("Next step: msgvault sync-full", email)
+		fmt.Println("Next step:")
+		oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
 		return nil
 	}
 
@@ -605,12 +614,12 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		// Update oauth_app binding if it changed or was newly specified
 		if bindingChanged || (resolvedApp != "" && !source.OAuthApp.Valid) {
 			newApp := sql.NullString{String: resolvedApp, Valid: resolvedApp != ""}
-			if err := s.UpdateSourceOAuthApp(source.ID, newApp); err != nil {
+			if err := s.UpdateSourceOAuthApp(storeCtx, source.ID, newApp); err != nil {
 				return fmt.Errorf("update oauth app binding: %w", err)
 			}
 		}
 		if accountDisplayName != "" {
-			if err := s.UpdateSourceDisplayName(source.ID, accountDisplayName); err != nil {
+			if err := updateSourceDisplayNameForRegistration(s, source.ID, accountDisplayName, state.logger); err != nil {
 				return fmt.Errorf("set display name: %w", err)
 			}
 		}
@@ -619,22 +628,26 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		// set-semantics merge handles the case where the legacy
 		// [identity] block contains the same address. Reverse order
 		// would leave the source without its own account identifier
-		// because confirmDefaultIdentity skips on any existing rows.
-		if err := setDefaultIdentityOptOut(cmd, s, source, noDefaultIdentityAddAccount); err != nil {
+		// because ConfirmDefaultIdentity skips on any existing rows.
+		if err := setDefaultIdentityOptOut(storeCtx, cmd, s, source, noDefaultIdentityAddAccount); err != nil {
 			return err
 		}
 		if !noDefaultIdentityAddAccount {
-			confirmDefaultIdentity(cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
+			identityops.ConfirmDefaultIdentity(storeCtx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 		}
-		if err := runPostSourceCreateMigrationsForInvocation(s, state); err != nil {
-			return fmt.Errorf("post-source-create migrations: %w", err)
+		if err := runPostSourceCreateMigrationsForInvocation(storeCtx, s, state); err != nil {
+			return fmt.Errorf("account saved, but couldn't finish setup: %w", err)
 		}
 		if bindingChanged {
 			fmt.Printf("Account %s: OAuth app binding updated to %q.\n", email, resolvedApp)
 		} else {
 			fmt.Printf("Account %s is already authorized.\n", email)
 		}
-		fmt.Println("Next step: msgvault sync-full", email)
+		if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
+			return err
+		}
+		fmt.Println("Next step:")
+		oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
 		return nil
 	}
 
@@ -662,35 +675,39 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 	// Update oauth_app binding (set or clear)
 	if resolvedApp != "" {
 		newApp := sql.NullString{String: resolvedApp, Valid: true}
-		if err := s.UpdateSourceOAuthApp(source.ID, newApp); err != nil {
+		if err := s.UpdateSourceOAuthApp(storeCtx, source.ID, newApp); err != nil {
 			return fmt.Errorf("update oauth app binding: %w", err)
 		}
 	} else if bindingChanged {
 		// Clearing the binding (switching back to default)
-		if err := s.UpdateSourceOAuthApp(source.ID, sql.NullString{}); err != nil {
+		if err := s.UpdateSourceOAuthApp(storeCtx, source.ID, sql.NullString{}); err != nil {
 			return fmt.Errorf("clear oauth app binding: %w", err)
 		}
 	}
 
 	if accountDisplayName != "" {
-		if err := s.UpdateSourceDisplayName(source.ID, accountDisplayName); err != nil {
+		if err := updateSourceDisplayNameForRegistration(s, source.ID, accountDisplayName, state.logger); err != nil {
 			return fmt.Errorf("set display name: %w", err)
 		}
 	}
 	// Auto-default-identity must run BEFORE the legacy migration
 	// retry — see comment on the token-reusable path above.
-	if err := setDefaultIdentityOptOut(cmd, s, source, noDefaultIdentityAddAccount); err != nil {
+	if err := setDefaultIdentityOptOut(storeCtx, cmd, s, source, noDefaultIdentityAddAccount); err != nil {
 		return err
 	}
 	if !noDefaultIdentityAddAccount {
-		confirmDefaultIdentity(cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
+		identityops.ConfirmDefaultIdentity(storeCtx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 	}
-	if err := runPostSourceCreateMigrationsForInvocation(s, state); err != nil {
-		return fmt.Errorf("post-source-create migrations: %w", err)
+	if err := runPostSourceCreateMigrationsForInvocation(storeCtx, s, state); err != nil {
+		return fmt.Errorf("account saved, but couldn't finish setup: %w", err)
 	}
 
+	if err := printMailAccountResult(cmd, source.ID, source.Identifier); err != nil {
+		return err
+	}
 	fmt.Printf("\nAccount %s authorized successfully!\n", email)
-	fmt.Println("You can now run: msgvault sync-full", email)
+	fmt.Println("You can now run:")
+	oauth.PrintHeadlessCommand(os.Stdout, oauth.HeadlessSyncArgs("sync-full", email)...)
 
 	return nil
 }
@@ -861,21 +878,10 @@ func decideAddAccountGrant(
 // credentials die together — with every duplicate file removed before the
 // single re-add.
 func refuseReadonlyUnderAliasSpelling(ctx context.Context, mgr *oauth.Manager, email, resolvedApp string) error {
-	equivalents, err := mgr.EquivalentTokenEmails(ctx, email)
+	equivalents, err := mgr.SameClientEquivalentTokenEmails(ctx, email)
 	if err != nil {
-		return fmt.Errorf("check equivalent Google credentials: %w", err)
+		return err
 	}
-	var sameClient []string
-	for _, candidate := range equivalents {
-		info, err := mgr.InspectToken(ctx, candidate)
-		if err != nil && mgr.CommandTokens() {
-			return err
-		}
-		if !info.DifferentClient {
-			sameClient = append(sameClient, candidate)
-		}
-	}
-	equivalents = sameClient
 	if len(equivalents) == 0 {
 		return nil
 	}
@@ -1075,6 +1081,7 @@ func findGmailSource(
 }
 
 func registerAddAccountFlags(cmd *cobra.Command) {
+	registerMailAccountResultFlag(cmd)
 	cmd.Flags().BoolVar(&headless, "headless", false, "Show instructions for headless server setup")
 	cmd.Flags().BoolVar(&forceReauth, "force", false, "Delete existing token and re-authorize")
 	cmd.Flags().StringVar(&accountDisplayName, "display-name", "", "Display name for the account (e.g., \"Work\", \"Personal\")")

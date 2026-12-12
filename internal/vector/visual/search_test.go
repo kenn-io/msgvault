@@ -3,11 +3,13 @@ package visual
 import (
 	"context"
 	"errors"
+	"image/color"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/msgvault/internal/personscope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
@@ -117,7 +119,7 @@ func TestSearchCursorSurvivesDeletionAndRejectsQueryMismatch(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(first.Results, 1)
 	requirements.NotEmpty(first.NextCursor)
-	requirements.NoError(f.Store.DB().QueryRow(f.Store.Rebind(
+	requirements.NoError(f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(
 		`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? RETURNING id`), firstMessage).Scan(&firstMessage))
 
 	second, err := service.Search(t.Context(), SearchQuery{Text: "diagram", Limit: 1, Cursor: first.NextCursor})
@@ -137,7 +139,7 @@ func TestSearchServicePassesResolvedPersonScopeAndHydratesProvenance(t *testing.
 	generation := testVisualGeneration(t, f)
 	messageID := testVisualCandidate(t, f, "search-person", strings.Repeat("93", 32))
 	participantID := f.EnsureParticipant("visual-person@example.test", "Visual Person", "example.test")
-	_, err := f.Store.DB().Exec(f.Store.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), participantID, messageID)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET sender_id = ? WHERE id = ?`), participantID, messageID)
 	requirements.NoError(err)
 	reconciler := testReconciler(t, f, generation.ID, memoryOpener{data: encodedPNG(t, 2, 2)}, "visual-test/search-person")
 	for {
@@ -173,11 +175,6 @@ func TestSearchServicePassesResolvedPersonScopeAndHydratesProvenance(t *testing.
 	}, response.Results[0].PersonProvenance)
 }
 
-func TestDecodeQueryImageRejectsNonImage(t *testing.T) {
-	_, err := DecodeQueryImage([]byte("not an image"))
-	require.Error(t, err)
-}
-
 func TestSearchRejectsDriftedAccountScopeBeforeProviderOrBackend(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -200,4 +197,39 @@ func TestSearchRejectsDriftedAccountScopeBeforeProviderOrBackend(t *testing.T) {
 	require.ErrorIs(err, ErrSearchNotReady)
 	assert.Zero(provider.queries, "no hosted embedding on drift")
 	assert.Empty(backend.requests, "no backend search on drift")
+}
+
+func TestDecodeQueryImagePolicy(t *testing.T) {
+	kit, err := NewKitProvider("kit", "https://embed.example.com/v1", "model", 2, "", nil, "generation")
+	require.NoError(t, err)
+	vertex, err := NewKitProvider("vertex", "https://aiplatform.googleapis.com/v1/projects/project-a/locations/global/publishers/google/models", "gemini-embedding-2", 2, "", nil, "generation")
+	require.NoError(t, err)
+	services := map[string]*SearchService{}
+	for name, provider := range map[string]Provider{"kit": kit, "vertex": vertex, "default": &searchProvider{}} {
+		services[name], err = NewSearchService(&store.Store{}, provider, &searchBackend{}, true)
+		require.NoError(t, err)
+	}
+	gif := mediatest.GIF(2, 2, 1)
+	largePhoto := mediatest.PNG(4001, 4000, color.White)
+	for _, tc := range []struct {
+		name, provider string
+		data           []byte
+		valid          bool
+	}{
+		{"non-image", "kit", []byte("not an image"), false},
+		{"default large", "default", largePhoto, false},
+		{"kit large", "kit", largePhoto, true},
+		{"vertex width exceeds", "vertex", mediatest.PNG(16385, 2, color.White), false},
+		{"kit wide", "kit", mediatest.PNG(16385, 2, color.White), true},
+		{"kit gif", "kit", gif, false}, {"default gif", "default", gif, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := services[tc.provider].DecodeQueryImage(tc.data)
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
 }

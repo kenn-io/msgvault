@@ -17,6 +17,7 @@ var (
 	ErrPersonNotFound                     = errors.New("person not found")
 	ErrPersonRevisionConflict             = errors.New("person revision conflict")
 	ErrPersonBindingConflict              = errors.New("participant clusters belong to different persons")
+	ErrIdentifierAddressConflict          = errors.New("identifier address belongs to another participant")
 	ErrPersonReferenced                   = errors.New("person is referenced by another profile")
 	ErrPersonCardDAVPublished             = errors.New("person has CardDAV publication state")
 	ErrPersonMergeActive                  = errors.New("person has active merge lineage")
@@ -47,14 +48,17 @@ func (e *PersonBindingConflictError) Unwrap() error {
 // edge never deletes or moves them, so one person may intentionally span
 // multiple clusters until the user re-links or unbinds those participants.
 type Person struct {
-	ID              int64            `json:"id"`
-	VCardUID        string           `json:"vcard_uid"`
-	CardDAVBindings []CardDAVBinding `json:"carddav_bindings,omitempty"`
-	DisplayName     *string          `json:"display_name,omitzero" nullable:"false"`
-	Revision        int64            `json:"revision"`
-	ParticipantIDs  []int64          `json:"participant_ids"`
-	CreatedAt       time.Time        `json:"created_at"`
-	UpdatedAt       time.Time        `json:"updated_at"`
+	SenderCeilingReadout
+
+	Ensure          *PersonEnsureInfo `json:"ensure,omitempty"`
+	ID              int64             `json:"id"`
+	VCardUID        string            `json:"vcard_uid"`
+	CardDAVBindings []CardDAVBinding  `json:"carddav_bindings,omitempty"`
+	DisplayName     *string           `json:"display_name,omitzero" nullable:"false"`
+	Revision        int64             `json:"revision"`
+	ParticipantIDs  []int64           `json:"participant_ids"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
 func (s *Store) CreatePersonFromParticipant(participantID int64) (*Person, bool, error) {
@@ -81,6 +85,11 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 	if participantID <= 0 {
 		return nil, false, fmt.Errorf("promote participant %d: %w", participantID, ErrInvalidParticipantID)
 	}
+	if displayName != nil {
+		if err := validatePersonNameText("display_name", *displayName); err != nil {
+			return nil, false, err
+		}
+	}
 
 	var personID int64
 	var person *Person
@@ -99,7 +108,7 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 			return fmt.Errorf("participant %d: %w", participantID, ErrParticipantNotFound)
 		}
 
-		edges, err := s.loadLinkEdgesTx(tx)
+		edges, err := s.loadLinkEdgesTxContext(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -131,6 +140,9 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 			}
 		} else {
 			personID = personIDs[0]
+		}
+		if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
+			return err
 		}
 		bindingsChanged, err := s.bindPersonParticipantsTx(ctx, tx, personID, members)
 		if err != nil {
@@ -193,18 +205,39 @@ func observedPersonDisplayNameTx(ctx context.Context, tx *loggedTx, members []in
 	return nil, nil //nolint:nilnil // A cluster without an observed name has no default.
 }
 
-// bindPersonParticipantsTx binds every member to the person, ignoring
-// members already bound to it, and reports whether any binding was added.
-// Callers must have verified that no member is bound to a different person.
+// bindPersonParticipantsTx binds every member to the person and keeps
+// membership ownership uniform: an all-automatic component stays automatic,
+// while any manual member makes the combined component manual. It reports
+// whether any binding was added. Callers must have verified that no member is
+// bound to a different person.
 func (s *Store) bindPersonParticipantsTx(
 	ctx context.Context, tx *loggedTx, personID int64, members []int64,
 ) (bool, error) {
+	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
+	if err != nil {
+		return false, err
+	}
+	changed, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, members, owned)
+	if err != nil {
+		return false, err
+	}
+	if !owned {
+		if err := confirmCardDAVParticipantBindingsTx(ctx, tx, personID, members); err != nil {
+			return false, err
+		}
+	}
+	return changed, nil
+}
+
+// bindPersonParticipantsOwnedTx preserves existing ownership; only newly inserted
+// membership receives the supplied policy.
+func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx, personID int64, members []int64, owned bool) (bool, error) {
 	insert := s.dialect.InsertOrIgnore(
-		`INSERT OR IGNORE INTO person_participants (person_id, participant_id) VALUES (?, ?)`,
+		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
 	)
 	bindingsChanged := false
 	for _, memberID := range members {
-		result, err := tx.ExecContext(ctx, insert, personID, memberID)
+		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned)
 		if err != nil {
 			return false, fmt.Errorf("bind person %d to participant %d: %w", personID, memberID, err)
 		}
@@ -457,6 +490,16 @@ func (s *Store) deletePersonOnce(ctx context.Context, input DeletePersonEnrichme
 			return fmt.Errorf("clear deleted person's display-name ownership: %w", err)
 		}
 
+		var uid string
+		if err := tx.QueryRowContext(ctx, `SELECT vcard_uid FROM persons WHERE id = ?`, id).Scan(&uid); err == nil {
+			// Record audit rows before the foreign-key cascade removes delivery policies.
+			if err := s.endDeliveryPoliciesTx(ctx, tx, &Person{ID: id, VCardUID: uid}, expectedRevision+1, input.Actor, "person_deleted", false); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("read person %d UID before delete: %w", id, err)
+		}
+
 		var deletedUID string
 		err = tx.QueryRowContext(ctx,
 			`DELETE FROM persons WHERE id = ? AND revision = ? RETURNING vcard_uid`,
@@ -513,7 +556,7 @@ func (s *Store) GetPerson(id int64) (*Person, error) {
 
 func (s *Store) GetPersonContext(ctx context.Context, id int64) (*Person, error) {
 	var person *Person
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
 		person, err = s.getPersonTx(ctx, tx, id)
 		return err
@@ -640,6 +683,11 @@ func (s *Store) UpdatePersonDisplayName(
 func (s *Store) UpdatePersonDisplayNameContext(
 	ctx context.Context, id, expectedRevision int64, displayName *string,
 ) (*Person, error) {
+	if displayName != nil {
+		if err := validatePersonNameText("display_name", *displayName); err != nil {
+			return nil, err
+		}
+	}
 	displayName = normalizePersonDisplayName(displayName)
 	// The rename locks the identity row, this person, and then every
 	// relationship counterpart; relationship writes lock the same person
@@ -660,41 +708,59 @@ func (s *Store) updatePersonDisplayNameOnce(
 			return err
 		}
 		var previousName sql.NullString
+		var ownerID sql.NullInt64
 		err := tx.QueryRowContext(ctx,
-			`SELECT display_name FROM persons WHERE id = ? AND revision = ?`,
+			`SELECT display_name, display_name_source_name_id FROM persons WHERE id = ? AND revision = ?`,
 			id, expectedRevision,
-		).Scan(&previousName)
+		).Scan(&previousName, &ownerID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return s.personCASMissTx(ctx, tx, id)
 		}
 		if err != nil {
 			return fmt.Errorf("read person %d display name: %w", id, err)
 		}
-		var updatedID int64
-		err = tx.QueryRowContext(ctx, fmt.Sprintf(`
-			UPDATE persons
-			SET display_name = ?, revision = revision + 1,
-			    vcard_projection_revision = vcard_projection_revision + 1,
-			    updated_at = %s
-			WHERE id = ? AND revision = ?
-			RETURNING id
-		`, s.dialect.Now()), displayName, id, expectedRevision).Scan(&updatedID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return s.personCASMissTx(ctx, tx, id)
-		}
-		if err != nil {
-			return fmt.Errorf("update person %d: %w", id, err)
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET owns_display_name = FALSE WHERE person_id = ?`, updatedID); err != nil {
-			return fmt.Errorf("retain local display-name ownership: %w", err)
-		}
-
-		// Preserve the person revision contract, but invalidate analytics only
-		// when the normalized display name actually changed.
 		nameChanged := previousName.Valid
 		if displayName != nil {
 			nameChanged = !previousName.Valid || previousName.String != *displayName
 		}
+
+		// An unchanged name keeps its owning inferred row, so the link stays.
+		releaseOwner := ""
+		if nameChanged {
+			releaseOwner = "display_name_source_name_id = NULL,"
+		}
+		var updatedID int64
+		if err := s.reviewInferenceExportChangesTx(ctx, tx, id, func() error {
+			err := tx.QueryRowContext(ctx, fmt.Sprintf(`
+				UPDATE persons
+				SET display_name = ?, %s
+				    revision = revision + 1,
+				    vcard_projection_revision = vcard_projection_revision + 1,
+				    updated_at = %s
+				WHERE id = ? AND revision = ?
+				RETURNING id
+			`, releaseOwner, s.dialect.Now()), displayName, id, expectedRevision).Scan(&updatedID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return s.personCASMissTx(ctx, tx, id)
+			}
+			if err != nil {
+				return fmt.Errorf("update person %d: %w", id, err)
+			}
+			if nameChanged && ownerID.Valid {
+				if err := s.supersedePersonNameTx(ctx, tx, id, ownerID.Int64, nil); err != nil {
+					return fmt.Errorf("supersede formatted name for person %d: %w", id, err)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources SET owns_display_name = FALSE WHERE person_id = ?`, updatedID); err != nil {
+				return fmt.Errorf("retain local display-name ownership: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+
+		// Preserve the person revision contract, but invalidate analytics only
+		// when the normalized display name actually changed.
 		if nameChanged {
 			if err := s.bumpPersonDisplayNameRevisionContext(ctx, tx); err != nil {
 				return err
@@ -930,6 +996,10 @@ func (s *Store) PersonForParticipantsContext(
 func (s *Store) mergePersonBindingsTx(
 	ctx context.Context, tx *loggedTx, personID, absorbed int64, members []int64,
 ) (bool, error) {
+	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
+	if err != nil {
+		return false, err
+	}
 	result, err := tx.ExecContext(ctx,
 		`DELETE FROM person_participants WHERE participant_id = ?`, absorbed)
 	if err != nil {
@@ -945,7 +1015,10 @@ func (s *Store) mergePersonBindingsTx(
 			survivors = append(survivors, memberID)
 		}
 	}
-	filled, err := s.bindPersonParticipantsTx(ctx, tx, personID, survivors)
+	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, owned)
+	if err == nil && !owned {
+		err = confirmCardDAVParticipantBindingsTx(ctx, tx, personID, survivors)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -1052,4 +1125,29 @@ func scanPersonBinding(row scanner) (*Person, sql.NullInt64, error) {
 		person.DisplayName = &displayName.String
 	}
 	return &person, participantID, nil
+}
+
+// PersonInSources reports whether any participant appears in a granted source.
+func (s *Store) PersonInSources(ctx context.Context, participantIDs, sourceIDs []int64) (bool, error) {
+	if len(participantIDs) == 0 || len(sourceIDs) == 0 {
+		return false, nil
+	}
+	ps, ss := placeholders(len(participantIDs)), placeholders(len(sourceIDs))
+	query := fmt.Sprintf(`SELECT EXISTS (SELECT 1 FROM messages m WHERE m.sender_id IN (%s) AND m.source_id IN (%s)) OR
+ EXISTS (SELECT 1 FROM message_recipients r JOIN messages m ON m.id = r.message_id WHERE r.participant_id IN (%s) AND m.source_id IN (%s)) OR
+ EXISTS (SELECT 1 FROM conversation_participants cp JOIN conversations c ON c.id = cp.conversation_id WHERE cp.participant_id IN (%s) AND c.source_id IN (%s))`, ps, ss, ps, ss, ps, ss)
+	args := make([]any, 0, 3*(len(participantIDs)+len(sourceIDs)))
+	for range 3 {
+		for _, id := range participantIDs {
+			args = append(args, id)
+		}
+		for _, id := range sourceIDs {
+			args = append(args, id)
+		}
+	}
+	var found bool
+	if err := s.db.QueryRowContext(ctx, s.Rebind(query), args...).Scan(&found); err != nil {
+		return false, fmt.Errorf("check person in sources: %w", err)
+	}
+	return found, nil
 }

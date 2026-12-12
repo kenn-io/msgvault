@@ -49,6 +49,8 @@ type Format string
 const (
 	FormatJSON     Format = "json"
 	FormatMarkdown Format = "markdown"
+	FormatSRT      Format = "srt"
+	FormatVTT      Format = "vtt"
 )
 
 type Section struct {
@@ -86,7 +88,15 @@ type Action struct {
 	Locator       string `json:"locator"`
 }
 
+type LinkEvidence struct {
+	GoogleEventID, ICalUID, CalendarOwner string
+	ScheduledAt                           *time.Time
+}
+
 type Content struct {
+	// MeetingPlatform preserves the source's recorded call app verbatim.
+	MeetingPlatform    string        `json:"meeting_platform,omitempty"`
+	LinkEvidence       LinkEvidence  `json:"-"`
 	Summary            Section       `json:"summary"`
 	Notes              Section       `json:"notes"`
 	Transcript         Transcript    `json:"transcript"`
@@ -220,3 +230,6 @@ type Metrics struct {
 }
 
 var ErrBudgetTooSmall = errors.New("meeting context budget too small")
+
+// ErrInvalidSubtitles marks unavailable or unrepresentable subtitle input.
+var ErrInvalidSubtitles = errors.New("invalid meeting subtitles")

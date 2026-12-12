@@ -159,12 +159,29 @@ func validatePeopleRelationshipYear(year int, timezone string, now time.Time) er
 func (b *PeopleBrowser) GetContact(
 	ctx context.Context, participantID int64,
 ) (*query.PersonSummary, error) {
+	return b.getContact(ctx, participantID, nil)
+}
+
+func (b *PeopleBrowser) GetContactSummary(
+	ctx context.Context, participantID int64,
+) (*query.PersonSummary, error) {
+	return b.getContact(ctx, participantID, new(false))
+}
+
+func (b *PeopleBrowser) getContact(
+	ctx context.Context, participantID int64, includeSenderCeiling *bool,
+) (*query.PersonSummary, error) {
+	options := &generated.GetParticipantRequestOptions{
+		PathParams: &generated.GetParticipantPath{ID: participantID},
+	}
+	if includeSenderCeiling != nil {
+		options.Query = &generated.GetParticipantQuery{
+			IncludeSenderCeiling: includeSenderCeiling,
+		}
+	}
 	resp, err := APIResponse(b.engine.store,
 		func(client *apiclient.Client) (*generated.GetParticipantResp, error) {
-			return client.GetParticipantWithResponse(ctx,
-				&generated.GetParticipantRequestOptions{
-					PathParams: &generated.GetParticipantPath{ID: participantID},
-				})
+			return client.GetParticipantWithResponse(ctx, options)
 		})
 	if err != nil {
 		var apiErr *APIError
@@ -430,7 +447,7 @@ func (b *PeopleBrowser) ListConversationMessages(
 		return nil, err
 	}
 	page := &peoplebrowser.ConversationMessagePage{
-		Rows:          b.engine.store.queryMessageSummariesFromCLIGenerated(resp.JSON200.Messages),
+		Rows:          b.engine.store.queryMessageSummariesFromCLIGenerated(ctx, resp.JSON200.Messages),
 		Complete:      !resp.JSON200.HasMore,
 		CacheRevision: resp.JSON200.CacheRevision,
 	}
@@ -460,7 +477,7 @@ func (b *PeopleBrowser) ListMeetings(
 			return nil, fmt.Errorf("meeting timeline row %q has no anchor message", row.Key)
 		}
 		page.Rows[i] = meetingSummaryFromGenerated(row)
-		page.Rows[i].WebURL = b.engine.store.messageWebURL(page.Rows[i].ID)
+		page.Rows[i].WebURL = b.engine.store.messageWebURL(ctx, page.Rows[i].ID)
 	}
 	return page, nil
 }
@@ -580,7 +597,14 @@ func personSummaryFromGenerated(person generated.PersonSummary) query.PersonSumm
 		PeakRelationshipTemperature:    int(person.PeakRelationshipTemperature),
 		PeakRelationshipYear:           int(person.PeakRelationshipYear),
 		SourceCounts:                   counts,
-		FirstAt:                        person.FirstAt, LastAt: person.LastAt, CacheRevision: person.CacheRevision,
+		CacheRevision:                  person.CacheRevision,
+		SenderCeilingReadout:           senderCeilingFromGenerated(person.SenderClassCeiling, person.SenderClassCeilingBasis),
+	}
+	if person.FirstAt != nil {
+		out.FirstAt = *person.FirstAt
+	}
+	if person.LastAt != nil {
+		out.LastAt = *person.LastAt
 	}
 	if person.Cluster != nil {
 		edges := make([]query.PersonClusterEdge, len(person.Cluster.Edges))
@@ -689,7 +713,9 @@ func personFromGenerated(person *generated.Person) *store.Person {
 		DisplayName: copyString(person.DisplayName), Revision: person.Revision,
 		ParticipantIDs: append([]int64(nil), person.ParticipantIds...),
 		CreatedAt:      person.CreatedAt, UpdatedAt: person.UpdatedAt,
-		CardDAVBindings: cardDAVBindings,
+		CardDAVBindings:      cardDAVBindings,
+		Ensure:               personEnsureFromGenerated(person.Ensure),
+		SenderCeilingReadout: senderCeilingFromGenerated(person.SenderClassCeiling, person.SenderClassCeilingBasis),
 	}
 }
 
@@ -815,13 +841,22 @@ func fileRowFromGenerated(row generated.PersonFileSearchRow) query.FileRow {
 		MimeType: stringValue(row.MimeType), MIMEFamily: query.FileMIMEFamily(row.MimeFamily),
 		Size: row.SizeBytes, ParticipantIDs: append([]int64(nil), row.ParticipantIds...),
 		ParticipantLabels:  append([]string(nil), row.ParticipantLabels...),
+		SenderLabel:        stringValue(row.SenderLabel),
 		ParticipantDomains: append([]string(nil), row.ParticipantDomains...),
 		PersonProvenance:   provenance,
 	}
 }
 
 func entryRowFromGenerated(row generated.EntryRow) query.EntryRow {
+	inboxState, readState := "unknown", "unknown"
+	if row.InboxState != nil && *row.InboxState != "" {
+		inboxState = string(*row.InboxState)
+	}
+	if row.ReadState != nil && *row.ReadState != "" {
+		readState = string(*row.ReadState)
+	}
 	return query.EntryRow{
+		InboxState: inboxState, ReadState: readState,
 		Key: row.Key, Kind: query.EntryKind(row.Kind), AnchorMessageID: copyInt64(row.AnchorMessageID),
 		ConversationID: copyInt64(row.ConversationID), OccurredAt: row.OccurredAt,
 		Match: query.MatchSummary{
@@ -834,6 +869,7 @@ func entryRowFromGenerated(row generated.EntryRow) query.EntryRow {
 		ConversationType: row.ConversationType, Title: row.Title, Preview: row.Preview,
 		ParticipantIDs:             append([]int64(nil), row.ParticipantIds...),
 		ParticipantLabels:          append([]string(nil), row.ParticipantLabels...),
+		SenderLabel:                stringValue(row.SenderLabel),
 		MatchedSenderIdentities:    append([]string(nil), row.MatchedSenderIdentities...),
 		MatchedRecipientIdentities: append([]string(nil), row.MatchedRecipientIdentities...),
 		MessageCount:               row.MessageCount, HasAttachments: row.HasAttachments,
@@ -865,4 +901,25 @@ func copyBool(value *bool) *bool {
 	}
 	copied := *value
 	return &copied
+}
+
+func personEnsureFromGenerated(info *generated.PersonEnsureInfo) *store.PersonEnsureInfo {
+	if info == nil {
+		return nil
+	}
+	result := &store.PersonEnsureInfo{Status: store.PersonEnsureStatus(info.Status),
+		MatchBasis:        make([]store.PersonMatchBasis, len(info.MatchBasis)),
+		UnappliedContacts: make([]store.PersonUnappliedContact, len(info.UnappliedContacts))}
+	for i, match := range info.MatchBasis {
+		result.MatchBasis[i] = store.PersonMatchBasis{Kind: store.ContactAddressKind(match.Kind), Value: match.Value,
+			Matched: string(match.Matched), PersonID: match.PersonID, ParticipantID: match.ParticipantID}
+	}
+	for i, contact := range info.UnappliedContacts {
+		value := store.PersonUnappliedContact{Kind: store.ContactAddressKind(contact.Kind), Value: contact.Value}
+		if contact.Type != nil {
+			value.Type = *contact.Type
+		}
+		result.UnappliedContacts[i] = value
+	}
+	return result
 }

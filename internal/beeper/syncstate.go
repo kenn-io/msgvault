@@ -12,6 +12,7 @@ import (
 // backfill walks toward the beginning of history. Done means the backfill
 // reached the beginning of the chat's locally-available history.
 type ChatState struct {
+	RosterWork *rosterWork `json:"roster_work,omitempty"`
 	// Visited records completed work in the current discovery cycle. A
 	// budget-limited run resumes at unvisited chats before starting a new cycle.
 	Visited bool   `json:"visited,omitzero"`
@@ -24,12 +25,65 @@ type ChatState struct {
 	Done            bool   `json:"done,omitzero"`
 	// PendingReplies holds [child, parent] source-message-ID pairs whose
 	// parents were not yet archived when the walk stopped (backfill walks
-	// newest→oldest); they are linked once the backfill completes.
+	// newest→oldest) or whose link write failed; they are retried on a later sync.
 	PendingReplies [][2]string `json:"pending_replies,omitempty"`
 	// TailProbed is the tail-scan cycle (SyncState.TailScanStarted) that last
 	// visited this chat, so a budget-limited scan resumes instead of
 	// re-probing the same chats every run.
 	TailProbed string `json:"tail_probed,omitempty"`
+	// Gone records that Beeper reported this chat missing. Unfiltered scans
+	// skip it until a chat listing returns it again.
+	Gone bool `json:"gone,omitzero"`
+	// Merged records that this chat was last seen as a Beeper merge container,
+	// so quiet-run anchor probes (which do not re-list the chat) still filter
+	// messages by accountID.
+	Merged bool `json:"merged,omitzero"`
+	// RosterRetryAfter backs off optional metadata repair after a failed read.
+	// It never certifies message-history coverage or changes message cursors.
+	RosterRetryAfter string `json:"roster_retry_after,omitempty"`
+	// Unfinished maps message IDs to their timestamps for messages whose
+	// archived JSON is current but one of whose other writes failed. The
+	// reconcile pass rewrites them instead of skipping them as unchanged, and
+	// drops entries once they fall outside its window.
+	Unfinished map[string]time.Time `json:"unfinished,omitempty"`
+	// ReconcileAfter prevents reconcileChat from walking behind a re-anchor
+	// boundary before the 24-hour reconcile window naturally passes it.
+	ReconcileAfter string `json:"reconcile_after,omitempty"`
+	// ReanchorBackfill records that the operator explicitly chose --anchor
+	// <chatID>=backfill during re-anchor recovery so uncertain retired matches
+	// import separately instead of being skipped while backfill runs.
+	ReanchorBackfill bool `json:"reanchor_backfill,omitzero"`
+	// OldestUncertain marks that Oldest came from a bounded re-anchor window
+	// rather than walking to the true oldest archived message. While set,
+	// probeChatTail advances Oldest across pages of already-archived messages
+	// until it reaches unarchived history or exhausts history.
+	OldestUncertain bool `json:"oldest_uncertain,omitzero"`
+	// UnverifiedBackfillCursor resumes a bounded backfill walk that has so far
+	// seen only non-persisted events before any anchor probe could be armed.
+	// Excluded from hasSavedSyncPositions so bounded runs advance through
+	// event-only pages without tripping verifyArchivedSample; cleared once an
+	// anchor is armed or the walk finishes.
+	UnverifiedBackfillCursor string `json:"unverified_backfill_cursor,omitempty"`
+}
+
+func (cs *ChatState) markUnfinished(messageID string, timestamp time.Time) {
+	if cs.Unfinished == nil {
+		cs.Unfinished = map[string]time.Time{}
+	}
+	cs.Unfinished[messageID] = timestamp
+}
+
+// pruneUnfinished forgets unfinished messages older than cutoff, which no
+// reconcile pass revisits.
+func (cs *ChatState) pruneUnfinished(cutoff time.Time) {
+	for id, ts := range cs.Unfinished {
+		if ts.Before(cutoff) {
+			delete(cs.Unfinished, id)
+		}
+	}
+	if len(cs.Unfinished) == 0 {
+		cs.Unfinished = nil
+	}
 }
 
 // AnchorProbe fingerprints the Beeper installation's message-ID space.
@@ -103,8 +157,8 @@ func (s *SyncState) EnsureChat(chatID string) *ChatState {
 // that cannot be compared by value; like the Teams deltaLink merge, we prefer
 // other's non-empty values wholesale on the assumption that other represents a
 // more recent (checkpoint) run whose cursors are at least as advanced. Tail
-// scan cursors are authoritative in a checkpoint because an empty value clears
-// a completed probe. Checkpoint Done values are authoritative so a reopened
+// scan cursors, pending replies, and unfinished messages are authoritative in
+// a checkpoint because an empty value clears completed work. Checkpoint Done values are authoritative so a reopened
 // chat can clear a previous completion. The later ListWatermark wins
 // (RFC3339 is order-comparable).
 func (s *SyncState) Merge(other *SyncState) {
@@ -124,10 +178,17 @@ func (s *SyncState) Merge(other *SyncState) {
 		}
 		cs.Visited = ocs.Visited
 		cs.TailProbeCursor = ocs.TailProbeCursor
-		if len(ocs.PendingReplies) > 0 {
-			cs.PendingReplies = ocs.PendingReplies
-		}
+		cs.PendingReplies = ocs.PendingReplies
 		cs.Done = ocs.Done
+		cs.Gone = ocs.Gone
+		cs.Merged = ocs.Merged
+		cs.RosterRetryAfter = ocs.RosterRetryAfter
+		cs.RosterWork = ocs.RosterWork
+		cs.Unfinished = ocs.Unfinished
+		cs.ReconcileAfter = ocs.ReconcileAfter
+		cs.ReanchorBackfill = ocs.ReanchorBackfill
+		cs.OldestUncertain = ocs.OldestUncertain
+		cs.UnverifiedBackfillCursor = ocs.UnverifiedBackfillCursor
 		if ocs.TailProbed > cs.TailProbed {
 			cs.TailProbed = ocs.TailProbed
 		}

@@ -2,6 +2,7 @@ import {
   getCardDAVStatus as generatedGetCardDAVStatus,
   listCardDAVBooks as generatedListCardDAVBooks,
   listCardDAVRuns as generatedListCardDAVRuns,
+  reconcileCardDAVParticipantBindings as generatedReconcileCardDAVParticipantBindings,
   syncCardDAV as generatedSyncCardDAV,
   updateCardDAVBookRoles as generatedUpdateCardDAVBookRoles,
 } from '../api/generated/api/api';
@@ -10,6 +11,7 @@ import type { APIClient } from '../api/client';
 import type {
   CardDAVBookResponse as GeneratedCardDAVBookResponse,
   CardDAVBookRolesRequest as GeneratedCardDAVBookRolesRequest,
+  CardDAVParticipantBindingConflict,
   CardDAVRunResponse as GeneratedCardDAVRunResponse,
   CardDAVStatusResponse as GeneratedCardDAVStatusResponse,
 } from '../api/generated/models';
@@ -29,6 +31,13 @@ interface VisibilityDocument {
 const FIRST_PAGE_LIMIT = 25;
 const MIN_POLL_MS = 500;
 const MAX_POLL_MS = 8000;
+// While idle, a scheduled connection is re-read so a queued scheduled sync shows up.
+const IDLE_POLL_MS = 30_000;
+export const CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE =
+  'CardDAV changes are paused until the archive upgrade finishes. Try again after it finishes; if this continues, check the daemon log.';
+export function isCardDAVPausedForUpgrade(status: number, errorCode: string | undefined): boolean {
+  return status === 503 && errorCode === 'carddav_paused_for_upgrade';
+}
 export class CardDAVController {
   status = $state<CardDAVStatus>();
   books = $state<CardDAVBook[]>([]);
@@ -47,6 +56,7 @@ export class CardDAVController {
   syncError = $state<string | null>(null);
   syncStatus = $state<string | null>(null);
   syncUnknown = $state(false);
+  bindingConflicts = $state<number>();
   bookError = $state<string | null>(null);
   bookStatus = $state<string | null>(null);
   booksUnknown = $state(false);
@@ -90,6 +100,24 @@ export class CardDAVController {
   }
   async load(): Promise<void> {
     await Promise.all([this.retryStatus(), this.refreshRuns()]);
+  }
+  // A summary requested during sync cannot establish the post-sync state.
+  get statusRevision(): number | undefined {
+    return this.syncPending ? undefined : this.statusCommitGeneration;
+  }
+  async refreshFromConnection(status: CardDAVStatus, revision: number | undefined): Promise<void> {
+    if (this.disposed || this.syncPending || revision !== this.statusCommitGeneration) return;
+    this.status ??= status;
+    if (status.active || status.scheduled || status.queued_at || status.scheduler_running) {
+      await this.retryStatus();
+    } else {
+      const statusCommit = ++this.statusCommitGeneration;
+      this.status = status;
+      this.statusLoading = false;
+      this.statusError = null;
+      this.pollFingerprint = statusFingerprint(status);
+      this.recordSuccessfulStatusCommit(statusCommit);
+    }
   }
   async retryStatus(): Promise<void> {
     const loaded = await this.readStatus(true);
@@ -180,7 +208,7 @@ export class CardDAVController {
     let reconcile = false;
     let committed = false;
     try {
-      const { data, response } = await generatedUpdateCardDAVBookRoles({ id: id }, intended, {
+      const { data, error, response } = await generatedUpdateCardDAVBookRoles({ id: id }, intended, {
         ...this.client,
         signal: requestController.signal,
       });
@@ -190,6 +218,8 @@ export class CardDAVController {
         reconcile = true;
         this.drafts.delete(id);
         this.bookStatus = 'Address-book roles saved. All books were refreshed.';
+      } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
+        this.bookError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.bookError = 'Address-book roles may have changed. Current books were refreshed; review and apply again.';
@@ -218,8 +248,15 @@ export class CardDAVController {
     }
     if (this.current(context)) this.bookPendingID = undefined;
   }
-  async sync(full: boolean, connection: string | undefined = this.connection): Promise<void> {
+  // A dry run lists the conflicts without changing any binding.
+  async previewBindingConflicts(): Promise<CardDAVParticipantBindingConflict[]> {
+    const { data } = await generatedReconcileCardDAVParticipantBindings({ dry_run: true, undo: false }, this.client);
+    if (!data) throw new Error('CardDAV binding conflicts are unavailable');
+    return data.conflict_details ?? [];
+  }
+  async sync(connection: string | undefined = this.connection): Promise<void> {
     if (!this.canSync || this.syncPending) return;
+    this.statusCommitGeneration += 1;
     const context = this.generation;
     this.syncAbort?.abort();
     const requestController = new AbortController();
@@ -227,14 +264,15 @@ export class CardDAVController {
     this.syncPending = true;
     this.syncError = null;
     this.syncStatus = null;
+    this.bindingConflicts = undefined;
     this.pollDelay = MIN_POLL_MS;
     this.schedulePoll(MIN_POLL_MS);
     let succeeded = false;
     let refreshBooks = false;
     let reconcile = false;
     try {
-      const { data, response } = await generatedSyncCardDAV(
-        { full, connection },
+      const { data, error, response } = await generatedSyncCardDAV(
+        { full: false, connection },
         {
           ...this.client,
           signal: requestController.signal,
@@ -245,6 +283,7 @@ export class CardDAVController {
         succeeded = data.status === undefined || data.status === 'succeeded';
         refreshBooks = succeeded || data.status === 'partial';
         reconcile = true;
+        this.bindingConflicts = data.binding_conflicts;
         if (!succeeded) {
           const names = (data.connections ?? [])
             .filter((outcome) => outcome.status !== 'succeeded')
@@ -252,8 +291,10 @@ export class CardDAVController {
           this.syncError = `CardDAV sync ${data.status}. Connections needing attention: ${names.join(', ')}.`;
         }
         if (succeeded) {
-          this.syncStatus = full ? 'Full CardDAV sync completed.' : 'CardDAV sync completed.';
+          this.syncStatus = 'CardDAV sync completed.';
         }
+      } else if (isCardDAVPausedForUpgrade(response.status, error?.error)) {
+        this.syncError = CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE;
       } else if (response.status === 409 || response.status >= 500) {
         reconcile = true;
         this.syncError = 'Unable to complete CardDAV sync. Current state was refreshed.';
@@ -311,6 +352,7 @@ export class CardDAVController {
       this.status.credential_configured &&
       !this.syncUnknown &&
       !this.status.active &&
+      !this.status.scheduler_running &&
       !this.syncPending,
     );
   }
@@ -455,11 +497,15 @@ export class CardDAVController {
       }
     }
   }
+  private hasWork(): boolean {
+    return Boolean(this.status?.active || this.status?.queued_at || this.status?.scheduler_running || this.syncPending);
+  }
   private shouldPoll(): boolean {
-    return !this.disposed && !this.visibilityDocument?.hidden && Boolean(this.status?.active || this.syncPending);
+    return !this.disposed && !this.visibilityDocument?.hidden && Boolean(this.hasWork() || this.status?.scheduled);
   }
   private schedulePoll(delay: number): void {
     if (!this.shouldPoll()) return;
+    if (!this.hasWork()) delay = Math.max(delay, IDLE_POLL_MS);
     if (this.pollTimer !== undefined) clearTimeout(this.pollTimer);
     const generation = ++this.pollGeneration;
     this.pollTimer = setTimeout(() => {
@@ -474,7 +520,8 @@ export class CardDAVController {
     this.pollAbort?.abort();
     const requestController = new AbortController();
     this.pollAbort = requestController;
-    const priorActive = Boolean(this.status?.active);
+    const hadWork = this.hasWork();
+    const priorLatest = this.status?.latest;
     try {
       const { data } = await generatedGetCardDAVStatus(
         this.connection ? { connection: this.connection } : undefined,
@@ -502,8 +549,11 @@ export class CardDAVController {
       this.statusError = null;
       this.pollFingerprint = fingerprint;
       this.recordSuccessfulStatusCommit(statusCommit);
-      if (priorActive && !data.active && !this.syncPending) {
+      // A scheduled run can also start and finish between idle reads.
+      const latestChanged = data.latest?.id !== priorLatest?.id || data.latest?.state !== priorLatest?.state;
+      if ((hadWork || latestChanged) && !this.hasWork()) {
         this.stopPolling(false);
+        this.schedulePoll(IDLE_POLL_MS);
         await Promise.all([...(data.available ? [this.loadBooks(true)] : []), this.refreshRuns()]);
         return;
       }
@@ -579,6 +629,6 @@ function uniqueRuns(runs: CardDAVRun[]): CardDAVRun[] {
 }
 function statusFingerprint(status: CardDAVStatus): string {
   const run = status.active;
-  if (!run) return `idle:${status.latest?.id ?? 0}:${status.latest?.state ?? ''}`;
+  if (!run) return `idle:${status.queued_at ?? ''}:${status.scheduler_running}:${status.latest?.id ?? 0}:${status.latest?.state ?? ''}`;
   return [run.id, run.state, run.books, run.created, run.updated, run.removed].join(':');
 }

@@ -1,7 +1,6 @@
 package query_test
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"strconv"
@@ -30,14 +29,13 @@ const paginationStabilitySubjectTag = "pagestable"
 // seedPaginationStabilityFixture inserts paginationStabilityN messages that all
 // share an identical sent_at — the ambiguous case that makes ordering by
 // sent_at alone non-deterministic — and returns the source plus the set of
-// inserted message IDs. Extracted from the test body so the assertion-heavy
-// setup keeps its require checks without tripping the testify-helper linter.
+// inserted message IDs.
 func seedPaginationStabilityFixture(t *testing.T, st *store.Store) (*store.Source, map[int64]struct{}) {
 	t.Helper()
 	require := require.New(t)
 	src, err := st.GetOrCreateSource("gmail", "pagination@example.com")
 	require.NoError(err, "GetOrCreateSource")
-	convID, err := st.EnsureConversation(src.ID, "thread-page", "Thread Page")
+	convID, err := st.EnsureConversation(t.Context(), src.ID, "thread-page", "Thread Page")
 	require.NoError(err, "EnsureConversation")
 	aliceID, err := st.EnsureParticipant("alice@example.com", "Alice", "example.com")
 	require.NoError(err, "EnsureParticipant")
@@ -65,13 +63,14 @@ func seedPaginationStabilityFixture(t *testing.T, st *store.Store) (*store.Sourc
 }
 
 func TestPaginationStability_IdenticalSentAt(t *testing.T) {
+	t.Parallel()
 	st := testutil.NewTestStore(t)
 	src, wantIDs := seedPaginationStabilityFixture(t, st)
 	const n = paginationStabilityN
 	const subjectTag = paginationStabilitySubjectTag
 
 	eng := query.NewEngine(st.DB(), st.IsPostgreSQL())
-	ctx := context.Background()
+	ctx := t.Context()
 
 	// (1) ListMessages — assert determinism for every sort field. The
 	// tiebreaker must apply regardless of the primary sort column.

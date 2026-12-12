@@ -138,7 +138,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 		}
 	}()
 
-	if err := importer.checkAndStoreTimezone(source.ID); err != nil {
+	if err := importer.checkAndStoreTimezone(ctx, source.ID); err != nil {
 		return Summary{}, err
 	}
 	rows, err := ParseFiles(ctx, layout, importer.opts.Timezone)
@@ -159,8 +159,11 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 		ctx, syncStore, source.ID, plans, existingMessages,
 		retainedConversations,
 	)
+	// Committed messages need current conversation statistics even when a
+	// cancel stopped persistence or arrives before the recompute.
+	statsCtx := context.WithoutCancel(ctx)
 	if err != nil {
-		if statsErr := syncStore.RecomputeConversationStats(source.ID); statsErr != nil {
+		if statsErr := syncStore.RecomputeConversationStatsContext(statsCtx, source.ID); statsErr != nil {
 			return Summary{}, errors.Join(err,
 				fmt.Errorf("recompute iMazing CSV conversation statistics after partial persistence: %w", statsErr))
 		}
@@ -168,10 +171,13 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	}
 	// Denormalized conversation statistics must reflect the committed
 	// messages even when a later stage of the run fails, so recompute them
-	// immediately after persistence and before reply, attachment, and
-	// contact processing.
-	if err := syncStore.RecomputeConversationStats(source.ID); err != nil {
+	// immediately after persistence and before email evidence, reply,
+	// attachment, and contact processing.
+	if err := syncStore.RecomputeConversationStatsContext(statsCtx, source.ID); err != nil {
 		return Summary{}, fmt.Errorf("recompute iMazing CSV conversation statistics: %w", err)
+	}
+	if err := recordParticipantEmailObservations(ctx, syncStore, source.ID, owner.key(), chats); err != nil {
+		return Summary{}, fmt.Errorf("record iMazing CSV participant email evidence: %w", err)
 	}
 	repliesLinked, repliesUnresolved, err := resolveReplies(
 		ctx, syncStore, source.ID, source.Identifier, importer.opts.Timezone, owner,
@@ -188,7 +194,7 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	}
 	contactsMatched, contactsTotal := 0, 0
 	if importer.opts.ContactsPath != "" {
-		contactsMatched, contactsTotal, err = importContacts(importer.store, importer.opts.ContactsPath)
+		contactsMatched, contactsTotal, err = importContacts(ctx, importer.store, importer.opts.ContactsPath)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -221,8 +227,8 @@ func (importer *Importer) ImportPath(ctx context.Context, path string) (summary 
 	}, nil
 }
 
-func (importer *Importer) checkAndStoreTimezone(sourceID int64) error {
-	source, err := importer.store.GetSourceByID(sourceID)
+func (importer *Importer) checkAndStoreTimezone(ctx context.Context, sourceID int64) error {
+	source, err := importer.store.GetSourceByIDContext(ctx, sourceID)
 	if err != nil {
 		return fmt.Errorf("reload iMazing CSV source: %w", err)
 	}
@@ -244,7 +250,7 @@ func (importer *Importer) checkAndStoreTimezone(sourceID int64) error {
 	if err != nil {
 		return fmt.Errorf("encode iMazing CSV source timezone: %w", err)
 	}
-	if err := importer.store.UpdateSourceSyncConfig(sourceID, string(encoded)); err != nil {
+	if err := importer.store.UpdateSourceSyncConfig(ctx, sourceID, string(encoded)); err != nil {
 		return fmt.Errorf("store iMazing CSV source timezone: %w", err)
 	}
 	return nil
@@ -308,7 +314,7 @@ func planMessages(ctx context.Context, st *store.Store, owner participantIdentit
 				return nil, nil, 0, err
 			}
 			identity := chat.participants[participantKey]
-			id, err := ensureIdentity(st, identity)
+			id, err := ensureIdentity(ctx, st, identity)
 			if err != nil {
 				return nil, nil, 0, fmt.Errorf("ensure iMazing CSV participant %q: %w", identity.Value, err)
 			}
@@ -407,7 +413,7 @@ func assignMessageIDs(
 	// for the same base. Probing for those IDs per duplicate group would cost
 	// one extra query per message on archives where almost every message is a
 	// group of one.
-	existing, err := st.SourceMessageMetadata(sourceID)
+	existing, err := st.SourceMessageMetadata(ctx, sourceID)
 	if err != nil {
 		return nil, fmt.Errorf("load existing iMazing CSV messages: %w", err)
 	}
@@ -536,41 +542,52 @@ func reconcileDuplicateOccurrences(
 	// share a candidate in CSV order; different evidence competing for the same
 	// occurrence stays unresolved. Each claim can leave a wildcard row with one
 	// match too.
-	for {
-		soleRows := make(map[int]int)
-		for rowIndex := range plans {
-			if rowAssigned[rowIndex] {
-				continue
-			}
-			match, matches := -1, 0
-			for index := range occurrenceNumbers {
-				if occurrenceRow[index] >= 0 || !currentEvidenceMatchesArchived(
-					currentFingerprints[rowIndex], fingerprints[index],
-				) {
-					continue
-				}
-				match, matches = index, matches+1
-			}
-			if matches == 1 {
-				if previous, contested := soleRows[match]; contested {
-					if previous >= 0 && currentFingerprints[rowIndex] != currentFingerprints[previous] {
-						soleRows[match] = -1
-					}
-				} else {
-					soleRows[match] = rowIndex
-				}
+	matchCounts := make([]int, len(plans))
+	// The XOR of matching indexes is the sole candidate only when the count is one.
+	matchIndexes := make([]int, len(plans))
+	for rowIndex := range plans {
+		if rowAssigned[rowIndex] {
+			continue
+		}
+		for index := range occurrenceNumbers {
+			if occurrenceRow[index] < 0 && currentEvidenceMatchesArchived(currentFingerprints[rowIndex], fingerprints[index]) {
+				matchCounts[rowIndex]++
+				matchIndexes[rowIndex] ^= index
 			}
 		}
-		assigned := false
+	}
+	soleRows := make(map[int]int)
+	for {
+		clear(soleRows)
+		for rowIndex := range plans {
+			if rowAssigned[rowIndex] || matchCounts[rowIndex] != 1 {
+				continue
+			}
+			match := matchIndexes[rowIndex]
+			if previous, contested := soleRows[match]; contested {
+				if previous >= 0 && currentFingerprints[rowIndex] != currentFingerprints[previous] {
+					soleRows[match] = -1
+				}
+			} else {
+				soleRows[match] = rowIndex
+			}
+		}
+		claimedIndex := -1
 		for index := range occurrenceNumbers {
 			if row, ok := soleRows[index]; ok && row >= 0 {
 				occurrenceRow[index], rowAssigned[row] = row, true
-				assigned = true
+				claimedIndex = index
 				break
 			}
 		}
-		if !assigned {
+		if claimedIndex < 0 {
 			break
+		}
+		for rowIndex := range plans {
+			if !rowAssigned[rowIndex] && currentEvidenceMatchesArchived(currentFingerprints[rowIndex], fingerprints[claimedIndex]) {
+				matchCounts[rowIndex]--
+				matchIndexes[rowIndex] ^= claimedIndex
+			}
 		}
 	}
 	// A one-row group has no competing occurrence whose identity could be
@@ -764,10 +781,68 @@ func conversationParticipantRefs(chat *chatPlan) []store.ConversationParticipant
 	return result
 }
 
+func recordParticipantEmailObservations(
+	ctx context.Context,
+	st *store.Store,
+	sourceID int64,
+	ownerKey string,
+	chats map[string]*chatPlan,
+) error {
+	chatKeys := make([]string, 0, len(chats))
+	for key := range chats {
+		chatKeys = append(chatKeys, key)
+	}
+	slices.Sort(chatKeys)
+	type observationKey struct {
+		participantID int64
+		email         string
+	}
+	seenObservations := make(map[observationKey]struct{})
+	for _, chatKey := range chatKeys {
+		chat := chats[chatKey]
+		participantKeys := make([]string, 0, len(chat.participants))
+		for key := range chat.participants {
+			participantKeys = append(participantKeys, key)
+		}
+		slices.Sort(participantKeys)
+		for _, key := range participantKeys {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			identity := chat.participants[key]
+			if identity.Kind != identityEmail || key == ownerKey {
+				continue
+			}
+			participantID := chat.participantIDs[key]
+			identityKey := observationKey{participantID: participantID, email: identity.Value}
+			if _, seen := seenObservations[identityKey]; seen {
+				continue
+			}
+			originalValue := identity.OriginalValue
+			if originalValue == "" {
+				originalValue = identity.Value
+			}
+			sourceRef := "imazing_csv:participant:" + stableHash(string(identity.Kind), identity.Value)
+			if _, err := st.RecordContactObservationContext(ctx, participantID, store.ParticipantContactObservationInput{
+				SourceID: &sourceID, AddressKind: store.ContactAddressEmail,
+				OriginalValue: originalValue,
+				Envelope: store.ValueEnvelopeInput{
+					Source: store.ProvenanceArchiveObservation, SourceRef: &sourceRef,
+				},
+			}); err != nil {
+				return fmt.Errorf("record participant email observation: %w", err)
+			}
+			seenObservations[identityKey] = struct{}{}
+		}
+	}
+	return nil
+}
+
 func messageRecipients(chat *chatPlan, sender participantIdentity) ([]store.RecipientSet, []string) {
 	fromID := chat.participantIDs[sender.key()]
 	from := store.RecipientSet{
 		Type: "from", ParticipantIDs: []int64{fromID}, DisplayNames: []string{sender.DisplayName},
+		EmailAddresses: []string{participantEmailEnvelope(sender)},
 	}
 	keys := make([]string, 0, len(chat.participantIDs))
 	for key := range chat.participantIDs {
@@ -782,9 +857,20 @@ func messageRecipients(chat *chatPlan, sender participantIdentity) ([]store.Reci
 		identity := chat.participants[key]
 		to.ParticipantIDs = append(to.ParticipantIDs, chat.participantIDs[key])
 		to.DisplayNames = append(to.DisplayNames, identity.DisplayName)
+		to.EmailAddresses = append(to.EmailAddresses, participantEmailEnvelope(identity))
 		toValues = append(toValues, identity.Value)
 	}
 	return []store.RecipientSet{from, to}, toValues
+}
+
+func participantEmailEnvelope(identity participantIdentity) string {
+	if identity.Kind != identityEmail {
+		return ""
+	}
+	if identity.OriginalValue != "" {
+		return identity.OriginalValue
+	}
+	return identity.Value
 }
 
 func boolInt(value bool) int {

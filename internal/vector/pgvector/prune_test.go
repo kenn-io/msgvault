@@ -12,7 +12,7 @@ import (
 
 func TestBackend_PruneOrphanEmbeddingsRemovesOnlyHardDeletedMessages(t *testing.T) {
 	backend, _, db := newBackendForTest(t)
-	_, err := db.Exec(`INSERT INTO messages (id) VALUES (2), (3)`)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO messages (id) VALUES (2), (3)`)
 	require.NoError(t, err)
 
 	active, err := backend.CreateGeneration(t.Context(), "active-model", 4, "active:4")
@@ -31,8 +31,14 @@ func TestBackend_PruneOrphanEmbeddingsRemovesOnlyHardDeletedMessages(t *testing.
 		{MessageID: 2, ChunkIndex: 0, Vector: unitVec(5, 0)},
 		{MessageID: 3, ChunkIndex: 0, Vector: unitVec(5, 1)},
 	}))
+	checkpoints := backend.EmbeddingCheckpoints()
+	require.NoError(t, checkpoints.Save(t.Context(), building, []vector.EmbeddingCheckpoint{
+		{Owner: "message:1", Revision: "r", Key: "input", Vectors: [][]float32{{1, 0}}},
+		{Owner: "message:3", Revision: "r", Key: "input", Vectors: [][]float32{{1, 0}}},
+		{Owner: "context:chat-a", Revision: "r", Key: "input", Vectors: [][]float32{{1, 0}}},
+	}))
 
-	_, err = db.Exec(`
+	_, err = db.ExecContext(t.Context(), `
 		UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = 2;
 		DELETE FROM messages WHERE id = 3;`)
 	require.NoError(t, err)
@@ -42,14 +48,18 @@ func TestBackend_PruneOrphanEmbeddingsRemovesOnlyHardDeletedMessages(t *testing.
 	pruned, err := pruner.PruneOrphanEmbeddings(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), pruned, "generation/message pairs pruned")
+	owners, err := checkpoints.Owners(t.Context(), building, "", "", 10)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"context:chat-a", "message:1"}, owners)
 
 	var embeddings int64
-	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM embeddings`).Scan(&embeddings))
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embeddings`).Scan(&embeddings))
 	assert.Equal(t, int64(3), embeddings, "live and soft-deleted chunks remain")
 
 	for _, generation := range []vector.GenerationID{active, building} {
 		var messageCount int64
-		require.NoError(t, db.QueryRow(
+		require.NoError(t, db.QueryRowContext(
+			t.Context(),
 			`SELECT message_count FROM index_generations WHERE id = $1`, generation,
 		).Scan(&messageCount))
 		assert.Equal(t, int64(1), messageCount, "generation %d message_count", generation)

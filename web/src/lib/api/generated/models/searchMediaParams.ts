@@ -4,11 +4,11 @@
 
 export type SearchMediaParams = {
   /**
-   * Spoken words to find in transcripts
+   * Words to find in recordings and attachments
    */
   q: string;
   /**
-   * Lexical mode; semantic and hybrid are unavailable
+   * Search mode for recordings and attachments: lexical (default), semantic, or hybrid
    */
   mode?: string;
   /**

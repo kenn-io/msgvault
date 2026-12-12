@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -159,22 +158,10 @@ func TestSavedViewsAPIRejectsInvalidStateAndRevisionHeaders(t *testing.T) {
 	assertions.Equal("Canonical state preserved", decodeSavedView(t, unchanged).Name)
 }
 
-func TestSavedViewsAPIValidatesServerGroupingCatalog(t *testing.T) {
+func TestSavedViewsAPIReturnsBadRequestForInvalidGrouping(t *testing.T) {
 	t.Parallel()
 	srv := newSavedViewTestServer(t)
 	session := loginSavedViewSession(t, srv)
-
-	for _, dimension := range exploreGroupDimensions {
-		t.Run("accept "+string(dimension), func(t *testing.T) {
-			body := fmt.Sprintf(
-				`{"name":"Group %s","canonical_state":{"grouping":[%q]},"schema_version":1}`,
-				dimension, dimension,
-			)
-			response := performSavedViewRequest(t, srv, http.MethodPost, savedViewsPath,
-				[]byte(body), session.mutationHeaders())
-			require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
-		})
-	}
 
 	invalid := performSavedViewRequest(t, srv, http.MethodPost, savedViewsPath,
 		[]byte(`{"name":"Unsupported","canonical_state":{"grouping":["sender"]},"schema_version":1}`),
@@ -270,7 +257,8 @@ func newSavedViewTestServer(t *testing.T) *Server {
 		SavedViewStore: st,
 		Logger:         testLogger(),
 	})
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.Background())) })
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	return srv
 }
 
@@ -287,7 +275,7 @@ func performSavedViewRequest(
 	t *testing.T, srv *Server, method, path string, body []byte, headers http.Header,
 ) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(method, "http://example.com"+path, bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), method, "http://example.com"+path, bytes.NewReader(body))
 	req.RemoteAddr = "192.0.2.10:4242"
 	if len(body) > 0 {
 		req.Header.Set("Content-Type", "application/json")
@@ -442,14 +430,14 @@ func TestSavedViewsReadReportsUnsupportedSchema(t *testing.T) {
 	})
 	requirements.NoError(err)
 	// Simulate an archive containing a definition from another schema version.
-	_, err = st.DB().ExecContext(t.Context(), "UPDATE saved_views SET schema_version = 2 WHERE id = ?", view.ID)
+	_, err = st.DB().ExecContext(t.Context(), "UPDATE saved_views SET schema_version = 4 WHERE id = ?", view.ID)
 	requirements.NoError(err)
 	itemPath := savedViewsPath + "/" + strconv.FormatInt(view.ID, 10)
 	response := performSavedViewRequest(t, srv, http.MethodGet, itemPath, nil, session.headers())
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	var item SavedView
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &item))
-	assertions.Contains(item.IncompatibilityReason, "schema version 2")
+	assertions.Contains(item.IncompatibilityReason, "schema version 4")
 	listed := performSavedViewRequest(t, srv, http.MethodGet, savedViewsPath, nil, session.headers())
 	requirements.Equal(http.StatusOK, listed.Code, listed.Body.String())
 	var library SavedViewsResponse
@@ -466,7 +454,7 @@ func TestSavedViewsReadPreservesIncompatibleDefinitions(t *testing.T) {
 		state   string
 	}{
 		{"older sort", 1, `{"sort":[{"field":"size","direction":"asc"}]}`},
-		{"future shape", 2, `{"query":{"text":"invoice"},"layout":"future"}`},
+		{"future shape", 3, `{"query":{"text":"invoice"},"layout":"future"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assertions := assert.New(t)

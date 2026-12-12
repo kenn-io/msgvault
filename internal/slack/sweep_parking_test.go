@@ -1,13 +1,45 @@
 package slack
 
 import (
-	"context"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestSweepRefusalNamesChannelOnceAndRetriesReplies(t *testing.T) {
+	t.Parallel()
+	base := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
+	f, root := parkedSweepWorkspace(t, base)
+	imp, opts := testImporter(t, f)
+	pinParkedSweepClock(imp, base)
+	_, err := imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	first := addParkedSweepReply(f, root, tsFormat(base.Add(time.Hour)))
+	second := addParkedSweepReply(f, root, tsFormat(base.Add(25*time.Hour)))
+	f.mu.Lock()
+	f.onSearch = func(string, int) { f.notInChannel["C09"] = true }
+	f.mu.Unlock()
+	pinParkedSweepClock(imp, base.Add(48*time.Hour))
+	sum, err := imp.Import(t.Context(), opts)
+	require.Error(t, err)
+	assert.GreaterOrEqual(t, sum.FetchErrors, 2)
+	require.Len(t, sum.RefusedChannels, 1)
+	assert.Contains(t, sum.RefusedChannels[0], "#archive:")
+	var count int
+	require.NoError(t, imp.store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_run_items WHERE sync_run_id = (SELECT MAX(id) FROM sync_runs) AND status = 'error'`).Scan(&count))
+	assert.Equal(t, 1, count)
+	f.mu.Lock()
+	f.onSearch = nil
+	delete(f.notInChannel, "C09")
+	f.mu.Unlock()
+	_, err = imp.Import(t.Context(), opts)
+	require.NoError(t, err)
+	requireParkedSweepReply(t, imp, first)
+	requireParkedSweepReply(t, imp, second)
+}
 
 func parkedSweepTS(base time.Time, minutes int) string {
 	instant := base.Add(-25 * time.Hour).Add(time.Duration(minutes) * time.Minute)
@@ -55,12 +87,13 @@ func requireParkedSweepReply(t *testing.T, imp *Importer, sourceMessageID string
 	t.Helper()
 	require := require.New(t)
 	var archived int
-	require.NoError(imp.store.DB().QueryRow(imp.store.Rebind(
+	require.NoError(imp.store.DB().QueryRowContext(t.Context(), imp.store.Rebind(
 		`SELECT COUNT(*) FROM messages WHERE source_message_id = ?`), sourceMessageID).Scan(&archived))
 	require.Equal(1, archived, "repeated --limit 1 runs must archive the late reply")
 }
 
 func TestSweepConvergesFloorJustAfterMidnight(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	midnight := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
 	base := midnight.Add(3 * time.Minute)
@@ -68,7 +101,7 @@ func TestSweepConvergesFloorJustAfterMidnight(t *testing.T) {
 	imp, opts := testImporter(t, f)
 
 	pinParkedSweepClock(imp, base)
-	_, err := imp.Import(context.Background(), opts)
+	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	replyID := addParkedSweepReply(f, rootTS, parkedSweepFreshTS(base, 0))
 
@@ -76,13 +109,14 @@ func TestSweepConvergesFloorJustAfterMidnight(t *testing.T) {
 	limited.Limit = 1
 	for _, offset := range []time.Duration{time.Minute, 30 * time.Minute, 2 * time.Hour} {
 		pinParkedSweepClock(imp, base.Add(offset))
-		_, err = imp.Import(context.Background(), limited)
+		_, err = imp.Import(t.Context(), limited)
 		require.NoError(err)
 	}
 	requireParkedSweepReply(t, imp, replyID)
 }
 
 func TestSweepConvergesFloorExactlyOnMidnight(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	midnight := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
 	base := midnight.Add(-time.Second)
@@ -90,24 +124,25 @@ func TestSweepConvergesFloorExactlyOnMidnight(t *testing.T) {
 	imp, opts := testImporter(t, f)
 
 	pinParkedSweepClock(imp, base)
-	_, err := imp.Import(context.Background(), opts)
+	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	replyID := addParkedSweepReply(f, rootTS, parkedSweepFreshTS(base, 0))
 
 	limited := opts
 	limited.Limit = 1
 	pinParkedSweepClock(imp, base.Add(time.Minute))
-	_, err = imp.Import(context.Background(), limited)
+	_, err = imp.Import(t.Context(), limited)
 	require.NoError(err)
 	for _, offset := range []time.Duration{time.Hour, 2 * time.Hour, 3 * time.Hour} {
 		pinParkedSweepClock(imp, midnight.Add(offset))
-		_, err = imp.Import(context.Background(), limited)
+		_, err = imp.Import(t.Context(), limited)
 		require.NoError(err)
 	}
 	requireParkedSweepReply(t, imp, replyID)
 }
 
 func TestSweepLimitOneConvergesFromDayBehindBacklog(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	midnight := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
 	base := midnight.Add(-36 * time.Hour)
@@ -115,7 +150,7 @@ func TestSweepLimitOneConvergesFromDayBehindBacklog(t *testing.T) {
 	imp, opts := testImporter(t, f)
 
 	pinParkedSweepClock(imp, base)
-	_, err := imp.Import(context.Background(), opts)
+	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	replyID := addParkedSweepReply(f, rootTS, parkedSweepFreshTS(base, 25*60*60))
 
@@ -124,13 +159,14 @@ func TestSweepLimitOneConvergesFromDayBehindBacklog(t *testing.T) {
 	runNow := base.Add(48 * time.Hour)
 	for i := range 5 {
 		pinParkedSweepClock(imp, runNow.Add(time.Duration(i)*time.Minute))
-		_, err = imp.Import(context.Background(), limited)
+		_, err = imp.Import(t.Context(), limited)
 		require.NoError(err)
 	}
 	requireParkedSweepReply(t, imp, replyID)
 }
 
 func TestSweepLimitOneOverlapHitDoesNotStarveUncertifiedDay(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	midnight := time.Date(2026, 8, 7, 0, 0, 0, 0, time.UTC)
 	base := midnight.Add(3 * time.Minute)
@@ -138,10 +174,10 @@ func TestSweepLimitOneOverlapHitDoesNotStarveUncertifiedDay(t *testing.T) {
 	imp, opts := testImporter(t, f)
 
 	pinParkedSweepClock(imp, base)
-	_, err := imp.Import(context.Background(), opts)
+	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	pinParkedSweepClock(imp, base.Add(time.Minute))
-	sum, err := imp.Import(context.Background(), opts)
+	sum, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	state := requireResumeState(t, imp, sum.SourceID)
 	initialWatermark := state.SweepWatermark
@@ -159,7 +195,7 @@ func TestSweepLimitOneOverlapHitDoesNotStarveUncertifiedDay(t *testing.T) {
 	limited := opts
 	limited.Limit = 1
 	pinParkedSweepClock(imp, base.Add(2*time.Minute))
-	_, err = imp.Import(context.Background(), limited)
+	_, err = imp.Import(t.Context(), limited)
 	require.NoError(err)
 	state = requireResumeState(t, imp, sum.SourceID)
 	require.True(tsLess(initialWatermark, state.SweepWatermark),
@@ -167,7 +203,7 @@ func TestSweepLimitOneOverlapHitDoesNotStarveUncertifiedDay(t *testing.T) {
 
 	for minute := 3; minute <= 13; minute++ {
 		pinParkedSweepClock(imp, base.Add(time.Duration(minute)*time.Minute))
-		_, err = imp.Import(context.Background(), limited)
+		_, err = imp.Import(t.Context(), limited)
 		require.NoError(err)
 	}
 
@@ -178,6 +214,7 @@ func TestSweepLimitOneOverlapHitDoesNotStarveUncertifiedDay(t *testing.T) {
 }
 
 func TestSweepRangeExhaustedAtEntrySkipsFreeOverlapSearch(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	f := newFakeSlack(t)
 	imp, opts := testImporter(t, f)
@@ -204,7 +241,7 @@ func TestSweepRangeExhaustedAtEntrySkipsFreeOverlapSearch(t *testing.T) {
 	// The first gap range spends the shared budget on an uncertified day.
 	firstFloor := time.Date(2026, 8, 6, 12, 0, 0, 0, time.UTC)
 	firstEnd := firstFloor.Add(time.Hour)
-	err = imp.sweepRange(context.Background(), syncID, "C01", tsFormat(firstFloor), firstEnd, tsFormat(firstEnd),
+	err = imp.sweepRange(t.Context(), syncID, "C01", tsFormat(firstFloor), firstEnd, tsFormat(firstEnd),
 		target("C01"), time.UTC, budget, state, sum, func(string) {})
 	require.NoError(err)
 	require.True(budget.exhausted(), "test setup: first gap range must spend the shared budget")
@@ -214,7 +251,7 @@ func TestSweepRangeExhaustedAtEntrySkipsFreeOverlapSearch(t *testing.T) {
 	// the exhausted shared budget must stop before issuing another search.
 	secondFloor := time.Date(2026, 8, 7, 0, 3, 0, 0, time.UTC)
 	secondEnd := secondFloor.Add(time.Minute)
-	err = imp.sweepRange(context.Background(), syncID, "C02", tsFormat(secondFloor), secondEnd, tsFormat(secondEnd),
+	err = imp.sweepRange(t.Context(), syncID, "C02", tsFormat(secondFloor), secondEnd, tsFormat(secondEnd),
 		target("C02"), time.UTC, budget, state, sum, func(string) {})
 	require.NoError(err)
 	require.Len(searches, 1, "an exhausted shared budget must not search another channel's free overlap day")
@@ -222,6 +259,7 @@ func TestSweepRangeExhaustedAtEntrySkipsFreeOverlapSearch(t *testing.T) {
 }
 
 func TestSweepRangeFailedFreeOverlapConsumesSharedBudget(t *testing.T) {
+	t.Parallel()
 	require := require.New(t)
 	f := newFakeSlack(t)
 	f.failSearch = true
@@ -244,10 +282,10 @@ func TestSweepRangeFailedFreeOverlapConsumesSharedBudget(t *testing.T) {
 
 	// The first channel's free overlap search fails. That attempted work must
 	// consume the shared budget so the next lagging channel cannot repeat it.
-	err = imp.sweepRange(context.Background(), syncID, "C01", tsFormat(floor), end, tsFormat(end),
+	err = imp.sweepRange(t.Context(), syncID, "C01", tsFormat(floor), end, tsFormat(end),
 		target("C01"), time.UTC, budget, state, sum, func(string) {})
 	require.NoError(err)
-	err = imp.sweepRange(context.Background(), syncID, "C02", tsFormat(floor), end, tsFormat(end),
+	err = imp.sweepRange(t.Context(), syncID, "C02", tsFormat(floor), end, tsFormat(end),
 		target("C02"), time.UTC, budget, state, sum, func(string) {})
 	require.NoError(err)
 

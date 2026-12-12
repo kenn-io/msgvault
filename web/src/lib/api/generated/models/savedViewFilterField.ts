@@ -6,6 +6,8 @@ export type SavedViewFilterField =
   (typeof SavedViewFilterField)[keyof typeof SavedViewFilterField];
 
 export const SavedViewFilterField = {
+  inbox_state: "inbox_state",
+  read_state: "read_state",
   source: "source",
   identity: "identity",
   participant: "participant",
@@ -13,6 +15,7 @@ export const SavedViewFilterField = {
   mailing_list: "mailing_list",
   account: "account",
   message_type: "message_type",
+  kind: "kind",
   after: "after",
   before: "before",
   deletion: "deletion",

@@ -29,10 +29,13 @@ var personCmd = &cobra.Command{
 	Short: "Find contacts and manage durable person profiles",
 	Long: `A participant is one address or handle seen in messages. A person is a
 durable profile that groups participants and carries notes, attributes,
-relationships, and briefs. People come from 'person promote' or from
-imported CardDAV contacts.
+relationships, and briefs. People come from 'person create', 'person promote',
+or imported CardDAV contacts.
 
-Find a contact by address (read-only):
+Find saved people without semantic search (read-only):
+  msgvault person directory --query "Alex Example"
+  msgvault person directory --address alex@example.test
+Find observed contacts, including those without a saved person (read-only):
   msgvault query "SELECT id, email_address, display_name FROM participants WHERE email_address ILIKE '%alice%'"
 Promote that participant id to a person (writes):
   msgvault person promote <participant-id> --json
@@ -86,7 +89,8 @@ var personGetCmd = &cobra.Command{
 	Long: `Show one durable person: id, display_name (when known), vcard_uid,
 participant_ids, revision, created_at, and updated_at. Pass a <person-id>
 from 'msgvault person list --json', or --vcard-uid with the person's vcard_uid
-or a bound CardDAV contact UID. Addresses are in 'person identities'.`,
+or a bound CardDAV contact UID. Addresses are in 'person identities'.
+JSON includes contact_state when history is available.`,
 	Example: `  msgvault person get 1 --json
   msgvault person get --vcard-uid 4f6c1a2e-0000-4000-8000-000000000001 --json`,
 	Args: personGetArgs,
@@ -112,13 +116,13 @@ or a bound CardDAV contact UID. Addresses are in 'person identities'.`,
 			if err != nil {
 				return err
 			}
-			return writeCLIPerson(cmd, resp.JSON200)
+			return writeCLIGetPerson(cmd, client, resp.JSON200)
 		}
 		resp, err := getCLIPerson(cmd, client, id)
 		if err != nil {
 			return err
 		}
-		return writeCLIPerson(cmd, resp.JSON200)
+		return writeCLIGetPerson(cmd, client, resp.JSON200)
 	},
 }
 
@@ -152,8 +156,10 @@ var personListCmd = &cobra.Command{
 	Short: "List durable person profiles",
 	Long: `List durable people as id, participant_ids, revision, vcard_uid,
 created_at, updated_at, and display_name (when known). Addresses
-are not included: use 'person identities <id>'. Empty until a participant is
-promoted with 'person promote' or a CardDAV contact is imported.`,
+are not included: use 'person identities <id>'. Filter saved people with
+'person directory --query <name>' or '--address <address>'. Empty until a person is
+created with 'person create', a participant is promoted with 'person promote',
+or a CardDAV contact is imported.`,
 	Example: `  msgvault person list --json`,
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -712,14 +718,6 @@ func getCLIPerson(
 func getCLIPersonByUID(
 	cmd *cobra.Command, client *daemonclient.Client, uid string,
 ) (*generated.GetPersonByUIDResp, error) {
-	supported, err := client.SupportsAPISchemaVersion(cmd.Context(), daemonclient.PersonUIDLookupMinAPISchemaVersion)
-	if err != nil {
-		return nil, fmt.Errorf("check person UID lookup capability: %w", err)
-	}
-	if !supported {
-		return nil, fmt.Errorf("person UID lookup requires daemon API schema %s or newer; upgrade the daemon",
-			daemonclient.PersonUIDLookupMinAPISchemaVersion)
-	}
 	return daemonclient.APIResponse(client,
 		func(api *apiclient.Client) (*generated.GetPersonByUIDResp, error) {
 			return api.GetPersonByUIDWithResponse(cmd.Context(),
@@ -727,6 +725,23 @@ func getCLIPersonByUID(
 					Query: &generated.GetPersonByUIDQuery{UID: uid},
 				})
 		})
+}
+
+func writeCLIGetPerson(cmd *cobra.Command, client *daemonclient.Client, person *generated.Person) error {
+	if !personJSON {
+		return writeCLIPerson(cmd, person)
+	}
+	response, err := daemonclient.APIResponse(client, func(api *apiclient.Client) (*generated.GetPersonContactStateResp, error) {
+		return api.GetPersonContactStateWithResponse(cmd.Context(), &generated.GetPersonContactStateRequestOptions{PathParams: &generated.GetPersonContactStatePath{ID: person.ID}})
+	})
+	if err != nil {
+		return writeCLIPerson(cmd, person)
+	}
+	return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), struct {
+		*generated.Person `json:",inline"`
+
+		ContactState *generated.ContactState `json:"contact_state"`
+	}{person, response.JSON200}, json.Deterministic(true))
 }
 
 func writeCLIPerson(cmd *cobra.Command, person *generated.Person) error {
@@ -763,9 +778,15 @@ func positivePersonCLIArg(cmd *cobra.Command, raw, kind string) (int64, error) {
 }
 
 func init() {
+	personCmd.AddCommand(
+		newPersonDeliveryPolicyCommand("read"),
+		newPersonDeliveryPolicyCommand("set"),
+		newPersonDeliveryPolicyCommand("clear"),
+	)
 	rootCmd.AddCommand(personCmd)
 	personCmd.AddCommand(newPersonProviderCommand(defaultPersonProviderCommandDeps()))
 	personCmd.AddCommand(newPersonSweepCommand(defaultPersonSweepCommandDeps()))
+	personCmd.AddCommand(newPersonTiersCommand(defaultPersonTiersCommandDeps()))
 	personCmd.AddCommand(newPersonEnrichmentCommand(defaultPersonEnrichmentCommandDeps()))
 	personCmd.AddCommand(newPersonBriefCommand())
 	personCmd.AddCommand(newPersonAgendaCommand())

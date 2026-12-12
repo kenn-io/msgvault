@@ -12,6 +12,96 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRelationshipsCountLinkedTranscriptsOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		ownerOnFirstCopy  bool
+		ownerOnSecondCopy bool
+		personOnFirstCopy bool
+		filter            string
+	}{
+		{name: "linked copies count once", ownerOnFirstCopy: true, ownerOnSecondCopy: true, personOnFirstCopy: true},
+		{name: "owner evidence outside selected copy", ownerOnFirstCopy: true, filter: "selected copy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewTestDataBuilder(t)
+			firstSource := b.AddSourceWithType("first@example.test", "granola")
+			secondSource := b.AddSourceWithType("second@example.test", "zoom")
+			owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+			person := b.AddParticipant("alice@example.test", "example.test", "Alice")
+			b.AddOwnerParticipant(firstSource, owner)
+			b.AddOwnerParticipant(secondSource, owner)
+			firstAt := time.Date(2025, 12, 31, 23, 0, 0, 0, time.UTC)
+			secondAt := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+			first := b.AddMessage(MessageOpt{SourceID: firstSource, MessageType: "meeting_transcript", SentAt: firstAt})
+			second := b.AddMessage(MessageOpt{SourceID: secondSource, MessageType: "meeting_transcript", SentAt: secondAt})
+			if tc.ownerOnFirstCopy {
+				b.AddFrom(first, owner, "Owner")
+			}
+			if tc.personOnFirstCopy {
+				b.AddTo(first, person, "Alice")
+			}
+			if tc.ownerOnSecondCopy {
+				b.AddFrom(second, owner, "Owner")
+			}
+			b.AddTo(second, person, "Alice")
+			b.meetingGroups = fmt.Sprintf("(SELECT %d::BIGINT AS message_id, %d::BIGINT AS group_id UNION ALL SELECT %d, %d)", first, first, second, first)
+			engine := b.BuildEngine()
+			filter := Context{}
+			if tc.filter == "selected copy" {
+				filter.SourceIDs = []int64{secondSource}
+			}
+			result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: secondAt.Add(time.Hour), Limit: 10, ShowAll: true, Context: filter})
+			require.NoError(t, err)
+			require.Len(t, result.Rows, 1)
+			require.Equal(t, person, result.Rows[0].CanonicalID)
+			require.Equal(t, int64(1), result.Rows[0].Signals.MeetingCount)
+			if tc.filter == "selected copy" {
+				after := secondAt.Add(-time.Hour)
+				result, err = engine.Relationships(t.Context(), RelationshipsRequest{Now: secondAt.Add(time.Hour), Limit: 10, ShowAll: true, Context: Context{After: &after}})
+				require.NoError(t, err)
+				require.Len(t, result.Rows, 1)
+				require.Equal(t, person, result.Rows[0].CanonicalID)
+				require.Equal(t, int64(1), result.Rows[0].Signals.MeetingCount)
+			}
+		})
+	}
+}
+
+func TestRelationshipsCountsStandaloneCalendarEvents(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	sourceID := b.AddSourceWithType("owner@example.test", "google_calendar")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
+	b.AddOwnerParticipant(sourceID, owner)
+	meetingAt := time.Date(2026, 1, 9, 12, 0, 0, 0, time.UTC)
+	meetingID := b.AddMessage(MessageOpt{
+		SourceID: sourceID, MessageType: "calendar_event", SentAt: meetingAt,
+	})
+	b.AddFrom(meetingID, owner, "Owner")
+	b.AddTo(meetingID, person, "Alice")
+	engine := b.BuildEngine()
+
+	for _, tc := range []struct {
+		name   string
+		filter Context
+	}{
+		{name: "all sources"},
+		{name: "calendar source", filter: Context{SourceIDs: []int64{sourceID}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := engine.Relationships(t.Context(), RelationshipsRequest{
+				Now: meetingAt.Add(time.Hour), Limit: 10, ShowAll: true, Context: tc.filter,
+			})
+			require.NoError(t, err)
+			require.Len(t, result.Rows, 1)
+			assert.Equal(t, person, result.Rows[0].CanonicalID)
+			assert.Equal(t, int64(1), result.Rows[0].Signals.MeetingCount)
+		})
+	}
+}
+
 // TestRelationshipsRanksByReciprocityAndGatesNewsletters builds an owner
 // (O), a reciprocal counterpart (A, clustered with a second identity A2 that
 // only has chat activity), and an inbound-only newsletter sender (B). It
@@ -19,6 +109,7 @@ import (
 // canonical_id = min(A, A2); B is gated out by default; ShowAll lifts the
 // gate; and the result is deterministic given an injected Now.
 func TestRelationshipsRanksByReciprocityAndGatesNewsletters(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	srcID := b.AddSource("owner@example.com")
 	ownerID := b.AddParticipant("owner@example.com", "example.com", "Owner")
@@ -40,7 +131,7 @@ func TestRelationshipsRanksByReciprocityAndGatesNewsletters(t *testing.T) {
 	}
 
 	// One meeting together (owner + A).
-	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "calendar_event", SentAt: now.AddDate(0, 0, -2)})
+	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "meeting_transcript", SentAt: now.AddDate(0, 0, -2)})
 	b.AddFrom(meetingID, ownerID, "Owner")
 	b.AddTo(meetingID, aID, "Alice")
 
@@ -57,7 +148,7 @@ func TestRelationshipsRanksByReciprocityAndGatesNewsletters(t *testing.T) {
 	}
 
 	engine := b.BuildEngine()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	t.Run("default gate excludes the newsletter", func(t *testing.T) {
 		assert := assert.New(t)
@@ -99,6 +190,18 @@ func TestRelationshipsRanksByReciprocityAndGatesNewsletters(t *testing.T) {
 		assert.Positive(newsletter.Signals.ReceivedFromThem)
 	})
 
+	t.Run("all rows returns the complete ranking in one query", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+
+		result, err := engine.Relationships(ctx, RelationshipsRequest{
+			Now: now, Limit: 1, ShowAll: true, AllRows: true,
+		})
+		require.NoError(err)
+		require.Len(result.Rows, 2)
+		assert.Equal(int64(2), result.TotalCount)
+	})
+
 	t.Run("deterministic given an injected Now", func(t *testing.T) {
 		assert := assert.New(t)
 		require := require.New(t)
@@ -119,6 +222,7 @@ func TestRelationshipsRanksByReciprocityAndGatesNewsletters(t *testing.T) {
 }
 
 func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -140,7 +244,7 @@ func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) 
 	}
 
 	engine := b.BuildEngine()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	first, err := engine.Relationships(ctx, RelationshipsRequest{Now: now, Limit: 10})
 	require.NoError(err)
@@ -171,6 +275,7 @@ func TestRelationshipsRepeatedRequestsAreIndependentAndRevisioned(t *testing.T) 
 }
 
 func TestRelationshipsCanceledWaiterUsesItsOwnContext(t *testing.T) {
+	t.Parallel()
 	requirementsForTest := require.New(t)
 	b := NewTestDataBuilder(t)
 	sourceID := b.AddSource("owner@example.com")
@@ -185,8 +290,8 @@ func TestRelationshipsCanceledWaiterUsesItsOwnContext(t *testing.T) {
 	b.AddFrom(messageID, ownerID, "Owner")
 	b.AddTo(messageID, personID, "Person")
 	engine := b.BuildEngine()
-	requirementsForTest.NoError(engine.querySem.Acquire(context.Background(), 1))
-	ctx, cancel := context.WithCancel(context.Background())
+	requirementsForTest.NoError(engine.querySem.Acquire(t.Context(), 1))
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err := engine.Relationships(ctx, RelationshipsRequest{
 		Now:   time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC),
@@ -195,7 +300,7 @@ func TestRelationshipsCanceledWaiterUsesItsOwnContext(t *testing.T) {
 	requirementsForTest.ErrorIs(err, context.Canceled)
 	engine.querySem.Release(1)
 
-	result, err := engine.Relationships(context.Background(), RelationshipsRequest{
+	result, err := engine.Relationships(t.Context(), RelationshipsRequest{
 		Now:   time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC),
 		Limit: 10,
 	})
@@ -204,6 +309,7 @@ func TestRelationshipsCanceledWaiterUsesItsOwnContext(t *testing.T) {
 }
 
 func TestDateWindowRelationshipsUseExactActivityReduction(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	builder := NewTestDataBuilder(t)
@@ -234,7 +340,7 @@ func TestDateWindowRelationshipsUseExactActivityReduction(t *testing.T) {
 		Limit:   10,
 		Now:     time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC),
 	}
-	result, err := engine.Relationships(context.Background(), request)
+	result, err := engine.Relationships(t.Context(), request)
 	requirements.NoError(err)
 
 	requirements.Len(result.Rows, 1)
@@ -248,6 +354,7 @@ func TestDateWindowRelationshipsUseExactActivityReduction(t *testing.T) {
 // participant, the whole cluster is excluded from ranking (you never rank
 // yourself, even under an alias).
 func TestRelationshipsExcludesClusteredOwners(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -266,7 +373,7 @@ func TestRelationshipsExcludesClusteredOwners(t *testing.T) {
 	b.AddTo(msgID, otherID, "Bob")
 
 	engine := b.BuildEngine()
-	result, err := engine.Relationships(context.Background(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
+	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1)
 	assert.Equal(otherID, result.Rows[0].CanonicalID)
@@ -281,6 +388,7 @@ func TestRelationshipsExcludesClusteredOwners(t *testing.T) {
 // the same instant: the two must produce identical decayed sums, whatever
 // the DuckDB session's date-diff decay for that instant happens to be.
 func TestRelationshipsDoesNotDoubleCountClusteredRecipientsInOneEntry(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -297,7 +405,7 @@ func TestRelationshipsDoesNotDoubleCountClusteredRecipientsInOneEntry(t *testing
 	control.AddTo(controlMsgID, controlAID, "Alice Work")
 
 	controlEngine := control.BuildEngine()
-	controlResult, err := controlEngine.Relationships(context.Background(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
+	controlResult, err := controlEngine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(controlResult.Rows, 1)
 	require.Equal(int64(1), controlResult.Rows[0].Signals.SentCount)
@@ -317,7 +425,7 @@ func TestRelationshipsDoesNotDoubleCountClusteredRecipientsInOneEntry(t *testing
 	b.AddCc(msgID, a2ID, "Alice Home")
 
 	engine := b.BuildEngine()
-	result, err := engine.Relationships(context.Background(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
+	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1)
 
@@ -334,6 +442,7 @@ func TestRelationshipsDoesNotDoubleCountClusteredRecipientsInOneEntry(t *testing
 // attendee, consistent with how owner-cluster exclusion already resolves
 // aliases through canon.
 func TestRelationshipsWithOwnerResolvesAlias(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -347,12 +456,12 @@ func TestRelationshipsWithOwnerResolvesAlias(t *testing.T) {
 	otherID := b.AddParticipant("x@example.com", "example.com", "X")
 
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "calendar_event", SentAt: now.AddDate(0, 0, -1)})
+	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "meeting_transcript", SentAt: now.AddDate(0, 0, -1)})
 	b.AddFrom(meetingID, ownerAliasID, "Owner Alias")
 	b.AddTo(meetingID, otherID, "X")
 
 	engine := b.BuildEngine()
-	result, err := engine.Relationships(context.Background(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
+	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1)
 	assert.Equal(otherID, result.Rows[0].CanonicalID)
@@ -371,6 +480,7 @@ func TestRelationshipsWithOwnerResolvesAlias(t *testing.T) {
 // message's own source's account identities (the personal address is not an
 // identity on source B).
 func TestRelationshipsOwnerIdentitiesAreGlobalAcrossSources(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	srcA := b.AddSource("owner@personal.example")
 	srcB := b.AddSource("owner@work.example")
@@ -407,7 +517,7 @@ func TestRelationshipsOwnerIdentitiesAreGlobalAcrossSources(t *testing.T) {
 	b.AddTo(recvB, workID, "Owner Work")
 
 	engine := b.BuildEngine()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	rowsByCanonicalID := func(t *testing.T, sourceIDs []int64) map[int64]RelationshipRow {
 		t.Helper()
@@ -467,6 +577,7 @@ func TestRelationshipsOwnerIdentitiesAreGlobalAcrossSources(t *testing.T) {
 // unlinked participants are unaffected, and a cluster with several named
 // members deterministically renders the smallest-ID member's name.
 func TestRelationshipsClusterLabelPrefersNamedMember(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -501,7 +612,7 @@ func TestRelationshipsClusterLabelPrefersNamedMember(t *testing.T) {
 	}
 
 	engine := b.BuildEngine()
-	result, err := engine.Relationships(context.Background(), RelationshipsRequest{Now: now, Limit: 10})
+	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10})
 	require.NoError(err)
 	require.Len(result.Rows, 4)
 
@@ -527,6 +638,7 @@ func TestRelationshipsClusterLabelPrefersNamedMember(t *testing.T) {
 // the same instant and shares one display name, so score, timestamp, and
 // label all collide and only CanonicalID can break the tie.
 func TestRelationshipsPaginationStableAcrossFullyTiedRows(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -548,7 +660,7 @@ func TestRelationshipsPaginationStableAcrossFullyTiedRows(t *testing.T) {
 	}
 
 	engine := b.BuildEngine()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	const pageSize = 5
 	fetchAllPages := func() []RelationshipRow {
@@ -602,6 +714,7 @@ func TestRelationshipsPaginationStableAcrossFullyTiedRows(t *testing.T) {
 // meeting, so Y must not appear in the results at all — a meeting the owner
 // never attended is not evidence of any relationship with the owner.
 func TestRelationshipsOwnerAbsentMeetingContributesNoModality(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -623,7 +736,7 @@ func TestRelationshipsOwnerAbsentMeetingContributesNoModality(t *testing.T) {
 	b.AddTo(meetingID, yID, "Y")
 
 	engine := b.BuildEngine()
-	result, err := engine.Relationships(context.Background(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
+	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1, "Y has no signal at all and must not appear")
 
@@ -637,6 +750,7 @@ func TestRelationshipsOwnerAbsentMeetingContributesNoModality(t *testing.T) {
 }
 
 func TestRelationshipsClampsFutureEntryDecayAtOne(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -649,13 +763,13 @@ func TestRelationshipsClampsFutureEntryDecayAtOne(t *testing.T) {
 	// An upcoming meeting a year out has a negative age; its decay weight
 	// must clamp at exp(0) = 1, not grow to exp(+rate*365).
 	now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
-	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "calendar_event",
+	meetingID := b.AddMessage(MessageOpt{SourceID: srcID, MessageType: "meeting_transcript",
 		SentAt: now.AddDate(1, 0, 0)})
 	b.AddFrom(meetingID, ownerID, "Owner")
 	b.AddTo(meetingID, xID, "X")
 
 	engine := b.BuildEngine()
-	result, err := engine.Relationships(context.Background(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
+	result, err := engine.Relationships(t.Context(), RelationshipsRequest{Now: now, Limit: 10, ShowAll: true})
 	require.NoError(err)
 	require.Len(result.Rows, 1)
 	assert.InDelta(1.0, result.Rows[0].Signals.MeetingsTogether, 1e-9,
@@ -663,6 +777,7 @@ func TestRelationshipsClampsFutureEntryDecayAtOne(t *testing.T) {
 }
 
 func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testing.T) {
+	t.Parallel()
 	requirementsForTest := require.New(t)
 	assertionsForTest := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -695,7 +810,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 	meetingAt := time.Date(2026, 1, 4, 16, 45, 12, 0, time.UTC)
 	meeting := b.AddMessage(MessageOpt{
 		SourceID:    sourceID,
-		MessageType: "calendar_event",
+		MessageType: "meeting_transcript",
 		SentAt:      meetingAt,
 	})
 	b.AddFrom(meeting, ownerID, "Owner")
@@ -703,7 +818,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 
 	engine := b.BuildEngine()
 	result, err := engine.Relationships(
-		context.Background(),
+		t.Context(),
 		RelationshipsRequest{
 			Now:   time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
 			Limit: 10,
@@ -723,7 +838,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 		"future rollups must preserve the full timestamp, not day granularity")
 
 	showAll, err := engine.Relationships(
-		context.Background(),
+		t.Context(),
 		RelationshipsRequest{
 			Now:     time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
 			Limit:   10,
@@ -743,6 +858,7 @@ func TestRelationshipsFutureRowsPreserveGateModalitiesAndLastTimestamp(t *testin
 // canonical ID or the alias ID, so the two filters agree and both include the
 // alias-owned activity — matching Explore/Files.
 func TestRelationshipsParticipantFilterExpandsClusters(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 
@@ -765,7 +881,7 @@ func TestRelationshipsParticipantFilterExpandsClusters(t *testing.T) {
 	}
 
 	engine := b.BuildEngine()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	byCanonical, err := engine.Relationships(ctx, RelationshipsRequest{
 		Context: Context{ParticipantIDs: []int64{canonical}}, Now: now, Limit: 10,

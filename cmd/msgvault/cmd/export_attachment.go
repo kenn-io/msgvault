@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/opserr"
 )
 
 var (
@@ -47,7 +48,7 @@ func runExportAttachment(cmd *cobra.Command, args []string) error {
 
 	// Validate hash format using shared validation
 	if err := export.ValidateContentHash(contentHash); err != nil {
-		return err
+		return validationErr(cmd, err)
 	}
 
 	// Validate flag combinations
@@ -78,6 +79,9 @@ func runExportAttachmentHTTP(cmd *cobra.Command, contentHash string) error {
 
 	body, err := s.OpenCLIAttachment(cmd.Context(), contentHash)
 	if err != nil {
+		if opserr.KindOf(err) == opserr.KindNotFound {
+			return withHint(err, "copy the full attachments[].content_hash from 'msgvault show <message-id> --json'")
+		}
 		return err
 	}
 	if exportAttachmentJSON {

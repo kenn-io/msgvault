@@ -13,13 +13,79 @@ import (
 // LIKE predicates; the query engine still verifies every candidate with LIKE.
 // Searches need only candidate rowids, so the indexes are contentless and
 // store no second copy of the folded text.
+// Version 2 changed only the recipient index; the first two retain version 1's layout.
+const metadataFTSUnchangedIndexes = 2
+
 var metadataFTSIndexes = []struct {
 	table, index string
 	columns      []string
 }{
 	{"messages", "messages_metadata_fts", []string{"subject", "snippet"}},
 	{"participants", "participants_metadata_fts", []string{"email_address", "display_name", "phone_number"}},
-	{"message_recipients", "recipients_metadata_fts", []string{"display_name"}},
+	{"message_recipients", "recipients_metadata_fts", []string{"display_name", "email_address"}},
+}
+
+// metadataFTSReady reports whether all version-2 metadata FTS virtual tables
+// and triggers exist and pass a lightweight MATCH probe.
+func metadataFTSReady(ctx context.Context, q contextRowQuerier) (bool, error) {
+	var version string
+	err := q.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if version != "2" {
+		return false, nil
+	}
+	for _, idx := range metadataFTSIndexes {
+		for _, name := range []string{idx.index, idx.index + "_insert", idx.index + "_update", idx.index + "_delete"} {
+			var count int
+			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name=?`, name).Scan(&count); err != nil {
+				return false, err
+			}
+			if count != 1 {
+				return false, nil
+			}
+		}
+	}
+	for _, idx := range metadataFTSIndexes {
+		var id int64
+		err := q.QueryRowContext(ctx, "SELECT rowid FROM "+idx.index+" WHERE "+idx.index+` MATCH '"msgvault-index-probe"' LIMIT 1`).Scan(&id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("probe %s: %w", idx.index, err)
+		}
+	}
+	return true, nil
+}
+
+// metadataFTSNeedsWork reports whether ensureMetadataFTS must mutate triggers,
+// virtual tables, or archive_metadata. It runs read-only queries so steady-state
+// startups avoid write transactions and PrepareSchemaForDaemonContext can defer
+// full rebuilds without blocking HTTP startup. Callers ensure SQLite backend.
+func (s *Store) metadataFTSNeedsWork(ctx context.Context, available bool) (bool, error) {
+	if available {
+		ready, err := metadataFTSReady(ctx, s.db)
+		return !ready, err
+	}
+	var version string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if err == nil {
+		return true, nil
+	}
+	for _, idx := range metadataFTSIndexes {
+		for _, event := range []string{"insert", "update", "delete"} {
+			var count int
+			if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name=?`, idx.index+"_"+event).Scan(&count); err != nil {
+				return false, err
+			}
+			if count > 0 {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // ensureMetadataFTS publishes readiness only after a complete backfill and
@@ -31,32 +97,44 @@ func (s *Store) ensureMetadataFTS(ctx context.Context, available bool) error {
 		return nil
 	}
 	return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+		if available {
+			ready, err := metadataFTSReady(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if ready {
+				return nil
+			}
+		}
 		var version string
 		err := tx.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		ready := available && version == "1"
-		for _, idx := range metadataFTSIndexes {
+		preserve := available && version == "1"
+		for _, idx := range metadataFTSIndexes[:metadataFTSUnchangedIndexes] {
 			for _, name := range []string{idx.index, idx.index + "_insert", idx.index + "_update", idx.index + "_delete"} {
 				var count int
 				if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE name=?`, name).Scan(&count); err != nil {
 					return err
 				}
-				ready = ready && count == 1
+				preserve = preserve && count == 1
 			}
 		}
-		if ready {
-			for _, idx := range metadataFTSIndexes {
+		if preserve {
+			for _, idx := range metadataFTSIndexes[:metadataFTSUnchangedIndexes] {
 				var id int64
 				err := tx.QueryRowContext(ctx, "SELECT rowid FROM "+idx.index+" WHERE "+idx.index+` MATCH '"msgvault-index-probe"' LIMIT 1`).Scan(&id)
 				if err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return fmt.Errorf("probe %s: %w", idx.index, err)
 				}
 			}
-			return nil
 		}
-		for _, idx := range metadataFTSIndexes {
+		indexes := metadataFTSIndexes
+		if preserve {
+			indexes = indexes[metadataFTSUnchangedIndexes:]
+		}
+		for _, idx := range indexes {
 			for _, event := range []string{"insert", "update", "delete"} {
 				if _, err := tx.ExecContext(ctx, "DROP TRIGGER IF EXISTS "+idx.index+"_"+event); err != nil {
 					return err
@@ -69,7 +147,7 @@ func (s *Store) ensureMetadataFTS(ctx context.Context, available bool) error {
 		if !available {
 			return nil
 		}
-		for _, idx := range metadataFTSIndexes {
+		for _, idx := range indexes {
 			if _, err := tx.ExecContext(ctx, "DROP TABLE IF EXISTS "+idx.index); err != nil {
 				return err
 			}
@@ -105,7 +183,7 @@ func (s *Store) ensureMetadataFTS(ctx context.Context, available bool) error {
 				return err
 			}
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES('metadata_fts_version','1')`)
+		_, err = tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES('metadata_fts_version','2')`)
 		return err
 	})
 }

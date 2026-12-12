@@ -2,13 +2,20 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/logging"
+	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/telemetry"
 )
 
 // invocationOptions is the set of root-owned options that belong to one
@@ -19,6 +26,7 @@ type invocationOptions struct {
 	homeDir    string
 	verbose    bool
 	useLocal   bool
+	remoteName string
 	logFile    string
 	logLevel   string
 	noLogFile  bool
@@ -43,17 +51,29 @@ type invocationOptions struct {
 }
 
 type invocation struct {
+	command   *cobra.Command
+	rawArgs   []string
+	restart   *atomic.Pointer[restartError]
 	options   invocationOptions
 	cfg       *config.Config
 	logger    *slog.Logger
 	logResult *logging.Result
+	sends     *posthog.SendGroup
+
+	liveMailClients    bool
+	syncFailures       *telemetry.SyncFailures
+	syncAttempts       *syncAttempts
+	imapFolderAccounts *sync.Once
 }
 
 type invocationContextKey struct{}
 
 func newInvocation() *invocation {
 	return &invocation{
-		logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		restart:            new(atomic.Pointer[restartError]),
+		logger:             slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		sends:              &posthog.SendGroup{},
+		imapFolderAccounts: new(sync.Once),
 	}
 }
 
@@ -70,12 +90,35 @@ func invocationBoundJobRun(inv *invocation, run func(context.Context) error) fun
 	}
 }
 
+func liveMailInvocation(inv *invocation) *invocation {
+	if inv == nil || !inv.liveMailClients || inv.cfg == nil {
+		return inv
+	}
+	current := *inv
+	current.cfg = inv.cfg.ReloadMailClients()
+	return &current
+}
+
 func invocationFromContext(ctx context.Context) *invocation {
 	if ctx == nil {
 		return nil
 	}
 	inv, _ := ctx.Value(invocationContextKey{}).(*invocation)
 	return inv
+}
+
+func recordSyncAttempt(ctx context.Context, sourceType, identifier string, err error) error {
+	if state := invocationFromContext(ctx); state != nil {
+		state.recordSyncOutcome(ctx, sourceType, identifier, err)
+	}
+	return err
+}
+
+// recordSyncOutcome reports one sync attempt to telemetry and keeps sync
+// history complete for failing-source alerts.
+func (inv *invocation) recordSyncOutcome(ctx context.Context, sourceType, identifier string, err error) {
+	inv.syncFailures.Record(ctx, sourceType, identifier, err)
+	inv.syncAttempts.record(ctx, sourceType, identifier, err)
 }
 
 func invocationFromCommand(cmd *cobra.Command) *invocation {
@@ -112,6 +155,7 @@ func prepareInvocation(cmd *cobra.Command) *invocation {
 		inv = newInvocation()
 		root.SetContext(withInvocation(root.Context(), inv))
 	}
+	inv.command = cmd
 	if inv.logger == nil {
 		inv.logger = newInvocation().logger
 	}
@@ -134,6 +178,9 @@ func prepareInvocation(cmd *cobra.Command) *invocation {
 	}
 	if flags.Lookup(localValue) != nil {
 		inv.options.useLocal = invocationBoolFlag(flags, localValue)
+	}
+	if flags.Lookup(remoteFlag) != nil {
+		inv.options.remoteName = invocationStringFlag(flags, remoteFlag)
 	}
 	if flags.Lookup("log-file") != nil {
 		inv.options.logFile = invocationStringFlag(flags, "log-file")
@@ -227,7 +274,7 @@ func clearInvocationFlags(root *cobra.Command) {
 		return
 	}
 	for _, name := range []string{
-		"config", "home", "verbose", localValue, "log-file", "log-level",
+		"config", "home", "verbose", localValue, remoteFlag, "log-file", "log-level",
 		"no-log-file", "log-sql", "log-sql-slow-ms", "agent-url",
 		"agent-token-file", "agent-allow-insecure",
 	} {
@@ -236,4 +283,36 @@ func clearInvocationFlags(root *cobra.Command) {
 			flag.Changed = false
 		}
 	}
+}
+
+// activateConversationPolicyWriter is only for authorized mutations. Read-only
+// and preview callers use openInitializedStoreForInvocation instead. The final
+// pass runs before closing the Store so standalone imports also attempt durable
+// cleanup without depending on a running daemon.
+func activateConversationPolicyWriter(ctx context.Context, state *invocation, st *store.Store, closeStore func()) (*store.Store, func(), error) {
+	ctx = withInvocation(ctx, state)
+	if state == nil || state.cfg == nil {
+		closeStore()
+		return nil, nil, errors.New("configuration is unavailable")
+	}
+	if err := initializeConversationPolicy(ctx, st, state.cfg, time.Now()); err != nil {
+		closeStore()
+		return nil, nil, err
+	}
+	return st, func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if err := cleanupConversationPolicyRuntime(cleanupCtx, st); err != nil {
+			loggerFromContext(ctx).Warn("conversation policy derived cleanup pending", "error", err)
+		}
+		closeStore()
+	}, nil
+}
+
+func openConversationPolicyWriterForInvocation(ctx context.Context, state *invocation) (*store.Store, func(), error) {
+	st, closeStore, err := openWritableStoreAndInitForInvocation(ctx, state)
+	if err != nil {
+		return nil, nil, err
+	}
+	return activateConversationPolicyWriter(ctx, state, st, closeStore)
 }

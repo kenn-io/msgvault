@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document/voyage"
+	"go.kenn.io/kit/embedclient"
+	"go.kenn.io/kit/embedconfig"
 
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
-	vectordocument "go.kenn.io/msgvault/internal/vector/document"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/personsearch"
@@ -34,13 +35,11 @@ import (
 const contextualDocumentUTF8Limit = 100_000
 
 type embeddingRuntime struct {
-	Runner              scheduler.EmbedRunner
-	QueryClient         hybrid.EmbeddingClient
-	PersonQueryClient   personsearch.QueryEmbedder
-	Convergence         scheduler.ConvergenceChecker
-	PersonGate          vector.SemanticPersonEmbeddingGate
-	SemanticClient      embed.SemanticClient
-	QuerySemanticClient embed.SemanticClient
+	Runner            scheduler.EmbedRunner
+	QueryClient       hybrid.EmbeddingClient
+	PersonQueryClient personsearch.QueryEmbedder
+	Convergence       scheduler.ConvergenceChecker
+	PersonGate        vector.SemanticPersonEmbeddingGate
 }
 
 type embeddingRuntimeDeps struct {
@@ -54,8 +53,6 @@ type embeddingRuntimeDeps struct {
 	Progress         func(embed.ProgressReport)
 	Log              *slog.Logger
 	PersonGate       vector.SemanticPersonEmbeddingGate
-	DocumentGate     embed.BeforeRequestFunc
-	QueryGate        embed.BeforeRequestFunc
 	// APIKey is the text embedding credential resolved once from the provider
 	// credential store (or its environment fallback) at runtime start.
 	APIKey string
@@ -222,19 +219,6 @@ func convergenceStateMessage(gen vector.GenerationID, state scheduler.Convergenc
 		state.LatestJournalSequence, state.ReconciliationComplete)
 }
 
-func embeddingPreprocessConfig(cfg vector.Config) embed.PreprocessConfig {
-	chunkPolicy := embed.EmbeddingChunkPolicy(cfg.Embeddings.MaxInputChars)
-	return embed.PreprocessConfig{
-		StripQuotes:        cfg.Preprocess.StripQuotesEnabled(),
-		StripSignatures:    cfg.Preprocess.StripSignaturesEnabled(),
-		StripHTML:          cfg.Preprocess.StripHTMLEnabled(),
-		StripBase64:        cfg.Preprocess.StripBase64Enabled(),
-		StripURLTracking:   cfg.Preprocess.StripURLTrackingEnabled(),
-		CollapseWhitespace: cfg.Preprocess.CollapseWhitespaceEnabled(),
-		MaxBodyRunes:       chunkPolicy.MaxBodyRunes,
-	}
-}
-
 func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*embeddingRuntime, error) {
 	personBackend, ok := deps.Backend.(vector.PersonBackend)
 	if !ok {
@@ -250,27 +234,20 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 	}
 	apiKey := deps.APIKey
 	switch vectorCfg.Embeddings.EffectiveAPIFormat() {
-	case vector.APIFormatOpenAI:
+	case vector.APIFormatOpenAI, vector.APIFormatKit:
 		clientConfig := openAIEmbedConfig(vectorCfg, apiKey)
 		messageClient := embed.NewClient(clientConfig)
-		documentClientConfig := clientConfig
-		documentClientConfig.BeforeRequest = deps.DocumentGate
-		documentClientConfig.RejectRedirects = true
-		documentClient := embed.NewClient(documentClientConfig)
-		queryClientConfig := clientConfig
-		queryClientConfig.BeforeRequest = deps.QueryGate
-		queryClientConfig.RejectRedirects = true
-		queryClient := embed.NewClient(queryClientConfig)
 		clientConfig.BeforeRequest = personGate.Check
 		personClient := embed.NewClient(clientConfig)
 		messageWorker := embed.NewWorker(embed.WorkerDeps{
 			Backend: deps.Backend, VectorsDB: deps.VectorsDB, MainDB: deps.MainDB,
-			Store: deps.Store, Client: messageClient, Preprocess: embeddingPreprocessConfig(vectorCfg),
+			Store: deps.Store, Client: messageClient, Preprocess: embed.PreprocessConfigFor(vectorCfg),
 			MaxInputChars: vectorCfg.Embeddings.MaxInputChars,
 			BatchSize:     vectorCfg.Embeddings.BatchSize, BuildScope: vectorCfg.Embed.Scope.BuildScope(),
 			Rebind: deps.Rebind, LastModifiedExpr: deps.LastModifiedExpr,
 			TotalPending: deps.TotalPending, Progress: deps.Progress, Log: deps.Log,
-			Recorder: deps.Store,
+			Recorder:    deps.Store,
+			Diagnostics: deps.Store,
 		})
 		personWorker := embed.NewPersonWorker(embed.PersonWorkerDeps{
 			Store: deps.Store, Backend: personBackend, Client: personClient,
@@ -281,8 +258,7 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 		worker := embed.NewGenerationWorker(messageWorker, personWorker)
 		return &embeddingRuntime{
 			Runner: worker, QueryClient: messageClient, PersonQueryClient: personClient,
-			Convergence: checker, PersonGate: personGate, SemanticClient: documentClient,
-			QuerySemanticClient: queryClient,
+			Convergence: checker, PersonGate: personGate,
 		}, nil
 	case vector.APIFormatVoyageContextual:
 		clientConfig, err := voyageContextualEmbedConfig(vectorCfg, apiKey)
@@ -295,21 +271,13 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 		}
 
 		messageClient := embed.NewVoyageClient(clientConfig)
-		documentClientConfig := clientConfig
-		documentClientConfig.BeforeRequest = deps.DocumentGate
-		documentClientConfig.RejectRedirects = true
-		documentClient := embed.NewVoyageClient(documentClientConfig)
-		queryClientConfig := clientConfig
-		queryClientConfig.BeforeRequest = deps.QueryGate
-		queryClientConfig.RejectRedirects = true
-		queryClient := embed.NewVoyageClient(queryClientConfig)
 		clientConfig.BeforeRequest = personGate.Check
 		personClient := embed.NewVoyageClient(clientConfig)
 		policy := embed.AssemblyPolicy{
 			MaxChunkRunes:           vectorCfg.Embeddings.MaxInputChars,
 			MaxDocumentUTF8Bytes:    contextualDocumentUTF8Limit,
 			DocumentPrefixUTF8Bytes: len(vectorCfg.Embeddings.DocumentPrefix),
-			Preprocess:              embeddingPreprocessConfig(vectorCfg),
+			Preprocess:              embed.PreprocessConfigFor(vectorCfg),
 		}
 		assembler := embed.CompositeAssembler{Policy: policy, Chat: embed.ChatWindowAssembler{Policy: policy}}
 		messageWorker := embed.NewContextWorker(embed.ContextWorkerDeps{
@@ -319,6 +287,7 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 			ReconcileBatchSize:      vectorCfg.Embeddings.BatchSize,
 			DocumentPrefixUTF8Bytes: len(vectorCfg.Embeddings.DocumentPrefix),
 			Recorder:                deps.Store, Log: deps.Log,
+			Diagnostics: deps.Store,
 		})
 		personWorker := embed.NewPersonWorker(embed.PersonWorkerDeps{
 			Store: deps.Store, Backend: personBackend, Client: personClient,
@@ -329,20 +298,22 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 		worker := embed.NewGenerationWorker(messageWorker, personWorker)
 		return &embeddingRuntime{
 			Runner: worker, QueryClient: messageClient, PersonQueryClient: personClient,
-			Convergence: checker, PersonGate: personGate, SemanticClient: documentClient,
-			QuerySemanticClient: queryClient,
+			Convergence: checker, PersonGate: personGate,
 		}, nil
 	default:
 		return nil, fmt.Errorf("unsupported embedding api format %q", vectorCfg.Embeddings.APIFormat)
 	}
 }
 
-// openAIEmbedConfig keeps indexing and query clients on the same settings.
+// openAIEmbedConfig keeps indexing and query clients on the same settings
+// for the per-message OpenAI-compatible and Kit text formats.
 func openAIEmbedConfig(vectorCfg vector.Config, apiKey string) embed.Config {
 	return embed.Config{
+		API:      embedconfig.API(vectorCfg.Embeddings.EffectiveAPIFormat()),
 		Endpoint: vectorCfg.Embeddings.Endpoint, APIKey: apiKey,
 		Model: vectorCfg.Embeddings.Model, Dimension: vectorCfg.Embeddings.Dimension,
 		Timeout: vectorCfg.Embeddings.Timeout, MaxRetries: vectorCfg.Embeddings.MaxRetries,
+		Builtin:         vectorCfg.Embeddings.LocalOnly,
 		DocumentPrefix:  vectorCfg.Embeddings.DocumentPrefix,
 		QueryPrefix:     vectorCfg.Embeddings.QueryPrefix,
 		RejectRedirects: true,
@@ -380,7 +351,7 @@ func voyageContextualEmbedConfig(vectorCfg vector.Config, apiKey string) (embed.
 // input_type=query role.
 func newQueryEmbeddingClient(vectorCfg vector.Config, apiKey string) (hybrid.EmbeddingClient, error) {
 	switch vectorCfg.Embeddings.EffectiveAPIFormat() {
-	case vector.APIFormatOpenAI:
+	case vector.APIFormatOpenAI, vector.APIFormatKit:
 		return embed.NewClient(openAIEmbedConfig(vectorCfg, apiKey)), nil
 	case vector.APIFormatVoyageContextual:
 		clientConfig, err := voyageContextualEmbedConfig(vectorCfg, apiKey)
@@ -508,26 +479,20 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 	// config is a local copy: this runs on the daemon's background init
 	// goroutine while HTTP handlers may already be reading the global cfg,
 	// so the global must stay unmutated.
-	vecCfg, err := resolvedVectorConfig(mainStore, cfg.Vector)
+	vecCfg, err := resolvedVectorConfig(ctx, mainStore, cfg.Vector)
 	if err != nil {
 		return nil, fmt.Errorf("vector embed scope: %w", err)
+	}
+	vecCfg, err = resolveLocalVectorConfig(ctx, vecCfg)
+	if err != nil {
+		return nil, err
 	}
 	credentialSnapshot, err := providercredentials.Read(cfg.TokensDir())
 	if err != nil {
 		return nil, fmt.Errorf("load provider credentials: %w", err)
 	}
-	var embeddingAPIKey string
-	if vecCfg.Enabled {
-		embeddingAPIKey, err = resolveProviderCredentialFromSnapshot(
-			credentialSnapshot, providercredentials.VectorEmbeddingsID,
-			vecCfg.Embeddings.Endpoint, vecCfg.Embeddings.APIKeyEnv,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("resolve text embedding credential: %w", err)
-		}
-	}
 	var multimodalAPIKey string
-	if vecCfg.Multimodal.Enabled {
+	if vecCfg.Multimodal.Enabled && vecCfg.Multimodal.Provider == "voyage" {
 		multimodalAPIKey, err = resolveProviderCredentialFromSnapshot(
 			credentialSnapshot, providercredentials.VectorMultimodalID,
 			vecCfg.Multimodal.Endpoint, vecCfg.Multimodal.APIKeyEnv,
@@ -554,15 +519,15 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 	}
 
 	var (
-		backend         vector.Backend
-		documentBackend vectordocument.Backend
-		vectorsDB       *sql.DB
-		closeFn         func() error
+		backend   vector.BuildScopeBackend
+		vectorsDB *sql.DB
+		closeFn   func() error
 	)
 	if store.IsPostgresURL(mainPath) {
 		// Same database handle as the main store: pgvector embeddings
 		// live alongside messages, so there is no separate vectors.db.
 		pgb, err := pgvector.Open(ctx, pgvector.Options{
+			PolicyStore: mainStore,
 			DB:          mainDB,
 			Dimension:   vecCfg.Embeddings.Dimension,
 			BuildScope:  vecCfg.Embed.Scope.BuildScope(),
@@ -582,7 +547,6 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 			return nil, fmt.Errorf("open pgvector backend: %w", err)
 		}
 		backend = pgb
-		documentBackend = pgb.DocumentBackend()
 		vectorsDB = pgb.DB()
 		closeFn = pgb.Close
 	} else {
@@ -594,6 +558,7 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 			vecPath = filepath.Join(cfg.Data.DataDir, "vectors.db")
 		}
 		sb, err := sqlitevec.Open(ctx, sqlitevec.Options{
+			PolicyStore:     mainStore,
 			Path:            vecPath,
 			MainPath:        mainPath,
 			Dimension:       vecCfg.Embeddings.Dimension,
@@ -612,112 +577,95 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 			return nil, fmt.Errorf("open vectors.db: %w", err)
 		}
 		backend = sb
-		documentBackend = sb.DocumentBackend()
 		vectorsDB = sb.DB()
 		closeFn = sb.Close
 	}
 
 	features := &vectorFeatures{
-		Backend: backend, DocumentBackend: documentBackend, Cfg: vecCfg, Close: closeFn,
+		Backend: backend, Cfg: vecCfg, Close: closeFn,
+	}
+
+	features.configureText = func(ctx context.Context, nextState *invocation, vecCfg vector.Config, credentialSnapshot providercredentials.Snapshot) (*vectorFeatures, error) {
+		backend := backend.WithBuildScope(vecCfg.Embed.Scope.BuildScope())
+		state := nextState
+		next := *features
+		features := &next
+		features.Backend = backend
+		features.Cfg = vecCfg
+		embeddingAPIKey, err := resolveTextEmbeddingCredential(credentialSnapshot, vecCfg)
+		if err != nil {
+			return nil, err
+		}
+		if vecCfg.Enabled {
+			personGate := vector.NewPinnedExactSemanticPersonEmbeddingGate(
+				vecCfg, currentSemanticPersonVectorConfigSource(state), mainStore,
+			)
+			runtime, err := newEmbeddingRuntime(vecCfg, embeddingRuntimeDeps{
+				Backend: backend, VectorsDB: vectorsDB, MainDB: mainDB, Store: mainStore,
+				Rebind: dialect.Rebind, LastModifiedExpr: lastModifiedExpr, Log: logger,
+				PersonGate: personGate,
+				APIKey:     embeddingAPIKey,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("configure embedding runtime: %w", err)
+			}
+			features.Runner = runtime.Runner
+			features.Convergence = runtime.Convergence
+			features.PersonQueryClient = runtime.PersonQueryClient
+			features.HybridEngine = hybrid.NewEngine(backend, mainDB, runtime.QueryClient, hybrid.Config{
+				ExpectedFingerprint: vecCfg.GenerationFingerprint(),
+				RRFK:                vecCfg.Search.RRFK,
+				KPerSignal:          vecCfg.Search.KPerSignal,
+				SubjectBoost:        vecCfg.Search.SubjectBoost,
+				// BuildFilter's participant/label lookups run against mainDB with ?
+				// placeholders. On PG those must become $N or pgx rejects them, so
+				// the serve/MCP hybrid engine (shared via vectorFeatures.HybridEngine)
+				// carries the dialect's Rebind. SQLite's Rebind is identity.
+				Rebind:     dialect.Rebind,
+				BuildScope: vecCfg.Embed.Scope.BuildScope(),
+			})
+			personSearchBackend, ok := backend.(personsearch.Backend)
+			if !ok {
+				return nil, errors.New("person search requires a person vector backend")
+			}
+			personCoverage, ok := runtime.Convergence.(personsearch.CoverageChecker)
+			if !ok {
+				return nil, errors.New("person search requires a person coverage checker")
+			}
+			features.PersonSearchEngine = personsearch.NewEngine(
+				personSearchBackend, mainStore, runtime.PersonQueryClient,
+				personsearch.Config{
+					ExpectedFingerprint: vecCfg.GenerationFingerprint(),
+					PersonCoverage:      personCoverage.CheckPersonCoverage,
+					Gate:                runtime.PersonGate,
+				},
+			)
+		}
+		return features, nil
 	}
 	if vecCfg.Enabled {
-		personGate := vector.NewPinnedExactSemanticPersonEmbeddingGate(
-			vecCfg, currentSemanticPersonVectorConfigSource(state), mainStore,
-		)
-		runtime, err := newEmbeddingRuntime(vecCfg, embeddingRuntimeDeps{
-			Backend: backend, VectorsDB: vectorsDB, MainDB: mainDB, Store: mainStore,
-			Rebind: dialect.Rebind, LastModifiedExpr: lastModifiedExpr, Log: logger,
-			PersonGate:   personGate,
-			DocumentGate: documentVectorRequestGate(mainStore, vecCfg, "document_embedding"),
-			QueryGate:    documentVectorRequestGate(mainStore, vecCfg, "query_embedding"),
-			APIKey:       embeddingAPIKey,
-		})
+		configured, err := features.configureText(ctx, state, vecCfg, credentialSnapshot)
 		if err != nil {
 			_ = closeFn()
-			return nil, fmt.Errorf("configure embedding runtime: %w", err)
+			return nil, err
 		}
-		features.Runner = runtime.Runner
-		features.Convergence = runtime.Convergence
-		features.SemanticClient = runtime.SemanticClient
-		features.DocumentQueryClient = runtime.QuerySemanticClient
-		features.PersonQueryClient = runtime.PersonQueryClient
-		features.HybridEngine = hybrid.NewEngine(backend, mainDB, runtime.QueryClient, hybrid.Config{
-			ExpectedFingerprint: vecCfg.GenerationFingerprint(),
-			RRFK:                vecCfg.Search.RRFK,
-			KPerSignal:          vecCfg.Search.KPerSignal,
-			SubjectBoost:        vecCfg.Search.SubjectBoost,
-			// BuildFilter's participant/label lookups run against mainDB with ?
-			// placeholders. On PG those must become $N or pgx rejects them, so
-			// the serve/MCP hybrid engine (shared via vectorFeatures.HybridEngine)
-			// carries the dialect's Rebind. SQLite's Rebind is identity.
-			Rebind:     dialect.Rebind,
-			BuildScope: vecCfg.Embed.Scope.BuildScope(),
-		})
-		personSearchBackend, ok := backend.(personsearch.Backend)
-		if !ok {
-			_ = closeFn()
-			return nil, errors.New("person search requires a person vector backend")
-		}
-		personCoverage, ok := runtime.Convergence.(personsearch.CoverageChecker)
-		if !ok {
-			_ = closeFn()
-			return nil, errors.New("person search requires a person coverage checker")
-		}
-		features.PersonSearchEngine = personsearch.NewEngine(
-			personSearchBackend, mainStore, runtime.PersonQueryClient,
-			personsearch.Config{
-				ExpectedFingerprint: vecCfg.GenerationFingerprint(),
-				PersonCoverage:      personCoverage.CheckPersonCoverage,
-				Gate:                runtime.PersonGate,
-			},
-		)
-		if cfg.Attachments.Documents.Index.Embeddings.Enabled {
-			target, targetErr := mainStore.GetDocumentVectorTargetProfileID(ctx)
-			if targetErr != nil && !errors.Is(targetErr, store.ErrDocumentVectorInvalidGenerationState) {
-				_ = closeFn()
-				return nil, fmt.Errorf("read document vector target profile: %w", targetErr)
-			}
-			if targetErr == nil {
-				generationFingerprint, fingerprintErr := vectordocument.Fingerprint(target, vecCfg)
-				if fingerprintErr != nil {
-					_ = closeFn()
-					return nil, fingerprintErr
-				}
-				desired := store.DocumentVectorGenerationSpec{
-					Fingerprint:               generationFingerprint,
-					TargetExtractionProfileID: target,
-					EmbeddingProfile:          "vector.embeddings",
-					Model:                     vecCfg.Embeddings.Model,
-					Dimension:                 vecCfg.Embeddings.Dimension,
-				}
-				queryEgressFingerprint, queryErr := vectordocument.QueryEgressFingerprint(target, vecCfg)
-				if queryErr != nil {
-					_ = closeFn()
-					return nil, queryErr
-				}
-				queryConsent, queryErr := mainStore.GetDocumentVectorConsent(ctx, queryEgressFingerprint)
-				if queryErr != nil {
-					_ = closeFn()
-					return nil, fmt.Errorf("read document query consent: %w", queryErr)
-				}
-				if queryConsent != nil && queryConsent.DocumentVectorGenerationSpec == desired &&
-					queryConsent.EgressFingerprint == queryEgressFingerprint &&
-					queryConsent.Purpose == "query_embedding" {
-					features.DocumentSearch = vectordocument.NewSearchService(vectordocument.SearchDeps{
-						Ledger: mainStore, Embedder: runtime.QuerySemanticClient, Backend: documentBackend,
-						ExpectedFingerprint: desired.Fingerprint,
-					})
-				}
-			}
-		}
+		features = configured
 	}
+
 	if vecCfg.Multimodal.Enabled && !readOnly {
 		if len(openers) == 0 || openers[0] == nil {
 			_ = closeFn()
 			return nil, errors.New("configure multimodal runtime: attachment content store is unavailable")
 		}
-		visualRuntime, err := newVisualRuntime(ctx, vecCfg, mainStore, backend, openers[0],
-			visualRuntimeCredential{APIKey: multimodalAPIKey})
+		var visualRuntime *visualFeatures
+		var err error
+		if vecCfg.Multimodal.Provider == "kit" {
+			multimodalAPIKey, err = resolveProviderCredentialFromSnapshot(credentialSnapshot, providercredentials.VectorMultimodalID, vecCfg.Multimodal.Endpoint, vecCfg.Multimodal.APIKeyEnv)
+		}
+		if err == nil {
+			visualRuntime, err = newVisualRuntime(ctx, vecCfg, mainStore, backend, openers[0],
+				visualRuntimeCredential{APIKey: multimodalAPIKey})
+		}
 		switch {
 		case err != nil && !vecCfg.Enabled:
 			// Multimodal is the only configured lane: swallowing its
@@ -734,45 +682,6 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 		}
 	}
 	return features, nil
-}
-
-func documentVectorRequestGate(st *store.Store, vectorCfg vector.Config, purpose string) embed.BeforeRequestFunc {
-	return func(ctx context.Context) error {
-		target, err := st.GetDocumentVectorTargetProfileID(ctx)
-		if err != nil {
-			return err
-		}
-		generationFingerprint, err := vectordocument.Fingerprint(target, vectorCfg)
-		if err != nil {
-			return err
-		}
-		spec := store.DocumentVectorGenerationSpec{
-			Fingerprint: generationFingerprint, TargetExtractionProfileID: target,
-			EmbeddingProfile: "vector.embeddings", Model: vectorCfg.Embeddings.Model,
-			Dimension: vectorCfg.Embeddings.Dimension,
-		}
-		var fingerprint string
-		switch purpose {
-		case "document_embedding":
-			fingerprint, err = vectordocument.EgressFingerprint(target, vectorCfg)
-		case "query_embedding":
-			fingerprint, err = vectordocument.QueryEgressFingerprint(target, vectorCfg)
-		default:
-			return errors.New("document vector request purpose is invalid")
-		}
-		if err != nil {
-			return err
-		}
-		consent, err := st.GetDocumentVectorConsent(ctx, fingerprint)
-		if err != nil {
-			return err
-		}
-		if consent == nil || consent.DocumentVectorGenerationSpec != spec ||
-			consent.EgressFingerprint != fingerprint || consent.Purpose != purpose {
-			return errors.New("exact document vector egress is not consented")
-		}
-		return nil
-	}
 }
 
 type visualRuntimeCredential struct {
@@ -804,6 +713,10 @@ func newVisualRuntime(
 		return nil, errors.New("selected vector backend has no visual lane")
 	}
 	if building, err := mainStore.BuildingVisualGeneration(ctx); err == nil && building.Fingerprint != fingerprint {
+		// Revoke publication authority before enumerating tokens for deletion.
+		if err := mainStore.RetireVisualGeneration(ctx, building.ID); err != nil {
+			return nil, err
+		}
 		tokens, tokenErr := mainStore.ListVisualGenerationTokens(ctx, building.ID)
 		if tokenErr != nil {
 			return nil, tokenErr
@@ -815,9 +728,6 @@ func newVisualRuntime(
 		if err := visualBackend.DeleteTokens(ctx, vectorTokens); err != nil {
 			return nil, err
 		}
-		if err := mainStore.RetireVisualGeneration(ctx, building.ID); err != nil {
-			return nil, err
-		}
 		// The abandoned generation is never revisited; a consumer left
 		// registered under its fingerprint would pin journal pruning forever.
 		if err := mainStore.UnregisterAttachmentChangeConsumer(ctx, "visual/"+building.Fingerprint); err != nil {
@@ -826,34 +736,37 @@ func newVisualRuntime(
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	// A retired generation for this fingerprint may still reference backend
-	// vectors if its retirement cleanup crashed or failed; Ensure refuses to
+	// A retired generation may still reference backend vectors if its
+	// retirement cleanup crashed or failed, including an abandoned generation
+	// for an older fingerprint that nothing else revisits. Ensure refuses to
 	// restart over live references, so delete those vectors and purge the
-	// ledger first.
+	// ledger first. An abandoned generation's consumer would otherwise pin
+	// attachment-journal pruning forever.
 	retired, err := mainStore.ListRetiredVisualGenerations(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, retiredGeneration := range retired {
-		if retiredGeneration.Fingerprint != fingerprint {
-			continue
-		}
 		tokens, err := mainStore.ListVisualGenerationTokens(ctx, retiredGeneration.ID)
 		if err != nil {
 			return nil, err
 		}
-		if len(tokens) == 0 {
-			continue
+		if len(tokens) > 0 {
+			vectorTokens := make([]visual.VectorToken, len(tokens))
+			for index, token := range tokens {
+				vectorTokens[index] = visual.VectorToken(token)
+			}
+			if err := visualBackend.DeleteTokens(ctx, vectorTokens); err != nil {
+				return nil, err
+			}
+			if err := mainStore.PurgeRetiredVisualGeneration(ctx, retiredGeneration.ID); err != nil {
+				return nil, err
+			}
 		}
-		vectorTokens := make([]visual.VectorToken, len(tokens))
-		for index, token := range tokens {
-			vectorTokens[index] = visual.VectorToken(token)
-		}
-		if err := visualBackend.DeleteTokens(ctx, vectorTokens); err != nil {
-			return nil, err
-		}
-		if err := mainStore.PurgeRetiredVisualGeneration(ctx, retiredGeneration.ID); err != nil {
-			return nil, err
+		if retiredGeneration.Fingerprint != fingerprint {
+			if err := mainStore.UnregisterAttachmentChangeConsumer(ctx, "visual/"+retiredGeneration.Fingerprint); err != nil {
+				return nil, err
+			}
 		}
 	}
 	generation, err := mainStore.EnsureVisualGeneration(ctx, store.VisualGenerationSpec{
@@ -863,31 +776,51 @@ func newVisualRuntime(
 	if err != nil {
 		return nil, err
 	}
-	providerConfig, err := visualVoyageConfig(vecCfg)
-	if err != nil {
-		return nil, err
+	var mediaPolicy visual.MediaPolicy
+	var provider interface {
+		visual.Provider
+		AuthorizedCapabilities() []string
+		PolicyFingerprint() string
 	}
-	mediaPolicy := visual.MediaPolicy{MaxBytes: 20 << 20, MaxPixels: 16_000_000,
-		IncludeImages: vecCfg.Multimodal.ImagesEnabled(), IncludeVideo: vecCfg.Multimodal.VideoEnabled(),
-		AllowAnimatedGIF: vecCfg.Multimodal.AnimatedGIFsEnabled()}
-	// The provider validates EVERYTHING that leaves the machine, including
-	// consented still-image QUERIES: with include_images=false and
-	// allow_image_queries=true the document policy alone would reject query
-	// input the search layer permits. Document eligibility (the reconciler's
-	// mediaPolicy) stays unchanged. Configs with images already enabled are
-	// identical, so no existing consent fingerprint moves.
-	providerConfig.APIKey = apiKey
-	providerConfig.HTTPClient = providerHTTPClientWithoutRedirects(httpClient)
-	provider, err := visual.NewVoyageProvider(providerConfig)
-	if err != nil {
-		return nil, err
+	if vecCfg.Multimodal.UsesKit() {
+		if vecCfg.Multimodal.Provider == "vertex" && credential.HTTPClient == nil {
+			if httpClient, err = embedclient.GoogleHTTPClient(); err != nil {
+				return nil, fmt.Errorf("create Google embedding client: %w", err)
+			}
+		}
+		kitProvider, err := visual.NewKitProvider(vecCfg.Multimodal.Provider, vecCfg.Multimodal.Endpoint, vecCfg.Multimodal.Model, vecCfg.Multimodal.Dimension, apiKey, providerHTTPClientWithoutRedirects(httpClient), fingerprint)
+		if err != nil {
+			return nil, err
+		}
+		kitPolicy := kitProvider.VisualPolicy()
+		kitPolicy.IncludeImages, kitPolicy.IncludeVideo = vecCfg.Multimodal.ImagesEnabled(), vecCfg.Multimodal.VideoEnabled()
+		provider, mediaPolicy = kitProvider, kitPolicy
+	} else {
+		mediaPolicy = visual.MediaPolicy{MaxBytes: 20 << 20, MaxPixels: 16_000_000,
+			IncludeImages: vecCfg.Multimodal.ImagesEnabled(), IncludeVideo: vecCfg.Multimodal.VideoEnabled(),
+			AllowAnimatedGIF: vecCfg.Multimodal.AnimatedGIFsEnabled()}
+		providerConfig, err := visualVoyageConfig(vecCfg)
+		if err != nil {
+			return nil, err
+		}
+		// The provider validates EVERYTHING that leaves the machine, including
+		// consented still-image QUERIES: with include_images=false and
+		// allow_image_queries=true the document policy alone would reject query
+		// input the search layer permits. Document eligibility (the reconciler's
+		// mediaPolicy) stays unchanged. Configs with images already enabled are
+		// identical, so no existing consent fingerprint moves.
+		providerConfig.APIKey = apiKey
+		providerConfig.HTTPClient = providerHTTPClientWithoutRedirects(httpClient)
+		if provider, err = visual.NewVoyageProvider(providerConfig); err != nil {
+			return nil, err
+		}
 	}
 	// A format is only eligible when the probe authorized the exact request
 	// shapes this archive sends: the document capability always, and its
 	// interleaved twin because owning-message context accompanies media
 	// whenever the message has any.
 	mediaPolicy.AuthorizedCapabilities = eligibleVisualCapabilities(
-		provider.AuthorizedCapabilities(), vecCfg.Multimodal.MaxContextChars > 0)
+		provider.AuthorizedCapabilities(), !vecCfg.Multimodal.UsesKit() && vecCfg.Multimodal.MaxContextChars > 0)
 	consumerKey := "visual/" + fingerprint
 	if provider.PolicyFingerprint() != "" {
 		// A changed capability manifest re-opens reconciliation so every
@@ -909,7 +842,7 @@ func newVisualRuntime(
 		// when one message carries many standalone attachments.
 		PageSize: 2, LeaseOwner: consumerKey, LeaseDuration: 2 * time.Minute,
 		MediaPolicy: mediaPolicy,
-		ContextPolicy: visual.ContextPolicy{MaxChars: vecCfg.Multimodal.MaxContextChars,
+		ContextPolicy: visual.ContextPolicy{ExcludeContext: vecCfg.Multimodal.UsesKit(), MaxChars: vecCfg.Multimodal.MaxContextChars,
 			InputVersion: fingerprint, EligibilityVersion: fingerprint},
 	})
 	if err != nil {
@@ -941,8 +874,8 @@ func visualScopeCheck(s *store.Store, accounts []string, expected []int64) func(
 	}
 	want := slices.Clone(expected)
 	slices.Sort(want)
-	return func(context.Context) error {
-		ids, err := resolveEmbedAccountList(s, accounts, true)
+	return func(ctx context.Context) error {
+		ids, err := resolveEmbedAccountList(ctx, s, accounts, true)
 		if err != nil {
 			return fmt.Errorf("[vector.multimodal.scope] accounts: %w", err)
 		}

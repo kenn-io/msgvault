@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -923,49 +924,51 @@ func TestCodexCleanupKillsEOFIgnoringProcessAndClosesStreams(t *testing.T) {
 }
 
 func TestCodexCleanupPreservesNaturalNonzeroExitWhenKillReportsAlreadyFinished(t *testing.T) {
-	checks := assert.New(t)
-	must := require.New(t)
-	const secret = "natural-exit-race-secret"
-	naturalExit := make(chan struct{})
-	var releaseOnce sync.Once
-	transcript := &codexTranscript{}
-	baseScript := successfulCodexScript(t, transcript, "gpt-test", []string{"high"}, nil, `{"claims":[]}`)
-	starter := &recordingCodexStarter{t: t, scripts: []func(*bufio.Reader, io.Writer, io.Writer) error{
-		func(reader *bufio.Reader, stdout, stderr io.Writer) error {
-			if err := baseScript(reader, stdout, stderr); err != nil {
-				return err
-			}
-			<-naturalExit
-			return errors.New(secret)
-		},
-	}}
-	starter.configureProcess = func(process *pipeRPCProcess) {
-		process.killErr = os.ErrProcessDone
-		process.onKill = func() { releaseOnce.Do(func() { close(naturalExit) }) }
-	}
-	transport, err := peoplesweep.NewCodexAppServerDriver(codexTestConfig(), starter, &recordingCodexGate{})
-	must.NoError(err)
-	profile := codexTestProfile(t)
-	prepared, err := transport.Prepare(profile, codexTestRequest())
-	must.NoError(err)
-	startedAt := time.Now()
-	_, err = transport.GeneratePrepared(t.Context(), profile, peoplesweep.Credential{}, prepared)
-	must.Error(err)
-	checks.Less(time.Since(startedAt), 500*time.Millisecond)
-	checks.NotContains(err.Error(), secret)
-	must.Len(starter.records, 1)
-	process := starter.records[0].process
-	checks.Equal(int64(1), process.kills.Load())
-	checks.Equal(int64(1), process.waits.Load())
-	checks.True(process.stdinClosed.Load())
-	checks.True(process.stdoutClosed.Load())
-	checks.True(process.stderrClosed.Load())
-	select {
-	case <-process.done:
-	default:
-		checks.Fail("naturally exited process was not joined")
-	}
-	checks.NoDirExists(starter.records[0].dir)
+	synctest.Test(t, func(t *testing.T) {
+		checks := assert.New(t)
+		must := require.New(t)
+		const secret = "natural-exit-race-secret"
+		naturalExit := make(chan struct{})
+		var releaseOnce sync.Once
+		transcript := &codexTranscript{}
+		baseScript := successfulCodexScript(t, transcript, "gpt-test", []string{"high"}, nil, `{"claims":[]}`)
+		starter := &recordingCodexStarter{t: t, scripts: []func(*bufio.Reader, io.Writer, io.Writer) error{
+			func(reader *bufio.Reader, stdout, stderr io.Writer) error {
+				if err := baseScript(reader, stdout, stderr); err != nil {
+					return err
+				}
+				<-naturalExit
+				return errors.New(secret)
+			},
+		}}
+		starter.configureProcess = func(process *pipeRPCProcess) {
+			process.killErr = os.ErrProcessDone
+			process.onKill = func() { releaseOnce.Do(func() { close(naturalExit) }) }
+		}
+		transport, err := peoplesweep.NewCodexAppServerDriver(codexTestConfig(), starter, &recordingCodexGate{})
+		must.NoError(err)
+		profile := codexTestProfile(t)
+		prepared, err := transport.Prepare(profile, codexTestRequest())
+		must.NoError(err)
+		startedAt := time.Now()
+		_, err = transport.GeneratePrepared(t.Context(), profile, peoplesweep.Credential{}, prepared)
+		must.Error(err)
+		checks.Less(time.Since(startedAt), 500*time.Millisecond)
+		checks.NotContains(err.Error(), secret)
+		must.Len(starter.records, 1)
+		process := starter.records[0].process
+		checks.Equal(int64(1), process.kills.Load())
+		checks.Equal(int64(1), process.waits.Load())
+		checks.True(process.stdinClosed.Load())
+		checks.True(process.stdoutClosed.Load())
+		checks.True(process.stderrClosed.Load())
+		select {
+		case <-process.done:
+		default:
+			checks.Fail("naturally exited process was not joined")
+		}
+		checks.NoDirExists(starter.records[0].dir)
+	})
 }
 
 func TestCodexCleanupReturnsBoundedSafeErrorWhenKillFailsAndWaitBlocks(t *testing.T) {
@@ -1396,40 +1399,41 @@ func TestCodexTransportRejectsLateStderrOverflowAfterFinalFrame(t *testing.T) {
 func TestCodexLoginAndModelsApplyConfiguredTimeout(t *testing.T) {
 	for _, operation := range []string{"login", "models"} {
 		t.Run(operation, func(t *testing.T) {
-			checks := assert.New(t)
-			must := require.New(t)
-			starter := &recordingCodexStarter{t: t, scripts: []func(*bufio.Reader, io.Writer, io.Writer) error{
-				func(reader *bufio.Reader, _, _ io.Writer) error {
-					if _, err := reader.ReadBytes('\n'); err != nil {
-						return fmt.Errorf("read silent Codex request: %w", err)
-					}
-					_, err := reader.ReadBytes('\n')
-					if err != nil {
-						return fmt.Errorf("wait for silent Codex request: %w", err)
-					}
-					return nil
-				},
-			}}
-			config := codexTestConfig()
-			config.RequestTimeout = 30 * time.Millisecond
-			transport, err := peoplesweep.NewCodexAppServerDriver(config, starter, &recordingCodexGate{})
-			must.NoError(err)
-			switch operation {
-			case "login":
-				err = transport.StartDeviceLogin(t.Context(), func(peoplesweep.DeviceLogin) error { return nil })
-			case "models":
-				_, err = transport.ListModels(t.Context())
-			}
-			must.ErrorIs(err, context.DeadlineExceeded)
-			must.NoError(t.Context().Err(), "the configured provider deadline must expire before the test context")
-			must.Len(starter.records, 1)
-			process := starter.records[0].process
-			checks.Equal(int64(1), process.kills.Load())
-			checks.Equal(int64(1), process.waits.Load())
-			checks.True(process.stdinClosed.Load())
-			checks.True(process.stdoutClosed.Load())
-			checks.True(process.stderrClosed.Load())
-			checks.NoDirExists(starter.records[0].dir)
+			synctest.Test(t, func(t *testing.T) {
+				checks := assert.New(t)
+				must := require.New(t)
+				starter := &recordingCodexStarter{t: t, scripts: []func(*bufio.Reader, io.Writer, io.Writer) error{
+					func(reader *bufio.Reader, _, _ io.Writer) error {
+						if _, err := reader.ReadBytes('\n'); err != nil {
+							return fmt.Errorf("read silent Codex request: %w", err)
+						}
+						_, err := reader.ReadBytes('\n')
+						if err != nil {
+							return fmt.Errorf("wait for silent Codex request: %w", err)
+						}
+						return nil
+					},
+				}}
+				config := codexTestConfig()
+				config.RequestTimeout = 30 * time.Millisecond
+				transport, err := peoplesweep.NewCodexAppServerDriver(config, starter, &recordingCodexGate{})
+				must.NoError(err)
+				switch operation {
+				case "login":
+					err = transport.StartDeviceLogin(t.Context(), func(peoplesweep.DeviceLogin) error { return nil })
+				case "models":
+					_, err = transport.ListModels(t.Context())
+				}
+				must.ErrorIs(err, context.DeadlineExceeded)
+				must.Len(starter.records, 1)
+				process := starter.records[0].process
+				checks.Equal(int64(1), process.kills.Load())
+				checks.Equal(int64(1), process.waits.Load())
+				checks.True(process.stdinClosed.Load())
+				checks.True(process.stdoutClosed.Load())
+				checks.True(process.stderrClosed.Load())
+				checks.NoDirExists(starter.records[0].dir)
+			})
 		})
 	}
 }

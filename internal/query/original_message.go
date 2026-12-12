@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityindex"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -168,6 +170,8 @@ func (e *SQLiteEngine) resolveMessageRecord(ctx context.Context, ref MessageRef,
 		args = append(args, ref.Account)
 	}
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourceIDs)
+	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
+	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 	rows, err := e.queryContext(ctx, `
 		SELECT m.id, COALESCE(m.source_message_id, ''), COALESCE(m.conversation_id, 0),
 		       COALESCE(conv.source_conversation_id, ''),
@@ -314,6 +318,7 @@ type ThreadPage struct {
 // ListThread lists the live messages of one conversation ordered by
 // sent_at (undated last), then ID. Source-deleted messages are included
 // because they remain archive data. HasRaw reports stored original MIME.
+// SQLite compares instants to the millisecond, with ties in message-ID order.
 func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPage, error) {
 	anchors := 0
 	for _, set := range []bool{q.ID != 0, q.SourceMessageID != "", q.ThreadID != ""} {
@@ -345,12 +350,14 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 		return nil, err
 	}
 
-	live := store.LiveMessagesWhere("m", false)
+	conditions, args := appendSourceFilter([]string{"m.conversation_id = ?", store.LiveMessagesWhere("m", false)}, []any{header.ConversationID}, "m.", nil, q.SourceIDs)
+	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
+	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	where := strings.Join(conditions, " AND ")
 	page := &ThreadPage{MessageRecord: *header, Offset: offset, Messages: []ThreadMessage{}}
 	if !q.All {
 		if err := e.queryRowContext(ctx, `
-			SELECT COUNT(*) FROM messages m WHERE m.conversation_id = ? AND `+live,
-			header.ConversationID).Scan(&page.Total); err != nil {
+			SELECT COUNT(*) FROM messages m WHERE `+where, args...).Scan(&page.Total); err != nil {
 			return nil, fmt.Errorf("count thread messages: %w", err)
 		}
 	}
@@ -363,9 +370,8 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 		           WHERE mr.message_id = m.id AND mr.raw_format = 'mime'
 		       ) THEN 1 ELSE 0 END
 		FROM messages m
-		WHERE m.conversation_id = ? AND ` + live + `
-		ORDER BY CASE WHEN ` + e.dialect.DateOrderExpression("m.sent_at") + ` IS NULL THEN 1 ELSE 0 END, ` + e.dialect.DateOrderExpression("m.sent_at") + `, m.id`
-	args := []any{header.ConversationID}
+		WHERE ` + where + `
+		ORDER BY ` + e.dialect.DateOrderExpression("m.sent_at") + ` NULLS LAST, m.id`
 	if !q.All {
 		statement += " LIMIT ? OFFSET ?"
 		args = append(args, limit, offset)
@@ -416,15 +422,17 @@ func (e *SQLiteEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 }
 
 func (e *SQLiteEngine) resolveThreadRecord(ctx context.Context, threadID, account string, sourceIDs []int64) (*MessageRecord, error) {
+	incoming, incomingArgs := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", e.dialect.UnicodeLowerExpression)
 	conditions := `conv.source_conversation_id = ? AND EXISTS (
-		SELECT 1 FROM messages m WHERE m.conversation_id = conv.id AND ` + store.LiveMessagesWhere("m", false) + `
+		SELECT 1 FROM messages m WHERE m.conversation_id = conv.id AND ` + store.LiveMessagesWhere("m", false) + ` AND ` + incoming + `
 	)`
-	args := []any{threadID}
+	args := append([]any{threadID}, incomingArgs...)
 	if account != "" {
 		conditions += " AND s.identifier = ?"
 		args = append(args, account)
 	}
 	filtered, args := appendSourceFilter([]string{conditions}, args, "conv.", nil, sourceIDs)
+	filtered, args = appendSourceFilter(filtered, args, "conv.", nil, sourcescope.IDs(ctx))
 	rows, err := e.queryContext(ctx, `
 		SELECT conv.id, conv.source_conversation_id, s.id, s.identifier, s.source_type, s.last_sync_at
 		FROM conversations conv
@@ -476,7 +484,7 @@ func (e *SQLiteEngine) fillThreadParticipants(ctx context.Context, messages []Th
 		SELECT message_id, recipient_type, address, display_name
 		FROM (
 			SELECT mr.message_id, mr.recipient_type,
-			       COALESCE(NULLIF(p.email_address, ''), NULLIF(p.phone_number, ''), '') AS address,
+			       COALESCE(NULLIF(`+identityindex.SenderAddressExpr("mr", "p")+`, ''), NULLIF(p.phone_number, ''), '') AS address,
 			       %[1]s AS display_name, mr.id AS recipient_id
 			FROM message_recipients mr
 			JOIN participants p ON p.id = mr.participant_id

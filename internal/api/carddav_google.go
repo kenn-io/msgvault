@@ -47,6 +47,11 @@ func (c *CardDAVController) credentialForRequest(ctx context.Context, req CardDA
 	}
 	password, err := c.passwordForRequest(ctx, req)
 	credential.Password = password
+	if err == nil && req.Provider == "" {
+		if previous, reuseErr := c.reusableCredential(ctx, req.BaseURL, req.Username); reuseErr == nil {
+			credential.ICloud = previous.ICloud
+		}
+	}
 	return credential, err
 }
 
@@ -144,12 +149,13 @@ func (c *CardDAVController) googleCredentialUsable(ctx context.Context, credenti
 }
 
 func (c *CardDAVController) googleOAuthManager(ctx context.Context, credential carddav.Credential) (*oauth.Manager, error) {
-	secrets, err := c.cfg.OAuth.CredentialsFor(credential.OAuthApp)
+	cfg := c.cfg.ReloadMailClients()
+	secrets, err := cfg.OAuth.CredentialsFor(credential.OAuthApp)
 	if err != nil {
 		return nil, errors.Join(carddav.ErrGoogleAuthorizationRequired, err)
 	}
-	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(ctx, secrets, c.cfg.TokensDir(),
-		c.cfg.OAuth.Tokens, credential.OAuthApp, credential.Username, slog.Default())
+	mgr, err := carddav.NewGoogleOAuthManagerWithCredentials(ctx, secrets, cfg.TokensDir(),
+		cfg.OAuth.Tokens, credential.OAuthApp, credential.Username, slog.Default())
 	if errors.Is(err, oauth.ErrClientConfig) {
 		return nil, errors.Join(carddav.ErrGoogleAuthorizationRequired, err)
 	}

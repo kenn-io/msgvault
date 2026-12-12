@@ -64,23 +64,25 @@ func (s *e2eWorkStore) SetEmbedGen(ctx context.Context, ids []int64, target int6
 	return err
 }
 
-func (s *e2eWorkStore) SetEmbedGenIfUnchanged(ctx context.Context, items []store.EmbedGenStamp, target int64) (missed []int64, err error) {
+func (s *e2eWorkStore) SetEmbedGenIfUnchanged(ctx context.Context, items []store.EmbedGenStamp, target int64) (missed []int64, covered int, err error) {
 	for _, it := range items {
 		res, err := s.db.ExecContext(ctx,
 			`UPDATE messages SET embed_gen = ? WHERE id = ? AND last_modified = ?`,
 			target, it.ID, it.LastModified)
 		if err != nil {
-			return missed, err
+			return missed, covered, err
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
-			return missed, err
+			return missed, covered, err
 		}
 		if n == 0 {
 			missed = append(missed, it.ID)
+		} else {
+			covered++
 		}
 	}
-	return missed, nil
+	return missed, covered, nil
 }
 
 // e2eCoverage satisfies EmbedCoverage from the live main DB so the
@@ -114,7 +116,8 @@ func (c *e2eClient) Embed(_ context.Context, inputs []string) ([][]float32, erro
 func countMissingE2E(t *testing.T, db *sql.DB, gen int64) int {
 	t.Helper()
 	var n int
-	require.NoError(t, db.QueryRow(
+	require.NoError(t, db.QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM messages
 		  WHERE (embed_gen IS NULL OR embed_gen <> ?)
 		    AND deleted_at IS NULL AND deleted_from_source_at IS NULL`, gen).Scan(&n))
@@ -134,7 +137,7 @@ func TestEmbedJob_Backstop_RecoversSubWatermarkStraggler(t *testing.T) {
 	)
 	require := require.New(t)
 
-	ctx := context.Background()
+	ctx := t.Context()
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "main.db")
 	require.NoError(
@@ -146,10 +149,11 @@ func TestEmbedJob_Backstop_RecoversSubWatermarkStraggler(t *testing.T) {
 
 	t.Cleanup(func() { _ = mainDB.Close() })
 
-	_, err = mainDB.Exec(`
+	_, err = mainDB.ExecContext(t.Context(), `
 CREATE TABLE messages (
     id INTEGER PRIMARY KEY, subject TEXT,
     deleted_at DATETIME, deleted_from_source_at DATETIME, embed_gen INTEGER,
+    embedding_revision INTEGER NOT NULL DEFAULT 0,
     last_modified DATETIME DEFAULT CURRENT_TIMESTAMP);
 CREATE TABLE message_bodies (
     message_id INTEGER PRIMARY KEY, body_text TEXT, body_html TEXT);
@@ -175,11 +179,11 @@ END;`)
 
 	const n = 4
 	for i := 1; i <= n; i++ {
-		_, err = mainDB.Exec(`INSERT INTO messages (id, subject) VALUES (?, ?)`, i, fmt.Sprintf("msg %d", i))
+		_, err = mainDB.ExecContext(t.Context(), `INSERT INTO messages (id, subject) VALUES (?, ?)`, i, fmt.Sprintf("msg %d", i))
 		require.NoError(
 			err, "insert message")
 
-		_, err = mainDB.Exec(`INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`, i, fmt.Sprintf("body %d", i))
+		_, err = mainDB.ExecContext(t.Context(), `INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?)`, i, fmt.Sprintf("body %d", i))
 		require.NoError(
 			err, "insert body")
 	}
@@ -251,14 +255,14 @@ END;`)
 
 	// Tick A (within interval): RunOnce only. The sub-watermark straggler is
 	// NOT recovered because RunOnce resumes from the watermark.
-	job.Run(ctx)
+	_ = job.Run(ctx)
 	assert.Equal(1, countMissingE2E(t, mainDB, int64(gen)),
 		"within interval: RunOnce alone misses the sub-watermark straggler")
 
 	// Tick B (interval elapsed): the backstop runs and recovers the
 	// straggler without re-embedding the already-stamped messages.
 	*clock = now.Add(25 * time.Hour)
-	job.Run(ctx)
+	_ = job.Run(ctx)
 	assert.Equal(0, countMissingE2E(t, mainDB, int64(gen)),
 		"after interval: backstop recovers the sub-watermark straggler")
 }

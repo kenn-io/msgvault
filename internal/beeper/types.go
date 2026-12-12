@@ -10,11 +10,20 @@ import (
 
 // ---- Beeper Desktop API objects (see /v1/spec, "Beeper Client API") ----
 
+// AccountBridge carries the provider's authoritative service identity.
+type AccountBridge struct {
+	ID       string `json:"id"`
+	Provider string `json:"provider"`
+	Type     string `json:"type"`
+}
+
 // Account is a chat account connected to Beeper Desktop (one per network login).
 type Account struct {
-	AccountID string `json:"accountID"`
-	Network   string `json:"network"` // human-friendly name; may be empty
-	User      User   `json:"user"`
+	Bridge    *AccountBridge `json:"bridge"`
+	Status    string         `json:"status"`
+	AccountID string         `json:"accountID"`
+	Network   string         `json:"network"` // human-friendly name; may be empty
+	User      User           `json:"user"`
 	// Discovered marks an account assembled from chat data because the
 	// accounts endpoint did not report it (see DiscoverAccounts). It is never
 	// decoded from the API.
@@ -84,15 +93,24 @@ type ChatParticipants struct {
 	Total   int           `json:"total"`
 }
 
+// ChatMerge lists a merged container's underlying network chats.
+type ChatMerge struct {
+	ChatIDs       []string `json:"chatIDs"`
+	DefaultChatID string   `json:"defaultChatID"`
+}
+
 // Chat is a conversation on one account.
 type Chat struct {
-	ID           string           `json:"id"` // Matrix room ID, globally unique
-	AccountID    string           `json:"accountID"`
-	Network      string           `json:"network"`
-	Title        string           `json:"title"`
-	Type         string           `json:"type"` // "single" | "group"
-	Participants ChatParticipants `json:"participants"`
-	LastActivity time.Time        `json:"lastActivity"`
+	IsArchived       *bool            `json:"isArchived"`
+	Merge            *ChatMerge       `json:"merge"`
+	MergedIntoChatID string           `json:"mergedIntoChatID"`
+	ID               string           `json:"id"` // Matrix room ID, globally unique
+	AccountID        string           `json:"accountID"`
+	Network          string           `json:"network"`
+	Title            string           `json:"title"`
+	Type             string           `json:"type"` // "single" | "group"
+	Participants     ChatParticipants `json:"participants"`
+	LastActivity     time.Time        `json:"lastActivity"`
 	// Draft is the composer draft as sent: absent, null, or an object.
 	Draft jsontext.Value `json:"draft"`
 }
@@ -192,6 +210,14 @@ type SearchChatsOutput struct {
 // ImportOptions configures one Import run for a single Beeper account
 // (= one msgvault source).
 type ImportOptions struct {
+	// Route proof is obtained from the exact account endpoint during this run.
+	// Neither a display label nor a user/account identifier can replace it.
+	routeAccount              *Account
+	rosterState               *rosterWork
+	rosterDetailFetched       bool
+	skipRoster                bool
+	hasInvalidatedMessages    bool
+	hasAnyInvalidatedMessages bool
 	// AccountID is the Beeper account to sync (e.g. "whatsapp", "signal").
 	// It doubles as the msgvault source identifier.
 	AccountID string
@@ -217,9 +243,9 @@ type ImportOptions struct {
 	// Progress, if non-nil, is called after each chat with a human-readable
 	// status line. Safe to leave nil (silent mode).
 	Progress func(msg string) `json:"-"`
-	// ShouldStop, if non-nil, is polled during chat enumeration and at message
-	// page boundaries in backfill, incremental, reconciliation, and tail-probe
-	// walks. Once it reports true the run stops at that boundary, checkpoints
+	// ShouldStop, if non-nil, is polled during chat enumeration, between roster
+	// member updates, and at message page boundaries in backfill, incremental,
+	// reconciliation, and tail-probe walks. The run stops there, checkpoints
 	// its cursors, keeps unvisited chats discoverable, and completes normally so
 	// the next run resumes. Scheduled runs use it for their time budget and to
 	// yield to queued work.
@@ -241,14 +267,21 @@ type ImportSummary struct {
 	Duration time.Duration
 	// Stopped reports that ShouldStop ended the run before every chat was
 	// visited; the remaining work resumes on the next run.
-	Stopped           bool
+	Stopped bool
+	// ReanchorRequired reports that the source is paused awaiting explicit
+	// re-anchor recovery and no sync work was retried.
+	ReanchorRequired  bool
 	SourceID          int64
 	ChatsProcessed    int64
 	MessagesProcessed int64
-	// MessagesAdded counts messages persisted (upserted) this run, including
-	// re-persisted messages on --full and reconcile passes — not strictly
-	// new rows.
-	MessagesAdded      int64
+	// MessagesAdded counts messages archived for the first time this run.
+	MessagesAdded int64
+	// MessagesUpdated counts already-archived messages rewritten this run:
+	// changes the reconcile pass found, reaction refreshes, and --full re-walks.
+	MessagesUpdated int64
+	// MessagesUnchanged counts messages the reconcile pass skipped because they
+	// match their archived copy.
+	MessagesUnchanged  int64
 	ReactionsRefreshed int64
 	// ChatsReopened counts completed chats whose backfill was resumed because
 	// Beeper had since added older history behind them (see tailScanInterval).
@@ -273,14 +306,19 @@ type ImportSummary struct {
 	// re-applied because the participant-link store was unavailable. Contested
 	// pairs are recorded as conflicts by the store and are not counted here.
 	IdentityReplayErrors int64
+	// RosterRepairErrors counts quiet-room membership repairs that failed with
+	// a store error. They appear in the run's error count but, unlike Errors,
+	// do not withhold source freshness, because message sync already finished.
+	RosterRepairErrors int64
 	// AttachmentsDownloaded counts media stored this run;
 	// AttachmentsPending counts failed/deferred downloads that left a
 	// retry marker (see backfill-beeper-media).
 	AttachmentsDownloaded int64
 	AttachmentsPending    int64
 	AttachmentsSkipped    int64
-	// AttachmentsUnavailable counts media the source reported as permanently
-	// gone (e.g. expired WhatsApp media). Their markers are terminal.
+	// AttachmentsUnavailable counts newly terminal media: definitive source
+	// loss, or a not-found response that repeated on a separate, later run
+	// for a message at least 30 days old.
 	AttachmentsUnavailable int64
 	// AttachmentsOverCap is the size-specific subset of AttachmentsSkipped.
 	// AttachmentsOverCapBytes saturates while summing declared sizes or the
@@ -292,6 +330,44 @@ type ImportSummary struct {
 	// FetchErrors counts Beeper API fetch failures (a subset of Errors). Any
 	// fetch failure keeps the discovery watermark from advancing so the
 	// affected chats are re-visited next run.
-	FetchErrors int64
-	Errors      int64
+	FetchErrors            int64
+	Errors                 int64
+	mediaErrorsWithMarkers int64
+	FailedChats            map[string]*ChatFailure
+	// SkippedRetiredMatches lists live messages skipped during post-reanchor
+	// retired-row reconnection because they matched retired archived row(s)
+	// ambiguously or with changed/incomplete metadata.
+	SkippedRetiredMatches []SkippedRetiredMatch
+}
+
+// SkippedRetiredMatch records one live message skipped during post-reanchor
+// retired-row reconnection so CLI callers can warn the operator without
+// failing the sync run.
+type SkippedRetiredMatch struct {
+	ChatID             string
+	LiveMessageID      string
+	ArchivedMessageIDs []int64
+}
+
+// ChatFailure counts a chat's fetch and attachment errors during one run.
+type ChatFailure struct {
+	FetchErrors, MediaErrors int64
+	LastError                string
+}
+
+func (sum *ImportSummary) failChat(chatID string, media bool, err error) {
+	if sum.FailedChats == nil {
+		sum.FailedChats = make(map[string]*ChatFailure)
+	}
+	cf := sum.FailedChats[chatID]
+	if cf == nil {
+		cf = &ChatFailure{}
+		sum.FailedChats[chatID] = cf
+	}
+	if media {
+		cf.MediaErrors++
+	} else {
+		cf.FetchErrors++
+	}
+	cf.LastError = err.Error()
 }

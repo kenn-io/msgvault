@@ -3,26 +3,51 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
+
+	"go.kenn.io/msgvault/internal/identityindex"
 )
 
-// CurrentFTSIndexingVersion identifies the PostgreSQL search_fts field-weight
-// layout. Version 2 assigns subject=A, sender=B, recipients=C, and body=D so
-// exact body-only queries can restrict tsquery matches to weight D.
+// CurrentFTSIndexingVersion identifies the PostgreSQL search format.
+// Version 3 normalizes punctuation before building the weighted vector.
 const (
-	CurrentFTSIndexingVersion = 2
+	CurrentFTSIndexingVersion = 3
 	postgresDriverName        = "pgx"
 )
 
 // FTSDoc is the set of fields the dialect needs to upsert a message into
 // the full-text search index.
 type FTSDoc struct {
-	MessageID int64
-	Subject   string
-	Body      string
-	FromAddr  string
-	ToAddrs   string
-	CcAddrs   string
+	MessageID   int64
+	Subject     string
+	Body        string
+	FromAddr    string
+	ToAddrs     string
+	CcAddrs     string
+	voice       string
+	voiceLoaded bool
+}
+
+type ftsEnvelopeExpressions struct {
+	subject, fromAddr, toAddrs, ccAddrs string
+}
+
+// storedFTSEnvelopeSQL keeps archive comparison, repair, and backfill on the
+// same stored subject, sender fallback, and recipient selection.
+// The enclosing query must alias messages as m.
+func storedFTSEnvelopeSQL(aggregate string) ftsEnvelopeExpressions {
+	recipients := func(kind string) string {
+		address := "COALESCE(NULLIF(mr.email_address, ''), " + identityindex.SenderAddressExpr("mr", "p") + ", p.phone_number)"
+		return fmt.Sprintf("COALESCE((SELECT %s(%s, ' ') FROM message_recipients mr JOIN participants p ON p.id = mr.participant_id WHERE mr.message_id = m.id AND mr.recipient_type = '%s'), '')", aggregate, address, kind)
+	}
+	return ftsEnvelopeExpressions{
+		subject: "COALESCE(m.subject, CASE WHEN m.message_type IN ('fbmessenger', 'instagram') THEN (SELECT c.title FROM conversations c WHERE c.id = m.conversation_id) END, '')",
+		fromAddr: `COALESCE(CASE WHEN m.message_type IN ('slack', 'teams', 'inline', 'facebook_comments', 'instagram_comments', 'facebook_messages', 'instagram_messages', 'instagram_mentions', 'discord') THEN (SELECT TRIM(mr.display_name || ' ' || ` + recipients("from") + `) FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' AND mr.display_name != '' LIMIT 1) END, CASE WHEN m.message_type != 'email' AND m.message_type IS NOT NULL AND m.message_type != ''
+			THEN COALESCE((SELECT NULLIF(mr.email_address, '') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'from' LIMIT 1), (SELECT COALESCE(p.phone_number, p.email_address) FROM participants p WHERE p.id = m.sender_id)) END, ` + recipients("from") + `)`,
+		toAddrs: `CASE WHEN m.message_type = 'discord' THEN COALESCE((SELECT ` + aggregate + `(mr.display_name, ' ') FROM message_recipients mr WHERE mr.message_id = m.id AND mr.recipient_type = 'mention'), '') ELSE ` + recipients("to") + ` END`,
+		ccAddrs: recipients("cc"),
+	}
 }
 
 // ColumnMigration is a single ALTER TABLE ADD COLUMN statement used by
@@ -170,6 +195,9 @@ type Dialect interface {
 
 	// FTSMatches reports whether the stored search document for
 	// doc.MessageID is exactly what FTSUpsert would write for doc.
+	// PostgreSQL compares the prepared vector, auxiliary fields and version;
+	// SQLite compares stored FTS5 text. An absent entry returns false, nil.
+	// Building the expected document can fail, including with overflow.
 	FTSMatches(q querier, doc FTSDoc) (bool, error)
 
 	// FTSSearchClause returns SQL fragments for full-text search using ?
@@ -179,7 +207,9 @@ type Dialect interface {
 	// "rank" is an implicit FTS5 column; PostgreSQL: 1 for ts_rank).
 	// Callers compose these with their own SQL and must run Rebind on the
 	// final query before execution.
-	FTSSearchClause() (join, where, orderBy string, orderArgCount int)
+	// The order expression sorts ascending and has no direction suffix.
+	// rowIDs uses a self-contained predicate so MATCH can appear inside OR.
+	FTSSearchClause(rowIDs bool, terms []string) (join, where, orderBy string, orderArgCount int)
 
 	// FTSDeleteSQL returns the SQL to remove FTS entries for messages belonging to
 	// a given source. Takes one parameter: source_id.
@@ -190,9 +220,15 @@ type Dialect interface {
 	// best-effort reindex from leaving an old body searchable as an exact hit.
 	InvalidateFTSForMessage(q querier, messageID int64) error
 
-	// FTSBackfillBatchSQL returns the SQL to populate the search index for a range of message IDs.
-	// Uses two ? placeholders for the ID range: WHERE m.id >= ? AND m.id < ?
+	// FTSBackfillBatchSQL indexes a half-open ID range (two placeholders) on
+	// SQLite and selects that range's IDs for Go-side indexing on PostgreSQL.
 	FTSBackfillBatchSQL() string
+
+	// FTSBackfillMissingBatchSQL populates missing search entries on SQLite.
+	// PostgreSQL also refreshes entries with an old indexing version.
+	// It uses the same ID range as FTSBackfillBatchSQL and selects the presence
+	// check supported by the archive's search tables.
+	FTSBackfillMissingBatchSQL(ctx context.Context, db *sql.DB) (string, error)
 
 	// FTSAvailable reports whether full-text search is available for this database.
 	// For SQLite this probes the FTS5 virtual table; for PostgreSQL it checks
@@ -205,7 +241,7 @@ type Dialect interface {
 	// turn an operator's SIGINT into a store that silently believes search is
 	// gone. Implementations must bind the probe to ctx and must not reach around
 	// it to a contextless handle.
-	FTSAvailable(ctx context.Context, db *sql.DB) (bool, error)
+	FTSAvailable(ctx context.Context, db SQLReader) (bool, error)
 
 	// FTSNeedsBackfill reports whether the FTS index needs to be populated.
 	FTSNeedsBackfill(db *sql.DB) bool
@@ -217,9 +253,6 @@ type Dialect interface {
 	// false is not authoritative — on SQLite the MAX(rowid)-vs-MAX(id)
 	// comparison misses interior holes that only the full anti-join finds.
 	FTSNeedsBackfillQuick(ctx context.Context, db *sql.DB) bool
-
-	// FTSClearSQL returns the SQL to clear all FTS data before a full backfill.
-	FTSClearSQL() string
 
 	// SchemaFTS returns the embedded filename containing FTS DDL to execute during
 	// schema initialization. Returns "" if no separate FTS schema file is needed
@@ -235,7 +268,7 @@ type Dialect interface {
 	//
 	// Takes a querier (not *sql.DB) so RebuildFTS can run it on the
 	// maintenance transaction whose statement_timeout has been disabled — the
-	// PG path includes a full-table tsvector clear (same cost as FTSClearSQL)
+	// PG path includes a full-table tsvector clear
 	// plus a GIN rebuild over a populated table, both of which can exceed the
 	// pool-wide 30s timeout on a large archive (finding S1).
 	FTSRebuildSchema(ctx context.Context, q contextQuerier) error
@@ -411,7 +444,7 @@ type Dialect interface {
 	// arguments and drop terms that contain no usable tokens:
 	//   SQLite:     `"term"*` per term, space-joined (FTS5 reads space as
 	//               implicit AND).
-	//   PostgreSQL: `term:*` per term, joined by " & " (to_tsquery).
+	//   PostgreSQL: unordered candidate tsquery; phrases are checked separately.
 	// Shapes match the query package's equivalent helpers so API search
 	// and engine deep-search return the same hits for the same input.
 	// Returns "" when every term reduces to nothing usable — the caller
@@ -427,6 +460,7 @@ type Dialect interface {
 	// from text; without ?::JSONB the bind raises
 	// "column is of type jsonb but expression is of type text".
 	JSONBindExpr() string
+	JSONTextBindExpr() string
 
 	// JSONIsDistinctExpr returns a null-safe comparison between a JSON column
 	// and one bound JSON value. PostgreSQL compares parsed JSONB values rather

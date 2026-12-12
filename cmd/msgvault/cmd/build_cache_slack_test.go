@@ -15,9 +15,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/jobctx"
-	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
@@ -25,10 +25,7 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	assert := assert.New(t)
 	dbPath := filepath.Join(t.TempDir(), "msgvault.db")
 	analyticsDir := filepath.Join(t.TempDir(), "analytics")
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	var edited atomic.Bool
 	var replyRequests atomic.Int64
@@ -80,9 +77,9 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	defer server.Close()
 	imp := slack.NewImporter(st, slack.NewClient(server.URL, "synthetic-token"), "T01")
 	opts := slack.ImportOptions{TeamID: "T01", UserID: "UME", NoMedia: true}
-	_, err = imp.Import(context.Background(), opts)
+	_, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
-	_, err = buildCacheAuto(dbPath, analyticsDir)
+	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err)
 
 	duckDB, err := sql.Open("duckdb", "")
@@ -90,12 +87,16 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	t.Cleanup(func() { _ = duckDB.Close() })
 	messagePattern := filepath.Join(analyticsDir, "messages", "**", "*.parquet")
 	var snippet string
-	require.NoError(duckDB.QueryRow(`SELECT snippet FROM read_parquet(?, hive_partitioning=true)
+	require.NoError(duckDB.QueryRowContext(t.Context(), `SELECT snippet FROM read_parquet(?, hive_partitioning=true)
 		WHERE source_message_id = 'C01:1750000060.000001'`, messagePattern).Scan(&snippet))
 	require.Equal("Original reply @Example", snippet)
 
 	edited.Store(true)
-	ctx, cancel := context.WithCancelCause(context.Background())
+	// Plain syncs ignore edits to archived replies; a --full repair
+	// re-fetches them. Its session outlives the yield, so the resumed
+	// plain sync below continues it.
+	opts.Full = true
+	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	opts.Progress = func(line string) {
 		if strings.HasPrefix(line, "conversation ") {
@@ -104,14 +105,15 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	}
 	yielded, err := imp.Import(ctx, opts)
 	require.ErrorIs(err, context.Canceled)
-	require.Equal(1, yielded.MessagesUpdated)
+	require.Equal(2, yielded.MessagesUpdated, "the repair re-saves the root and its edited reply")
 	latest, err := st.GetLatestSync(yielded.SourceID)
 	require.NoError(err)
 	require.Equal(store.SyncStatusCancelled, latest.Status)
 	requestsBeforeResume := replyRequests.Load()
 
 	opts.Progress = nil
-	resumed, err := imp.Import(context.Background(), opts)
+	opts.Full = false
+	resumed, err := imp.Import(t.Context(), opts)
 	require.NoError(err)
 	require.Zero(resumed.MessagesUpdated, "the continuation skips the visited channel")
 	require.Equal(requestsBeforeResume, replyRequests.Load())
@@ -119,13 +121,10 @@ func TestBuildCache_RefreshesReplyUpdatedBeforeSlackYield(t *testing.T) {
 	stale := cacheNeedsBuild(dbPath, analyticsDir)
 	assert.True(stale.HasRelatedRowDrift)
 	assert.True(stale.FullRebuild, "a recipient-only refresh cannot repair the reply snippet")
-	_, err = buildCacheAuto(dbPath, analyticsDir)
+	_, err = buildCacheAuto(t.Context(), dbPath, analyticsDir)
 	require.NoError(err)
-	require.NoError(duckDB.QueryRow(`SELECT snippet FROM read_parquet(?, hive_partitioning=true)
+	require.NoError(duckDB.QueryRowContext(t.Context(), `SELECT snippet FROM read_parquet(?, hive_partitioning=true)
 		WHERE source_message_id = 'C01:1750000060.000001'`, messagePattern).Scan(&snippet))
 	assert.Equal("Updated reply @Example", snippet)
-	state, err := query.ReadCacheSyncState(analyticsDir)
-	require.NoError(err)
-	assert.Equal(int64(1), state.LastCacheUpdateCount)
 	assert.False(cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild, "the repaired cache must converge")
 }

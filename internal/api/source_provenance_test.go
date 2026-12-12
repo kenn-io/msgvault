@@ -54,7 +54,7 @@ func TestMessageDetailProvenanceReadPaths(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
 
-			st, err := store.OpenForTest(filepath.Join(t.TempDir(), "provenance.db"))
+			st, err := store.OpenForTest(t.Context(), filepath.Join(t.TempDir(), "provenance.db"))
 			require.NoError(err)
 			t.Cleanup(func() { require.NoError(st.Close()) })
 			require.NoError(st.InitSchema())
@@ -74,7 +74,7 @@ func TestMessageDetailProvenanceReadPaths(t *testing.T) {
 			} else {
 				source, err := st.GetOrCreateSource("gmail", "synthetic@example.com")
 				require.NoError(err)
-				conversationID, err := st.EnsureConversation(source.ID, "synthetic-thread", "Synthetic thread")
+				conversationID, err := st.EnsureConversation(t.Context(), source.ID, "synthetic-thread", "Synthetic thread")
 				require.NoError(err)
 				messageID, err = st.UpsertMessage(&store.Message{
 					SourceID:        source.ID,
@@ -84,13 +84,13 @@ func TestMessageDetailProvenanceReadPaths(t *testing.T) {
 				})
 				require.NoError(err)
 				require.NoError(st.UpsertMessageBody(messageID, sql.NullString{String: "synthetic", Valid: true}, sql.NullString{}))
-				_, err = st.DB().Exec("UPDATE messages SET metadata=? WHERE id=?", `{"private_metadata":"do-not-expose","mirror_provenance":{"repository":"example/archive","commit":"0123456789abcdef","archive_paths":["threads/example.json"],"private_metadata":"do-not-expose"}}`, messageID)
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET metadata=? WHERE id=?"), `{"private_metadata":"do-not-expose","mirror_provenance":{"repository":"example/archive","commit":"0123456789abcdef","archive_paths":["threads/example.json"],"private_metadata":"do-not-expose"}}`, messageID)
 				require.NoError(err)
 				srv = NewServer(cfg, st, nil, logger)
 			}
-			t.Cleanup(func() { require.NoError(srv.Shutdown(context.Background())) })
+			t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 			w := httptest.NewRecorder()
-			srv.Router().ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", messageID), nil))
+			srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d", messageID), nil))
 			require.Equal(http.StatusOK, w.Code)
 			var result map[string]any
 			require.NoError(json.Unmarshal(w.Body.Bytes(), &result))

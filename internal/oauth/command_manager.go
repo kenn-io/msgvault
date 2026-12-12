@@ -39,11 +39,20 @@ func NewManagerWithCredentials(
 	if err != nil {
 		return nil, fmt.Errorf("read client secrets: %w", err)
 	}
-	parsed, redirects, err := parseClientSecrets(data, scopes)
+	manager, err := NewManagerFromClientJSON(data, tokensDir, commands, logger, scopes)
 	if err != nil {
 		if credentials.ClientSecretsCommand != nil {
 			return nil, fmt.Errorf("parse client secrets: %w: invalid OAuth client JSON from command", ErrClientConfig)
 		}
+		return nil, err
+	}
+	return manager, nil
+}
+
+// NewManagerFromClientJSON creates a manager from downloaded client credentials.
+func NewManagerFromClientJSON(data []byte, tokensDir string, commands config.OAuthTokenCommands, logger *slog.Logger, scopes []string) (*Manager, error) {
+	parsed, redirects, err := parseClientSecrets(data, scopes)
+	if err != nil {
 		return nil, fmt.Errorf("parse client secrets: %w: %w", ErrClientConfig, err)
 	}
 	if logger == nil {

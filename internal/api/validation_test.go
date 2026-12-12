@@ -17,8 +17,8 @@ import (
 )
 
 // doGet serves a GET request against the router and returns the recorder.
-func doGet(srv *Server, target string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodGet, target, nil)
+func doGet(ctx context.Context, srv *Server, target string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	return w
@@ -74,6 +74,13 @@ func TestInvalidQueryParamsReturn400(t *testing.T) {
 		// the store, so these stay 400 on the mock store used here instead of
 		// being masked by the feed's feature-unavailable 503.
 		{"changes cursor not a token", "/api/v1/messages/changes?cursor=not-a-cursor!!", "invalid_cursor", "cursor"},
+		{"changes person zero", "/api/v1/messages/changes?person_id=0", "invalid_person_id", "person_id"},
+		{"changes person malformed", "/api/v1/messages/changes?person_id=bad", "invalid_person_id", "person_id"},
+		{"changes source zero", "/api/v1/messages/changes?source_id=0", "invalid_source_id", "source_id"},
+		{"changes conversation malformed", "/api/v1/messages/changes?conversation_id=bad", "invalid_conversation_id", "conversation_id"},
+		{"changes incoming malformed", "/api/v1/messages/changes?incoming_only=maybe", "invalid_incoming_only", "incoming_only"},
+		{"changes too many sources", "/api/v1/messages/changes?source_id=" + strings.Repeat("1,", 50) + "1", "invalid_source_id", "source_id"},
+		{"changes too many conversations", "/api/v1/messages/changes?conversation_id=" + strings.Repeat("1,", 50) + "1", "invalid_conversation_id", "conversation_id"},
 		{"changes limit not numeric", "/api/v1/messages/changes?limit=xyz", "invalid_limit", "limit"},
 		{"messages page not numeric", "/api/v1/messages?page=abc", "invalid_page", "page"},
 		{"messages page_size not numeric", "/api/v1/messages?page_size=xyz", "invalid_page_size", "page_size"},
@@ -84,7 +91,7 @@ func TestInvalidQueryParamsReturn400(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := newTestServerWithEngine(t, &querytest.MockEngine{})
-			w := doGet(srv, tc.target)
+			w := doGet(t.Context(), srv, tc.target)
 			require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
 			env := decodeErrorEnvelope(t, w)
 			assert.Equal(t, tc.wantCode, env.Error, "error code")
@@ -105,7 +112,7 @@ func TestValidQueryParamsAccepted(t *testing.T) {
 	for _, target := range targets {
 		t.Run(target, func(t *testing.T) {
 			srv := newTestServerWithEngine(t, &querytest.MockEngine{})
-			w := doGet(srv, target)
+			w := doGet(t.Context(), srv, target)
 			assert.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
 		})
 	}
@@ -128,7 +135,7 @@ func TestOutOfRangePaginationClamps(t *testing.T) {
 			require := require.New(t)
 			assert := assert.New(t)
 			srv := newTestServerWithEngine(t, &querytest.MockEngine{})
-			w := doGet(srv, tc.target)
+			w := doGet(t.Context(), srv, tc.target)
 			require.Equal(http.StatusOK, w.Code, "body: %s", w.Body.String())
 			var resp MessageListResponse
 			require.NoError(json.Unmarshal(w.Body.Bytes(), &resp))
@@ -148,7 +155,7 @@ func TestUnknownAPIPathReturnsJSON404(t *testing.T) {
 	for _, target := range targets {
 		t.Run(target, func(t *testing.T) {
 			srv := newTestServerWithEngine(t, &querytest.MockEngine{})
-			w := doGet(srv, target)
+			w := doGet(t.Context(), srv, target)
 			require.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
 			env := decodeErrorEnvelope(t, w)
 			assert.Equal(t, "not_found", env.Error)
@@ -164,7 +171,7 @@ func TestTypedRouteErrorEnvelopeHasNoSchema(t *testing.T) {
 	// cli/identities is a typed huma.Register route; an unknown account yields a
 	// 400 whose body must match the bare {error,message} envelope, not the
 	// $schema-wrapped huma variant.
-	w := doGet(srv, "/api/v1/cli/identities?account=nosuch@example.com")
+	w := doGet(t.Context(), srv, "/api/v1/cli/identities?account=nosuch@example.com")
 	require.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
 	decodeErrorEnvelope(t, w)
 }
@@ -200,7 +207,7 @@ func TestQueryEndpointRejectsNonReadOnly(t *testing.T) {
 			assert := assert.New(t)
 			ranSQL = false
 			body := strings.NewReader(`{"sql":` + mustJSONString(tc.sql) + `}`)
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/query", body)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/query", body)
 			req.Header.Set("Content-Type", "application/json")
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)

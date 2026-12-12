@@ -1,9 +1,9 @@
 package cmd
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"time"
@@ -12,7 +12,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/slack"
-	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 type slackdumpCLIOptions struct {
@@ -42,7 +42,7 @@ func newImportSlackdumpCmd() *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !isDaemonCLISubprocess() {
-				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args, nil)
+				return runDaemonCLICommandHTTPFromCobraWithLocalFiles(cmd, args)
 			}
 			return runImportSlackdump(cmd, args[0], opts)
 		},
@@ -70,7 +70,7 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 	}
 
 	dbPath := cfg.DatabaseDSN()
-	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+	st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 	if err != nil {
 		return err
 	}
@@ -89,9 +89,15 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		},
 		Progress: func(line string) { writeSlackProgress(cmd.OutOrStdout(), line) },
 	})
-	postImportErr := runSlackdumpPostImportMigrations(
-		cmd.OutOrStdout(), st, summary, opts.NoDefaultIdentity, state,
-	)
+	var postImportErr error
+	if summary != nil {
+		postImportErr = runExportPostImportMigrations(ctx, cmd.OutOrStdout(), st, summary.SourceID, opts.NoDefaultIdentity, state)
+	}
+	// Default identity selection may have just confirmed a self participant.
+	// Settle the policy before publishing the refreshed archive cache when
+	// that, or anything else, left it due.
+	policyErr := initializeConversationPolicy(context.WithoutCancel(ctx), st, cfg, time.Now())
+	postImportErr = errors.Join(postImportErr, policyErr)
 	if importErr != nil {
 		if ctx.Err() != nil {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport interrupted. Re-run the command to import the export again.")
@@ -99,11 +105,11 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		return errors.Join(
 			fmt.Errorf("import Slackdump: %w", importErr),
 			postImportErr,
-			rebuildCacheAfterWrite(dbPath, state),
+			rebuildCacheAfterWrite(ctx, dbPath, state),
 		)
 	}
 	if postImportErr != nil {
-		return errors.Join(postImportErr, rebuildCacheAfterWrite(dbPath, state))
+		return errors.Join(postImportErr, rebuildCacheAfterWrite(ctx, dbPath, state))
 	}
 
 	_, _ = fmt.Fprintln(cmd.OutOrStdout(), "\nImport complete!")
@@ -113,43 +119,13 @@ func runImportSlackdump(cmd *cobra.Command, sourcePath string, opts slackdumpCLI
 		summary.MessagesProcessed, summary.MessagesAdded, summary.MessagesUpdated)
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Attachments:   %d stored, %d missing, %d skipped\n",
 		summary.AttachmentsDownloaded, summary.AttachmentsMissing, summary.AttachmentsSkipped)
+	for _, title := range summary.ConversationsWithoutFolder {
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  No folder:     %s (empty, or missing from the export)\n", textutil.SanitizeTerminal(title))
+	}
 	if summary.Errors > 0 {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "  Errors:        %d\n", summary.Errors)
 	}
-	return rebuildCacheAfterWrite(dbPath, state)
-}
-
-func runSlackdumpPostImportMigrations(
-	out io.Writer,
-	st *store.Store,
-	summary *slack.SlackdumpImportSummary,
-	noDefaultIdentity bool,
-	state *invocation,
-) error {
-	if summary == nil || summary.SourceID == 0 {
-		return nil
-	}
-	if state == nil || state.logger == nil {
-		return errors.New("invocation state is required")
-	}
-	var identityErr error
-	if !noDefaultIdentity {
-		source, err := st.GetSourceByID(summary.SourceID)
-		if err != nil {
-			identityErr = fmt.Errorf("read Slackdump source: %w", err)
-		} else {
-			confirmDefaultIdentity(
-				out, st, source.ID,
-				source.Identifier, source.Identifier, "account-identifier",
-				state.logger,
-			)
-		}
-	}
-	migrationErr := runPostSourceCreateMigrationsForInvocation(st, state)
-	if migrationErr != nil {
-		migrationErr = fmt.Errorf("post-source-create migrations: %w", migrationErr)
-	}
-	return errors.Join(identityErr, migrationErr)
+	return rebuildCacheAfterWrite(ctx, dbPath, state)
 }
 
 func resolveSlackdumpMediaPolicy(teamID string, overrideMB int64, cfg *config.Config) attachmentpolicy.Policy {

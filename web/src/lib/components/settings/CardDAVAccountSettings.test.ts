@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { chooseSelectOption } from '../../../test/kit-ui';
 import { createAPIClient } from '../../api/client';
@@ -33,6 +33,8 @@ function deferredResponse() {
 }
 
 describe('CardDAVAccountSettings', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
   it.each(['https://old.example.test/', 'https://draft.example.test/'])('preserves the CardDAV URL %s when switching providers without saving', async (baseURL) => {
     render(CardDAVAccountSettings, { client: createAPIClient(async () => Response.json({})), values });
     await fireEvent.input(screen.getByLabelText('Base URL'), { target: { value: baseURL } });
@@ -53,10 +55,10 @@ describe('CardDAVAccountSettings', () => {
     expect(screen.queryByLabelText('Password')).toBeNull();
   });
 
-  it.each([
-    ['google', `msgvault carddav authorize-google 'bob@example.com' --oauth-app 'Work App'`, 'msgvault carddav authorize-google "bob@example.com" --oauth-app "Work App"'],
-    ['microsoft', `msgvault carddav authorize-microsoft 'bob@example.com'`, 'msgvault carddav authorize-microsoft "bob@example.com"'],
-  ])('shows labeled commands for both shells for %s', (provider, posixCommand, cmdCommand) => {
+  it('shows labeled commands for both shells for google', () => {
+    const provider = 'google';
+    const posixCommand = `msgvault carddav authorize-google 'bob@example.com' --oauth-app 'Work App'`;
+    const cmdCommand = 'msgvault carddav authorize-google "bob@example.com" --oauth-app "Work App"';
     const oauthValues = { ...values, provider, oauthApp: 'Work App', username: 'bob@example.com' };
     render(CardDAVAccountSettings, { client: createAPIClient(async () => Response.json({})), values: oauthValues });
 
@@ -67,12 +69,36 @@ describe('CardDAVAccountSettings', () => {
     expect(screen.getByText(/Start Command Prompt with/).textContent).toBe('Start Command Prompt with cmd /d /v:off, then paste:');
   });
 
-  it('shows Save CardDAV account as the solid blue primary action', () => {
-    render(CardDAVAccountSettings, { client: createAPIClient(async () => Response.json({})), values });
+  it('keeps the pop-up Google sign-in in a browser tab', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const fetchFn = vi.fn(async () => Response.json({}));
+    render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'google', username: 'bob@example.com' } });
+    expect(screen.getByText(`${window.location.origin}/`)).toBeDefined();
 
-    const save = screen.getByRole('button', { name: 'Save CardDAV account' });
-    expect(save.className).toContain('kit-button--info');
-    expect(save.className).toContain('kit-button--solid');
+    await fireEvent.click(screen.getByRole('button', { name: 'Connect Google' }));
+
+    expect(await screen.findByText('Allow pop-up windows for msgvault, then connect Google again.')).toBeDefined();
+    expect(open).toHaveBeenCalledExactlyOnceWith('about:blank', '_blank', 'popup,width=540,height=720');
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it('shows the Microsoft code and cancels sign-in', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (request.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (request.method === 'POST') {
+        expect(await request.json()).toEqual({ email: 'bob@example.com' });
+        return Response.json({ state: 'one', verification_uri: 'https://login.example.com/device', user_code: 'ABCD', expires_at: '2099-01-01T00:00:00Z' });
+      }
+      return Response.json({ status: 'pending' });
+    });
+    render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values: { ...values, provider: 'microsoft', username: 'bob@example.com' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Sign in with Microsoft…' }));
+    await screen.findByRole('button', { name: 'Copy code: ABCD' });
+    expect(screen.getByRole('link', { name: 'Microsoft sign-in' }).getAttribute('href')).toBe('https://login.example.com/device');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel sign-in' }));
+    await waitFor(() => expect(screen.queryByText('ABCD')).toBeNull());
+    expect(await screen.findByText('Microsoft sign-in cancelled.')).toBeDefined();
   });
 
   it('refreshes a clean account form when settings props change', async () => {
@@ -86,7 +112,6 @@ describe('CardDAVAccountSettings', () => {
     expect((screen.getByRole('switch', { name: 'Enabled' }) as HTMLInputElement).checked).toBe(true);
     expect((screen.getByLabelText('Schedule') as HTMLInputElement).value).toBe('0 4 * * *');
     expect((screen.getByLabelText('Password') as HTMLInputElement).required).toBe(true);
-    expect(screen.getByText('Saving the account applies right away. No daemon restart is needed.')).toBeDefined();
   });
 
   it('preserves an intentional local edit while refreshing untouched fields', async () => {
@@ -280,7 +305,7 @@ describe('CardDAVAccountSettings', () => {
     await fireEvent.input(screen.getByLabelText('Username'), { target: { value: 'bob' } });
     expect(screen.queryByText(/Connection successful/)).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Save CardDAV account' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('CardDAV server refused the account (synthetic reason).');
+    expect(within(await screen.findByRole('alert')).getByText('CardDAV server refused the account (synthetic reason).', { exact: true })).toBeDefined();
     expect(rendered.container.textContent).not.toContain('synthetic-password');
     expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('synthetic-password');
     expect(requestFacts).toEqual([
@@ -302,10 +327,10 @@ describe('CardDAVAccountSettings', () => {
     render(CardDAVAccountSettings, { client: createAPIClient(fetchFn), values });
 
     await fireEvent.click(screen.getByRole('button', { name: 'Test CardDAV connection' }));
-    expect((await screen.findByRole('alert')).textContent).toBe('CardDAV host did not answer (synthetic reason).');
+    expect(within(await screen.findByRole('alert')).getByText('CardDAV host did not answer (synthetic reason).', { exact: true })).toBeDefined();
 
     await fireEvent.click(screen.getByRole('button', { name: 'Test CardDAV connection' }));
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('network down'));
+    await waitFor(() => expect(within(screen.getByRole('alert')).getByText('network down', { exact: true })).toBeDefined());
   });
 
   it('aborts a deferred account request and never refreshes after destruction', async () => {

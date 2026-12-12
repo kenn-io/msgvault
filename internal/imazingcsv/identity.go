@@ -1,6 +1,7 @@
 package imazingcsv
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -22,9 +23,10 @@ const (
 )
 
 type participantIdentity struct {
-	Kind        identityKind
-	Value       string
-	DisplayName string
+	Kind          identityKind
+	Value         string
+	OriginalValue string
+	DisplayName   string
 }
 
 func (identity participantIdentity) key() string {
@@ -37,15 +39,22 @@ func normalizeIdentity(value, displayName string) (participantIdentity, error) {
 		return participantIdentity{}, errors.New("identity is empty")
 	}
 	if phone, err := textimport.NormalizePhone(trimmed); err == nil {
-		return participantIdentity{Kind: identityPhone, Value: phone, DisplayName: strings.TrimSpace(displayName)}, nil
+		return participantIdentity{
+			Kind: identityPhone, Value: phone, OriginalValue: trimmed,
+			DisplayName: strings.TrimSpace(displayName),
+		}, nil
 	}
 	if address, err := mail.ParseAddress(trimmed); err == nil &&
 		strings.Contains(address.Address, "@") && strings.EqualFold(address.Address, trimmed) {
 		return participantIdentity{
-			Kind: identityEmail, Value: strings.ToLower(address.Address), DisplayName: strings.TrimSpace(displayName),
+			Kind: identityEmail, Value: strings.ToLower(address.Address), OriginalValue: address.Address,
+			DisplayName: strings.TrimSpace(displayName),
 		}, nil
 	}
-	return participantIdentity{Kind: identityOpaque, Value: trimmed, DisplayName: strings.TrimSpace(displayName)}, nil
+	return participantIdentity{
+		Kind: identityOpaque, Value: trimmed, OriginalValue: trimmed,
+		DisplayName: strings.TrimSpace(displayName),
+	}, nil
 }
 
 func syntheticIdentity(sourceIdentifier, chatKey, category, displayName string) participantIdentity {
@@ -57,18 +66,18 @@ func syntheticIdentity(sourceIdentifier, chatKey, category, displayName string) 
 	}
 }
 
-func ensureIdentity(st *store.Store, identity participantIdentity) (int64, error) {
+func ensureIdentity(ctx context.Context, st *store.Store, identity participantIdentity) (int64, error) {
 	switch identity.Kind {
 	case identityPhone:
-		return st.EnsureParticipantByPhone(identity.Value, identity.DisplayName, SourceType)
+		return st.EnsureParticipantByPhone(ctx, identity.Value, identity.DisplayName, SourceType)
 	case identityEmail:
 		domain := ""
 		if at := strings.LastIndexByte(identity.Value, '@'); at >= 0 {
 			domain = identity.Value[at+1:]
 		}
-		return st.EnsureParticipant(identity.Value, identity.DisplayName, domain)
+		return st.EnsureParticipantContext(ctx, identity.Value, identity.DisplayName, domain)
 	case identityOpaque:
-		return st.EnsureParticipantByIdentifier(SourceType, identity.Value, identity.DisplayName)
+		return st.EnsureParticipantByIdentifierContext(ctx, SourceType, identity.Value, identity.DisplayName)
 	default:
 		return 0, fmt.Errorf("unsupported identity kind %q", identity.Kind)
 	}

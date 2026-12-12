@@ -51,6 +51,7 @@ type cacheStaleness struct {
 	// in which case the incremental append cannot rewrite the already-committed
 	// rows and a full rebuild is forced below.
 	HasConversationTypeDrift bool
+	HasUnsentDrift           bool
 	// HasParticipantIdentifierDrift signals identifier rows or their
 	// service/scope classification changed since the last build. Identifiers
 	// bake into the identity directory datasets
@@ -96,6 +97,17 @@ func deletedSinceBuildCountSQL() string {
 func coveredRelatedChangesSQL() string {
 	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
 		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
+		WHERE seq > ? AND message_id <= ?
+		  AND (dataset <> 'mailbox_state' OR message_id = 0 OR EXISTS (
+			SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
+			WHERE m.id = message_id AND ` + exportableMessageWhere("m") + `
+			  AND (m.sent_at IS NOT NULL OR NOT (` + store.UnsentMessageSQL() + `))
+		  ))`
+}
+
+func coveredRelatedChangesSQLWithoutMailboxFilter() string {
+	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
+		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
 		WHERE seq > ? AND message_id <= ?`
 }
 
@@ -130,6 +142,17 @@ func cacheNeedsBuild(dbPath, analyticsDir string) cacheStaleness {
 }
 
 func cacheNeedsBuildContext(ctx context.Context, dbPath, analyticsDir string) cacheStaleness {
+	return inspectCacheWithBuildLock(ctx, dbPath, analyticsDir, false)
+}
+
+// Scheduled preflight can defer archive hashes when indexed drift already
+// requires the authoritative builder. A clean indexed check still needs the
+// full inspection to discover unsent-only or conversation drift.
+func cacheNeedsBuildForScheduledRefresh(ctx context.Context, dbPath, analyticsDir string) cacheStaleness {
+	return inspectCacheWithBuildLock(ctx, dbPath, analyticsDir, true)
+}
+
+func inspectCacheWithBuildLock(ctx context.Context, dbPath, analyticsDir string, indexedFirst bool) cacheStaleness {
 	if ctx.Err() != nil {
 		return cacheStaleness{}
 	}
@@ -141,7 +164,7 @@ func cacheNeedsBuildContext(ctx context.Context, dbPath, analyticsDir string) ca
 		return cacheStalenessFailure(ctx, "cannot acquire cache recovery lock")
 	}
 	defer func() { _ = buildLock.Unlock() }()
-	return cacheNeedsBuildLocked(ctx, dbPath, analyticsDir)
+	return cacheNeedsBuildLockedWithOptions(ctx, dbPath, analyticsDir, true, false, indexedFirst)
 }
 
 func cacheStalenessFailure(ctx context.Context, reason string) cacheStaleness {
@@ -162,10 +185,11 @@ func cacheNeedsBuildForQuery(ctx context.Context, dbPath, analyticsDir string) (
 	return inspectCacheForQuery(ctx, dbPath, analyticsDir, true, false)
 }
 
-// cacheNeedsBuildForServing omits the two archive-wide conversation hashes.
-// The scheduled background check runs the full inspection when the minimum
-// rebuild interval expires; requests still see indexed sync and revision
-// signals immediately, without scanning millions of membership rows.
+// cacheNeedsBuildForServing omits archive-wide conversation and unsent hashes.
+// Scheduled post-sync refresh checks indexed drift first. When that already
+// requires a build, the minimum interval may defer full hashes too; a clean
+// indexed check reaches full hashes before the interval. Requests still see
+// indexed sync and revision signals without those archive scans.
 func cacheNeedsBuildForServing(ctx context.Context, dbPath, analyticsDir string) (cacheStaleness, error) {
 	return inspectCacheForQuery(ctx, dbPath, analyticsDir, false, true)
 }
@@ -179,7 +203,7 @@ func inspectCacheForQuery(ctx context.Context, dbPath, analyticsDir string, full
 		return cacheStaleness{}, err
 	}
 	defer release()
-	result := cacheNeedsBuildLockedWithOptions(ctx, dbPath, analyticsDir, full, markerOnly)
+	result := cacheNeedsBuildLockedWithOptions(ctx, dbPath, analyticsDir, full, markerOnly, false)
 	return result, ctx.Err()
 }
 
@@ -193,10 +217,10 @@ func cacheNeedsBuildLocked(ctx context.Context, dbPath, analyticsDir string) cac
 }
 
 func cacheNeedsBuildLockedWithConversationHashes(ctx context.Context, dbPath, analyticsDir string, full bool) cacheStaleness {
-	return cacheNeedsBuildLockedWithOptions(ctx, dbPath, analyticsDir, full, false)
+	return cacheNeedsBuildLockedWithOptions(ctx, dbPath, analyticsDir, full, false, false)
 }
 
-func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir string, full, markerOnly bool) cacheStaleness {
+func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir string, full, markerOnly, indexedFirst bool) cacheStaleness {
 	if ctx.Err() != nil {
 		return cacheStaleness{}
 	}
@@ -279,7 +303,6 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	if err != nil {
 		return cacheStalenessFailure(ctx, "cannot verify cache status")
 	}
-
 	// Collect staleness signals without short-circuiting so a mixed
 	// add+delete sync correctly triggers a full rebuild.
 	var reasons []string
@@ -343,6 +366,17 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	}
 
 	var hasSyncRunsTable int
+	var hasRelatedChangeJournal int
+	err = db.DB().QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM sqlite_master
+		WHERE type = 'table' AND name = 'cache_related_change_journal'
+	`).Scan(&hasRelatedChangeJournal)
+	if err != nil {
+		return cacheStalenessFailure(ctx, "cannot inspect related-change journal")
+	}
+	if hasRelatedChangeJournal == 0 && state.LastRelatedChangeSeq != 0 {
+		return cacheStalenessFailure(ctx, "related-change journal is missing")
+	}
 	var coveredAdditionReason string
 	if ctx.Err() != nil {
 		return cacheStaleness{}
@@ -375,16 +409,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 					state.LastCacheUpdateCount, counters.updates))
 			}
 		}
-		if counters.failedRunCount != state.LastFailedSyncRunCount ||
-			counters.failedRunIDSum != state.LastFailedSyncRunIDSum {
-			result.HasUpdated = true
-			result.FullRebuild = true
-			reasons = append(reasons, fmt.Sprintf(
-				"interrupted sync watermark changed from count=%d,sum=%d to count=%d,sum=%d",
-				state.LastFailedSyncRunCount, state.LastFailedSyncRunIDSum,
-				counters.failedRunCount, counters.failedRunIDSum))
-		}
-		if counters.additions != state.LastCacheAdditionCount {
+		if hasRelatedChangeJournal == 0 && counters.additions != state.LastCacheAdditionCount {
 			if delta := counters.additions - state.LastCacheAdditionCount; delta > 0 {
 				result.PendingAdditions = delta
 			}
@@ -410,17 +435,6 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	if ctx.Err() != nil {
 		return cacheStaleness{}
 	}
-	var hasRelatedChangeJournal int
-	err = db.DB().QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM sqlite_master
-		WHERE type = 'table' AND name = 'cache_related_change_journal'
-	`).Scan(&hasRelatedChangeJournal)
-	if err != nil {
-		return cacheStalenessFailure(ctx, "cannot inspect related-change journal")
-	}
-	if hasRelatedChangeJournal == 0 && state.LastRelatedChangeSeq != 0 {
-		return cacheStalenessFailure(ctx, "related-change journal is missing")
-	}
 	if hasRelatedChangeJournal > 0 {
 		var latestSeq int64
 		err = db.DB().QueryRowContext(ctx, `
@@ -435,7 +449,14 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			reasons = append(reasons, "related-change journal moved backwards")
 		} else if latestSeq > state.LastRelatedChangeSeq {
 			var coveredChanges, messageFactsChanged bool
-			err = db.DB().QueryRowContext(ctx, coveredRelatedChangesSQL(),
+			// Check cached messages even when an undated row lies beyond the
+			// committed boundary. That row cannot be appended to the cache, but
+			// a covered mailbox change still needs a bounded child-data repair.
+			statement := coveredRelatedChangesSQL()
+			if indexedFirst && result.HasNew {
+				statement = coveredRelatedChangesSQLWithoutMailboxFilter()
+			}
+			err = db.DB().QueryRowContext(ctx, statement,
 				state.LastRelatedChangeSeq, state.LastMessageID).Scan(&coveredChanges, &messageFactsChanged)
 			if err != nil {
 				return cacheStalenessFailure(ctx, "cannot inspect related-row changes")
@@ -466,7 +487,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 				return cacheStalenessFailure(ctx, "cannot verify cached message population")
 			}
 		}
-		if !result.HasRelatedRowDrift || (!markerOnly && coveredCount != state.Stats.TotalMessages) {
+		if !result.HasRelatedRowDrift || (!markerOnly && coveredCount != state.ArchivedMessageCount) {
 			result.HasUpdated = true
 			result.FullRebuild = true
 		}
@@ -503,6 +524,15 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	// mutation also bumps identity_revision below.
 	if ctx.Err() != nil {
 		return cacheStaleness{}
+	}
+	policyRevision, err := db.ConversationPolicyRevision(ctx)
+	if err != nil {
+		return cacheStalenessFailure(ctx, "cannot verify conversation policy revision")
+	}
+	if policyRevision != state.ConversationPolicyRevision {
+		result.FullRebuild = true
+		result.HasUsablePublication = false
+		reasons = append(reasons, "conversation policy changed")
 	}
 	accountIdentityRevision, err := db.AccountIdentityRevisionContext(ctx)
 	if err != nil {
@@ -567,7 +597,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 		reasons = append(reasons, "person display names changed")
 	}
 
-	if full {
+	if full && (!indexedFirst || len(reasons) == 0) {
 		if ctx.Err() != nil {
 			return cacheStaleness{}
 		}
@@ -600,8 +630,21 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			reasons = append(reasons, "conversation metadata changed")
 		}
 	}
+	if full && !result.HasNew && !result.FullRebuild {
+		// Keep the unsent comparison bounded to cached IDs. Pending undated rows
+		// cannot be exported, so they must not suppress draft-state changes in
+		// rows already covered by the cache.
+		unsentFingerprint, err := messageIDsFingerprint(ctx, db.DB(), unsentMessagesSQL(state.LastMessageID))
+		if err != nil {
+			return cacheStalenessFailure(ctx, "cannot fingerprint unsent messages")
+		}
+		if unsentFingerprint != state.UnsentFingerprint {
+			result.HasUnsentDrift = true
+			reasons = append(reasons, "unsent messages changed")
+		}
+	}
 
-	// Membership and conversation types still require a full build on append.
+	// Membership and conversation types require a full build on append.
 	// Canonical links can instead rebuild the relationship index from retained
 	// message facts plus the appended shards, without re-exporting old messages.
 	if result.HasNew &&
@@ -616,6 +659,16 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 	}
 
 	return result
+}
+
+func messageIDsFingerprint(ctx context.Context, db sqlRunner, statement string, args ...any) (string, error) {
+	//nolint:rowserrcheck // FingerprintMessageIDs owns iteration and error checking.
+	rows, err := db.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return "", fmt.Errorf("query message IDs for fingerprint: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return identityindex.FingerprintMessageIDs(rows)
 }
 
 // sourceConversationTypesFingerprint hashes (id, conversation_type, title) for

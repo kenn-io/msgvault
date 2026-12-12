@@ -32,6 +32,13 @@ func helpTestSubprocess(t *testing.T) bool {
 	if *updateGolden {
 		args = append(args, "-update")
 	}
+	// Pass rapid's seed, fail-file, and case-count flags to the child, which
+	// is where rapid.Check runs.
+	flag.Visit(func(f *flag.Flag) {
+		if strings.HasPrefix(f.Name, "rapid.") {
+			args = append(args, "-"+f.Name+"="+f.Value.String())
+		}
+	})
 	command := exec.CommandContext(t.Context(), executable, args...)
 	command.Env = append(os.Environ(), "MSGVAULT_HELP_TEST="+t.Name(), "MSGVAULT_HOME="+t.TempDir())
 	output, err := command.CombinedOutput()
@@ -114,7 +121,8 @@ func TestGroupCommandRejectsUnknownSubcommand(t *testing.T) {
 				err := executeRootContext(t.Context(), rootCmd)
 				if unknown {
 					requirements.ErrorContains(err, `unknown command "bogus-subcmd"`)
-					assertions.Contains(output.String(), "Usage:")
+					assertions.NotContains(output.String(), "Usage:")
+					assertions.Contains(output.String(), "hint:")
 				} else {
 					requirements.NoError(err)
 					assertions.Contains(output.String(), "Usage:")
@@ -145,13 +153,14 @@ func TestAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "agent-token")
 	requirements.NoError(os.WriteFile(tokenFile, []byte("synthetic-token\n"), 0o600))
 	for _, test := range []struct {
-		name    string
-		args    []string
-		wantErr string
+		name     string
+		args     []string
+		wantErr  string
+		wantExit int
 	}{
 		{name: "bare group", args: []string{"person"}},
-		{name: "unknown subcommand", args: []string{"person", "proomte"}, wantErr: `unknown command "proomte"`},
-		{name: "gated subcommand", args: []string{"person", "list"}, wantErr: "list is not available in agent-delegated mode"},
+		{name: "unknown subcommand", args: []string{"person", "proomte"}, wantErr: `unknown command "proomte"`, wantExit: 2},
+		{name: "gated subcommand", args: []string{"person", "list"}, wantErr: "person list is not available in agent-delegated mode", wantExit: 7},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			assertions := assert.New(t)
@@ -167,6 +176,7 @@ func TestAgentDelegatedGroupHelpBypassesCapabilityGate(t *testing.T) {
 				assertions.Contains(output.String(), "msgvault person [command]")
 			} else {
 				requirements.ErrorContains(err, test.wantErr)
+				assertions.Equal(test.wantExit, ExitCode(err))
 			}
 		})
 	}
@@ -195,7 +205,18 @@ func TestRootHelpGolden(t *testing.T) {
 	expected := strings.ReplaceAll(string(want), "\r\n", "\n")
 	actual := strings.ReplaceAll(output.String(), "\r\n", "\n")
 	assertions.Equal(expected, actual)
-	assertions.LessOrEqual(output.Len(), 12000, "shorten start-here comments if root exceeds its help budget")
+	_, startHere, found := strings.Cut(actual, "Start here:\n")
+	requirements.True(found, "root help must contain the Start here section")
+	startHere, _, found = strings.Cut(startHere, "\nOutput:\n")
+	requirements.True(found, "root help must contain the Output section after Start here")
+	assertions.LessOrEqual(len(startHere), 350, "shorten Start here examples if they exceed the help budget")
+	first, _, _ := strings.Cut(output.String(), "\n")
+	assertions.Equal(`Agents: find the right command with: msgvault cli search "<what you want to do>"`, first)
+	command, rest, err := rootCmd.Find([]string{"cli", "search"})
+	requirements.NoError(err)
+	assertions.Empty(rest)
+	assertions.Equal("msgvault cli search", command.CommandPath())
+	assertions.True(command.Runnable())
 	assertions.Contains(output.String(), "Start here:")
 	assertions.NotContains(output.String(), "/home/")
 	assertions.NotContains(output.String(), "/Users/")
@@ -212,9 +233,9 @@ func TestSubcommandHelpHasCompactGlobalFlags(t *testing.T) {
 	var output bytes.Buffer
 	rootCmd.SetOut(&output)
 	rootCmd.SetErr(&output)
-	rootCmd.SetArgs([]string{"list-accounts", "--help"})
+	rootCmd.SetArgs([]string{"account", "list", "--help"})
 	requirements.NoError(executeRootContext(t.Context(), rootCmd))
-	assertions.Contains(output.String(), "Examples:\n  msgvault list-accounts --json\n")
+	assertions.Contains(output.String(), "Examples:\n  msgvault account list --json\n")
 	assertions.Contains(output.String(), "Global Flags: --")
 	assertions.NotContains(output.String(), "--log-sql-slow-ms int")
 	assertions.Contains(output.String(), "see 'msgvault --help'")
@@ -276,7 +297,7 @@ func TestInheritedHelpFlagsPreserveVisibilityAndOverrides(t *testing.T) {
 	child.SetErr(&output)
 	requirements.NoError(child.Help())
 	assertions.Contains(output.String(), "--scope string")
-	assertions.Contains(output.String(), "Inherited Flags:\n      --json      structured output\n      --verbose   group verbosity\n")
+	assertions.Contains(output.String(), "Inherited Flags:\n      --json[=true|false]      structured output\n      --verbose[=true|false]   group verbosity\n")
 	assertions.Contains(output.String(), "Global Flags: --config (see 'msgvault --help')")
 	assertions.NotContains(output.String(), "hidden")
 }

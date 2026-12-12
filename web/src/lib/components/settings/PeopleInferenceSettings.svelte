@@ -1,12 +1,14 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte';
-  import { Button, Checkbox, SelectDropdown, TextInput } from '@kenn-io/kit-ui';
+  import { Button, Checkbox, RadioGroup, SelectDropdown, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { PeopleInferencePresetCreateRequest } from '../../api/generated/models';
   import { credentialStatus, PeopleInferenceController } from '../../settings/people-inference-controller.svelte';
+  import TrackedFieldsList from './TrackedFieldsList.svelte';
+  import { trackUnsavedForm } from '../../settings/unsaved-forms.svelte';
 
-  let { client }: { client: APIClient } = $props();
-  const controller = new PeopleInferenceController(untrack(() => client));
+  let { client, controller }: { client: APIClient; controller: PeopleInferenceController } = $props();
+  let trackedFields = $state<TrackedFieldsList>();
+  export function refreshFields(saved?: { slug: string; sensitive: boolean }): void { trackedFields?.refresh(saved); }
   let provider = $state<PeopleInferencePresetCreateRequest['preset_id']>('openai');
   let name = $state('');
   let model = $state('');
@@ -19,9 +21,15 @@
   let retentionPosture = $state('');
   let trainingPosture = $state('');
   let removeConfirmationName = $state('');
-
-  onMount(() => { void controller.load(); });
-  onDestroy(() => controller.destroy());
+  trackUnsavedForm({
+    dirty: () => Boolean(name || model || key || replacementKey || allowedSources.length || sourceSince || sourceUntil ||
+      sensitiveChoice || retentionPosture || trainingPosture),
+    discard: () => {
+      name = model = key = replacementKey = sourceSince = sourceUntil = '';
+      sensitiveChoice = retentionPosture = trainingPosture = '';
+      allowedSources = [];
+    },
+  });
 
   async function createProfile(): Promise<void> {
     const stableName = name.trim();
@@ -66,7 +74,7 @@
 <section class="people-inference" aria-label="People sweep settings">
   <header>
     <h2>People sweep</h2>
-    <p>Choose the provider used for people sweep and briefs. A synthetic check and your consent are required before use.</p>
+    <p>A synthetic check and your consent are required before use.</p>
     <Button disabled={controller.loading || controller.busy} onclick={() => void controller.load()} label="Reload people sweep settings" />
   </header>
 
@@ -77,9 +85,9 @@
   {:else}
     {#if controller.error}<p role="alert" class="error">{controller.error}</p>{/if}
     {#if controller.status.pending_restart}
-      <p role="status">Restart the daemon to use the saved people sweep profile. The running daemon still uses {controller.status.running_name || 'no profile'}.</p>
+      <p role="status">The running daemon still uses {controller.status.running_name || 'no profile'}.</p>
     {/if}
-    <div>
+    <div class="state">
       <p><strong>Configured:</strong> {controller.status.configured_name || 'None'} ({controller.status.configured_enabled ? 'enabled' : 'disabled'})</p>
       <p><strong>Running:</strong> {controller.status.running_name || 'None'} ({controller.status.running_enabled ? 'enabled' : 'disabled'})</p>
       {#if controller.status.configured_enabled}
@@ -99,16 +107,15 @@
         <legend>Archive source classes</legend>
         <Checkbox label="Conversation text" checked={allowedSources.includes('conversation_text')} onchange={(checked) => setSource('conversation_text', checked)} />
         <Checkbox label="Meeting text" checked={allowedSources.includes('meeting_text')} onchange={(checked) => setSource('meeting_text', checked)} />
-        <Checkbox label="Document text" checked={allowedSources.includes('document_text')} onchange={(checked) => setSource('document_text', checked)} />
       </fieldset>
       <label>Archive data since (YYYY-MM-DD)<TextInput bind:value={sourceSince} placeholder="YYYY-MM-DD" required block /></label>
       <label>Archive data until (optional, YYYY-MM-DD)<TextInput bind:value={sourceUntil} placeholder="YYYY-MM-DD" block /></label>
-      <fieldset>
-        <legend>Sensitive archive content</legend>
-        <label><input type="radio" name="sensitive-content" value="allow" bind:group={sensitiveChoice} required /> Allow sensitive content</label>
-        <label><input type="radio" name="sensitive-content" value="exclude" bind:group={sensitiveChoice} /> Exclude sensitive content</label>
+      <div class="disclosure-policy">
+        <RadioGroup legend="Sensitive archive content" name="sensitive-content" required
+          value={sensitiveChoice} onchange={(value) => sensitiveChoice = value ?? ''}
+          options={[{ value: 'allow', label: 'Allow sensitive content' }, { value: 'exclude', label: 'Exclude sensitive content' }]} />
         <p>Real sweeps send archive text to this provider. Excluding sensitive content permits only the synthetic check.</p>
-      </fieldset>
+      </div>
       <label>Retention statement<TextInput bind:value={retentionPosture} required autocomplete="off" block /></label>
       <label>Training statement<TextInput bind:value={trainingPosture} required autocomplete="off" block /></label>
       <Button type="submit" disabled={controller.busy} label="Create profile" />
@@ -146,7 +153,7 @@
             {/if}
           </div>
           {#if controller.status.profiles.length < 2}
-            <p>Add another profile before removing this one.</p>
+            <p class="note">Add another profile before removing this one.</p>
           {/if}
           {#if removeConfirmationName === controller.selectedName}
             <div>
@@ -177,21 +184,29 @@
       </div>
     {/if}
   {/if}
+  <TrackedFieldsList {client} bind:this={trackedFields} />
 </section>
 
 <style>
-  .people-inference { display: grid; gap: var(--space-5); min-width: 0; overflow-wrap: anywhere; }
-  header p { color: var(--text-muted); margin-block: var(--space-2); }
-  .form, .profile, .disclosure, .replacement-key { display: grid; gap: var(--space-3); min-width: 0; }
-  .form, .profile { border: 1px solid var(--border-muted); border-radius: var(--radius-md); padding: var(--space-4); }
-  label { display: grid; gap: var(--space-1); min-width: 0; }
-  label:has(input[type='radio']) { display: flex; align-items: center; }
-  fieldset { display: grid; gap: var(--space-2); min-width: 0; border: 1px solid var(--border-muted); }
-  fieldset p { margin: 0; }
-  dl { display: grid; gap: var(--space-2); margin: 0; }
-  dl div { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: var(--space-2); }
+  /* Matches the Settings form: small labels, 6px inside a field, 16px between fields. */
+  .people-inference { display: grid; gap: var(--space-7); min-width: 0; overflow-wrap: anywhere; }
+  p { margin: 0; }
+  h2, h3, h4 { margin: 0; font-size: var(--font-size-md); font-weight: var(--font-weight-semibold); }
+  h4 { font-size: var(--font-size-sm); }
+  header { display: grid; justify-items: start; gap: var(--control-gap); }
+  header p { color: var(--text-muted); font-size: var(--font-size-xs); }
+  .state { display: grid; justify-items: start; gap: var(--space-2); font-size: var(--font-size-sm); }
+  .form, .profile, .disclosure, .replacement-key { display: grid; gap: var(--section-gap); min-width: 0; }
+  .form, .profile { border: 1px solid var(--border-muted); border-radius: var(--radius-md); padding: var(--pane-pad-x); }
+  label { display: grid; gap: var(--control-gap); min-width: 0; color: var(--text-secondary); font-size: var(--font-size-xs); }
+  fieldset, .disclosure-policy { display: grid; gap: var(--space-3); min-width: 0; margin: 0; padding: 0; border: 0; }
+  legend { margin-bottom: var(--control-gap); padding: 0; color: var(--text-secondary); font-size: var(--font-size-xs); }
+  .disclosure-policy p { color: var(--text-muted); font-size: var(--font-size-2xs); }
+  dl { display: grid; gap: var(--space-2); margin: 0; font-size: var(--font-size-sm); }
+  dl div { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: var(--space-3); }
   dt { color: var(--text-muted); }
   dd { margin: 0; }
-  .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .actions { display: flex; flex-wrap: wrap; gap: var(--control-gap); }
+  .note { color: var(--text-muted); font-size: var(--font-size-xs); }
   .error { color: var(--danger); }
 </style>

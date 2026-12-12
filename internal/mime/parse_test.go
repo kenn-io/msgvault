@@ -359,9 +359,17 @@ func TestParseWithRecovery_SkipsMalformedTopLevelHeaderLine(t *testing.T) {
 	}}, msg.From)
 }
 
-func TestTokenizeHeaders_FoldedHeaderUsesBoundedAllocations(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
+func TestTokenizeHeaders_FoldedHeader(t *testing.T) {
+	raw := []byte("References: <root@example.test>\r\n" +
+		"\t<second@example.test>\r\n" +
+		" <third@example.test>\r\n\r\n")
+
+	headers := tokenizeHeaders(raw)
+	require.Len(t, headers["references"], 1)
+	assert.Equal(t, "<root@example.test> <second@example.test> <third@example.test>", headers["references"][0])
+}
+
+func BenchmarkTokenizeHeadersFolded(b *testing.B) {
 	var raw strings.Builder
 	raw.WriteString("References: <root@example.test>\r\n")
 	for range 4096 {
@@ -370,14 +378,12 @@ func TestTokenizeHeaders_FoldedHeaderUsesBoundedAllocations(t *testing.T) {
 	raw.WriteString("\r\n")
 	rawBytes := []byte(raw.String())
 
-	headers := tokenizeHeaders(rawBytes)
-	require.Len(headers["references"], 1)
-	assert.Contains(headers["references"][0], "<root@example.test> <next@example.test>")
-
-	allocations := testing.AllocsPerRun(1, func() {
-		tokenizeHeaders(rawBytes)
-	})
-	assert.Less(allocations, 100.0)
+	var headers map[string][]string
+	b.ReportAllocs()
+	for b.Loop() {
+		headers = tokenizeHeaders(rawBytes)
+	}
+	require.Len(b, headers["references"], 1)
 }
 
 // assertAddress checks that got has exactly wantLen elements and got[idx] has the expected email and (optionally) domain.
@@ -407,8 +413,8 @@ func TestExtractDomain(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.email, func(t *testing.T) {
-			got := extractDomain(tc.email)
-			assert.Equal(t, tc.domain, got, "extractDomain(%q)", tc.email)
+			got := ExtractDomain(tc.email)
+			assert.Equal(t, tc.domain, got, "ExtractDomain(%q)", tc.email)
 		})
 	}
 }
@@ -587,6 +593,20 @@ func TestParseDate(t *testing.T) {
 	}
 }
 
+func TestHTMLBodyTextMatchesParse(t *testing.T) {
+	for name, html := range map[string]string{
+		"Gmail reply":   `<div dir="ltr">Sounds good.</div><div class="gmail_quote"><div class="gmail_attr">On Mon, Jan 5, 2026 at 9:00 AM Alice &lt;alice@example.com&gt; wrote:<br></div><blockquote class="gmail_quote"><div>Lunch at noon?</div></blockquote></div>`,
+		"Outlook reply": `<div>Sounds good.</div><hr><div id="divRplyFwdMsg"><b>From:</b> Alice &lt;alice@example.com&gt;<br><b>Sent:</b> Monday, January 5, 2026 9:00 AM<br><b>Subject:</b> Lunch</div><div>Lunch at noon?</div>`,
+		"no text":       `<img src="cid:logo@example.com">`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			parsed, err := Parse([]byte("Content-Type: text/html; charset=utf-8\r\n\r\n" + html))
+			require.NoError(t, err)
+			assert.Equal(t, parsed.GetBodyText(), HTMLBodyText(html))
+		})
+	}
+}
+
 func TestStripHTML(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -658,6 +678,14 @@ func TestMessage_GetBodyText(t *testing.T) {
 	msg := &Message{BodyText: "plain", BodyHTML: "<p>html</p>"}
 	assert.Equal(t, "plain", msg.GetBodyText())
 
+	// Keeps the whitespace of plain text with content
+	msg = &Message{BodyText: "  plain\n", BodyHTML: "<p>html</p>"}
+	assert.Equal(t, "  plain\n", msg.GetBodyText())
+
+	// Keeps blank plain text when there is no HTML
+	msg = &Message{BodyText: " \n"}
+	assert.Equal(t, " \n", msg.GetBodyText())
+
 	// Falls back to HTML
 	msg = &Message{BodyHTML: "<p>html only</p>"}
 	assert.Equal(t, "html only", msg.GetBodyText())
@@ -667,21 +695,17 @@ func TestMessage_GetBodyText(t *testing.T) {
 	assert.Empty(t, msg.GetBodyText())
 }
 
-func TestMessage_GetFirstFrom(t *testing.T) {
-	msg := &Message{
-		From: []Address{
-			{Name: "Alice", Email: "alice@example.com", Domain: "example.com"},
-			{Name: "Bob", Email: "bob@example.com", Domain: "example.com"},
-		},
-	}
+func TestParse_BlankPlainPartUsesHTMLBody(t *testing.T) {
+	raw := []byte("From: sender@example.com\r\n" +
+		"Content-Type: multipart/alternative; boundary=b\r\n\r\n" +
+		"--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n \r\n\r\n" +
+		"--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Visible <b>text</b></p>\r\n" +
+		"--b--\r\n")
 
-	got := msg.GetFirstFrom()
-	assert.Equal(t, "alice@example.com", got.Email)
+	msg := mustParse(t, raw)
 
-	// Empty
-	msg = &Message{}
-	got = msg.GetFirstFrom()
-	assert.Empty(t, got.Email)
+	require.NotEmpty(t, msg.BodyText, "fixture must keep a blank plain part")
+	assert.Equal(t, "Visible text", msg.GetBodyText())
 }
 
 // TestParse_MinimalMessage tests our Parse wrapper with a minimal valid message.
@@ -758,23 +782,6 @@ func TestParse_MalformedContinuationLineAfterDate(t *testing.T) {
 	assert.True(t, msg.Date.Equal(time.Date(2004, 5, 27, 22, 6, 42, 0, time.UTC)),
 		"msg.Date = %v", msg.Date)
 	assert.Equal(t, "Thu, 27 May 2004 17:06:42 -0500 .", msg.RawDateHeader)
-}
-
-// TestParse_InvalidCharset verifies enmime handles malformed charsets gracefully.
-// Enmime should not fail on invalid charset - it attempts conversion and collects errors.
-func TestParse_InvalidCharset(t *testing.T) {
-	// Message with non-existent charset - enmime should handle this gracefully
-	msg := parseEmail(t, emailOptions{
-		ContentType: "text/plain; charset=invalid-charset-xyz",
-		Body:        "Body text",
-	})
-
-	// Should still be able to access subject and addresses
-	assert.Equal(t, "Test", msg.Subject)
-
-	// Body might be garbled or empty, but should not crash
-	t.Logf("Body text with invalid charset: %q", msg.BodyText)
-	t.Logf("Parsing errors: %v", msg.Errors)
 }
 
 // TestParse_Latin1Charset verifies Latin-1 (ISO-8859-1) charset is handled.

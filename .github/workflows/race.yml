@@ -1,0 +1,52 @@
+name: Race detector
+
+# Reports data races on main without blocking merges.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 7 * * *'
+
+permissions:
+  contents: read
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+  GOTRACEBACK: all
+  GOFLAGS: -race -trimpath
+
+jobs:
+  race:
+    name: race (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The same split as ci.yml's test and test-sharded jobs.
+        include:
+          - name: unsharded
+            command: make test-unsharded TEST_TIMEOUT=100m
+          - name: cli
+            command: scripts/test-package-shards.sh ./cmd/msgvault/cmd 4 "fts5 sqlite_vec" 100m race-cli
+          - name: store
+            command: scripts/test-package-shards.sh ./internal/store 4 "fts5 sqlite_vec" 100m race-store
+          - name: api
+            command: scripts/test-package-shards.sh ./internal/api 4 "fts5 sqlite_vec" 100m race-api
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+      # The API contract test compares against main's history.
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: kenn-io/kit/.github/actions/kit-retry@v0.66.0
+
+      - name: Install test dependencies
+        run: kit-retry 3 5 sudo apt-get -o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Update::Error-Mode=any update && kit-retry 3 5 sudo apt-get install -y libsqlite3-dev bubblewrap
+
+      - name: Test with the race detector
+        run: ${{ matrix.command }}

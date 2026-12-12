@@ -1,22 +1,57 @@
 package query
 
 import (
-	"context"
 	"database/sql"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func TestPersonFileMatchCTEsBoundsRoleAggregationToAttachmentMessages(t *testing.T) {
+	dbtest.SkipIfPostgres(t, "DuckDB fixtures run on DuckDB only")
+	t.Parallel()
 	requirements := require.New(t)
 	db, err := sql.Open("duckdb", "")
 	requirements.NoError(err)
 	t.Cleanup(func() { requirements.NoError(db.Close()) })
 
-	_, err = db.Exec(`
+	_, err = db.ExecContext(t.Context(), `
+		CREATE TABLE messages AS
+		SELECT i::BIGINT AS id, 2::BIGINT AS sender_id, 700::BIGINT AS conversation_id, false AS is_from_me
+		FROM generate_series(1, 10) rows(i);
+		CREATE TABLE conversations(id BIGINT, conversation_type VARCHAR);
+		INSERT INTO conversations VALUES (700, 'channel');
+		CREATE TABLE conversation_participants(conversation_id BIGINT, participant_id BIGINT);
+		INSERT INTO conversation_participants VALUES (700, 1);
+		CREATE TABLE message_recipients(message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR);
+		CREATE TABLE attachments(attachment_id BIGINT, message_id BIGINT);
+		INSERT INTO attachments VALUES (1, 10);
+	`)
+	requirements.NoError(err)
+
+	ctes, args := personFileMatchCTEs(PersonFileScope{
+		ParticipantIDs: []int64{1},
+		Directions:     []PersonFileDirection{PersonFileGroup},
+	})
+	var aggregatedMessages int64
+	err = db.QueryRowContext(
+		t.Context(),
+		"WITH "+ctes+" SELECT COUNT(*) FROM person_matches_unfiltered", args...).Scan(&aggregatedMessages)
+	requirements.NoError(err)
+	requirements.Equal(int64(1), aggregatedMessages,
+		"role aggregation must exclude rostered channel messages without attachments")
+}
+
+func BenchmarkPersonFileMatchCTEs(b *testing.B) {
+	db, err := sql.Open("duckdb", "")
+	require.NoError(b, err)
+	b.Cleanup(func() { require.NoError(b, db.Close()) })
+
+	_, err = db.ExecContext(b.Context(), `
 		CREATE TABLE messages AS
 		SELECT i::BIGINT AS id, 2::BIGINT AS sender_id, 700::BIGINT AS conversation_id, false AS is_from_me
 		FROM generate_series(1, 100000) rows(i);
@@ -28,21 +63,22 @@ func TestPersonFileMatchCTEsBoundsRoleAggregationToAttachmentMessages(t *testing
 		CREATE TABLE attachments(attachment_id BIGINT, message_id BIGINT);
 		INSERT INTO attachments VALUES (1, 100000);
 	`)
-	requirements.NoError(err)
+	require.NoError(b, err)
 
 	ctes, args := personFileMatchCTEs(PersonFileScope{
 		ParticipantIDs: []int64{1},
 		Directions:     []PersonFileDirection{PersonFileGroup},
 	})
-	var aggregatedMessages int64
-	err = db.QueryRowContext(context.Background(),
-		"WITH "+ctes+" SELECT COUNT(*) FROM person_matches_unfiltered", args...).Scan(&aggregatedMessages)
-	requirements.NoError(err)
-	requirements.Equal(int64(1), aggregatedMessages,
-		"role aggregation must exclude rostered channel messages without attachments")
+	stmt := "WITH " + ctes + " SELECT COUNT(*) FROM person_matches_unfiltered"
+	for b.Loop() {
+		var aggregatedMessages int64
+		require.NoError(b, db.QueryRowContext(b.Context(), stmt, args...).Scan(&aggregatedMessages))
+		require.Equal(b, int64(1), aggregatedMessages)
+	}
 }
 
 func TestSearchFilesAppliesCanonicalContextAndFileFilters(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -63,7 +99,7 @@ func TestSearchFilesAppliesCanonicalContextAndFileFilters(t *testing.T) {
 	b.AddFrom(third, person, "Alice")
 	b.AddAttachmentWithMIME(43, third, 512, "quarterly-report.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().SearchFiles(context.Background(), FileSearchRequest{
+	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{
 			SourceIDs: []int64{sourceA}, ParticipantIDs: []int64{person}, Domains: []string{"example.com"},
 			After: &after, Before: &before,
@@ -88,6 +124,7 @@ func TestSearchFilesAppliesCanonicalContextAndFileFilters(t *testing.T) {
 }
 
 func TestSearchFilesRestrictsVisualCandidateAttachmentIDsAfterHardFilters(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -97,7 +134,7 @@ func TestSearchFilesRestrictsVisualCandidateAttachmentIDsAfterHardFilters(t *tes
 	b.AddAttachmentWithMIME(72, message, 20, "second.pdf", "application/pdf")
 	b.AddAttachmentWithMIME(73, message, 30, "third.png", "image/png")
 
-	result, err := b.BuildEngine().SearchFiles(context.Background(), FileSearchRequest{
+	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
 		AttachmentIDs: []int64{72, 73}, MIMEFamilies: []FileMIMEFamily{FileMIMEImage},
 		Sort: SortSpec{Field: "filename", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
@@ -108,6 +145,7 @@ func TestSearchFilesRestrictsVisualCandidateAttachmentIDsAfterHardFilters(t *tes
 }
 
 func TestFilesIdentityPredicateSeparatesDirectionsAndSources(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -131,7 +169,7 @@ func TestFilesIdentityPredicateSeparatesDirectionsAndSources(t *testing.T) {
 
 	engine := b.BuildEngine()
 	search := func(direction IdentityDirection) *FileSearchResponse {
-		result, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+		result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 			Explore: ExploreRequest{Context: Context{Identity: &IdentityPredicate{
 				SourceID: sourceA, ParticipantIDs: []int64{identityID}, Direction: direction,
 			}}},
@@ -158,7 +196,7 @@ func TestFilesIdentityPredicateSeparatesDirectionsAndSources(t *testing.T) {
 	assertions.Equal([]string{"sent.pdf", "received.pdf"}, []string{anyDirection.Files[0].Filename, anyDirection.Files[1].Filename})
 	assertions.Equal(int64(2), anyDirection.TotalCount)
 
-	grouped, err := engine.GroupFiles(context.Background(), FileGroupRequest{
+	grouped, err := engine.GroupFiles(t.Context(), FileGroupRequest{
 		Explore: ExploreRequest{Context: Context{Identity: &IdentityPredicate{
 			SourceID: sourceA, ParticipantIDs: []int64{identityID}, Direction: IdentityDirectionAny,
 		}}},
@@ -171,6 +209,7 @@ func TestFilesIdentityPredicateSeparatesDirectionsAndSources(t *testing.T) {
 }
 
 func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -237,7 +276,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 
 	engine := b.BuildEngine()
 	search := func(directions ...PersonFileDirection) *FileSearchResponse {
-		result, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+		result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 			Explore: ExploreRequest{Context: Context{Deletion: DeletionActive}},
 			Person:  &PersonFileScope{ParticipantIDs: []int64{person, alias}, Directions: directions},
 			Sort:    SortSpec{Field: sortFieldOccurredAt, Direction: "desc"}, Page: PageSpec{Limit: 10},
@@ -288,7 +327,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	})
 	assertions.Equal(int64(4), allDirections.TotalCount)
 
-	defaultScope, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	defaultScope, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{Deletion: DeletionActive}},
 		Person: &PersonFileScope{
 			ParticipantIDs: []int64{person, alias},
@@ -311,7 +350,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	}, defaultScope.Files[4].PersonProvenance)
 	assertions.Equal(int64(5), defaultScope.TotalCount)
 
-	unrestricted, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	unrestricted, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Person: &PersonFileScope{
 			ParticipantIDs: []int64{person, alias},
 			Directions:     []PersonFileDirection{PersonFileFromPerson, PersonFileToPerson, PersonFileGroup},
@@ -326,7 +365,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 	})
 	assertions.Equal(int64(5), unrestricted.TotalCount)
 
-	deletedOnly, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	deletedOnly, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{Deletion: DeletionDeleted}},
 		Person:  &PersonFileScope{ParticipantIDs: []int64{person, alias}, Directions: []PersonFileDirection{PersonFileFromPerson}},
 		Sort:    SortSpec{Field: sortFieldOccurredAt, Direction: "desc"}, Page: PageSpec{Limit: 10},
@@ -338,6 +377,7 @@ func TestSearchFilesPersonScopeSeparatesDirectionsAndPreservesProvenance(t *test
 }
 
 func TestSearchFilesPersonScopeDirectChatSenderUsesWholeCluster(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -378,7 +418,7 @@ func TestSearchFilesPersonScopeDirectChatSenderUsesWholeCluster(t *testing.T) {
 
 	engine := b.BuildEngine()
 	search := func(direction PersonFileDirection) *FileSearchResponse {
-		result, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+		result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 			Explore: ExploreRequest{Context: Context{Deletion: DeletionActive}},
 			Person:  &PersonFileScope{ParticipantIDs: []int64{person, alias}, Directions: []PersonFileDirection{direction}},
 			Sort:    SortSpec{Field: sortFieldOccurredAt, Direction: "desc"}, Page: PageSpec{Limit: 10},
@@ -403,7 +443,7 @@ func TestSearchFilesPersonScopeDirectChatSenderUsesWholeCluster(t *testing.T) {
 	requirements.NotNil(toPerson.Files[0].PersonProvenance)
 	assertions.Equal([]PersonFileDirection{PersonFileToPerson}, toPerson.Files[0].PersonProvenance.Directions)
 
-	unclassified, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	unclassified, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{Deletion: DeletionActive}},
 		Person: &PersonFileScope{
 			ParticipantIDs: []int64{person, alias},
@@ -428,6 +468,7 @@ func TestSearchFilesPersonScopeDirectChatSenderUsesWholeCluster(t *testing.T) {
 }
 
 func TestSearchFilesPersonScopeValidation(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	b.AddSource("archive@example.com")
 	engine := b.BuildEngine()
@@ -442,19 +483,20 @@ func TestSearchFilesPersonScopeValidation(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := engine.SearchFiles(context.Background(), FileSearchRequest{Person: &test.scope})
+			_, err := engine.SearchFiles(t.Context(), FileSearchRequest{Person: &test.scope})
 			require.ErrorIs(t, err, ErrInvalidExploreRequest)
 		})
 	}
 }
 
 func TestSearchFilesEmptyPersonPopulationReturnsNoFiles(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	source := b.AddSource("archive@example.test")
 	message := b.AddMessage(MessageOpt{SourceID: source, Subject: "unrelated"})
 	b.AddAttachmentWithMIME(1, message, 10, "unrelated.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().SearchFiles(context.Background(), FileSearchRequest{
+	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
 		Person: &PersonFileScope{Directions: []PersonFileDirection{PersonFileFromPerson}},
 		Page:   PageSpec{Limit: 10},
 	})
@@ -465,6 +507,7 @@ func TestSearchFilesEmptyPersonPopulationReturnsNoFiles(t *testing.T) {
 }
 
 func TestSearchFilesFlattensSnippetMarkupInContainingTitle(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -475,7 +518,7 @@ func TestSearchFilesFlattensSnippetMarkupInContainingTitle(t *testing.T) {
 	})
 	b.AddAttachmentWithMIME(61, message, 1024, "notes.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().SearchFiles(context.Background(), FileSearchRequest{
+	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
 		Sort: SortSpec{Field: "filename", Direction: "asc"}, Page: PageSpec{Limit: 25},
 	})
 	requirements.NoError(err)
@@ -484,6 +527,7 @@ func TestSearchFilesFlattensSnippetMarkupInContainingTitle(t *testing.T) {
 }
 
 func TestSearchFilesPreservesSubjectContainingTitleWithMarkdownLikeCharacters(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -494,7 +538,7 @@ func TestSearchFilesPreservesSubjectContainingTitleWithMarkdownLikeCharacters(t 
 	})
 	b.AddAttachmentWithMIME(62, message, 1024, "notes.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().SearchFiles(context.Background(), FileSearchRequest{
+	result, err := b.BuildEngine().SearchFiles(t.Context(), FileSearchRequest{
 		Sort: SortSpec{Field: "filename", Direction: "asc"}, Page: PageSpec{Limit: 25},
 	})
 	requirements.NoError(err)
@@ -503,6 +547,7 @@ func TestSearchFilesPreservesSubjectContainingTitleWithMarkdownLikeCharacters(t 
 }
 
 func TestSearchFilesUsesStableDateNameAndSizeSorts(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	source := b.AddSource("archive@example.com")
 	when := time.Date(2026, 7, 18, 12, 0, 0, 0, time.UTC)
@@ -525,7 +570,7 @@ func TestSearchFilesUsesStableDateNameAndSizeSorts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			assertions := assert.New(t)
 			requirements := require.New(t)
-			result, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+			result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 				Sort: test.sort, Page: PageSpec{Limit: 1},
 			})
 			requirements.NoError(err)
@@ -533,7 +578,7 @@ func TestSearchFilesUsesStableDateNameAndSizeSorts(t *testing.T) {
 			assertions.Equal(test.wantFirst, result.Files[0].ID)
 			assertions.Equal(int64(3), result.TotalCount)
 
-			second, secondErr := engine.SearchFiles(context.Background(), FileSearchRequest{
+			second, secondErr := engine.SearchFiles(t.Context(), FileSearchRequest{
 				Sort: test.sort, Page: PageSpec{Limit: 1, Offset: 1},
 			})
 			requirements.NoError(secondErr)
@@ -544,17 +589,19 @@ func TestSearchFilesUsesStableDateNameAndSizeSorts(t *testing.T) {
 }
 
 func TestSearchFilesNamesUnavailableCache(t *testing.T) {
-	engine, err := NewDuckDBEngine("", "", nil)
+	t.Parallel()
+	engine, err := NewDuckDBEngine(t.Context(), "", "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 
-	_, err = engine.SearchFiles(context.Background(), FileSearchRequest{})
+	_, err = engine.SearchFiles(t.Context(), FileSearchRequest{})
 	var unavailable *CacheUnavailableError
 	require.ErrorAs(t, err, &unavailable)
 	assert.Equal(t, CacheAbsent, unavailable.Readiness)
 }
 
 func TestGroupFilesUsesExactFilteredFilePopulation(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -576,7 +623,7 @@ func TestGroupFilesUsesExactFilteredFilePopulation(t *testing.T) {
 		Dimension: "source", Sort: SortSpec{Field: "count", Direction: "desc"},
 		Page: PageSpec{Limit: 10},
 	}
-	grouped, err := engine.GroupFiles(context.Background(), request)
+	grouped, err := engine.GroupFiles(t.Context(), request)
 	requirements.NoError(err)
 	requirements.Equal(int64(1), grouped.TotalCount)
 	requirements.Len(grouped.Rows, 1)
@@ -585,15 +632,22 @@ func TestGroupFilesUsesExactFilteredFilePopulation(t *testing.T) {
 	assertions.Equal(int64(300), grouped.Rows[0].EstimatedBytes)
 	assertions.NotEmpty(grouped.CacheRevision)
 
-	files, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	files, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: request.Explore, FilenameQuery: request.FilenameQuery, MIMEFamilies: request.MIMEFamilies,
 		Sort: SortSpec{Field: sortFieldOccurredAt, Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
 	assertions.Equal(files.TotalCount, grouped.Rows[0].Count, "group count must equal filtered Files rows")
+	request.Dimension = timeGranularityDay
+	days, err := engine.GroupFiles(t.Context(), request)
+	requirements.NoError(err)
+	requirements.Len(days.Rows, 1)
+	assertions.Equal("2026-07-18", days.Rows[0].Key)
+	assertions.Equal(int64(2), days.Rows[0].Count)
 }
 
 func TestGroupFilesByMailingList(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -610,7 +664,7 @@ func TestGroupFilesByMailingList(t *testing.T) {
 	withoutList := b.AddMessage(MessageOpt{Subject: "No list"})
 	b.AddAttachmentWithMIME(204, withoutList, 200, "fourth.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().GroupFiles(context.Background(), FileGroupRequest{
+	result, err := b.BuildEngine().GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "mailing_list",
 		Sort:      SortSpec{Field: "count", Direction: "desc"},
 		Page:      PageSpec{Limit: 10},
@@ -633,6 +687,7 @@ func TestGroupFilesByMailingList(t *testing.T) {
 // emitting a separate unlabeled row — and the 'email' file filter that group
 // row drills into must reproduce the group row's count.
 func TestGroupFilesMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -646,7 +701,7 @@ func TestGroupFilesMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 	b.AddAttachmentWithMIME(403, calendar, 7, "invite.ics", "text/calendar")
 	engine := b.BuildEngine()
 
-	result, err := engine.GroupFiles(context.Background(), FileGroupRequest{
+	result, err := engine.GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: messageTypeDimension,
 		Sort:      SortSpec{Field: "count", Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
@@ -660,7 +715,7 @@ func TestGroupFilesMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 	assertions.Equal(messageTypeCalendar, result.Rows[1].Key)
 	assertions.Equal(int64(1), result.Rows[1].Count)
 
-	drilled, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	drilled, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{MessageTypes: []string{messageTypeEmail}}},
 		Sort:    SortSpec{Field: sortFieldOccurredAt, Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
@@ -669,6 +724,7 @@ func TestGroupFilesMessageTypeCollapsesLegacyRowsIntoEmail(t *testing.T) {
 }
 
 func TestGroupFilesDeduplicatesParticipantAndDomainMembershipPerFile(t *testing.T) {
+	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -684,7 +740,7 @@ func TestGroupFilesDeduplicatesParticipantAndDomainMembershipPerFile(t *testing.
 	b.AddAttachmentWithMIME(201, message, 125, "people.pdf", "application/pdf")
 
 	engine := b.BuildEngine()
-	participants, err := engine.GroupFiles(context.Background(), FileGroupRequest{
+	participants, err := engine.GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "participant", Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
@@ -694,7 +750,7 @@ func TestGroupFilesDeduplicatesParticipantAndDomainMembershipPerFile(t *testing.
 		{Key: "2", Label: "Bob Example", Count: 1, EstimatedBytes: 125, LatestAt: participants.Rows[1].LatestAt},
 	}, participants.Rows)
 
-	domains, err := engine.GroupFiles(context.Background(), FileGroupRequest{
+	domains, err := engine.GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "domain", Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 1},
 	})
 	requirements.NoError(err)
@@ -712,6 +768,7 @@ func TestGroupFilesDeduplicatesParticipantAndDomainMembershipPerFile(t *testing.
 // row for them — the label must come from the base participant record, not
 // the "Unknown person #" fallback.
 func TestGroupFilesLabelsRosterOnlyParticipants(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -724,7 +781,7 @@ func TestGroupFilesLabelsRosterOnlyParticipants(t *testing.T) {
 	b.AddConversationParticipant(88, carol)
 	b.AddAttachmentWithMIME(401, message, 55, "roster.pdf", "application/pdf")
 
-	result, err := b.BuildEngine().GroupFiles(context.Background(), FileGroupRequest{
+	result, err := b.BuildEngine().GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "participant", Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
@@ -765,11 +822,12 @@ func linkedParticipantFilesFixture(t *testing.T) (b *TestDataBuilder, alice, ali
 }
 
 func TestGroupFilesMergesLinkedParticipantIdentities(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b, _, _ := linkedParticipantFilesFixture(t)
 
-	result, err := b.BuildEngine().GroupFiles(context.Background(), FileGroupRequest{
+	result, err := b.BuildEngine().GroupFiles(t.Context(), FileGroupRequest{
 		Dimension: "participant", Sort: SortSpec{Field: "key", Direction: "asc"}, Page: PageSpec{Limit: 10},
 	})
 	requirements.NoError(err)
@@ -784,12 +842,13 @@ func TestGroupFilesMergesLinkedParticipantIdentities(t *testing.T) {
 }
 
 func TestSearchFilesParticipantFilterMatchesLinkedAliases(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b, alice, alias := linkedParticipantFilesFixture(t)
 	engine := b.BuildEngine()
 
-	byCanonical, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	byCanonical, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{ParticipantIDs: []int64{alice}}},
 		Sort:    SortSpec{Field: sortFieldOccurredAt, Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
@@ -798,7 +857,7 @@ func TestSearchFilesParticipantFilterMatchesLinkedAliases(t *testing.T) {
 	assertions.Equal(int64(302), byCanonical.Files[0].ID, "alias-only file")
 	assertions.Equal(int64(301), byCanonical.Files[1].ID)
 
-	byAlias, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	byAlias, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{ParticipantIDs: []int64{alias}}},
 		Sort:    SortSpec{Field: sortFieldOccurredAt, Direction: "desc"}, Page: PageSpec{Limit: 10},
 	})
@@ -810,6 +869,7 @@ func TestSearchFilesParticipantFilterMatchesLinkedAliases(t *testing.T) {
 // endpoint honors a conjunctive drill-down (A∩B) rather than replacing the
 // base participant filter with the drilled-into group.
 func TestSearchFilesAdditionalParticipantGroupIntersects(t *testing.T) {
+	t.Parallel()
 	requirements := require.New(t)
 	assertions := assert.New(t)
 	b := NewTestDataBuilder(t)
@@ -832,7 +892,7 @@ func TestSearchFilesAdditionalParticipantGroupIntersects(t *testing.T) {
 	b.AddAttachmentWithMIME(403, both, 10, "both.pdf", "application/pdf")
 	engine := b.BuildEngine()
 
-	result, err := engine.SearchFiles(context.Background(), FileSearchRequest{
+	result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
 		Explore: ExploreRequest{Context: Context{
 			ParticipantIDs: []int64{alice}, AdditionalParticipantGroups: [][]int64{{bob}},
 		}},
@@ -844,12 +904,86 @@ func TestSearchFilesAdditionalParticipantGroupIntersects(t *testing.T) {
 }
 
 func TestGroupFilesNamesUnavailableCache(t *testing.T) {
-	engine, err := NewDuckDBEngine("", "", nil)
+	t.Parallel()
+	engine, err := NewDuckDBEngine(t.Context(), "", "", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, engine.Close()) })
 
-	_, err = engine.GroupFiles(context.Background(), FileGroupRequest{})
+	_, err = engine.GroupFiles(t.Context(), FileGroupRequest{})
 	var unavailable *CacheUnavailableError
 	require.ErrorAs(t, err, &unavailable)
 	assert.Equal(t, CacheAbsent, unavailable.Readiness)
+}
+
+func TestSearchFilesSentOnlyExcludesDraftAttachments(t *testing.T) {
+	t.Parallel()
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("archive@example.com")
+	sent := b.AddMessage(MessageOpt{SourceID: source, Subject: "Sent report"})
+	draft := b.AddMessage(MessageOpt{SourceID: source, Subject: "Draft report"})
+	b.AddAttachmentWithMIME(41, sent, 100, "report.pdf", "application/pdf")
+	b.AddAttachmentWithMIME(42, draft, 100, "draft.pdf", "application/pdf")
+	b.unsentMessages = "(SELECT " + strconv.FormatInt(draft, 10) + "::BIGINT AS message_id)"
+	engine := b.BuildEngine()
+	for _, sentOnly := range []bool{false, true} {
+		result, err := engine.SearchFiles(t.Context(), FileSearchRequest{
+			Explore: ExploreRequest{SentOnly: sentOnly},
+			Sort:    SortSpec{Field: "filename", Direction: "asc"}, Page: PageSpec{Limit: 25},
+		})
+		requirements.NoError(err)
+		var filenames []string
+		for _, file := range result.Files {
+			filenames = append(filenames, file.Filename)
+		}
+		if sentOnly {
+			assertions.Equal([]string{"report.pdf"}, filenames)
+		} else {
+			assertions.Equal([]string{"draft.pdf", "report.pdf"}, filenames)
+		}
+	}
+}
+
+func TestSearchFilesSenderLabelsUseEnvelopeAndDirectSender(t *testing.T) {
+	builder := NewTestDataBuilder(t)
+	builder.AddSource("archive@example.com")
+	sender := builder.AddParticipant("sender@example.com", "example.com", "Sender")
+	phone := builder.AddPhoneParticipant("+12025550123", "")
+	recipient := builder.AddParticipant("recipient@example.com", "example.com", "Recipient")
+	envelope := builder.AddMessage(MessageOpt{})
+	builder.AddFrom(envelope, sender, "Envelope Alias")
+	direct := builder.AddMessage(MessageOpt{SenderID: &phone})
+	labels := map[int64]string{envelope: "Envelope Alias", direct: "+12025550123"}
+	for id := range labels {
+		builder.AddAttachment(id, 10, "example.pdf")
+		builder.AddTo(id, recipient, "Recipient")
+	}
+	engine := builder.BuildEngine()
+	for _, variant := range []struct {
+		name   string
+		legacy bool
+		person bool
+	}{
+		{name: "fast"},
+		{name: "legacy", legacy: true},
+		{name: "person/fast", person: true},
+		{name: "person/legacy", legacy: true, person: true},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			assert := assert.New(t)
+			engine.exploreFastPathDisabled = variant.legacy
+			request := FileSearchRequest{Page: PageSpec{Limit: 20}}
+			if variant.person {
+				request.Person = &PersonFileScope{ParticipantIDs: []int64{recipient}, Directions: []PersonFileDirection{PersonFileToPerson}}
+			}
+			result, err := engine.SearchFiles(t.Context(), request)
+			require.NoError(t, err)
+			actual := make(map[int64]string)
+			for _, row := range result.Files {
+				actual[row.MessageID] = row.SenderLabel
+			}
+			assert.Equal(labels, actual)
+		})
+	}
 }

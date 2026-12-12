@@ -1,7 +1,6 @@
 package query
 
 import (
-	"context"
 	"encoding/json"
 	"os"
 	"testing"
@@ -10,10 +9,12 @@ import (
 	_ "github.com/duckdb/duckdb-go/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 func TestDuckDBTextSnapshotRevisionUsesCommittedCacheMarker(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -24,7 +25,7 @@ func TestDuckDBTextSnapshotRevisionUsesCommittedCacheMarker(t *testing.T) {
 
 	analyticsDir, cleanup := b.Build()
 	t.Cleanup(cleanup)
-	engine, err := NewDuckDBEngine(analyticsDir, "", nil)
+	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(engine.Close()) })
 
@@ -58,6 +59,7 @@ func TestDuckDBTextSnapshotRevisionUsesCommittedCacheMarker(t *testing.T) {
 }
 
 func TestDuckDBTextSnapshotRevisionTracksHybridSQLiteTimeline(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 	b := NewTestDataBuilder(t)
@@ -73,7 +75,7 @@ func TestDuckDBTextSnapshotRevisionTracksHybridSQLiteTimeline(t *testing.T) {
 	t.Cleanup(cleanup)
 
 	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
-	_, err := tdb.DB.Exec(`
+	_, err := tdb.DB.ExecContext(t.Context(), `
 		INSERT INTO sources (id, source_type, identifier) VALUES (7, 'whatsapp', 'owner@chat.test');
 		INSERT INTO participants (id, phone_number, display_name) VALUES (11, '+15550000011', 'Alice');
 		INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type, title)
@@ -83,7 +85,7 @@ func TestDuckDBTextSnapshotRevisionTracksHybridSQLiteTimeline(t *testing.T) {
 	`)
 	require.NoError(err)
 
-	engine, err := NewDuckDBEngine(analyticsDir, "", tdb.DB)
+	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", tdb.DB)
 	require.NoError(err)
 	t.Cleanup(func() { require.NoError(engine.Close()) })
 
@@ -98,7 +100,7 @@ func TestDuckDBTextSnapshotRevisionTracksHybridSQLiteTimeline(t *testing.T) {
 	before, err := engine.TextSnapshotRevision(t.Context(), scope)
 	require.NoError(err)
 
-	_, err = tdb.DB.Exec(`
+	_, err = tdb.DB.ExecContext(t.Context(), `
 		INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, snippet, sender_id)
 			VALUES (802, 701, 7, 'message-802', 'whatsapp', '2026-08-20 11:00:00', 'second', 11)
 	`)
@@ -114,6 +116,7 @@ func TestDuckDBTextSnapshotRevisionTracksHybridSQLiteTimeline(t *testing.T) {
 }
 
 func TestDuckDBListConversationMessagesUsesIDTiebreakerForEqualTimestamps(t *testing.T) {
+	t.Parallel()
 	b := NewTestDataBuilder(t)
 	sourceID := b.AddSourceWithType("owner@chat.test", "whatsapp")
 	participantID := b.AddPhoneParticipant("+15550000011", "Alice")
@@ -192,8 +195,9 @@ func buildTextContactsEngine(t *testing.T) *DuckDBEngine {
 // clause, which DuckDB could not optimize over a large messages dataset; this
 // asserts the view returns the expected non-email contacts.
 func TestDuckDBTextAggregate_Contacts(t *testing.T) {
+	t.Parallel()
 	engine := buildTextContactsEngine(t)
-	ctx := context.Background()
+	ctx := t.Context()
 
 	tests := []struct {
 		name     string
@@ -248,6 +252,7 @@ func TestDuckDBTextAggregate_Contacts(t *testing.T) {
 // In particular, an owner-authored latest message must not hide a conversation
 // that contains a selected cluster member.
 func TestDuckDBListConversationsParticipantMembership(t *testing.T) {
+	t.Parallel()
 	assert := assert.New(t)
 	require := require.New(t)
 
@@ -298,7 +303,7 @@ func TestDuckDBListConversationsParticipantMembership(t *testing.T) {
 	b.AddTo(b.AddMessage(MessageOpt{SourceID: sourceID, ConversationID: unrelatedFallbackConversation, MessageType: "imessage", SenderID: &ownerID}), sameNameID, "Alice Cluster")
 
 	engine := b.BuildEngine()
-	rows, err := engine.ListConversations(context.Background(), TextFilter{
+	rows, err := engine.ListConversations(t.Context(), TextFilter{
 		SourceID:       &sourceID,
 		ParticipantIDs: []int64{aliceID, aliceAliasID},
 	})
@@ -319,4 +324,101 @@ func TestDuckDBListConversationsParticipantMembership(t *testing.T) {
 	}, conversationIDs)
 	assert.Equal(int64(2), byID[senderFallbackConversationID].MessageCount)
 	assert.Equal(int64(2), byID[recipientFallbackConversation].MessageCount)
+}
+
+func TestDuckDBUnnamedParticipantsAcrossViews(t *testing.T) {
+	for _, tc := range []struct {
+		name, source, messageType, identifier, value string
+		additionalLINE                               bool
+	}{
+		{"x", "x_archive", "x_dm", "x_user", "2", true},
+		{"line", "line", "line", "line", "line-id", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			b := NewTestDataBuilder(t)
+			source := b.AddSourceWithType("1", tc.source)
+			participant := b.AddParticipant("", "", "")
+			b.AddParticipantIdentifier(participant, tc.identifier, tc.value, tc.value, true)
+			if tc.additionalLINE {
+				b.AddParticipantIdentifier(participant, "line", "line-id", "line-id", false)
+			}
+			b.AddMessage(MessageOpt{MessageType: tc.messageType, SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
+			explicit := b.AddMessage(MessageOpt{MessageType: tc.messageType, SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
+			b.AddFrom(explicit, participant, "")
+			b.AddConversationParticipant(701, participant)
+			engine := b.BuildEngine()
+			messages, err := engine.ListConversationMessages(t.Context(), 701, TextFilter{})
+			require.NoError(err)
+			require.Len(messages, 2)
+			for _, message := range messages {
+				assert.Equal(tc.value, message.FromName)
+			}
+			groups, err := engine.TextAggregate(t.Context(), TextViewContactNames, TextAggregateOptions{})
+			require.NoError(err)
+			require.Len(groups, 1)
+			assert.Equal(tc.value, groups[0].Key)
+			conversations, err := engine.ListConversations(t.Context(), TextFilter{ContactName: groups[0].Key})
+			require.NoError(err)
+			require.Len(conversations, 1)
+			assert.EqualValues(701, conversations[0].ConversationID)
+			listed, err := engine.ListMessages(t.Context(), MessageFilter{})
+			require.NoError(err)
+			require.Len(listed, 2)
+			for _, message := range listed {
+				assert.Equal(tc.value, message.FromName)
+			}
+			q := search.Parse("")
+			hits, err := engine.SearchFast(t.Context(), q, MessageFilter{}, 10, 0)
+			require.NoError(err)
+			require.Len(hits, 2)
+			for _, hit := range hits {
+				assert.Equal(tc.value, hit.FromName)
+			}
+			cached, err := engine.SearchFastWithStats(t.Context(), q, "", MessageFilter{}, ViewNoStats, 10, 0)
+			require.NoError(err)
+			require.Len(cached.Messages, 2)
+			for _, hit := range cached.Messages {
+				assert.Equal(tc.value, hit.FromName)
+			}
+			fast, legacy := runExploreBothPaths(t, engine, ExploreRequest{})
+			for _, result := range []*ExploreResponse{fast, legacy} {
+				require.Len(result.Rows, 1)
+				assert.Contains(result.Rows[0].ParticipantLabels, tc.value)
+			}
+		})
+	}
+}
+
+func TestDuckDBHybridUnnamedLINEParticipants(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("owner", "line")
+	participant := b.AddParticipant("", "", "")
+	b.AddParticipantIdentifier(participant, "line", "line-id", "line-id", true)
+	b.AddMessage(MessageOpt{MessageType: "line", SourceID: source, SenderID: &participant, ConversationID: 701, ConversationType: "direct_chat"})
+	analyticsDir, cleanup := b.Build()
+	t.Cleanup(cleanup)
+	tdb := dbtest.NewTestDB(t, "../store/schema.sql")
+	_, err := tdb.DB.ExecContext(t.Context(), `
+ INSERT INTO sources (id, source_type, identifier) VALUES (7, 'line', 'owner');
+ INSERT INTO participants (id) VALUES (11);
+ INSERT INTO participant_identifiers (participant_id, identifier_type, identifier_value) VALUES (11, 'line', 'line-id');
+ INSERT INTO conversations (id, source_id, source_conversation_id, conversation_type) VALUES (701, 7, 'chat', 'direct_chat');
+ INSERT INTO messages (id, conversation_id, source_id, source_message_id, message_type, sent_at, snippet, sender_id) VALUES (801, 701, 7, 'message', 'line', '2026-08-20 10:00:00', 'hello', 11);
+ INSERT INTO message_recipients (message_id, participant_id, recipient_type) VALUES (801, 11, 'from'), (801, 11, 'to');
+ `)
+	require.NoError(err)
+	engine, err := NewDuckDBEngine(t.Context(), analyticsDir, "", tdb.DB)
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(engine.Close()) })
+	messages, err := engine.ListConversationMessages(t.Context(), 701, TextFilter{})
+	require.NoError(err)
+	require.Len(messages, 1)
+	assert.Equal("line-id", messages[0].FromName)
+	detail, err := engine.GetMessage(t.Context(), 801)
+	require.NoError(err)
+	require.Len(detail.To, 1)
+	assert.Equal("line-id", detail.To[0].Name)
 }

@@ -79,7 +79,7 @@ export function orvalFetch<T>(config: GeneratedRequest, options: GeneratedReques
 // Preview limits apply to the unread byte stream before buffering. Orval infers
 // this return type instead of declaring a Blob for streaming operations.
 export function orvalStream<_T>(config: GeneratedRequest, options: GeneratedRequestOptions = {}) {
-  return request<ReadableStream<Uint8Array>>(config, options, 'stream');
+  return request<ReadableStream<Uint8Array<ArrayBuffer>>>(config, options, 'stream');
 }
 
 export function orvalText<_T>(config: GeneratedRequest, options: GeneratedRequestOptions = {}) {

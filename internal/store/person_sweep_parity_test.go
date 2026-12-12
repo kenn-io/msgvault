@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/store"
@@ -209,6 +210,18 @@ type paritySinkRecorder struct {
 	results  []peoplesweep.ApplyResult
 }
 
+func (r *paritySinkRecorder) ApplyPersonSweepStatusOnly(
+	ctx context.Context, request peoplesweep.StatusOnlyApplyRequest,
+) (peoplesweep.Lease, error) {
+	return r.store.ApplyPersonSweepStatusOnly(ctx, request)
+}
+
+func (r *paritySinkRecorder) PersonSweepEvidenceStatusesApplied(
+	ctx context.Context, personID int64, changes []personfacts.EvidenceStatusChange,
+) (bool, error) {
+	return r.store.PersonSweepEvidenceStatusesApplied(ctx, personID, changes)
+}
+
 // parityRedactedRunner models a caller that has already redacted its synthetic
 // archive excerpts. Sensitive-policy behavior is covered separately; this
 // fixture keeps its long-lived state-machine fingerprints stable.
@@ -311,13 +324,15 @@ func TestPersonSweepStateMachineParity(t *testing.T) {
 			return
 		}
 		revoked, revokeErr := f.store.RevokePersonInferenceConsent(
-			context.Background(), f.profile.Fingerprint, "parity-revocation")
+			t.Context(), f.profile.Fingerprint, "parity-revocation")
 		require.NoError(revokeErr)
 		assert.True(revoked)
 	}
 	parityRunPerson(t, f, "revoked", revokedLease, peoplesweep.RunIncremental, true)
 	revokedAfter := parityRevocationSnapshotNow(t, f)
-	assert.Equal(revokedBefore.Facts, revokedAfter.Facts)
+	assert.NotEqual(revokedBefore.Facts, revokedAfter.Facts,
+		"source retractions commit before the provider call and survive its consent failure")
+	assert.Empty(parityCurrentChannel(t, f), "the retired evidence must leave the current projection")
 	assert.Equal(revokedBefore.Cursor, revokedAfter.Cursor)
 	assert.Equal(revokedBefore.Work.DirtyThrough, revokedAfter.Work.DirtyThrough)
 	assert.Equal(revokedBefore.Work.Fence, revokedAfter.Work.Fence)
@@ -364,6 +379,8 @@ func newProductionPersonSweepParityFixture(t *testing.T) *personSweepParityFixtu
 	f.conversationID, err = f.store.EnsureConversationWithType(source.ID,
 		"person-sweep-production-parity", "direct_chat", "Synthetic parity")
 	require.NoError(t, err)
+	// Historical backstop/accounting fixtures intentionally use eligible old input.
+	require.NoError(t, f.store.SetConversationPolicyOverride(t.Context(), source.ID, "person-sweep-production-parity", conversationpolicy.Full))
 	f.aliceID, err = f.store.EnsureParticipant("alice@example.test", "Alice", "example.test")
 	require.NoError(t, err)
 	f.aliasID, err = f.store.EnsureParticipant(
@@ -613,7 +630,7 @@ func paritySyncMutation(t *testing.T, f *personSweepParityFixture, mutate func()
 func parityEditMessage(t *testing.T, f *personSweepParityFixture, body string) {
 	t.Helper()
 	paritySyncMutation(t, f, func() {
-		err := f.store.UpdateMessageDerivedText(f.messageID,
+		err := f.store.UpdateMessageDerivedText(t.Context(), f.messageID,
 			sql.NullString{String: body, Valid: true}, sql.NullString{}, sql.NullString{},
 			store.FTSDoc{Subject: "Synthetic parity", Body: body,
 				FromAddr: "alice.alias@example.test"})
@@ -865,8 +882,8 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 		"run-parity-success":    {peoplesweep.RunSucceeded, 1, 1, 0, 1, charged},
 		"run-parity-deleted":    {peoplesweep.RunSucceeded, 1, 1, 0, 1, peoplesweep.Usage{}},
 		"run-parity-reimported": {peoplesweep.RunSucceeded, 1, 1, 0, 1, charged},
-		"run-parity-edit":       {peoplesweep.RunSucceeded, 1, 1, 0, 0, charged},
-		"run-parity-revoked":    {peoplesweep.RunFailed, 1, 0, 1, 0, charged},
+		"run-parity-edit":       {peoplesweep.RunSucceeded, 1, 1, 0, 2, charged},
+		"run-parity-revoked":    {peoplesweep.RunFailed, 1, 0, 1, 1, charged},
 		"run-parity-backstop":   {peoplesweep.RunSucceeded, 1, 1, 0, 0, charged},
 	}, runSnapshot)
 
@@ -900,11 +917,11 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 	parityAssertAttempt(t, f, byRun["run-parity-edit"], "attempt-parity-04",
 		peoplesweep.AttemptSucceeded, "", []peoplesweep.GenerationCursor{{Key: f.key,
 			Mode: peoplesweep.GenerationCursorOptimistic, CursorFrom: 4, CursorThrough: 5}},
-		1, 2, 0, "parity-request-4", charged, true)
+		1, 3, 2, "parity-request-4", charged, true)
 	parityAssertAttempt(t, f, byRun["run-parity-revoked"], "attempt-parity-05",
 		peoplesweep.AttemptFailed, peoplesweep.FailurePolicy,
 		[]peoplesweep.GenerationCursor{{Key: f.key, Mode: peoplesweep.GenerationCursorOptimistic,
-			CursorFrom: 5, CursorThrough: 6}}, 0, 0, 0, "parity-request-5", charged, false)
+			CursorFrom: 5, CursorThrough: 6}}, 0, 2, 1, "parity-request-5", charged, false)
 	parityAssertAttempt(t, f, byRun["run-parity-backstop"], "attempt-parity-backstop-2",
 		peoplesweep.AttemptSucceeded, "", []peoplesweep.GenerationCursor{
 			{Key: newKey, Mode: peoplesweep.GenerationCursorReconciliation,
@@ -935,19 +952,12 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 	require.NoError(t, err)
 	assert.Equal(t, parityExpectedEvidence(t, initialInput, false,
 		personfacts.EvidenceStatusSourceEdited), byExcerpt[initialInput.Excerpt])
-	assert.Equal(t, parityExpectedEvidence(t, editedInput, true, ""), byExcerpt[editedInput.Excerpt])
+	assert.Equal(t, parityExpectedEvidence(t, editedInput, false,
+		personfacts.EvidenceStatusSourceEdited), byExcerpt[editedInput.Excerpt])
 	statusEvents, err := f.store.ListPersonFactEvidenceStatusEventsContext(t.Context(), f.personID,
 		personfacts.EvidenceStatusFilter{Limit: 100})
 	require.NoError(t, err)
-	require.Len(t, statusEvents, 3)
-	assert.Equal(t, []personfacts.EvidenceStatusReason{
-		personfacts.EvidenceStatusSourceEdited, personfacts.EvidenceStatusSourceReimported,
-		personfacts.EvidenceStatusSourceDeleted}, []personfacts.EvidenceStatusReason{
-		statusEvents[0].Reason, statusEvents[1].Reason, statusEvents[2].Reason})
-	for _, event := range statusEvents {
-		assert.Equal(t, initialInput.SourceVersion, event.SourceVersion)
-		assert.Equal(t, byExcerpt[initialInput.Excerpt].Key, event.EvidenceKey)
-	}
+	assertPersonSweepParityStatusEvents(t, statusEvents, initialInput, editedInput, byExcerpt)
 
 	claims, err := f.store.ListPersonFactClaimsContext(t.Context(), f.personID,
 		personfacts.ClaimFilter{Target: &personfacts.TargetRef{Kind: f.target.Kind,
@@ -977,7 +987,7 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 			Key: f.target.Key, Revision: f.target.Revision}, Limit: 100})
 	require.NoError(t, err)
 	require.NotEmpty(t, decisions)
-	require.Len(t, decisions, 5)
+	require.Len(t, decisions, 8)
 	actions := make([]string, 0, len(decisions))
 	projected := 0
 	for _, decision := range decisions {
@@ -992,7 +1002,9 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 	slices.Sort(actions)
 	assert.Equal(t, []string{"applied/applied-projection/900",
 		"applied/applied-projection/900", "applied/applied-projection/900",
-		"retained/evidence-unsupported/0", "retained/evidence-unsupported/0"}, actions)
+		"retained/evidence-unsupported/0", "retained/evidence-unsupported/0",
+		"retained/evidence-unsupported/0", "retained/evidence-unsupported/0",
+		"retained/evidence-unsupported/0"}, actions)
 	resolutionSnapshot := parityResolutionSnapshots(t, f)
 	const (
 		targetKey      = "59e9a7d3-4904-4d0e-97d1-d0680e1e9e55"
@@ -1002,53 +1014,58 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 		resolvedAt     = "2026-08-22T12:00:00Z"
 		zeroScore      = `{"authority":0,"confidence":0,"corroboration":0,"directness":0,"freshness":0,"source_class":0,"total":0}`
 		appliedScore   = `{"authority":100,"confidence":100,"corroboration":0,"directness":400,"freshness":0,"source_class":300,"total":900}`
-		originalClaim  = "sha256:627d55ad9939c88f5ee37bd7335c045da79bf929cc4aface008dbbee29e67b39"
-		editedClaim    = "sha256:f2cd63039d82421ec4e6865b8a630a0c5588dca2ed694046c201b621edf641b1"
-		editInput      = "sha256:51da0168f3ef11982ca50fbe0fd520e7e36b82c8fc99b0afc3bd8724b81461c6"
+		originalClaim  = "sha256:822b625b6c090ddf73addd4dda3fe451dc8dcbcbb1fd67ee156229c7608babea"
+		editedClaim    = "sha256:c21f63ef5d68bab52c55beb24f4b18644eb3db3bdec4166962b858506a0b5bfb"
 	)
 	wantResolutions := []parityResolutionSnapshot{
 		{RunID: "run-parity-deleted", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:2ef17b9bd7f05e9e6bef2f414bfc95b436897cf13a45fee239ca61a84d455107",
+			InputFingerprint:          "sha256:accecc38a7225222f5f55616f0b129b7e69fed5e63298f5fead2b239f0ae5c37",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:3d12b9920f34964d24b3b16302a72b68d28c1dfe9f49a7d31497c23ee69b22a3",
+			DecisionKey: "sha256:0fde7ca925154639334049477256b52846096e5e28e738abbb465e2b459f5eb3",
 			ClaimKey:    originalClaim, Action: "retained", Reason: "evidence-unsupported",
 			ScoreJSON: zeroScore, ProjectionKind: "person_attribute", ProjectionRowID: 1},
-		{RunID: "run-parity-edit", TargetKind: "attribute", TargetKey: targetKey,
-			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          editInput,
-			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:470e1c0b023c68ef3ee51625aa7265d90eacf8276d03d731d4129febed882f95",
-			ClaimKey:    originalClaim, Action: "retained", Reason: "evidence-unsupported",
-			ScoreJSON: zeroScore},
-		{RunID: "run-parity-edit", TargetKind: "attribute", TargetKey: targetKey,
-			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          editInput,
-			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:bb1a06878da4d27c36b8ccd1b432f327ce8959f20443bf458d4b97c654ca947c",
-			ClaimKey:    editedClaim, Action: "applied", Reason: "applied-projection",
-			ScoreJSON: appliedScore},
 		{RunID: "run-parity-reimported", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:d28662c7747fd0513ee80628e1ecd0e9d6427366c1f53b2280344d53c886e8eb",
+			InputFingerprint:          "sha256:dcb5ed3dbc244857615559cdd66c46a48fef6573b38d5e785d14bf742e3e9a5b",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:6020af1bc587840b6b4a7e39668e0c1389548fb43be7bd6e9b183c0153d9fc50",
+			DecisionKey: "sha256:345fe851c423c8dcd703e1d4cb729f54dc8f92c8dd89ee74e9b0128edab20096",
 			ClaimKey:    originalClaim, Action: "applied", Reason: "applied-projection",
 			ScoreJSON: appliedScore, ProjectionKind: "person_attribute", ProjectionRowID: 2},
 		{RunID: "run-parity-success", TargetKind: "attribute", TargetKey: targetKey,
 			TargetRevision: targetRevision, ResolverVersion: resolver,
-			InputFingerprint:          "sha256:06a125246aa3c69a5cf7303d2a0854c099a0b790ca50c33d7e03c287030c7ca4",
+			InputFingerprint:          "sha256:339c87642d5f795cc494cb11cbbdd9b3c24e953b07cd9048d1240d403af4755c",
 			ProviderPolicyFingerprint: providerPolicy, ResolvedAt: resolvedAt,
-			DecisionKey: "sha256:53457a110470f894bbc26b41bd57e8f5d13383c1a22601076f7b743e126888e6",
+			DecisionKey: "sha256:afeee96a134fc158dabbedc9944085adb8fffcdb70e8c6008ef2febe7ae1c01f",
 			ClaimKey:    originalClaim, Action: "applied", Reason: "applied-projection",
 			ScoreJSON: appliedScore, ProjectionKind: "person_attribute", ProjectionRowID: 1},
 	}
-	assert.Equal(t, wantResolutions, resolutionSnapshot)
+	stableGot := make([]parityResolutionSnapshot, 0, len(resolutionSnapshot))
+	editResolutions := make([]parityResolutionSnapshot, 0, 3)
+	revokedResolutions := make([]parityResolutionSnapshot, 0, 2)
+	for _, resolution := range resolutionSnapshot {
+		switch resolution.RunID {
+		case "run-parity-edit":
+			editResolutions = append(editResolutions, resolution)
+		case "run-parity-revoked":
+			revokedResolutions = append(revokedResolutions, resolution)
+		default:
+			stableGot = append(stableGot, resolution)
+		}
+	}
+	assert.Equal(t, wantResolutions, stableGot)
+	assert.Equal(t, map[parityDecisionOutcome]int{
+		{ClaimKey: originalClaim, Action: "retained", Reason: "evidence-unsupported", ScoreJSON: zeroScore}: 1,
+		{ClaimKey: editedClaim, Action: "applied", Reason: "applied-projection", ScoreJSON: appliedScore}:   1,
+	}, parityDecisionOutcomeCounts(editResolutions))
+	// Status-only retractions are committed before extraction and aren't linked
+	// through the attempt's final generation when consent is revoked.
+	assert.Empty(t, parityDecisionOutcomeCounts(revokedResolutions))
 	mutatedResolutions := slices.Clone(wantResolutions)
 	mutatedResolutions[0].InputFingerprint = strings.Repeat("0", 71)
 	assert.NotEqual(t, wantResolutions, mutatedResolutions,
 		"resolution content mutation must be visible to the exact snapshot")
-	assert.Equal(t, []string{"chat"}, parityCurrentChannel(t, f))
+	assert.Empty(t, parityCurrentChannel(t, f), "the changed archive source has no supported current value")
 
 	oldCursor := loadPersonSweepCursor(t, f.store, f.key)
 	newCursor := loadPersonSweepCursor(t, f.store, newKey)
@@ -1056,12 +1073,12 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 	wantOldCursor := peoplesweep.Cursor{Key: peoplesweep.CursorKey{PersonID: f.personID,
 		SourceLane:         peoplesweep.SourceConversationText,
 		ProgramFingerprint: "c9f200223106e7ae9ec07d3407fecf3fcd094cf183273c187a0e75b9aebecb43",
-		CatalogFingerprint: "sha256:93e4933aff610e0977c18f7bde53f6496ecddf5de1cf9e3617ee32bdbb635ea1"},
+		CatalogFingerprint: "sha256:3b506f734c639cd4e76cb009793e0ee14a9b0aee8865e94af8d57b62c82981cf"},
 		OptimisticSequence: 5, ReconciliationComplete: true, LastBackstopAt: &backstopAt}
 	wantNewCursor := peoplesweep.Cursor{Key: peoplesweep.CursorKey{PersonID: f.personID,
 		SourceLane:         peoplesweep.SourceConversationText,
 		ProgramFingerprint: "c9f200223106e7ae9ec07d3407fecf3fcd094cf183273c187a0e75b9aebecb43",
-		CatalogFingerprint: "sha256:7d0afb5f7db6beaa6a78fa886cf1baa2a88013c7067c55bd0d05fdb69065c401"},
+		CatalogFingerprint: "sha256:4f43d23717cc4e470fad3f70dbe98492888d17439b50bfdf38c75013472bcbd4"},
 		OptimisticSequence: 6, ReconcileUpperKey: "00000000000000000001",
 		ReconcileAfterKey: "00000000000000000001", ReconciliationComplete: true,
 		LastBackstopAt: &backstopAt}
@@ -1094,6 +1111,59 @@ func assertPersonSweepParitySnapshot(t *testing.T, f *personSweepParityFixture,
 			"durable reservation must cover exact prepared wire %d", index+1)
 	}
 	require.NoError(t, f.store.DB().PingContext(t.Context()))
+}
+
+type parityEvidenceStatusIdentity struct {
+	EvidenceKey   string
+	SourceVersion string
+	Supported     bool
+	Reason        personfacts.EvidenceStatusReason
+}
+
+type parityDecisionOutcome struct {
+	ClaimKey  string
+	Action    string
+	Reason    string
+	ScoreJSON string
+}
+
+func parityDecisionOutcomeCounts(rows []parityResolutionSnapshot) map[parityDecisionOutcome]int {
+	counts := make(map[parityDecisionOutcome]int, len(rows))
+	for _, row := range rows {
+		counts[parityDecisionOutcome{ClaimKey: row.ClaimKey, Action: row.Action,
+			Reason: row.Reason, ScoreJSON: row.ScoreJSON}]++
+	}
+	return counts
+}
+
+func assertPersonSweepParityStatusEvents(
+	t *testing.T,
+	events []personfacts.EvidenceStatusEvent,
+	initialInput, editedInput personfacts.EvidenceInput,
+	evidenceByExcerpt map[string]parityEvidenceSnapshot,
+) {
+	t.Helper()
+	assert := assert.New(t)
+	require := require.New(t)
+	initialKey := evidenceByExcerpt[initialInput.Excerpt].Key
+	editedKey := evidenceByExcerpt[editedInput.Excerpt].Key
+	want := map[parityEvidenceStatusIdentity]int{
+		{EvidenceKey: initialKey, SourceVersion: initialInput.SourceVersion,
+			Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}: 1,
+		{EvidenceKey: initialKey, SourceVersion: initialInput.SourceVersion,
+			Supported: true, Reason: personfacts.EvidenceStatusSourceReimported}: 1,
+		{EvidenceKey: initialKey, SourceVersion: initialInput.SourceVersion,
+			Supported: false, Reason: personfacts.EvidenceStatusSourceEdited}: 1,
+		{EvidenceKey: editedKey, SourceVersion: editedInput.SourceVersion,
+			Supported: false, Reason: personfacts.EvidenceStatusSourceEdited}: 1,
+	}
+	got := make(map[parityEvidenceStatusIdentity]int, len(events))
+	for _, event := range events {
+		got[parityEvidenceStatusIdentity{EvidenceKey: event.EvidenceKey,
+			SourceVersion: event.SourceVersion, Supported: event.Supported, Reason: event.Reason}]++
+	}
+	require.Len(events, 4)
+	assert.Equal(want, got)
 }
 
 func parityExpectedEvidence(t *testing.T, input personfacts.EvidenceInput, supported bool,

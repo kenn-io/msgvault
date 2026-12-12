@@ -143,9 +143,13 @@ type fakeSlack struct {
 	convs []*fakeConv
 	// failHistory / failReplies / failMembers make the named channel / root
 	// ts answer a method error (a non-retryable fetch failure).
-	failHistory map[string]bool
-	failReplies map[string]bool
-	failMembers map[string]bool
+	failHistory  map[string]bool
+	notInChannel map[string]bool
+	failReplies  map[string]bool
+	failMembers  map[string]bool
+	// unreadableReplies makes conversations.replies answer
+	// channel_not_found for the named channel while history still reads.
+	unreadableReplies map[string]bool
 	// failSearch makes search.messages answer a method error.
 	failSearch bool
 	// searchMissingScope makes search.messages answer missing_scope (a
@@ -188,6 +192,13 @@ type fakeSlack struct {
 	// conversations.history request (test-side fault injection at a
 	// deterministic mid-run point).
 	onHistory func(channelID string)
+	// onHistoryReq, when set, runs synchronously at the top of each
+	// conversations.history request with the channel, cursor, and oldest
+	// parameters (f.mu held — do not lock).
+	onHistoryReq func(channelID, cursor, oldest string)
+	// onReplies, when set, runs synchronously at the top of each
+	// conversations.replies request (f.mu held — do not lock).
+	onReplies func(channelID, rootTS string)
 	// onSearch, when set, runs synchronously at the top of each
 	// search.messages request (f.mu held — do not lock).
 	onSearch func(query string, page int)
@@ -203,7 +214,7 @@ func newFakeSlack(t *testing.T) *fakeSlack {
 	return &fakeSlack{
 		t: t, pageSize: 3,
 		scopes:      "channels:read,channels:history,groups:read,groups:history,im:read,im:history,mpim:read,mpim:history,users:read,users:read.email,files:read,search:read",
-		failHistory: map[string]bool{}, failReplies: map[string]bool{},
+		failHistory: map[string]bool{}, notInChannel: map[string]bool{}, failReplies: map[string]bool{},
 		failMembers: map[string]bool{}, searchHidden: map[string]bool{},
 		searchTruncateDays:    map[string]bool{},
 		searchSnapshots:       map[string][]searchHit{},
@@ -396,9 +407,16 @@ func (f *fakeSlack) handleHistory(w http.ResponseWriter, r *http.Request) {
 	if f.onHistory != nil {
 		f.onHistory(r.FormValue("channel"))
 	}
+	if f.onHistoryReq != nil {
+		f.onHistoryReq(r.FormValue("channel"), r.FormValue("cursor"), r.FormValue("oldest"))
+	}
 	c := f.conv(r.FormValue("channel"))
 	if c == nil {
 		f.replyErr(w, "channel_not_found")
+		return
+	}
+	if f.notInChannel[c.ID] {
+		f.replyErr(w, "not_in_channel")
 		return
 	}
 	if f.failHistory[c.ID] {
@@ -430,9 +448,16 @@ func (f *fakeSlack) handleReplies(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.onReplies != nil {
+		f.onReplies(r.FormValue("channel"), r.FormValue("ts"))
+	}
 	c := f.conv(r.FormValue("channel"))
-	if c == nil {
+	if c == nil || f.unreadableReplies[r.FormValue("channel")] {
 		f.replyErr(w, "channel_not_found")
+		return
+	}
+	if f.notInChannel[c.ID] {
+		f.replyErr(w, "not_in_channel")
 		return
 	}
 	rootTS := r.FormValue("ts")

@@ -12,7 +12,7 @@ func TestGetMessageProjectsMirrorProvenance(t *testing.T) {
 	require := require.New(t)
 
 	env := newTestEnv(t)
-	_, err := env.DB.Exec(`UPDATE messages SET metadata=? WHERE id=1`, `{"provider_private":"do-not-expose","mirror_provenance":{"repository":"example/archive","commit":"0123456789abcdef","unknown":"do-not-expose"}}`)
+	_, err := env.DB.ExecContext(t.Context(), `UPDATE messages SET metadata=? WHERE id=1`, `{"provider_private":"do-not-expose","mirror_provenance":{"repository":"example/archive","commit":"0123456789abcdef","unknown":"do-not-expose"}}`)
 	require.NoError(err)
 	msg, err := env.Engine.GetMessage(env.Ctx, 1)
 	require.NoError(err)

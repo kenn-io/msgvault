@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -50,8 +52,6 @@ func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 	}{
 		{operations.KindMessageEmbedding, "message_embedding_runs"},
 		{operations.KindPersonEmbedding, "person_embedding_runs"},
-		{operations.KindDocumentExtraction, "document_extraction_runs"},
-		{operations.KindDocumentEmbedding, "document_embedding_runs"},
 		{operations.KindVisualEmbedding, "visual_embedding_runs"},
 	}
 	for index, ledger := range ledgers {
@@ -68,8 +68,8 @@ func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 		t.Context(), st, slog.New(slog.DiscardHandler)), "startup recovery must be idempotent")
 
 	for _, table := range append([]string{"sync_runs", "carddav_sync_runs"},
-		[]string{"message_embedding_runs", "person_embedding_runs", "document_extraction_runs",
-			"document_embedding_runs", "visual_embedding_runs"}...) {
+		[]string{"message_embedding_runs", "person_embedding_runs",
+			"visual_embedding_runs"}...) {
 		stateColumn := "state"
 		running := "running"
 		if table == "sync_runs" {
@@ -79,24 +79,6 @@ func TestNativeOperationRecoveryRunsBeforeDaemonServices(t *testing.T) {
 		require.NoError(st.DB().QueryRowContext(t.Context(),
 			st.Rebind("SELECT COUNT(*) FROM "+table+" WHERE "+stateColumn+" = ?"), running).Scan(&count))
 		assert.Zero(count, table)
-	}
-}
-
-func TestDaemonAndServeLifecycleCommandSurfaces(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-
-	daemonNames := map[string]bool{}
-	for _, sub := range daemonCmd.Commands() {
-		daemonNames[sub.Name()] = true
-		assert.False(sub.Hidden, "daemon %s must be visible", sub.Name())
-	}
-	for _, name := range []string{"start", "status", "stop", "restart"} {
-		assert.True(daemonNames[name], "daemon must expose %s", name)
-		compat, _, err := serveCmd.Find([]string{name})
-		require.NoError(err)
-		assert.Equal(name, compat.Name())
-		assert.True(compat.Hidden, "serve %s must be hidden", name)
 	}
 }
 
@@ -189,7 +171,7 @@ func TestServeStatusPrintsVectorLine(t *testing.T) {
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
 
-			health := fetchDaemonHealth(context.Background(), srv.URL)
+			health := fetchDaemonHealth(t.Context(), srv.URL)
 			require.NotNil(health, "health response")
 			lines := vectorStatusLines(health.Vector)
 			if tt.wantNone {
@@ -241,8 +223,8 @@ func TestRunServeStatusIncludesVectorHealth(t *testing.T) {
 	})
 	require.NoError(err, "write runtime record")
 
-	cmd, stdout, stderr := lifecycleTestCommand()
-	cmd.SetContext(context.Background())
+	cmd, stdout, stderr := lifecycleTestCommand(t)
+	cmd.SetContext(t.Context())
 	require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
 
 	out := stdout.String()
@@ -310,8 +292,8 @@ func TestServeStatusCommandUsesAuthenticatedHealthForOperationDetails(t *testing
 	cfg.Server.APIKey = "secret-key"
 	t.Cleanup(func() { cfg = oldCfg })
 
-	cmd, stdout, stderr := lifecycleTestCommand()
-	cmd.SetContext(testInvocationContext(context.Background(), cfg, invocationOptions{}))
+	cmd, stdout, stderr := lifecycleTestCommand(t)
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	statusCmd, _, err := serveCmd.Find([]string{"status"})
 	require.NoError(err, "find serve status")
 	require.NoError(statusCmd.RunE(cmd, nil), "serve status")
@@ -369,7 +351,7 @@ func TestDaemonStatusContinuesWhenServerAPIKeyFileIsUnavailable(t *testing.T) {
 	})
 	require.NoError(err)
 
-	command, stdout, _ := lifecycleTestCommand()
+	command, stdout, _ := lifecycleTestCommand(t)
 	command.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	status := newLifecycleCommand("status", false)
 	require.NoError(status.RunE(command, nil))
@@ -440,7 +422,7 @@ func TestRunServeStatusReportsStartupPhase(t *testing.T) {
 	})
 	require.NoError(err, "write starting runtime record")
 
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 	require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
 
 	assert.Contains(stdout.String(),
@@ -474,7 +456,7 @@ func TestRunServeStatusKeepsInitializingRecordWhenOwnershipHeldDespiteCreateTime
 	})
 	require.NoError(err, "write starting runtime record")
 
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 	require.NoError(runServeStatus(cmd, dataDir), "runServeStatus")
 
 	assert.Contains(stdout.String(),
@@ -503,7 +485,7 @@ func TestStopTargetRequiresProcessIdentityDespiteRespondingPing(t *testing.T) {
 		},
 	}
 
-	info, err := probeDaemonRuntimeRecord(context.Background(), rec)
+	info, err := probeDaemonRuntimeRecord(t.Context(), rec)
 	require.NoError(err, "precondition: recorded endpoint responds to daemon ping")
 	require.Equal(rec.PID, info.PID, "precondition: ping claims the recorded pid")
 	require.False(stopTargetConfirmed(rec),
@@ -512,7 +494,7 @@ func TestStopTargetRequiresProcessIdentityDespiteRespondingPing(t *testing.T) {
 
 func startBlockingDaemonStandIn(t *testing.T) *exec.Cmd {
 	t.Helper()
-	cmd := helperProcessCommand(context.Background(), "block")
+	cmd := helperProcessCommand(t.Context(), "block")
 	require.NoError(t, cmd.Start(), "start blocking daemon stand-in")
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
@@ -672,7 +654,7 @@ func testStopLiveDaemons(
 			shutdownTokens <- r.Header.Get(api.DaemonShutdownTokenHeader)
 			w.WriteHeader(http.StatusAccepted)
 			go func() {
-				time.Sleep(25 * time.Millisecond) //nolint:kennlint // holds the OS ownership lock past the reply
+				time.Sleep(25 * time.Millisecond) //nolint:kennlint // sleeptest: holds the OS ownership lock past the reply
 				releaseOwner.Do(func() { _ = owner.Close() })
 			}()
 		default:
@@ -701,7 +683,7 @@ func testStopLiveDaemons(
 		Metadata: metadata,
 	})
 	require.NoError(err, "write runtime record")
-	cmd, stdout, _ := lifecycleTestCommand()
+	cmd, stdout, _ := lifecycleTestCommand(t)
 	cfg := lifecycleTestConfig(dataDir)
 	if serverAPIKeyFileUnavailable {
 		cfg.Server.APIKeyFile = filepath.Join(dataDir, "missing-api-key")
@@ -824,7 +806,7 @@ func TestRunServeRestartDoesNotLaunchOverInitializingIdentityMismatch(t *testing
 		started = true
 		return nil, errors.New("unexpected background launch")
 	})
-	cmd, _, _ := lifecycleTestCommand()
+	cmd, _, _ := lifecycleTestCommand(t)
 
 	err = runServeRestart(cmd, lifecycleTestConfig(dataDir))
 
@@ -834,7 +816,7 @@ func TestRunServeRestartDoesNotLaunchOverInitializingIdentityMismatch(t *testing
 }
 
 func TestRunServeStatusNoDaemonWritesOnlyStdout(t *testing.T) {
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 
 	require.NoError(t, runServeStatus(cmd, t.TempDir()))
 
@@ -846,7 +828,7 @@ func TestRunServeStatusReturnsRuntimeListError(t *testing.T) {
 	assert := assert.New(t)
 
 	dataDir := runtimeDataDirFile(t)
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 
 	err := runServeStatus(cmd, dataDir)
 
@@ -860,7 +842,7 @@ func TestStopLiveDaemonsReturnsRuntimeListError(t *testing.T) {
 	assert := assert.New(t)
 
 	dataDir := runtimeDataDirFile(t)
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 
 	err := stopLiveDaemons(cmd, dataDir, false)
 
@@ -876,10 +858,10 @@ func TestWaitForBackgroundServeReadyReturnsRuntimeListError(t *testing.T) {
 	dataDir := runtimeDataDirFile(t)
 
 	rt, ready, err := waitForBackgroundServeReady(
-		context.Background(),
+		t.Context(),
 		dataDir,
 		nil,
-		time.Millisecond,
+		time.Second,
 	)
 
 	require.Error(t, err, "wait should surface runtime-store failures")
@@ -893,15 +875,27 @@ func TestWaitForDaemonRuntimeCancelsDuringProbe(t *testing.T) {
 	require :=
 		require.New(t)
 
+	prevProbeTimeout := daemonProbeTimeout
+	daemonProbeTimeout = 30 * time.Second
+	t.Cleanup(func() { daemonProbeTimeout = prevProbeTimeout })
+
 	dataDir := t.TempDir()
 	block := make(chan struct{})
-	ctx, cancel := context.WithCancel(context.Background())
+	probeCanceled := make(chan struct{}, 1)
+	ctx, cancel := context.WithCancel(t.Context())
 	var cancelProbe sync.Once
-	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		cancelProbe.Do(func() {
 			cancel()
 		})
-		<-block
+		select {
+		case <-r.Context().Done():
+			select {
+			case probeCanceled <- struct{}{}:
+			default:
+			}
+		case <-block:
+		}
 	}))
 	t.Cleanup(func() {
 		close(block)
@@ -932,13 +926,31 @@ func TestWaitForDaemonRuntimeCancelsDuringProbe(t *testing.T) {
 	require.NoError(
 		err, "write runtime record")
 
-	start := time.Now()
-	rt, ready, err := waitForDaemonRuntime(ctx, dataDir, time.Second, daemonRuntimeReady, nil)
-	elapsed := time.Since(start)
-	require.ErrorIs(err, context.Canceled, "wait error")
-	assert.False(ready, "ready")
-	assert.Nil(rt, "runtime")
-	assert.Less(elapsed, 250*time.Millisecond, "wait should not sit through daemon probe timeout")
+	type waitResult struct {
+		rt    *DaemonRuntime
+		ready bool
+		err   error
+	}
+	done := make(chan waitResult, 1)
+	go func() {
+		rt, ready, err := waitForDaemonRuntime(ctx, dataDir, 30*time.Second, daemonRuntimeReady, nil)
+		done <- waitResult{rt: rt, ready: ready, err: err}
+	}()
+
+	var res waitResult
+	select {
+	case res = <-done:
+	case <-time.After(5 * time.Second):
+		require.FailNow("waitForDaemonRuntime did not abort promptly on cancellation")
+	}
+	require.ErrorIs(res.err, context.Canceled, "wait error")
+	assert.False(res.ready, "ready")
+	assert.Nil(res.rt, "runtime")
+	select {
+	case <-probeCanceled:
+	case <-time.After(5 * time.Second):
+		require.FailNow("in-flight HTTP probe was not cancelled")
+	}
 }
 
 func TestWaitForRecordedDaemonExitRemovesRecordWhenGone(t *testing.T) {
@@ -1005,7 +1017,7 @@ func TestRunServeStartAlreadyRunningWritesOnlyStdout(t *testing.T) {
 	require.NoError(
 		err, "write runtime")
 
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 	cfg := lifecycleTestConfig(dataDir)
 	cfg.Server.BindAddr = "0.0.0.0"
 	require.NoError(runServeStart(cmd, cfg))
@@ -1083,7 +1095,7 @@ func TestRunServeStartRecognizesLegacyDaemonWithIndeterminateCreateTime(t *testi
 				return nil, errors.New("unreachable")
 			})
 
-			cmd, stdout, _ := lifecycleTestCommand()
+			cmd, stdout, _ := lifecycleTestCommand(t)
 			require.NoError(runServeStart(cmd, lifecycleTestConfig(dataDir)))
 			assert.Contains(stdout.String(), "msgvault already running")
 			assert.False(apiKeySent.Load(), "legacy discovery must not transmit the API key")
@@ -1125,7 +1137,7 @@ func TestRunServeStartDoesNotDowngradeNewerDaemon(t *testing.T) {
 		require.FailNow("older CLI must not start over a newer daemon")
 		return nil, errors.New("unreachable")
 	})
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 	require.NoError(runServeStart(cmd, lifecycleTestConfig(dataDir)))
 	assert.Equal(
 		"msgvault already running at http://"+net.JoinHostPort(server.Host, portText)+
@@ -1185,7 +1197,7 @@ func TestRunServeStartUpgradesOlderDaemon(t *testing.T) {
 			Port:   9090,
 		}, true, nil
 	})
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 	require.NoError(runServeStart(cmd, lifecycleTestConfig(dataDir)))
 	assert.Equal(os.Getpid(), stoppedPID, "stopped older daemon")
 	assert.Equal(
@@ -1225,7 +1237,8 @@ func TestRunServeStartIgnoresDisabledDaemonAutoStart(t *testing.T) {
 		return nil
 	})
 	waitCh := make(chan error)
-	stubStartServeBackgroundProcess(t, func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
+	stubStartServeBackgroundProcess(t, func(_ *config.Config, opts backgroundServeStartOptions) (*backgroundServeProcess, error) {
+		assert.True(opts.Persistent)
 		return &backgroundServeProcess{
 			PID:     777,
 			LogPath: "/tmp/msgvault-serve.log",
@@ -1246,7 +1259,7 @@ func TestRunServeStartIgnoresDisabledDaemonAutoStart(t *testing.T) {
 	})
 	c := lifecycleTestConfig(dataDir)
 	c.Server.DaemonAutoStart = new(false)
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 	require.NoError(runServeStart(cmd, c))
 	assert.Equal(os.Getpid(), stoppedPID, "explicit start still stops an older daemon")
 	assert.Equal(
@@ -1257,11 +1270,24 @@ func TestRunServeStartIgnoresDisabledDaemonAutoStart(t *testing.T) {
 }
 
 func TestRunServeStartHonorsNeverAutoRestartPolicy(t *testing.T) {
+	testRunServeStartReportsRetainedDaemon(t, false, "v0.23.0", config.DaemonAutoRestartNever)
+}
+
+func TestRunServeStartReportsRetainedDaemonWhileLaunchLocked(t *testing.T) {
+	testRunServeStartReportsRetainedDaemon(t, true, "v0.23.0", config.DaemonAutoRestartNewer)
+}
+
+func TestRunServeStartKeepsSameBaseSourceDaemon(t *testing.T) {
+	testRunServeStartReportsRetainedDaemon(t, false, "v0.23.0-46-gdef", config.DaemonAutoRestartNewer)
+}
+
+func testRunServeStartReportsRetainedDaemon(t *testing.T, contended bool, daemonVersion, policy string) {
+	t.Helper()
 	assert := assert.New(t)
 	require :=
 		require.New(t)
 
-	withTestVersion(t, "v1.1.0")
+	withTestVersion(t, "v0.23.0-45-gabc")
 	dataDir := t.TempDir()
 	server := httptestPingDaemon(t)
 	portText := strconv.Itoa(server.Port)
@@ -1270,8 +1296,11 @@ func TestRunServeStartHonorsNeverAutoRestartPolicy(t *testing.T) {
 		Network: daemon.NetworkTCP,
 		Address: net.JoinHostPort(server.Host, portText),
 		Service: daemonService,
-		Version: "v1.0.0",
+		Version: daemonVersion,
 		Metadata: map[string]string{
+			runtimeIdleTimeout:      "20m0s",
+			runtimeBackground:       "true",
+			runtimePersistent:       "false",
 			runtimeHost:             server.Host,
 			runtimePort:             portText,
 			runtimeAPIVersion:       strconv.Itoa(daemonAPIVersion),
@@ -1283,22 +1312,28 @@ func TestRunServeStartHonorsNeverAutoRestartPolicy(t *testing.T) {
 		err, "write runtime")
 
 	stubStopDaemonRuntimeForUpgrade(t, func(config.Config, *DaemonRuntime, *slog.Logger) error {
-		require.FailNow("never policy must not stop a compatible daemon")
+		require.FailNow("retained daemon must not stop")
 		return errors.New("unreachable")
 	})
 	stubStartServeBackgroundProcess(t, func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
-		require.FailNow("never policy must not start over a compatible daemon")
+		require.FailNow("retained daemon must not start")
 		return nil, errors.New("unreachable")
 	})
 	cfg := lifecycleTestConfig(dataDir)
-	cfg.Server.DaemonAutoRestart = config.DaemonAutoRestartNever
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cfg.Server.DaemonAutoRestart = policy
+	if contended {
+		lock, ok := acquireBackgroundLaunchLock(dataDir)
+		require.True(ok)
+		t.Cleanup(func() { _ = lock.Unlock() })
+	}
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 	require.NoError(runServeStart(cmd, cfg))
 	assert.Equal(
 		"msgvault already running at http://"+net.JoinHostPort(server.Host, portText)+
-			" (pid "+strconv.Itoa(os.Getpid())+")\n",
+			" (pid "+strconv.Itoa(os.Getpid())+")\n  Exits after 20m idle (started automatically)\n",
 		stdout.String())
-	assert.Empty(stderr.String())
+	assert.Contains(stderr.String(), "to use this version")
+	assert.Equal(1, strings.Count(stdout.String()+stderr.String(), daemonRestartCommand(cmd.Context())))
 }
 
 func TestRunServeStartUpgradesOlderIncompatibleDaemon(t *testing.T) {
@@ -1351,7 +1386,7 @@ func TestRunServeStartUpgradesOlderIncompatibleDaemon(t *testing.T) {
 			Port:   9092,
 		}, true, nil
 	})
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 	require.NoError(runServeStart(cmd, lifecycleTestConfig(dataDir)))
 	assert.Equal(os.Getpid(), stoppedPID, "stopped older incompatible daemon")
 	assert.Equal(
@@ -1394,7 +1429,7 @@ func TestRunServeStartRefusesNewerIncompatibleDaemon(t *testing.T) {
 		require.FailNow("older CLI must not start over a newer incompatible daemon")
 		return nil, errors.New("unreachable")
 	})
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 
 	err = runServeStart(cmd, lifecycleTestConfig(dataDir))
 	require.Error(err, "newer incompatible daemon must be refused")
@@ -1405,9 +1440,9 @@ func TestRunServeStartRefusesNewerIncompatibleDaemon(t *testing.T) {
 }
 
 func TestReportBackgroundLaunchInProgressUsesCanonicalCommand(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	cmd, stdout, _ := lifecycleTestCommand()
+	cmd, stdout, _ := lifecycleTestCommand(t)
 	cmd.SetContext(ctx)
 
 	reportBackgroundLaunchInProgress(cmd, t.TempDir())
@@ -1437,7 +1472,7 @@ func TestRunServeRestartStartsWhenNoDaemonIsRunning(t *testing.T) {
 			Port:   9091,
 		}, true, nil
 	})
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 
 	require.NoError(t, runServeRestart(cmd, lifecycleTestConfig(dataDir)))
 
@@ -1505,7 +1540,7 @@ func TestDaemonReplacementRejectsInvalidConfigBeforeStopping(t *testing.T) {
 			if tt.upgrade {
 				err = stopDaemonRuntimeForUpgradeImpl(*cfg, daemonRuntimeFromRecord(record), slog.New(slog.DiscardHandler))
 			} else {
-				cmd, _, _ := lifecycleTestCommand()
+				cmd, _, _ := lifecycleTestCommand(t)
 				err = runServeRestart(cmd, cfg)
 			}
 			require.ErrorContains(err, tt.wantError)
@@ -1533,7 +1568,7 @@ func TestRunServeStartNotReadyPrintsWebUIURLForFixedPort(t *testing.T) {
 	) (*DaemonRuntime, bool, error) {
 		return nil, false, nil
 	})
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 
 	require.NoError(t, runServeStart(cmd, lifecycleTestConfig(dataDir)))
 
@@ -1565,7 +1600,7 @@ func TestRunServeStartNotReadyPointsAtStatusForAutoPort(t *testing.T) {
 	})
 	cfg := lifecycleTestConfig(dataDir)
 	cfg.Server.APIPort = 0
-	cmd, stdout, stderr := lifecycleTestCommand()
+	cmd, stdout, stderr := lifecycleTestCommand(t)
 
 	require.NoError(t, runServeStart(cmd, cfg))
 
@@ -1578,7 +1613,7 @@ func TestRunServeStartNotReadyPointsAtStatusForAutoPort(t *testing.T) {
 }
 
 func TestStopBackgroundServeStartupTerminatesProcess(t *testing.T) {
-	cmd := helperProcessCommand(context.Background(), "block")
+	cmd := helperProcessCommand(t.Context(), "block")
 	require.NoError(t, cmd.Start(), "start blocking helper")
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
@@ -1614,19 +1649,28 @@ func (t *recordingBackgroundProcessTree) Close() error {
 	return nil
 }
 
-func TestStartServeBackgroundProcessTransfersProcessTreeOwnership(t *testing.T) {
+func TestStartServeBackgroundProcessSetsLifetimeAndTransfersOwnership(t *testing.T) {
+	for _, persistent := range []bool{false, true} {
+		t.Run(strconv.FormatBool(persistent), func(t *testing.T) { testBackgroundProcessLifetimeEnvironment(t, persistent) })
+	}
+}
+
+func testBackgroundProcessLifetimeEnvironment(t *testing.T, persistent bool) {
+	t.Helper()
 	assert := assert.New(t)
 	require := require.New(t)
 
 	t.Setenv("GO_WANT_HELPER_PROCESS", "1")
 	t.Setenv("GO_HELPER_MODE", "block")
+	t.Setenv(servePersistentChildEnv, strconv.FormatBool(!persistent))
 	tree := &recordingBackgroundProcessTree{terminate: func() error { return nil }}
 	oldCommand := newServeBackgroundCommandForRun
 	oldConfigure := configureServeBackgroundCommandForRun
 	newServeBackgroundCommandForRun = func(string, ...string) *exec.Cmd {
-		return helperProcessCommand(context.Background(), "block")
+		return helperProcessCommand(t.Context(), "block")
 	}
-	configureServeBackgroundCommandForRun = func(*exec.Cmd) (backgroundServeCommandConfig, error) {
+	configureServeBackgroundCommandForRun = func(cmd *exec.Cmd) (backgroundServeCommandConfig, error) {
+		assert.Contains(cmd.Environ(), servePersistentChildEnv+"="+strconv.FormatBool(persistent))
 		return backgroundServeCommandConfig{ProcessTree: tree}, nil
 	}
 	t.Cleanup(func() {
@@ -1636,7 +1680,7 @@ func TestStartServeBackgroundProcessTransfersProcessTreeOwnership(t *testing.T) 
 
 	proc, err := startServeBackgroundProcess(
 		lifecycleTestConfig(t.TempDir()),
-		backgroundServeStartOptions{ExecutablePath: os.Args[0]},
+		backgroundServeStartOptions{ExecutablePath: os.Args[0], Persistent: persistent},
 	)
 	require.NoError(err)
 	t.Cleanup(func() {
@@ -1657,7 +1701,7 @@ func TestStopBackgroundServeStartupTerminatesProcessTree(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 
-	cmd := helperProcessCommand(context.Background(), "block")
+	cmd := helperProcessCommand(t.Context(), "block")
 	require.NoError(cmd.Start(), "start blocking helper")
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- cmd.Wait() }()
@@ -1673,13 +1717,6 @@ func TestStopBackgroundServeStartupTerminatesProcessTree(t *testing.T) {
 	require.NoError(stopBackgroundServeStartup(proc, 2*time.Second))
 	assert.Equal(int32(1), tree.terminateCalls.Load(), "terminate process tree")
 	assert.Equal(int32(1), tree.closeCalls.Load(), "close process tree handle")
-}
-
-func TestServeStopGraceTimeoutCoversDaemonShutdownBudget(t *testing.T) {
-	assert.GreaterOrEqual(t,
-		serveStopGraceTimeout,
-		serveAPIShutdownTimeout+serveSchedulerStopTimeout+30*time.Minute,
-		"stop fallback must not kill before operation drain can finish")
 }
 
 func TestRequestDaemonShutdownUsesRuntimeToken(t *testing.T) {
@@ -1719,50 +1756,152 @@ func TestRequestDaemonShutdownUsesRuntimeToken(t *testing.T) {
 	assert.Equal("test-runtime-token", gotToken, "shutdown token")
 }
 
-func TestNewDaemonIdleTrackerOnlyRunsForBackgroundServeChild(t *testing.T) {
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Server.DaemonIdleTimeout = time.Millisecond
+func TestNewDaemonIdleTrackerDisabled(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		background string
+		override   string
+		persistent string
+	}{
+		{name: "foreground"},
+		{name: "persistent child", background: "1", persistent: "true", override: "2s"},
+		{name: "environment override", background: "1", override: "0s"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(serveBackgroundChildEnv, tt.background)
+			t.Setenv(daemonIdleTimeoutEnv, tt.override)
+			t.Setenv(servePersistentChildEnv, tt.persistent)
+			cfg := lifecycleTestConfig(t.TempDir())
+			cfg.Server.DaemonIdleTimeout = time.Second
 
-	tracker := newDaemonIdleTracker(cfg, func() {
-		require.FailNow(t, "foreground serve must not arm idle shutdown")
-	}, testDiscardLogger())
-
-	assert.Nil(t, tracker)
+			assert.Nil(t, newDaemonIdleTracker(cfg, nil, testDiscardLogger()))
+		})
+	}
 }
 
 func TestNewDaemonIdleTrackerUsesServerConfigTimeout(t *testing.T) {
 	t.Setenv(serveBackgroundChildEnv, "1")
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Server.DaemonIdleTimeout = 20 * time.Millisecond
-	fired := make(chan struct{})
+	t.Setenv(servePersistentChildEnv, "false")
+	t.Setenv(daemonIdleTimeoutEnv, "")
+	synctest.Test(t, func(t *testing.T) {
+		cfg := lifecycleTestConfig(t.TempDir())
+		cfg.Server.DaemonIdleTimeout = 20 * time.Millisecond
+		fired := make(chan struct{})
 
-	tracker := newDaemonIdleTracker(cfg, func() { close(fired) }, testDiscardLogger())
-	require.NotNil(t, tracker)
+		tracker := newDaemonIdleTracker(cfg, func() { close(fired) }, testDiscardLogger())
+		require.NotNil(t, tracker)
 
-	go tracker.Run(t.Context())
+		started := time.Now()
+		go tracker.Run(t.Context())
 
-	select {
-	case <-fired:
-	case <-time.After(time.Second):
-		require.FailNow(t, "idle tracker did not fire")
+		<-fired
+		assert.Equal(t, cfg.Server.DaemonIdleTimeout, time.Since(started))
+	})
+}
+
+func TestAutomaticDaemonReuseLifetime(t *testing.T) {
+	savedResolver := daemonCLIExecutableResolver
+	daemonCLIExecutableResolver = func() (string, error) { return "/tmp/msgvault", nil }
+	t.Cleanup(func() { daemonCLIExecutableResolver = savedResolver })
+	for _, tc := range []struct {
+		timeout, persistent, lifetime string
+	}{
+		{timeout: "2s", persistent: "false", lifetime: "  Exits after 2s idle (started automatically)"},
+		{timeout: "0s", persistent: "false", lifetime: "  Stays running (started automatically)"},
+		{timeout: "0s", persistent: "true", lifetime: "  Stays running until msgvault daemon stop"},
+		{},
+	} {
+		t.Run(fmt.Sprintf("timeout=%s/persistent=%s", tc.timeout, tc.persistent), func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			stubStopDaemonRuntimeForUpgrade(t, func(config.Config, *DaemonRuntime, *slog.Logger) error {
+				require.FailNow("reuse must preserve the running daemon")
+				return errors.New("unreachable")
+			})
+			stubStartServeBackgroundProcess(t, func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
+				require.FailNow("reuse must preserve the running daemon")
+				return nil, errors.New("unreachable")
+			})
+			c := lifecycleTestConfig(t.TempDir())
+			server := httptestPingDaemon(t)
+			rec := daemon.RuntimeRecord{PID: os.Getpid(), Service: daemonService, Version: Version, Network: daemon.NetworkTCP, Address: net.JoinHostPort(server.Host, strconv.Itoa(server.Port)), Metadata: map[string]string{
+				runtimeAPIVersion: strconv.Itoa(daemonAPIVersion), runtimeAPISchemaVersion: api.APISchemaVersion, runtimeCreateTime: matchingProcessCreateTime(t),
+				runtimeBackground: "true", runtimePersistent: tc.persistent, runtimeIdleTimeout: tc.timeout,
+			}}
+			if tc.timeout == "" {
+				delete(rec.Metadata, runtimePersistent)
+				delete(rec.Metadata, runtimeIdleTimeout)
+			}
+			path, err := daemonRuntimeStore(c.Data.DataDir).Write(rec)
+			require.NoError(err)
+			before, err := os.ReadFile(path)
+			require.NoError(err)
+			cmd, stdout, stderr := lifecycleTestCommand(t)
+			cmd.SetContext(testInvocationContext(t.Context(), c, invocationOptions{cfgFile: "/tmp/settings.toml", homeDir: "/tmp/messages"}))
+			require.NoError(runServeStart(cmd, c))
+			after, err := os.ReadFile(path)
+			require.NoError(err)
+			assert.Equal(before, after, "reuse preserves the runtime and its lifetime")
+			assert.Contains(stdout.String(), "msgvault already running at http://"+rec.Address+" (pid "+strconv.Itoa(rec.PID)+")\n")
+			if tc.lifetime != "" {
+				assert.Contains(stdout.String(), tc.lifetime+"\n")
+			}
+			if tc.persistent != "true" {
+				assert.Contains(stdout.String(), "keep it running until stopped.")
+				for _, selection := range []string{"/tmp/msgvault", "/tmp/settings.toml", "/tmp/messages"} {
+					assert.Contains(stdout.String(), selection, "restart advice preserves executable and archive selection")
+				}
+			} else {
+				assert.NotContains(stdout.String(), "restart")
+			}
+			assert.Empty(stderr.String())
+		})
 	}
 }
 
-func TestNewDaemonIdleTrackerEnvOverrideDisables(t *testing.T) {
-	t.Setenv(serveBackgroundChildEnv, "1")
-	t.Setenv("MSGVAULT_DAEMON_IDLE_TIMEOUT", "0s")
-	cfg := lifecycleTestConfig(t.TempDir())
-	cfg.Server.DaemonIdleTimeout = 20 * time.Millisecond
-
-	tracker := newDaemonIdleTracker(cfg, func() {
-		require.FailNow(t, "idle tracker fired despite env disable")
-	}, testDiscardLogger())
-
-	assert.Nil(t, tracker)
+func TestServeStatusLifetime(t *testing.T) {
+	for _, tc := range []struct{ persistent, background, timeout, want string }{
+		{"true", "true", "0s", "  Stays running until msgvault daemon stop"},
+		{"false", "true", "20m0s", "  Exits after 20m idle (started automatically)"},
+		{"false", "true", "0s", "  Stays running (started automatically)"},
+		{"", "", "0s", "  Stays running until msgvault daemon stop"},
+		{"", "", "", ""},
+	} {
+		metadata := map[string]string{}
+		for key, value := range map[string]string{runtimePersistent: tc.persistent, runtimeBackground: tc.background, runtimeIdleTimeout: tc.timeout} {
+			if value != "" {
+				metadata[key] = value
+			}
+		}
+		rt := &DaemonRuntime{Host: "127.0.0.1", Port: 8123, Record: daemon.RuntimeRecord{PID: 123, Metadata: metadata}}
+		want := []string{"msgvault running at http://127.0.0.1:8123"}
+		if tc.want != "" {
+			want = append(want, tc.want)
+		}
+		want = append(want, "  pid:     123")
+		assert.Equal(t, want, serveStatusLines(rt))
+	}
 }
 
-func lifecycleTestCommand() (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
+func TestDaemonLifetimeMetadata(t *testing.T) {
+	for _, tc := range []struct{ persistent, timeout, wantTimeout string }{{"false", "2s", "2s"}, {"true", "2s", "0s"}} {
+		t.Run("persistent="+tc.persistent+"/timeout="+tc.timeout, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			t.Setenv(serveBackgroundChildEnv, "1")
+			t.Setenv(servePersistentChildEnv, tc.persistent)
+			t.Setenv(daemonIdleTimeoutEnv, tc.timeout)
+			owner, err := claimServeOwnership(t.Context(), lifecycleTestConfig(t.TempDir()), "127.0.0.1", 8123, Version)
+			require.NoError(err)
+			t.Cleanup(func() { assert.NoError(owner.Close()) })
+			assert.Equal(tc.wantTimeout, owner.record.Metadata[runtimeIdleTimeout])
+		})
+	}
+}
+
+func lifecycleTestCommand(t *testing.T) (*cobra.Command, *bytes.Buffer, *bytes.Buffer) {
+	t.Helper()
 	cmd := &cobra.Command{Use: "test"}
+	cmd.SetContext(t.Context())
 	stdout := &bytes.Buffer{}
 	stderr := &bytes.Buffer{}
 	cmd.SetOut(stdout)

@@ -1,50 +1,81 @@
 <script lang="ts">
+  import { reportError } from '../../telemetry/actions';
   import {
+    listCardDAVConnections as generatedListCardDAVConnections,
     listSourceStatus as generatedListSourceStatus,
     triggerSync as generatedTriggerSync,
   } from '../../api/generated/api/api';
-  import { Button, Chip, IconButton, Table, TableHeaderCell } from '@kenn-io/kit-ui';
-  import ChevronDown from '@lucide/svelte/icons/chevron-down';
-  import ChevronRight from '@lucide/svelte/icons/chevron-right';
-  import { onDestroy, onMount } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
+  import { Button, Chip, PageHeader, Table, TableHeaderCell } from '@kenn-io/kit-ui';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
-  import { scheduleSummary } from '../../settings/cron';
-  import { sourceTypeLabel, syncStatusChip, syncUnavailableLabel } from '../../sources/labels';
+  import type { CardDAVConnectionResponse, SourceStatus } from '../../api/generated/models';
+  import { CardDAVController } from '../../carddav/controller.svelte';
+  import { SvelteMap } from 'svelte/reactivity';
+  import { contactCanSync, contactLabel, contactLastGood, contactRunState } from '../../sources/contacts';
+  import { isOnDemandSourceType, needsReanchor, sourceDetails, sourceRunState, sourceTypeLabel, syncRunning, syncUnavailableLabel } from '../../sources/labels';
   import { formatDateTime } from '../../util/format';
-  import PageHeader from '../shell/PageHeader.svelte';
-  import type {
-    SourceStatus as GeneratedSourceStatus,
-    SyncRunStatus as GeneratedSyncRunStatus,
-  } from '../../api/generated/models';
-  type SyncRun = GeneratedSyncRunStatus;
-  type Source = GeneratedSourceStatus;
+  import InlineNotice from '../common/InlineNotice.svelte';
+  import { operationStateChip } from '../../operations/labels';
+  import AddSourceDialog from './AddSourceDialog.svelte';
+  import type { CommandSourceKind } from '../../sources/add-source';
+  import { mailFileImport } from '../../sources/mail-file-import.svelte';
+  import { importSummary } from '../../sources/mail-file';
+  import ContactPanel from './ContactPanel.svelte';
+  import SourcePanel from './SourcePanel.svelte';
+
+  type Source = SourceStatus;
+  type RequestError = { message: string; details?: string };
   const MIN_POLL_MS = 500;
   const MAX_POLL_MS = 8000;
-  // A terminal result older than 24 hours is explicitly called stale.
-  const STALE_LAST_RESULT_MS = 24 * 60 * 60 * 1000;
+
+  // Re-read idle scheduled sources to observe queued syncs.
+  const IDLE_POLL_MS = 30_000;
   let {
     client,
     requestTimeoutMs = 20_000,
     maxAwaitingPolls = 6,
     maxLockHoldPolls = 8,
-    now = () => new Date(),
     onOpenOperations = () => undefined,
+    onStatusChange = () => undefined,
+    onOpenSettings = () => undefined,
   }: {
     client: APIClient;
+    onOpenOperations?: () => void;
+    onStatusChange?: () => void;
     requestTimeoutMs?: number;
     maxAwaitingPolls?: number;
     maxLockHoldPolls?: number;
-    now?: () => Date;
-    onOpenOperations?: () => void;
+    /** Opens a Settings category, such as `carddav` for the contacts account. */
+    onOpenSettings?: (categoryID: string, connection?: string) => void;
   } = $props();
+
   let sources = $state<Source[]>([]);
-  const expanded = new SvelteSet<number>();
+  let connections = $state<CardDAVConnectionResponse[]>([]);
+  const contactControllers = new SvelteMap<string, CardDAVController>();
+  const contacts = $derived(connections.map(connection => ({
+    ...connection,
+    status: contactControllers.get(connection.connection)?.status ?? connection.status,
+  })));
+  let contactsLoading = $state(true);
+  let contactsRequest: AbortController | undefined;
+  let selected = $state<string>();
+  let adding = $state(false);
+  // The kind whose steps the dialog opens at; unset opens the choices.
+  let addingKind = $state<CommandSourceKind>();
   let loading = $state(true);
+  const initialLoading = $derived((loading || contactsLoading) && !sources.length && !contacts.length);
+  const STALE_STATUS_MESSAGE = 'Automatic refresh paused. Source status may be stale.';
   let lockStatusStale = $state(false);
-  let statusError = $state('');
-  let triggerError = $state('');
+  let awaitingState = $state<'idle' | 'awaiting' | 'not_observed'>('idle');
+  let statusError = $state<RequestError>();
+  let contactsError = $state<RequestError>();
+  let triggerError = $state<RequestError>();
+  let triggerErrorSourceID = $state<number>();
+  let triggerErrorRunID: number | undefined;
   let triggering = $state<string>();
+  $effect(() => {
+    if (triggerError) return reportError(() => client, () => 'sync');
+  });
   let controller: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
@@ -55,26 +86,92 @@
   let awaitingAttempts = 0;
   let lockHoldPolls = 0;
   let hasLoadedStatus = false;
-  let awaitingState = $state<'idle' | 'awaiting' | 'not_observed'>('idle');
   let disposed = false;
+
+  const selectedSource = $derived(
+    selected?.startsWith('source:') ? sources.find((source) => `source:${source.id}` === selected) : undefined,
+  );
+  const selectedContact = $derived(
+    selected?.startsWith('contacts:')
+      ? contacts.find((connection) => `contacts:${connection.connection}` === selected)
+      : undefined,
+  );
+
   onMount(() => {
     const visibilityChanged = (): void => {
       if (document.hidden) {
         stopPolling();
         loading = false;
+        contactsRequest?.abort();
+        contactsLoading = false;
       } else {
         pollDelay = MIN_POLL_MS;
-        void load();
+        refresh();
       }
     };
     document.addEventListener('visibilitychange', visibilityChanged);
-    void load();
+    refresh();
     return () => document.removeEventListener('visibilitychange', visibilityChanged);
   });
+  // A mail-file import can add a source and messages whether it finishes, fails, or is stopped.
+  let importsSeen = mailFileImport.ended;
+  $effect(() => {
+    if (mailFileImport.ended === importsSeen) return;
+    importsSeen = mailFileImport.ended;
+    untrack(refresh);
+  });
+  const importDetails = $derived([mailFileImport.output.trimEnd(), mailFileImport.details.trim()].filter(Boolean).join('\n\n'));
   onDestroy(() => {
     disposed = true;
     stopPolling();
+    contactsRequest?.abort();
+    for (const controller of contactControllers.values()) controller.destroy();
   });
+
+  async function loadContacts(): Promise<void> {
+    if (disposed || document.hidden) {
+      contactsLoading = false;
+      return;
+    }
+    if (!connections.length) contactsLoading = true;
+    contactsRequest?.abort();
+    const request = contactsRequest = new AbortController();
+    const statusRevisions = new Map(Array.from(contactControllers.values(), controller => [controller, controller.statusRevision]));
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(requestTimeoutMs)]);
+    try {
+      const { data, error: responseError } = await generatedListCardDAVConnections({ ...client, signal });
+      if (signal.aborted || disposed) return;
+      if (!data) throw new Error(messageFor(responseError, "Can't load contacts."));
+      connections = data.connections.filter((connection) => !connection.orphaned);
+      const names = new Set(connections.map(connection => connection.connection));
+      for (const [name, controller] of contactControllers) {
+        if (!names.has(name)) {
+          controller.destroy();
+          contactControllers.delete(name);
+        }
+      }
+      for (const connection of connections) {
+        let controller = contactControllers.get(connection.connection);
+        if (!controller) {
+          controller = new CardDAVController(client, document, connection.connection);
+          contactControllers.set(connection.connection, controller);
+          statusRevisions.set(controller, controller.statusRevision);
+        }
+        void controller.refreshFromConnection(connection.status, statusRevisions.get(controller));
+      }
+      contactsError = undefined;
+    } catch (cause) {
+      if (!request.signal.aborted && !disposed) contactsError = signal.aborted && signal.reason?.name === 'TimeoutError'
+        ? { message: 'Loading contact accounts timed out; retry in a moment.' }
+        : { message: "Couldn't load your contact accounts.", details: cause instanceof Error && cause.message ? cause.message : "Can't load contacts." };
+    } finally {
+      if (contactsRequest === request) {
+        contactsRequest = undefined;
+        contactsLoading = false;
+        if (!loading && !sources.length && !contacts.length && !statusError && !contactsError && !addingKind) adding = false;
+      }
+    }
+  }
   function stopPolling(clearAwaiting = true): void {
     generation += 1;
     controller?.abort();
@@ -97,7 +194,7 @@
     return source.sync_unavailable_reason === 'sync_already_running';
   }
   function isOnDemandSource(source: Source): boolean {
-    return source.source_type === 'meeting_import';
+    return isOnDemandSourceType(source.source_type);
   }
   // Later status failures may retry in the background. A failed first load
   // waits for the user's Retry action so its error stays visible.
@@ -105,7 +202,7 @@
     if (disposed || document.hidden) return;
     if (
       !allowIdle &&
-      !sources.some((source) => source.active_sync || (schedulerHoldsSyncLock(source) && lockHoldPolls < maxLockHoldPolls)) &&
+      !sources.some((source) => syncRunning(source) || source.scheduler_queued || (schedulerHoldsSyncLock(source) && lockHoldPolls < maxLockHoldPolls)) &&
       awaitingSourceID === undefined
     )
       return;
@@ -122,20 +219,20 @@
       loading = false;
       return;
     }
-    if (sources.length === 0) loading = true;
+    if (!sources.length) loading = true;
     const requestGeneration = ++generation;
     controller?.abort();
-    const requestController = new AbortController();
-    controller = requestController;
+    const requestController = (controller = new AbortController());
     const signal = AbortSignal.any([requestController.signal, AbortSignal.timeout(requestTimeoutMs)]);
     try {
-      const { data, error: responseError } = await generatedListSourceStatus(undefined, {
-        ...client,
-        signal,
-      });
+      const { data, error: responseError } = await generatedListSourceStatus(undefined, { ...client, signal });
       if (requestGeneration !== generation || disposed) return;
       if (!data) throw new Error(messageFor(responseError, 'Unable to load source status.'));
       const next = data.sources ?? [];
+      sources = next;
+      // A newer run for the failed source supersedes its start error.
+      if (triggerError && next.some(source => source.id === triggerErrorSourceID && source.latest_sync?.id !== triggerErrorRunID)) triggerError = undefined;
+      if (next.length) loading = false;
       let nextDelay: number | undefined;
       let lockHoldPoll = false;
       let advanced = false;
@@ -169,9 +266,9 @@
           pollDelay = Math.min(MAX_POLL_MS, pollDelay * 2);
         }
       }
-      const hasActiveSync = next.some((source) => source.active_sync);
+      const hasActiveSync = next.some(syncRunning);
       const hasLockHold = next.some(schedulerHoldsSyncLock);
-      if (hasActiveSync) {
+      if (hasActiveSync || next.some((source) => source.scheduler_queued)) {
         lockHoldPolls = 0;
         lockStatusStale = false;
         pollDelay = advanced ? MIN_POLL_MS : Math.min(MAX_POLL_MS, pollDelay * 2);
@@ -187,22 +284,21 @@
         lockHoldPolls = 0;
         lockStatusStale = false;
       }
-      sources = next;
-      statusError = '';
+      statusError = undefined;
       hasLoadedStatus = true;
       if (nextDelay !== undefined) {
         schedulePoll(nextDelay, false, lockHoldPoll);
+      } else if (!lockStatusStale && next.some((source) => source.scheduled)) {
+        schedulePoll(IDLE_POLL_MS, true);
       }
     } catch (cause) {
       if (requestGeneration !== generation || disposed || requestController.signal.aborted) return;
-      if (signal.aborted && signal.reason?.name === 'TimeoutError') {
-        statusError = 'Loading source status timed out. The server may be busy; retry in a moment.';
-      } else {
-        statusError = cause instanceof Error ? cause.message : 'Unable to load source status.';
-      }
+      statusError = signal.aborted && signal.reason?.name === 'TimeoutError'
+        ? { message: 'Loading source status timed out; the server may be busy, so retry in a moment.' }
+        : { message: "Couldn't load your sources.", details: cause instanceof Error ? cause.message : 'Unable to load source status.' };
       if (!hasLoadedStatus) return;
       if (lockHoldPolls >= maxLockHoldPolls && sources.some(schedulerHoldsSyncLock) &&
-        !sources.some((source) => source.active_sync) && awaitingSourceID === undefined) {
+        !sources.some((source) => syncRunning(source) || source.scheduler_queued) && awaitingSourceID === undefined) {
         lockStatusStale = true;
         return;
       }
@@ -221,19 +317,22 @@
         const nextDelay = pollDelay;
         pollDelay = Math.min(MAX_POLL_MS, pollDelay * 2);
         schedulePoll(nextDelay, true, sources.some(schedulerHoldsSyncLock) &&
-          !sources.some((source) => source.active_sync));
+          !sources.some((source) => syncRunning(source) || source.scheduler_queued));
       }
     } finally {
       if (requestGeneration === generation) {
         controller = undefined;
         loading = false;
+        if (!contactsLoading && !sources.length && !contacts.length && !statusError && !contactsError && !addingKind) adding = false;
       }
     }
   }
   async function syncNow(source: Source): Promise<void> {
     if (!source.can_sync || triggering) return;
     triggering = source.identifier;
-    triggerError = '';
+    triggerError = undefined;
+    triggerErrorSourceID = source.id;
+    triggerErrorRunID = source.latest_sync?.id;
     const signal = AbortSignal.timeout(requestTimeoutMs);
     try {
       const {
@@ -255,292 +354,339 @@
       awaitingState = 'awaiting';
       await load();
     } catch (cause) {
+      if (disposed) return;
       triggerError = signal.aborted
-        ? 'Starting sync timed out. Check source status before trying again.'
-        : cause instanceof Error ? cause.message : `Unable to start sync for ${source.identifier}.`;
+        ? { message: 'Starting sync timed out. Check source status before trying again.' }
+        : { message: "Couldn't start the sync.", details: cause instanceof Error ? cause.message : `Unable to start sync for ${source.identifier}.` };
       schedulePoll(MIN_POLL_MS);
     } finally {
       triggering = undefined;
+      onStatusChange();
     }
   }
-  function label(source: Source): string {
-    return source.display_name || source.identifier;
-  }
-  function resultTimestamp(run: SyncRun | null | undefined): string | undefined {
-    return run?.completed_at ?? run?.started_at;
-  }
-  function hasDetails(source: Source): boolean {
-    return Boolean(
-      source.latest_sync?.error_message || source.latest_sync?.item_errors?.length || source.scheduler_last_error
-    );
-  }
-  function toggleDetails(id: number): void {
-    if (expanded.has(id)) expanded.delete(id);
-    else expanded.add(id);
+  async function syncContacts(connection: CardDAVConnectionResponse): Promise<void> {
+    await contactControllers.get(connection.connection)?.sync();
+    if (!disposed) onStatusChange();
   }
   function staleLastResult(source: Source): boolean {
     const resultAt = source.latest_sync?.completed_at ?? source.latest_sync?.started_at;
     if (!resultAt) return false;
     const timestamp = Date.parse(resultAt);
-    return Number.isFinite(timestamp) && now().getTime() - timestamp > STALE_LAST_RESULT_MS;
+    return Number.isFinite(timestamp) && Date.now() - timestamp > 24 * 60 * 60 * 1000;
+  }
+  function label(source: Source): string {
+    return source.display_name || source.identifier;
   }
   function messageFor(value: unknown, fallback: string): string {
     return typeof value === 'object' && value !== null && 'message' in value && typeof value.message === 'string'
       ? value.message
       : fallback;
   }
-  function refresh(): void {
+  export function openAddSource(kind: CommandSourceKind | undefined = undefined): void {
+    addingKind = kind;
+    adding = true;
+  }
+  export function refresh(): void {
     stopPolling(false);
     lockHoldPolls = 0;
     lockStatusStale = false;
-    statusError = '';
+    statusError = undefined;
     pollDelay = MIN_POLL_MS;
     void load();
+    void loadContacts();
+  }
+  function toggle(key: string): void {
+    const next = selected === key ? undefined : key;
+    selected = next;
+  }
+  // A timeout has no details: the sync may have started, so it keeps "Sync now".
+  function syncFailed(source: Source): boolean {
+    return Boolean(triggerError?.details) && triggerErrorSourceID === source.id;
+  }
+  function syncing(source: Source): boolean {
+    return (
+      triggering === source.identifier ||
+      awaitingSourceID === source.id ||
+      syncRunning(source)
+    );
   }
 </script>
 
+{#snippet lastGood(value: string | null | undefined)}
+  {#if value}
+    <time datetime={value} title={formatDateTime(value, 'long')}>{formatDateTime(value)}</time>
+  {:else}
+    <span class="muted">Never</span>
+  {/if}
+{/snippet}
+
+{#snippet syncErrorNotice()}
+  {#if triggerError}<InlineNotice {...triggerError} actionLabel="Refresh" onaction={refresh} />{/if}
+{/snippet}
+
+{#snippet statusErrorNotice()}
+  {#if statusError}<InlineNotice {...statusError} actionLabel="Retry" onaction={refresh} />{/if}
+{/snippet}
+
 <main class="sources" aria-label="Sources">
-  <PageHeader title="Sources" description="Accounts and imports in your archive, and when they last synced.">
+  <PageHeader title="Sources">
     {#snippet actions()}
-      <Button size="sm" surface="soft" label="Sync history" onclick={onOpenOperations} />
+      <Button size="sm" label="Sync history" onclick={onOpenOperations} />
+      {#if statusError || contactsError || sources.length > 0 || contacts.length > 0}
+        <Button size="sm" tone="info" surface="solid" label="Add source…" onclick={() => openAddSource()} />
+      {/if}
     {/snippet}
   </PageHeader>
-  {#if statusError}<div class="notice notice--error" role="alert">
-      <span>{statusError}</span>
-      <Button size="sm" surface="soft" label="Retry" onclick={refresh} />
-    </div>{/if}
-  {#if triggerError}<div class="notice notice--error" role="alert">
-      <span>{triggerError}</span>
-      <Button size="sm" surface="soft" label="Refresh" onclick={refresh} />
-    </div>{/if}
-  {#if lockStatusStale}<div class="notice" role="status">
-      <span>Automatic refresh paused. Source status may be stale.</span>
-      <Button size="sm" surface="soft" label="Refresh" onclick={refresh} />
-    </div>{/if}
-  {#if awaitingState === 'awaiting'}<p class="notice" role="status">Awaiting accepted sync run…</p>
-  {:else if awaitingState === 'not_observed'}<div class="notice" role="status">
-      <span>The sync was requested, but it hasn't started yet. Refresh to check again.</span>
-      <Button size="sm" surface="soft" label="Refresh" onclick={refresh} />
-    </div>{/if}
-  {#if loading}<p role="status">Loading source status…</p>
-  {:else if sources.length === 0}{#if !statusError}<p class="notice" role="status">No archived sources are available.</p>{/if}
+  {#if statusError}{@render statusErrorNotice()}{/if}
+  {#if contactsError}<InlineNotice {...contactsError} actionLabel="Retry" onaction={refresh} />{/if}
+  {#if lockStatusStale}<div class="notice" role="status"><span>{STALE_STATUS_MESSAGE}</span><Button size="sm" label="Refresh" onclick={refresh} /></div>{/if}
+  {#if awaitingState === 'awaiting'}<p role="status">Awaiting accepted sync run…</p>{:else if awaitingState === 'not_observed'}<div class="notice" role="status"><span>The sync was requested, but it hasn't started yet.</span><Button size="sm" label="Refresh" onclick={refresh} /></div>{/if}
+  {#if triggerError}{@render syncErrorNotice()}{/if}
+  {#if mailFileImport.state === 'running'}<InlineNotice tone="info" message={`Importing ${mailFileImport.fileName}… a large file can take a while`} actionLabel="Cancel" onaction={() => mailFileImport.cancel()} />
+  {:else if mailFileImport.state === 'done'}<InlineNotice tone="info" message={importSummary(mailFileImport.output)!} details={importDetails} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />
+  {:else if mailFileImport.state === 'failed'}<InlineNotice message={mailFileImport.error} details={mailFileImport.details} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()}>{#if mailFileImport.output.trim()}<pre class="import-output">{mailFileImport.output.trimEnd()}</pre>{/if}</InlineNotice>
+  {:else if mailFileImport.state === 'stopped'}<InlineNotice tone="info" message={`Stopped importing ${mailFileImport.fileName}. Import it again to resume.`} actionLabel="Dismiss" onaction={() => mailFileImport.dismiss()} />{/if}
+  {#if initialLoading}<p class="muted" role="status">Loading…</p>
+  {:else if sources.length === 0 && contacts.length === 0}
+    {#if !loading && !contactsLoading && !statusError && !contactsError}<AddSourceDialog {client} inline onchoose={openAddSource} {onOpenSettings} />{/if}
   {:else}
-    <Table ariaLabel="Source status" zebra={false} class="source-table">
+    <Table ariaLabel="Sources" zebra={false} class="source-table" unsorted>
       {#snippet header()}
         <TableHeaderCell label="Source" />
-        <TableHeaderCell label="Schedule" />
         <TableHeaderCell label="Status" />
-        <TableHeaderCell label="Last successful sync" />
-        <TableHeaderCell label="Action" />
+        <TableHeaderCell label="Last good sync" />
+        <TableHeaderCell label="Sync now" />
       {/snippet}
       {#each sources as source (source.id)}
-        {@const detailID = `source-${source.id}-details`}
-        {@const chip = syncStatusChip(source)}
-        {@const latestAt = resultTimestamp(source.latest_sync)}
-        <tr>
+        {@const key = `source:${source.id}`}
+        {@const chip = operationStateChip(sourceRunState(source) ?? 'Never synced')}
+        <tr class:selected={selected === key} aria-selected={selected === key} onclick={() => toggle(key)}>
           <td>
-            <div class="source-cell">
-              <div class="source-title">
-                {#if hasDetails(source)}
-                  <IconButton
-                    size="sm"
-                    ariaLabel={`Show details for ${label(source)}`}
-                    ariaExpanded={expanded.has(source.id)}
-                    ariaControls={expanded.has(source.id) ? detailID : undefined}
-                    onclick={() => toggleDetails(source.id)}
-                  >
-                    {#if expanded.has(source.id)}<ChevronDown size={14} aria-hidden="true" />{:else}<ChevronRight
-                        size={14}
-                        aria-hidden="true"
-                      />{/if}
-                  </IconButton>
-                {/if}
-                <strong class="source-name">{label(source)}</strong>
-              </div>
-              <span>{[sourceTypeLabel(source.source_type), source.identifier].filter(Boolean).join(' · ')}</span>
-              <span
-                >Updated <time datetime={source.updated_at} title={formatDateTime(source.updated_at, 'long')}
-                  >{formatDateTime(source.updated_at)}</time
-                ></span
+            <div class="name">
+              <button
+                type="button"
+                class="name__button"
+                aria-label={`Details for ${label(source)}`}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  toggle(key);
+                }}>{label(source)}</button
               >
+              {#each sourceDetails(label(source), sourceTypeLabel(source.source_type)) as detail (detail)}<span class="muted">{detail}</span>{/each}
             </div>
           </td>
-          <td>
-            <div class="cell-stack">
-              {#if source.scheduled}
-                {#if source.schedule}
-                  <strong title={source.schedule}>{scheduleSummary(source.schedule)}</strong>
-                {:else}
-                  <strong>Schedule unavailable</strong>
-                {/if}
-                {#if source.next_sync_at}
-                  <span
-                    >Next <time datetime={source.next_sync_at} title={formatDateTime(source.next_sync_at, 'long')}
-                      >{formatDateTime(source.next_sync_at)}</time
-                    ></span
-                  >
-                {/if}
-              {:else if isOnDemandSource(source)}
-                <span>On demand · imported through the API</span>
-              {:else}<span>Not scheduled</span>{/if}
-            </div>
-          </td>
-          <td>
-            <div class="cell-stack">
-              <Chip size="sm" tone={chip.tone} uppercase={false}>{chip.label}</Chip>
-              {#if source.active_sync}
-                <strong>{source.active_sync.messages_processed.toLocaleString()} processed</strong>
-                <span
-                  >{source.active_sync.messages_added.toLocaleString()} added · {source.active_sync.errors_count.toLocaleString()}
-                  errors</span
-                >
-              {:else if latestAt}
-                <time datetime={latestAt} title={formatDateTime(latestAt, 'long')}>{formatDateTime(latestAt)}</time>
-                {#if staleLastResult(source)}<span class="stale">This result may be out of date.</span>{/if}
-              {/if}
-            </div>
-          </td>
-          <td>
-            {#if source.last_successful_sync?.completed_at}
-              <time
-                datetime={source.last_successful_sync.completed_at}
-                title={formatDateTime(source.last_successful_sync.completed_at, 'long')}
-              >
-                {formatDateTime(source.last_successful_sync.completed_at)}
-              </time>
-            {:else}
-              <span>No successful sync result</span>
+          <td><div class="name"><Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>{#if source.active_sync}<span class="muted">{source.active_sync.messages_processed.toLocaleString()} processed</span><span class="muted">{source.active_sync.messages_added.toLocaleString()} added · {source.active_sync.errors_count.toLocaleString()} errors</span>{:else if staleLastResult(source)}<span class="muted">This result may be out of date.</span>{/if}
+            {#if source.scheduler_queued_at && !source.active_sync}
+              <span class="muted">Queued since <time datetime={source.scheduler_queued_at} title={formatDateTime(source.scheduler_queued_at, 'long')}>{formatDateTime(source.scheduler_queued_at)}</time></span>
             {/if}
-          </td>
-          <td class="action-cell">
-            {#if source.can_sync}
+          </div></td>
+          <td>{@render lastGood(source.last_successful_sync?.completed_at)}</td>
+          <td class="action">
+            {#if !needsReanchor(source) && (source.can_sync || syncing(source))}
               <Button
                 size="sm"
                 tone="info"
                 surface="soft"
-                label={`Sync now ${label(source)}`}
-                disabled={Boolean(triggering) || awaitingSourceID === source.id}
-                onclick={() => void syncNow(source)}
+                label={source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncRunning(source) ? 'Syncing…' : syncing(source) ? 'Starting…' : syncFailed(source) ? 'Retry' : 'Sync now'}
+                ariaLabel={`${syncFailed(source) ? 'Retry sync' : 'Sync now'} ${label(source)}`}
+                disabled={Boolean(triggering) || syncing(source)}
+                onclick={(event) => {
+                  event.stopPropagation();
+                  void syncNow(source);
+                }}
               />
-            {:else if isOnDemandSource(source)}
-              <span>On-demand API source</span>
             {:else}
-              {@const reason = source.sync_unavailable_reason ?? 'sync_unavailable'}
-              <span class="reason" title={reason}>{source.scheduler_queued && !source.active_sync ? 'Sync queued' : syncUnavailableLabel(reason)}</span>
+              <span class="muted" title={isOnDemandSource(source) ? undefined : source.sync_unavailable_reason}>{needsReanchor(source) ? syncUnavailableLabel(source.sync_unavailable_reason) : source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : isOnDemandSource(source) ? 'On demand' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
             {/if}
           </td>
         </tr>
-        {#if expanded.has(source.id) && hasDetails(source)}
-          <tr class="detail-row" id={detailID}>
-            <td colspan="5">
-              <div class="details">
-                {#if source.latest_sync?.error_message}<p class="error-copy">{source.latest_sync.error_message}</p>{/if}
-                {#if source.scheduler_last_error}<p class="error-copy">Scheduler: {source.scheduler_last_error}</p>{/if}
-                {#if source.latest_sync?.item_errors?.length}
-                  {@const count = source.latest_sync.item_errors.length}
-                  <p>{count} item {count === 1 ? 'error' : 'errors'}</p>
-                  <ul>
-                    {#each source.latest_sync.item_errors as item (`${item.source_message_id}:${item.phase}:${item.created_at}`)}
-                      <li class="error-copy">{item.error_message}</li>
-                    {/each}
-                  </ul>
-                {/if}
+      {/each}
+      {#if contacts.length > 0}
+        <tr class="group"><th scope="rowgroup" colspan="4">Contacts</th></tr>
+        {#each contacts as connection (connection.connection)}
+          {@const key = `contacts:${connection.connection}`}
+          {@const controller = contactControllers.get(connection.connection)!}
+          {@const state = contactRunState(connection.status)}
+          {@const chip = operationStateChip(state ?? 'Never synced')}
+          {@const syncFailed = Boolean(controller.syncError) && !controller.syncUnknown}
+          <tr class:selected={selected === key} aria-selected={selected === key} onclick={() => toggle(key)}>
+            <td>
+              <div class="name">
+                <button
+                  type="button"
+                  class="name__button"
+                  aria-label={`Details for ${contactLabel(connection)}`}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    toggle(key);
+                  }}>{contactLabel(connection)}</button
+                >
               </div>
             </td>
+            <td><div class="name"><Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
+              {#if controller.statusError}<span class="muted" role="alert">{controller.statusError}</span><Button size="sm" label="Retry" onclick={() => void controller.retryStatus()} />{/if}
+              {#if controller.syncUnknown}<span class="muted" role="alert">Sync state unknown.</span><Button size="sm" label="Retry sync state" disabled={controller.syncPending} onclick={() => void controller.retrySyncState()} />{/if}
+              {#if controller.syncError}<span class="muted" role="alert">{controller.syncError}</span>{/if}
+            </div></td>
+            <td>{@render lastGood(contactLastGood(connection.status))}</td>
+            <td class="action">
+              {#if contactCanSync(connection.status) || controller.syncPending}
+                <Button
+                  size="sm"
+                  tone="info"
+                  surface="soft"
+                  label={controller.syncPending ? 'Syncing…' : syncFailed ? 'Retry' : 'Sync now'}
+                  ariaLabel={`${syncFailed ? 'Retry sync' : 'Sync now'} ${contactLabel(connection)}`}
+                  disabled={!controller.canSync}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    void syncContacts(connection);
+                  }}
+                />
+              {:else}
+                <span class="muted">{connection.status.active ? 'Sync in progress' : connection.status.available ? 'Account needs attention' : 'Contacts unavailable'}</span>
+              {/if}
+            </td>
           </tr>
-        {/if}
-      {/each}
+        {/each}
+      {/if}
     </Table>
   {/if}
 </main>
 
+{#if selectedSource}
+  {#key selectedSource.id}
+    <SourcePanel
+      {client}
+      source={selectedSource}
+      syncing={syncing(selectedSource)}
+      starting={Boolean(triggering)}
+      syncLabel={syncFailed(selectedSource) ? 'Retry sync' : 'Sync now'}
+      onSync={() => void syncNow(selectedSource)}
+      onRestart={refresh}
+      onclose={() => (selected = undefined)}
+      onOpenSettings={() => onOpenSettings('sources')}
+    >
+      {#snippet notice()}
+        {#if triggerErrorSourceID === selectedSource.id && triggerError}
+          {@render syncErrorNotice()}
+        {:else if statusError}
+          {@render statusErrorNotice()}
+        {:else if lockStatusStale}
+          <div class="notice" role="status"><span>{STALE_STATUS_MESSAGE}</span><Button size="sm" label="Refresh" onclick={refresh} /></div>
+        {/if}
+      {/snippet}
+    </SourcePanel>
+  {/key}
+{:else if selectedContact}
+  <ContactPanel
+    connection={selectedContact}
+    controller={contactControllers.get(selectedContact.connection)!}
+    onSync={() => void syncContacts(selectedContact)}
+    onclose={() => (selected = undefined)}
+    onOpenSettings={() => onOpenSettings('carddav', selectedContact.connection)}
+  />
+{/if}
+
+{#if adding && (addingKind !== undefined || sources.length > 0 || contacts.length > 0 || statusError || contactsError)}
+  <AddSourceDialog {client} onback={sources.length === 0 && contacts.length === 0 ? () => (adding = false) : undefined} bind:kind={addingKind} onclose={() => (adding = false)} ondone={() => { adding = false; refresh(); }} onpartial={() => { refresh(); onStatusChange(); }} onadded={(sourceID) => { onStatusChange(); awaitingSourceID = sourceID; awaitingBaselineRunID = sources.find(source => source.id === sourceID)?.latest_sync?.id; awaitingAttempts = 0; awaitingState = 'awaiting'; refresh(); }} {onOpenSettings} />
+{/if}
+
 <style>
+  .sources > :global(.kit-page-header) {
+    --page-header-parent-gap: var(--section-gap);
+  }
+
   .sources {
     display: flex;
     min-height: 0;
     flex: 1;
     flex-direction: column;
-    gap: var(--space-4);
+    gap: var(--section-gap);
     padding: var(--space-5) var(--page-gutter) var(--space-4);
   }
-  td span,
-  td time {
-    color: var(--text-muted);
-    font-size: var(--font-size-xs);
-  }
-  :global(.source-table) {
+  /* The importer pads its summary into columns, so it keeps a fixed-width font. */
+  .import-output {
+    max-height: 16rem;
+    margin: 0;
     overflow: auto;
+    font-family: var(--font-mono);
+    font-size: var(--type-small-size);
+    line-height: var(--type-small-line);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .muted {
+    color: var(--text-muted);
+    font-size: var(--font-size-sm);
+  }
+  :global(.kit-table-wrapper.source-table) {
+    min-height: 0;
+    flex: 0 1 auto;
     border: 1px solid var(--border-muted);
     border-radius: var(--radius-md);
   }
   :global(.source-table .kit-table) {
-    min-width: 980px;
     background: var(--bg-surface);
   }
   :global(.source-table tbody td) {
+    padding-inline: var(--pane-pad-x);
     vertical-align: middle;
   }
-  :global(.source-table tbody td:first-child) {
-    width: 30%;
+  :global(.source-table thead th) {
+    padding-inline: var(--pane-pad-x);
   }
-  :global(.source-table tbody td:nth-child(2)) {
-    width: 20%;
+  :global(.source-table tbody tr:not(.group)) {
+    cursor: pointer;
   }
-  :global(.source-table tbody td:nth-child(3)) {
-    width: 18%;
+  tr.selected {
+    background: var(--bg-surface-hover);
   }
-  :global(.source-table tbody td:nth-child(4)) {
-    width: 18%;
+  .group th {
+    padding: var(--pane-pad-y) var(--pane-pad-x);
+    border-bottom: 1px solid var(--border-muted);
+    background: var(--bg-inset);
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    font-weight: var(--font-weight-semibold);
+    text-align: left;
   }
-  .source-cell,
-  .cell-stack,
-  .details {
+  .name {
     display: grid;
     min-width: 0;
-    gap: var(--space-1);
+    gap: var(--label-gap);
   }
-  .source-name {
+  .name :global(.kit-chip) {
+    justify-self: start;
+  }
+  .name__button {
+    justify-self: start;
+    padding: 0;
+    border: 0;
+    background: none;
     color: var(--text-primary);
+    font: inherit;
     font-size: var(--font-size-md);
+    font-weight: var(--font-weight-medium);
+    cursor: pointer;
+    text-align: left;
   }
-  .source-title {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    gap: var(--space-1);
+  .name__button:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
   }
-  .details {
-    padding: var(--space-2) var(--space-3);
-  }
-  .details p,
-  .details ul {
-    margin: 0;
-  }
-  .details ul {
-    padding-left: var(--space-5);
-  }
-  .action-cell {
+  .action {
     text-align: right;
     white-space: nowrap;
   }
-  td .reason {
-    color: var(--text-muted);
-  }
-  td .stale {
-    color: var(--status-warning-ink);
-  }
-  .error-copy {
-    color: var(--text-danger);
-    font-size: var(--font-size-sm);
-  }
   .notice {
-    padding: var(--space-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--control-gap);
+    padding: var(--pane-pad-y) var(--pane-pad-x);
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
     background: var(--bg-subtle);
-  }
-  .notice--error {
-    border-color: var(--accent-red);
-    color: var(--text-danger);
   }
 </style>

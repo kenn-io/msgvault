@@ -8,55 +8,57 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
 // Native DuckDB tables exercise the production sqlite_scan SQL reader without
 // requiring extension downloads. Their text/blob types match scanned SQLite.
 func TestBoundedDuckDBMessageDetails(t *testing.T) {
+	dbtest.SkipIfPostgres(t, "DuckDB fixtures run on DuckDB only")
+	t.Parallel()
 	requirements := require.New(t)
 
 	db, err := sql.Open("duckdb", "")
 	requirements.NoError(err)
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = db.Close() })
-	_, err = db.Exec(`
+	_, err = db.ExecContext(t.Context(), `
  CREATE SCHEMA sqlite_db;
- CREATE TABLE sqlite_db.messages (id BIGINT, source_id BIGINT, source_message_id VARCHAR, rfc822_message_id VARCHAR, conversation_id BIGINT, subject VARCHAR, message_type VARCHAR, snippet VARCHAR, sent_at TIMESTAMP, received_at TIMESTAMP, size_estimate BIGINT, has_attachments BOOLEAN, is_from_me BOOLEAN, deleted_from_source_at TIMESTAMP, deleted_at TIMESTAMP, sender_id BIGINT, metadata VARCHAR);
- CREATE TABLE sqlite_db.conversations (id BIGINT, source_conversation_id VARCHAR, title VARCHAR);
+ CREATE TABLE sqlite_db.messages (id BIGINT, source_id BIGINT, source_message_id VARCHAR, rfc822_message_id VARCHAR, conversation_id BIGINT, subject VARCHAR, message_type VARCHAR, snippet VARCHAR, sent_at TIMESTAMP, received_at TIMESTAMP, size_estimate BIGINT, has_attachments BOOLEAN, hidden_text_present BOOLEAN NOT NULL DEFAULT FALSE, is_from_me BOOLEAN, deleted_from_source_at TIMESTAMP, deleted_at TIMESTAMP, sender_id BIGINT, metadata VARCHAR);
+ CREATE TABLE sqlite_db.conversations (id BIGINT, source_conversation_id VARCHAR, title VARCHAR, conversation_type VARCHAR);
  CREATE TABLE sqlite_db.message_bodies (message_id BIGINT, body_text VARCHAR, body_html VARCHAR);
  CREATE TABLE sqlite_db.message_raw (message_id BIGINT, raw_data BLOB, compression VARCHAR);
  CREATE TABLE sqlite_db.participants (id BIGINT, email_address VARCHAR, phone_number VARCHAR, display_name VARCHAR);
- CREATE TABLE sqlite_db.message_recipients (message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR, display_name VARCHAR);
+ CREATE TABLE sqlite_db.participant_identifiers (participant_id BIGINT, identifier_type VARCHAR, identifier_value VARCHAR);
+ CREATE TABLE sqlite_db.message_recipients (message_id BIGINT, participant_id BIGINT, recipient_type VARCHAR, display_name VARCHAR, email_address VARCHAR, is_relayed BOOLEAN NOT NULL DEFAULT FALSE);
  CREATE TABLE sqlite_db.labels (id BIGINT, name VARCHAR);
  CREATE TABLE sqlite_db.message_labels (message_id BIGINT, label_id BIGINT);
- CREATE TABLE sqlite_db.attachments (id BIGINT, message_id BIGINT, filename VARCHAR, mime_type VARCHAR, size BIGINT, content_hash VARCHAR, storage_path VARCHAR);
- INSERT INTO sqlite_db.messages (id, source_id, source_message_id, conversation_id, has_attachments, metadata) VALUES (1,1,'fixture',1,false,'{"mirror_provenance":{"kind":"public_git_mirror","repository":"example/synthetic-archive","repository_url":"https://example.invalid/synthetic-archive","commit":"0123456789abcdef","archive_paths":["threads/synthetic.json"],"author_identity":"synthetic-author","lifecycle_authority":"append_only_snapshot","private_key":"synthetic-private-value"},"private_key":"unrelated-private-value"}');
- INSERT INTO sqlite_db.conversations (id, source_conversation_id) VALUES (1,'fixture-thread');`)
+ CREATE TABLE sqlite_db.attachments (id BIGINT, message_id BIGINT, filename VARCHAR, mime_type VARCHAR, size BIGINT, content_hash VARCHAR, storage_path VARCHAR, source_attachment_id VARCHAR);
+ INSERT INTO sqlite_db.messages (id, source_id, source_message_id, conversation_id, has_attachments, metadata) VALUES (1,1,'fixture',1,false,'{"mirror_provenance":{"repository":"example/archive","commit":"0123456789abcdef","unknown":"not-exposed"}}');
+ INSERT INTO sqlite_db.conversations (id, source_conversation_id, title, conversation_type) VALUES (1,'fixture-thread','Fixture thread','email_thread');`)
 	requirements.NoError(err)
 	body := strings.Repeat("é", 17)
-	_, err = db.Exec(`INSERT INTO sqlite_db.message_bodies VALUES (1, ?, '')`, body)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO sqlite_db.message_bodies VALUES (1, ?, '')`, body)
 	requirements.NoError(err)
 	t.Run("text", func(t *testing.T) {
-		assert := assert.New(t)
-		require := require.New(t)
-
 		for _, limit := range []int64{32, 34} {
 			ctx := WithMessageByteLimit(t.Context(), limit)
-			detail, err := getMessageByQueryShared(ctx, db, noopRebind, "sqlite_db.", "m.id = ?", 1)
+			detail, err := getMessageByQueryShared(ctx, db, noopRebind, nil, "sqlite_db.", "m.id = ?", 1)
 			if limit == 32 {
-				require.ErrorIs(err, ErrOriginalMessageTooLarge)
+				require.ErrorIs(t, err, ErrOriginalMessageTooLarge)
 				continue
 			}
-			require.NoError(err)
-			assert.Equal(body, detail.BodyText)
-			require.NotNil(detail.SourceProvenance)
+			require.NoError(t, err)
+			assert.Equal(t, body, detail.BodyText)
+			assert.Equal(t, "email_thread", detail.ConversationType)
+			require.NotNil(t, detail.SourceProvenance)
 			projected, err := json.Marshal(detail.SourceProvenance)
-			require.NoError(err)
-			assert.JSONEq(`{"kind":"public_git_mirror","repository":"example/synthetic-archive","repository_url":"https://example.invalid/synthetic-archive","commit":"0123456789abcdef","archive_paths":["threads/synthetic.json"],"author_identity":"synthetic-author","lifecycle_authority":"append_only_snapshot"}`, string(projected))
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"repository":"example/archive","commit":"0123456789abcdef"}`, string(projected))
 		}
 	})
 	raw := []byte("Subject: Fixture\r\n\r\nSynthetic body.")
-	_, err = db.Exec(`INSERT INTO sqlite_db.message_raw VALUES (1, ?, NULL)`, raw)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO sqlite_db.message_raw VALUES (1, ?, NULL)`, raw)
 	requirements.NoError(err)
 	t.Run("raw", func(t *testing.T) {
 		for _, limit := range []int64{16, 64} {

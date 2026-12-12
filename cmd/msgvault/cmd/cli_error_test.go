@@ -1,0 +1,395 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/opserr"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+
+	search := &cobra.Command{Use: "search"}
+	root := &cobra.Command{Use: "msgvault"}
+	root.AddCommand(search)
+
+	cases := []struct {
+		name     string
+		cmd      *cobra.Command
+		err      error
+		wantExit int
+		wantCode string
+		wantHint string
+	}{
+		{
+			name:     "usage error",
+			cmd:      search,
+			err:      usageErr(search, errors.New("unknown flag: --typo")),
+			wantExit: 2,
+			wantCode: "usage",
+			wantHint: "run 'msgvault search --help' for flags and examples",
+		},
+		{
+			name:     "validation error",
+			cmd:      search,
+			err:      validationErr(search, errors.New("invalid limit")),
+			wantExit: 3,
+			wantCode: "validation",
+			wantHint: "run 'msgvault search --help' for flags and examples",
+		},
+		{
+			name:     "message not found sentinel",
+			cmd:      search,
+			err:      store.ErrMessageNotFound,
+			wantExit: 4,
+			wantCode: "message_not_found",
+			wantHint: "msgvault search <query> --json",
+		},
+		{
+			name:     "vector not enabled API error",
+			cmd:      search,
+			err:      &daemonclient.APIError{Status: http.StatusBadRequest, Code: "vector_not_enabled", Message: "vector disabled"},
+			wantExit: 5,
+			wantCode: "vector_not_enabled",
+			wantHint: "msgvault setup providers",
+		},
+		{
+			name:     "draft conflict API error",
+			cmd:      search,
+			err:      &daemonclient.APIError{Status: http.StatusConflict, Code: "draft_conflict", Message: "conflict"},
+			wantExit: 6,
+			wantCode: "draft_conflict",
+			wantHint: "inspect the existing provider draft",
+		},
+		{
+			name:     "insufficient scope API error",
+			cmd:      search,
+			err:      &daemonclient.APIError{Status: http.StatusForbidden, Code: "insufficient_scope", Message: "denied"},
+			wantExit: 7,
+			wantCode: "insufficient_scope",
+			wantHint: "check the provider account authorization",
+		},
+		{
+			name:     "daemon auto-start disabled",
+			cmd:      search,
+			err:      errLocalDaemonAutoStartDisabled,
+			wantExit: 7,
+			wantCode: "unavailable",
+			wantHint: "msgvault daemon status",
+		},
+		{
+			name:     "network error",
+			cmd:      search,
+			err:      &net.DNSError{Err: "no such host", Name: "archive.example"},
+			wantExit: 7,
+			wantCode: "unavailable",
+			wantHint: "msgvault daemon start",
+		},
+		{
+			name:     "sync paused",
+			cmd:      search,
+			err:      ErrSyncPaused,
+			wantExit: ExitCodeSyncPaused,
+			wantCode: "sync_paused",
+			wantHint: "msgvault account list",
+		},
+		{
+			name:     "source command error exit code and hint",
+			cmd:      search,
+			err:      &sourceCommandError{err: opserr.NotFound(store.ErrSourceNotFound), code: 4, hint: "register the profile"},
+			wantExit: 4,
+			wantCode: "not_found",
+			wantHint: "register the profile",
+		},
+		{
+			name:     "explicit withHint overrides default",
+			cmd:      search,
+			err:      withHint(opserr.Invalid(errors.New("bad input")), "pass --limit 10"),
+			wantExit: 3,
+			wantCode: "validation",
+			wantHint: "pass --limit 10",
+		},
+		{
+			name:     "unclassified runtime error gets no --help hint",
+			cmd:      search,
+			err:      errors.New("remote deletion is gated"),
+			wantExit: 1,
+			wantCode: "internal",
+			wantHint: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := classifyCLIError(tc.cmd, tc.err)
+			assert.Equal(tc.wantExit, got.ExitCode)
+			assert.Equal(tc.wantCode, got.Code)
+			if tc.wantHint == "" {
+				assert.Empty(got.Hint)
+			} else {
+				assert.Contains(got.Hint, tc.wantHint)
+			}
+		})
+	}
+}
+
+func TestRenderCLIErrorTextAndJSON(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	err := &cliError{
+		Kind:     "usage",
+		Code:     "usage",
+		Message:  "unknown flag: --typo",
+		Hint:     "run 'msgvault search --help' for flags and examples",
+		ExitCode: 2,
+	}
+
+	var textOut bytes.Buffer
+	renderCLIError(&textOut, err, false)
+	assert.Equal("Error: unknown flag: --typo\nhint: run 'msgvault search --help' for flags and examples\n", textOut.String())
+
+	var jsonOut bytes.Buffer
+	renderCLIError(&jsonOut, err, true)
+	var envelope struct {
+		Error cliErrorRecord `json:"error"`
+	}
+	require.NoError(json.Unmarshal(jsonOut.Bytes(), &envelope))
+	assert.Equal("usage", envelope.Error.Code)
+	assert.Equal("unknown flag: --typo", envelope.Error.Message)
+	assert.Equal("run 'msgvault search --help' for flags and examples", envelope.Error.Hint)
+	assert.Equal(2, envelope.Error.ExitCode)
+}
+
+func TestCLIJSONRequested(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+
+	cmd := &cobra.Command{Use: "search"}
+	cmd.Flags().Bool("json", false, "output JSON")
+	cmd.Flags().StringP("account", "a", "", "account")
+
+	assert.True(cliJSONRequested(cmd, []string{"--json", "--bogus"}))
+	assert.True(cliJSONRequested(cmd, []string{"--bogus", "--json=true"}))
+	assert.False(cliJSONRequested(cmd, []string{"--json=false", "--bogus"}))
+	assert.False(cliJSONRequested(cmd, []string{"--", "--json"}))
+
+	noJSON := &cobra.Command{Use: "serve"}
+	assert.False(cliJSONRequested(noJSON, []string{"--json"}))
+}
+
+func TestExecuteRootContextRendersJSONErrorOnMisuse(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	assert := assert.New(t)
+	require := require.New(t)
+
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+
+	var stdout, stderr bytes.Buffer
+	rootCmd.SetOut(&stdout)
+	rootCmd.SetErr(&stderr)
+	args := []string{"search", "--bogus", "--json"}
+	rootCmd.SetArgs(args)
+	inv := newInvocation()
+	inv.rawArgs = args
+	err := executeRootContext(withInvocation(t.Context(), inv), rootCmd)
+	require.Error(err)
+	assert.Equal(2, ExitCode(err))
+	assert.Empty(stdout.String())
+
+	var envelope struct {
+		Error cliErrorRecord `json:"error"`
+	}
+	require.NoError(json.Unmarshal(stderr.Bytes(), &envelope), "stderr: %s", stderr.String())
+	assert.Equal("usage", envelope.Error.Code)
+	assert.Equal(2, envelope.Error.ExitCode)
+	assert.Contains(envelope.Error.Hint, "msgvault search --help")
+}
+
+func TestExecuteRootContextValidationAndNotFoundExitCodes(t *testing.T) {
+	if helpTestSubprocess(t) {
+		return
+	}
+	assert := assert.New(t)
+	require := require.New(t)
+
+	ensureHelpLayout(rootCmd)
+	ensureSilenceUsageWrapped(rootCmd)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"` + api.APISchemaVersion + `"}`))
+		case "/api/v1/cli/message", "/api/v1/cli/attachment":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not_found","message":"not found"}`))
+		case "/api/v1/cli/run":
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			_, _ = w.Write([]byte(`{"type":"error","error":"revision_mismatch"}` + "\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config.toml")
+	require.NoError(os.WriteFile(cfgPath, []byte("[remote]\nurl = \""+server.URL+"\"\nallow_insecure = true\n"), 0o600))
+
+	run := func(args ...string) (string, error) {
+		var stdout, stderr bytes.Buffer
+		rootCmd.SetOut(&stdout)
+		rootCmd.SetErr(&stderr)
+		full := append([]string{"--home", home, "--config", cfgPath, "--no-log-file"}, args...)
+		rootCmd.SetArgs(full)
+		inv := newInvocation()
+		inv.rawArgs = full
+		err := executeRootContext(withInvocation(t.Context(), inv), rootCmd)
+		return stderr.String(), err
+	}
+
+	t.Run("invalid message id exits 3 with JSON diagnostic", func(t *testing.T) {
+		stderr, err := run("show", "42.5", "--json")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		var env struct {
+			Error cliErrorRecord `json:"error"`
+		}
+		require.NoError(json.Unmarshal([]byte(stderr), &env), "stderr: %s", stderr)
+		assert.Equal("validation", env.Error.Code)
+		assert.Equal(3, env.Error.ExitCode)
+		assert.Contains(env.Error.Hint, "msgvault show --help")
+	})
+
+	t.Run("invalid attachment hash exits 3", func(t *testing.T) {
+		stderr, err := run("export", "attachment", "not-a-hash")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		assert.Contains(stderr, "hint: run 'msgvault export attachment --help'")
+	})
+
+	t.Run("explicit invalid log level exits 3", func(t *testing.T) {
+		stderr, err := run("--log-level", "bogus", "stats")
+		require.Error(err)
+		assert.Equal(3, ExitCode(err))
+		assert.Contains(stderr, "hint: choose one of: debug, info, warn, error")
+	})
+
+	t.Run("missing message exits 4 with JSON diagnostic", func(t *testing.T) {
+		stderr, err := run("show", "999999", "--json")
+		require.Error(err)
+		assert.Equal(4, ExitCode(err))
+		var env struct {
+			Error cliErrorRecord `json:"error"`
+		}
+		require.NoError(json.Unmarshal([]byte(stderr), &env), "stderr: %s", stderr)
+		assert.Equal("message_not_found", env.Error.Code)
+		assert.Equal(4, env.Error.ExitCode)
+		assert.Contains(env.Error.Hint, "msgvault search")
+	})
+
+	t.Run("missing attachment exits 4 with hint", func(t *testing.T) {
+		hash := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+		stderr, err := run("export", "attachment", hash)
+		require.Error(err)
+		assert.Equal(4, ExitCode(err))
+		assert.Contains(stderr, "attachments[].content_hash")
+	})
+
+	t.Run("streamed draft revision_mismatch exits 6 with reload hint", func(t *testing.T) {
+		stderr, err := run("draft", "edit", "draft-1", "--revision", "1", "--body", "updated")
+		require.Error(err)
+		assert.Equal(6, ExitCode(err))
+		assert.Contains(stderr, "msgvault draft get <draft-id> --json")
+	})
+}
+
+func TestInputNotFoundErr(t *testing.T) {
+	tmp := t.TempDir()
+	missing := filepath.Join(tmp, "missing.mbox")
+	_, statErr := os.Stat(missing)
+
+	t.Run("missing input", func(t *testing.T) {
+		cause := fmt.Errorf("export file: %w", statErr)
+		got := inputNotFoundErr(missing, cause)
+		assert.Equal(t, `file not found: "missing.mbox": `+cause.Error(), got.Error())
+		require.ErrorIs(t, got, fs.ErrNotExist)
+		classified, ok := errors.AsType[*cliError](got)
+		require.True(t, ok)
+		assert.Equal(t, 4, classified.ExitCode)
+		assert.Equal(t, "file_not_found", classified.Code)
+	})
+
+	t.Run("relative input opened by absolute path", func(t *testing.T) {
+		t.Chdir(tmp)
+		abs, err := filepath.Abs("gone.pst")
+		require.NoError(t, err)
+		_, openErr := os.Open(abs)
+		got := inputNotFoundErr("gone.pst", fmt.Errorf("fingerprint pst: %w", openErr))
+		assert.True(t, strings.HasPrefix(got.Error(), `file not found: "gone.pst": fingerprint pst: open `), got.Error())
+	})
+
+	t.Run("path through a regular file", func(t *testing.T) {
+		file := filepath.Join(tmp, "plain")
+		require.NoError(t, os.WriteFile(file, nil, 0o600))
+		under := filepath.Join(file, "x.mbox")
+		_, err := os.Stat(under)
+		assert.True(t, strings.HasPrefix(inputNotFoundErr(under, err).Error(), `file not found: "x.mbox": `))
+	})
+
+	t.Run("other failures pass through", func(t *testing.T) {
+		assert := assert.New(t)
+		_, otherErr := os.Stat(filepath.Join(tmp, "imports", "x"))
+		for name, err := range map[string]error{
+			"different path":    fmt.Errorf("create extracted file: %w", otherErr),
+			"permission denied": &fs.PathError{Op: "open", Path: missing, Err: fs.ErrPermission},
+			"no path error":     fmt.Errorf("wrapped: %w", fs.ErrNotExist),
+		} {
+			assert.Same(err, inputNotFoundErr(missing, err), name)
+		}
+	})
+
+	t.Run("unix file names", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("backslash, newline, and quotes are not valid in Windows file names")
+		}
+		for path, name := range map[string]string{
+			filepath.Join(tmp, `2026\backup.mbox`): `2026\backup.mbox`,
+			filepath.Join(tmp, "a\nb.mbox"):        "a\nb.mbox",
+			`"mail.mbox"`:                          `"mail.mbox"`,
+		} {
+			_, err := os.Stat(path)
+			first, _, _ := strings.Cut(inputNotFoundErr(path, err).Error(), ": stat ")
+			quoted, ok := strings.CutPrefix(first, "file not found: ")
+			require.True(t, ok, first)
+			require.NotContains(t, quoted, "\n")
+			var decoded string
+			require.NoError(t, json.Unmarshal([]byte(quoted), &decoded))
+			assert.Equal(t, name, decoded)
+		}
+	})
+}

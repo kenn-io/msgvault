@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"sort"
 	"testing"
@@ -49,6 +50,105 @@ func TestSyncDiscordNoArgumentContinuesAfterFailureInSourceIDOrder(t *testing.T)
 	assert.Equal([]string{"/guilds/" + testDiscordGuildA, "/guilds/" + testDiscordGuildB}, guildRequests)
 }
 
+func TestSyncDiscordNoArgumentSkipsRetiredGuilds(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := newDiscordCLIStore(t)
+	tokensDir := t.TempDir()
+	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	retired, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+	require.NoError(err)
+	active, err := st.GetOrCreateSource("discord", testDiscordGuildB)
+	require.NoError(err)
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: retired.ID,
+		IntoSourceID: active.ID,
+	})
+	require.NoError(err)
+	historical, err := resolveDiscordSources(st, "")
+	require.NoError(err)
+	assert.Len(historical, 2, "history-oriented selection retains both source records")
+	api := newDiscordCLIServer(t)
+
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	require.NoError(cmd.Execute())
+
+	var guildRequests []string
+	for _, request := range api.requestURIs() {
+		if request == "/guilds/"+testDiscordGuildA || request == "/guilds/"+testDiscordGuildB {
+			guildRequests = append(guildRequests, request)
+		}
+	}
+	assert.Equal([]string{"/guilds/" + testDiscordGuildB}, guildRequests)
+}
+
+func TestSyncDiscordExplicitRetiredGuildFailsBeforeCredentialLookup(t *testing.T) {
+	require := require.New(t)
+	st := newDiscordCLIStore(t)
+	retired, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+	require.NoError(err)
+	active, err := st.GetOrCreateSource("discord", testDiscordGuildB)
+	require.NoError(err)
+	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{
+		FromSourceID: retired.ID,
+		IntoSourceID: active.ID,
+	})
+	require.NoError(err)
+	api := newDiscordCLIServer(t)
+
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, t.TempDir(), api.server.URL))
+	cmd.SetArgs([]string{testDiscordGuildA})
+	err = cmd.Execute()
+	require.ErrorIs(err, store.ErrSourceRetired)
+	require.NotContains(err.Error(), "credential")
+}
+
+func TestSyncDiscordResolvesAliasSelector(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := newDiscordCLIStore(t)
+	tokensDir := t.TempDir()
+	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+	require.NoError(err)
+	alias := "Archive Guild"
+	_, err = st.UpdateSourceSettingsContext(t.Context(), source.ID, store.SourceSettingsUpdate{Alias: &alias})
+	require.NoError(err)
+	api := newDiscordCLIServer(t)
+
+	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+	cmd.SetArgs([]string{"archive guild"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+	require.NoError(cmd.Execute())
+
+	var guildRequests []string
+	for _, request := range api.requestURIs() {
+		if request == "/guilds/"+testDiscordGuildA {
+			guildRequests = append(guildRequests, request)
+		}
+	}
+	assert.Equal([]string{"/guilds/" + testDiscordGuildA}, guildRequests)
+}
+
+func TestResolveDiscordSourcesResolvesAliasSelector(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := newDiscordCLIStore(t)
+	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+	require.NoError(err)
+	alias := "Archive Guild"
+	_, err = st.UpdateSourceSettingsContext(t.Context(), source.ID, store.SourceSettingsUpdate{Alias: &alias})
+	require.NoError(err)
+
+	sources, err := resolveDiscordSources(st, "archive guild")
+	require.NoError(err)
+	require.Len(sources, 1)
+	assert.Equal(source.ID, sources[0].ID)
+}
+
 func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -58,7 +158,7 @@ func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	require.NoError(st.UpdateSourceDisplayName(source.ID, "Alpha Guild"))
-	require.NoError(st.UpdateSourceOAuthApp(source.ID, sql.NullString{}))
+	require.NoError(st.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{}))
 	runID, err := st.StartSync(source.ID, "discord")
 	require.NoError(err)
 	require.NoError(st.CompleteSync(runID, "not-json"), "--full must ignore malformed stored state")
@@ -78,34 +178,51 @@ func TestSyncDiscordResolvesUnambiguousDisplayNameAndForwardsBounds(t *testing.T
 	assert.Contains(output.String(), "Alpha Guild")
 	assert.NotContains(output.String(), testDiscordBotToken)
 	var messageCount int
-	require.NoError(st.DB().QueryRow(st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&messageCount))
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID).Scan(&messageCount))
 	assert.Zero(messageCount, "--after must exclude earlier Discord messages")
 }
 
 func TestSyncDiscordReportsSanitizedCatalogAndContainerAccessIssues(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	st := newDiscordCLIStore(t)
-	tokensDir := t.TempDir()
-	require.NoError(discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
-	_, err := st.GetOrCreateSource("discord", testDiscordGuildA)
-	require.NoError(err)
-	api := newDiscordCLIServer(t)
-	api.fail["/channels/"+testDiscordChannel+"/users/@me/threads/archived/private"] = http.StatusForbidden
-	api.fail["/channels/"+testDiscordChannel+"/messages"] = http.StatusForbidden
-
-	cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
-	var output bytes.Buffer
-	cmd.SetArgs([]string{testDiscordGuildA})
-	cmd.SetOut(&output)
-	cmd.SetErr(&output)
-	require.NoError(cmd.Execute())
-	assert.Contains(output.String(), "Private archived threads unavailable")
-	assert.Contains(output.String(), "Container inaccessible")
-	assert.Contains(output.String(), testDiscordChannel)
-	assert.Contains(output.String(), "HTTP 403")
-	assert.NotContains(output.String(), "synthetic failure")
-	assert.NotContains(output.String(), testDiscordBotToken)
+	for _, tc := range []struct {
+		name     string
+		paths    []string
+		status   int
+		warnings []string
+		errors   bool
+	}{
+		{name: "forbidden", paths: []string{"/users/@me/threads/archived/private", "/messages"}, status: http.StatusForbidden, warnings: []string{"Private archived threads unavailable", "Container inaccessible", testDiscordChannel}},
+		{name: "messages", paths: []string{"/messages"}, status: http.StatusBadRequest, warnings: []string{"Container sync failed", "general (" + testDiscordChannel + ")"}, errors: true},
+		{name: "archive", paths: []string{"/threads/archived/public"}, status: http.StatusBadRequest, warnings: []string{"Public archived threads unavailable", "general (" + testDiscordChannel + ")"}, errors: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newDiscordCLIStore(t)
+			tokensDir := t.TempDir()
+			require.NoError(t, discord.NewTokenManager(tokensDir).Save(discord.NewTokenRecord(testDiscordBotID, "archive-bot", testDiscordBotToken, "")))
+			_, err := st.GetOrCreateSource("discord", testDiscordGuildA)
+			require.NoError(t, err)
+			api := newDiscordCLIServer(t)
+			for _, path := range tc.paths {
+				api.fail["/channels/"+testDiscordChannel+path] = tc.status
+			}
+			cmd := newSyncDiscordLocalCmd(testDiscordCommandDeps(t, st, tokensDir, api.server.URL))
+			var output bytes.Buffer
+			cmd.SetArgs([]string{testDiscordGuildA})
+			cmd.SetOut(&output)
+			cmd.SetErr(&output)
+			require.NoError(t, cmd.Execute())
+			for _, warning := range tc.warnings {
+				assert.Contains(t, output.String(), warning)
+			}
+			assert.Contains(t, output.String(), fmt.Sprintf("HTTP %d", tc.status))
+			if tc.errors {
+				assert.Contains(t, output.String(), "Errors: 1")
+			} else {
+				assert.NotContains(t, output.String(), "Errors:")
+			}
+			assert.NotContains(t, output.String(), "synthetic failure")
+			assert.NotContains(t, output.String(), testDiscordBotToken)
+		})
+	}
 }
 
 func TestSyncDiscordWarnsWhenGuildMembershipIsUnavailable(t *testing.T) {
@@ -143,7 +260,7 @@ func TestSyncDiscordRebuildsCacheAfterPartialDurableImportFailure(t *testing.T) 
 	source, err := st.GetOrCreateSource("discord", testDiscordGuildA)
 	require.NoError(err)
 	require.NoError(st.UpdateSourceDisplayName(source.ID, "Alpha Guild"))
-	require.NoError(st.UpdateSourceOAuthApp(source.ID, sql.NullString{}))
+	require.NoError(st.UpdateSourceOAuthApp(t.Context(), source.ID, sql.NullString{}))
 	installFailingDiscordParticipantTrigger(t, st)
 	api := newDiscordCLIServer(t)
 	api.messages[testDiscordChannel] = []discord.Message{{
@@ -164,10 +281,17 @@ func TestSyncDiscordRebuildsCacheAfterPartialDurableImportFailure(t *testing.T) 
 	err = cmd.Execute()
 	require.ErrorContains(err, "synthetic participant persistence failure")
 	var messageCount int
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		st.Rebind("SELECT COUNT(*) FROM messages WHERE source_id = ?"), source.ID,
 	).Scan(&messageCount))
-	assert.Equal(1, messageCount, "core message persistence must precede the injected failure")
+	assert.Zero(messageCount, "the failed page keeps none of its messages")
+	var participantCount int
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
+		st.Rebind("SELECT COUNT(*) FROM participant_identifiers WHERE identifier_value = ?"), "500000000000000001",
+	).Scan(&participantCount))
+	assert.Equal(1, participantCount, "participants commit before the page, so the failed attempt still wrote")
 	assert.Equal(1, rebuilds, "a failed importer attempt with durable writes must refresh analytics")
 }
 
@@ -240,7 +364,7 @@ func installFailingDiscordParticipantTrigger(t *testing.T, st *store.Store) {
 	t.Helper()
 	var err error
 	if st.IsPostgreSQL() {
-		_, err = st.DB().Exec(`
+		_, err = st.DB().ExecContext(t.Context(), `
 			CREATE OR REPLACE FUNCTION fail_discord_conversation_participant()
 			RETURNS trigger AS $$
 			BEGIN
@@ -255,7 +379,7 @@ func installFailingDiscordParticipantTrigger(t *testing.T, st *store.Store) {
 			EXECUTE FUNCTION fail_discord_conversation_participant();
 		`)
 	} else {
-		_, err = st.DB().Exec(`
+		_, err = st.DB().ExecContext(t.Context(), `
 			CREATE TRIGGER fail_discord_conversation_participant
 			BEFORE INSERT ON conversation_participants
 			BEGIN

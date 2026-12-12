@@ -86,6 +86,15 @@ func (s *Store) ensureRecipientEnvelopeUniqueIndex(ctx context.Context) error {
 							"restore activity triggers after rebuilding message_recipients: %w", err,
 						)
 					}
+					var chatMembersExists bool
+					if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_members_dirty')`).Scan(&chatMembersExists); err != nil {
+						return fmt.Errorf("check chat_members triggers after rebuilding message_recipients: %w", err)
+					}
+					if chatMembersExists {
+						if err := s.installChatMembersSchema(ctx, tx); err != nil {
+							return fmt.Errorf("restore chat member triggers after rebuilding message_recipients: %w", err)
+						}
+					}
 				}
 				return nil
 			}); err != nil {
@@ -220,7 +229,7 @@ func rebuildRecipientTableWithoutUniqueSQLite(
 		return recipientOrphanCleanup{}, false, nil
 	}
 
-	if err := dropPersonSweepSQLiteTriggers(tx); err != nil {
+	if err := dropPersonSweepSQLiteTriggers(boundQuerier{ctx: ctx, q: tx}); err != nil {
 		return recipientOrphanCleanup{}, false, err
 	}
 
@@ -263,11 +272,12 @@ func rebuildRecipientTableWithoutUniqueSQLite(
 			participant_id INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
 			recipient_type TEXT NOT NULL,
 			display_name TEXT,
-			email_address TEXT
+			email_address TEXT,
+			is_relayed BOOLEAN NOT NULL DEFAULT FALSE
 		)`,
 		`INSERT INTO message_recipients_new
-			(id, message_id, participant_id, recipient_type, display_name, email_address)
-			SELECT id, message_id, participant_id, recipient_type, display_name, email_address
+			(id, message_id, participant_id, recipient_type, display_name, email_address, is_relayed)
+			SELECT id, message_id, participant_id, recipient_type, display_name, email_address, is_relayed
 			FROM message_recipients`,
 		`DROP TABLE message_recipients`,
 		`ALTER TABLE message_recipients_new RENAME TO message_recipients`,

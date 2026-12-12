@@ -6,15 +6,94 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
+	"go.kenn.io/msgvault/internal/testutil"
 	"log/slog"
 	"math"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
+
+type exactFilteredQueryPlanDB struct {
+	*sql.DB
+
+	plan string
+}
+
+func (db *exactFilteredQueryPlanDB) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	rows, err := db.DB.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var details []string
+	for rows.Next() {
+		var id, parent, notUsed int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notUsed, &detail); err != nil {
+			return nil, err
+		}
+		details = append(details, detail)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	db.plan = strings.Join(details, "\n")
+	return db.DB.QueryContext(ctx, query, args...) //nolint:sqlclosecheck // The caller owns the returned rows.
+}
+
+func TestPolicyExactFilteredSearchMaterializesCurrentRevisionsOnce(t *testing.T) {
+	backend, st, sourceID, firstMessageID, generationID := newPolicyBackend(t)
+	ctx := t.Context()
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, sourceID, "room", "full"))
+	var roomID int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(`SELECT id FROM conversations
+		WHERE source_id=? AND source_conversation_id='room'`), sourceID).Scan(&roomID))
+
+	const count = 256
+	ids := make([]int64, 0, count)
+	chunks := make([]vector.Chunk, 0, count)
+	for i := range count {
+		messageID := firstMessageID
+		if i > 0 {
+			var err error
+			messageID, err = st.UpsertMessage(&store.Message{
+				SourceID: sourceID, ConversationID: roomID,
+				SourceMessageID: fmt.Sprintf("exact-search-%d", i), MessageType: "beeper",
+			})
+			require.NoError(t, err)
+		}
+		ids = append(ids, messageID)
+		chunks = append(chunks, policyChunk(t, st, messageID, unitVec(4, i%4)))
+	}
+	require.NoError(t, backend.Upsert(ctx, generationID, chunks))
+	tableName := installReadyFlatAccelerator(t, backend, generationID, 4)
+	accelerator, err := backend.readyAcceleratorQuery(ctx, backend.db, generationID, 4, "")
+	require.NoError(t, err)
+	require.NotNil(t, accelerator)
+	require.Equal(t, tableName, accelerator.TableName)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages
+		SET embedding_revision=embedding_revision+1 WHERE id=?`), ids[4])
+	require.NoError(t, err)
+
+	queryer := &exactFilteredQueryPlanDB{DB: backend.db}
+	hits, err := backend.searchExactFilteredPopulation(ctx, queryer, *accelerator, unitVec(4, 0), 5, ids)
+	require.NoError(t, err)
+	require.Len(t, hits, 5)
+	assert.NotContains(t, []int64{hits[0].MessageID, hits[1].MessageID, hits[2].MessageID, hits[3].MessageID, hits[4].MessageID}, ids[4])
+	assert.Contains(t, queryer.plan, "MATERIALIZE current_revisions")
+	assert.Contains(t, queryer.plan, "SEARCH e USING INDEX idx_embeddings_gen_msg")
+	assert.NotContains(t, queryer.plan, "CORRELATED SCALAR SUBQUERY")
+}
 
 func TestAcceleratedSearchReranksFiltersAndDeduplicates(t *testing.T) {
 	backend, generationID, mainDB := openAcceleratedSearchBackend(t, 4, 4, Options{})
@@ -36,7 +115,7 @@ func TestAcceleratedSearchReranksFiltersAndDeduplicates(t *testing.T) {
 	assert.Equal(t, acceleratorKind, meta.Accelerator)
 	assert.True(t, meta.PoolSaturated)
 
-	_, err = mainDB.Exec(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = 1`)
+	_, err = mainDB.ExecContext(t.Context(), `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = 1`)
 	require.NoError(t, err)
 	hits, _, err = backend.SearchWithMetadata(t.Context(), generationID,
 		[]float32{1, 0, 0, 0}, 2, vector.Filter{SourceIDs: []int64{2, 3}})
@@ -104,7 +183,7 @@ func TestAcceleratedSearchUsesExactPathForSmallStructuredPopulation(t *testing.T
 	}
 	require.NoError(t, backend.Upsert(t.Context(), generationID, chunks))
 	installReadyFlatAccelerator(t, backend, generationID, 4)
-	_, err := mainDB.Exec(`UPDATE messages SET source_id = 1000 WHERE id <= 5`)
+	_, err := mainDB.ExecContext(t.Context(), `UPDATE messages SET source_id = 1000 WHERE id <= 5`)
 	require.NoError(t, err)
 
 	filter := vector.Filter{SourceIDs: []int64{1000}}
@@ -134,7 +213,7 @@ func TestAcceleratedSearchUsesExactPathForBoundedStructuredPopulation(t *testing
 	}
 	require.NoError(t, backend.Upsert(t.Context(), generationID, chunks))
 	installReadyFlatAccelerator(t, backend, generationID, 4)
-	_, err := mainDB.Exec(`UPDATE messages SET source_id = 1000 WHERE id <= 300`)
+	_, err := mainDB.ExecContext(t.Context(), `UPDATE messages SET source_id = 1000 WHERE id <= 300`)
 	require.NoError(t, err)
 
 	filter := vector.Filter{SourceIDs: []int64{1000}}
@@ -203,7 +282,7 @@ func TestAcceleratedSearchWidensAndReportsWorkCeiling(t *testing.T) {
 	}
 	require.NoError(t, backend.Upsert(t.Context(), generationID, chunks))
 	installReadyFlatAccelerator(t, backend, generationID, 4)
-	_, err := mainDB.Exec(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id <= 40`)
+	_, err := mainDB.ExecContext(t.Context(), `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id <= 40`)
 	require.NoError(t, err)
 
 	hits, meta, err := backend.SearchWithMetadata(t.Context(), generationID,
@@ -213,7 +292,7 @@ func TestAcceleratedSearchWidensAndReportsWorkCeiling(t *testing.T) {
 	assert.Equal(t, int64(41), hits[0].MessageID)
 	assert.True(t, meta.PoolSaturated)
 
-	_, err = mainDB.Exec(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP`)
+	_, err = mainDB.ExecContext(t.Context(), `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP`)
 	require.NoError(t, err)
 	hits, meta, err = backend.SearchWithMetadata(t.Context(), generationID,
 		unitVec(4, 0), 5, vector.Filter{})
@@ -232,7 +311,7 @@ func TestSearchDelegatesToReadyAccelerator(t *testing.T) {
 	}
 	require.NoError(t, backend.Upsert(t.Context(), generationID, chunks))
 	installReadyFlatAccelerator(t, backend, generationID, 4)
-	_, err := mainDB.Exec(`UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id <= 40`)
+	_, err := mainDB.ExecContext(t.Context(), `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id <= 40`)
 	require.NoError(t, err)
 
 	hits, err := backend.Search(t.Context(), generationID, unitVec(4, 0), 5, vector.Filter{})
@@ -260,7 +339,7 @@ func TestAcceleratedSearchFallsBackWhenAcceleratorIsStale(t *testing.T) {
 		{MessageID: 2, Vector: unitVec(4, 1)},
 	}))
 	installReadyFlatAccelerator(t, backend, generationID, 4)
-	_, err := backend.db.Exec(`UPDATE vector_accelerators SET state = 'stale' WHERE generation_id = ?`,
+	_, err := backend.db.ExecContext(t.Context(), `UPDATE vector_accelerators SET state = 'stale' WHERE generation_id = ?`,
 		int64(generationID))
 	require.NoError(t, err)
 
@@ -313,7 +392,7 @@ func TestAcceleratedSearchWidensNProbeForSelectiveFilter(t *testing.T) {
 	for i := 1; i <= 4096; i++ {
 		chunks = append(chunks, vector.Chunk{MessageID: int64(i), Vector: clusteredTestVector(int64(i), 8)})
 		if i <= 11 {
-			_, err = tx.Exec(`UPDATE messages SET source_id = 3 WHERE id = ?`, i)
+			_, err = tx.ExecContext(t.Context(), `UPDATE messages SET source_id = 3 WHERE id = ?`, i)
 			require.NoError(t, err)
 		}
 	}
@@ -384,12 +463,13 @@ func openAcceleratedSearchBackend(
 	overrides Options,
 ) (*Backend, vector.GenerationID, *sql.DB) {
 	t.Helper()
+	testutil.SkipIfPostgres(t, "SQLite fixtures require SQLite")
 	dir := t.TempDir()
 	mainPath := filepath.Join(dir, "main.db")
 	mainDB, err := sql.Open("sqlite3", mainPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, mainDB.Close()) })
-	_, err = mainDB.Exec(`CREATE TABLE messages (
+	_, err = mainDB.ExecContext(t.Context(), `CREATE TABLE messages (
 		id INTEGER PRIMARY KEY,
 		source_id INTEGER,
 		conversation_id INTEGER,
@@ -401,7 +481,7 @@ func openAcceleratedSearchBackend(
 	tx, err := mainDB.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	for i := 1; i <= messageCount; i++ {
-		_, err := tx.Exec(`INSERT INTO messages (id, source_id, conversation_id)
+		_, err := tx.ExecContext(t.Context(), `INSERT INTO messages (id, source_id, conversation_id)
 			VALUES (?, ?, ?)`, i, i, i)
 		require.NoError(t, err)
 	}
@@ -425,9 +505,9 @@ func TestAcceleratedSearchLogsFailureAndReturnsExactResults(t *testing.T) {
 		{MessageID: 1, Vector: unitVec(4, 0)}, {MessageID: 2, Vector: unitVec(4, 1)},
 	}))
 	installReadyFlatAccelerator(t, backend, gen, 4)
-	_, err := backend.db.Exec(`DROP TABLE ` + acceleratorTableName(gen))
+	_, err := backend.db.ExecContext(t.Context(), `DROP TABLE `+acceleratorTableName(gen))
 	require.NoError(t, err)
-	_, err = backend.db.Exec(`CREATE TABLE ` + acceleratorTableName(gen) + ` (embedding BLOB)`)
+	_, err = backend.db.ExecContext(t.Context(), `CREATE TABLE `+acceleratorTableName(gen)+` (embedding BLOB)`)
 	require.NoError(t, err)
 	var logs bytes.Buffer
 	previous := slog.Default()

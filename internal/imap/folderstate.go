@@ -21,6 +21,11 @@ type MembershipObservation struct {
 	RawSHA256                [32]byte
 	RawSize                  int64
 	Flags                    []string
+	// ArchivedMessageID is the internal ID of the archived message a
+	// flag-only observation already points at. Relocation can rekey that
+	// message within the run, so its canonical source message ID is not a
+	// stable identity, but the internal ID is. Zero when unknown.
+	ArchivedMessageID int64
 }
 
 // ObservedMemberships returns a defensive snapshot of memberships fetched
@@ -53,6 +58,21 @@ func (c *Client) recordMembershipLocked(
 	if uid == 0 {
 		return
 	}
+	c.observedMemberships = append(c.observedMemberships, c.membershipObservationLocked(
+		mailbox, uid, canonicalSourceMessageID, rfc822MessageID, rawSHA256, rawSize, flags))
+}
+
+// membershipObservationLocked builds the observation recordMembershipLocked
+// appends, so a caller that knows more about the archived row can add it.
+func (c *Client) membershipObservationLocked(
+	mailbox string,
+	uid imap.UID,
+	canonicalSourceMessageID string,
+	rfc822MessageID string,
+	rawSHA256 [32]byte,
+	rawSize int64,
+	flags []imap.Flag,
+) MembershipObservation {
 	canonicalFlags := make([]string, len(flags))
 	for i, flag := range flags {
 		canonicalFlags[i] = string(flag)
@@ -62,7 +82,7 @@ func (c *Client) recordMembershipLocked(
 	if canonicalSourceMessageID == "" {
 		canonicalSourceMessageID = c.activeSourceAliases[sourceMessageID]
 	}
-	c.observedMemberships = append(c.observedMemberships, MembershipObservation{
+	return MembershipObservation{
 		Mailbox:                  mailbox,
 		UIDValidity:              c.selectedUIDValidity,
 		UID:                      uint32(uid),
@@ -72,7 +92,7 @@ func (c *Client) recordMembershipLocked(
 		RawSHA256:                rawSHA256,
 		RawSize:                  rawSize,
 		Flags:                    canonicalFlags,
-	})
+	}
 }
 
 // forgetMembershipLocked drops any observation of one mailbox UID recorded
@@ -319,9 +339,9 @@ func (c *Client) statusFolder(ctx context.Context, mailbox string) (FolderState,
 		NumMessages:   true,
 		UIDNext:       true,
 		UIDValidity:   true,
-		HighestModSeq: c.conn.Caps().Has(imap.CapCondStore),
+		HighestModSeq: c.connCaps().Has(imap.CapCondStore),
 	}
-	data, err := c.conn.Status(mailbox, opts).Wait()
+	data, err := c.statusCommand(ctx, mailbox, opts)
 	if err != nil && isNetworkError(err) {
 		c.logger.Warn("network error during STATUS, reconnecting",
 			"mailbox", mailbox, "error", err)
@@ -329,7 +349,7 @@ func (c *Client) statusFolder(ctx context.Context, mailbox string) (FolderState,
 			return FolderState{}, fmt.Errorf(
 				"reconnect failed during STATUS of %q: %w", mailbox, reconErr)
 		}
-		data, err = c.conn.Status(mailbox, opts).Wait()
+		data, err = c.statusCommand(ctx, mailbox, opts)
 	}
 	if err != nil {
 		return FolderState{}, fmt.Errorf("STATUS %q: %w", mailbox, err)
@@ -349,4 +369,42 @@ func (c *Client) statusFolder(ctx context.Context, mailbox string) (FolderState,
 		HighestModSeq: data.HighestModSeq,
 		NumMessages:   data.NumMessages,
 	}, nil
+}
+
+// ReconcilesFilteredDeletions reports whether this session has complete
+// evidence for the scanned mailboxes of a sync whose only filter is saved
+// Trash or Junk exclusions.
+func (c *Client) ReconcilesFilteredDeletions() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.labelMapComplete && c.scannedMailboxSnapshotLocked()
+}
+
+func (c *Client) scannedMailboxSnapshotLocked() bool {
+	if !c.savedFolderExclusions || !c.since.IsZero() || !c.before.IsZero() ||
+		c.config == nil || c.mailboxCache == nil ||
+		len(c.effectiveFolderIncludeLocked()) > 0 || len(c.folderFilterExclude) == 0 {
+		return false
+	}
+	for _, mailbox := range filterMailboxes(c.mailboxCache, c.folderFilterExclude, nil) {
+		if !c.isDiscardMailboxLocked(mailbox) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasNonDiscardRole(attrs []imap.MailboxAttr) bool {
+	return hasAttr(attrs, imap.MailboxAttrAll) ||
+		hasAttr(attrs, imap.MailboxAttrArchive) ||
+		hasAttr(attrs, imap.MailboxAttrSent) ||
+		hasAttr(attrs, imap.MailboxAttrDrafts)
+}
+
+func (c *Client) isDiscardMailboxLocked(mailbox string) bool {
+	if hasNonDiscardRole(c.mailboxAttrs[mailbox]) {
+		return false
+	}
+	return c.trashMailboxes[mailbox] || c.junkMailboxes[mailbox] ||
+		(mailbox != "" && (mailbox == c.trashMailbox || mailbox == c.junkMailbox))
 }

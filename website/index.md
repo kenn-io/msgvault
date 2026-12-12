@@ -11,7 +11,7 @@ look up a person's history, and work from a browser, terminal, or AI assistant.
 msgvault is usable through the CLI, browser application, terminal interface,
 HTTP API, MCP server, and bundled agent skills. It is alpha software — back up
 your data.
-[See what changed in 0.21.0 and read the upgrade notes](/docs/changelog/#0210).
+[See what changed in 0.26.0 and read the upgrade notes](/docs/changelog/#0260).
 
 ## Install
 
@@ -48,11 +48,19 @@ attachments alongside the records you browse.
 
 - **Mail** — Gmail, IMAP, and Microsoft 365 sync; MBOX, Maildir, Apple Mail, PST, and
   EML imports.
-- **Chat** — Matrix, Slack, Teams, Discord, and chats available through Beeper Desktop;
-  WhatsApp, iMessage, Google Voice, Messenger, and SMS imports.
-- **Meetings** — Granola, Plaud, Circleback, Omi, Notion AI Meeting Notes, and Muesli
-  in the same searchable record.
-- **Calendar** — Google Calendar events, organizers, and attendees, read-only.
+- **Chat** — Matrix, Slack, Teams, Discord, Inline, Chatwoot, Facebook Page
+  and Instagram inboxes, Telegram (builds from `main`), and chats available
+  through Beeper Desktop; WhatsApp, Signal (builds from `main`), iMessage,
+  Telegram, LINE (builds from `main`), Reddit (builds from `main`), X, Discord,
+  Google Voice, Messenger, LinkedIn, TikTok, and SMS imports.
+- **Meetings** — Granola, Plaud, Pocket, Circleback, Omi, Twenty, Twilio,
+  Bland, Notion AI Meeting Notes, Muesli, and Hex (builds from `main`) in the same
+  searchable record.
+- **Social and feeds** — Facebook Page and Instagram comments, RSS, Atom, and
+  JSON feeds, and messages from any other source through the import API.
+- **Calendar** — Google Calendar and Microsoft 365 or Outlook.com calendars
+  (Microsoft builds from `main`), read-only, plus invitations found in archived
+  email and imported .ics files.
 - **Contacts** — import contacts from a CardDAV address book and choose which
   saved profiles to sync back.
 
@@ -86,16 +94,17 @@ have not heard from recently.
 
 ## Browse your archive
 
-Use the grouped sidebar to browse messages, files, and people. Press `/` to
-search from any page. Save the current view from Everything or Files, or share
+Use the sidebar to open Messages, People, Files, and Sources. Press `/` to
+search from any page. Save the current view from Messages or Files, or share
 its URL with someone who has access to your archive. Use Back and Forward to
 return to earlier views.
 
-Maintain profiles, review identities and merges, publish contacts through
-CardDAV, and catch up with a saved conversation brief in **Directory**.
-Check syncs and background jobs in **Operations**. Update provider credentials
-in **Settings**, which shows changes that take effect after a restart.
-[Explore the workspaces](/docs/web-ui/).
+Maintain profiles, review possible duplicates, publish contacts through
+CardDAV, and catch up with a saved conversation brief in **People → Details**.
+Add mail accounts or import mail files from Sources, open the status dot for
+running and failed jobs, or check Past runs for history. Update provider
+credentials and restart msgvault from **Settings** when a change needs a
+restart. [Explore the workspaces](/docs/web-ui/).
 
 ## Search messages and attachments
 
@@ -162,7 +171,7 @@ Use msgvault alongside your mail client and provider exports. Keep searching
 your saved history after messages leave the provider.
 
 - **Mail client:** read, compose, and send mail. msgvault can prepare managed
-  IMAP drafts and Gmail reply drafts for review there; it does not send mail.
+  IMAP and Gmail drafts for review there; it does not send mail.
 - **Export archive:** keep a snapshot in a provider's format. Import supported
   exports into msgvault to browse and search them alongside other sources.
 - **msgvault:** keep captured history available after it leaves the provider.

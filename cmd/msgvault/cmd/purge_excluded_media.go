@@ -14,6 +14,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/bland"
+	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/twilio"
@@ -45,7 +47,7 @@ func defaultPurgeExcludedMediaDeps(contexts ...context.Context) purgeExcludedMed
 			if state := invocationFromContext(ctx); state != nil && state.cfg != nil {
 				deps.config = func() *config.Config { return state.cfg }
 				deps.openStore = func() (*store.Store, func(), error) {
-					return openWritableStoreAndInitForIngestInvocation(state)
+					return openInitializedStoreForInvocation(ctx, state)
 				}
 			}
 			return deps
@@ -166,7 +168,7 @@ func buildExcludedMediaPlan(candidates []store.AttachmentPolicyCandidate, cfg *c
 	}
 	seenBlobs := make(map[string]struct{})
 	for _, candidate := range candidates {
-		policy, ok := mediaPolicyForSource(cfg, candidate.SourceType, candidate.SourceIdentifier)
+		policy, ok := mediaPolicyForAttachment(cfg, candidate)
 		if !ok {
 			continue
 		}
@@ -177,9 +179,13 @@ func buildExcludedMediaPlan(candidates []store.AttachmentPolicyCandidate, cfg *c
 			// rather than fail closed; scope, account, and size rules still apply.
 			policy.MaxParticipants = 0
 		}
-		reason := policy.Evaluate(attachmentpolicy.Conversation{
+		conversation := attachmentpolicy.Conversation{
 			Type: candidate.ConversationType, ParticipantCount: candidate.ParticipantCount,
-		}, candidate.Size)
+		}
+		if candidate.SourceType == sourceTypeMatrix {
+			conversation = store.MediaConversation(conversation)
+		}
+		reason := policy.Evaluate(conversation, candidate.Size)
 		if reason == "" {
 			if unresolvedLimit {
 				plan.UnresolvedRosters++
@@ -207,13 +213,18 @@ func addExcludedMediaBlob(plan *excludedMediaPlan, seen map[string]struct{}, sto
 	seen[hash] = struct{}{}
 }
 
-func mediaPolicyForSource(cfg *config.Config, sourceType, identifier string) (attachmentpolicy.Policy, bool) {
+func mediaPolicyForAttachment(cfg *config.Config, candidate store.AttachmentPolicyCandidate) (attachmentpolicy.Policy, bool) {
 	if cfg == nil {
 		return attachmentpolicy.Policy{}, false
 	}
-	switch sourceType {
+	identifier := candidate.SourceIdentifier
+	switch candidate.SourceType {
 	case sourceTypeBeeper:
 		return cfg.Beeper.MediaPolicy(identifier), true
+	case sourceTypeInline:
+		return cfg.Inline.MediaPolicy(identifier), true
+	case sourceTypeMatrix:
+		return cfg.Matrix.MediaPolicy(identifier), true
 	case sourceTypeSlack, sourceTypeSlackdump:
 		teamID, _, ok := splitSlackIdentifier(identifier)
 		if !ok {
@@ -224,8 +235,35 @@ func mediaPolicyForSource(cfg *config.Config, sourceType, identifier string) (at
 		return cfg.Discord.MediaPolicy(identifier), true
 	case sourceTypeTeams:
 		return cfg.Teams.MediaPolicy(identifier), true
+	case chatwoot.SourceType:
+		baseURL, accountID, _, ok := chatwoot.ParseSourceIdentifier(identifier)
+		if ok {
+			for _, source := range cfg.Chatwoot {
+				canonical, err := chatwoot.CanonicalURL(source.URL)
+				if err == nil && canonical == baseURL && source.AccountID == accountID {
+					policy := source.MediaPolicy()
+					// Call audio is archived on both the meeting and its linked chat message.
+					isCall := candidate.MessageType == "meeting_transcript" ||
+						store.RelatedMessageCandidate(candidate.MessageID, candidate.MessageType, candidate.MessageMetadata) != nil
+					isAudio := candidate.MediaType == "audio" || strings.HasPrefix(candidate.MIMEType, "audio/")
+					if isAudio && isCall {
+						policy.MaxBytes = source.EffectiveRecordingMaxBytes()
+					}
+					return policy, true
+				}
+			}
+		}
+		return attachmentpolicy.Policy{}, false
+	case sourceTypeAppleMessages:
+		return imessageMediaPolicy(0, cfg), true
 	case twilio.SourceType:
 		source := cfg.GetTwilioSource(identifier)
+		if source == nil {
+			return attachmentpolicy.Policy{}, false
+		}
+		return source.MediaPolicy(), true
+	case bland.SourceType:
+		source := cfg.GetBlandSource(identifier)
 		if source == nil {
 			return attachmentpolicy.Policy{}, false
 		}

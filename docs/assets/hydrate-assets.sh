@@ -20,16 +20,6 @@ static_assets=(
   "oauth-multi-account.svg"
   "og-image.png"
   "og-image.svg"
-  "analytical-dark-comfortable-darwin.png"
-  "analytical-dark-comfortable-linux.png"
-  "analytical-dark-compact-darwin.png"
-  "analytical-dark-compact-linux.png"
-  "analytical-light-comfortable-darwin.png"
-  "analytical-light-comfortable-linux.png"
-  "analytical-light-compact-darwin.png"
-  "analytical-light-compact-linux.png"
-  "relationships-dark-comfortable-darwin.png"
-  "relationships-light-compact-darwin.png"
 )
 
 generated_assets=(
@@ -59,6 +49,12 @@ generated_assets=(
   "tui-time-monthly.svg"
   "tui-time-yearly.svg"
   "tui-time.svg"
+  "web/messages-dark-comfortable.png"
+  "web/messages-dark-compact.png"
+  "web/messages-light-comfortable.png"
+  "web/messages-light-compact.png"
+  "web/people-dark-comfortable.png"
+  "web/people-light-compact.png"
 )
 
 has_expected_assets() {
@@ -89,7 +85,7 @@ resolve_asset_ref() {
     fi
   fi
 
-  if ! git -C "$repo_root" fetch --force --depth=1 origin \
+  if ! ${DOWNLOAD_RETRY:-} git -C "$repo_root" fetch --force --depth=1 origin \
     "+refs/heads/$branch:refs/remotes/origin/$branch" >/dev/null; then
     printf 'docs assets not hydrated: failed to fetch origin/%s\n' "$branch" >&2
     return 1
@@ -110,7 +106,7 @@ resolve_asset_ref() {
   return 1
 }
 
-hydrate_branch() {
+hydrate_branch() (
   local branch="$1"
   local target="$2"
   shift 2
@@ -132,13 +128,20 @@ hydrate_branch() {
 
   rm -rf "$target"
   mkdir -p "$target"
-  git -C "$repo_root" archive "$asset_ref" | tar -xf - -C "$target"
+
+  local archive_file
+  archive_file="$(mktemp "${TMPDIR:-/tmp}/msgvault-docs-assets.XXXXXX")"
+  trap 'rm -f "$archive_file"' EXIT
+
+  # Finish producing the archive before tar can close its input early.
+  git -C "$repo_root" archive --format=tar "$asset_ref" >"$archive_file"
+  tar -xf "$archive_file" -C "$target"
 
   if ! has_expected_assets "$target" "$@"; then
     printf 'docs assets not hydrated: %s is missing expected assets\n' "$branch" >&2
     return 1
   fi
-}
+)
 
 hydrate_branch "$static_branch" "$static_target" "${static_assets[@]}"
 hydrate_branch "$generated_branch" "$generated_target" "${generated_assets[@]}"

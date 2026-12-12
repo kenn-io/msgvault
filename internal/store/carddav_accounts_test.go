@@ -61,7 +61,7 @@ func importCardDAVRoleTestPeople(
 	book := books[1]
 	require.NoError(t, st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
-	}))
+	}, nil))
 	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(t, err)
 	book = books[1]
@@ -105,7 +105,7 @@ func TestCardDAVSetBookRolesAtomicallySwapsWriteTargetAndSchedulesWidening(t *te
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
-	})
+	}, nil)
 	require.NoError(err)
 
 	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
@@ -118,7 +118,7 @@ func TestCardDAVSetBookRolesAtomicallySwapsWriteTargetAndSchedulesWidening(t *te
 	assert.Greater(books[1].SyncRevision, oldRevision)
 
 	var targets int
-	err = st.DB().QueryRow(`SELECT COUNT(*) FROM carddav_address_books WHERE is_write_target = TRUE`).Scan(&targets)
+	err = st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM carddav_address_books WHERE is_write_target = TRUE`).Scan(&targets)
 	require.NoError(err)
 	assert.Equal(1, targets)
 }
@@ -132,7 +132,7 @@ func TestCardDAVSetBookRolesRefusesUnsubscribingWriteTarget(t *testing.T) {
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), books[0].ID, store.CardDAVBookRoles{
 		IsWriteTarget: true, IsSubscribed: false, IsLookupSource: true,
-	})
+	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVWriteTargetSubscribed)
 
 	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
@@ -151,7 +151,7 @@ func TestCardDAVSetBookRolesClearsWriteTargetAndSubscriptionTogether(t *testing.
 	require.True(books[0].IsSubscribed)
 
 	require.NoError(st.SetCardDAVBookRolesContext(
-		t.Context(), books[0].ID, store.CardDAVBookRoles{},
+		t.Context(), books[0].ID, store.CardDAVBookRoles{}, nil,
 	))
 	after, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
@@ -160,7 +160,8 @@ func TestCardDAVSetBookRolesClearsWriteTargetAndSubscriptionTogether(t *testing.
 	assert.False(after[0].IsLookupSource)
 
 	var targets int
-	require.NoError(st.DB().QueryRow(
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
 		`SELECT COUNT(*) FROM carddav_address_books WHERE is_write_target = TRUE`,
 	).Scan(&targets))
 	assert.Zero(targets)
@@ -174,11 +175,11 @@ func TestCardDAVSetBookRolesPreservesScheduledReconcileAcrossNarrowing(t *testin
 	require.NoError(err)
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
-	}))
+	}, nil))
 
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: false,
-	}))
+	}, nil))
 	after, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
 	assert.True(t, after[1].NeedsFullReconcile,
@@ -206,7 +207,7 @@ func TestCardDAVSetBookRolesRejectsLifecycleDeniedWriteTarget(t *testing.T) {
 
 			err = st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 				IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
-			})
+			}, nil)
 			require.ErrorIs(err, store.ErrCardDAVReadOnlyAddressBook)
 			after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(listErr)
@@ -244,7 +245,7 @@ func TestCardDAVSetBookRolesUnsubscribeDeletesOnlyUntouchedImportedPeople(t *tes
 	book := books[1]
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
-	}))
+	}, nil))
 	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
 	book = books[1]
@@ -276,7 +277,7 @@ func TestCardDAVSetBookRolesUnsubscribeDeletesOnlyUntouchedImportedPeople(t *tes
 	require.NoError(err)
 	participantID, err := st.EnsureParticipantByIdentifier("email", "linked@example.test", "Linked")
 	require.NoError(err)
-	_, err = st.DB().Exec(st.Rebind(`INSERT INTO person_participants (person_id, participant_id) VALUES (?, ?)`),
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO person_participants (person_id, participant_id) VALUES (?, ?)`),
 		personByHref[resources[2].Href], participantID)
 	require.NoError(err)
 	_, err = st.AddPersonRelationshipContext(t.Context(), store.PersonRelationshipInput{
@@ -290,7 +291,7 @@ func TestCardDAVSetBookRolesUnsubscribeDeletesOnlyUntouchedImportedPeople(t *tes
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: false, IsLookupSource: true,
-	})
+	}, nil)
 	require.NoError(err)
 
 	_, err = st.GetPersonContext(t.Context(), personByHref[resources[0].Href])
@@ -326,7 +327,7 @@ func TestCardDAVSetBookRolesUnsubscribePreservesUserLinkedImports(t *testing.T) 
 	book := books[1]
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
-	}))
+	}, nil))
 	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
 	book = books[1]
@@ -402,7 +403,7 @@ func TestCardDAVSetBookRolesUnsubscribePreservesUserLinkedImports(t *testing.T) 
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: false, IsLookupSource: true,
-	})
+	}, nil)
 	require.NoError(err)
 
 	_, err = st.GetPersonContext(t.Context(), personByHref[resources[0].Href])
@@ -483,7 +484,7 @@ func TestCardDAVSetBookRolesUnsubscribePreservesReviewedRelationships(t *testing
 
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: false, IsLookupSource: true,
-	}))
+	}, nil))
 
 	_, err = st.GetPersonContext(t.Context(), *mappings["accepted"].PersonID)
 	require.NoError(err, "accepted imported relationship review must preserve its person")
@@ -583,7 +584,7 @@ func TestCardDAVSetBookRolesUnsubscribePreservesReviewedIdentityMatches(t *testi
 
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: false, IsLookupSource: true,
-	}))
+	}, nil))
 
 	for _, slug := range []string{"accepted", "rejected", "user-source", "user-evidence"} {
 		_, getErr := st.GetPersonContext(t.Context(), *mappings[slug].PersonID)
@@ -610,7 +611,7 @@ func TestCardDAVIgnoredBookDropsLedgerOnceAndSurvivesAliasRediscovery(t *testing
 	book := books[1]
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsSubscribed: true, IsLookupSource: true,
-	}))
+	}, nil))
 	books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
 	book = books[1]
@@ -621,7 +622,7 @@ func TestCardDAVIgnoredBookDropsLedgerOnceAndSurvivesAliasRediscovery(t *testing
 	})
 	require.NoError(err)
 
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
 	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, input.Href)
 	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
 	ignoredBooks, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
@@ -633,7 +634,7 @@ func TestCardDAVIgnoredBookDropsLedgerOnceAndSurvivesAliasRediscovery(t *testing
 	})
 	require.ErrorIs(err, store.ErrCardDAVStalePlan,
 		"an ignored book must reject even a revision-current apply plan")
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}),
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil),
 		"reapplying ignored roles must be idempotent")
 
 	rediscovered := cardDAVRoleDiscovery()
@@ -662,7 +663,7 @@ func TestCardDAVIgnoredBookIdentitySurvivesTemporaryDiscoveryAbsence(t *testing.
 	require.NoError(err)
 	require.Len(books, 2)
 	ignored := books[1]
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), ignored.ID, store.CardDAVBookRoles{}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), ignored.ID, store.CardDAVBookRoles{}, nil))
 
 	absent := initial
 	absent.Books = initial.Books[:1]
@@ -752,7 +753,7 @@ func TestCardDAVDiscoveryRetainsBookWithPendingPublicationIntent(t *testing.T) {
 
 	st, _, book := newCardDAVResourceStore(t)
 	var personID int64
-	require.NoError(st.DB().QueryRow(`INSERT INTO persons (vcard_uid, display_name)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('pending-person', 'Pending Person') RETURNING id`).Scan(&personID))
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
 	require.NoError(err)
@@ -821,7 +822,7 @@ func TestCardDAVDiscoveryRetainsBookWithClearedPublicationRetryState(t *testing.
 
 	st, _, book := newCardDAVResourceStore(t)
 	var personID int64
-	require.NoError(st.DB().QueryRow(`INSERT INTO persons (vcard_uid, display_name)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('retry-owner', 'Retry Owner') RETURNING id`).Scan(&personID))
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
 	require.NoError(err)
@@ -920,7 +921,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingMutation(t *testing
 	require.NoError(err)
 	require.Len(books, 2)
 	var personID int64
-	require.NoError(st.DB().QueryRow(`INSERT INTO persons (vcard_uid, display_name)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('pending-role-person', 'Pending Role Person') RETURNING id`).Scan(&personID))
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
 	require.NoError(err)
@@ -934,7 +935,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingMutation(t *testing
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
-	})
+	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(listErr)
@@ -957,7 +958,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithSettledPublication(t *test
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
-	})
+	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(listErr)
@@ -978,16 +979,16 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWhenProposedTargetHasPublicati
 	require.NoError(err)
 	require.Len(books, 2)
 	var personID int64
-	require.NoError(st.DB().QueryRow(`INSERT INTO persons (vcard_uid, display_name)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('proposed-owner', 'Proposed Owner') RETURNING id`).Scan(&personID))
-	_, err = st.DB().Exec(st.Rebind(`INSERT INTO carddav_publications
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO carddav_publications
 		(person_id, desired, address_book_id, href)
 		VALUES (?, TRUE, ?, ?)`), personID, books[1].ID, books[1].CanonicalURL+"proposed-owner.vcf")
 	require.NoError(err)
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
-	})
+	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(listErr)
@@ -1013,7 +1014,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingConflictIntent(t *t
 
 			st, _, conflictBook, _, conflict, remote := seededCardDAVTombstoneConflict(t, false)
 			pending, err := st.PrepareCardDAVConflictLocalTombstoneContext(
-				t.Context(), conflict.ID, conflict.MappingRevision, remote)
+				t.Context(), conflict.ID, conflict.MappingRevision, nil, remote)
 			require.NoError(err)
 			require.Equal(store.CardDAVMutationDelete, pending.PendingOperation)
 			allowed := true
@@ -1039,17 +1040,17 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingConflictIntent(t *t
 				roles.IsWriteTarget = false
 			}
 			if test.conflictOnProposedTarget {
-				_, err = st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
 					SET is_write_target = FALSE WHERE id = ?`), conflictBook.ID)
 				require.NoError(err)
-				_, err = st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
 					SET is_write_target = TRUE, is_subscribed = TRUE WHERE id = ?`), nextBook.ID)
 				require.NoError(err)
 				targetBook = conflictBook
 				expectedTargetID = nextBook.ID
 			}
 
-			err = st.SetCardDAVBookRolesContext(t.Context(), targetBook.ID, roles)
+			err = st.SetCardDAVBookRolesContext(t.Context(), targetBook.ID, roles, nil)
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(listErr)
@@ -1104,7 +1105,7 @@ func TestCardDAVSetBookRolesRejectsTransitionWithUnresolvedConflict(t *testing.T
 				expectedTargetID = nextBook.ID
 			}
 
-			err = st.SetCardDAVBookRolesContext(t.Context(), targetBook.ID, roles)
+			err = st.SetCardDAVBookRolesContext(t.Context(), targetBook.ID, roles, nil)
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(listErr)
@@ -1136,7 +1137,7 @@ func TestCardDAVSetBookRolesAllowsTransitionWithResolvedConflict(t *testing.T) {
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), books[1].ID, store.CardDAVBookRoles{
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
-	})
+	}, nil)
 	require.NoError(err)
 	afterBooks, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(err)
@@ -1165,7 +1166,7 @@ func TestCardDAVSetBookRolesRejectsNonTargetNarrowingWithUnresolvedConflict(t *t
 			books := addCardDAVRoleTransitionBook(t, st, account, conflictBook)
 			setCardDAVRoleTestWriteTarget(t, st, conflictBook.ID, books[1].ID)
 
-			err = st.SetCardDAVBookRolesContext(t.Context(), conflictBook.ID, test.roles)
+			err = st.SetCardDAVBookRolesContext(t.Context(), conflictBook.ID, test.roles, nil)
 
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
@@ -1192,7 +1193,7 @@ func TestCardDAVSetBookRolesRejectsNonTargetNarrowingWithPendingPublication(t *t
 
 	st, account, book := newCardDAVResourceStore(t)
 	var personID int64
-	require.NoError(st.DB().QueryRow(`INSERT INTO persons (vcard_uid, display_name)
+	require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 		VALUES ('pending-narrowing', 'Pending Narrowing') RETURNING id`).Scan(&personID))
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
 	require.NoError(err)
@@ -1208,7 +1209,7 @@ func TestCardDAVSetBookRolesRejectsNonTargetNarrowingWithPendingPublication(t *t
 
 	err = st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsLookupSource: true,
-	})
+	}, nil)
 
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
 	after, getErr := st.GetCardDAVPublicationContext(t.Context(), personID)
@@ -1235,7 +1236,7 @@ func TestCardDAVSetBookRolesAllowsResolvedConflictNarrowingAndKeepsAudit(t *test
 	books := addCardDAVRoleTransitionBook(t, st, account, conflictBook)
 	setCardDAVRoleTestWriteTarget(t, st, conflictBook.ID, books[1].ID)
 
-	err = st.SetCardDAVBookRolesContext(t.Context(), conflictBook.ID, store.CardDAVBookRoles{})
+	err = st.SetCardDAVBookRolesContext(t.Context(), conflictBook.ID, store.CardDAVBookRoles{}, nil)
 
 	require.NoError(err)
 	afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
@@ -1257,12 +1258,12 @@ func TestCardDAVSetBookRolesAllowsOrdinaryNonTargetNarrowing(t *testing.T) {
 	mapping := mappings["ordinary-narrowing"]
 	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{
 		IsLookupSource: true,
-	}))
+	}, nil))
 	afterDemotion, err := st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
 	require.NoError(err)
 	assert.Nil(afterDemotion.PersonID)
 
-	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}))
+	require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{}, nil))
 	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, mapping.Href)
 	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
 }
@@ -1286,10 +1287,10 @@ func addCardDAVRoleTransitionBook(
 func setCardDAVRoleTestWriteTarget(t *testing.T, st *store.Store, oldID, newID int64) {
 	t.Helper()
 	require := require.New(t)
-	_, err := st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
 		SET is_write_target = FALSE WHERE id = ?`), oldID)
 	require.NoError(err)
-	_, err = st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
 		SET is_write_target = TRUE, is_subscribed = TRUE WHERE id = ?`), newID)
 	require.NoError(err)
 }
@@ -1308,7 +1309,7 @@ func settleCardDAVTestPublication(
 ) (int64, store.CardDAVRemoteResource) {
 	t.Helper()
 	var personID int64
-	require.NoError(t, st.DB().QueryRow(st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name)
 		VALUES (?, ?) RETURNING id`), slug, "Settled Owner").Scan(&personID))
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
 	require.NoError(t, err)
@@ -1352,7 +1353,7 @@ func TestCardDAVDiscoveryPersistsRolesAndPrunesOnlyAfterCompleteReplacement(t *t
 	assert.Equal([]string{"4.0", "3.0"}, books[0].SupportedVCardVersions)
 
 	// A deliberately ignored book remains ignored when it is seen again.
-	_, err = st.DB().Exec(st.Rebind(`UPDATE carddav_address_books
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE carddav_address_books
 		SET is_subscribed = FALSE, is_lookup_source = FALSE
 		WHERE canonical_url = ?`), initial.Books[1].CanonicalURL)
 	require.NoError(err)
@@ -1607,7 +1608,7 @@ func TestCardDAVURLIdentityUsesOneCanonicalAndAliasNamespace(t *testing.T) {
 	require.Len(books, 1)
 	assert.Empty(books[0].DiscoveryAliasURL)
 	var identityCount int
-	err = st.DB().QueryRow(st.Rebind(`SELECT COUNT(*) FROM carddav_address_book_urls WHERE address_book_id = ?`), books[0].ID).Scan(&identityCount)
+	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM carddav_address_book_urls WHERE address_book_id = ?`), books[0].ID).Scan(&identityCount)
 	require.NoError(err)
 	assert.Equal(1, identityCount, "NULL alias must create only the canonical identity")
 }
@@ -1633,7 +1634,7 @@ func TestCardDAVDiscoveryRejectsCredentialRotationWithPendingRemoteFirstIntent(t
 
 		st, account, book := newCardDAVResourceStore(t)
 		var personID int64
-		require.NoError(st.DB().QueryRow(`INSERT INTO persons (vcard_uid, display_name)
+		require.NoError(st.DB().QueryRowContext(t.Context(), `INSERT INTO persons (vcard_uid, display_name)
 			VALUES ('rotation-publication', 'Rotation Publication') RETURNING id`).Scan(&personID))
 		snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), personID)
 		require.NoError(err)
@@ -1665,7 +1666,7 @@ func TestCardDAVDiscoveryRejectsCredentialRotationWithPendingRemoteFirstIntent(t
 
 		st, account, book, _, conflict, remote := seededCardDAVTombstoneConflict(t, false)
 		pending, err := st.PrepareCardDAVConflictLocalTombstoneContext(
-			t.Context(), conflict.ID, conflict.MappingRevision, remote)
+			t.Context(), conflict.ID, conflict.MappingRevision, nil, remote)
 		require.NoError(err)
 		require.Equal(store.CardDAVMutationDelete, pending.PendingOperation)
 

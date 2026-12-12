@@ -52,28 +52,40 @@ const (
 	beeperMediaPhaseBlocked         = "blocked"
 
 	beeperMediaProcessingProfile = "supplied-transcript"
-	beeperMediaRetryDelay        = 5 * time.Minute
-	beeperMediaPollDelay         = time.Minute
+	BeeperMediaRetryDelay        = 5 * time.Minute
+	BeeperMediaPollDelay         = time.Minute
 )
 
-// attachmentBytesArchived matches attachment a when its bytes are in the archive.
-const attachmentBytesArchived = `(length(COALESCE(a.content_hash, '')) = 64
-	  AND COALESCE(a.size, 0) > 0
+const attachmentHashedBytes = `(length(COALESCE(a.content_hash, '')) = 64
 	  AND COALESCE(a.storage_path, '') <> '')`
 
-// hashlessProviderAlias matches a Slack or Discord row that older releases
-// stored without a hash for duplicate bytes. Its bytes are archived when
-// storage_path is a trusted CAS path, which only casPathHash can check.
-const hashlessProviderAlias = `(COALESCE(a.content_hash, '') = ''
-	  AND COALESCE(a.size, 0) > 0
+// Audio processing needs a positive size; the attachment mirror also accepts empty files.
+const attachmentBytesArchived = `(` + attachmentHashedBytes + ` AND COALESCE(a.size, 0) > 0)`
+
+var docbankAliasProviders = []string{sourceTypeSlack, sourceTypeDiscord}
+
+var docbankAliasProvider = func() string {
+	var aliases []string
+	for _, provider := range docbankAliasProviders {
+		aliases = append(aliases, fmt.Sprintf("SUBSTR(a.source_attachment_id,1,%d)='%s:'", len(provider)+1, provider))
+	}
+	return "(" + strings.Join(aliases, " OR ") + ")"
+}()
+
+var hashlessProviderAliasBytes = `(COALESCE(a.content_hash, '') = ''
 	  AND COALESCE(a.storage_path, '') <> ''
-	  AND (COALESCE(a.source_attachment_id, '') LIKE 'slack:%'
-	    OR COALESCE(a.source_attachment_id, '') LIKE 'discord:%'))`
+	  AND ` + docbankAliasProvider + `)`
+
+// hashlessProviderAlias needs casPathHash to verify its storage path.
+var hashlessProviderAlias = `(` + hashlessProviderAliasBytes + ` AND COALESCE(a.size, 0) > 0)`
 
 // beeperMediaEligible is the shared provider, capture and role predicate. It
 // assumes a (attachments), m (messages), cv (conversations) and src (sources).
-// Archives older than attachment_state leave it NULL on stored Beeper audio.
+// Merge-preserved copies retain old provider attachment references and are
+// archive evidence rather than current media occurrences. Archives older than
+// attachment_state leave it NULL on stored Beeper audio.
 const beeperMediaEligible = attachmentBytesArchived + `
+	  AND NOT EXISTS (SELECT 1 FROM source_merge_preserved_attachments spa WHERE spa.attachment_id = a.id)
 	  AND COALESCE(src.source_type, '') <> ''
 	  AND COALESCE(src.identifier, '') <> ''
 	  AND COALESCE(m.source_message_id, '') <> ''
@@ -107,25 +119,27 @@ var beeperMediaCurrentJoin = beeperMediaTupleJoin + `
 // BeeperMediaCandidate is the current archive evidence for a stored attachment
 // to inspect for audio. The source tuple, rather than AttachmentID, is stable.
 type BeeperMediaCandidate struct {
-	AttachmentID         int64
-	MessageID            int64
-	SentAt               sql.NullTime
-	ConversationID       int64
-	SourceID             int64
-	SourceType           string
-	SourceIdentifier     string
-	SourceConversationID string
-	SourceMessageID      string
-	SourceAttachmentID   string
-	SourcePartKey        string
-	Filename             string
-	MIMEType             string
-	MediaType            string
-	Role                 string
-	ContentHash          string
-	ByteLength           int64
-	AttachmentState      string
-	AttachmentMetadata   string
+	AttachmentID            int64
+	MessageID               int64
+	SentAt                  sql.NullTime
+	ConversationID          int64
+	SourceID                int64
+	SourceType              string
+	SourceIdentifier        string
+	SourceConversationID    string
+	SourceMessageID         string
+	OriginalSourceMessageID string
+	RawSourceMessageID      string
+	SourceAttachmentID      string
+	SourcePartKey           string
+	Filename                string
+	MIMEType                string
+	MediaType               string
+	Role                    string
+	ContentHash             string
+	ByteLength              int64
+	AttachmentState         string
+	AttachmentMetadata      string
 }
 
 // BeeperMediaMapping is one occurrence row together with the optional shared
@@ -229,6 +243,7 @@ type BeeperMediaResult struct {
 // ties a pass to the journal registration it can complete.
 type BeeperMediaScan struct {
 	DestinationKey    string    `json:"destination_key"`
+	Generation        string    `json:"generation,omitempty"`
 	AfterAttachmentID int64     `json:"after_attachment_id"`
 	PassHighWater     int64     `json:"pass_high_water"`
 	BaselineSequence  int64     `json:"baseline_sequence"`
@@ -238,13 +253,19 @@ type BeeperMediaScan struct {
 const beeperMediaCandidateColumns = `
 	SELECT a.id, m.id, cv.id, src.id, src.source_type, src.identifier,
 	       COALESCE(cv.source_conversation_id, ''), COALESCE(m.source_message_id, ''),
+	       COALESCE(NULLIF((SELECT marker.original_source_message_id
+	                        FROM source_merge_archive_only_messages marker
+	                        WHERE marker.message_id = m.id), ''),
+	                (SELECT smm.original_message_id FROM source_merge_messages smm
+	                 WHERE smm.message_id = m.id AND smm.archive_only = TRUE), ''),
 	       COALESCE(a.source_attachment_id, ''),
 	       COALESCE(NULLIF(a.source_part_key, ''), a.source_attachment_id, ''),
 	       COALESCE(a.filename, ''), COALESCE(a.mime_type, ''),
 	       COALESCE(a.media_type, ''), COALESCE(a.attachment_role, 'unknown'),
 	       COALESCE(a.content_hash, ''), COALESCE(a.size, 0),
 	       COALESCE(a.attachment_state, ''),
-	       COALESCE(CAST(a.attachment_metadata AS TEXT), ''), m.sent_at
+	       COALESCE(CAST(a.attachment_metadata AS TEXT), ''), m.sent_at,
+	       COALESCE(CAST(m.metadata AS TEXT), '')
 	FROM attachments a
 	JOIN messages m ON m.id = a.message_id
 	JOIN conversations cv ON cv.id = m.conversation_id
@@ -305,16 +326,31 @@ func (s *Store) readBeeperMediaCandidates(ctx context.Context, idFilter string, 
 	result := make([]BeeperMediaCandidate, 0, limit)
 	for rows.Next() {
 		var candidate BeeperMediaCandidate
+		var messageMetadata string
 		if err := rows.Scan(
 			&candidate.AttachmentID, &candidate.MessageID, &candidate.ConversationID,
 			&candidate.SourceID, &candidate.SourceType, &candidate.SourceIdentifier,
 			&candidate.SourceConversationID, &candidate.SourceMessageID,
+			&candidate.OriginalSourceMessageID,
 			&candidate.SourceAttachmentID, &candidate.SourcePartKey,
 			&candidate.Filename, &candidate.MIMEType, &candidate.MediaType,
 			&candidate.Role, &candidate.ContentHash, &candidate.ByteLength,
 			&candidate.AttachmentState, &candidate.AttachmentMetadata, &candidate.SentAt,
+			&messageMetadata,
 		); err != nil {
 			return nil, fmt.Errorf("scan beeper media candidate: %w", err)
+		}
+		if messageMetadata != "" {
+			var meta struct {
+				OriginalSourceMessageID string `json:"beeper_original_source_message_id"`
+				RawSourceMessageID      string `json:"beeper_raw_source_message_id"`
+			}
+			if err := json.Unmarshal([]byte(messageMetadata), &meta); err == nil {
+				if candidate.OriginalSourceMessageID == "" {
+					candidate.OriginalSourceMessageID = strings.TrimSpace(meta.OriginalSourceMessageID)
+				}
+				candidate.RawSourceMessageID = strings.TrimSpace(meta.RawSourceMessageID)
+			}
 		}
 		result = append(result, candidate)
 	}
@@ -669,7 +705,7 @@ func (s *Store) ListMessageMediaOccurrences(
 	var occurrences []MessageMediaOccurrence
 	if destination != "" {
 		var err error
-		occurrences, err = s.listMessageOccurrenceRows(ctx, destination, messageID, nil)
+		occurrences, err = s.listMessageOccurrenceRows(ctx, destination, messageID, nil, false)
 		if err != nil {
 			return nil, err
 		}
@@ -712,10 +748,15 @@ func (s *Store) ListMessageMediaOccurrences(
 	return slices.Concat(occurrences, archived, uncaptured), nil
 }
 
+const containingTitleMCVSQL = "COALESCE(NULLIF(m.subject, ''), NULLIF(cv.title, ''), '')"
+
 func (s *Store) listMessageOccurrenceRows(
-	ctx context.Context, destination string, messageID int64, scope *personscope.Scope,
+	ctx context.Context, destination string, messageID int64, scope *personscope.Scope, fullOnly bool,
 ) ([]MessageMediaOccurrence, error) {
 	where := ""
+	if fullOnly {
+		where += " AND " + FullMessageWhere("m")
+	}
 	args := []any{destination}
 	if messageID > 0 {
 		where += " AND m.id = ?"
@@ -1118,7 +1159,7 @@ func (s *Store) FinishBeeperMediaOperation(
 		return false, errors.New("beeper media error code is too long")
 	}
 	now := time.Now().UTC()
-	retryAt := s.timestampValue(now.Add(beeperMediaRetryDelay))
+	retryAt := s.timestampValue(now.Add(BeeperMediaRetryDelay))
 	var applied bool
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
@@ -1215,7 +1256,7 @@ func (s *Store) FinishBeeperMediaOperation(
 			}
 
 		case BeeperMediaOperationStatus:
-			phase, next := beeperMediaPhaseObserving, s.timestampValue(now.Add(beeperMediaPollDelay))
+			phase, next := beeperMediaPhaseObserving, s.timestampValue(now.Add(BeeperMediaPollDelay))
 			switch {
 			case result.Retry:
 				next = retryAt
@@ -1279,6 +1320,10 @@ func (s *Store) ReconsiderBlockedBeeperMediaOperations(ctx context.Context, dest
 
 // LoadBeeperMediaScan loads the destination-namespaced rolling checkpoint.
 func (s *Store) LoadBeeperMediaScan(ctx context.Context, destination string) (BeeperMediaScan, error) {
+	return s.loadBeeperMediaScan(ctx, destination, false)
+}
+
+func (s *Store) loadBeeperMediaScan(ctx context.Context, destination string, create bool) (BeeperMediaScan, error) {
 	if destination == "" {
 		return BeeperMediaScan{}, errors.New("beeper media destination is required")
 	}
@@ -1286,7 +1331,18 @@ func (s *Store) LoadBeeperMediaScan(ctx context.Context, destination string) (Be
 	err := s.db.QueryRowContext(ctx, s.Rebind(`SELECT value FROM archive_metadata WHERE key = ?`),
 		beeperMediaScanKey(destination)).Scan(&encoded)
 	if errors.Is(err, sql.ErrNoRows) {
-		return BeeperMediaScan{DestinationKey: destination}, nil
+		if !create {
+			return BeeperMediaScan{DestinationKey: destination}, nil
+		}
+		// Persist a unique checkpoint before reading a page so resets reject stale commits.
+		initialValue, marshalErr := json.Marshal(BeeperMediaScan{DestinationKey: destination, Generation: uuid.NewString()})
+		if marshalErr != nil {
+			return BeeperMediaScan{}, marshalErr
+		}
+		err = s.db.QueryRowContext(ctx, s.Rebind(`
+			INSERT INTO archive_metadata (key, value) VALUES (?, ?)
+			ON CONFLICT (key) DO UPDATE SET value = archive_metadata.value
+			RETURNING value`), beeperMediaScanKey(destination), string(initialValue)).Scan(&encoded)
 	}
 	if err != nil {
 		return BeeperMediaScan{}, fmt.Errorf("read beeper media scan: %w", err)
@@ -1305,6 +1361,10 @@ func (s *Store) LoadBeeperMediaScan(ctx context.Context, destination string) (Be
 func (s *Store) AdvanceBeeperMediaScan(
 	ctx context.Context, destination string, before, after BeeperMediaScan,
 ) (bool, error) {
+	return s.advanceBeeperMediaScan(ctx, destination, before, after, true)
+}
+
+func (s *Store) advanceBeeperMediaScan(ctx context.Context, destination string, before, after BeeperMediaScan, initialize bool) (bool, error) {
 	if err := errors.Join(validateBeeperMediaScan(destination, before),
 		validateBeeperMediaScan(destination, after)); err != nil {
 		return false, err
@@ -1320,13 +1380,12 @@ func (s *Store) AdvanceBeeperMediaScan(
 	var swapped bool
 	err = s.withTxContext(ctx, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
-		if _, err := q.Exec(`
-			INSERT INTO archive_metadata (key, value) VALUES (?, ?)
-			ON CONFLICT (key) DO NOTHING`, beeperMediaScanKey(destination), string(oldValue)); err != nil {
-			return fmt.Errorf("initialize beeper media scan: %w", err)
+		if initialize {
+			if _, err := q.Exec(`INSERT INTO archive_metadata (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING`, beeperMediaScanKey(destination), string(oldValue)); err != nil {
+				return fmt.Errorf("initialize beeper media scan: %w", err)
+			}
 		}
-		result, err := q.Exec(`UPDATE archive_metadata SET value = ? WHERE key = ? AND value = ?`,
-			string(newValue), beeperMediaScanKey(destination), string(oldValue))
+		result, err := q.Exec(`UPDATE archive_metadata SET value = ? WHERE key = ? AND value = ?`, string(newValue), beeperMediaScanKey(destination), string(oldValue))
 		if err != nil {
 			return fmt.Errorf("advance beeper media scan: %w", err)
 		}
@@ -1359,7 +1418,7 @@ func validateBeeperMediaMapping(mapping BeeperMediaMapping) error {
 	if strings.TrimSpace(mapping.SourceType) == "" {
 		return errors.New("beeper media source type is invalid")
 	}
-	if mapping.ByteLength < 1 || !isBeeperMediaSHA256(mapping.SourceSHA256) {
+	if mapping.ByteLength < 1 || !validLowerSHA256(mapping.SourceSHA256) {
 		return errors.New("beeper media source identity is invalid")
 	}
 	if err := validateBeeperMediaJSON(mapping.OccurrenceJSON); err != nil {
@@ -1506,18 +1565,6 @@ func beeperMediaScanKey(destination string) string {
 
 func newBeeperMediaOperationID() string {
 	return uuid.New().String()
-}
-
-func isBeeperMediaSHA256(value string) bool {
-	if len(value) != 64 {
-		return false
-	}
-	for _, char := range value {
-		if (char < '0' || char > '9') && (char < 'a' || char > 'f') {
-			return false
-		}
-	}
-	return true
 }
 
 func validateBeeperMediaJSON(value string) error {

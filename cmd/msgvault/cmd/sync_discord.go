@@ -66,7 +66,7 @@ func runSyncDiscord(cmd *cobra.Command, deps discordCommandDeps, selector string
 		return err
 	}
 	defer cleanup()
-	sources, err := resolveDiscordSources(st, selector)
+	sources, err := resolveDiscordSyncSources(st, selector)
 	if err != nil {
 		return usageErr(cmd, err)
 	}
@@ -81,8 +81,9 @@ func runSyncDiscord(cmd *cobra.Command, deps discordCommandDeps, selector string
 		// A re-derivation pass runs before sync creation and can commit archive
 		// changes before cancellation or a fatal repair error. Either that pass
 		// or a sync run requires cache maintenance.
-		// Core message persistence can precede later participant, media, or
-		// reply failures, so MessagesProcessed is not a safe write indicator.
+		// Participants, earlier pages, and attachment downloads can commit
+		// before a later failure, so MessagesProcessed is not a safe write
+		// indicator.
 		if discordSummaryNeedsCacheRefresh(summary) {
 			anyWrites = true
 		}
@@ -109,6 +110,9 @@ func writeDiscordSyncSummary(out io.Writer, label string, summary *discord.Impor
 	_, _ = fmt.Fprintf(out, "  Containers processed: %d\n", summary.ContainersProcessed)
 	_, _ = fmt.Fprintf(out, "  Messages added: %d\n", summary.MessagesAdded)
 	_, _ = fmt.Fprintf(out, "  Messages updated: %d\n", summary.MessagesUpdated)
+	if summary.Errors > 0 {
+		_, _ = fmt.Fprintf(out, "  Errors: %d\n", summary.Errors)
+	}
 	if summary.RepairRan {
 		_, _ = fmt.Fprintf(out, "  Message metadata repaired: %d\n", summary.MessageMetadataRepaired)
 		_, _ = fmt.Fprintf(out, "  Attachments retagged from archive: %d\n", summary.AttachmentsRetagged)
@@ -141,18 +145,27 @@ func writeDiscordSyncIssues(out io.Writer, summary *discord.ImportSummary) {
 		target := issue.GuildID
 		if issue.ParentID != "" {
 			target = issue.ParentID
+			if issue.ParentName != "" {
+				target = fmt.Sprintf("%s (%s)", issue.ParentName, issue.ParentID)
+			}
 		}
 		_, _ = fmt.Fprintf(out, "  Warning: %s for %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}
 	for _, issue := range summary.ContainerIssues {
 		label := "Container unavailable"
 		switch issue.Kind {
+		case discord.ContainerIssueAPI:
+			label = "Container sync failed"
 		case discord.ContainerIssueForbidden:
 			label = "Container inaccessible"
 		case discord.ContainerIssueUnknownChannel:
 			label = "Container missing upstream"
 		}
-		_, _ = fmt.Fprintf(out, "  Warning: %s: %s (%s)\n", label, issue.ContainerID, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
+		target := issue.ContainerID
+		if issue.Name != "" {
+			target = fmt.Sprintf("%s (%s)", issue.Name, issue.ContainerID)
+		}
+		_, _ = fmt.Fprintf(out, "  Warning: %s: %s (%s)\n", label, target, discordIssueStatus(issue.StatusCode, issue.DiscordCode, string(issue.Kind)))
 	}
 }
 
@@ -181,6 +194,11 @@ func importDiscordSource(
 	after time.Time,
 	progress func(string),
 ) (*discord.ImportSummary, error) {
+	if deps.conversationPolicySettings != nil {
+		if err := refreshConversationPolicyForSync(ctx, st, deps.conversationPolicySettings, time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	importer, err := newDiscordImporterForSource(st, source, deps)
 	if err != nil {
 		return nil, err

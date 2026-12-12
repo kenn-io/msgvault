@@ -12,25 +12,33 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/oauth"
+	"go.kenn.io/msgvault/internal/personscope/resolver"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/senderauth"
+	"go.kenn.io/msgvault/internal/senderclass"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/chunkmatch"
 	"go.kenn.io/msgvault/internal/vector/embed"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
+	"go.kenn.io/msgvault/internal/verification"
 	"golang.org/x/oauth2"
 )
 
@@ -38,8 +46,6 @@ const textViewConversationsValue = "conversations"
 
 // maxPageSize is the hard upper bound for any paginated endpoint.
 const maxPageSize = 500
-
-const sourceStatusItemErrorLimit = 10
 
 // StatsResponse represents the archive statistics.
 //
@@ -133,11 +139,46 @@ type SourceStatus struct {
 	NextSyncAt            *string        `json:"next_sync_at"`
 	SchedulerLastError    string         `json:"scheduler_last_error,omitempty"`
 	// SchedulerQueued reports a scheduled run waiting for another job to
-	// finish; SchedulerPending a follow-up run requested while one executes;
+	// finish; SchedulerQueuedAt gives when the wait began.
+	// SchedulerPending reports a follow-up run requested while one executes;
 	// SchedulerStartedAt when the executing run began.
+	SchedulerQueuedAt  *string `json:"scheduler_queued_at,omitempty"`
 	SchedulerQueued    bool    `json:"scheduler_queued,omitempty"`
 	SchedulerPending   bool    `json:"scheduler_pending,omitempty"`
 	SchedulerStartedAt *string `json:"scheduler_started_at,omitempty"`
+	// ConsecutiveFailures counts the source's sync attempts that failed in a
+	// row. It is set, with FailingSince, only once the source counts as
+	// failing, which takes several failures in a row.
+	ConsecutiveFailures int     `json:"consecutive_failures,omitzero"`
+	FailingSince        *string `json:"failing_since,omitempty"`
+	// Unresolved summarizes the messages a source's syncs or imports
+	// left out until a later run brings them in.
+	Unresolved *UnresolvedSummary `json:"unresolved,omitempty"`
+}
+
+// UnresolvedSummary counts a source's unresolved messages by cause.
+type UnresolvedSummary struct {
+	Total           int64             `json:"total"`
+	Groups          []UnresolvedGroup `json:"groups"`
+	AttachmentsDir  string            `json:"attachments_dir,omitempty"`
+	RemoteImagesOff bool              `json:"remote_images_off,omitempty"`
+	// FromImports, FromPst, and FromSyncs say whether the remaining failures
+	// came from MBOX, EML, or Maildir imports, which a re-import retries; from
+	// PST imports, which a re-import settles only when it starts over and skips
+	// no folders; or from syncs.
+	FromImports bool `json:"from_imports,omitempty"`
+	FromPst     bool `json:"from_pst,omitempty"`
+	FromSyncs   bool `json:"from_syncs,omitempty"`
+	// ImportsNeedAttachments says some import failures miss attachments or
+	// images, which a re-import saves only with attachment storage on.
+	ImportsNeedAttachments bool `json:"imports_need_attachments,omitempty"`
+}
+
+// UnresolvedGroup counts unresolved messages with one cause, with up to three examples.
+type UnresolvedGroup struct {
+	Cause    string   `json:"cause"`
+	Count    int64    `json:"count"`
+	Examples []string `json:"examples"`
 }
 
 // SyncRunStatus represents the API-visible details for a sync run.
@@ -230,6 +271,20 @@ type HealthResponse struct {
 	// /api/v1/health so remote CLI clients can refuse a major-version mismatch
 	// before issuing commands. Omitted on the public unauthenticated /health.
 	APISchemaVersion string `json:"api_schema_version,omitempty"`
+	// FailingSources lists sources whose last syncs all failed, with the
+	// last error. Only full API-key callers on /api/v1/health receive it;
+	// everyone else sees status "degraded" without source identifiers.
+	FailingSources []FailingSourceHealth `json:"failing_sources,omitempty"`
+}
+
+// FailingSourceHealth is one source that has failed its recent syncs in a row.
+type FailingSourceHealth struct {
+	SourceType          string     `json:"source_type"`
+	Identifier          string     `json:"identifier"`
+	ConsecutiveFailures int        `json:"consecutive_failures"`
+	FailingSince        time.Time  `json:"failing_since"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	LastError           string     `json:"last_error"`
 }
 
 type MessageListResponse struct {
@@ -276,10 +331,12 @@ type GmailIDsResponse struct {
 	Targets          []query.DeletionTarget `json:"targets,omitempty"`
 	SearchQuery      string                 `json:"search_query,omitempty"`
 	SearchMode       string                 `json:"search_mode,omitempty"`
+	MatchedCount     *int64                 `json:"matched_count,omitempty"`
 	AppliedSourceIDs []int64                `json:"applied_source_ids,omitempty"`
 }
 
 type DeepSearchResponse struct {
+	Warnings     []string            `json:"warnings,omitempty"`
 	IndexState   string              `json:"index_state,omitempty"`
 	Query        string              `json:"query"`
 	Scope        string              `json:"scope,omitempty"`
@@ -304,39 +361,48 @@ type BodySearchContext struct {
 
 // MessageSummary represents a message in list responses.
 type MessageSummary struct {
-	ID              int64    `json:"id"`
-	SourceID        int64    `json:"source_id,omitzero"`
-	SourceMessageID string   `json:"source_message_id,omitempty"`
-	ConversationID  int64    `json:"conversation_id,omitzero"`
-	Subject         string   `json:"subject"`
-	MessageType     string   `json:"message_type,omitempty"`
-	From            string   `json:"from"`
-	FromEmail       string   `json:"from_email,omitempty"`
-	FromName        string   `json:"from_name,omitempty"`
-	FromPhone       string   `json:"from_phone,omitempty"`
-	To              []string `json:"to"`
-	Cc              []string `json:"cc,omitempty"`
-	Bcc             []string `json:"bcc,omitempty"`
-	SentAt          string   `json:"sent_at"`
-	DeletedAt       string   `json:"deleted_at,omitempty"`
-	Snippet         string   `json:"snippet"`
-	Labels          []string `json:"labels"`
-	HasAttach       bool     `json:"has_attachments"`
-	SizeBytes       int64    `json:"size_bytes"`
+	ID                int64    `json:"id"`
+	SourceID          int64    `json:"source_id,omitzero"`
+	SourceMessageID   string   `json:"source_message_id,omitempty"`
+	ConversationID    int64    `json:"conversation_id,omitzero"`
+	Subject           string   `json:"subject"`
+	MessageType       string   `json:"message_type,omitempty"`
+	From              string   `json:"from"`
+	FromEmail         string   `json:"from_email,omitempty"`
+	FromName          string   `json:"from_name,omitempty"`
+	FromPhone         string   `json:"from_phone,omitempty"`
+	To                []string `json:"to"`
+	Cc                []string `json:"cc,omitempty"`
+	Bcc               []string `json:"bcc,omitempty"`
+	SentAt            string   `json:"sent_at"`
+	DeletedAt         string   `json:"deleted_at,omitempty"`
+	Snippet           string   `json:"snippet"`
+	Labels            []string `json:"labels"`
+	HasAttach         bool     `json:"has_attachments"`
+	HiddenTextPresent bool     `json:"hidden_text_present"`
+	SizeBytes         int64    `json:"size_bytes"`
 }
 
 // MessageDetail represents a full message response.
 type MessageDetail struct {
-	MessageSummary
-
 	SourceConversationID string                    `json:"source_conversation_id,omitempty"`
 	SourceProvenance     *SourceProvenanceResponse `json:"source_provenance,omitempty"`
+	MessageSummary
+	senderclass.Readout
 
-	ConversationTitle string `json:"conversation_title,omitempty" doc:"Conversation title, when available."`
+	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
+	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
 
-	Body     string `json:"body"`
-	BodyHTML string `json:"body_html,omitempty"`
-	IsFromMe bool   `json:"is_from_me,omitzero"`
+	RelatedMessageID  *int64                    `json:"related_message_id,omitempty"`
+	ConversationTitle string                    `json:"conversation_title,omitempty" doc:"Conversation title, when available."`
+	TabTitle          string                    `json:"tab_title" doc:"Title suitable for a browser tab; empty when unavailable."`
+	SenderAuth        *senderauth.Verdict       `json:"sender_auth,omitempty"`
+	Calendar          *store.CalendarProjection `json:"calendar,omitempty" doc:"Calendar state for calendar events: status, sequence, start, end, all-day, time zone, and iCal UID. A field is null when the stored event does not carry it; calendar sync does not store a sequence of 0."`
+
+	Body     string  `json:"body"`
+	BodyText *string `json:"body_text,omitzero" nullable:"false" doc:"Stored plain-text body of a single message, which can be generated from HTML and is empty when no plain text is stored; conversation windows leave it unset. Older servers omit this field; body keeps its HTML fallback."`
+	BodyHTML string  `json:"body_html,omitempty"`
+	IsFromMe bool    `json:"is_from_me,omitzero"`
 	// BodyOmitted marks a conversation-window message whose body was left
 	// out to keep the response within the cumulative inline-body budget.
 	// The snippet is still present; fetch the full body via
@@ -347,12 +413,13 @@ type MessageDetail struct {
 
 // AttachmentInfo represents attachment metadata in API responses.
 type AttachmentInfo struct {
-	ID          int64  `json:"id"`
-	Filename    string `json:"filename"`
-	MimeType    string `json:"mime_type"`
-	Size        int64  `json:"size_bytes"`
-	ContentHash string `json:"content_hash,omitempty"`
-	URL         string `json:"url,omitempty"`
+	Docbank     []store.DocbankAttachmentRef `json:"docbank,omitempty"`
+	ID          int64                        `json:"id"`
+	Filename    string                       `json:"filename"`
+	MimeType    string                       `json:"mime_type"`
+	Size        int64                        `json:"size_bytes"`
+	ContentHash string                       `json:"content_hash,omitempty"`
+	URL         string                       `json:"url,omitempty"`
 }
 
 func attachmentInfoFromStore(att store.APIAttachment) AttachmentInfo {
@@ -362,36 +429,48 @@ func attachmentInfoFromStore(att store.APIAttachment) AttachmentInfo {
 		MimeType:    att.MimeType,
 		Size:        att.Size,
 		ContentHash: att.ContentHash,
+		Docbank:     att.Docbank,
 		URL:         att.URL,
 	}
 }
 
+const (
+	searchModeFTS    = "fts"
+	searchModeVector = "vector"
+	searchModeAuto   = "auto"
+)
+
 // SearchResult represents search results.
 type SearchResult struct {
-	IndexState string           `json:"index_state,omitempty"`
-	Query      string           `json:"query"`
-	Total      int64            `json:"total"`
-	Page       int              `json:"page"`
-	PageSize   int              `json:"page_size"`
-	Messages   []MessageSummary `json:"messages"`
+	Warnings       []string         `json:"warnings,omitempty"`
+	IndexState     string           `json:"index_state,omitempty"`
+	Mode           string           `json:"mode,omitempty"`
+	FallbackReason string           `json:"fallback_reason,omitempty"`
+	Query          string           `json:"query"`
+	Total          int64            `json:"total"`
+	Page           int              `json:"page"`
+	PageSize       int              `json:"page_size"`
+	Messages       []MessageSummary `json:"messages"`
 }
 
 // hybridSearchResponse represents results from vector or hybrid search.
 // PoolSaturated is always emitted so clients can read "pool not
 // saturated" as a positive signal rather than an absent field.
 type hybridSearchResponse struct {
-	Query            string                  `json:"query"`
-	Mode             string                  `json:"mode"`
-	Returned         int                     `json:"returned"`
-	PoolSaturated    bool                    `json:"pool_saturated"`
-	Accelerator      string                  `json:"accelerator,omitempty"`
-	HasMore          bool                    `json:"has_more"`
-	Generation       hybridGenerationSummary `json:"generation"`
-	TookMS           int64                   `json:"took_ms"`
-	Timings          hybridSearchTimings     `json:"timings"`
-	ScopeLabel       string                  `json:"scope_label,omitempty"`
-	ScopeSourceCount int                     `json:"scope_source_count,omitzero"`
-	Results          []hybridSearchItem      `json:"results"`
+	Query                 string                  `json:"query"`
+	Mode                  string                  `json:"mode"`
+	Returned              int                     `json:"returned"`
+	PoolSaturated         bool                    `json:"pool_saturated"`
+	Accelerator           string                  `json:"accelerator,omitempty"`
+	HasMore               bool                    `json:"has_more"`
+	RankingLimitReached   int                     `json:"ranking_limit_reached,omitzero"`
+	CandidateLimitReached int                     `json:"candidate_limit_reached,omitzero"`
+	Generation            hybridGenerationSummary `json:"generation"`
+	TookMS                int64                   `json:"took_ms"`
+	Timings               hybridSearchTimings     `json:"timings"`
+	ScopeLabel            string                  `json:"scope_label,omitempty"`
+	ScopeSourceCount      int                     `json:"scope_source_count,omitzero"`
+	Results               []hybridSearchItem      `json:"results"`
 }
 
 type hybridSearchTimings struct {
@@ -403,8 +482,17 @@ type hybridSearchTimings struct {
 type similarSearchResponse struct {
 	SeedMessageID int64                   `json:"seed_message_id"`
 	Returned      int                     `json:"returned"`
+	Accelerator   string                  `json:"accelerator,omitempty"`
 	Generation    hybridGenerationSummary `json:"generation"`
+	TookMS        int64                   `json:"took_ms"`
+	Timings       similarSearchTimings    `json:"timings"`
 	Messages      []MessageSummary        `json:"messages"`
+}
+
+type similarSearchTimings struct {
+	SeedLookupMS int64 `json:"seed_lookup_ms"`
+	RetrievalMS  int64 `json:"retrieval_ms"`
+	HydrationMS  int64 `json:"hydration_ms"`
 }
 
 // generationSummary describes the active vector-index generation used to
@@ -480,23 +568,29 @@ func writeError(w http.ResponseWriter, status int, err string, message string) {
 	writeJSON(w, status, ErrorResponse{Error: err, Message: message})
 }
 
-// writeIfContextError converts a context deadline/cancellation into a
+// writeIfContextError converts context and cache-unavailable errors into a
 // structured 503 response and returns true. A request that overran its
 // server-side query budget (see requestTimeoutForPath) or was abandoned by
 // the client surfaces here as context.DeadlineExceeded/Canceled; without this
 // mapping those bubble up as a misleading 400/500 with a raw driver message.
 func (s *Server) writeIfContextError(w http.ResponseWriter, err error) bool {
+	if apiErr := contextAPIHTTPError(err); apiErr != nil {
+		writeAPIHTTPError(w, apiErr)
+		return true
+	}
+	return false
+}
+
+func contextAPIHTTPError(err error) *apiHTTPError {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		writeError(w, http.StatusServiceUnavailable, "query_timeout",
-			"the query exceeded the server time limit; narrow the query and retry")
-		return true
+		return newAPIHTTPError(http.StatusServiceUnavailable, "query_timeout", "the query exceeded the server time limit; narrow the query and retry")
 	case errors.Is(err, context.Canceled):
-		writeError(w, http.StatusServiceUnavailable, "query_canceled",
-			"the query was canceled before it completed")
-		return true
+		return newAPIHTTPError(http.StatusServiceUnavailable, "query_canceled", "the query was canceled before it completed")
+	case errors.Is(err, query.ErrCacheUnavailable):
+		return newAPIHTTPError(http.StatusServiceUnavailable, "analytical_cache_unavailable", "The committed analytical cache is unavailable")
 	default:
-		return false
+		return nil
 	}
 }
 
@@ -508,6 +602,23 @@ func writeAPIHTTPError(w http.ResponseWriter, err *apiHTTPError) {
 func nullableTimePtr(value time.Time) *string {
 	formatted := value.UTC().Format(time.RFC3339)
 	return &formatted
+}
+
+func messageTabTitle(conversationType, messageType string, content verification.Content) string {
+	// Classify a bounded prefix without the fail-closed agent-access policy.
+	if len(content.Text) >= verification.MaxFieldBytes {
+		content.Text = content.Text[:verification.MaxFieldBytes-1]
+	}
+	if len(content.HTML) >= verification.MaxFieldBytes {
+		content.HTML = content.HTML[:verification.MaxFieldBytes-1]
+	}
+	if verification.Is(content) {
+		return "Verification message"
+	}
+	if content.Subject != "" || conversationType == "public_comments" && messageType != "tiktok_export" {
+		return content.Subject
+	}
+	return content.Title
 }
 
 // messageDetailFromQuery builds a MessageDetail response from a query-engine
@@ -554,37 +665,43 @@ func messageDetailFromQuery(qMsg *query.MessageDetail) MessageDetail {
 			MimeType:    att.MimeType,
 			Size:        att.Size,
 			ContentHash: att.ContentHash,
+			Docbank:     att.Docbank,
 			URL:         att.URL,
 		})
 	}
 
 	return MessageDetail{
-		ConversationTitle:    qMsg.ConversationTitle,
+		RelatedMessageID:     qMsg.RelatedMessageID,
 		SourceConversationID: qMsg.SourceConversationID,
 		SourceProvenance:     sourceProvenanceResponse(qMsg.SourceProvenance),
+		ConversationTitle:    qMsg.ConversationTitle,
+		TabTitle:             messageTabTitle(qMsg.ConversationType, qMsg.MessageType, messageVerificationContent(qMsg.Subject, qMsg.Snippet, qMsg.ConversationTitle, qMsg.BodyText, qMsg.BodyHTML, len(qMsg.Attachments), func(i int) string { return qMsg.Attachments[i].Filename })),
 
-		ID:              qMsg.ID,
-		SourceID:        qMsg.SourceID,
-		SourceMessageID: qMsg.SourceMessageID,
-		ConversationID:  qMsg.ConversationID,
-		Subject:         qMsg.Subject,
-		MessageType:     qMsg.MessageType,
-		From:            from,
-		FromEmail:       fromEmail,
-		FromName:        fromName,
-		To:              toAddrs,
-		Cc:              ccAddrs,
-		Bcc:             bccAddrs,
-		SentAt:          qMsg.SentAt.UTC().Format(time.RFC3339),
-		DeletedAt:       formatDeletedAt(qMsg.DeletedAt),
-		Snippet:         qMsg.Snippet,
-		Labels:          labels,
-		HasAttach:       qMsg.HasAttachments,
-		SizeBytes:       qMsg.SizeEstimate,
-		IsFromMe:        qMsg.IsFromMe,
-		Body:            body,
-		BodyHTML:        qMsg.BodyHTML,
-		Attachments:     attachments,
+		ID:                qMsg.ID,
+		SourceID:          qMsg.SourceID,
+		SourceMessageID:   qMsg.SourceMessageID,
+		ConversationID:    qMsg.ConversationID,
+		Subject:           qMsg.Subject,
+		MessageType:       qMsg.MessageType,
+		From:              from,
+		FromEmail:         fromEmail,
+		FromName:          fromName,
+		To:                toAddrs,
+		Cc:                ccAddrs,
+		Bcc:               bccAddrs,
+		SentAt:            qMsg.SentAt.UTC().Format(time.RFC3339),
+		DeletedAt:         formatDeletedAt(qMsg.DeletedAt),
+		Snippet:           qMsg.Snippet,
+		Labels:            labels,
+		HasAttach:         qMsg.HasAttachments,
+		HiddenTextPresent: qMsg.HiddenTextPresent,
+		SizeBytes:         qMsg.SizeEstimate,
+		IsFromMe:          qMsg.IsFromMe,
+		Calendar:          qMsg.Calendar,
+		Body:              body,
+		BodyText:          new(qMsg.BodyText),
+		BodyHTML:          qMsg.BodyHTML,
+		Attachments:       attachments,
 	}
 }
 
@@ -599,25 +716,26 @@ func toMessageSummary(m APIMessage) MessageSummary {
 		labels = []string{}
 	}
 	return MessageSummary{
-		ID:              m.ID,
-		SourceID:        m.SourceID,
-		SourceMessageID: m.SourceMessageID,
-		ConversationID:  m.ConversationID,
-		Subject:         m.Subject,
-		MessageType:     m.MessageType,
-		From:            m.From,
-		FromEmail:       m.FromEmail,
-		FromName:        m.FromName,
-		FromPhone:       m.FromPhone,
-		To:              to,
-		Cc:              m.Cc,
-		Bcc:             m.Bcc,
-		SentAt:          m.SentAt.UTC().Format(time.RFC3339),
-		DeletedAt:       formatDeletedAt(m.DeletedAt),
-		Snippet:         m.Snippet,
-		Labels:          labels,
-		HasAttach:       m.HasAttachments,
-		SizeBytes:       m.SizeEstimate,
+		ID:                m.ID,
+		SourceID:          m.SourceID,
+		SourceMessageID:   m.SourceMessageID,
+		ConversationID:    m.ConversationID,
+		Subject:           m.Subject,
+		MessageType:       m.MessageType,
+		From:              m.From,
+		FromEmail:         m.FromEmail,
+		FromName:          m.FromName,
+		FromPhone:         m.FromPhone,
+		To:                to,
+		Cc:                m.Cc,
+		Bcc:               m.Bcc,
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		DeletedAt:         formatDeletedAt(m.DeletedAt),
+		Snippet:           m.Snippet,
+		Labels:            labels,
+		HasAttach:         m.HasAttachments,
+		HiddenTextPresent: m.HiddenTextPresent,
+		SizeBytes:         m.SizeEstimate,
 	}
 }
 
@@ -632,10 +750,28 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Vector stats are best-effort and bounded: log errors but still
+	// include whatever partial stats came back. They live in a separate
+	// database, so they are collected while the archive stats load.
+	_, backend, _ := s.vectorComponents()
+	vectorCtx, cancelVector := context.WithTimeout(r.Context(), s.vectorStatsTimeout)
+	var (
+		vs             *vector.StatsView
+		vsErr          error
+		vectorTimedOut bool
+		vectorDone     sync.WaitGroup
+	)
+	vectorDone.Go(func() {
+		vs, vsErr = vector.CollectStats(vectorCtx, backend)
+		vectorTimedOut = errors.Is(vectorCtx.Err(), context.DeadlineExceeded)
+	})
+
 	stats, asOf, stale, err := s.statsSnapshots.get(
 		r.Context(), s.importContext, "", s.statsSnapshotWait, s.getStats,
 	)
 	if err != nil {
+		cancelVector()
+		vectorDone.Wait()
 		if s.writeIfContextError(w, err) {
 			return
 		}
@@ -643,13 +779,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve statistics")
 		return
 	}
-
-	// Vector stats are best-effort and bounded: log errors but still
-	// include whatever partial stats came back.
-	_, backend, _ := s.vectorComponents()
-	vectorCtx, cancelVector := context.WithTimeout(r.Context(), s.vectorStatsTimeout)
-	vs, vsErr := vector.CollectStats(vectorCtx, backend)
-	vectorTimedOut := errors.Is(vectorCtx.Err(), context.DeadlineExceeded)
+	vectorDone.Wait()
 	cancelVector()
 	if vsErr != nil {
 		s.logger.Warn("vector stats", "error", vsErr)
@@ -731,6 +861,9 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request) {
 	for i, m := range messages {
 		summaries[i] = toMessageSummary(m)
 	}
+	if !s.maskMessageSummaries(w, r, summaries, nil) {
+		return
+	}
 	writeJSON(w, http.StatusOK, MessageListResponse{
 		Total:    total,
 		Page:     page,
@@ -765,7 +898,10 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "not_found", "Message not found")
 				return
 			}
+			s.maskMessageDetail(r, qMsg)
 			detail := messageDetailFromQuery(qMsg)
+			detail.SenderAuth = s.senderAuth(r.Context(), id, qMsg.SourceID, qMsg.MessageType, detail.FromEmail)
+			detail.Readout = s.senderClass(r.Context(), id, detail.FromEmail, detail.SenderAuth)
 			detail.BodyHTML = s.archivedRemoteImageHTML(r.Context(), id, detail.BodyHTML)
 			writeJSON(w, http.StatusOK, detail)
 			return
@@ -798,20 +934,27 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Message not found")
 		return
 	}
+	s.maskStoreMessage(r, msg)
 	detail := MessageDetail{
-		MessageSummary:       toMessageSummary(*msg),
-		ConversationTitle:    msg.ConversationTitle,
+		RelatedMessageID:     msg.RelatedMessageID,
 		SourceConversationID: msg.SourceConversationID,
 		SourceProvenance:     sourceProvenanceResponse(msg.SourceProvenance),
+		MessageSummary:       toMessageSummary(*msg),
+		ConversationTitle:    msg.ConversationTitle,
+		TabTitle:             messageTabTitle(msg.ConversationType, msg.MessageType, messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })),
 		Body:                 msg.Body,
+		BodyText:             new(msg.BodyText),
 		BodyHTML:             msg.BodyHTML,
 		IsFromMe:             msg.IsFromMe,
+		Calendar:             msg.Calendar,
 	}
 
 	attachments := make([]AttachmentInfo, 0, len(msg.Attachments))
 	for _, att := range msg.Attachments {
 		attachments = append(attachments, attachmentInfoFromStore(att))
 	}
+	detail.SenderAuth = s.senderAuth(r.Context(), id, msg.SourceID, msg.MessageType, msg.FromEmail)
+	detail.Readout = s.senderClass(r.Context(), id, msg.FromEmail, detail.SenderAuth)
 	detail.Attachments = attachments
 	detail.BodyHTML = s.archivedRemoteImageHTML(r.Context(), id, detail.BodyHTML)
 
@@ -833,7 +976,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	mode := r.URL.Query().Get("mode")
 	if mode == "" {
-		mode = "fts"
+		mode = searchModeFTS
 	}
 	explain := false
 	if rawExplain := r.URL.Query().Get("explain"); rawExplain != "" {
@@ -845,14 +988,24 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if mode != searchModeFTS && mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto {
+		writeError(w, http.StatusBadRequest, "invalid_mode",
+			fmt.Sprintf("mode must be one of fts|vector|hybrid|auto, got %q", mode))
+		return
+	}
 	parsedQuery := parseSearchQueryRequest(r, searchText)
 	if err := parsedQuery.Err(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
+	if parsedQuery.IncludeCold && (mode == searchModeVector || mode == exploreSearchModeHybrid) {
+		writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is available only for lexical search; use mode=fts and remove semantic or rerank options")
+		return
+	}
 	parsedQuery.HideDeleted = true
+	var baseAccountIDs []int64
 	if s.requestAuthentication(r).Grant != nil {
-		parsedQuery.AccountIDs = agentReadSourceIDs(r)
+		baseAccountIDs = append(baseAccountIDs, agentReadSourceIDs(r)...)
 	}
 
 	account := r.URL.Query().Get("account")
@@ -865,20 +1018,24 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var err error
-		scope, err = resolveCLIStatsScope(cliStore, account, collection)
+		scope, err = resolveCLIStatsScope(r.Context(), bindCLIStoreContext(r.Context(), cliStore), account, collection)
 		if err != nil {
 			writeAPIHTTPError(w, s.cliScopeError(err))
 			return
 		}
 		sourceIDs := scope.sourceIDs()
 		if len(sourceIDs) == 0 {
-			writeError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(account, collection))
-			return
+			if collection == "" || (mode != "vector" && mode != exploreSearchModeHybrid) {
+				writeError(w, http.StatusBadRequest, "empty_scope", cliEmptyScopeMessage(account, collection))
+				return
+			}
+			parsedQuery.ConversationIDs = []int64{} // An empty scope matches no conversations.
 		}
-		parsedQuery.AccountIDs = append(parsedQuery.AccountIDs, sourceIDs...)
+		baseAccountIDs = append(baseAccountIDs, sourceIDs...)
 	}
+	parsedQuery.AccountIDs = slices.Clone(baseAccountIDs)
 
-	if mode == "vector" || mode == exploreSearchModeHybrid {
+	if mode == searchModeVector || mode == exploreSearchModeHybrid {
 		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
 		if err != nil {
 			s.rejectBadParam(w, err)
@@ -894,56 +1051,28 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 				"mode=vector|hybrid only supports page=1")
 			return
 		}
-		offset, _, err := queryInt(r, "offset")
+		params, err := parseHybridParams(r)
 		if err != nil {
 			s.rejectBadParam(w, err)
 			return
-		}
-		if offset < 0 {
-			s.rejectBadParam(w, newParamError("offset", "query parameter \"offset\" must be non-negative"))
-			return
-		}
-		includeMatches, _, err := queryBool(r, "include_matches")
-		if err != nil {
-			s.rejectBadParam(w, err)
-			return
-		}
-		minScore, _, err := queryFloat(r, "min_score")
-		if err != nil {
-			s.rejectBadParam(w, err)
-			return
-		}
-		pageSize, ok, err := queryInt(r, "page_size")
-		if err != nil {
-			s.rejectBadParam(w, err)
-			return
-		}
-		if !ok || pageSize < 1 {
-			pageSize = 20
 		}
 		_, _, vectorCfg := s.vectorComponents()
-		if maxPage := vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 {
-			if offset >= maxPage {
-				writeError(w, http.StatusBadRequest, "pagination_limit",
-					fmt.Sprintf("offset %d exceeds hybrid ranking window (max %d)", offset, maxPage))
-				return
-			}
-			if offset+pageSize > maxPage {
-				pageSize = maxPage - offset
-			}
+		pageSize, ok := s.clampHybridWindow(w, vectorCfg, params.offset, params.pageSize)
+		if !ok {
+			return
 		}
 		s.handleHybridSearch(
 			w, r, searchText, parsedQuery, structuredFilter,
-			mode, explain, offset, pageSize, includeMatches, minScore, scope,
+			mode, explain, params.offset, pageSize, params.includeMatches, params.minScore, scope,
 		)
 		return
 	}
 
-	if mode != "fts" {
-		writeError(w, http.StatusBadRequest, "invalid_mode",
-			fmt.Sprintf("mode must be one of fts|vector|hybrid, got %q", mode))
+	if mode == searchModeAuto {
+		s.handleAutoSearch(w, r, searchText, parsedQuery, baseAccountIDs, explain, scope)
 		return
 	}
+
 	if conversationID, ok, err := queryInt64(r, "conversation_id"); err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -977,13 +1106,253 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		pageSize = 100
 	}
 
-	offset := (page - 1) * pageSize
+	offset, err := pageOffset(page, pageSize)
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	s.executeFTSSearch(w, r, searchText, parsedQuery, offset, page, pageSize, "", "")
+}
 
+// pageOffset converts a one-based page to a zero-based offset and rejects a
+// page whose offset would overflow.
+func pageOffset(page, pageSize int) (int, error) {
+	if page <= 1 {
+		return 0, nil
+	}
+	if pageSize <= 0 || page-1 > math.MaxInt/pageSize {
+		return 0, newParamError("page", "page is too large; use a smaller page or page_size")
+	}
+	return (page - 1) * pageSize, nil
+}
+
+// hybridParams holds the vector and hybrid search parameters that explicit
+// modes and mode=auto parse the same way.
+type hybridParams struct {
+	offset, pageSize int
+	includeMatches   bool
+	minScore         float64
+}
+
+func parseHybridParams(r *http.Request) (hybridParams, error) {
+	var params hybridParams
+	var err error
+	if params.offset, _, err = queryInt(r, "offset"); err != nil {
+		return params, err
+	}
+	if params.offset < 0 {
+		return params, newParamError("offset", "query parameter \"offset\" must be non-negative")
+	}
+	if params.includeMatches, _, err = queryBool(r, "include_matches"); err != nil {
+		return params, err
+	}
+	if params.minScore, err = queryFloat(r, "min_score"); err != nil {
+		return params, err
+	}
+	pageSize, ok, err := queryInt(r, "page_size")
+	if err != nil {
+		return params, err
+	}
+	if !ok || pageSize < 1 {
+		pageSize = 20
+	}
+	params.pageSize = pageSize
+	return params, nil
+}
+
+// clampHybridWindow trims pageSize to the hybrid ranking window. It writes the
+// error response and returns false when offset is outside the window or
+// offset+pageSize overflows.
+func (s *Server) clampHybridWindow(w http.ResponseWriter, vectorCfg vector.Config, offset, pageSize int) (int, bool) {
+	if maxPage := vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 {
+		if offset >= maxPage {
+			writeError(w, http.StatusBadRequest, "pagination_limit",
+				fmt.Sprintf("offset %d exceeds hybrid ranking window (max %d)", offset, maxPage))
+			return 0, false
+		}
+		pageSize = min(pageSize, maxPage-offset)
+	}
+	if offset > math.MaxInt-1 || pageSize > math.MaxInt-1-offset {
+		s.rejectBadParam(w, newParamError("offset", "offset + page_size is too large; lower offset or page_size"))
+		return 0, false
+	}
+	return pageSize, true
+}
+
+func autoHybridContext(ctx context.Context, embedTimeout time.Duration) (context.Context, context.CancelFunc) {
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		if embedTimeout > 0 {
+			return context.WithTimeout(ctx, embedTimeout)
+		}
+		return ctx, func() {}
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return ctx, func() {}
+	}
+	// Reserve half of the remaining request deadline for FTS fallback so a slow
+	// or cold embedding endpoint cannot exhaust the entire HTTP timeout budget.
+	budget := remaining / 2
+	if embedTimeout > 0 && embedTimeout < budget {
+		budget = embedTimeout
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
+func (s *Server) handleAutoSearch(
+	w http.ResponseWriter, r *http.Request,
+	searchText string, parsedQuery *search.Query, baseAccountIDs []int64,
+	explain bool, scope cliScope,
+) {
+	page, _, err := queryInt(r, "page")
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	if page < 1 {
+		page = 1
+	}
+	params, err := parseHybridParams(r)
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	offset, pageSize := params.offset, params.pageSize
+
+	ctx := r.Context()
+	s.refreshVectorStatus(ctx)
+	start := time.Now()
+	hybridEngine, backend, vectorCfg, status := s.vectorSearchState()
+
+	var fallbackReason string
+	switch {
+	case hybridEngine == nil || status != VectorStatusReady:
+		fallbackReason = vectorUnavailableFallbackReason(status)
+	case parsedQuery.IncludeCold:
+		fallbackReason = "include_cold_lexical_only"
+	case search.ParseWithOR(searchText, true).HasOR():
+		// Hybrid parsing has no OR and would treat "|" as a search word, so the
+		// same query would mean different things depending on index state.
+		fallbackReason = "or_query_lexical_only"
+	case strings.Join(parsedQuery.TextTerms, " ") == "":
+		fallbackReason = "missing_free_text"
+	}
+
+	// Verify active generation availability before enforcing the hybrid ranking
+	// window cap so building, absent, or newly stale generations fall back to
+	// FTS consistently across all pages.
+	if fallbackReason == "" && backend != nil {
+		if _, genErr := vector.ResolveActiveForFingerprint(ctx, backend, vectorCfg.GenerationFingerprint()); genErr != nil {
+			fallbackReason = s.generationFallbackReason(ctx, genErr)
+			if fallbackReason == "" {
+				if s.writeSearchDeadlineOrCancelError(ctx, w, genErr, "auto_search", searchModeAuto, len(baseAccountIDs) > 0, pageSize, SearchPhaseDiagnostics{
+					Phase:  "generation",
+					TookMS: time.Since(start).Milliseconds(),
+				}) {
+					return
+				}
+				s.logger.Error("resolve vector generation failed", "mode", searchModeAuto, "error", genErr)
+				writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
+				return
+			}
+		}
+	}
+
+	var hybridFilter vector.Filter
+	var scopeErr error
+	if fallbackReason == "" {
+		structuredFilter, err := parseMessageFilter(requestWithoutParams(r, "message_type", "offset"))
+		if err != nil {
+			s.rejectBadParam(w, err)
+			return
+		}
+		var ok bool
+		hybridFilter, ok = s.buildHybridFilter(w, r, hybridEngine, parsedQuery, structuredFilter, searchModeAuto, pageSize, start)
+		if !ok {
+			return
+		}
+		// A message-type-scoped index cannot answer this query; word search
+		// covers every message type. Checked before the ranking window so every
+		// page falls back the same way.
+		if scopeErr = hybrid.ValidateBuildScope(vectorCfg.Embed.Scope.BuildScope(), hybridFilter); scopeErr != nil {
+			fallbackReason = "index_scope_mismatch"
+		}
+	}
+
+	if fallbackReason == "" {
+		hybridOffset := offset
+		if hybridOffset == 0 && page > 1 {
+			if hybridOffset, err = pageOffset(page, pageSize); err != nil {
+				s.rejectBadParam(w, err)
+				return
+			}
+		}
+		hybridPageSize, ok := s.clampHybridWindow(w, vectorCfg, hybridOffset, pageSize)
+		if !ok {
+			return
+		}
+		hybridCtx, cancelHybrid := autoHybridContext(ctx, vectorCfg.Embeddings.Timeout)
+		var handled bool
+		fallbackReason, handled = s.executeHybridSearch(
+			hybridCtx, w, r, hybridEngine, backend, vectorCfg,
+			searchText, parsedQuery, hybridFilter,
+			exploreSearchModeHybrid, explain,
+			hybridOffset, hybridPageSize, params.includeMatches, params.minScore,
+			scope, start, true,
+		)
+		cancelHybrid()
+		if handled {
+			return
+		}
+	}
+
+	if param, ok := firstPresentQueryParam(r, autoFallbackRejectedFilterParamNames); ok {
+		writeError(w, http.StatusBadRequest, "unsupported_filter_mode", autoFallbackFilterMessage(param, fallbackReason, scopeErr))
+		return
+	}
+
+	ftsQuery := parseSearchQueryWithOR(r, searchText, true)
+	if err := ftsQuery.Err(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
+		return
+	}
+	ftsQuery.HideDeleted = true
+	ftsQuery.AccountIDs = slices.Clone(baseAccountIDs)
+	if conversationID, ok, err := queryInt64(r, "conversation_id"); err != nil {
+		s.rejectBadParam(w, err)
+		return
+	} else if ok {
+		ftsQuery = query.MergeFilterIntoQuery(ftsQuery, query.MessageFilter{
+			ConversationID: &conversationID,
+		})
+	}
+
+	ftsPageSize := min(pageSize, 100)
+	ftsPage := page
+	var ftsOffset int
+	if offset > 0 {
+		ftsOffset = offset
+		ftsPage = offset/ftsPageSize + 1
+	} else if ftsOffset, err = pageOffset(page, ftsPageSize); err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	s.executeFTSSearch(w, r, searchText, ftsQuery, ftsOffset, ftsPage, ftsPageSize, searchModeFTS, fallbackReason)
+}
+
+func (s *Server) executeFTSSearch(
+	w http.ResponseWriter, r *http.Request,
+	searchText string, parsedQuery *search.Query,
+	offset, page, pageSize int,
+	responseMode, fallbackReason string,
+) {
 	var (
 		messages []store.APIMessage
 		total    int64
+		err      error
 	)
-	useQuery := parsedQuery.HasOperators() || len(parsedQuery.AccountIDs) > 0
+	useQuery := parsedQuery.HasOR() || parsedQuery.HasOperators() || len(parsedQuery.AccountIDs) > 0
 	if searcher, ok := s.store.(ctxMessageSearcher); ok {
 		if useQuery {
 			messages, total, err = searcher.SearchMessagesQueryContext(r.Context(), parsedQuery, offset, pageSize)
@@ -1009,18 +1378,30 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		summaries[i] = toMessageSummary(m)
 	}
 
+	if !s.maskMessageSummaries(w, r, summaries, nil) {
+		return
+	}
 	writeJSON(w, http.StatusOK, SearchResult{
-		IndexState: agentIndexState(r),
-		Query:      searchText,
-		Total:      total,
-		Page:       page,
-		PageSize:   pageSize,
-		Messages:   summaries,
+		Warnings:       search.LiteralORWarnings(searchText),
+		IndexState:     agentIndexState(r),
+		Mode:           responseMode,
+		FallbackReason: fallbackReason,
+		Query:          searchText,
+		Total:          total,
+		Page:           page,
+		PageSize:       pageSize,
+		Messages:       summaries,
 	})
 }
 
-func parseSearchQueryRequest(r *http.Request, query string) *search.Query {
-	parsed := search.Parse(query)
+func parseSearchQueryRequest(r *http.Request, queryText string) *search.Query {
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	allowOR := mode != searchModeVector && mode != exploreSearchModeHybrid && mode != searchModeAuto
+	return parseSearchQueryWithOR(r, queryText, allowOR)
+}
+
+func parseSearchQueryWithOR(r *http.Request, queryText string, allowOR bool) *search.Query {
+	parsed := search.ParseWithOR(queryText, allowOR)
 	for _, raw := range r.URL.Query()["message_type"] {
 		for typ := range strings.SplitSeq(raw, ",") {
 			typ = strings.TrimSpace(strings.ToLower(typ))
@@ -1057,6 +1438,35 @@ func firstPresentQueryParam(r *http.Request, names []string) (string, bool) {
 	return "", false
 }
 
+// autoFallbackFilterMessage tells a mode=auto caller why a filter that only
+// hybrid search applies cannot run, and what change lets the request succeed.
+func autoFallbackFilterMessage(param, fallbackReason string, scopeErr error) string {
+	prefix := fmt.Sprintf("query parameter %q needs hybrid search, but mode=auto fell back to word search (%s)", param, fallbackReason)
+	switch fallbackReason {
+	case "index_scope_mismatch":
+		return fmt.Sprintf("%s: %v; or remove the parameter to use word search", prefix, scopeErr)
+	case "or_query_lexical_only":
+		return prefix + `; remove "|" from q or remove the parameter`
+	case "missing_free_text":
+		return prefix + "; add free-text search terms to q or remove the parameter"
+	case "include_cold_lexical_only":
+		return prefix + "; remove include:cold from q or remove the parameter"
+	case "vector_not_enabled":
+		return prefix + "; remove the parameter (vector search is not configured on this server)"
+	case "vector_init_failed", "index_stale":
+		return prefix + "; remove the parameter, or ask the server operator to repair vector search"
+	case "embedding_unavailable":
+		return prefix + "; remove the parameter, or ask the server operator to check the embedding endpoint"
+	default:
+		return prefix + "; retry shortly or remove the parameter"
+	}
+}
+
+// autoFallbackRejectedFilterParamNames lists filters that mode=auto honors when
+// hybrid runs but the FTS fallback cannot apply. Rejecting them keeps a fallback
+// from silently widening the result set. Agent grants never reach mode=auto.
+var autoFallbackRejectedFilterParamNames = append(slices.Clone(semanticSearchStructuredFilterParamNames), "source_ids")
+
 // handleHybridSearch runs vector or hybrid search via the configured
 // hybrid engine. Returns 503 when the engine is not configured or the
 // index is stale/building; otherwise returns RRF-ranked hits hydrated
@@ -1078,35 +1488,106 @@ func (s *Server) handleHybridSearch(
 		return
 	}
 	start := time.Now()
-
-	freeText := strings.Join(parsed.TextTerms, " ")
-	// Vector/hybrid search requires text to embed; filter-only
-	// queries have no query vector to rank by. Callers that want
-	// pure structured filtering should use mode=fts instead of
-	// falling through to a 500 from the engine's "empty query"
-	// rejection.
-	if freeText == "" {
+	if strings.Join(parsed.TextTerms, " ") == "" {
+		// Vector/hybrid search requires text to embed; filter-only
+		// queries have no query vector to rank by. Callers that want
+		// pure structured filtering should use mode=fts instead of
+		// falling through to a 500 from the engine's "empty query"
+		// rejection.
 		writeError(w, http.StatusBadRequest, "missing_free_text",
 			"mode=vector|hybrid requires at least one free-text term; use mode=fts for filter-only queries")
 		return
 	}
+	filter, ok := s.buildHybridFilter(w, r, hybridEngine, parsed, structuredFilter, mode, pageSize, start)
+	if !ok {
+		return
+	}
+	_, _ = s.executeHybridSearch(
+		ctx, w, r, hybridEngine, backend, vectorCfg,
+		q, parsed, filter,
+		mode, explain, offset, pageSize, includeMatches, minScore,
+		scope, start, false,
+	)
+}
+
+// buildHybridFilter resolves the vector filter for a hybrid query and writes an
+// error response when resolution fails.
+func (s *Server) buildHybridFilter(
+	w http.ResponseWriter, r *http.Request, hybridEngine *hybrid.Engine,
+	parsed *search.Query, structuredFilter query.MessageFilter,
+	mode string, limit int, start time.Time,
+) (vector.Filter, bool) {
+	filter, err := hybridEngine.BuildFilter(r.Context(), parsed, structuredFilter)
+	if err != nil {
+		if !s.writeSearchDeadlineOrCancelError(r.Context(), w, err, "hybrid_search", mode, len(parsed.AccountIDs) > 0, limit, SearchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(start).Milliseconds(),
+		}) {
+			s.logger.Error("build hybrid filter failed", "mode", mode, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "filter resolution failed")
+		}
+		return vector.Filter{}, false
+	}
+	return filter, true
+}
+
+// generationFallbackReason maps an active-generation error to the mode=auto
+// fallback reason, marking the server stale on a fingerprint mismatch. It
+// returns "" for errors that word search cannot work around.
+func (s *Server) generationFallbackReason(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, vector.ErrNotEnabled):
+		return "vector_not_enabled"
+	case errors.Is(err, vector.ErrIndexBuilding):
+		return "index_building"
+	case errors.Is(err, vector.ErrIndexStale):
+		s.MarkVectorIndexStale(ctx, err)
+		return "index_stale"
+	default:
+		return ""
+	}
+}
+
+// hybridFallbackReason maps a failed mode=auto hybrid attempt to a fallback
+// reason. searchCtx carries the shortened hybrid budget from
+// autoHybridContext: when it expired and the request did not, word search
+// still has time to run. It returns "" for errors that should stay error
+// responses, such as database failures.
+func (s *Server) hybridFallbackReason(reqCtx, searchCtx context.Context, err error) string {
+	if reason := s.generationFallbackReason(reqCtx, err); reason != "" {
+		return reason
+	}
+	switch {
+	case errors.Is(err, vector.ErrEmbeddingTimeout):
+		return "embedding_timeout"
+	case errors.Is(err, vector.ErrEmbeddingUnavailable):
+		return "embedding_unavailable"
+	case errors.Is(searchCtx.Err(), context.DeadlineExceeded):
+		return "hybrid_timeout"
+	default:
+		return ""
+	}
+}
+
+func (s *Server) executeHybridSearch(
+	searchCtx context.Context, w http.ResponseWriter, r *http.Request,
+	hybridEngine *hybrid.Engine, backend vector.Backend, vectorCfg vector.Config,
+	q string, parsed *search.Query, filter vector.Filter,
+	mode string, explain bool,
+	offset, pageSize int, includeMatches bool, minScore float64,
+	scope cliScope, start time.Time,
+	allowFallback bool,
+) (string, bool) {
+	reqCtx := r.Context()
+	freeText := strings.Join(parsed.TextTerms, " ")
 
 	subjectTerms := make([]string, 0, len(parsed.TextTerms))
 	for _, t := range parsed.TextTerms {
 		subjectTerms = append(subjectTerms, strings.ToLower(t))
 	}
 
-	filter, err := hybridEngine.BuildFilter(ctx, parsed, structuredFilter)
-	if err != nil {
-		s.logger.Error("build hybrid filter failed", "query", q, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "filter resolution failed")
-		return
-	}
-
 	fetchLimit := offset + pageSize + 1
-	if maxPage := vectorCfg.Search.MaxPageSizeHybridClamp(); maxPage > 0 && fetchLimit > maxPage {
-		fetchLimit = maxPage
-	}
+	maxPage := vectorCfg.Search.MaxPageSizeHybridClamp()
 	req := hybrid.SearchRequest{
 		Mode:         hybrid.Mode(mode),
 		FreeText:     freeText,
@@ -1116,34 +1597,75 @@ func (s *Server) handleHybridSearch(
 		Explain:      explain,
 	}
 
-	hits, meta, err := hybridEngine.Search(ctx, req)
+	scoped := !filter.IsEmpty()
+	hits, meta, err := hybridEngine.Search(searchCtx, req)
 	if err != nil {
+		phase := meta.FailedPhase
+		if phase == "" {
+			phase = "retrieval"
+		}
+		diag := SearchPhaseDiagnostics{
+			Phase:            phase,
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(start).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+		}
+		if allowFallback {
+			// A canceled or expired request has no time left for word search.
+			if reqCtx.Err() != nil && s.writeSearchDeadlineOrCancelError(reqCtx, w, reqCtx.Err(), "auto_search", mode, scoped, pageSize, diag) {
+				return "", true
+			}
+			if reason := s.hybridFallbackReason(reqCtx, searchCtx, err); reason != "" {
+				// The caller sees only the reason, so keep the cause for operators.
+				s.logger.Warn("hybrid search failed; using word search",
+					"mode", mode, "scoped", scoped, "limit", pageSize,
+					"reason", reason, "phase", diag.Phase, "accelerator", diag.Accelerator,
+					"took_ms", diag.TookMS, "query_embedding_ms", diag.QueryEmbeddingMS,
+					"retrieval_ms", diag.RetrievalMS, "error", err)
+				return reason, false
+			}
+		}
 		switch {
 		case errors.Is(err, vector.ErrNotEnabled):
 			writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 				"vector search is not configured")
 		case errors.Is(err, vector.ErrIndexStale):
-			writeError(w, http.StatusServiceUnavailable, "index_stale",
-				"the vector index does not match configured embedding settings; align [vector.embed.scope] accounts for an existing account-scoped index, or run `msgvault embeddings build --full-rebuild`")
+			s.writeIndexStale(reqCtx, w, err)
 		case errors.Is(err, vector.ErrIndexBuilding):
 			writeError(w, http.StatusServiceUnavailable, "index_building",
 				"the initial vector index is still being built")
-		case errors.Is(err, vector.ErrEmbeddingTimeout):
-			writeError(w, http.StatusServiceUnavailable, "embedding_timeout",
-				"the embedding endpoint did not respond in time; retry, or raise [vector.embeddings].timeout")
 		case errors.Is(err, vector.ErrIndexScopeMismatch):
 			writeError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
 		default:
-			s.logger.Error("hybrid search failed", "query", q, "mode", mode, "error", err)
+			if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, diag) {
+				return "", true
+			}
+			s.logger.Error("hybrid search failed",
+				"mode", mode, "scoped", scoped, "limit", pageSize,
+				"phase", diag.Phase, "accelerator", diag.Accelerator,
+				"took_ms", diag.TookMS, "query_embedding_ms", diag.QueryEmbeddingMS,
+				"retrieval_ms", diag.RetrievalMS, "error", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "search failed")
 		}
-		return
+		return "", true
 	}
 
 	hydrationStarted := time.Now()
 	pageStart := min(offset, len(hits))
 	pageEnd := min(pageStart+pageSize, len(hits))
+	rankingLimitReached := 0
+	candidateLimitReached := 0
+	if meta.CandidatePoolOmitted {
+		candidateLimitReached = vectorCfg.Search.KPerSignal
+	}
 	hasMore := pageEnd < len(hits)
+	if maxPage > 0 && pageEnd >= maxPage {
+		if hasMore || candidateLimitReached > 0 {
+			rankingLimitReached = maxPage
+		}
+		hasMore = false
+	}
 	pageHits := hits[pageStart:pageEnd]
 
 	// Bulk-hydrate to avoid the per-hit GetMessage N+1: a single
@@ -1155,10 +1677,18 @@ func (s *Server) handleHybridSearch(
 	for i, h := range pageHits {
 		hitIDs[i] = h.MessageID
 	}
-	summaries, err := s.getMessagesSummariesByIDs(r.Context(), hitIDs)
+	summaries, err := s.getMessagesSummariesByIDs(reqCtx, hitIDs)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
-			return
+		hydrationDiag := SearchPhaseDiagnostics{
+			Phase:            "hydration",
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(start).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
+			return "", true
 		}
 		s.logger.Warn("hydrate hybrid hits failed", "ids", len(hitIDs), "error", err)
 		summaries = nil
@@ -1167,10 +1697,18 @@ func (s *Server) handleHybridSearch(
 	for _, m := range summaries {
 		byID[m.ID] = m
 	}
-	metadata, err := s.searchMetadata(ctx, hitIDs, nil, false)
+	metadata, err := s.searchMetadata(reqCtx, hitIDs, nil, false)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
-			return
+		hydrationDiag := SearchPhaseDiagnostics{
+			Phase:            "hydration",
+			Accelerator:      meta.Accelerator,
+			TookMS:           time.Since(start).Milliseconds(),
+			QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+			RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+			HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
+			return "", true
 		}
 		s.logger.Warn("hybrid attachment names failed", "ids", len(hitIDs), "error", err)
 	}
@@ -1208,19 +1746,33 @@ func (s *Server) handleHybridSearch(
 		items = append(items, item)
 	}
 	if includeMatches {
-		s.enrichHybridMatches(ctx, backend, vectorCfg, meta.Generation.ID, meta.QueryVector, items, minScore)
+		if err := s.enrichHybridMatches(reqCtx, backend, vectorCfg, meta.Generation.ID, meta.QueryVector, items, minScore); err != nil {
+			hydrationDiag := SearchPhaseDiagnostics{
+				Phase:            "hydration",
+				Accelerator:      meta.Accelerator,
+				TookMS:           time.Since(start).Milliseconds(),
+				QueryEmbeddingMS: meta.QueryEmbeddingDuration.Milliseconds(),
+				RetrievalMS:      meta.RetrievalDuration.Milliseconds(),
+				HydrationMS:      time.Since(hydrationStarted).Milliseconds(),
+			}
+			if s.writeSearchDeadlineOrCancelError(reqCtx, w, err, "hybrid_search", mode, scoped, pageSize, hydrationDiag) {
+				return "", true
+			}
+		}
 	}
 	hydrationDuration := time.Since(hydrationStarted)
 
 	writeJSON(w, http.StatusOK, hybridSearchResponse{
-		Query:            q,
-		Mode:             mode,
-		Returned:         len(items),
-		PoolSaturated:    meta.PoolSaturated,
-		Accelerator:      meta.Accelerator,
-		HasMore:          hasMore,
-		ScopeLabel:       scope.displayName(),
-		ScopeSourceCount: len(scope.sourceIDs()),
+		Query:                 q,
+		Mode:                  mode,
+		Returned:              len(items),
+		PoolSaturated:         meta.PoolSaturated,
+		Accelerator:           meta.Accelerator,
+		HasMore:               hasMore,
+		RankingLimitReached:   rankingLimitReached,
+		CandidateLimitReached: candidateLimitReached,
+		ScopeLabel:            scope.displayName(),
+		ScopeSourceCount:      len(scope.sourceIDs()),
 		Generation: hybridGenerationSummary{
 			ID:          int64(meta.Generation.ID),
 			Model:       meta.Generation.Model,
@@ -1236,6 +1788,7 @@ func (s *Server) handleHybridSearch(
 		},
 		Results: items,
 	})
+	return "", true
 }
 
 func (s *Server) enrichHybridMatches(
@@ -1246,20 +1799,32 @@ func (s *Server) enrichHybridMatches(
 	queryVec []float32,
 	items []hybridSearchItem,
 	minScore float64,
-) {
+) error {
 	scorer, ok := backend.(vector.ChunkScoringBackend)
 	if !ok || len(queryVec) == 0 {
-		return
+		return nil
 	}
 	for i := range items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		msg, err := s.getMessage(ctx, items[i].ID)
-		if err != nil || msg == nil {
-			s.logger.Warn("hydrate hybrid match body failed", "message_id", items[i].ID, "error", err)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return err
+			}
+			s.logger.Warn("hydrate hybrid match body failed", "error", err)
+			continue
+		}
+		if msg == nil {
 			continue
 		}
 		hits, err := scorer.ScoreMessageChunks(ctx, genID, msg.ID, queryVec)
 		if err != nil {
-			s.logger.Warn("score hybrid match chunks failed", "message_id", items[i].ID, "error", err)
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || ctx.Err() != nil {
+				return err
+			}
+			s.logger.Warn("score hybrid match chunks failed", "error", err)
 			continue
 		}
 		matches, truncated := chunkmatch.Build(
@@ -1277,6 +1842,7 @@ func (s *Server) enrichHybridMatches(
 		}
 		items[i].MatchesTruncated = truncated
 	}
+	return nil
 }
 
 func embeddingBodyText(msg *APIMessage) string {
@@ -1302,6 +1868,7 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "Database not available")
 		return
 	}
+	start := time.Now()
 
 	seedID, err := parseRequiredInt64Query(r, "message_id")
 	if err != nil {
@@ -1321,35 +1888,79 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		limit = maxPage
 	}
 
+	ctx := r.Context()
 	filter, apiErr := s.similarSearchFilter(r)
 	if apiErr != nil {
+		if ctx.Err() != nil && s.writeSearchDeadlineOrCancelError(ctx, w, ctx.Err(), "similar_search", "similar", r.URL.Query().Get("account") != "", limit, SearchPhaseDiagnostics{
+			Phase:  "filter",
+			TookMS: time.Since(start).Milliseconds(),
+		}) {
+			return
+		}
 		writeAPIHTTPError(w, apiErr)
 		return
 	}
+	scoped := !filter.IsEmpty()
 
-	ctx := r.Context()
+	seedLookupStarted := time.Now()
 	active, err := vector.ResolveActiveForFingerprint(ctx, backend, vectorCfg.GenerationFingerprint())
 	if err != nil {
-		s.writeVectorSearchError(w, err, "active generation")
+		diag := SearchPhaseDiagnostics{
+			Phase:        "seed_lookup",
+			TookMS:       time.Since(start).Milliseconds(),
+			SeedLookupMS: time.Since(seedLookupStarted).Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
+			return
+		}
+		s.writeVectorSearchError(ctx, w, err, "active generation")
 		return
 	}
 	if err := hybrid.ValidateBuildScope(vectorCfg.Embed.Scope.BuildScope(), filter); err != nil {
-		s.writeVectorSearchError(w, err, "scope validation")
+		s.writeVectorSearchError(ctx, w, err, "scope validation")
 		return
 	}
 
 	seed, err := backend.LoadVector(ctx, seedID)
+	seedLookupDuration := time.Since(seedLookupStarted)
 	if err != nil {
-		s.writeVectorSearchError(w, err, "load seed vector")
+		diag := SearchPhaseDiagnostics{
+			Phase:        "seed_lookup",
+			TookMS:       time.Since(start).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
+			return
+		}
+		s.writeVectorSearchError(ctx, w, err, "load seed vector")
 		return
 	}
 
-	hits, err := backend.Search(ctx, active.ID, seed, limit+1, filter)
+	retrievalStarted := time.Now()
+	var hits []vector.Hit
+	var searchMeta vector.SearchMetadata
+	if metaBackend, ok := backend.(vector.MetadataSearchingBackend); ok {
+		hits, searchMeta, err = metaBackend.SearchWithMetadata(ctx, active.ID, seed, limit+1, filter)
+	} else {
+		hits, err = backend.Search(ctx, active.ID, seed, limit+1, filter)
+	}
+	retrievalDuration := time.Since(retrievalStarted)
 	if err != nil {
-		s.writeVectorSearchError(w, err, "similar search")
+		diag := SearchPhaseDiagnostics{
+			Phase:        "retrieval",
+			Accelerator:  searchMeta.Accelerator,
+			TookMS:       time.Since(start).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
+			return
+		}
+		s.writeVectorSearchError(ctx, w, err, "similar search")
 		return
 	}
 
+	hydrationStarted := time.Now()
 	wantIDs := make([]int64, 0, limit)
 	for _, hit := range hits {
 		if hit.MessageID == seedID {
@@ -1361,9 +1972,17 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		wantIDs = append(wantIDs, hit.MessageID)
 	}
 
-	summaries, err := s.getMessagesSummariesByIDs(r.Context(), wantIDs)
+	summaries, err := s.getMessagesSummariesByIDs(ctx, wantIDs)
 	if err != nil {
-		if s.writeIfContextError(w, err) {
+		diag := SearchPhaseDiagnostics{
+			Phase:        "hydration",
+			Accelerator:  searchMeta.Accelerator,
+			TookMS:       time.Since(start).Milliseconds(),
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+			HydrationMS:  time.Since(hydrationStarted).Milliseconds(),
+		}
+		if s.writeSearchDeadlineOrCancelError(ctx, w, err, "similar_search", "similar", scoped, limit, diag) {
 			return
 		}
 		s.logger.Warn("hydrate similar hits failed", "ids", len(wantIDs), "error", err)
@@ -1381,16 +2000,24 @@ func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		messages = append(messages, toMessageSummary(msg))
 	}
+	hydrationDuration := time.Since(hydrationStarted)
 
 	writeJSON(w, http.StatusOK, similarSearchResponse{
 		SeedMessageID: seedID,
 		Returned:      len(messages),
+		Accelerator:   searchMeta.Accelerator,
 		Generation: hybridGenerationSummary{
 			ID:          int64(active.ID),
 			Model:       active.Model,
 			Dimension:   active.Dimension,
 			Fingerprint: active.Fingerprint,
 			State:       string(active.State),
+		},
+		TookMS: time.Since(start).Milliseconds(),
+		Timings: similarSearchTimings{
+			SeedLookupMS: seedLookupDuration.Milliseconds(),
+			RetrievalMS:  retrievalDuration.Milliseconds(),
+			HydrationMS:  hydrationDuration.Milliseconds(),
 		},
 		Messages: messages,
 	})
@@ -1420,7 +2047,7 @@ func (s *Server) similarSearchFilter(r *http.Request) (vector.Filter, *apiHTTPEr
 		if apiErr != nil {
 			return filter, apiErr
 		}
-		scope, err := resolveCLIStatsScope(cliStore, account, "")
+		scope, err := resolveCLIStatsScope(r.Context(), cliStore, account, "")
 		if err != nil {
 			return filter, s.cliScopeError(err)
 		}
@@ -1458,14 +2085,13 @@ func parseAPITime(value string) (time.Time, error) {
 	return t.UTC(), nil
 }
 
-func (s *Server) writeVectorSearchError(w http.ResponseWriter, err error, operation string) {
+func (s *Server) writeVectorSearchError(ctx context.Context, w http.ResponseWriter, err error, operation string) {
 	switch {
 	case errors.Is(err, vector.ErrNotEnabled):
 		writeError(w, http.StatusServiceUnavailable, "vector_not_enabled",
 			"vector search is not configured")
 	case errors.Is(err, vector.ErrIndexStale):
-		writeError(w, http.StatusServiceUnavailable, "index_stale",
-			"the vector index does not match configured embedding settings; align [vector.embed.scope] accounts for an existing account-scoped index, or run `msgvault embeddings build --full-rebuild`")
+		s.writeIndexStale(ctx, w, err)
 	case errors.Is(err, vector.ErrIndexBuilding):
 		writeError(w, http.StatusServiceUnavailable, "index_building",
 			"the initial vector index is still being built")
@@ -1475,6 +2101,9 @@ func (s *Server) writeVectorSearchError(w http.ResponseWriter, err error, operat
 	case errors.Is(err, vector.ErrIndexScopeMismatch):
 		writeError(w, http.StatusBadRequest, "index_scope_mismatch", err.Error())
 	default:
+		if s.writeIfContextError(w, err) {
+			return
+		}
 		s.logger.Error("vector search failed", "operation", operation, "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", operation+" failed")
 	}
@@ -1558,12 +2187,37 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scheduledSources := make(map[int64][]AccountStatus)
+	if s.scheduler != nil && slices.ContainsFunc(sources, func(source *store.Source) bool {
+		return s.sourceScheduling(source.SourceType, source.Identifier, sources).kind == sourceScheduleAccount
+	}) {
+		resolver, ok := s.store.(scheduleSourceResolver)
+		if !ok {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+			return
+		}
+		for _, scheduled := range s.scheduler.Status() {
+			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), scheduled.Email)
+			if err != nil {
+				if r.Context().Err() == nil {
+					s.logger.Error("failed to resolve scheduled source", "error", err)
+					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+				}
+				return
+			}
+			matches, _ = scheduler.SelectSyncSources(matches, scheduled.Email)
+			for _, match := range matches {
+				scheduledSources[match.ID] = append(scheduledSources[match.ID], scheduled)
+			}
+		}
+	}
+	failing := s.listFailingSources()
 	statuses := make([]SourceStatus, 0, len(sources))
 	for _, source := range sources {
 		if r.Context().Err() != nil {
 			return
 		}
-		status, err := s.sourceStatus(r.Context(), statusStore, source)
+		status, err := s.sourceStatus(r.Context(), statusStore, source, sources, scheduledSources[source.ID])
 		if err != nil {
 			if r.Context().Err() != nil {
 				return
@@ -1577,13 +2231,46 @@ func (s *Server) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
 			return
 		}
+		applyFailingSource(&status, failing)
 		statuses = append(statuses, status)
 	}
 
 	writeJSON(w, http.StatusOK, SourceStatusResponse{Sources: statuses})
 }
 
-func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore, source *store.Source) (SourceStatus, error) {
+// sourceScheduling restricts the singleton Messages job to its import target.
+func (s *Server) sourceScheduling(sourceType, identifier string, sources []*store.Source) sourceScheduleClassification {
+	scheduling := classifySourceScheduling(sourceType, identifier)
+	if sourceType != "apple_messages" {
+		return scheduling
+	}
+	var messagesSources []*store.Source
+	for _, source := range sources {
+		if source.SourceType == "apple_messages" {
+			messagesSources = append(messagesSources, source)
+		}
+	}
+	selected := store.SelectImessageSource(messagesSources)
+	if selected != nil && selected.Identifier == identifier || selected == nil && identifier == "local" {
+		return scheduling
+	}
+	return sourceScheduleClassification{kind: sourceScheduleNonSchedulable}
+}
+
+func (s *Server) scheduleSelectsSource(ctx context.Context, label string, source *store.Source) (bool, error) {
+	resolver, ok := s.store.(scheduleSourceResolver)
+	if !ok {
+		return false, errors.New("store cannot resolve scheduled sources")
+	}
+	matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(ctx, label)
+	if err != nil {
+		return false, err
+	}
+	matches, _ = scheduler.SelectSyncSources(matches, label)
+	return slices.ContainsFunc(matches, func(match *store.Source) bool { return match.ID == source.ID }), nil
+}
+
+func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore, source *store.Source, sources []*store.Source, schedules []AccountStatus) (SourceStatus, error) {
 	status := SourceStatus{
 		ID:         source.ID,
 		SourceType: source.SourceType,
@@ -1605,26 +2292,25 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	if err := s.hydrateSyncRunStatus(ctx, statusStore, status.ActiveSync); err != nil {
 		return SourceStatus{}, err
 	}
-	scheduling := classifySourceScheduling(source.SourceType, source.Identifier)
+	scheduling := s.sourceScheduling(source.SourceType, source.Identifier, sources)
 	schedulerRunning := false
 	if s.scheduler != nil {
 		switch scheduling.kind {
 		case sourceScheduleGeneric:
 			schedulerRunning = s.applyGenericJobStatus(&status, scheduling.jobName)
 		case sourceScheduleAccount:
-			status.Scheduled = s.scheduler.IsScheduled(source.Identifier)
-			for _, scheduled := range s.scheduler.Status() {
-				if scheduled.Email != source.Identifier {
-					continue
-				}
+			for _, scheduled := range schedules {
+				status.Scheduled = true
 				status.Schedule = scheduled.Schedule
 				status.SchedulerLastError = scheduled.LastError
 				schedulerRunning = scheduled.Running
 				if !scheduled.NextRun.IsZero() {
 					status.NextSyncAt = nullableTimePtr(scheduled.NextRun)
 				}
-				applySchedulerQueueState(&status, scheduled.Queued, scheduled.Pending, scheduled.StartedAt)
-				break
+				applySchedulerQueueState(&status, scheduled.Queued, scheduled.Pending, scheduled.StartedAt, scheduled.QueuedAt)
+				if schedulerRunning || status.SchedulerQueued || status.SchedulerPending {
+					break
+				}
 			}
 		case sourceScheduleNonSchedulable:
 		}
@@ -1632,7 +2318,19 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
-	case status.ActiveSync != nil || schedulerRunning || status.SchedulerQueued || status.SchedulerPending:
+	case source.ReanchorRequired:
+		status.Scheduled = false
+		status.Schedule = ""
+		status.NextSyncAt = nil
+		status.SchedulerLastError = ""
+		status.SchedulerQueued = false
+		status.SchedulerQueuedAt = nil
+		status.SchedulerPending = false
+		status.SchedulerStartedAt = nil
+		status.SyncUnavailableReason = "reanchor_required"
+	case status.ActiveSync != nil:
+		status.SyncUnavailableReason = "sync_already_running"
+	case schedulerRunning || status.SchedulerQueued || status.SchedulerPending:
 		status.SyncUnavailableReason = "sync_already_running"
 	case s.scheduler == nil:
 		status.SyncUnavailableReason = "scheduler_unavailable"
@@ -1642,7 +2340,9 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		status.CanSync = true
 	}
 
-	latest, err := statusStore.GetLatestSyncContext(ctx, source.ID, 0)
+	// Webhook runs record single changes between polling syncs. Leave them out
+	// so a recent webhook run cannot hide a failing polling sync.
+	latest, err := statusStore.GetLatestSyncExcludingTypeContext(ctx, source.ID, meta.WebhookSyncType)
 	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return SourceStatus{}, fmt.Errorf("get latest sync: %w", err)
 	}
@@ -1651,7 +2351,11 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, err
 	}
 
-	lastSuccessful, err := statusStore.GetLastSuccessfulSyncContext(ctx, source.ID)
+	lastSync := statusStore.GetLastSuccessfulSyncExcludingTypeContext
+	if source.SourceType == "discord" {
+		lastSync = statusStore.GetLastErrorFreeSyncExcludingTypeContext
+	}
+	lastSuccessful, err := lastSync(ctx, source.ID, meta.WebhookSyncType)
 	if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return SourceStatus{}, fmt.Errorf("get last successful sync: %w", err)
 	}
@@ -1660,7 +2364,42 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 		return SourceStatus{}, err
 	}
 
+	mail := mailSourceTypes[source.SourceType]
+	if !mail {
+		// MBOX imports accept any source type.
+		if mail, err = statusStore.HasMailImportsContext(ctx, source.ID); err != nil {
+			return SourceStatus{}, err
+		}
+	}
+	if mail || source.SourceType == "discord_package" {
+		summary, err := statusStore.SummarizeUnresolved(ctx, source.ID)
+		if err != nil {
+			return SourceStatus{}, fmt.Errorf("summarize unresolved items: %w", err)
+		}
+		if len(summary.Groups) > 0 {
+			status.Unresolved = &UnresolvedSummary{Total: summary.Messages, AttachmentsDir: s.cfg.AttachmentsDir(), RemoteImagesOff: summary.PendingImages && !s.cfg.Sync.ArchiveRemoteImages, FromImports: summary.FromImports, FromPst: summary.FromPst, FromSyncs: summary.FromSyncs, ImportsNeedAttachments: summary.ImportsNeedAttachments}
+			for _, group := range summary.Groups {
+				status.Unresolved.Groups = append(status.Unresolved.Groups, UnresolvedGroup{Cause: group.Cause, Count: group.Count, Examples: group.Examples})
+			}
+		}
+	}
 	return status, nil
+}
+
+var mailSourceTypes = map[string]bool{
+	sourceTypeGmail: true, "": true, "imap": true, "msmail": true, // "" is a legacy Gmail source
+	"mbox": true, "hey": true, "google-groups": true, "eml": true, "maildir": true, "pst": true,
+}
+
+// applyFailingSource marks status when its source is in the failing list.
+func applyFailingSource(status *SourceStatus, failing []syncalert.Source) {
+	for _, src := range failing {
+		if src.SourceType == status.SourceType && src.Identifier == status.Identifier {
+			status.ConsecutiveFailures = src.ConsecutiveFailures
+			status.FailingSince = nullableTimePtr(src.FailingSince)
+			return
+		}
+	}
 }
 
 // applyGenericJobStatus populates status.Scheduled/Schedule/SchedulerLastError/
@@ -1679,13 +2418,16 @@ func (s *Server) applyGenericJobStatus(status *SourceStatus, jobName string) boo
 		if !job.NextRun.IsZero() {
 			status.NextSyncAt = nullableTimePtr(job.NextRun)
 		}
-		applySchedulerQueueState(status, job.Queued, job.Pending, job.StartedAt)
+		applySchedulerQueueState(status, job.Queued, job.Pending, job.StartedAt, job.QueuedAt)
 		return job.Running
 	}
 	return false
 }
 
-func applySchedulerQueueState(status *SourceStatus, queued, pending bool, startedAt time.Time) {
+func applySchedulerQueueState(status *SourceStatus, queued, pending bool, startedAt, queuedAt time.Time) {
+	if queued && !queuedAt.IsZero() {
+		status.SchedulerQueuedAt = nullableTimePtr(queuedAt)
+	}
 	status.SchedulerQueued = queued
 	status.SchedulerPending = pending
 	if !startedAt.IsZero() {
@@ -1704,7 +2446,7 @@ func (s *Server) hydrateSyncRunStatus(ctx context.Context, statusStore SourceSta
 	}
 	status.SkippedCount = skippedCount
 
-	items, err := statusStore.ListSyncRunItemsContext(ctx, status.ID, store.SyncRunItemStatusError, sourceStatusItemErrorLimit)
+	items, err := statusStore.ListSyncRunItemsContext(ctx, status.ID, store.SyncRunItemStatusError, store.SyncRunItemErrorDisplayLimit)
 	if err != nil {
 		return fmt.Errorf("list sync item errors: %w", err)
 	}
@@ -1766,18 +2508,55 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sourceType := r.URL.Query().Get("source_type")
+	security, _ := securityFromRequest(r)
+	manual := security.auth.Mode == AuthModeSession || security.auth.Mode == AuthModeLoopback && requestOriginMatches(r, security.scheme, security.host)
 
-	scheduling := classifySourceScheduling(sourceType, account)
+	var sources []*store.Source
+	if sourceType == "apple_messages" {
+		statusStore, ok := s.store.(SourceStatusStore)
+		if !ok {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+			return
+		}
+		var err error
+		sources, err = statusStore.ListSourcesContext(r.Context(), sourceType)
+		if err != nil {
+			s.logger.Error("failed to select scheduled source", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+			return
+		}
+	}
+	scheduling := s.sourceScheduling(sourceType, account, sources)
 	switch scheduling.kind {
 	case sourceScheduleNonSchedulable:
 		writeError(w, http.StatusBadRequest, "source_not_schedulable", "Source type cannot be scheduled: "+sourceType)
 		return
 	case sourceScheduleGeneric:
+		if sourceType == "beeper" {
+			if statusStore, ok := s.store.(SourceStatusStore); ok {
+				beeperSources, err := statusStore.ListSourcesContext(r.Context(), "beeper")
+				if err != nil {
+					s.logger.Error("failed to inspect beeper source state", "error", err)
+					writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source status")
+					return
+				}
+				for _, src := range beeperSources {
+					if src.Identifier == account || (src.Alias != "" && strings.EqualFold(src.Alias, account)) {
+						if src.ReanchorRequired {
+							writeError(w, http.StatusConflict, "reanchor_required",
+								"Beeper source requires re-anchor; run 'msgvault sync-beeper reanchor --account "+src.Identifier+"'")
+							return
+						}
+						break
+					}
+				}
+			}
+		}
 		if !s.scheduler.IsJobScheduled(scheduling.jobName) {
 			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
 			return
 		}
-		disp, err := s.scheduler.StartJob(scheduling.jobName)
+		disp, err := s.scheduler.StartJob(scheduling.jobName, manual)
 		if err != nil {
 			s.logger.Error("failed to trigger generic sync job",
 				"job", scheduling.jobName, "identifier", account, "error", err)
@@ -1802,11 +2581,37 @@ func (s *Server) handleTriggerSync(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	case sourceScheduleAccount:
-		if !s.scheduler.IsScheduled(account) {
+		label := account
+		if resolver, ok := s.store.(scheduleSourceResolver); ok && (sourceType != "" || !s.scheduler.IsScheduled(account)) {
+			matches, err := resolver.GetSourcesByIdentifierOrDisplayNameContext(r.Context(), account)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+				return
+			}
+			for _, source := range matches {
+				if (sourceType != "" && source.SourceType != sourceType) || classifySourceScheduling(source.SourceType, source.Identifier).kind != sourceScheduleAccount || !strings.EqualFold(source.Identifier, account) || source.MergedIntoSourceID != 0 {
+					continue
+				}
+				label = ""
+				for _, scheduled := range s.scheduler.Status() {
+					selected, err := s.scheduleSelectsSource(r.Context(), scheduled.Email, source)
+					if err != nil {
+						writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve source scheduling")
+						return
+					}
+					if selected {
+						label = scheduled.Email
+						break
+					}
+				}
+				break
+			}
+		}
+		if label == "" || !s.scheduler.IsScheduled(label) {
 			writeError(w, http.StatusNotFound, "not_found", "Account is not scheduled: "+account)
 			return
 		}
-		if err := s.scheduler.TriggerSync(account); err != nil {
+		if err := s.scheduler.TriggerSync(label, manual); err != nil {
 			s.logger.Error("failed to trigger sync", "account", account, "error", err)
 			writeError(w, http.StatusConflict, "sync_error", err.Error())
 			return
@@ -1953,36 +2758,49 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.cfgMu.Lock()
-
-	// Check if account already exists
-	for _, acc := range s.cfg.Accounts {
-		if acc.Email == req.Email {
+	snapshot, persisted, err := s.readPersistedSettings()
+	if err != nil {
+		s.cfgMu.Unlock()
+		s.logger.Error("failed to read config", "error", err)
+		writeError(w, http.StatusInternalServerError, "save_error", fmt.Errorf("%w: %w", config.ErrSaveRefused, err).Error())
+		return
+	}
+	for _, account := range persisted.Accounts {
+		if account.Email == req.Email && account.Schedule != "" {
 			s.cfgMu.Unlock()
-			writeJSON(w, http.StatusOK, StatusMessageResponse{
-				Status:  "exists",
-				Message: "Account already configured for " + req.Email,
-			})
+			writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "exists", Message: "Account already configured for " + req.Email})
 			return
 		}
 	}
 
-	// Add account to config
-	newAccount := config.AccountSchedule{
-		Email:    req.Email,
-		Schedule: req.Schedule,
-		Enabled:  req.Enabled,
-	}
-	s.cfg.Accounts = append(s.cfg.Accounts, newAccount)
-
-	// Save config; rollback in-memory state on failure
-	if err := s.cfg.Save(); err != nil {
-		s.cfg.Accounts = s.cfg.Accounts[:len(s.cfg.Accounts)-1]
+	// Preserve clients saved by sign-in since the daemon started.
+	currentClients := s.cfg.ReloadMailClients()
+	s.cfg.OAuth.ClientSecrets = currentClients.OAuth.ClientSecrets
+	s.cfg.OAuth.ClientSecretsCommand = currentClients.OAuth.ClientSecretsCommand
+	s.cfg.Microsoft.ClientID = currentClients.Microsoft.ClientID
+	_, err = config.EditMailAccountSync(s.cfg.ConfigFilePath(), snapshot.ETag, req.Email, config.MailAccountSync{Schedule: req.Schedule, Enabled: req.Enabled})
+	if err != nil {
+		if errors.Is(err, config.ErrConfigChanged) {
+			s.settingsPendingRestart.Store(true)
+		}
 		s.cfgMu.Unlock()
 		s.logger.Error("failed to save config", "error", err)
-		writeError(w, http.StatusInternalServerError, "save_error", "Failed to save configuration")
+		message := "Failed to save configuration"
+		if errors.Is(err, config.ErrSaveRefused) {
+			message = err.Error()
+		}
+		writeError(w, http.StatusInternalServerError, "save_error", message)
 		return
 	}
-
+	// Only the newly registered schedule becomes live. Other saved changes
+	// remain pending until restart.
+	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool { return acc.Email == req.Email })
+	if index >= 0 {
+		s.cfg.Accounts[index].Schedule = req.Schedule
+		s.cfg.Accounts[index].Enabled = req.Enabled
+	} else {
+		s.cfg.Accounts = append(s.cfg.Accounts, config.AccountSchedule{Email: req.Email, Schedule: req.Schedule, Enabled: req.Enabled})
+	}
 	s.cfgMu.Unlock()
 
 	// Register with live scheduler (best-effort — config is already saved)
@@ -2193,12 +3011,14 @@ type TotalStatsResponse struct {
 
 // SearchFastResponse represents fast search results with stats.
 type SearchFastResponse struct {
+	Warnings         []string            `json:"warnings,omitempty"`
 	IndexState       string              `json:"index_state,omitempty"`
 	Query            string              `json:"query"`
 	Messages         []MessageSummary    `json:"messages"`
 	TotalCount       int64               `json:"total_count"`
 	Stats            *TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
 	AppliedSourceIDs []int64             `json:"applied_source_ids,omitempty"`
+	Hints            []query.SearchHint  `json:"hints,omitempty"`
 }
 
 type TextConversationRow struct {
@@ -2459,6 +3279,9 @@ func parseAggregateOptions(r *http.Request) (query.AggregateOptions, error) {
 		opts.HideDeletedFromSource = true
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
+		if parsed := search.ParseOR(v); parsed.HasOR() && parsed.Err() != nil {
+			return opts, newParamError("search_query", parsed.Err().Error())
+		}
 		opts.SearchQuery = v
 	}
 	if after, ok, err := queryDate(r, "after"); err != nil {
@@ -2826,25 +3649,26 @@ func toMessageSummaryFromQuery(m query.MessageSummary) MessageSummary {
 		from = m.FromName
 	}
 	return MessageSummary{
-		ID:              m.ID,
-		SourceID:        m.SourceID,
-		SourceMessageID: m.SourceMessageID,
-		ConversationID:  m.ConversationID,
-		Subject:         m.Subject,
-		MessageType:     m.MessageType,
-		From:            from,
-		FromEmail:       m.FromEmail,
-		FromName:        m.FromName,
-		FromPhone:       m.FromPhone,
-		To:              formatQueryAddresses(m.To),
-		Cc:              formatQueryAddresses(m.Cc),
-		Bcc:             formatQueryAddresses(m.Bcc),
-		SentAt:          m.SentAt.UTC().Format(time.RFC3339),
-		DeletedAt:       formatDeletedAt(m.DeletedAt),
-		Snippet:         m.Snippet,
-		Labels:          labels,
-		HasAttach:       m.HasAttachments,
-		SizeBytes:       m.SizeEstimate,
+		ID:                m.ID,
+		SourceID:          m.SourceID,
+		SourceMessageID:   m.SourceMessageID,
+		ConversationID:    m.ConversationID,
+		Subject:           m.Subject,
+		MessageType:       m.MessageType,
+		From:              from,
+		FromEmail:         m.FromEmail,
+		FromName:          m.FromName,
+		FromPhone:         m.FromPhone,
+		To:                formatQueryAddresses(m.To),
+		Cc:                formatQueryAddresses(m.Cc),
+		Bcc:               formatQueryAddresses(m.Bcc),
+		SentAt:            m.SentAt.UTC().Format(time.RFC3339),
+		DeletedAt:         formatDeletedAt(m.DeletedAt),
+		Snippet:           m.Snippet,
+		Labels:            labels,
+		HasAttach:         m.HasAttachments,
+		HiddenTextPresent: m.HiddenTextPresent,
+		SizeBytes:         m.SizeEstimate,
 	}
 }
 
@@ -3049,6 +3873,9 @@ func (s *Server) handleFilteredMessages(w http.ResponseWriter, r *http.Request) 
 		summaries[i] = toMessageSummaryFromQuery(m)
 	}
 
+	if !s.maskMessageSummaries(w, r, summaries, nil) {
+		return
+	}
 	writeJSON(w, http.StatusOK, FilteredMessagesResponse{
 		IndexState:       agentIndexState(r),
 		Count:            len(summaries),
@@ -3125,10 +3952,16 @@ type ChangesResponse struct {
 // the position the cursor encodes, in (content_changed_at, id) order.
 // GET /api/v1/messages/changes?cursor=<next_cursor of the previous page>&limit=100.
 func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
+	grant := s.requestAuthentication(r).Grant
 	// Shape-validated before any capability check: a typo is a 400 on every
 	// backend. Which archive the cursor belongs to needs the store and is
 	// checked below, once the archive can be identified.
 	position, err := queryChangesCursor(r)
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
+	filter, err := parseChangesFilter(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
 		return
@@ -3144,6 +3977,21 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	if limit > maxPageSize {
 		limit = maxPageSize
+	}
+
+	if grant != nil {
+		release, apiErr := s.beginAgentRead(r, "listChangedMessages", grant, agentgrant.PermissionSearchRead)
+		if apiErr != nil {
+			writeAPIHTTPError(w, apiErr)
+			return
+		}
+		defer release()
+		for _, id := range filter.SourceIDs {
+			if !slices.Contains(agentReadSourceIDs(r), id) {
+				writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
+				return
+			}
+		}
 	}
 
 	// Every cursor is a position in ONE archive, so the feed cannot read or issue
@@ -3172,6 +4020,14 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		s.rejectBadParam(w, err)
 		return
 	}
+	if grant != nil {
+		filter = filter.bindGrant(grant)
+	}
+	digest := filter.digest()
+	if position.filter != "" && position.filter != digest {
+		s.rejectBadParam(w, changesCursorError("was issued for a different filter; restart from an unfiltered cursor or the original filter"))
+		return
+	}
 	since := position.cursor
 
 	lister, ok := s.store.(ChangedMessageLister)
@@ -3182,7 +4038,11 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// One extra row decides has_more without a count == limit false positive.
-	page, err := lister.ListChangedMessages(r.Context(), since, limit+1)
+	readLimit := limit + 1
+	if filter.hasSelectors() {
+		readLimit = s.changeFeedScanBudget() + 1
+	}
+	page, err := lister.ListChangedMessages(r.Context(), since, readLimit)
 	if err != nil {
 		if s.writeIfContextError(w, err) {
 			return
@@ -3191,13 +4051,57 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Message change query failed")
 		return
 	}
+	if filter.PersonID != 0 {
+		reference := resolver.Reference{Kind: resolver.ReferencePerson, ID: filter.PersonID}
+		resolution, resolveErr := resolver.Resolve(r.Context(), s.store, reference, nil)
+		if resolveErr != nil {
+			if grant != nil && (errors.Is(resolveErr, store.ErrPersonNotFound) || errors.Is(resolveErr, resolver.ErrEmptyPopulation)) {
+				writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
+				return
+			}
+			s.writePersonScopeError(w, reference, resolveErr, "change feed")
+			return
+		}
+		filter.participants = resolution.Scope.ParticipantIDs
+		if grant != nil {
+			checker, ok := s.store.(interface {
+				PersonInSources(ctx context.Context, participantIDs, sourceIDs []int64) (bool, error)
+			})
+			if !ok {
+				writeError(w, 503, "source_scope_unavailable", "Source authorization is unavailable")
+				return
+			}
+			found, err := checker.PersonInSources(r.Context(), filter.participants, agentReadSourceIDs(r))
+			if err != nil {
+				if s.writeIfContextError(w, err) {
+					return
+				}
+				s.logger.Error("check person source scope", "error", err)
+				writeError(w, 500, "internal_error", "Person source scope unavailable")
+				return
+			}
+			if !found {
+				writeAPIHTTPError(w, agentReadDenied(agentgrant.PermissionSearchRead))
+				return
+			}
+		}
+	}
 
 	rows := page.Messages
 	hasMore := len(rows) > limit
-	if hasMore {
+	var filteredNext store.ChangedMessagesCursor
+	if filter.hasSelectors() {
+		rows, filteredNext, hasMore = scanChangesWithBudget(page, since, filter, limit, s.changeFeedScanBudget())
+	} else if hasMore {
 		rows = rows[:limit]
 	}
 
+	if grant != nil {
+		_, ok := withholdRows(s, w, r, rows, func(row *store.ChangedMessage) int64 { return row.ID }, func(row *store.ChangedMessage) { row.Subject, row.Snippet = verification.Masked, verification.Masked })
+		if !ok {
+			return
+		}
+	}
 	messages := make([]ChangedMessageJSON, len(rows))
 	for i, m := range rows {
 		messages[i] = toChangedMessageJSON(m)
@@ -3205,9 +4109,14 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 
 	next := since
 	switch {
+	case filter.hasSelectors():
+		next = filteredNext
 	case len(rows) > 0:
 		last := rows[len(rows)-1]
 		next = store.ChangedMessagesAfter(last.ContentChangedAt, last.ID)
+	case grant != nil && page.CompleteThrough.After(since.At()):
+		// An exhausted scoped page can resume at the safe commit bound.
+		next = store.ChangedMessagesFrom(page.CompleteThrough)
 	case since.At().After(page.ServerTime) && !page.CompleteThrough.IsZero():
 		// A cursor above the database clock is unsatisfiable — the page query stops
 		// strictly below the clock — so echoing it back would wedge the consumer on
@@ -3231,6 +4140,9 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		next = store.ChangedMessagesFrom(page.CompleteThrough)
 	}
 
+	if s.writeIfContextError(w, r.Context().Err()) {
+		return
+	}
 	s.logIfChangeFeedStalled(page.ServerTime, page.CompleteThrough)
 	var completeThrough *string
 	if !page.CompleteThrough.IsZero() {
@@ -3242,7 +4154,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		Messages:        messages,
 		Count:           len(messages),
 		HasMore:         hasMore,
-		NextCursor:      encodeChangesCursor(archiveUID, next),
+		NextCursor:      encodeChangesCursor(archiveUID, next, digest),
 		ServerTime:      page.ServerTime.UTC().Format(changesTimeLayout),
 		CompleteThrough: completeThrough,
 	})
@@ -3351,7 +4263,28 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 	}
 	searchQuery := strings.TrimSpace(r.URL.Query().Get("q"))
 	searchMode := strings.TrimSpace(r.URL.Query().Get("search_mode"))
+	var maxResults *int64
+	if r.URL.Query().Has("max_results") && r.URL.Query().Get("max_results") == "" {
+		writeError(w, http.StatusBadRequest, "invalid_max_results", "max_results must be an integer")
+		return
+	}
+	if value, provided, err := queryInt64(r, "max_results"); err != nil {
+		s.rejectBadParam(w, err)
+		return
+	} else if provided {
+		if value < 1 || value > query.MaxDeletionTargetSearchResults {
+			writeError(w, http.StatusBadRequest, "invalid_max_results",
+				fmt.Sprintf("max_results must be between 1 and %d", query.MaxDeletionTargetSearchResults))
+			return
+		}
+		maxResults = &value
+	}
+	if maxResults != nil && (searchQuery == "" || searchMode == string(query.DeletionSearchAggregate)) {
+		writeError(w, http.StatusBadRequest, "invalid_max_results", "max_results requires q and a fast or deep search mode")
+		return
+	}
 	var targets []query.DeletionTarget
+	var matched int
 	if searchQuery == "" {
 		if searchMode != "" {
 			writeError(w, http.StatusBadRequest, "invalid_search", "search_mode requires q")
@@ -3359,13 +4292,28 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 		}
 		targets, err = engine.GetDeletionTargetsByFilter(r.Context(), filter)
 	} else {
-		parsed := search.Parse(searchQuery)
+		parsed := search.ParseOR(searchQuery)
 		if parseErr := parsed.Err(); parseErr != nil {
 			writeError(w, http.StatusBadRequest, "invalid_search", parseErr.Error())
 			return
 		}
+		if parsed.IncludeCold {
+			writeError(w, http.StatusBadRequest, "include_cold_lexical_only", "include:cold is for lexical search only; remove it before selecting provider deletion targets")
+			return
+		}
 		switch searchMode {
 		case string(query.DeletionSearchFast), string(query.DeletionSearchDeep):
+			if maxResults != nil {
+				resolver, ok := engine.(query.BoundedDeletionTargetSearchResolver)
+				if !ok {
+					writeError(w, http.StatusServiceUnavailable, "search_unavailable", "Bounded search-aware deletion resolution is not available")
+					return
+				}
+				targets, matched, err = resolver.GetDeletionTargetsBySearchBounded(
+					r.Context(), parsed, filter, query.DeletionSearchMode(searchMode), int(*maxResults),
+				)
+				break
+			}
 			resolver, ok := engine.(query.DeletionTargetSearchResolver)
 			if !ok {
 				writeError(w, http.StatusServiceUnavailable, "search_unavailable", "Search-aware deletion resolution is not available")
@@ -3408,7 +4356,12 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 	if targets == nil {
 		targets = []query.DeletionTarget{}
 	}
+	var matchedCount *int64
+	if maxResults != nil {
+		matchedCount = new(int64(matched))
+	}
 	writeJSON(w, http.StatusOK, GmailIDsResponse{
+		MatchedCount:     matchedCount,
 		GmailIDs:         deletion.SourceMessageIDs(targets),
 		Targets:          targets,
 		SearchQuery:      searchQuery,
@@ -3445,6 +4398,14 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Attachment not found")
 		return
 	}
+	withheld, ok := s.attachmentWithheld(w, r, []query.AttachmentInfo{*att})
+	if !ok {
+		return
+	}
+	if withheld {
+		att.Filename = verification.Masked
+		att.URL = ""
+	}
 
 	writeJSON(w, http.StatusOK, AttachmentInfo{
 		ID:          att.ID,
@@ -3452,6 +4413,7 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request) {
 		MimeType:    att.MimeType,
 		Size:        att.Size,
 		ContentHash: att.ContentHash,
+		Docbank:     att.Docbank,
 		URL:         att.URL,
 	})
 }
@@ -3490,13 +4452,12 @@ func (s *Server) handleGetAttachmentContent(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	att := &attachments[0]
-	releaseReadSnapshot(r)
 
 	var content io.ReadCloser
 	var contentLength int64
 	var err error
 	if s.blobStore != nil {
-		content, contentLength, err = s.blobStore.OpenStream(r.Context(), hash)
+		content, contentLength, err = s.blobStore.OpenStream(store.WithoutReadSnapshotContext(r.Context()), hash)
 	}
 	if s.blobStore == nil || errors.Is(err, os.ErrNotExist) {
 		content, contentLength, att, err = openLooseAttachmentCandidates(
@@ -3512,16 +4473,29 @@ func (s *Server) handleGetAttachmentContent(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to open attachment")
 		return
 	}
+	reader, withheld, apiErr := s.textAttachmentReader(w, r, content, attachments)
+	if reader == nil {
+		_ = content.Close()
+		if apiErr != nil {
+			writeAPIHTTPError(w, apiErr)
+		}
+		return
+	}
+	releaseReadSnapshot(r)
 	contentType := att.MimeType
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Disposition", contentDisposition(att.Filename))
+	filename := att.Filename
+	if withheld {
+		filename = verification.Masked
+	}
+	w.Header().Set("Content-Disposition", contentDisposition(filename))
 	w.Header().Set("Content-Length", strconv.FormatInt(contentLength, 10))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
-	_, copyErr := io.Copy(w, content)
+	_, copyErr := io.Copy(w, reader)
 	if err := errors.Join(copyErr, content.Close()); err != nil {
 		// Status and headers are already committed, so only logging is possible.
 		s.logger.Error("failed to stream attachment", "error", err, "hash", hash)
@@ -3533,38 +4507,20 @@ func openLooseAttachmentCandidates(
 	contentHash string,
 	attachments []query.AttachmentInfo,
 ) (io.ReadCloser, int64, *query.AttachmentInfo, error) {
-	content, contentLength, err := openLooseAttachmentContent(attachmentsDir, contentHash, "")
-	if err == nil {
-		return content, contentLength, &attachments[0], nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	content, contentLength, index, _, err := attachmentstore.OpenLooseCandidates(attachmentsDir, contentHash, func() ([]string, error) {
+		paths := make([]string, len(attachments))
+		for i := range attachments {
+			paths[i] = attachments[i].StoragePath
+		}
+		return paths, nil
+	})
+	if err != nil {
 		return nil, 0, nil, err
 	}
-
-	seen := make(map[string]struct{}, len(attachments))
-	var firstPathError error
-	for i := range attachments {
-		storagePath := attachments[i].StoragePath
-		if storagePath == "" {
-			continue
-		}
-		if _, ok := seen[storagePath]; ok {
-			continue
-		}
-		seen[storagePath] = struct{}{}
-
-		content, contentLength, err = openLooseAttachmentContent(attachmentsDir, contentHash, storagePath)
-		if err == nil {
-			return content, contentLength, &attachments[i], nil
-		}
-		if !errors.Is(err, os.ErrNotExist) && firstPathError == nil {
-			firstPathError = err
-		}
+	if index == -1 {
+		index = 0
 	}
-	if firstPathError != nil {
-		return nil, 0, nil, firstPathError
-	}
-	return nil, 0, nil, os.ErrNotExist
+	return content, contentLength, &attachments[index], nil
 }
 
 func openLooseAttachmentContent(attachmentsDir, contentHash, storagePath string) (io.ReadCloser, int64, error) {
@@ -3578,48 +4534,11 @@ func openLooseAttachmentContent(attachmentsDir, contentHash, storagePath string)
 	if err != nil {
 		return nil, 0, err
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, 0, err
-	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, 0, err
-	}
-	if !info.Mode().IsRegular() {
-		_ = f.Close()
-		return nil, 0, fmt.Errorf("attachment storage path %q is not a regular file", storagePath)
-	}
-	return f, info.Size(), nil
+	return attachmentstore.OpenLooseFile(path)
 }
 
 func resolveRecordedAttachmentPath(attachmentsDir, storagePath string) (string, error) {
-	lowerPath := strings.ToLower(storagePath)
-	if strings.HasPrefix(lowerPath, "http://") || strings.HasPrefix(lowerPath, "https://") {
-		return "", errors.New("attachment storage path must be local")
-	}
-	localPath := filepath.Clean(filepath.FromSlash(storagePath))
-	if !filepath.IsLocal(localPath) {
-		return "", fmt.Errorf("attachment storage path %q escapes attachments directory", storagePath)
-	}
-	basePath, err := filepath.Abs(attachmentsDir)
-	if err != nil {
-		return "", fmt.Errorf("resolve attachments directory: %w", err)
-	}
-	basePath, err = filepath.EvalSymlinks(basePath)
-	if err != nil {
-		return "", fmt.Errorf("resolve attachments directory: %w", err)
-	}
-	resolvedPath, err := filepath.EvalSymlinks(filepath.Join(basePath, localPath))
-	if err != nil {
-		return "", err
-	}
-	relativePath, err := filepath.Rel(basePath, resolvedPath)
-	if err != nil || !filepath.IsLocal(relativePath) {
-		return "", fmt.Errorf("attachment storage path %q escapes attachments directory", storagePath)
-	}
-	return resolvedPath, nil
+	return attachmentstore.ResolveRecordedPath(attachmentsDir, storagePath)
 }
 
 func contentDisposition(filename string) string {
@@ -3669,12 +4588,12 @@ func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 		sourceIDs = []int64{*filter.SourceID}
 	}
 	requestLimit := filter.Pagination.Limit
-	messages, err := engine.SearchByDomains(
+	result, err := engine.SearchByDomains(
 		r.Context(),
 		domains,
 		filter.After,
 		filter.Before,
-		requestLimit+1,
+		requestLimit,
 		filter.Pagination.Offset,
 		sourceIDs,
 	)
@@ -3684,19 +4603,17 @@ func (s *Server) handleSearchByDomains(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hasMore := len(messages) > requestLimit
-	if hasMore {
-		messages = messages[:requestLimit]
-	}
-
-	summaries := make([]MessageSummary, len(messages))
-	for i, m := range messages {
+	summaries := make([]MessageSummary, len(result.Messages))
+	for i, m := range result.Messages {
 		summaries[i] = toMessageSummaryFromQuery(m)
 	}
 
+	if !s.maskMessageSummaries(w, r, summaries, nil) {
+		return
+	}
 	writeJSON(w, http.StatusOK, FilteredMessagesResponse{
 		Count:    len(summaries),
-		HasMore:  hasMore,
+		HasMore:  result.HasMore,
 		Offset:   filter.Pagination.Offset,
 		Limit:    requestLimit,
 		Messages: summaries,
@@ -3771,7 +4688,7 @@ func (s *Server) handleTotalStats(w http.ResponseWriter, r *http.Request) {
 		opts.HideDeletedFromSource = enabled
 	}
 	if v := r.URL.Query().Get("search_query"); v != "" {
-		q := search.Parse(v)
+		q := search.ParseOR(v)
 		if err := q.Err(); err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
@@ -3845,14 +4762,14 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		s.rejectBadParam(w, err)
 		return
 	}
-	q := search.Parse(queryStr)
+	q := search.ParseOR(queryStr)
 	if err := q.Err(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
 
-	// Get view type for stats grouping (optional, defaults to senders)
-	var statsGroupBy query.ViewType
+	// Aggregates are opt-in through an explicit grouping view.
+	statsGroupBy := query.ViewNoStats
 	if v := r.URL.Query().Get("view_type"); v != "" {
 		var ok bool
 		statsGroupBy, ok = parseViewType(v)
@@ -3884,7 +4801,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 				"The analytics cache contains invalid UTF-8. Run 'msgvault build-cache --full-rebuild' and retry.")
 			return
 		}
-		s.logger.Error("fast search failed", "query", queryStr, "error", err)
+		s.logger.Error("fast search failed", "query_shape", queryShapeForRequest(r), "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "Search failed")
 		return
 	}
@@ -3894,7 +4811,12 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		summaries[i] = toMessageSummaryFromQuery(m)
 	}
 
+	if !s.maskMessageSummaries(w, r, summaries, nil) {
+		return
+	}
 	writeJSON(w, http.StatusOK, SearchFastResponse{
+		Hints:            result.Hints,
+		Warnings:         search.LiteralORWarnings(queryStr),
 		IndexState:       indexState,
 		Query:            queryStr,
 		Messages:         summaries,
@@ -3919,8 +4841,9 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing_query", "Query parameter 'q' is required")
 		return
 	}
+	const bodyScope = "body"
 	scope := r.URL.Query().Get("scope")
-	if scope != "" && scope != "body" {
+	if scope != "" && scope != bodyScope {
 		writeError(w, http.StatusBadRequest, "invalid_scope", "Invalid search scope. Must be 'body' or omitted")
 		return
 	}
@@ -3930,12 +4853,12 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		s.rejectBadParam(w, err)
 		return
 	}
-	q := search.Parse(queryStr)
+	q := search.ParseWithOR(queryStr, scope != bodyScope)
 	if err := q.Err(); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 		return
 	}
-	if scope == "body" && len(q.TextTerms) == 0 {
+	if scope == bodyScope && len(q.TextTerms) == 0 {
 		writeError(w, http.StatusBadRequest, "missing_free_text",
 			"Body-scoped search requires at least one free-text term")
 		return
@@ -3949,7 +4872,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	// Exact body-only search rejects view filters whose exact MessageFilter
 	// semantics cannot be preserved through search.Query. Generic Deep search
 	// below keeps the complete filter independent from user-entered operators.
-	if scope == "body" && (filter.Sender != "" || filter.SenderName != "" ||
+	if scope == bodyScope && (filter.Sender != "" || filter.SenderName != "" ||
 		filter.Recipient != "" || filter.RecipientName != "" ||
 		filter.Domain != "" || filter.Label != "" ||
 		filter.TimeRange.Period != "" || filter.HasEmptyTargets() ||
@@ -3976,7 +4899,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	var messages []query.MessageSummary
 	var totalCount int64
 	var stats *query.TotalStats
-	if scope == "body" {
+	if scope == bodyScope {
 		merged := query.MergeFilterIntoQuery(q, filter)
 		if filter.HideDeletedFromSource {
 			merged.DeletionScope = search.DeletionScopeActive
@@ -4017,11 +4940,11 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		if s.writeIfContextError(w, err) {
 			return
 		}
-		if scope == "body" && errors.Is(err, query.ErrMessageBodySearchInvalidQuery) {
+		if scope == bodyScope && errors.Is(err, query.ErrMessageBodySearchInvalidQuery) {
 			writeError(w, http.StatusBadRequest, "invalid_query", err.Error())
 			return
 		}
-		if scope == "body" && (errors.Is(err, query.ErrMessageBodySearchUnavailable) ||
+		if scope == bodyScope && (errors.Is(err, query.ErrMessageBodySearchUnavailable) ||
 			errors.Is(err, query.ErrMessageBodySearchIndexStale)) {
 			writeError(w, http.StatusServiceUnavailable, "body_search_index_unavailable", err.Error())
 			return
@@ -4035,7 +4958,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		messages = messages[:limit]
 	}
-	if scope == "body" {
+	if scope == bodyScope {
 		if hasMore || (offset > 0 && len(messages) == 0) {
 			totalCount = -1
 		} else {
@@ -4050,14 +4973,22 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		summaries[i] = toMessageSummaryFromQuery(m)
 	}
 	var bodyContexts []BodySearchContext
-	if scope == "body" {
+	if scope == bodyScope {
 		bodyContexts = make([]BodySearchContext, len(messages))
 		for i, message := range messages {
 			bodyContexts[i] = toBodySearchContext(message)
 		}
 	}
 
+	var warnings []string
+	if scope != bodyScope {
+		warnings = search.LiteralORWarnings(queryStr)
+	}
+	if !s.maskMessageSummaries(w, r, summaries, bodyContexts) {
+		return
+	}
 	writeJSON(w, http.StatusOK, DeepSearchResponse{
+		Warnings:     warnings,
 		IndexState:   agentIndexState(r),
 		Query:        queryStr,
 		Scope:        scope,

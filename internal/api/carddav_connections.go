@@ -111,6 +111,23 @@ func (c *CardDAVController) connectionNames() []string {
 	return names
 }
 
+func (c *CardDAVController) hasConfiguredConnection(name string) bool {
+	if c == nil {
+		return false
+	}
+	root := c.root()
+	root.mu.RLock()
+	defer root.mu.RUnlock()
+	if root.cfg == nil {
+		return false
+	}
+	if name == config.DefaultCardDAVConnection {
+		return true
+	}
+	_, exists := root.cfg.CardDAVConnections[name]
+	return exists
+}
+
 func (c *CardDAVController) scopedCandidate(candidate cardDAVCandidate, generation int64) cardDAVCandidate {
 	if service, ok := candidate.(*carddav.Service); ok {
 		return service.ForConnection(c.connection(), generation)
@@ -282,7 +299,7 @@ func (c *CardDAVController) reconcileGoogleSchedules(ctx context.Context, entry 
 }
 
 func cardDAVConnectionParam() *huma.Param {
-	return &huma.Param{Name: "connection", In: "query", Description: "Saved connection name; omit for all connections",
+	return &huma.Param{Name: "connection", In: queryParamLocation, Description: "Saved connection name; omit for all connections",
 		Schema: &huma.Schema{Type: huma.TypeString, Pattern: "^[a-z][a-z0-9_-]{0,63}$"}}
 }
 
@@ -330,6 +347,10 @@ func (c *CardDAVController) Sync(ctx context.Context, req CardDAVSyncRequest) (c
 		total.Created += result.Created
 		total.Updated += result.Updated
 		total.Removed += result.Removed
+		if outcome.RunID != nil {
+			// Each run previews global binding state, so the last one is final.
+			total.BindingConflicts = result.BindingConflicts
+		}
 		if err == nil {
 			outcome.Status = "succeeded"
 			succeeded = true
@@ -410,5 +431,17 @@ func (s *Server) handleCardDAVConnections(w http.ResponseWriter, r *http.Request
 		s.writeCardDAVAccountError(w, err, "CardDAV connection lookup failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, s.scheduledCardDAVConnections(result))
+}
+
+func (s *Server) scheduledCardDAVConnections(result CardDAVConnectionsResponse) CardDAVConnectionsResponse {
+	statuses := map[string]*CardDAVStatusResponse{}
+	for i := range result.Connections {
+		connection := &result.Connections[i]
+		if !connection.Orphaned {
+			statuses[CardDAVJobNameForConnection(connection.Connection)] = &connection.Status
+		}
+	}
+	s.applyCardDAVSchedules(statuses)
+	return result
 }

@@ -4,8 +4,8 @@
 import type { TelemetryEventRequestProperties } from "./telemetryEventRequestProperties";
 
 export interface TelemetryEventRequest {
-  /** Allowlisted event name, such as app_opened or screen_viewed */
+  /** Allowlisted interface event name */
   event: string;
-  /** Event properties; the daemon drops any its allowlist omits */
+  /** Allowlisted event properties; unknown properties are stripped */
   properties?: TelemetryEventRequestProperties;
 }

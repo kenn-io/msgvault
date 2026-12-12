@@ -176,7 +176,7 @@ func DiscoverWithExternalEvidence(
 	if err != nil {
 		return DiscoverResult{}, err
 	}
-	src, err := ResolveSource(st, req.SourceSelector)
+	src, err := ResolveSource(ctx, st, req.SourceSelector)
 	if err != nil {
 		return DiscoverResult{}, err
 	}
@@ -627,6 +627,9 @@ func mergeIdentityObservations(
 		}
 	}
 	for _, observation := range observations {
+		if observation.Withheld {
+			continue
+		}
 		identifier, reason := validateDiscoveredIdentifier(observation.Identifier)
 		if reason != "" {
 			rejected[RejectedCandidate{Identifier: strings.TrimSpace(observation.Identifier), Reason: reason}] = struct{}{}

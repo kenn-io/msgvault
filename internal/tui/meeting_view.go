@@ -64,12 +64,18 @@ func (m Model) meetingSourceLabel(sourceID int64) string {
 			return "Circleback"
 		case meetingSourcePlaud:
 			return "Plaud"
+		case meetingSourcePocket:
+			return "Pocket"
 		case meetingSourceNotion:
 			return "Notion"
+		case meetingSourceHex:
+			return "Hex"
 		case meetingSourceMuesli:
 			return "Muesli"
 		case meetingSourceTwilio:
 			return "Twilio"
+		case meetingSourceBland:
+			return "Bland"
 		case meetingSourceTwenty:
 			return "Twenty"
 		case meetingSourceImported:
@@ -216,6 +222,9 @@ func (m Model) meetingDetailLines() []string {
 	lines := []string{
 		"Title: " + textutil.SanitizeTerminal(detail.Subject),
 		"When: " + detail.SentAt.Format("Mon, 02 Jan 2006 15:04:05 MST"),
+	}
+	if detail.RelatedMessageID != nil {
+		lines = append(lines, fmt.Sprintf("Related message: %d", *detail.RelatedMessageID))
 	}
 	if len(detail.From) > 0 {
 		lines = append(lines, "Organizer: "+textutil.SanitizeTerminal(formatAddresses(detail.From)))

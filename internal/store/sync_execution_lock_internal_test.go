@@ -1,14 +1,91 @@
 package store
 
 import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"path/filepath"
 	"testing"
 
+	"github.com/mattn/go-sqlite3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sqliteutil"
 )
+
+type failingSyncExecutionLock struct {
+	released bool
+	err      error
+}
+
+func (l *failingSyncExecutionLock) release() (bool, error) { return l.released, l.err }
+
+func TestSyncExecutionReleaseRetriesFailedCleanup(t *testing.T) {
+	require := require.New(t)
+	st, err := OpenForTest(t.Context(), ":memory:")
+	require.NoError(err)
+	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(st.InitSchema())
+	source, err := st.GetOrCreateSource("gmail", "owner@example.test")
+	require.NoError(err)
+	// Model a backend that still owns its lock after an unsuccessful unlock.
+	cleanupErr := errors.New("backend unlock failed")
+	lock := &failingSyncExecutionLock{err: cleanupErr}
+	st.syncExecutionLocks.bySource[source.ID] = lock
+	execution := &SyncExecution{store: st, sourceID: source.ID, lock: lock}
+	require.ErrorIs(execution.Release(), cleanupErr)
+	_, err = st.AcquireSyncExecutionContext(t.Context(), source.ID)
+	require.ErrorIs(err, ErrSyncAlreadyActive)
+
+	lock.released = true
+	require.ErrorIs(execution.Release(), cleanupErr)
+	require.NoError(execution.Release(), "completed cleanup must be idempotent")
+	next, err := st.AcquireSyncExecutionContext(t.Context(), source.ID)
+	require.NoError(err, "retrying cleanup must release the source")
+	require.NoError(next.Release())
+}
+
+func TestSyncExecutionCleanupRetainsOnlyUnreleasedSources(t *testing.T) {
+	for _, cleanup := range []string{"run", "abandon", "all"} {
+		t.Run(cleanup, func(t *testing.T) {
+			require := require.New(t)
+			st, err := OpenForTest(t.Context(), ":memory:")
+			require.NoError(err)
+			t.Cleanup(func() { _ = st.Close() })
+			require.NoError(st.InitSchema())
+			source, err := st.GetOrCreateSource("gmail", "owner@example.test")
+			require.NoError(err)
+			cleanupErr := errors.New("backend cleanup failed")
+			lock := &failingSyncExecutionLock{err: cleanupErr}
+			st.registerSyncExecutionLock(source.ID, 101, lock, true)
+			release := func() error {
+				switch cleanup {
+				case "run":
+					return st.releaseSyncExecutionLock(101)
+				case "abandon":
+					return st.abandonSyncExecutionLock(source.ID, lock)
+				default:
+					return st.releaseAllSyncExecutionLocks()
+				}
+			}
+			require.ErrorIs(release(), cleanupErr)
+			_, err = st.AcquireSyncExecutionContext(t.Context(), source.ID)
+			require.ErrorIs(err, ErrSyncAlreadyActive)
+
+			lock.released = true
+			require.ErrorIs(release(), cleanupErr)
+			next, err := st.AcquireSyncExecutionContext(t.Context(), source.ID)
+			require.NoError(err, "completed cleanup must release ownership despite its diagnostic error")
+			require.NoError(next.Release())
+			require.NoError(st.releaseSyncExecutionLock(101), "completed cleanup must also remove the run")
+		})
+	}
+}
 
 func TestReleaseOwnedNoOpSyncExecutionLockPreservesOtherSource(t *testing.T) {
 	requirements := require.New(t)
-	st, err := OpenForTest(":memory:")
+	st, err := OpenForTest(t.Context(), ":memory:")
 	requirements.NoError(err)
 	t.Cleanup(func() { _ = st.Close() })
 
@@ -22,7 +99,9 @@ func TestReleaseOwnedNoOpSyncExecutionLockPreservesOtherSource(t *testing.T) {
 	st.registerSyncExecutionLock(1, 101, firstLock, false)
 	st.registerSyncExecutionLock(2, 202, secondLock, false)
 
-	requirements.NoError(st.releaseOwnedSyncExecutionLock(1, firstLock))
+	released, err := st.releaseOwnedSyncExecutionLock(1, firstLock)
+	requirements.NoError(err)
+	requirements.True(released)
 
 	st.syncExecutionLocks.mu.Lock()
 	defer st.syncExecutionLocks.mu.Unlock()
@@ -34,4 +113,116 @@ func TestReleaseOwnedNoOpSyncExecutionLockPreservesOtherSource(t *testing.T) {
 	requirements.True(secondSourceExists)
 	requirements.False(firstRunExists)
 	requirements.True(secondRunExists)
+}
+
+func TestAcquireSyncExecutionReservesSQLiteWriterBeforeReadingSource(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+
+	path := filepath.Join(t.TempDir(), "sync-recovery-writer.db")
+	seed, err := OpenForTest(t.Context(), path)
+	requirements.NoError(err)
+	requirements.NoError(seed.InitSchema())
+
+	source, err := seed.GetOrCreateSource("meeting_import", "recovery-writer@example.test")
+	requirements.NoError(err)
+	_, err = seed.CreateSyncOperation(source.ID, "abandoned-op")
+	requirements.NoError(err)
+	seedExec, err := seed.AcquireSyncExecutionContext(t.Context(), source.ID)
+	requirements.NoError(err)
+	abandonedRunID, err := seedExec.StartSyncContext(t.Context(), "meeting_import", "abandoned-op")
+	requirements.NoError(err)
+	requirements.NoError(seedExec.Release())
+	requirements.NoError(seed.Close())
+
+	// Open a fresh single-connection Store so the authorizer observes
+	// recovery's UPDATE sync_operations compilation right after SELECT sources.
+	st, err := OpenForTest(t.Context(), path)
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = st.Close() })
+	st.db.SetMaxOpenConns(1)
+	st.db.SetMaxIdleConns(1)
+
+	// Use an independent SQLite handle with zero busy timeout so a writer lock
+	// probe immediately observes whether recovery reserved the writer slot.
+	other, err := sql.Open(sqliteutil.DriverName(), path+"?_busy_timeout=0")
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = other.Close() })
+	contender, err := other.Conn(t.Context())
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = contender.Close() })
+
+	assertWriterAvailable := func() {
+		t.Helper()
+		_, beginErr := contender.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+		requirements.NoError(beginErr, "independent writer must acquire slot when recovery is not running")
+		_, endErr := contender.ExecContext(t.Context(), "ROLLBACK")
+		requirements.NoError(endErr)
+	}
+	assertWriterAvailable()
+
+	authorizerFired := false
+	contenderBlocked := false
+	var contenderWriteErr error
+	conn, err := st.db.Conn(t.Context())
+	requirements.NoError(err)
+	err = conn.Raw(func(driverConn any) error {
+		sqliteConn, ok := driverConn.(*sqlite3.SQLiteConn)
+		if !ok {
+			return fmt.Errorf("expected SQLite connection, got %T", driverConn)
+		}
+		sqliteConn.RegisterAuthorizer(func(action int, table, _, _ string) int {
+			if authorizerFired || action != sqlite3.SQLITE_UPDATE || table != "sync_operations" {
+				return sqlite3.SQLITE_OK
+			}
+			authorizerFired = true
+			_, beginErr := contender.ExecContext(t.Context(), "BEGIN IMMEDIATE")
+			if st.dialect.IsBusyError(beginErr) {
+				contenderBlocked = true
+				return sqlite3.SQLITE_OK
+			}
+			if beginErr != nil {
+				contenderWriteErr = beginErr
+				return sqlite3.SQLITE_OK
+			}
+			// If recovery opened a deferred read transaction instead of reserving
+			// the writer lock, committing a write here advances the WAL snapshot
+			// and forces recovery's subsequent UPDATE to fail with SQLITE_BUSY.
+			if _, err := contender.ExecContext(t.Context(),
+				`INSERT OR REPLACE INTO archive_metadata (key, value) VALUES ('test.sync_recovery_race', '1')`); err != nil {
+				_, _ = contender.ExecContext(context.WithoutCancel(t.Context()), "ROLLBACK")
+				contenderWriteErr = err
+				return sqlite3.SQLITE_OK
+			}
+			_, contenderWriteErr = contender.ExecContext(t.Context(), "COMMIT")
+			if contenderWriteErr != nil {
+				_, _ = contender.ExecContext(context.WithoutCancel(t.Context()), "ROLLBACK")
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	})
+	requirements.NoError(err)
+	requirements.NoError(conn.Close())
+
+	exec, err := st.AcquireSyncExecutionContext(t.Context(), source.ID)
+	requirements.NoError(err)
+	t.Cleanup(func() { _ = exec.Release() })
+
+	requirements.True(authorizerFired, "authorizer must fire before recovery updates sync_operations")
+	requirements.NoError(contenderWriteErr)
+	assertions.True(contenderBlocked, "abandoned sync recovery must hold SQLite's writer lock before reading sources")
+	assertWriterAvailable()
+
+	op, err := st.GetSyncOperation("abandoned-op")
+	requirements.NoError(err)
+	assertions.Equal(SyncStatusFailed, op.Status)
+	requirements.Len(op.Runs, 1)
+	assertions.Equal(abandonedRunID, op.Runs[0].ID)
+	assertions.Equal(SyncStatusFailed, op.Runs[0].Status)
+
+	// Verify rollback releases the SQLite writer lock cleanly on missing source.
+	_, err = st.AcquireSyncExecutionContext(t.Context(), source.ID+99999)
+	requirements.ErrorIs(err, ErrSourceNotFound)
+	assertWriterAvailable()
 }

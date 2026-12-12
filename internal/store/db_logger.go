@@ -3,12 +3,16 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // SQLLogOptions controls the store-level SQL logging behaviour.
@@ -186,7 +190,11 @@ func (d *loggedDB) ExecContext(
 ) (sql.Result, error) {
 	query = d.rebind(query)
 	start := time.Now()
-	res, err := d.DB.ExecContext(ctx, query, args...)
+	var executor contextQuerier = d.DB
+	if tx := writableSnapshot(ctx, d.DB); tx != nil {
+		executor = tx.callerTransaction()
+	}
+	res, err := executor.ExecContext(ctx, query, args...)
 	elapsed := time.Since(start)
 	rowsAffected := int64(-1)
 	if err == nil && res != nil {
@@ -216,7 +224,26 @@ func (d *loggedDB) BeginTx(
 	if err != nil {
 		return nil, err
 	}
-	return &loggedTx{Tx: tx, rebind: d.rebind}, nil
+	return &loggedTx{Tx: tx, rebind: d.rebind, ctx: ctx}, nil
+}
+
+// BeginManualTx opens a transaction on a checked-out *sql.Conn so PostgreSQL
+// callers can pipeline statements via pgx.Batch on the same connection.
+func (d *loggedDB) BeginManualTx(ctx context.Context) (*loggedTx, error) {
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &loggedTx{
+		manualConn:     conn,
+		ownsManualConn: true,
+		rebind:         d.rebind,
+		ctx:            ctx,
+	}, nil
 }
 
 // loggedTx mirrors loggedDB for *sql.Tx: it embeds the raw
@@ -225,13 +252,68 @@ func (d *loggedDB) BeginTx(
 type loggedTx struct {
 	*sql.Tx
 
+	// manualConn is set only for a genuine manual-BEGIN transaction. When
+	// ownsManualConn is true, Commit and Rollback finalize and close it.
+	manualConn     *sql.Conn
+	ownsManualConn bool
+
 	rebind func(string) string
+	// ctx is the context BeginTx received; Commit does its own database work
+	// under it.
+	ctx context.Context
 	// attribution records the locks withAttributionTxContext took before the
 	// sync fence; nil for every other transaction.
 	attribution *attributionLockState
+	// evidenceErasePending records whether deleted-message evidence erasure was
+	// still pending before this transaction opened its snapshot.
+	evidenceErasePending bool
+	// accountCatalogChanged is set when this transaction wrote account
+	// attribution; Commit then bumps the catalog revision once.
+	accountCatalogChanged bool
 
 	// Set only after this transaction successfully fences a running sync run.
 	syncGenerationFenced bool
+
+	// conversationPolicyShared is set when this transaction holds the shared
+	// conversation policy fence until it ends, so nested writes reuse it.
+	conversationPolicyShared bool
+}
+
+// callerTransaction never opens a connection or changes transaction ownership.
+func (t *loggedTx) callerTransaction() ConversationPolicyTx {
+	if t.manualConn != nil {
+		return t.manualConn
+	}
+	return t.Tx
+}
+
+// Rollback aborts the transaction and releases any owned manual connection.
+func (t *loggedTx) Rollback() error {
+	if t.manualConn != nil {
+		if !t.ownsManualConn {
+			return nil
+		}
+		t.ownsManualConn = false
+		_, rbErr := t.manualConn.ExecContext(context.WithoutCancel(t.ctx), "ROLLBACK")
+		closeErr := t.manualConn.Close()
+		return errors.Join(rbErr, closeErr)
+	}
+	return t.Tx.Rollback()
+}
+
+// withPGXConn exposes the underlying *pgx.Conn for a manual PostgreSQL
+// transaction so callers can send pipelined pgx.Batch requests on it.
+func (t *loggedTx) withPGXConn(fn func(*pgx.Conn) error) error {
+	if t.manualConn == nil {
+		return errors.New("pgx pipeline requires manual connection")
+	}
+	return t.manualConn.Raw(func(driverConn any) error {
+		sc, ok := driverConn.(*stdlib.Conn)
+		if !ok {
+			return errors.New("expected pgx stdlib connection")
+		}
+		return fn(sc.Conn())
+	})
 }
 
 // Exec rebinds before delegating. Transaction-scoped queries are
@@ -247,7 +329,7 @@ func (t *loggedTx) Exec(
 func (t *loggedTx) ExecContext(
 	ctx context.Context, query string, args ...any,
 ) (sql.Result, error) {
-	return t.Tx.ExecContext(ctx, t.rebind(query), args...)
+	return t.callerTransaction().ExecContext(ctx, t.rebind(query), args...)
 }
 
 // Query rebinds and returns *loggedRows so transactional
@@ -267,7 +349,7 @@ func (t *loggedTx) QueryContext(
 	query = t.rebind(query)
 	reqID := RequestIDFromContext(ctx)
 	start := time.Now()
-	rows, err := t.Tx.QueryContext(ctx, query, args...) //nolint:rowserrcheck // caller owns rows.Err
+	rows, err := t.callerTransaction().QueryContext(ctx, query, args...) //nolint:rowserrcheck // caller owns rows.Err
 	if err != nil {
 		logStmtWith("query", reqID, query, args, err, time.Since(start))
 		return nil, err
@@ -292,7 +374,7 @@ func (t *loggedTx) QueryRow(
 func (t *loggedTx) QueryRowContext(
 	ctx context.Context, query string, args ...any,
 ) *sql.Row {
-	return t.Tx.QueryRowContext(ctx, t.rebind(query), args...)
+	return t.callerTransaction().QueryRowContext(ctx, t.rebind(query), args...)
 }
 
 // loggedRows wraps *sql.Rows so the timing log emitted for a

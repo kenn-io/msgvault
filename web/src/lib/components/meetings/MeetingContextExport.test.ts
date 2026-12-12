@@ -159,8 +159,9 @@ describe('MeetingContextExport', () => {
     ],
     ['meeting_not_found', 404, 'Meeting 91 was deleted from this archive.', 'Meeting 91 was deleted from this archive.'],
   ])('shows actionable state for %s', async (code, status, message, expected) => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: code, message }, { status }));
     render(MeetingContextExport, {
-      client: createAPIClient(async () => Response.json({ error: code, message }, { status })),
+      client: createAPIClient(fetchFn),
       request: { selection } satisfies MeetingContextRequest,
     });
 
@@ -168,6 +169,8 @@ describe('MeetingContextExport', () => {
 
     expect((await screen.findByRole('alert')).textContent).toContain(expected);
     expect(createObjectURL).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry export' }));
+    await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(2));
   });
 
   it('explains a known over-limit selection without sending it', () => {

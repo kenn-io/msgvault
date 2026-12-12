@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -49,7 +50,7 @@ func (s *Store) FindObservationsByProviderUserIDContext(
 	}
 	query := participantObservationSelect + `
 		WHERE o.provider_user_id = ?
-		  AND o.active_until IS NULL AND o.superseded_at IS NULL
+		  AND o.active_until IS NULL AND o.superseded_at IS NULL AND ` + FullObservationWhere("o") + `
 		ORDER BY o.participant_id, o.id
 		LIMIT ?
 	`
@@ -87,7 +88,7 @@ func (s *Store) FindObservationsByServiceValueContext(
 	}
 	query := participantObservationSelect + `
 		WHERE o.address_kind = ? AND cs.slug = ? AND o.normalized_value = ?
-		  AND o.active_until IS NULL AND o.superseded_at IS NULL
+		  AND o.active_until IS NULL AND o.superseded_at IS NULL AND ` + FullObservationWhere("o") + `
 		ORDER BY o.participant_id, o.id
 		LIMIT ?
 	`
@@ -143,9 +144,9 @@ func (s *Store) ClassifyParticipantIdentifierServiceContext(
 }
 
 // ParticipantDisplayNamesContext returns the non-empty display names of the
-// given participants. Display-name equality is evidence for an identity match
-// and never a basis for one, so this read is deliberately plain: no folding,
-// no fuzzy comparison, no normalization the caller cannot see.
+// given participants whose exact raw names have eligible authority. Display-name
+// equality is evidence for an identity match and never a basis for one. Return
+// the captured value without folding or fuzzy comparison.
 func (s *Store) ParticipantDisplayNamesContext(
 	ctx context.Context, participantIDs []int64,
 ) (map[int64]string, error) {
@@ -161,6 +162,7 @@ func (s *Store) ParticipantDisplayNamesContext(
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`
 		SELECT id, display_name FROM participants
 		WHERE id IN (%s) AND display_name IS NOT NULL AND display_name != ''
+        AND `+FullParticipantNameWhere("participants.id", "participants.display_name")+`
 	`, placeholders), args...)
 	if err != nil {
 		return nil, fmt.Errorf("read participant display names: %w", err)
@@ -199,9 +201,9 @@ func (s *Store) SharedConversationsContext(
 		return nil, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT c.id, c.source_id, COALESCE(c.source_conversation_id, '')
+		SELECT c.id, c.source_id, COALESCE(c.source_conversation_id, ''), COALESCE(CAST(c.metadata AS TEXT), '')
 		FROM conversations c
-		WHERE EXISTS (
+		WHERE `+FullConversationWhere("c")+` AND EXISTS (
 			SELECT 1 FROM conversation_participants cp
 			WHERE cp.conversation_id = c.id AND cp.participant_id = ?
 		) AND EXISTS (
@@ -217,11 +219,18 @@ func (s *Store) SharedConversationsContext(
 	shared := make([]SharedConversationEvidence, 0)
 	for rows.Next() {
 		var conversation SharedConversationEvidence
+		var raw string
 		if err := rows.Scan(
-			&conversation.ConversationID, &conversation.SourceID,
-			&conversation.SourceConversationID,
+			&conversation.ConversationID, &conversation.SourceID, &conversation.SourceConversationID, &raw,
 		); err != nil {
 			return nil, fmt.Errorf("scan shared conversation: %w", err)
+		}
+		var metadata routeMetadata
+		if raw != "" && json.Unmarshal([]byte(raw), &metadata) == nil && metadata.Route != nil && !metadata.Route.MembershipComplete {
+			continue
+		}
+		if metadata.Route == nil && decodeMembershipRecord(raw).repairPending {
+			continue
 		}
 		shared = append(shared, conversation)
 	}
@@ -238,4 +247,16 @@ func (s *Store) SharedConversationCountContext(ctx context.Context, a, b int64) 
 		return 0, err
 	}
 	return len(shared), nil
+}
+
+// ParticipantUsernameSuggestionsContext finds existing username suggestions for a participant.
+func (s *Store) ParticipantUsernameSuggestionsContext(ctx context.Context, participantID int64) ([]IdentityMatchCandidate, error) {
+	return s.queryIdentityMatchCandidateRowsContext(ctx, identityMatchCandidateSelect+` WHERE c.id IN (
+			SELECT id FROM identity_match_candidates WHERE left_kind = ? AND left_id = ?
+			UNION SELECT id FROM identity_match_candidates WHERE right_kind = ? AND right_id = ?)
+		AND c.left_kind = ? AND c.right_kind = ? AND c.basis = ? AND c.state IN (?, ?)
+		ORDER BY c.id`,
+		IdentityMatchParticipant, participantID, IdentityMatchParticipant, participantID,
+		IdentityMatchParticipant, IdentityMatchParticipant, IdentityMatchServiceScopeUsername,
+		IdentityMatchStateCandidate, IdentityMatchStateAccepted)
 }

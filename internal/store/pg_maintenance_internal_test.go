@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 )
 
 // skipUnlessPostgresInternal skips the calling internal (package store) test
@@ -28,37 +29,41 @@ func skipUnlessPostgresInternal(t *testing.T) string {
 	return testDB
 }
 
-// newPGStoreInternal opens a schema-isolated PostgreSQL store for an internal
-// (package store) test. It mirrors testutil.newPostgresTestStore but lives in
-// package store so tests can reach unexported symbols. The schema is dropped
-// on cleanup.
-func newPGStoreInternal(t *testing.T, dbURL string) *Store {
+// newPGStoreInternal returns a private PostgreSQL archive cloned from the
+// test binary's template, or initialized in a private schema when cloning is off.
+// The fixture is dropped on cleanup.
+func newPGStoreInternal(t *testing.T) *Store {
 	t.Helper()
-	st := newUninitializedPGStoreInternal(t, dbURL)
-	require.NoError(t, st.InitSchema(), "init schema")
-	return st
+	return pgTestStore(t)
+}
+
+func replaceTestStoreDB(t *testing.T, st *Store, db *sql.DB) {
+	t.Helper()
+	old := st.db.DB
+	st.db = newLoggedDB(db, st.dialect.Rebind)
+	require.NoError(t, old.Close())
 }
 
 // newUninitializedPGStoreInternal opens an empty schema-isolated PostgreSQL
 // store without running InitSchema. Tests that need to observe a specific
 // schema-initialization boundary use this; ordinary tests use
 // newPGStoreInternal above.
-func newUninitializedPGStoreInternal(t *testing.T, dbURL string) *Store {
-	t.Helper()
+func newUninitializedPGStoreInternal(tb testing.TB, dbURL string) *Store {
+	tb.Helper()
 
 	buf := make([]byte, 8)
 	_, err := rand.Read(buf)
-	require.NoError(t, err, "random schema name")
+	require.NoError(tb, err, "random schema name")
 	schemaName := "msgvault_test_" + hex.EncodeToString(buf)
 
 	setupDB, err := sql.Open("pgx", dbURL)
-	require.NoError(t, err, "open setup connection")
-	_, schemaErr := setupDB.Exec("CREATE SCHEMA " + schemaName)
+	require.NoError(tb, err, "open setup connection")
+	_, schemaErr := setupDB.ExecContext(tb.Context(), "CREATE SCHEMA "+schemaName)
 	_ = setupDB.Close()
-	require.NoErrorf(t, schemaErr, "create schema %s", schemaName)
+	require.NoErrorf(tb, schemaErr, "create schema %s", schemaName)
 
 	var st *Store
-	t.Cleanup(func() {
+	tb.Cleanup(func() {
 		if st != nil {
 			_ = st.Close()
 		}
@@ -67,7 +72,7 @@ func newUninitializedPGStoreInternal(t *testing.T, dbURL string) *Store {
 			return
 		}
 		defer func() { _ = cleanupDB.Close() }()
-		_, _ = cleanupDB.Exec(fmt.Sprintf("DROP SCHEMA %s CASCADE", schemaName))
+		_, _ = cleanupDB.ExecContext(context.WithoutCancel(tb.Context()), fmt.Sprintf("DROP SCHEMA %s CASCADE", schemaName))
 	})
 
 	sep := "?"
@@ -77,39 +82,37 @@ func newUninitializedPGStoreInternal(t *testing.T, dbURL string) *Store {
 	testURL := dbURL + sep + "search_path=" + schemaName
 
 	st, err = Open(testURL)
-	require.NoError(t, err, "open store")
+	require.NoError(tb, err, "open store")
 	return st
 }
 
 // TestExclusiveLockTablesCoverCascade pins finding S4: every table with a
-// direct ON DELETE CASCADE foreign key to sources(id) MUST appear in
+// transitive ON DELETE CASCADE foreign-key chain to sources(id) MUST appear in
 // exclusiveLockTables, otherwise RemoveSourceSerialized's cascade DELETE can
 // race a concurrent writer to that table and reopen the race the EXCLUSIVE
 // lock exists to close.
-//
-// Before the fix, source_import_items (written by UpsertSourceImportItem) and
-// sync_checkpoints were absent, so this test would fail and name them. It is a
-// single-level pg_constraint query because both newly-added tables are direct
-// FKs to sources; that is authoritative for the cascade tables this lock must
-// cover.
 func TestExclusiveLockTablesCoverCascade(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	dbURL := skipUnlessPostgresInternal(t)
-	st := newPGStoreInternal(t, dbURL)
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
 
-	// Tables with a direct ON DELETE CASCADE FK to sources(id), read from the
-	// catalog (scoped to the test's current schema so sibling schemas can't
-	// leak in).
-	rows, err := st.DB().Query(`
-		SELECT DISTINCT c.conrelid::regclass::text
-		FROM pg_constraint c
-		JOIN pg_class child ON child.oid = c.conrelid
-		JOIN pg_namespace ns ON ns.oid = child.relnamespace
-		WHERE c.contype = 'f'
-		  AND c.confrelid = 'sources'::regclass
-		  AND c.confdeltype = 'c'
-		  AND ns.nspname = current_schema()
+	// UNION deduplicates tables reached through multiple paths and terminates
+	// even if a future schema introduces a cascade cycle. Scope every edge to
+	// this fixture's schema so sibling fixtures cannot leak into the result.
+	rows, err := st.DB().QueryContext(t.Context(), `
+		WITH RECURSIVE cascade_tables(oid) AS (
+			SELECT 'sources'::regclass::oid
+			UNION
+			SELECT c.conrelid FROM pg_constraint c
+			JOIN cascade_tables parent ON parent.oid = c.confrelid
+			WHERE c.contype = 'f' AND c.confdeltype = 'c'
+			  AND EXISTS (SELECT 1 FROM pg_class child
+				JOIN pg_namespace ns ON ns.oid = child.relnamespace
+				WHERE child.oid = c.conrelid AND ns.nspname = current_schema())
+		)
+		SELECT oid::regclass::text FROM cascade_tables
+		WHERE oid <> 'sources'::regclass::oid
 	`)
 	require.NoError(err, "query cascade tables")
 	defer func() { _ = rows.Close() }()
@@ -139,6 +142,9 @@ func TestExclusiveLockTablesCoverCascade(t *testing.T) {
 		"source_import_items must be a direct cascade target (sanity)")
 	assert.Contains(cascadeTables, "sync_checkpoints",
 		"sync_checkpoints must be a direct cascade target (sanity)")
+	assert.Contains(cascadeTables, "recording_references", "must traverse messages")
+	assert.Contains(cascadeTables, "source_merge_preserved_attachments", "must traverse attachments")
+	assert.Contains(cascadeTables, "visual_work_claims", "must traverse messages")
 
 	var missing []string
 	for _, tbl := range cascadeTables {
@@ -160,9 +166,6 @@ func TestExclusiveLockTablesCoverCascade(t *testing.T) {
 		"identity_match_evidence must be locked for candidate cascade cleanup")
 }
 
-// TestMaintenanceTimeoutResetSQL pins the exact statement the PG dialect uses
-// to lift the per-statement timeout — the mechanism finding S1's hatch relies
-// on. SQLite returns "" so runMaintenance issues no reset.
 // TestRemoveSourceSerializedDoesNotDeadlockWithPersonMerge pins the lock
 // ordering documented on BeginExclusive: MergeParticipants writes person
 // tables BEFORE participants/messages, the opposite of exclusiveLockTables'
@@ -174,9 +177,9 @@ func TestExclusiveLockTablesCoverCascade(t *testing.T) {
 // deadlock_timeout, so the loop requires every racing pair to succeed.
 func TestRemoveSourceSerializedDoesNotDeadlockWithPersonMerge(t *testing.T) {
 	require := require.New(t)
-	dbURL := skipUnlessPostgresInternal(t)
-	st := newPGStoreInternal(t, dbURL)
-	ctx := context.Background()
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
 
 	for i := range 15 {
 		source, err := st.GetOrCreateSource("gmail", fmt.Sprintf("race%d@example.com", i))
@@ -218,9 +221,9 @@ func TestRemoveSourceSerializedDoesNotDeadlockWithPersonMerge(t *testing.T) {
 // identities for a source that is concurrently deleted.
 func TestRemoveSourceSerializedDoesNotDeadlockWithLegacyIdentityMigration(t *testing.T) {
 	require := require.New(t)
-	dbURL := skipUnlessPostgresInternal(t)
-	st := newPGStoreInternal(t, dbURL)
-	ctx := context.Background()
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
 
 	_, err := st.GetOrCreateSource("gmail", "stable@example.com")
 	require.NoError(err, "create eligible source")
@@ -228,7 +231,7 @@ func TestRemoveSourceSerializedDoesNotDeadlockWithLegacyIdentityMigration(t *tes
 	for i := range 15 {
 		source, err := st.GetOrCreateSource("imessage", fmt.Sprintf("+1555010%04d", i))
 		require.NoError(err, "iteration %d: create removable source", i)
-		_, err = st.DB().Exec(st.Rebind(
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(
 			`DELETE FROM applied_migrations WHERE name = ?`), migrationLegacyIdentity)
 		require.NoError(err, "iteration %d: clear migration marker", i)
 		address := fmt.Sprintf("me%d@example.com", i)
@@ -261,13 +264,14 @@ func TestRemoveSourceSerializedDoesNotDeadlockWithLegacyIdentityMigration(t *tes
 // participants each iteration so every call takes the write path.
 func TestRemoveSourceSerializedDoesNotDeadlockWithSetParticipantIdentifier(t *testing.T) {
 	require := require.New(t)
-	dbURL := skipUnlessPostgresInternal(t)
-	st := newPGStoreInternal(t, dbURL)
-	ctx := context.Background()
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
 
 	stable, err := st.GetOrCreateSource("gmail", "stable@example.com")
 	require.NoError(err, "create stable source")
-	_, err = st.DB().Exec(
+	_, err = st.DB().ExecContext(
+		t.Context(),
 		`INSERT INTO account_identities (source_id, address, source_signal)
 		 VALUES ($1, $2, $3)`,
 		stable.ID, "me@example.com", "test")
@@ -303,9 +307,90 @@ func TestRemoveSourceSerializedDoesNotDeadlockWithSetParticipantIdentifier(t *te
 	}
 }
 
-func TestMaintenanceTimeoutResetSQL(t *testing.T) {
-	assert.Equal(t, "SET LOCAL statement_timeout = 0", (&PostgreSQLDialect{}).MaintenanceTimeoutResetSQL())
-	assert.Empty(t, (&SQLiteDialect{}).MaintenanceTimeoutResetSQL())
+func TestMergeSourcesDoesNotDeadlockWithSerializedSourceRemoval(t *testing.T) {
+	require := require.New(t)
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
+	from, err := st.GetOrCreateSource("gmail", "merge-history@example.test")
+	require.NoError(err)
+	into, err := st.GetOrCreateSource("gmail", "merge-live@example.test")
+	require.NoError(err)
+	removable, err := st.GetOrCreateSource("gmail", "remove-unrelated@example.test")
+	require.NoError(err)
+
+	beforeLock := make(chan struct{})
+	continueMerge := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(continueMerge) }) }
+	defer release()
+	st.sourceMergeBeforeIdentityLockHook = func() {
+		close(beforeLock)
+		<-continueMerge
+	}
+	defer func() { st.sourceMergeBeforeIdentityLockHook = nil }()
+
+	mergeDone := make(chan error, 1)
+	go func() {
+		_, err := st.MergeSourcesContext(ctx, MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID})
+		mergeDone <- err
+	}()
+	select {
+	case <-beforeLock:
+	case <-time.After(10 * time.Second):
+		require.FailNow("merge did not reach the identity-lock barrier")
+	}
+
+	removeDone := make(chan error, 1)
+	go func() {
+		_, _, err := st.RemoveSourceSerialized(ctx, removable.ID)
+		removeDone <- err
+	}()
+
+	// Policy W now precedes both identity and table locks. Observe removal
+	// waiting at that real advisory fence while merge owns it, then let merge
+	// finish; neither operation may retain lower-order locks across that wait.
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	removeFinished := false
+	var removeErr error
+	waitingForPolicy := false
+	for !removeFinished && !waitingForPolicy {
+		select {
+		case removeErr = <-removeDone:
+			removeFinished = true
+		case <-ticker.C:
+			var waiting bool
+			err := st.DB().QueryRowContext(ctx, `SELECT EXISTS (
+				SELECT 1 FROM pg_stat_activity
+                WHERE datname=current_database() AND pid<>pg_backend_pid()
+                AND wait_event_type='Lock' AND query LIKE '%msgvault.conversation_policy%'
+                AND query LIKE '%pg_advisory_xact_lock%'
+			)`).Scan(&waiting)
+			require.NoError(err, "observe serialized removal's policy lock")
+			waitingForPolicy = waiting
+		case <-deadline.C:
+			require.FailNow("serialized removal neither completed nor exposed its waiting policy lock")
+		}
+	}
+	release()
+
+	select {
+	case err := <-mergeDone:
+		require.NoError(err, "merge must succeed after lock ordering is respected")
+	case <-time.After(15 * time.Second):
+		require.FailNow("merge did not finish after releasing the identity-lock barrier")
+	}
+	if !removeFinished {
+		select {
+		case removeErr = <-removeDone:
+		case <-time.After(15 * time.Second):
+			require.FailNow("serialized source removal did not finish")
+		}
+	}
+	require.NoError(removeErr, "unrelated serialized source removal must succeed")
 }
 
 // is57014 reports whether err is the PostgreSQL query_canceled SQLSTATE raised
@@ -326,9 +411,9 @@ func is57014(err error) bool { return isPgError(err, "57014") }
 //     statement_timeout is 100ms runs pg_sleep(0.3) to completion, because the
 //     hatch resets the timeout to 0 inside the maintenance tx.
 func TestMaintenanceHatchLiftsStatementTimeout(t *testing.T) {
-	dbURL := skipUnlessPostgresInternal(t)
-	st := newPGStoreInternal(t, dbURL)
-	ctx := context.Background()
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
 
 	d := &PostgreSQLDialect{}
 
@@ -402,24 +487,24 @@ func TestMaintenanceHatchLiftsStatementTimeout(t *testing.T) {
 func TestRepackMetadataMaintenanceLiftsStatementTimeout(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	dbURL := skipUnlessPostgresInternal(t)
-	st := newPGStoreInternal(t, dbURL)
-	ctx := context.Background()
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
 	const (
 		packID = "01hzy3v7q8r9s0t1a2v3w4x6j1"
 		hash   = "aa11223344556677889900aabbccddeeff00112233445566778899aabbccddee"
 	)
 
-	_, err := st.DB().Exec(`
+	_, err := st.DB().ExecContext(t.Context(), `
 		INSERT INTO attachment_packs (pack_id, entry_count, stored_bytes, created_at)
 		VALUES ($1, 1, 64, $2)`, packID, time.Now().UTC().Format(time.RFC3339))
 	require.NoError(err, "insert zero-live pack record")
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		INSERT INTO attachment_pack_index
 		    (blob_hash, pack_id, pack_offset, stored_len, raw_len, flags, crc32c)
 		VALUES ($1, $2, 6, 64, 64, 0, 0)`, hash, packID)
 	require.NoError(err, "insert stale mapping")
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		CREATE FUNCTION slow_repack_maintenance_delete() RETURNS trigger
 		LANGUAGE plpgsql AS $$
 		BEGIN
@@ -427,12 +512,12 @@ func TestRepackMetadataMaintenanceLiftsStatementTimeout(t *testing.T) {
 		    RETURN OLD;
 		END $$`)
 	require.NoError(err, "create slow maintenance trigger function")
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		CREATE TRIGGER slow_repack_mapping_delete
 		BEFORE DELETE ON attachment_pack_index
 		FOR EACH ROW EXECUTE FUNCTION slow_repack_maintenance_delete()`)
 	require.NoError(err, "create slow mapping trigger")
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		CREATE TRIGGER slow_repack_record_delete
 		BEFORE DELETE ON attachment_packs
 		FOR EACH ROW EXECUTE FUNCTION slow_repack_maintenance_delete()`)
@@ -464,4 +549,118 @@ func TestRepackMetadataMaintenanceLiftsStatementTimeout(t *testing.T) {
 	deleted, err := st.DeleteEmptyPackRecord(ctx, packID)
 	require.NoError(err, "slow cleanup must run with maintenance timeout disabled")
 	assert.True(deleted)
+}
+
+// TestSourceWriteTxDoesNotDeadlockWithSerializedSourceRemoval holds a source
+// removal between its two lock steps: BeginExclusive takes the identity row,
+// then locks sync_runs and the other cascade tables. A page transaction that
+// starts in between must wait on the identity row without holding sync_runs,
+// or the removal's LOCK TABLE and the page deadlock. The removal's steps run
+// by hand because BeginExclusive offers no point to pause between them.
+func TestSourceWriteTxDoesNotDeadlockWithSerializedSourceRemoval(t *testing.T) {
+	require := require.New(t)
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
+	source, err := st.GetOrCreateSource("discord", "900000000000000001")
+	require.NoError(err)
+	removed, err := st.GetOrCreateSource("discord", "900000000000000002")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "900000000000000003", "channel", "general")
+	require.NoError(err)
+
+	removal, err := st.DB().Conn(ctx)
+	require.NoError(err)
+	defer func() { _ = removal.Close() }()
+	_, err = removal.ExecContext(ctx, "BEGIN")
+	require.NoError(err)
+	defer func() { _, _ = removal.ExecContext(context.WithoutCancel(ctx), "ROLLBACK") }()
+	_, err = removal.ExecContext(ctx, "UPDATE archive_metadata SET value = value WHERE key = $1", identityRevisionKey)
+	require.NoError(err)
+	var removalPID int
+	require.NoError(removal.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&removalPID))
+
+	pageDone := make(chan error, 1)
+	go func() {
+		pageDone <- st.WithSourceWriteTxContext(ctx, source.ID, func(ctx context.Context) error {
+			_, err := st.UpsertMessageContext(ctx, &Message{
+				SourceID: source.ID, ConversationID: conversationID,
+				SourceMessageID: "900000000000000004", MessageType: "discord",
+			})
+			return err
+		})
+	}()
+	require.Eventually(func() bool {
+		var waiting bool
+		err := st.DB().QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> $1 AND wait_event_type = 'Lock')`,
+			removalPID).Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond, "the page transaction must wait on the removal")
+
+	_, err = removal.ExecContext(ctx, "LOCK TABLE "+strings.Join(exclusiveLockTables, ", ")+" IN EXCLUSIVE MODE")
+	require.NoError(err, "the removal must take its table locks while the page waits")
+	_, err = removal.ExecContext(ctx, "DELETE FROM sources WHERE id = $1", removed.ID)
+	require.NoError(err)
+	_, err = removal.ExecContext(ctx, "COMMIT")
+	require.NoError(err)
+	require.NoError(<-pageDone)
+}
+
+// TestSourceWriteTxRepliesBesidePolicyRefresh runs a Discord-style page that
+// writes a message, then links a reply, while a policy refresh starts in
+// between. The page must hold the shared policy fence from its start: taking
+// it only at the reply would wait on the refresh while the refresh waits on
+// the page's identity row.
+func TestSourceWriteTxRepliesBesidePolicyRefresh(t *testing.T) {
+	require := require.New(t)
+	skipUnlessPostgresInternal(t)
+	st := newPGStoreInternal(t)
+	ctx := t.Context()
+	source, err := st.GetOrCreateSource("discord", "900000000000000011")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "900000000000000012", "channel", "general")
+	require.NoError(err)
+	_, err = st.UpsertMessageContext(ctx, &Message{
+		SourceID: source.ID, ConversationID: conversationID,
+		SourceMessageID: "900000000000000013", MessageType: "discord",
+	})
+	require.NoError(err)
+
+	written := make(chan struct{})
+	proceed := make(chan struct{})
+	pageDone := make(chan error, 1)
+	go func() {
+		pageDone <- st.WithSourceWriteTxContext(ctx, source.ID, func(ctx context.Context) error {
+			if _, err := st.UpsertMessageContext(ctx, &Message{
+				SourceID: source.ID, ConversationID: conversationID,
+				SourceMessageID: "900000000000000014", MessageType: "discord",
+			}); err != nil {
+				return err
+			}
+			close(written)
+			<-proceed
+			return st.SetReplyToContext(ctx, source.ID, "900000000000000014", "900000000000000013")
+		})
+	}()
+	<-written
+	refreshDone := make(chan error, 1)
+	go func() {
+		refreshDone <- st.SetConversationPolicyOverride(ctx, source.ID, "900000000000000012", conversationpolicy.Full)
+	}()
+	require.Eventually(func() bool {
+		var waiting bool
+		err := st.DB().QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock')`).Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond, "the refresh must wait on the page")
+	close(proceed)
+	require.NoError(<-pageDone)
+	require.NoError(<-refreshDone)
+	var parent sql.NullInt64
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT reply_to_message_id FROM messages WHERE source_id = ? AND source_message_id = ?`),
+		source.ID, "900000000000000014").Scan(&parent))
+	assert.True(t, parent.Valid, "the reply links to its parent")
 }

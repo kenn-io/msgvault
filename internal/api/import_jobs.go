@@ -28,6 +28,7 @@ var (
 
 type ImportJobRequest struct {
 	Account  string `json:"account" minLength:"1"`
+	SourceID int64  `json:"source_id,omitzero" minimum:"1"`
 	After    string `json:"after,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
 	Before   string `json:"before,omitempty" pattern:"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"`
 	Limit    int    `json:"limit,omitzero" minimum:"0"`
@@ -99,6 +100,15 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to resolve import account")
 		return
 	}
+	if req.SourceID != 0 {
+		filtered := sources[:0]
+		for _, source := range sources {
+			if source.ID == req.SourceID {
+				filtered = append(filtered, source)
+			}
+		}
+		sources = filtered
+	}
 	source, err := resolveExactImportSource(sources, req.Account)
 	switch {
 	case errors.Is(err, errImportAmbiguousSource):
@@ -132,7 +142,7 @@ func (s *Server) handleCreateImportJob(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to create import job")
 		return
 	}
-	finishIdleWork, idleAcquired := s.idleTracker.BeginWork()
+	finishIdleWork, idleAcquired := s.idleTracker.BeginWorkContext(r.Context())
 	if !idleAcquired {
 		release()
 		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "Historical imports are unavailable")
@@ -298,11 +308,16 @@ func validateImportJobRequest(req ImportJobRequest) string {
 	if req.Limit < 0 {
 		return "limit must be a non-negative integer"
 	}
-	after, afterSet, err := parseImportDate(req.After)
+	return ValidateImportJobDates(req.After, req.Before)
+}
+
+// ValidateImportJobDates checks the optional bounds of a historical import.
+func ValidateImportJobDates(afterRaw, beforeRaw string) string {
+	after, afterSet, err := parseImportDate(afterRaw)
 	if err != nil {
 		return "after must use YYYY-MM-DD"
 	}
-	before, beforeSet, err := parseImportDate(req.Before)
+	before, beforeSet, err := parseImportDate(beforeRaw)
 	if err != nil {
 		return "before must use YYYY-MM-DD"
 	}

@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/agentgrant"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -39,7 +40,7 @@ func TestAgentTokensDoNotSurviveRestart(t *testing.T) {
 	// Second "instance": fresh registry with no knowledge of the previous grant.
 	srv2, _ := newAgentTokenTestServer(t)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
 	req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 	w := httptest.NewRecorder()
 	srv2.Router().ServeHTTP(w, req)
@@ -71,6 +72,8 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 		VectorCfg:     vector.Config{Enabled: true},
 		VectorStatus:  VectorStatusReady,
 	})
+	monitor, _ := failingBeeper(t)
+	srv.failingSources = monitor.Failing
 	reg := agentgrant.NewRegistry()
 	srv.agentGrants = reg
 
@@ -80,14 +83,14 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 
 	// Hold the gate with a label so operationHealth() returns a labelled entry
 	// and operationBusyHealth() returns Busy only.
-	releaseGate, ok := gate.BeginLabeledWorkContext(context.Background(), "test-operation")
+	releaseGate, ok := gate.BeginLabeledWorkContext(t.Context(), "test-operation")
 	require.True(ok, "must acquire gate")
 	defer releaseGate()
 
 	srv.SetVectorInitError(errors.New("synthetic provider detail"))
 
 	// Owner caller.
-	reqO := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	reqO := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
 	reqO.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 	wO := httptest.NewRecorder()
 	srv.Router().ServeHTTP(wO, reqO)
@@ -96,20 +99,34 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 	var ownerResp HealthResponse
 	require.NoError(json.NewDecoder(wO.Body).Decode(&ownerResp))
 
-	for _, credential := range []struct{ header, key string }{
-		{apiprotocol.AgentTokenHeader, secret},
-		{"X-Api-Key", remoteClientTestReaderKey},
+	// A host's source scope restricts an owner-key request too, whether or
+	// not it authorizes any source.
+	for _, credential := range []struct {
+		header, key string
+		scope       []int64
+	}{
+		{apiprotocol.AgentTokenHeader, secret, nil},
+		{"X-Api-Key", remoteClientTestReaderKey, nil},
+		{"X-Api-Key", agentTokenTestAPIKey, []int64{1}},
+		{"X-Api-Key", agentTokenTestAPIKey, []int64{}},
 	} {
-		reqD := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+		ctx := t.Context()
+		if credential.scope != nil {
+			ctx = sourcescope.WithSourceIDs(ctx, credential.scope)
+		}
+		reqD := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/health", nil)
 		reqD.Header.Set(credential.header, credential.key)
 		wD := httptest.NewRecorder()
 		srv.Router().ServeHTTP(wD, reqD)
 		require.Equal(http.StatusOK, wD.Code, "restricted health: %s", wD.Body.String())
 
+		restrictedBody := wD.Body.String()
 		var restrictedResp HealthResponse
-		require.NoError(json.NewDecoder(wD.Body).Decode(&restrictedResp))
+		require.NoError(json.Unmarshal([]byte(restrictedBody), &restrictedResp))
 
-		assert.Equal("ok", restrictedResp.Status)
+		assert.Equal(HealthStatusDegraded, restrictedResp.Status)
+		assert.Empty(restrictedResp.FailingSources, "restricted callers must not see failing source identifiers")
+		assert.NotContains(restrictedBody, "acct-1")
 		assert.Equal(ownerResp.APISchemaVersion, restrictedResp.APISchemaVersion)
 		require.NotNil(restrictedResp.Operation)
 		assert.True(restrictedResp.Operation.Busy)
@@ -119,7 +136,9 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 		assert.Nil(restrictedResp.Vector.TextEnabled)
 		assert.Nil(restrictedResp.Vector.VisualEnabled)
 	}
-	assert.Equal("ok", ownerResp.Status)
+	assert.Equal(HealthStatusDegraded, ownerResp.Status)
+	require.Len(ownerResp.FailingSources, 1)
+	assert.Equal("acct-1", ownerResp.FailingSources[0].Identifier)
 	assert.NotEmpty(ownerResp.APISchemaVersion)
 	require.NotNil(ownerResp.Operation)
 	assert.Equal("test-operation", ownerResp.Operation.Label)
@@ -196,7 +215,7 @@ func TestAgentTokenSenderSelectionsSnapshotConfirmedIdentities(t *testing.T) {
 			SourceIDs: []int64{1}, SenderSelections: selections,
 		})
 		requirements.NoError(err)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(body))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 		resp := httptest.NewRecorder()
@@ -222,7 +241,7 @@ func TestAgentTokenSenderSelectionsSnapshotConfirmedIdentities(t *testing.T) {
 		SourceIDs: []int64{1}, SenderSelections: map[string][]string{"1": {"unknown@example.com"}},
 	})
 	requirements.NoError(err)
-	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(badBody))
+	badReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(badBody))
 	badReq.Header.Set("Content-Type", "application/json")
 	badReq.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 	badResp := httptest.NewRecorder()
@@ -245,7 +264,7 @@ func TestAgentTokenIssueRequiresOwnerKey(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("no auth gets 401", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
@@ -253,7 +272,7 @@ func TestAgentTokenIssueRequiresOwnerKey(t *testing.T) {
 	})
 
 	t.Run("owner API key gets 201", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 		w := httptest.NewRecorder()
@@ -267,7 +286,7 @@ func TestAgentTokenIssueRequiresOwnerKey(t *testing.T) {
 		_, secret, _, issuErr := reg.Issue("delegated-caller", []agentgrant.Permission{agentgrant.PermissionDraftCreate}, []agentgrant.SourceRef{src}, time.Time{})
 		require.NoError(t, issuErr)
 
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set(apiprotocol.AgentTokenHeader, secret)
 		w := httptest.NewRecorder()
@@ -306,7 +325,7 @@ func TestIssueAgentTokenUsesEffectiveRequestOrigin(t *testing.T) {
 		SourceIDs:   []int64{1},
 	})
 	require.NoError(err)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(body))
 	req.RemoteAddr = "127.0.0.1:12345"
 	req.Host = "127.0.0.1:8080"
 	req.Header.Set("Content-Type", "application/json")
@@ -328,14 +347,14 @@ func TestAgentTokenListRequiresOwnerKey(t *testing.T) {
 	srv, _ := newAgentTokenTestServer(t)
 
 	t.Run("no auth gets 401", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/agent-tokens", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/agent-tokens", nil)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		assert.Equal(t, http.StatusUnauthorized, w.Code)
 	})
 
 	t.Run("owner API key gets 200", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/agent-tokens", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/agent-tokens", nil)
 		req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
@@ -349,14 +368,14 @@ func TestAgentTokenRevokeRequiresOwnerKey(t *testing.T) {
 	srv, _ := newAgentTokenTestServer(t)
 
 	t.Run("no auth gets 401", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agent-tokens/nonexistent", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/agent-tokens/nonexistent", nil)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		assert.Equal(t, http.StatusUnauthorized, w.Code)
 	})
 
 	t.Run("owner API key revoke nonexistent ID returns 204", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodDelete, "/api/v1/agent-tokens/nonexistent-id", nil)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/agent-tokens/nonexistent-id", nil)
 		req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
@@ -381,7 +400,7 @@ func TestAgentTokenSecretNotInListResponse(t *testing.T) {
 	require.NoError(err)
 
 	// Issue the token
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 	w := httptest.NewRecorder()
@@ -394,7 +413,7 @@ func TestAgentTokenSecretNotInListResponse(t *testing.T) {
 	assert.Greater(len(issueResp.Secret), 10, "secret must be non-trivial")
 
 	// List the tokens - secret must NOT appear
-	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/agent-tokens", nil)
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/agent-tokens", nil)
 	req2.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 	w2 := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w2, req2)
@@ -447,7 +466,7 @@ func TestAgentTokenRoutesExemptFromOperationGate(t *testing.T) {
 	}
 	prereqBytes, err := json.Marshal(prereq)
 	require.NoError(err)
-	preReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(prereqBytes))
+	preReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(prereqBytes))
 	preReq.Header.Set("Content-Type", "application/json")
 	preReq.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 	preW := httptest.NewRecorder()
@@ -458,13 +477,13 @@ func TestAgentTokenRoutesExemptFromOperationGate(t *testing.T) {
 	require.NotEmpty(preIssued.ID)
 
 	// Hold the gate so all normal mutations would block.
-	release, ok := gate.BeginLabeledWorkContext(context.Background(), "msgvault sync alice@example.com")
+	release, ok := gate.BeginLabeledWorkContext(t.Context(), "msgvault sync alice@example.com")
 	require.True(ok, "must acquire gate")
 	defer release()
 
 	// Revoke must succeed (204) while gate is held.
 	t.Run("revoke succeeds under gate contention", func(t *testing.T) {
-		revokeReq := httptest.NewRequest(http.MethodDelete, "/api/v1/agent-tokens/"+preIssued.ID, nil)
+		revokeReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/agent-tokens/"+preIssued.ID, nil)
 		revokeReq.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 		revokeW := httptest.NewRecorder()
 		srv.Router().ServeHTTP(revokeW, revokeReq)
@@ -486,7 +505,7 @@ func TestAgentTokenRoutesExemptFromOperationGate(t *testing.T) {
 		}
 		issueBytes, marshalErr := json.Marshal(issueReq)
 		require.NoError(marshalErr)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(issueBytes))
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(issueBytes))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 		w := httptest.NewRecorder()
@@ -667,7 +686,7 @@ func TestHandleIssueAgentTokenValidation(t *testing.T) {
 				require.NoError(t, marshalErr)
 			}
 
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 			w := httptest.NewRecorder()
@@ -702,7 +721,7 @@ func TestRevocationDeniesSubsequentAuthentication(t *testing.T) {
 	}
 	bodyBytes, err := json.Marshal(reqBody)
 	require.NoError(err)
-	issueReq := httptest.NewRequest(http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
+	issueReq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/agent-tokens", bytes.NewReader(bodyBytes))
 	issueReq.Header.Set("Content-Type", "application/json")
 	issueReq.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 	issueW := httptest.NewRecorder()
@@ -715,21 +734,21 @@ func TestRevocationDeniesSubsequentAuthentication(t *testing.T) {
 	require.NotEmpty(issued.Secret)
 
 	// Step 2: prove the token authenticates.
-	healthReq1 := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	healthReq1 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
 	healthReq1.Header.Set(apiprotocol.AgentTokenHeader, issued.Secret)
 	healthW1 := httptest.NewRecorder()
 	srv.Router().ServeHTTP(healthW1, healthReq1)
 	assert.Equal(http.StatusOK, healthW1.Code, "pre-revocation: token must authenticate")
 
 	// Step 3: revoke via HTTP.
-	revokeReq := httptest.NewRequest(http.MethodDelete, "/api/v1/agent-tokens/"+issued.ID, nil)
+	revokeReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/agent-tokens/"+issued.ID, nil)
 	revokeReq.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 	revokeW := httptest.NewRecorder()
 	srv.Router().ServeHTTP(revokeW, revokeReq)
 	assert.Equal(http.StatusNoContent, revokeW.Code, "revoke: %s", revokeW.Body.String())
 
 	// Step 4: prove the token no longer authenticates.
-	healthReq2 := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	healthReq2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
 	healthReq2.Header.Set(apiprotocol.AgentTokenHeader, issued.Secret)
 	healthW2 := httptest.NewRecorder()
 	srv.Router().ServeHTTP(healthW2, healthReq2)
@@ -747,7 +766,7 @@ func TestAgentTokenManagementDisabled(t *testing.T) {
 		{http.MethodDelete, agentTokensPath + "/nonexistent"},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, tc.path, nil)
+			req := httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil)
 			req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
@@ -755,6 +774,75 @@ func TestAgentTokenManagementDisabled(t *testing.T) {
 			var response ErrorResponse
 			require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
 			assert.Equal(t, "agent_access_disabled", response.Error)
+		})
+	}
+}
+
+func TestAgentTokenIncomingSendersIndependentOfDraftIdentities(t *testing.T) {
+	stub := &agentTokenIdentityStore{
+		stubSourceStore: &stubSourceStore{src: &store.Source{ID: 1, SourceType: "gmail", Identifier: "owner@example.test"}},
+		identities:      []store.AccountIdentity{{SourceID: 1, Address: "owner@example.test", ConfirmedAt: time.Now()}},
+	}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Server: config.ServerConfig{APIKey: agentTokenTestAPIKey, AgentAccess: true}}, Store: stub, Logger: testLogger()})
+	srv.agentGrants = agentgrant.NewRegistry()
+	for _, tc := range []struct {
+		name, field, restrictions string
+		permissions               []string
+		status                    int
+	}{
+		{"canonical incoming", "incoming_senders", `{"1":["Code Sender <CODES@example.test>"]}`, []string{"message.read", "message.archive", "draft.create"}, http.StatusCreated},
+		{"dotless", "incoming_senders", `{"1":["Root@localhost"]}`, []string{"message.read"}, http.StatusCreated},
+		{"omitted", "incoming_senders", "", []string{"message.archive"}, http.StatusCreated},
+		{"empty", "incoming_senders", `{"1":[]}`, []string{"message.archive"}, http.StatusBadRequest},
+		{"top-level null", "incoming_senders", `null`, []string{"message.archive"}, http.StatusBadRequest},
+		{"unknown field", "incoming_sender", `{"1":["codes@example.test"]}`, []string{"message.read"}, http.StatusBadRequest},
+		{"duplicate", "incoming_senders", `{"1":["codes@example.test","CODES@example.test"]}`, []string{"message.archive"}, http.StatusBadRequest},
+		{"duplicate dotless domain", "incoming_senders", `{"1":["Root@localhost","root@localhost"]}`, []string{"message.archive"}, http.StatusBadRequest},
+		{"invalid mailbox", "incoming_senders", `{"1":["invalid"]}`, []string{"message.archive"}, http.StatusBadRequest},
+		{"unselected", "incoming_senders", `{"2":["codes@example.test"]}`, []string{"message.archive"}, http.StatusBadRequest},
+		{"noncanonical source", "incoming_senders", `{"01":["codes@example.test"]}`, []string{"message.archive"}, http.StatusBadRequest},
+		{"invalid source", "incoming_senders", `{"invalid":["codes@example.test"]}`, []string{"message.archive"}, http.StatusBadRequest},
+		{"draft only", "incoming_senders", `{"1":["codes@example.test"]}`, []string{"draft.create"}, http.StatusCreated},
+		{"read with verification", "incoming_senders", `{"1":["codes@example.test"]}`, []string{"message.read", "verification.read"}, http.StatusCreated},
+		{"read with draft.edit", "incoming_senders", `{"1":["codes@example.test"]}`, []string{"message.read", "draft.edit"}, http.StatusBadRequest},
+		{"read with draft.delete", "incoming_senders", `{"1":["codes@example.test"]}`, []string{"message.read", "draft.delete"}, http.StatusBadRequest},
+		{"read with calendar.read", "incoming_senders", `{"1":["codes@example.test"]}`, []string{"message.read", "calendar.read"}, http.StatusBadRequest},
+		{"missing permission", "incoming_senders", `{"1":["codes@example.test"]}`, []string{"calendar.read"}, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertionsForTest := assert.New(t)
+			requirementsForTest := require.New(t)
+			permissions, err := json.Marshal(tc.permissions)
+			requirementsForTest.NoError(err)
+			body := fmt.Sprintf(`{"label":"archive-test","permissions":%s,"source_ids":[1]}`, permissions)
+			if tc.restrictions != "" {
+				body = strings.TrimSuffix(body, "}") + `,"` + tc.field + `":` + tc.restrictions + "}"
+			}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, agentTokensPath, strings.NewReader(body))
+			req.Header.Set("X-Api-Key", agentTokenTestAPIKey)
+			req.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			srv.Router().ServeHTTP(response, req)
+			requirementsForTest.Equal(tc.status, response.Code, response.Body.String())
+			if tc.status != http.StatusCreated {
+				return
+			}
+			var issued agentTokenIssueResponse
+			requirementsForTest.NoError(json.Unmarshal(response.Body.Bytes(), &issued))
+			requirementsForTest.Len(issued.Sources, 1)
+			assertionsForTest.Equal([]string{"owner@example.test"}, issued.Sources[0].SenderKeys)
+			grant, ok := srv.agentGrants.Lookup(issued.Secret)
+			requirementsForTest.True(ok)
+			if tc.restrictions == "" {
+				assertionsForTest.Empty(grant.Sources[0].IncomingSenderKeys)
+			} else {
+				expected := "codes@example.test"
+				if tc.name == "dotless" {
+					expected = "root@localhost"
+				}
+				assertionsForTest.Equal([]string{expected}, grant.Sources[0].IncomingSenderKeys)
+				assertionsForTest.Equal([]string{expected}, issued.Sources[0].IncomingSenders)
+			}
 		})
 	}
 }

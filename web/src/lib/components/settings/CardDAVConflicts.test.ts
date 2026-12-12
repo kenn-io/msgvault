@@ -1,3 +1,4 @@
+import { requestOf } from '../../directory/entity-fixtures.test-support';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -56,10 +57,6 @@ function conflictDetail(id: number, overrides: Record<string, unknown> = {}) {
   };
 }
 
-function requestOf(input: RequestInfo | URL): Request {
-  return input instanceof Request ? input : new Request(input);
-}
-
 function deferredResponse() {
   let resolve!: (response: Response) => void;
   const promise = new Promise<Response>((settle) => { resolve = settle; });
@@ -116,7 +113,7 @@ describe('CardDAVConflicts', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Use address book version' }));
     await fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }));
-    const accountControl = screen.getByRole('button', { name: 'Save CardDAV account' });
+    const accountControl = screen.getByRole('button', { name: 'Test CardDAV connection' });
     accountControl.focus();
     expect(document.activeElement).toBe(accountControl);
     available = false;
@@ -228,14 +225,16 @@ describe('CardDAVConflicts', () => {
     controller.destroy();
   });
 
-  it('renders typed unavailable as optional setup without detail or mutation and recovers on load', async () => {
+  it('renders typed unavailable as optional setup without detail or mutation, shows a failed Retry, and recovers on the next', async () => {
     let configured = false;
+    let offline = false;
     const requests: Array<{ method: string; path: string }> = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const request = requestOf(input);
       const path = new URL(request.url).pathname;
       requests.push({ method: request.method, path });
       if (path === '/api/v1/carddav/conflicts') {
+        if (offline) throw new TypeError('Failed to fetch');
         if (!configured) {
           return Response.json({ error: 'carddav_unavailable', message: forbidden.credential }, { status: 503 });
         }
@@ -255,11 +254,18 @@ describe('CardDAVConflicts', () => {
     expect(rendered.container.textContent).not.toContain(forbidden.credential);
     expect(requests).toEqual([{ method: 'GET', path: '/api/v1/carddav/conflicts' }]);
 
+    offline = true;
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Unable to load contact conflicts.')).toBeDefined();
+    expect(screen.queryByText('Check your address-book connection in Settings.')).toBeNull();
+
+    offline = false;
     configured = true;
-    await controller.load();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Review conflict 41 in Synthetic contacts' }));
     expect(await screen.findByRole('region', { name: 'Contact conflict 41 comparison' })).toBeDefined();
     expect(requests).toEqual([
+      { method: 'GET', path: '/api/v1/carddav/conflicts' },
       { method: 'GET', path: '/api/v1/carddav/conflicts' },
       { method: 'GET', path: '/api/v1/carddav/conflicts' },
       { method: 'GET', path: '/api/v1/carddav/conflicts/41' }

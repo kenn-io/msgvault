@@ -26,6 +26,12 @@ type ConversationResponse struct {
 	Total     int64           `json:"total"`
 }
 
+// ConversationParticipant identifies the archived person behind a display label.
+type ConversationParticipant struct {
+	ParticipantID int64  `json:"participant_id"`
+	Display       string `json:"display"`
+}
+
 type conversationStore interface {
 	ConversationExists(conversationID int64) (bool, error)
 	GetConversationWindow(conversationID, anchorID int64, before, after int) (*store.ConversationWindow, error)
@@ -181,17 +187,29 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 	}
 	messages := make([]MessageDetail, 0, len(window.Messages))
 	for _, message := range window.Messages {
+		tabTitle := ""
+		if message.ID == anchorID {
+			tabTitle = messageTabTitle(message.ConversationType, message.MessageType, messageVerificationContent(message.Subject, message.Snippet, message.ConversationTitle, message.BodyText, message.BodyHTML, len(message.Attachments), func(i int) string { return message.Attachments[i].Filename }))
+		}
 		detail := MessageDetail{
-			MessageSummary: toMessageSummary(message),
-			Body:           message.Body,
-			BodyHTML:       s.archivedRemoteImageHTML(r.Context(), message.ID, message.BodyHTML),
-			BodyOmitted:    message.BodyOmitted,
-			IsFromMe:       message.IsFromMe,
-			Attachments:    make([]AttachmentInfo, 0, len(message.Attachments)),
+			RelatedMessageID: message.RelatedMessageID,
+			TabTitle:         tabTitle,
+			MessageSummary:   toMessageSummary(message),
+			Body:             message.Body,
+			BodyHTML:         s.archivedRemoteImageHTML(r.Context(), message.ID, message.BodyHTML),
+			BodyOmitted:      message.BodyOmitted,
+			IsFromMe:         message.IsFromMe,
+			Attachments:      make([]AttachmentInfo, 0, len(message.Attachments)),
 		}
 		for _, attachment := range message.Attachments {
 			detail.Attachments = append(detail.Attachments, attachmentInfoFromStore(attachment))
 		}
+		participants := make([]ConversationParticipant, 0, len(message.ToParticipants))
+		for _, recipient := range message.ToParticipants {
+			participants = append(participants, ConversationParticipant{ParticipantID: recipient.ParticipantID, Display: recipient.Display})
+		}
+		detail.FromParticipantID = message.FromParticipantID
+		detail.ToParticipants = participants
 		messages = append(messages, detail)
 	}
 	writeJSON(w, http.StatusOK, ConversationResponse{

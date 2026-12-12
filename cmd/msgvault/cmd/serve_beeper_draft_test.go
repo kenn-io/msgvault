@@ -105,6 +105,8 @@ func newBeeperDraftFixture(t *testing.T) beeperDraftFixture {
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("beeper", "whatsapp")
 	require.NoError(t, err)
+	_, err = st.EnsureConversationWithType(source.ID, beeperDraftTestChat, "channel", "Chat")
+	require.NoError(t, err)
 	fake := &fakeBeeperDrafts{account: source.Identifier, draft: "null"}
 	server := httptest.NewServer(fake)
 	t.Cleanup(server.Close)
@@ -166,6 +168,7 @@ func TestBeeperDraftWritesCheckTheComposerFirst(t *testing.T) {
 	created, err := f.create(t, nil, "hello")
 	require.NoError(err)
 	assert.Equal("created", created.Status)
+	assert.Equal("not_applicable", created.RecipientProvenanceStatus)
 	assert.Equal(int64(1), created.Revision)
 	require.NotNil(created.Content)
 	assert.Equal("<p>hello</p>", *created.Content)

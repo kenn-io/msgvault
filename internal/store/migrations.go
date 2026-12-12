@@ -6,9 +6,15 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"strconv"
 	"time"
+
+	"go.kenn.io/msgvault/internal/mime"
+	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 // One-time data migrations run by InitSchema and gated on the
@@ -17,11 +23,20 @@ import (
 // last_modified backfill alone is a full messages-table scan — seconds of
 // startup on a large archive).
 const (
-	migrationMeetingProjectionV1            = "meeting_projection_v1"
-	migrationAttachmentsContentHashUnique   = "attachments_content_hash_unique_index"
-	migrationAttachmentOccurrenceUnique     = "attachment_occurrence_unique_indexes_v1"
-	migrationMessagesLastModifiedBackfill   = "messages_last_modified_backfill"
-	migrationMessagesLastModifiedNullRepair = "messages_last_modified_null_repair"
+	migrationPersonFactOutcomes               = "person_fact_outcomes_v1"
+	migrationCalendarEventProjectionV1        = "calendar_event_projection_v1"
+	migrationAppleWhatsAppNameProvenance      = "apple_whatsapp_name_provenance_v1"
+	migrationNativeEmailObservationProvenance = "native_email_observation_provenance_v1"
+	migrationMessageImportSenderEvidence      = "message_import_sender_evidence_v1"
+	migrationParticipantObservationIdentity   = "participant_contact_observation_identity_v2"
+	migrationMeetingProjectionV1              = "meeting_projection_v1"
+	migrationAttachmentsContentHashUnique     = "attachments_content_hash_unique_index"
+	migrationAttachmentOccurrenceUnique       = "attachment_occurrence_unique_indexes_v1"
+	migrationMessagesLastModifiedBackfill     = "messages_last_modified_backfill"
+	migrationMessagesLastModifiedNullRepair   = "messages_last_modified_null_repair"
+	migrationMessagesHiddenTextBackfill       = "messages_hidden_text_backfill_v1"
+	migrationMessageEmbeddingRevisionBaseline = "message_embedding_revision_baseline_v1"
+	migrationConversationPolicyCleanupSeed    = "conversation_policy_cleanup_seed_v1"
 	// v3: messageIdentityAttributionMatch became envelope-authoritative and
 	// gated email identifier matches on the sender lacking a primary email.
 	// Archives that ran v2 reconciled under the old predicate, so the rename
@@ -50,33 +65,35 @@ const (
 	// v10: List-ID became a message content column. Archives that recorded v9
 	// retain a trigger definition without list_id until this migration replaces
 	// it, leaving consumers on stale mailing-list routing data.
-	migrationMessageWatermarkTriggers       = "message_and_attachment_triggers_v10"
+	// v11: attachment media interpretation changes when a live message moves to
+	// another source or conversation, even when its attachment row is unchanged.
+	// v12: journal attachment_state changes so the Docbank mirror replays them.
+	migrationMessageWatermarkTriggers       = "message_and_attachment_triggers_v12"
 	migrationEmbeddingChangeJournalTriggers = "embedding_change_journal_triggers_v7"
 	// v2: message updates share the content-column/value guard, participant
 	// scope mirrors personscope, and metadata-only edge edits are not identity
 	// reassignments.
 	// v3: recipient role edits that cross the authoritative-role boundary are
 	// scope relinks/unlinks; edits within the boundary remain source edits.
-	// v4: source deletion/reimport, scope unlink/relink, and identity
-	// reassignment publish lane-exact document_text changes with the serving
-	// occurrence's attachment and occurrence coordinates. Archives that ran v3
-	// must reinstall both backend trigger sets so document evidence lifecycle
-	// changes can match the canonical document lane instead of only the owning
-	// conversation_text or meeting_text row.
-	migrationPersonSweepChangeTriggers   = "person_sweep_change_triggers_v5"
-	migrationIdentityMatchSourceSupport  = "identity_match_source_support_v1"
-	migrationCardDAVDisplayNameOwnership = "carddav_display_name_ownership_v1"
-	migrationVCardSourceResourceIdentity = "vcard_source_resource_identity_v1"
-	migrationOrganizationDomainIDNA      = "organization_domain_idna_v1"
-	migrationGmailChatClassification     = "gmail_chat_classification_v1"
-	migrationSyncRunResumeMetadata       = "sync_run_resume_metadata_v1"
+	// v6 removes the document text lane.
+	migrationPersonSweepChangeTriggers     = "person_sweep_change_triggers_v6"
+	migrationIdentityMatchSourceSupport    = "identity_match_source_support_v1"
+	migrationCardDAVDisplayNameOwnership   = "carddav_display_name_ownership_v1"
+	migrationCardDAVLocalPublicationOrigin = "carddav_local_publication_origin_v1"
+	migrationVCardSourceResourceIdentity   = "vcard_source_resource_identity_v1"
+	migrationOrganizationDomainIDNA        = "organization_domain_idna_v1"
+	migrationGmailChatClassification       = "gmail_chat_classification_v1"
+	migrationSyncRunResumeMetadata         = "sync_run_resume_metadata_v1"
 	// v3: the SQLite conversation trigger narrowed from a blanket
 	// AFTER UPDATE to conversation_type changes only; archives that
 	// installed the blanket trigger need the repair to re-run.
 	// v4: the messages trigger narrowed on both backends to
 	// MessagesActivityColumns with a value-change guard, so embedding and
 	// FTS bookkeeping sweeps no longer requeue the archive.
-	migrationActivityProjectionTriggers = "activity_projection_triggers_v4"
+	// v5: is_sent joined MessagesActivityColumns, and messages projected while
+	// unsent are requeued so the projector retracts them.
+	// v6: membership changes mark one conversation for expansion by the drain.
+	migrationActivityProjectionTriggers = "activity_projection_triggers_v6"
 	migrationPersonInferenceProviderV2  = "person_inference_provider_v2"
 	migrationPersonSweepCallsV2         = "person_sweep_calls_v2"
 	migrationProviderConsentsV1         = "provider_consents_v1"
@@ -94,7 +111,135 @@ const (
 	migrationPersonSweepAttemptBriefFailure = "person_sweep_attempt_brief_failure_v1"
 	migrationCardDAVMultipleAccounts        = "carddav_multiple_accounts_v1"
 	migrationCardDAVInferenceExportState    = "carddav_inference_export_state_v1"
+	migrationChatMembers                    = "chat_members_v1"
+	// Account listings read per-source message counts that triggers keep
+	// current; the migration installs them and recounts every source.
+	migrationSourceMessageCounts = "source_message_counts_v1"
+	// v2 reruns the backfill after the review began counting inferred names,
+	// contact points, and postal addresses, which v1 did not see.
+	migrationCardDAVInferenceExportStateV2 = "carddav_inference_export_state_v2"
+	// V2 missed resolved keep-local cards without a desired publication.
+	migrationCardDAVInferenceExportStateV3 = "carddav_inference_export_state_v3"
+	migrationAttachmentBytesHash           = "attachment_bytes_hash_v1"
+	migrationConversationPolicyBootstrap   = "conversation_policy_bootstrap_v1"
+	// Hard deletes erase the message text person fact evidence quoted; this
+	// erases text left behind by deletes that ran before they did.
+	migrationPersonFactEvidenceErase = "person_fact_evidence_erase_v1"
 )
+
+// hiddenTextBackfillCursorKey is the archive_metadata key holding the last
+// message ID the hidden text backfill committed, so an interrupted run resumes.
+const hiddenTextBackfillCursorKey = "hidden_text_backfill_cursor"
+
+// backfillMessagesHiddenText walks non-empty HTML bodies in bounded transactions.
+// Bodies are streamed in message-ID order, one at a time.
+// Each batch commits its last ID with its flags, and the next run continues
+// after it. content_changed_at stays unchanged; PostgreSQL's blanket
+// last_modified and embedding triggers still run on flag updates.
+func (s *Store) backfillMessagesHiddenText(ctx context.Context) error {
+	const batchSize = 1000
+	var afterID int64
+	var cursorValue string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`,
+		hiddenTextBackfillCursorKey).Scan(&cursorValue)
+	haveCursor := err == nil
+	if haveCursor {
+		if afterID, err = strconv.ParseInt(cursorValue, 10, 64); err != nil {
+			return fmt.Errorf("parse hidden text backfill cursor %q: %w", cursorValue, err)
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read hidden text backfill cursor: %w", err)
+	}
+	started, lastLog := time.Now(), time.Now()
+	var checked, flagged int64
+	for {
+		// The first batch has no lower bound, since zero and negative IDs are legal.
+		query := `SELECT b.message_id, b.body_html FROM message_bodies b
+			WHERE b.body_html <> '' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = b.message_id)
+			ORDER BY b.message_id LIMIT ?`
+		args := []any{batchSize}
+		if haveCursor {
+			query = `SELECT b.message_id, b.body_html FROM message_bodies b
+				WHERE b.message_id > ? AND b.body_html <> '' AND EXISTS (SELECT 1 FROM messages m WHERE m.id = b.message_id)
+				ORDER BY b.message_id LIMIT ?`
+			args = []any{afterID, batchSize}
+		}
+		var ids []int64
+		var hiddenIDs []int64
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			rows, err := tx.QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf("read hidden text backfill IDs: %w", err)
+			}
+			for rows.Next() {
+				var id int64
+				var bodyHTML sql.NullString
+				if err := rows.Scan(&id, &bodyHTML); err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("scan hidden text backfill ID: %w", err)
+				}
+				ids = append(ids, id)
+				if bodyHTML.Valid {
+					checked++
+					if mime.HTMLHasHiddenText(bodyHTML.String) {
+						flagged++
+						hiddenIDs = append(hiddenIDs, id)
+					}
+				}
+			}
+			err = rows.Err()
+			closeErr := rows.Close()
+			if err != nil {
+				return fmt.Errorf("iterate hidden text backfill IDs: %w", err)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("close hidden text backfill IDs: %w", closeErr)
+			}
+			for _, id := range hiddenIDs {
+				if _, err := tx.ExecContext(ctx, `UPDATE messages SET hidden_text_present = TRUE
+					WHERE id = ? AND hidden_text_present = FALSE`, id); err != nil {
+					return fmt.Errorf("backfill hidden text flag %d: %w", id, err)
+				}
+			}
+			if len(ids) < batchSize {
+				// Record completion with the cursor's removal, so a crash between them
+				// can't lose both and restart the walk from the first message.
+				if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key = ?`,
+					hiddenTextBackfillCursorKey); err != nil {
+					return fmt.Errorf("clear hidden text backfill cursor: %w", err)
+				}
+				return s.markMigrationAppliedContext(ctx, tx, migrationMessagesHiddenTextBackfill, 1)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?)
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+				hiddenTextBackfillCursorKey, strconv.FormatInt(ids[len(ids)-1], 10)); err != nil {
+				return fmt.Errorf("save hidden text backfill cursor: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if len(ids) < batchSize {
+			if time.Since(started) >= 30*time.Second {
+				slog.Info("backfilled hidden text flags",
+					slog.Int64("checked", checked),
+					slog.Int64("flagged", flagged),
+					slog.Duration("elapsed", time.Since(started)))
+			}
+			return nil
+		}
+		afterID, haveCursor = ids[len(ids)-1], true
+		// Time-throttled so a small archive logs nothing during startup.
+		if time.Since(lastLog) >= 30*time.Second {
+			slog.Info("backfilling hidden text flags",
+				slog.Int64("checked", checked),
+				slog.Int64("flagged", flagged),
+				slog.Int64("checked_to_id", afterID),
+				slog.Duration("elapsed", time.Since(started)))
+			lastLog = time.Now()
+		}
+	}
+}
 
 func (s *Store) backfillSyncRunResumeMetadata(
 	ctx context.Context, tx *loggedTx,
@@ -655,4 +800,97 @@ func (s *Store) MarkMigrationAppliedContext(
 		return fmt.Errorf("migration version must be positive, got %d", version)
 	}
 	return s.markMigrationAppliedContext(ctx, s.db, name, version)
+}
+
+// colonFreeSuffixSQL matches names that extend a prefix with a remainder free
+// of colons, the same guard source merges use for rederive ledger keys.
+const colonFreeSuffixSQL = `SUBSTR(name, 1, LENGTH(?)) = ? AND SUBSTR(name, LENGTH(?) + 1) NOT LIKE '%:%'`
+
+// NextMigrationKeyContext returns the first recorded ledger name after `after`
+// that extends prefix with a colon-free remainder, or "" when none remains.
+// A name whose version was lowered to 0 counts as not recorded.
+func (s *Store) NextMigrationKeyContext(ctx context.Context, prefix, after string) (string, error) {
+	var name string
+	err := s.db.QueryRowContext(ctx, `SELECT name FROM applied_migrations
+		WHERE `+colonFreeSuffixSQL+` AND name > ? ORDER BY name LIMIT 1`, prefix, prefix, prefix, after).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("next migration after %q: %w", after, err)
+	}
+	return name, nil
+}
+
+// ReplaceMigrationContext atomically deletes ledger name old and records
+// version 1 of name replacement. Either name may be empty to skip that step.
+func (s *Store) ReplaceMigrationContext(ctx context.Context, old, replacement string) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if old != "" {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM applied_migrations WHERE name = ?`, old); err != nil {
+				return fmt.Errorf("forget migration %q: %w", old, err)
+			}
+		}
+		if replacement == "" {
+			return nil
+		}
+		return s.markMigrationAppliedContext(ctx, tx, replacement, 1)
+	})
+}
+
+// ForgetMigrationsContext deletes ledger name and every name extending
+// name+"#" with a colon-free remainder in one statement.
+func (s *Store) ForgetMigrationsContext(ctx context.Context, name string) error {
+	prefix := name + "#"
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM applied_migrations
+		WHERE name = ? OR (`+colonFreeSuffixSQL+`)`, name, prefix, prefix, prefix); err != nil {
+		return fmt.Errorf("forget migration %q: %w", name, err)
+	}
+	return nil
+}
+
+// backfillPersonFactOutcomes records only outcomes proved by the old ledger.
+func (s *Store) backfillPersonFactOutcomes(ctx context.Context) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		rows, err := tx.QueryContext(ctx, `SELECT d.id, d.action, d.reason, c.relation, d.projection_kind, d.projection_row_id
+			FROM person_fact_decisions d LEFT JOIN person_fact_claims c ON c.id = d.claim_id WHERE d.outcome IS NULL`)
+		if err != nil {
+			return fmt.Errorf("read old fact decisions: %w", err)
+		}
+		type update struct {
+			id      int64
+			outcome personfacts.DecisionOutcome
+		}
+		var updates []update
+		for rows.Next() {
+			var id int64
+			var decision personfacts.Decision
+			var relation, projectionKind sql.NullString
+			var projection sql.NullInt64
+			if err := rows.Scan(&id, &decision.Action, &decision.Reason, &relation, &projectionKind, &projection); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if projectionKind.Valid && projection.Valid {
+				decision.Projection = &personfacts.ProjectionRef{Kind: projectionKind.String, RowID: projection.Int64}
+			}
+			outcome, known := personfacts.DecisionOutcomeFor(personfacts.OutcomeFacts{Decision: decision, Relation: personfacts.ClaimRelation(relation.String), Historical: true})
+			if known {
+				updates = append(updates, update{id, outcome})
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		for _, item := range updates {
+			if _, err := tx.ExecContext(ctx, `UPDATE person_fact_decisions SET outcome = ? WHERE id = ? AND outcome IS NULL`, item.outcome, item.id); err != nil {
+				return fmt.Errorf("backfill fact decision %d: %w", item.id, err)
+			}
+		}
+		return nil
+	})
 }

@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS embeddings (
     chunk_char_end   INTEGER NOT NULL DEFAULT 0,
     source_basis     INTEGER NOT NULL DEFAULT 0,
     truncated        INTEGER NOT NULL DEFAULT 0,
+    embedding_revision INTEGER NOT NULL DEFAULT 0,
     UNIQUE (generation_id, message_id, chunk_index)
 );
 CREATE INDEX IF NOT EXISTS idx_embeddings_msg ON embeddings(message_id);
@@ -171,14 +172,17 @@ CREATE VIRTUAL TABLE IF NOT EXISTS visual_vectors_vec USING vec0(
     embedding float[1024] distance_metric=cosine
 );
 
--- Independent attachment-document vectors. Publication tokens are globally
--- unique opaque identities; generation IDs belong to the main document-vector
--- ledger and intentionally do not reference message index_generations.
-CREATE TABLE IF NOT EXISTS document_vector_embeddings (
-    document_vector_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    token              TEXT NOT NULL UNIQUE,
-    generation_id      INTEGER NOT NULL,
-    dimension          INTEGER NOT NULL CHECK (dimension > 0)
+-- Completed provider requests awaiting message or contextual publication.
+CREATE TABLE IF NOT EXISTS embedding_checkpoints (
+    generation_id BIGINT NOT NULL REFERENCES index_generations(id) ON DELETE CASCADE,
+    owner TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    input_key TEXT NOT NULL,
+    vectors TEXT NOT NULL,
+    PRIMARY KEY (generation_id, owner, input_key)
 );
-CREATE INDEX IF NOT EXISTS idx_document_vector_embeddings_generation
-    ON document_vector_embeddings(generation_id, dimension, token);
+CREATE TRIGGER IF NOT EXISTS embedding_checkpoints_retired
+AFTER UPDATE OF state ON index_generations WHEN NEW.state = 'retired'
+BEGIN
+    DELETE FROM embedding_checkpoints WHERE generation_id = NEW.id;
+END;

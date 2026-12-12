@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -17,12 +18,12 @@ type MediaSearcher interface {
 }
 
 func searchMediaDefinition() toolDefinition {
-	definition := readDefinition(ToolSearchMedia, "Find spoken words in recording transcripts as visible messages. Lexical search preserves every live occurrence, supplied or generated origin, optional timing, and partial coverage.", closedObject(map[string]*jsonschema.Schema{
-		toolArgQuery:    stringSchema("Spoken words to find"),
-		toolArgMode:     stringSchema("Search mode", "lexical"),
+	definition := readDefinition(ToolSearchMedia, "Find text in recording transcripts and Docbank-extracted mirrored attachments as visible messages. Recordings preserve origin, optional timing, and partial coverage. Recordings and attachments support lexical, semantic, and hybrid retrieval and report the actual mode, coverage, partial status, degradations, truncation, and error. Attachment coverage counts versions delivered to Docbank. Semantic requires a configured Docbank processing profile with embeddings for each list; hybrid can fall back to lexical. Semantic/hybrid may send the query to Docbank's configured embedding provider.", closedObject(map[string]*jsonschema.Schema{
+		toolArgQuery:    stringSchema("Words to find"),
+		toolArgMode:     stringSchema("Retrieval mode for recordings and attachments", "lexical", "semantic", "hybrid"),
 		toolArgPersonID: safeIDSchema("Optional durable person ID"),
 		"directions":    {Type: schemaTypeArray, Items: stringSchema("Person relation", "from_person", "to_person", "group")},
-		toolArgLimit:    boundedIntegerSchema("Maximum occurrences, default 20", 1, 100),
+		toolArgLimit:    boundedIntegerSchema("Maximum occurrences per list, default 20", 1, 100),
 	}, toolArgQuery), outputSchemaFor[generated.MediaSearchResponse](), (*handlers).searchMedia)
 	definition.availability = func(capabilities catalogCapabilities) bool { return capabilities.mediaSearch }
 	return definition
@@ -64,6 +65,9 @@ func (h *handlers) searchMedia(ctx context.Context, req toolRequest) (*toolResul
 	}
 	response, err := h.mediaSearcher.SearchMedia(ctx, request)
 	if err != nil {
+		if busy, ok := errors.AsType[*daemonclient.OperationInProgressError](err); ok {
+			return toolErrorResult("operation_in_progress: " + busy.Message), nil
+		}
 		return toolErrorResult(err.Error()), nil
 	}
 	return jsonResult(response)

@@ -34,7 +34,9 @@ func (s *Store) setPersonFactPinOnce(
 	write := &personfacts.PinWrite{
 		Resolutions: []personfacts.ResolutionResult{}, Projections: []personfacts.ProjectionRef{},
 	}
-	err := s.withTxContext(ctx, func(tx *loggedTx) error {
+	// Take the shared policy lock before fact and person locks, the order a
+	// room tier change uses when it rewrites this person's facts.
+	err := s.withConversationPolicyPublicationLogged(ctx, func(tx *loggedTx) error {
 		if err := s.lockProfileIdentityKeyTxContext(
 			ctx, tx, "person-fact-generation", personID); err != nil {
 			return err

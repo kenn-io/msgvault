@@ -57,7 +57,7 @@ func TestRepairMessageCommandValidatesModeAndSourceScope(t *testing.T) {
 			err := command.Execute()
 			require.ErrorContains(t, err, test.want)
 			assert.False(t, opened)
-			assert.False(t, command.SilenceUsage, "invocation errors keep usage visible")
+			assert.Equal(t, 2, ExitCode(err), "invocation errors classify as usage errors")
 		})
 	}
 }
@@ -120,7 +120,8 @@ func TestRepairMessageCommandRunsProductionRepairAndPrintsStableResult(t *testin
 	assert.Equal([]string{"gmail-42"}, mock.GetMessageCalls)
 	assert.Equal([]string{"store closed", "cache refreshed"}, lifecycle)
 	var subject string
-	require.NoError(fixture.Store.DB().QueryRow(
+	require.NoError(fixture.Store.DB().QueryRowContext(
+		t.Context(),
 		fixture.Store.Rebind(`SELECT subject FROM messages WHERE id = ?`), messageID,
 	).Scan(&subject))
 	assert.Equal("Repaired subject", subject)
@@ -201,9 +202,6 @@ func TestRepairMessageCommandUsesDedicatedRemoteEndpoint(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				paths = append(paths, r.URL.Path)
 				switch r.URL.Path {
-				case "/api/v1/health":
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.15.0"}`))
 				case "/api/v1/cli/repair-message":
 					assert.Equal(http.MethodPost, r.Method)
 					assert.Empty(r.URL.RawQuery)
@@ -241,7 +239,7 @@ func TestRepairMessageCommandUsesDedicatedRemoteEndpoint(t *testing.T) {
 			command.SetArgs(test.args)
 
 			require.NoError(command.Execute())
-			assert.Equal([]string{"/api/v1/health", "/api/v1/cli/repair-message"}, paths)
+			assert.Equal([]string{"/api/v1/cli/repair-message"}, paths)
 			assert.Equal(test.stdoutLine, stdout.String())
 			assert.Equal(test.stderrLine, stderr.String())
 			assert.Zero(preflightCalls.Load())
@@ -254,14 +252,7 @@ func TestRepairMessageCommandPreflightsOAuthForSelectedLocalSource(t *testing.T)
 	assert := assert.New(t)
 	require := require.New(t)
 	var sequence atomic.Int32
-	var capabilityStep atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/health" {
-			capabilityStep.Store(sequence.Add(1))
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.15.0"}`))
-			return
-		}
 		http.Error(w, "repair must not start", http.StatusInternalServerError)
 	}))
 	t.Cleanup(server.Close)
@@ -291,64 +282,8 @@ func TestRepairMessageCommandPreflightsOAuthForSelectedLocalSource(t *testing.T)
 	err = command.Execute()
 	require.EqualError(err, "reauth failed")
 	assert.Equal(int64(42), selectedSourceID)
-	assert.Equal(int32(1), capabilityStep.Load())
-	assert.Equal(int32(2), preflightStep.Load())
+	assert.Equal(int32(1), preflightStep.Load())
 	assert.True(command.SilenceUsage, "runtime preflight errors hide usage")
-}
-
-func TestRepairMessageCommandIncompatibleLocalDaemonFailsBeforeOAuthOrMutation(t *testing.T) {
-	tests := []struct {
-		name          string
-		healthPayload string
-	}{
-		{name: "missing version", healthPayload: `{"status":"ok"}`},
-		{name: "malformed version", healthPayload: `{"status":"ok","api_schema_version":"2.13"}`},
-		{name: "older version", healthPayload: `{"status":"ok","api_schema_version":"2.13.0"}`},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			assert := assert.New(t)
-			require := require.New(t)
-			var nonHealthRequests atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/health" {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(test.healthPayload))
-					return
-				}
-				nonHealthRequests.Add(1)
-				w.Header().Set("Content-Type", "application/x-ndjson")
-				_, _ = w.Write([]byte(`{"type":"complete"}` + "\n"))
-			}))
-			t.Cleanup(server.Close)
-			client, err := daemonclient.New(daemonclient.Config{
-				URL: server.URL, AllowInsecure: true, HTTPClient: server.Client(),
-			})
-			require.NoError(err)
-
-			var preflightCalls atomic.Int32
-			command := newRepairMessageCmd(repairMessageCommandDeps{
-				isDaemonSubprocess: func() bool { return false },
-				openHTTPStore: func(context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
-					return client, HTTPStoreInfo{Kind: HTTPStoreLocalDaemon}, nil
-				},
-				preflightReauth: func(context.Context, *daemonclient.Client, HTTPStoreInfo, int64) error {
-					preflightCalls.Add(1)
-					return nil
-				},
-			})
-			command.SilenceUsage = true
-			command.SetOut(&bytes.Buffer{})
-			command.SetErr(&bytes.Buffer{})
-			command.SetArgs([]string{"gmail-42", "--source-id", "42"})
-
-			err = command.Execute()
-			require.ErrorContains(err, "requires daemon API schema 2.15.0")
-			assert.Zero(preflightCalls.Load())
-			assert.Zero(nonHealthRequests.Load())
-			assert.True(command.SilenceUsage, "runtime compatibility errors hide usage")
-		})
-	}
 }
 
 func TestRepairMessageCommandResolvesOmittedLocalSourceBeforeScopedOAuthPreflight(t *testing.T) {
@@ -357,7 +292,7 @@ func TestRepairMessageCommandResolvesOmittedLocalSourceBeforeScopedOAuthPrefligh
 	fixture := storetest.New(t)
 	targetSource, err := fixture.Store.GetOrCreateSource("gmail", "target@example.com")
 	require.NoError(err)
-	targetConversation, err := fixture.Store.EnsureConversation(targetSource.ID, "target-thread", "")
+	targetConversation, err := fixture.Store.EnsureConversation(t.Context(), targetSource.ID, "target-thread", "")
 	require.NoError(err)
 	_, err = fixture.Store.UpsertMessage(&store.Message{
 		ConversationID:  targetConversation,
@@ -368,15 +303,10 @@ func TestRepairMessageCommandResolvesOmittedLocalSourceBeforeScopedOAuthPrefligh
 	require.NoError(err)
 
 	var sequence atomic.Int32
-	var capabilityStep atomic.Int32
 	var repairStep atomic.Int32
 	requestBody := make(chan generated.CLIRepairMessageRequest, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/api/v1/health":
-			capabilityStep.Store(sequence.Add(1))
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.15.0"}`))
 		case "/api/v1/cli/repair-message":
 			repairStep.Store(sequence.Add(1))
 			var body generated.CLIRepairMessageRequest
@@ -421,9 +351,8 @@ func TestRepairMessageCommandResolvesOmittedLocalSourceBeforeScopedOAuthPrefligh
 	require.NoError(command.Execute())
 	assert.True(readOnlyOpened)
 	assert.Equal(targetSource.ID, selectedSourceID.Load())
-	assert.Equal(int32(1), capabilityStep.Load())
-	assert.Equal(int32(2), preflightStep.Load())
-	assert.Equal(int32(3), repairStep.Load())
+	assert.Equal(int32(1), preflightStep.Load())
+	assert.Equal(int32(2), repairStep.Load())
 	body := <-requestBody
 	require.NotNil(body.SourceID)
 	assert.Equal(targetSource.ID, *body.SourceID)
@@ -434,7 +363,7 @@ func TestRepairMessageCommandLocalResolutionFailsBeforeOAuthOrRepair(t *testing.
 	fixture := storetest.New(t)
 	otherSource, err := fixture.Store.GetOrCreateSource("gmail", "other@example.com")
 	requirements.NoError(err)
-	otherConversation, err := fixture.Store.EnsureConversation(otherSource.ID, "other-thread", "")
+	otherConversation, err := fixture.Store.EnsureConversation(t.Context(), otherSource.ID, "other-thread", "")
 	requirements.NoError(err)
 	_, err = fixture.Store.UpsertMessage(&store.Message{
 		ConversationID: otherConversation, SourceID: otherSource.ID,
@@ -444,7 +373,7 @@ func TestRepairMessageCommandLocalResolutionFailsBeforeOAuthOrRepair(t *testing.
 	fixture.CreateMessage("shared")
 	imap, err := fixture.Store.GetOrCreateSource("imap", "imap@example.com")
 	requirements.NoError(err)
-	imapConversation, err := fixture.Store.EnsureConversation(imap.ID, "imap-thread", "")
+	imapConversation, err := fixture.Store.EnsureConversation(t.Context(), imap.ID, "imap-thread", "")
 	requirements.NoError(err)
 	_, err = fixture.Store.UpsertMessage(&store.Message{
 		ConversationID: imapConversation, SourceID: imap.ID,
@@ -465,11 +394,6 @@ func TestRepairMessageCommandLocalResolutionFailsBeforeOAuthOrRepair(t *testing.
 			require := require.New(t)
 			var repairRequests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/api/v1/health" {
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"2.15.0"}`))
-					return
-				}
 				repairRequests.Add(1)
 				w.Header().Set("Content-Type", "application/x-ndjson")
 				_, _ = w.Write([]byte(`{"type":"complete"}` + "\n"))
@@ -510,7 +434,8 @@ func TestRepairMessageCommandAuditUsesReadOnlyStoreAndExactJSON(t *testing.T) {
 	require := require.New(t)
 	fixture := storetest.New(t)
 	messageID := fixture.CreateMessage("gmail-audit")
-	_, err := fixture.Store.DB().Exec(
+	_, err := fixture.Store.DB().ExecContext(
+		t.Context(),
 		fixture.Store.Rebind(`UPDATE messages SET subject = 'stored subject' WHERE id = ?`), messageID)
 	require.NoError(err)
 	require.NoError(fixture.Store.UpsertMessageRaw(messageID,
@@ -538,7 +463,7 @@ func TestRepairMessageCommandAuditUsesReadOnlyStoreAndExactJSON(t *testing.T) {
 	assert.Equal(syncer.AuditMismatch, result.Status)
 	assert.Equal(syncer.AuditMismatch, result.Fields[syncer.AuditFieldSubject])
 	assert.Equal(
-		`{"internal_id":`+jsonNumber(messageID)+`,"source_id":1,"source_message_id":"gmail-audit","status":"mismatch","fields":{"attachment_hashes":"match","attachment_part_keys":"match","bcc":"match","body_html":"inconclusive","body_text":"inconclusive","cc":"match","from":"mismatch","raw_mime":"match","rfc822_message_id":"inconclusive","subject":"mismatch","to":"mismatch"}}`+"\n",
+		`{"internal_id":`+jsonNumber(messageID)+`,"source_id":1,"source_message_id":"gmail-audit","status":"mismatch","fields":{"attachment_hashes":"match","attachment_part_keys":"match","bcc":"match","body_html":"match","body_text":"inconclusive","cc":"match","from":"mismatch","raw_mime":"match","rfc822_message_id":"match","subject":"mismatch","to":"mismatch"}}`+"\n",
 		output.String())
 }
 
@@ -547,7 +472,7 @@ func TestRepairMessageCommandSurfacesAmbiguousAndNonGmailTargetsBeforeProviderAc
 	fixture := storetest.New(t)
 	otherSource, err := fixture.Store.GetOrCreateSource("gmail", "other@example.com")
 	requirements.NoError(err)
-	otherConversation, err := fixture.Store.EnsureConversation(otherSource.ID, "other-thread", "")
+	otherConversation, err := fixture.Store.EnsureConversation(t.Context(), otherSource.ID, "other-thread", "")
 	requirements.NoError(err)
 	_, err = fixture.Store.UpsertMessage(&store.Message{
 		ConversationID: otherConversation, SourceID: otherSource.ID,
@@ -557,7 +482,7 @@ func TestRepairMessageCommandSurfacesAmbiguousAndNonGmailTargetsBeforeProviderAc
 	fixture.CreateMessage("shared")
 	imap, err := fixture.Store.GetOrCreateSource("imap", "imap@example.com")
 	requirements.NoError(err)
-	imapConversation, err := fixture.Store.EnsureConversation(imap.ID, "imap-thread", "")
+	imapConversation, err := fixture.Store.EnsureConversation(t.Context(), imap.ID, "imap-thread", "")
 	requirements.NoError(err)
 	_, err = fixture.Store.UpsertMessage(&store.Message{
 		ConversationID: imapConversation, SourceID: imap.ID,

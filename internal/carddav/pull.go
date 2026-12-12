@@ -51,12 +51,13 @@ type SyncOptions struct {
 }
 
 type SyncResult struct {
-	Books       int                     `json:"books"`
-	Created     int                     `json:"created"`
-	Updated     int                     `json:"updated"`
-	Removed     int                     `json:"removed"`
-	Status      string                  `json:"status,omitempty" enum:"succeeded,partial,failed"`
-	Connections []ConnectionSyncOutcome `json:"connections,omitempty"`
+	Books            int                     `json:"books"`
+	Created          int                     `json:"created"`
+	Updated          int                     `json:"updated"`
+	Removed          int                     `json:"removed"`
+	BindingConflicts *int                    `json:"binding_conflicts,omitempty" doc:"CardDAV binding conflicts archive-wide at this run."`
+	Status           string                  `json:"status,omitempty" enum:"succeeded,partial,failed"`
+	Connections      []ConnectionSyncOutcome `json:"connections,omitempty"`
 }
 
 type ConnectionSyncOutcome struct {
@@ -116,7 +117,13 @@ func (s *Service) Sync(ctx context.Context, options SyncOptions) (result SyncRes
 	if options.OnRunStarted != nil {
 		options.OnRunStarted(run.ID)
 	}
-	return s.sync(ctx, options)
+	result, err = s.sync(ctx, options)
+	previewCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if preview, previewErr := s.store.ReconcileCardDAVParticipantBindingsContext(previewCtx, store.CardDAVParticipantBindingOptions{DryRun: true}); previewErr == nil {
+		result.BindingConflicts = &preview.Conflicts
+	}
+	return result, err
 }
 
 func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, error) {
@@ -197,6 +204,10 @@ func cardDAVSyncRunFinish(result SyncResult, err error) store.CardDAVSyncRunFini
 		Updated: int64(result.Updated),
 		Removed: int64(result.Removed),
 	}
+	if result.BindingConflicts != nil {
+		bindingConflicts := int64(*result.BindingConflicts)
+		finish.BindingConflicts = &bindingConflicts
+	}
 	if err == nil {
 		return finish
 	}
@@ -211,6 +222,9 @@ func cardDAVSyncRunFinish(result SyncResult, err error) store.CardDAVSyncRunFini
 }
 
 func cardDAVSyncPublicFailure(err error) (string, string) {
+	if errors.Is(err, ErrICloudReconnectRequired) {
+		return "upstream_failed", ErrICloudReconnectRequired.Error()
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return "cancelled", "CardDAV sync was cancelled."
 	}
@@ -218,7 +232,7 @@ func cardDAVSyncPublicFailure(err error) (string, string) {
 		return "google_authorization_required", "Google Contacts authorization is required. Check the selected OAuth app's client settings. Connect Google in CardDAV account settings."
 	}
 	if errors.Is(err, ErrMicrosoftAuthorizationRequired) {
-		return "microsoft_authorization_required", "Microsoft contacts authorization is required. Run msgvault carddav authorize-microsoft with your account email."
+		return "microsoft_authorization_required", "Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection."
 	}
 	if errors.Is(err, store.ErrCardDAVRetryAfter) {
 		return "retry_after", "CardDAV sync is temporarily paused."
@@ -387,6 +401,13 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 				resource.DisplayName = strings.TrimSpace(value)
 			}
 		case "EMAIL", "TEL":
+			// Matching sees the same decoded address participant binding does;
+			// an undecodable legacy value cannot support a match.
+			decoded, err := vcard.DecodeLegacyRawValue(property)
+			if err != nil {
+				continue
+			}
+			property.RawValue = decoded
 			value, uri, err := vcard.ContactPointValue(envelope.RenderMetadata.StoredVersion, property)
 			if err != nil {
 				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)

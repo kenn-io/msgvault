@@ -10,6 +10,8 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -53,7 +55,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		pstPath := args[1]
+		pstPath := config.UnquoteWindowsPath(args[1])
 
 		// Graceful Ctrl+C: first signal saves checkpoint, second exits immediately.
 		ctx, cancel := context.WithCancel(cmd.Context())
@@ -103,7 +105,7 @@ Examples:
 			}
 		}()
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(ctx, state)
 		if err != nil {
 			return err
 		}
@@ -122,36 +124,23 @@ Examples:
 			CheckpointInterval: importPstCheckpointInterval,
 			AttachmentsDir:     attachmentsDir,
 			RemoteImages:       configuredRemoteImageFetcher(cfg),
+			RelayedSenders:     cfg.RelayedSenders,
 			Logger:             logger,
 		})
 		if err != nil {
-			return err
+			// The summary lists what wasn't imported, which Sources may not have recorded.
+			if summary != nil {
+				printPstSummary(ctx, cmd.OutOrStdout(), pstPath, summary, true)
+			}
+			return inputNotFoundErr(pstPath, err)
 		}
-		if err := runPstPostImportMigrations(cmd.OutOrStdout(), st, summary, importPstSourceType, identifier, state); err != nil {
-			return err
+		// These steps run for interrupted imports too (see the function), so
+		// a cancel must not stop them before the summary prints.
+		migrationErr := runPstPostImportMigrations(context.WithoutCancel(ctx), cmd.OutOrStdout(), st, summary, importPstSourceType, identifier, state)
+		printPstSummary(ctx, cmd.OutOrStdout(), pstPath, summary, false)
+		if migrationErr != nil {
+			return migrationErr
 		}
-
-		out := cmd.OutOrStdout()
-		switch {
-		case ctx.Err() != nil:
-			_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
-		case summary.HardErrors:
-			_, _ = fmt.Fprintln(out, "Import complete (with errors).")
-		default:
-			_, _ = fmt.Fprintln(out, "Import complete.")
-		}
-
-		if summary.WasResumed {
-			_, _ = fmt.Fprintln(out, "  Resumed from checkpoint.")
-		}
-		_, _ = fmt.Fprintf(out, "  File:           %s\n", pstPath)
-		_, _ = fmt.Fprintf(out, "  Folders:        %d / %d\n", summary.FoldersImported, summary.FoldersTotal)
-		_, _ = fmt.Fprintf(out, "  Processed:      %d messages\n", summary.MessagesProcessed)
-		_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", summary.MessagesAdded)
-		_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", summary.MessagesUpdated)
-		_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", summary.MessagesSkipped)
-		_, _ = fmt.Fprintf(out, "  Errors:         %d\n", summary.Errors)
-		_, _ = fmt.Fprintf(out, "  Duration:       %s\n", summary.Duration.Round(1e9))
 
 		if ctx.Err() != nil {
 			return context.Canceled
@@ -161,6 +150,50 @@ Examples:
 		}
 		return nil
 	},
+}
+
+func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary *importer.PstImportSummary, failed bool) {
+	withErrors := summary.Errors > 0 || summary.HardErrors || len(summary.NotImported) > 0
+	switch {
+	case failed:
+		_, _ = fmt.Fprintln(out, "Import failed.")
+	case ctx.Err() != nil:
+		_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
+	case withErrors:
+		_, _ = fmt.Fprintln(out, "Import complete (with errors).")
+	default:
+		_, _ = fmt.Fprintln(out, "Import complete.")
+	}
+	printImportResult(out, pstPath, summary.MessagesAdded, withErrors)
+
+	if summary.WasResumed {
+		_, _ = fmt.Fprintln(out, "  Resumed from checkpoint.")
+	}
+	_, _ = fmt.Fprintf(out, "  File:           %s\n", pstPath)
+	_, _ = fmt.Fprintf(out, "  Folders:        %d / %d\n", summary.FoldersImported, summary.FoldersTotal)
+	_, _ = fmt.Fprintf(out, "  Processed:      %d messages\n", summary.MessagesProcessed)
+	_, _ = fmt.Fprintf(out, "  Added:          %d messages\n", summary.MessagesAdded)
+	_, _ = fmt.Fprintf(out, "  Updated:        %d messages\n", summary.MessagesUpdated)
+	_, _ = fmt.Fprintf(out, "  Skipped:        %d messages\n", summary.MessagesSkipped)
+	_, _ = fmt.Fprintf(out, "  Errors:         %d\n", summary.Errors)
+	if len(summary.NotImported) > 0 {
+		_, _ = fmt.Fprintln(out, "  Not imported:")
+		for _, line := range summary.NotImported {
+			_, _ = fmt.Fprintf(out, "    %s\n", line)
+		}
+		// A resumed or partial run never clears these, so say how to retry them,
+		// with the settings their missing content needs.
+		if ctx.Err() == nil {
+			_, _ = fmt.Fprintln(out, "  To retry these, fix the cause and import the PST again with --no-resume and no --skip-folder.")
+			if summary.NeedsAttachments || summary.NeedsImages {
+				_, _ = fmt.Fprintln(out, "  Leave out --no-attachments so missing attachments and images are saved.")
+			}
+			if summary.NeedsImages {
+				_, _ = fmt.Fprintln(out, "  Turn on [sync] archive_remote_images so missing remote images are saved.")
+			}
+		}
+	}
+	_, _ = fmt.Fprintf(out, "  Duration:       %s\n", summary.Duration.Round(1e9))
 }
 
 func init() {
@@ -174,6 +207,7 @@ func init() {
 }
 
 func runPstPostImportMigrations(
+	ctx context.Context,
 	out io.Writer,
 	st *store.Store,
 	summary *importer.PstImportSummary,
@@ -192,9 +226,9 @@ func runPstPostImportMigrations(
 	// imports, so migrated legacy [identity] rows cannot suppress the
 	// source's own account identifier on a later resume.
 	if store.SourceTypeUsesEmailIdentity(sourceType) {
-		confirmDefaultIdentity(out, st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
+		identityops.ConfirmDefaultIdentity(ctx, out, st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
 	}
-	if err := runPostSourceCreateMigrationsForInvocation(st, state); err != nil {
+	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}
 	return nil

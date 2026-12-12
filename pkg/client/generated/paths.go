@@ -86,6 +86,22 @@ func (r ResolveCardDAVConflictPath) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(r))
 }
 
+type CancelMicrosoftCardDAVAuthorizationPath struct {
+	State string `json:"state" validate:"required"`
+}
+
+func (c CancelMicrosoftCardDAVAuthorizationPath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
+type GetMicrosoftCardDAVAuthorizationPath struct {
+	State string `json:"state" validate:"required"`
+}
+
+func (g GetMicrosoftCardDAVAuthorizationPath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(g))
+}
+
 type UnpublishCardDAVPersonPath struct {
 	PersonID int64 `json:"person_id" validate:"gte=1"`
 }
@@ -173,7 +189,17 @@ type GetActivityDayPath struct {
 }
 
 func (g GetActivityDayPath) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(g))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(g.Date, "required"); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if err := runtime.ValidatePattern(g.Date, `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ListDayEntriesPath struct {
@@ -182,7 +208,17 @@ type ListDayEntriesPath struct {
 }
 
 func (l ListDayEntriesPath) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(l))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(l.Date, "required"); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if err := runtime.ValidatePattern(l.Date, `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type CreateDayEntryPath struct {
@@ -191,7 +227,17 @@ type CreateDayEntryPath struct {
 }
 
 func (c CreateDayEntryPath) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.Date, "required"); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if err := runtime.ValidatePattern(c.Date, `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type CancelDeletionPath struct {
@@ -325,8 +371,45 @@ func (l LinkKataEvidencePath) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(l))
 }
 
+type MarkLoopDonePath struct {
+	// MessageID ID of the message that anchors the loop
+	MessageID int64 `json:"message_id" validate:"gte=1"`
+}
+
+func (m MarkLoopDonePath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type ReopenLoopPath struct {
+	// MessageID ID of the message that anchors the loop
+	MessageID int64 `json:"message_id" validate:"gte=1"`
+}
+
+func (r ReopenLoopPath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(r))
+}
+
+type SnoozeLoopPath struct {
+	// MessageID ID of the message that anchors the loop
+	MessageID int64 `json:"message_id" validate:"gte=1"`
+}
+
+func (s SnoozeLoopPath) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(s))
+}
+
 type GetMessagePath struct {
 	// ID Message ID
+	ID int64 `json:"id"`
+}
+
+type ArchiveMessagePath struct {
+	// ID Archived message ID
+	ID int `json:"id"`
+}
+
+type GetEmailFamilyPath struct {
+	// ID Live archived email message ID
 	ID int64 `json:"id"`
 }
 
@@ -338,6 +421,16 @@ type GetMessageInlinePartPath struct {
 type ListMessageRecordingsPath struct {
 	// ID Message ID
 	ID int64 `json:"id"`
+}
+
+type GetMessageTagsPath struct {
+	// ID Archived message ID
+	ID int `json:"id"`
+}
+
+type UpdateMessageTagsPath struct {
+	// ID Archived message ID
+	ID int `json:"id"`
 }
 
 type ListMessageTasksPath struct {
@@ -601,7 +694,20 @@ type GetPersonActivityDayPath struct {
 }
 
 func (g GetPersonActivityDayPath) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(g))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(g.ID, "gte=1"); err != nil {
+		errors = errors.Append("ID", err)
+	}
+	if err := typesValidator.Var(g.Date, "required"); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if err := runtime.ValidatePattern(g.Date, `^[0-9]{4}-[0-9]{2}-[0-9]{2}$`); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ListPersonEmploymentsPath struct {
@@ -661,7 +767,17 @@ func (s SetPersonFactPinPath) Validate() error {
 	return errors
 }
 
+type GetPersonFactSummaryPath struct {
+	// ID Durable person ID
+	ID int64 `json:"id"`
+}
+
 type SearchPersonFilesPath struct {
+	// ID Durable person ID
+	ID int64 `json:"id"`
+}
+
+type SuggestPersonFilesPath struct {
 	// ID Durable person ID
 	ID int64 `json:"id"`
 }
@@ -720,6 +836,11 @@ type ListPersonRelationshipsPath struct {
 }
 
 type SplitPersonMergePath struct {
+	// ID Durable person ID
+	ID int64 `json:"id"`
+}
+
+type ExplainPersonTierPath struct {
 	// ID Durable person ID
 	ID int64 `json:"id"`
 }
@@ -933,9 +1054,22 @@ func (p PutSettingsProviderCredentialPath) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(p))
 }
 
+type RepairAccountAttributionPath struct {
+	// SourceID Source ID
+	SourceID int64 `json:"source_id"`
+}
+
 type ListSourceIdentitiesPath struct {
 	// SourceID Source ID
 	SourceID int64 `json:"source_id"`
+}
+
+type GetSourceSyncSettingsPath struct {
+	SourceID int `json:"source_id"`
+}
+
+type PutSourceSyncSettingsPath struct {
+	SourceID int `json:"source_id"`
 }
 
 type TriggerSyncPath struct {

@@ -11,6 +11,8 @@ type BookRoles struct {
 	WriteTarget  bool
 	Subscribed   bool
 	LookupSource bool
+	// Expected, when set, is the state the change was approved against.
+	Expected *store.CardDAVBookRoleExpectation
 }
 
 type PublicationState string
@@ -50,7 +52,7 @@ func (s *Service) SetBookRoles(ctx context.Context, bookID int64, roles BookRole
 		IsWriteTarget:  roles.WriteTarget,
 		IsSubscribed:   roles.Subscribed,
 		IsLookupSource: roles.LookupSource,
-	})
+	}, roles.Expected)
 }
 
 func (s *Service) PublicationView(ctx context.Context, personID int64) (*PublicationView, error) {

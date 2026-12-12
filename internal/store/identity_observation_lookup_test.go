@@ -2,11 +2,13 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -37,7 +39,7 @@ func recordObservation(
 		input.ScopeKind = &kindName
 		input.ScopeValue = scopeValue
 	}
-	result, err := st.RecordContactObservationContext(context.Background(), participantID, input)
+	result, err := st.RecordContactObservationContext(t.Context(), participantID, input)
 	require.NoError(err, "RecordContactObservationContext")
 	return result
 }
@@ -46,7 +48,7 @@ func TestFindObservationsByProviderUserIDGroupsBothParticipants(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	ctx := context.Background()
+	ctx := t.Context()
 
 	alice, err := st.EnsureParticipantByIdentifier("beeper", "@alice:beeper.local", "Alice Example")
 	require.NoError(err, "ensure alice")
@@ -77,7 +79,7 @@ func TestFindObservationsByServiceValueIgnoresScope(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	ctx := context.Background()
+	ctx := t.Context()
 
 	alice, err := st.EnsureParticipantByIdentifier("beeper", "@alice:beeper.local", "Alice Example")
 	require.NoError(err, "ensure alice")
@@ -103,7 +105,7 @@ func TestFindObservationsByQueriesPreserveCompleteValueEnvelope(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	ctx := context.Background()
+	ctx := t.Context()
 
 	participantID, err := st.EnsureParticipantByIdentifier(
 		"beeper", "@alice:beeper.local", "Alice Example")
@@ -173,7 +175,7 @@ func TestFindObservationsByQueriesPreserveCompleteValueEnvelope(t *testing.T) {
 func TestFindObservationsByAndEvidenceQueriesHonorCancellation(t *testing.T) {
 	require := require.New(t)
 	st := storetest.New(t).Store
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
 	tests := []struct {
@@ -213,7 +215,7 @@ func TestClassifyParticipantIdentifierService(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	ctx := context.Background()
+	ctx := t.Context()
 
 	participantID, err := st.EnsureParticipantByIdentifier("beeper", "@alice:beeper.local", "Alice Example")
 	require.NoError(err, "ensure alice")
@@ -230,7 +232,7 @@ func TestClassifyParticipantIdentifierService(t *testing.T) {
 		gotKind      string
 		gotValue     string
 	)
-	require.NoError(st.DB().QueryRow(st.Rebind(
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(
 		`SELECT service_id, scope_kind, scope_value FROM participant_identifiers
 		 WHERE identifier_type = ? AND identifier_value = ?`),
 		"beeper", "@alice:beeper.local",
@@ -248,7 +250,7 @@ func TestParticipantDisplayNamesAndSharedConversations(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	st := storetest.New(t).Store
-	ctx := context.Background()
+	ctx := t.Context()
 
 	source, err := st.GetOrCreateSource("beeper", "signal")
 	require.NoError(err, "GetOrCreateSource")
@@ -259,8 +261,7 @@ func TestParticipantDisplayNamesAndSharedConversations(t *testing.T) {
 
 	names, err := st.ParticipantDisplayNamesContext(ctx, []int64{alice, bob})
 	require.NoError(err, "ParticipantDisplayNamesContext")
-	assert.Equal("Alice Example", names[alice])
-	assert.Equal("Alice Example", names[bob])
+	assert.Empty(names, "raw supported-chat names need exact Full envelopes")
 
 	shared, err := st.SharedConversationCountContext(ctx, alice, bob)
 	require.NoError(err, "SharedConversationCountContext")
@@ -268,10 +269,38 @@ func TestParticipantDisplayNamesAndSharedConversations(t *testing.T) {
 
 	convID, err := st.EnsureConversationWithType(source.ID, "!room:beeper.local", "group_chat", "Group")
 	require.NoError(err, "EnsureConversationWithType")
+	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, "!room:beeper.local", conversationpolicy.Full))
 	require.NoError(st.EnsureConversationParticipant(convID, alice, "member"), "add alice")
 	require.NoError(st.EnsureConversationParticipant(convID, bob, "member"), "add bob")
+	policyNameEnvelope(t, st, source.ID, convID, "lookup-full-name", []int64{alice, bob}, []string{"Alice Example", "Alice Example"})
+	names, err = st.ParticipantDisplayNamesContext(ctx, []int64{alice, bob})
+	require.NoError(err)
+	assert.Equal("Alice Example", names[alice])
+	assert.Equal("Alice Example", names[bob])
 
 	shared, err = st.SharedConversationCountContext(ctx, alice, bob)
 	require.NoError(err, "second SharedConversationCountContext")
 	assert.Equal(1, shared)
+	require.NoError(st.SetConversationMessagingRouteEvidence(ctx, convID, store.MessagingRouteEvidence{MembershipComplete: false}))
+	shared, err = st.SharedConversationCountContext(ctx, alice, bob)
+	require.NoError(err)
+	assert.Zero(shared)
+	require.NoError(st.SetConversationMessagingRouteEvidence(ctx, convID, store.MessagingRouteEvidence{MembershipComplete: true}))
+	shared, err = st.SharedConversationCountContext(ctx, alice, bob)
+	require.NoError(err)
+	assert.Equal(1, shared)
+	history, err := st.EnsureConversationWithType(source.ID, "!history:example.test", "group_chat", "History")
+	require.NoError(err)
+	require.NoError(st.EnsureConversationParticipant(history, alice, "member"))
+	require.NoError(st.EnsureConversationParticipant(history, bob, "member"))
+	require.NoError(st.SetConversationMetadata(convID, sql.NullString{String: `{"member_count":2}`, Valid: true}))
+	require.NoError(st.SetConversationRosterRepairPendingContext(ctx, convID, true))
+	conversations, err := st.SharedConversationsContext(ctx, alice, bob)
+	require.NoError(err)
+	require.Len(conversations, 1)
+	assert.Equal(history, conversations[0].ConversationID)
+	require.NoError(st.SetConversationMessagingRouteEvidence(ctx, convID, store.MessagingRouteEvidence{MembershipComplete: true}))
+	conversations, err = st.SharedConversationsContext(ctx, alice, bob)
+	require.NoError(err)
+	assert.Len(conversations, 2, "verified membership is usable before the pending marker clears")
 }

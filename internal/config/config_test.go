@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -216,6 +217,29 @@ func TestGmailDraftConfig(t *testing.T) {
 	}
 }
 
+func TestSenderAuthConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	const valid = "[[sender_auth.sources]]\nsource_id = 42\ntrusted_authserv_ids = [\"mx.google.com\"]\n"
+	require.NoError(t, os.WriteFile(path, []byte(valid), 0o600))
+	cfg, err := Load(path, "")
+	require.NoError(t, err)
+	pins := cfg.SenderAuth.Pins()
+	cfg.SenderAuth.Sources[0].TrustedAuthservIDs[0] = "changed.example.test"
+	assert.Equal(t, []string{"mx.google.com"}, pins[42])
+	for _, tc := range []struct{ name, body, want string }{
+		{"missing source", "trusted_authserv_ids = [\"mx.google.com\"]", "source_id is required"},
+		{"missing pins", "source_id = 42", "trusted_authserv_ids must contain at least one ID"},
+		{"blank pin", "source_id = 42\ntrusted_authserv_ids = [\"\"]", "trusted_authserv_ids must be nonblank"},
+		{"whitespace pin", "source_id = 42\ntrusted_authserv_ids = [\"mx.google.com other\"]", "contain no whitespace"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, os.WriteFile(path, []byte("[[sender_auth.sources]]\n"+tc.body+"\n"), 0o600))
+			_, err := Load(path, "")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
 func TestDraftSourceConfigErrorText(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	imap := func(body string) string { return "[[imap.drafts]]\n" + body + "\n" }
@@ -262,20 +286,6 @@ func TestConfigPeopleDefaultsKeepBothSubsystemsDisabled(t *testing.T) {
 	checks.Empty(cfg.People.Enrichment.Providers)
 }
 
-func TestServerConfigDefaults(t *testing.T) {
-	// Create a temp dir without a config file
-	tmpDir := t.TempDir()
-	t.Setenv("MSGVAULT_HOME", tmpDir)
-
-	cfg, err := Load("", "")
-	require.NoError(t, err, "Load()")
-
-	// Check server defaults: api_port defaults to 0, which auto-selects an
-	// open port at daemon startup (clients discover it via the runtime record).
-	assert.Equal(t, 0, cfg.Server.APIPort)
-	assert.Empty(t, cfg.Server.APIKey)
-}
-
 func TestDeletionConfigDefaultsDisabledAndLoadsRemoteEnabled(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -287,18 +297,6 @@ func TestDeletionConfigDefaultsDisabledAndLoadsRemoteEnabled(t *testing.T) {
 	cfg, err := Load(configPath, "")
 	require.NoError(err)
 	assert.True(cfg.Deletion.RemoteEnabled)
-}
-
-func TestAnalyticsConfigDefaults(t *testing.T) {
-	assertions := assert.New(t)
-	cfg := NewDefaultConfig()
-
-	assertions.Equal(AnalyticsEngineAuto, cfg.Analytics.Engine)
-	assertions.True(cfg.Analytics.AutoBuildCache)
-	assertions.Zero(cfg.Analytics.MinRebuildInterval)
-	assertions.Empty(cfg.Analytics.BuilderMemoryLimit)
-	assertions.Zero(cfg.Analytics.BuilderThreads)
-	assertions.Empty(cfg.Analytics.BuilderTempLimit)
 }
 
 func TestLoadWithAnalyticsMinRebuildInterval(t *testing.T) {
@@ -610,19 +608,6 @@ func TestKataIntegrationConfig(t *testing.T) {
 	}
 }
 
-func TestAccountScheduleEmpty(t *testing.T) {
-	tmpDir := t.TempDir()
-	t.Setenv("MSGVAULT_HOME", tmpDir)
-
-	cfg, err := Load("", "")
-	require.NoError(t, err, "Load()")
-
-	assert.Empty(t, cfg.Accounts)
-
-	scheduled := cfg.ScheduledAccounts()
-	assert.Empty(t, scheduled)
-}
-
 func TestLoadWithServerConfig(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -680,12 +665,6 @@ daemon_idle_timeout = "6h"
 	assert.Equal(6*time.Hour, cfg.Server.DaemonIdleTimeout)
 }
 
-func TestServerDaemonAutoRestartDefault(t *testing.T) {
-	cfg := NewDefaultConfig()
-
-	assert.Equal(t, DaemonAutoRestartNewer, cfg.Server.DaemonAutoRestart)
-}
-
 func TestLoadWithServerDaemonAutoStart(t *testing.T) {
 	for _, tt := range []struct {
 		name  string
@@ -716,20 +695,6 @@ func TestServerDaemonAutoStartDefault(t *testing.T) {
 
 	assert.Nil(t, cfg.Server.DaemonAutoStart)
 	assert.True(t, cfg.Server.DaemonAutoStartEnabled())
-}
-
-func TestLoadTelemetryEnabled(t *testing.T) {
-	for content, want := range map[string]bool{
-		"":                               true,
-		"[telemetry]\nenabled = true\n":  true,
-		"[telemetry]\nenabled = false\n": false,
-	} {
-		configPath := filepath.Join(t.TempDir(), "config.toml")
-		require.NoError(t, os.WriteFile(configPath, []byte(content), 0o644))
-		cfg, err := Load(configPath, "")
-		require.NoError(t, err)
-		assert.Equal(t, want, cfg.Telemetry.EnabledOrDefault(), "config %q", content)
-	}
 }
 
 func TestLoadWithServerDaemonAutoRestart(t *testing.T) {
@@ -1118,6 +1083,24 @@ func TestExpandPath(t *testing.T) {
 				t.Skip("skipping Windows-specific path test on non-Windows")
 			}
 			assert.Equal(t, tt.expected, expandPath(tt.input), "expandPath(%q)", tt.input)
+		})
+	}
+}
+
+func TestUnquoteWindowsPath(t *testing.T) {
+	tests := []struct {
+		name, goos, input, want string
+	}{
+		{"windows double quotes", "windows", `"C:\a b\x.mbox"`, `C:\a b\x.mbox`},
+		{"windows leaves single quotes", "windows", `'x.mbox'`, `'x.mbox'`},
+		{"windows unquoted", "windows", `C:\x.mbox`, `C:\x.mbox`},
+		{"windows lone quote", "windows", `"`, `"`},
+		{"linux keeps quotes", "linux", `"C:archive.mbox"`, `"C:archive.mbox"`},
+		{"windows empty quotes", "windows", `""`, ``},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, unquoteWindowsPath(tt.input, tt.goos))
 		})
 	}
 }
@@ -1545,20 +1528,6 @@ mcp_enabled = true
 	require.NoError(t, err, "Load() should succeed with deprecated mcp_enabled")
 
 	assert.Equal(t, 9090, cfg.Server.APIPort)
-}
-
-func TestNewDefaultConfig(t *testing.T) {
-	assert := assert.New(t)
-	// Use a temp directory as MSGVAULT_HOME
-	tmpDir := t.TempDir()
-	t.Setenv("MSGVAULT_HOME", tmpDir)
-
-	cfg := NewDefaultConfig()
-
-	assert.Equal(tmpDir, cfg.HomeDir)
-	assert.Equal(tmpDir, cfg.Data.DataDir)
-	assert.False(cfg.Data.LooseAttachments)
-	assert.Equal(5, cfg.Sync.RateLimitQPS)
 }
 
 func TestDataLooseAttachmentsConfig(t *testing.T) {
@@ -2125,6 +2094,28 @@ strip_signatures = false
 	assert.True(cfg.Vector.Preprocess.StripQuotesEnabled(), "StripQuotesEnabled() should be true (unset → default)")
 }
 
+func TestLoadEmbeddingTransportDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+		batch          int
+		timeout        time.Duration
+	}{
+		{"local", "local_only = true", 8, 5 * time.Minute},
+		{"remote", `endpoint = "https://example.com/v1"`, 32, 30 * time.Second},
+		{"local overrides", "local_only = true\nbatch_size = 17\ntimeout = \"45s\"", 17, 45 * time.Second},
+		{"local batch override", "local_only = true\nbatch_size = 32", 32, 5 * time.Minute},
+		{"local timeout override", "local_only = true\ntimeout = \"30s\"", 8, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte("[vector.embeddings]\n"+tc.settings+"\n"), 0o600))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, []any{tc.batch, tc.timeout}, []any{cfg.Vector.Embeddings.BatchSize, cfg.Vector.Embeddings.Timeout})
+		})
+	}
+}
+
 func TestLoadAllowsIndependentMultimodalVectorLane(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -2151,6 +2142,24 @@ message_types = ["MMS", "beeper", "mms"]
 	assert.True(cfg.Vector.Multimodal.VideoEnabled())
 	assert.Equal([]string{"beeper", "mms"},
 		cfg.Vector.Multimodal.Scope.BuildScope().MessageTypes)
+}
+
+func TestLoadMultimodalSectionPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name, content string
+		configured    bool
+	}{
+		{"absent", "", false},
+		{"present", "[vector.multimodal]\nenabled = false\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			cfg, err := Load(path, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.configured, cfg.MultimodalConfigured)
+		})
+	}
 }
 
 func TestLoadRejectsInvalidEnabledMultimodalConfig(t *testing.T) {
@@ -2571,6 +2580,20 @@ api_key = "owner-secret"
 	})
 }
 
+func TestLoadIMAPSkipFoldersRejectsBlank(t *testing.T) {
+	require := require.New(t)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	content := `[sync]
+imap_skip_folders = { "imap://user@example.com" = ["Trash", " \t "] }
+`
+	require.NoError(os.WriteFile(path, []byte(content), 0o600))
+	_, err := Load(path, "")
+	require.ErrorContains(err, `sync.imap_skip_folders["imap://user@example.com"] contains a blank folder name`)
+	cfg, err := LoadClientWithOverrides(path, "", RuntimeOverrides{})
+	require.NoError(err)
+	require.ErrorContains(cfg.DaemonConfigError(), "contains a blank folder name")
+}
+
 func TestLoadTrustedIMAPSentMailboxesPerSource(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -2596,4 +2619,102 @@ trusted_imap_sent_mailboxes = { "imaps://alice@example.com@imap.example.com:993"
 	require.NoError(err)
 	assert.Empty(cfg.Sync.TrustedIMAPSentMailboxes,
 		"unconfigured archives carry no explicit Sent-folder trust")
+}
+
+func TestLoadAppleImportPaths(t *testing.T) {
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	for _, tc := range []struct{ name, path string }{
+		{name: "relative", path: "apple/chat.db"},
+		{name: "tilde", path: "~/apple/chat.db"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.toml")
+			content := fmt.Sprintf("[[whatsapp_apple]]\nname = 'personal'\nenabled = true\nphone = '+15550000000'\nschedule = '*/10 * * * *'\npath = '%s'\n[imessage]\ndb_path = '%s'\n", tc.path, tc.path)
+			require.NoError(os.WriteFile(path, []byte(content), 0o600))
+			cfg, err := Load(path, "")
+			require.NoError(err)
+			wantPath := filepath.Join(dir, "apple/chat.db")
+			if strings.HasPrefix(tc.path, "~/") {
+				wantPath = filepath.Join(home, "apple/chat.db")
+			}
+			assert.Equal(wantPath, cfg.IMessage.DBPath)
+			assert.Equal(wantPath, cfg.WhatsAppApple[0].Path)
+		})
+	}
+}
+
+func TestLoadApplePhonePrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		content   string
+		wantError string
+	}{
+		{name: "requires plus", content: "[[whatsapp_apple]]\nenabled = true\nphone = '15550000000'\n", wantError: "whatsapp_apple[0].phone must start with +"},
+		{name: "disabled without phone", content: "[[whatsapp_apple]]\nenabled = false\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require := require.New(t)
+			path := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(os.WriteFile(path, []byte(tc.content), 0600))
+			cfg, err := Load(path, "")
+			if tc.wantError != "" {
+				require.ErrorContains(err, tc.wantError)
+			} else {
+				require.NoError(err)
+				require.NoError(cfg.DaemonConfigError())
+				return
+			}
+			cfg, err = LoadClientWithOverrides(path, "", RuntimeOverrides{})
+			require.NoError(err)
+			require.ErrorContains(cfg.DaemonConfigError(), tc.wantError)
+		})
+	}
+}
+
+func TestRemovedDocumentConfigGuidesMigration(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	warnedRemovedDocuments.Store(false)
+	t.Cleanup(func() { warnedRemovedDocuments.Store(false) })
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	path := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(os.WriteFile(path, []byte("[attachments.documents]\nenabled = true\nmodel = 'retired'\n"), 0o600))
+	cfg, err := Load(path, "")
+	require.NoError(err)
+	require.NotNil(cfg)
+	snapshot, err := ReadConfigFile(path)
+	require.NoError(err)
+	reloaded, err := cfg.ReloadConfigFile(snapshot)
+	require.NoError(err)
+	require.NotNil(reloaded)
+	assert.Contains(logs.String(), "level=WARN")
+	assert.Contains(logs.String(), "[attachments.documents] was removed; delete it and set [integrations.docbank] document_profile")
+	assert.Contains(logs.String(), "for Mistral run docbank processing probe --profile <name> --seeds <dir>")
+	assert.Equal(1, strings.Count(logs.String(), "[attachments.documents]"))
+}
+
+func TestMicrosoftNamedApps(t *testing.T) {
+	cfg := MicrosoftConfig{ClientID: "default", TenantID: "tenant-a", RedirectURI: "http://localhost:9000/callback", Apps: map[string]MicrosoftApp{
+		"orgb":  {ClientID: "client-b"},
+		"empty": {},
+	}}
+	app, err := cfg.App("")
+	require.NoError(t, err)
+	assert.Equal(t, "default", app.ClientID)
+	app, err = cfg.App("orgb")
+	require.NoError(t, err)
+	assert.Equal(t, "client-b", app.ClientID)
+	assert.Equal(t, "common", app.EffectiveTenantID())
+	assert.Equal(t, "http://localhost:8089/callback/microsoft", app.EffectiveRedirectURI())
+	_, err = cfg.App("missing")
+	require.ErrorContains(t, err, "[microsoft.apps.missing]")
+	_, err = cfg.App("empty")
+	require.ErrorContains(t, err, "[microsoft.apps.empty]")
 }

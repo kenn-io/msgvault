@@ -15,24 +15,52 @@ const (
 	syncItemPhaseIngest = "ingest"
 	syncItemPhaseDelete = "delete"
 
-	syncItemKindBatchFetchError = "batch_fetch_error"
-	syncItemKindFetchError      = "fetch_error"
-	syncItemKindGmailNotFound   = "gmail_not_found"
-	syncItemKindMessageGone     = "message_gone"
-	syncItemKindIngestError     = "ingest_error"
-	syncItemKindDeleteError     = "delete_error"
+	syncItemKindBatchFetchError               = "batch_fetch_error"
+	syncItemKindFetchError                    = "fetch_error"
+	syncItemKindGmailNotFound                 = "gmail_not_found"
+	syncItemKindMessageGone                   = "message_gone"
+	syncItemKindIngestError                   = "ingest_error"
+	syncItemKindAttachmentError               = "attachment_error"
+	syncItemKindRemoteImageError              = "remote_image_error"
+	syncItemKindAttachmentAndRemoteImageError = "attachment_remote_image_error"
+	syncItemKindDeleteError                   = "delete_error"
+	syncItemKindAcquired                      = "acquired"
+	syncItemKindExcludedGmailLabel            = "excluded_gmail_label"
 )
 
-// isFetchReplayCandidate reports whether a durable run item names a raw fetch
-// that never reached the archive and still carries a usable Gmail ID.
-func isFetchReplayCandidate(item store.SyncRunItem) bool {
-	return item.Status == store.SyncRunItemStatusError &&
-		item.Phase == syncItemPhaseFetch &&
-		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError) &&
+// AcquisitionFailureDescription describes an acquisition error kind for users.
+func AcquisitionFailureDescription(kind string) string {
+	switch kind {
+	case syncItemKindFetchError, syncItemKindBatchFetchError:
+		return "message download failed"
+	case syncItemKindIngestError:
+		return "message processing failed"
+	case syncItemKindAttachmentError:
+		return "attachment saving failed"
+	case syncItemKindRemoteImageError:
+		return "remote image saving failed"
+	case syncItemKindAttachmentAndRemoteImageError:
+		return "attachment and remote image saving failed"
+	default:
+		return "message acquisition failed"
+	}
+}
+
+// isAcquisitionReplayCandidate reports whether a failed fetch or ingest names
+// a usable Gmail message ID.
+func isAcquisitionReplayCandidate(item store.SyncRunItem) bool {
+	return ((item.Phase == syncItemPhaseFetch &&
+		(item.ErrorKind == syncItemKindFetchError || item.ErrorKind == syncItemKindBatchFetchError)) ||
+		(item.Phase == syncItemPhaseIngest && (item.ErrorKind == syncItemKindIngestError || materializationFromKind(item.ErrorKind) != 0))) &&
 		item.SourceMessageID != "" && item.SourceMessageID != "(unknown)"
 }
 
-var errRawBatchMissing = errors.New("missing raw message in batch result")
+var (
+	errRawBatchMissing           = errors.New("missing raw message in batch result")
+	errAcquisitionFailureRecord  = errors.New("record acquisition failure")
+	errAttachmentMaterialization = errors.New("save attachments")
+	errRemoteImageArchival       = errors.New("archive remote images")
+)
 
 type rawBatchWithErrors interface {
 	GetMessagesRawBatchWithErrors(ctx context.Context, messageIDs []string) ([]gmail.RawMessageBatchResult, error)
@@ -115,51 +143,79 @@ func (s *Syncer) getMessagesRawBatchWithIdentityValidation(
 	return results, nil
 }
 
-// pendingFetchReplayIDs returns the raw-fetch failures the latest completed
-// incremental run left behind. Only that one run is eligible: a filtered or
-// limited full run never establishes complete Gmail coverage, and a failed or
-// interrupted run stays with normal checkpoint and history recovery. Reading it
-// before a new run starts keeps a ledger error outside the new run and leaves
-// the prior completed run visible.
-//
-// Older versions did not persist the run type. Completed legacy Gmail runs
-// cannot reliably be distinguished from full syncs, so untyped runs are excluded
-// rather than classified as incremental from their cursors or message counts.
-func (s *Syncer) pendingFetchReplayIDs(sourceID int64) ([]string, error) {
-	run, err := s.store.GetLastSuccessfulSyncByType(sourceID, "incremental")
-	if errors.Is(err, store.ErrSyncRunNotFound) {
-		return nil, nil
-	}
+// pendingAcquisitionReplayIDs returns the Gmail messages whose latest fetch or
+// ingest outcome since the latest completed incremental run is an error.
+func (s *Syncer) pendingAcquisitionReplayIDs(ctx context.Context, sourceID int64) ([]string, error) {
+	items, err := s.store.ListUnresolvedSyncItemErrors(ctx, sourceID)
 	if err != nil {
-		return nil, fmt.Errorf("get latest completed incremental sync: %w", err)
+		return nil, fmt.Errorf("list unresolved acquisition errors: %w", err)
 	}
 
-	count, err := s.store.CountSyncRunItems(run.ID, store.SyncRunItemStatusError)
-	if err != nil {
-		return nil, fmt.Errorf("count sync %d errors: %w", run.ID, err)
-	}
-	if count == 0 {
-		return nil, nil
-	}
-	items, err := s.store.ListSyncRunItems(run.ID, store.SyncRunItemStatusError, int(count))
-	if err != nil {
-		return nil, fmt.Errorf("list sync %d errors: %w", run.ID, err)
-	}
-
-	seen := make(map[string]struct{}, len(items))
+	s.pendingAttachmentRepairs = make(map[string]materializationWork)
 	ids := make([]string, 0, len(items))
 	for _, item := range items {
-		if !isFetchReplayCandidate(item) {
+		if !isAcquisitionReplayCandidate(item) {
 			continue
 		}
-		if _, ok := seen[item.SourceMessageID]; ok {
-			continue
-		}
-		seen[item.SourceMessageID] = struct{}{}
 		ids = append(ids, item.SourceMessageID)
+		if work := materializationFromKind(item.ErrorKind); work != 0 {
+			s.pendingAttachmentRepairs[item.SourceMessageID] = work
+		}
 	}
 	sort.Strings(ids)
 	return ids, nil
+}
+
+// initAcquisitionReplay snapshots earlier failures for this run.
+func (s *Syncer) initAcquisitionReplay(ctx context.Context, sourceID, syncID int64) error {
+	ids, err := s.pendingAcquisitionReplayIDs(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	s.setAcquisitionReplay(syncID, ids)
+	return nil
+}
+
+func (s *Syncer) setAcquisitionReplay(syncID int64, ids []string) {
+	s.acquisitionSyncID = syncID
+	s.pendingAcquisitions = make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		s.pendingAcquisitions[id] = struct{}{}
+	}
+}
+
+func (s *Syncer) acquisitionResolution(messageID string) *store.SyncRunItem {
+	if _, pending := s.pendingAcquisitions[messageID]; !pending {
+		return nil
+	}
+	return &store.SyncRunItem{
+		SyncRunID:       s.acquisitionSyncID,
+		SourceMessageID: messageID,
+		Phase:           syncItemPhaseFetch,
+		Status:          store.SyncRunItemStatusResolved,
+		ErrorKind:       syncItemKindAcquired,
+		ErrorMessage:    syncItemKindAcquired,
+	}
+}
+
+func (s *Syncer) resolveAcquisition(messageID string) error {
+	if s.pendingAttachmentRepairs[messageID] != 0 {
+		return errors.New("cannot settle acquisition while materialization remains pending")
+	}
+	return s.settleAcquisition(messageID)
+}
+
+// Only callers that finished every required post-commit operation may settle
+// a materialization obligation. A failed ledger write leaves both maps intact.
+func (s *Syncer) settleAcquisition(messageID string) error {
+	if item := s.acquisitionResolution(messageID); item != nil {
+		if err := s.store.RecordSyncRunItem(*item); err != nil {
+			return fmt.Errorf("resolve acquisition %q: %w", messageID, err)
+		}
+		delete(s.pendingAcquisitions, messageID)
+		delete(s.pendingAttachmentRepairs, messageID)
+	}
+	return nil
 }
 
 func isGmailNotFound(err error) bool {
@@ -190,19 +246,65 @@ func syncItemErrorMessage(err error, fallback string) string {
 	return fallback
 }
 
-func (s *Syncer) recordSyncItem(syncID int64, sourceMessageID, phase, status, kind string, err error) {
+// recordAcquisitionFailure must succeed before Gmail can advance past an
+// acquisition. Callers must stop on error: even completing an idle incremental
+// run hides older retry debt behind ListUnresolvedSyncItemErrors' lower bound.
+func (s *Syncer) recordAcquisitionFailure(syncID int64, sourceMessageID, phase, kind string, acquisitionErr error) error {
+	work := s.pendingAttachmentRepairs[sourceMessageID]
+	if errors.Is(acquisitionErr, errAttachmentMaterialization) {
+		work |= materializeMIME
+	}
+	if errors.Is(acquisitionErr, errRemoteImageArchival) {
+		work |= archiveRemoteImages
+	}
+	if work != 0 {
+		phase, kind = syncItemPhaseIngest, materializationKind(work)
+	}
+	if s.opts.SourceType != "" && s.opts.SourceType != sourceTypeGmail {
+		s.recordSyncItem(syncID, sourceMessageID, phase, store.SyncRunItemStatusError, kind, acquisitionErr)
+		return nil
+	}
+	if err := s.writeSyncItem(syncID, sourceMessageID, phase, store.SyncRunItemStatusError, kind, acquisitionErr); err != nil {
+		return fmt.Errorf("%w for Gmail message %q (%s): %w", errAcquisitionFailureRecord, sourceMessageID, phase, err)
+	}
+	return nil
+}
+
+func (s *Syncer) writeSyncItem(syncID int64, sourceMessageID, phase, status, kind string, err error) error {
+	// Fetch outcomes, including a later 404, cannot supersede an obligation
+	// for content that already committed. Only explicit settlement can do so.
+	if work := s.pendingAttachmentRepairs[sourceMessageID]; work != 0 && status != store.SyncRunItemStatusResolved {
+		phase, status, kind = syncItemPhaseIngest, store.SyncRunItemStatusError, materializationKind(work|materializationFromKind(kind))
+	}
+	if s.pendingAcquisitions != nil && syncID == s.acquisitionSyncID && status == store.SyncRunItemStatusError &&
+		isAcquisitionReplayCandidate(store.SyncRunItem{SourceMessageID: sourceMessageID, Phase: phase, ErrorKind: kind}) {
+		s.pendingAcquisitions[sourceMessageID] = struct{}{}
+		if work := materializationFromKind(kind); work != 0 {
+			if s.pendingAttachmentRepairs == nil {
+				s.pendingAttachmentRepairs = make(map[string]materializationWork)
+			}
+			s.pendingAttachmentRepairs[sourceMessageID] |= work
+		}
+	}
 	if sourceMessageID == "" {
 		sourceMessageID = "(unknown)"
 	}
 	errMsg := syncItemErrorMessage(err, kind)
-	if recErr := s.store.RecordSyncRunItem(store.SyncRunItem{
+	return s.store.RecordSyncRunItem(store.SyncRunItem{
 		SyncRunID:       syncID,
 		SourceMessageID: sourceMessageID,
 		Phase:           phase,
 		Status:          status,
 		ErrorKind:       kind,
 		ErrorMessage:    errMsg,
-	}); recErr != nil {
+	})
+}
+
+func (s *Syncer) recordSyncItem(syncID int64, sourceMessageID, phase, status, kind string, err error) {
+	if sourceMessageID == "" {
+		sourceMessageID = "(unknown)"
+	}
+	if recErr := s.writeSyncItem(syncID, sourceMessageID, phase, status, kind, err); recErr != nil {
 		s.logger.Warn("failed to record sync item",
 			"sync_id", syncID,
 			"source_message_id", sourceMessageID,

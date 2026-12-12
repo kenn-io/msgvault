@@ -12,13 +12,14 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
+
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textutil"
 	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -67,13 +68,13 @@ func runStartupMigrationsContext(ctx context.Context, s *store.Store, state *inv
 // runStartupMigrationsForIngest is the pre-source-create hook for ingest
 // commands. The only startup migration today is MigrateLegacyIdentityConfig,
 // which writes to account_identities — and any pre-source-create write
-// races confirmDefaultIdentity by populating identity rows before the
-// source's own identifier is confirmed, causing confirmDefaultIdentity's
+// races ConfirmDefaultIdentity by populating identity rows before the
+// source's own identifier is confirmed, causing ConfirmDefaultIdentity's
 // `len(existing) > 0` guard to skip the source's own address (regression
 // caught upstream at iter20).
 //
 // All ingest paths already invoke runPostSourceCreateMigrationsForInvocation after
-// confirmDefaultIdentity, which handles the legacy migration correctly
+// ConfirmDefaultIdentity, which handles the legacy migration correctly
 // in the deferred (no-source) case and is a no-op once the migration
 // sentinel is set. So this pre-source call is intentionally a no-op
 // to avoid the race. Kept as a named hook so future startup work that
@@ -84,11 +85,11 @@ func runStartupMigrationsForIngest(s *store.Store) error {
 	return nil
 }
 
-func runPostSourceCreateMigrationsForInvocation(s *store.Store, state *invocation) error {
+func runPostSourceCreateMigrationsForInvocation(ctx context.Context, s *store.Store, state *invocation) error {
 	if state == nil {
 		return errors.New("invocation state is required")
 	}
-	return runStartupMigrationsContext(context.Background(), s, state)
+	return runStartupMigrationsContext(ctx, s, state)
 }
 
 func invocationConfigLogger(state *invocation) (*config.Config, *slog.Logger) {
@@ -131,7 +132,7 @@ func isAgentMode(state *invocation) bool {
 
 // openAgentDelegatedStore creates a daemonclient.Client authenticated with an
 // agent grant secret read from the file named by --agent-token-file.
-func openAgentDelegatedStore(ctx context.Context, state *invocation, minimumSchema ...string) (*daemonclient.Client, HTTPStoreInfo, error) {
+func openAgentDelegatedStore(ctx context.Context, state *invocation) (*daemonclient.Client, HTTPStoreInfo, error) {
 	state = invocationState(ctx, state)
 	if state == nil {
 		return nil, HTTPStoreInfo{}, errors.New("invocation state is required")
@@ -164,7 +165,7 @@ func openAgentDelegatedStore(ctx context.Context, state *invocation, minimumSche
 		return nil, HTTPStoreInfo{}, err
 	}
 	st.SetBusyNotifier(reportDaemonBusyWait)
-	if err := verifyRemoteAPISchemaVersion(ctx, st, minimumSchema...); err != nil {
+	if err := verifyRemoteAPISchemaVersion(ctx, st); err != nil {
 		_ = st.Close()
 		if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok && apiErr.Status == http.StatusUnauthorized {
 			return nil, HTTPStoreInfo{}, fmt.Errorf("agent authentication failed: token is invalid, expired, revoked, or agent access is disabled: %w", apiErr)
@@ -227,19 +228,33 @@ func isRemoteModeFor(state *invocation) bool {
 // A configured [remote].url wins unless --local was passed. Otherwise the local
 // daemon is discovered or started so SQLite remains owned by one long-lived
 // process.
-func OpenHTTPStore(ctx context.Context, minimumSchema ...string) (*daemonclient.Client, HTTPStoreInfo, error) {
-	return openHTTPStoreWithStartupCacheIntent(ctx, startupCacheBuildIntentNone, minimumSchema...)
+func OpenHTTPStore(ctx context.Context) (*daemonclient.Client, HTTPStoreInfo, error) {
+	return openHTTPStoreWithStartupCacheIntent(ctx, startupCacheBuildIntentNone)
+}
+
+// newLocalDaemonClient connects to the local daemon described by rt.
+func newLocalDaemonClient(ctx context.Context, cfg *config.Config, rt *DaemonRuntime) (*daemonclient.Client, error) {
+	st, err := newDaemonCLIClient(ctx, daemonclient.Config{
+		URL:              urlFromDaemonRuntime(rt),
+		APIKey:           cfg.Server.AuthenticationKey(),
+		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
+		AllowInsecure:    true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	st.SetBusyNotifier(reportDaemonBusyWait)
+	return st, nil
 }
 
 func openHTTPStoreWithStartupCacheIntent(
 	ctx context.Context,
 	intent startupCacheBuildIntent,
-	minimumSchema ...string,
 ) (*daemonclient.Client, HTTPStoreInfo, error) {
 	inv := invocationFromContext(ctx)
 	// Agent-delegated mode is checked first: it operates without a local config.
 	if isAgentMode(inv) {
-		return openAgentDelegatedStore(ctx, inv, minimumSchema...)
+		return openAgentDelegatedStore(ctx, inv)
 	}
 	if inv == nil {
 		return nil, HTTPStoreInfo{}, errors.New("invocation state is required")
@@ -267,16 +282,11 @@ func openHTTPStoreWithStartupCacheIntent(
 		return nil, HTTPStoreInfo{}, fmt.Errorf("resolve server API key after local daemon startup: %w", err)
 	}
 	url := urlFromDaemonRuntime(rt)
-	st, err := newDaemonCLIClient(ctx, daemonclient.Config{
-		URL:              url,
-		APIKey:           currentCfg.Server.AuthenticationKey(),
-		LocalDaemonToken: rt.Record.Metadata[runtimeShutdownToken],
-		AllowInsecure:    true,
-	})
+	st, err := newLocalDaemonClient(ctx, currentCfg, rt)
 	if err != nil {
 		return nil, HTTPStoreInfo{}, err
 	}
-	st.SetBusyNotifier(reportDaemonBusyWait)
+	reportRetainedDaemonVersion(ctx, os.Stderr, rt)
 	return st, HTTPStoreInfo{
 		Kind:                     HTTPStoreLocalDaemon,
 		URL:                      url,
@@ -304,14 +314,23 @@ func openRemoteStore(ctx context.Context, state *invocation) (*daemonclient.Clie
 		return nil, errors.New("invocation state is required")
 	}
 	currentCfg := state.cfg
-	if err := currentCfg.ResolveRemoteKey(); err != nil {
-		return nil, err
-	}
-	st, err := newDaemonCLIClient(ctx, daemonclient.Config{
+	clientConfig := daemonclient.Config{
 		URL:           currentCfg.Remote.URL,
-		APIKey:        currentCfg.Remote.AuthenticationKey(),
 		AllowInsecure: currentCfg.Remote.AllowInsecure,
-	})
+	}
+	if len(currentCfg.Remote.CredentialProvider) > 0 {
+		source, err := remoteCredentialSource(currentCfg)
+		if err != nil {
+			return nil, err
+		}
+		clientConfig.Credential = source.Token
+	} else {
+		if err := currentCfg.ResolveRemoteKey(); err != nil {
+			return nil, err
+		}
+		clientConfig.APIKey = currentCfg.Remote.AuthenticationKey()
+	}
+	st, err := newDaemonCLIClient(ctx, clientConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -336,15 +355,15 @@ func invocationState(ctx context.Context, state *invocation) *invocation {
 // probe's own tests re-enable it.
 var remoteAPISchemaCheckEnabled = true
 
-// verifyRemoteAPISchemaVersion refuses a configured remote daemon whose API
-// schema major version differs from this CLI's. Local daemons are checked
+// verifyRemoteAPISchemaVersion refuses a remote daemon whose API schema has a
+// different major version or is older than this CLI's. Local daemons are checked
 // against their on-disk runtime record instead (daemonRuntimeCompatibilityError);
 // a configured remote has no record, so the daemon reports its version on
 // authenticated /api/v1/health. Routes changed meaning at 2.0.0 (the old
 // analytical /people/{id} became the durable person detail), so decoding a
 // mismatched peer's response would silently produce wrong data rather than
 // an error.
-func verifyRemoteAPISchemaVersion(ctx context.Context, client *daemonclient.Client, minimumSchema ...string) error {
+func verifyRemoteAPISchemaVersion(ctx context.Context, client *daemonclient.Client) error {
 	if !remoteAPISchemaCheckEnabled {
 		return nil
 	}
@@ -362,13 +381,7 @@ func verifyRemoteAPISchemaVersion(ctx context.Context, client *daemonclient.Clie
 	if response.JSON200.APISchemaVersion != nil {
 		version = *response.JSON200.APISchemaVersion
 	}
-	if err := apiSchemaCompatibilityError(version); err != nil {
-		return err
-	}
-	if len(minimumSchema) > 0 && minimumSchema[0] != "" && !daemonclient.APISchemaVersionAtLeast(version, minimumSchema[0]) {
-		return fmt.Errorf("agent archive reads require daemon API schema %s or newer (daemon reports %q); upgrade the daemon and issue a read grant", minimumSchema[0], version)
-	}
-	return nil
+	return apiSchemaCompatibilityError(version)
 }
 
 type localDaemonStartupInfo struct {
@@ -393,13 +406,15 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	// daemon that is running instead of restarting it.
 	autoStart := c.Server.DaemonAutoStartEnabled()
 	restartPolicy := c.Server.DaemonAutoRestart
-	if !autoStart {
+	// A daemon must not be replaced by one this config cannot start.
+	configErr := c.DaemonConfigError()
+	if !autoStart || configErr != nil {
 		restartPolicy = config.DaemonAutoRestartNever
 	}
 	if err := os.MkdirAll(c.Data.DataDir, 0o700); err != nil {
 		return nil, localDaemonStartupInfo{}, fmt.Errorf("create data directory: %w", err)
 	}
-	if rt := findDaemonRuntime(c.Data.DataDir); rt != nil &&
+	if rt := findDaemonRuntime(ctx, c.Data.DataDir); rt != nil &&
 		!shouldUpgradeDaemonRuntimeWithPolicy(rt, Version, restartPolicy) {
 		if err := probeLocalDaemonAuth(ctx, rt, c); err != nil {
 			return nil, localDaemonStartupInfo{}, err
@@ -410,7 +425,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	// No usable daemon was found. If a direct CLI writer owns the archive,
 	// fail fast with a clear message instead of spawning a daemon that cannot
 	// claim the held write-owner lock.
-	if err := daemonAutostartPreflight(c); err != nil {
+	if err := daemonAutostartPreflight(ctx, c); err != nil {
 		return nil, localDaemonStartupInfo{}, err
 	}
 
@@ -461,7 +476,10 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	if !autoStart {
 		incompatibleGuidance = "restart or upgrade the supervised service"
 	}
-	prep, err := prepareBackgroundDaemonStart(c, restartPolicy, incompatibleGuidance, loggerFromContext(ctx))
+	prep, err := prepareBackgroundDaemonStart(ctx, c, restartPolicy, incompatibleGuidance, loggerFromContext(ctx))
+	if errors.Is(err, errIncompatibleDaemon) && configErr != nil && autoStart {
+		return nil, localDaemonStartupInfo{}, daemonConfigStartError(configErr)
+	}
 	if err != nil {
 		return nil, localDaemonStartupInfo{}, err
 	}
@@ -474,6 +492,9 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 	if !autoStart {
 		return nil, localDaemonStartupInfo{}, localDaemonAutoStartDisabledError(c.Data.DataDir)
 	}
+	if configErr != nil {
+		return nil, localDaemonStartupInfo{}, daemonConfigStartError(configErr)
+	}
 
 	startedAt := time.Now()
 	options := invocationOptions{}
@@ -481,6 +502,7 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 		options = state.options
 	}
 	proc, err := startServeBackgroundProcessForRun(c, backgroundServeStartOptions{
+		Persistent:       prep.Persistent,
 		CacheBuildIntent: intent,
 		Invocation:       &options,
 	})
@@ -542,6 +564,11 @@ func ensureLocalDaemonRuntimeWithStartupCacheIntent(
 		LogPath: proc.LogPath,
 		Outcome: startupCacheBuildOutcomeFromRuntime(rt),
 	}, nil
+}
+
+// daemonConfigStartError refuses to start a daemon from a config it would reject.
+func daemonConfigStartError(err error) error {
+	return fmt.Errorf("start background daemon: daemon config invalid: %w", err)
 }
 
 // errLocalDaemonAutoStartDisabled marks a local resolution that found no
@@ -902,11 +929,7 @@ func truncateDaemonLogLine(line string) string {
 	if len(line) <= maxDaemonLogLineLen {
 		return line
 	}
-	cut := maxDaemonLogLineLen
-	for cut > 0 && !utf8.RuneStart(line[cut]) {
-		cut--
-	}
-	return line[:cut] + "…"
+	return textutil.PrefixBytes(line, maxDaemonLogLineLen) + "…"
 }
 
 // parseLogfmt is a tolerant parser for slog's text output: space
@@ -1161,7 +1184,7 @@ func waitForUsableBackgroundRuntimeOrLaunchLock(
 // is already returned by the loop-top probe; an incompatible or
 // upgrade-eligible one is stopped by prepareBackgroundDaemonStart).
 func daemonStartInProgress(ctx context.Context, dataDir string) (bool, error) {
-	records, err := listLiveDaemonRuntimeRecords(dataDir)
+	records, err := listLiveDaemonRuntimeRecordsContext(ctx, dataDir)
 	if err != nil {
 		return false, err
 	}

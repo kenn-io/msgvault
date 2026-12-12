@@ -113,6 +113,10 @@ func (st *attributionLockState) holds(sourceID int64) bool {
 func (s *Store) withAttributionTxContext(
 	ctx context.Context, lock attributionLock, fn func(*loggedTx) error,
 ) error {
+	return s.withAttributionPreFenceTxContext(ctx, lock, nil, fn)
+}
+
+func (s *Store) withAttributionPreFenceTxContext(ctx context.Context, lock attributionLock, preFence func(*loggedTx) error, fn func(*loggedTx) error) error {
 	sources := slices.Clone(lock.Sources)
 	slices.Sort(sources)
 	sources = slices.Compact(sources)
@@ -120,6 +124,11 @@ func (s *Store) withAttributionTxContext(
 		sources = nil
 	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
+		if preFence != nil {
+			if err := preFence(tx); err != nil {
+				return err
+			}
+		}
 		if lock.Exclusive {
 			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 				return err
@@ -127,8 +136,15 @@ func (s *Store) withAttributionTxContext(
 		} else if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
 			return err
 		}
-		state := &attributionLockState{exclusive: lock.Exclusive, sources: make(map[int64]struct{}, len(sources))}
+		// A joined transaction keeps the locks its owner already took.
+		state := tx.attribution
+		if state == nil {
+			state = &attributionLockState{exclusive: lock.Exclusive, sources: make(map[int64]struct{}, len(sources))}
+		}
 		for _, sourceID := range sources {
+			if state.holds(sourceID) {
+				continue
+			}
 			// The same row lock lockSyncSourceTx takes. A missing source has
 			// no rows to derive, so callers keep reporting their own error.
 			if _, err := tx.ExecContext(ctx,
@@ -146,14 +162,20 @@ func (s *Store) withAttributionTxContext(
 		if err := fn(tx); err != nil {
 			return err
 		}
-		for _, flips := range tx.attribution.flips {
-			if err := s.applyLabelOutboundFlipsTx(flips); err != nil {
-				return err
-			}
-		}
-		tx.attribution.flips = nil
-		return nil
+		return s.applyAttributionFlipsTx(tx)
 	})
+}
+
+// applyAttributionFlipsTx applies the label changes an attribution
+// transaction collected before it commits.
+func (s *Store) applyAttributionFlipsTx(tx *loggedTx) error {
+	for _, flips := range tx.attribution.flips {
+		if err := s.applyLabelOutboundFlipsTx(flips); err != nil {
+			return err
+		}
+	}
+	tx.attribution.flips = nil
+	return nil
 }
 
 // attributionLockForMessage is the shared lock a write of one message needs:
@@ -194,7 +216,7 @@ func (s *Store) refreshAccountAttributionAfterWriteTx(
 		return fmt.Errorf("read message %d for account attribution: %w", id, err)
 	}
 	if (IsEmailMessageType(messageType) || messageType == "calendar_event") && !tx.attribution.holds(sourceID) {
-		if _, err := tx.ExecContext(ctx, `
+		if _, err := tx.execAttributionContext(ctx, `
 			UPDATE messages SET account_address = NULL, account_path = NULL
 			WHERE id = ? AND (account_address IS NOT NULL OR account_path IS NOT NULL)`, id); err != nil {
 			return fmt.Errorf("mark message %d account attribution pending: %w", id, err)
@@ -288,20 +310,65 @@ func draftEvidenceSQL(m, src string) string {
 	return draftEvidenceInSchemaSQL("", m, src)
 }
 
+// UnsentMessageSQL returns the activity projector's SQLite predicate for aliases
+// m (messages) and src (sources).
+func UnsentMessageSQL() string {
+	return activityUnsentInSchemaSQL(&SQLiteDialect{}, "")
+}
+
+// UnsentCandidateMessageIDsSQL starts from draft evidence before evaluating
+// the shared predicate. Explicit send-state overrides need no draft evidence.
+func UnsentCandidateMessageIDsSQL() string {
+	var queries []string
+	for _, evidence := range draftEvidenceSources("", "draft_src") {
+		from := evidence.from
+		if evidence.sourceID != "" {
+			from += " JOIN sources draft_src ON draft_src.id = " + evidence.sourceID
+		}
+		query := "SELECT " + evidence.messageID + " FROM " + from
+		if evidence.condition != "" {
+			query += " WHERE " + evidence.condition
+		}
+		queries = append(queries, query)
+	}
+	return strings.Join(queries, " UNION ") + " UNION SELECT id FROM messages WHERE is_sent = FALSE"
+}
+
+type draftEvidenceSource struct {
+	from, messageID, sourceID, condition string
+}
+
+// draftEvidenceSources defines each evidence arm once for both correlated
+// message checks and the cache's evidence-first candidate scan.
+func draftEvidenceSources(schema, src string) []draftEvidenceSource {
+	return []draftEvidenceSource{
+		{from: schema + "message_labels ml JOIN " + schema + "labels l ON l.id = ml.label_id",
+			messageID: "ml.message_id", sourceID: "l.source_id",
+			condition: "(l.system_role = '" + LabelSystemRoleDrafts + "' OR (" + src + ".source_type = 'gmail' AND l.source_label_id = 'DRAFT'))"},
+		{from: schema + "imap_message_memberships imm", messageID: "imm.message_id", sourceID: "imm.source_id",
+			condition: `LOWER(CAST(imm.flags AS TEXT)) LIKE '%"\\draft"%' ESCAPE '!'`},
+		{from: schema + "imap_drafts d", messageID: "d.current_message_id"},
+		{from: schema + "imap_drafts d", messageID: "d.pending_original_message_id"},
+		{from: schema + "gmail_drafts d", messageID: "d.current_message_id"},
+		{from: schema + "gmail_drafts d", messageID: "d.pending_original_message_id"},
+	}
+}
+
 // draftEvidenceInSchemaSQL is draftEvidenceSQL reading its evidence tables
 // from schema, such as "src." for an attached source archive.
 func draftEvidenceInSchemaSQL(schema, m, src string) string {
-	return `(EXISTS (SELECT 1 FROM ` + schema + `message_labels ml JOIN ` + schema + `labels l ON l.id = ml.label_id
-		WHERE ml.message_id = ` + m + `.id AND l.source_id = ` + m + `.source_id
-		  AND (l.system_role = '` + LabelSystemRoleDrafts + `'
-		       OR (` + src + `.source_type = 'gmail' AND l.source_label_id = 'DRAFT')))
-		OR EXISTS (SELECT 1 FROM ` + schema + `imap_message_memberships imm
-		WHERE imm.message_id = ` + m + `.id AND imm.source_id = ` + m + `.source_id
-		  AND LOWER(CAST(imm.flags AS TEXT)) LIKE '%"\\draft"%' ESCAPE '!')
-		OR EXISTS (SELECT 1 FROM ` + schema + `imap_drafts d WHERE d.current_message_id = ` + m + `.id)
-		OR EXISTS (SELECT 1 FROM ` + schema + `imap_drafts d WHERE d.pending_original_message_id = ` + m + `.id)
-		OR EXISTS (SELECT 1 FROM ` + schema + `gmail_drafts d WHERE d.current_message_id = ` + m + `.id)
-		OR EXISTS (SELECT 1 FROM ` + schema + `gmail_drafts d WHERE d.pending_original_message_id = ` + m + `.id))`
+	var predicates []string
+	for _, evidence := range draftEvidenceSources(schema, src) {
+		where := evidence.messageID + " = " + m + ".id"
+		if evidence.sourceID != "" {
+			where += " AND " + evidence.sourceID + " = " + m + ".source_id"
+		}
+		if evidence.condition != "" {
+			where += " AND " + evidence.condition
+		}
+		predicates = append(predicates, "EXISTS (SELECT 1 FROM "+evidence.from+" WHERE "+where+")")
+	}
+	return "(" + strings.Join(predicates, " OR ") + ")"
 }
 
 // sourceHasSentFolderSQL is true when source src has a Sent folder, so
@@ -328,7 +395,7 @@ func outboundEvidenceExistsSQL(m, src string) string {
 func accountSink(sourceType, identifier string) string {
 	address := strings.TrimSpace(identifier)
 	switch sourceType {
-	case "imap", "imaps", "imap+starttls":
+	case sourceTypeIMAP, "imaps", "imap+starttls":
 		address = imapIdentifierUser(address)
 	}
 	if !isExactMailbox(address) {
@@ -370,8 +437,19 @@ func imapIdentifierUser(identifier string) string {
 }
 
 func isExactMailbox(address string) bool {
-	parsed, err := mail.ParseAddress(address)
-	return err == nil && parsed.Address == address && strings.Contains(address, "@")
+	parsed, ok := parseMailboxAddress(address)
+	return ok && parsed == address
+}
+
+// parseMailboxAddress parses one mailbox via net/mail, restoring the exact case
+// of the IPv6 literal tag because saved contact values are lower-cased.
+func parseMailboxAddress(s string) (string, bool) {
+	s = strings.ReplaceAll(s, "[ipv6:", "[IPv6:")
+	parsed, err := mail.ParseAddress(s)
+	if err != nil || !strings.Contains(parsed.Address, "@") {
+		return "", false
+	}
+	return parsed.Address, true
 }
 
 // deliveryInput tells the owner where delivery evidence comes from. The zero
@@ -410,11 +488,15 @@ func headerBlock(raw []byte) []byte {
 }
 
 func parseDeliveryBlock(block []byte) (emailattribution.Headers, bool, error) {
+	return emailattribution.ParseHeaders(terminateHeaderBlock(block))
+}
+
+func terminateHeaderBlock(block []byte) []byte {
 	if mimeHeaderEnd(block) == 0 {
 		// A header-only payload has no blank line; terminate it for the reader.
 		block = append(slices.Clip(block), "\r\n\r\n"...)
 	}
-	return emailattribution.ParseHeaders(block)
+	return block
 }
 
 // refreshAccountAttributionTx is the one owner of messages.account_address
@@ -464,7 +546,7 @@ func (s *Store) refreshAccountAttributionTx(
 	}
 
 	if messageType == "calendar_event" {
-		address, err := s.calendarAccountAddressTx(ctx, tx, sourceID, syncConfig)
+		address, err := s.calendarAccountAddressTx(ctx, tx, sourceID, sourceType, identifier, syncConfig)
 		if err != nil {
 			return false, err
 		}
@@ -517,6 +599,11 @@ func (s *Store) refreshAccountAttributionTx(
 			return malformed, err
 		}
 	}
+	if draft || authored {
+		if err := s.requeueActivityProjectionTx(ctx, tx, id); err != nil {
+			return malformed, err
+		}
+	}
 
 	candidates, err := tx.attribution.sourceIdentityKeys(ctx, tx, sourceID)
 	if err != nil {
@@ -549,7 +636,7 @@ func (s *Store) writeAccountAttributionTx(
 	if path != "" {
 		pathValue = path
 	}
-	if _, err := tx.ExecContext(ctx, `
+	if _, err := tx.execAttributionContext(ctx, `
 		UPDATE messages SET account_address = ?, account_path = ?
 		WHERE id = ? AND COALESCE(message_type, '') = ?`,
 		addressValue, pathValue, id, messageType,
@@ -609,10 +696,19 @@ func calendarMailbox(syncConfig sql.NullString) string {
 	return NormalizeIdentifierForCompare(address)
 }
 
+// calendarEventMailbox returns the mailbox a source's calendar events belong
+// to, or "". Email invitations inherit the mailbox of their mail source.
+func calendarEventMailbox(sourceType, identifier string, syncConfig sql.NullString) string {
+	if sourceType != "gcal" && sourceType != "mscalendar" && sourceType != rawFormatICS {
+		return accountSink(sourceType, identifier)
+	}
+	return calendarMailbox(syncConfig)
+}
+
 func (s *Store) calendarAccountAddressTx(
-	ctx context.Context, tx *loggedTx, sourceID int64, syncConfig sql.NullString,
+	ctx context.Context, tx *loggedTx, sourceID int64, sourceType, identifier string, syncConfig sql.NullString,
 ) (string, error) {
-	address := calendarMailbox(syncConfig)
+	address := calendarEventMailbox(sourceType, identifier, syncConfig)
 	if address == "" {
 		return "", nil
 	}
@@ -629,19 +725,29 @@ func (s *Store) calendarAccountAddressTx(
 	return address, nil
 }
 
+// MessageHeaderBlockContext returns a bounded outer MIME header block.
+func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte, error) {
+	prefix, compression, err := s.messageRawHeaderPrefix(ctx, ReadDBContext(ctx, s.db.DB), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read raw MIME headers for message %d: %w", id, err)
+	}
+	block, err := decodeMessageRawHeaderBounded(prefix, compression, emailattribution.MaxHeaderBytes)
+	if err != nil {
+		return nil, err
+	}
+	return terminateHeaderBlock(block), nil
+}
+
 // readDeliveryHeadersTx reads a bounded prefix of the stored MIME and parses
 // its delivery headers. Undecodable payloads report malformed with no
 // evidence; SQL errors return.
 func (s *Store) readDeliveryHeadersTx(
 	ctx context.Context, tx *loggedTx, id int64,
 ) (emailattribution.Headers, bool, error) {
-	var prefix []byte
-	var compression sql.NullString
-	err := tx.QueryRowContext(ctx, `
-		SELECT `+s.dialect.BlobPrefixSQL("raw_data")+`, compression
-		FROM message_raw WHERE message_id = ? AND raw_format = 'mime'`,
-		accountHeaderRawPrefix, id,
-	).Scan(&prefix, &compression)
+	prefix, compression, err := s.messageRawHeaderPrefix(ctx, tx.callerTransaction(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return emailattribution.Headers{}, false, nil
 	}
@@ -650,6 +756,15 @@ func (s *Store) readDeliveryHeadersTx(
 	}
 	headers, malformed := decodeDeliveryHeaders(prefix, compression)
 	return headers, malformed, nil
+}
+
+func (s *Store) messageRawHeaderPrefix(ctx context.Context, reader SQLReader, id int64) ([]byte, sql.NullString, error) {
+	var prefix []byte
+	var compression sql.NullString
+	err := reader.QueryRowContext(ctx, s.Rebind(`
+		SELECT `+s.dialect.BlobPrefixSQL("raw_data")+`, compression
+		FROM message_raw WHERE message_id = ? AND raw_format = 'mime'`), accountHeaderRawPrefix, id).Scan(&prefix, &compression)
+	return prefix, compression, err
 }
 
 // decodeDeliveryHeaders reads delivery evidence from a stored blob prefix.
@@ -803,23 +918,53 @@ func (s *Store) refreshAccountAttributionIfOutboundChangedTx(
 		return err
 	}
 	var path sql.NullString
-	var outbound bool
+	var outbound, authored bool
 	err := tx.QueryRowContext(ctx, `
-		SELECT m.account_path, `+outboundEvidenceExistsSQL("m", "src")+`
+		SELECT m.account_path, `+outboundEvidenceExistsSQL("m", "src")+`, m.draft_authored
 		FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.id = ?`, messageID).Scan(&path, &outbound)
+		WHERE m.id = ?`, messageID).Scan(&path, &outbound, &authored)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read outbound evidence for message %d: %w", messageID, err)
 	}
-	if !path.Valid || (path.String != accountPathInbound && path.String != accountPathSent) ||
-		(path.String == accountPathSent) == outbound {
+	if path.Valid && (path.String == accountPathInbound || path.String == accountPathSent) &&
+		(path.String == accountPathSent) != outbound {
+		_, err = s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{})
+		return err
+	}
+	if authored {
+		return s.requeueActivityProjectionTx(ctx, tx, messageID)
+	}
+	return nil
+}
+
+func (s *Store) requeueActivityProjectionTx(ctx context.Context, tx *loggedTx, messageID int64) error {
+	if err := s.lockMeetingEvidenceWith(ctx, tx, messageID); err != nil {
+		return fmt.Errorf("lock draft activity for message %d: %w", messageID, err)
+	}
+	candidates, err := s.loadActivityCandidateRowsByIDQueryerContext(ctx, tx, []int64{messageID})
+	if err != nil {
+		return fmt.Errorf("load draft activity for message %d: %w", messageID, err)
+	}
+	if len(candidates) == 0 {
 		return nil
 	}
-	_, err = s.refreshAccountAttributionTx(ctx, tx, messageID, deliveryInput{})
-	return err
+	candidate := candidates[0]
+	var hasEvent bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM activity_events WHERE message_id = ?)`, messageID).Scan(&hasEvent); err != nil {
+		return fmt.Errorf("read draft activity event for message %d: %w", messageID, err)
+	}
+	if candidate.Queue.Revision > candidate.Queue.ProcessedRevision || (candidate.Eligible && !hasEvent) || (candidate.Unsent && hasEvent) {
+		_, err = tx.ExecContext(ctx, requeueActivityProjectionSQL(`
+			SELECT ?, 1, CURRENT_TIMESTAMP`), messageID)
+		if err != nil {
+			return fmt.Errorf("requeue draft activity for message %d: %w", messageID, err)
+		}
+	}
+	return nil
 }
 
 // labelOutboundFlips collects messages of one source whose labels changed
@@ -1009,13 +1154,34 @@ func markPendingIfSentFolderChangedTx(f *labelOutboundFlips) error {
 	if err != nil || after == before {
 		return err
 	}
-	if _, err := f.tx.ExecContext(f.ctx, `
+	if _, err := f.tx.execAttributionContext(f.ctx, `
 		UPDATE messages SET account_address = NULL, account_path = NULL
 		WHERE source_id = ? AND COALESCE(message_type, '') IN ('', 'email') AND account_path IS NOT NULL`,
 		f.sourceID); err != nil {
 		return fmt.Errorf("mark source %d account attribution pending: %w", f.sourceID, err)
 	}
 	return nil
+}
+
+// PendingAccountAttributionSourcesContext finds sources with unfinished matching.
+func (s *Store) PendingAccountAttributionSourcesContext(ctx context.Context) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM sources WHERE EXISTS (SELECT 1 FROM messages WHERE source_id = sources.id AND `+accountPendingPredicate+`) ORDER BY id`)
+	if err != nil {
+		return nil, fmt.Errorf("list sources with pending account attribution: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan pending account attribution source: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read pending account attribution sources: %w", err)
+	}
+	return ids, nil
 }
 
 // markAccountAttributionPendingForAddressesTx returns to pending the rows of
@@ -1092,7 +1258,7 @@ func (s *Store) markAccountAttributionPendingForAddressesTx(
 			return nil, err
 		}
 	}
-	if mailbox := calendarMailbox(syncConfig); mailbox != "" && slices.Contains(normalized, mailbox) {
+	if mailbox := calendarEventMailbox(sourceType, identifier, syncConfig); mailbox != "" && slices.Contains(normalized, mailbox) {
 		if err := scanIDsTx(ctx, tx, scan,
 			`SELECT id FROM messages WHERE source_id = ? AND message_type = 'calendar_event'`, sourceID); err != nil {
 			return nil, err
@@ -1100,7 +1266,7 @@ func (s *Store) markAccountAttributionPendingForAddressesTx(
 	}
 
 	list := slices.Sorted(maps.Keys(ids))
-	if err := execInChunksContext(ctx, tx, list, nil,
+	if err := execInChunksContext(ctx, attributionWriter{tx}, list, nil,
 		`UPDATE messages SET account_address = NULL, account_path = NULL WHERE id IN (%s)`); err != nil {
 		return nil, fmt.Errorf("mark account attribution pending for source %d: %w", sourceID, err)
 	}
@@ -1109,8 +1275,7 @@ func (s *Store) markAccountAttributionPendingForAddressesTx(
 
 // deriveAccountAttributionAfterCommit derives rows an identity or mailbox
 // change returned to pending, a page per transaction. The change has already
-// committed, so a failure is logged and the rows stay pending until the
-// source's next sync or repair-derived.
+// committed, so temporary database errors are retried before logging failure.
 func (s *Store) deriveAccountAttributionAfterCommit(ctx context.Context, sourceID int64, ids []int64) {
 	if len(ids) == 0 {
 		return
@@ -1223,7 +1388,9 @@ func (s *Store) RepairAccountAttributionContext(
 	ctx context.Context, sourceID int64, progress func(AccountAttributionRepairSummary),
 ) (AccountAttributionRepairSummary, error) {
 	var present int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM sources WHERE id = ?`, sourceID).Scan(&present)
+	err := retryBusyWriteErr(ctx, s, "read account attribution source", func() error {
+		return s.db.QueryRowContext(ctx, `SELECT 1 FROM sources WHERE id = ?`, sourceID).Scan(&present)
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return AccountAttributionRepairSummary{}, nil
 	}
@@ -1253,20 +1420,40 @@ func (s *Store) deriveAccountAttributionPagesContext(
 	ctx context.Context, sourceID int64, progress func(AccountAttributionRepairSummary),
 	page func(tx *loggedTx, after int64, limit int) ([]int64, error),
 ) (AccountAttributionRepairSummary, error) {
+	scanned, flagged, err := s.derivePagesContext(ctx, sourceID, "derive account attribution", true, page,
+		func(tx *loggedTx, id int64) (bool, error) {
+			return s.refreshAccountAttributionTx(ctx, tx, id, deliveryInput{})
+		},
+		func(scanned, flagged int64) {
+			if progress != nil {
+				progress(AccountAttributionRepairSummary{Scanned: scanned, Undecodable: flagged})
+			}
+		})
+	return AccountAttributionRepairSummary{Scanned: scanned, Undecodable: flagged}, err
+}
+
+// derivePagesContext runs derive on each ID page returns, a page per shared
+// attribution transaction on sourceID. derive reports whether the row needs
+// a flag in the summary (undecodable, incomplete). progress sees the running
+// totals after each committed page.
+func (s *Store) derivePagesContext(
+	ctx context.Context, sourceID int64, what string, retry bool,
+	page func(tx *loggedTx, after int64, limit int) ([]int64, error),
+	derive func(tx *loggedTx, id int64) (bool, error),
+	progress func(scanned, flagged int64),
+) (scanned, flagged int64, err error) {
 	limit := accountRepairPageSize
 	if s.accountRepairPageSizeOverride > 0 {
 		limit = s.accountRepairPageSizeOverride
 	}
-	var summary AccountAttributionRepairSummary
 	var after int64
 	for {
 		if err := ctx.Err(); err != nil {
-			return summary, err
+			return scanned, flagged, err
 		}
-		var pageSummary AccountAttributionRepairSummary
-		var last int64
-		err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
-			pageSummary, last = AccountAttributionRepairSummary{}, 0
+		var pageScanned, pageFlagged, last int64
+		pageTx := func(tx *loggedTx) error {
+			pageScanned, pageFlagged, last = 0, 0, 0
 			ids, err := page(tx, after, limit)
 			if err != nil {
 				return err
@@ -1275,29 +1462,38 @@ func (s *Store) deriveAccountAttributionPagesContext(
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				malformed, err := s.refreshAccountAttributionTx(ctx, tx, id, deliveryInput{})
+				flag, err := derive(tx, id)
 				if err != nil {
 					return err
 				}
-				pageSummary.Scanned++
-				if malformed {
-					pageSummary.Undecodable++
+				pageScanned++
+				if flag {
+					pageFlagged++
 				}
 				last = id
 			}
 			return nil
-		})
+		}
+		attempt := func() error {
+			return s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, pageTx)
+		}
+		var err error
+		if retry {
+			err = retryBusyWriteErr(ctx, s, what, attempt)
+		} else {
+			err = attempt()
+		}
 		if err != nil {
-			return summary, fmt.Errorf("derive account attribution for source %d: %w", sourceID, err)
+			return scanned, flagged, fmt.Errorf("%s for source %d: %w", what, sourceID, err)
 		}
-		if pageSummary.Scanned == 0 {
-			return summary, nil
+		if pageScanned == 0 {
+			return scanned, flagged, nil
 		}
-		summary.Scanned += pageSummary.Scanned
-		summary.Undecodable += pageSummary.Undecodable
+		scanned += pageScanned
+		flagged += pageFlagged
 		after = last
 		if progress != nil {
-			progress(summary)
+			progress(scanned, flagged)
 		}
 	}
 }

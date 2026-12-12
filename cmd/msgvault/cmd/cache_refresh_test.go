@@ -11,14 +11,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gofrs/flock"
+	"github.com/mattn/go-sqlite3"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/gcal"
 	"go.kenn.io/msgvault/internal/identityindex"
@@ -26,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestDerivedOnlyRefusesStaleSchemaBeforeCreatingStaging(t *testing.T) {
@@ -33,9 +38,7 @@ func TestDerivedOnlyRefusesStaleSchemaBeforeCreatingStaging(t *testing.T) {
 	parent := t.TempDir()
 	dbPath := filepath.Join(parent, "msgvault.db")
 	analyticsDir := filepath.Join(parent, "analytics")
-	st, err := store.Open(dbPath)
-	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	requirementsForTest.NoError(st.Close())
 	requirementsForTest.NoError(os.MkdirAll(analyticsDir, 0o755))
 	marker, err := json.Marshal(query.CacheSyncState{
@@ -45,7 +48,7 @@ func TestDerivedOnlyRefusesStaleSchemaBeforeCreatingStaging(t *testing.T) {
 	requirementsForTest.NoError(err)
 	requirementsForTest.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), marker, 0o600))
 
-	_, err = buildCacheDerivedOnly(dbPath, analyticsDir)
+	_, err = buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirementsForTest.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
 	staging, globErr := filepath.Glob(filepath.Join(
 		parent,
@@ -69,35 +72,54 @@ func TestProductionCacheBuilderOpenSitesUseConfiguredOverrides(t *testing.T) {
 	}
 
 	t.Run("full build", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
 		tmp := setupTestSQLite(t)
 		configure(tmp, filepath.Join(tmp, "test.db"))
 		testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 
 		err := runBuildCacheLocalMode(
+			t.Context(),
 			buildCacheModeFull,
 			invocationFromContext(testCtx),
 		)
 
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "memory_limit")
+		requirements.Error(err)
+		assertions.Contains(err.Error(), "memory_limit")
+		assertions.Contains(err.Error(), "analytics.builder_memory_limit=1B")
+		assertions.Contains(err.Error(), "analytics.builder_temp_limit=32GB")
+		assertions.Contains(err.Error(), "analytics.builder_threads=")
+		assertions.Contains(err.Error(), "msgvault build-cache")
 	})
 
 	t.Run("derived refresh", func(t *testing.T) {
+		requirements := require.New(t)
+		assertions := assert.New(t)
 		tmp := setupTestSQLite(t)
 		dbPath := filepath.Join(tmp, "test.db")
 		analyticsDir := filepath.Join(tmp, "analytics")
-		_, err := buildCache(dbPath, analyticsDir, true)
-		require.NoError(t, err)
+		_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
+		requirements.NoError(err)
+		before, err := os.ReadFile(query.CacheStatePath(analyticsDir))
+		requirements.NoError(err)
 		configure(tmp, dbPath)
 		testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 
 		err = runBuildCacheLocalMode(
+			t.Context(),
 			buildCacheModeDerived,
 			invocationFromContext(testCtx),
 		)
 
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "memory_limit")
+		requirements.Error(err)
+		assertions.Contains(err.Error(), "memory_limit")
+		assertions.Contains(err.Error(), "analytics.builder_memory_limit=1B")
+		assertions.Contains(err.Error(), "analytics.builder_temp_limit=32GB")
+		after, readErr := os.ReadFile(query.CacheStatePath(analyticsDir))
+		requirements.NoError(readErr)
+		assertions.Equal(before, after, "failed refresh must preserve the committed marker")
+		_, err = buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
+		requirements.NoError(err, "a normal budget must allow retrying the staged build")
 	})
 }
 
@@ -107,7 +129,7 @@ func TestDerivedOnlyRefreshCarriesStatsAndRefreshesMembershipRollups(t *testing.
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirementsForTest.NoError(err)
 	before, err := query.ReadCacheSyncState(analyticsDir)
 	requirementsForTest.NoError(err)
@@ -115,14 +137,14 @@ func TestDerivedOnlyRefreshCarriesStatsAndRefreshesMembershipRollups(t *testing.
 
 	st, err := store.Open(dbPath)
 	requirementsForTest.NoError(err)
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		INSERT INTO conversation_participants (conversation_id, participant_id)
 		VALUES (102, 3)
 	`)
 	requirementsForTest.NoError(err)
 	requirementsForTest.NoError(st.Close())
 
-	result, err := buildCacheDerivedOnly(dbPath, analyticsDir)
+	result, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirementsForTest.NoError(err)
 	assertionsForTest.True(result.IdentityOnly)
 
@@ -141,13 +163,13 @@ func TestDerivedOnlyRefreshCarriesStatsAndRefreshesMembershipRollups(t *testing.
 		snapshotMessagesDatasetBytes(t, analyticsDir))
 
 	duckDB, err := duckdbutil.Open(
-		context.Background(),
+		t.Context(),
 		duckdbutil.BuilderPolicy(filepath.Join(tmp, "test-duckdb-tmp")),
 	)
 	requirementsForTest.NoError(err)
 	defer func() { require.NoError(t, duckDB.Close()) }()
 	var membershipRows int64
-	requirementsForTest.NoError(duckDB.QueryRow(`
+	requirementsForTest.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT count(DISTINCT a.message_id)
 		FROM read_parquet(?, hive_partitioning = true) a
 		JOIN read_parquet(?) cp ON cp.conversation_id = a.conversation_id
@@ -167,11 +189,11 @@ func TestDerivedOnlyRefreshWithNoChangesIsANoOp(t *testing.T) {
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	before := snapshotCacheBytes(t, analyticsDir)
 
-	result, err := buildCacheDerivedOnly(dbPath, analyticsDir)
+	result, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
 	assertions.True(result.IdentityOnly)
 	assertions.True(result.Skipped,
@@ -180,12 +202,34 @@ func TestDerivedOnlyRefreshWithNoChangesIsANoOp(t *testing.T) {
 		"a no-op refresh must leave every cache byte (including the marker) intact")
 }
 
+func TestMeetingGroupingFailurePreservesCache(t *testing.T) {
+	tmp := setupTestSQLite(t)
+	dbPath := filepath.Join(tmp, "test.db")
+	analyticsDir := filepath.Join(tmp, "analytics")
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(t, err)
+	before := snapshotCacheBytes(t, analyticsDir)
+	groupingError := errors.New("meeting grouping failed")
+	resolveCacheMeetingGroups = func(context.Context, store.SQLReader, int64) (map[int64]int64, error) {
+		return nil, groupingError
+	}
+	t.Cleanup(func() { resolveCacheMeetingGroups = store.MeetingTranscriptGroupsSQLiteSnapshotContext })
+	for _, build := range []func() error{
+		func() error { _, err := buildCache(t.Context(), dbPath, analyticsDir, true); return err },
+		func() error { _, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir); return err },
+	} {
+		require.ErrorIs(t, build(), groupingError)
+		assert.Equal(t, before, snapshotCacheBytes(t, analyticsDir))
+		assert.Equal(t, query.CacheReady, mustInspectCacheReadiness(t, analyticsDir))
+	}
+}
+
 func TestDerivedOnlyFailurePreservesMarkerAndLeavesDetectableDrift(t *testing.T) {
 	requirementsForTest := require.New(t)
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirementsForTest.NoError(err)
 
 	st, err := store.Open(dbPath)
@@ -200,7 +244,7 @@ func TestDerivedOnlyFailurePreservesMarkerAndLeavesDetectableDrift(t *testing.T)
 	derivedPublishBeforeMarkerHook = func() error { return sentinel }
 	t.Cleanup(func() { derivedPublishBeforeMarkerHook = nil })
 
-	_, err = buildCacheDerivedOnly(dbPath, analyticsDir)
+	_, err = buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirementsForTest.ErrorIs(err, sentinel)
 	afterMarker, readErr := os.ReadFile(query.CacheStatePath(analyticsDir))
 	requirementsForTest.NoError(readErr)
@@ -213,10 +257,7 @@ func TestStoreAPIIdentityRefreshLaunchesChildWithoutParentCacheLock(t *testing.T
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "msgvault.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	st, err := store.Open(dbPath)
-	requirementsForTest.NoError(err)
-	requirementsForTest.NoError(st.InitSchema())
-	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	requirementsForTest.NoError(os.MkdirAll(analyticsDir, 0o755))
 
 	const revision = int64(42)
@@ -236,9 +277,35 @@ func TestStoreAPIIdentityRefreshLaunchesChildWithoutParentCacheLock(t *testing.T
 	t.Cleanup(func() { runDerivedCacheSubprocess = old })
 
 	adapter := &storeAPIAdapter{store: st, analyticsDir: analyticsDir}
-	got, err := adapter.RefreshIdentityDatasets(context.Background())
+	got, err := adapter.RefreshIdentityDatasets(t.Context())
 	requirementsForTest.NoError(err)
 	assert.Equal(t, revision, got)
+}
+
+func TestStoreAPIIdentityRefreshReportsAbsentCache(t *testing.T) {
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	old := executeBuildCacheSubprocessMode
+	executeBuildCacheSubprocessMode = func(context.Context, buildCacheMode) error { return ErrDerivedRefreshRequiresFullBuild }
+	t.Cleanup(func() { executeBuildCacheSubprocessMode = old })
+	adapter := &storeAPIAdapter{store: st, analyticsDir: t.TempDir()}
+	_, err := adapter.RefreshIdentityDatasets(t.Context())
+	require.ErrorIs(t, err, api.ErrIdentityCacheBuildRequired)
+}
+
+func TestStoreAPIIdentityRefreshReportsPostgreSQLUnsupported(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("requires PostgreSQL")
+	}
+	old := executeBuildCacheSubprocessMode
+	executeBuildCacheSubprocessMode = func(context.Context, buildCacheMode) error {
+		assert.Fail(t, "cache subprocess must not run for PostgreSQL")
+		return nil
+	}
+	t.Cleanup(func() { executeBuildCacheSubprocessMode = old })
+	adapter := &storeAPIAdapter{store: st, analyticsDir: t.TempDir()}
+	_, err := adapter.RefreshIdentityDatasets(t.Context())
+	require.ErrorIs(t, err, api.ErrIdentityCacheUnsupported)
 }
 
 func TestDerivedChildEscalatesTypedPreconditionFailureToFullBuild(t *testing.T) {
@@ -263,7 +330,7 @@ func TestDerivedChildEscalatesTypedPreconditionFailureToFullBuild(t *testing.T) 
 	marker, err := json.Marshal(query.CacheSyncState{IdentityRevision: 1})
 	requirements.NoError(err)
 	requirements.NoError(os.WriteFile(query.CacheStatePath(analyticsDir), marker, 0o600))
-	requirements.NoError(runDerivedCacheSubprocess(context.Background(), analyticsDir))
+	requirements.NoError(runDerivedCacheSubprocess(t.Context(), analyticsDir))
 	assert.Equal(t,
 		[]buildCacheMode{buildCacheModeDerived, buildCacheModeFull},
 		modes,
@@ -283,8 +350,8 @@ func TestDerivedChildDoesNotEscalateWhenCacheAbsent(t *testing.T) {
 	}
 	t.Cleanup(func() { executeBuildCacheSubprocessMode = old })
 
-	err := runDerivedCacheSubprocess(context.Background(), t.TempDir())
-	requirements.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
+	err := runDerivedCacheSubprocess(t.Context(), t.TempDir())
+	requirements.ErrorIs(err, api.ErrIdentityCacheBuildRequired)
 	assert.Equal(t, []buildCacheMode{buildCacheModeDerived}, modes,
 		"a derived refresh must not create a cache that configuration left absent")
 }
@@ -340,9 +407,7 @@ func TestRebuildCacheAfterWriteReturnsError(t *testing.T) {
 	require := require.New(t)
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	require.NoError(st.Close())
 
 	savedCfg := cfg
@@ -355,9 +420,55 @@ func TestRebuildCacheAfterWriteReturnsError(t *testing.T) {
 	buildCacheBeforeMessagesExportHook = func() error { return sentinel }
 	t.Cleanup(func() { buildCacheBeforeMessagesExportHook = nil })
 
-	err = rebuildCacheAfterWrite(dbPath, invocationFromContext(testCtx))
+	err := rebuildCacheAfterWrite(t.Context(), dbPath, invocationFromContext(testCtx))
 	require.ErrorIs(err, sentinel)
 	require.ErrorContains(err, "refresh analytics cache")
+}
+
+// Import commands refresh the cache with their own context after Ctrl-C.
+// Rows the import already committed must still reach the cache.
+func TestRebuildCacheAfterWriteRefreshesWithCancelledContext(t *testing.T) {
+	cfg := testConfigValue()
+
+	require := require.New(t)
+	assert := assert.New(t)
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "msgvault.db")
+
+	savedCfg := cfg
+	t.Cleanup(func() { cfg = savedCfg })
+	cfg = &config.Config{HomeDir: tmpDir, Data: config.DataConfig{DataDir: tmpDir}}
+	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	analyticsDir := cfg.AnalyticsDir()
+
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	source, err := st.GetOrCreateSource("beeper", "signal")
+	require.NoError(err)
+	conversationID, err := st.EnsureConversationWithType(
+		source.ID, "!interrupted-import:example.org", "direct_chat", "Interrupted import",
+	)
+	require.NoError(err)
+	sentAt := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
+	_, err = st.UpsertMessage(&store.Message{
+		ConversationID:  conversationID,
+		SourceID:        source.ID,
+		SourceMessageID: "interrupted-import-1",
+		MessageType:     "beeper",
+		SentAt:          sql.NullTime{Time: sentAt, Valid: true},
+		ReceivedAt:      sql.NullTime{Time: sentAt, Valid: true},
+		Snippet:         sql.NullString{String: "committed before cancel", Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(st.Close())
+	require.True(cacheNeedsBuildContext(t.Context(), dbPath, analyticsDir).NeedsBuild,
+		"committed rows without a cache must need a build")
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.NoError(rebuildCacheAfterWrite(cancelled, dbPath, invocationFromContext(testCtx)))
+
+	assert.False(cacheNeedsBuildContext(t.Context(), dbPath, analyticsDir).NeedsBuild,
+		"the refresh must publish committed rows despite the cancelled context")
 }
 
 func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
@@ -377,15 +488,15 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 	var logs strings.Builder
 	invocationFromContext(testCtx).logger = slog.New(slog.NewTextHandler(&logs, nil))
 
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	source, err := st.GetOrCreateSource("beeper", "signal")
 	require.NoError(err)
 	conversationID, err := st.EnsureConversationWithType(
 		source.ID, "!cache-repair:example.org", "direct_chat", "Cache repair",
 	)
 	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(
+		t.Context(), source.ID, "!cache-repair:example.org", conversationpolicy.Full))
 	sentAt := time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC)
 	messageID, err := st.UpsertMessage(&store.Message{
 		ConversationID:  conversationID,
@@ -425,20 +536,22 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 		SourceAttachmentID: "beeper:mxc://example.org/share",
 		MediaType:          "image",
 	}}))
+	initialArchiveRevision, err := st.DerivedDataRevisionContext(testCtx)
+	require.NoError(err)
 	require.NoError(st.Close())
 
-	_, err = buildCache(dbPath, analyticsDir, true)
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err, "build current-schema cache before repair")
 	initialState, err := query.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
 	assert.Equal(query.CacheSchemaVersion, initialState.SchemaVersion)
-	assert.Equal(int64(1), initialState.DerivedDataRevision)
+	assert.Equal(initialArchiveRevision, initialState.DerivedDataRevision)
 
 	readCached := func() (string, any) {
 		t.Helper()
-		engine, openErr := query.NewDuckDBEngine(analyticsDir, "", nil)
+		engine, openErr := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 		require.NoError(openErr)
-		result, queryErr := engine.QuerySQL(context.Background(), `
+		result, queryErr := engine.QuerySQL(t.Context(), `
 			SELECT m.snippet, a.attachment_metadata
 			FROM messages m
 			JOIN attachments a ON a.message_id = m.id
@@ -469,13 +582,19 @@ func TestRebuildCacheAfterDerivedRepairRefreshesCurrentCache(t *testing.T) {
 	assert.True(staleness.FullRebuild,
 		"an incremental append cannot replace already-cached repaired rows")
 
-	require.NoError(rebuildCacheAfterWrite(dbPath, invocationFromContext(testCtx)))
+	st, err = store.Open(dbPath)
+	require.NoError(err)
+	repairedArchiveRevision, err := st.DerivedDataRevisionContext(testCtx)
+	require.NoError(err)
+	require.NoError(st.Close())
+	require.NoError(rebuildCacheAfterWrite(t.Context(), dbPath, invocationFromContext(testCtx)))
 	assert.Contains(logs.String(), "cache rebuilt")
 	assert.Contains(logs.String(), "exported=")
 	repairedState, err := query.ReadCacheSyncState(analyticsDir)
 	require.NoError(err)
-	assert.Equal(int64(3), repairedState.DerivedDataRevision,
-		"initial attachment, classification commit, and completed rederive ledger each advance the existing revision")
+	assert.Greater(repairedState.DerivedDataRevision, initialState.DerivedDataRevision,
+		"completed rederive advances the existing revision")
+	assert.Equal(repairedArchiveRevision, repairedState.DerivedDataRevision)
 	afterSnippet, afterMetadata := readCached()
 	assert.Equal("https://example.com/post", afterSnippet)
 	require.NotNil(afterMetadata)
@@ -497,13 +616,13 @@ func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *test
 	analyticsDir := cfg.AnalyticsDir()
 	invocationFromContext(testCtx).logger = testDiscardLogger()
 
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	source, err := st.GetOrCreateSource("beeper", "signal")
 	require.NoError(err)
 	conversationID, err := st.EnsureConversationWithType(source.ID, "!mixed:example.org", "direct_chat", "Mixed")
 	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(
+		t.Context(), source.ID, "!mixed:example.org", conversationpolicy.Full))
 	insertMessage := func(id string, sentAt time.Time) int64 {
 		messageID, insertErr := st.UpsertMessage(&store.Message{
 			ConversationID: conversationID, SourceID: source.ID, SourceMessageID: id,
@@ -521,7 +640,7 @@ func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *test
 		RoleSource: store.AttachmentRoleSourceImporterSemantics,
 	}}))
 	require.NoError(st.Close())
-	require.NoError(func() error { _, buildErr := buildCache(dbPath, analyticsDir, true); return buildErr }())
+	require.NoError(func() error { _, buildErr := buildCache(t.Context(), dbPath, analyticsDir, true); return buildErr }())
 
 	st, err = store.Open(dbPath)
 	require.NoError(err)
@@ -544,8 +663,8 @@ func TestRebuildCacheAfterMixedBeeperMetadataRefreshRebuildsExistingRows(t *test
 	require.True(staleness.NeedsBuild)
 	assert.True(staleness.HasDerivedDataDrift)
 	assert.True(staleness.FullRebuild)
-	require.NoError(rebuildCacheAfterWrite(dbPath, invocationFromContext(testCtx)))
-	engine, err := query.NewDuckDBEngine(analyticsDir, "", nil)
+	require.NoError(rebuildCacheAfterWrite(t.Context(), dbPath, invocationFromContext(testCtx)))
+	engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	require.NoError(err)
 	result, err := engine.QuerySQL(testCtx, `
 		SELECT m.source_message_id, a.attachment_metadata
@@ -599,10 +718,7 @@ func TestFailedAutomaticCacheBuildSchedulesRetry(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	tmpDir := t.TempDir()
-	st, err := store.Open(filepath.Join(tmpDir, "msgvault.db"))
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	testutil.NewSQLiteTestStoreAt(t, filepath.Join(tmpDir, "msgvault.db"))
 	savedCfg := cfg
 	t.Cleanup(func() { cfg = savedCfg })
 	cfg = &config.Config{
@@ -625,7 +741,7 @@ func TestFailedAutomaticCacheBuildSchedulesRetry(t *testing.T) {
 		retries = append(retries, retry{delay, identifier})
 	}
 
-	err = rebuildCacheNow(testCtx, "muesli", schedule)
+	err := rebuildCacheNow(testCtx, "muesli", schedule)
 	require.ErrorIs(err, sentinel)
 	assert.Equal([]retry{{15 * time.Minute, "muesli"}}, retries,
 		"unchanged scans request no build, so a failure must schedule its own retry")
@@ -720,6 +836,101 @@ func TestScheduledCacheBuildDelay(t *testing.T) {
 	}
 }
 
+func TestScheduledCacheRefreshHandlesUnsentDrift(t *testing.T) {
+	t.Run("clean indexed state", func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		f := newUnsentCacheFixture(t)
+		require.NoError(f.store.ReplaceMessageLabels(f.draftID, nil))
+		_, err := buildCacheAuto(t.Context(), f.dbPath, f.analytics)
+		require.NoError(err)
+
+		_, err = f.store.DB().ExecContext(t.Context(), `INSERT INTO imap_message_memberships (source_id, mailbox, uidvalidity, uid, message_id, flags) VALUES (?, 'Drafts', 1, 1, ?, '["\\draft"]')`, f.sourceID, f.draftID)
+		require.NoError(err)
+		indexed, err := cacheNeedsBuildForServing(t.Context(), f.dbPath, f.analytics)
+		require.NoError(err)
+		require.True(indexed.NeedsBuild, "%+v", indexed)
+		require.True(indexed.HasRelatedRowDrift, "%+v", indexed)
+		var indexedReads atomic.Int64
+		observeCacheSQLiteReads(t, f.store, f.dbPath, func(table, column string) {
+			if table == "sync_runs" && column == "messages_added" {
+				indexedReads.Add(1)
+			}
+		})
+		drift := cacheNeedsBuildForScheduledRefresh(t.Context(), f.dbPath, f.analytics)
+		assert.Positive(indexedReads.Load(), "indexed state is checked before full hashes")
+		assert.True(drift.NeedsBuild)
+		assert.True(drift.HasUnsentDrift)
+	})
+	t.Run("new mail already requires build", func(t *testing.T) {
+		t.Setenv("MSGVAULT_FORCE_CSV_SNAPSHOT", "1")
+		require := require.New(t)
+		assert := assert.New(t)
+		f := newUnsentCacheFixture(t)
+		_, err := f.store.UpsertMessage(&store.Message{
+			SourceID: f.sourceID, ConversationID: f.conversationID, SourceMessageID: "new-mail", MessageType: "email",
+			SenderID: sql.NullInt64{Int64: f.aliceID, Valid: true}, SentAt: sql.NullTime{Time: f.sentAt.Add(time.Hour), Valid: true},
+		})
+		require.NoError(err)
+		_, err = f.store.ReconcileMessageLabels(t.Context(), f.draftID, []int64{f.sentLabelID}, true)
+		require.NoError(err)
+
+		var unsentReads atomic.Int64
+		observeCacheSQLiteReads(t, f.store, f.dbPath, func(table, column string) {
+			if table == "messages" && column == "is_sent" {
+				unsentReads.Add(1)
+			}
+		})
+
+		var preflightReads int64
+		builds := 0
+		originalBuild := runScheduledBuildCacheSubprocess
+		runScheduledBuildCacheSubprocess = func(context.Context) error {
+			builds++
+			preflightReads = unsentReads.Load()
+			_, err := buildCacheScheduled(t.Context(), f.dbPath, f.analytics, 0, time.Now)
+			return err
+		}
+		t.Cleanup(func() { runScheduledBuildCacheSubprocess = originalBuild })
+		cfg := &config.Config{
+			Data:      config.DataConfig{DataDir: filepath.Dir(f.analytics), DatabaseURL: f.dbPath},
+			Analytics: config.AnalyticsConfig{AutoBuildCache: true},
+		}
+		ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+		require.NoError(rebuildCacheNow(ctx, "synthetic-source", nil))
+		assert.Equal(1, builds)
+		assert.Zero(preflightReads, "new-mail drift already requires the authoritative builder; preflight must defer the unsent scan")
+		assert.Positive(unsentReads.Load(), "the lock-held builder still checks unsent state")
+	})
+}
+
+// The store opens a fixed driver name, so observation attaches to that driver
+// and filters connections by file identity, including resolved temp paths.
+func observeCacheSQLiteReads(t *testing.T, st *store.Store, path string, observe func(table, column string)) {
+	t.Helper()
+	require := require.New(t)
+	info, err := os.Stat(path)
+	require.NoError(err)
+	driver, ok := st.DB().Driver().(*sqlite3.SQLiteDriver)
+	require.True(ok)
+	original := driver.ConnectHook
+	driver.ConnectHook = func(conn *sqlite3.SQLiteConn) error {
+		if err := original(conn); err != nil {
+			return err
+		}
+		if actual, err := os.Stat(conn.GetFilename("main")); err == nil && os.SameFile(actual, info) {
+			conn.RegisterAuthorizer(func(action int, table, column, _ string) int {
+				if action == sqlite3.SQLITE_READ {
+					observe(table, column)
+				}
+				return sqlite3.SQLITE_OK
+			})
+		}
+		return nil
+	}
+	t.Cleanup(func() { driver.ConnectHook = original })
+}
+
 func TestScheduledCacheRefreshMinimumInterval(t *testing.T) {
 	cfg := testConfigValue()
 
@@ -785,7 +996,7 @@ func TestScheduledCacheRefreshMinimumInterval(t *testing.T) {
 
 			db, err := sql.Open("sqlite3", dbPath)
 			requirements.NoError(err)
-			_, err = db.Exec(`
+			_, err = db.ExecContext(t.Context(), `
 				INSERT INTO messages (id, source_id, source_message_id, sent_at)
 				VALUES (1, 1, 'new-message', ?)
 			`, now)
@@ -868,10 +1079,7 @@ func TestScheduledCacheRefreshFailurePreservesCompletedSyncRun(t *testing.T) {
 	assert := assert.New(t)
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "msgvault.db")
-	st, err := store.Open(dbPath)
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	require.NoError(st.InitSchema())
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 
 	const identifier = "imaps://user@example.com@imap.example.com:993"
 	source, err := st.GetOrCreateSource(sourceTypeIMAP, identifier)
@@ -924,7 +1132,7 @@ func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) 
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	before, err := query.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
@@ -937,7 +1145,8 @@ func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) 
 
 	st, err := store.Open(dbPath)
 	requirements.NoError(err)
-	_, err = st.DB().Exec(
+	_, err = st.DB().ExecContext(
+		t.Context(),
 		`UPDATE conversations SET conversation_type = 'group_chat' WHERE id = 102`)
 	requirements.NoError(err)
 	requirements.NoError(st.Close())
@@ -950,7 +1159,7 @@ func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) 
 	assertions.True(derivedDriftOnly(staleness))
 	assertions.Contains(staleness.Reason, "conversation metadata changed")
 
-	result, err := buildCacheDerivedOnly(dbPath, analyticsDir)
+	result, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
@@ -963,19 +1172,19 @@ func TestConversationTypeDriftDetectedAndRepairedByDerivedRefresh(t *testing.T) 
 		"derived refresh must not rewrite message facts")
 
 	duckDB, err := duckdbutil.Open(
-		context.Background(),
+		t.Context(),
 		duckdbutil.BuilderPolicy(filepath.Join(tmp, "types-duckdb-tmp")),
 	)
 	requirements.NoError(err)
 	defer func() { require.NoError(t, duckDB.Close()) }()
 	var conversationsType string
-	requirements.NoError(duckDB.QueryRow(`
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT conversation_type FROM read_parquet(?) WHERE id = 102
 	`, filepath.Join(analyticsDir, tableConversations, "*.parquet")).Scan(&conversationsType))
 	assertions.Equal("group_chat", conversationsType,
 		"republished conversations dataset must carry the new type")
 	var staleActivityRows int64
-	requirements.NoError(duckDB.QueryRow(`
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT count(*)
 		FROM read_parquet(?, hive_partitioning = true)
 		WHERE conversation_id = 102 AND conversation_type <> 'group_chat'
@@ -996,13 +1205,14 @@ func TestConversationTitleDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	messagesBefore := snapshotMessagesDatasetBytes(t, analyticsDir)
 
 	st, err := store.Open(dbPath)
 	requirements.NoError(err)
-	_, err = st.DB().Exec(
+	_, err = st.DB().ExecContext(
+		t.Context(),
 		`UPDATE conversations SET title = 'Updated cache title' WHERE id = 102`)
 	requirements.NoError(err)
 	requirements.NoError(st.Close())
@@ -1014,20 +1224,20 @@ func TestConversationTitleDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 		"title drift without new messages must stay repairable by the derived refresh")
 	assertions.Contains(staleness.Reason, "conversation metadata changed")
 
-	result, err := buildCacheDerivedOnly(dbPath, analyticsDir)
+	result, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
 	assertions.True(result.IdentityOnly)
 	assertions.Equal(messagesBefore, snapshotMessagesDatasetBytes(t, analyticsDir),
 		"derived refresh must not rewrite message facts")
 
 	duckDB, err := duckdbutil.Open(
-		context.Background(),
+		t.Context(),
 		duckdbutil.BuilderPolicy(filepath.Join(tmp, "title-duckdb-tmp")),
 	)
 	requirements.NoError(err)
 	defer func() { require.NoError(t, duckDB.Close()) }()
 	var title string
-	requirements.NoError(duckDB.QueryRow(`
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT title FROM read_parquet(?) WHERE id = 102
 	`, filepath.Join(analyticsDir, tableConversations, "*.parquet")).Scan(&title))
 	assertions.Equal("Updated cache title", title)
@@ -1042,18 +1252,18 @@ func TestCSVInvalidConversationTitleKeepsIncrementalCacheFresh(t *testing.T) {
 	analyticsDir := filepath.Join(tmp, "analytics")
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(err)
-	_, err = db.Exec(`UPDATE conversations SET title = CAST(X'4261642080' AS TEXT) WHERE id = 102`)
+	_, err = db.ExecContext(t.Context(), `UPDATE conversations SET title = CAST(X'4261642080' AS TEXT) WHERE id = 102`)
 	require.NoError(err)
 	require.NoError(db.Close())
 
-	_, err = buildCache(dbPath, analyticsDir, true)
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
 	require.NoError(err)
 	fresh := cacheNeedsBuild(dbPath, analyticsDir)
 	assert.False(fresh.NeedsBuild, "unchanged invalid title must match the published snapshot: %s", fresh.Reason)
 
 	db, err = sql.Open("sqlite3", dbPath)
 	require.NoError(err)
-	_, err = db.Exec(`INSERT INTO messages (id, conversation_id, source_id, source_message_id, sent_at)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO messages (id, conversation_id, source_id, source_message_id, sent_at)
 		VALUES (99, 102, 1, 'msg99', '2026-09-23 10:00:00')`)
 	require.NoError(err)
 	require.NoError(db.Close())
@@ -1064,7 +1274,7 @@ func TestCSVInvalidConversationTitleKeepsIncrementalCacheFresh(t *testing.T) {
 
 	db, err = sql.Open("sqlite3", dbPath)
 	require.NoError(err)
-	_, err = db.Exec(`UPDATE conversations SET title = 'Changed title' WHERE id = 102`)
+	_, err = db.ExecContext(t.Context(), `UPDATE conversations SET title = 'Changed title' WHERE id = 102`)
 	require.NoError(err)
 	require.NoError(db.Close())
 	changed := cacheNeedsBuild(dbPath, analyticsDir)
@@ -1079,12 +1289,12 @@ func TestFullBuildForcedWhenTypeDriftCoincidesWithNewMessages(t *testing.T) {
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 
 	st, err := store.Open(dbPath)
 	requirements.NoError(err)
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		UPDATE conversations SET conversation_type = 'group_chat' WHERE id = 102;
 		INSERT INTO messages (id, conversation_id, source_id, source_message_id, sent_at, subject, snippet)
 			VALUES (99, 102, 1, 'msg99', '2026-07-21 10:00:00', 'Late', 'Preview');
@@ -1111,7 +1321,7 @@ func TestParticipantDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testi
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	before, err := query.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
@@ -1126,7 +1336,7 @@ func TestParticipantDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testi
 	// The identifier backfill API only fills an empty name. Clear the fixture
 	// value first so the mutation exercises the production write path that must
 	// advance ParticipantDisplayNameRevision without changing the identifier.
-	_, err = st.DB().Exec(`UPDATE participants SET display_name = NULL WHERE id = 1`)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE participants SET display_name = NULL WHERE id = 1`)
 	requirements.NoError(err)
 	updatedID, err := st.EnsureParticipantByIdentifier(
 		"email", "alice@example.com", "Alice Updated",
@@ -1143,7 +1353,7 @@ func TestParticipantDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testi
 	assertions.True(derivedDriftOnly(staleness))
 	assertions.Contains(staleness.Reason, "participant display names changed")
 
-	result, err := buildCacheDerivedOnly(dbPath, analyticsDir)
+	result, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
@@ -1158,26 +1368,26 @@ func TestParticipantDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testi
 		"derived refresh must not rewrite message facts")
 
 	duckDB, err := duckdbutil.Open(
-		context.Background(),
+		t.Context(),
 		duckdbutil.BuilderPolicy(filepath.Join(tmp, "display-names-duckdb-tmp")),
 	)
 	requirements.NoError(err)
 	defer func() { require.NoError(t, duckDB.Close()) }()
 	var participantName string
-	requirements.NoError(duckDB.QueryRow(`
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT display_name FROM read_parquet(?) WHERE id = 1
 	`, filepath.Join(analyticsDir, tableParticipants, "*.parquet")).Scan(&participantName))
 	assertions.Equal("Alice Updated", participantName,
 		"republished participants dataset must carry the new display name")
 
 	var displayLabel string
-	requirements.NoError(duckDB.QueryRow(`
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT display_label FROM read_parquet(?) WHERE canonical_id = 1
 	`, filepath.Join(analyticsDir, identityindex.DatasetPeople, "*.parquet")).Scan(&displayLabel))
 	assertions.Equal("Alice Updated", displayLabel,
 		"relationship_people label must use the republished participant name")
 	var searchable bool
-	requirements.NoError(duckDB.QueryRow(`
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT list_contains(search_values, 'alice updated')
 		FROM read_parquet(?) WHERE canonical_id = 1
 	`, filepath.Join(analyticsDir, identityindex.DatasetPeople, "*.parquet")).Scan(&searchable))
@@ -1187,6 +1397,194 @@ func TestParticipantDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testi
 	repaired := cacheNeedsBuild(dbPath, analyticsDir)
 	assertions.False(repaired.NeedsBuild,
 		"repaired cache must be clean (reason: %q)", repaired.Reason)
+}
+
+func TestRecipientSupportRefreshRestagesParticipantProjection(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	c, st := policyCacheFixture(t)
+	_, err := st.DB().ExecContext(t.Context(), `
+		INSERT INTO participants (id, email_address, display_name)
+		VALUES (3, 'recipient@example.test', 'Synthetic Recipient');
+		INSERT INTO conversation_participants (conversation_id, participant_id)
+		VALUES (2, 3)
+	`)
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageRecipients(1, "to", []int64{3}, []string{"Synthetic Recipient"}))
+	analyticsDir := c.AnalyticsDir()
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), analyticsDir, true)
+	requirements.NoError(err)
+	messagesBefore := snapshotMessagesDatasetBytes(t, analyticsDir)
+
+	duckDB, err := duckdbutil.Open(
+		t.Context(),
+		duckdbutil.BuilderPolicy(filepath.Join(c.Data.DataDir, "recipient-refresh-duckdb-tmp")),
+	)
+	requirements.NoError(err)
+	defer func() { requirements.NoError(duckDB.Close()) }()
+	var beforeName string
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
+		SELECT display_name FROM read_parquet(?) WHERE id = 3
+	`, filepath.Join(analyticsDir, tableParticipants, "*.parquet")).Scan(&beforeName))
+	assertions.Equal("Synthetic Recipient", beforeName,
+		"the Full recipient envelope initially supports this participant name")
+
+	requirements.NoError(st.ReplaceMessageRecipients(1, "to", nil, nil))
+	staleness := cacheNeedsBuild(c.DatabaseDSN(), analyticsDir)
+	requirements.True(staleness.NeedsBuild)
+	assertions.True(staleness.HasRelatedRowDrift)
+	assertions.False(staleness.HasParticipantDisplayNameDrift,
+		"recipient evidence changes without bumping the participant display-name revision")
+
+	result, err := buildCacheAuto(t.Context(), c.DatabaseDSN(), analyticsDir)
+	requirements.NoError(err)
+	assertions.True(result.IdentityOnly)
+	assertions.Zero(result.ExportedCount,
+		"a recipient-only repair must refresh derived projections without re-exporting messages")
+	assertions.Equal(messagesBefore, snapshotMessagesDatasetBytes(t, analyticsDir),
+		"a related-row refresh must not rewrite message facts")
+
+	var afterName string
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
+		SELECT display_name FROM read_parquet(?) WHERE id = 3
+	`, filepath.Join(analyticsDir, tableParticipants, "*.parquet")).Scan(&afterName))
+	assertions.Empty(afterName,
+		"removing the last Full recipient name support must withdraw it from participants.parquet")
+	assertions.False(cacheNeedsBuild(c.DatabaseDSN(), analyticsDir).NeedsBuild)
+}
+
+func TestPersonLinkRefreshRestagesParticipantProjection(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	c, st := policyCacheFixture(t)
+	person, _, err := st.CreatePersonFromParticipant(1)
+	requirements.NoError(err)
+	_, err = st.AddPersonContactPointContext(t.Context(), person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "cold@example.com",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	requirements.NoError(err)
+	analyticsDir := c.AnalyticsDir()
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), analyticsDir, true)
+	requirements.NoError(err)
+
+	duckDB, err := duckdbutil.Open(
+		t.Context(),
+		duckdbutil.BuilderPolicy(filepath.Join(c.Data.DataDir, "person-link-refresh-duckdb-tmp")),
+	)
+	requirements.NoError(err)
+	defer func() { requirements.NoError(duckDB.Close()) }()
+	cachedEmail := func() string {
+		var email string
+		requirements.NoError(duckDB.QueryRowContext(t.Context(), `
+			SELECT email_address FROM read_parquet(?) WHERE id = 2
+		`, filepath.Join(analyticsDir, tableParticipants, "*.parquet")).Scan(&email))
+		return email
+	}
+	assertions.Empty(cachedEmail(), "a cold-room email stays hidden until a saved contact backs it")
+
+	// Linking the cold-room participant to the person whose saved contact
+	// point matches makes its email eligible without a display-name change.
+	_, err = st.LinkParticipants(1, 2)
+	requirements.NoError(err)
+	staleness := cacheNeedsBuild(c.DatabaseDSN(), analyticsDir)
+	requirements.True(staleness.NeedsBuild)
+	assertions.False(staleness.HasParticipantDisplayNameDrift)
+	result, err := buildCacheAuto(t.Context(), c.DatabaseDSN(), analyticsDir)
+	requirements.NoError(err)
+	assertions.True(result.IdentityOnly)
+	assertions.Equal("cold@example.com", cachedEmail(),
+		"a person link that backs the email must restage participants.parquet")
+}
+
+func TestRecipientOnlyRefreshRestagesParticipantIdentifiers(t *testing.T) {
+	requirements := require.New(t)
+	assertions := assert.New(t)
+	ctx := t.Context()
+	c, st := policyCacheFixture(t)
+	participantID, err := st.EnsureParticipantByPhone(
+		ctx, "+15550100991", "Synthetic Native Recipient", "whatsapp",
+	)
+	requirements.NoError(err)
+	requirements.NoError(st.EnsureConversationParticipantContext(ctx, 2, participantID, "member"))
+	nativeSource, err := st.GetOrCreateSource("whatsapp", "native-archive@example.test")
+	requirements.NoError(err)
+	nativeConversationID, err := st.EnsureConversation(
+		t.Context(), nativeSource.ID, "native-room", "Synthetic native room",
+	)
+	requirements.NoError(err)
+	nativeMessageID, err := st.UpsertMessageContext(ctx, &store.Message{
+		SourceID: nativeSource.ID, SourceMessageID: "native-message-1",
+		ConversationID: nativeConversationID, MessageType: "whatsapp",
+		SentAt: sql.NullTime{Time: time.Date(2026, 8, 9, 12, 0, 0, 0, time.UTC), Valid: true},
+	})
+	requirements.NoError(err)
+	requirements.NoError(st.ReplaceMessageRecipientsContext(
+		ctx, nativeMessageID, "to", []int64{participantID}, []string{"Synthetic Native Recipient"},
+	))
+	identifierRevision, err := st.ParticipantIdentifierRevisionContext(ctx)
+	requirements.NoError(err)
+	identifierWhere := store.FullParticipantIdentifierWhereSQLite("pi")
+	var eligible int
+	requirements.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT COUNT(*)
+		FROM participant_identifiers pi
+		WHERE pi.participant_id=? AND pi.identifier_type='whatsapp'
+		  AND pi.identifier_value='+15550100991' AND `+identifierWhere),
+		participantID).Scan(&eligible))
+	assertions.Equal(1, eligible,
+		"the native recipient message supports the identifier while the chat room is Cold")
+
+	analyticsDir := c.AnalyticsDir()
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), analyticsDir, true)
+	requirements.NoError(err)
+	messagesBefore := snapshotMessagesDatasetBytes(t, analyticsDir)
+	duckDB, err := duckdbutil.Open(
+		ctx,
+		duckdbutil.BuilderPolicy(filepath.Join(c.Data.DataDir, "recipient-identifier-refresh-duckdb-tmp")),
+	)
+	requirements.NoError(err)
+	defer func() { requirements.NoError(duckDB.Close()) }()
+	identifierCount := func() int {
+		var count int
+		requirements.NoError(duckDB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM read_parquet(?)
+			WHERE participant_id=? AND identifier_type='whatsapp'
+			  AND identifier_value='+15550100991'`,
+			filepath.Join(analyticsDir, tableParticipantIdentifiers, "*.parquet"), participantID).Scan(&count))
+		return count
+	}
+	assertions.Equal(1, identifierCount(),
+		"the full cache initially publishes the natively supported identifier")
+	var searchableCount int
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM read_parquet(?)
+		WHERE list_contains(search_values, '+15550100991')`,
+		filepath.Join(analyticsDir, identityindex.DatasetPeople, "*.parquet")).Scan(&searchableCount))
+	assertions.Equal(1, searchableCount, "the identity directory initially searches the native identifier")
+
+	requirements.NoError(st.ReplaceMessageRecipientsContext(ctx, nativeMessageID, "to", nil, nil))
+	afterRevision, err := st.ParticipantIdentifierRevisionContext(ctx)
+	requirements.NoError(err)
+	assertions.Equal(identifierRevision, afterRevision,
+		"removing the last native recipient reference does not change the identifier mapping revision")
+	staleness := cacheNeedsBuild(c.DatabaseDSN(), analyticsDir)
+	requirements.True(staleness.NeedsBuild)
+	assertions.True(staleness.HasRelatedRowDrift)
+	assertions.False(staleness.HasParticipantIdentifierDrift)
+
+	result, err := buildCacheAuto(t.Context(), c.DatabaseDSN(), analyticsDir)
+	requirements.NoError(err)
+	assertions.True(result.IdentityOnly)
+	assertions.Zero(result.ExportedCount,
+		"recipient-only repair must not re-export message facts")
+	assertions.Equal(messagesBefore, snapshotMessagesDatasetBytes(t, analyticsDir),
+		"recipient-only repair leaves message facts untouched")
+	assertions.Zero(identifierCount(),
+		"derived refresh must withdraw identifiers that no longer pass native history eligibility")
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM read_parquet(?)
+		WHERE list_contains(search_values, '+15550100991')`,
+		filepath.Join(analyticsDir, identityindex.DatasetPeople, "*.parquet")).Scan(&searchableCount))
+	assertions.Zero(searchableCount,
+		"relationship_people search values must drop the identifier after its last Full support is removed")
+	assertions.False(cacheNeedsBuild(c.DatabaseDSN(), analyticsDir).NeedsBuild)
 }
 
 // TestParticipantIdentifierDriftDetectedAndRepairedByDerivedRefresh pins the
@@ -1201,7 +1599,7 @@ func TestParticipantIdentifierDriftDetectedAndRepairedByDerivedRefresh(t *testin
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	before, err := query.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
@@ -1224,7 +1622,7 @@ func TestParticipantIdentifierDriftDetectedAndRepairedByDerivedRefresh(t *testin
 	assertions.True(derivedDriftOnly(staleness))
 	assertions.Contains(staleness.Reason, "participant identifiers changed")
 
-	result, err := buildCacheDerivedOnly(dbPath, analyticsDir)
+	result, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
@@ -1237,20 +1635,20 @@ func TestParticipantIdentifierDriftDetectedAndRepairedByDerivedRefresh(t *testin
 		"derived refresh must not rewrite message facts")
 
 	duckDB, err := duckdbutil.Open(
-		context.Background(),
+		t.Context(),
 		duckdbutil.BuilderPolicy(filepath.Join(tmp, "identifiers-duckdb-tmp")),
 	)
 	requirements.NoError(err)
 	defer func() { require.NoError(t, duckDB.Close()) }()
 	var mappedParticipant int64
-	requirements.NoError(duckDB.QueryRow(`
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT participant_id FROM read_parquet(?)
 		WHERE identifier_value = 'carol.alias@example.net'
 	`, filepath.Join(analyticsDir, tableParticipantIdentifiers, "*.parquet")).Scan(&mappedParticipant))
 	assertions.Equal(int64(3), mappedParticipant,
 		"republished participant_identifiers dataset must carry the new mapping")
 	var searchable bool
-	requirements.NoError(duckDB.QueryRow(`
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT list_contains(search_values, 'carol.alias@example.net')
 		FROM read_parquet(?) WHERE canonical_id = 3
 	`, filepath.Join(
@@ -1274,7 +1672,7 @@ func TestParticipantIdentifierDriftCreatingParticipantRestagesParticipants(t *te
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	before, err := query.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
@@ -1287,7 +1685,7 @@ func TestParticipantIdentifierDriftCreatingParticipantRestagesParticipants(t *te
 	// seed the new row directly and let the production identifier write create
 	// the drift watermark. The refresh must publish the row even though it has
 	// no message activity yet.
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		INSERT INTO participants (id, email_address, domain, display_name)
 		VALUES (?, ?, ?, ?)
 	`, newParticipantID, "new-cache-participant@example.test", "example.test", "New Cache Participant")
@@ -1306,7 +1704,7 @@ func TestParticipantIdentifierDriftCreatingParticipantRestagesParticipants(t *te
 	assertions.True(derivedDriftOnly(staleness))
 	assertions.Contains(staleness.Reason, "participant identifiers changed")
 
-	result, err := buildCacheDerivedOnly(dbPath, analyticsDir)
+	result, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
@@ -1318,17 +1716,17 @@ func TestParticipantIdentifierDriftCreatingParticipantRestagesParticipants(t *te
 		"derived refresh must not rewrite message facts")
 
 	duckDB, err := duckdbutil.Open(
-		context.Background(),
+		t.Context(),
 		duckdbutil.BuilderPolicy(filepath.Join(tmp, "new-participant-duckdb-tmp")),
 	)
 	requirements.NoError(err)
 	defer func() { require.NoError(t, duckDB.Close()) }()
-	var participantName string
-	requirements.NoError(duckDB.QueryRow(`
+	var exportedParticipantName string
+	requirements.NoError(duckDB.QueryRowContext(t.Context(), `
 		SELECT display_name FROM read_parquet(?) WHERE id = ?
-	`, filepath.Join(analyticsDir, tableParticipants, "*.parquet"), newParticipantID).Scan(&participantName))
-	assertions.Equal("New Cache Participant", participantName,
-		"identifier drift that creates a participant must republish participants.parquet")
+	`, filepath.Join(analyticsDir, tableParticipants, "*.parquet"), newParticipantID).Scan(&exportedParticipantName))
+	assertions.Empty(exportedParticipantName,
+		"the participant name remains hidden while its only evidence is in a cold chat room")
 
 	repaired := cacheNeedsBuild(dbPath, analyticsDir)
 	assertions.False(repaired.NeedsBuild,
@@ -1346,14 +1744,14 @@ func TestIncrementalBuildRepairsParticipantIdentifierDriftWithNewMessages(t *tes
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	messagesBefore := snapshotMessagesDatasetBytes(t, analyticsDir)
 
 	st, err := store.Open(dbPath)
 	requirements.NoError(err)
 	requirements.NoError(st.SetParticipantIdentifier(3, "email", "carol.alias@example.net"))
-	_, err = st.DB().Exec(`
+	_, err = st.DB().ExecContext(t.Context(), `
 		INSERT INTO messages (id, conversation_id, source_id, source_message_id, sent_at, subject, snippet)
 			VALUES (99, 102, 1, 'msg99', '2026-07-21 10:00:00', 'Late', 'Preview');
 	`)
@@ -1368,7 +1766,7 @@ func TestIncrementalBuildRepairsParticipantIdentifierDriftWithNewMessages(t *tes
 		"identifier drift with new messages must stay incremental")
 	assertions.False(derivedDriftOnly(staleness))
 
-	result, err := buildCache(dbPath, analyticsDir, false)
+	result, err := buildCache(t.Context(), dbPath, analyticsDir, false)
 	requirements.NoError(err)
 	assertions.False(result.Skipped)
 	messagesAfter := snapshotMessagesDatasetBytes(t, analyticsDir)
@@ -1397,14 +1795,12 @@ func TestRepairEncodingRebuildsCacheWithRegeneratedCalendarSnippet(t *testing.T)
 	_ = testCtx
 
 	dbPath := cfg.DatabaseDSN()
-	st, err := store.Open(dbPath)
-	require.NoError(err, "open store")
-	require.NoError(st.InitSchema(), "initialize schema")
-	_, err = st.DB().Exec(`INSERT INTO sources
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources
 		(id, source_type, identifier, created_at, updated_at)
 		VALUES (1, ?, 'alice@example.com/primary', datetime('now'), datetime('now'))`, gcal.SourceType)
 	require.NoError(err, "insert calendar source")
-	_, err = st.DB().Exec(`INSERT INTO conversations
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations
 		(id, source_id, source_conversation_id, conversation_type, title, created_at, updated_at)
 		VALUES (1, 1, 'repair-calendar-conversation', ?, 'Calendar', datetime('now'), datetime('now'))`,
 		gcal.ConversationType)
@@ -1412,12 +1808,12 @@ func TestRepairEncodingRebuildsCacheWithRegeneratedCalendarSnippet(t *testing.T)
 
 	canonicalBody := strings.Repeat("a", 198) + "\u2014after-boundary"
 	brokenSnippet := strings.Repeat("a", 198) + "\xe2\x80"
-	_, err = st.DB().Exec(`INSERT INTO messages
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages
 		(id, conversation_id, source_id, source_message_id, message_type, snippet, sent_at, size_estimate)
 		VALUES (1, 1, 1, ?, ?, ?, datetime('now'), 1000)`,
 		cacheCalendarBoundaryEventID, gcal.MessageTypeCalendarEvent, brokenSnippet)
 	require.NoError(err, "insert damaged calendar message")
-	_, err = st.DB().Exec(`INSERT INTO message_bodies (message_id, body_text) VALUES (1, ?)`, canonicalBody)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO message_bodies (message_id, body_text) VALUES (1, ?)`, canonicalBody)
 	require.NoError(err, "insert canonical calendar body")
 	require.NoError(st.Close(), "close fixture store")
 
@@ -1430,7 +1826,7 @@ func TestRepairEncodingRebuildsCacheWithRegeneratedCalendarSnippet(t *testing.T)
 	require.NoError(err, "reopen repaired store")
 	defer func() { assert.NoError(st.Close()) }()
 	var stored string
-	require.NoError(st.DB().QueryRow(`SELECT snippet FROM messages WHERE id = 1`).Scan(&stored),
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT snippet FROM messages WHERE id = 1`).Scan(&stored),
 		"read repaired SQLite snippet")
 	want := strings.Repeat("a", 198)
 	assert.Equal(want, stored, "normal repair stores the canonical preview")
@@ -1444,27 +1840,25 @@ func TestPersonDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	tmp := t.TempDir()
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	st, err := store.Open(dbPath)
-	requirements.NoError(err)
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
 	t.Cleanup(func() {
 		if st != nil {
 			_ = st.Close()
 		}
 	})
-	requirements.NoError(st.InitSchema())
 	alice, err := st.EnsureParticipant("alice@example.com", "Alice Observed", "example.com")
 	requirements.NoError(err)
 	source, err := st.GetOrCreateSource("gmail", "user@example.com")
 	requirements.NoError(err)
 	conv := insertExportMessagesConversation(t, st, source.ID, "conversation", "Test")
 	insertExportMessagesMessage(t, st, source.ID, conv, "message", time.Date(2026, 7, 20, 0, 0, 0, 0, time.UTC), "body")
-	_, err = st.DB().Exec(st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ?`), alice, source.ID)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sender_id = ? WHERE source_id = ?`), alice, source.ID)
 	requirements.NoError(err)
 	person, _, err := st.CreatePersonFromParticipant(alice)
 	requirements.NoError(err)
 	requirements.NoError(st.Close())
 	st = nil
-	_, err = buildCache(dbPath, analyticsDir, true)
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	readiness, err := query.InspectCacheReadiness(analyticsDir)
 	requirements.NoError(err)
@@ -1484,7 +1878,7 @@ func TestPersonDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	assertions.True(stale.HasPersonDisplayNameDrift)
 	assertions.False(stale.FullRebuild)
 	assertions.True(derivedDriftOnly(stale))
-	result, err := buildCacheDerivedOnly(dbPath, analyticsDir)
+	result, err := buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
 	assertions.True(result.IdentityOnly)
 	assertions.False(result.Skipped)
@@ -1494,9 +1888,9 @@ func TestPersonDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	assertions.Equal(before.PersonDisplayNameRevision+1, after.PersonDisplayNameRevision)
 	assertions.Equal(messagesBefore, snapshotMessagesDatasetBytes(t, analyticsDir))
 	t.Logf("revision before=%s after=%s", before.Revision(), after.Revision())
-	e, err := query.NewDuckDBEngine(analyticsDir, "", nil)
+	e, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
-	people, err := e.SearchPeople(context.Background(), query.PersonSearchRequest{Query: name})
+	people, err := e.SearchPeople(t.Context(), query.PersonSearchRequest{Query: name})
 	requirements.NoError(err)
 	requirements.Len(people.Rows, 1)
 	assertions.Equal(name, people.Rows[0].DisplayLabel)
@@ -1518,11 +1912,11 @@ func TestPersonDisplayNameDriftDetectedAndRepairedByDerivedRefresh(t *testing.T)
 	requirements.NoError(st.DeletePerson(person.ID, person.Revision))
 	requirements.NoError(st.Close())
 	st = nil
-	_, err = buildCacheDerivedOnly(dbPath, analyticsDir)
+	_, err = buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.NoError(err)
-	e, err = query.NewDuckDBEngine(analyticsDir, "", nil)
+	e, err = query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
 	requirements.NoError(err)
-	people, err = e.SearchPeople(context.Background(), query.PersonSearchRequest{Query: name})
+	people, err = e.SearchPeople(t.Context(), query.PersonSearchRequest{Query: name})
 	requirements.NoError(err)
 	assertions.Empty(people.Rows)
 	requirements.NoError(e.Close())
@@ -1534,7 +1928,7 @@ func TestDerivedOnlyStaleSchemaRequiresAndCompletesFullRebuild(t *testing.T) {
 	tmp := setupTestSQLite(t)
 	dbPath := filepath.Join(tmp, "test.db")
 	analyticsDir := filepath.Join(tmp, "analytics")
-	_, err := buildCache(dbPath, analyticsDir, true)
+	_, err := buildCache(t.Context(), dbPath, analyticsDir, true)
 	requirements.NoError(err)
 	state, err := query.ReadCacheSyncState(analyticsDir)
 	requirements.NoError(err)
@@ -1545,9 +1939,9 @@ func TestDerivedOnlyStaleSchemaRequiresAndCompletesFullRebuild(t *testing.T) {
 	stale := cacheNeedsBuild(dbPath, analyticsDir)
 	assertions.True(stale.NeedsBuild)
 	assertions.True(stale.FullRebuild)
-	_, err = buildCacheDerivedOnly(dbPath, analyticsDir)
+	_, err = buildCacheDerivedOnly(t.Context(), dbPath, analyticsDir)
 	requirements.ErrorIs(err, ErrDerivedRefreshRequiresFullBuild)
-	_, err = buildCache(dbPath, analyticsDir, stale.FullRebuild)
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, stale.FullRebuild)
 	requirements.NoError(err)
 	readiness, err := query.InspectCacheReadiness(analyticsDir)
 	requirements.NoError(err)
@@ -1572,7 +1966,7 @@ func setupScheduledRefreshFixture(t *testing.T, now, publishedAt time.Time) (str
 
 	db, err := sql.Open("sqlite3", dbPath)
 	require.NoError(t, err)
-	_, err = db.Exec(`INSERT INTO messages (id, source_id, source_message_id, sent_at) VALUES (1, 1, 'new-message', ?)`, now)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO messages (id, source_id, source_message_id, sent_at) VALUES (1, 1, 'new-message', ?)`, now)
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
@@ -1722,9 +2116,10 @@ func TestRebuildAfterSyncHandsOffToRefresher(t *testing.T) {
 	}, nil)
 	oldRefresher := daemonCacheRefresher
 	daemonCacheRefresher = refresher
+	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() {
 		daemonCacheRefresher = oldRefresher
-		require.NoError(t, refresher.Shutdown(context.Background()))
+		require.NoError(t, refresher.Shutdown(context.WithoutCancel(t.Context())))
 	})
 
 	require.NoError(t, rebuildCacheAfterScheduledSync(testCtx, "test-source"))
@@ -1744,13 +2139,14 @@ func TestCacheRefresherShutdownWhileWaitingForBuilderLock(t *testing.T) {
 	require.NoError(err)
 	require.NoError(buildLock.Lock())
 	refresher := newBackgroundCacheRefresher(testCtx, nil, nil)
+	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() {
 		require.NoError(buildLock.Unlock())
-		require.NoError(refresher.Shutdown(context.Background()))
+		require.NoError(refresher.Shutdown(context.WithoutCancel(t.Context())))
 	})
 
 	require.True(refresher.Request("sync"))
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	assert.NoError(t, refresher.Shutdown(ctx), "shutdown cancels a readiness check blocked behind another builder")
 }

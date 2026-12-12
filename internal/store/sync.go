@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/jobctx"
@@ -19,8 +20,23 @@ const (
 	SyncStatusPaused                       = "paused"
 	GmailHistoryRecoveryRequestFingerprint = "gmail-history-recovery:v1"
 
-	SyncRunItemStatusError   = "error"
-	SyncRunItemStatusSkipped = "skipped"
+	// SyncTypeNotStarted marks a failed run recorded for an attempt that
+	// stopped before its importer started a run, so it wrote nothing.
+	SyncTypeNotStarted = "not_started"
+
+	// SyncTypeWebhook marks a run that applied pushed changes between polling
+	// syncs. It does not cover the source, so it says nothing about whether
+	// polling works.
+	SyncTypeWebhook = "webhook"
+
+	SyncRunItemStatusError    = "error"
+	SyncRunItemStatusSkipped  = "skipped"
+	SyncRunItemStatusResolved = "resolved"
+	// SyncRunItemErrorDisplayLimit bounds the errors shown for a run.
+	SyncRunItemErrorDisplayLimit = 10
+	// SyncRunItemFilesPendingMessage identifies a synthetic retry obligation,
+	// rather than a failure encountered while saving a message's files.
+	SyncRunItemFilesPendingMessage = "Message files still need saving"
 
 	manualTransactionCleanupTimeout = 5 * time.Second
 	syncWorkerExitedMessage         = "sync worker exited before recording completion"
@@ -59,7 +75,6 @@ func (s *Store) ScopedToSync(sourceID, syncRunID int64) *Store {
 		sqliteFilesystemPath: base.sqliteFilesystemPath,
 		dialect:              base.dialect,
 		readOnly:             base.readOnly,
-		fts5Available:        base.fts5Available,
 
 		syncGeneration:     &syncGeneration{sourceID: sourceID, runID: syncRunID},
 		syncBase:           base,
@@ -76,6 +91,8 @@ func (s *Store) ScopedToSync(sourceID, syncRunID int64) *Store {
 		identityMatchAcceptBeforeDecisionHook: base.identityMatchAcceptBeforeDecisionHook,
 		identityMatchReviewAfterDecisionHook:  base.identityMatchReviewAfterDecisionHook,
 		personOperationBeforeIdentityLockHook: base.personOperationBeforeIdentityLockHook,
+		sourceMergeBeforeIdentityLockHook:     base.sourceMergeBeforeIdentityLockHook,
+		sourceMergeAfterJournalCheckHook:      base.sourceMergeAfterJournalCheckHook,
 		personMergeAfterSnapshotHook:          base.personMergeAfterSnapshotHook,
 		attributionAfterLockHook:              base.attributionAfterLockHook,
 
@@ -156,29 +173,15 @@ func (s *Store) withSyncMessageWriteContext(
 	messageID int64,
 	write func(querier) error,
 ) error {
-	if s.syncGeneration == nil {
+	if s.syncGeneration == nil && s.dialect.DriverName() != postgresDriverName {
 		return write(boundQuerier{ctx: ctx, q: s.db})
 	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
+	// Unscoped attachment updates can invalidate visual publications, whose
+	// foreign-key checks still need messages. Drain them before maintenance
+	// locks those parents, just as scoped sync writes drain on sync_runs.
+	return s.withSourceMaintenanceGateContext(ctx, func(tx *loggedTx) error {
 		q := boundQuerier{ctx: ctx, q: tx}
 		if err := s.requireSyncMessageSourceTx(q, messageID); err != nil {
-			return err
-		}
-		return write(q)
-	})
-}
-
-func (s *Store) withSyncConversationWriteContext(
-	ctx context.Context,
-	conversationID int64,
-	write func(querier) error,
-) error {
-	if s.syncGeneration == nil {
-		return write(boundQuerier{ctx: ctx, q: s.db})
-	}
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		q := boundQuerier{ctx: ctx, q: tx}
-		if err := s.requireSyncConversationSourceTx(q, conversationID); err != nil {
 			return err
 		}
 		return write(q)
@@ -198,7 +201,105 @@ func (s *Store) withSyncSourceWriteContext(
 	}
 	base := s.withoutSyncScope()
 	return base.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := lockSyncSourceTx(ctx, tx, sourceID); err != nil {
+		// A joined page transaction already holds the source row and passed
+		// the fence, and keeps both until it commits.
+		if !tx.attribution.holds(sourceID) {
+			if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
+				return err
+			}
+		}
+		if !tx.syncGenerationFenced {
+			if err := s.fenceSyncGenerationTx(ctx, tx); err != nil {
+				return err
+			}
+		}
+		return write(boundQuerier{ctx: ctx, q: tx})
+	})
+}
+
+// WithSourceWriteTxContext runs fn in one transaction for an importer's
+// writes to sourceID. Store methods called with the context fn receives join
+// that transaction instead of opening their own, so their writes commit or
+// roll back together and pass the sync-generation fence once.
+//
+// The transaction holds the shared conversation policy fence, the shared
+// identity lock, the sync maintenance gate, the source row, and the sync fence
+// until fn returns, so fn must not wait on the network. A write that needs the
+// exclusive identity lock, such as creating a participant, fails inside it;
+// make those writes first.
+func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	if !s.IsPostgreSQL() && writableSnapshot(ctx, s.db.DB) == nil {
+		release, err := s.AcquireSQLiteConversationPolicyFence(ctx, ConversationPolicyShared)
+		if err != nil {
+			return err
+		}
+		defer release()
+	}
+	if s.IsPostgreSQL() {
+		ctx = withPGManualTxContext(ctx)
+	}
+	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
+		// Take the policy fence first, as a policy refresh does, then the
+		// identity row, as BeginExclusive and attribution writes do, then the
+		// gate, the source row, and the sync fence. A reply or activity write
+		// inside the page reuses the policy fence; taking it there, after these
+		// locks, deadlocks with a refresh waiting on the identity row. Taking
+		// the gate before the identity row deadlocks with a source removal
+		// that holds the identity row and waits to lock sync_runs.
+		if s.IsPostgreSQL() && !tx.conversationPolicyShared {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
+				return err
+			}
+		}
+		tx.conversationPolicyShared = true
+		if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
+			return err
+		}
+		if s.IsPostgreSQL() {
+			// Boundaries that lock attachments, then messages, IN SHARE MODE
+			// would deadlock with a transaction that writes a message before
+			// its attachments. Take both writer locks in their order first.
+			if _, err := tx.ExecContext(ctx, `LOCK TABLE attachments, messages IN ROW EXCLUSIVE MODE`); err != nil {
+				return fmt.Errorf("lock source %d message writers: %w", sourceID, err)
+			}
+		}
+		if tx.attribution == nil {
+			tx.attribution = &attributionLockState{sources: make(map[int64]struct{}, 1)}
+		}
+		tx.attribution.sources[sourceID] = struct{}{}
+		return nil
+	}, func(tx *loggedTx) error {
+		if err := fn(withWritableSnapshot(ctx, s.db.DB, tx)); err != nil {
+			return err
+		}
+		return s.applyAttributionFlipsTx(tx)
+	})
+}
+
+// withSyncSourceMaintenanceWriteContext serializes source-wide settings with
+// other maintenance writes before taking the per-source lock. Keep the source
+// lock ahead of the sync-generation fence, matching sync start and ordinary
+// scoped source writes.
+func (s *Store) withSyncSourceMaintenanceWriteContext(
+	ctx context.Context,
+	sourceID int64,
+	write func(querier) error,
+) error {
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	base := s.withoutSyncScope()
+	return base.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := lockSourceMaintenance(ctx, tx); err != nil {
+			return err
+		}
+		if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
 			return err
 		}
 		if err := s.fenceSyncGenerationTx(ctx, tx); err != nil {
@@ -273,6 +374,7 @@ func scanSource(sc scanner) (*Source, error) {
 		&source.ID, &source.SourceType, &source.Identifier, &source.DisplayName,
 		&source.GoogleUserID, &source.LastSyncAt, &source.SyncCursor, &source.SyncConfig,
 		&source.OAuthApp, &createdAt, &updatedAt,
+		&source.Alias, &source.HistoryOnly, &source.MergedIntoSourceID, &source.ReanchorRequired,
 	)
 	if err != nil {
 		return nil, err
@@ -347,7 +449,15 @@ func (s *Store) RecoverSyncRunsContext(ctx context.Context, recoveredAt time.Tim
 
 // Checkpoint represents sync progress for resumption.
 type Checkpoint struct {
-	PageToken         string
+	PageToken string
+	// HandoffCursor, when set, is saved atomically with the checkpoint. Gmail
+	// full sync keeps its starting History boundary across retries; recovery
+	// keeps it until catch-up publishes the final source cursor.
+	HandoffCursor string
+	// InheritFromSyncID carries the predecessor's people-sweep lower sequence
+	// into this run so final publication covers mutations from earlier recovery
+	// phases. It is applied atomically with the inherited checkpoint.
+	InheritFromSyncID int64
 	MessagesProcessed int64
 	MessagesAdded     int64
 	MessagesUpdated   int64
@@ -357,6 +467,7 @@ type Checkpoint struct {
 // SyncRunItem records an individual item outcome within a sync run.
 // Error items are actionable and count toward SyncRun.ErrorsCount; skipped
 // items preserve expected churn such as Gmail messages deleted before fetch.
+// Resolved items settle earlier acquisition failures once a message is archived.
 type SyncRunItem struct {
 	ID              int64
 	SyncRunID       int64
@@ -383,6 +494,39 @@ type SourceImportItem struct {
 	ErrorMessage    sql.NullString
 }
 
+// DeleteBeeperRosterReceiptsContext removes the specified room receipts.
+func (s *Store) DeleteBeeperRosterReceiptsContext(ctx context.Context, sourceID int64, provider string, identifiers []string) error {
+	if len(identifiers) == 0 {
+		return nil
+	}
+	args := []any{sourceID, provider}
+	for _, id := range identifiers {
+		args = append(args, id)
+	}
+	return s.withSyncSourceWriteContext(ctx, sourceID, func(q querier) error {
+		_, err := q.Exec(`DELETE FROM source_import_items WHERE source_id = ? AND provider = ? AND provider_id IN (`+placeholders(len(identifiers))+`)`, args...)
+		return err
+	})
+}
+
+// BeeperRosterReceiptsContext reads the active member receipts for one room.
+func (s *Store) BeeperRosterReceiptsContext(ctx context.Context, sourceID int64, provider string) (map[string]SourceImportItem, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT provider_id, COALESCE(name, ''), COALESCE(checksum, ''), status FROM source_import_items WHERE source_id = ? AND provider = ?`, sourceID, provider)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	items := make(map[string]SourceImportItem)
+	for rows.Next() {
+		item := SourceImportItem{SourceID: sourceID, Provider: provider}
+		if err := rows.Scan(&item.ProviderID, &item.Name, &item.Checksum, &item.Status); err != nil {
+			return nil, err
+		}
+		items[item.ProviderID] = item
+	}
+	return items, rows.Err()
+}
+
 // StartSync creates a new sync run record and returns its ID. It first takes a
 // non-blocking execution lock for the source and holds that lock until the run
 // completes or fails. SQLite uses an OS file lock; PostgreSQL uses a session
@@ -402,8 +546,8 @@ func (s *Store) StartSyncContext(ctx context.Context, sourceID int64, syncType s
 // StartSyncOperation creates a sync run attributed to an operation previously
 // persisted with CreateSyncOperation. Every phase in a multi-run sync uses the
 // same operation ID.
-func (s *Store) StartSyncOperation(sourceID int64, operationID string) (int64, error) {
-	return s.startSyncContext(context.Background(), sourceID, "", operationID)
+func (s *Store) StartSyncOperation(ctx context.Context, sourceID int64, operationID string) (int64, error) {
+	return s.startSyncContext(ctx, sourceID, "", operationID)
 }
 
 func (s *Store) startSyncContext(
@@ -487,6 +631,9 @@ func (s *Store) startSyncOnce(
 			return 0, err
 		}
 	} else {
+		if err := s.lockSyncMaintenanceGate(ctx, conn); err != nil {
+			return 0, err
+		}
 		var lockedID int64
 		if err := conn.QueryRowContext(ctx,
 			rebind(`SELECT id FROM sources WHERE id = ?`+s.dialect.SelectForUpdate()),
@@ -553,6 +700,14 @@ func (s *Store) startSyncOnce(
 
 func (s *Store) recoverAbandonedSyncSource(ctx context.Context, sourceID int64) error {
 	return s.withoutSyncScope().withTxContext(ctx, func(tx *loggedTx) error {
+		// Reserve SQLite's writer lock before recoverAbandonedSyncSourceQueries
+		// reads sources; otherwise a concurrent writer turns its later UPDATEs
+		// into an immediate SQLITE_BUSY error without waiting on _busy_timeout.
+		if lockSQL := s.dialect.RowWriterLockSQL("sources", "updated_at"); lockSQL != "" {
+			if _, err := tx.ExecContext(ctx, lockSQL, sourceID); err != nil {
+				return fmt.Errorf("lock source row: %w", err)
+			}
+		}
 		return s.recoverAbandonedSyncSourceQueries(ctx, tx, sourceID, s.dialect.Now())
 	})
 }
@@ -560,6 +715,9 @@ func (s *Store) recoverAbandonedSyncSource(ctx context.Context, sourceID int64) 
 func (s *Store) recoverAbandonedSyncSourceQueries(
 	ctx context.Context, q contextStatementQuerier, sourceID int64, now string,
 ) error {
+	if err := s.lockSyncMaintenanceGate(ctx, q); err != nil {
+		return err
+	}
 	var lockedID int64
 	if err := q.QueryRowContext(ctx,
 		s.Rebind(`SELECT id FROM sources WHERE id = ?`+s.dialect.SelectForUpdate()),
@@ -644,7 +802,7 @@ func (s *Store) CreateSyncOperation(
 
 	var createdAt sql.NullTime
 	err = s.withTx(func(tx *loggedTx) error {
-		if err := lockSyncSourceTx(context.Background(), tx, sourceID); err != nil {
+		if err := s.lockSyncSourceTx(context.Background(), tx, sourceID); err != nil {
 			return err
 		}
 		if err := s.rejectConflictingSyncOperation(
@@ -783,14 +941,17 @@ func (s *Store) recoverSyncSourceIfUnowned(ctx context.Context, sourceID int64) 
 
 // FinishSyncOperation records the first terminal result for an operation.
 // Repeated finalization is idempotent and cannot replace that result.
-func (s *Store) FinishSyncOperation(operationID, status string) error {
+func (s *Store) FinishSyncOperation(ctx context.Context, operationID, status string) error {
 	if status != "done" && status != "failed" {
 		return fmt.Errorf("invalid sync operation status %q", status)
 	}
 	base := s.withoutSyncScope()
-	return base.withTx(func(tx *loggedTx) error {
+	return base.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := base.lockSyncMaintenanceGate(ctx, tx); err != nil {
+			return err
+		}
 		now := base.dialect.Now()
-		result, err := tx.Exec(fmt.Sprintf(`
+		result, err := tx.ExecContext(ctx, fmt.Sprintf(`
 			UPDATE sync_operations
 			SET status = ?, finished_at = %s
 			WHERE id = ? AND status IN ('pending', 'running')
@@ -804,7 +965,7 @@ func (s *Store) FinishSyncOperation(operationID, status string) error {
 		}
 		currentStatus := status
 		if updated != 1 {
-			if err := tx.QueryRow(`SELECT status FROM sync_operations WHERE id = ?`, operationID).Scan(&currentStatus); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT status FROM sync_operations WHERE id = ?`, operationID).Scan(&currentStatus); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
 					return fmt.Errorf("finish sync operation %q: %w", operationID, ErrSyncRunNotFound)
 				}
@@ -817,7 +978,7 @@ func (s *Store) FinishSyncOperation(operationID, status string) error {
 		if currentStatus != SyncStatusFailed {
 			return nil
 		}
-		if _, err := tx.Exec(fmt.Sprintf(`
+		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
 			UPDATE sync_runs
 			SET status = 'failed', completed_at = %s, error_message = ?
 			WHERE operation_id = ? AND status = 'running'
@@ -836,16 +997,32 @@ func (s *Store) UpdateSyncCheckpoint(syncID int64, cp *Checkpoint) error {
 // UpdateSyncCheckpointContext is the request-aware form of
 // UpdateSyncCheckpoint.
 func (s *Store) UpdateSyncCheckpointContext(ctx context.Context, syncID int64, cp *Checkpoint) error {
+	if (cp.HandoffCursor != "" || cp.InheritFromSyncID != 0) && s.syncGeneration == nil {
+		return errors.New("checkpoint handoff cursor: sync-scoped store required")
+	}
 	write := func(q querier) error {
+		if cp.InheritFromSyncID != 0 {
+			if _, err := q.Exec(`
+				UPDATE person_sweep_sync_publications
+				SET lower_sequence = COALESCE((
+					SELECT prior.lower_sequence FROM person_sweep_sync_publications prior
+					WHERE prior.sync_run_id = ?
+					  AND prior.source_id = person_sweep_sync_publications.source_id
+				), lower_sequence)
+				WHERE sync_run_id = ?`, cp.InheritFromSyncID, syncID); err != nil {
+				return fmt.Errorf("inherit sync publication range: %w", err)
+			}
+		}
 		_, err := q.Exec(`
 		UPDATE sync_runs
 		SET cursor_before = ?,
+		    cursor_after = COALESCE(NULLIF(?, ''), cursor_after),
 		    messages_processed = ?,
 		    messages_added = ?,
 		    messages_updated = ?,
 		    errors_count = ?
 		WHERE id = ?
-		`, cp.PageToken, cp.MessagesProcessed, cp.MessagesAdded, cp.MessagesUpdated, cp.ErrorsCount, syncID)
+		`, cp.PageToken, cp.HandoffCursor, cp.MessagesProcessed, cp.MessagesAdded, cp.MessagesUpdated, cp.ErrorsCount, syncID)
 		return err
 	}
 	if s.syncGeneration != nil {
@@ -861,8 +1038,8 @@ func (s *Store) UpdateSyncCheckpointContext(ctx context.Context, syncID int64, c
 }
 
 // PinSyncHandoffCursorContext records the history cursor a resumable recovery
-// must catch up from after its full enumeration. A completed sync overwrites
-// cursor_after with the same value when it publishes the source cursor.
+// must catch up from after its full enumeration. Completion replaces cursor_after
+// with the final published cursor, which can be newer than this baseline.
 func (s *Store) PinSyncHandoffCursorContext(ctx context.Context, syncID int64, cursor string) error {
 	if cursor == "" {
 		return errors.New("pin sync handoff cursor: empty cursor")
@@ -883,14 +1060,26 @@ func (s *Store) PinSyncHandoffCursorContext(ctx context.Context, syncID int64, c
 	})
 }
 
-// RecordSyncRunItem records a per-item sync outcome for diagnostics.
+// RecordSyncRunItem records a per-item outcome. Gmail also uses acquisition
+// errors as retry debt, so callers must not advance past an acquisition whose
+// error could not be recorded.
 func (s *Store) RecordSyncRunItem(item SyncRunItem) error {
 	return s.RecordSyncRunItemContext(context.Background(), item)
 }
 
 // RecordSyncRunItemContext honors cancellation during RecordSyncRunItem.
 func (s *Store) RecordSyncRunItemContext(ctx context.Context, item SyncRunItem) error {
-	_, err := s.db.ExecContext(ctx, fmt.Sprintf(`
+	if s.syncGeneration != nil {
+		if item.SyncRunID != s.syncGeneration.runID {
+			return fmt.Errorf("record item for a different sync generation: %w", ErrSyncRunSuperseded)
+		}
+		return s.withTxContext(ctx, func(tx *loggedTx) error { return s.recordSyncRunItemWith(ctx, tx, item) })
+	}
+	return s.recordSyncRunItemWith(ctx, s.db, item)
+}
+
+func (s *Store) recordSyncRunItemWith(ctx context.Context, q contextQuerier, item SyncRunItem) error {
+	_, err := q.ExecContext(ctx, fmt.Sprintf(`
 		INSERT INTO sync_run_items (
 			sync_run_id, source_message_id, phase, status,
 			error_kind, error_message, created_at
@@ -933,6 +1122,8 @@ func (s *Store) ListSyncRunItems(syncRunID int64, status string, limit int) ([]S
 }
 
 // ListSyncRunItemsContext lists sync items while honoring request cancellation.
+// Error projection omits settled synthetic file obligations before applying
+// the limit. An empty status still returns the unfiltered durable ledger.
 func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, status string, limit int) ([]SyncRunItem, error) {
 	if limit <= 0 {
 		return nil, nil
@@ -949,6 +1140,27 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 		query += ` AND status = ?`
 		args = append(args, status)
 	}
+	if status == SyncRunItemStatusError {
+		// Recognize the synthetic marker text without hiding genuine
+		// failures, even if a later attempt repaired the files.
+		// A PST import's pending save ("#saving") is no failure once it settles.
+		query += ` AND NOT (
+			(COALESCE(error_kind, '') IN ('attachment_error', 'remote_image_error', 'attachment_remote_image_error')
+			  AND COALESCE(error_message, '') = ?
+			  OR source_message_id LIKE '%#saving')
+			AND EXISTS (
+				SELECT 1 FROM sync_run_items settled
+				JOIN sync_runs settled_run ON settled_run.id = settled.sync_run_id
+				WHERE settled.source_message_id = sync_run_items.source_message_id
+				  AND settled.id > sync_run_items.id
+				  AND settled.phase IN ('fetch', 'ingest') AND settled.status = 'resolved'
+				  AND settled_run.source_id = (
+					SELECT source_id FROM sync_runs WHERE id = sync_run_items.sync_run_id
+				  )
+			)
+		)`
+		args = append(args, SyncRunItemFilesPendingMessage)
+	}
 	query += ` ORDER BY created_at DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 
@@ -958,6 +1170,54 @@ func (s *Store) ListSyncRunItemsContext(ctx context.Context, syncRunID int64, st
 	}
 	defer func() { _ = rows.Close() }()
 
+	return scanSyncRunItems(rows)
+}
+
+// ListUnresolvedSyncItemErrors returns the latest fetch or ingest outcome for
+// each source message since the latest completed incremental run, keeping only
+// errors. That run supersedes older debt by recording anything still failing.
+func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
+	var lowerBound int64
+	last, err := s.getLastSuccessfulSyncContext(ctx, sourceID, "=", "incremental")
+	if err != nil && !errors.Is(err, ErrSyncRunNotFound) {
+		return nil, fmt.Errorf("find latest completed incremental: %w", err)
+	}
+	if last != nil {
+		lowerBound = last.ID
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, sync_run_id, source_message_id, phase, status,
+		       error_kind, error_message, created_at
+		FROM sync_run_items
+		WHERE id IN (`+latestSyncItemIDsQuery(false)+`) AND status = ?
+		ORDER BY id
+	`, sourceID, lowerBound, SyncRunItemStatusError)
+	if err != nil {
+		return nil, fmt.Errorf("list unresolved sync item errors: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanSyncRunItems(rows)
+}
+
+// ListAcquisitionOutcomesContext returns every retained fetch or ingest
+// outcome for a source, newest first.
+func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT i.id, i.sync_run_id, i.source_message_id, i.phase, i.status,
+		       i.error_kind, i.error_message, i.created_at
+		FROM sync_run_items i
+		JOIN sync_runs r ON r.id = i.sync_run_id
+		WHERE r.source_id = ? AND i.phase IN ('fetch', 'ingest')
+		ORDER BY i.id DESC
+	`, sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list acquisition outcomes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanSyncRunItems(rows)
+}
+
+func scanSyncRunItems(rows *loggedRows) ([]SyncRunItem, error) {
 	items := make([]SyncRunItem, 0)
 	for rows.Next() {
 		var item SyncRunItem
@@ -988,6 +1248,12 @@ func (s *Store) CompleteSync(syncID int64, finalHistoryID string) error {
 
 // CompleteSyncContext is the request-aware form of CompleteSync.
 func (s *Store) CompleteSyncContext(ctx context.Context, syncID int64, finalHistoryID string) error {
+	return s.CompleteSyncResolvingContext(ctx, syncID, finalHistoryID, nil)
+}
+
+// CompleteSyncResolvingContext completes a sync and, in the same transaction,
+// records the given items as resolved by it.
+func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, finalHistoryID string, resolved []string) error {
 	// Terminal writes already fence status/current-generation inside their
 	// callback. Avoid the scoped mutation pre-fence here: cursor publication
 	// takes the source row before the run row, matching StartSync's lock order.
@@ -1008,9 +1274,16 @@ func (s *Store) CompleteSyncContext(ctx context.Context, syncID int64, finalHist
 		if err := completionStore.coalescePersonSweepChangesTx(ctx, tx, syncID, sourceID); err != nil {
 			return fmt.Errorf("complete sync %d: %w", syncID, err)
 		}
+		for _, id := range resolved {
+			item := SyncRunItem{SyncRunID: syncID, SourceMessageID: id, Phase: "ingest", Status: SyncRunItemStatusResolved}
+			if err := completionStore.recordSyncRunItemWith(ctx, tx, item); err != nil {
+				return fmt.Errorf("complete sync %d: %w", syncID, err)
+			}
+		}
 		return nil
 	})
 	if err == nil {
+		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
@@ -1058,7 +1331,7 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 ) error {
 	completionStore := s.withoutSyncScope()
 	err := completionStore.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := validateCurrentSyncGeneration(
+		if err := s.validateCurrentSyncGeneration(
 			ctx, tx, sourceID, syncID, SyncStatusRunning,
 		); err != nil {
 			return fmt.Errorf("complete sync %d: %w", syncID, err)
@@ -1114,9 +1387,40 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 		return nil
 	})
 	if err == nil {
+		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
+}
+
+// clearSupersededSyncCursors performs best-effort maintenance after the terminal record is durable.
+func (s *Store) clearSupersededSyncCursors(ctx context.Context, syncID int64, requireCheckpoint bool) {
+	var sourceID int64
+	var syncType string
+	var checkpoint sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT source_id, sync_type, cursor_before FROM sync_runs WHERE id = ?`, syncID).Scan(&sourceID, &syncType, &checkpoint)
+	if err == nil && requireCheckpoint && checkpoint.String == "" {
+		return
+	}
+	if err == nil {
+		typeFilter := "sync_type = ?"
+		selection := lastSuccessfulSyncSelection("=")
+		args := []any{sourceID, syncID, syncType, sourceID, syncType, sourceID}
+		if syncType == "slack" || syncType == "slack_media" {
+			typeFilter = "sync_type IN ('', 'slack', 'slack_media')"
+			selection = lastSuccessfulSyncSelection("")
+			args = []any{sourceID, syncID, sourceID, sourceID}
+		}
+		_, err = s.db.ExecContext(ctx, `
+			UPDATE sync_runs SET cursor_before = NULL, cursor_after = NULL
+			WHERE source_id = ? AND id < ? AND `+typeFilter+`
+			AND (cursor_before IS NOT NULL OR cursor_after IS NOT NULL)
+			AND id <> COALESCE((SELECT id `+selection+`), 0)
+			AND id <> COALESCE((SELECT id FROM sync_runs WHERE source_id = ? ORDER BY started_at DESC, id DESC LIMIT 1), 0)`, args...)
+	}
+	if err != nil {
+		slog.Warn("clear superseded sync cursors failed", "sync_id", syncID, "error", err)
+	}
 }
 
 // finalizeSyncExecution releases source ownership after a terminal write
@@ -1134,14 +1438,14 @@ func (s *Store) finalizeSyncExecution(syncID int64, writeErr error) error {
 	return errors.Join(writeErr, releaseErr)
 }
 
-func validateCurrentSyncGeneration(
+func (s *Store) validateCurrentSyncGeneration(
 	ctx context.Context,
 	tx *loggedTx,
 	sourceID int64,
 	syncRunID int64,
 	expectedStatus string,
 ) error {
-	if err := lockSyncSourceTx(ctx, tx, sourceID); err != nil {
+	if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
 		return err
 	}
 
@@ -1168,7 +1472,27 @@ func validateCurrentSyncGeneration(
 	return nil
 }
 
-func lockSyncSourceTx(ctx context.Context, tx *loggedTx, sourceID int64) error {
+// lockSyncMaintenanceGate must precede source/operation locks in transactions
+// that later write sync_runs. Scoped writes already take this table lock in
+// their generation fence. ROW EXCLUSIVE lets syncs proceed together but makes
+// BeginExclusive wait before it holds any of their table locks. Attribution
+// transactions instead gate maintenance on the identity row before their fence.
+// Cascade-child writers use the same gate through
+// withSourceMaintenanceGateContext, before child writes and parent FK checks.
+func (s *Store) lockSyncMaintenanceGate(ctx context.Context, q contextStatementQuerier) error {
+	if !s.IsPostgreSQL() {
+		return nil
+	}
+	if _, err := q.ExecContext(ctx, "LOCK TABLE sync_runs IN ROW EXCLUSIVE MODE"); err != nil {
+		return fmt.Errorf("lock sync maintenance gate: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) lockSyncSourceTx(ctx context.Context, tx *loggedTx, sourceID int64) error {
+	if err := s.lockSyncMaintenanceGate(ctx, tx); err != nil {
+		return err
+	}
 	result, err := tx.ExecContext(
 		ctx, `UPDATE sources SET updated_at = updated_at WHERE id = ?`, sourceID,
 	)
@@ -1180,7 +1504,7 @@ func lockSyncSourceTx(ctx context.Context, tx *loggedTx, sourceID int64) error {
 		return fmt.Errorf("lock source %d for sync generation: inspect update: %w", sourceID, err)
 	}
 	if rows != 1 {
-		return fmt.Errorf("lock source %d for sync generation: source not found", sourceID)
+		return fmt.Errorf("lock source %d for sync generation: %w", sourceID, ErrSourceNotFound)
 	}
 	return nil
 }
@@ -1188,6 +1512,17 @@ func lockSyncSourceTx(ctx context.Context, tx *loggedTx, sourceID int64) error {
 // FailSync marks a sync as failed with an error message.
 func (s *Store) FailSync(syncID int64, errMsg string) error {
 	return s.FailSyncContext(context.Background(), syncID, errMsg)
+}
+
+// RecordNotStartedSync records a failed run for an attempt that stopped
+// before its importer started one, so source status shows that failure
+// instead of the previous run's result.
+func (s *Store) RecordNotStartedSync(ctx context.Context, sourceID int64, errMsg string) error {
+	syncID, err := s.StartSyncContext(ctx, sourceID, SyncTypeNotStarted)
+	if err != nil {
+		return fmt.Errorf("record not-started sync: %w", err)
+	}
+	return s.FailSyncContext(ctx, syncID, errMsg)
 }
 
 // FailSyncContext marks a sync as failed using ctx for the terminal write.
@@ -1199,6 +1534,9 @@ func (s *Store) FailSyncContext(ctx context.Context, syncID int64, errMsg string
 		    error_message = ?
 		WHERE id = ?
 	`, s.dialect.Now()), errMsg, syncID)
+	if err == nil {
+		s.withoutSyncScope().clearSupersededSyncCursors(ctx, syncID, true)
+	}
 	return s.finalizeSyncExecution(syncID, err)
 }
 
@@ -1209,7 +1547,7 @@ func (s *Store) FailSyncAndClearSourceCursorContext(
 ) error {
 	transitionStore := s.withoutSyncScope()
 	err := transitionStore.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := validateCurrentSyncGeneration(
+		if err := s.validateCurrentSyncGeneration(
 			ctx, tx, sourceID, syncID, SyncStatusRunning,
 		); err != nil {
 			return fmt.Errorf("fail sync %d and clear source cursor: %w", syncID, err)
@@ -1280,8 +1618,8 @@ func (s *Store) InterruptSyncWithCheckpoint(ctx context.Context, syncID int64, s
 }
 
 // PauseSyncWithCheckpoint finishes a resumable pass without recording a failure.
-func (s *Store) PauseSyncWithCheckpoint(syncID int64, cp *Checkpoint) error {
-	return s.finishSyncWithCheckpoint(context.Background(), syncID, SyncStatusPaused, "", cp)
+func (s *Store) PauseSyncWithCheckpoint(ctx context.Context, syncID int64, cp *Checkpoint) error {
+	return s.finishSyncWithCheckpoint(ctx, syncID, SyncStatusPaused, "", cp)
 }
 
 func (s *Store) finishSyncWithCheckpoint(ctx context.Context, syncID int64, status, errMsg string, cp *Checkpoint) error {
@@ -1301,6 +1639,9 @@ func (s *Store) finishSyncWithCheckpoint(ctx context.Context, syncID int64, stat
 		WHERE id = ?
 	`, s.dialect.Now()), status, errMsg, cp.PageToken, cp.MessagesProcessed,
 		cp.MessagesAdded, cp.MessagesUpdated, cp.ErrorsCount, syncID)
+	if err == nil && cp.PageToken != "" {
+		s.withoutSyncScope().clearSupersededSyncCursors(ctx, syncID, true)
+	}
 	return s.finalizeSyncExecution(syncID, err)
 }
 
@@ -1376,10 +1717,51 @@ func (s *Store) GetLatestSyncContext(ctx context.Context, sourceID, excludeID in
 	return run, err
 }
 
-// GetLatestCheckpointedSync returns the newest running, failed, or cancelled checkpoint
-// since the source's last completed run. A newer uncheckpointed interruption
-// does not hide recoverable state, while completion remains authoritative and
-// makes every preceding checkpoint stale.
+// GetLatestSyncExcludingTypeContext returns the most recent sync run for a
+// source whose sync_type is not syncType.
+func (s *Store) GetLatestSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, source_id, started_at, completed_at, status,
+		       messages_processed, messages_added, messages_updated, errors_count,
+		       error_message, cursor_before, cursor_after, request_fingerprint
+		FROM sync_runs
+		WHERE source_id = ? AND sync_type <> ?
+		ORDER BY started_at DESC, id DESC
+		LIMIT 1
+	`, sourceID, syncType)
+
+	run, err := scanSyncRun(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("latest non-%s sync for source %d: %w", syncType, sourceID, ErrSyncRunNotFound)
+	}
+	return run, err
+}
+
+// GetLatestStartedSyncContext is GetLatestSyncContext without not-started
+// attempts. Those wrote nothing, so they cannot invalidate an importer's
+// incremental state.
+func (s *Store) GetLatestStartedSyncContext(ctx context.Context, sourceID, excludeID int64) (*SyncRun, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT id, source_id, started_at, completed_at, status,
+		       messages_processed, messages_added, messages_updated, errors_count,
+		       error_message, cursor_before, cursor_after, request_fingerprint
+		FROM sync_runs
+		WHERE source_id = ? AND id <> ? AND sync_type <> ?
+		ORDER BY started_at DESC, id DESC
+		LIMIT 1
+	`, sourceID, excludeID, SyncTypeNotStarted)
+
+	run, err := scanSyncRun(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("latest started sync for source %d: %w", sourceID, ErrSyncRunNotFound)
+	}
+	return run, err
+}
+
+// GetLatestCheckpointedSync returns the newest running, paused, failed or
+// cancelled checkpoint since the source's last completed run. A newer
+// uncheckpointed interruption does not hide recoverable state, while completion
+// remains authoritative and makes every preceding checkpoint stale.
 func (s *Store) GetLatestCheckpointedSync(sourceID int64) (*SyncRun, error) {
 	return s.GetLatestCheckpointedSyncContext(context.Background(), sourceID)
 }
@@ -1413,8 +1795,8 @@ func (s *Store) GetLatestCheckpointedSyncContext(ctx context.Context, sourceID i
 // GetLatestCheckpointedSyncByType returns the newest recoverable checkpoint
 // for one sync type since that type's last completion. Checkpoints created by
 // another importer for the same source are never considered resumable state.
-func (s *Store) GetLatestCheckpointedSyncByType(sourceID int64, syncType string) (*SyncRun, error) {
-	row := s.db.QueryRow(`
+func (s *Store) GetLatestCheckpointedSyncByType(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {
+	row := s.db.QueryRowContext(ctx, `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
 		       error_message, cursor_before, cursor_after, request_fingerprint
@@ -1444,8 +1826,8 @@ func (s *Store) GetLatestCheckpointedSyncByType(sourceID int64, syncType string)
 	return run, err
 }
 
-func (s *Store) UpsertSourceImportItem(item SourceImportItem) error {
-	err := s.withSyncSourceWriteContext(context.Background(), item.SourceID, func(q querier) error {
+func (s *Store) UpsertSourceImportItem(ctx context.Context, item SourceImportItem) error {
+	err := s.withSyncSourceWriteContext(ctx, item.SourceID, func(q querier) error {
 		_, err := q.Exec(fmt.Sprintf(`
 		INSERT INTO source_import_items (
 			source_id, provider, provider_id, name, checksum, size, modified_at,
@@ -1496,8 +1878,8 @@ func (s *Store) GetSourceImportItem(sourceID int64, provider, providerID string)
 	return &item, nil
 }
 
-func (s *Store) ListImportedSourceItemChecksums(sourceID int64, provider string) (map[string]string, error) {
-	rows, err := s.db.Query(`
+func (s *Store) ListImportedSourceItemChecksums(ctx context.Context, sourceID int64, provider string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `
 		SELECT provider_id, checksum
 		FROM source_import_items
 		WHERE source_id = ? AND provider = ? AND status = 'imported'
@@ -1524,9 +1906,10 @@ func (s *Store) ListImportedSourceItemChecksums(sourceID int64, provider string)
 // HasAnyActiveSync returns true if any source currently has a running sync.
 // Use this as a safety gate before performing destructive file operations that
 // could race with concurrent attachment ingestion.
-func (s *Store) HasAnyActiveSync() (bool, error) {
+func (s *Store) HasAnyActiveSync(ctx context.Context) (bool, error) {
 	var count int
-	err := s.db.QueryRow(
+	err := s.db.QueryRowContext(
+		ctx,
 		`SELECT COUNT(*) FROM sync_runs WHERE status = 'running'`,
 	).Scan(&count)
 	if err != nil {
@@ -1542,37 +1925,77 @@ func (s *Store) GetLastSuccessfulSync(sourceID int64) (*SyncRun, error) {
 
 // GetLastSuccessfulSyncContext is the request-aware form of GetLastSuccessfulSync.
 func (s *Store) GetLastSuccessfulSyncContext(ctx context.Context, sourceID int64) (*SyncRun, error) {
-	return s.getLastSuccessfulSyncContext(ctx, sourceID, "", false)
+	return s.getLastSuccessfulSyncContext(ctx, sourceID, "", "")
 }
 
 // GetLastSuccessfulSyncByType returns the most recent successful sync whose
 // sync_type exactly equals syncType, the legacy empty value included; only
 // GetLastSuccessfulSync queries without a type filter.
-func (s *Store) GetLastSuccessfulSyncByType(sourceID int64, syncType string) (*SyncRun, error) {
-	return s.getLastSuccessfulSyncContext(context.Background(), sourceID, syncType, true)
+func (s *Store) GetLastSuccessfulSyncByType(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {
+	return s.getLastSuccessfulSyncContext(ctx, sourceID, "=", syncType)
 }
 
-func (s *Store) getLastSuccessfulSyncContext(ctx context.Context, sourceID int64, syncType string, filterByType bool) (*SyncRun, error) {
-	whereType := ""
-	args := []any{sourceID}
-	if filterByType {
-		whereType = " AND sync_type = ?"
-		args = append(args, syncType)
+// GetLastSuccessfulSyncExcludingTypeContext returns the most recent successful
+// sync whose sync_type is not syncType.
+func (s *Store) GetLastSuccessfulSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {
+	return s.getLastSuccessfulSyncContext(ctx, sourceID, "<>", syncType)
+}
+
+// GetLastErrorFreeSyncExcludingTypeContext finds the last completed run without errors.
+func (s *Store) GetLastErrorFreeSyncExcludingTypeContext(ctx context.Context, sourceID int64, syncType string) (*SyncRun, error) {
+	query := `SELECT id, source_id, started_at, completed_at, status,
+		messages_processed, messages_added, messages_updated, errors_count,
+		error_message, cursor_before, cursor_after, request_fingerprint
+		FROM sync_runs WHERE source_id = ? AND status = 'completed' AND errors_count = 0 AND sync_type <> ?
+		ORDER BY id DESC LIMIT 1`
+	run, err := scanSyncRun(s.db.QueryRowContext(ctx, query, sourceID, syncType))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrSyncRunNotFound
 	}
-	row := s.db.QueryRowContext(ctx, `
+	return run, err
+}
+
+// lastSuccessfulSyncQuery reads the newest completed run for a source.
+// idx_sync_runs_completed_order matches its filter and order, so the lookup
+// stops at the first row instead of sorting every completed run. typeOp is ""
+// for any sync_type, or "=" or "<>" to compare sync_type with a bound type.
+func lastSuccessfulSyncQuery(typeOp string) string {
+	return `
 		SELECT id, source_id, started_at, completed_at, status,
 		       messages_processed, messages_added, messages_updated, errors_count,
 		       error_message, cursor_before, cursor_after, request_fingerprint
+		` + lastSuccessfulSyncSelection(typeOp)
+}
+
+// lastSuccessfulSyncSelection shares the completed-run filter and ordering by
+// run ID, independent of completion time, with the attachment statistics lookup.
+func lastSuccessfulSyncSelection(typeOp string) string {
+	whereType := ""
+	if typeOp != "" {
+		whereType = " AND sync_type " + typeOp + " ?"
+	}
+	return `
 		FROM sync_runs
-		WHERE source_id = ? AND status = 'completed'`+whereType+`
-		ORDER BY completed_at DESC, id DESC
+		WHERE source_id = ? AND status = 'completed'` + whereType + `
+		ORDER BY id DESC
 		LIMIT 1
-	`, args...)
+	`
+}
+
+func (s *Store) getLastSuccessfulSyncContext(ctx context.Context, sourceID int64, typeOp, syncType string) (*SyncRun, error) {
+	args := []any{sourceID}
+	if typeOp != "" {
+		args = append(args, syncType)
+	}
+	row := s.db.QueryRowContext(ctx, lastSuccessfulSyncQuery(typeOp), args...)
 
 	run, err := scanSyncRun(row)
 	if errors.Is(err, sql.ErrNoRows) {
-		if filterByType {
+		switch typeOp {
+		case "=":
 			return nil, fmt.Errorf("last successful %s sync for source %d: %w", syncType, sourceID, ErrSyncRunNotFound)
+		case "<>":
+			return nil, fmt.Errorf("last successful non-%s sync for source %d: %w", syncType, sourceID, ErrSyncRunNotFound)
 		}
 		return nil, fmt.Errorf("last successful sync for source %d: %w", sourceID, ErrSyncRunNotFound)
 	}
@@ -1581,17 +2004,21 @@ func (s *Store) getLastSuccessfulSyncContext(ctx context.Context, sourceID int64
 
 // Source represents a Gmail account or other message source.
 type Source struct {
-	ID           int64
-	SourceType   string // "gmail" or "imap"
-	Identifier   string // email address or IMAP identifier URL
-	DisplayName  sql.NullString
-	GoogleUserID sql.NullString
-	LastSyncAt   sql.NullTime
-	SyncCursor   sql.NullString // historyId for Gmail
-	SyncConfig   sql.NullString // JSON config for IMAP sources
-	OAuthApp     sql.NullString // named OAuth app binding (NULL = default)
-	CreatedAt    time.Time
-	UpdatedAt    time.Time
+	ID                 int64
+	SourceType         string // "gmail" or "imap"
+	Identifier         string // email address or IMAP identifier URL
+	DisplayName        sql.NullString
+	GoogleUserID       sql.NullString
+	LastSyncAt         sql.NullTime
+	SyncCursor         sql.NullString // historyId for Gmail
+	SyncConfig         sql.NullString // JSON config for IMAP sources
+	OAuthApp           sql.NullString // named OAuth app binding (NULL = default)
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+	Alias              string
+	HistoryOnly        bool
+	MergedIntoSourceID int64
+	ReanchorRequired   bool
 }
 
 // GetOrCreateSource gets or creates a source by type and identifier.
@@ -1606,20 +2033,26 @@ func (s *Store) GetOrCreateSource(sourceType, identifier string) (*Source, error
 // GetOrCreateSourceContext carries cancellation through source creation and
 // default collection membership. A retry reuses an already committed source.
 func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identifier string) (*Source, error) {
-	now := s.dialect.Now()
-	row := s.db.QueryRowContext(ctx, fmt.Sprintf(`
-		INSERT INTO sources (source_type, identifier, created_at, updated_at)
-		VALUES (?, ?, %s, %s)
-		ON CONFLICT (source_type, identifier) DO UPDATE
-		SET identifier = sources.identifier
-		RETURNING id, source_type, identifier, display_name, google_user_id,
-		          last_sync_at, sync_cursor, sync_config, oauth_app,
-		          created_at, updated_at
-	`, now, now), sourceType, identifier)
-
-	source, err := scanSource(row)
+	// Existing sources need no catalog mutation. Provider writes still check
+	// retirement under their execution lock, including a merge after this read.
+	source, err := scanSource(s.db.QueryRowContext(ctx, `SELECT `+sourceCatalogColumns+`
+ FROM sources WHERE source_type = ? AND identifier = ?`, sourceType, identifier))
+	if err == nil {
+		if source.MergedIntoSourceID != 0 {
+			return nil, fmt.Errorf("source %d: %w", source.ID, ErrSourceRetired)
+		}
+		return source, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("get source: %w", err)
+	}
+	err = s.withTxContext(ctx, func(tx *loggedTx) error {
+		var err error
+		source, err = s.getOrCreateSourceTx(ctx, tx, sourceType, identifier)
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("upsert source: %w", err)
+		return nil, err
 	}
 
 	// Add to the default "All" collection if it exists.
@@ -1627,8 +2060,8 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 	// This runs as a separate Exec rather than inside a transaction
 	// with the source insert. If this Exec fails, the source row is
 	// committed but the All membership is missing — and the next
-	// EnsureDefaultCollection call (which runs in InitSchema on every
-	// process launch) re-adds every source not yet linked. Self-heals
+	// EnsureDefaultCollection call during writer or daemon startup
+	// re-adds every source not yet linked. Self-heals
 	// on next CLI invocation; until then collection-scoped reads of
 	// All would miss this source. Acceptable for a single-user tool;
 	// a future refactor can fold this into a withTx.
@@ -1652,6 +2085,32 @@ func (s *Store) GetOrCreateSourceContext(ctx context.Context, sourceType, identi
 	return source, nil
 }
 
+func (s *Store) getOrCreateSourceTx(ctx context.Context, tx *loggedTx, sourceType, identifier string) (*Source, error) {
+	if err := lockSourceMaintenance(ctx, tx); err != nil {
+		return nil, err
+	}
+	var shadowed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM source_settings ss WHERE ss.alias_key = ?
+   AND NOT EXISTS (SELECT 1 FROM sources existing WHERE existing.id = ss.source_id AND existing.source_type = ? AND existing.identifier = ?))`, strings.ToLower(identifier), sourceType, identifier).Scan(&shadowed); err != nil {
+		return nil, err
+	}
+	if shadowed {
+		return nil, fmt.Errorf("%w: provider identifier conflicts with an archive alias", ErrSourceSettingsInvalid)
+	}
+	now := s.dialect.Now()
+	row := tx.QueryRowContext(ctx, fmt.Sprintf(`INSERT INTO sources (source_type, identifier, created_at, updated_at)
+   VALUES (?, ?, %s, %s) ON CONFLICT (source_type, identifier) DO UPDATE SET identifier = sources.identifier
+   RETURNING `+sourceCatalogColumns, now, now), sourceType, identifier)
+	source, err := scanSource(row)
+	if err != nil {
+		return nil, fmt.Errorf("upsert source: %w", err)
+	}
+	if err := requireSourceWritableWith(boundQuerier{ctx: ctx, q: tx}, source.ID); err != nil {
+		return nil, err
+	}
+	return source, nil
+}
+
 // UpdateSourceSyncCursor updates the sync cursor (historyId) for a source.
 func (s *Store) UpdateSourceSyncCursor(sourceID int64, cursor string) error {
 	now := s.dialect.Now()
@@ -1665,8 +2124,8 @@ func (s *Store) UpdateSourceSyncCursor(sourceID int64, cursor string) error {
 
 // UpdateSourceSyncState replaces adapter progress without marking a successful
 // sync. Unlike a run checkpoint, this retains only the source's current state.
-func (s *Store) UpdateSourceSyncState(sourceID int64, state string) error {
-	return s.withSyncSourceWriteContext(context.Background(), sourceID, func(q querier) error {
+func (s *Store) UpdateSourceSyncState(ctx context.Context, sourceID int64, state string) error {
+	return s.withSyncSourceWriteContext(ctx, sourceID, func(q querier) error {
 		_, err := q.Exec(fmt.Sprintf(`
 			UPDATE sources
 			SET sync_cursor = ?, updated_at = %s
@@ -1678,9 +2137,9 @@ func (s *Store) UpdateSourceSyncState(sourceID int64, state string) error {
 
 // TouchSourceLastSyncAt records that a source-level sync completed even when
 // the adapter does not maintain a cursor.
-func (s *Store) TouchSourceLastSyncAt(sourceID int64) error {
+func (s *Store) TouchSourceLastSyncAt(ctx context.Context, sourceID int64) error {
 	now := s.dialect.Now()
-	return s.withSyncSourceWriteContext(context.Background(), sourceID, func(q querier) error {
+	return s.withSyncSourceWriteContext(ctx, sourceID, func(q querier) error {
 		_, err := q.Exec(fmt.Sprintf(`
 			UPDATE sources
 			SET last_sync_at = %s, updated_at = %s
@@ -1698,26 +2157,24 @@ func (s *Store) ListSources(sourceType string) ([]*Source, error) {
 
 // ListSourcesContext is the request-aware form of ListSources.
 func (s *Store) ListSourcesContext(ctx context.Context, sourceType string) ([]*Source, error) {
+	scope, scopeArgs := sourceScopeClause(ctx, "id")
 	var rows *loggedRows
 	var err error
 
 	if sourceType != "" {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, source_type, identifier, display_name, google_user_id,
-			       last_sync_at, sync_cursor, sync_config, oauth_app,
-			       created_at, updated_at
+			SELECT `+sourceCatalogColumns+`
 			FROM sources
-			WHERE source_type = ?
+			WHERE source_type = ?`+scope+`
 			ORDER BY identifier
-		`, sourceType)
+		`, append([]any{sourceType}, scopeArgs...)...)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT id, source_type, identifier, display_name, google_user_id,
-			       last_sync_at, sync_cursor, sync_config, oauth_app,
-			       created_at, updated_at
+			SELECT `+sourceCatalogColumns+`
 			FROM sources
+			WHERE 1=1`+scope+`
 			ORDER BY identifier
-		`)
+		`, scopeArgs...)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("list sources: %w", err)
@@ -1751,7 +2208,10 @@ func (s *Store) UpdateSourceDisplayNameContext(
 	sourceID int64,
 	displayName string,
 ) error {
-	return s.withSyncSourceWriteContext(ctx, sourceID, func(q querier) error {
+	return s.withSyncSourceMaintenanceWriteContext(ctx, sourceID, func(q querier) error {
+		if err := checkSourceDisplayNameSelectorConflict(q, sourceID, displayName); err != nil {
+			return err
+		}
 		_, err := q.Exec(fmt.Sprintf(`
 			UPDATE sources
 			SET display_name = ?, updated_at = %s
@@ -1768,8 +2228,7 @@ func (s *Store) UpdateSourceDisplayNameContext(
 // A calendar source's config names the mailbox its events belong to, so a
 // change to that mailbox re-derives the source's events in the same
 // transaction.
-func (s *Store) UpdateSourceSyncConfig(sourceID int64, configJSON string) error {
-	ctx := context.Background()
+func (s *Store) UpdateSourceSyncConfig(ctx context.Context, sourceID int64, configJSON string) error {
 	newConfig := sql.NullString{String: configJSON, Valid: true}
 	// The source lock orders this write against every derivation of the
 	// source's events, so the comparison below sees the config they used.
@@ -1789,6 +2248,11 @@ func (s *Store) UpdateSourceSyncConfig(sourceID int64, configJSON string) error 
 		`, s.dialect.JSONBindExpr(), s.dialect.Now()), configJSON, sourceID); err != nil {
 			return err
 		}
+		if calendarConfigZone(current) != calendarConfigZone(newConfig) {
+			if err := s.refreshSourceCalendarEventsTx(ctx, tx, sourceID); err != nil {
+				return err
+			}
+		}
 		if calendarMailbox(current) == calendarMailbox(newConfig) {
 			return nil
 		}
@@ -1802,48 +2266,117 @@ func (s *Store) UpdateSourceSyncConfig(sourceID int64, configJSON string) error 
 //
 // A changed mailbox changes which rows fall back to the source default, so
 // those rows return to pending in the same transaction and re-derive after it.
-func (s *Store) UpdateSourceIdentifier(sourceID int64, identifier string) error {
-	ctx := context.Background()
+func (s *Store) UpdateSourceIdentifier(ctx context.Context, sourceID int64, identifier string) error {
 	var pending []int64
+	var renamed bool
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		pending = nil
-		var sourceType, oldIdentifier string
-		err := tx.QueryRowContext(ctx,
-			`SELECT source_type, COALESCE(identifier, '') FROM sources WHERE id = ?`, sourceID,
-		).Scan(&sourceType, &oldIdentifier)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		renamed = false
+		// Config overrides match rooms by identifier, so a rename re-evaluates
+		// the source's rooms after commit.
+		var oldIdentifier string
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE(identifier, '') FROM sources WHERE id = ?`, sourceID).Scan(&oldIdentifier); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("read source %d identifier: %w", sourceID, err)
 		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
-			UPDATE sources
-			SET identifier = ?, updated_at = %s
-			WHERE id = ?
-		`, s.dialect.Now()), identifier, sourceID); err != nil {
+		if err := s.updateSourceIdentifierTx(ctx, tx, sourceID, identifier, &pending); err != nil {
 			return err
 		}
-		oldSink, newSink := accountSink(sourceType, oldIdentifier), accountSink(sourceType, identifier)
-		if oldSink == newSink {
-			return nil
-		}
-		pending, err = s.markAccountAttributionPendingForAddressesTx(ctx, tx, sourceID, []string{oldSink, newSink})
-		return err
+		renamed = oldIdentifier != identifier
+		return nil
 	})
 	if err != nil {
 		return err
 	}
 	s.deriveAccountAttributionAfterCommit(ctx, sourceID, pending)
+	if renamed {
+		return s.refreshSourceConversationPolicies(ctx, sourceID)
+	}
 	return nil
 }
 
+// refreshSourceConversationPolicies re-evaluates a source's managed rooms
+// after its identifier changes. Config overrides match by identifier, so a
+// room may gain or lose an override. The refresh takes the policy fence in its
+// own transaction; the periodic check repairs a refresh that never ran.
+func (s *Store) refreshSourceConversationPolicies(ctx context.Context, sourceID int64) error {
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`SELECT c.id FROM conversations c
+		JOIN conversation_policy p ON p.conversation_id = c.id
+		WHERE c.source_id = ? ORDER BY c.id`), sourceID)
+	if err != nil {
+		return fmt.Errorf("list managed conversations for renamed source: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("list managed conversations for renamed source: %w", err)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := s.RefreshConversationPolicy(ctx, ids, time.Now()); err != nil {
+		return fmt.Errorf("refresh conversation policy after source rename: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) updateSourceIdentifierTx(ctx context.Context, tx *loggedTx, sourceID int64, identifier string, pending *[]int64) error {
+	if reset := s.dialect.MaintenanceTimeoutResetSQL(); reset != "" {
+		if _, err := tx.ExecContext(ctx, reset); err != nil {
+			return fmt.Errorf("disable maintenance statement timeout: %w", err)
+		}
+	}
+	if err := lockSourceMaintenance(ctx, tx); err != nil {
+		return err
+	}
+	if err := requireSourceWritableWith(boundQuerier{ctx: ctx, q: tx}, sourceID); err != nil {
+		return err
+	}
+	var shadowed bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM source_settings WHERE alias_key = ? AND source_id <> ?)`, strings.ToLower(identifier), sourceID).Scan(&shadowed); err != nil {
+		return fmt.Errorf("check identifier alias conflict: %w", err)
+	}
+	if shadowed {
+		return fmt.Errorf("%w: provider identifier conflicts with an archive alias", ErrSourceSettingsInvalid)
+	}
+	var sourceType, oldIdentifier string
+	err := tx.QueryRowContext(ctx,
+		`SELECT source_type, COALESCE(identifier, '') FROM sources WHERE id = ?`, sourceID,
+	).Scan(&sourceType, &oldIdentifier)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read source %d identifier: %w", sourceID, err)
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
+		UPDATE sources
+		SET identifier = ?, updated_at = %s
+		WHERE id = ?
+	`, s.dialect.Now()), identifier, sourceID); err != nil {
+		return err
+	}
+	oldSink, newSink := accountSink(sourceType, oldIdentifier), accountSink(sourceType, identifier)
+	if oldSink == newSink {
+		return nil
+	}
+	*pending, err = s.markAccountAttributionPendingForAddressesTx(ctx, tx, sourceID, []string{oldSink, newSink})
+	if err != nil {
+		return err
+	}
+	return s.bumpAccountIdentityRevisionContext(ctx, tx)
+}
+
 // GetSourceByIdentifier returns a source by its identifier (email address).
-func (s *Store) GetSourceByIdentifier(identifier string) (*Source, error) {
-	row := s.db.QueryRow(`
-		SELECT id, source_type, identifier, display_name, google_user_id,
-		       last_sync_at, sync_cursor, sync_config, oauth_app,
-		       created_at, updated_at
+func (s *Store) GetSourceByIdentifier(ctx context.Context, identifier string) (*Source, error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT `+sourceCatalogColumns+`
 		FROM sources
 		WHERE identifier = ?
 	`, identifier)

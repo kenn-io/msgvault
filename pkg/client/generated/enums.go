@@ -365,6 +365,41 @@ func (c CardDAVContactSummaryResponseState) Validate() error {
 	}
 }
 
+type CardDAVMicrosoftAuthorizationStatusStatus string
+
+const (
+	CardDAVMicrosoftAuthorizationStatusStatusAuthorized CardDAVMicrosoftAuthorizationStatusStatus = "authorized"
+	CardDAVMicrosoftAuthorizationStatusStatusFailed     CardDAVMicrosoftAuthorizationStatusStatus = "failed"
+	CardDAVMicrosoftAuthorizationStatusStatusPending    CardDAVMicrosoftAuthorizationStatusStatus = "pending"
+)
+
+// Validate checks if the CardDAVMicrosoftAuthorizationStatusStatus value is valid
+func (c CardDAVMicrosoftAuthorizationStatusStatus) Validate() error {
+	switch c {
+	case CardDAVMicrosoftAuthorizationStatusStatusAuthorized, CardDAVMicrosoftAuthorizationStatusStatusFailed, CardDAVMicrosoftAuthorizationStatusStatusPending:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVMicrosoftAuthorizationStatusStatus value, got: %v", c))
+	}
+}
+
+type CardDAVParticipantBindingConflictReason string
+
+const (
+	ExistingPerson CardDAVParticipantBindingConflictReason = "existing_person"
+	SharedAddress  CardDAVParticipantBindingConflictReason = "shared_address"
+)
+
+// Validate checks if the CardDAVParticipantBindingConflictReason value is valid
+func (c CardDAVParticipantBindingConflictReason) Validate() error {
+	switch c {
+	case ExistingPerson, SharedAddress:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVParticipantBindingConflictReason value, got: %v", c))
+	}
+}
+
 type CardDAVPublicationPreviewResponseKind string
 
 const (
@@ -522,6 +557,71 @@ func (c CardDAVStatusResponseRepairReason) Validate() error {
 	}
 }
 
+// CliMessageResponseSenderClass Authentication-gated sender identity class, derived at read time.
+type CliMessageResponseSenderClass string
+
+const (
+	CliMessageResponseSenderClassContact    CliMessageResponseSenderClass = "contact"
+	CliMessageResponseSenderClassKnown      CliMessageResponseSenderClass = "known"
+	CliMessageResponseSenderClassSelf       CliMessageResponseSenderClass = "self"
+	CliMessageResponseSenderClassUnverified CliMessageResponseSenderClass = "unverified"
+	CliMessageResponseSenderClassVerified   CliMessageResponseSenderClass = "verified"
+)
+
+// Validate checks if the CliMessageResponseSenderClass value is valid
+func (c CliMessageResponseSenderClass) Validate() error {
+	switch c {
+	case CliMessageResponseSenderClassContact, CliMessageResponseSenderClassKnown, CliMessageResponseSenderClassSelf, CliMessageResponseSenderClassUnverified, CliMessageResponseSenderClassVerified:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CliMessageResponseSenderClass value, got: %v", c))
+	}
+}
+
+// CliMessageResponseSenderClassBasis Why sender_class was returned.
+type CliMessageResponseSenderClassBasis string
+
+const (
+	CliMessageResponseSenderClassBasisAuthFailed          CliMessageResponseSenderClassBasis = "auth_failed"
+	CliMessageResponseSenderClassBasisCuratedPerson       CliMessageResponseSenderClassBasis = "curated_person"
+	CliMessageResponseSenderClassBasisDmarcPass           CliMessageResponseSenderClassBasis = "dmarc_pass"
+	CliMessageResponseSenderClassBasisEvidenceUnavailable CliMessageResponseSenderClassBasis = "evidence_unavailable"
+	CliMessageResponseSenderClassBasisInvalidRelationship CliMessageResponseSenderClassBasis = "invalid_relationship"
+	CliMessageResponseSenderClassBasisNoAuthEvidence      CliMessageResponseSenderClassBasis = "no_auth_evidence"
+	CliMessageResponseSenderClassBasisOwnerSentTo         CliMessageResponseSenderClassBasis = "owner_sent_to"
+	CliMessageResponseSenderClassBasisPlatform            CliMessageResponseSenderClassBasis = "platform"
+	CliMessageResponseSenderClassBasisSourceOwned         CliMessageResponseSenderClassBasis = "source_owned"
+)
+
+// Validate checks if the CliMessageResponseSenderClassBasis value is valid
+func (c CliMessageResponseSenderClassBasis) Validate() error {
+	switch c {
+	case CliMessageResponseSenderClassBasisAuthFailed, CliMessageResponseSenderClassBasisCuratedPerson, CliMessageResponseSenderClassBasisDmarcPass, CliMessageResponseSenderClassBasisEvidenceUnavailable, CliMessageResponseSenderClassBasisInvalidRelationship, CliMessageResponseSenderClassBasisNoAuthEvidence, CliMessageResponseSenderClassBasisOwnerSentTo, CliMessageResponseSenderClassBasisPlatform, CliMessageResponseSenderClassBasisSourceOwned:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CliMessageResponseSenderClassBasis value, got: %v", c))
+	}
+}
+
+// CliMessageResponseSenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+type CliMessageResponseSenderRelationship string
+
+const (
+	CliMessageResponseSenderRelationshipContact CliMessageResponseSenderRelationship = "contact"
+	CliMessageResponseSenderRelationshipKnown   CliMessageResponseSenderRelationship = "known"
+	CliMessageResponseSenderRelationshipNone    CliMessageResponseSenderRelationship = "none"
+)
+
+// Validate checks if the CliMessageResponseSenderRelationship value is valid
+func (c CliMessageResponseSenderRelationship) Validate() error {
+	switch c {
+	case CliMessageResponseSenderRelationshipContact, CliMessageResponseSenderRelationshipKnown, CliMessageResponseSenderRelationshipNone:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CliMessageResponseSenderRelationship value, got: %v", c))
+	}
+}
+
 type ConnectionSyncOutcomeStatus string
 
 const (
@@ -648,6 +748,25 @@ func (d DiscoverEventType) Validate() error {
 	}
 }
 
+type DocbankAttachmentStatusState string
+
+const (
+	ConsentOff                          DocbankAttachmentStatusState = "consent_off"
+	DocbankAttachmentStatusStateRunning DocbankAttachmentStatusState = "running"
+	DocbankDisabled                     DocbankAttachmentStatusState = "docbank_disabled"
+	WorkerUnavailable                   DocbankAttachmentStatusState = "worker_unavailable"
+)
+
+// Validate checks if the DocbankAttachmentStatusState value is valid
+func (d DocbankAttachmentStatusState) Validate() error {
+	switch d {
+	case ConsentOff, DocbankAttachmentStatusStateRunning, DocbankDisabled, WorkerUnavailable:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid DocbankAttachmentStatusState value, got: %v", d))
+	}
+}
+
 type EmploymentBodySource string
 
 const (
@@ -667,6 +786,44 @@ func (e EmploymentBodySource) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid EmploymentBodySource value, got: %v", e))
+	}
+}
+
+// EntryRowInboxState Provider Inbox membership last observed by sync; missing observations are unknown.
+type EntryRowInboxState string
+
+const (
+	Inbox   EntryRowInboxState = "inbox"
+	Outside EntryRowInboxState = "outside"
+	Unknown EntryRowInboxState = "unknown"
+)
+
+// Validate checks if the EntryRowInboxState value is valid
+func (e EntryRowInboxState) Validate() error {
+	switch e {
+	case Inbox, Outside, Unknown:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid EntryRowInboxState value, got: %v", e))
+	}
+}
+
+// EntryRowReadState Provider read status last observed by sync; separate from msgvault local read state.
+type EntryRowReadState string
+
+const (
+	EntryRowReadStateUnknown EntryRowReadState = "unknown"
+	Read                     EntryRowReadState = "read"
+	Unread                   EntryRowReadState = "unread"
+)
+
+// Validate checks if the EntryRowReadState value is valid
+func (e EntryRowReadState) Validate() error {
+	switch e {
+	case EntryRowReadStateUnknown, Read, Unread:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid EntryRowReadState value, got: %v", e))
 	}
 }
 
@@ -699,16 +856,19 @@ const (
 	ExploreFilterDimensionDeletion    ExploreFilterDimension = "deletion"
 	ExploreFilterDimensionDomain      ExploreFilterDimension = "domain"
 	ExploreFilterDimensionIdentity    ExploreFilterDimension = "identity"
+	ExploreFilterDimensionInboxState  ExploreFilterDimension = "inbox_state"
+	ExploreFilterDimensionKind        ExploreFilterDimension = "kind"
 	ExploreFilterDimensionMailingList ExploreFilterDimension = "mailing_list"
 	ExploreFilterDimensionMessageType ExploreFilterDimension = "message_type"
 	ExploreFilterDimensionParticipant ExploreFilterDimension = "participant"
+	ExploreFilterDimensionReadState   ExploreFilterDimension = "read_state"
 	ExploreFilterDimensionSource      ExploreFilterDimension = "source"
 )
 
 // Validate checks if the ExploreFilterDimension value is valid
 func (e ExploreFilterDimension) Validate() error {
 	switch e {
-	case ExploreFilterDimensionAccount, ExploreFilterDimensionAfter, ExploreFilterDimensionBefore, ExploreFilterDimensionDeletion, ExploreFilterDimensionDomain, ExploreFilterDimensionIdentity, ExploreFilterDimensionMailingList, ExploreFilterDimensionMessageType, ExploreFilterDimensionParticipant, ExploreFilterDimensionSource:
+	case ExploreFilterDimensionAccount, ExploreFilterDimensionAfter, ExploreFilterDimensionBefore, ExploreFilterDimensionDeletion, ExploreFilterDimensionDomain, ExploreFilterDimensionIdentity, ExploreFilterDimensionInboxState, ExploreFilterDimensionKind, ExploreFilterDimensionMailingList, ExploreFilterDimensionMessageType, ExploreFilterDimensionParticipant, ExploreFilterDimensionReadState, ExploreFilterDimensionSource:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreFilterDimension value, got: %v", e))
@@ -718,6 +878,7 @@ func (e ExploreFilterDimension) Validate() error {
 type ExploreGroupDimension string
 
 const (
+	ExploreGroupDimensionDay         ExploreGroupDimension = "day"
 	ExploreGroupDimensionDomain      ExploreGroupDimension = "domain"
 	ExploreGroupDimensionKind        ExploreGroupDimension = "kind"
 	ExploreGroupDimensionMailingList ExploreGroupDimension = "mailing_list"
@@ -731,10 +892,30 @@ const (
 // Validate checks if the ExploreGroupDimension value is valid
 func (e ExploreGroupDimension) Validate() error {
 	switch e {
-	case ExploreGroupDimensionDomain, ExploreGroupDimensionKind, ExploreGroupDimensionMailingList, ExploreGroupDimensionMessageType, ExploreGroupDimensionMonth, ExploreGroupDimensionParticipant, ExploreGroupDimensionSource, ExploreGroupDimensionYear:
+	case ExploreGroupDimensionDay, ExploreGroupDimensionDomain, ExploreGroupDimensionKind, ExploreGroupDimensionMailingList, ExploreGroupDimensionMessageType, ExploreGroupDimensionMonth, ExploreGroupDimensionParticipant, ExploreGroupDimensionSource, ExploreGroupDimensionYear:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreGroupDimension value, got: %v", e))
+	}
+}
+
+type ExploreGroupRowLevel string
+
+const (
+	ExploreGroupRowLevelFirstQuartile  ExploreGroupRowLevel = "FIRST_QUARTILE"
+	ExploreGroupRowLevelFourthQuartile ExploreGroupRowLevel = "FOURTH_QUARTILE"
+	ExploreGroupRowLevelNone           ExploreGroupRowLevel = "NONE"
+	ExploreGroupRowLevelSecondQuartile ExploreGroupRowLevel = "SECOND_QUARTILE"
+	ExploreGroupRowLevelThirdQuartile  ExploreGroupRowLevel = "THIRD_QUARTILE"
+)
+
+// Validate checks if the ExploreGroupRowLevel value is valid
+func (e ExploreGroupRowLevel) Validate() error {
+	switch e {
+	case ExploreGroupRowLevelFirstQuartile, ExploreGroupRowLevelFourthQuartile, ExploreGroupRowLevelNone, ExploreGroupRowLevelSecondQuartile, ExploreGroupRowLevelThirdQuartile:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreGroupRowLevel value, got: %v", e))
 	}
 }
 
@@ -790,6 +971,7 @@ func (e ExploreGroupsHTTPRequestPresentation) Validate() error {
 	}
 }
 
+// ExploreGroupsHTTPRequestSearchMode Search mode; pipe OR is full_text only
 type ExploreGroupsHTTPRequestSearchMode string
 
 const (
@@ -826,6 +1008,7 @@ func (e ExploreHTTPRequestPresentation) Validate() error {
 	}
 }
 
+// ExploreHTTPRequestSearchMode Search mode; pipe OR is full_text only
 type ExploreHTTPRequestSearchMode string
 
 const (
@@ -893,6 +1076,7 @@ func (e ExploreSortField) Validate() error {
 	}
 }
 
+// FileMetadataResponseContentState File details check whether content can be opened; read or integrity errors can still occur.
 type FileMetadataResponseContentState string
 
 const (
@@ -912,6 +1096,7 @@ func (f FileMetadataResponseContentState) Validate() error {
 	}
 }
 
+// FileSearchRowContentState List availability is based on metadata; file details check whether storage can be opened.
 type FileSearchRowContentState string
 
 const (
@@ -919,15 +1104,139 @@ const (
 	FileSearchRowContentStateMetadataOnly FileSearchRowContentState = "metadata_only"
 	FileSearchRowContentStateMissingBlob  FileSearchRowContentState = "missing_blob"
 	FileSearchRowContentStateURLOnly      FileSearchRowContentState = "url_only"
+	Unverified                            FileSearchRowContentState = "unverified"
 )
 
 // Validate checks if the FileSearchRowContentState value is valid
 func (f FileSearchRowContentState) Validate() error {
 	switch f {
-	case FileSearchRowContentStateLocalContent, FileSearchRowContentStateMetadataOnly, FileSearchRowContentStateMissingBlob, FileSearchRowContentStateURLOnly:
+	case FileSearchRowContentStateLocalContent, FileSearchRowContentStateMetadataOnly, FileSearchRowContentStateMissingBlob, FileSearchRowContentStateURLOnly, Unverified:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FileSearchRowContentState value, got: %v", f))
+	}
+}
+
+type FileSuggestionHTTPRequestMimeFamilies string
+
+const (
+	FileSuggestionHTTPRequestMimeFamiliesArchive  FileSuggestionHTTPRequestMimeFamilies = "archive"
+	FileSuggestionHTTPRequestMimeFamiliesAudio    FileSuggestionHTTPRequestMimeFamilies = "audio"
+	FileSuggestionHTTPRequestMimeFamiliesDocument FileSuggestionHTTPRequestMimeFamilies = "document"
+	FileSuggestionHTTPRequestMimeFamiliesImage    FileSuggestionHTTPRequestMimeFamilies = "image"
+	FileSuggestionHTTPRequestMimeFamiliesOther    FileSuggestionHTTPRequestMimeFamilies = "other"
+	FileSuggestionHTTPRequestMimeFamiliesPdf      FileSuggestionHTTPRequestMimeFamilies = "pdf"
+	FileSuggestionHTTPRequestMimeFamiliesText     FileSuggestionHTTPRequestMimeFamilies = "text"
+	FileSuggestionHTTPRequestMimeFamiliesVideo    FileSuggestionHTTPRequestMimeFamilies = "video"
+)
+
+// Validate checks if the FileSuggestionHTTPRequestMimeFamilies value is valid
+func (f FileSuggestionHTTPRequestMimeFamilies) Validate() error {
+	switch f {
+	case FileSuggestionHTTPRequestMimeFamiliesArchive, FileSuggestionHTTPRequestMimeFamiliesAudio, FileSuggestionHTTPRequestMimeFamiliesDocument, FileSuggestionHTTPRequestMimeFamiliesImage, FileSuggestionHTTPRequestMimeFamiliesOther, FileSuggestionHTTPRequestMimeFamiliesPdf, FileSuggestionHTTPRequestMimeFamiliesText, FileSuggestionHTTPRequestMimeFamiliesVideo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FileSuggestionHTTPRequestMimeFamilies value, got: %v", f))
+	}
+}
+
+// FileSuggestionRowContentState Suggestion availability is based on metadata; file details check whether storage can be opened.
+type FileSuggestionRowContentState string
+
+const (
+	FileSuggestionRowContentStateLocalContent FileSuggestionRowContentState = "local_content"
+	FileSuggestionRowContentStateMetadataOnly FileSuggestionRowContentState = "metadata_only"
+	FileSuggestionRowContentStateMissingBlob  FileSuggestionRowContentState = "missing_blob"
+	FileSuggestionRowContentStateURLOnly      FileSuggestionRowContentState = "url_only"
+	FileSuggestionRowContentStateUnverified   FileSuggestionRowContentState = "unverified"
+)
+
+// Validate checks if the FileSuggestionRowContentState value is valid
+func (f FileSuggestionRowContentState) Validate() error {
+	switch f {
+	case FileSuggestionRowContentStateLocalContent, FileSuggestionRowContentStateMetadataOnly, FileSuggestionRowContentStateMissingBlob, FileSuggestionRowContentStateURLOnly, FileSuggestionRowContentStateUnverified:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FileSuggestionRowContentState value, got: %v", f))
+	}
+}
+
+type FileSuggestionRowFilenameMatch string
+
+const (
+	FileSuggestionRowFilenameMatchExact  FileSuggestionRowFilenameMatch = "exact"
+	FileSuggestionRowFilenameMatchPrefix FileSuggestionRowFilenameMatch = "prefix"
+	FileSuggestionRowFilenameMatchTypo   FileSuggestionRowFilenameMatch = "typo"
+)
+
+// Validate checks if the FileSuggestionRowFilenameMatch value is valid
+func (f FileSuggestionRowFilenameMatch) Validate() error {
+	switch f {
+	case FileSuggestionRowFilenameMatchExact, FileSuggestionRowFilenameMatchPrefix, FileSuggestionRowFilenameMatchTypo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FileSuggestionRowFilenameMatch value, got: %v", f))
+	}
+}
+
+type FileSuggestionRowMimeFamily string
+
+const (
+	FileSuggestionRowMimeFamilyArchive  FileSuggestionRowMimeFamily = "archive"
+	FileSuggestionRowMimeFamilyAudio    FileSuggestionRowMimeFamily = "audio"
+	FileSuggestionRowMimeFamilyDocument FileSuggestionRowMimeFamily = "document"
+	FileSuggestionRowMimeFamilyImage    FileSuggestionRowMimeFamily = "image"
+	FileSuggestionRowMimeFamilyOther    FileSuggestionRowMimeFamily = "other"
+	FileSuggestionRowMimeFamilyPdf      FileSuggestionRowMimeFamily = "pdf"
+	FileSuggestionRowMimeFamilyText     FileSuggestionRowMimeFamily = "text"
+	FileSuggestionRowMimeFamilyVideo    FileSuggestionRowMimeFamily = "video"
+)
+
+// Validate checks if the FileSuggestionRowMimeFamily value is valid
+func (f FileSuggestionRowMimeFamily) Validate() error {
+	switch f {
+	case FileSuggestionRowMimeFamilyArchive, FileSuggestionRowMimeFamilyAudio, FileSuggestionRowMimeFamilyDocument, FileSuggestionRowMimeFamilyImage, FileSuggestionRowMimeFamilyOther, FileSuggestionRowMimeFamilyPdf, FileSuggestionRowMimeFamilyText, FileSuggestionRowMimeFamilyVideo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid FileSuggestionRowMimeFamily value, got: %v", f))
+	}
+}
+
+type HexRemoteRequestAction string
+
+const (
+	HexRemoteRequestActionRefresh  HexRemoteRequestAction = "refresh"
+	HexRemoteRequestActionRegister HexRemoteRequestAction = "register"
+	HexRemoteRequestActionUpsert   HexRemoteRequestAction = "upsert"
+)
+
+// Validate checks if the HexRemoteRequestAction value is valid
+func (h HexRemoteRequestAction) Validate() error {
+	switch h {
+	case HexRemoteRequestActionRefresh, HexRemoteRequestActionRegister, HexRemoteRequestActionUpsert:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid HexRemoteRequestAction value, got: %v", h))
+	}
+}
+
+type HexRemoteResultStatus string
+
+const (
+	HexRemoteResultStatusCreated    HexRemoteResultStatus = "created"
+	HexRemoteResultStatusRefreshed  HexRemoteResultStatus = "refreshed"
+	HexRemoteResultStatusRegistered HexRemoteResultStatus = "registered"
+	HexRemoteResultStatusUnchanged  HexRemoteResultStatus = "unchanged"
+	HexRemoteResultStatusUpdated    HexRemoteResultStatus = "updated"
+)
+
+// Validate checks if the HexRemoteResultStatus value is valid
+func (h HexRemoteResultStatus) Validate() error {
+	switch h {
+	case HexRemoteResultStatusCreated, HexRemoteResultStatusRefreshed, HexRemoteResultStatusRegistered, HexRemoteResultStatusUnchanged, HexRemoteResultStatusUpdated:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid HexRemoteResultStatus value, got: %v", h))
 	}
 }
 
@@ -1036,6 +1345,94 @@ func (i ImportJobResponseStatus) Validate() error {
 	}
 }
 
+type LocalEmbeddingsStatusPhase string
+
+const (
+	Downloading LocalEmbeddingsStatusPhase = "downloading"
+	Idle        LocalEmbeddingsStatusPhase = "idle"
+	Indexing    LocalEmbeddingsStatusPhase = "indexing"
+)
+
+// Validate checks if the LocalEmbeddingsStatusPhase value is valid
+func (l LocalEmbeddingsStatusPhase) Validate() error {
+	switch l {
+	case Downloading, Idle, Indexing:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LocalEmbeddingsStatusPhase value, got: %v", l))
+	}
+}
+
+type LoopDecisionResponseState string
+
+const (
+	Done    LoopDecisionResponseState = "done"
+	Open    LoopDecisionResponseState = "open"
+	Snoozed LoopDecisionResponseState = "snoozed"
+)
+
+// Validate checks if the LoopDecisionResponseState value is valid
+func (l LoopDecisionResponseState) Validate() error {
+	switch l {
+	case Done, Open, Snoozed:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LoopDecisionResponseState value, got: %v", l))
+	}
+}
+
+type LoopItemChannel string
+
+const (
+	Chat  LoopItemChannel = "chat"
+	Email LoopItemChannel = "email"
+)
+
+// Validate checks if the LoopItemChannel value is valid
+func (l LoopItemChannel) Validate() error {
+	switch l {
+	case Chat, Email:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LoopItemChannel value, got: %v", l))
+	}
+}
+
+// LoopItemKind reply_owed waits on you; awaiting_reply waits on them
+type LoopItemKind string
+
+const (
+	AwaitingReply LoopItemKind = "awaiting_reply"
+	ReplyOwed     LoopItemKind = "reply_owed"
+)
+
+// Validate checks if the LoopItemKind value is valid
+func (l LoopItemKind) Validate() error {
+	switch l {
+	case AwaitingReply, ReplyOwed:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LoopItemKind value, got: %v", l))
+	}
+}
+
+type MailSignInRequestProvider string
+
+const (
+	Gmail                              MailSignInRequestProvider = "gmail"
+	MailSignInRequestProviderMicrosoft MailSignInRequestProvider = "microsoft"
+)
+
+// Validate checks if the MailSignInRequestProvider value is valid
+func (m MailSignInRequestProvider) Validate() error {
+	switch m {
+	case Gmail, MailSignInRequestProviderMicrosoft:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MailSignInRequestProvider value, got: %v", m))
+	}
+}
+
 type MediaSearchResultOrigin string
 
 const (
@@ -1077,15 +1474,35 @@ type MeetingContextRequestFormat string
 const (
 	JSON     MeetingContextRequestFormat = "json"
 	Markdown MeetingContextRequestFormat = "markdown"
+	Srt      MeetingContextRequestFormat = "srt"
+	Vtt      MeetingContextRequestFormat = "vtt"
 )
 
 // Validate checks if the MeetingContextRequestFormat value is valid
 func (m MeetingContextRequestFormat) Validate() error {
 	switch m {
-	case JSON, Markdown:
+	case JSON, Markdown, Srt, Vtt:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MeetingContextRequestFormat value, got: %v", m))
+	}
+}
+
+type MeetingDecisionRequestDecision string
+
+const (
+	Clear  MeetingDecisionRequestDecision = "clear"
+	Link   MeetingDecisionRequestDecision = "link"
+	Unlink MeetingDecisionRequestDecision = "unlink"
+)
+
+// Validate checks if the MeetingDecisionRequestDecision value is valid
+func (m MeetingDecisionRequestDecision) Validate() error {
+	switch m {
+	case Clear, Link, Unlink:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MeetingDecisionRequestDecision value, got: %v", m))
 	}
 }
 
@@ -1121,6 +1538,88 @@ func (m MeetingScopeRequestDeletion) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MeetingScopeRequestDeletion value, got: %v", m))
+	}
+}
+
+// MessageDetailSenderClass Authentication-gated sender identity class, derived at read time.
+type MessageDetailSenderClass string
+
+const (
+	MessageDetailSenderClassContact    MessageDetailSenderClass = "contact"
+	MessageDetailSenderClassKnown      MessageDetailSenderClass = "known"
+	MessageDetailSenderClassSelf       MessageDetailSenderClass = "self"
+	MessageDetailSenderClassUnverified MessageDetailSenderClass = "unverified"
+	MessageDetailSenderClassVerified   MessageDetailSenderClass = "verified"
+)
+
+// Validate checks if the MessageDetailSenderClass value is valid
+func (m MessageDetailSenderClass) Validate() error {
+	switch m {
+	case MessageDetailSenderClassContact, MessageDetailSenderClassKnown, MessageDetailSenderClassSelf, MessageDetailSenderClassUnverified, MessageDetailSenderClassVerified:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessageDetailSenderClass value, got: %v", m))
+	}
+}
+
+// MessageDetailSenderClassBasis Why sender_class was returned.
+type MessageDetailSenderClassBasis string
+
+const (
+	MessageDetailSenderClassBasisAuthFailed          MessageDetailSenderClassBasis = "auth_failed"
+	MessageDetailSenderClassBasisCuratedPerson       MessageDetailSenderClassBasis = "curated_person"
+	MessageDetailSenderClassBasisDmarcPass           MessageDetailSenderClassBasis = "dmarc_pass"
+	MessageDetailSenderClassBasisEvidenceUnavailable MessageDetailSenderClassBasis = "evidence_unavailable"
+	MessageDetailSenderClassBasisInvalidRelationship MessageDetailSenderClassBasis = "invalid_relationship"
+	MessageDetailSenderClassBasisNoAuthEvidence      MessageDetailSenderClassBasis = "no_auth_evidence"
+	MessageDetailSenderClassBasisOwnerSentTo         MessageDetailSenderClassBasis = "owner_sent_to"
+	MessageDetailSenderClassBasisPlatform            MessageDetailSenderClassBasis = "platform"
+	MessageDetailSenderClassBasisSourceOwned         MessageDetailSenderClassBasis = "source_owned"
+)
+
+// Validate checks if the MessageDetailSenderClassBasis value is valid
+func (m MessageDetailSenderClassBasis) Validate() error {
+	switch m {
+	case MessageDetailSenderClassBasisAuthFailed, MessageDetailSenderClassBasisCuratedPerson, MessageDetailSenderClassBasisDmarcPass, MessageDetailSenderClassBasisEvidenceUnavailable, MessageDetailSenderClassBasisInvalidRelationship, MessageDetailSenderClassBasisNoAuthEvidence, MessageDetailSenderClassBasisOwnerSentTo, MessageDetailSenderClassBasisPlatform, MessageDetailSenderClassBasisSourceOwned:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessageDetailSenderClassBasis value, got: %v", m))
+	}
+}
+
+// MessageDetailSenderRelationship Exact-mailbox relationship to the archive owner, independent of authentication. Omitted when evidence is unavailable.
+type MessageDetailSenderRelationship string
+
+const (
+	MessageDetailSenderRelationshipContact MessageDetailSenderRelationship = "contact"
+	MessageDetailSenderRelationshipKnown   MessageDetailSenderRelationship = "known"
+	MessageDetailSenderRelationshipNone    MessageDetailSenderRelationship = "none"
+)
+
+// Validate checks if the MessageDetailSenderRelationship value is valid
+func (m MessageDetailSenderRelationship) Validate() error {
+	switch m {
+	case MessageDetailSenderRelationshipContact, MessageDetailSenderRelationshipKnown, MessageDetailSenderRelationshipNone:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessageDetailSenderRelationship value, got: %v", m))
+	}
+}
+
+type MessageImportResponseStatus string
+
+const (
+	MessageImportResponseStatusCreated MessageImportResponseStatus = "created"
+	MessageImportResponseStatusUpdated MessageImportResponseStatus = "updated"
+)
+
+// Validate checks if the MessageImportResponseStatus value is valid
+func (m MessageImportResponseStatus) Validate() error {
+	switch m {
+	case MessageImportResponseStatusCreated, MessageImportResponseStatusUpdated:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessageImportResponseStatus value, got: %v", m))
 	}
 }
 
@@ -1160,6 +1659,25 @@ func (m MessageTranscriptOrigin) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessageTranscriptOrigin value, got: %v", m))
+	}
+}
+
+type MessagingRouteStatus string
+
+const (
+	ArchiveVerified MessagingRouteStatus = "archive_verified"
+	GroupContext    MessagingRouteStatus = "group_context"
+	MergedContainer MessagingRouteStatus = "merged_container"
+	Unresolved      MessagingRouteStatus = "unresolved"
+)
+
+// Validate checks if the MessagingRouteStatus value is valid
+func (m MessagingRouteStatus) Validate() error {
+	switch m {
+	case ArchiveVerified, GroupContext, MergedContainer, Unresolved:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid MessagingRouteStatus value, got: %v", m))
 	}
 }
 
@@ -1292,21 +1810,19 @@ func (o OperationLaneStatusHistoryAvailability) Validate() error {
 type OperationLaneStatusKind string
 
 const (
-	CarddavSync        OperationLaneStatusKind = "carddav_sync"
-	DocumentEmbedding  OperationLaneStatusKind = "document_embedding"
-	DocumentExtraction OperationLaneStatusKind = "document_extraction"
-	MessageEmbedding   OperationLaneStatusKind = "message_embedding"
-	PersonEmbedding    OperationLaneStatusKind = "person_embedding"
-	PersonEnrichment   OperationLaneStatusKind = "person_enrichment"
-	PersonSweep        OperationLaneStatusKind = "person_sweep"
-	SourceSync         OperationLaneStatusKind = "source_sync"
-	VisualEmbedding    OperationLaneStatusKind = "visual_embedding"
+	CarddavSync      OperationLaneStatusKind = "carddav_sync"
+	MessageEmbedding OperationLaneStatusKind = "message_embedding"
+	PersonEmbedding  OperationLaneStatusKind = "person_embedding"
+	PersonEnrichment OperationLaneStatusKind = "person_enrichment"
+	PersonSweep      OperationLaneStatusKind = "person_sweep"
+	SourceSync       OperationLaneStatusKind = "source_sync"
+	VisualEmbedding  OperationLaneStatusKind = "visual_embedding"
 )
 
 // Validate checks if the OperationLaneStatusKind value is valid
 func (o OperationLaneStatusKind) Validate() error {
 	switch o {
-	case CarddavSync, DocumentEmbedding, DocumentExtraction, MessageEmbedding, PersonEmbedding, PersonEnrichment, PersonSweep, SourceSync, VisualEmbedding:
+	case CarddavSync, MessageEmbedding, PersonEmbedding, PersonEnrichment, PersonSweep, SourceSync, VisualEmbedding:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationLaneStatusKind value, got: %v", o))
@@ -1317,7 +1833,6 @@ type OperationLaneStatusLane string
 
 const (
 	Contacts          OperationLaneStatusLane = "contacts"
-	Documents         OperationLaneStatusLane = "documents"
 	Messages          OperationLaneStatusLane = "messages"
 	PersonFacts       OperationLaneStatusLane = "person_facts"
 	VisualAttachments OperationLaneStatusLane = "visual_attachments"
@@ -1326,7 +1841,7 @@ const (
 // Validate checks if the OperationLaneStatusLane value is valid
 func (o OperationLaneStatusLane) Validate() error {
 	switch o {
-	case Contacts, Documents, Messages, PersonFacts, VisualAttachments:
+	case Contacts, Messages, PersonFacts, VisualAttachments:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationLaneStatusLane value, got: %v", o))
@@ -1337,8 +1852,6 @@ type OperationLaneStatusRelatedStatus string
 
 const (
 	GetCardDAVStatus          OperationLaneStatusRelatedStatus = "getCardDAVStatus"
-	GetDocumentIndexStatus    OperationLaneStatusRelatedStatus = "getDocumentIndexStatus"
-	GetDocumentVectorStatus   OperationLaneStatusRelatedStatus = "getDocumentVectorStatus"
 	GetVisualAttachmentStatus OperationLaneStatusRelatedStatus = "getVisualAttachmentStatus"
 	ListSourceStatus          OperationLaneStatusRelatedStatus = "listSourceStatus"
 )
@@ -1346,7 +1859,7 @@ const (
 // Validate checks if the OperationLaneStatusRelatedStatus value is valid
 func (o OperationLaneStatusRelatedStatus) Validate() error {
 	switch o {
-	case GetCardDAVStatus, GetDocumentIndexStatus, GetDocumentVectorStatus, GetVisualAttachmentStatus, ListSourceStatus:
+	case GetCardDAVStatus, GetVisualAttachmentStatus, ListSourceStatus:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationLaneStatusRelatedStatus value, got: %v", o))
@@ -1408,9 +1921,7 @@ type OperationPublicCounterUnit string
 const (
 	OperationPublicCounterUnitAttachments OperationPublicCounterUnit = "attachments"
 	OperationPublicCounterUnitBooks       OperationPublicCounterUnit = "books"
-	OperationPublicCounterUnitChunks      OperationPublicCounterUnit = "chunks"
 	OperationPublicCounterUnitContacts    OperationPublicCounterUnit = "contacts"
-	OperationPublicCounterUnitDocuments   OperationPublicCounterUnit = "documents"
 	OperationPublicCounterUnitMessages    OperationPublicCounterUnit = "messages"
 	OperationPublicCounterUnitPeople      OperationPublicCounterUnit = "people"
 	OperationPublicCounterUnitWrites      OperationPublicCounterUnit = "writes"
@@ -1419,7 +1930,7 @@ const (
 // Validate checks if the OperationPublicCounterUnit value is valid
 func (o OperationPublicCounterUnit) Validate() error {
 	switch o {
-	case OperationPublicCounterUnitAttachments, OperationPublicCounterUnitBooks, OperationPublicCounterUnitChunks, OperationPublicCounterUnitContacts, OperationPublicCounterUnitDocuments, OperationPublicCounterUnitMessages, OperationPublicCounterUnitPeople, OperationPublicCounterUnitWrites:
+	case OperationPublicCounterUnitAttachments, OperationPublicCounterUnitBooks, OperationPublicCounterUnitContacts, OperationPublicCounterUnitMessages, OperationPublicCounterUnitPeople, OperationPublicCounterUnitWrites:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationPublicCounterUnit value, got: %v", o))
@@ -1478,21 +1989,19 @@ func (o OperationPublicErrorCode) Validate() error {
 type OperationRunDetailKind string
 
 const (
-	OperationRunDetailKindCarddavSync        OperationRunDetailKind = "carddav_sync"
-	OperationRunDetailKindDocumentEmbedding  OperationRunDetailKind = "document_embedding"
-	OperationRunDetailKindDocumentExtraction OperationRunDetailKind = "document_extraction"
-	OperationRunDetailKindMessageEmbedding   OperationRunDetailKind = "message_embedding"
-	OperationRunDetailKindPersonEmbedding    OperationRunDetailKind = "person_embedding"
-	OperationRunDetailKindPersonEnrichment   OperationRunDetailKind = "person_enrichment"
-	OperationRunDetailKindPersonSweep        OperationRunDetailKind = "person_sweep"
-	OperationRunDetailKindSourceSync         OperationRunDetailKind = "source_sync"
-	OperationRunDetailKindVisualEmbedding    OperationRunDetailKind = "visual_embedding"
+	OperationRunDetailKindCarddavSync      OperationRunDetailKind = "carddav_sync"
+	OperationRunDetailKindMessageEmbedding OperationRunDetailKind = "message_embedding"
+	OperationRunDetailKindPersonEmbedding  OperationRunDetailKind = "person_embedding"
+	OperationRunDetailKindPersonEnrichment OperationRunDetailKind = "person_enrichment"
+	OperationRunDetailKindPersonSweep      OperationRunDetailKind = "person_sweep"
+	OperationRunDetailKindSourceSync       OperationRunDetailKind = "source_sync"
+	OperationRunDetailKindVisualEmbedding  OperationRunDetailKind = "visual_embedding"
 )
 
 // Validate checks if the OperationRunDetailKind value is valid
 func (o OperationRunDetailKind) Validate() error {
 	switch o {
-	case OperationRunDetailKindCarddavSync, OperationRunDetailKindDocumentEmbedding, OperationRunDetailKindDocumentExtraction, OperationRunDetailKindMessageEmbedding, OperationRunDetailKindPersonEmbedding, OperationRunDetailKindPersonEnrichment, OperationRunDetailKindPersonSweep, OperationRunDetailKindSourceSync, OperationRunDetailKindVisualEmbedding:
+	case OperationRunDetailKindCarddavSync, OperationRunDetailKindMessageEmbedding, OperationRunDetailKindPersonEmbedding, OperationRunDetailKindPersonEnrichment, OperationRunDetailKindPersonSweep, OperationRunDetailKindSourceSync, OperationRunDetailKindVisualEmbedding:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationRunDetailKind value, got: %v", o))
@@ -1503,7 +2012,6 @@ type OperationRunDetailLane string
 
 const (
 	OperationRunDetailLaneContacts          OperationRunDetailLane = "contacts"
-	OperationRunDetailLaneDocuments         OperationRunDetailLane = "documents"
 	OperationRunDetailLaneMessages          OperationRunDetailLane = "messages"
 	OperationRunDetailLanePersonFacts       OperationRunDetailLane = "person_facts"
 	OperationRunDetailLaneVisualAttachments OperationRunDetailLane = "visual_attachments"
@@ -1512,7 +2020,7 @@ const (
 // Validate checks if the OperationRunDetailLane value is valid
 func (o OperationRunDetailLane) Validate() error {
 	switch o {
-	case OperationRunDetailLaneContacts, OperationRunDetailLaneDocuments, OperationRunDetailLaneMessages, OperationRunDetailLanePersonFacts, OperationRunDetailLaneVisualAttachments:
+	case OperationRunDetailLaneContacts, OperationRunDetailLaneMessages, OperationRunDetailLanePersonFacts, OperationRunDetailLaneVisualAttachments:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationRunDetailLane value, got: %v", o))
@@ -1523,8 +2031,6 @@ type OperationRunDetailRelatedStatus string
 
 const (
 	OperationRunDetailRelatedStatusGetCardDAVStatus          OperationRunDetailRelatedStatus = "getCardDAVStatus"
-	OperationRunDetailRelatedStatusGetDocumentIndexStatus    OperationRunDetailRelatedStatus = "getDocumentIndexStatus"
-	OperationRunDetailRelatedStatusGetDocumentVectorStatus   OperationRunDetailRelatedStatus = "getDocumentVectorStatus"
 	OperationRunDetailRelatedStatusGetVisualAttachmentStatus OperationRunDetailRelatedStatus = "getVisualAttachmentStatus"
 	OperationRunDetailRelatedStatusListSourceStatus          OperationRunDetailRelatedStatus = "listSourceStatus"
 )
@@ -1532,7 +2038,7 @@ const (
 // Validate checks if the OperationRunDetailRelatedStatus value is valid
 func (o OperationRunDetailRelatedStatus) Validate() error {
 	switch o {
-	case OperationRunDetailRelatedStatusGetCardDAVStatus, OperationRunDetailRelatedStatusGetDocumentIndexStatus, OperationRunDetailRelatedStatusGetDocumentVectorStatus, OperationRunDetailRelatedStatusGetVisualAttachmentStatus, OperationRunDetailRelatedStatusListSourceStatus:
+	case OperationRunDetailRelatedStatusGetCardDAVStatus, OperationRunDetailRelatedStatusGetVisualAttachmentStatus, OperationRunDetailRelatedStatusListSourceStatus:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationRunDetailRelatedStatus value, got: %v", o))
@@ -1599,21 +2105,19 @@ func (o OperationRunDetailSupportedActions) Validate() error {
 type OperationRunSummaryKind string
 
 const (
-	OperationRunSummaryKindCarddavSync        OperationRunSummaryKind = "carddav_sync"
-	OperationRunSummaryKindDocumentEmbedding  OperationRunSummaryKind = "document_embedding"
-	OperationRunSummaryKindDocumentExtraction OperationRunSummaryKind = "document_extraction"
-	OperationRunSummaryKindMessageEmbedding   OperationRunSummaryKind = "message_embedding"
-	OperationRunSummaryKindPersonEmbedding    OperationRunSummaryKind = "person_embedding"
-	OperationRunSummaryKindPersonEnrichment   OperationRunSummaryKind = "person_enrichment"
-	OperationRunSummaryKindPersonSweep        OperationRunSummaryKind = "person_sweep"
-	OperationRunSummaryKindSourceSync         OperationRunSummaryKind = "source_sync"
-	OperationRunSummaryKindVisualEmbedding    OperationRunSummaryKind = "visual_embedding"
+	OperationRunSummaryKindCarddavSync      OperationRunSummaryKind = "carddav_sync"
+	OperationRunSummaryKindMessageEmbedding OperationRunSummaryKind = "message_embedding"
+	OperationRunSummaryKindPersonEmbedding  OperationRunSummaryKind = "person_embedding"
+	OperationRunSummaryKindPersonEnrichment OperationRunSummaryKind = "person_enrichment"
+	OperationRunSummaryKindPersonSweep      OperationRunSummaryKind = "person_sweep"
+	OperationRunSummaryKindSourceSync       OperationRunSummaryKind = "source_sync"
+	OperationRunSummaryKindVisualEmbedding  OperationRunSummaryKind = "visual_embedding"
 )
 
 // Validate checks if the OperationRunSummaryKind value is valid
 func (o OperationRunSummaryKind) Validate() error {
 	switch o {
-	case OperationRunSummaryKindCarddavSync, OperationRunSummaryKindDocumentEmbedding, OperationRunSummaryKindDocumentExtraction, OperationRunSummaryKindMessageEmbedding, OperationRunSummaryKindPersonEmbedding, OperationRunSummaryKindPersonEnrichment, OperationRunSummaryKindPersonSweep, OperationRunSummaryKindSourceSync, OperationRunSummaryKindVisualEmbedding:
+	case OperationRunSummaryKindCarddavSync, OperationRunSummaryKindMessageEmbedding, OperationRunSummaryKindPersonEmbedding, OperationRunSummaryKindPersonEnrichment, OperationRunSummaryKindPersonSweep, OperationRunSummaryKindSourceSync, OperationRunSummaryKindVisualEmbedding:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationRunSummaryKind value, got: %v", o))
@@ -1624,7 +2128,6 @@ type OperationRunSummaryLane string
 
 const (
 	OperationRunSummaryLaneContacts          OperationRunSummaryLane = "contacts"
-	OperationRunSummaryLaneDocuments         OperationRunSummaryLane = "documents"
 	OperationRunSummaryLaneMessages          OperationRunSummaryLane = "messages"
 	OperationRunSummaryLanePersonFacts       OperationRunSummaryLane = "person_facts"
 	OperationRunSummaryLaneVisualAttachments OperationRunSummaryLane = "visual_attachments"
@@ -1633,7 +2136,7 @@ const (
 // Validate checks if the OperationRunSummaryLane value is valid
 func (o OperationRunSummaryLane) Validate() error {
 	switch o {
-	case OperationRunSummaryLaneContacts, OperationRunSummaryLaneDocuments, OperationRunSummaryLaneMessages, OperationRunSummaryLanePersonFacts, OperationRunSummaryLaneVisualAttachments:
+	case OperationRunSummaryLaneContacts, OperationRunSummaryLaneMessages, OperationRunSummaryLanePersonFacts, OperationRunSummaryLaneVisualAttachments:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationRunSummaryLane value, got: %v", o))
@@ -1682,21 +2185,19 @@ func (o OperationRunSummaryTrigger) Validate() error {
 type OperationUnavailableKindKind string
 
 const (
-	OperationUnavailableKindKindCarddavSync        OperationUnavailableKindKind = "carddav_sync"
-	OperationUnavailableKindKindDocumentEmbedding  OperationUnavailableKindKind = "document_embedding"
-	OperationUnavailableKindKindDocumentExtraction OperationUnavailableKindKind = "document_extraction"
-	OperationUnavailableKindKindMessageEmbedding   OperationUnavailableKindKind = "message_embedding"
-	OperationUnavailableKindKindPersonEmbedding    OperationUnavailableKindKind = "person_embedding"
-	OperationUnavailableKindKindPersonEnrichment   OperationUnavailableKindKind = "person_enrichment"
-	OperationUnavailableKindKindPersonSweep        OperationUnavailableKindKind = "person_sweep"
-	OperationUnavailableKindKindSourceSync         OperationUnavailableKindKind = "source_sync"
-	OperationUnavailableKindKindVisualEmbedding    OperationUnavailableKindKind = "visual_embedding"
+	OperationUnavailableKindKindCarddavSync      OperationUnavailableKindKind = "carddav_sync"
+	OperationUnavailableKindKindMessageEmbedding OperationUnavailableKindKind = "message_embedding"
+	OperationUnavailableKindKindPersonEmbedding  OperationUnavailableKindKind = "person_embedding"
+	OperationUnavailableKindKindPersonEnrichment OperationUnavailableKindKind = "person_enrichment"
+	OperationUnavailableKindKindPersonSweep      OperationUnavailableKindKind = "person_sweep"
+	OperationUnavailableKindKindSourceSync       OperationUnavailableKindKind = "source_sync"
+	OperationUnavailableKindKindVisualEmbedding  OperationUnavailableKindKind = "visual_embedding"
 )
 
 // Validate checks if the OperationUnavailableKindKind value is valid
 func (o OperationUnavailableKindKind) Validate() error {
 	switch o {
-	case OperationUnavailableKindKindCarddavSync, OperationUnavailableKindKindDocumentEmbedding, OperationUnavailableKindKindDocumentExtraction, OperationUnavailableKindKindMessageEmbedding, OperationUnavailableKindKindPersonEmbedding, OperationUnavailableKindKindPersonEnrichment, OperationUnavailableKindKindPersonSweep, OperationUnavailableKindKindSourceSync, OperationUnavailableKindKindVisualEmbedding:
+	case OperationUnavailableKindKindCarddavSync, OperationUnavailableKindKindMessageEmbedding, OperationUnavailableKindKindPersonEmbedding, OperationUnavailableKindKindPersonEnrichment, OperationUnavailableKindKindPersonSweep, OperationUnavailableKindKindSourceSync, OperationUnavailableKindKindVisualEmbedding:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationUnavailableKindKind value, got: %v", o))
@@ -1707,7 +2208,6 @@ type OperationUnavailableKindLane string
 
 const (
 	OperationUnavailableKindLaneContacts          OperationUnavailableKindLane = "contacts"
-	OperationUnavailableKindLaneDocuments         OperationUnavailableKindLane = "documents"
 	OperationUnavailableKindLaneMessages          OperationUnavailableKindLane = "messages"
 	OperationUnavailableKindLanePersonFacts       OperationUnavailableKindLane = "person_facts"
 	OperationUnavailableKindLaneVisualAttachments OperationUnavailableKindLane = "visual_attachments"
@@ -1716,7 +2216,7 @@ const (
 // Validate checks if the OperationUnavailableKindLane value is valid
 func (o OperationUnavailableKindLane) Validate() error {
 	switch o {
-	case OperationUnavailableKindLaneContacts, OperationUnavailableKindLaneDocuments, OperationUnavailableKindLaneMessages, OperationUnavailableKindLanePersonFacts, OperationUnavailableKindLaneVisualAttachments:
+	case OperationUnavailableKindLaneContacts, OperationUnavailableKindLaneMessages, OperationUnavailableKindLanePersonFacts, OperationUnavailableKindLaneVisualAttachments:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OperationUnavailableKindLane value, got: %v", o))
@@ -1791,22 +2291,22 @@ func (o OrganizationCategoryBodySource) Validate() error {
 type OrganizationContactPointBodyContactKind string
 
 const (
-	Calendar     OrganizationContactPointBodyContactKind = "calendar"
-	ContactURI   OrganizationContactPointBodyContactKind = "contact_uri"
-	Email        OrganizationContactPointBodyContactKind = "email"
-	Impp         OrganizationContactPointBodyContactKind = "impp"
-	Language     OrganizationContactPointBodyContactKind = "language"
-	OrgDirectory OrganizationContactPointBodyContactKind = "org_directory"
-	Phone        OrganizationContactPointBodyContactKind = "phone"
-	Social       OrganizationContactPointBodyContactKind = "social"
-	URL          OrganizationContactPointBodyContactKind = "url"
-	Username     OrganizationContactPointBodyContactKind = "username"
+	Calendar                                     OrganizationContactPointBodyContactKind = "calendar"
+	ContactURI                                   OrganizationContactPointBodyContactKind = "contact_uri"
+	Impp                                         OrganizationContactPointBodyContactKind = "impp"
+	Language                                     OrganizationContactPointBodyContactKind = "language"
+	OrgDirectory                                 OrganizationContactPointBodyContactKind = "org_directory"
+	OrganizationContactPointBodyContactKindEmail OrganizationContactPointBodyContactKind = "email"
+	Phone                                        OrganizationContactPointBodyContactKind = "phone"
+	Social                                       OrganizationContactPointBodyContactKind = "social"
+	URL                                          OrganizationContactPointBodyContactKind = "url"
+	Username                                     OrganizationContactPointBodyContactKind = "username"
 )
 
 // Validate checks if the OrganizationContactPointBodyContactKind value is valid
 func (o OrganizationContactPointBodyContactKind) Validate() error {
 	switch o {
-	case Calendar, ContactURI, Email, Impp, Language, OrgDirectory, Phone, Social, URL, Username:
+	case Calendar, ContactURI, Impp, Language, OrgDirectory, OrganizationContactPointBodyContactKindEmail, Phone, Social, URL, Username:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid OrganizationContactPointBodyContactKind value, got: %v", o))
@@ -2023,6 +2523,77 @@ func (p PeopleInferencePresetCreateRequestPresetID) Validate() error {
 	}
 }
 
+type PersonSenderClassCeiling string
+
+const (
+	PersonSenderClassCeilingContact PersonSenderClassCeiling = "contact"
+	PersonSenderClassCeilingKnown   PersonSenderClassCeiling = "known"
+	PersonSenderClassCeilingNone    PersonSenderClassCeiling = "none"
+)
+
+// Validate checks if the PersonSenderClassCeiling value is valid
+func (p PersonSenderClassCeiling) Validate() error {
+	switch p {
+	case PersonSenderClassCeilingContact, PersonSenderClassCeilingKnown, PersonSenderClassCeilingNone:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonSenderClassCeiling value, got: %v", p))
+	}
+}
+
+type PersonSenderClassCeilingBasis string
+
+const (
+	PersonSenderClassCeilingBasisCuratedPerson  PersonSenderClassCeilingBasis = "curated_person"
+	PersonSenderClassCeilingBasisNoRelationship PersonSenderClassCeilingBasis = "no_relationship"
+	PersonSenderClassCeilingBasisOwnerSentTo    PersonSenderClassCeilingBasis = "owner_sent_to"
+)
+
+// Validate checks if the PersonSenderClassCeilingBasis value is valid
+func (p PersonSenderClassCeilingBasis) Validate() error {
+	switch p {
+	case PersonSenderClassCeilingBasisCuratedPerson, PersonSenderClassCeilingBasisNoRelationship, PersonSenderClassCeilingBasisOwnerSentTo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonSenderClassCeilingBasis value, got: %v", p))
+	}
+}
+
+type PersonCreateInputIfExists string
+
+const (
+	PersonCreateInputIfExistsError PersonCreateInputIfExists = "error"
+	Return                         PersonCreateInputIfExists = "return"
+)
+
+// Validate checks if the PersonCreateInputIfExists value is valid
+func (p PersonCreateInputIfExists) Validate() error {
+	switch p {
+	case PersonCreateInputIfExistsError, Return:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonCreateInputIfExists value, got: %v", p))
+	}
+}
+
+// PersonCreateInputSource Provenance of every created value; defaults to user
+type PersonCreateInputSource string
+
+const (
+	PersonCreateInputSourceEnrichment PersonCreateInputSource = "enrichment"
+	PersonCreateInputSourceUser       PersonCreateInputSource = "user"
+)
+
+// Validate checks if the PersonCreateInputSource value is valid
+func (p PersonCreateInputSource) Validate() error {
+	switch p {
+	case PersonCreateInputSourceEnrichment, PersonCreateInputSourceUser:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonCreateInputSource value, got: %v", p))
+	}
+}
+
 type PersonEnrichmentProviderSettingKind string
 
 const (
@@ -2054,6 +2625,80 @@ func (p PersonEnrichmentProviderUpdateKind) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonEnrichmentProviderUpdateKind value, got: %v", p))
+	}
+}
+
+type PersonEnsureInfoStatus string
+
+const (
+	MatchedExisting               PersonEnsureInfoStatus = "matched_existing"
+	PersonEnsureInfoStatusCreated PersonEnsureInfoStatus = "created"
+)
+
+// Validate checks if the PersonEnsureInfoStatus value is valid
+func (p PersonEnsureInfoStatus) Validate() error {
+	switch p {
+	case MatchedExisting, PersonEnsureInfoStatusCreated:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonEnsureInfoStatus value, got: %v", p))
+	}
+}
+
+type PersonFactClaimKind string
+
+const (
+	Event      PersonFactClaimKind = "event"
+	Fact       PersonFactClaimKind = "fact"
+	Preference PersonFactClaimKind = "preference"
+)
+
+// Validate checks if the PersonFactClaimKind value is valid
+func (p PersonFactClaimKind) Validate() error {
+	switch p {
+	case Event, Fact, Preference:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFactClaimKind value, got: %v", p))
+	}
+}
+
+type PersonFactClaimStatus string
+
+const (
+	Expired                    PersonFactClaimStatus = "expired"
+	Fresh                      PersonFactClaimStatus = "fresh"
+	PersonFactClaimStatusStale PersonFactClaimStatus = "stale"
+)
+
+// Validate checks if the PersonFactClaimStatus value is valid
+func (p PersonFactClaimStatus) Validate() error {
+	switch p {
+	case Expired, Fresh, PersonFactClaimStatusStale:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFactClaimStatus value, got: %v", p))
+	}
+}
+
+type PersonFactDecisionOutcome string
+
+const (
+	CurrentValueKept PersonFactDecisionOutcome = "current-value-kept"
+	NotUsed          PersonFactDecisionOutcome = "not-used"
+	PinnedValueKept  PersonFactDecisionOutcome = "pinned-value-kept"
+	Saved            PersonFactDecisionOutcome = "saved"
+	TooCloseToChoose PersonFactDecisionOutcome = "too-close-to-choose"
+	ValueRetired     PersonFactDecisionOutcome = "value-retired"
+)
+
+// Validate checks if the PersonFactDecisionOutcome value is valid
+func (p PersonFactDecisionOutcome) Validate() error {
+	switch p {
+	case CurrentValueKept, NotUsed, PinnedValueKept, Saved, TooCloseToChoose, ValueRetired:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFactDecisionOutcome value, got: %v", p))
 	}
 }
 
@@ -2113,6 +2758,7 @@ func (p PersonFileSearchHTTPRequestDirections) Validate() error {
 	}
 }
 
+// PersonFileSearchRowContentState List availability is based on metadata; file details check whether storage can be opened.
 type PersonFileSearchRowContentState string
 
 const (
@@ -2120,15 +2766,138 @@ const (
 	PersonFileSearchRowContentStateMetadataOnly PersonFileSearchRowContentState = "metadata_only"
 	PersonFileSearchRowContentStateMissingBlob  PersonFileSearchRowContentState = "missing_blob"
 	PersonFileSearchRowContentStateURLOnly      PersonFileSearchRowContentState = "url_only"
+	PersonFileSearchRowContentStateUnverified   PersonFileSearchRowContentState = "unverified"
 )
 
 // Validate checks if the PersonFileSearchRowContentState value is valid
 func (p PersonFileSearchRowContentState) Validate() error {
 	switch p {
-	case PersonFileSearchRowContentStateLocalContent, PersonFileSearchRowContentStateMetadataOnly, PersonFileSearchRowContentStateMissingBlob, PersonFileSearchRowContentStateURLOnly:
+	case PersonFileSearchRowContentStateLocalContent, PersonFileSearchRowContentStateMetadataOnly, PersonFileSearchRowContentStateMissingBlob, PersonFileSearchRowContentStateURLOnly, PersonFileSearchRowContentStateUnverified:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFileSearchRowContentState value, got: %v", p))
+	}
+}
+
+type PersonFileSuggestionHTTPRequestDirections string
+
+const (
+	PersonFileSuggestionHTTPRequestDirectionsFromPerson PersonFileSuggestionHTTPRequestDirections = "from_person"
+	PersonFileSuggestionHTTPRequestDirectionsGroup      PersonFileSuggestionHTTPRequestDirections = "group"
+	PersonFileSuggestionHTTPRequestDirectionsToPerson   PersonFileSuggestionHTTPRequestDirections = "to_person"
+)
+
+// Validate checks if the PersonFileSuggestionHTTPRequestDirections value is valid
+func (p PersonFileSuggestionHTTPRequestDirections) Validate() error {
+	switch p {
+	case PersonFileSuggestionHTTPRequestDirectionsFromPerson, PersonFileSuggestionHTTPRequestDirectionsGroup, PersonFileSuggestionHTTPRequestDirectionsToPerson:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFileSuggestionHTTPRequestDirections value, got: %v", p))
+	}
+}
+
+type PersonFileSuggestionHTTPRequestMimeFamilies string
+
+const (
+	PersonFileSuggestionHTTPRequestMimeFamiliesArchive  PersonFileSuggestionHTTPRequestMimeFamilies = "archive"
+	PersonFileSuggestionHTTPRequestMimeFamiliesAudio    PersonFileSuggestionHTTPRequestMimeFamilies = "audio"
+	PersonFileSuggestionHTTPRequestMimeFamiliesDocument PersonFileSuggestionHTTPRequestMimeFamilies = "document"
+	PersonFileSuggestionHTTPRequestMimeFamiliesImage    PersonFileSuggestionHTTPRequestMimeFamilies = "image"
+	PersonFileSuggestionHTTPRequestMimeFamiliesOther    PersonFileSuggestionHTTPRequestMimeFamilies = "other"
+	PersonFileSuggestionHTTPRequestMimeFamiliesPdf      PersonFileSuggestionHTTPRequestMimeFamilies = "pdf"
+	PersonFileSuggestionHTTPRequestMimeFamiliesText     PersonFileSuggestionHTTPRequestMimeFamilies = "text"
+	PersonFileSuggestionHTTPRequestMimeFamiliesVideo    PersonFileSuggestionHTTPRequestMimeFamilies = "video"
+)
+
+// Validate checks if the PersonFileSuggestionHTTPRequestMimeFamilies value is valid
+func (p PersonFileSuggestionHTTPRequestMimeFamilies) Validate() error {
+	switch p {
+	case PersonFileSuggestionHTTPRequestMimeFamiliesArchive, PersonFileSuggestionHTTPRequestMimeFamiliesAudio, PersonFileSuggestionHTTPRequestMimeFamiliesDocument, PersonFileSuggestionHTTPRequestMimeFamiliesImage, PersonFileSuggestionHTTPRequestMimeFamiliesOther, PersonFileSuggestionHTTPRequestMimeFamiliesPdf, PersonFileSuggestionHTTPRequestMimeFamiliesText, PersonFileSuggestionHTTPRequestMimeFamiliesVideo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFileSuggestionHTTPRequestMimeFamilies value, got: %v", p))
+	}
+}
+
+// PersonFileSuggestionRowContentState Suggestion availability is based on metadata; file details check whether storage can be opened.
+type PersonFileSuggestionRowContentState string
+
+const (
+	PersonFileSuggestionRowContentStateLocalContent PersonFileSuggestionRowContentState = "local_content"
+	PersonFileSuggestionRowContentStateMetadataOnly PersonFileSuggestionRowContentState = "metadata_only"
+	PersonFileSuggestionRowContentStateMissingBlob  PersonFileSuggestionRowContentState = "missing_blob"
+	PersonFileSuggestionRowContentStateURLOnly      PersonFileSuggestionRowContentState = "url_only"
+	PersonFileSuggestionRowContentStateUnverified   PersonFileSuggestionRowContentState = "unverified"
+)
+
+// Validate checks if the PersonFileSuggestionRowContentState value is valid
+func (p PersonFileSuggestionRowContentState) Validate() error {
+	switch p {
+	case PersonFileSuggestionRowContentStateLocalContent, PersonFileSuggestionRowContentStateMetadataOnly, PersonFileSuggestionRowContentStateMissingBlob, PersonFileSuggestionRowContentStateURLOnly, PersonFileSuggestionRowContentStateUnverified:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFileSuggestionRowContentState value, got: %v", p))
+	}
+}
+
+type PersonFileSuggestionRowFilenameMatch string
+
+const (
+	PersonFileSuggestionRowFilenameMatchExact  PersonFileSuggestionRowFilenameMatch = "exact"
+	PersonFileSuggestionRowFilenameMatchPrefix PersonFileSuggestionRowFilenameMatch = "prefix"
+	PersonFileSuggestionRowFilenameMatchTypo   PersonFileSuggestionRowFilenameMatch = "typo"
+)
+
+// Validate checks if the PersonFileSuggestionRowFilenameMatch value is valid
+func (p PersonFileSuggestionRowFilenameMatch) Validate() error {
+	switch p {
+	case PersonFileSuggestionRowFilenameMatchExact, PersonFileSuggestionRowFilenameMatchPrefix, PersonFileSuggestionRowFilenameMatchTypo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFileSuggestionRowFilenameMatch value, got: %v", p))
+	}
+}
+
+type PersonFileSuggestionRowMimeFamily string
+
+const (
+	PersonFileSuggestionRowMimeFamilyArchive  PersonFileSuggestionRowMimeFamily = "archive"
+	PersonFileSuggestionRowMimeFamilyAudio    PersonFileSuggestionRowMimeFamily = "audio"
+	PersonFileSuggestionRowMimeFamilyDocument PersonFileSuggestionRowMimeFamily = "document"
+	PersonFileSuggestionRowMimeFamilyImage    PersonFileSuggestionRowMimeFamily = "image"
+	PersonFileSuggestionRowMimeFamilyOther    PersonFileSuggestionRowMimeFamily = "other"
+	PersonFileSuggestionRowMimeFamilyPdf      PersonFileSuggestionRowMimeFamily = "pdf"
+	PersonFileSuggestionRowMimeFamilyText     PersonFileSuggestionRowMimeFamily = "text"
+	PersonFileSuggestionRowMimeFamilyVideo    PersonFileSuggestionRowMimeFamily = "video"
+)
+
+// Validate checks if the PersonFileSuggestionRowMimeFamily value is valid
+func (p PersonFileSuggestionRowMimeFamily) Validate() error {
+	switch p {
+	case PersonFileSuggestionRowMimeFamilyArchive, PersonFileSuggestionRowMimeFamilyAudio, PersonFileSuggestionRowMimeFamilyDocument, PersonFileSuggestionRowMimeFamilyImage, PersonFileSuggestionRowMimeFamilyOther, PersonFileSuggestionRowMimeFamilyPdf, PersonFileSuggestionRowMimeFamilyText, PersonFileSuggestionRowMimeFamilyVideo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFileSuggestionRowMimeFamily value, got: %v", p))
+	}
+}
+
+type PersonMatchBasisMatched string
+
+const (
+	ContactPoint PersonMatchBasisMatched = "contact_point"
+	Identifier   PersonMatchBasisMatched = "identifier"
+	Observation  PersonMatchBasisMatched = "observation"
+	Participant  PersonMatchBasisMatched = "participant"
+)
+
+// Validate checks if the PersonMatchBasisMatched value is valid
+func (p PersonMatchBasisMatched) Validate() error {
+	switch p {
+	case ContactPoint, Identifier, Observation, Participant:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonMatchBasisMatched value, got: %v", p))
 	}
 }
 
@@ -2163,6 +2932,42 @@ func (p PersonSplitResultCacheState) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonSplitResultCacheState value, got: %v", p))
+	}
+}
+
+type PersonSummarySenderClassCeiling string
+
+const (
+	PersonSummarySenderClassCeilingContact PersonSummarySenderClassCeiling = "contact"
+	PersonSummarySenderClassCeilingKnown   PersonSummarySenderClassCeiling = "known"
+	PersonSummarySenderClassCeilingNone    PersonSummarySenderClassCeiling = "none"
+)
+
+// Validate checks if the PersonSummarySenderClassCeiling value is valid
+func (p PersonSummarySenderClassCeiling) Validate() error {
+	switch p {
+	case PersonSummarySenderClassCeilingContact, PersonSummarySenderClassCeilingKnown, PersonSummarySenderClassCeilingNone:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonSummarySenderClassCeiling value, got: %v", p))
+	}
+}
+
+type PersonSummarySenderClassCeilingBasis string
+
+const (
+	PersonSummarySenderClassCeilingBasisCuratedPerson  PersonSummarySenderClassCeilingBasis = "curated_person"
+	PersonSummarySenderClassCeilingBasisNoRelationship PersonSummarySenderClassCeilingBasis = "no_relationship"
+	PersonSummarySenderClassCeilingBasisOwnerSentTo    PersonSummarySenderClassCeilingBasis = "owner_sent_to"
+)
+
+// Validate checks if the PersonSummarySenderClassCeilingBasis value is valid
+func (p PersonSummarySenderClassCeilingBasis) Validate() error {
+	switch p {
+	case PersonSummarySenderClassCeilingBasisCuratedPerson, PersonSummarySenderClassCeilingBasisNoRelationship, PersonSummarySenderClassCeilingBasisOwnerSentTo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonSummarySenderClassCeilingBasis value, got: %v", p))
 	}
 }
 
@@ -2242,6 +3047,25 @@ func (r RelationshipCalendarDayLevel) Validate() error {
 	}
 }
 
+type RelationshipsHTTPRequestCadence string
+
+const (
+	Due                                    RelationshipsHTTPRequestCadence = "due"
+	NoList                                 RelationshipsHTTPRequestCadence = "no_list"
+	Overdue                                RelationshipsHTTPRequestCadence = "overdue"
+	RelationshipsHTTPRequestCadenceUnknown RelationshipsHTTPRequestCadence = "unknown"
+)
+
+// Validate checks if the RelationshipsHTTPRequestCadence value is valid
+func (r RelationshipsHTTPRequestCadence) Validate() error {
+	switch r {
+	case Due, NoList, Overdue, RelationshipsHTTPRequestCadenceUnknown:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid RelationshipsHTTPRequestCadence value, got: %v", r))
+	}
+}
+
 type RemoveResultCacheState string
 
 const (
@@ -2286,10 +3110,13 @@ const (
 	SavedViewFilterFieldDeletion      SavedViewFilterField = "deletion"
 	SavedViewFilterFieldDomain        SavedViewFilterField = "domain"
 	SavedViewFilterFieldIdentity      SavedViewFilterField = "identity"
+	SavedViewFilterFieldInboxState    SavedViewFilterField = "inbox_state"
+	SavedViewFilterFieldKind          SavedViewFilterField = "kind"
 	SavedViewFilterFieldMailingList   SavedViewFilterField = "mailing_list"
 	SavedViewFilterFieldMessageType   SavedViewFilterField = "message_type"
 	SavedViewFilterFieldParticipant   SavedViewFilterField = "participant"
 	SavedViewFilterFieldParticipantID SavedViewFilterField = "participant_id"
+	SavedViewFilterFieldReadState     SavedViewFilterField = "read_state"
 	SavedViewFilterFieldSource        SavedViewFilterField = "source"
 	SavedViewFilterFieldSourceID      SavedViewFilterField = "source_id"
 )
@@ -2297,7 +3124,7 @@ const (
 // Validate checks if the SavedViewFilterField value is valid
 func (s SavedViewFilterField) Validate() error {
 	switch s {
-	case SavedViewFilterFieldAccount, SavedViewFilterFieldAfter, SavedViewFilterFieldBefore, SavedViewFilterFieldDeletion, SavedViewFilterFieldDomain, SavedViewFilterFieldIdentity, SavedViewFilterFieldMailingList, SavedViewFilterFieldMessageType, SavedViewFilterFieldParticipant, SavedViewFilterFieldParticipantID, SavedViewFilterFieldSource, SavedViewFilterFieldSourceID:
+	case SavedViewFilterFieldAccount, SavedViewFilterFieldAfter, SavedViewFilterFieldBefore, SavedViewFilterFieldDeletion, SavedViewFilterFieldDomain, SavedViewFilterFieldIdentity, SavedViewFilterFieldInboxState, SavedViewFilterFieldKind, SavedViewFilterFieldMailingList, SavedViewFilterFieldMessageType, SavedViewFilterFieldParticipant, SavedViewFilterFieldParticipantID, SavedViewFilterFieldReadState, SavedViewFilterFieldSource, SavedViewFilterFieldSourceID:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SavedViewFilterField value, got: %v", s))
@@ -2493,14 +3320,14 @@ func (s SecretSettingStateSource) Validate() error {
 type SecretSettingUpdateAction string
 
 const (
-	Clear SecretSettingUpdateAction = "clear"
-	Set   SecretSettingUpdateAction = "set"
+	SecretSettingUpdateActionClear SecretSettingUpdateAction = "clear"
+	Set                            SecretSettingUpdateAction = "set"
 )
 
 // Validate checks if the SecretSettingUpdateAction value is valid
 func (s SecretSettingUpdateAction) Validate() error {
 	switch s {
-	case Clear, Set:
+	case SecretSettingUpdateActionClear, Set:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SecretSettingUpdateAction value, got: %v", s))
@@ -2511,14 +3338,13 @@ type SelectorKind string
 
 const (
 	SelectorKindDocbankRendition SelectorKind = "docbank_rendition"
-	SelectorKindDocumentChunk    SelectorKind = "document_chunk"
 	SelectorKindMessage          SelectorKind = "message"
 )
 
 // Validate checks if the SelectorKind value is valid
 func (s SelectorKind) Validate() error {
 	switch s {
-	case SelectorKindDocbankRendition, SelectorKindDocumentChunk, SelectorKindMessage:
+	case SelectorKindDocbankRendition, SelectorKindMessage:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SelectorKind value, got: %v", s))
@@ -2598,6 +3424,7 @@ const (
 	Attachments             SettingGroup0 = "attachments"
 	Backup                  SettingGroup0 = "backup"
 	Browser                 SettingGroup0 = "browser"
+	Deletion                SettingGroup0 = "deletion"
 	Integrations            SettingGroup0 = "integrations"
 	Logging                 SettingGroup0 = "logging"
 	Search                  SettingGroup0 = "search"
@@ -2610,7 +3437,7 @@ const (
 // Validate checks if the SettingGroup0 value is valid
 func (s SettingGroup0) Validate() error {
 	switch s {
-	case Activity, Archive, Attachments, Backup, Browser, Integrations, Logging, Search, Server, SettingGroup0Enrichment, Sources, Sync:
+	case Activity, Archive, Attachments, Backup, Browser, Deletion, Integrations, Logging, Search, Server, SettingGroup0Enrichment, Sources, Sync:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SettingGroup0 value, got: %v", s))
@@ -2695,7 +3522,7 @@ func (t TaskIntegrationStatusResponseState) Validate() error {
 	}
 }
 
-// TelemetryEventResponseStatus queued when accepted, including suppressed daily screen duplicates or invalid screen names; disabled when telemetry is off
+// TelemetryEventResponseStatus queued when accepted; disabled otherwise
 type TelemetryEventResponseStatus string
 
 const (
@@ -2713,24 +3540,39 @@ func (t TelemetryEventResponseStatus) Validate() error {
 	}
 }
 
+type ImportHexRecordingQueryTrack string
+
+const (
+	ImportHexRecordingQueryTrackMicrophone ImportHexRecordingQueryTrack = "microphone"
+	ImportHexRecordingQueryTrackSystem     ImportHexRecordingQueryTrack = "system"
+)
+
+// Validate checks if the ImportHexRecordingQueryTrack value is valid
+func (i ImportHexRecordingQueryTrack) Validate() error {
+	switch i {
+	case ImportHexRecordingQueryTrackMicrophone, ImportHexRecordingQueryTrackSystem:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ImportHexRecordingQueryTrack value, got: %v", i))
+	}
+}
+
 type ListOperationRunsQueryKind string
 
 const (
-	ListOperationRunsQueryKindCarddavSync        ListOperationRunsQueryKind = "carddav_sync"
-	ListOperationRunsQueryKindDocumentEmbedding  ListOperationRunsQueryKind = "document_embedding"
-	ListOperationRunsQueryKindDocumentExtraction ListOperationRunsQueryKind = "document_extraction"
-	ListOperationRunsQueryKindMessageEmbedding   ListOperationRunsQueryKind = "message_embedding"
-	ListOperationRunsQueryKindPersonEmbedding    ListOperationRunsQueryKind = "person_embedding"
-	ListOperationRunsQueryKindPersonEnrichment   ListOperationRunsQueryKind = "person_enrichment"
-	ListOperationRunsQueryKindPersonSweep        ListOperationRunsQueryKind = "person_sweep"
-	ListOperationRunsQueryKindSourceSync         ListOperationRunsQueryKind = "source_sync"
-	ListOperationRunsQueryKindVisualEmbedding    ListOperationRunsQueryKind = "visual_embedding"
+	ListOperationRunsQueryKindCarddavSync      ListOperationRunsQueryKind = "carddav_sync"
+	ListOperationRunsQueryKindMessageEmbedding ListOperationRunsQueryKind = "message_embedding"
+	ListOperationRunsQueryKindPersonEmbedding  ListOperationRunsQueryKind = "person_embedding"
+	ListOperationRunsQueryKindPersonEnrichment ListOperationRunsQueryKind = "person_enrichment"
+	ListOperationRunsQueryKindPersonSweep      ListOperationRunsQueryKind = "person_sweep"
+	ListOperationRunsQueryKindSourceSync       ListOperationRunsQueryKind = "source_sync"
+	ListOperationRunsQueryKindVisualEmbedding  ListOperationRunsQueryKind = "visual_embedding"
 )
 
 // Validate checks if the ListOperationRunsQueryKind value is valid
 func (l ListOperationRunsQueryKind) Validate() error {
 	switch l {
-	case ListOperationRunsQueryKindCarddavSync, ListOperationRunsQueryKindDocumentEmbedding, ListOperationRunsQueryKindDocumentExtraction, ListOperationRunsQueryKindMessageEmbedding, ListOperationRunsQueryKindPersonEmbedding, ListOperationRunsQueryKindPersonEnrichment, ListOperationRunsQueryKindPersonSweep, ListOperationRunsQueryKindSourceSync, ListOperationRunsQueryKindVisualEmbedding:
+	case ListOperationRunsQueryKindCarddavSync, ListOperationRunsQueryKindMessageEmbedding, ListOperationRunsQueryKindPersonEmbedding, ListOperationRunsQueryKindPersonEnrichment, ListOperationRunsQueryKindPersonSweep, ListOperationRunsQueryKindSourceSync, ListOperationRunsQueryKindVisualEmbedding:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListOperationRunsQueryKind value, got: %v", l))
@@ -2741,7 +3583,6 @@ type ListOperationRunsQueryLane string
 
 const (
 	ListOperationRunsQueryLaneContacts          ListOperationRunsQueryLane = "contacts"
-	ListOperationRunsQueryLaneDocuments         ListOperationRunsQueryLane = "documents"
 	ListOperationRunsQueryLaneMessages          ListOperationRunsQueryLane = "messages"
 	ListOperationRunsQueryLanePersonFacts       ListOperationRunsQueryLane = "person_facts"
 	ListOperationRunsQueryLaneVisualAttachments ListOperationRunsQueryLane = "visual_attachments"
@@ -2750,7 +3591,7 @@ const (
 // Validate checks if the ListOperationRunsQueryLane value is valid
 func (l ListOperationRunsQueryLane) Validate() error {
 	switch l {
-	case ListOperationRunsQueryLaneContacts, ListOperationRunsQueryLaneDocuments, ListOperationRunsQueryLaneMessages, ListOperationRunsQueryLanePersonFacts, ListOperationRunsQueryLaneVisualAttachments:
+	case ListOperationRunsQueryLaneContacts, ListOperationRunsQueryLaneMessages, ListOperationRunsQueryLanePersonFacts, ListOperationRunsQueryLaneVisualAttachments:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListOperationRunsQueryLane value, got: %v", l))
@@ -2785,12 +3626,14 @@ const (
 	LastContactAsc                   ListDirectoryPeopleQuerySort = "last_contact_asc"
 	LastContactDesc                  ListDirectoryPeopleQuerySort = "last_contact_desc"
 	ListDirectoryPeopleQuerySortName ListDirectoryPeopleQuerySort = "name"
+	MostOverdue                      ListDirectoryPeopleQuerySort = "most_overdue"
+	NextDue                          ListDirectoryPeopleQuerySort = "next_due"
 )
 
 // Validate checks if the ListDirectoryPeopleQuerySort value is valid
 func (l ListDirectoryPeopleQuerySort) Validate() error {
 	switch l {
-	case LastContactAsc, LastContactDesc, ListDirectoryPeopleQuerySortName:
+	case LastContactAsc, LastContactDesc, ListDirectoryPeopleQuerySortName, MostOverdue, NextDue:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListDirectoryPeopleQuerySort value, got: %v", l))

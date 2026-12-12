@@ -19,7 +19,7 @@ func (e *SQLiteEngine) hasMetadataFTS(ctx context.Context) bool {
 		return false
 	}
 	var version string
-	if err := e.queryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "1" {
+	if err := e.queryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key='metadata_fts_version'`).Scan(&version); err != nil || version != "2" {
 		return false
 	}
 	e.metadataFTSMu.Lock()
@@ -78,3 +78,16 @@ const metadataCandidateSQL = `m.id IN (
   SELECT rowid FROM recipients_metadata_fts WHERE recipients_metadata_fts MATCH ?
  )
 )`
+
+// senderIndex lets from: name fragments read From rows and participants
+// through the metadata trigram indexes instead of comparing every row.
+func (e *SQLiteEngine) senderIndex(ctx context.Context) search.SenderIndex {
+	return func(fragment string) (string, string, any, bool) {
+		candidate, ok := metadataTermCandidate(fragment)
+		if !ok || !e.hasMetadataFTS(ctx) {
+			return "", "", nil, false
+		}
+		return `SELECT rowid FROM recipients_metadata_fts WHERE recipients_metadata_fts MATCH ?`,
+			`SELECT rowid FROM participants_metadata_fts WHERE participants_metadata_fts MATCH ?`, candidate, true
+	}
+}

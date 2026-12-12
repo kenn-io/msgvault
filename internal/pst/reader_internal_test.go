@@ -1,6 +1,7 @@
 package pst
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -24,7 +25,7 @@ func TestWalkFoldersRecursive_SearchFolderRecord(t *testing.T) {
 		err := walkFoldersRecursive(&folder, "ROOT_FOLDER/Search Root", func(entry FolderEntry, _ *pstlib.Folder) error {
 			got = append(got, entry)
 			return nil
-		})
+		}, nil)
 		require.NoError(err)
 		assert.Empty(got)
 
@@ -45,7 +46,7 @@ func TestWalkFoldersRecursive_SearchFolderRecord(t *testing.T) {
 		err := walkFoldersRecursive(&folder, "ROOT_FOLDER/Search Root", func(entry FolderEntry, _ *pstlib.Folder) error {
 			got = append(got, entry)
 			return nil
-		})
+		}, nil)
 		require.NoError(err)
 		require.Len(got, 1)
 		assert.Equal("ROOT_FOLDER/Search Root/All Messages", got[0].Path)
@@ -89,4 +90,20 @@ func TestExtractMessage_ThreadingProperties(t *testing.T) {
 	assert.Equal(id, entry.MessageID)
 	assert.Equal(parent, entry.InReplyTo)
 	assert.Equal(refs, entry.References)
+}
+
+func TestCollectSubFoldersKeepsReadableSiblings(t *testing.T) {
+	names := []string{"Inbox", "", "Sent Items", ""}
+	folders, rowErrs := collectSubFolders(len(names), func(i int) (pstlib.Folder, error) {
+		if names[i] == "" {
+			return pstlib.Folder{}, errors.New("bad name property")
+		}
+		return pstlib.Folder{Name: names[i]}, nil
+	})
+	if len(rowErrs) != 2 || rowErrs[1] == nil || rowErrs[3] == nil {
+		t.Fatalf("rowErrs = %v, want entries 1 and 3", rowErrs)
+	}
+	if len(folders) != 2 || folders[0].Name != "Inbox" || folders[1].Name != "Sent Items" {
+		t.Fatalf("folders = %+v, want Inbox and Sent Items", folders)
+	}
 }

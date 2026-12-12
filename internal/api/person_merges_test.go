@@ -63,9 +63,9 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 		"merge-api-survivor@example.com", "Merge Survivor", "example.com")
 	absorbedParticipant := st.mustParticipant(t,
 		"merge-api-absorbed@example.com", "Merge Absorbed", "example.com")
-	survivor, _, err := st.CreatePersonFromParticipant(survivorParticipant)
+	survivor, _, err := st.Store.CreatePersonFromParticipant(survivorParticipant)
 	require.NoError(err)
-	absorbed, _, err := st.CreatePersonFromParticipant(absorbedParticipant)
+	absorbed, _, err := st.Store.CreatePersonFromParticipant(absorbedParticipant)
 	require.NoError(err)
 	for personID, value := range map[int64]string{
 		survivor.ID: "email", absorbed.ID: "chat",
@@ -114,6 +114,7 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 	require.NoError(json.Unmarshal(listResponse.Body.Bytes(), &listed))
 	require.Len(listed.Merges, 1)
 	assert.Equal(merged.Merge.ID, listed.Merges[0].Merge.ID)
+	require.NotEmpty(listed.Merges[0].Labels.Profiles)
 
 	detailResponse := personMergeAPIRequest(t, srv, http.MethodGet,
 		fmt.Sprintf("/api/v1/person-merges/%d", merged.Merge.ID), nil, nil)
@@ -122,6 +123,7 @@ func TestPersonMergeHTTPMergeInspectDecideAndSplit(t *testing.T) {
 	require.NoError(json.Unmarshal(detailResponse.Body.Bytes(), &detail))
 	assert.Equal(merged.Merge.ID, detail.Merge.ID)
 	assert.NotEmpty(detail.Rows)
+	require.NotEmpty(detail.Labels.Profiles)
 
 	snapshotResponse := personMergeAPIRequest(t, srv, http.MethodGet,
 		fmt.Sprintf("/api/v1/person-merges/%d/snapshot", merged.Merge.ID), nil, nil)
@@ -174,7 +176,7 @@ func TestPersonMergeHTTPCandidateDecisionUsesAtomicRevision(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	wrapped := &atomicCandidateDecisionStore{
-		stubIdentityCacheStore: &stubIdentityCacheStore{Store: testutil.NewTestStore(t)},
+		stubIdentityCacheStore: newStubIdentityCacheStore(testutil.NewTestStore(t)),
 		result: &store.PersonMergeCandidateDecisionResult{
 			ID:             17,
 			PersonID:       23,
@@ -207,9 +209,9 @@ func TestPersonMergeHTTPPreconditionsAndTypedErrors(t *testing.T) {
 		"merge-precondition-a@example.com", "Merge A", "example.com")
 	secondParticipant := st.mustParticipant(t,
 		"merge-precondition-b@example.com", "Merge B", "example.com")
-	first, _, err := st.CreatePersonFromParticipant(firstParticipant)
+	first, _, err := st.Store.CreatePersonFromParticipant(firstParticipant)
 	require.NoError(err)
-	second, _, err := st.CreatePersonFromParticipant(secondParticipant)
+	second, _, err := st.Store.CreatePersonFromParticipant(secondParticipant)
 	require.NoError(err)
 	path := fmt.Sprintf("/api/v1/people/%d/merge", first.ID)
 	body := fmt.Appendf(nil, `{"absorbed_person_id":%d}`, second.ID)
@@ -422,7 +424,7 @@ func TestPersonMergeHTTPSnapshotRejectsHashMismatch(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)
 	assert := assert.New(t)
-	base := &stubIdentityCacheStore{Store: testutil.NewTestStore(t)}
+	base := newStubIdentityCacheStore(testutil.NewTestStore(t))
 	srv := NewServer(
 		&config.Config{Server: config.ServerConfig{APIPort: 8080}},
 		&corruptPersonMergeSnapshotStore{stubIdentityCacheStore: base},
@@ -456,7 +458,7 @@ func personMergeAPIRequest(
 	headers map[string]string,
 ) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequest(method, path, bytes.NewReader(body))
+	request := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(body))
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

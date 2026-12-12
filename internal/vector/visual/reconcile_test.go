@@ -2,6 +2,7 @@ package visual
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"strconv"
@@ -54,6 +55,22 @@ func TestFullReconcileClaimsExactRevisionAndCompletesBaseline(t *testing.T) {
 	assert.Equal(consumer.BaselineSequence, sourceFence)
 }
 
+func TestFullReconcileMediaOnlyDoesNotReadMessageBody(t *testing.T) {
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	messageID := testVisualCandidate(t, f, "media-only", strings.Repeat("a1", 32))
+	require.NoError(t, f.Store.UpsertMessageBodyContext(t.Context(), messageID, sql.NullString{String: "synthetic body", Valid: true}, sql.NullString{}))
+	reconciler := testReconciler(t, f, generation.ID, memoryOpener{data: encodedPNG(t, 2, 2)}, "visual-test/media-only")
+	reconciler.config.ContextPolicy.ExcludeContext = true
+
+	result, err := reconciler.FullReconcile(t.Context())
+	require.NoError(t, err)
+	require.Len(t, result.Work, 1)
+	require.Len(t, result.Work[0].Document.Parts, 1)
+	assert.NotNil(t, result.Work[0].Document.Parts[0].Media)
+	assert.Empty(t, result.Work[0].Document.Parts[0].Text)
+}
+
 func TestReplayReclaimsMessageTextRevisionThenTombstonesRoleChange(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -71,7 +88,7 @@ func TestReplayReclaimsMessageTextRevisionThenTombstonesRoleChange(t *testing.T)
 	require.Empty(completed.Work)
 	initialRevision := initial.Work[0].Document.Revision
 
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE messages SET subject = ? WHERE id = ?`), "changed synthetic subject", messageID)
 	require.NoError(err)
 	replayed, err := reconciler.Replay(t.Context())
@@ -87,7 +104,7 @@ func TestReplayReclaimsMessageTextRevisionThenTombstonesRoleChange(t *testing.T)
 	_, err = reconciler.Replay(t.Context())
 	require.NoError(err)
 
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE attachments SET attachment_role = 'inline' WHERE message_id = ?`), messageID)
 	require.NoError(err)
 	_, err = reconciler.Replay(t.Context())
@@ -149,7 +166,7 @@ func TestReplayDoesNotAdvanceCursorBeforeDurableDecision(t *testing.T) {
 	require.NoError(err)
 	require.Empty(completed.Work)
 
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE messages SET subject = ? WHERE id = ?`), "new subject", messageID)
 	require.NoError(err)
 	before, err := f.Store.GetAttachmentChangeConsumer(t.Context(), consumerKey)
@@ -182,7 +199,7 @@ func TestReplayRestoresSameRevisionWithoutProviderWork(t *testing.T) {
 	require.Empty(initial.Work)
 	before := visualPublicationForMessage(t, f, generation.ID, messageID)
 
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE attachments SET filename = ? WHERE message_id = ?`), "renamed.png", messageID)
 	require.NoError(err)
 	stale := visualPublicationForMessage(t, f, generation.ID, messageID)
@@ -216,7 +233,7 @@ func TestFullReconcileRepairsDeliberatelyMissedEvent(t *testing.T) {
 	require.NoError(err)
 	assert.Empty(initial.Work)
 
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE attachments SET attachment_role = 'standalone' WHERE message_id = ?`), messageID)
 	require.NoError(err)
 	changes, err := f.Store.ListAttachmentChanges(t.Context(), consumerKey, 10)
@@ -358,7 +375,7 @@ func TestReplayDoesNotConsumePagesWhileForeignClaimsAreActive(t *testing.T) {
 	})
 	require.NoError(err)
 	require.True(acquired)
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE attachments SET filename = ? WHERE message_id = ?`), "renamed.png", messageID)
 	require.NoError(err)
 
@@ -587,7 +604,7 @@ func TestMessageTypeScopeEntryIsDiscoveredWithoutRebuild(t *testing.T) {
 	// A re-import corrects the message type into scope. No attachment
 	// journal event fires, so the seeded placeholder is the only signal;
 	// the sweep must discover and index the owner without a full rebuild.
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE messages SET message_type = 'chat' WHERE id = ?`), messageID)
 	require.NoError(err)
 	result, err = reconciler.Replay(t.Context())
@@ -597,7 +614,7 @@ func TestMessageTypeScopeEntryIsDiscoveredWithoutRebuild(t *testing.T) {
 	publishReconciledWork(t, f, result.Work[0])
 
 	// Scope exit tombstones the publication...
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE messages SET message_type = 'email' WHERE id = ?`), messageID)
 	require.NoError(err)
 	result, err = reconciler.Replay(t.Context())
@@ -608,7 +625,7 @@ func TestMessageTypeScopeEntryIsDiscoveredWithoutRebuild(t *testing.T) {
 	// the tombstoned row back to stale. The retained vector token and
 	// unchanged revision then let the sweep RESTORE the publication in
 	// place — searchable again with zero provider work, no rebuild.
-	_, err = f.Store.DB().Exec(f.Store.Rebind(
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`UPDATE messages SET message_type = 'chat' WHERE id = ?`), messageID)
 	require.NoError(err)
 	result, err = reconciler.Replay(t.Context())
@@ -702,4 +719,206 @@ func TestPersistentProviderRetryableDoesNotLoopTheBaseline(t *testing.T) {
 	require.NoError(err)
 	require.Len(result.Work, 1)
 	assert.Equal(first, result.Work[0].Candidate.Owner.MessageID)
+}
+
+// An ineligible attachment journaled first without a content hash and then
+// with one must not wedge replay: the first page's rejection loses to the
+// later change, and the next page records it.
+func TestReplayRejectionRacingLaterChangeDoesNotWedge(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	consumerKey := "visual-test/late-hash"
+	reconciler, err := NewReconciler(f.Store, memoryOpener{data: []byte("%PDF-1.7")}, ReconcileConfig{
+		GenerationID: generation.ID, ConsumerKey: consumerKey, PageSize: 1,
+		LeaseOwner: "test-worker", LeaseDuration: time.Minute,
+		MediaPolicy: fullyAuthorizedPolicy(), ContextPolicy: ContextPolicy{
+			MaxChars: 4000, InputVersion: "visual-input-v1", EligibilityVersion: "visual-eligibility-v1",
+		},
+	})
+	require.NoError(err)
+	for range 3 {
+		_, err = reconciler.FullReconcile(t.Context())
+		require.NoError(err)
+	}
+
+	messageID := f.CreateMessage("late-hash")
+	write := store.AttachmentWrite{
+		Filename: "notes.pdf", MIMEType: "application/pdf", Size: 10,
+		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
+		SourcePartKey: "part:1",
+	}
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, write))
+	hash := strings.Repeat("c7", 32)
+	write.ContentHash, write.StoragePath = hash, hash[:2]+"/"+hash
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, write))
+	highWater, err := f.Store.AttachmentChangeHighWater(t.Context())
+	require.NoError(err)
+
+	for range 10 {
+		_, err = reconciler.Replay(t.Context())
+		require.NoError(err)
+	}
+	consumer, err := f.Store.GetAttachmentChangeConsumer(t.Context(), consumerKey)
+	require.NoError(err)
+	assert.Equal(highWater, consumer.LastSequence)
+	publication := visualPublicationForMessage(t, f, generation.ID, messageID)
+	assert.Equal("terminal", publication.OutcomeKind)
+}
+
+// Completion can commit while the fence advance after it fails. An empty
+// journal then offers no page to retry the advance, so replay repairs it.
+func TestEmptyReplayRepairsSourceFenceAfterCompletion(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	messageID := testVisualCandidate(t, f, "reconcile-fence", strings.Repeat("c3", 32))
+	consumerKey := "visual-test/fence"
+	reconciler := testReconciler(t, f, generation.ID, memoryOpener{data: encodedPNG(t, 2, 2)}, consumerKey)
+	initial, err := reconciler.FullReconcile(t.Context())
+	require.NoError(err)
+	require.Len(initial.Work, 1)
+	publishReconciledWork(t, f, initial.Work[0])
+	completed, err := reconciler.FullReconcile(t.Context())
+	require.NoError(err)
+	require.Empty(completed.Work)
+	// Consume one journal entry so the acknowledged cursor is past zero.
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+		`UPDATE attachments SET attachment_role = 'inline' WHERE message_id = ?`), messageID)
+	require.NoError(err)
+	_, err = reconciler.Replay(t.Context())
+	require.NoError(err)
+	consumer, err := f.Store.GetAttachmentChangeConsumer(t.Context(), consumerKey)
+	require.NoError(err)
+	require.True(consumer.ReconciliationComplete)
+	require.Positive(consumer.LastSequence)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE visual_generations SET source_fence = 0 WHERE id = ?`), generation.ID)
+	require.NoError(err)
+
+	_, err = reconciler.Replay(t.Context())
+	require.NoError(err)
+	current, err := f.Store.GetVisualGeneration(t.Context(), generation.ID)
+	require.NoError(err)
+	assert.Equal(consumer.LastSequence, current.SourceFence)
+}
+
+// Reopening reconciliation moves the consumer baseline past journal entries
+// for messages the bounded scan already passed. The scan must restart, or an
+// image added to such a message escapes both the scan and journal replay.
+func TestFullReconcileRestartsScanWhenBaselineMoves(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	early := testVisualCandidate(t, f, "rebaseline-early", strings.Repeat("a7", 32))
+	testVisualCandidate(t, f, "rebaseline-middle", strings.Repeat("b8", 32))
+	testVisualCandidate(t, f, "rebaseline-late", strings.Repeat("c9", 32))
+	consumerKey := "visual-test/rebaseline"
+	reconciler := testReconciler(t, f, generation.ID, memoryOpener{data: encodedPNG(t, 2, 2)}, consumerKey)
+	reconciler.config.PageSize = 1
+	reconciler.config.MaxScanPagesPerPass = 1
+	_, err := f.Store.SyncVisualGenerationCapabilityFingerprint(t.Context(), generation.ID, consumerKey, "capability-one")
+	require.NoError(err)
+
+	first, err := reconciler.FullReconcile(t.Context())
+	require.NoError(err)
+	require.Len(first.Work, 1)
+	require.Equal(early, first.Work[0].Claim.Owner.MessageID)
+	publishReconciledWork(t, f, first.Work[0])
+	// The bounded scan moves past a page only once it yields no new work.
+	passed, err := reconciler.FullReconcile(t.Context())
+	require.NoError(err)
+	require.Empty(passed.Work)
+	require.Equal(early, reconciler.scanCursor, "the scan has passed the early message")
+
+	// A new image lands on the already-scanned message, then reconciliation
+	// reopens at a baseline past that journal entry.
+	added := strings.Repeat("d0", 32)
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), early, store.AttachmentWrite{
+		Filename: "added.png", MIMEType: "image/png", StoragePath: added[:2] + "/" + added,
+		ContentHash: added, Size: 10, Role: store.AttachmentRoleStandalone,
+		RoleSource: store.AttachmentRoleSourceImporterSemantics, SourcePartKey: "part:2",
+	}))
+	reopened, err := f.Store.SyncVisualGenerationCapabilityFingerprint(t.Context(), generation.ID, consumerKey, "capability-two")
+	require.NoError(err)
+	require.True(reopened)
+
+	claimedAdded := false
+	for range 20 {
+		result, err := reconciler.FullReconcile(t.Context())
+		require.NoError(err)
+		for _, work := range result.Work {
+			if work.Claim.Owner.BlobHash == added {
+				claimedAdded = true
+			}
+			publishReconciledWork(t, f, work)
+		}
+		consumer, err := f.Store.GetAttachmentChangeConsumer(t.Context(), consumerKey)
+		require.NoError(err)
+		if consumer.ReconciliationComplete {
+			break
+		}
+	}
+	assert.True(claimedAdded, "the reopened scan must revisit messages before the old cursor")
+}
+
+// An eligible attachment journaled first without a content hash and then
+// with one must not wedge replay: the first page leaves the owner to the
+// later change instead of claiming work that prepare refuses on every pass.
+func TestReplayClaimRacingLaterChangeDoesNotWedge(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	generation := testVisualGeneration(t, f)
+	consumerKey := "visual-test/late-hash-eligible"
+	reconciler, err := NewReconciler(f.Store, memoryOpener{data: encodedPNG(t, 2, 2)}, ReconcileConfig{
+		GenerationID: generation.ID, ConsumerKey: consumerKey, PageSize: 1,
+		LeaseOwner: "test-worker", LeaseDuration: time.Minute,
+		MediaPolicy: fullyAuthorizedPolicy(), ContextPolicy: ContextPolicy{
+			MaxChars: 4000, InputVersion: "visual-input-v1", EligibilityVersion: "visual-eligibility-v1",
+		},
+	})
+	require.NoError(err)
+	for range 3 {
+		_, err = reconciler.FullReconcile(t.Context())
+		require.NoError(err)
+	}
+
+	messageID := f.CreateMessage("late-hash-eligible")
+	write := store.AttachmentWrite{
+		Filename: "photo.png", MIMEType: "image/png", Size: 10,
+		Role: store.AttachmentRoleStandalone, RoleSource: store.AttachmentRoleSourceImporterSemantics,
+		SourcePartKey: "part:1",
+	}
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, write))
+	hash := strings.Repeat("d8", 32)
+	write.ContentHash, write.StoragePath = hash, hash[:2]+"/"+hash
+	require.NoError(f.Store.UpsertAttachmentRecord(t.Context(), messageID, write))
+	highWater, err := f.Store.AttachmentChangeHighWater(t.Context())
+	require.NoError(err)
+
+	for range 10 {
+		result, replayErr := reconciler.Replay(t.Context())
+		require.NoError(replayErr)
+		for _, work := range result.Work {
+			// The worker's first step; it refuses a claim whose owner
+			// changed after the claim's fence.
+			token, prepareErr := f.Store.PrepareVisualPublication(t.Context(), store.PreparedVisualPublication{
+				Claim: work.Claim, RepresentativeAttachmentID: work.Candidate.RepresentativeAttachmentID,
+				Role: work.Candidate.Role, RoleSource: work.Candidate.RoleSource,
+			})
+			if errors.Is(prepareErr, store.ErrVisualSourceChanged) {
+				continue
+			}
+			require.NoError(prepareErr)
+			require.NoError(f.Store.CommitVisualPublication(t.Context(), work.Claim, token))
+		}
+	}
+	consumer, err := f.Store.GetAttachmentChangeConsumer(t.Context(), consumerKey)
+	require.NoError(err)
+	assert.Equal(highWater, consumer.LastSequence)
+	publication := visualPublicationForMessage(t, f, generation.ID, messageID)
+	assert.Equal(store.VisualPublicationCurrent, publication.State)
 }

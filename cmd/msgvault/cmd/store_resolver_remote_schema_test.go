@@ -3,10 +3,12 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -15,23 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
-	"go.kenn.io/msgvault/internal/telemetry"
 )
-
-// TestMain disables the remote API schema probe for the package: CLI tests
-// stub a remote daemon with single-route handlers that do not serve
-// /api/v1/health. The probe itself is exercised by the
-// TestOpenRemoteStore*APISchema* tests, which re-enable it per test.
-// It also blocks real daemon launches, which would rerun this test binary as "serve".
-func TestMain(m *testing.M) {
-	// Tests that run serve must never report to PostHog.
-	_ = os.Setenv(telemetry.EnabledEnv, "0")
-	remoteAPISchemaCheckEnabled = false
-	startServeBackgroundProcessForRun = func(*config.Config, backgroundServeStartOptions) (*backgroundServeProcess, error) {
-		return nil, errors.New("test reached the real background daemon launcher; stub it with stubStartServeBackgroundProcess or disable daemon auto-start")
-	}
-	os.Exit(m.Run())
-}
 
 func remoteSchemaStub(t *testing.T, health func(w http.ResponseWriter)) (*atomic.Int32, context.Context) {
 	t.Helper()
@@ -99,18 +85,44 @@ func TestOpenRemoteStoreRejectsPreviousMajorSchema(t *testing.T) {
 	require.ErrorContains(err, `daemon API schema version "2.35.0" is incompatible`)
 }
 
-func TestOpenRemoteStoreAcceptsCompatibleNewerMinorSchema(t *testing.T) {
-	healthRequests, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"status": "ok", "api_schema_version": "3.1.0",
-		})
-	})
-
-	client, _, err := OpenHTTPStore(testCtx)
+// newerMinorAPISchemaVersion returns the next minor version after this CLI's.
+func newerMinorAPISchemaVersion(t *testing.T) string {
+	t.Helper()
+	parts := strings.Split(api.APISchemaVersion, ".")
+	require.Len(t, parts, 3)
+	minor, err := strconv.Atoi(parts[1])
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = client.Close() })
-	assert.Equal(t, int32(1), healthRequests.Load())
+	return fmt.Sprintf("%s.%d.0", parts[0], minor+1)
+}
+
+func TestOpenRemoteStoreSchemaMinorVersions(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, wantErr string
+	}{
+		{name: "same", version: api.APISchemaVersion},
+		{name: "newer minor", version: newerMinorAPISchemaVersion(t)},
+		{name: "older minor", version: "5.1.0", wantErr: `daemon API schema version "5.1.0" is older than this CLI's`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			healthRequests, testCtx := remoteSchemaStub(t, func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"status": "ok", "api_schema_version": tc.version,
+				})
+			})
+
+			client, _, err := OpenHTTPStore(testCtx)
+			if client != nil {
+				t.Cleanup(func() { _ = client.Close() })
+			}
+			assert.Equal(t, int32(1), healthRequests.Load())
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
 
 func TestOpenRemoteStoreRejectsDaemonWithoutSchemaVersion(t *testing.T) {
@@ -194,11 +206,15 @@ func TestDaemonRuntimeCompatibilityRejectsLegacyRecordWithoutSchemaVersion(t *te
 	require.ErrorContains(err, "does not report an API schema version")
 	require.ErrorContains(err, "upgrade the daemon")
 
-	previousMajor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "1.44.0"}
+	previousMajor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "4.1.0"}
 	require.ErrorContains(daemonRuntimeCompatibilityError(previousMajor),
-		`daemon API schema version "1.44.0" is incompatible`)
+		`daemon API schema version "4.1.0" is incompatible`)
 
-	newerMinor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "3.1.0"}
+	olderMinor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "5.1.0"}
+	require.ErrorContains(daemonRuntimeCompatibilityError(olderMinor),
+		`daemon API schema version "5.1.0" is older than this CLI's`)
+
+	newerMinor := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: newerMinorAPISchemaVersion(t)}
 	require.NoError(daemonRuntimeCompatibilityError(newerMinor))
 
 	previousSchema := &DaemonRuntime{API: daemonAPIVersion, APISchemaVersion: "2.35.0"}
@@ -245,41 +261,6 @@ func agentDelegatedSchemaStub(t *testing.T, sessionResponse string, health func(
 	return &healthRequests, ctx
 }
 
-// TestOpenAgentDelegatedStoreVerifiesAPISchema verifies that openAgentDelegatedStore
-// calls verifyRemoteAPISchemaVersion when the probe is enabled, and accepts a
-// matching schema version.
-func TestOpenAgentDelegatedStoreVerifiesAPISchema(t *testing.T) {
-	for _, tc := range []struct {
-		version, minimum string
-		refused          bool
-	}{
-		{"3.0.0", daemonclient.AgentReadMinAPISchemaVersion, true},
-		{"3.8.0", daemonclient.AgentReadMinAPISchemaVersion, true},
-		{api.APISchemaVersion, daemonclient.AgentReadMinAPISchemaVersion, false},
-		{"3.0.0", "", false},
-	} {
-		t.Run(tc.version+"/"+tc.minimum, func(t *testing.T) {
-			require := require.New(t)
-			checks := assert.New(t)
-			healthRequests, ctx := agentDelegatedSchemaStub(t, `{"auth_mode":"delegated"}`, func(w http.ResponseWriter) {
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": tc.version})
-			})
-			client, info, err := OpenHTTPStore(ctx, tc.minimum)
-			checks.Equal(int32(1), healthRequests.Load(), "one authenticated health probe")
-			if tc.refused {
-				require.ErrorContains(err, "upgrade the daemon and issue a read grant")
-				checks.Contains(err.Error(), daemonclient.AgentReadMinAPISchemaVersion)
-				checks.Nil(client)
-				return
-			}
-			require.NoError(err)
-			t.Cleanup(func() { _ = client.Close() })
-			checks.Equal(HTTPStoreAgentDelegated, info.Kind)
-		})
-	}
-}
-
 // TestOpenAgentDelegatedStoreRejectsMismatchedSchema verifies that
 // openAgentDelegatedStore rejects a daemon with an incompatible API schema.
 func TestOpenAgentDelegatedStoreRejectsMismatchedSchema(t *testing.T) {
@@ -313,28 +294,40 @@ func TestOpenAgentDelegatedStoreReportsAuthenticationFailure(t *testing.T) {
 }
 
 func TestOpenAgentDelegatedStoreRequiresDelegatedAuthentication(t *testing.T) {
-	for _, tc := range []struct{ name, session string }{
-		{"pre-delegation keyless daemon", `{"auth_mode":"loopback"}`},
-		{"owner API key", `{"auth_mode":"api_key"}`},
-		{"owner session", `{"auth_mode":"session"}`},
-		{"unauthenticated", `{"auth_mode":"required"}`},
-		{"missing auth mode", `{}`},
-		{"missing session endpoint", ""},
+	for _, tc := range []struct {
+		name, session string
+		delegated     bool
+	}{
+		{"pre-delegation keyless daemon", `{"auth_mode":"loopback"}`, false},
+		{"owner API key", `{"auth_mode":"api_key"}`, false},
+		{"owner session", `{"auth_mode":"session"}`, false},
+		{"unauthenticated", `{"auth_mode":"required"}`, false},
+		{"missing auth mode", `{}`, false},
+		{"missing session endpoint", "", false},
+		{"delegated token", `{"auth_mode":"delegated"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, ctx := agentDelegatedSchemaStub(t, tc.session, func(w http.ResponseWriter) {
+			assert := assert.New(t)
+			require := require.New(t)
+			healthRequests, ctx := agentDelegatedSchemaStub(t, tc.session, func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"status": "ok", "api_schema_version": api.APISchemaVersion,
 				})
 			})
 
-			client, _, err := OpenHTTPStore(ctx)
+			client, info, err := OpenHTTPStore(ctx)
 			if client != nil {
 				t.Cleanup(func() { _ = client.Close() })
 			}
-			require.ErrorContains(t, err, "verify agent authentication")
-			assert.Nil(t, client, "no client may be returned without delegated authentication")
+			if tc.delegated {
+				require.NoError(err)
+				assert.Equal(HTTPStoreAgentDelegated, info.Kind)
+				assert.Equal(int32(1), healthRequests.Load(), "one authenticated health probe")
+				return
+			}
+			require.ErrorContains(err, "verify agent authentication")
+			assert.Nil(client, "no client may be returned without delegated authentication")
 		})
 	}
 }

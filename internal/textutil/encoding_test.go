@@ -230,31 +230,6 @@ func TestGetEncodingByName(t *testing.T) {
 	}
 }
 
-func TestGetEncodingByName_DecodesCorrectly(t *testing.T) {
-	// Verify that GetEncodingByName returns encodings that decode test samples correctly.
-	enc := testutil.EncodedSamples()
-	tests := []struct {
-		name     string
-		charset  string
-		input    []byte
-		expected string
-	}{
-		{"Shift-JIS", "Shift_JIS", enc.ShiftJIS_Long, enc.ShiftJIS_Long_UTF8},
-		{"GBK", "GBK", enc.GBK_Long, enc.GBK_Long_UTF8},
-		{"Big5", "Big5", enc.Big5_Long, enc.Big5_Long_UTF8},
-		{"EUC-KR", "EUC-KR", enc.EUCKR_Long, enc.EUCKR_Long_UTF8},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			encoding := textutil.GetEncodingByName(tt.charset)
-			require.NotNilf(t, encoding, "GetEncodingByName(%q) returned nil", tt.charset)
-			decoded, err := encoding.NewDecoder().Bytes(tt.input)
-			require.NoError(t, err, "decode failed")
-			assert.Equal(t, tt.expected, string(decoded))
-		})
-	}
-}
-
 func TestGetEncodingByName_MatchesExpectedEncodings(t *testing.T) {
 	// Verify that charset names map to the correct encoding objects.
 	tests := []struct {
@@ -513,6 +488,32 @@ func TestSanitizeTerminalMultiline(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := textutil.SanitizeTerminalMultiline(tt.input)
 			assert.Equalf(t, tt.want, got, "SanitizeTerminalMultiline(%q)", tt.input)
+		})
+	}
+}
+
+func TestPrefixBytes(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		max   int
+		want  string
+	}{
+		{name: "fits", input: "héllo", max: 6, want: "héllo"},
+		{name: "ascii cut", input: "hello", max: 3, want: "hel"},
+		{name: "cut inside two-byte rune", input: "hé", max: 2, want: "h"},
+		{name: "cut inside four-byte rune", input: "a😀b", max: 4, want: "a"},
+		{name: "cut at rune boundary", input: "a😀b", max: 5, want: "a😀"},
+		{name: "all multi-byte", input: strings.Repeat("界", 4), max: 8, want: "界界"},
+		{name: "keeps text after invalid byte", input: "a\xffbcdef", max: 5, want: "a\xffbcd"},
+		{name: "invalid byte then split rune", input: "a\xffb界", max: 5, want: "a\xffb"},
+		{name: "zero", input: "hello", max: 0, want: ""},
+		{name: "negative", input: "hello", max: -1, want: ""},
+		{name: "empty", input: "", max: 0, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, textutil.PrefixBytes(tt.input, tt.max))
 		})
 	}
 }

@@ -78,7 +78,7 @@ func TestPeopleCodexCheckRejectsOverlappingSignIn(t *testing.T) {
 				SourceSince:    "2025-01-01", RequestTimeout: time.Minute,
 			})
 			require.NoError(err)
-			request := httptest.NewRequest(http.MethodPost, peopleInferenceSettingsPath+"/providers/subscription/check", nil)
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, peopleInferenceSettingsPath+"/providers/subscription/check", nil)
 			request.SetPathValue("name", "subscription")
 			_, configured, _, profile, ok := srv.peopleInferenceProfileForRequest(httptest.NewRecorder(), request, created.ETag)
 			require.True(ok)
@@ -257,6 +257,16 @@ func TestPeopleCodexLoginsBlockSecondLoginWhileCompletedSessionUnconsumed(t *tes
 	require.NoError(manager.Cancel("browser-a", draft.ID))
 	second, err := manager.Start("browser-b", "codex-other", nil)
 	require.NoError(err)
+	// The fake client completes at once. Cancelling before that completion is
+	// recorded would race it, and Cancel correctly reports a login that
+	// completed while still marked pending as errPeopleCodexLoginCompleted.
+	status, err = manager.Get("browser-b", second.ID)
+	require.NoError(err)
+	select {
+	case <-status.done:
+	case <-time.After(5 * time.Second):
+		require.FailNow("second device login did not complete")
+	}
 	require.NoError(manager.Cancel("browser-b", second.ID))
 }
 
@@ -280,7 +290,7 @@ func TestPeopleCodexLoginCancellationWaitsForCredentialCommitToStop(t *testing.T
 	select {
 	case err := <-result:
 		require.FailNow("cancellation returned before client stopped", err)
-	case <-time.After(20 * time.Millisecond): //nolint:kennlint // absence check: the client holds cancellation until finish closes
+	case <-time.After(20 * time.Millisecond): //nolint:kennlint // deadlinetest: absence check: the client holds cancellation until finish closes
 	}
 	close(client.finish)
 	require.NoError(<-result)

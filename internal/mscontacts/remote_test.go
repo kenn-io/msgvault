@@ -525,7 +525,8 @@ func TestSyncFollowsOutlookAddEditAndDelete(t *testing.T) {
 	assert.Contains(string(resource.RemoteBody), "EMAIL:bob@example.test")
 
 	lists := f.fake.lists
-	assert.Equal(carddav.SyncResult{Books: 1}, f.sync(t))
+	result := f.sync(t)
+	assert.Equal(carddav.SyncResult{Books: 1, BindingConflicts: new(0)}, result)
 	assert.Equal(lists, f.fake.lists, "an unchanged folder is not listed again")
 
 	f.fake.edit(bob, func(c *contact) { c.DisplayName = "Bob Edited" })
@@ -549,7 +550,8 @@ func TestExpiredDeltaTokenFallsBackToSnapshot(t *testing.T) {
 	f.fake.expire = true
 	lists := f.fake.lists
 
-	assert.Equal(carddav.SyncResult{Books: 1}, f.sync(t))
+	result := f.sync(t)
+	assert.Equal(carddav.SyncResult{Books: 1, BindingConflicts: new(0)}, result)
 	assert.Equal(lists+1, f.fake.lists, "an expired token lists the folder again")
 }
 
@@ -808,14 +810,13 @@ func TestGraphFailuresReachTheRetryGateAndRunHistory(t *testing.T) {
 	_, err := f.service.Sync(t.Context(), carddav.SyncOptions{})
 	code, message := carddav.SyncFailure(err)
 	assert.Equal("microsoft_authorization_required", code, "a refused token asks for sign-in")
-	assert.Contains(message, "msgvault carddav authorize-microsoft")
+	assert.Equal("Microsoft Contacts authorization is required. Sign in with Microsoft in CardDAV account settings, then test the connection.", message)
 
 	f.fake.failWith = 0
 	f.tokenErr = carddav.ErrMicrosoftAuthorizationRequired
 	_, err = f.service.Sync(t.Context(), carddav.SyncOptions{})
-	code, message = carddav.SyncFailure(err)
+	code, _ = carddav.SyncFailure(err)
 	assert.Equal("microsoft_authorization_required", code)
-	assert.Contains(message, "msgvault carddav authorize-microsoft")
 	f.tokenErr = nil
 
 	f.fake.failWith = http.StatusTooManyRequests
@@ -960,7 +961,7 @@ func TestWriteFailingBeforeSendIsSentLater(t *testing.T) {
 				t.Helper()
 				f.fake.onLookup = func() {
 					f.fake.onLookup = nil
-					assert.NoError(t, f.store.SetCardDAVRetryAfterContext(context.Background(), time.Now().Add(time.Hour), store.DefaultCardDAVAccountID))
+					assert.NoError(t, f.store.SetCardDAVRetryAfterContext(t.Context(), time.Now().Add(time.Hour), store.DefaultCardDAVAccountID))
 				}
 				return t.Context()
 			},

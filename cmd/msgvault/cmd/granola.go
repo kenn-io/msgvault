@@ -85,7 +85,7 @@ Examples:
 			return fmt.Errorf("validate Granola API key: %w", err)
 		}
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 		if err != nil {
 			return err
 		}
@@ -96,7 +96,7 @@ Examples:
 		); err != nil {
 			return err
 		}
-		if err := runPostSourceCreateMigrationsForInvocation(s, state); err != nil {
+		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
 			return fmt.Errorf("post-source-create migrations: %w", err)
 		}
 
@@ -166,7 +166,7 @@ Examples:
 			})
 		}
 
-		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		s, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 		if err != nil {
 			return err
 		}
@@ -229,16 +229,19 @@ func runConfiguredGranolaSync(ctx context.Context, st *store.Store, src config.G
 	// the importer's existing-source GetOrCreateSource call.
 	notRegistered := fmt.Errorf("granola source %q is not registered; run msgvault add-granola %s",
 		src.Identifier, src.Identifier)
-	err := requireRegisteredMeetingSource(st, granola.SourceType, src.Identifier, notRegistered)
+	registered, err := requireRegisteredMeetingSource(ctx, st, granola.SourceType, src.Identifier, notRegistered)
 	if err != nil {
-		return err
+		return recordSyncAttempt(ctx, granola.SourceType, src.Identifier, err)
+	}
+	if registered.MergedIntoSourceID != 0 {
+		return nil
 	}
 	if src.APIKey == "" {
-		return fmt.Errorf("granola source %q has no api_key", src.Identifier)
+		return recordSyncAttempt(ctx, granola.SourceType, src.Identifier, fmt.Errorf("granola source %q has no api_key", src.Identifier))
 	}
 	accountEmail, err := src.EffectiveAccountEmail()
 	if err != nil {
-		return err
+		return recordSyncAttempt(ctx, granola.SourceType, src.Identifier, err)
 	}
 	imp := granola.NewImporter(st, newGranolaClient(granola.DefaultBaseURL, src.APIKey))
 	sum, err := imp.Import(ctx, granola.ImportOptions{
@@ -250,6 +253,7 @@ func runConfiguredGranolaSync(ctx context.Context, st *store.Store, src config.G
 		writes = sum.NotesAdded + sum.NotesUpdated
 	}
 	run := meetingSyncRun{provider: "granola", identifier: src.Identifier, writes: writes, err: err}
+	_ = recordSyncAttempt(ctx, granola.SourceType, src.Identifier, err)
 	return run.finishScheduled(ctx, "granola:"+src.Identifier,
 		rebuildGranolaCacheAfterScheduledSync)
 }

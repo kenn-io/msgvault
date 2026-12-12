@@ -86,24 +86,36 @@ func runNotionMeetingsProbe(ctx context.Context, out io.Writer, client notionMee
 		_, _ = fmt.Fprintln(out, "  Read Content: not tested (no visible meeting)")
 	} else {
 		meeting := result.Results[0]
-		block, retrieveErr := client.RetrieveBlock(ctx, meeting.ID)
-		if retrieveErr != nil {
-			return fmt.Errorf("probe Notion meeting block access: %w", retrieveErr)
+		block, err := client.RetrieveBlock(ctx, meeting.ID)
+		if err != nil {
+			return fmt.Errorf("probe Notion meeting block access: %w", err)
 		}
 		if block == nil {
 			return errors.New("probe Notion meeting block access returned no response")
 		}
-		pageID := strings.TrimSpace(meeting.Parent.PageID)
-		if pageID == "" {
-			pageID = strings.TrimSpace(block.Parent.PageID)
+		tested := false
+		var missingErr error
+		for _, id := range []string{meeting.MeetingNotes.Children.SummaryBlockID, meeting.MeetingNotes.Children.NotesBlockID, meeting.MeetingNotes.Children.TranscriptBlockID} {
+			if strings.TrimSpace(id) == "" {
+				continue
+			}
+			if _, err := client.RetrieveBlock(ctx, id); err != nil {
+				if api, ok := errors.AsType[*notionmeetings.APIError](err); ok && api.Status == 404 && api.Code == "object_not_found" {
+					missingErr = err
+					continue
+				}
+				return fmt.Errorf("probe Notion Read Content access: %w", err)
+			}
+			tested = true
+			break
 		}
-		if pageID == "" {
-			return errors.New("probe result has no parent page ID")
+		if tested {
+			_, _ = fmt.Fprintln(out, "  Read Content: available")
+		} else if missingErr != nil {
+			return fmt.Errorf("probe Notion Read Content access: %w", missingErr)
+		} else {
+			_, _ = fmt.Fprintln(out, "  Read Content: not tested (no section blocks)")
 		}
-		if _, err := client.RetrievePageMarkdown(ctx, pageID, true); err != nil {
-			return fmt.Errorf("probe Notion Read Content access: %w", err)
-		}
-		_, _ = fmt.Fprintln(out, "  Read Content: available")
 	}
 	if users == nil {
 		if _, err := client.ListUsers(ctx, ""); errors.Is(err, notionmeetings.ErrUserInformation) {
@@ -186,7 +198,7 @@ var addNotionMeetingsCmd = &cobra.Command{
 		if err := runNotionMeetingsProbe(cmd.Context(), cmd.OutOrStdout(), client, users); err != nil {
 			return err
 		}
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 		if err != nil {
 			return err
 		}
@@ -195,7 +207,7 @@ var addNotionMeetingsCmd = &cobra.Command{
 			source.Identifier, accountEmail); err != nil {
 			return err
 		}
-		if err := runPostSourceCreateMigrationsForInvocation(st, state); err != nil {
+		if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), st, state); err != nil {
 			return fmt.Errorf("post-source-create migrations: %w", err)
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "\nNotion meeting source %s registered.\n", source.Identifier)
@@ -249,7 +261,7 @@ maintenance. --probe validates access without printing meeting content.`,
 			return runNotionMeetingsProbe(cmd.Context(), cmd.OutOrStdout(), client, users)
 		}
 
-		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(state)
+		st, cleanup, err := openWritableStoreAndInitForIngestInvocation(cmd.Context(), state)
 		if err != nil {
 			return err
 		}
@@ -294,7 +306,7 @@ func writeNotionMeetingsSummary(out io.Writer, summary *notionmeetings.ImportSum
 		_, _ = fmt.Fprintf(out, "  Maintenance items: %d\n", summary.MaintenanceRetries)
 	}
 	if summary.PartialCoverage {
-		_, _ = fmt.Fprintln(out, "  Coverage: partial (Notion reports more than the visible 50-item window)")
+		_, _ = fmt.Fprintln(out, "  Coverage: partial")
 	}
 }
 
@@ -302,17 +314,22 @@ func runConfiguredNotionMeetingsSync(ctx context.Context, st *store.Store, sourc
 	notRegistered := fmt.Errorf(
 		"notion meeting source %q is not registered; run msgvault add-notion-meetings %s first",
 		source.Identifier, source.Identifier)
-	if err := requireRegisteredMeetingSource(
+	registered, err := requireRegisteredMeetingSource(
+		ctx,
 		st, notionmeetings.SourceType, source.Identifier, notRegistered,
-	); err != nil {
-		return err
+	)
+	if err != nil {
+		return recordSyncAttempt(ctx, notionmeetings.SourceType, source.Identifier, err)
+	}
+	if registered.MergedIntoSourceID != 0 {
+		return nil
 	}
 	if strings.TrimSpace(source.Token) == "" {
-		return fmt.Errorf("notion meeting source %q has no token", source.Identifier)
+		return recordSyncAttempt(ctx, notionmeetings.SourceType, source.Identifier, fmt.Errorf("notion meeting source %q has no token", source.Identifier))
 	}
 	accountEmail, err := source.EffectiveAccountEmail()
 	if err != nil {
-		return err
+		return recordSyncAttempt(ctx, notionmeetings.SourceType, source.Identifier, err)
 	}
 	client, users := configuredNotionClients(source)
 	importer := notionmeetings.NewImporter(st, client).WithUserSource(users)
@@ -326,6 +343,7 @@ func runConfiguredNotionMeetingsSync(ctx context.Context, st *store.Store, sourc
 	run := meetingSyncRun{
 		provider: "notion meetings", identifier: source.Identifier, writes: writes, err: importErr,
 	}
+	_ = recordSyncAttempt(ctx, notionmeetings.SourceType, source.Identifier, importErr)
 	return run.finishScheduled(ctx, "notion-meetings:"+source.Identifier,
 		rebuildNotionMeetingsCacheAfterScheduledSync)
 }

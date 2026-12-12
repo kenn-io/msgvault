@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -16,6 +17,9 @@ import (
 // APISchemaVersion is the version stamped into the OpenAPI document
 // (info.version). It tracks the HTTP wire contract, not the binary build
 // version, so clients can reason about compatibility independently of releases.
+//
+// Record each change with a summary in internal/api/testdata/api-version-contracts.
+// See docs/development.md#api-schema-version-maintenance. Do not add entries here.
 //
 // 1.1.0: GET /api/v1/cli/search no longer blocks on the FTS completeness
 // probe/backfill; it returns immediately and reports background index work in
@@ -279,9 +283,8 @@ import (
 // mixed selections; clients can disclose that subset before confirmation.
 // 2.19.0 extends operation history with durable invocation lanes, date bounds,
 // filter-bound pagination, fixed error codes, supported actions, and related
-// status identifiers. It adds GET /api/v1/documents/status/current to resolve
-// status for the selected durable document profile. These Operations response
-// changes remain within the unreleased 2.x contract.
+// status identifiers. These Operations response changes remain within the
+// unreleased 2.x contract.
 // 2.20.0 adds the "last time we talked" person brief: the current version, the
 // version history, owner rejection, manual generation, and the brief enrollment
 // opt-in at /api/v1/people/{id}/brief*. A brief version reports its
@@ -362,14 +365,136 @@ import (
 // 3.14.0 adds resumable paused source syncs to operation history.
 // 3.14.0 adds filename: filters, optional include_snippet/match_snippet context,
 // attachment names/counts, and hybrid_available on CLI search responses.
-// 3.15.0 adds optional explicit mirror provenance to read-only message details.
-const APISchemaVersion = "3.15.0"
+// 3.15.0 adds native Gmail label, IMAP keyword, and Microsoft Graph category
+// reads and delta updates.
+// 3.16.0 adds authenticated implementation-only MCP capability discovery.
+// 3.17.0 adds bounded opt-in filename suggestions, including person scope.
+// 3.18.0 adds optional related_message_id to message detail and conversation windows.
+// 3.19.0 adds pipe OR in full-text search queries.
+// 3.20.0 adds read-only durable contact candidates and archived messaging routes.
+// 3.21.0 adds message embedding coverage and live batch diagnostics.
+// 3.22.0 adds account aliases, source lifecycle fields, account merging, and
+// owner source-maintenance requests. Existing source identifiers and account
+// requests remain valid.
+// 3.23.0 adds the Docbank attachment mirror routes, receipts and status states.
+// 3.24.0 adds authenticated streamed Muesli recording imports.
+// 3.25.0 adds archived chat discovery ranked by the best matching name or title.
+// 3.26.0 adds bounded search-aware deletion resolution with an explicit
+// max_results cap and matched_count for skipped matches.
+// 3.27.0 adds optional attachment text results and recording errors in media search.
+// 3.28.0 adds the typed calendar projection to calendar event message details.
+// 3.29.0 adds literal address filtering to the durable people Directory.
+// 3.30.0 adds the stored hidden_text_present flag to message details and search rows.
+// 3.31.0 adds literal OR warnings to full-text search responses.
+// 3.32.0 adds scheduled-work queue times and CardDAV scheduler activity.
+// 3.33.0 adds the read-only person tier preview and explanation routes.
+// 3.34.0 adds answered-call counts to person tier signals.
+// 3.35.0 adds archived calendar occurrence listing.
+// 3.36.0 adds stored plaintext range counts to document indexing status.
+// 3.37.0 omits first_at and last_at on person summaries with no sent or received messages, and returns participants with no sent or received messages instead of 404.
+// 3.38.0 adds exact sender and To participant identities to conversation windows
+// and canonical entry-kind filters to analytical requests.
+// 3.39.0 adds the optional account to staged deletion list summaries.
+// 3.40.0 adds timezone-aware daily message grouping and sent_only group filtering.
+// It also filters participant timelines to events and meetings attended by the owner.
+// 3.41.0 adds body_text for a single message's stored plain-text body, which can be generated from HTML and is empty when no plain text is stored; conversation windows leave it unset.
+// Older servers omit body_text; body keeps its HTML fallback.
+// 3.42.0 adds iMessage participant and attachment-size limits to settings.
+// 3.43.0 adds receiver-reported sender authentication to single-message reads.
+// 3.44.0 adds owner-only open-loop routes and done, snooze, and reopen decisions.
+// 3.45.0 adds sender labels to message and file search rows.
+// 3.46.0 adds measured CLI full-text pagination and semantic ranking cap overflow.
+// 3.47.0 adds retry hints to CLI and fast search.
+// 3.48.0 adds owner-only local message search activation and progress.
+// 3.49.0 adds verification.read for revealing detected verification content in delegated reads.
+// 3.50.0 adds provider-neutral message import.
+// 3.51.0 adds attachment processing outcomes and worker errors.
+// 4.0.0 removes local document commands, search, status, and operation lanes.
+// Docbank owns document processing.
+// 4.1.0 adds recorded names, saved contacts, and reconciled addresses to merge-list and detail responses,
+// registered service labels to current contact points, and identity keys to observations.
+// 4.2.0 adds attachment retrieval modes, coverage, and degradations to media search.
+// 5.0.0 makes file list and suggestion content availability nullable when storage has not been checked.
+// 5.1.0 adds keyed group overviews, time-group item totals, saved view schema 3, and saved view run timezones.
+// 5.2.0 adds open Kata issue search and optional task search queries.
+// 5.3.0 adds the IMAP authentication method to CLI accounts.
+// 5.4.0 allows native tag reads for source-deleted messages.
+// 5.5.0 adds source account matching repair.
+// 5.6.0 adds a refresh-only identity cache operation.
+// 5.7.0 adds first archived appearance to person contact state.
+// 5.8.0 advertises structured person-profile routes to MCP.
+// 5.9.0 adds meeting records.
+// 5.10.0 adds owner meeting link decisions.
+// 5.11.0 adds meeting link suggestions.
+// 5.12.0 adds owner-only email family lookup.
+// 5.13.0 adds fact decision outcomes, evidence filtering, and a person fact summary.
+// 5.14.0 adds each decision's submitted claim value to its history row.
+// 5.15.0 applies media search mode to recordings and reports their actual mode and degradations.
+// 5.16.0 adds standalone person creation at POST /api/v1/people/create.
+// 5.17.0 adds person, source, conversation and incoming filters to the message change feed.
+// 5.18.0 adds Directory cadence filters, ordering, presets and coverage.
+// 5.19.0 adds message export at GET /api/v1/cli/messages/export.
+// 5.20.0 adds message_type to file details.
+// 5.21.0 adds a browser tab title to message details.
+// 5.22.0 adds person attribute value selection by ordinal.
+// 5.23.0 rejects invalid person display names with a client error.
+// 5.24.0 adds CardDAV participant binding preview, reconciliation, undo, and sync conflict counts to run history.
+// 5.25.0 admits read-only Gmail inventory diagnostics through the generic CLI runner.
+// 5.26.0 adds if_exists=return and structured match details to person creation.
+// 5.27.0 supports vector and hybrid search under a source scope.
+// 5.28.0 serves CLI account counts from stored per-source totals, so account
+// listings no longer return stale, as_of, or counts_pending.
+// 5.29.0 fails backup freeze begin with backup_readers_busy when daemon archive readers do not stop.
+// 5.30.0 allows Kit and Vertex visual embedding settings.
+// 5.31.0 adds the Kit text embedding format setting.
+// 5.32.0 accepts include:cold in lexical message search to include Cold rooms.
+// 5.33.0 adds the refresh_labels option to CLI full sync.
+// 5.36.0 adds the read-only doctor fts check to the daemon CLI runner.
+// 5.37.0 adds mail sign-in and source-scoped imports.
+// 5.38.0 adds daemon restart and a Settings instance ID.
+// 5.39.0 adds Microsoft contacts device authorization.
+// 5.40.0 adds mail account sync settings.
+// 5.41.0 reports sources that keep failing to sync in health and source status.
+// 5.42.0 adds mode=auto with opportunistic FTS fallback to GET /api/v1/search.
+// 5.43.0 reports the shared embedding server in local search status.
+// 5.44.0 adds collection membership lookup and empty semantic collection scopes.
+// 5.45.0 lists .mbox and .pst files in Downloads at GET /api/v1/mail-files.
+// 5.46.0 adds accelerator and phase timings to GET /api/v1/search/similar and structured search deadline details on 503 search errors.
+// 5.47.0 adds paged person brief history and enrollment state to MCP-facing routes.
+// 5.48.0 adds organization-scoped people discovery and organization alias lookup.
+// 5.49.0 adds Gmail and whole-chat Beeper archive actions and incoming sender restrictions.
+// 5.50.0 adds scoped-agent calendar event reads.
+// 5.51.0 rejects CardDAV mutations during archive upgrade with carddav_paused_for_upgrade.
+// 5.52.0 admits Telegram account, chat listing, and sync commands through the generic CLI runner.
+// 5.53.0 reports Beeper re-anchor-required sources as unscheduled and rejects sync triggers with 409 Conflict.
+// 5.54.0 adds temporary event states, quotes, and exact-source sentence citations to person briefs.
+// 5.55.0 lists the people sweep CLI contract in MCP capabilities.
+// 5.56.0 adds owner-only Hex meeting imports and optional separate recording track uploads.
+// 5.57.0 admits search.read agent grants to the message change feed for their granted sources.
+// 5.58.0 adds provider Inbox and read filters to Explore and saved views.
+// 5.59.0 adds CardDAV approval state fencing and retained-connection reads.
+// 5.60.0 adds unresolved mail by cause to source status.
+// 5.61.0 adds PST import omissions to source status: folders and attachments_too_large causes, from_pst, and imports_need_attachments.
+// 5.62.0 includes Discord package skips in the source summary.
+// 5.66.0 adds SRT and WebVTT subtitle exports for meeting context.
+// 5.74.0 adds sender class and exact-mailbox relationship fields to single-message reads.
+// 5.78.0 adds person fact kinds and evidence freshness.
+// 5.79.0 adds exact-mailbox relationship ceilings to single-person and observed-participant reads.
+// 5.85.0 adds draft lint warnings, --strict, and --validate-only previews to the draft commands of the CLI runner.
+// 5.86.0 adds owner-only opt-in native MCP Events subscription routes.
+// 5.87.0 adds Google Contacts sign-in through the daemon's loopback callback.
+// 5.88.0 adds person_id, cadence and last_contact_channel to relationship rows, and cadence filters to POST /api/v1/relationships.
+// 5.89.0 adds owner-only contact delivery policy read and write routes.
+// 5.91.0 admits owner-only physical attachment verification through the CLI runner.
+// 5.92.0 admits source github sync through the generic CLI runner and adds GitHub schedule settings.
+const APISchemaVersion = "5.93.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
 func OpenAPIDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(false)
 	hardenSourceStatusPublicSchemas(doc)
+	hardenEmbeddingStatusSchemas(doc, false)
 	relaxResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	return doc
@@ -378,6 +503,7 @@ func OpenAPIDocument() *huma.OpenAPI {
 func openAPIClientDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(true)
 	hardenSourceStatusClientSchemas(doc)
+	hardenEmbeddingStatusSchemas(doc, true)
 	clearResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	applyClientCodegenExtensions(doc)
@@ -643,15 +769,21 @@ func hardenTaskLinkSchemas(doc *huma.OpenAPI) {
 }
 
 func hardenSourceStatusPublicSchemas(doc *huma.OpenAPI) {
+	nullablePublicObjectRefs(doc, "SourceStatus", "active_sync", "latest_sync", "last_successful_sync")
+}
+
+// nullablePublicObjectRefs publishes nullable object references as a oneOf
+// with null, which Huma does not infer from pointer fields.
+func nullablePublicObjectRefs(doc *huma.OpenAPI, schemaName string, names ...string) {
 	if doc == nil || doc.Components == nil || doc.Components.Schemas == nil {
 		return
 	}
-	schema := doc.Components.Schemas.Map()["SourceStatus"]
+	schema := doc.Components.Schemas.Map()[schemaName]
 	if schema == nil {
 		return
 	}
-	for _, name := range []string{"active_sync", "latest_sync", "last_successful_sync"} {
-		if property := schema.Properties[name]; property != nil {
+	for _, name := range names {
+		if property := schema.Properties[name]; property != nil && property.Ref != "" {
 			ref := property.Ref
 			property.Ref = ""
 			property.Type = ""
@@ -682,6 +814,47 @@ func hardenSourceStatusClientSchemas(doc *huma.OpenAPI) {
 	for name := range nullableRuns {
 		if property := schema.Properties[name]; property != nil {
 			property.Nullable = true
+		}
+	}
+}
+
+// embeddingStatusNullableFields are always-present nullable fields. The
+// public document marks object references with nullablePublicObjectRefs; the
+// Go client uses optional pointers for all of them, as with SourceStatus.
+var embeddingStatusNullableFields = map[string][]string{
+	"EmbeddingStatus":         {"active_generation", "diagnostics", "messages_per_minute", "eta_seconds"},
+	"EmbeddingDiagnostics":    {"current_batch", "last_error", "finished_at", "last_successful_batch_at"},
+	"EmbeddingBatch":          {"error"},
+	"EmbeddingJobState":       {"started_at", "queued_at"},
+	"EmbeddingSchedulerState": {"slot_held_since"},
+}
+
+func hardenEmbeddingStatusSchemas(doc *huma.OpenAPI, client bool) {
+	if doc == nil || doc.Components == nil || doc.Components.Schemas == nil {
+		return
+	}
+	for schemaName, names := range embeddingStatusNullableFields {
+		if !client {
+			nullablePublicObjectRefs(doc, schemaName, names...)
+			continue
+		}
+		schema := doc.Components.Schemas.Map()[schemaName]
+		if schema == nil {
+			continue
+		}
+		for _, name := range names {
+			property := schema.Properties[name]
+			if property == nil {
+				continue
+			}
+			if property.Ref != "" {
+				property.AllOf = []*huma.Schema{{Ref: property.Ref}}
+				property.Ref = ""
+				property.Type = "object"
+			}
+			property.Nullable = true
+			schema.Required = slices.DeleteFunc(schema.Required, func(required string) bool { return required == name })
+			nullableSchemaProperty(schema, name)
 		}
 	}
 }
@@ -748,7 +921,7 @@ func hardenExploreSchemas(doc *huma.OpenAPI) {
 }
 
 func exploreGroupingEnum() []any {
-	dimensions := explorecatalog.GroupingDimensions()
+	dimensions := explorecatalog.RequestGroupingDimensions()
 	values := make([]any, len(dimensions))
 	for index, dimension := range dimensions {
 		values[index] = dimension
@@ -926,7 +1099,65 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		return
 	}
 	schemas := doc.Components.Schemas.Map()
+	// These response properties stay required in JSON, but allow empty strings.
+	for _, field := range []struct{ schema, property string }{
+		{"Attendee", "email"},
+		{"Attendee", "display_name"},
+		{"CalendarOccurrence", "start_date"},
+		{"CalendarOccurrence", "end_date"},
+		{"CalendarOccurrence", "subject"},
+		{"ContactCandidate", "display_name"},
+		{"MediaAttachmentResult", "filename"},
+		{"MediaAttachmentResult", "containing_title"},
+		{"MediaAttachmentResult", "excerpt"},
+		{"MessageDetail", "tab_title"},
+		{"MessagingRoute", "merged_into_chat_id"},
+		{"MessagingRoute", "network"},
+		{"MessagingRoute", "network_label"},
+		{"MessagingRoute", "provider_chat_id"},
+		{"PersonBriefEnrollment", "actor"},
+		{"PersonMessagingRoutesPage", "alias_reason"},
+		{"ParticipantAddress", "display_value"},
+		{"ParticipantAddress", "service_slug"},
+		{"ParticipantAddress", "service_label"},
+		{"ParticipantAddress", "scope_kind"},
+		{"ParticipantAddress", "scope_value"},
+		{"ParticipantAddress", "participant_display_name"},
+	} {
+		if schema := schemas[field.schema]; schema != nil {
+			if property := schema.Properties[field.property]; property != nil {
+				if property.Extensions == nil {
+					property.Extensions = map[string]any{}
+				}
+				property.Extensions["x-omitempty"] = false
+				property.Extensions["x-oapi-codegen-extra-tags"] = map[string]any{
+					"validate": "omitempty",
+				}
+			}
+		}
+	}
+	for _, name := range []string{"FileSearchRow", "FileSuggestionRow", "PersonFileSearchRow", "PersonFileSuggestionRow"} {
+		if schema := schemas[name]; schema != nil {
+			if property := schema.Properties["content_available"]; property != nil {
+				setCodegenGoType(property, "*bool")
+				nullableSchemaProperty(schema, "content_available")
+			}
+		}
+	}
 	const emailProperty = "email"
+	if calendar := schemas["CalendarProjection"]; calendar != nil {
+		for name, goType := range map[string]string{"all_day": "*bool", "sequence": "*int64"} {
+			if property := calendar.Properties[name]; property != nil {
+				setCodegenGoType(property, goType)
+			}
+		}
+		// Fields the stored event does not carry are present as null, including
+		// zero-capable scalars. Keep every field nullable through parsing and
+		// encoding.
+		for _, name := range []string{statusFieldName, "sequence", "start", "end", "all_day", "time_zone", "ical_uid"} {
+			nullableSchemaProperty(calendar, name)
+		}
+	}
 	if input := schemas["GCalEventInput"]; input != nil {
 		for name, goType := range map[string]string{"attendees": "*[]GCalAttendee", "recurrence": "*[]string"} {
 			if field := input.Properties[name]; field != nil {
@@ -991,6 +1222,23 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			}
 		}
 	}
+	if message := schemas["ImportedMessage"]; message != nil {
+		// As with Meeting, the public schema keeps the title-or-body and
+		// single-body rules; the Go client gets a plain struct. A string keeps
+		// the caller's UTC offset, and metadata values stay arbitrary JSON.
+		message.AllOf = nil
+		if sentAt := message.Properties["sent_at"]; sentAt != nil {
+			setCodegenGoType(sentAt, "string")
+		}
+		if metadata := message.Properties["metadata"]; metadata != nil {
+			if values, ok := metadata.AdditionalProperties.(*huma.Schema); ok {
+				setCodegenGoType(values, "any")
+			}
+		}
+	}
+	if sender := schemas["MessageImportSender"]; sender != nil {
+		sender.AnyOf = nil
+	}
 	if totals := schemas["DurationTotals"]; totals != nil {
 		if average := totals.Properties["average_known_seconds"]; average != nil {
 			setCodegenGoType(average, "*float64")
@@ -999,9 +1247,11 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 	}
 	nullableSchemaProperty(schemas["Metrics"], "first_meeting_at")
 	nullableSchemaProperty(schemas["Metrics"], "last_meeting_at")
+	nullableSchemaProperty(schemas["FactSummary"], "latest_claim_at")
 	for schemaName, property := range map[string]string{
-		"MeetingPerson": emailProperty,
-		"Source":        "account_email",
+		"MeetingPerson":       emailProperty,
+		"Source":              "account_email",
+		"MessageImportSource": "account_email",
 	} {
 		if schema := schemas[schemaName]; schema != nil {
 			if email := schema.Properties[property]; email != nil {
@@ -1017,9 +1267,22 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		}
 	}
 
-	for _, schemaName := range []string{"FileSearchRow", "FileMetadataResponse", "PersonFileSearchRow", "MessageRecording"} {
-		if schema := schemas[schemaName]; schema != nil {
-			for _, property := range []string{"filename", "mime_type"} {
+	// An account without an alias still includes the required alias property.
+	if account := schemas["CliAccountResponse"]; account != nil && account.Properties["alias"] != nil {
+		account.Properties["alias"].Nullable = true
+	}
+	for _, fields := range []struct {
+		name       string
+		properties []string
+	}{
+		{"FileSearchRow", []string{"filename", "mime_type"}},
+		{"FileMetadataResponse", []string{"filename", "mime_type"}},
+		{"PersonFileSearchRow", []string{"filename", "mime_type"}},
+		{"MessageRecording", []string{"filename", "mime_type"}},
+		{"ChatDiscoveryResult", []string{"title", "source_display_name", "source_conversation_id", "source_identifier"}},
+	} {
+		if schema := schemas[fields.name]; schema != nil {
+			for _, property := range fields.properties {
 				if schema.Properties[property] != nil {
 					schema.Properties[property].Nullable = true
 				}
@@ -1065,6 +1328,17 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		}
 		for _, propertyName := range []string{"rejected_at", "superseded_at"} {
 			nullableSchemaProperty(brief, propertyName)
+		}
+	}
+	// Creation conflicts carry either ambiguity or participant-promotion data.
+	// Keep that JSON intact instead of generating an empty details struct.
+	if response := schemas["PersonCreateErrorResponse"]; response != nil {
+		if details := response.Properties["details"]; details != nil {
+			if details.Extensions == nil {
+				details.Extensions = map[string]any{}
+			}
+			details.Extensions["x-go-type"] = "jsontext.Value"
+			details.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
 		}
 	}
 	nullableSchemaProperty(schemas["PersonBriefEnrollment"], "enabled_at")
@@ -1140,6 +1414,44 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		}
 		schema.Extensions["x-enum-names"] = enumNames
 	}
+	for _, name := range []string{"FileSuggestionRow", "PersonFileSuggestionRow"} {
+		schema := schemas[name]
+		nullableSchemaProperty(schema, "occurred_at")
+		if schema == nil {
+			continue
+		}
+		// Unknown MIME is an empty string, not a missing property.
+		if mime := schema.Properties["mime_type"]; mime != nil {
+			mime.Nullable = true
+		}
+	}
+	for _, name := range []string{"FileSuggestionHTTPRequest", "PersonFileSuggestionHTTPRequest", "FileSuggestionRow", "PersonFileSuggestionRow", "CliMessageResponse", "MessageDetail", "Person", "PersonSummary"} {
+		if schema := schemas[name]; schema != nil {
+			for property, suffix := range map[string]string{
+				"mime_families": "MimeFamilies", "mime_family": "MimeFamily",
+				"directions": "Directions", "content_state": "ContentState", "filename_match": "FilenameMatch",
+				"sender_class": "SenderClass", "sender_class_basis": "SenderClassBasis", "sender_relationship": "SenderRelationship",
+				"sender_class_ceiling": "SenderClassCeiling", "sender_class_ceiling_basis": "SenderClassCeilingBasis",
+			} {
+				field := schema.Properties[property]
+				if field == nil {
+					continue
+				}
+				if field.Type == huma.TypeArray {
+					field = field.Items
+				}
+				values := make([]string, len(field.Enum))
+				for i, value := range field.Enum {
+					text, ok := value.(string)
+					if !ok {
+						panic("client codegen enum must contain strings")
+					}
+					values[i] = text
+				}
+				setEnumNames(field, qualifiedEnumNames(name+suffix, values))
+			}
+		}
+	}
 	if recording := schemas["MessageRecording"]; recording != nil {
 		setEnumNames(recording.Properties["state"], qualifiedEnumNames("MessageRecordingState",
 			[]string{recordingReady, recordingProcessing, recordingMissing, recordingFailed, recordingUnsupported, recordingMediaMissing, recordingUnavailable}))
@@ -1206,15 +1518,13 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 	}
 	setEnumNames(schemas["ExploreGroupDimension"], []any{
 		"ExploreGroupDimensionSource", "ExploreGroupDimensionParticipant", "ExploreGroupDimensionDomain",
-		"ExploreGroupDimensionMessageType", "ExploreGroupDimensionMailingList", "ExploreGroupDimensionKind", "ExploreGroupDimensionYear", "ExploreGroupDimensionMonth",
+		"ExploreGroupDimensionMessageType", "ExploreGroupDimensionMailingList", "ExploreGroupDimensionKind", "ExploreGroupDimensionYear", "ExploreGroupDimensionMonth", "ExploreGroupDimensionDay",
 	})
 	if counter := schemas["OperationPublicCounter"]; counter != nil {
 		setEnumNames(counter.Properties["unit"], []any{
 			"OperationPublicCounterUnitAttachments",
 			"OperationPublicCounterUnitBooks",
-			"OperationPublicCounterUnitChunks",
 			"OperationPublicCounterUnitContacts",
-			"OperationPublicCounterUnitDocuments",
 			"OperationPublicCounterUnitMessages",
 			"OperationPublicCounterUnitPeople",
 			"OperationPublicCounterUnitWrites",
@@ -1226,6 +1536,12 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			"MeetingImportResponseStatusUpdated",
 		})
 	}
+	if response := schemas["MessageImportResponse"]; response != nil {
+		setEnumNames(response.Properties["status"], []any{
+			"MessageImportResponseStatusCreated",
+			"MessageImportResponseStatusUpdated",
+		})
+	}
 	if request := schemas["MeetingActionsRequest"]; request != nil {
 		setEnumNames(request.Properties["status"], []any{
 			"MeetingActionsRequestStatusPending",
@@ -1234,6 +1550,23 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			"MeetingActionsRequestStatusUnknown",
 		})
 	}
+	// New provider enums must not claim the Muesli client's existing bare constants.
+	if request := schemas["HexRemoteRequest"]; request != nil {
+		setEnumNames(request.Properties["action"], qualifiedEnumNames("HexRemoteRequestAction", []string{"register", "upsert", "refresh"}))
+	}
+	if result := schemas["HexRemoteResult"]; result != nil {
+		setEnumNames(result.Properties["status"], qualifiedEnumNames("HexRemoteResultStatus", []string{"registered", "created", "updated", "unchanged", "refreshed"}))
+	}
+	for _, operation := range documentOperations(doc) {
+		if operation.OperationID == "importHexRecording" {
+			for _, parameter := range operation.Parameters {
+				if parameter.Name == "track" {
+					setEnumNames(parameter.Schema, qualifiedEnumNames("ImportHexRecordingQueryTrack", []string{"system", "microphone"}))
+				}
+			}
+		}
+	}
+
 	for schemaName, properties := range map[string]map[string][]any{
 		"AppendPersonNoteRequest": {
 			exploreFilterSource: {
@@ -1277,6 +1610,9 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 		"CardDAVContactSummaryResponse": {
 			"state": {"CardDAVContactSummaryResponseStatePresent", "CardDAVContactSummaryResponseStateDeleted", "CardDAVContactSummaryResponseStateUnavailable"},
 		},
+		"CardDAVMicrosoftAuthorizationStatus": {
+			"status": {"CardDAVMicrosoftAuthorizationStatusStatusPending", "CardDAVMicrosoftAuthorizationStatusStatusAuthorized", "CardDAVMicrosoftAuthorizationStatusStatusFailed"},
+		},
 		"CardDAVPublicationResponse": {
 			"pending_operation": {"CardDAVPublicationResponsePendingOperationCreate", "CardDAVPublicationResponsePendingOperationUpdate", "CardDAVPublicationResponsePendingOperationDelete"},
 			"state":             {"CardDAVPublicationResponseStateUnpublished", "CardDAVPublicationResponseStatePublished", "CardDAVPublicationResponseStatePending", "CardDAVPublicationResponseStateConflict"},
@@ -1288,8 +1624,9 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			"readiness": {"ExploreCacheUnavailableResponseReadinessAbsent", "ExploreCacheUnavailableResponseReadinessBuilding", "ExploreCacheUnavailableResponseReadinessInterrupted", "ExploreCacheUnavailableResponseReadinessStaleSchema", "ExploreCacheUnavailableResponseReadinessDrifted"},
 		},
 		"ExploreFilter": {
-			"dimension": {"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore", "ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount"},
+			"dimension": {"ExploreFilterDimensionSource", "ExploreFilterDimensionParticipant", "ExploreFilterDimensionDomain", "ExploreFilterDimensionMessageType", "ExploreFilterDimensionKind", "ExploreFilterDimensionMailingList", "ExploreFilterDimensionAfter", "ExploreFilterDimensionBefore", "ExploreFilterDimensionDeletion", "ExploreFilterDimensionIdentity", "ExploreFilterDimensionAccount", "ExploreFilterDimensionInboxState", "ExploreFilterDimensionReadState"},
 		},
+		"ExploreGroupRow": {"level": {"ExploreGroupRowLevelNone", "ExploreGroupRowLevelFirstQuartile", "ExploreGroupRowLevelSecondQuartile", "ExploreGroupRowLevelThirdQuartile", "ExploreGroupRowLevelFourthQuartile"}},
 		"ExploreGroupSort": {
 			"direction": {"ExploreGroupSortDirectionAsc", "ExploreGroupSortDirectionDesc"},
 			"field":     {"ExploreGroupSortFieldKey", "ExploreGroupSortFieldCount", "ExploreGroupSortFieldEstimatedBytes", "ExploreGroupSortFieldLatestAt"},
@@ -1314,9 +1651,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 				"ImportJobResponseStatusFailed",
 			},
 		},
-		"ExploreSelection": {
-			"mode": {"ExploreSelectionModeExplicit", "ExploreSelectionModeAllMatching"},
-		},
+		"ExploreSelection": {"mode": {"ExploreSelectionModeExplicit", "ExploreSelectionModeAllMatching"}},
 		"ExploreSort": {
 			"direction": {"ExploreSortDirectionDesc"},
 			"field":     {"ExploreSortFieldOccurredAt"},

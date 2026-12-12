@@ -3,7 +3,6 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -83,7 +82,7 @@ func TestNewQueryEmbeddingClient_VoyageContextualUsesContextualQueryRole(t *test
 		queryClientTestConfig(endpoint, vector.APIFormatVoyageContextual, "voyage-context-4"), "")
 	require.NoError(err)
 
-	vec, err := client.EmbedQuery(context.Background(), "who signed the lease?")
+	vec, err := client.EmbedQuery(t.Context(), "who signed the lease?")
 	require.NoError(err)
 	assert.Equal([]float32{0.25, 0.5, 0.75}, vec)
 
@@ -103,7 +102,7 @@ func TestNewQueryEmbeddingClient_DefaultFormatStaysOpenAICompatible(t *testing.T
 	client, err := newQueryEmbeddingClient(queryClientTestConfig(endpoint, "", "bge-m3"), "")
 	require.NoError(err)
 
-	vec, err := client.EmbedQuery(context.Background(), "who signed the lease?")
+	vec, err := client.EmbedQuery(t.Context(), "who signed the lease?")
 	require.NoError(err)
 	assert.Equal([]float32{0.25, 0.5, 0.75}, vec)
 
@@ -131,4 +130,15 @@ func TestNewQueryEmbeddingClient_RejectsFormatsItCannotBuild(t *testing.T) {
 		queryClientTestConfig("http://127.0.0.1:1/v1", vector.APIFormatVoyageContextual, "voyage-large-4"), "")
 	require.Error(err)
 	assert.Contains(err.Error(), "voyage-large-4")
+}
+
+func TestNewQueryEmbeddingClientKitRole(t *testing.T) {
+	rec, endpoint := embedTestServer(t, `{"data":[{"index":0,"embedding":[0.25,0.5,0.75]}]}`)
+	cfg := queryClientTestConfig(endpoint, vector.APIFormatKit, "nomic-embed-text")
+	client, err := newQueryEmbeddingClient(cfg, "")
+	require.NoError(t, err)
+	_, err = client.EmbedQuery(t.Context(), "hello")
+	require.NoError(t, err)
+	path, _ := rec.seen()
+	assert.Equal(t, "/v1/embed", path)
 }

@@ -1,0 +1,11 @@
+Archive threads touched by your GitHub account
+
+Usage:
+  msgvault source github sync [flags]
+
+Flags:
+      --build-cache[=true|false]      refresh analytics cache after this sync
+  -h, --help[=true|false]             help for sync
+      --no-build-cache[=true|false]   skip analytics cache refresh after this sync
+
+Global Flags: --agent-allow-insecure, --agent-token-file, --agent-url, --config, --home, --local, --log-file, --log-level, --log-sql, --log-sql-slow-ms, --no-log-file, --remote, -v/--verbose (see 'msgvault --help')

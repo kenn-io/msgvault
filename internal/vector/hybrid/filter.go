@@ -2,29 +2,19 @@ package hybrid
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"strings"
 
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
-// BuildFilter translates a parsed Gmail-syntax query into a
-// vector.Filter by resolving address/label tokens to IDs against the
-// main DB. Matches the semantics of the existing SQLite search path
-// (internal/store/api.go): address operators use substring LIKE
-// against participants.email_address; labels are matched by exact
-// name; subject terms, size bounds, attachment and date filters pass
-// through unchanged.
-//
-// Repeated same-field operators (e.g. `from:alice from:bob`,
-// `to:alice to:bob`, `label:promo label:billing`) preserve per-token
-// AND semantics at the message level: each token resolves to a group
-// of participant/label IDs, and the backend emits one EXISTS clause
-// per group, AND'd together. A single message with two `from`
-// recipients (one alice, one bob) satisfies both tokens.
+// BuildFilter translates a parsed Gmail-syntax query into a vector.Filter.
+// Sender terms remain message-level predicates so From-header names can differ
+// between messages from the same participant. Recipient and label tokens resolve
+// to ID groups; repeated recipient tokens remain independent requirements.
 //
 // Caller is responsible for any additional filter fields that do not
 // derive from the query string (e.g. a SourceID coming from an HTTP
@@ -35,11 +25,12 @@ import (
 // PostgreSQL (so ? becomes $N — pgx rejects bare ?); pass nil (or
 // SQLiteDialect.Rebind, which is identity) on SQLite to leave the
 // queries unchanged.
-func BuildFilter(ctx context.Context, db *sql.DB, rebind func(string) string, q *search.Query) (vector.Filter, error) {
+func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) string, q *search.Query) (vector.Filter, error) {
 	var f vector.Filter
 	if q == nil {
 		return f, nil
 	}
+	f.SenderTerms = append([]string(nil), q.FromAddrs...)
 	f.AccountScopes = append(search.AccountScopesFromQuery(q), search.CloneAccountScopes(q.AccountScopes)...)
 	if rebind == nil {
 		rebind = identityRebind
@@ -49,7 +40,6 @@ func BuildFilter(ctx context.Context, db *sql.DB, rebind func(string) string, q 
 		addrs []string
 		dst   *[][]int64
 	}{
-		{q.FromAddrs, &f.SenderGroups},
 		{q.ToAddrs, &f.ToGroups},
 		{q.CcAddrs, &f.CcGroups},
 		{q.BccAddrs, &f.BccGroups},
@@ -122,12 +112,11 @@ func BuildFilter(ctx context.Context, db *sql.DB, rebind func(string) string, q 
 
 // ApplyMessageFilter intersects an exact structured TUI filter with the
 // Gmail-syntax filter already built from the user's search query. Address,
-// domain, and label drill values are resolved with equality semantics; this
-// deliberately differs from user-authored from:/label: operators, which keep
-// their documented substring behavior.
+// domain, and label drill values resolve with equality semantics.
+// User-authored from:/label: operators keep their documented matching rules.
 func ApplyMessageFilter(
 	ctx context.Context,
-	db *sql.DB,
+	db store.SQLReader,
 	rebind func(string) string,
 	f *vector.Filter,
 	structured query.MessageFilter,
@@ -166,30 +155,33 @@ func ApplyMessageFilter(
 		f.ListID = structured.ListID
 	}
 
+	// Resolve each address through its own evidence; Full membership alone
+	// does not admit a value supplied only by a Cold room.
+	emailEligible := store.FullParticipantValueWhere("p.id", "'email'", "p.email_address")
 	if structured.Sender != "" {
-		group, err := resolveExactParticipantIDs(ctx, db, rebind,
-			"email_address = ? OR phone_number = ?", structured.Sender, structured.Sender)
-		if err != nil {
-			return err
+		if address, err := search.ParseAccountAddress(structured.Sender); err == nil {
+			f.SenderTerms = append(f.SenderTerms, address)
+		} else {
+			phoneEligible := store.FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")
+			where := "((p.email_address = ? AND " + emailEligible + ") OR (p.phone_number = ? AND " + phoneEligible + "))"
+			group, err := resolveExactParticipantIDs(ctx, db, rebind,
+				where, structured.Sender, structured.Sender)
+			if err != nil {
+				return err
+			}
+			f.SenderExactGroups = append(f.SenderExactGroups, noMatchGroup(group))
 		}
-		f.SenderExactGroups = append(f.SenderExactGroups, noMatchGroup(group))
 	}
 	if structured.Recipient != "" {
 		group, err := resolveExactParticipantIDs(ctx, db, rebind,
-			"email_address = ?", structured.Recipient)
+			"p.email_address = ? AND "+emailEligible, structured.Recipient)
 		if err != nil {
 			return err
 		}
 		f.RecipientAnyGroups = append(f.RecipientAnyGroups, noMatchGroup(group))
 	}
 	if structured.Domain != "" {
-		group, err := resolveExactParticipantIDs(ctx, db, rebind, "domain = ?", structured.Domain)
-		if err != nil {
-			return err
-		}
-		// Domain drill-downs intentionally match only explicit `from`
-		// recipient rows, matching query.MessageFilter semantics.
-		f.SenderGroups = append(f.SenderGroups, noMatchGroup(group))
+		f.SenderDomain = structured.Domain
 	}
 	if structured.Label != "" {
 		group, err := resolveExactLabelIDs(ctx, db, rebind, structured.Label)
@@ -271,12 +263,12 @@ func intersectMessageTypes(existing, exact []string) []string {
 
 func resolveExactParticipantIDs(
 	ctx context.Context,
-	db *sql.DB,
+	db store.SQLReader,
 	rebind func(string) string,
 	where string,
 	args ...any,
 ) ([]int64, error) {
-	rows, err := db.QueryContext(ctx, rebind("SELECT id FROM participants WHERE "+where), args...)
+	rows, err := db.QueryContext(ctx, rebind("SELECT p.id FROM participants p WHERE "+where), args...)
 	if err != nil {
 		return nil, fmt.Errorf("query exact participants: %w", err)
 	}
@@ -295,7 +287,7 @@ func resolveExactParticipantIDs(
 	return ids, nil
 }
 
-func resolveExactLabelIDs(ctx context.Context, db *sql.DB, rebind func(string) string, label string) ([]int64, error) {
+func resolveExactLabelIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, label string) ([]int64, error) {
 	rows, err := db.QueryContext(ctx, rebind("SELECT id FROM labels WHERE LOWER(name) = LOWER(?)"), label)
 	if err != nil {
 		return nil, fmt.Errorf("query exact labels: %w", err)
@@ -329,7 +321,7 @@ func noMatchGroup(ids []int64) []int64 {
 // group, which makes the per-group EXISTS check fail and returns zero
 // hits overall — preserving the SQLite path's "any unknown token
 // poisons the whole field" semantic.
-func resolveAddressGroups(ctx context.Context, db *sql.DB, rebind func(string) string, addrs []string) ([][]int64, error) {
+func resolveAddressGroups(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string) ([][]int64, error) {
 	groups := make([][]int64, 0, len(addrs))
 	for _, a := range addrs {
 		ids, err := resolveParticipantIDs(ctx, db, rebind, []string{a})
@@ -346,7 +338,7 @@ func resolveAddressGroups(ctx context.Context, db *sql.DB, rebind func(string) s
 
 // resolveLabelGroups is the label-side counterpart of
 // resolveAddressGroups.
-func resolveLabelGroups(ctx context.Context, db *sql.DB, rebind func(string) string, labels []string) ([][]int64, error) {
+func resolveLabelGroups(ctx context.Context, db store.SQLReader, rebind func(string) string, labels []string) ([][]int64, error) {
 	groups := make([][]int64, 0, len(labels))
 	for _, l := range labels {
 		ids, err := resolveLabelIDs(ctx, db, rebind, []string{l})
@@ -365,17 +357,17 @@ func resolveLabelGroups(ctx context.Context, db *sql.DB, rebind func(string) str
 // contains any of the supplied tokens as a substring. Mirrors the
 // `from:` / `to:` behavior in internal/store/api.go so vector/hybrid
 // search agrees with the FTS path.
-func resolveParticipantIDs(ctx context.Context, db *sql.DB, rebind func(string) string, addrs []string) ([]int64, error) {
+func resolveParticipantIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, addrs []string) ([]int64, error) {
 	if len(addrs) == 0 {
 		return nil, nil
 	}
 	parts := make([]string, 0, len(addrs))
 	args := make([]any, 0, len(addrs))
 	for _, a := range addrs {
-		parts = append(parts, `LOWER(email_address) LIKE ? ESCAPE '\'`)
+		parts = append(parts, `LOWER(p.email_address) LIKE ? ESCAPE '\'`)
 		args = append(args, "%"+escapeLike(strings.ToLower(a))+"%")
 	}
-	q := rebind("SELECT id FROM participants WHERE " + strings.Join(parts, " OR "))
+	q := rebind("SELECT p.id FROM participants p WHERE (" + strings.Join(parts, " OR ") + ") AND " + store.FullParticipantValueWhere("p.id", "'email'", "p.email_address"))
 	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query participants: %w", err)
@@ -400,7 +392,7 @@ func resolveParticipantIDs(ctx context.Context, db *sql.DB, rebind func(string) 
 // `label:` behavior in internal/store/api.go (LOWER(l.name) LIKE
 // '%token%' ESCAPE '\') so vector/hybrid search agrees with the FTS
 // path on which label matches a user-supplied token.
-func resolveLabelIDs(ctx context.Context, db *sql.DB, rebind func(string) string, labels []string) ([]int64, error) {
+func resolveLabelIDs(ctx context.Context, db store.SQLReader, rebind func(string) string, labels []string) ([]int64, error) {
 	if len(labels) == 0 {
 		return nil, nil
 	}
