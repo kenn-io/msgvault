@@ -981,7 +981,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 		//     wouldn't fire).
 		msgTrunc := m.BodyTruncated || chunkTail
 		chunkIndex := 0
-		for j, sp := range spans {
+		for _, sp := range spans {
 			// Match the client's blank-input rule while preserving source offsets.
 			if embedmodel.BlankText(sp.Text) {
 				continue
@@ -997,9 +997,10 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 				// Trunc flags either: a hard-cut chunk where a
 				// sentence may have been split across the boundary
 				// (overlap exists to recover from this), or any
-				// chunk of a message that was truncated upstream.
-				Trunc: msgTrunc ||
-					(chunkPolicy.MaxRunes > 0 && (sp.CharEnd-sp.CharStart) == chunkPolicy.MaxRunes && j < len(spans)-1),
+				// chunk of a message that was truncated upstream. A
+				// soft break that lands on the window end is a full
+				// window, not a cut.
+				Trunc: msgTrunc || sp.HardCut,
 			}
 			pieces = append(pieces, ic)
 			inputs = append(inputs, sp.Text)

@@ -69,8 +69,10 @@ that server in place of the built-in one under the same conditions, and
 **Settings** shows the server's address. When the server or its model changes,
 MsgVault rebuilds the message index at its next start.
 
-The built-in server uses Arctic XS, a 45 MB model that embeds about 15 times
-faster than Nomic on a computer without a GPU. A setup that already uses the
+The built-in server uses Arctic XS, a 45 MB model. On a computer without a GPU,
+a full index of 400 test messages took 7.7 times less time than Nomic on the
+same server, and 1.5 times less than the Nomic server MsgVault shipped before,
+while using 26 times less CPU. A setup that already uses the
 built-in Nomic model shows "A smaller built-in model is ready" in **Settings**.
 Click **Switch** to download Arctic XS and rebuild the index in the background
 while keyword search keeps answering. If the build fails or stops, the row

@@ -14,6 +14,11 @@ type ChunkSpan struct {
 	Text      string
 	CharStart int
 	CharEnd   int
+	// HardCut is true when no paragraph, sentence, or word break fit the back
+	// quarter of the window, so the window ends mid-word and the next one
+	// starts inside the overlap. A break that lands exactly on the window end
+	// is not a hard cut.
+	HardCut bool
 }
 
 // ChunkText splits text into windows of at most maxRunes runes each,
@@ -132,9 +137,12 @@ func ChunkText(text string, maxRunes, overlapRunes, maxSpans int) (spans []Chunk
 		// the window already reaches the end of text — no need to find
 		// a "nice" cut for the final span.
 		cut := windowEnd
+		hardCut := false
 		if windowEnd < totalRunes {
 			searchFloor := max(cursor+(maxRunes*3/4), cursor+1)
-			cut = findSoftBreak(text, runeByteOffsets, searchFloor, windowEnd)
+			var found bool
+			cut, found = findSoftBreak(text, runeByteOffsets, searchFloor, windowEnd)
+			hardCut = !found
 		}
 
 		startByte := runeByteOffsets[cursor]
@@ -143,6 +151,7 @@ func ChunkText(text string, maxRunes, overlapRunes, maxSpans int) (spans []Chunk
 			Text:      text[startByte:endByte],
 			CharStart: cursor,
 			CharEnd:   cut,
+			HardCut:   hardCut,
 		}
 		spans = append(spans, span)
 
@@ -173,12 +182,12 @@ func buildRuneByteOffsets(s string) []int {
 
 // findSoftBreak scans runeByteOffsets[floor:ceil] for the last
 // preferred break — paragraph, sentence, or word — and returns its
-// rune index. Returns ceil if no soft break is found in the search
-// window. Ordering: paragraph beats sentence beats word, so a "good"
+// rune index and true. Returns ceil and false if no soft break is found in
+// the search window. Ordering: paragraph beats sentence beats word, so a "good"
 // boundary near the end wins over a "great" one near the beginning of
 // the search window. This keeps each chunk closer to maxRunes; cutting
 // far short to chase a paragraph break would waste budget.
-func findSoftBreak(text string, runeByteOffsets []int, floor, ceil int) int {
+func findSoftBreak(text string, runeByteOffsets []int, floor, ceil int) (int, bool) {
 	// Examine bytes between floor and ceil. We compare against fixed
 	// ASCII byte patterns — none of the break sequences span multi-byte
 	// runes, so byte-level lookups give the same answer as rune-level
@@ -191,7 +200,7 @@ func findSoftBreak(text string, runeByteOffsets []int, floor, ceil int) int {
 	if paragraph >= 0 {
 		// Cut after the "\n\n" so the new chunk does not begin with
 		// blank lines.
-		return byteToRune(runeByteOffsets, byteFloor+paragraph+2)
+		return byteToRune(runeByteOffsets, byteFloor+paragraph+2), true
 	}
 
 	// Sentence terminators followed by space/newline. Check ". " /
@@ -203,15 +212,15 @@ func findSoftBreak(text string, runeByteOffsets []int, floor, ceil int) int {
 		}
 	}
 	if bestSentence > 0 {
-		return byteToRune(runeByteOffsets, byteFloor+bestSentence)
+		return byteToRune(runeByteOffsets, byteFloor+bestSentence), true
 	}
 
 	// Word boundary — last space in the window.
 	if space := strings.LastIndexByte(window, ' '); space > 0 {
-		return byteToRune(runeByteOffsets, byteFloor+space+1)
+		return byteToRune(runeByteOffsets, byteFloor+space+1), true
 	}
 
-	return ceil
+	return ceil, false
 }
 
 // byteToRune converts a byte offset into the rune index by binary
