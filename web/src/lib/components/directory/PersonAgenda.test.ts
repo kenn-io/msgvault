@@ -728,21 +728,113 @@ it('removes a draft entry when its agenda text is erased', async () => {
 
 it('keeps a newer agenda draft from another view when an older view adds a task', async () => {
   const onAnnounce = vi.fn();
+  let finish!: (response: Response) => void;
   const client = createAPIClient(async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     if (isStatus(request)) return readyStatus();
-    if (request.method === 'POST') return Response.json({ item: item('one', 'Older task') }, { status: 201 });
+    if (request.method === 'POST') return new Promise<Response>(resolve => { finish = resolve; });
     return Response.json({ project: 'example', items: [] });
   });
   const first = render(PersonAgenda, { client, personID: 909, onAnnounce });
   await openForm();
   await typeTask('Older task');
+  await fireEvent.click(within(first.container).getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(finish).toBeDefined());
   const second = render(PersonAgenda, { client, personID: 909 });
   const newer = await within(second.container).findByLabelText('New task');
   await fireEvent.input(newer, { target: { value: 'Newer task' } });
-  await fireEvent.click(within(first.container).getByRole('button', { name: 'Add task' }));
+  await act(async () => { finish(Response.json({ item: item('one', 'Older task') }, { status: 201 })); });
   await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Task added.'));
   first.unmount(); second.unmount();
   const reopened = render(PersonAgenda, { client, personID: 909 });
   expect(await within(reopened.container).findByLabelText('New task')).toHaveProperty('value', 'Newer task');
+});
+
+it('reuses the request after a lost response and a remount', async () => {
+  const keys: (string | null)[] = [];
+  const tasks = new Map<string | null, ReturnType<typeof item>>();
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') {
+      const key = request.headers.get('Idempotency-Key');
+      keys.push(key);
+      if (!tasks.has(key)) tasks.set(key, item(`task-${tasks.size}`, 'Follow up'));
+      if (keys.length === 1) throw new TypeError('Lost response');
+      return Response.json({ item: tasks.get(key) }, { status: 201 });
+    }
+    return Response.json({ project: 'example', items: [...tasks.values()] });
+  });
+  const first = render(PersonAgenda, { client, personID: 981 });
+  await openForm();
+  await typeTask('Follow up');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(keys).toHaveLength(1));
+  await screen.findByRole('button', { name: 'Retry' });
+  first.unmount();
+  const other = render(PersonAgenda, { client, personID: 982 });
+  await screen.findByText('Follow up');
+  other.unmount();
+  render(PersonAgenda, { client, personID: 981 });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add task' })).toHaveProperty('disabled', false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(keys).toHaveLength(2));
+  expect(tasks.size).toBe(1);
+});
+
+it('updates the replacement agenda after an earlier view completes', async () => {
+  let finish!: (response: Response) => void;
+  let created = false;
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') return new Promise<Response>(resolve => { finish = resolve; });
+    return Response.json({ project: 'example', items: created ? [item('created', 'Call Ann')] : [] });
+  });
+  const first = render(PersonAgenda, { client, personID: 983 });
+  await openForm();
+  await typeTask('Call Ann');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  first.unmount();
+  const other = render(PersonAgenda, { client, personID: 984 });
+  await screen.findByText('No tasks yet');
+  other.unmount();
+  render(PersonAgenda, { client, personID: 983 });
+  expect(await screen.findByLabelText('New task')).toHaveProperty('value', 'Call Ann');
+  created = true;
+  await act(async () => { finish(Response.json({ item: item('created', 'Call Ann') }, { status: 201 })); });
+  await waitFor(() => expect(textDraft('agenda', '983').read()).toBe(''));
+  await waitFor(() => expect(screen.queryByDisplayValue('Call Ann')).toBeNull());
+  expect(await screen.findByText('Call Ann')).toBeDefined();
+});
+
+it('creates a deliberate new task with the same title after a confirmed submission', async () => {
+  const keys: (string | null)[] = [];
+  const tasks = new Map<string | null, ReturnType<typeof item>>();
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') {
+      const key = request.headers.get('Idempotency-Key');
+      keys.push(key);
+      if (!tasks.has(key)) tasks.set(key, item(`task-${tasks.size}`, 'Follow up'));
+      return Response.json({ item: tasks.get(key) }, { status: 201 });
+    }
+    return Response.json({ project: 'example', items: [...tasks.values()] });
+  });
+  const first = render(PersonAgenda, { client, personID: 987 });
+  await openForm();
+  await typeTask('Follow up');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await screen.findByText('Follow up');
+  first.unmount();
+  render(PersonAgenda, { client, personID: 987 });
+  await screen.findByText('Follow up');
+  await openForm();
+  await typeTask('Follow up');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(keys).toHaveLength(2));
+  expect(keys[0]).toBeTruthy();
+  expect(tasks.size).toBe(2);
 });

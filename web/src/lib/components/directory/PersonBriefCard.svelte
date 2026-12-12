@@ -20,7 +20,9 @@
   const controller = new PersonBriefController(untrack(() => client));
   let root = $state<HTMLElement>();
   let alsoTrack = $state(false);
-  let rejectReason = $state('');
+  // The draft is shared, so a view that remounts mid-request sees the
+  // earlier view clear the reason it submitted.
+  const rejectReason = $derived(textDraft('brief', String(personID)).read());
   let expandedSentence = $state<string | null>(null);
   let loadedRefreshKey: string | undefined;
   // The switch is bound, not read-only, because a native checkbox keeps
@@ -42,7 +44,6 @@
     untrack(() => {
       if (controller.personID !== nextPersonID) {
         alsoTrack = false;
-        rejectReason = textDraft('brief', String(nextPersonID)).read();
         expandedSentence = null;
         loadedRefreshKey = nextRefreshKey;
         void controller.setPerson(nextPersonID);
@@ -129,13 +130,11 @@
 
   async function rejectBrief(): Promise<void> {
     const contextToken = controller.contextToken;
-    const submittedPersonID = personID;
-    const draft = textDraft('brief', String(submittedPersonID));
+    const draft = textDraft('brief', String(personID));
     const submittedReason = rejectReason;
     const outcome = await controller.reject(submittedReason);
     if (outcome.kind !== 'confirmed') return;
-    const cleared = draft.clearIfSubmitted(submittedReason);
-    if (cleared && personID === submittedPersonID) rejectReason = '';
+    draft.clearIfSubmitted(submittedReason);
     if (!controller.isContextCurrent(contextToken)) return;
     if (controller.announcement) onAnnounce(controller.announcement);
   }
@@ -332,7 +331,7 @@
 
           <div class="actions">
             <TextInput
-              bind:value={() => rejectReason, (value) => { rejectReason = value; textDraft('brief', String(personID)).write(value); }}
+              bind:value={() => rejectReason, (value) => textDraft('brief', String(personID)).write(value)}
               size="sm"
               ariaLabel="Why this brief is wrong (optional)"
               placeholder="Why this brief is wrong (optional)"

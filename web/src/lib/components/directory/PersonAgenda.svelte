@@ -1,5 +1,11 @@
+<script module lang="ts">
+  import { SvelteMap } from 'svelte/reactivity';
+
+  const tasksAdded = new SvelteMap<number, number>();
+</script>
+
 <script lang="ts">
-  import { textDraft } from '../../drafts';
+  import { retryDraft, textDraft } from '../../drafts';
   import { Button, Chip, IconButton, TextInput, Typeahead } from '@kenn-io/kit-ui';
   import X from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
@@ -33,7 +39,9 @@
   let integrationState = $state('loading');
   let integrationMessage = $state('');
   let truncated = $state(false);
-  let title = $state('');
+  // The draft is shared, so a view that remounts mid-request sees the
+  // earlier view clear the text it submitted.
+  const title = $derived(textDraft('agenda', String(personID)).read());
   let listName = $state('agenda');
   const listOptions = $derived(
     [...new Set([listName, 'agenda', ...items.map((item) => item.list)])]
@@ -44,10 +52,11 @@
   let generation = 0;
   let mutationToken = 0;
   let controller: AbortController | null = null;
-  const retryRequests = new Map<string, string>();
   let selectedPersonID: number | undefined;
   let selectedClient: APIClient | undefined;
   let loadedRefreshKey: string | undefined;
+  // A task added from an earlier view of this person refreshes the current one.
+  let loadedAdds = 0;
 
   const mutationReady = $derived(integrationState === 'ready');
   const stateMessage = $derived.by(() => {
@@ -62,15 +71,15 @@
     const nextPersonID = personID;
     const nextClient = client;
     const nextRefreshKey = refreshKey;
+    const adds = tasksAdded.get(nextPersonID) ?? 0;
     const pending = mutating;
     untrack(() => {
       const selectionChanged = selectedPersonID !== nextPersonID || selectedClient !== nextClient;
       if (selectionChanged) {
         selectedPersonID = nextPersonID;
         selectedClient = nextClient;
-        title = textDraft('agenda', String(nextPersonID)).read();
         listName = textDraft('agenda-list', String(nextPersonID)).read('agenda');
-        adding = title !== '';
+        adding = textDraft('agenda', String(nextPersonID)).read() !== '';
         // Release the new person's controls while the prior person's write
         // settles. Its token can no longer change this selection's state.
         mutationToken++;
@@ -78,7 +87,7 @@
       }
       // Same-person revisions keep write ownership and retry protection.
       // Revisit a deferred revision when the pending write releases the form.
-      if (selectionChanged || (nextRefreshKey !== loadedRefreshKey && !pending)) {
+      if (selectionChanged || ((nextRefreshKey !== loadedRefreshKey || adds !== loadedAdds) && !pending)) {
         items = [];
         failure = null;
         integrationState = 'loading';
@@ -94,6 +103,7 @@
   async function load(selectedPersonID = personID): Promise<void> {
     // A successful write's reload also covers revisions deferred during it.
     loadedRefreshKey = refreshKey;
+    loadedAdds = tasksAdded.get(selectedPersonID) ?? 0;
     const current = ++generation;
     controller?.abort();
     controller = new AbortController();
@@ -142,6 +152,7 @@
     const submittedClient = client;
     const draft = textDraft('agenda', String(submittedPersonID));
     const listDraft = textDraft('agenda-list', String(submittedPersonID));
+    const retry = retryDraft('agenda', String(submittedPersonID));
     const submittedList = listName;
     const trimmedTitle = submittedTitle.trim();
     const effectiveList = canonicalList(listName);
@@ -151,8 +162,7 @@
     // outcome; any payload change must not replay the prior request, so it
     // mints a fresh key instead.
     const fingerprint = `${personID}\u0000${trimmedTitle}\u0000${effectiveList}`;
-    const requestID = retryRequests.get(fingerprint) ?? globalThis.crypto.randomUUID();
-    retryRequests.set(fingerprint, requestID);
+    const requestID = retry.identity(fingerprint);
     // Drop stale errors when the selection changes, but refresh the submitted
     // person if the user returns before the write finishes.
     const current = generation;
@@ -168,9 +178,10 @@
       if (!data) throw new Error(messageFor(responseError, ''));
       const cleared = listDraft.read('agenda') === submittedList && draft.clearIfSubmitted(submittedTitle);
       if (cleared) listDraft.clear();
-      if (retryRequests.get(fingerprint) === requestID) retryRequests.delete(fingerprint);
+      retry.clear(requestID);
+      tasksAdded.set(submittedPersonID, (tasksAdded.get(submittedPersonID) ?? 0) + 1);
       if (personID !== submittedPersonID || client !== submittedClient) return;
-      if (cleared) title = '';
+      loadedAdds++;
       onAnnounce('Task added.');
       if (mutating && token !== mutationToken) return;
       await load();
@@ -245,7 +256,7 @@
   </div>{/if}
   {#if mutationReady && adding}
     <form data-form onsubmit={(event) => { event.preventDefault(); void createItem(); }}>
-      <TextInput bind:value={() => title, (value) => { title = value; textDraft('agenda', String(personID)).write(value); if (value) textDraft('agenda-list', String(personID)).write(listName === 'agenda' ? '' : listName); }} ariaLabel="New task" placeholder="Task" block size="lg" autofocus disabled={mutating}>
+      <TextInput bind:value={() => title, (value) => { textDraft('agenda', String(personID)).write(value); if (value) textDraft('agenda-list', String(personID)).write(listName === 'agenda' ? '' : listName); }} ariaLabel="New task" placeholder="Task" block size="lg" autofocus disabled={mutating}>
         {#snippet suffix()}
           <div class="list-picker">
             <Typeahead options={listOptions} value={listName} fallbackLabel="agenda" placeholder="List" allowCustom disabled={mutating} onselect={(value) => { listName = canonicalList(value); textDraft('agenda-list', String(personID)).write(listName === 'agenda' ? '' : listName); }}>
@@ -258,7 +269,7 @@
       </TextInput>
       <div class="form-actions">
         <Button type="submit" label="Add task" disabled={mutating || !title.trim()} />
-        <Button label="Cancel" disabled={mutating} onclick={() => { adding = false; title = ''; listName = 'agenda'; textDraft('agenda', String(personID)).clear(); textDraft('agenda-list', String(personID)).clear(); failure = null; }} />
+        <Button label="Cancel" disabled={mutating} onclick={() => { adding = false; listName = 'agenda'; textDraft('agenda', String(personID)).clear(); textDraft('agenda-list', String(personID)).clear(); retryDraft('agenda', String(personID)).clear(); failure = null; }} />
       </div>
     </form>
   {/if}
