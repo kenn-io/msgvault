@@ -101,6 +101,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	}
 	// A built-in Nomic setup that an Arctic XS switch hasn't finished offers the switch.
 	upgrade := !missingRuntime && builtinSwitchPending(ctx, cfg, backend)
+	needsIndex := !missingRuntime && !upgrade && builtinIndexMissing(ctx, cfg, backend)
 	model := builtinTextModel(cfg.Embeddings)
 	if upgrade {
 		model = embedlocal.ArcticXSModel
@@ -131,7 +132,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		provider, status.DownloadBytes = "ollama", 0
 	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
-		DownloadBytes: status.DownloadBytes, Upgrade: upgrade, Phase: "idle"}, nil
+		DownloadBytes: status.DownloadBytes, Upgrade: upgrade, NeedsIndex: needsIndex, Phase: "idle"}, nil
 }
 
 // ollamaHoldsText reports whether the Ollama server msgvault is set to use runs
@@ -206,6 +207,17 @@ func builtinSwitchPending(ctx context.Context, cfg vector.Config, backend vector
 		return err == nil && building != nil && stockNomic(building.Fingerprint)
 	}
 	return err == nil && stockNomic(active.Fingerprint)
+}
+
+// builtinIndexMissing reports whether an enabled built-in Arctic XS setup has
+// no active index, because its first build failed before it created one or
+// stopped before it finished. A move off Nomic is a switch, not a missing index.
+func builtinIndexMissing(ctx context.Context, cfg vector.Config, backend vector.Backend) bool {
+	if backend == nil || !cfg.Enabled || !cfg.Embeddings.LocalOnly || !vector.IsArcticXS(cfg.Embeddings.Model) {
+		return false
+	}
+	_, err := backend.ActiveGeneration(ctx)
+	return errors.Is(err, vector.ErrNoActiveGeneration) && !builtinSwitchPending(ctx, cfg, backend)
 }
 
 // embeddingServerLabel names a recorded server by its host and path, so
@@ -316,7 +328,8 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	} else {
 		switching := stockBuiltinNomic(loaded.Vector.Embeddings) && loaded.Vector.Enabled
 		if live != nil {
-			switching = builtinSwitchPending(ctx, loaded.Vector, live.Backend)
+			// A missing index retries through the same path, with --setup-if-needed.
+			switching = builtinSwitchPending(ctx, loaded.Vector, live.Backend) || builtinIndexMissing(ctx, loaded.Vector, live.Backend)
 		}
 		detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || switching || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
 	}

@@ -1258,3 +1258,50 @@ func TestLocalEmbeddingsSwitchStopsAnOldServerOnlyAfterTheInstall(t *testing.T) 
 		})
 	}
 }
+
+// An enabled built-in Arctic XS setup with no active index offers a build, and
+// the click runs it instead of returning early. A failed switch keeps its
+// Nomic notice, and a working index offers nothing.
+func TestLocalEmbeddingsOffersABuildWhenArcticXSHasNoIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, f *localActivationFixture)
+		want  bool
+	}{
+		{"nothing was created", func(*testing.T, *localActivationFixture) {}, true},
+		{"unfinished Arctic XS build", func(t *testing.T, f *localActivationFixture) {
+			_, err := f.handle.vf.Backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
+			require.NoError(t, err)
+		}, true},
+		{"active Arctic XS index", func(t *testing.T, f *localActivationFixture) {
+			id, err := f.handle.vf.Backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
+			require.NoError(t, err)
+			require.NoError(t, f.handle.vf.Backend.ActivateGeneration(f.ctx, id, true))
+		}, false},
+		{"failed switch from Nomic", func(t *testing.T, f *localActivationFixture) {
+			id, err := f.handle.vf.Backend.CreateGeneration(f.ctx, setupOllamaTextModel, setupOllamaTextDim, nomicFingerprint())
+			require.NoError(t, err)
+			require.NoError(t, f.handle.vf.Backend.ActivateGeneration(f.ctx, id, true))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocalActivationFixture(t, "")
+			f.useStockNomic(t, false, arcticXSRecipe(embedlocal.ArcticXSModel))
+			tc.setup(t, f)
+			status, err := f.controller.Inspect(f.ctx)
+			require.NoError(t, err)
+			assert.True(t, status.Enabled)
+			assert.Equal(t, tc.want, status.NeedsIndex)
+			if !tc.want {
+				return
+			}
+			assert.False(t, status.Upgrade, "a first build is not a switch")
+			require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			require.Len(t, f.runner.calls, 1)
+			assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
+			status, err = f.controller.Inspect(f.ctx)
+			require.NoError(t, err)
+			assert.False(t, status.NeedsIndex)
+		})
+	}
+}

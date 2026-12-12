@@ -1422,3 +1422,21 @@ describe('switching the built-in model', () => {
     await waitFor(() => expect(localPosts(seen)).toHaveLength(2));
   });
 });
+
+describe('built-in search with no index', () => {
+  it('offers Build index and starts the build', async () => {
+    const noIndex = localStatus({ enabled: true, provider: 'builtin', download_bytes: 0, needs_index: true });
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+      if (request.method === 'POST') return Response.json({ ...noIndex, running: true }, { status: 202 });
+      return Response.json(noIndex);
+    });
+    render(SettingsWorkspace, { client, operationsController });
+    await screen.findByRole('list', { name: 'Features' });
+    const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+    expect(await within(row()).findByText(/index isn’t built yet/)).toBeDefined();
+    expect(within(row()).queryByText(/smaller built-in model/)).toBeNull();
+    await fireEvent.click(await within(row()).findByRole('button', { name: 'Build index' }));
+    await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+  });
+});

@@ -7950,6 +7950,8 @@ components:
           type: string
         host:
           type: string
+        needs_index:
+          type: boolean
         phase:
           enum:
             - idle

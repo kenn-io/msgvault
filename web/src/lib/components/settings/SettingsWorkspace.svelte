@@ -691,7 +691,7 @@
           {:else}
             <SettingsOverview
               localSearch={localStatus && localStatus.provider !== 'configured' ? localSearchState(localStatus, embeddingStatus) : undefined}
-              localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
+              localLabels={localStatus ? localSearchLabels(localStatus, embeddingStatus) : undefined}
               {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}

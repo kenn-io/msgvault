@@ -7764,6 +7764,7 @@ type LocalEmbeddingsStatus struct {
 	Enabled       bool                       `json:"enabled"`
 	ErrorData     *string                    `json:"error,omitzero"`
 	Host          string                     `json:"host" validate:"required"`
+	NeedsIndex    *bool                      `json:"needs_index,omitempty"`
 	Phase         LocalEmbeddingsStatusPhase `json:"phase" validate:"required"`
 	Provider      string                     `json:"provider" validate:"required"`
 	Running       *bool                      `json:"running,omitempty"`
