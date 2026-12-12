@@ -627,7 +627,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	if s.sharedTextProvider(r.Context()) {
+	if s.sharedTextProvider(r.Context(), current) {
 		for _, update := range request.Updates {
 			if sharedTextProviderSetting(update.Key) {
 				writeError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
@@ -772,8 +772,8 @@ func (s *Server) readPersistedSettings() (config.ConfigFile, *config.Config, err
 }
 
 // sharedTextProvider reports whether the runtime follows a shared embedding
-// server, as the local embeddings controller records it.
-func (s *Server) sharedTextProvider(ctx context.Context) bool {
+// server, named or built in, that the saved settings don't configure.
+func (s *Server) sharedTextProvider(ctx context.Context, saved *config.Config) bool {
 	s.importMu.Lock()
 	controller := s.localEmbeddings
 	s.importMu.Unlock()
@@ -781,7 +781,10 @@ func (s *Server) sharedTextProvider(ctx context.Context) bool {
 		return false
 	}
 	status, err := controller.Inspect(ctx)
-	return err == nil && status.Provider == "server"
+	if err != nil {
+		return false
+	}
+	return status.Provider == "server" || (status.Provider == "builtin" && !saved.Vector.TextProviderConfigured())
 }
 
 // sharedTextProviderSettings are the settings the shared server supplies.
@@ -811,7 +814,7 @@ func (s *Server) buildSettingsResponse(
 	pendingRestart bool,
 ) (SettingsResponse, error) {
 	_, _, runtimeConfig := s.vectorComponents()
-	shared := s.sharedTextProvider(ctx)
+	shared := s.sharedTextProvider(ctx, cfg)
 	settings := make([]Setting, 0, len(settingsCatalog))
 	for _, definition := range settingsCatalog {
 		metadata := metadataForSetting(definition.key)

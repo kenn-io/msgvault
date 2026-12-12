@@ -861,19 +861,19 @@ func TestEmbeddingsRequiredFields(t *testing.T) {
 			err := cfg.Validate()
 			var field *FieldError
 			require.ErrorAs(t, err, &field)
-			assert.ErrorIs(t, err, ErrRequired)
+			require.ErrorIs(t, err, ErrRequired)
 			assert.Equal(t, "vector.embeddings.endpoint", field.Key)
 			if format == APIFormatOpenAI {
-				assert.EqualError(t, err, "vector.embeddings.endpoint: required")
+				require.EqualError(t, err, "vector.embeddings.endpoint: required")
 			}
 			cfg.Endpoint = "https://example.com"
 			cfg.Model = ""
 			err = cfg.Validate()
 			require.ErrorAs(t, err, &field)
-			assert.ErrorIs(t, err, ErrRequired)
+			require.ErrorIs(t, err, ErrRequired)
 			assert.Equal(t, "vector.embeddings.model", field.Key)
 			if format == APIFormatOpenAI {
-				assert.EqualError(t, err, fmt.Sprintf("vector.embeddings.model: required (the index generation fingerprint is %q, which is ambiguous without a model name)", cfg.Fingerprint()))
+				require.EqualError(t, err, fmt.Sprintf("vector.embeddings.model: required (the index generation fingerprint is %q, which is ambiguous without a model name)", cfg.Fingerprint()))
 			}
 		})
 	}
