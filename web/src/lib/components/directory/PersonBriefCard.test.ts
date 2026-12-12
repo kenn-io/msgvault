@@ -651,11 +651,11 @@ it('keeps each person’s rejection draft after changing people and remounting',
 
 it.each([null, 'New reason', 'return'])('clears a sent reason after changing people, preserving newer text=%s', async (edit) => {
   const pending = deferredResponse();
-  let started = false;
+  let requestSignal: AbortSignal | undefined;
   const client = createAPIClient(async (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const path = new URL(request.url).pathname;
-    if (path.endsWith('/brief/reject')) { started = true; return pending.promise; }
+    if (path.endsWith('/brief/reject')) { requestSignal = request.signal; return pending.promise; }
     if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: Number(path.split('/')[4]) });
     if (path.endsWith('/brief')) return Response.json(brief());
     if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief()] });
@@ -665,7 +665,7 @@ it.each([null, 'New reason', 'return'])('clears a sent reason after changing peo
   const label = 'Why this brief is wrong (optional)';
   await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: 'Sent reason' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Reject this brief version' }));
-  await waitFor(() => expect(started).toBe(true));
+  await waitFor(() => expect(requestSignal).toBeDefined());
   await view.rerender({ personID: 902 });
   await screen.findByRole('textbox', { name: label });
   if (edit === 'return') {
@@ -676,6 +676,7 @@ it.each([null, 'New reason', 'return'])('clears a sent reason after changing peo
     await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: edit } });
     await view.rerender({ personID: 902 });
   }
+  expect(requestSignal?.aborted).toBe(false);
   await act(async () => { pending.resolve(Response.json(brief({ status: 'rejected' }))); await pending.promise; });
   await waitFor(() => expect(textDraft('brief', '901').read()).toBe(edit === 'return' ? '' : edit ?? ''));
   if (edit === 'return') {

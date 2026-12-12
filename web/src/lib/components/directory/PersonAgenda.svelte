@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { retryDraft, textDraft } from '../../drafts';
+  import { textDraft } from '../../drafts';
   import { Button, Chip, IconButton, TextInput, Typeahead } from '@kenn-io/kit-ui';
   import X from '@lucide/svelte/icons/x';
   import { onDestroy, untrack } from 'svelte';
@@ -44,6 +44,8 @@
   let generation = 0;
   let mutationToken = 0;
   let controller: AbortController | null = null;
+  let retryRequestID = '';
+  let retryFingerprint = '';
   let selectedPersonID: number | undefined;
   let selectedClient: APIClient | undefined;
   let loadedRefreshKey: string | undefined;
@@ -67,6 +69,8 @@
       if (selectionChanged) {
         selectedPersonID = nextPersonID;
         selectedClient = nextClient;
+        retryRequestID = '';
+        retryFingerprint = '';
         title = textDraft('agenda', String(nextPersonID)).read();
         adding = title !== '';
         // Release the new person's controls while the prior person's write
@@ -138,7 +142,6 @@
     const submittedTitle = title;
     const submittedPersonID = personID;
     const draft = textDraft('agenda', String(submittedPersonID));
-    const retry = retryDraft('agenda', String(submittedPersonID));
     const trimmedTitle = submittedTitle.trim();
     const effectiveList = canonicalList(listName);
     if (!trimmedTitle || mutating || !mutationReady) return;
@@ -147,7 +150,11 @@
     // outcome; any payload change must not replay the prior request, so it
     // mints a fresh key instead.
     const fingerprint = `${personID}\u0000${trimmedTitle}\u0000${effectiveList}`;
-    const requestID = retry.identity(fingerprint, () => globalThis.crypto.randomUUID()).id;
+    if (!retryRequestID || retryFingerprint !== fingerprint) {
+      retryRequestID = globalThis.crypto.randomUUID();
+      retryFingerprint = fingerprint;
+    }
+    const requestID = retryRequestID;
     // Mutation requests carry no abort signal, so the selection can change
     // while one is in flight. Pin the submission to the current load
     // generation: when that generation moves on, drop every outcome — error,
@@ -164,10 +171,11 @@
         { ...client, headers: { 'Idempotency-Key': requestID } },
       );
       if (!data) throw new Error(messageFor(responseError, ''));
-      retry.clear();
       const cleared = draft.clearIfSubmitted(submittedTitle);
       if (cleared && personID === submittedPersonID) title = '';
       if (current !== generation) return;
+      retryRequestID = '';
+      retryFingerprint = '';
       onAnnounce('Task added.');
       await load();
     } catch (cause) {

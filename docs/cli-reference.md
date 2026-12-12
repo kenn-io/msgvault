@@ -6146,7 +6146,7 @@ msgvault mcp [flags]
 | `--allow-profile-writes` | `false` | Expose person promotion, display-name edits, and private Notes writes. HTTP also requires `--http-allow-writes`. |
 | `--allow-identity-decisions` | `false` | Expose identity match review decision tools (`accept_identity_match`, `reject_identity_match`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-identity-scoring` | `false` | Expose optional identity match scoring (`score_identity_matches`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-person-merges` | `false` | Expose confirmed saved-profile merges (`merge_person`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-merges` | `false` | Expose confirmed saved-profile merges (`merge_person`), merge review decisions (`decide_person_merge_candidate`), and splits (`split_person_merge`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-sweep-writes` | `false` | On unreleased `main`, expose approved people sweep runs. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
@@ -6325,7 +6325,7 @@ owner bearer key; native MCP never allows keyless access.
 | `--mcp-allow-curated-writes` | `false` | Enable structured person profile patches requiring explicit client confirmation; the client is responsible for obtaining user approval. |
 | `--mcp-allow-identity-decisions` | `false` | Enable confirmed identity match accept/reject calls. |
 | `--mcp-allow-identity-scoring` | `false` | Enable confirmed manual scoring using the fixed Jev provider. |
-| `--mcp-allow-person-merges` | `false` | Enable confirmed local person merges. |
+| `--mcp-allow-person-merges` | `false` | Enable confirmed local person merges, merge review decisions, and splits. |
 | `--mcp-allow-carddav-writes` | `false` | Enable confirmed CardDAV publication, sync, book-role, conflict-resolution and unpublication calls. |
 | `--mcp-allow-calendar-writes` | `false` | Enable calendar mutations. |
 | `--mcp-allow-kata-writes` | `false` | Enable Kata issue creation and evidence linking. |

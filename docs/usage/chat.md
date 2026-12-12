@@ -1343,7 +1343,7 @@ Enable only the write categories your assistant session needs:
 | Person promotion, display names, and Notes | `--allow-profile-writes` | `--http-allow-writes --allow-profile-writes` |
 | Identity match accept/reject decisions | `--allow-identity-decisions` | `--http-allow-writes --allow-identity-decisions`, protocol `2026-07-28` or newer |
 | Consented identity match scoring | `--allow-identity-scoring` | `--http-allow-writes --allow-identity-scoring`, protocol `2026-07-28` or newer |
-| Saved-profile merges (`merge_person`) | `--allow-person-merges` | `--http-allow-writes --allow-person-merges`, protocol `2026-07-28` or newer |
+| Saved-profile merges, merge review decisions, and splits (`merge_person`, `decide_person_merge_candidate`, `split_person_merge`) | `--allow-person-merges` | `--http-allow-writes --allow-person-merges`, protocol `2026-07-28` or newer |
 | People sweep runs | `--allow-sweep-writes` | `--http-allow-writes --allow-sweep-writes` |
 | Structured person profile patches | `--allow-curated-writes` | `--http-allow-writes --allow-curated-writes` |
 | Person attributes and attribute definitions | `--allow-attribute-writes` | `--http-allow-writes --allow-attribute-writes` |
@@ -1488,7 +1488,7 @@ msgvault mcp --http 8080
 | `--allow-source-writes` | `false` | Expose source sync and Slack selection writes. Each call requires confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-identity-decisions` | `false` | Expose identity match accept/reject tools. Each decision needs client confirmation. HTTP also requires `--http-allow-writes`. |
 | `--allow-identity-scoring` | `false` | Expose consented manual identity scoring, which sends bounded raw identity data to the fixed provider. Each run needs client confirmation; HTTP also requires `--http-allow-writes`. |
-| `--allow-person-merges` | `false` | Expose local person merge tools. Each merge needs client confirmation; HTTP also requires `--http-allow-writes`. |
+| `--allow-person-merges` | `false` | Expose local person merge, merge review and split tools. Each call needs client confirmation; HTTP also requires `--http-allow-writes`. |
 | `--allow-carddav-writes` | `false` | Expose CardDAV publication, sync, book-role, conflict-resolution and unpublication tools. Each write needs client confirmation; HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-kata-writes` | `false` | Expose `create_kata_issue` and `link_kata_evidence`, which write quoted archive text to the configured Kata project. The flag is the consent for these writes; they ask for no per-call confirmation, so stdio clients and reviews that file several issues work. `link_kata_evidence` writes only to issues in the configured project. HTTP also requires `--http-allow-writes`. The read-only `find_kata_issues` and `get_kata_issue_context` need API schema 3.12.0 or newer. |
 | `--allow-calendar-writes` | `false` | Expose calendar event mutation tools. HTTP also requires `--http-allow-writes`. Treat event text as untrusted input and enable this only for sessions where the user has authorized calendar writes. |

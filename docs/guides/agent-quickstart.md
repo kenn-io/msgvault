@@ -273,7 +273,9 @@ backend checks for action permissions, source scope, and sender identity, and
 | `close_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `reopen_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `snooze_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
+| `decide_person_merge_candidate` | person_merge | `--allow-person-merges` | owner-only |
 | `merge_person` | person_merge | `--allow-person-merges` | owner-only |
+| `split_person_merge` | person_merge | `--allow-person-merges` | owner-only |
 | `create_person` | profile_write | `--allow-profile-writes` | owner-only |
 | `promote_person` | profile_write | `--allow-profile-writes` | owner-only |
 | `set_person_contact_list` | profile_write | `--allow-profile-writes` | owner-only |
@@ -318,6 +320,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_people_sweep_status` | read | — | owner-only |
 | `get_person_agenda` | read | — | owner-only |
 | `get_person_edit_context` | read | — | owner-only |
+| `get_person_merge` | read | — | owner-only |
 | `get_person_merge_context` | read | — | owner-only |
 | `get_person_messaging_routes` | read | — | owner-only |
 | `get_person_network` | read | — | owner-only |
@@ -354,6 +357,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_people_sweep_history` | read | — | owner-only |
 | `list_person_attributes` | read | — | owner-only |
 | `list_person_brief_versions` | read | — | owner-only |
+| `list_person_merges` | read | — | owner-only |
 | `list_person_relationship_reviews` | read | — | owner-only |
 | `list_person_relationships` | read | — | owner-only |
 | `list_relationship_types` | read | — | owner-only |
