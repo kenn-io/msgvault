@@ -3,13 +3,16 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -328,4 +331,98 @@ func TestSettingsViewportCodexLoginPollPreservesPage(t *testing.T) {
 	model = sendSettingsMsg(t, model, codexLoginPolledMsg{poll: CodexLoginPoll{Failed: true}, err: errors.New("sign-in expired"), requestID: model.settings.codex.requestID})
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.Contains(t, screen.String(), "sign-in expired")
+}
+
+func settingsManyFieldsSnapshot(count int) SettingsSnapshot {
+	snapshot := SettingsSnapshot{PendingRestart: true, Groups: []SettingsGroup{{ID: "archive", Label: "Archive"}}}
+	for i := range count {
+		snapshot.Fields = append(snapshot.Fields, SettingField{Key: fmt.Sprintf("archive.f%d", i), Group: "archive", Label: fmt.Sprintf("Field %d", i), Kind: SettingKindString, Value: stringSettingValue("value")})
+	}
+	return snapshot
+}
+
+func settingsListRows(screen string) int {
+	return len(regexp.MustCompile(`Field \d+ +value`).FindAllString(screen, -1))
+}
+
+func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
+	snapshot := settingsManyFieldsSnapshot(12)
+	snapshot.Fields[3].Validation.Hint = strings.Repeat("example ", 20)
+	model := resizeModel(t, loadedSettingsModel(t, snapshot), 100, 20)
+	render := func() string {
+		screen := uv.NewScreenBuffer(100, 20)
+		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+		return screen.String()
+	}
+	shortRows := settingsListRows(render())
+	for range 3 {
+		model, _ = sendKey(t, model, key('j'))
+	}
+	longScreen := render()
+	longRows := settingsListRows(longScreen)
+	fieldWidth := 100 - min(max(100/4, 20), 30) - 3
+	longDetail := settingsFieldDetail(snapshot.Fields[3], fieldWidth)
+	shortHint := snapshot.Fields[3]
+	shortHint.Validation.Hint = "example"
+	assert.Greater(t, lipgloss.Height(longDetail), lipgloss.Height(settingsFieldDetail(shortHint, fieldWidth)))
+	for line := range strings.SplitSeq(longDetail, "\n") {
+		assert.Less(t, ansi.StringWidth(line), fieldWidth)
+	}
+	assert.Contains(t, longScreen, "▶   Field 3")
+	assert.Less(t, longRows, shortRows)
+	for range 4 {
+		model, _ = sendKey(t, model, key('j'))
+	}
+	screen := render()
+	assert.Contains(t, screen, "▶   Field 7")
+	assert.Greater(t, settingsListRows(screen), longRows)
+
+	short := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30)), 100, 14)
+	screen14 := uv.NewScreenBuffer(100, 14)
+	uv.NewStyledString(short.View().Content).Draw(screen14, screen14.Bounds())
+	assert.Equal(t, 4, settingsListRows(screen14.String()))
+}
+
+func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {
+	snapshot := settingsManyFieldsSnapshot(30)
+	snapshot.Fields[0].Validation.Hint = "Duration such as 30s, 15m, or 2h."
+	backend := &fakePeopleInferenceBackend{loads: []SettingsSnapshot{snapshot}}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+	model = resizeModel(t, model, 100, 22)
+	screen := uv.NewScreenBuffer(100, 22)
+	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+	lines := strings.Split(screen.String(), "\n")
+	footer := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "[j/k]") {
+			footer = i
+		}
+	}
+	require.Positive(t, footer)
+	assert.Empty(t, strings.TrimSpace(lines[footer-1]))
+}
+
+func TestSettingsViewportLongSaveErrorPagedFieldsUseFullPage(t *testing.T) {
+	for _, size := range [][2]int{{40, 12}, {100, 24}} {
+		model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30)), size[0], size[1])
+		model.settings.status = strings.Repeat("save failed: value rejected\n", 20)
+		model.settings.statusIsError = true
+		model, _ = sendKey(t, model, key('l'))
+		for range 3 {
+			model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
+		}
+		screen := uv.NewScreenBuffer(size[0], size[1])
+		uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+		assert.GreaterOrEqual(t, settingsListRows(screen.String()), 4, "%dx%d", size[0], size[1])
+	}
+}
+
+func TestSettingsViewportRestartNoticePagedFieldsUseSpace(t *testing.T) {
+	model := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30)), 40, 12)
+	model, _ = sendKey(t, model, key('l'))
+	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	screen := uv.NewScreenBuffer(40, 12)
+	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
+	assert.GreaterOrEqual(t, settingsListRows(screen.String()), 2)
 }

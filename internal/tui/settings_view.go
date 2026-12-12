@@ -56,28 +56,36 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 	actions := m.settingsFooter()
 	_, titleRows, _, footer := m.settingsViewportContent(titleBar, "", actions)
 	statusRows := settingsWrappedRows(lines, max(m.width, 20))
-	availableHeight := min(max(m.height-3-statusRows, 4), max(m.height-titleRows-len(footer)-1, 1))
+	bodyRows := max(m.height-titleRows-len(footer)-1, 1)
+	availableHeight := bodyRows
+	if bodyRows-statusRows >= 4 {
+		availableHeight = bodyRows - statusRows
+	}
 	categoryRow := min(m.settings.groupCursor, max(availableHeight-1, 1)-1) + 1
-	rows := max(min(len(m.settings.currentFields()), availableHeight/2), 1)
+	narrow := m.settingsIsNarrow()
+	categoryWidth := min(max(m.width/4, 20), 30)
+	fieldWidth := max(m.width-categoryWidth-3, 30)
+	if narrow {
+		fieldWidth = max(m.width, 20)
+	}
+	rows := m.settingsFieldRows(fieldWidth, availableHeight)
 	fieldRow := min(m.settings.rowCursor, rows-1) + 1
 	var focus int
-	if m.settingsIsNarrow() && !m.settings.narrowFields {
+	if narrow && !m.settings.narrowFields {
 		focus = categoryRow
-	} else if m.settingsIsNarrow() {
+	} else if narrow {
 		focus = fieldRow
 	} else {
 		focus = min(categoryRow, fieldRow)
 	}
 	focus += statusRows
-	if m.settingsIsNarrow() {
+	if narrow {
 		if m.settings.narrowFields {
 			lines = append(lines, m.renderSettingsFields(max(m.width, 20), availableHeight))
 		} else {
 			lines = append(lines, m.renderSettingsCategories(max(m.width, 20), availableHeight))
 		}
 	} else {
-		categoryWidth := min(max(m.width/4, 20), 30)
-		fieldWidth := max(m.width-categoryWidth-3, 30)
 		lines = append(lines, lipgloss.JoinHorizontal(lipgloss.Top, m.renderSettingsCategories(categoryWidth, availableHeight), " │ ", m.renderSettingsFields(fieldWidth, availableHeight)))
 	}
 	return titleBar, strings.Join(lines, "\n"), actions, focus
@@ -135,7 +143,7 @@ func (m Model) renderSettingsFields(width, height int) string {
 		sb.WriteString("No settings in this category")
 		return sb.String()
 	}
-	maxRows := max(min(len(fields), height/2), 1)
+	maxRows := m.settingsFieldRows(width, height)
 	start := 0
 	if m.settings.rowCursor >= maxRows {
 		start = m.settings.rowCursor - maxRows + 1
@@ -174,6 +182,14 @@ func (m Model) renderSettingsFields(width, height int) string {
 		return strings.TrimSuffix(sb.String(), "\n")
 	}
 	sb.WriteString("\n")
+	sb.WriteString(settingsFieldDetail(selected, width))
+	return sb.String()
+}
+
+// settingsFieldDetail renders the description, key, metadata, and hints for
+// one field, wrapped to the field column so its height is the rows it takes.
+func settingsFieldDetail(selected SettingField, width int) string {
+	var sb strings.Builder
 	description := textutil.SanitizeTerminalMultiline(selected.Description)
 	if description != "" {
 		sb.WriteString(truncateRunes(description, max(width-1, 1)))
@@ -199,7 +215,19 @@ func (m Model) renderSettingsFields(width, height int) string {
 	if selected.Kind == SettingKindSecret && selected.Secret != nil && selected.Secret.Source != "" {
 		_, _ = fmt.Fprintf(&sb, "Credential source: %s\n", textutil.SanitizeTerminal(selected.Secret.Source))
 	}
-	return strings.TrimSuffix(sb.String(), "\n")
+	return ansi.Wrap(strings.TrimSuffix(sb.String(), "\n"), max(width-1, 1), "")
+}
+
+// settingsFieldRows sizes the field list from the selected field's detail
+// block, so the list fills the panel above it. Half the panel is the floor,
+// which keeps very short terminals at their previous count.
+func (m Model) settingsFieldRows(width, height int) int {
+	fields := m.settings.currentFields()
+	detail := 0
+	if selected, ok := m.settings.selectedField(); ok {
+		detail = lipgloss.Height(settingsFieldDetail(selected, width))
+	}
+	return max(min(len(fields), max(height-2-detail, height/2)), 1)
 }
 
 func (m Model) settingsFieldValue(field SettingField) string {
