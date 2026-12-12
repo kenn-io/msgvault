@@ -543,10 +543,11 @@ func TestMessagingRoutesNetworkFilterMatchesNativeAndBeeperRoutes(t *testing.T) 
 	assertions.Len(networks, 2, "only the Slack and Slack export routes match")
 
 	telegramID := nativeConversation("telegram", "user42")
+	signalID := nativeConversation("signal_export", "aci:01010101-0101-0101-0101-010101010101")
 	for _, tc := range []struct {
 		network string
 		id      int64
-	}{{"telegram", telegramID}, {"google-chat", googleChatID}} {
+	}{{"telegram", telegramID}, {"google-chat", googleChatID}, {"signal", signalID}} {
 		page, err := f.Store.GetPersonMessagingRoutesContext(t.Context(),
 			store.PersonMessagingRouteQuery{PersonUID: person.VCardUID, Network: tc.network})
 		requirements.NoError(err)
