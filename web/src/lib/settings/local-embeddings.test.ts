@@ -59,7 +59,7 @@ describe('built-in search with no index', () => {
   it('leaves a running or queued build alone', () => {
     for (const state of ['running', 'queued']) {
       const busy = { ...embeddingStatus, job: { ...embeddingStatus.job, state } };
-      expect(localSearchState(noIndex, busy)).toEqual({ kind: 'on' });
+      expect(localSearchState(noIndex, busy)).toEqual({ kind: 'indexing', done: busy.current, total: busy.eligible, ...(busy.eta_seconds ? { etaMs: busy.eta_seconds * 1000 } : {}) });
       expect(localSearchLabels(noIndex, busy).useBuiltIn).toBeUndefined();
     }
   });

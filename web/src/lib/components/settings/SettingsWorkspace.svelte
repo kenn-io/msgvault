@@ -273,6 +273,17 @@
     return () => controller.abort();
   });
 
+  // A build the page didn't start, such as a scheduled one, ends without any request here, so follow its job until it finishes.
+  $effect(() => {
+    const state = embeddingStatus?.job?.state;
+    if (activeCategory !== 'overview' || (state !== 'running' && state !== 'queued')) return;
+    const timer = setTimeout(() => {
+      statusRevision += 1;
+      if (localStatus?.needs_index) void loadLocalSearch();
+    }, 2000);
+    return () => clearTimeout(timer);
+  });
+
   function refreshFeatureStatus(): void {
     statusRevision += 1;
     void operationsController.refreshStatus();

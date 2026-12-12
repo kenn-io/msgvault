@@ -11,6 +11,10 @@ export function localSearchState(status: LocalEmbeddingsStatus, embedding?: Embe
       ...(!old && embedding?.eta_seconds ? { etaMs: Number(embedding.eta_seconds) * 1000 } : {}),
     };
   }
+  // A build started elsewhere, such as the scheduler, shows its own progress rather than a finished index.
+  if (status.enabled && status.needs_index && buildActive(embedding)) {
+    return { kind: 'indexing', done: Number(embedding?.current) || 0, total: Number(embedding?.eligible) || 0, ...(embedding?.eta_seconds ? { etaMs: Number(embedding.eta_seconds) * 1000 } : {}) };
+  }
   if (status.enabled && status.needs_index && !buildActive(embedding)) return { kind: 'ollama-other', itemCount: Number(embedding?.eligible) || 0, rebuildMs: 0 };
   if (status.enabled && status.upgrade) return { kind: 'ollama-other', itemCount: Number(embedding?.eligible) || 0, rebuildMs: 0 };
   if (status.enabled) return { kind: status.provider === 'ollama' ? 'ollama' : 'on' };
