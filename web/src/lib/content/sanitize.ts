@@ -337,16 +337,45 @@ export function sanitizeArchivedHTML(
 }
 
 /**
+ * Outlook marks where the quoted history starts (an empty #appendonsend, then
+ * a rule and the #divRplyFwdMsg header) but leaves the history as siblings
+ * that run to the end of the body. Gathers the marker and everything after it
+ * into one container, so it folds like a Gmail quote.
+ */
+function wrapOutlookHistory(content: DocumentFragment): void {
+  // DOMPurify prefixes ids (SANITIZE_NAMED_PROPS), so match on the end.
+  const marker = content.querySelector<HTMLElement>('[id$="appendonsend"]') ??
+    content.querySelector<HTMLElement>('[id*="divRplyFwdMsg"]');
+  const parent = marker?.parentNode;
+  if (!marker || !parent || marker.closest(QUOTE_ROOT_SELECTOR)) return;
+  let start: ChildNode = marker;
+  const previous = marker.previousElementSibling;
+  if (!marker.id.endsWith('appendonsend') && previous?.tagName === 'HR') start = previous;
+  const history = document.createElement('div');
+  history.className = 'gmail_quote';
+  history.setAttribute('data-archived-outlook-history', '');
+  parent.insertBefore(history, start);
+  let node: ChildNode | null = start;
+  while (node) {
+    const next: ChildNode | null = node.nextSibling;
+    history.append(node);
+    node = next;
+  }
+}
+
+/**
  * Marks top-level quote blocks (blockquote and Gmail quote containers) for
  * muted styling and folds long chains behind a native details/summary toggle
  * so the frame needs no additional script for Show/Hide quoted text.
  */
 function collapseQuoteChains(content: DocumentFragment): void {
+  wrapOutlookHistory(content);
   for (const root of content.querySelectorAll<HTMLElement>(QUOTE_ROOT_SELECTOR)) {
     if (root.parentElement?.closest(QUOTE_ROOT_SELECTOR)) continue;
     root.setAttribute('data-archived-quote', '');
     const long = (root.textContent ?? '').trim().length > QUOTE_COLLAPSE_THRESHOLD ||
-      root.querySelector(QUOTE_ROOT_SELECTOR) !== null;
+      root.querySelector(QUOTE_ROOT_SELECTOR) !== null ||
+      root.hasAttribute('data-archived-outlook-history');
     if (!long || root.closest('details') !== null) continue;
     const details = document.createElement('details');
     details.setAttribute('data-archived-quote-toggle', '');

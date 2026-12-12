@@ -40,6 +40,24 @@ describe('MessageCard', () => {
     expect(onToggle).toHaveBeenCalledWith(42);
   });
 
+  it('shows the new words of a mail without a stored snippet, and folds its quote', () => {
+    const body = 'Friday works for me.\n\nOn Mon, 2 Nov 2026, Bob <bob@example.com> wrote:\n> When can you meet?';
+    const collapsed = render(MessageCard, {
+      props: { message: detail({ snippet: '', body, messageType: 'email' }), expanded: false }
+    });
+    expect(collapsed.container.textContent).toContain('Friday works for me.');
+    expect(collapsed.container.textContent).not.toContain('When can you meet?');
+    collapsed.unmount();
+
+    const { container } = render(MessageCard, {
+      props: { message: detail({ snippet: '', body, bodyHtml: '', messageType: 'email' }), expanded: true }
+    });
+    const pre = container.querySelectorAll('pre');
+    expect(pre[0]?.textContent).toBe('Friday works for me.');
+    expect(container.querySelector('details')?.hasAttribute('open')).toBe(false);
+    expect(container.querySelector('details')?.textContent).toContain('When can you meet?');
+  });
+
   it('renders the expanded header directly: sender, recipients, date, subject, then the body', async () => {
     const { container } = render(MessageCard, {
       props: { message: detail({ bodyHtml: '<p>Formatted body</p>' }), expanded: true, anchor: true }

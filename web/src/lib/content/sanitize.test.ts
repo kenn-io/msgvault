@@ -218,6 +218,24 @@ describe('sanitizeArchivedHTML', () => {
     expect(toggle?.textContent).not.toContain('Sounds good');
   });
 
+  it('folds the Outlook reply history that runs to the end of the body', () => {
+    const outlook = '<div>Do you have any updates?</div><div>Best, Omar</div>' +
+      '<div id="appendonsend"></div><hr style="display:inline-block;width:98%">' +
+      '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Omar<br><b>Sent:</b> Tuesday</div>' +
+      '<div>Hi Sam, thanks for your email.</div>';
+    const result = sanitizeArchivedHTML(outlook, { messageId: 42 });
+    const template = document.createElement('template');
+    template.innerHTML = result.html;
+
+    const toggle = template.content.querySelector('details[data-archived-quote-toggle]');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.textContent).toContain('From:');
+    expect(toggle?.textContent).toContain('thanks for your email');
+    expect(toggle?.querySelector('hr')).not.toBeNull();
+    expect(toggle?.textContent).not.toContain('Best, Omar');
+    expect(template.content.textContent).toContain('Do you have any updates?');
+  });
+
   it('styles short quotes without hiding them behind a toggle', () => {
     const short = `<p>Agreed.</p><blockquote>${'a'.repeat(QUOTE_COLLAPSE_THRESHOLD - 1)}</blockquote>`;
     const result = sanitizeArchivedHTML(short, { messageId: 42 });

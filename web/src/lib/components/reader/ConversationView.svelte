@@ -17,6 +17,7 @@
   import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { isEmailMessageType } from '../../explore/models';
   import MessageCard from './MessageCard.svelte';
+  import { gapLabel } from './mail-thread';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
   import { reportError, reportAction, reportWhenVisible } from '../../telemetry/actions';
 
@@ -448,7 +449,13 @@
   {:else}
     {#if hasBefore}{@render pageControl('before')}{/if}
     <div class="message-thread">
-      {#each messages as message (message.id)}
+      {#each messages as message, index (message.id)}
+        {@const pause = index > 0 && isEmailMessageType(message.message_type ?? '')
+          ? gapLabel(
+            { sentAt: messages[index - 1]!.sent_at, fromMe: messages[index - 1]!.is_from_me },
+            { sentAt: message.sent_at, fromMe: message.is_from_me })
+          : ''}
+        {#if pause}<p class="thread-gap">{pause}</p>{/if}
         <MessageCard
           onOpenPerson={onOpenPerson ? (participantID) => {
             onAnchorChange?.(message.id);
@@ -479,6 +486,15 @@
 </section>
 
 <style>
+  /* The pause between two mails, so a reader sees who kept whom waiting. */
+  .thread-gap {
+    margin: 0;
+    padding: var(--space-1) var(--pane-pad-x);
+    border-bottom: 1px solid var(--border-muted);
+    color: var(--text-muted);
+    font-size: var(--font-size-2xs);
+  }
+
   .conversation-view {
     position: relative;
     display: flex;
