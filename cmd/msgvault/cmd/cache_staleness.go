@@ -75,7 +75,7 @@ type cacheStaleness struct {
 	// message Parquet shards. Unlike plain participant-link drift, this can
 	// only be repaired by a full rebuild, so it always sets FullRebuild.
 	HasAccountIdentityDrift bool
-	FullRebuild             bool // must rewrite all shards (not incremental)
+	FullRebuild             bool // verify the entire source population before publishing
 	Reason                  string
 }
 

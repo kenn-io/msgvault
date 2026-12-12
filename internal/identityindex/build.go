@@ -26,6 +26,8 @@ const (
 
 // BuildOptions identifies committed, staged, and output cache roots.
 type BuildOptions struct {
+	// ReuseUnchanged compares complete staged base data with an intact prior generation.
+	ReuseUnchanged bool
 	// MeetingGroups names a relation with message_id and group_id columns.
 	MeetingGroups string
 	// UnsentMessages names a message_id relation; empty means no unsent messages.
@@ -148,7 +150,13 @@ func Build(
 		return BuildResult{}, err
 	}
 	activity := b.activityRelation()
-	if opts.Mode == ModeIncremental {
+	repair, err := b.planContributionRepair(ctx)
+	if err != nil {
+		return BuildResult{}, err
+	}
+	if repair.enabled {
+		activity = "(SELECT * FROM " + deltaActivityBuildRelation + ")"
+	} else if opts.Mode == ModeIncremental {
 		if err := b.materializeBuildTable(ctx, deltaActivityBuildRelation,
 			b.deltaActivityRelation(), "relationship_activity_delta"); err != nil {
 			return BuildResult{}, err
@@ -172,28 +180,7 @@ func Build(
 	); err != nil {
 		return BuildResult{}, err
 	}
-	if err := b.materializeContributions(ctx, activity, effectiveAt); err != nil {
-		return BuildResult{}, err
-	}
-	if err := b.copyDataset(ctx, DatasetTemperatureContributions,
-		"SELECT * FROM "+temperatureBuildRelation); err != nil {
-		return BuildResult{}, err
-	}
-	if err := b.copyDataset(ctx, DatasetLogicalContributions,
-		"SELECT * FROM "+logicalBuildRelation); err != nil {
-		return BuildResult{}, err
-	}
-	groups := b.meetingGroups()
-	if err := b.copyDataset(ctx, DatasetMeetingGroups, "SELECT message_id::BIGINT AS message_id, group_id::BIGINT AS group_id FROM "+groups); err != nil {
-		return BuildResult{}, err
-	}
-	if err := b.copyDataset(ctx, DatasetPeople, buildRelationshipPeopleSQL(effectiveAt, groups)); err != nil {
-		return BuildResult{}, err
-	}
-	if err := b.copyDataset(ctx, DatasetDomains, buildRelationshipDomainsSQL()); err != nil {
-		return BuildResult{}, err
-	}
-	if err := b.copyDataset(ctx, DatasetRelationshipDaily, buildRelationshipDailySQL(groups)); err != nil {
+	if err := b.stageSummaries(ctx, activity, effectiveAt, repair); err != nil {
 		return BuildResult{}, err
 	}
 	validationActivity := activity
@@ -260,6 +247,37 @@ type builder struct {
 	opts                BuildOptions
 }
 
+func (b builder) stageSummaries(ctx context.Context, activity string, effectiveAt time.Time, repair contributionRepair) error {
+	if repair.enabled {
+		return b.repairSummaries(ctx, activity, effectiveAt, repair)
+	}
+	if err := b.materializeContributions(ctx, activity, effectiveAt); err != nil {
+		return err
+	}
+	if err := b.copyDataset(ctx, DatasetTemperatureContributions,
+		"SELECT * FROM "+temperatureBuildRelation); err != nil {
+		return err
+	}
+	if err := b.copyDataset(ctx, DatasetLogicalContributions,
+		"SELECT * FROM "+logicalBuildRelation); err != nil {
+		return err
+	}
+	groups := b.meetingGroups()
+	if err := b.copyDataset(ctx, DatasetMeetingGroups, b.meetingGroupProjection()); err != nil {
+		return err
+	}
+	if err := b.copyDataset(ctx, DatasetPeople, buildRelationshipPeopleSQL(effectiveAt, groups)); err != nil {
+		return err
+	}
+	if err := b.copyDataset(ctx, DatasetDomains, buildRelationshipDomainsSQL()); err != nil {
+		return err
+	}
+	if err := b.copyDataset(ctx, DatasetRelationshipDaily, buildRelationshipDailySQL(groups)); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (b builder) base(dataset string) string {
 	if b.opts.Mode == ModeIndexOnly &&
 		!datasetContainsParquet(b.opts.StagedBaseRoot, dataset) {
@@ -289,8 +307,12 @@ func (b builder) deltaActivityRelation() string {
 }
 
 func (b builder) expandedActivity(paths []string) string {
+	return b.expandSparseActivity(readParquetRelation(paths, true))
+}
+
+func (b builder) expandSparseActivity(sparse string) string {
 	return buildActivityRelation(
-		readParquetRelation(paths, true),
+		sparse,
 		readParquetRelation([]string{b.base("conversation_participants")}, false),
 		readParquetRelation([]string{b.base("participants")}, false),
 		readParquetRelation([]string{b.base("participant_clusters")}, false),
@@ -363,8 +385,23 @@ func (b builder) copyRelationshipActivity(ctx context.Context) error {
 	output := filepath.Join(b.opts.OutputRoot, DatasetActivity)
 	options := "FORMAT PARQUET, COMPRESSION 'zstd', PARTITION_BY (occurred_year), " +
 		"WRITE_PARTITION_COLUMNS true, OVERWRITE_OR_IGNORE"
+	if b.opts.ReuseUnchanged {
+		if _, err := b.db.ExecContext(ctx, createActivityChanges); err != nil {
+			return fmt.Errorf("prepare activity comparison: %w", err)
+		}
+	}
 	for _, year := range years {
 		query := buildSparseRelationshipActivitySQL(b.base, b.messageRelation(), b.recipientRelation(), year, b.opts.UnsentMessages)
+		if b.opts.ReuseUnchanged {
+			skipCopy, err := b.compareActivityYear(ctx, query, year)
+			if err != nil {
+				return err
+			}
+			if skipCopy {
+				continue
+			}
+			query = "SELECT * FROM " + activityYearTable
+		}
 		statement := "COPY (" + query + ") TO '" + quoteSQLString(output) +
 			"' (" + options + ")"
 		if _, err := b.db.ExecContext(ctx, statement); err != nil {
@@ -372,6 +409,11 @@ func (b builder) copyRelationshipActivity(ctx context.Context) error {
 		}
 	}
 
+	if b.opts.ReuseUnchanged {
+		if _, err := b.db.ExecContext(ctx, "DROP TABLE IF EXISTS "+activityYearTable); err != nil {
+			return fmt.Errorf("drop staged activity year: %w", err)
+		}
+	}
 	if !datasetContainsParquet(b.opts.OutputRoot, DatasetActivity) {
 		if err := b.copyEmptyRelationshipActivity(ctx); err != nil {
 			return err
@@ -386,8 +428,12 @@ func (b builder) copyRelationshipActivity(ctx context.Context) error {
 func (b builder) relationshipActivityYears(ctx context.Context) ([]int64, error) {
 	query := `
 		SELECT DISTINCT year(sent_at)::BIGINT AS occurred_year
-		FROM ` + b.messageRelation() + `
-		ORDER BY occurred_year`
+		FROM ` + b.messageRelation()
+	if b.opts.ReuseUnchanged {
+		// Include years whose last message was removed or moved.
+		query += " UNION SELECT occurred_year FROM " + readParquetRelation([]string{b.committed(DatasetActivity)}, true)
+	}
+	query += " ORDER BY occurred_year"
 	rows, err := b.db.QueryContext(ctx, query)
 	if err != nil {
 		return nil, fmt.Errorf("list relationship activity years: %w", err)
@@ -446,6 +492,7 @@ func (b builder) dropBuildTables(ctx context.Context) error {
 	for _, table := range []string{
 		logicalBuildRelation, temperatureBuildRelation, directoryBuildRelation,
 		activityBuildRelation, deltaActivityBuildRelation,
+		activityYearTable, activityChangesTable, repairDaysTable, repairKeysTable, repairSparseTable,
 	} {
 		if _, err := b.db.ExecContext(
 			ctx,
@@ -482,9 +529,12 @@ func validateBuildOptions(opts BuildOptions) error {
 			return fmt.Errorf("build relationship index: %s root must be absolute", name)
 		}
 	}
-	if opts.Mode != ModeFull {
+	if opts.ReuseUnchanged && (opts.Mode != ModeFull || filepath.Clean(opts.CommittedRoot) == filepath.Clean(opts.OutputRoot)) {
+		return errors.New("build relationship index: reuse requires a complete staged base and separate committed root")
+	}
+	if opts.Mode != ModeFull || opts.ReuseUnchanged {
 		if opts.CommittedRoot == "" || !filepath.IsAbs(opts.CommittedRoot) {
-			return errors.New("build relationship index: committed root must be absolute outside full mode")
+			return errors.New("build relationship index: committed root must be absolute when reading a previous generation")
 		}
 	}
 	return nil

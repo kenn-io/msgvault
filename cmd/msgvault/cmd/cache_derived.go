@@ -255,7 +255,7 @@ func refreshDerivedDatasetsOnly(
 	}
 	exportDB := sourceSnapshot.DuckDB()
 	if recordsChanged {
-		if err := exportMailRecords(ctx, sourceSnapshot, staging.root); err != nil {
+		if err := exportMailRecords(ctx, sourceSnapshot, cacheExport{root: staging.root}); err != nil {
 			return nil, err
 		}
 	}
@@ -313,7 +313,7 @@ func refreshDerivedDatasetsOnly(
 		// Publish their child rows and marker directly, avoiding a scan of the
 		// expanded relationship population for a small metadata correction.
 		if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot,
-			state.LastMessageID, staging.root, relatedExports); err != nil {
+			state.LastMessageID, cacheExport{root: staging.root}, relatedExports); err != nil {
 			return nil, err
 		}
 		if err := refreshRelatedCacheStats(ctx, exportDB, &state, relatedKinds); err != nil {
@@ -404,7 +404,7 @@ func refreshDerivedDatasetsOnly(
 		}
 	}
 	if repairRelated {
-		if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot, state.LastMessageID, staging.root, relatedExports); err != nil {
+		if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot, state.LastMessageID, cacheExport{root: staging.root}, relatedExports); err != nil {
 			return nil, err
 		}
 		if err := refreshRelatedCacheStats(ctx, exportDB, &state, relatedKinds); err != nil {
