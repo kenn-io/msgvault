@@ -190,8 +190,28 @@ type SettingsPatchRequest struct {
 	Updates []SettingUpdate `json:"updates" minItems:"1"`
 }
 
+// invalidSettingUpdateError names the setting whose update failed validation.
+type invalidSettingUpdateError struct {
+	key   string
+	empty bool
+}
+
+func (e *invalidSettingUpdateError) Error() string { return "invalid setting update: " + e.key }
+
+func (e *invalidSettingUpdateError) message() string {
+	label := metadataForSetting(e.key).label
+	if e.empty {
+		return label + " is required."
+	}
+	return label + " is invalid."
+}
+
+func isEmptySettingValue(value any) bool {
+	text, ok := value.(string)
+	return ok && text == ""
+}
+
 var (
-	errInvalidSettingUpdate      = errors.New("invalid setting update")
 	errSuppressionRollbackFailed = errors.New("generated suppression key could not be rolled back")
 )
 
@@ -607,8 +627,7 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
-	_, _, runtimeConfig := s.vectorComponents()
-	if sharedTextProvider(current, runtimeConfig) {
+	if s.sharedTextProvider(r.Context()) {
 		for _, update := range request.Updates {
 			if sharedTextProviderSetting(update.Key) {
 				writeError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
@@ -623,8 +642,8 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	edits, restartRequired, err := settingsEdits(current, request.Updates)
 	if err != nil {
-		if errors.Is(err, errInvalidSettingUpdate) {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
+		if updateErr, ok := errors.AsType[*invalidSettingUpdateError](err); ok {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", updateErr.message())
 			return
 		}
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -752,12 +771,37 @@ func (s *Server) readPersistedSettings() (config.ConfigFile, *config.Config, err
 	return snapshot, loaded, nil
 }
 
-func sharedTextProvider(cfg *config.Config, runtimeConfig vector.Config) bool {
-	return runtimeConfig.Enabled && !cfg.Vector.TextProviderConfigured()
+// sharedTextProvider reports whether the runtime follows a shared embedding
+// server, as the local embeddings controller records it.
+func (s *Server) sharedTextProvider(ctx context.Context) bool {
+	s.importMu.Lock()
+	controller := s.localEmbeddings
+	s.importMu.Unlock()
+	if controller == nil {
+		return false
+	}
+	status, err := controller.Inspect(ctx)
+	return err == nil && status.Provider == "server"
+}
+
+// sharedTextProviderSettings are the settings the shared server supplies.
+// Tuning settings such as timeout and batch size stay editable.
+var sharedTextProviderSettings = map[string]struct{}{
+	"vector.enabled":                    {},
+	"vector.embeddings.api_format":      {},
+	"vector.embeddings.endpoint":        {},
+	"vector.embeddings.api_key_env":     {},
+	"vector.embeddings.api_key":         {},
+	"vector.embeddings.model":           {},
+	"vector.embeddings.document_prefix": {},
+	"vector.embeddings.query_prefix":    {},
+	"vector.embeddings.dimension":       {},
+	"vector.embeddings.max_input_chars": {},
 }
 
 func sharedTextProviderSetting(key string) bool {
-	return key == "vector.enabled" || strings.HasPrefix(key, "vector.embeddings.")
+	_, ok := sharedTextProviderSettings[key]
+	return ok
 }
 
 func (s *Server) buildSettingsResponse(
@@ -767,7 +811,7 @@ func (s *Server) buildSettingsResponse(
 	pendingRestart bool,
 ) (SettingsResponse, error) {
 	_, _, runtimeConfig := s.vectorComponents()
-	shared := sharedTextProvider(cfg, runtimeConfig)
+	shared := s.sharedTextProvider(ctx)
 	settings := make([]Setting, 0, len(settingsCatalog))
 	for _, definition := range settingsCatalog {
 		metadata := metadataForSetting(definition.key)
@@ -1030,7 +1074,7 @@ func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Ed
 			value = normalizeSettingValue(update.Key, converted)
 		}
 		if err := validateSettingUpdate(update.Key, value, definition.options); err != nil {
-			return nil, false, fmt.Errorf("%w: %s", errInvalidSettingUpdate, update.Key)
+			return nil, false, &invalidSettingUpdateError{key: update.Key, empty: isEmptySettingValue(value)}
 		}
 		edits = append(edits, config.Edit{Key: update.Key, Value: value})
 		if update.Key == "vector.embeddings.endpoint" {

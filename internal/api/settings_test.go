@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,16 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
+type sharedProviderController struct{ provider string }
+
+func (c sharedProviderController) Inspect(context.Context) (LocalEmbeddingsStatus, error) {
+	return LocalEmbeddingsStatus{Provider: c.provider}, nil
+}
+
+func (sharedProviderController) Enable(context.Context, func(LocalEmbeddingsStatus)) error {
+	return nil
+}
+
 func TestSettingsSharedSearch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -38,6 +49,9 @@ func TestSettingsSharedSearch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := newSettingsTestServer(t, tc.config)
 			srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{Endpoint: "https://shared.example.test/v1", Model: "shared-model"}})
+			if tc.shared {
+				srv.SetLocalEmbeddings(sharedProviderController{provider: "server"})
+			}
 			resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 			var body SettingsResponse
@@ -64,6 +78,7 @@ func TestSettingsSharedSearchRejectsStaleUpdates(t *testing.T) {
 	get := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
 	require.Equal(t, http.StatusOK, get.Code)
 	srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true})
+	srv.SetLocalEmbeddings(sharedProviderController{provider: "server"})
 	for _, body := range []string{
 		`{"updates":[{"key":"vector.enabled","value":{"boolean":true}}]}`,
 		`{"updates":[{"key":"vector.embeddings.model","value":{"string":"draft"}}]}`,
@@ -86,6 +101,51 @@ func TestSettingsMissingEmbeddingFields(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := newSettingsTestServer(t, "")
 			resp := patchSettings(t, srv, tc.updates)
+			assert.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+			assert.Contains(t, resp.Body.String(), tc.message)
+		})
+	}
+}
+
+func TestSettingsRunningCustomProviderAfterConfigRemoval(t *testing.T) {
+	srv, path := newSettingsTestServer(t, "[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'custom'\n")
+	srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{Endpoint: "https://example.test/v1", Model: "custom"}})
+	require.NoError(t, os.WriteFile(path, []byte(""), 0600))
+	resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	var body SettingsResponse
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+	settings := settingsByKey(body.Settings)
+	assert.False(t, settings["vector.enabled"].Inherited)
+	assert.False(t, settings["vector.embeddings.model"].ReadOnly)
+	resp = patchSettings(t, srv, `{"updates":[{"key":"vector.embeddings.model","value":{"string":"new-model"}}]}`)
+	assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+}
+
+func TestSettingsSharedSearchAllowsLocalTuning(t *testing.T) {
+	for _, tc := range []struct{ name, value string }{
+		{"timeout", `{"string":"45s"}`},
+		{"max_retries", `{"integer":3}`},
+		{"batch_size", `{"integer":16}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newSettingsTestServer(t, "")
+			srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{Endpoint: "https://shared.example.test/v1", Model: "shared"}})
+			srv.SetLocalEmbeddings(sharedProviderController{provider: "server"})
+			resp := patchSettings(t, srv, fmt.Sprintf(`{"updates":[{"key":"vector.embeddings.%s","value":%s}]}`, tc.name, tc.value))
+			assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		})
+	}
+}
+
+func TestSettingsClearingRequiredEmbeddingFieldNamesField(t *testing.T) {
+	for _, tc := range []struct{ name, message string }{
+		{"endpoint", "Text embedding endpoint is required."},
+		{"model", "Text embedding model is required."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newSettingsTestServer(t, "[vector]\nenabled = true\n[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'custom'\ndimension = 384\n")
+			resp := patchSettings(t, srv, fmt.Sprintf(`{"updates":[{"key":"vector.embeddings.%s","value":{"string":""}}]}`, tc.name))
 			assert.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
 			assert.Contains(t, resp.Body.String(), tc.message)
 		})
