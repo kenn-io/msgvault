@@ -43,6 +43,14 @@ function reportWidth(target: Element, width: number): void {
 }
 
 describe('SplitPane', () => {
+  it('uses the default size for an empty saved size', () => {
+    localStorage.setItem('archive:test-split', '');
+    const { container } = render(SplitPane, {
+      props: { storageKey: 'archive:test-split', ariaLabel: 'Resize result list' }
+    });
+    expect((container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('360px');
+  });
+
   it('remains usable when the storage accessor throws during reads and writes', async () => {
     const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
     let container: HTMLElement | undefined;

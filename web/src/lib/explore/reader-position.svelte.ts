@@ -1,31 +1,22 @@
-const STORAGE_KEY = 'msgvault.reading-pane.position';
+import { Setting } from '@kenn-io/kit-ui';
 
-function stored(): 'below' | 'right' {
-  try {
-    return localStorage.getItem(STORAGE_KEY) === 'right' ? 'right' : 'below';
-  } catch {
-    return 'below';
-  }
-}
+type Position = 'below' | 'right';
 
 /**
  * Where the reader opens, under the list or beside it. The Display menu sets it
  * and the message list reads it; the choice outlives the page in browser storage.
  */
 class ReaderPosition {
-  #value = $state<'below' | 'right'>(stored());
+  #setting = new Setting<Position>('msgvault.reading-pane.position', 'below', {
+    parse: (text) => text === 'below' || text === 'right' ? text : undefined
+  });
 
   get value(): 'below' | 'right' {
-    return this.#value;
+    return this.#setting.value;
   }
 
   set(value: 'below' | 'right'): void {
-    this.#value = value;
-    try {
-      localStorage.setItem(STORAGE_KEY, this.#value);
-    } catch {
-      // The choice still holds for this page without browser storage.
-    }
+    this.#setting.set(value);
   }
 }
 

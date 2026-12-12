@@ -9,7 +9,7 @@
     searchIntegrationTasks as generatedSearchIntegrationTasks,
     unlinkMessageTask as generatedUnlinkMessageTask,
   } from '../../api/generated/api/api';
-  import { Button } from '@kenn-io/kit-ui';
+  import { Button, Setting } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type {
     TaskLinkLookupResponse as GeneratedTaskLinkLookupResponse,
@@ -53,22 +53,11 @@
     title: string;
     onsettings?: () => void;
   } = $props();
-  const setupHiddenKey = 'msgvault.tasks.setup-notice-hidden';
-  function readSetupHidden(): boolean {
-    try {
-      return globalThis.localStorage?.getItem(setupHiddenKey) === 'true';
-    } catch {
-      return false;
-    }
-  }
-  let setupHidden = $state(readSetupHidden());
+  const setupHidden = new Setting('msgvault.tasks.setup-notice-hidden', false, {
+    parse: (text) => text === 'true' ? true : text === 'false' ? false : undefined
+  });
   function hideSetup(): void {
-    setupHidden = true;
-    try {
-      globalThis.localStorage?.setItem(setupHiddenKey, 'true');
-    } catch {
-      // The notice still stays hidden for this page without browser storage.
-    }
+    setupHidden.set(true);
   }
   const conversationStatus = getContext<ConversationTaskStatus | undefined>(conversationTaskStatusKey);
   let loading = $state(true);
@@ -247,7 +236,7 @@
   const partialIndex = $derived(mutationReady && indexState === 'partial');
   const sessionOnlyIndex = $derived(mutationReady && reason === 'cache_persistence_unsupported');
   // The reader can hide only the disabled-integration setup notice; failures and the Add to task dialog keep theirs.
-  const stateNoticeVisible = $derived(degraded && (showSetup || integrationState === 'ready') && !(mode === 'list' && setupHidden && integrationState === 'disabled'));
+  const stateNoticeVisible = $derived(degraded && (showSetup || integrationState === 'ready') && !(mode === 'list' && setupHidden.value && integrationState === 'disabled'));
   const rowsVisible = $derived(mode === 'list' && integrationState !== 'authentication_required' && indexState !== 'authentication_required' && tasks.length > 0);
   const noticeVisible = $derived(stateNoticeVisible || partialIndex || sessionOnlyIndex || !!error);
   $effect(() => {
