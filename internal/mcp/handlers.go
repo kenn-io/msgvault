@@ -1738,9 +1738,9 @@ func lineNumberAt(body string, byteOffset int) int {
 }
 
 type getMessageResponse struct {
+	senderclass.Readout
 	SourceID         int64                    `json:"source_id,omitzero"`
 	SourceProvenance *sourceprovenance.Source `json:"source_provenance,omitempty"`
-	senderclass.Readout
 
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	SegmentsVersion      string                    `json:"segments_version,omitempty" jsonschema:"Segment classification version, present when plain-text ranges were requested."`

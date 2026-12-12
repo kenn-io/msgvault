@@ -2,7 +2,7 @@
 // provenance subset from private per-message source metadata.
 package sourceprovenance
 
-import "encoding/json"
+import "encoding/json/v2"
 
 // Source describes externally imported source evidence without exposing the
 // rest of a provider's private message metadata.

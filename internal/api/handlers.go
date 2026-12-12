@@ -385,10 +385,10 @@ type MessageSummary struct {
 
 // MessageDetail represents a full message response.
 type MessageDetail struct {
-	SourceConversationID string                    `json:"source_conversation_id,omitempty"`
-	SourceProvenance     *SourceProvenanceResponse `json:"source_provenance,omitempty"`
 	MessageSummary
 	senderclass.Readout
+	SourceConversationID string                    `json:"source_conversation_id,omitempty"`
+	SourceProvenance     *SourceProvenanceResponse `json:"source_provenance,omitempty"`
 
 	FromParticipantID int64                     `json:"from_participant_id,omitzero" doc:"Sender participant ID, populated for conversation windows."`
 	ToParticipants    []ConversationParticipant `json:"to_participants,omitempty" doc:"Recipient participants, populated for conversation windows."`
