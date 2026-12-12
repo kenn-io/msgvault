@@ -22,8 +22,9 @@ func findLocalEmbeddingServer(ctx context.Context, dir string) (daemon.RuntimeRe
 }
 
 // localEmbeddingsDirFor returns the directory that serves model. Granite keeps
-// its own subdirectory while a protocol 1 server runs in the shared one, so
-// search on that server and other apps using it carry on.
+// its own subdirectory while a protocol 1 server runs in the shared one, and
+// after it is installed there, so search on that server and other apps using
+// it carry on.
 func localEmbeddingsDirFor(ctx context.Context, model string) (string, error) {
 	dir, err := localEmbeddingsDir()
 	if err != nil || model != embedlocal.Granite30MModel {
@@ -31,6 +32,9 @@ func localEmbeddingsDirFor(ctx context.Context, model string) (string, error) {
 	}
 	own := filepath.Join(dir, "granite")
 	if _, _, ok, _ := findLocalEmbeddingServer(ctx, own); ok {
+		return own, nil
+	}
+	if status, err := embedlocal.Inspect(ctx, embedlocal.Options{DataDir: own, Model: model, SkipOllama: true}); err == nil && status.DownloadBytes == 0 {
 		return own, nil
 	}
 	if _, info, ok, _ := findLocalEmbeddingServer(ctx, dir); ok && info.Version != embedlocal.Version {
