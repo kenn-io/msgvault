@@ -11,6 +11,9 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 )
 
+// setupRetryConfigKey keeps setup retries on the published recipe while normal builds use saved settings.
+type setupRetryConfigKey struct{}
+
 func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
 	if !a.embeddingsBuildMu.TryLock() {
 		return errors.New("embeddings build is already running")
@@ -26,7 +29,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 				}
 				defer closeLogs()
 				state := invocationFromCommand(cmd)
-				if state != nil && state.cfg != nil {
+				if state != nil && state.cfg != nil && cmd.Context().Value(setupRetryConfigKey{}) != true {
 					snapshot, err := config.ReadConfigFile(state.cfg.ConfigFilePath())
 					if err != nil {
 						return fmt.Errorf("read embedding configuration: %w", err)

@@ -288,6 +288,8 @@
       const operation = run();
       onStatusChange();
       await operation;
+      // The daemon keeps a failed local setup's error, which a finished index build settles.
+      if (id === 'messages') localError = '';
     } catch (cause) {
       buildError = cause instanceof Error ? cause.message : "Can't build the index.";
       buildFailedID = id;
@@ -690,8 +692,9 @@
             <p class="state" role="status">Loading…</p>
           {:else}
             <SettingsOverview
-              localSearch={localStatus && localStatus.provider !== 'configured' ? localSearchState(localStatus, embeddingStatus) : undefined}
+              localSearch={localStatus && (localStatus.provider !== 'configured' || localStatus.error || localStatus.running || localStatus.phase !== 'idle') ? localSearchState(localStatus, embeddingStatus) : undefined}
               localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
+              followedServer={localStatus?.provider === 'server'}
               {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}

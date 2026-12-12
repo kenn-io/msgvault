@@ -64,7 +64,7 @@ func (s *Server) handleGetLocalEmbeddings(w http.ResponseWriter, r *http.Request
 	if running || progress.Error != "" {
 		status.Error = progress.Error
 	}
-	status.Running = running
+	status.Running = running || status.Running
 	if running {
 		status.Phase, status.DoneBytes, status.TotalBytes = progress.Phase, progress.DoneBytes, progress.TotalBytes
 	}
