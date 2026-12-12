@@ -128,6 +128,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/bland \
 	./internal/cacheops \
 	./internal/calcontrol \
+	./internal/caldav \
 	./internal/callsync \
 	./internal/calsync \
 	./internal/carddav \

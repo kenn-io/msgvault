@@ -1131,6 +1131,25 @@ func runServe(cmd *cobra.Command, args []string) error {
 			logger.Info("scheduled Twenty source", "source", source.Identifier, "schedule", source.Schedule)
 		}
 	}
+	for _, src := range cfg.CalDAV {
+		if src.Enabled && src.Schedule == "" {
+			logger.Warn("CalDAV account is enabled but has no schedule; the daemon will not sync it",
+				"account", src.Name, "hint", `set schedule on the [[caldav]] entry`)
+		}
+	}
+	for _, src := range cfg.ScheduledCalDAVSources() {
+		source := src
+		if err := sched.AddJob(scheduler.Job{
+			Name: api.CalDAVJobName(source.Name), Schedule: source.Schedule,
+			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+				return runConfiguredCalDAVSync(ctx, s, source)
+			}),
+		}); err != nil {
+			logger.Error("failed to schedule CalDAV account", "account", source.Name, "error", err)
+		} else {
+			logger.Info("scheduled CalDAV account", "account", source.Name, "schedule", source.Schedule)
+		}
+	}
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
