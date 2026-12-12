@@ -152,7 +152,6 @@
     const submittedClient = client;
     const draft = textDraft('agenda', String(submittedPersonID));
     const listDraft = textDraft('agenda-list', String(submittedPersonID));
-    const retry = retryDraft('agenda', String(submittedPersonID));
     const submittedList = listName;
     const trimmedTitle = submittedTitle.trim();
     const effectiveList = canonicalList(listName);
@@ -162,7 +161,7 @@
     // outcome; any payload change must not replay the prior request, so it
     // mints a fresh key instead.
     const fingerprint = `${personID}\u0000${trimmedTitle}\u0000${effectiveList}`;
-    const requestID = retry.identity(fingerprint);
+    const requestID = retryDraft('agenda', String(submittedPersonID)).identity(fingerprint);
     // Drop stale errors when the selection changes, but refresh the submitted
     // person if the user returns before the write finishes.
     const current = generation;
@@ -178,7 +177,7 @@
       if (!data) throw new Error(messageFor(responseError, ''));
       const cleared = listDraft.read('agenda') === submittedList && draft.clearIfSubmitted(submittedTitle);
       if (cleared) listDraft.clear();
-      retry.clear(requestID);
+      retryDraft('agenda', String(submittedPersonID)).clear(requestID);
       tasksAdded.set(submittedPersonID, (tasksAdded.get(submittedPersonID) ?? 0) + 1);
       if (personID !== submittedPersonID || client !== submittedClient) return;
       loadedAdds++;
