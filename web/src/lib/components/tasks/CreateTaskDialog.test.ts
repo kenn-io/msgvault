@@ -106,3 +106,40 @@ describe('CreateTaskDialog', () => {
     expect(second.added_at).not.toBe(first.added_at);
   });
 });
+
+it('restores message drafts after closing and clears them after creation', async () => {
+  const props = {
+    client: createAPIClient(async () => Response.json({ task: { id: 'one', project: 'project', title: 'Saved', revision: '1' } })),
+    messageId: 901, project: 'project', defaultTitle: 'Original', archiveUID: 'archive-a', conversationId: 7,
+    sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: ''
+  };
+  const first = render(CreateTaskDialog, props);
+  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: '' } });
+  await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Draft notes' } });
+  first.unmount();
+  const second = render(CreateTaskDialog, props);
+  expect(screen.getByLabelText('Task title')).toHaveProperty('value', '');
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Draft notes');
+  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: 'Saved' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Create task' })).toHaveProperty('disabled', false));
+  second.unmount();
+  render(CreateTaskDialog, props);
+  expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Original');
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', '');
+});
+
+it('keeps edits made while task creation is pending', async () => {
+  let finish!: (response: Response) => void;
+  const client = createAPIClient(() => new Promise<Response>(resolve => { finish = resolve; }));
+  const oncreated = vi.fn();
+  const props = { client, oncreated, messageId: 903, project: 'project', defaultTitle: 'Original', archiveUID: 'archive-a', conversationId: 7, sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: '' };
+  const view = render(CreateTaskDialog, props);
+  await fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
+  await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Later edit' } });
+  finish(Response.json({ task: { id: 'one', project: 'project', title: 'Original', revision: '1' } }));
+  await waitFor(() => expect(oncreated).toHaveBeenCalledOnce());
+  view.unmount();
+  render(CreateTaskDialog, props);
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Later edit');
+});

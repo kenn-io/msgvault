@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { textDraft } from '../../drafts';
   import { Button, Card, Checkbox, Spinner, TextInput, Toggle } from '@kenn-io/kit-ui';
   import { onDestroy, tick, untrack } from 'svelte';
 
@@ -41,7 +42,7 @@
     untrack(() => {
       if (controller.personID !== nextPersonID) {
         alsoTrack = false;
-        rejectReason = '';
+        rejectReason = textDraft('brief', String(nextPersonID)).read();
         expandedSentence = null;
         loadedRefreshKey = nextRefreshKey;
         void controller.setPerson(nextPersonID);
@@ -132,6 +133,7 @@
     if (outcome.kind !== 'confirmed') return;
     if (!controller.isContextCurrent(contextToken)) return;
     rejectReason = '';
+    textDraft('brief', String(personID)).clear();
     if (controller.announcement) onAnnounce(controller.announcement);
   }
 
@@ -327,7 +329,7 @@
 
           <div class="actions">
             <TextInput
-              bind:value={rejectReason}
+              bind:value={() => rejectReason, (value) => { rejectReason = value; textDraft('brief', String(personID)).write(value); }}
               size="sm"
               ariaLabel="Why this brief is wrong (optional)"
               placeholder="Why this brief is wrong (optional)"

@@ -460,3 +460,24 @@ function item(ref: string, title: string) {
     state: 'open',
   };
 }
+
+it('keeps separate agenda drafts when changing people and remounting', async () => {
+  const client = createAPIClient(async (input) => {
+    const request = input instanceof Request ? input : new Request(input);
+    return isStatus(request) ? readyStatus() : Response.json({ project: 'example', items: [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 901 });
+  await openForm();
+  await typeTask('First person');
+  await view.rerender({ personID: 902 });
+  await openForm();
+  expect(screen.getByLabelText('New task')).toHaveProperty('value', '');
+  await typeTask('Second person');
+  await view.rerender({ personID: 901 });
+  await openForm();
+  expect(screen.getByLabelText('New task')).toHaveProperty('value', 'First person');
+  view.unmount();
+  render(PersonAgenda, { client, personID: 902 });
+  await openForm();
+  expect(screen.getByLabelText('New task')).toHaveProperty('value', 'Second person');
+});

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { textDraft } from '../../drafts';
   import { createBrowserRequestID } from '../../api/request-id';
   import { createOrLinkMessageTask as generatedCreateOrLinkMessageTask } from '../../api/generated/api/api';
   import { Chip, Button, SelectDropdown, TextInput } from '@kenn-io/kit-ui';
@@ -41,8 +42,10 @@
     oncreated?: () => void;
     onclose?: () => void;
   } = $props();
-  let title = $state(untrack(() => defaultTitle));
-  let description = $state('');
+  const titleDraft = textDraft('task', String(untrack(() => messageId)), 'title');
+  const descriptionDraft = textDraft('task', String(untrack(() => messageId)), 'description');
+  let title = $state(untrack(() => titleDraft.read(defaultTitle)));
+  let description = $state(descriptionDraft.read());
   let priority = $state('');
   let labels = $state('');
   let error = $state('');
@@ -68,6 +71,8 @@
   });
   async function create(): Promise<void> {
     if (!title.trim() || pending || disabled) return;
+    const submittedTitle = title;
+    const submittedDescription = description;
     const payload = currentPayload();
     const fingerprint = JSON.stringify(payload);
     lastAttemptFingerprint = fingerprint;
@@ -86,6 +91,8 @@
         },
       );
       if (!data) throw new Error(messageFor(responseError));
+      if (titleDraft.read(defaultTitle) === submittedTitle) titleDraft.clear();
+      if (descriptionDraft.read() === submittedDescription) descriptionDraft.clear();
       oncreated();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Unable to create task.';
@@ -138,8 +145,8 @@
   >
     <p class="project"><span>Project</span><strong>{project}</strong></p>
     <div class="message"><span>Message</span><Chip tone="neutral" uppercase={false} ariaLabel={fullContext} title={fullContext}><span class="context">{fullContext}</span></Chip></div>
-    <label>Task title<TextInput ariaLabel="Task title" bind:value={title} autocomplete="off" block /></label>
-    <label>Description<textarea aria-label="Description" bind:value={description}></textarea></label>
+    <label>Task title<TextInput ariaLabel="Task title" bind:value={() => title, (value) => { title = value; titleDraft.write(value); }} autocomplete="off" block /></label>
+    <label>Description<textarea aria-label="Description" bind:value={() => description, (value) => { description = value; descriptionDraft.write(value); }}></textarea></label>
     <label
       >Priority<SelectDropdown
         title="Priority"
