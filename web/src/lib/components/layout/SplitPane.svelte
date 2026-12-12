@@ -114,6 +114,7 @@
     const target = host;
     void orientation;
     void storageKey;
+    void collapsed;
     if (!target) return;
     untrack(() => {
       savedSize = savedSplitSize(storageKey);
