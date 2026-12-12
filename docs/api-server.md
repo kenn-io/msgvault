@@ -4173,8 +4173,9 @@ otherwise, setup downloads the local model when needed, saves the
 message-search configuration, publishes it to the running daemon, and builds
 the message index. Poll `GET` for completion; setup continues after the HTTP
 connection closes. If a saved, enabled provider failed at startup, `POST`
-retries the current saved settings and key, while respecting a saved disable and
-downloading the built-in model when needed. If a provider is already running,
+retries the current saved settings and key. A disabled custom provider stays
+off; Turn on activates a disabled built-in provider and downloads its model when
+needed. If a provider is already running,
 the setup retry uses its running settings; changes waiting for a restart stay
 pending. Document and people consent stay separate from message activation.
 

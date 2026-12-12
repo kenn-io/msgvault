@@ -208,8 +208,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		return ctx.Err()
 	}
 	c.handle.mu.Lock()
-	live := c.handle.vf
-	followed := c.followed
+	live, followed := c.handle.vf, c.followed
 	c.handle.mu.Unlock()
 	if startup && live == nil {
 		if status, detail := c.server.VectorStatus(); status == api.VectorStatusError {
@@ -232,8 +231,9 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		}
 		loaded, err = c.state.cfg.ReloadConfigFile(snapshot)
 		if err == nil && retry && !loaded.Vector.Enabled {
-			err = errors.New("Search by meaning is disabled in the saved settings.") //nolint:revive,staticcheck // Displayed in Settings.
-		} else if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
+			retry = false
+		}
+		if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
 			err = loaded.Vector.Embeddings.Validate() // Keep a saved custom model instead of replacing it with Nomic.
 		}
 		if err != nil {
@@ -385,7 +385,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
 	}
-	if !startup && !retry {
+	if !startup && (!retry || live == nil) {
 		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits); err != nil {
 			if live == nil {
 				_ = vf.Close()
