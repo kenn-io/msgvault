@@ -23,7 +23,51 @@ import (
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/vector"
 )
+
+func TestSettingsSharedSearch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, config string
+		shared       bool
+	}{
+		{"shared", "", true},
+		{"own provider", "[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'model'\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newSettingsTestServer(t, tc.config)
+			srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true})
+			resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
+			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+			var body SettingsResponse
+			require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
+			settings := settingsByKey(body.Settings)
+			for _, key := range []string{"vector.enabled", "vector.embeddings.model", "vector.embeddings.dimension"} {
+				assert.Equal(t, tc.shared, settings[key].Inherited, key)
+			}
+			if tc.shared {
+				require.NotNil(t, settings["vector.enabled"].Value.Boolean)
+				assert.True(t, *settings["vector.enabled"].Value.Boolean)
+			}
+		})
+	}
+}
+
+func TestSettingsMissingEmbeddingFields(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, updates, message string }{
+		{"endpoint", `{"updates":[{"key":"vector.enabled","value":{"boolean":true}}]}`, "Text embedding endpoint is required."},
+		{"model", `{"updates":[{"key":"vector.enabled","value":{"boolean":true}},{"key":"vector.embeddings.endpoint","value":{"string":"https://example.test/v1"}}]}`, "Text embedding model is required."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _ := newSettingsTestServer(t, "")
+			resp := patchSettings(t, srv, tc.updates)
+			assert.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+			assert.Contains(t, resp.Body.String(), tc.message)
+		})
+	}
+}
 
 func TestGetSettingsUsesAllowlistETagAndSecretStates(t *testing.T) {
 	t.Parallel()

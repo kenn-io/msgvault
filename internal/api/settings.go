@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 const (
@@ -717,6 +718,13 @@ func (s *Server) writeSettingsConfigError(w http.ResponseWriter, err error) {
 	case errors.Is(err, config.ErrAmbiguousConfigTarget), errors.Is(err, config.ErrUnsafeConfigTarget):
 		writeError(w, http.StatusConflict, "settings_edit_rejected", "Settings could not be edited safely")
 	case errors.Is(err, config.ErrInvalidConfigCandidate):
+		var fieldErr *vector.FieldError
+		if errors.As(err, &fieldErr) && errors.Is(fieldErr, vector.ErrRequired) {
+			if _, ok := settingsDefinitionByKey()[fieldErr.Key]; ok {
+				writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+				return
+			}
+		}
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 	default:
 		writeError(w, http.StatusInternalServerError, "settings_write_failed", "Could not write settings")
@@ -741,6 +749,8 @@ func (s *Server) buildSettingsResponse(
 	credentials providercredentials.Snapshot,
 	pendingRestart bool,
 ) (SettingsResponse, error) {
+	_, _, runtimeConfig := s.vectorComponents()
+	shared := runtimeConfig.Enabled && !cfg.Vector.TextProviderConfigured()
 	settings := make([]Setting, 0, len(settingsCatalog))
 	for _, definition := range settingsCatalog {
 		metadata := metadataForSetting(definition.key)
@@ -784,6 +794,12 @@ func (s *Server) buildSettingsResponse(
 			setting.Secret = &SecretSettingState{Configured: value != "", Hint: secretHint(value)}
 		} else {
 			setting.Value = settingValue(definition.kind, definition.read(cfg))
+		}
+		if shared && (definition.key == "vector.enabled" || strings.HasPrefix(definition.key, "vector.embeddings.")) {
+			setting.Inherited = true
+			if definition.key == "vector.enabled" {
+				setting.Value = settingValue(definition.kind, true)
+			}
 		}
 		settings = append(settings, setting)
 	}
