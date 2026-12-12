@@ -560,10 +560,17 @@ func setupScheduleEdits(keys toml.MetaData, lane string) []config.TableEdit {
 // setup wrote before Granite 30M became the default. Any other value is a recipe
 // someone chose.
 func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
+	defaults := vector.Config{Embeddings: vector.EmbeddingsConfig{LocalOnly: true}}
+	defaults.ApplyDefaults()
+	current := vector.Config{Embeddings: e}
+	current.ApplyDefaults()
+	e = current.Embeddings
 	return e.LocalOnly && e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
 		e.Model == setupOllamaTextModel && e.Dimension == setupOllamaTextDim &&
 		e.DocumentPrefix == setupOllamaDocPrefix && e.QueryPrefix == setupOllamaQueryPrefix &&
-		e.MaxInputChars == setupOllamaMaxInput
+		e.MaxInputChars == setupOllamaMaxInput && e.Endpoint == "" && e.APIKeyEnv == "" &&
+		e.BatchSize == defaults.Embeddings.BatchSize && e.Timeout == defaults.Embeddings.Timeout &&
+		e.MaxRetries == defaults.Embeddings.MaxRetries && e.ETAWindow == defaults.Embeddings.ETAWindow
 }
 
 // keepBuiltinRecipe reports whether setup keeps the configured built-in model.
