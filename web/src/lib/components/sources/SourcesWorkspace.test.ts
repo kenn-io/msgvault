@@ -110,6 +110,26 @@ describe('SourcesWorkspace', () => {
       await screen.findByText('Importing a.mbox… a large file can take a while');
     });
 
+    it('names the file without the quotes pasted around its path', async () => {
+      const fetchFn = api([], (url, request) => {
+        if (url.pathname === '/api/v1/cli/run') return openImportStream(request).response;
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport('"C:\\Users\\me\\Downloads\\export.mbox"');
+      await screen.findByText('Importing export.mbox… a large file can take a while');
+    });
+
+    it('says plainly when the file is missing and keeps the cause under Details', async () => {
+      const stderr = 'Error: file not found: "All mail.mbox": export file: stat /home/you/Downlods/All mail.mbox: no such file or directory\n';
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response(`${JSON.stringify({ type: 'stderr', data: stderr })}\n{"type":"failed"}\n`);
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport('/home/you/Downlods/All mail.mbox');
+      await screen.findByText("Can't find All mail.mbox at that location. Check the path, or use Look in Downloads.");
+      screen.getByText(stderr.trim());
+    });
+
     it('stops the import on Cancel and says how to resume', async () => {
       let signal: AbortSignal | undefined;
       const fetchFn = api([], (url, request) => {

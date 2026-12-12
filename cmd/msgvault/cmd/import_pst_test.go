@@ -330,3 +330,17 @@ func TestPrintPstSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestImportPstMissingFileIsNotFound(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(tmp))
+	cmd := &cobra.Command{Use: "import-pst"}
+	cmd.SetContext(testCtx)
+
+	err := importPstCmd.RunE(cmd, []string{"archive@example.com", filepath.Join(tmp, "Downlods", "Outlook.pst")})
+	require.Error(err)
+	assert.True(strings.HasPrefix(err.Error(), `file not found: "Outlook.pst": `), err.Error())
+}
