@@ -1465,3 +1465,40 @@ it('shows no search row for a healthy or explicitly disabled custom provider', a
   await waitFor(() => expect(within(searchRow()).queryByRole('button', { name: 'Turn on' })).toBeNull());
   expect(within(searchRow()).queryByText('Turning on')).toBeNull();
 });
+
+const readyCoverage = { eligible_count: 10, embedded_count: 10, percentage: 100, cache_revision: 'cache-1', status: 'ready', actions: [] };
+
+it('shows a failed provider setup and retries it through Turn on while an older index stays ready', async () => {
+  let phase = 'failed';
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(readyCoverage);
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') { phase = 'running'; return Response.json(localStatus({ ...savedCustom, enabled: true, running: true }), { status: 202 }); }
+    if (path === '/api/v1/embeddings/local') {
+      if (phase === 'running') { phase = 'done'; return Response.json(localStatus({ ...savedCustom, enabled: true, running: true })); }
+      return Response.json(localStatus({ ...savedCustom, enabled: true, ...(phase === 'failed' ? { error: 'Index publication failed.' } : {}) }));
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await within(await screen.findByRole('list', { name: 'Features' })).findByText('Index publication failed.');
+  await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+  await waitFor(() => expect(within(searchRow()).queryByRole('alert')).toBeNull(), { timeout: 4000 });
+  await waitFor(() => expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull(), { timeout: 4000 });
+  expect(seen.filter(request => request.path === '/api/v1/cli/run')).toEqual([]);
+});
+
+it('keeps a followed server whose index chip says On free of the setup error and Retry', async () => {
+  const { client, operationsController } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(readyCoverage);
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'server', server: 'embed.example.test/team-a', download_bytes: 0, error: 'Index build failed.' }));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await screen.findByText('On · embed.example.test/team-a');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(within(searchRow()).queryByRole('alert')).toBeNull();
+  expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull();
+});

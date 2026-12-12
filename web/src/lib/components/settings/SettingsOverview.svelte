@@ -12,6 +12,7 @@
     localSearch,
     localLabels,
     localError = '',
+    followedServer = false,
     onLocalSearch = () => undefined,
     onRetry = () => undefined,
     onRetryBuild = () => undefined,
@@ -26,6 +27,8 @@
     localSearch?: SearchByMeaningState;
     localLabels?: Partial<SearchByMeaningLabels>;
     localError?: string;
+    /** The search provider is a followed server, whose On row shows no setup error. */
+    followedServer?: boolean;
     onLocalSearch?: () => void;
     /** Reloads feature status after a row shows an error. */
     onRetry?: () => void;
@@ -43,12 +46,12 @@
 
 </script>
 
-{#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean, buildFailed = false)}
+{#snippet rowActions(action: OverviewAction | undefined, authority: OverviewRow['relatedStatus'], name: string, failed: boolean, buildFailed = false, setupFailed = false)}
       {@const rebuilds = failed && buildFailed && action?.kind === 'start' && action.id === 'messages'}
       {@const retries = rebuilds || (action?.kind === 'start' && action.id === failedBuild)}
       <span class="row__action">
         {#if failed && !rebuilds}
-          <Button size="sm" surface="soft" tone={buildFailed ? 'info' : 'neutral'} label={buildFailed && working.messages ? 'Working…' : 'Retry'} ariaLabel={`Retry, ${name}`} disabled={buildFailed && Boolean(working.messages)} onclick={buildFailed ? onRetryBuild : onRetry} />
+          <Button size="sm" surface="soft" tone={buildFailed ? 'info' : 'neutral'} label={buildFailed && working.messages ? 'Working…' : 'Retry'} ariaLabel={`Retry, ${name}`} disabled={buildFailed && Boolean(working.messages)} onclick={setupFailed ? onLocalSearch : buildFailed ? onRetryBuild : onRetry} />
         {/if}
         {#if authority}<Button size="sm" surface="soft" label="Details" ariaLabel={`Details, ${name}`} onclick={() => onDetails(authority)} />{/if}
         {#if action?.kind === 'settings'}
@@ -83,9 +86,10 @@
     {@const authority = row.relatedStatus}
     {@const local = row.id === 'message_embedding' && localSearch}
     {@const enabled = local && (local.kind === 'on' || local.kind === 'ollama')}
-    {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority)}
     {@const buildRetry = row.id === 'message_embedding' && (failedBuild === 'messages' || Boolean(working.messages))}
-    {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && row.chip.text !== 'On')) ? sentence(localError) : ''}
+    {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && (row.chip.text !== 'On' || !followedServer))) ? sentence(localError) : ''}
+    {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority || Boolean(error))}
+    {@const setupFailed = enabled && row.chip.text === 'On' && Boolean(error) && !buildRetry}
     <li class="row" data-feature={row.id}>
       {#if local}
         <div class="row__local">
@@ -100,7 +104,7 @@
               <span class="row__coverage">Message index <Chip size="xs" tone={row.chip.tone} uppercase={false}>{row.chip.text}</Chip></span>
               {#if error}<p class="row__error" role="alert">{error}</p>{/if}
             </div>
-            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error) || buildRetry, true)}
+            {@render rowActions(action?.kind === 'settings' ? undefined : action, authority, row.name, Boolean(error) || buildRetry, true, setupFailed)}
           </div>
         {/if}
       {:else}
