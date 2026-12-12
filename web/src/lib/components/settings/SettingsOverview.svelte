@@ -85,11 +85,11 @@
     {@const enabled = local && (local.kind === 'on' || local.kind === 'ollama')}
     {@const recovery = enabled && (row.chip.text !== 'On' || action?.kind === 'start' || authority)}
     {@const buildRetry = row.id === 'message_embedding' && (failedBuild === 'messages' || Boolean(working.messages))}
-    {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || (enabled && row.chip.text !== 'On')) ? sentence(localError) : ''}
+    {@const error = row.id === 'message_embedding' && (!local || local.kind === 'off' || local.kind === 'downloaded' || local.kind === 'ollama-other' || (enabled && row.chip.text !== 'On')) ? sentence(localError) : ''}
     <li class="row" data-feature={row.id}>
       {#if local}
         <div class="row__local">
-          <SearchByMeaningRow state={local} itemNoun="messages" labels={error ? { ...localLabels, turnOn: 'Retry' } : localLabels} readonly={local.kind === 'ollama'} onturnon={() => onLocalSearch()} onusebuiltin={() => undefined} />
+          <SearchByMeaningRow state={local} itemNoun="messages" labels={error ? { ...localLabels, turnOn: 'Retry', useBuiltIn: 'Retry' } : localLabels} readonly={local.kind === 'ollama'} onturnon={() => onLocalSearch()} onusebuiltin={() => onLocalSearch()} />
           <span class="row__chip-sizer" aria-hidden="true">
             {#each [localLabels?.off ?? 'Off', localLabels?.on ?? 'On', localLabels?.ollama ?? 'On · Ollama', localLabels?.turningOn ?? 'Turning on'] as text}<Chip size="xs" uppercase={false}><span data-label={text}></span></Chip>{/each}
           </span>
@@ -147,14 +147,15 @@
   .row__chip-sizer { display: flex; flex-direction: column; grid-column: 2; grid-row: 1; height: 0; overflow: hidden; visibility: hidden; }
   .row__chip-sizer [data-label]::before { content: attr(data-label); }
   .row__local :global(.kit-search-by-meaning__action) { grid-column: 3; grid-row: 1; justify-self: end; }
-  .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1; contain: inline-size; text-wrap: balance; }
+  /* Notice and status text run the full row, like the error beneath them. */
+  .row__local :global(.kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { grid-column: 1 / -1; contain: inline-size; }
   .row__local :global(.kit-search-by-meaning:not(.kit-search-by-meaning--no-action) .kit-search-by-meaning__line), .row__local :global(.kit-search-by-meaning__warning) { margin-top: calc(var(--control-gap) / -2); }
   .row__recovery-copy { display: grid; grid-column: 1 / 3; gap: calc(var(--control-gap) / 2); }
   .row__recovery { margin-top: var(--control-gap); display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: start; gap: var(--control-gap) var(--section-gap); }
   .row:has(:global(.kit-search-by-meaning--no-action)) .row__recovery { margin-top: calc((var(--font-size-md) * 1.45 - var(--control-h)) / 2); }
   .row__coverage { display: flex; align-items: center; gap: var(--control-gap); color: var(--text-muted); font-size: var(--font-size-xs); }
   .row__recovery .row__action { grid-column: 3; margin-top: calc((var(--font-size-xs) * 1.45 - var(--control-h)) / 2); }
-  .row__error { grid-column: 1 / -1; margin: 0; color: var(--text-danger); font-size: var(--font-size-xs); contain: inline-size; }
+  .row__error { grid-column: 1 / -1; margin: 0; color: var(--text-danger); font-size: var(--font-size-xs); contain: inline-size; overflow-wrap: anywhere; }
   .row > .row__error { margin-top: calc(var(--space-3) / -2); }
   .row__name {
     display: flex;

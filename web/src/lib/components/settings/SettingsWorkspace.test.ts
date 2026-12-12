@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import SettingsWorkspace from './SettingsWorkspace.svelte';
 import { createAPIClient } from '../../api/client';
+import type { OperationLaneStatus } from '../../api/generated/models';
 import { OperationsController } from '../../operations/controller.svelte';
 import { embeddingStatus, lane, lanes, visualStatus } from '../../../test/operations';
 import { chooseSelectOption } from '../../../test/kit-ui';
@@ -1399,4 +1400,71 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Build index, Search by meaning' })).toBeDefined());
   expect(screen.queryByRole('alert')).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2);
+});
+
+describe('switching the built-in model', () => {
+  const upgradeable = localStatus({ enabled: true, provider: 'builtin', download_bytes: 45000000, upgrade: true });
+
+  it('offers Switch and retries a failed switch', async () => {
+    let failing = true;
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+      if (request.method === 'POST') return failing ? Response.json({ error: 'internal', message: 'download interrupted' }, { status: 500 }) : Response.json(localStatus({ ...upgradeable, running: true }), { status: 202 });
+      return Response.json(upgradeable);
+    });
+    render(SettingsWorkspace, { client, operationsController });
+    await screen.findByRole('list', { name: 'Features' });
+    const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+    expect((await within(row()).findByText(/A smaller built-in model is ready/)).textContent).toContain('keyword search works meanwhile');
+    await fireEvent.click(await within(row()).findByRole('button', { name: 'Switch' }));
+    expect((await within(row()).findByRole('alert')).textContent).toBe('download interrupted.');
+    failing = false;
+    await fireEvent.click(await within(row()).findByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(localPosts(seen)).toHaveLength(2));
+  });
+});
+
+describe('built-in search with no index', () => {
+  it('offers Build index and starts the build', async () => {
+    const noIndex = localStatus({ enabled: true, provider: 'builtin', download_bytes: 0, needs_index: true });
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+      if (request.method === 'POST') return Response.json({ ...noIndex, running: true }, { status: 202 });
+      return Response.json(noIndex);
+    });
+    render(SettingsWorkspace, { client, operationsController });
+    await screen.findByRole('list', { name: 'Features' });
+    const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+    expect(await within(row()).findByText(/index isn’t built yet/)).toBeDefined();
+    expect(within(row()).queryByText(/smaller built-in model/)).toBeNull();
+    await fireEvent.click(await within(row()).findByRole('button', { name: 'Build index' }));
+    await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+  });
+
+  it('notices a build started elsewhere and returns to the built state when it ends', async () => {
+    let phase: 'idle' | 'running' | 'done' = 'idle';
+    const noIndex = localStatus({ enabled: true, provider: 'builtin', download_bytes: 0, needs_index: true });
+    const built = localStatus({ enabled: true, provider: 'builtin', download_bytes: 0 });
+    const active: NonNullable<OperationLaneStatus['active']> = { id: 'run-1', kind: 'message_embedding', lane: 'messages', state: 'running', started_at: '2026-01-01T00:00:00Z', counters: [] };
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/embeddings/local') return Response.json(phase === 'done' ? built : noIndex);
+      if (path === '/api/v1/embeddings/status') return Response.json({ ...embeddingStatus, current: phase === 'running' ? 4 : 10, pending: phase === 'running' ? 6 : 0, job: { ...embeddingStatus.job, state: phase === 'running' ? 'running' : 'idle' } });
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding', phase === 'running' ? { active } : {})) });
+    });
+    render(SettingsWorkspace, { client, operationsController });
+    await screen.findByRole('list', { name: 'Features' });
+    const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+    expect(await within(row()).findByRole('button', { name: 'Build index' })).toBeDefined();
+    // The shell's status poll sees a build the CLI started; the open page follows without a reload.
+    phase = 'running';
+    await operationsController.refreshStatus(true);
+    await waitFor(() => expect(within(row()).queryByRole('button', { name: 'Build index' })).toBeNull());
+    expect(row().textContent).toContain('Indexing 4 of 10 messages');
+    phase = 'done';
+    await operationsController.refreshStatus(true);
+    await waitFor(() => expect(row().textContent).not.toContain('Indexing'));
+    expect(within(row()).queryByRole('button', { name: 'Build index' })).toBeNull();
+    expect(row().textContent).not.toContain('index isn’t built yet');
+  });
 });

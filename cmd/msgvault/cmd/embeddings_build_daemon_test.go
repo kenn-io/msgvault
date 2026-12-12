@@ -56,9 +56,14 @@ func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
 	cfg.HomeDir, cfg.Data.DataDir = dir, dir
 	cfg.Vector.Enabled = true
 	cfg.Vector.DBPath = filepath.Join(dir, "vectors.db")
-	cfg.Vector.Embeddings.Model = "test-model"
+	cfg.Vector.Embeddings.Model = embedlocal.ArcticXSModel
 	cfg.Vector.Embeddings.Dimension = 4
+	// A 100-rune window needs more windows than the base cap to reach the end of
+	// a 6,500-rune message, so the build only sends its tail when the worker is
+	// given the wider cap.
+	cfg.Vector.Embeddings.MaxInputChars = 100
 	var requests atomic.Int32
+	var sentTail atomic.Bool
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Input []string `json:"input"`
@@ -67,6 +72,11 @@ func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
 			return
 		}
 		requests.Add(int32(len(body.Input)))
+		for _, input := range body.Input {
+			if strings.HasSuffix(input, "TAIL") {
+				sentTail.Store(true)
+			}
+		}
 		assert.NoError(t, writeFakeEmbeddingResponse(w, len(body.Input), 4))
 	}))
 	t.Cleanup(provider.Close)
@@ -75,7 +85,7 @@ func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	require.NoError(t, st.InitSchemaContext(ctx))
-	_, messageID, err := testutil.CreateIndexedSourceMessage(ctx, st, "archive@example.test", "first", "First", "First message")
+	_, messageID, err := testutil.CreateIndexedSourceMessage(ctx, st, "archive@example.test", "first", "First", strings.Repeat("word ", 1300)+"TAIL")
 	require.NoError(t, err)
 	backend, err := sqlitevec.Open(ctx, sqlitevec.Options{Path: cfg.Vector.DBPath, MainPath: cfg.DatabaseDSN(), MainDB: st.DB(), Dimension: 4})
 	require.NoError(t, err)
@@ -97,12 +107,14 @@ func TestSetupTextBuildRecoversBelowWatermark(t *testing.T) {
 	missing, err := st.MissingCount(ctx, int64(gen))
 	require.NoError(t, err)
 	assert.Zero(t, missing)
-	assert.Equal(t, int32(1), requests.Load())
+	assert.True(t, sentTail.Load(), "the last window of a long message reaches the provider")
+	assert.Greater(t, int(requests.Load()), vector.BaseMaxSpans)
+	built := requests.Load()
 	require.NoError(t, defaultSetupProvidersDeps().textBuild(cmd))
 	rebuilt, err := backend.ActiveGeneration(ctx)
 	require.NoError(t, err)
 	assert.NotEqual(t, gen, rebuilt.ID)
-	assert.Equal(t, int32(2), requests.Load())
+	assert.Equal(t, 2*built, requests.Load())
 }
 
 func TestManagedEmbeddingsReportsGateWait(t *testing.T) {

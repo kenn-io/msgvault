@@ -273,6 +273,34 @@
     return () => controller.abort();
   });
 
+  // The shell's operation status poll already sees a build the CLI or scheduler starts, so a change in the
+  // message index run refreshes this page's status; the follow-up below then tracks it to its end.
+  const messageBuildRun = $derived(operationStatus.statusReadable ? lanes.find(lane => lane.kind === 'message_embedding')?.active?.id ?? '' : undefined);
+  let followedRun: string | undefined;
+  $effect(() => {
+    const run = messageBuildRun;
+    if (run === undefined || run === followedRun) return;
+    const first = followedRun === undefined;
+    followedRun = run;
+    // The first read only sets the baseline; the page loads its own status on mount.
+    if (first) return;
+    untrack(() => {
+      statusRevision += 1;
+      void loadLocalSearch();
+    });
+  });
+
+  // A build the page didn't start, such as a scheduled one, ends without any request here, so follow its job until it finishes.
+  $effect(() => {
+    const state = embeddingStatus?.job?.state;
+    if (activeCategory !== 'overview' || (state !== 'running' && state !== 'queued')) return;
+    const timer = setTimeout(() => {
+      statusRevision += 1;
+      if (localStatus?.needs_index) void loadLocalSearch();
+    }, 2000);
+    return () => clearTimeout(timer);
+  });
+
   function refreshFeatureStatus(): void {
     statusRevision += 1;
     void operationsController.refreshStatus();
@@ -691,7 +719,7 @@
           {:else}
             <SettingsOverview
               localSearch={localStatus && localStatus.provider !== 'configured' ? localSearchState(localStatus, embeddingStatus) : undefined}
-              localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
+              localLabels={localStatus ? localSearchLabels(localStatus, embeddingStatus) : undefined}
               {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
               onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
           {/if}

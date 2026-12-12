@@ -67,6 +67,59 @@ const preprocessVersion = 1
 // splits the result into MaxInputChars-bounded chunks via ChunkText).
 const embedPolicyVersion = 1
 
+// BaseMaxSpans is how many windows one message may use when the window is 2,000
+// runes or longer.
+const BaseMaxSpans = 64
+
+// nomicReachRunes is the distinct text BaseMaxSpans hard-cut windows of 2,000
+// runes reach through their overlap: 2,000 + 63 × (2,000 − 66).
+const nomicReachRunes = 123842
+
+// maxWindowSpans bounds the span cap of small windows.
+const maxWindowSpans = 320
+
+// ChunkOverlapRunes returns the rune overlap between consecutive windows of
+// maxRunes: about 3%, and none under 200 runes, where that is too little to
+// recover a sentence.
+func ChunkOverlapRunes(maxRunes int) int {
+	if maxRunes < 200 {
+		return 0
+	}
+	return maxRunes / 30
+}
+
+// MaxSpansFor returns how many windows one message may use. Only Arctic XS in
+// a window under 2,000 runes gets more than BaseMaxSpans: as many windows as
+// reach the same text as BaseMaxSpans windows of 2,000 runes, plus 5% because
+// soft breaks end a window early, so its short input still indexes as much of a
+// long message as a 2,000-rune one. Every other model and window keeps
+// BaseMaxSpans and its prior generation fingerprint. The cap follows the model
+// and window, both part of the generation fingerprint, so one fingerprint
+// always names one chunk layout.
+func MaxSpansFor(model string, maxRunes int) int {
+	if !IsArcticXS(model) || maxRunes >= 2000 || maxRunes <= 0 {
+		return BaseMaxSpans
+	}
+	step := maxRunes - ChunkOverlapRunes(maxRunes)
+	n := 1 + (nomicReachRunes-maxRunes+step-1)/step
+	return min((n*105+99)/100, maxWindowSpans)
+}
+
+// IsArcticXS reports whether a model name or alias is the built-in Arctic XS
+// model, as the catalog resolves it.
+func IsArcticXS(model string) bool {
+	if model == "" {
+		return false
+	}
+	info, ok := embedlocal.TextInfoFor(model)
+	return ok && info.Name == embedlocal.ArcticXSModel
+}
+
+// MaxSpans returns how many windows one message may use under this recipe.
+func (e EmbeddingsConfig) MaxSpans() int {
+	return MaxSpansFor(e.Model, e.MaxInputChars)
+}
+
 const (
 	defaultMultimodalEndpoint           = "https://api.voyageai.com/v1"
 	multimodalProviderAPIVersion        = 1
@@ -217,15 +270,11 @@ func (f EmbeddingAPIFormat) PerMessage() bool {
 
 // LocalCompatible reports whether the shared local server supports this recipe.
 func (e EmbeddingsConfig) LocalCompatible() bool {
-	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Dimension != 768 {
+	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Model == "" {
 		return false
 	}
-	switch e.Model {
-	case "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5":
-		return true
-	default:
-		return false
-	}
+	info, ok := embedlocal.TextInfoFor(e.Model)
+	return ok && info.Dimensions == e.Dimension
 }
 
 // IdentityDestination names the provider independently of a local server's port.
@@ -251,7 +300,7 @@ func (e EmbeddingsConfig) Validate() error {
 			APIFormatVoyageContextual, "voyage-context-4", e.Model)
 	}
 	if e.LocalOnly && !e.LocalCompatible() {
-		return errors.New("vector.embeddings.local_only: requires openai format, nomic-embed-text, and 768 dimensions")
+		return errors.New("vector.embeddings.local_only: requires openai format and a built-in text model at its width")
 	}
 	if e.EffectiveAPIFormat() == APIFormatKit {
 		if err := ValidateKitBaseURL(e.Endpoint); err != nil {
@@ -541,6 +590,11 @@ func (c *Config) GenerationFingerprint() string {
 	fp := fmt.Sprintf("%s:%s:c%d:e%d",
 		c.Embeddings.Fingerprint(), c.Preprocess.Fingerprint(), c.Embeddings.MaxInputChars,
 		embedPolicyVersion)
+	// Arctic XS in a window under 2,000 runes spans more windows than it once
+	// did; the segment stales an index laid out under the old cap of 64.
+	if spans := c.Embeddings.MaxSpans(); spans != BaseMaxSpans {
+		fp += ":n" + strconv.Itoa(spans)
+	}
 	if c.Embeddings.VectorIdentity != "" {
 		digest := sha256.Sum256([]byte(c.Embeddings.VectorIdentity))
 		fp += ":k" + hex.EncodeToString(digest[:])
@@ -562,19 +616,32 @@ func (c *Config) GenerationFingerprint() string {
 // GeminiQueryPrefix is the search query prefix for Gemini embedding models.
 const GeminiQueryPrefix = "task: search result | query: "
 
-var generationPolicyPattern = regexp.MustCompile(`^.+:[0-9]+:p([0-9]+)-[01]{6}:c[0-9]+:e([0-9]+)(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
+var generationPolicyPattern = regexp.MustCompile(`^(.+):[0-9]+:p([0-9]+)-[01]{6}:c([0-9]+):e([0-9]+)(?::n([0-9]+))?(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
 
-// NewerGenerationPolicy reports whether a fingerprint has an unknown or newer policy.
+// NewerGenerationPolicy reports whether a fingerprint has an unknown or newer
+// policy: a version above this one's, or a span cap other than the one this
+// version writes for the stored model and window.
 func NewerGenerationPolicy(fingerprint string) bool {
 	match := generationPolicyPattern.FindStringSubmatch(fingerprint)
 	if match == nil {
 		return true
 	}
-	newer := func(value string, current uint64) bool {
-		version, err := strconv.ParseUint(value, 10, 64)
-		return err != nil || version > current
+	number := func(value string) (uint64, bool) {
+		n, err := strconv.ParseUint(value, 10, 64)
+		return n, err == nil
 	}
-	return newer(match[1], preprocessVersion) || newer(match[2], embedPolicyVersion) || (match[5] != "" && newer(match[5], contextPolicyVersion))
+	newer := func(value string, current uint64) bool {
+		version, ok := number(value)
+		return !ok || version > current
+	}
+	if match[5] != "" {
+		window, windowOK := number(match[3])
+		spans, ok := number(match[5])
+		if !windowOK || !ok || spans != uint64(MaxSpansFor(match[1], int(window))) || spans == BaseMaxSpans {
+			return true
+		}
+	}
+	return newer(match[2], preprocessVersion) || newer(match[4], embedPolicyVersion) || (match[8] != "" && newer(match[8], contextPolicyVersion))
 }
 
 // destinationFingerprint hashes the normalized embedding destination so

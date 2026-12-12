@@ -9,10 +9,12 @@ export interface LocalEmbeddingsStatus {
   enabled: boolean;
   error?: string;
   host: string;
+  needs_index?: boolean;
   phase: LocalEmbeddingsStatusPhase;
   provider: string;
   running?: boolean;
   server?: string;
   total_bytes: number;
+  upgrade?: boolean;
   [key: string]: unknown;
 }

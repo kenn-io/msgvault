@@ -222,3 +222,40 @@ func TestChunkText(t *testing.T) {
 		}
 	})
 }
+
+// A policy built with a span cap reaches as far as that cap allows: text that
+// fills every window stays covered, and one more rune is dropped.
+func TestChunkPolicyKeepsTextUpToItsSpanCap(t *testing.T) {
+	const window, spanCap = 100, 7
+	policy := ChunkPolicyFor(window, spanCap)
+	covered := strings.Repeat("a", window*spanCap)
+	got, dropped := policy.Chunk(covered)
+	assert.False(t, dropped, "text that fills every allowed window must stay covered")
+	require.Len(t, got, spanCap)
+	assert.Equal(t, len(covered), got[len(got)-1].CharEnd, "the last window reaches the end of the text")
+	for _, span := range got {
+		assert.LessOrEqual(t, utf8.RuneCountInString(span.Text), window)
+	}
+	_, dropped = policy.Chunk(covered + "a")
+	assert.True(t, dropped, "text past the cap loses its tail")
+}
+
+// A soft break that lands exactly on the window end fills the window without
+// cutting anything; only a window with no break to use is a hard cut.
+func TestChunkTextHardCutMarksOnlyWindowsWithoutABreak(t *testing.T) {
+	const window = 100
+	t.Run("sentence end on the window end is not a hard cut", func(t *testing.T) {
+		text := strings.Repeat("a", window-2) + ". " + strings.Repeat("b", 50)
+		got, dropped := ChunkText(text, window, 0, 0)
+		require.False(t, dropped)
+		require.Len(t, got, 2)
+		assert.Equal(t, window, got[0].CharEnd-got[0].CharStart, "the break fills the whole window")
+		assert.False(t, got[0].HardCut)
+	})
+	t.Run("a window with no break is a hard cut", func(t *testing.T) {
+		got, _ := ChunkText(strings.Repeat("a", 3*window), window, 10, 0)
+		require.Greater(t, len(got), 1)
+		assert.True(t, got[0].HardCut)
+		assert.False(t, got[len(got)-1].HardCut, "the last window reaches the end of the text")
+	})
+}

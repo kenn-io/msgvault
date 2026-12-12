@@ -336,7 +336,7 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 		if err != nil {
 			detection.embeddingError = fmt.Errorf("local embedding directory: %w", err)
 		} else {
-			detection.embeddingEndpoint, detection.embeddingError = deps.localEndpoint(ctx, embedlocal.Options{DataDir: dir, SkipOllama: skipOllama})
+			detection.embeddingEndpoint, detection.embeddingError = deps.localEndpoint(ctx, embedlocal.Options{DataDir: dir, Model: builtinTextModel(loaded.Vector.Embeddings), SkipOllama: skipOllama})
 		}
 	}
 	return detection
@@ -556,6 +556,30 @@ func setupScheduleEdits(keys toml.MetaData, lane string) []config.TableEdit {
 	return []config.TableEdit{{Path: path, Values: values}}
 }
 
+// stockBuiltinNomic reports whether the built-in server config is exactly what
+// setup wrote before Arctic XS became the default. Any other value is a recipe
+// someone chose.
+func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
+	return e.LocalOnly && e.EffectiveAPIFormat() == vector.APIFormatOpenAI &&
+		e.Model == setupOllamaTextModel && e.Dimension == setupOllamaTextDim &&
+		e.DocumentPrefix == setupOllamaDocPrefix && e.QueryPrefix == setupOllamaQueryPrefix &&
+		e.MaxInputChars == setupOllamaMaxInput
+}
+
+// keepBuiltinRecipe reports whether setup keeps the configured built-in model.
+func keepBuiltinRecipe(e vector.EmbeddingsConfig) bool {
+	return e.LocalCompatible() && !stockBuiltinNomic(e)
+}
+
+// builtinTextModel is the model the built-in server serves for this config:
+// the configured one when setup keeps it, Arctic XS otherwise.
+func builtinTextModel(e vector.EmbeddingsConfig) string {
+	if keepBuiltinRecipe(e) {
+		return e.Model
+	}
+	return embedlocal.ArcticXSModel
+}
+
 func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePlan {
 	lane := setupLanePlan{Lane: laneTextSearch, Label: "Search by meaning"}
 	embeddings := loaded.Vector.Embeddings
@@ -614,40 +638,49 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 			},
 		}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	default:
-		if detection.embeddingError != nil && !errors.Is(detection.embeddingError, embedlocal.ErrNotFound) {
+		var restart *embedlocal.RestartRequiredError
+		if detection.embeddingError != nil && !errors.Is(detection.embeddingError, embedlocal.ErrNotFound) && !errors.As(detection.embeddingError, &restart) {
 			lane.Action, lane.Reason = planActionPending, detection.embeddingError.Error()
 			return lane
 		}
+		keep := keepBuiltinRecipe(embeddings)
 		localOnly := detection.localEmbeddings || (detection.embeddingEndpoint != detection.ollamaEndpoint && detection.embeddingEndpoint != "http://127.0.0.1:11434/v1")
 		lane.local = localOnly
 		endpoint := detection.embeddingEndpoint
 		if localOnly {
 			endpoint = ""
 		}
-		lane.Action, lane.Provider, lane.Model = planActionEnable, "local", setupOllamaTextModel
+		model, dimension, docPrefix, queryPrefix, maxInput := setupOllamaTextModel, setupOllamaTextDim, setupOllamaDocPrefix, setupOllamaQueryPrefix, setupOllamaMaxInput
+		if localOnly {
+			info, _ := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
+			// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
+			model, dimension, docPrefix, queryPrefix, maxInput = info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
+		}
+		lane.Action, lane.Provider, lane.Model = planActionEnable, "local", model
 		lane.Reason = "local embeddings; message text stays on this machine"
 		if loaded.Vector.Enabled {
-			if embeddings.LocalCompatible() {
-				lane.Reason += "; keeps the message index when its Nomic recipe matches"
+			if keep {
+				lane.Reason += "; keeps the message index when its recipe matches"
 			} else {
 				lane.Reason, lane.Gate = lane.Reason+"; different model: run `msgvault embeddings build --full-rebuild --yes`", gateLocal
 			}
 		}
 		values := map[string]any{
 			"api_format": "openai", "local_only": localOnly, "endpoint": endpoint, "api_key_env": "",
-			"model": setupOllamaTextModel, "dimension": setupOllamaTextDim,
-			"document_prefix": setupOllamaDocPrefix, "query_prefix": setupOllamaQueryPrefix,
-			"max_input_chars": setupOllamaMaxInput,
+			"model": model, "dimension": dimension,
+			"document_prefix": docPrefix, "query_prefix": queryPrefix,
+			"max_input_chars": maxInput,
 		}
-		if embeddings.LocalCompatible() {
-			lane.Model, values["model"] = embeddings.Model, embeddings.Model
+		// The fingerprint hashes the spelling, prefixes, and window, so a kept recipe is copied verbatim.
+		if keep {
+			lane.Model, values["model"], values["dimension"] = embeddings.Model, embeddings.Model, embeddings.Dimension
 			values["document_prefix"], values["query_prefix"] = embeddings.DocumentPrefix, embeddings.QueryPrefix
 			values["max_input_chars"] = embeddings.MaxInputChars
 		}
 		lane.edits = append([]config.TableEdit{vectorEdit, {Path: []string{tomlTableVector, tomlTableEmbeddings}, Values: values}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	}
 	build := "msgvault embeddings build --full-rebuild --yes"
-	if loaded.Vector.Enabled && embeddings.LocalCompatible() && embeddings.Model == lane.Model {
+	if loaded.Vector.Enabled && keepBuiltinRecipe(embeddings) && embeddings.Model == lane.Model {
 		build = "msgvault embeddings build --yes"
 	}
 	lane.next = append([]string{build}, lane.next...)
@@ -1115,7 +1148,7 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 		if !lane.local || lane.Action != planActionEnable || (detection.embeddingError == nil && detection.embeddingEndpoint != "") {
 			continue
 		}
-		err := installSetupLocalEmbeddings(command, deps, options, reader)
+		err := installSetupLocalEmbeddings(command, deps, options, reader, builtinTextModel(loaded.Vector.Embeddings))
 		if err != nil {
 			plan.Lanes[i].Action, plan.Lanes[i].Reason = planActionPending, err.Error()
 			plan.Lanes[i].edits = nil
@@ -1134,7 +1167,7 @@ func runSetupProviders(command *cobra.Command, deps setupProvidersDeps, options 
 	return errors.Join(runErr, resultErr)
 }
 
-func installSetupLocalEmbeddings(command *cobra.Command, deps setupProvidersDeps, options setupProvidersOptions, reader *bufio.Reader) error {
+func installSetupLocalEmbeddings(command *cobra.Command, deps setupProvidersDeps, options setupProvidersOptions, reader *bufio.Reader, model string) error {
 	if !options.localEmbeddings && (options.yes || options.jsonOutput || deps.isTerminal == nil || !deps.isTerminal(command)) {
 		return errors.New("local embeddings need an explicit selection; run msgvault setup providers --local-embeddings")
 	}
@@ -1142,7 +1175,7 @@ func installSetupLocalEmbeddings(command *cobra.Command, deps setupProvidersDeps
 	if err != nil {
 		return fmt.Errorf("local embedding directory: %w", err)
 	}
-	_, err = deps.localInstall(command.Context(), embedlocal.InstallOptions{DataDir: dir, Confirm: func(_ context.Context, size int64) (bool, error) {
+	_, err = deps.localInstall(command.Context(), embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(_ context.Context, size int64) (bool, error) {
 		if options.yes {
 			return true, nil
 		}

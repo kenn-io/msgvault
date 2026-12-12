@@ -78,7 +78,9 @@ type WorkerDeps struct {
 	Preprocess    PreprocessConfig
 	BuildScope    vector.BuildScope
 	MaxInputChars int
-	BatchSize     int
+	// MaxSpans caps the windows one message may use. Zero means BaseMaxSpans.
+	MaxSpans  int
+	BatchSize int
 	// beforeSkipStamp is a test hook for read-to-stamp race coverage.
 	beforeSkipStamp func(ctx context.Context, ids []int64)
 	// MaxConsecutiveFailures caps the number of consecutive batch
@@ -889,7 +891,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 		// gets its prose tail through the cap.
 		preprocessCfg := w.deps.Preprocess
 		if preprocessCfg.MaxBodyRunes == 0 && w.deps.MaxInputChars > 0 {
-			preprocessCfg.MaxBodyRunes = EmbeddingChunkPolicy(w.deps.MaxInputChars).MaxBodyRunes
+			preprocessCfg.MaxBodyRunes = ChunkPolicyFor(w.deps.MaxInputChars, w.deps.MaxSpans).MaxBodyRunes
 		}
 		// Pass maxChars=0 so Preprocess does NOT truncate the final
 		// output by character count. Chunking (below) takes the full
@@ -966,7 +968,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 	// system error dumps, base64 blobs that survived sanitize): one
 	// such message could otherwise produce thousands of chunks and
 	// blow the batch past the embedder's request-time budget.
-	chunkPolicy := EmbeddingChunkPolicy(w.deps.MaxInputChars)
+	chunkPolicy := ChunkPolicyFor(w.deps.MaxInputChars, w.deps.MaxSpans)
 	var pieces []inputChunk
 	var inputs []string
 	for _, m := range msgs {
@@ -979,7 +981,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 		//     wouldn't fire).
 		msgTrunc := m.BodyTruncated || chunkTail
 		chunkIndex := 0
-		for j, sp := range spans {
+		for _, sp := range spans {
 			// Match the client's blank-input rule while preserving source offsets.
 			if embedmodel.BlankText(sp.Text) {
 				continue
@@ -995,9 +997,10 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 				// Trunc flags either: a hard-cut chunk where a
 				// sentence may have been split across the boundary
 				// (overlap exists to recover from this), or any
-				// chunk of a message that was truncated upstream.
-				Trunc: msgTrunc ||
-					(chunkPolicy.MaxRunes > 0 && (sp.CharEnd-sp.CharStart) == chunkPolicy.MaxRunes && j < len(spans)-1),
+				// chunk of a message that was truncated upstream. A
+				// soft break that lands on the window end is a full
+				// window, not a cut.
+				Trunc: msgTrunc || sp.HardCut,
 			}
 			pieces = append(pieces, ic)
 			inputs = append(inputs, sp.Text)
@@ -1680,7 +1683,7 @@ const rawBodyMultiplier = 16
 // statically rather than via config because the failure mode it
 // addresses is universal across embedding backends, not a tuning
 // knob users are expected to touch.
-const maxSpansPerMessage = 64
+const maxSpansPerMessage = vector.BaseMaxSpans
 
 // ChunkPolicy is the production message chunking boundary shared by the
 // Worker and controlled evaluation adapters.
@@ -1693,9 +1696,18 @@ type ChunkPolicy struct {
 
 // EmbeddingChunkPolicy returns the current production message chunk policy.
 func EmbeddingChunkPolicy(maxRunes int) ChunkPolicy {
+	return ChunkPolicyFor(maxRunes, maxSpansPerMessage)
+}
+
+// ChunkPolicyFor returns the message chunk policy for a window and span cap; a
+// zero cap means BaseMaxSpans. Callers take the cap from EmbeddingsConfig.MaxSpans.
+func ChunkPolicyFor(maxRunes, maxSpans int) ChunkPolicy {
+	if maxSpans <= 0 {
+		maxSpans = maxSpansPerMessage
+	}
 	return ChunkPolicy{
-		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: maxSpansPerMessage,
-		MaxBodyRunes: maxRunes * maxSpansPerMessage * rawBodyMultiplier,
+		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: maxSpans,
+		MaxBodyRunes: maxRunes * maxSpans * rawBodyMultiplier,
 	}
 }
 
@@ -1716,18 +1728,7 @@ func (p ChunkPolicy) Chunk(text string) ([]ChunkSpan, bool) {
 // of how chunks recover boundary content — making it tunable would let
 // users degrade recall in exchange for marginal storage savings, and
 // nobody has asked for that knob yet.
-func chunkOverlapFor(maxRunes int) int {
-	if maxRunes <= 0 {
-		return 0
-	}
-	if maxRunes < 200 {
-		// For very small windows the proportional overlap (~3%) is
-		// under a couple of dozen runes — not enough to recover a
-		// sentence — so fall back to "no overlap" rather than pretend.
-		return 0
-	}
-	return maxRunes / 30
-}
+func chunkOverlapFor(maxRunes int) int { return vector.ChunkOverlapRunes(maxRunes) }
 
 func messageOwner(id int64) string { return "message:" + strconv.FormatInt(id, 10) }
 
