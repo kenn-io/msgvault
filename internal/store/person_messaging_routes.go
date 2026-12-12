@@ -321,14 +321,14 @@ var nativeRouteNetworks = map[string]string{
 	sourceTypeTeams:     sourceTypeTeams,
 }
 
-func (s *Store) readMessagingRoutes(
-	ctx context.Context, tx *loggedTx, q PersonMessagingRouteQuery, page *PersonMessagingRoutesPage, limit int,
-) error {
+// messagingRouteSelectSQL selects the columns scanArchivedMessagingRoute reads.
+// Callers append a WHERE clause over conversations c and sources src.
+func (s *Store) messagingRouteSelectSQL() string {
 	metadataBytes := `LENGTH(CAST(c.metadata AS BLOB))`
 	if s.IsPostgreSQL() {
 		metadataBytes = `OCTET_LENGTH(CAST(c.metadata AS TEXT))`
 	}
-	query := `SELECT c.id,COALESCE(c.source_conversation_id,''),c.source_id,src.source_type,src.identifier,
+	return `SELECT c.id,COALESCE(c.source_conversation_id,''),c.source_id,src.source_type,src.identifier,
  c.conversation_type,
  src.last_sync_at,
  CASE WHEN ` + metadataBytes + `<=65536 THEN COALESCE(CAST(c.metadata AS TEXT),'') ELSE '' END,
@@ -338,8 +338,17 @@ func (s *Store) readMessagingRoutes(
  COALESCE(srf.failure,''),
  EXISTS(SELECT 1 FROM archive_metadata am WHERE am.key='` + beeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT))
  FROM conversations c JOIN sources src ON src.id=c.source_id
- LEFT JOIN source_messaging_route_failures srf ON srf.source_id=src.id
- WHERE c.id>? AND c.conversation_type NOT IN ('email_thread','email','meeting','calendar','calendar_event')
+ LEFT JOIN source_messaging_route_failures srf ON srf.source_id=src.id`
+}
+
+// messagingRouteTypesSQL excludes conversation types that are never messaging routes.
+const messagingRouteTypesSQL = `c.conversation_type NOT IN ('email_thread','email','meeting','calendar','calendar_event')`
+
+func (s *Store) readMessagingRoutes(
+	ctx context.Context, tx *loggedTx, q PersonMessagingRouteQuery, page *PersonMessagingRoutesPage, limit int,
+) error {
+	query := s.messagingRouteSelectSQL() + `
+ WHERE c.id>? AND ` + messagingRouteTypesSQL + `
  AND EXISTS(SELECT 1 FROM conversation_participants cp JOIN person_participants pp ON pp.participant_id=cp.participant_id
   WHERE cp.conversation_id=c.id AND cp.left_at IS NULL AND pp.person_id=?)`
 	args := []any{q.AfterConversationID, page.PersonID}
