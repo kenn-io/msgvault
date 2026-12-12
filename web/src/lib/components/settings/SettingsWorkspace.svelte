@@ -273,6 +273,23 @@
     return () => controller.abort();
   });
 
+  // The shell's operation status poll already sees a build the CLI or scheduler starts, so a change in the
+  // message index run refreshes this page's status; the follow-up below then tracks it to its end.
+  const messageBuildRun = $derived(operationStatus.statusReadable ? lanes.find(lane => lane.kind === 'message_embedding')?.active?.id ?? '' : undefined);
+  let followedRun: string | undefined;
+  $effect(() => {
+    const run = messageBuildRun;
+    if (run === undefined || run === followedRun) return;
+    const first = followedRun === undefined;
+    followedRun = run;
+    // The first read only sets the baseline; the page loads its own status on mount.
+    if (first) return;
+    untrack(() => {
+      statusRevision += 1;
+      void loadLocalSearch();
+    });
+  });
+
   // A build the page didn't start, such as a scheduled one, ends without any request here, so follow its job until it finishes.
   $effect(() => {
     const state = embeddingStatus?.job?.state;
