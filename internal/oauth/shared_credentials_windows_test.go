@@ -5,6 +5,7 @@ package oauth_test
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"unsafe"
 
@@ -135,6 +136,9 @@ func setNonInheritableOwnerDirectoryACL(t *testing.T, dir string) {
 	t.Helper()
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	require.NoError(t, err)
+	var pinner runtime.Pinner
+	pinner.Pin(user.User.Sid)
+	defer pinner.Unpin()
 	entries := []windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.GENERIC_ALL,
 		AccessMode:        windows.SET_ACCESS,
