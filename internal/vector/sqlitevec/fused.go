@@ -201,7 +201,7 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 		return nil, false, err
 	}
 	hasListID := false
-	if len(req.Filter.ListIDSubstrings) > 0 || len(req.Filter.ListIDExactGroups) > 0 || req.Filter.ListID != "" {
+	if len(req.Filter.ListIDSubstrings) > 0 || len(req.Filter.ListIDExactGroups) > 0 || req.Filter.ListID != "" || len(req.Filter.Exclude.ListIDSubstrings) > 0 {
 		hasListID, err = sqliteColumnExists(ctx, conn, "messages", "list_id")
 		if err != nil {
 			return nil, false, err
@@ -448,6 +448,16 @@ func (b *Backend) fusedSearchExact(ctx context.Context, req vector.FusedRequest,
 	}); len(clauses) > 0 {
 		filterWhere += " AND " + strings.Join(clauses, " AND ")
 	}
+	var excludeArgs []any
+	if !req.Filter.Exclude.IsEmpty() {
+		if clauses := b.buildSQLiteExclusionClauses(req.Filter.Exclude, func(v any) string {
+			name := fmt.Sprintf("exclude_%d", len(excludeArgs))
+			excludeArgs = append(excludeArgs, sql.Named(name, v))
+			return ":" + name
+		}); len(clauses) > 0 {
+			filterWhere += " AND " + strings.Join(clauses, " AND ")
+		}
+	}
 
 	// buildQuery interpolates a fresh query string for a given chunkK (or
 	// exact direct L2 scoring when directDistance is true), so the widening
@@ -624,6 +634,7 @@ SELECT message_id, rrf_score, bm25_score, vector_score,
 	filterArgs = append(filterArgs, bccGroupArgs...)
 	filterArgs = append(filterArgs, labelGroupArgs...)
 	filterArgs = append(filterArgs, accountArgs...)
+	filterArgs = append(filterArgs, excludeArgs...)
 
 	// Two ceilings bound the widening loop. The generation-wide
 	// chunkCeiling is the hard upper bound on currentChunkK so the

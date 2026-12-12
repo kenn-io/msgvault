@@ -1961,6 +1961,23 @@ func canonicalizeParsedExploreQuery(parsed *search.Query) *search.Query {
 	}
 	slices.SortFunc(canonical.ListIDExactGroups, slices.Compare)
 	canonical.MessageTypes = canonicalStrings(parsed.MessageTypes)
+	canonical.Exclude = parsed.Exclude.Clone()
+	canonical.Exclude.TextTerms = canonicalStrings(parsed.Exclude.TextTerms)
+	canonical.Exclude.FromAddrs = canonicalStrings(parsed.Exclude.FromAddrs)
+	canonical.Exclude.ToAddrs = canonicalStrings(parsed.Exclude.ToAddrs)
+	canonical.Exclude.CcAddrs = canonicalStrings(parsed.Exclude.CcAddrs)
+	canonical.Exclude.BccAddrs = canonicalStrings(parsed.Exclude.BccAddrs)
+	canonical.Exclude.SubjectTerms = canonicalStrings(parsed.Exclude.SubjectTerms)
+	canonical.Exclude.Labels = canonicalStrings(parsed.Exclude.Labels)
+	canonical.Exclude.Filenames = canonicalStrings(parsed.Exclude.Filenames)
+	canonical.Exclude.ListIDs = canonicalStrings(parsed.Exclude.ListIDs)
+	canonical.Exclude.AccountAddrs = canonicalStrings(parsed.Exclude.AccountAddrs)
+	canonical.Exclude.ReceivedAddrs = canonicalStrings(parsed.Exclude.ReceivedAddrs)
+	canonical.Exclude.MessageTypes = canonicalStrings(parsed.Exclude.MessageTypes)
+	slices.Sort(canonical.Exclude.ConversationIDs)
+	canonical.Exclude.ConversationIDs = slices.Compact(canonical.Exclude.ConversationIDs)
+	canonical.Exclude.BeforeDate = nil
+	canonical.Exclude.AfterDate = nil
 	canonical.Alternatives = slices.Clone(parsed.Alternatives)
 	for i, alternative := range parsed.Alternatives {
 		canonical.Alternatives[i] = canonicalizeParsedExploreQuery(alternative)
