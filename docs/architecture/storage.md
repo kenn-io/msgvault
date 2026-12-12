@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-11"
+last_edited: "2026-12-12"
 title: Data Storage
 description: Database schema, Parquet analytics cache, content-addressed attachments, and token storage.
 ---
@@ -131,6 +131,11 @@ same parser policy. Existing email bodies and body-derived snippets are rebuilt
 from retained MIME on the next sync or with `repair-derived`; that pass does not
 rewrite subjects, participants, or attachment metadata. Those fields require
 message repair or re-import when their old projections contain NUL.
+
+A stray `boundary` parameter on a `text/html` part does not make it multipart.
+The parser ignores that unused parameter when decoding the HTML leaf, preserving
+the original MIME, decoded content, and attachment occurrence keys. Transfer
+decoding errors and other diagnostics that indicate content loss remain failures.
 
 **message_raw** -- Raw provider payload storage, compressed with zlib.
 
