@@ -1,3 +1,11 @@
+<script module lang="ts">
+  import { Setting } from '@kenn-io/kit-ui';
+
+  const setupHidden = new Setting('msgvault.tasks.setup-notice-hidden', false, {
+    parse: (text) => text === 'true' ? true : text === 'false' ? false : undefined
+  });
+</script>
+
 <script lang="ts">
   import { getContext } from 'svelte';
   import { conversationTaskStatusKey, type ConversationTaskStatus } from './task-status';
@@ -53,22 +61,8 @@
     title: string;
     onsettings?: () => void;
   } = $props();
-  const setupHiddenKey = 'msgvault.tasks.setup-notice-hidden';
-  function readSetupHidden(): boolean {
-    try {
-      return globalThis.localStorage?.getItem(setupHiddenKey) === 'true';
-    } catch {
-      return false;
-    }
-  }
-  let setupHidden = $state(readSetupHidden());
   function hideSetup(): void {
-    setupHidden = true;
-    try {
-      globalThis.localStorage?.setItem(setupHiddenKey, 'true');
-    } catch {
-      // The notice still stays hidden for this page without browser storage.
-    }
+    setupHidden.set(true);
   }
   const conversationStatus = getContext<ConversationTaskStatus | undefined>(conversationTaskStatusKey);
   let loading = $state(true);
@@ -247,7 +241,7 @@
   const partialIndex = $derived(mutationReady && indexState === 'partial');
   const sessionOnlyIndex = $derived(mutationReady && reason === 'cache_persistence_unsupported');
   // The reader can hide only the disabled-integration setup notice; failures and the Add to task dialog keep theirs.
-  const stateNoticeVisible = $derived(degraded && (showSetup || integrationState === 'ready') && !(mode === 'list' && setupHidden && integrationState === 'disabled'));
+  const stateNoticeVisible = $derived(degraded && (showSetup || integrationState === 'ready') && !(mode === 'list' && setupHidden.value && integrationState === 'disabled'));
   const rowsVisible = $derived(mode === 'list' && integrationState !== 'authentication_required' && indexState !== 'authentication_required' && tasks.length > 0);
   const noticeVisible = $derived(stateNoticeVisible || partialIndex || sessionOnlyIndex || !!error);
   $effect(() => {
