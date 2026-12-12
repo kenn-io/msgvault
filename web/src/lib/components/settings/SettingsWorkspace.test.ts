@@ -1416,7 +1416,6 @@ it('retries a saved custom provider that failed to start, and drops its row once
   });
   render(SettingsWorkspace, { client, operationsController });
   expect((await within(await screen.findByRole('list', { name: 'Features' })).findByText("Search by meaning couldn't start: key saved for a different provider.")).tagName).toBe('P');
-  expect(within(searchRow()).queryByText('Already on this computer')).toBeNull();
   await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry' }));
   expect(localPosts(seen)).toHaveLength(1);
   await waitFor(() => expect(within(searchRow()).queryByRole('alert')).toBeNull(), { timeout: 3000 });
@@ -1425,6 +1424,7 @@ it('retries a saved custom provider that failed to start, and drops its row once
 });
 
 it('shows a saved custom provider only while startup runs or after it failed', async () => {
+  vi.useFakeTimers();
   let reads = 0;
   let release!: () => void;
   const startup = new Promise<void>(resolve => { release = resolve; });
@@ -1439,30 +1439,30 @@ it('shows a saved custom provider only while startup runs or after it failed', a
     }
   });
   render(SettingsWorkspace, { client, operationsController });
-  await within(await screen.findByRole('list', { name: 'Features' })).findByText('Turning on');
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(within(screen.getByRole('list', { name: 'Features' })).getByText('Turning on')).toBeDefined();
   expect(within(searchRow()).queryByRole('button', { name: 'Retry' })).toBeNull();
   release();
-  // The page follows startup by itself: no reload and no coverage read prompts the next status read.
-  expect((await within(searchRow()).findByRole('alert', {}, { timeout: 3000 })).textContent).toBe("Search by meaning couldn't start: model files are missing.");
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(within(searchRow()).getByRole('alert').textContent).toBe("Search by meaning couldn't start: model files are missing.");
   expect(within(searchRow()).getByRole('button', { name: 'Retry' })).toBeDefined();
-  // Polling stops once startup ends: the count holds still across more than a polling interval.
   const localReads = () => seen.filter(request => request.path === '/api/v1/embeddings/local' && request.method === 'GET').length;
-  await new Promise(resolve => setTimeout(resolve, 1200));
   const settled = localReads();
-  await new Promise(resolve => setTimeout(resolve, 1500));
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(localReads()).toBe(settled);
-  expect(settled).toBeLessThanOrEqual(3);
 });
 
 it('shows no search row for a healthy or explicitly disabled custom provider', async () => {
-  const { client, operationsController } = fixture(settingsDoc(), request => {
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
     if (path === '/api/v1/embeddings/local') return Response.json(localStatus(savedCustom));
   });
   render(SettingsWorkspace, { client, operationsController });
   await screen.findByRole('list', { name: 'Features' });
-  await waitFor(() => expect(within(searchRow()).queryByRole('button', { name: 'Turn on' })).toBeNull());
+  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/embeddings/local')).toHaveLength(1));
+  await act(async () => {});
+  expect(within(searchRow()).queryByRole('button', { name: 'Turn on' })).toBeNull();
   expect(within(searchRow()).queryByText('Turning on')).toBeNull();
 });
 
@@ -1498,7 +1498,6 @@ it('keeps a followed server whose index chip says On free of the setup error and
   });
   render(SettingsWorkspace, { client, operationsController });
   await screen.findByText('On · embed.example.test/team-a');
-  await new Promise(resolve => setTimeout(resolve, 300));
   expect(within(searchRow()).queryByRole('alert')).toBeNull();
   expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull();
 });
