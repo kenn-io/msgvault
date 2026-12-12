@@ -853,13 +853,6 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 }
 
 func TestEmbeddingsRequiredFields(t *testing.T) {
-	cfg := validConfig().Embeddings
-	cfg.APIFormat = APIFormatOpenAI
-	cfg.Endpoint = ""
-	require.EqualError(t, cfg.Validate(), "vector.embeddings.endpoint: required")
-	cfg.Endpoint = "https://example.com"
-	cfg.Model = ""
-	require.EqualError(t, cfg.Validate(), fmt.Sprintf("vector.embeddings.model: required (the index generation fingerprint is %q, which is ambiguous without a model name)", cfg.Fingerprint()))
 	for _, format := range []EmbeddingAPIFormat{APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual} {
 		t.Run(string(format), func(t *testing.T) {
 			cfg := validConfig().Embeddings

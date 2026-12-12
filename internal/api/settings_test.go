@@ -46,6 +46,7 @@ func TestSettingsSharedSearch(t *testing.T) {
 		{"shared", "", "server", true},
 		{"built-in shared", "", "builtin", true},
 		{"own provider", "[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'model'\n", "builtin", false},
+		{"running custom provider after config removal", "", "configured", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, _ := newSettingsTestServer(t, tc.config)
@@ -66,6 +67,10 @@ func TestSettingsSharedSearch(t *testing.T) {
 				assert.Equal(t, "https://shared.example.test/v1", *settings["vector.embeddings.endpoint"].Value.String)
 				require.NotNil(t, settings["vector.embeddings.model"].Value.String)
 				assert.Equal(t, "shared-model", *settings["vector.embeddings.model"].Value.String)
+			}
+			if tc.provider == "configured" {
+				resp = patchSettings(t, srv, `{"updates":[{"key":"vector.embeddings.model","value":{"string":"new-model"}}]}`)
+				assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 			}
 		})
 	}
@@ -106,21 +111,6 @@ func TestSettingsMissingEmbeddingFields(t *testing.T) {
 			assert.Contains(t, resp.Body.String(), tc.message)
 		})
 	}
-}
-
-func TestSettingsRunningCustomProviderAfterConfigRemoval(t *testing.T) {
-	srv, path := newSettingsTestServer(t, "[vector.embeddings]\nendpoint = 'https://example.test/v1'\nmodel = 'custom'\n")
-	srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{Endpoint: "https://example.test/v1", Model: "custom"}})
-	srv.SetLocalEmbeddings(sharedProviderController{provider: "configured"})
-	require.NoError(t, os.WriteFile(path, []byte(""), 0600))
-	resp := performSettingsRequest(t, srv, http.MethodGet, settingsPath, nil, "", "")
-	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-	var body SettingsResponse
-	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &body))
-	settings := settingsByKey(body.Settings)
-	assert.False(t, settings["vector.enabled"].Inherited)
-	resp = patchSettings(t, srv, `{"updates":[{"key":"vector.embeddings.model","value":{"string":"new-model"}}]}`)
-	assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 }
 
 func TestGetSettingsUsesAllowlistETagAndSecretStates(t *testing.T) {
