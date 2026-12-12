@@ -198,9 +198,6 @@ func (c *localEmbeddingsController) Enable(ctx context.Context, report func(api.
 }
 
 func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.LocalEmbeddingsStatus)) error {
-	if store.IsPostgresURL(c.dbPath) {
-		return nil
-	}
 	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
 		return nil
 	}
@@ -218,6 +215,9 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
 		}
 		return err
+	}
+	if store.IsPostgresURL(c.dbPath) {
+		return nil
 	}
 	// msgvault's own provider wins, then the named server, then the built-in choice.
 	named := c.namedServer(ctx)
@@ -314,12 +314,6 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	}
 	var builtinEndpoint string
 	if lane.local && !startup {
-		// Refuse before downloading or saving anything.
-		if live != nil {
-			if err := refuseNewerGenerations(ctx, live.Backend, nextConfig.Vector.GenerationFingerprint()); err != nil {
-				return err
-			}
-		}
 		model := nextConfig.Vector.Embeddings.Model
 		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
 			Confirm: func(context.Context, int64) (bool, error) { return true, nil },

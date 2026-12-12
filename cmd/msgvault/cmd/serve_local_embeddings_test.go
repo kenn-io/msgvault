@@ -1031,10 +1031,62 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.NotEmpty(t, results)
 }
 
+func TestNomicReceivesNewMessagesDuringGraniteBuild(t *testing.T) {
+	f := stockNomicFixture(t)
+	backend := f.handle.vf.Backend
+	active, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	_, err = backend.CreateGeneration(f.ctx, embedlocal.Granite30MModel, 384, "granite-candidate")
+	require.NoError(t, err)
+	_, _, err = testutil.CreateIndexedSourceMessage(f.ctx, f.store, "archive@example.test", "second", "New harvest", "Fresh pears arrived.")
+	require.NoError(t, err)
+	missing, err := f.store.MissingCount(f.ctx, int64(active.ID))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, missing)
+	job := newSchedulerEmbedJob(f.handle.vf, f.store, f.state.logger)
+	job.BackstopInterval = -1
+	require.NoError(t, job.Run(f.ctx))
+	missing, err = f.store.MissingCount(f.ctx, int64(active.ID))
+	require.NoError(t, err)
+	assert.Zero(t, missing)
+	current, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, active.ID, current.ID)
+}
+
 type migrationRunnerFunc func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error
 
 func (fn migrationRunnerFunc) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
 	return fn(ctx, req, emit)
+}
+
+func TestGraniteMigrationConfigConflictKeepsSearch(t *testing.T) {
+	f := stockNomicFixture(t)
+	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+		if err := runner.RunCLICommand(ctx, req, emit); err != nil {
+			return err
+		}
+		file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			return err
+		}
+		_, err = file.WriteString("\n# saved during migration\n")
+		return errors.Join(err, file.Close())
+	})
+	err := f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	require.ErrorIs(t, err, config.ErrConfigConflict)
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	assert.NotEmpty(t, results)
+	f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error {
+		return errors.New("already active index must not be rebuilt")
+	})
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), embedlocal.Granite30MModel)
 }
 
 func TestGraniteMigrationResumesAfterBuildFailure(t *testing.T) {

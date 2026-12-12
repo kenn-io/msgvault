@@ -121,9 +121,7 @@ type EmbedJob struct {
 
 	// Fingerprint is the configured generation fingerprint (typically
 	// vector.Config.GenerationFingerprint() — "model:dim:preprocess").
-	// When set, a building OR active generation whose fingerprint
-	// differs is left alone: the CLI is the only entry point that can
-	// resolve a mismatch (`embeddings build --full-rebuild` or retire).
+	// When set, a generation whose fingerprint differs is left alone.
 	// When empty, the daemon falls back to "any building generation"
 	// for building gens and "the active generation as-is" for active —
 	// see pickTarget for why empty-fingerprint plus a present building
@@ -400,6 +398,9 @@ func (j *EmbedJob) maintainActivePeopleDuringBuild(
 	if err != nil || building == nil || jobctx.StopRequested(ctx) {
 		return nil //nolint:nilerr // pickTarget repeats and reports the lookup.
 	}
+	if building.Fingerprint != j.Fingerprint {
+		return nil // RunOnce will maintain both messages and people on the active generation.
+	}
 	active, err := j.Backend.ActiveGeneration(ctx)
 	if errors.Is(err, vector.ErrNoActiveGeneration) || jobctx.StopRequested(ctx) {
 		return nil
@@ -567,9 +568,8 @@ func scheduledEmbeddingPassScope(
 //     building generation when Fingerprint is empty) — drain so it
 //     can activate. Building takes precedence over active even when
 //     active matches, because a stranded build is the bigger problem.
-//  2. Mismatched building generation — log and bail. Resolution
-//     requires the CLI (`msgvault embeddings build --full-rebuild` or retire),
-//     not the daemon.
+//  2. Mismatched building generation — leave it to the CLI and top up a
+//     compatible active generation.
 //  3. Active generation whose fingerprint matches config — incremental
 //     top-up. A mismatched active fingerprint is treated the same as a
 //     mismatched building: log and bail. Topping it up would let the
@@ -603,12 +603,11 @@ func (j *EmbedJob) pickTarget(
 				"building_fingerprint", bg.Fingerprint)
 			return 0, false, false, nil
 		}
-		if bg.Fingerprint != j.Fingerprint {
-			log.Warn("embed: in-flight rebuild fingerprint differs from config — leaving for CLI to resolve",
-				"building_fingerprint", bg.Fingerprint, "config_fingerprint", j.Fingerprint)
-			return 0, false, false, nil
+		if bg.Fingerprint == j.Fingerprint {
+			return bg.ID, true, true, nil
 		}
-		return bg.ID, true, true, nil
+		log.Warn("embed: in-flight rebuild fingerprint differs from config — leaving for CLI to resolve",
+			"building_fingerprint", bg.Fingerprint, "config_fingerprint", j.Fingerprint)
 	}
 
 	active, err := j.Backend.ActiveGeneration(ctx)

@@ -29,8 +29,11 @@ func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
 			require.NoError(t, err)
 			_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, tc.version, ep))
 			require.NoError(t, err)
-			oldStop, oldEndpoint := stopLocalEmbeddingServer, localEmbeddingEndpoint
-			t.Cleanup(func() { stopLocalEmbeddingServer, localEmbeddingEndpoint = oldStop, oldEndpoint })
+			oldStop, oldEndpoint, oldInspect := stopLocalEmbeddingServer, localEmbeddingEndpoint, inspectLocalEmbeddingInstallation
+			t.Cleanup(func() {
+				stopLocalEmbeddingServer, localEmbeddingEndpoint, inspectLocalEmbeddingInstallation = oldStop, oldEndpoint, oldInspect
+			})
+			inspectLocalEmbeddingInstallation = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
 			stops := 0
 			stopLocalEmbeddingServer = func(_ context.Context, _ string, pid int) error {
 				assert.Equal(t, os.Getpid(), pid)
@@ -44,6 +47,27 @@ func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
 			assert.Equal(t, tc.wantStops, stops)
 		})
 	}
+}
+
+func TestOldLocalEmbeddingServerRemainsAvailable(t *testing.T) {
+	dir := t.TempDir()
+	server := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: "1"}))
+	t.Cleanup(server.Close)
+	ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+	require.NoError(t, err)
+	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, "1", ep))
+	require.NoError(t, err)
+	endpoint, err := localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: dir, Model: "nomic-embed-text", SkipOllama: true})
+	require.NoError(t, err)
+	assert.Equal(t, server.URL+"/v1", endpoint)
+
+	oldInspect := inspectLocalEmbeddingInstallation
+	t.Cleanup(func() { inspectLocalEmbeddingInstallation = oldInspect })
+	inspectLocalEmbeddingInstallation = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{DownloadBytes: 1}, nil
+	}
+	_, err = localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: dir, Model: "nomic-embed-text", Executable: "old-server"})
+	require.ErrorContains(t, err, "upgrade is incomplete")
 }
 
 func TestStopLocalEmbeddingServerRefusesWhenNoServerMatches(t *testing.T) {

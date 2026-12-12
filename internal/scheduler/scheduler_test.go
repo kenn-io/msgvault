@@ -1291,10 +1291,10 @@ func TestEmbedJobRunMaintainsCompatibleActivePeoplePastMismatchedBuild(t *testin
 
 	_ = job.Run(t.Context())
 
-	_, buildRuns, _ := runner.calls()
-	assert.Zero(t, buildRuns, "mismatched building message work remains declined")
-	assert.Equal(t, []vector.GenerationID{active.ID}, runner.persons(),
-		"compatible active person upkeep must still run")
+	_, runs, gen := runner.calls()
+	assert.Equal(t, 1, runs)
+	assert.Equal(t, active.ID, gen)
+	assert.Empty(t, runner.persons(), "active RunOnce also maintains people")
 }
 
 // TestEmbedJobRunActivePersonFailureDoesNotStarveCompatibleBuild catches a
@@ -1358,11 +1358,8 @@ func TestEmbedJob_Run_DoesNotActivateWhilePending(t *testing.T) {
 	assert.Empty(t, backend.activations(), "activations (missing still > 0)")
 }
 
-// TestEmbedJob_Run_LeavesMismatchedBuildingForCLI guards against the
-// daemon silently topping up an unrelated rebuild. When a building
-// generation's fingerprint differs from the configured one, the
-// daemon must bail out so the operator can resolve via the CLI
-// (`msgvault embeddings build --full-rebuild` or retire the stale build).
+// TestEmbedJob_Run_LeavesMismatchedBuildingForCLI keeps an unrelated rebuild
+// untouched while the compatible active generation receives new messages.
 func TestEmbedJob_Run_LeavesMismatchedBuildingForCLI(t *testing.T) {
 	building := &vector.Generation{ID: 33, State: vector.GenerationBuilding, Fingerprint: "old:512"}
 	backend := &fakeBackend{
@@ -1374,8 +1371,9 @@ func TestEmbedJob_Run_LeavesMismatchedBuildingForCLI(t *testing.T) {
 
 	_ = job.Run(t.Context())
 
-	_, run, _ := runner.calls()
-	assert.Equal(t, 0, run, "RunOnce calls (mismatched build must be left alone)")
+	_, run, gen := runner.calls()
+	assert.Equal(t, 1, run)
+	assert.Equal(t, vector.GenerationID(5), gen)
 	assert.Empty(t, backend.activations(), "activations")
 }
 

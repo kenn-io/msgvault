@@ -2044,9 +2044,9 @@ func embeddingsEdit(t *testing.T, lane setupLanePlan) map[string]any {
 	return nil
 }
 
-func nomicBuiltinConfig(enabled bool, mutate func(*vector.EmbeddingsConfig)) *config.Config {
+func nomicBuiltinConfig(mutate func(*vector.EmbeddingsConfig)) *config.Config {
 	cfg := config.NewDefaultConfig()
-	cfg.Vector.Enabled = enabled
+	cfg.Vector.Enabled = true
 	cfg.Vector.Embeddings = vector.EmbeddingsConfig{
 		APIFormat: vector.APIFormatOpenAI, LocalOnly: true, Model: setupOllamaTextModel, Dimension: setupOllamaTextDim,
 		DocumentPrefix: setupOllamaDocPrefix, QueryPrefix: setupOllamaQueryPrefix, MaxInputChars: setupOllamaMaxInput,
@@ -2065,7 +2065,7 @@ func TestPlanTextSearchBuiltinUsesGranite30M(t *testing.T) {
 		cfg  *config.Config
 	}{
 		{"fresh setup", config.NewDefaultConfig()},
-		{"enabled stock Nomic", nomicBuiltinConfig(true, nil)},
+		{"enabled stock Nomic", nomicBuiltinConfig(nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lane := planTextSearch(tc.cfg, setupDetection{backend: "sqlite-vec", localEmbeddings: true})
@@ -2112,16 +2112,16 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 		cfg  *config.Config
 	}{
 		{"Ollama Nomic", ollamaNomic},
-		{"latest spelling", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" })},
-		{"custom prefix", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " })},
-		{"custom window", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 })},
-		{"custom batch size", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.BatchSize = embedlocal.BatchItems + 1 })},
-		{"custom timeout", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.Timeout = time.Second })},
-		{"custom retries", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.MaxRetries = 5 })},
-		{"custom ETA window", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.ETAWindow = 20 })},
-		{"custom endpoint", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.Endpoint = "http://localhost:1234/v1" })},
-		{"custom API key", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) { e.APIKeyEnv = "CUSTOM_KEY" })},
-		{"Granite 30M", nomicBuiltinConfig(true, func(e *vector.EmbeddingsConfig) {
+		{"latest spelling", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" })},
+		{"custom prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " })},
+		{"custom window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 })},
+		{"custom batch size", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.BatchSize = embedlocal.BatchItems + 1 })},
+		{"custom timeout", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Timeout = time.Second })},
+		{"custom retries", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxRetries = 5 })},
+		{"custom ETA window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.ETAWindow = 20 })},
+		{"custom endpoint", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Endpoint = "http://localhost:1234/v1" })},
+		{"custom API key", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.APIKeyEnv = "CUSTOM_KEY" })},
+		{"Granite 30M", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) {
 			e.Model, e.Dimension, e.DocumentPrefix, e.MaxInputChars = embedlocal.Granite30MModel, 384, "", 510
 		})},
 	} {

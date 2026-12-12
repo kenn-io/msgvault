@@ -95,16 +95,27 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		return err
 	}
 	activate := func() error {
+		publish := func() error {
+			c.handle.mu.Lock()
+			c.handle.vf = vf
+			c.handle.mu.Unlock()
+			return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, &state)
+		}
+		if hasActive {
+			if err := publish(); err != nil {
+				return err
+			}
+		}
 		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, edits); err != nil {
 			if errors.Is(err, config.ErrConfigConflict) {
 				return localEmbeddingsConflictError{cause: err}
 			}
 			return err
 		}
-		c.handle.mu.Lock()
-		c.handle.vf = vf
-		c.handle.mu.Unlock()
-		return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, &state)
+		if !hasActive {
+			return publish()
+		}
+		return nil
 	}
 	if !hasActive || alreadyActive {
 		if err := activate(); err != nil {

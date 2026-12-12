@@ -13,6 +13,7 @@ import (
 
 // stopLocalEmbeddingServer is replaced in tests.
 var stopLocalEmbeddingServer = stopLocalEmbeddingServerInDir
+var inspectLocalEmbeddingInstallation = embedlocal.Inspect
 
 func findLocalEmbeddingServer(ctx context.Context, dir string) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
 	manager := daemon.Manager{Store: daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}, Discover: daemon.DiscoverOptions{RequirePIDAlive: true, Probe: daemon.ProbeOptions{ExpectedService: embedlocal.Service}}}
@@ -25,12 +26,22 @@ const localEmbeddingStopGrace = 10 * time.Second
 // server started by an older kit lists only Nomic and never exits on its own,
 // so it is stopped once and started again.
 func localEmbeddingEndpointRestarting(ctx context.Context, opts embedlocal.Options) (string, error) {
-	if opts.Executable != "" {
-		rec, info, ok, err := findLocalEmbeddingServer(ctx, opts.DataDir)
-		if err != nil {
-			return "", err
+	rec, info, ok, err := findLocalEmbeddingServer(ctx, opts.DataDir)
+	if err != nil {
+		return "", err
+	}
+	if ok && info.Version != embedlocal.Version {
+		if opts.Executable == "" && info.Version == "1" && (opts.Model == "nomic-embed-text" || opts.Model == "nomic-embed-text:latest") {
+			return rec.Endpoint().BaseURL() + "/v1", nil
 		}
-		if ok && info.Version != embedlocal.Version {
+		if opts.Executable != "" {
+			status, err := inspectLocalEmbeddingInstallation(ctx, opts)
+			if err != nil {
+				return "", err
+			}
+			if status.DownloadBytes != 0 {
+				return "", errors.New("local embeddings server upgrade is incomplete")
+			}
 			if err := stopLocalEmbeddingServer(ctx, opts.DataDir, rec.PID); err != nil {
 				return "", err
 			}
