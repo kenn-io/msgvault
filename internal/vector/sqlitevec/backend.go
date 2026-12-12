@@ -1959,7 +1959,7 @@ func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind
 		ReceivedAddrs: excl.ReceivedAddrs,
 	}, "m", bind)...)
 	if len(excl.TextTerms) > 0 {
-		if ftsExpr := sqldialect.SQLiteFTSExpr(excl.TextTerms, " OR "); ftsExpr != "" {
+		if ftsExpr := sqldialect.SQLiteFTSExcludeExpr(excl.TextTerms); ftsExpr != "" {
 			clauses = append(clauses, "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH "+bind(ftsExpr)+")")
 		}
 	}

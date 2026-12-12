@@ -68,15 +68,32 @@ func TestSQLiteFTSExpr(t *testing.T) {
 	}{
 		{"and_terms", []string{"security", "alert"}, " ", `"security"* "alert"*`},
 		{"or_terms", []string{"sam", "weekly digest"}, " OR ", `"sam"* OR "weekly digest"*`},
-		{"drops_tokenless_terms", []string{"hello", "-", "!!!", "---", "world"}, " ", `"hello"* "world"*`},
-		{"all_tokenless_returns_empty", []string{"-", "---", "!!!", "   \t\u00a0"}, " OR ", ""},
-		{"preserves_unicode61_post61_emoji", []string{"🫨"}, " OR ", `"🫨"*`},
-		{"preserves_unicode61_emoji_with_ascii_punct", []string{"!!!", "🫨", "sam"}, " OR ", `"🫨"* OR "sam"*`},
+		{"drops_tokenless_and_non_indexed_symbols", []string{"hello", "-", "!!!", "---", "©", "world"}, " ", `"hello"* "world"*`},
+		{"all_tokenless_returns_empty", []string{"-", "---", "!!!", "©", "   \t\u00a0"}, " OR ", ""},
 		{"escapes_quotes_and_strips_stars", []string{`a"b*c`}, " ", `"a""bc"*`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, SQLiteFTSExpr(tc.terms, tc.separator))
+		})
+	}
+}
+
+func TestSQLiteFTSExcludeExpr(t *testing.T) {
+	tests := []struct {
+		name  string
+		terms []string
+		want  string
+	}{
+		{"or_terms", []string{"sam", "weekly digest"}, `"sam"* OR "weekly digest"*`},
+		{"drops_ascii_punctuation_and_whitespace", []string{"-", "---", "!!!", "   \t\u00a0"}, ""},
+		{"preserves_unicode61_post61_emoji", []string{"🫨"}, `"🫨"*`},
+		{"preserves_unicode61_emoji_with_ascii_punct", []string{"!!!", "🫨", "sam"}, `"🫨"* OR "sam"*`},
+		{"escapes_quotes_and_strips_stars", []string{`a"b*c`}, `"a""bc"*`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, SQLiteFTSExcludeExpr(tc.terms))
 		})
 	}
 }

@@ -369,7 +369,7 @@ func (d *SQLiteDialect) BuildFTSArg(terms []string) string {
 
 // FTSExcludeClause excludes messages whose FTS5 row matches any excluded term.
 func (d *SQLiteDialect) FTSExcludeClause(terms []string) (string, []any) {
-	expr := sqldialect.SQLiteFTSExpr(terms, " OR ")
+	expr := sqldialect.SQLiteFTSExcludeExpr(terms)
 	if expr == "" {
 		return "", nil
 	}

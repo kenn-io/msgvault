@@ -143,6 +143,8 @@ func TestSearchMessagesQueryNegation(t *testing.T) {
 		{"exclude received keeps sent and NULL", "-received:work@example.org", []int64{m2, m3}, false},
 		{"exclude conversation_id", "-conversation_id:" + sqlInt64(conv1), []int64{m3}, false},
 		{"tokenless exclusion is a no-op", `quarterly review -"!!!"`, []int64{m1, m2, m3}, false},
+		{"non-indexed symbol in required terms is skipped", `quarterly review ©`, []int64{m1, m2, m3}, false},
+		{"non-indexed symbol exclusion is a no-op", `quarterly review -©`, []int64{m1, m2, m3}, false},
 		{"pipe OR with exclusions", "from:alice@example.com -label:SPAM | -from:alice@example.com -message_type:sms", []int64{m2}, false},
 	}
 
@@ -183,6 +185,47 @@ func TestSearchMessagesQueryNegation(t *testing.T) {
 			assert.Equal(t, int64(len(tc.wantIDs)), total)
 		})
 	}
+
+	t.Run("fts/excludes_unicode61_emoji", func(t *testing.T) {
+		if st.IsPostgreSQL() {
+			t.Skip("SQLite unicode61 emoji tokenization regression")
+		}
+		mEmoji, err := st.UpsertMessage(&Message{
+			ConversationID:  conv1,
+			SourceID:        src.ID,
+			SourceMessageID: "neg-emoji-1",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "needle marker", Valid: true},
+			Snippet:         sql.NullString{String: "needle 🫨 marker", Valid: true},
+			SentAt:          sql.NullTime{Time: time.Date(2024, 5, 1, 10, 0, 0, 0, time.UTC), Valid: true},
+			SizeEstimate:    200,
+		})
+		require.NoError(err)
+		require.NoError(st.UpsertMessageBody(mEmoji, sql.NullString{String: "needle 🫨 marker", Valid: true}, sql.NullString{}))
+
+		mPlain, err := st.UpsertMessage(&Message{
+			ConversationID:  conv1,
+			SourceID:        src.ID,
+			SourceMessageID: "neg-emoji-2",
+			MessageType:     "email",
+			Subject:         sql.NullString{String: "needle only", Valid: true},
+			Snippet:         sql.NullString{String: "needle only", Valid: true},
+			SentAt:          sql.NullTime{Time: time.Date(2024, 5, 2, 10, 0, 0, 0, time.UTC), Valid: true},
+			SizeEstimate:    200,
+		})
+		require.NoError(err)
+		require.NoError(st.UpsertMessageBody(mPlain, sql.NullString{String: "needle only", Valid: true}, sql.NullString{}))
+		_, err = st.RebuildFTSContext(t.Context(), nil)
+		require.NoError(err)
+
+		q := search.Parse("needle -🫨")
+		require.NoError(q.Err())
+		msgs, total, err := st.searchMessagesQueryImpl(t.Context(), q, 0, 50, true)
+		require.NoError(err)
+		assert.Equal(t, int64(1), total)
+		require.Len(msgs, 1)
+		assert.Equal(t, mPlain, msgs[0].ID)
+	})
 }
 
 func sqlInt64(v int64) string {

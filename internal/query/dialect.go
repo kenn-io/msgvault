@@ -191,7 +191,7 @@ func (SQLiteQueryDialect) BuildFTSTerm(terms []string) (expr string, arg string)
 }
 
 func (SQLiteQueryDialect) BuildFTSExclude(terms []string) (expr string, args []any) {
-	arg := sqldialect.SQLiteFTSExpr(terms, " OR ")
+	arg := sqldialect.SQLiteFTSExcludeExpr(terms)
 	if arg == "" {
 		return "", nil
 	}
@@ -207,7 +207,7 @@ func (d SQLiteQueryDialect) BuildFTSBodyTerm(terms []string) (expr string, arg s
 }
 
 func (SQLiteQueryDialect) BuildFTSBodyExclude(terms []string) (expr string, args []any) {
-	arg := sqldialect.SQLiteFTSExpr(terms, " OR ")
+	arg := sqldialect.SQLiteFTSExcludeExpr(terms)
 	if arg == "" {
 		return "", nil
 	}
