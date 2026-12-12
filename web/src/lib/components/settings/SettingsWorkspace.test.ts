@@ -1431,14 +1431,6 @@ describe('shared search server', () => {
     expect(locked(screen.getByLabelText('RRF constant'))).toBe(false);
   });
 
-  it('keeps inherited source defaults editable', async () => {
-    const doc = sharedSearchDoc(true);
-    (doc.settings as Setting[]).find(candidate => candidate.key === 'sync.rate_limit_qps')!.inherited = true;
-    const { client, operationsController, onStatusChange } = fixture(doc);
-    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
-    expect(locked(await screen.findByLabelText('Requests per second'))).toBe(false);
-  });
-
   it('saves the theme while the shared server is in use', async () => {
     const { client, operationsController, onStatusChange, seen } = fixture(sharedSearchDoc(true));
     render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });

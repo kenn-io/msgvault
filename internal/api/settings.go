@@ -190,11 +190,6 @@ type SettingsPatchRequest struct {
 	Updates []SettingUpdate `json:"updates" minItems:"1"`
 }
 
-// requiredSettingError names a setting whose update left it empty.
-type requiredSettingError struct{ key string }
-
-func (e *requiredSettingError) Error() string { return "required setting: " + e.key }
-
 var (
 	errInvalidSettingUpdate      = errors.New("invalid setting update")
 	errSuppressionRollbackFailed = errors.New("generated suppression key could not be rolled back")
@@ -627,8 +622,8 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	edits, restartRequired, err := settingsEdits(current, request.Updates)
 	if err != nil {
-		if requiredErr, ok := errors.AsType[*requiredSettingError](err); ok {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(requiredErr.key).label+" is required.")
+		if fieldErr, ok := errors.AsType[*vector.FieldError](err); ok {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
 			return
 		}
 		if errors.Is(err, errInvalidSettingUpdate) {
@@ -1067,7 +1062,7 @@ func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Ed
 		}
 		if err := validateSettingUpdate(update.Key, value, definition.options); err != nil {
 			if text, ok := value.(string); ok && text == "" {
-				return nil, false, &requiredSettingError{key: update.Key}
+				return nil, false, &vector.FieldError{Key: update.Key, Err: vector.ErrRequired}
 			}
 			return nil, false, fmt.Errorf("%w: %s", errInvalidSettingUpdate, update.Key)
 		}

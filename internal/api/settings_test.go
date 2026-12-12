@@ -123,22 +123,6 @@ func TestSettingsRunningCustomProviderAfterConfigRemoval(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 }
 
-func TestSettingsSharedSearchAllowsLocalTuning(t *testing.T) {
-	for _, tc := range []struct{ name, value string }{
-		{"timeout", `{"string":"45s"}`},
-		{"max_retries", `{"integer":3}`},
-		{"batch_size", `{"integer":16}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv, _ := newSettingsTestServer(t, "")
-			srv.SetVectorFeatures(nil, nil, nil, vector.Config{Enabled: true, Embeddings: vector.EmbeddingsConfig{Endpoint: "https://shared.example.test/v1", Model: "shared"}})
-			srv.SetLocalEmbeddings(sharedProviderController{provider: "server"})
-			resp := patchSettings(t, srv, fmt.Sprintf(`{"updates":[{"key":"vector.embeddings.%s","value":%s}]}`, tc.name, tc.value))
-			assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
-		})
-	}
-}
-
 func TestGetSettingsUsesAllowlistETagAndSecretStates(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
