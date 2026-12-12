@@ -87,7 +87,7 @@ func discoverICloud(ctx context.Context, client *Client, entered string) (Discov
 		return Discovery{}, errors.New("iCloud discovery requires one address-book home")
 	}
 	partition := iCloudClientAtOrigin(client, homes[0])
-	books, err := discoverBooks(ctx, partition, homes[0], budget)
+	books, err := discoverBooks(ctx, partition, addressBookKind, homes[0], budget)
 	if err != nil {
 		return Discovery{}, err
 	}

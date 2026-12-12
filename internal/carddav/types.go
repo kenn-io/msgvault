@@ -3,11 +3,13 @@ package carddav
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"time"
 )
 
@@ -24,6 +26,7 @@ var (
 
 const (
 	davNamespace     = "DAV:"
+	calDAVNamespace  = "urn:ietf:params:xml:ns:caldav"
 	cardDAVNamespace = "urn:ietf:params:xml:ns:carddav"
 )
 
@@ -155,20 +158,25 @@ type PropStat struct {
 // Properties preserves the DAV/CardDAV properties needed by discovery and
 // synchronization without retaining unbounded arbitrary XML.
 type Properties struct {
-	GetETag              string
-	AddressData          string
-	SyncToken            string
-	DisplayName          string
-	CurrentUserPrincipal string
-	AddressbookHomeSet   []string
-	ResourceTypePresent  bool
-	IsCollection         bool
-	IsAddressBook        bool
-	PrivilegesPresent    bool
-	Privileges           []string
-	SupportsSync         bool
-	SupportsMultiget     bool
-	SupportedVCard       []string
+	GetETag                   string
+	AddressData               string
+	CalendarData              string
+	CalendarHomeSet           []string
+	CalendarComponentsPresent bool
+	CalendarComponents        []string
+	IsCalendar                bool
+	SyncToken                 string
+	DisplayName               string
+	CurrentUserPrincipal      string
+	AddressbookHomeSet        []string
+	ResourceTypePresent       bool
+	IsCollection              bool
+	IsAddressBook             bool
+	PrivilegesPresent         bool
+	Privileges                []string
+	SupportsSync              bool
+	SupportsMultiget          bool
+	SupportedVCard            []string
 }
 
 // PropertyName identifies a DAV XML property.
@@ -178,14 +186,84 @@ type PropertyName struct {
 }
 
 var (
-	CurrentUserPrincipalProperty  = PropertyName{Namespace: davNamespace, Local: "current-user-principal"}
-	AddressbookHomeSetProperty    = PropertyName{Namespace: cardDAVNamespace, Local: "addressbook-home-set"}
-	GetETagProperty               = PropertyName{Namespace: davNamespace, Local: "getetag"}
-	AddressDataProperty           = PropertyName{Namespace: cardDAVNamespace, Local: "address-data"}
-	DisplayNameProperty           = PropertyName{Namespace: davNamespace, Local: "displayname"}
-	SyncTokenProperty             = PropertyName{Namespace: davNamespace, Local: "sync-token"}
-	ResourceTypeProperty          = PropertyName{Namespace: davNamespace, Local: "resourcetype"}
-	SupportedReportSetProperty    = PropertyName{Namespace: davNamespace, Local: "supported-report-set"}
-	CurrentUserPrivilegesProperty = PropertyName{Namespace: davNamespace, Local: "current-user-privilege-set"}
-	SupportedAddressDataProperty  = PropertyName{Namespace: cardDAVNamespace, Local: "supported-address-data"}
+	SupportedCalendarComponentsProperty = PropertyName{Namespace: calDAVNamespace, Local: "supported-calendar-component-set"}
+	CalendarHomeSetProperty             = PropertyName{Namespace: calDAVNamespace, Local: "calendar-home-set"}
+	CalendarDataProperty                = PropertyName{Namespace: calDAVNamespace, Local: "calendar-data"}
+	CurrentUserPrincipalProperty        = PropertyName{Namespace: davNamespace, Local: "current-user-principal"}
+	AddressbookHomeSetProperty          = PropertyName{Namespace: cardDAVNamespace, Local: "addressbook-home-set"}
+	GetETagProperty                     = PropertyName{Namespace: davNamespace, Local: "getetag"}
+	AddressDataProperty                 = PropertyName{Namespace: cardDAVNamespace, Local: "address-data"}
+	DisplayNameProperty                 = PropertyName{Namespace: davNamespace, Local: "displayname"}
+	SyncTokenProperty                   = PropertyName{Namespace: davNamespace, Local: "sync-token"}
+	ResourceTypeProperty                = PropertyName{Namespace: davNamespace, Local: "resourcetype"}
+	SupportedReportSetProperty          = PropertyName{Namespace: davNamespace, Local: "supported-report-set"}
+	CurrentUserPrivilegesProperty       = PropertyName{Namespace: davNamespace, Local: "current-user-privilege-set"}
+	SupportedAddressDataProperty        = PropertyName{Namespace: cardDAVNamespace, Local: "supported-address-data"}
 )
+
+// collectionKind selects the collection type that discovery and member reads handle.
+type collectionKind struct {
+	name        string
+	wellKnown   string
+	homeSet     PropertyName
+	discovery   []PropertyName
+	isMember    func(Properties) bool
+	multiget    xml.Name
+	data        PropertyName
+	dataOf      func(Properties) string
+	defaultName string
+	// complete rejects a listing with an unreadable member, because callers
+	// treat a collection that discovery leaves out as deleted.
+	complete bool
+}
+
+var (
+	// addressBookKind reads CardDAV address books.
+	addressBookKind = collectionKind{
+		name:        "CardDAV",
+		wellKnown:   "carddav",
+		homeSet:     AddressbookHomeSetProperty,
+		discovery:   []PropertyName{CurrentUserPrivilegesProperty, SupportedAddressDataProperty},
+		isMember:    func(p Properties) bool { return p.IsAddressBook },
+		multiget:    xml.Name{Space: cardDAVNamespace, Local: "addressbook-multiget"},
+		data:        AddressDataProperty,
+		dataOf:      func(p Properties) string { return p.AddressData },
+		defaultName: "Contacts",
+	}
+	// calendarKind reads CalDAV calendars.
+	calendarKind = collectionKind{
+		name:      "CalDAV",
+		wellKnown: "caldav",
+		homeSet:   CalendarHomeSetProperty,
+		discovery: []PropertyName{SupportedCalendarComponentsProperty},
+		isMember: func(p Properties) bool {
+			return p.IsCalendar && (!p.CalendarComponentsPresent || slices.Contains(p.CalendarComponents, "VEVENT"))
+		},
+		multiget:    xml.Name{Space: calDAVNamespace, Local: "calendar-multiget"},
+		data:        CalendarDataProperty,
+		dataOf:      func(p Properties) string { return p.CalendarData },
+		defaultName: "Calendar",
+		complete:    true,
+	}
+)
+
+// davCollection identifies one collection whose members are read.
+type davCollection struct {
+	URL                            string
+	SupportsSync, SupportsMultiget bool
+}
+
+// Member is one fetched collection member with its unparsed body.
+type Member struct {
+	Href, ETag string
+	Body       []byte
+}
+
+// memberPlan is the result of one collection read. ReplaceAll means Members
+// is the complete collection; otherwise it holds only changed members.
+type memberPlan struct {
+	ReplaceAll    bool
+	NextSyncToken string
+	Members       []Member
+	RemovedHrefs  []string
+}

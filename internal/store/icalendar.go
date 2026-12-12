@@ -6,10 +6,12 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/calevent"
+	"go.kenn.io/msgvault/internal/calrecur"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -33,6 +35,77 @@ type PreparedICS struct {
 	meta      calevent.ICSMetadata
 	fromEmail bool
 	sender    string
+	// current marks the copy a calendar server holds, which replaces the
+	// archived revision even when SEQUENCE and DTSTAMP did not advance.
+	current bool
+}
+
+// EventID is the source message ID the event is archived under.
+func (p PreparedICS) EventID() string { return p.component.Event.ProviderEventID }
+
+// Raw is the iCalendar text retained for the event.
+func (p PreparedICS) Raw() []byte { return p.component.Raw }
+
+// EditedSeries is the series ID of an edit of one occurrence, or "" for any
+// other event.
+func (p PreparedICS) EditedSeries() string {
+	if p.component.Event.Kind != calendarExceptionKind {
+		return ""
+	}
+	return p.component.Event.SeriesProviderID
+}
+
+// CalendarSeriesGenerates reports whether series still generates the
+// occurrence that edit changed. A calendar server that drops an edit but
+// keeps generating its occurrence undid the edit; one that excludes the
+// occurrence, or ends the series before it, cancelled it.
+func CalendarSeriesGenerates(ctx context.Context, series, edit PreparedICS) bool {
+	original := edit.component.Event.Original
+	if original == nil {
+		return false
+	}
+	set, duration, days, err := prepareCalendarRecurrence(series.component.Event)
+	if err != nil || set.AllDay != original.AllDay {
+		return false
+	}
+	start, err := calendarOriginalStart(*original, series.component.Event)
+	if err != nil || start.IsZero() {
+		return false
+	}
+	occurrences, _, err := calrecur.Expand(ctx, set, duration, days, start.Add(-time.Minute), start.Add(time.Minute), calrecur.SeriesReadBudget)
+	return err == nil && slices.ContainsFunc(occurrences, func(o calrecur.Occurrence) bool {
+		return o.Original.Key() == original.Key()
+	})
+}
+
+// SupersedeICalendarEditContext keeps an archived occurrence edit that its
+// calendar server undid while keeping the series. The edit stays archived and
+// current, but no longer overrides the occurrence its series generates.
+// Persisting the edit again from the server restores it.
+func (s *Store) SupersedeICalendarEditContext(ctx context.Context, sourceID int64, sourceMessageID string) error {
+	if err := s.requireSyncSource(sourceID); err != nil {
+		return err
+	}
+	return s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+		var id int64
+		var metadata sql.NullString
+		err := tx.QueryRowContext(ctx, `SELECT m.id, m.metadata FROM messages m JOIN message_raw r ON r.message_id = m.id WHERE m.source_id = ? AND m.source_message_id = ? AND r.raw_format = ?`, sourceID, sourceMessageID, rawFormatICS).Scan(&id, &metadata)
+		if err != nil {
+			return fmt.Errorf("read archived calendar edit: %w", err)
+		}
+		var meta calevent.ICSMetadata
+		if err := json.Unmarshal([]byte(metadata.String), &meta); err != nil {
+			return fmt.Errorf("decode archived calendar edit metadata: %w", err)
+		}
+		if meta.Superseded {
+			return nil
+		}
+		meta.Superseded = true
+		if err := s.setICSMetadataWith(ctx, tx, id, meta); err != nil {
+			return err
+		}
+		return s.bumpDerivedDataRevisionContext(ctx, tx)
+	})
 }
 
 // PrepareICalendar parses a calendar and checks retained event sizes.
@@ -61,8 +134,19 @@ func (s *Store) PersistICalendarContext(ctx context.Context, sourceID int64, pre
 	return summary, nil
 }
 
-func parseICalendar(raw []byte, method string) ([]calevent.ICSComponent, error) {
-	components, err := calevent.ParseICS(raw, method, "")
+// PrepareCalendarResource parses one calendar object resource read from a
+// calendar server. Floating times read in calendarZone, as the source's
+// events do when they are projected.
+func PrepareCalendarResource(raw []byte, calendarZone string) ([]PreparedICS, error) {
+	prepared, err := prepareICalendarIn(raw, "", calendarZone, false)
+	for i := range prepared {
+		prepared[i].current = true
+	}
+	return prepared, err
+}
+
+func parseICalendar(raw []byte, method, calendarZone string) ([]calevent.ICSComponent, error) {
+	components, err := calevent.ParseICS(raw, method, calendarZone)
 	if err != nil {
 		return nil, &icsInterpretationError{err}
 	}
@@ -70,7 +154,11 @@ func parseICalendar(raw []byte, method string) ([]calevent.ICSComponent, error) 
 }
 
 func prepareICalendar(raw []byte, method string, fromEmail bool) ([]PreparedICS, error) {
-	components, err := parseICalendar(raw, method)
+	return prepareICalendarIn(raw, method, "", fromEmail)
+}
+
+func prepareICalendarIn(raw []byte, method, calendarZone string, fromEmail bool) ([]PreparedICS, error) {
+	components, err := parseICalendar(raw, method, calendarZone)
 	if err != nil {
 		return nil, err
 	}
@@ -130,8 +218,8 @@ func (s *Store) persistICalendarWith(ctx context.Context, tx *loggedTx, sourceID
 		if err != nil {
 			return err
 		}
-		apply := !exists || icsRevisionNewer(item.component, old)
-		if apply && exists && e.Status == SyncStatusCancelled {
+		apply := !exists || item.current || icsRevisionNewer(item.component, old)
+		if apply && exists && e.Status == SyncStatusCancelled && !item.current {
 			old.Sequence, old.Stamp, old.Status = item.meta.Sequence, item.meta.Stamp, SyncStatusCancelled
 			if err := s.setICSMetadataWith(ctx, tx, id, old); err != nil {
 				return err

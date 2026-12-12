@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/bland"
+	"go.kenn.io/msgvault/internal/caldav"
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/feeds"
@@ -162,6 +163,14 @@ func SchedulerJobNameForSource(sourceType, identifier string) (string, bool) {
 			return "", false
 		}
 		return gcalJobName(email), true
+	case caldav.SourceType:
+		// Store identifier is "<account name>/<collection URL>"; one job
+		// syncs every calendar of a [[caldav]] entry.
+		name, _, found := strings.Cut(identifier, "/")
+		if !found || name == "" {
+			return "", false
+		}
+		return CalDAVJobName(name), true
 	case omi.SourceType:
 		return "omi:" + identifier, true
 	case granola.SourceType:
@@ -243,6 +252,11 @@ func gcalJobName(normalizedEmail string) string {
 // account — under this exact name.
 func GCalJobNameForAccountEmail(normalizedEmail string) string {
 	return gcalJobName(normalizedEmail)
+}
+
+// CalDAVJobName is the scheduler job of one [[caldav]] entry.
+func CalDAVJobName(name string) string {
+	return caldav.SourceType + ":" + name
 }
 
 // ChatwootJobNameForAccount groups every registered inbox of one account under

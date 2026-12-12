@@ -41,7 +41,7 @@ func discoverGoogle(ctx context.Context, client *Client, baseURL string) (Discov
 		}
 		properties := mergeSuccessfulProperties(entry.PropStats)
 		if len(properties.CurrentUserPrincipal) != 0 {
-			discovery, err := discoverWithBudget(ctx, client, baseURL, budget)
+			discovery, err := discoverWithBudget(ctx, client, addressBookKind, baseURL, budget)
 			if err != nil {
 				return Discovery{}, err
 			}
@@ -70,7 +70,7 @@ func discoverGoogle(ctx context.Context, client *Client, baseURL string) (Discov
 		if err != nil {
 			return Discovery{}, err
 		}
-		if !sameCollectionURL(book, target) {
+		if !SameCollectionURL(book, target) {
 			continue
 		}
 		name := properties.DisplayName

@@ -1733,6 +1733,8 @@ func cliRunCommandAllowed(args []string) bool {
 			case "add", "list", "remove", "sync":
 				return true
 			}
+		case "caldav":
+			return args[2] == "add" || args[2] == "sync"
 		}
 		return false
 	}
