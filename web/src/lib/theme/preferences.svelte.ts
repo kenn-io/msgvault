@@ -99,7 +99,7 @@ export class AppearancePreferences {
     this.#savedOverride = readOverride();
     this.#override = untrack(() => this.#savedOverride.value);
     activeAppearance = this;
-    initTheme({ storageKey: KIT_THEME_STORAGE_KEY });
+    initTheme({ storageKey: KIT_THEME_STORAGE_KEY, storage: 'session' });
     this.#apply();
   }
 

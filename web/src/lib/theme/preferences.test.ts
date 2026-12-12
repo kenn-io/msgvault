@@ -49,6 +49,24 @@ describe('appearance preferences', () => {
     expect(restored.current).toEqual({ theme: 'system', density: 'compact', overridden: false });
   });
 
+  it('keeps this tab’s appearance when another tab changes its theme', () => {
+    const preferences = createAppearancePreferences({ theme: 'light', density: 'compact' });
+    try {
+      preferences.setTemporary({ theme: 'dark' });
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+      localStorage.setItem('msgvault.appearance.theme', 'light');
+      window.dispatchEvent(Object.assign(new Event('storage'), {
+        key: 'msgvault.appearance.theme', newValue: 'light', storageArea: localStorage
+      }));
+
+      expect(preferences.current.theme).toBe('dark');
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+    } finally {
+      preferences.destroy();
+    }
+  });
+
   it('tracks system dark mode while system is effective and stops after disposal', () => {
     let listener: ((event: MediaQueryListEvent) => void) | undefined;
     const media = {
