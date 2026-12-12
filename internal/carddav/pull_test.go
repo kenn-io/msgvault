@@ -130,7 +130,7 @@ func TestCalendarMultigetSplitsOversizedResponses(t *testing.T) {
 		wantBatches   []int
 		wantErr       error
 	}{
-		{"split", 17, (2 << 20) - 512, defaultResponseBytes, 256 << 20, []int{17, 8, 9}, nil},
+		{"split", 17, 4 << 10, 64 << 10, 1 << 20, []int{17, 8, 9}, nil},
 		{"recursive split", 4, 700, 1024, 1 << 20, []int{4, 2, 1, 1, 2, 1, 1}, nil},
 		{"single resource", 1, 2048, 1024, 1 << 20, []int{1}, ErrResponseLimit},
 		{"shared budget", 2, 700, 1024, 1500, []int{2, 1}, ErrOperationLimit},

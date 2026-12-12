@@ -167,14 +167,25 @@ in the archive, marked deleted. The server is only read.`,
 
 func syncCalDAVAccount(ctx context.Context, out io.Writer, st *store.Store, src config.CalDAVSource) error {
 	client, account, err := newCalDAVClient(src)
+	var sum *caldav.Summary
 	if err == nil {
-		var sum *caldav.Summary
 		sum, err = caldav.Sync(ctx, st, client, account, loggerFromContext(ctx))
 		if sum != nil {
 			printCalDAVSummary(out, account.Name, sum)
 		}
 	}
-	return recordSyncAttempt(ctx, caldav.SourceType, src.Name, err)
+	// Sync history and failure alerts look sources up by identifier, so a
+	// failure of the whole account, such as an unreadable password file,
+	// counts against each of its calendars.
+	calendars, listErr := caldav.Sources(ctx, st, src.Name)
+	for _, cal := range calendars {
+		calErr := err
+		if calErr == nil {
+			calErr = sum.Failed[cal.Identifier]
+		}
+		_ = recordSyncAttempt(ctx, caldav.SourceType, cal.Identifier, calErr)
+	}
+	return errors.Join(err, sum.Err(), listErr)
 }
 
 func printCalDAVSummary(out io.Writer, name string, sum *caldav.Summary) {

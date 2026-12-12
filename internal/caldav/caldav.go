@@ -60,6 +60,33 @@ type Summary struct {
 	Skipped  int
 	Removed  int64
 	Duration time.Duration
+	// Failed holds the calendars that failed, by source identifier. The
+	// other calendars synced.
+	Failed map[string]error
+}
+
+// Err joins the calendar failures in identifier order.
+func (s *Summary) Err() error {
+	if s == nil {
+		return nil
+	}
+	var errs []error
+	for _, id := range slices.Sorted(maps.Keys(s.Failed)) {
+		errs = append(errs, s.Failed[id])
+	}
+	return errors.Join(errs...)
+}
+
+// Sources returns the archive sources of an account's calendars, leaving out
+// those merged into another source.
+func Sources(ctx context.Context, st *store.Store, account string) ([]*store.Source, error) {
+	known, err := st.ListSourcesContext(ctx, SourceType)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(known, func(src *store.Source) bool {
+		return !strings.HasPrefix(src.Identifier, account+"/") || src.MergedIntoSourceID != 0
+	}), nil
 }
 
 type sourceConfig struct {
@@ -170,15 +197,17 @@ func accountEmail(username string) string {
 // discovery finds for the first time. Each run reads every event and stores
 // the ones that changed. A calendar that discovery no longer finds was
 // deleted; its events stay in the archive, marked deleted.
+//
+// The error reports a failure of the account as a whole. A calendar that
+// fails is reported in Summary.Failed, and the other calendars still sync.
 func Sync(ctx context.Context, st *store.Store, client *carddav.Client, account Account, log *slog.Logger) (*Summary, error) {
 	start := time.Now()
 	selected, err := discover(ctx, client, account)
 	if err != nil {
 		return nil, err
 	}
-	sum := &Summary{}
+	sum := &Summary{Failed: map[string]error{}}
 	live := map[string]bool{}
-	var errs []error
 	for _, cal := range selected {
 		src, err := register(ctx, st, account, cal)
 		if errors.Is(err, store.ErrSourceRetired) {
@@ -191,31 +220,29 @@ func Sync(ctx context.Context, st *store.Store, client *carddav.Client, account 
 		live[src.Identifier] = true
 		sum.Calendars++
 		if err := syncCalendar(ctx, st, client, src, cal, account, log, sum); err != nil {
-			errs = append(errs, fmt.Errorf("calendar %s: %w", cal.DisplayName, err))
+			sum.Failed[src.Identifier] = fmt.Errorf("calendar %s: %w", cal.DisplayName, err)
 			if ctx.Err() != nil {
-				break
+				return sum, ctx.Err()
 			}
 		}
 	}
-	if len(account.Calendars) == 0 && len(errs) == 0 {
-		if err := retireMissing(ctx, st, account, live); err != nil {
-			errs = append(errs, err)
-		}
-	}
 	sum.Duration = time.Since(start)
-	return sum, errors.Join(errs...)
+	if len(account.Calendars) == 0 && len(sum.Failed) == 0 {
+		return sum, retireMissing(ctx, st, account, live)
+	}
+	return sum, nil
 }
 
 // retireMissing marks the events of calendars the server no longer lists
 // deleted. With a configured calendar list, an unlisted calendar was only
 // deselected, so it is left alone.
 func retireMissing(ctx context.Context, st *store.Store, account Account, live map[string]bool) error {
-	known, err := st.ListSourcesContext(ctx, SourceType)
+	known, err := Sources(ctx, st, account.Name)
 	if err != nil {
 		return err
 	}
 	for _, src := range known {
-		if !strings.HasPrefix(src.Identifier, account.Name+"/") || live[src.Identifier] || src.MergedIntoSourceID != 0 {
+		if live[src.Identifier] {
 			continue
 		}
 		if err := retireCalendar(ctx, st, src); err != nil {
@@ -367,10 +394,10 @@ func syncCalendar(ctx context.Context, st *store.Store, client *carddav.Client, 
 // keepUndoneEdits returns the events a complete read leaves current: those it
 // returned, and archived edits of one occurrence whose series it returned and
 // still generates that occurrence. Such an edit was undone on the server, not
-// deleted. It stays archived, marked superseded, and overrides nothing. An
-// edit whose occurrence the series no longer generates was cancelled, and an
-// edit whose series is gone was deleted with it; both are left to be marked
-// deleted.
+// deleted, even when an earlier read marked it deleted. It stays archived,
+// marked superseded, and overrides nothing. An edit whose occurrence the
+// series no longer generates was cancelled, and an edit whose series is gone
+// was deleted with it; both are left to be marked deleted.
 func keepUndoneEdits(ctx context.Context, st *store.Store, sourceID int64, zone string, archived map[string]store.MessageMetadataRecord, seen map[string]struct{}, current map[string]store.PreparedICS, superseded func(string) bool) (map[string]struct{}, error) {
 	present := maps.Clone(seen)
 	var missing []string
@@ -384,7 +411,7 @@ func keepUndoneEdits(ctx context.Context, st *store.Store, sourceID int64, zone 
 		return nil, err
 	}
 	for id, m := range stored {
-		if m.DeletedFromSourceAt.Valid || m.Raw == nil {
+		if m.Raw == nil {
 			continue
 		}
 		edit, err := store.PrepareCalendarResource(m.Raw, zone)
@@ -397,6 +424,13 @@ func keepUndoneEdits(ctx context.Context, st *store.Store, sourceID int64, zone 
 		}
 		if !superseded(id) {
 			if err := st.SupersedeICalendarEditContext(ctx, sourceID, id); err != nil {
+				return nil, err
+			}
+		}
+		// An edit deleted with its occurrence, whose occurrence came back
+		// without it, was undone too.
+		if m.DeletedFromSourceAt.Valid {
+			if err := st.ClearMessageDeletedFromSourceContext(ctx, sourceID, id); err != nil {
 				return nil, err
 			}
 		}

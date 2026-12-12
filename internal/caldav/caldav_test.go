@@ -50,6 +50,8 @@ type server struct {
 	gone bool
 	// listing, when set, replaces the calendar's discovery response.
 	listing string
+	// failRead fails every read of the calendar's events.
+	failRead bool
 }
 
 func newServer(t *testing.T) (*server, *carddav.Client) {
@@ -120,6 +122,8 @@ func (s *server) serve(w http.ResponseWriter, r *http.Request) {
 			responses.WriteString(testutil.DAVPropResponse("/home/cal/"+name, `<D:getetag>"`+etag(s.resources[name])+`"</D:getetag><D:resourcetype/>`))
 		}
 		write(responses.String())
+	case s.failRead && r.Method == "REPORT":
+		w.WriteHeader(http.StatusInternalServerError)
 	case r.Method == "REPORT" && r.URL.Path == "/home/cal/" && strings.Contains(string(body), "calendar-multiget"):
 		var responses strings.Builder
 		for name, raw := range s.resources {
@@ -156,6 +160,7 @@ func (f *fixture) sync() *Summary {
 	f.t.Helper()
 	sum, err := Sync(f.t.Context(), f.st, f.client, f.account, slog.New(slog.DiscardHandler))
 	require.NoError(f.t, err)
+	require.NoError(f.t, sum.Err())
 	return sum
 }
 
@@ -294,10 +299,12 @@ func (f *fixture) edit(change func(*server)) {
 	change(f.server)
 }
 
-func (f *fixture) deletedFromSource(subject string) bool {
+// movedEditDeleted reports whether the archived move of the standup is marked
+// deleted.
+func (f *fixture) movedEditDeleted() bool {
 	f.t.Helper()
 	var deleted bool
-	require.NoError(f.t, f.st.DB().QueryRowContext(f.t.Context(), f.st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE subject = ?`), subject).Scan(&deleted))
+	require.NoError(f.t, f.st.DB().QueryRowContext(f.t.Context(), f.st.Rebind(`SELECT deleted_from_source_at IS NOT NULL FROM messages WHERE subject = ?`), "Standup (moved)").Scan(&deleted))
 	return deleted
 }
 
@@ -319,7 +326,7 @@ func TestSyncRestoresAnOccurrenceWhoseMoveWasUndone(t *testing.T) {
 		assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved)")
 		assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved) (deleted)")
 	}
-	assertions.False(f.deletedFromSource("Standup (moved)"), "an undone edit stays archived, not deleted")
+	assertions.False(f.movedEditDeleted(), "an undone edit stays archived, not deleted")
 
 	// Moving the occurrence again brings back the same edit unchanged.
 	f.server.set("standup.ics", standup)
@@ -335,7 +342,7 @@ func TestSyncMarksTheEditOfACancelledOccurrenceDeleted(t *testing.T) {
 
 	f.server.set("standup.ics", standupMaster("EXDATE;TZID=America/New_York:20270119T090000\r\n"))
 	f.sync()
-	assertions.True(f.deletedFromSource("Standup (moved)"), "a cancelled occurrence's edit is deleted, not undone")
+	assertions.True(f.movedEditDeleted(), "a cancelled occurrence's edit is deleted, not undone")
 	assertions.NotContains(f.occurrences(), "01-19 14:00 Standup")
 }
 
@@ -346,7 +353,7 @@ func TestSyncMarksTheEditsOfADeletedSeriesDeleted(t *testing.T) {
 
 	f.server.set("standup.ics", "")
 	f.sync()
-	assertions.True(f.deletedFromSource("Standup (moved)"))
+	assertions.True(f.movedEditDeleted())
 	assertions.NotContains(f.occurrences(), "01-26 14:00 Standup", "a deleted series generates nothing")
 }
 
@@ -380,4 +387,34 @@ func TestSyncAttributesEventsToAnEmailUsername(t *testing.T) {
 			assert.Equal(t, want, address)
 		})
 	}
+}
+
+func TestSyncRestoresAnOccurrenceWhoseCancellationWasUndone(t *testing.T) {
+	assertions := assert.New(t)
+	f := newFixture(t)
+	f.sync()
+
+	f.server.set("standup.ics", standupMaster("EXDATE;TZID=America/New_York:20270119T090000\r\n"))
+	f.sync()
+	assertions.True(f.movedEditDeleted())
+
+	// The occurrence comes back at its usual time, without the earlier move.
+	f.server.set("standup.ics", standupMaster(""))
+	f.sync()
+	assertions.Contains(f.occurrences(), "01-19 14:00 Standup")
+	assertions.NotContains(f.occurrences(), "01-19 16:00 Standup (moved) (deleted)")
+	assertions.False(f.movedEditDeleted(), "the edit is undone, not deleted")
+}
+
+func TestSyncReportsAFailedCalendarSeparately(t *testing.T) {
+	assertions := assert.New(t)
+	f := newFixture(t)
+	f.sync()
+
+	f.edit(func(s *server) { s.failRead = true })
+	sum, err := Sync(t.Context(), f.st, f.client, f.account, slog.New(slog.DiscardHandler))
+	require.NoError(t, err, "the account itself synced")
+	assertions.Equal([]string{"work/http://203.0.113.1:80/home/cal/"}, slices.Collect(maps.Keys(sum.Failed)))
+	require.ErrorContains(t, sum.Err(), "read calendar")
+	assertions.Contains(f.occurrences(), "01-06 15:00 Review", "a failed read deletes nothing")
 }
