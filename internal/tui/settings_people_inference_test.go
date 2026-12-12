@@ -452,3 +452,79 @@ func TestSettingsCodexTerminalFailureStopsPolling(t *testing.T) {
 	assert.Contains(stripANSI(model.renderView()), "was cancelled")
 	assert.NotContains(stripANSI(model.renderView()), "Waiting for sign-in")
 }
+
+// codexProfileSaved drives Codex setup to a saved, unselected profile.
+func codexProfileSaved(t *testing.T) (Model, *fakePeopleInferenceBackend) {
+	t.Helper()
+	backend := &fakePeopleInferenceBackend{
+		loads:  []SettingsSnapshot{settingsFixture()},
+		login:  CodexDeviceLogin{SessionID: "session-1"},
+		poll:   CodexLoginPoll{Complete: true},
+		models: []CodexModelChoice{{ID: "codex-model-a", DefaultReasoningEffort: "medium", ReasoningEfforts: []string{"medium"}}},
+		check:  PeopleInferenceDisclosure{Profile: "codex-profile", Fingerprint: "fp-1", Text: "Synthetic disclosure."},
+		status: PeopleInferenceStatus{Configured: "codex-profile", Running: "previous-profile", PendingRestart: true},
+	}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+	model, start := startConfiguredCodex(t, model)
+	model = sendSettingsMsg(t, model, start())
+	model, poll := sendKey(t, model, key('r'))
+	updated, models := model.Update(poll())
+	model = sendSettingsMsg(t, asModel(t, updated), models())
+	model, save := sendKey(t, model, keyEnter())
+	model = sendSettingsMsg(t, model, save())
+	require.Equal(t, "profile", model.settings.codex.stage)
+	return model, backend
+}
+
+func TestSettingsCodexRestartsOnceProfileIsSelected(t *testing.T) {
+	model, _ := codexProfileSaved(t)
+	model, check := sendKey(t, model, key('c'))
+	model = sendSettingsMsg(t, model, check())
+	model, consent := sendKey(t, model, key('a'))
+	model = sendSettingsMsg(t, model, consent())
+
+	model, selectProfile := sendKey(t, model, key('s'))
+	require.NotNil(t, selectProfile)
+	model = sendSettingsMsg(t, model, selectProfile())
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	assert.False(t, model.settings.codex.active)
+	assert.True(t, model.settings.restarting)
+	assert.Contains(t, model.renderView(), "Restarting msgvault")
+}
+
+func TestSettingsCodexEarlierStepLeavesRToTheScreen(t *testing.T) {
+	backend := &fakePeopleInferenceBackend{
+		loads:  []SettingsSnapshot{restartPendingSnapshot()},
+		status: PeopleInferenceStatus{PendingRestart: true},
+	}
+	model := loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend)
+	model.settingsBackend = backend
+	model, _ = sendKey(t, model, key('p'))
+	model, _ = sendKey(t, model, key('1'))
+
+	model, _ = sendKey(t, model, key('R'))
+
+	assert.False(t, model.settings.restarting)
+	assert.Equal(t, "R", model.settings.codex.editor.Value())
+}
+
+func TestSettingsCodexRefreshCarriesPendingRestartToSettings(t *testing.T) {
+	model, backend := codexProfileSaved(t)
+
+	model, refresh := sendKey(t, model, key('r'))
+	model = sendSettingsMsg(t, model, refresh())
+	model, _ = sendKey(t, model, key('R'))
+	assert.True(t, model.settings.codex.active, "R restarted before a profile was selected")
+	model, _ = sendKey(t, model, keyEsc())
+
+	assert.Contains(t, stripANSI(model.renderView()), "[R] Restart")
+	_, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	restarted, ok := restart().(settingsRestartedMsg)
+	require.True(t, ok)
+	require.NoError(t, restarted.err)
+	assert.Equal(t, 1, backend.restarts)
+}

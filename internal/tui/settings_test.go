@@ -3,7 +3,10 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
+	"testing/synctest"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
@@ -670,13 +673,26 @@ type fakeSettingsBackend struct {
 	saveErr   error
 	save      SettingsSnapshot
 	saves     []fakeSettingsSave
+
+	restartErr error
+	restarts   int
+	loadStalls bool
+}
+
+func (b *fakeSettingsBackend) RestartDaemon(context.Context) error {
+	b.restarts++
+	return b.restartErr
 }
 
 type fakeSettingsSave struct {
 	SettingsSaveRequest
 }
 
-func (b *fakeSettingsBackend) LoadSettings(context.Context) (SettingsSnapshot, error) {
+func (b *fakeSettingsBackend) LoadSettings(ctx context.Context) (SettingsSnapshot, error) {
+	if b.loadStalls {
+		<-ctx.Done()
+		return SettingsSnapshot{}, ctx.Err()
+	}
 	if b.loadErr != nil {
 		return SettingsSnapshot{}, b.loadErr
 	}
@@ -760,6 +776,195 @@ func TestSecretSettingDisplayShowsTheDaemonHint(t *testing.T) {
 			t.Parallel()
 			model := Model{}
 			assert.Equal(t, tc.want, model.secretSettingDisplay(SettingField{Key: "k", Kind: SettingKindSecret, Secret: tc.secret}))
+		})
+	}
+}
+
+func restartPendingSnapshot() SettingsSnapshot {
+	return SettingsSnapshot{
+		ETag:           "etag-1",
+		PendingRestart: true,
+		Groups:         []SettingsGroup{{ID: "archive", Label: "Archive"}},
+		Fields: []SettingField{{
+			Key: "analytics.engine", Group: "archive", Label: "Analytics engine",
+			Kind: SettingKindString, Value: stringSettingValue("sql"), RestartRequired: true,
+		}},
+	}
+}
+
+func TestSettingsRestartWithRStaysInSettings(t *testing.T) {
+	pending := restartPendingSnapshot()
+	pending.Groups = append(pending.Groups, SettingsGroup{ID: "search", Label: "Search"})
+	pending.Fields = append(pending.Fields,
+		SettingField{Key: "search.a", Group: "search", Label: "Search A", Kind: SettingKindString, Value: stringSettingValue("a")},
+		SettingField{Key: "search.b", Group: "search", Label: "Search B", Kind: SettingKindString, Value: stringSettingValue("b")},
+	)
+	restarted := pending
+	restarted.PendingRestart = false
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{pending, restarted}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	model.selection.messageIDs[7] = true
+	model.settings.groupCursor, model.settings.rowCursor = 1, 1
+
+	assert.Contains(t, model.renderView(), "[R] Restart")
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	view := model.renderView()
+	assert.Contains(t, view, "Restarting msgvault: stopping running syncs and waiting for open searches…")
+	assert.Contains(t, view, "Search B")
+	assert.Contains(t, view, "[Ctrl+C] Quit")
+	for _, k := range []tea.KeyPressMsg{key('p'), key('i'), key('R'), keyEsc()} {
+		var cmd tea.Cmd
+		model, cmd = sendKey(t, model, k)
+		assert.Nil(t, cmd)
+	}
+	assert.True(t, model.settings.active)
+
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.Equal(t, 1, backend.restarts)
+	assert.Equal(t, "msgvault restarted.\nRelaunch msgvault tui to update whether semantic search is offered and refresh results already shown.", model.settings.status)
+	assert.False(t, model.settings.statusIsError)
+	assert.Equal(t, 1, model.settings.groupCursor)
+	assert.Equal(t, 1, model.settings.rowCursor)
+	assert.True(t, model.selection.messageIDs[7])
+	view = model.renderView()
+	assert.Contains(t, view, "msgvault restarted.")
+	assert.NotContains(t, view, "[R] Restart")
+
+	model, _ = sendKey(t, model, keyEsc())
+	assert.False(t, model.settings.active)
+	assert.True(t, model.selection.messageIDs[7])
+}
+
+func TestSettingsRestartFailureKeepsManualSteps(t *testing.T) {
+	backend := &fakeSettingsBackend{
+		loads:      []SettingsSnapshot{restartPendingSnapshot()},
+		restartErr: errors.New("msgvault couldn't restart: Restart is not available"),
+	}
+	model := loadedSettingsModelWithBackend(t, backend)
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.True(t, model.settings.statusIsError)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "msgvault couldn't restart: Restart is not available")
+	assert.Contains(t, view, "msgvault daemon restart")
+	assert.Contains(t, view, "Press R to try again once the problem above is fixed.")
+
+	_, retry := sendKey(t, model, key('R'))
+	require.NotNil(t, retry)
+}
+
+func TestSettingsRestartUnconfirmedSaysToReopenSettings(t *testing.T) {
+	backend := &fakeSettingsBackend{
+		loads:      []SettingsSnapshot{restartPendingSnapshot()},
+		restartErr: fmt.Errorf("%w after 2 minutes. Run msgvault daemon status to check", ErrRestartUnconfirmed),
+	}
+	model := loadedSettingsModelWithBackend(t, backend)
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.True(t, model.settings.statusIsError)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "msgvault restart not confirmed after 2 minutes. Run msgvault daemon status to check")
+	assert.NotContains(t, view, "msgvault daemon restart")
+	assert.NotContains(t, view, "Press R to")
+	assert.NotContains(t, view, "[R]")
+	assert.Contains(t, view, "Press Esc, then [,] to reload Settings.")
+
+	_, cmd := sendKey(t, model, key('R'))
+	assert.Nil(t, cmd)
+	assert.Equal(t, 1, backend.restarts)
+}
+
+func TestSettingsRestartRefusesUnsavedEdits(t *testing.T) {
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	model.settings.drafts["analytics.engine"] = SettingUpdate{Key: "analytics.engine", Value: stringSettingValue("duckdb")}
+
+	model, cmd := sendKey(t, model, key('R'))
+
+	assert.Nil(t, cmd)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "Save your changes, then press R to restart msgvault.")
+	assert.NotContains(t, view, "[R] Restart")
+}
+
+func TestSettingsRestartReloadFailureSaysToReopenSettings(t *testing.T) {
+	reloaded := restartPendingSnapshot()
+	reloaded.PendingRestart = false
+	reloaded.Fields[0].Value = stringSettingValue("duckdb")
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot(), reloaded}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	backend.loadErr = errors.New("connection refused")
+
+	model, restart := sendKey(t, model, key('R'))
+	require.NotNil(t, restart)
+	model = sendSettingsMsg(t, model, restart())
+
+	assert.True(t, model.settings.statusIsError)
+	view := strings.Join(strings.Fields(model.renderView()), " ")
+	assert.Contains(t, view, "msgvault restarted, but settings didn't reload: connection refused")
+	assert.NotContains(t, view, "Restart pending")
+	assert.NotContains(t, view, "[R]")
+	assert.Contains(t, view, "Press Esc, then [,] to reload Settings.")
+
+	backend.loadErr = nil
+	model, _ = sendKey(t, model, keyEsc())
+	require.False(t, model.settings.active)
+	model, load := sendKey(t, model, key(','))
+	require.NotNil(t, load)
+	model = sendSettingsMsg(t, model, load())
+
+	assert.Equal(t, 1, backend.restarts)
+	assert.False(t, model.settings.statusIsError)
+	view = model.renderView()
+	assert.Contains(t, view, "duckdb")
+	assert.NotContains(t, view, "didn't reload")
+}
+
+func TestSettingsRestartStopsWaitingOnStalledChecks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}}
+		model := loadedSettingsModelWithBackend(t, backend)
+		backend.loadStalls = true
+
+		model, restart := sendKey(t, model, key('R'))
+		require.NotNil(t, restart)
+		model = sendSettingsMsg(t, model, restart())
+
+		assert.False(t, model.settings.restarting)
+		assert.True(t, model.settings.statusIsError)
+		assert.NotContains(t, model.renderView(), "Restarting msgvault")
+	})
+}
+
+func TestSettingsRestartSaysToRelaunchTUI(t *testing.T) {
+	const relaunch = "Relaunch msgvault tui to update whether semantic search is offered and refresh results already shown."
+	for _, tt := range []struct {
+		name       string
+		restartErr error
+		loadErr    error
+	}{
+		{name: "confirmed"},
+		{name: "unconfirmed", restartErr: fmt.Errorf("%w after 2 minutes", ErrRestartUnconfirmed)},
+		{name: "settings reload failed", loadErr: errors.New("connection refused")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &fakeSettingsBackend{loads: []SettingsSnapshot{restartPendingSnapshot()}, restartErr: tt.restartErr}
+			model := loadedSettingsModelWithBackend(t, backend)
+			backend.loadErr = tt.loadErr
+
+			model, restart := sendKey(t, model, key('R'))
+			require.NotNil(t, restart)
+			model = sendSettingsMsg(t, model, restart())
+
+			assert.True(t, strings.HasSuffix(model.settings.status, "\n"+relaunch), model.settings.status)
 		})
 	}
 }

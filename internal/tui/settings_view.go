@@ -9,7 +9,14 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
-const settingsRestartNotice = "Restart pending. On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags. Otherwise, run:\nmsgvault daemon restart\nwith the same --home and --config."
+const (
+	settingsRestartSteps     = "On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags. Otherwise, run:\nmsgvault daemon restart\nwith the same --home and --config."
+	settingsRestartNotice    = "Restart pending. " + settingsRestartSteps
+	settingsRestartNowNotice = "Restart pending. Press R to restart msgvault now; running syncs stop."
+	settingsRestartRetry     = "Restart pending. Press R to try again once the problem above is fixed. " + settingsRestartSteps
+	settingsRestartSaveFirst = "Restart pending. Save your changes, then press R to restart msgvault."
+	settingsRestartingNotice = "Restarting msgvault: stopping running syncs and waiting for open searches…"
+)
 
 func (m Model) renderSettingsView() string {
 	title, body, actions, _ := m.settingsScreen()
@@ -32,8 +39,10 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 		}
 		lines = append(lines, status)
 	}
-	if m.settings.pendingRestart || (m.settings.peopleInferenceStatus != nil && m.settings.peopleInferenceStatus.PendingRestart) {
-		lines = append(lines, m.styles.flash.Render(settingsRestartNotice))
+	if m.settings.restarting {
+		lines = append(lines, m.styles.flash.Render(settingsRestartingNotice))
+	} else if m.settingsRestartPending() {
+		lines = append(lines, m.styles.flash.Render(m.settingsRestartNoticeText()))
 	}
 	if status := m.settings.peopleInferenceStatus; status != nil {
 		configured := textutil.SanitizeTerminal(status.Configured)
@@ -54,6 +63,9 @@ func (m Model) mainSettingsParts() (string, string, string, int) {
 	}
 	titleBar := m.styles.titleBar.Render(title)
 	actions := m.settingsFooter()
+	if m.settings.restarting {
+		actions = "[Ctrl+C] Quit"
+	}
 	_, titleRows, _, footer := m.settingsViewportContent(titleBar, "", actions)
 	statusRows := settingsWrappedRows(lines, max(m.width, 20))
 	availableHeight := min(max(m.height-3-statusRows, 4), max(m.height-titleRows-len(footer)-1, 1))
@@ -229,6 +241,10 @@ func (m Model) settingsFieldValue(field SettingField) string {
 }
 
 func (m Model) settingsFooter() string {
+	return m.settingsFooterKeys() + m.settingsRestartAction()
+}
+
+func (m Model) settingsFooterKeys() string {
 	peopleEntry := ""
 	if m.peopleInferenceBackend() != nil {
 		peopleEntry = "  [p] People inference"
@@ -253,4 +269,28 @@ func (m Model) settingsFooter() string {
 		return "[j/k] Row  [h/l] Category  [Enter] Set secret  [x] Clear" + peopleEntry + "  [Ctrl+S] Save  [Esc] Back"
 	}
 	return "[j/k] Row  [h/l] Category  [Enter] Edit  [Space] Toggle" + peopleEntry + "  [Ctrl+S] Save  [Esc] Back"
+}
+
+// settingsRestartNoticeText is the pending-restart notice: it offers R when
+// the current screen can restart now, says what to finish first on main
+// Settings, and gives the manual steps otherwise or after R fails.
+func (m Model) settingsRestartNoticeText() string {
+	s := m.settings
+	notice := settingsRestartNotice
+	switch {
+	case m.settingsRestartOffered() && s.restartFailed:
+		notice = settingsRestartRetry
+	case m.settingsRestartOffered():
+		notice = settingsRestartNowNotice
+	case s.dirty() && !s.peopleControls.active && !s.codex.active:
+		notice = settingsRestartSaveFirst
+	}
+	return strings.Join(wrapText(notice, max(m.width, 20)), "\n")
+}
+
+func (m Model) settingsRestartAction() string {
+	if m.settingsRestartOffered() {
+		return "  [R] Restart"
+	}
+	return ""
 }

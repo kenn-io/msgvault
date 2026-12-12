@@ -8,7 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -351,4 +354,97 @@ func newTUISettingsDaemonClient(t *testing.T, server *httptest.Server) *daemoncl
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, client.Close()) })
 	return client
+}
+
+// restartTestServer answers settings reads with the instance ID instance
+// returns, and restart requests with restart.
+func restartTestServer(t *testing.T, instance func(read int32) string, restart http.HandlerFunc) (*tuiDaemonSettingsBackend, *atomic.Int32, *atomic.Int32) {
+	t.Helper()
+	for _, setting := range []struct {
+		value *time.Duration
+		test  time.Duration
+	}{{&tuiRestartPollInterval, time.Millisecond}, {&tuiRestartTimeout, 2 * time.Second}} {
+		previous := *setting.value
+		*setting.value = setting.test
+		t.Cleanup(func() { *setting.value = previous })
+	}
+	var reads, restarts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/settings":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"groups":[],"settings":[],"instance_id":%q}`, instance(reads.Add(1)))
+		case "POST /api/v1/daemon/restart":
+			restarts.Add(1)
+			restart(w, r)
+		default:
+			assert.Fail(t, "unexpected request", "%s %s", r.Method, r.URL.Path)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return newTUISettingsBackend(newTUISettingsDaemonClient(t, server)), &reads, &restarts
+}
+
+func TestTUISettingsBackendRestartWaitsForNewInstance(t *testing.T) {
+	// The first read is before the restart; the next is the old daemon
+	// still draining.
+	backend, reads, restarts := restartTestServer(t, func(read int32) string {
+		if read > 2 {
+			return "new"
+		}
+		return "old"
+	}, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+
+	require.NoError(t, backend.RestartDaemon(t.Context()))
+	assert.Equal(t, int32(1), restarts.Load())
+	assert.Equal(t, int32(3), reads.Load())
+}
+
+func TestTUISettingsBackendRestartRefusedReturnsMessage(t *testing.T) {
+	backend, reads, _ := restartTestServer(t, func(int32) string { return "old" }, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, `{"error":"restart_unavailable","message":"Restart is not available"}`)
+	})
+
+	err := backend.RestartDaemon(t.Context())
+
+	require.Error(t, err)
+	assert.Equal(t, "msgvault couldn't restart: Restart is not available", err.Error())
+	assert.Equal(t, int32(1), reads.Load())
+}
+
+func TestTUISettingsBackendRestartDroppedResponseStillWaits(t *testing.T) {
+	// Read 1 is the baseline before the restart request. Read 2 is the first
+	// poll after the dropped response and must still report the old daemon —
+	// the restart hasn't been confirmed yet. Read 3 is when the new daemon
+	// appears and RestartDaemon can return.
+	backend, reads, restarts := restartTestServer(t, func(read int32) string {
+		if read > 2 {
+			return "new"
+		}
+		return "old"
+	}, func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if assert.NoError(t, err) {
+			_ = conn.Close()
+		}
+	})
+
+	require.NoError(t, backend.RestartDaemon(t.Context()))
+	assert.Equal(t, int32(1), restarts.Load())
+	assert.Equal(t, int32(3), reads.Load())
+}
+
+func TestTUISettingsBackendRestartTimesOut(t *testing.T) {
+	backend, _, _ := restartTestServer(t, func(int32) string { return "old" }, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	tuiRestartTimeout = 500 * time.Millisecond
+
+	err := backend.RestartDaemon(t.Context())
+
+	require.ErrorIs(t, err, tui.ErrRestartUnconfirmed)
+	assert.Equal(t, "msgvault restart not confirmed after 2 minutes. On the daemon host, run:\nmsgvault daemon status", err.Error())
+	for line := range strings.SplitSeq(err.Error(), "\n") {
+		assert.LessOrEqual(t, len(line), 78, line)
+	}
 }

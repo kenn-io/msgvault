@@ -266,9 +266,9 @@ func TestSettingsViewportSettingsRestartNotice(t *testing.T) {
 				assert.NotContains(t, view, "msgvault daemon restart")
 				return
 			}
-			assert.Equal(t, 1, strings.Count(view, "msgvault daemon restart"))
-			assert.Contains(t, view, "On the daemon host, restart its service, or stop and rerun your foreground msgvault serve with the same flags")
-			assert.Contains(t, view, "Otherwise, run: msgvault daemon restart with the same --home and --config")
+			assert.Equal(t, 1, strings.Count(view, "Press R to restart msgvault now; running syncs stop."))
+			assert.Contains(t, view, "[R] Restart")
+			assert.NotContains(t, view, "msgvault daemon restart")
 		})
 	}
 }
@@ -282,7 +282,7 @@ func TestSettingsViewportCodexRestartNotice(t *testing.T) {
 	screen := uv.NewScreenBuffer(80, 24)
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	view := strings.Join(strings.Fields(screen.String()), " ")
-	assert.Equal(t, 1, strings.Count(view, "msgvault daemon restart"))
+	assert.Equal(t, 1, strings.Count(view, "Press R to restart msgvault now; running syncs stop."))
 	assert.Contains(t, view, "[Esc] Cancel and return")
 }
 

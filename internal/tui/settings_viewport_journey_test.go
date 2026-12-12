@@ -81,7 +81,7 @@ func TestSettingsViewportSaveShowsNoticeAndSelectedField(t *testing.T) {
 	assert.Contains(t, screen.String(), "[j/k]")
 	assert.Contains(t, screen.String(), "[Esc]")
 	assert.Regexp(t, `\[Ctrl\+S\] +Save`, screen.String())
-	assert.Regexp(t, `(?m)^msgvault daemon restart\s*$`, screen.String())
+	assert.Contains(t, strings.Join(strings.Fields(screen.String()), " "), "Press R to restart msgvault now")
 	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	assert.Contains(t, screen.String(), "▶   Automatic start")
@@ -115,7 +115,7 @@ func TestSettingsViewportStalePeopleLoadKeepsPage(t *testing.T) {
 	snapshot := settingsFixture()
 	snapshot.PendingRestart = true
 	backend := &fakePeopleInferenceControlBackend{loads: []SettingsSnapshot{snapshot, snapshot}}
-	model := resizeModel(t, loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend), 40, 8)
+	model := resizeModel(t, loadedSettingsModelWithBackend(t, &backend.fakeSettingsBackend), 40, 7)
 	model.settingsBackend = backend
 	oldRequestID := model.settings.requestID
 	model, _ = sendKey(t, model, keyEsc())
@@ -125,7 +125,7 @@ func TestSettingsViewportStalePeopleLoadKeepsPage(t *testing.T) {
 	model, load := sendKey(t, model, key('i'))
 	require.NotNil(t, load)
 	model, _ = sendKey(t, model, keyEsc())
-	screen := uv.NewScreenBuffer(40, 8)
+	screen := uv.NewScreenBuffer(40, 7)
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	first := screen.String()
 	model, _ = sendKey(t, model, tea.KeyPressMsg{Code: tea.KeyPgDown})
@@ -169,8 +169,8 @@ func TestSettingsViewportTinyScreenKeepsPagingAndBack(t *testing.T) {
 			break
 		}
 	}
-	assert.Contains(t, strings.Join(strings.Fields(pages.String()), ""), strings.Join(strings.Fields(settingsRestartNotice), ""))
-	for _, text := range []string{"[p]", "[i]"} {
+	assert.Contains(t, strings.Join(strings.Fields(pages.String()), ""), "Restartpending.PressRtorestartmsgvaultnow;runningsyncsstop.")
+	for _, text := range []string{"[p]", "[i]", "[R]"} {
 		assert.Contains(t, pages.String(), text)
 	}
 }

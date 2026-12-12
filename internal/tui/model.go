@@ -1466,6 +1466,8 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 		return m.handleSettingsLoaded(msg)
 	case settingsSavedMsg:
 		return m.handleSettingsSaved(msg)
+	case settingsRestartedMsg:
+		return m.handleSettingsRestarted(msg)
 	case peopleControlsLoadedMsg, peopleControlsActionMsg:
 		return m.handlePeopleInferenceControlMsg(msg)
 	case codexLoginStartedMsg, codexLoginPolledMsg, codexModelsLoadedMsg,

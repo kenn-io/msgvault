@@ -159,7 +159,9 @@ func (m Model) closeCodexSettings() (Model, tea.Cmd) {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	if s.stage == "selected" {
+	// A refresh from any step can report a pending restart; carry it back so
+	// Settings offers R.
+	if s.stage == "selected" || s.status.PendingRestart {
 		status := s.status
 		m.settings.peopleInferenceStatus = &status
 	}
@@ -580,7 +582,7 @@ func (m Model) codexSettingsParts() (string, string, string, int) {
 		lines = append(lines, textutil.SanitizeTerminalMultiline(s.message))
 	}
 	if s.status.PendingRestart {
-		lines = append(lines, settingsRestartNotice)
+		lines = append(lines, m.settingsRestartNoticeText())
 	}
 	focus := settingsWrappedRows(lines, max(m.width, 20))
 	switch s.stage {
@@ -656,5 +658,72 @@ func (m Model) codexSettingsParts() (string, string, string, int) {
 	if actions != "" {
 		actions += "\n"
 	}
-	return m.styles.titleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return", focus
+	return m.styles.titleBar.Render("People inference · Codex"), strings.Join(lines, "\n"), actions + "[r] Refresh  [Esc] Cancel and return" + m.settingsRestartAction(), focus
+}
+
+// restartCheckFunc confirms the restarted daemon answers and reports what it
+// now has.
+type restartCheckFunc func(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg
+
+// peopleInferenceStatusLoader is the part of both people inference backends
+// that reads the daemon's status.
+type peopleInferenceStatusLoader interface {
+	LoadPeopleInferenceStatus(ctx context.Context) (PeopleInferenceStatus, error)
+}
+
+// restartCheck picks the check after a restart. It reloads people inference
+// status only when the screen showed one, so the line still confirms what runs.
+func (m Model) restartCheck() restartCheckFunc {
+	people, _ := m.settingsBackend.(peopleInferenceStatusLoader)
+	if people == nil || m.settings.peopleInferenceStatus == nil {
+		return checkRestartedDaemon
+	}
+	return func(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg {
+		return checkRestartedDaemonAndPeopleStatus(ctx, backend, people, requestID)
+	}
+}
+
+// checkRestartedDaemonAndPeopleStatus runs checkRestartedDaemon, then reloads
+// people inference status, both under one restart check timeout.
+func checkRestartedDaemonAndPeopleStatus(
+	ctx context.Context, backend SettingsBackend, people peopleInferenceStatusLoader, requestID uint64,
+) settingsRestartedMsg {
+	ctx, cancel := context.WithTimeout(ctx, settingsRestartCheckTimeout)
+	defer cancel()
+	msg := checkRestartedDaemon(ctx, backend, requestID)
+	status, err := people.LoadPeopleInferenceStatus(ctx)
+	if err != nil {
+		msg.peopleStatusErr = settingsCheckError(err)
+		return msg
+	}
+	msg.peopleStatus = &status
+	return msg
+}
+
+// peopleStatusReloadStep tells the user how to load people inference status
+// again; the controls reload it each time they open.
+const peopleStatusReloadStep = "\nPress i to reload people inference status."
+
+// restartedStatusWithPeople is the status line after a restart. A people
+// inference status that didn't reload is an error, since the line it left out
+// is the one confirming the change; a settings reload failure is reported
+// alongside it.
+func (m Model) restartedStatusWithPeople(msg settingsRestartedMsg) (string, bool) {
+	if msg.peopleStatusErr == nil {
+		return m.settingsRestartedStatus(msg)
+	}
+	return m.peopleStatusFailedStatus(msg)
+}
+
+// peopleStatusFailedStatus is the restart status when people inference status
+// didn't reload, naming the settings failure first when that failed too. The
+// label leaves naming the subject to the error and the reload step, since
+// backend errors already name it.
+func (m Model) peopleStatusFailedStatus(msg settingsRestartedMsg) (string, bool) {
+	people := msg.peopleStatusErr.Error() + peopleStatusReloadStep + settingsRelaunchStep
+	if msg.reloadErr == nil {
+		return "msgvault restarted, but a reload failed: " + people, true
+	}
+	status, _ := m.settingsRestartedStatus(msg)
+	return strings.TrimSuffix(status, settingsRelaunchStep) + "\nAnother reload failed: " + people, true
 }
