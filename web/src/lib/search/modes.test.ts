@@ -1,24 +1,52 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   SEARCH_MODE_PREFERENCE_KEY,
   VisibleLexicalCountCache,
-  loadRememberedSearchMode,
   parseSearchMode,
-  rememberSearchMode,
-  resolveInitialSearchMode
 } from './modes';
 import { parseSearchCoverage } from './modes';
 
-function memoryStorage(initial: Record<string, string> = {}) {
-  const values = new Map(Object.entries(initial));
-  return {
-    getItem: vi.fn((key: string) => values.get(key) ?? null),
-    setItem: vi.fn((key: string, value: string) => values.set(key, value))
-  };
-}
-
 describe('search mode preference', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.resetModules();
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('uses a default for an invalid saved mode', async () => {
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'invalid');
+    const { resolveInitialSearchMode } = await import('./modes');
+    expect(resolveInitialSearchMode(undefined, 'semantic')).toBe('semantic');
+  });
+
+  it('restores an existing mode and gives the URL priority', async () => {
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'semantic');
+    const { resolveInitialSearchMode } = await import('./modes');
+    expect(resolveInitialSearchMode(undefined)).toBe('semantic');
+    expect(resolveInitialSearchMode('hybrid')).toBe('hybrid');
+  });
+
+  it('uses a search mode saved in another tab when resolving another view', async () => {
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'full_text');
+    const { resolveInitialSearchMode } = await import('./modes');
+    expect(resolveInitialSearchMode(undefined)).toBe('full_text');
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'semantic');
+    window.dispatchEvent(Object.assign(new Event('storage'), {
+      key: SEARCH_MODE_PREFERENCE_KEY, newValue: 'semantic', storageArea: localStorage
+    }));
+    expect(resolveInitialSearchMode(undefined)).toBe('semantic');
+  });
+
+  it('keeps a selected mode when storage rejects writes', async () => {
+    localStorage.setItem(SEARCH_MODE_PREFERENCE_KEY, 'semantic');
+    const { rememberSearchMode, resolveInitialSearchMode } = await import('./modes');
+    vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    rememberSearchMode('hybrid');
+    expect(resolveInitialSearchMode(undefined)).toBe('hybrid');
+    expect(localStorage.getItem(SEARCH_MODE_PREFERENCE_KEY)).toBe('semantic');
+  });
+
   it('validates the generated search coverage contract at runtime', () => {
     expect(parseSearchCoverage({
       status: 'ready', eligible_count: 2, embedded_count: 2, percentage: 100,
@@ -53,47 +81,7 @@ describe('search mode preference', () => {
       cache_revision: 'cache-1', actions: [], future_server_field: true
     })).toMatchObject({ future_server_field: true });
   });
-  it('uses an explicit URL mode before the remembered default', () => {
-    const storage = memoryStorage({ [SEARCH_MODE_PREFERENCE_KEY]: 'semantic' });
 
-    expect(resolveInitialSearchMode('hybrid', storage)).toBe('hybrid');
-    expect(resolveInitialSearchMode(undefined, storage)).toBe('semantic');
-  });
-
-  it('uses the configured default only when URL and saved preference are absent', () => {
-    const empty = memoryStorage();
-    const saved = memoryStorage({ [SEARCH_MODE_PREFERENCE_KEY]: 'full_text' });
-
-    expect(resolveInitialSearchMode(undefined, empty, 'semantic')).toBe('semantic');
-    expect(resolveInitialSearchMode(undefined, empty)).toBe('full_text');
-    expect(resolveInitialSearchMode(undefined, saved, 'semantic')).toBe('full_text');
-    expect(resolveInitialSearchMode('hybrid', saved, 'semantic')).toBe('hybrid');
-  });
-
-  it('rejects unknown configured modes', () => {
-    expect(parseSearchMode('semantic')).toBe('semantic');
-    expect(parseSearchMode('magic')).toBeUndefined();
-    expect(parseSearchMode(undefined)).toBeUndefined();
-    expect(resolveInitialSearchMode(undefined, memoryStorage(), parseSearchMode('magic'))).toBe('full_text');
-  });
-
-  it('falls back safely and persists explicit user choices', () => {
-    const storage = memoryStorage({ [SEARCH_MODE_PREFERENCE_KEY]: 'invalid' });
-
-    expect(loadRememberedSearchMode(storage)).toBeUndefined();
-    rememberSearchMode('hybrid', storage);
-    expect(storage.setItem).toHaveBeenCalledWith(SEARCH_MODE_PREFERENCE_KEY, 'hybrid');
-  });
-
-  it('tolerates browser storage being unavailable', () => {
-    const storage = {
-      getItem: vi.fn(() => { throw new DOMException('denied', 'SecurityError'); }),
-      setItem: vi.fn(() => { throw new DOMException('denied', 'SecurityError'); })
-    };
-
-    expect(loadRememberedSearchMode(storage)).toBeUndefined();
-    expect(() => rememberSearchMode('semantic', storage)).not.toThrow();
-  });
 });
 
 describe('VisibleLexicalCountCache', () => {

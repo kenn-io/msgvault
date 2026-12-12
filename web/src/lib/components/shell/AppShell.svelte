@@ -11,6 +11,7 @@
     getThemeMode,
     IconButton,
     PageHeader,
+    Setting,
     appShortcuts,
     initShortcuts,
     type PaletteCommand,
@@ -499,24 +500,13 @@
     document.getElementById(`duplicate-${candidateID}`)?.focus();
   }
 
-  let sidebarCollapsed = $state(readSidebarCollapsed());
+  const sidebarCollapsed = new Setting(SIDEBAR_COLLAPSED_KEY, false, {
+    parse: (text) => text === 'true' ? true : text === 'false' ? false : undefined
+  });
   const settingsOpen = $derived(exploreState.current.workspace === 'settings');
 
-  function readSidebarCollapsed(): boolean {
-    try {
-      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  }
-
   function toggleSidebar(): void {
-    sidebarCollapsed = !sidebarCollapsed;
-    try {
-      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(sidebarCollapsed));
-    } catch {
-      // Storage may be disabled; the rail still toggles for this page view.
-    }
+    sidebarCollapsed.set(!sidebarCollapsed.value);
   }
 
   function drawerOpener(): HTMLElement | null {
@@ -1112,24 +1102,23 @@
     ...shellCommands.filter(command => command.section === 'Appearance'),
   ]);
   const PALETTE_RECENT_KEY = 'msgvault.palette.recent';
-  function readPaletteRecent(): string[] {
-    try {
-      const ids: unknown = JSON.parse(localStorage.getItem(PALETTE_RECENT_KEY) ?? '[]');
-      return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string').slice(0, 5) : [];
-    } catch {
-      return [];
-    }
-  }
-  let paletteRecent = $state(readPaletteRecent());
+  const savedPaletteRecent = new Setting(PALETTE_RECENT_KEY, [] as string[], {
+    parse(text) {
+      try {
+        const ids: unknown = JSON.parse(text);
+        return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string').slice(0, 5) : undefined;
+      } catch {
+        return undefined;
+      }
+    },
+    format: (value) => JSON.stringify(value)
+  });
+  let paletteRecent = $state(savedPaletteRecent.value.slice(0, 5));
   const recentIds = $derived(paletteRecent.filter(id => paletteCommands.some(command =>
     !command.disabled && (command.children ? command.children.some(child => child.id === id && !child.disabled) : command.id === id)
   )));
   $effect(() => {
-    try {
-      localStorage.setItem(PALETTE_RECENT_KEY, JSON.stringify(paletteRecent));
-    } catch {
-      // Keep recents for this page when storage is disabled.
-    }
+    savedPaletteRecent.set(paletteRecent);
   });
   function fallbacks(query: string): PaletteCommand[] {
     return [
@@ -1331,7 +1320,7 @@
   {#if !narrow}
     <AppSidebar
       active={exploreState.current.workspace}
-      collapsed={sidebarCollapsed || settingsOpen}
+      collapsed={sidebarCollapsed.value || settingsOpen}
       showCollapseToggle={!settingsOpen}
       jobs={shellData.jobs}
       duplicateCount={shellData.duplicateCount}

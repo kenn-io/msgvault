@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 import { createAPIClient } from './lib/api/client';
 import { createSessionController } from './lib/api/session.svelte';
-import { SEARCH_MODE_PREFERENCE_KEY } from './lib/search/modes';
+import { SEARCH_MODE_PREFERENCE_KEY, searchModePreference } from './lib/search/modes';
 import { chooseSelectOption } from './test/kit-ui';
 import * as sessionReporting from './lib/telemetry/session';
 describe('application foundation', () => {
@@ -106,7 +106,7 @@ describe('application foundation', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    localStorage.removeItem(SEARCH_MODE_PREFERENCE_KEY);
+    searchModePreference.reset();
     sessionStorage.removeItem('msgvault.appearance.override');
     document.documentElement.classList.remove('dark');
     window.history.replaceState(null, '', '/');
@@ -380,7 +380,7 @@ describe('application foundation', () => {
   ])(
     'starts in the configured default search mode %s when URL and browser preference are silent',
     async (configured, expectedLabel) => {
-      localStorage.removeItem(SEARCH_MODE_PREFERENCE_KEY);
+      searchModePreference.reset();
       window.history.replaceState(
         null,
         '',
@@ -460,7 +460,7 @@ describe('application foundation', () => {
     expect(document.documentElement.classList.contains('dark')).toBe(true);
   });
   it('keeps the open view mode when the browser-defaults load finishes after a saved search mode', async () => {
-    localStorage.removeItem(SEARCH_MODE_PREFERENCE_KEY);
+    searchModePreference.reset();
     const daemon = appearanceDaemon();
     let releaseDefaultsLoad: (() => void) | undefined;
     let settingsReads = 0;

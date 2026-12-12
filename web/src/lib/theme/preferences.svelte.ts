@@ -1,10 +1,12 @@
 import {
   MEDIA,
+  Setting,
   cleanupTheme,
   initTheme,
   setThemeMode,
   type ThemeMode
 } from '@kenn-io/kit-ui';
+import { untrack } from 'svelte';
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type DensityPreference = 'compact' | 'comfortable';
@@ -90,12 +92,14 @@ let activeAppearance: AppearancePreferences | undefined;
 export class AppearancePreferences {
   #defaults = $state<AppearanceDefaults>({ theme: 'system', density: 'compact' });
   #override = $state<Partial<AppearanceDefaults>>({});
+  #savedOverride: Setting<Partial<AppearanceDefaults>>;
 
   constructor(defaults: AppearanceDefaults) {
     this.#defaults = validDefaults(defaults);
-    this.#override = readOverride();
+    this.#savedOverride = readOverride();
+    this.#override = untrack(() => this.#savedOverride.value);
     activeAppearance = this;
-    initTheme({ storageKey: KIT_THEME_STORAGE_KEY });
+    initTheme({ storageKey: KIT_THEME_STORAGE_KEY, storage: 'session' });
     this.#apply();
   }
 
@@ -126,7 +130,7 @@ export class AppearancePreferences {
       ...(override.theme && isTheme(override.theme) ? { theme: override.theme } : {}),
       ...(override.density && isDensity(override.density) ? { density: override.density } : {})
     };
-    writeOverride(this.#override);
+    this.#savedOverride.set(this.#override);
     this.#apply();
   }
 
@@ -136,8 +140,8 @@ export class AppearancePreferences {
       delete next[kind];
       this.#override = next;
     } else this.#override = {};
-    storageRemove(STORAGE_KEY);
-    if (Object.keys(this.#override).length > 0) writeOverride(this.#override);
+    if (Object.keys(this.#override).length > 0) this.#savedOverride.set(this.#override);
+    else this.#savedOverride.reset();
     this.#apply();
   }
 
@@ -203,57 +207,29 @@ function validDefaults(defaults: AppearanceDefaults): AppearanceDefaults {
   };
 }
 
-function readOverride(): Partial<AppearanceDefaults> {
-  const stored = storageGet(STORAGE_KEY);
-  if (stored === null) return {};
-  try {
-    const parsed = JSON.parse(stored) as Partial<AppearanceDefaults>;
-    const sanitized = {
-      ...(parsed.theme && isTheme(parsed.theme) ? { theme: parsed.theme } : {}),
-      ...(parsed.density && isDensity(parsed.density) ? { density: parsed.density } : {})
-    };
-    if (Object.keys(sanitized).length === 0) storageRemove(STORAGE_KEY);
-    else storageSet(STORAGE_KEY, JSON.stringify(sanitized));
-    return sanitized;
-  } catch {
-    storageRemove(STORAGE_KEY);
-    return {};
+function readOverride(): Setting<Partial<AppearanceDefaults>> {
+  let found = false;
+  const setting = new Setting<Partial<AppearanceDefaults>>(STORAGE_KEY, {}, {
+    parse(text) {
+      found = true;
+      try {
+        const parsed = JSON.parse(text) as Partial<AppearanceDefaults>;
+        return {
+          ...(parsed.theme && isTheme(parsed.theme) ? { theme: parsed.theme } : {}),
+          ...(parsed.density && isDensity(parsed.density) ? { density: parsed.density } : {})
+        };
+      } catch {
+        return undefined;
+      }
+    },
+    format: (value) => JSON.stringify(value)
+  }, { storage: 'session' });
+  if (found) {
+    const value = untrack(() => setting.value);
+    if (Object.keys(value).length) setting.set(value);
+    else setting.reset();
   }
-}
-
-function writeOverride(override: Partial<AppearanceDefaults>): void {
-  storageSet(STORAGE_KEY, JSON.stringify(override));
-}
-
-// Appearance overrides are a session nicety: every storage access is
-// best-effort because sessionStorage can be absent (SSR) or throw on any
-// call (Safari private mode, disabled storage, quota). A failed read or
-// write must never abort app initialization.
-function storageGet(key: string): string | null {
-  if (typeof sessionStorage === 'undefined') return null;
-  try {
-    return sessionStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function storageSet(key: string, value: string): void {
-  if (typeof sessionStorage === 'undefined') return;
-  try {
-    sessionStorage.setItem(key, value);
-  } catch {
-    // Best-effort: the override simply does not persist.
-  }
-}
-
-function storageRemove(key: string): void {
-  if (typeof sessionStorage === 'undefined') return;
-  try {
-    sessionStorage.removeItem(key);
-  } catch {
-    // Best-effort: stale data is re-sanitized on the next read.
-  }
+  return setting;
 }
 
 function isTheme(value: string): value is ThemePreference {
