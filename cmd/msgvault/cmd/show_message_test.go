@@ -340,7 +340,9 @@ func TestOutputMessageImportedRecords(t *testing.T) {
 	}}
 	var out bytes.Buffer
 	require.NoError(t, outputMessageJSON(&out, msg))
-	var decoded query.MessageDetail
+	var decoded struct {
+		ImportedRecords []mailrecords.ImportedRecord `json:"imported_records"`
+	}
 	require.NoError(t, json.Unmarshal(out.Bytes(), &decoded))
 	assert.Equal(t, msg.ImportedRecords, decoded.ImportedRecords)
 }

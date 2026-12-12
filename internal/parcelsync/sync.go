@@ -65,7 +65,7 @@ func (state *syncState) save(ctx context.Context, st *store.Store, sourceID int6
 	return st.UpdateSourceSyncState(ctx, sourceID, string(encoded))
 }
 
-var errRequestBudget = errors.New("Parcel request budget exhausted")
+var errRequestBudget = errors.New("request budget for Parcel exhausted")
 
 func reserveAttempt(attempts *[]time.Time, now time.Time, window time.Duration) error {
 	cutoff := now.Add(-window)

@@ -55,7 +55,7 @@ func (p *ParcelConfig) normalize() error {
 func (c *Config) ParcelAPIKey() (string, error) {
 	key, err := providercredentials.ResolveSecret("", c.credentialPath(c.Parcel.APIKeyFile), cmp.Or(c.Parcel.APIKeyEnv, DefaultParcelAPIKeyEnv))
 	if err != nil {
-		return "", fmt.Errorf("Parcel API key: %w", err)
+		return "", fmt.Errorf("read Parcel API key: %w", err)
 	}
 	return key, nil
 }

@@ -27,7 +27,7 @@ const (
 func fakeParcel(t *testing.T, handler http.HandlerFunc) *Client {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "synthetic-parcel-test-key", r.Header.Get("api-key"))
+		assert.Equal(t, "synthetic-parcel-test-key", r.Header.Get("Api-Key"))
 		if r.Method == http.MethodGet {
 			assert.Equal(t, "/deliveries/", r.URL.Path)
 			assert.Equal(t, "recent", r.URL.Query().Get("filter_mode"))
@@ -45,11 +45,12 @@ func fakeParcel(t *testing.T, handler http.HandlerFunc) *Client {
 	return client
 }
 
-func serveDeliveries(w http.ResponseWriter, deliveries ...delivery) {
+func serveDeliveries(t *testing.T, w http.ResponseWriter, deliveries ...delivery) {
+	t.Helper()
 	if deliveries == nil {
 		deliveries = []delivery{}
 	}
-	_ = json.NewEncoder(w).Encode(reply{Success: new(true), Deliveries: deliveries})
+	assert.NoError(t, json.NewEncoder(w).Encode(reply{Success: new(true), Deliveries: deliveries}))
 }
 
 func readShipment(t *testing.T, st *store.Store, sourceID int64, key string) *store.APIMessage {
@@ -68,8 +69,8 @@ func TestSyncArchivesCurrentStatusAndImmutableScans(t *testing.T) {
 	scan := event{Description: "Out for Delivery", Date: "February 5, 2026 06:00", Location: "Example Town"}
 	first := delivery{CarrierCode: "ups", TrackingNumber: "SYN00001", Description: "Example Order", StatusCode: new(4), Events: []event{scan, scan}, DateExpected: "February 6, 2026 08:00"}
 	second := delivery{CarrierCode: "fedex", TrackingNumber: "SYN00001", Description: "Example Order", StatusCode: new(8), Events: []event{}}
-	var deliveries atomic.Value
-	deliveries.Store([]delivery{first, first, second})
+	var deliveries atomic.Pointer[[]delivery]
+	deliveries.Store(&[]delivery{first, first, second})
 	var failReads atomic.Bool
 	client := fakeParcel(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
@@ -77,7 +78,7 @@ func TestSyncArchivesCurrentStatusAndImmutableScans(t *testing.T) {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		serveDeliveries(w, deliveries.Load().([]delivery)...)
+		serveDeliveries(t, w, *deliveries.Load()...)
 	})
 	syncer := NewSyncer(st, client, testAccount, 0)
 	syncer.now = func() time.Time { return now }
@@ -111,12 +112,12 @@ func TestSyncArchivesCurrentStatusAndImmutableScans(t *testing.T) {
 	changed.StatusCode = new(0)
 	changed.TimestampExpected = time.Date(2026, 2, 6, 15, 0, 0, 0, time.UTC).Unix()
 	changed.DateExpected = "February 6, 2026 10:00"
-	deliveries.Store([]delivery{first, changed})
+	deliveries.Store(&[]delivery{first, changed})
 	_, err = syncer.Sync(t.Context())
 	require.ErrorContains(t, err, "conflicting rows")
 	assert.Equal(t, "out_for_delivery", readShipment(t, st, firstRun.SourceID, key).ImportedRecords[0].Fields["status"])
 
-	deliveries.Store([]delivery{changed})
+	deliveries.Store(&[]delivery{changed})
 	failReads.Store(true)
 	_, err = syncer.Sync(t.Context())
 	require.ErrorContains(t, err, "HTTP 503")
@@ -147,7 +148,7 @@ func TestEnrollmentOptInAndMailSourceBoundary(t *testing.T) {
 	posts := make(chan enrollment, 20)
 	client := fakeParcel(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			serveDeliveries(w, delivery{CarrierCode: "ups", TrackingNumber: "SYN00006", StatusCode: new(0)})
+			serveDeliveries(t, w, delivery{CarrierCode: "ups", TrackingNumber: "SYN00006", StatusCode: new(0)})
 			return
 		}
 		var payload enrollment
@@ -228,7 +229,7 @@ func TestReadOnlySyncLinksMailWithoutEnrolling(t *testing.T) {
 	putMail(t, st, mail, now, "Another package", "SYN01235 "+order, jsonDelivery("UPS", "SYN01235", `"OrderInTransit"`)+orderMarkup, testPin)
 	client := fakeParcel(t, func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
-		serveDeliveries(w, delivery{CarrierCode: "ups", TrackingNumber: tracking, StatusCode: new(2)})
+		serveDeliveries(t, w, delivery{CarrierCode: "ups", TrackingNumber: tracking, StatusCode: new(2)})
 	})
 	syncer := NewSyncer(st, client, testAccount, 0)
 	syncer.now = func() time.Time { return now }
@@ -260,7 +261,7 @@ func TestSyncHonorsAnExistingParcelSourceLock(t *testing.T) {
 	})
 	client := fakeParcel(t, func(w http.ResponseWriter, _ *http.Request) {
 		assert.Fail(t, "busy Parcel sync reached the provider")
-		serveDeliveries(w)
+		serveDeliveries(t, w)
 	})
 	_, err = NewSyncer(st, client, testAccount, 0).Sync(t.Context())
 	require.ErrorIs(t, err, store.ErrSyncAlreadyActive)
@@ -280,10 +281,10 @@ func TestEnrollmentReconcilesAmbiguousAttemptAcrossSyncers(t *testing.T) {
 			return
 		}
 		if visibleAtParcel.Load() {
-			serveDeliveries(w, delivery{CarrierCode: "ups", TrackingNumber: tracking, StatusCode: new(8)})
+			serveDeliveries(t, w, delivery{CarrierCode: "ups", TrackingNumber: tracking, StatusCode: new(8)})
 			return
 		}
-		serveDeliveries(w)
+		serveDeliveries(t, w)
 	})
 	newSyncer := func() *Syncer {
 		syncer := NewSyncer(st, client, testAccount, mail.ID).WithTrustedMailReceivers([]string{testPin})
@@ -320,7 +321,7 @@ func TestRequestBudgetCountsSuccessfulAndFailedCachedReads(t *testing.T) {
 			http.Error(w, "synthetic failure", http.StatusServiceUnavailable)
 			return
 		}
-		serveDeliveries(w)
+		serveDeliveries(t, w)
 	})
 	run := func() error {
 		syncer := NewSyncer(st, client, testAccount, 0)
@@ -350,7 +351,7 @@ func TestEnrollmentBudgetCountsRefusalsAcrossSyncers(t *testing.T) {
 	var posts atomic.Int64
 	client := fakeParcel(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			serveDeliveries(w)
+			serveDeliveries(t, w)
 			return
 		}
 		posts.Add(1)

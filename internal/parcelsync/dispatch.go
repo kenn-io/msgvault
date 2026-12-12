@@ -238,6 +238,8 @@ func hasVisibleTracking(msg *store.APIMessage, tracking string) bool {
 		switch tokens.Next() {
 		case html.ErrorToken:
 			return false
+		case html.CommentToken, html.DoctypeToken, html.SelfClosingTagToken:
+			continue
 		case html.StartTagToken:
 			if excluded == "" {
 				name, _ := tokens.TagName()

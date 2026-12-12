@@ -57,6 +57,8 @@ func populateImportLinks(ctx context.Context, db SQLReader, rebind func(string) 
 	ids := strings.TrimSuffix(strings.Repeat("?,", len(messages)), ",")
 	// UNION collapses reciprocal references. A split order and separate
 	// archived copies of the same mail still return each visible message.
+	// Keep the link lookup before the mail lookup. Without CROSS JOIN,
+	// SQLite can scan all messages even for one anchor with no links.
 	statement := fmt.Sprintf(`WITH anchors AS (
 		SELECT m.id, m.message_type, m.rfc822_message_id, m.source_message_id, s.source_type, s.identifier
 		FROM %[1]smessages m JOIN %[1]ssources s ON s.id = m.source_id
@@ -64,8 +66,8 @@ func populateImportLinks(ctx context.Context, db SQLReader, rebind func(string) 
 	), pairs(anchor_id, peer_id) AS (
 		SELECT a.id, t.id FROM anchors a
 		JOIN %[1]simport_message_links l ON l.message_id = a.id AND l.target_source = ''
-		JOIN %[1]smessages t ON t.rfc822_message_id = l.target_id
-		WHERE COALESCE(t.message_type, '') IN ('', 'email')
+		CROSS JOIN %[1]smessages t
+		WHERE t.rfc822_message_id = l.target_id AND COALESCE(t.message_type, '') IN ('', 'email')
 		UNION
 		SELECT a.id, t.id FROM anchors a
 		JOIN %[1]simport_message_links l ON l.message_id = a.id AND l.target_source <> ''

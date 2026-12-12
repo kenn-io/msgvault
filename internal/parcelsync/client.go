@@ -18,7 +18,7 @@ const (
 	maxResponseBytes = 8 << 20
 )
 
-var errEnrollmentRefused = errors.New("Parcel refused the enrollment")
+var errEnrollmentRefused = errors.New("enrollment refused by Parcel")
 
 // Client uses a single Parcel Premium API key.
 type Client struct {
@@ -35,7 +35,11 @@ func NewClient(key string) (*Client, error) {
 	}
 	// Each attempt has a separately reserved slot. Avoid net/http replay on
 	// a stale pooled connection and never send the key across a redirect.
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil, errors.New("cannot configure the HTTP transport for Parcel")
+	}
+	transport := base.Clone()
 	transport.DisableKeepAlives = true
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
@@ -110,7 +114,7 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 		request.GetBody = nil
 	}
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set("api-key", c.key)
+	request.Header.Set("Api-Key", c.key)
 	res, err := c.http.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
