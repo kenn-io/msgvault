@@ -387,12 +387,19 @@
     }
     drafts = { ...drafts, [key]: value };
   }
+  // Only the search switch and the text provider rows follow the shared server;
+  // other inherited rows are plain defaults and stay editable.
+  function sharedLocked(setting: SettingState | undefined): boolean {
+    return Boolean(setting?.inherited)
+      && (setting!.key === 'vector.enabled' || setting!.key.startsWith('vector.embeddings.'));
+  }
   // After a reload that keeps local edits, drop the ones the daemon already
   // holds: a draft equal to the new persisted value, or a clear for a secret
-  // that is no longer configured.
+  // that is no longer configured. Rows the shared search server now owns lock,
+  // so their edits go too.
   function pruneSettledDrafts() {
-    drafts = Object.fromEntries(Object.entries(drafts).filter(([key, value]) => isChange(find(key), value)));
-    secretUpdates = Object.fromEntries(Object.entries(secretUpdates).filter(([key, update]) => update.action === 'set' || find(key)?.secret?.configured));
+    drafts = Object.fromEntries(Object.entries(drafts).filter(([key, value]) => !sharedLocked(find(key)) && isChange(find(key), value)));
+    secretUpdates = Object.fromEntries(Object.entries(secretUpdates).filter(([key, update]) => !sharedLocked(find(key)) && (update.action === 'set' || find(key)?.secret?.configured)));
   }
   function setSecret(setting: SettingState, value: string) {
     secretUpdates = { ...secretUpdates, [setting.key]: { action: 'set', value } };
@@ -562,6 +569,8 @@
 {#snippet control(setting: SettingState)}
   {@const text = rowLabel(setting)}
   {@const on = Boolean(currentValue(setting))}
+  {@const locked = sharedLocked(setting)}
+  <fieldset class="setting-lock" disabled={locked}>
   <div
     class="setting"
     class:setting--switch={isSwitch(setting)}
@@ -572,6 +581,9 @@
     {#if isSwitch(setting)}
       <Toggle ariaLabel={text} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
       <span class="setting__label">{text}</span>
+      {#if setting.key === 'vector.enabled' && locked}
+        <div class="setting__notice"><InlineNotice tone="info" message="Using the shared search server" /></div>
+      {/if}
     {:else}
       <span class="setting__label">{text}</span>
       <div class="setting__control">
@@ -619,6 +631,7 @@
     {/if}
     {#if isDirty(setting.key)}<span class="kit-sr-only"> (unsaved)</span>{/if}
   </div>
+  </fieldset>
 {/snippet}
 
 {#snippet blocks(list: readonly Block[])}
@@ -921,6 +934,10 @@
   /* A switch sits first, then its label and status. Other settings put the
      label above the field. */
   /* Label, field, and hint are 4 apart. */
+  /* A bare wrapper: the row keeps its place in the grid. */
+  .setting-lock {
+    display: contents;
+  }
   .setting {
     display: grid;
     gap: var(--space-tight);
@@ -936,6 +953,13 @@
     align-items: center;
     justify-content: start;
     gap: var(--control-gap);
+  }
+  /* The notice hangs under the switch it explains, as wide as its text. */
+  .setting__notice {
+    grid-column: 1 / -1;
+    justify-self: start;
+    max-width: 100%;
+    min-width: 0;
   }
   .setting__label {
     color: var(--text-secondary);

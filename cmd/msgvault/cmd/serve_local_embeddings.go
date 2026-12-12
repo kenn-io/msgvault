@@ -90,7 +90,7 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		}
 		cfg = loaded.Vector
 	}
-	configured := textProviderConfigured(cfg)
+	configured := cfg.TextProviderConfigured()
 	if missingRuntime {
 		cfg.Enabled = false
 	}
@@ -131,10 +131,6 @@ func embeddingServerLabel(server string) string {
 	return server
 }
 
-func textProviderConfigured(cfg vector.Config) bool {
-	return cfg.Enabled || cfg.Embeddings.LocalOnly || cfg.Embeddings.Endpoint != "" || cfg.Embeddings.Model != ""
-}
-
 func isOllamaEmbeddingEndpoint(ctx context.Context, endpoint string) bool {
 	server := strings.TrimSuffix(strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(endpoint), "/"), "/embeddings"), "/v1")
 	return embeddingProviderName(endpoint) == "local" && probeOllamaServer(ctx, server).Catalog
@@ -167,7 +163,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	if textProviderConfigured(loaded.Vector) {
+	if loaded.Vector.TextProviderConfigured() {
 		return nil
 	}
 	if named != nil {

@@ -1400,3 +1400,72 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   expect(screen.queryByRole('alert')).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2);
 });
+
+function sharedSearchDoc(inherited: boolean) {
+  const doc = settingsDoc();
+  doc.settings.push(setting('vector.embeddings.dimension', 'search', 'integer', 0, { label: 'Dimension' }));
+  doc.settings.push(setting('vector.preprocess.strip_html', 'search', 'boolean', true, { label: 'Strip HTML', inherited: true }));
+  for (const candidate of doc.settings as Setting[]) {
+    const key = candidate.key as string;
+    if (inherited && (key === 'vector.enabled' || key.startsWith('vector.embeddings.'))) candidate.inherited = true;
+    if (inherited && key === 'vector.enabled') candidate.value = typed(true);
+  }
+  return doc;
+}
+
+// jsdom's `disabled` property ignores a disabled fieldset; `:disabled` follows it, as browsers do.
+const locked = (element: HTMLElement) => element.matches(':disabled');
+
+describe('shared search server', () => {
+  it('locks the switch and provider rows under a notice while leaving other settings editable', async () => {
+    const doc = sharedSearchDoc(true);
+    const { client, operationsController, onStatusChange } = fixture(doc);
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+    expect(await screen.findByText('Using the shared search server')).toBeDefined();
+    const toggle = screen.getByRole('switch', { name: 'Semantic search' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(locked(toggle)).toBe(true);
+    expect(locked(screen.getByLabelText('Endpoint'))).toBe(true);
+    expect(locked(screen.getByLabelText('Model'))).toBe(true);
+    expect(locked(screen.getByLabelText('Dimension'))).toBe(true);
+    expect(locked(screen.getByLabelText('RRF constant'))).toBe(false);
+    expect(locked(screen.getByRole('switch', { name: 'Strip HTML' }))).toBe(false);
+  });
+
+  it('leaves the fields editable with no notice when the user chose their own provider', async () => {
+    const { client, operationsController, onStatusChange } = fixture(sharedSearchDoc(false));
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+    expect(await screen.findByRole('switch', { name: 'Semantic search' })).toBeDefined();
+    expect(screen.queryByText('Using the shared search server')).toBeNull();
+    expect(locked(screen.getByRole('switch', { name: 'Semantic search' }))).toBe(false);
+    expect(locked(screen.getByLabelText('Endpoint'))).toBe(false);
+  });
+
+  it('drops an endpoint draft when a reload shows the shared server took over the row', async () => {
+    const doc = sharedSearchDoc(false);
+    let conflicted = false;
+    const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
+      if (request.method !== 'PATCH' || conflicted) return undefined;
+      conflicted = true;
+      for (const candidate of doc.settings as Setting[]) {
+        const key = candidate.key as string;
+        if (key === 'vector.enabled' || key.startsWith('vector.embeddings.')) candidate.inherited = true;
+        if (key === 'vector.enabled') candidate.value = typed(true);
+        if (key === 'vector.embeddings.endpoint') candidate.value = typed('https://shared.example.test/v1');
+      }
+      return Response.json({ error: 'conflict' }, { status: 412 });
+    });
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+    await fireEvent.input(await screen.findByLabelText('Endpoint'), { target: { value: 'https://typed.example.test' } });
+    await fireEvent.input(screen.getByLabelText('RRF constant'), { target: { value: '70' } });
+    expect(screen.getByText('2 unsaved changes.')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Using the shared search server');
+    expect(screen.getByText('1 unsaved change.')).toBeDefined();
+    expect((screen.getByLabelText('Endpoint') as HTMLInputElement).value).toBe('https://shared.example.test/v1');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(seen.filter(request => request.method === 'PATCH')).toHaveLength(2));
+    expect(seen.filter(request => request.method === 'PATCH').at(-1)!.body).toEqual({ updates: [{ key: 'vector.search.rrf_k', value: { integer: 70 } }] });
+  });
+});
