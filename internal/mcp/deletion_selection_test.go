@@ -2,10 +2,12 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query/querytest"
 )
 
 func TestDeletionSelectionToolsFollowStageDeletion(t *testing.T) {
@@ -68,4 +70,39 @@ func TestStageDeletionSelectionRefusesAmbiguousInputBeforeDaemon(t *testing.T) {
 	result, err := (&handlers{}).stageDeletion(t.Context(), toolRequest{arguments: map[string]any{"selection": selection}})
 	require.NoError(t, err)
 	assert.True(t, result.isError)
+}
+
+// Stateless HTTP before protocol 2026-07-28 cannot ask the client to confirm,
+// so it keeps query and filter staging but offers no selection path.
+func TestDeletionSelectionHiddenOnLegacyHTTP(t *testing.T) {
+	opts := ServeOptions{
+		Engine: &querytest.MockEngine{}, Operations: operationalTestBackend{},
+		OperationCapabilities: []string{toolExploreDeletionSelection, operationPreflightDeletionSelection, operationStageDeletionSelection},
+	}
+	handler := newMCPHTTPServer(opts, HTTPOptions{AllowWrites: true}).Handler
+	const version = "2025-11-25"
+	recorder, initialized := task5LegacyHTTPPost(t, handler, "", fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":%q,"capabilities":{"elicitation":{"form":{}}},"clientInfo":{"name":"legacy-deletion","version":"1"}}}`, version))
+	task3RequireSuccess(t, recorder, initialized)
+	recorder, listed := task5LegacyHTTPPost(t, handler, version, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`)
+	task3RequireSuccess(t, recorder, listed)
+	tools := toolsByName(t, toolMaps(t, listed.Result["tools"]))
+	names := task3ToolNames(t, listed)
+	assert.NotContains(t, names, toolExploreDeletionSelection)
+	require.Contains(t, names, ToolStageDeletion)
+	properties := toolPropertyNames(t, tools[ToolStageDeletion])
+	assert.Contains(t, properties, "query")
+	assert.NotContains(t, properties, "selection")
+}
+
+func toolMaps(t *testing.T, value any) []map[string]any {
+	t.Helper()
+	listed, ok := value.([]any)
+	require.True(t, ok, "tools: %#v", value)
+	tools := make([]map[string]any, 0, len(listed))
+	for _, item := range listed {
+		tool, ok := item.(map[string]any)
+		require.True(t, ok)
+		tools = append(tools, tool)
+	}
+	return tools
 }

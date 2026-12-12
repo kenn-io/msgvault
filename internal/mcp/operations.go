@@ -91,8 +91,8 @@ func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefini
 		if definition.writes && (!allowWrites || !slices.Contains(opts.OperationWriteFamilies, definition.family)) {
 			continue
 		}
-		// Exploration only feeds stage_deletion, a write tool.
-		if definition.definition.name == toolExploreDeletionSelection && !allowWrites {
+		// Exploration only feeds stage_deletion's selection input.
+		if definition.definition.name == toolExploreDeletionSelection && (!allowWrites || !deletionSelectionAvailable(opts)) {
 			continue
 		}
 		definitions = append(definitions, definition)
