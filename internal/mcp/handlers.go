@@ -1738,7 +1738,7 @@ func lineNumberAt(body string, byteOffset int) int {
 }
 
 type getMessageResponse struct {
-	SourceID         int64                    `json:"source_id,omitempty"`
+	SourceID         int64                    `json:"source_id,omitzero"`
 	SourceProvenance *sourceprovenance.Source `json:"source_provenance,omitempty"`
 	senderclass.Readout
 
