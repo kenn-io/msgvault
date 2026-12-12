@@ -429,8 +429,12 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		// Resume or top up a matching index, retire an older unfinished one,
 		// and keep one from a newer msgvault, as setup does.
 		args = append(args, "--setup-if-needed")
-	case (startup && !activeExists && !buildingExists) || (!startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint)):
+	case startup && !activeExists && !buildingExists:
 		args = append(args, "--full-rebuild")
+	case !startup && (errors.Is(err, vector.ErrNoActiveGeneration) || active.Fingerprint != fingerprint):
+		// A switch keeps a newer msgvault's active index, retires an unfinished
+		// build of another model, and resumes a matching one.
+		args = append(args, "--full-rebuild", "--setup-if-needed")
 	}
 	return run(args...)
 }

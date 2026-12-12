@@ -19,7 +19,7 @@ func Preprocess(subject, body string, maxChars int, cfg PreprocessConfig) (strin
 
 // PreprocessConfigFor derives the worker's preprocessing settings.
 func PreprocessConfigFor(cfg vector.Config) PreprocessConfig {
-	chunkPolicy := EmbeddingChunkPolicy(cfg.Embeddings.MaxInputChars)
+	chunkPolicy := EmbeddingChunkPolicyFor(cfg.Embeddings)
 	return PreprocessConfig{
 		StripQuotes: cfg.Preprocess.StripQuotesEnabled(), StripSignatures: cfg.Preprocess.StripSignaturesEnabled(),
 		StripHTML: cfg.Preprocess.StripHTMLEnabled(), StripBase64: cfg.Preprocess.StripBase64Enabled(),

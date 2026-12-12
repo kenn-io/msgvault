@@ -75,7 +75,14 @@ func (r *localBuildTestRunner) RunCLICommand(ctx context.Context, req api.CLIRun
 		embedYes, embedFullRebuild, embedBackstop = oldYes, oldRebuild, oldBackstop
 	}()
 	command := newEmbeddingsBuildCmd("build")
-	command.RunE = func(cmd *cobra.Command, _ []string) error { return runEmbeddingsBuildLocal(cmd) }
+	var setupIfNeeded bool
+	command.Flags().BoolVar(&setupIfNeeded, "setup-if-needed", false, "")
+	command.RunE = func(cmd *cobra.Command, _ []string) error {
+		if err := validateEmbeddingBuildConfig(invocationFromCommand(cmd)); err != nil {
+			return err
+		}
+		return runEmbedWithOptions(cmd, managedEmbedOptions{fullRebuild: embedFullRebuild, yes: embedYes, backstop: embedBackstop, accounts: embedAccounts, collections: embedCollections, setupIfNeeded: setupIfNeeded})
+	}
 	command.SetOut(io.Discard)
 	command.SetErr(io.Discard)
 	command.SetArgs(args)
@@ -386,7 +393,7 @@ func TestLocalEmbeddingsReusesOrReplacesMessageGeneration(t *testing.T) {
 			if name == "different build" {
 				buildingID, err := backend.CreateGeneration(f.ctx, "another-model", 768, "another-recipe")
 				require.NoError(t, err)
-				require.ErrorIs(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), vector.ErrBuildingInProgress)
+				require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "unknown or newer embedding policy")
 				building, err := backend.BuildingGeneration(f.ctx)
 				require.NoError(t, err)
 				require.NotNil(t, building)
@@ -1054,7 +1061,7 @@ func TestLocalEmbeddingsSwitchesStockNomicToArcticXS(t *testing.T) {
 	assert.Equal(t, []string{embedlocal.ArcticXSModel}, f.installed)
 	assert.Equal(t, nomic, duringBuild, "the Nomic index keeps answering until the swap")
 	require.Len(t, f.runner.calls, builds+1)
-	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--full-rebuild"}, f.runner.calls[builds])
+	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--full-rebuild", "--setup-if-needed"}, f.runner.calls[builds])
 	assert.Contains(t, f.models, embedlocal.ArcticXSModel)
 
 	info, _ := embedlocal.TextInfoFor(embedlocal.ArcticXSModel)
@@ -1105,11 +1112,44 @@ func TestLocalEmbeddingsResumesAFailedSwitch(t *testing.T) {
 	assert.Equal(t, string(before), string(after))
 	assert.Equal(t, []string{embedlocal.ArcticXSModel}, f.installed)
 	require.Len(t, f.runner.calls, 1)
-	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--full-rebuild"}, f.runner.calls[0])
+	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--full-rebuild", "--setup-if-needed"}, f.runner.calls[0])
 	assert.Equal(t, loaded.Vector.GenerationFingerprint(), f.activeFingerprint(t))
 	status, err = f.controller.Inspect(f.ctx)
 	require.NoError(t, err)
 	assert.False(t, status.Upgrade)
+}
+
+func TestLocalEmbeddingsSwitchRetiresAnUnfinishedNomicBuild(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, false, nil)
+	backend := f.handle.vf.Backend
+	nomic := f.handle.vf.Cfg.GenerationFingerprint()
+	unfinished, err := backend.CreateGeneration(f.ctx, setupOllamaTextModel, setupOllamaTextDim, nomic)
+	require.NoError(t, err)
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	active, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.NotEqual(t, unfinished, active.ID)
+	assert.True(t, strings.HasPrefix(active.Fingerprint, embedlocal.ArcticXSModel+":"), active.Fingerprint)
+	building, err := backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Nil(t, building)
+}
+
+func TestLocalEmbeddingsSwitchKeepsANewerActiveIndex(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, false, nil)
+	backend := f.handle.vf.Backend
+	newer, err := backend.CreateGeneration(f.ctx, "future", 4, "future:4:p99-111111:c100:e99")
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(f.ctx, newer, true))
+	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "unknown or newer embedding policy")
+	active, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, newer, active.ID)
+	building, err := backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Nil(t, building)
 }
 
 func TestLocalEmbeddingsSwitchNeedsAnIndexOnlyForTheStockRecipe(t *testing.T) {

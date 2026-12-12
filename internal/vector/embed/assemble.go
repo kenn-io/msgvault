@@ -772,7 +772,7 @@ func assembleOrdinaryDocument(row AssemblyMessage, policy AssemblyPolicy) (Docum
 		return Document{}, false
 	}
 	spans, tailDropped := ChunkText(text, policy.MaxChunkRunes,
-		chunkOverlapFor(policy.MaxChunkRunes), chunkSpanCap(policy.MaxChunkRunes))
+		chunkOverlapFor(policy.MaxChunkRunes), maxSpansPerMessage)
 	chunks := make([]OwnedChunk, 0, len(spans))
 	for i, span := range spans {
 		chunks = append(chunks, OwnedChunk{

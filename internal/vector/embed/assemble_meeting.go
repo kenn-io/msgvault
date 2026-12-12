@@ -181,7 +181,7 @@ func genericMeetingRegion(messageID int64, body, header string, start, end, maxR
 	}
 	runes := []rune(body)
 	region := string(runes[start:end])
-	spans, tailDropped := ChunkText(region, maxRunes, 0, chunkSpanCap(maxRunes))
+	spans, tailDropped := ChunkText(region, maxRunes, 0, maxSpansPerMessage)
 	chunks := make([]OwnedChunk, 0, len(spans))
 	for i, span := range spans {
 		chunks = append(chunks, OwnedChunk{

@@ -7,6 +7,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal"
+
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 func TestChunkSpanCap(t *testing.T) {
@@ -18,9 +21,41 @@ func TestChunkSpanCap(t *testing.T) {
 	assert.Equal(t, 320, chunkSpanCap(100))
 }
 
+func arcticRecipe(maxRunes int) vector.EmbeddingsConfig {
+	return vector.EmbeddingsConfig{LocalOnly: true, Model: embedlocal.ArcticXSModel, MaxInputChars: maxRunes}
+}
+
+func TestChunkPolicyForWidensOnlyBuiltinArcticXS(t *testing.T) {
+	assert.Equal(t, 265, EmbeddingChunkPolicyFor(arcticRecipe(510)).MaxSpans)
+	assert.Equal(t, 510*265*rawBodyMultiplier, EmbeddingChunkPolicyFor(arcticRecipe(510)).MaxBodyRunes)
+	for name, recipe := range map[string]vector.EmbeddingsConfig{
+		"nomic":          {LocalOnly: true, Model: "nomic-embed-text", MaxInputChars: 2000},
+		"small custom":   {Model: "custom", MaxInputChars: 510},
+		"remote arctic":  {Model: embedlocal.ArcticXSModel, MaxInputChars: 510},
+		"unset window":   {LocalOnly: true, Model: embedlocal.ArcticXSModel},
+		"tiny custom":    {Model: "custom", MaxInputChars: 100},
+		"stock built-in": {LocalOnly: true, Model: "nomic-embed-text:v1.5", MaxInputChars: 1000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := EmbeddingChunkPolicyFor(recipe)
+			assert.Equal(t, EmbeddingChunkPolicy(recipe.MaxInputChars), policy)
+			assert.Equal(t, 64, policy.MaxSpans)
+		})
+	}
+}
+
+func TestWorkerChunkPolicyUsesConfiguredSpans(t *testing.T) {
+	assert.Equal(t, 64, (&Worker{deps: WorkerDeps{MaxInputChars: 510}}).chunkPolicy().MaxSpans)
+	assert.Equal(t, 265, (&Worker{deps: WorkerDeps{MaxInputChars: 510, MaxSpans: 265}}).chunkPolicy().MaxSpans)
+}
+
 func lastChunkEnd(t *testing.T, maxRunes int, text string) (end int, dropped bool) {
 	t.Helper()
-	spans, dropped := EmbeddingChunkPolicy(maxRunes).Chunk(text)
+	policy := EmbeddingChunkPolicy(maxRunes)
+	if maxRunes == 510 {
+		policy = EmbeddingChunkPolicyFor(arcticRecipe(maxRunes))
+	}
+	spans, dropped := policy.Chunk(text)
 	require.NotEmpty(t, spans)
 	return spans[len(spans)-1].CharEnd, dropped
 }

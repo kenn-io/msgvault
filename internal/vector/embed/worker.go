@@ -78,7 +78,9 @@ type WorkerDeps struct {
 	Preprocess    PreprocessConfig
 	BuildScope    vector.BuildScope
 	MaxInputChars int
-	BatchSize     int
+	// MaxSpans bounds the windows one message may use; zero keeps the default.
+	MaxSpans  int
+	BatchSize int
 	// beforeSkipStamp is a test hook for read-to-stamp race coverage.
 	beforeSkipStamp func(ctx context.Context, ids []int64)
 	// MaxConsecutiveFailures caps the number of consecutive batch
@@ -879,7 +881,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 		// and have materially worse semantic recall.
 		body := BodyTextForEmbedding(bodyText, bodyHTML)
 		// Sized to give Preprocess a generous-but-bounded budget: the
-		// chunker emits at most chunkSpanCap(MaxInputChars) * MaxInputChars
+		// chunker emits at most MaxSpans * MaxInputChars
 		// runes of *post-sanitize* output, and sanitize routinely
 		// strips 10x of HTML/base64 noise from polluted bodies; the
 		// rawBodyMultiplier covers the worst case. Preprocess applies
@@ -889,7 +891,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 		// gets its prose tail through the cap.
 		preprocessCfg := w.deps.Preprocess
 		if preprocessCfg.MaxBodyRunes == 0 && w.deps.MaxInputChars > 0 {
-			preprocessCfg.MaxBodyRunes = EmbeddingChunkPolicy(w.deps.MaxInputChars).MaxBodyRunes
+			preprocessCfg.MaxBodyRunes = w.chunkPolicy().MaxBodyRunes
 		}
 		// Pass maxChars=0 so Preprocess does NOT truncate the final
 		// output by character count. Chunking (below) takes the full
@@ -966,7 +968,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 	// system error dumps, base64 blobs that survived sanitize): one
 	// such message could otherwise produce thousands of chunks and
 	// blow the batch past the embedder's request-time budget.
-	chunkPolicy := EmbeddingChunkPolicy(w.deps.MaxInputChars)
+	chunkPolicy := w.chunkPolicy()
 	var pieces []inputChunk
 	var inputs []string
 	for _, m := range msgs {
@@ -1702,6 +1704,10 @@ func chunkSpanCap(maxRunes int) int {
 	return min((n*105+99)/100, maxChunkSpans)
 }
 
+func (w *Worker) chunkPolicy() ChunkPolicy {
+	return chunkPolicyWithSpans(w.deps.MaxInputChars, w.deps.MaxSpans)
+}
+
 // ChunkPolicy is the production message chunking boundary shared by the
 // Worker and controlled evaluation adapters.
 type ChunkPolicy struct {
@@ -1711,11 +1717,27 @@ type ChunkPolicy struct {
 	MaxBodyRunes int
 }
 
-// EmbeddingChunkPolicy returns the current production message chunk policy.
+// EmbeddingChunkPolicy returns the production message chunk policy for a window.
 func EmbeddingChunkPolicy(maxRunes int) ChunkPolicy {
+	return chunkPolicyWithSpans(maxRunes, maxSpansPerMessage)
+}
+
+// EmbeddingChunkPolicyFor returns the production message chunk policy for a
+// recipe. Built-in Arctic XS gets the wider span cap its short window needs.
+func EmbeddingChunkPolicyFor(e vector.EmbeddingsConfig) ChunkPolicy {
+	if e.BuiltinArcticXS() {
+		return chunkPolicyWithSpans(e.MaxInputChars, chunkSpanCap(e.MaxInputChars))
+	}
+	return EmbeddingChunkPolicy(e.MaxInputChars)
+}
+
+func chunkPolicyWithSpans(maxRunes, maxSpans int) ChunkPolicy {
+	if maxSpans <= 0 {
+		maxSpans = maxSpansPerMessage
+	}
 	return ChunkPolicy{
-		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: chunkSpanCap(maxRunes),
-		MaxBodyRunes: maxRunes * chunkSpanCap(maxRunes) * rawBodyMultiplier,
+		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: maxSpans,
+		MaxBodyRunes: maxRunes * maxSpans * rawBodyMultiplier,
 	}
 }
 
