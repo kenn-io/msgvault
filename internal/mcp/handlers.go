@@ -52,6 +52,7 @@ const (
 	toolArgLimit         = "limit"
 	toolArgCursor        = "cursor"
 	toolArgPersonID      = "person_id"
+	toolArgETag          = "etag"
 	toolArgParticipantID = "participant_id"
 	toolArgMode          = "mode"
 	toolArgMessageID     = "message_id"
