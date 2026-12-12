@@ -3,7 +3,7 @@
   import { Button, Card, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { MailFile } from '../../api/generated/models/mailFile';
-  import { listMailFiles } from '../../sources/mail-file';
+  import { listMailFiles, mailFileExamplePath } from '../../sources/mail-file';
   import { mailFileImport as job } from '../../sources/mail-file-import.svelte';
   import { formatBytes } from '../../util/format';
   import InlineNotice from '../common/InlineNotice.svelte';
@@ -35,7 +35,7 @@
   <div class="fields">
     <div class="field">
       <label for="import-mail-file-path">File location</label>
-      <TextInput id="import-mail-file-path" block bind:value={job.path} placeholder="/Users/you/Downloads/All mail.mbox" disabled={busy} />
+      <TextInput id="import-mail-file-path" block bind:value={job.path} placeholder={mailFileExamplePath()} disabled={busy} />
       <p>A path on the computer running msgvault. Look in Downloads checks that computer's Downloads folder.</p>
     </div>
     <div class="field">

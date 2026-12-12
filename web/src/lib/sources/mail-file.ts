@@ -15,6 +15,20 @@ export function unquoteMailPath(path: string): string {
   return path.length >= 2 && path.startsWith('"') && path.endsWith('"') ? path.slice(1, -1) : path;
 }
 
+/** An example path in the browser's operating system's style. */
+export function mailFileExamplePath(): string {
+  const platform = navigator.platform || navigator.userAgent;
+  if (/Win/.test(platform)) return 'C:\\Users\\you\\Downloads\\All mail.mbox';
+  return /Mac|iPhone|iPad|iPod/.test(platform) ? '/Users/you/Downloads/All mail.mbox' : '/home/you/Downloads/All mail.mbox';
+}
+
+/** A plain sentence when the CLI's error says the selected file doesn't exist, else undefined. */
+export function mailFileNotFound(message: string): string | undefined {
+  const quoted = /^file not found: ("(?:[^"\\\n]|\\.)*")/.exec(message)?.[1];
+  if (quoted === undefined) return undefined;
+  return `Can't find ${JSON.parse(quoted) as string} at that location. Check the path, or use Look in Downloads.`;
+}
+
 /**
  * One sentence from the `Result:` line `import-mbox` and `import-pst` print right after their header (printImportResult in
  * cmd/msgvault/cmd/import_mbox.go), or undefined when there is none. Only the first match counts, since text from the

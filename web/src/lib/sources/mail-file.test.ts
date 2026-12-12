@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { importMailFile, importSummary } from './mail-file';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { importMailFile, importSummary, mailFileExamplePath, mailFileNotFound } from './mail-file';
 import type { APIClient } from '../api/client';
 import { runCLI } from '../api/generated/api/api';
 
@@ -14,6 +14,38 @@ describe('importMailFile', () => {
     const signal = new AbortController().signal;
     await expect(importMailFile(client, path, 'reader@example.com', signal)).resolves.toEqual({ stdout: summary, stderr: 'Skipped attachment: unreadable\n' });
     expect(runCLI).toHaveBeenCalledWith({ args: [command, '--', 'reader@example.com', path] }, { signal });
+  });
+});
+
+describe('mailFileNotFound', () => {
+  it.each([
+    ['file not found: "All mail.mbox"', 'All mail.mbox'],
+    ['file not found: "All mail.mbox": export file: stat /home/you/Downlods/All mail.mbox: no such file or directory', 'All mail.mbox'],
+    ['file not found: "a\\nb.mbox": export file: stat /home/you/a\nb.mbox: no such file or directory', 'a\nb.mbox'],
+  ])('names the file for %j', (message, name) => {
+    expect(mailFileNotFound(message)).toBe(`Can't find ${name} at that location. Check the path, or use Look in Downloads.`);
+  });
+
+  it.each([
+    'create extracted file: open /imports/x: no such file or directory',
+    'file not found: All mail.mbox',
+  ])('ignores %j', message => {
+    expect(mailFileNotFound(message)).toBeUndefined();
+  });
+});
+
+describe('mailFileExamplePath', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [{ platform: 'Win32', userAgent: '' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
+    [{ platform: 'MacIntel', userAgent: '' }, '/Users/you/Downloads/All mail.mbox'],
+    [{ platform: 'Linux x86_64', userAgent: '' }, '/home/you/Downloads/All mail.mbox'],
+    [{ platform: '', userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, 'C:\\Users\\you\\Downloads\\All mail.mbox'],
+    [{ platform: '', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0)' }, '/Users/you/Downloads/All mail.mbox'],
+  ])('matches %o', (nav, path) => {
+    vi.stubGlobal('navigator', nav);
+    expect(mailFileExamplePath()).toBe(path);
   });
 });
 
