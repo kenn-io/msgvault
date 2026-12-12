@@ -1,11 +1,13 @@
 package store_test
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -105,6 +107,20 @@ func TestSeededRelationshipTypeOrientationAndSymmetry(t *testing.T) {
 	assert.True(spouse.IsSymmetric)
 	assert.Equal(spouse.ForwardLabel, spouse.ReverseLabel)
 	assert.Nil(spouse.InverseTypeID, "a symmetric type is its own inverse")
+}
+
+func TestSeededRelationshipTypesNeedNoSQLiteWriterWhenCurrent(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	// Reopening an up-to-date archive during a cache refresh must not
+	// upgrade the seed reconciliation read transaction to a writer.
+	st.DB().SetMaxOpenConns(1)
+	_, err := st.DB().ExecContext(t.Context(), "PRAGMA query_only = ON")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := st.DB().ExecContext(context.WithoutCancel(t.Context()), "PRAGMA query_only = OFF")
+		assert.NoError(t, err)
+	})
+	require.NoError(t, st.EnsureSeededRelationshipTypesContext(t.Context()))
 }
 
 func TestEnsureSeededRelationshipTypesIsIdempotentAndPreservesLabelEdits(t *testing.T) {

@@ -263,6 +263,21 @@ func (s *Store) reconcileSeededInverseTypeTx(
 		`, seed.InverseSlug, seed.UniversalID, seed.InverseSlug)
 		return err
 	}
+	if !s.IsPostgreSQL() {
+		// Even a no-op UPDATE needs SQLite's writer lock. A cache build
+		// can advance the snapshot during startup, in which case upgrading
+		// this read transaction to a writer would fail with SQLITE_BUSY.
+		var linked bool
+		err := tx.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM relationship_types current_type
+				JOIN relationship_types inverse ON inverse.id = current_type.inverse_type_id
+				WHERE current_type.universal_id = ? AND inverse.slug = ?
+			)`, seed.UniversalID, seed.InverseSlug).Scan(&linked)
+		if err != nil || linked {
+			return err
+		}
+	}
 	result, err := tx.ExecContext(ctx, fmt.Sprintf(`
 		UPDATE relationship_types
 		SET inverse_type_id = (
