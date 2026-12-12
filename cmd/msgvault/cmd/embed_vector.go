@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -378,6 +379,11 @@ func activateBuiltGeneration(
 		}
 		_, _ = fmt.Fprintln(stderr, incomplete)
 		return false, nil
+	}
+	if before := api.BeforeActivation(ctx); before != nil {
+		if err := before(ctx); err != nil {
+			return false, err
+		}
 	}
 	if apiFormat.PerMessage() {
 		if err := backend.ActivateGeneration(ctx, gen, false); err != nil {

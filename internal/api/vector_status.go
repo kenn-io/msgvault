@@ -477,6 +477,20 @@ func WithVectorConfig(ctx context.Context, cfg vector.Config) context.Context {
 	return context.WithValue(ctx, explicitVectorConfigKey{}, true)
 }
 
+type beforeActivationKey struct{}
+
+// WithBeforeActivation registers a step a managed build runs just before it
+// activates its index. An error from it stops the activation.
+func WithBeforeActivation(ctx context.Context, before func(context.Context) error) context.Context {
+	return context.WithValue(ctx, beforeActivationKey{}, before)
+}
+
+// BeforeActivation returns the step registered by WithBeforeActivation, if any.
+func BeforeActivation(ctx context.Context) func(context.Context) error {
+	before, _ := ctx.Value(beforeActivationKey{}).(func(context.Context) error)
+	return before
+}
+
 // ExplicitVectorConfig reports whether a managed command supplied a candidate recipe.
 func ExplicitVectorConfig(ctx context.Context) bool {
 	explicit, _ := ctx.Value(explicitVectorConfigKey{}).(bool)

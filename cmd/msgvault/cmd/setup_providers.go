@@ -332,11 +332,12 @@ func detectSetupProviders(ctx context.Context, loaded *config.Config, deps setup
 	if needsLocalText && !detection.localEmbeddings && detection.ollamaLoopback && detection.ollama.Reachable && detection.ollama.hasModel(setupOllamaTextModel) {
 		detection.embeddingEndpoint = detection.ollamaEndpoint
 	} else if detection.localEmbeddings || needsLocalText {
-		dir, err := localEmbeddingsDir()
+		model := builtinTextModel(loaded.Vector.Embeddings)
+		dir, err := localEmbeddingsDirFor(ctx, model)
 		if err != nil {
 			detection.embeddingError = fmt.Errorf("local embedding directory: %w", err)
 		} else {
-			detection.embeddingEndpoint, detection.embeddingError = deps.localEndpoint(ctx, embedlocal.Options{DataDir: dir, Model: builtinTextModel(loaded.Vector.Embeddings), SkipOllama: skipOllama})
+			detection.embeddingEndpoint, detection.embeddingError = deps.localEndpoint(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: skipOllama})
 		}
 	}
 	return detection
@@ -1177,7 +1178,7 @@ func installSetupLocalEmbeddings(command *cobra.Command, deps setupProvidersDeps
 	if !options.localEmbeddings && (options.yes || options.jsonOutput || deps.isTerminal == nil || !deps.isTerminal(command)) {
 		return errors.New("local embeddings need an explicit selection; run msgvault setup providers --local-embeddings")
 	}
-	dir, err := localEmbeddingsDir()
+	dir, err := localEmbeddingsDirFor(command.Context(), model)
 	if err != nil {
 		return fmt.Errorf("local embedding directory: %w", err)
 	}

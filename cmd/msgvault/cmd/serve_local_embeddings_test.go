@@ -279,7 +279,7 @@ func TestLocalEmbeddingsPreservesConfiguredLocalProvider(t *testing.T) {
 		{name: "local without Ollama API", wantProvider: "configured", wantError: "already configured; switching the embedding policy requires `msgvault embeddings build --full-rebuild`"},
 		{name: "enabled Ollama", catalog: `{"models":[]}`, wantProvider: "ollama"},
 		{name: "local without catalog", catalog: `{}`, wantProvider: "configured", wantError: "already configured; switching the embedding policy requires `msgvault embeddings build --full-rebuild`"},
-		{name: "saved disabled builtin model", savedOnly: true, savedBuiltin: true, wantProvider: "builtin", wantError: "vector.embeddings.local_only: requires openai format, nomic-embed-text, and 768 dimensions"},
+		{name: "saved disabled builtin model", savedOnly: true, savedBuiltin: true, wantProvider: "builtin", wantError: "vector.embeddings.local_only: requires openai format and a built-in text model at its width"},
 		{name: "saved remote after startup", savedOnly: true, wantProvider: "configured"},
 		{name: "saved enabled Ollama after startup", catalog: `{"models":[]}`, savedOnly: true, savedEnabled: true, wantProvider: "configured"},
 	} {
@@ -1063,7 +1063,7 @@ func (fn migrationRunnerFunc) RunCLICommand(ctx context.Context, req api.CLIRunR
 	return fn(ctx, req, emit)
 }
 
-func TestGraniteMigrationConfigConflictKeepsSearch(t *testing.T) {
+func TestGraniteMigrationKeepsConfigEditedAfterCommit(t *testing.T) {
 	f := stockNomicFixture(t)
 	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
@@ -1077,19 +1077,15 @@ func TestGraniteMigrationConfigConflictKeepsSearch(t *testing.T) {
 		_, err = file.WriteString("\n# saved during migration\n")
 		return errors.Join(err, file.Close())
 	})
-	err := f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
-	require.ErrorIs(t, err, config.ErrConfigConflict)
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
 	assert.NotEmpty(t, results)
-	f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error {
-		return errors.New("already active index must not be rebuilt")
-	})
-	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	assert.Contains(t, string(contents), embedlocal.Granite30MModel)
+	assert.Contains(t, string(contents), "# saved during migration", "an edit after the commit should survive")
 }
 
 func TestGraniteMigrationResumesAfterBuildFailure(t *testing.T) {
@@ -1306,4 +1302,78 @@ func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	assert.NoError(t, err)
 	assert.NotEmpty(t, results)
+}
+
+func TestGraniteMigrationActivationFailureAfterConfigWriteKeepsSearch(t *testing.T) {
+	f := stockNomicFixture(t)
+	old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	failure := errors.New("activation failed")
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
+		require.NoError(t, api.BeforeActivation(ctx)(ctx))
+		return failure
+	})
+	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
+	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, old.ID, active.ID, "the Nomic index should remain active")
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	assert.NotEmpty(t, results)
+	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.NotContains(t, string(contents), embedlocal.Granite30MModel, "a restart should still find the Nomic settings")
+
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	active, err = f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.NotEqual(t, old.ID, active.ID)
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+}
+
+func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
+	serve := func(t *testing.T, dir, version string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		ping := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: version}))
+		t.Cleanup(ping.Close)
+		ep, err := daemon.ParseEndpoint(ping.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
+		require.NoError(t, err)
+		_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, version, ep))
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct {
+		name, model string
+		shared, own string
+		wantOwn     bool
+	}{
+		{name: "nothing running", model: embedlocal.Granite30MModel},
+		{name: "old server shared", model: embedlocal.Granite30MModel, shared: "1", wantOwn: true},
+		{name: "old server shared and Granite running", model: embedlocal.Granite30MModel, shared: "1", own: embedlocal.Version, wantOwn: true},
+		{name: "Granite running after the old server left", model: embedlocal.Granite30MModel, own: embedlocal.Version, wantOwn: true},
+		{name: "current server shared", model: embedlocal.Granite30MModel, shared: embedlocal.Version},
+		{name: "Nomic keeps the shared folder", model: embedlocal.TextModel, shared: "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shared := t.TempDir()
+			old := localEmbeddingsDir
+			localEmbeddingsDir = func() (string, error) { return shared, nil }
+			t.Cleanup(func() { localEmbeddingsDir = old })
+			if tc.shared != "" {
+				serve(t, shared, tc.shared)
+			}
+			if tc.own != "" {
+				serve(t, filepath.Join(shared, "granite"), tc.own)
+			}
+			got, err := localEmbeddingsDirFor(t.Context(), tc.model)
+			require.NoError(t, err)
+			want := shared
+			if tc.wantOwn {
+				want = filepath.Join(shared, "granite")
+			}
+			assert.Equal(t, want, got)
+		})
+	}
 }

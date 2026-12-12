@@ -94,11 +94,11 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if missingRuntime {
 		cfg.Enabled = false
 	}
-	dir, err := localEmbeddingsDir()
+	model := builtinTextModel(cfg.Embeddings)
+	dir, err := localEmbeddingsDirFor(ctx, model)
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
 	}
-	model := builtinTextModel(cfg.Embeddings)
 	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: configured})
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
@@ -233,11 +233,12 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if named != nil {
 		return c.enable(ctx, report, true, named)
 	}
-	dir, err := localEmbeddingsDir()
+	model := builtinTextModel(loaded.Vector.Embeddings)
+	dir, err := localEmbeddingsDirFor(ctx, model)
 	if err != nil {
 		return err
 	}
-	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: builtinTextModel(loaded.Vector.Embeddings), SkipOllama: true})
+	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 	if err != nil || status.DownloadBytes != 0 {
 		return err
 	}
@@ -269,10 +270,6 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
 		err = loaded.Vector.Embeddings.Validate() // Keep a saved custom model instead of replacing it with Nomic.
 	}
-	if err != nil {
-		return err
-	}
-	dir, err := localEmbeddingsDir()
 	if err != nil {
 		return err
 	}
@@ -315,6 +312,10 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	var builtinEndpoint string
 	if lane.local && !startup {
 		model := nextConfig.Vector.Embeddings.Model
+		dir, err := localEmbeddingsDirFor(ctx, model)
+		if err != nil {
+			return err
+		}
 		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
 			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
 			Progress: func(done, total int64) {
@@ -327,7 +328,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if err != nil {
 			return err
 		}
-		builtinEndpoint, err = localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: installation.DataDir, Executable: installation.Executable, Model: model, SkipOllama: true})
+		builtinEndpoint, err = localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: model, SkipOllama: true})
 		if err != nil {
 			return err
 		}

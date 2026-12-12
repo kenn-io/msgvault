@@ -50,33 +50,16 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	if err := refuseNewerGenerations(ctx, live.Backend, fingerprint); err != nil {
 		return err
 	}
+	if err := c.refuseCustomBuild(ctx, live.Backend, loaded.Vector, fingerprint); err != nil {
+		return err
+	}
 	active, err := live.Backend.ActiveGeneration(ctx)
 	if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
 		return fmt.Errorf("read active index: %w", err)
 	}
 	hasActive := err == nil
 	alreadyActive := hasActive && active.Fingerprint == fingerprint
-	dir, err := localEmbeddingsDir()
-	if err != nil {
-		return err
-	}
-	var endpoint string
-	if alreadyActive {
-		endpoint, err = localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: dir, Model: info.Name, SkipOllama: true})
-	} else {
-		var installation embedlocal.Installation
-		installation, err = c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: info.Name,
-			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
-			Progress: func(done, total int64) {
-				if done > 0 {
-					report(api.LocalEmbeddingsStatus{Phase: "downloading", DoneBytes: done, TotalBytes: total})
-				}
-			},
-		})
-		if err == nil {
-			endpoint, err = localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: installation.DataDir, Executable: installation.Executable, Model: info.Name, SkipOllama: true})
-		}
-	}
+	endpoint, err := c.graniteEndpoint(ctx, report, info.Name, alreadyActive)
 	if err != nil {
 		return err
 	}
@@ -94,40 +77,43 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	if err != nil {
 		return err
 	}
-	activate := func() error {
-		publish := func() error {
-			c.handle.mu.Lock()
-			c.handle.vf = vf
-			c.handle.mu.Unlock()
-			return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, &state)
-		}
-		if hasActive {
-			if err := publish(); err != nil {
-				return err
-			}
-		}
-		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, edits); err != nil {
-			if errors.Is(err, config.ErrConfigConflict) {
-				return localEmbeddingsConflictError{cause: err}
-			}
-			return err
-		}
-		if !hasActive {
-			return publish()
-		}
-		return nil
+	publish := func() error {
+		c.handle.mu.Lock()
+		c.handle.vf = vf
+		c.handle.mu.Unlock()
+		return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, &state)
 	}
-	if !hasActive || alreadyActive {
-		if err := activate(); err != nil {
-			return err
+	edited, committed := false, ""
+	edit := func(context.Context) error {
+		file, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, edits)
+		if errors.Is(err, config.ErrConfigConflict) {
+			return localEmbeddingsConflictError{cause: err}
 		}
+		edited, committed = err == nil, file.ETag
+		return err
 	}
 	if alreadyActive {
-		return nil
+		if err := publish(); err != nil {
+			return err
+		}
+		return edit(ctx)
+	}
+	if !hasActive {
+		if err := edit(ctx); err != nil {
+			return err
+		}
+		if err := publish(); err != nil {
+			return err
+		}
 	}
 	report(api.LocalEmbeddingsStatus{Phase: "indexing"})
 	stderr := &childStderr{w: io.Discard}
 	buildCtx := api.WithVectorConfig(withInvocation(ctx, &state), runtimeConfig.Vector)
+	if hasActive {
+		// The config write is the commit point: it runs just before the build
+		// activates Granite, so a conflict leaves Nomic active and the config untouched.
+		buildCtx = api.WithBeforeActivation(buildCtx, edit)
+	}
 	err = c.runner.RunCLICommand(buildCtx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}}, func(event api.CLIRunEvent) error {
 		if event.Type == cliStreamStderr {
 			_, err := stderr.Write([]byte(event.Data))
@@ -136,10 +122,81 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		return nil
 	})
 	if err != nil {
-		return localEmbeddingsCommandError(ctx, err, string(stderr.tail))
+		err = localEmbeddingsCommandError(ctx, err, string(stderr.tail))
+		if edited {
+			err = errors.Join(err, c.revertGraniteEdit(ctx, live.Backend, fingerprint, loaded, committed))
+		}
+		return err
 	}
-	if hasActive {
-		return activate()
+	if !hasActive {
+		return nil
 	}
-	return nil
+	if now, err := live.Backend.ActiveGeneration(ctx); err != nil || now.Fingerprint != fingerprint {
+		return err
+	}
+	if !edited {
+		if err := edit(ctx); err != nil {
+			return err
+		}
+	}
+	return publish()
+}
+
+// graniteEndpoint installs the built-in server unless Granite is already
+// active, and returns its endpoint.
+func (c *localEmbeddingsController) graniteEndpoint(ctx context.Context, report func(api.LocalEmbeddingsStatus), model string, alreadyActive bool) (string, error) {
+	dir, err := localEmbeddingsDirFor(ctx, model)
+	if err != nil {
+		return "", err
+	}
+	if alreadyActive {
+		return localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
+	}
+	installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
+		Confirm: func(context.Context, int64) (bool, error) { return true, nil },
+		Progress: func(done, total int64) {
+			if done > 0 {
+				report(api.LocalEmbeddingsStatus{Phase: "downloading", DoneBytes: done, TotalBytes: total})
+			}
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	return localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: model, SkipOllama: true})
+}
+
+// refuseCustomBuild keeps a building index that the saved settings can't
+// reproduce, such as a scoped rebuild, from being superseded by the migration.
+func (c *localEmbeddingsController) refuseCustomBuild(ctx context.Context, backend vector.Backend, saved vector.Config, granite string) error {
+	building, err := backend.BuildingGeneration(ctx)
+	if err != nil {
+		return fmt.Errorf("lookup building generation: %w", err)
+	}
+	if building == nil || building.Fingerprint == granite {
+		return nil
+	}
+	nomic, err := resolvedVectorConfig(ctx, c.store, saved)
+	if err != nil {
+		return err
+	}
+	if building.Fingerprint == nomic.GenerationFingerprint() {
+		return nil
+	}
+	return fmt.Errorf("finish or retire the custom index build (generation %d) before msgvault moves search to Granite", building.ID)
+}
+
+// revertGraniteEdit restores the saved Nomic settings when the build failed
+// after the config write but left Nomic active, so a restart keeps search
+// working. A config changed since the write stays as the user left it.
+func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backend vector.Backend, granite string, saved *config.Config, etag string) error {
+	if active, err := backend.ActiveGeneration(ctx); err != nil || active.Fingerprint == granite {
+		return err
+	}
+	e := saved.Vector.Embeddings
+	_, err := config.EditConfigTables(saved.ConfigFilePath(), etag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
+		"model": e.Model, "dimension": e.Dimension, "document_prefix": e.DocumentPrefix,
+		"query_prefix": e.QueryPrefix, "max_input_chars": e.MaxInputChars,
+	}}})
+	return err
 }

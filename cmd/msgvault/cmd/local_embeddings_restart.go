@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"go.kenn.io/kit/daemon"
@@ -18,6 +19,24 @@ var inspectLocalEmbeddingInstallation = embedlocal.Inspect
 func findLocalEmbeddingServer(ctx context.Context, dir string) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
 	manager := daemon.Manager{Store: daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}, Discover: daemon.DiscoverOptions{RequirePIDAlive: true, Probe: daemon.ProbeOptions{ExpectedService: embedlocal.Service}}}
 	return manager.Find(ctx)
+}
+
+// localEmbeddingsDirFor returns the directory that serves model. Granite keeps
+// its own subdirectory while a protocol 1 server runs in the shared one, so
+// search on that server and other apps using it carry on.
+func localEmbeddingsDirFor(ctx context.Context, model string) (string, error) {
+	dir, err := localEmbeddingsDir()
+	if err != nil || model != embedlocal.Granite30MModel {
+		return dir, err
+	}
+	own := filepath.Join(dir, "granite")
+	if _, _, ok, _ := findLocalEmbeddingServer(ctx, own); ok {
+		return own, nil
+	}
+	if _, info, ok, _ := findLocalEmbeddingServer(ctx, dir); ok && info.Version != embedlocal.Version {
+		return own, nil
+	}
+	return dir, nil
 }
 
 const localEmbeddingStopGrace = 10 * time.Second

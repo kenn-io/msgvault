@@ -242,11 +242,11 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 	if !cfg.Enabled || !cfg.Embeddings.LocalOnly {
 		return cfg, nil
 	}
-	dir, err := localEmbeddingsDir()
+	model := cfg.Embeddings.Model
+	dir, err := localEmbeddingsDirFor(ctx, model)
 	if err != nil {
 		return vector.Config{}, fmt.Errorf("local embedding directory: %w", err)
 	}
-	model := cfg.Embeddings.Model
 	endpoint, err := localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 	if errors.Is(err, embedlocal.ErrNotFound) {
 		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(context.Context, int64) (bool, error) {
@@ -270,7 +270,7 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 				return vector.Config{}, errors.New("local embeddings server upgrade is incomplete")
 			}
 		}
-		endpoint, err = localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: installation.DataDir, Executable: installation.Executable, Model: model, SkipOllama: true})
+		endpoint, err = localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: model, SkipOllama: true})
 	}
 	if err != nil {
 		return vector.Config{}, fmt.Errorf("resolve local embeddings: %w", err)
