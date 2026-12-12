@@ -494,6 +494,42 @@ it.each(['pending', 'failed'])('reuses an agenda retry key after visiting anothe
   if (outcome === 'pending') await act(async () => { finish(Response.json({ message: 'Response unavailable' }, { status: 503 })); });
 });
 
+it('keeps an uncertain retry for each person when another task is filed', async () => {
+  const keys: string[] = [];
+  const created = new Map<string, ReturnType<typeof item>>();
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') {
+      const key = request.headers.get('Idempotency-Key')!;
+      const { title } = await request.clone().json();
+      keys.push(key);
+      if (!created.has(key)) created.set(key, item(`task${created.size}`, title));
+      if (keys.length === 1) return Response.json({ message: 'Response lost' }, { status: 503 });
+      return Response.json({ item: created.get(key) }, { status: 201 });
+    }
+    return Response.json({ project: 'example', items: [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 914 });
+  await openForm();
+  await typeTask('First task');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await screen.findByText('Response lost');
+  await view.rerender({ personID: 915 });
+  await openForm();
+  await typeTask('Second task');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(keys).toHaveLength(2));
+  await waitFor(() => expect(screen.getByLabelText('New task')).toHaveProperty('value', ''));
+  await view.rerender({ personID: 914 });
+  await screen.findByLabelText('New task');
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Add task' })).toHaveProperty('disabled', false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(keys).toHaveLength(3));
+  expect(keys[2]).toBe(keys[0]);
+  expect(created.size).toBe(2);
+});
+
 it('preserves a newer retry and its failure when an older submission succeeds', async () => {
   const posts: Request[] = [];
   const releases: ((response: Response) => void)[] = [];

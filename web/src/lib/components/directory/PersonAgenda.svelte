@@ -44,8 +44,7 @@
   let generation = 0;
   let mutationToken = 0;
   let controller: AbortController | null = null;
-  let retryRequestID = '';
-  let retryFingerprint = '';
+  const retryRequests = new Map<string, string>();
   let selectedPersonID: number | undefined;
   let selectedClient: APIClient | undefined;
   let loadedRefreshKey: string | undefined;
@@ -152,11 +151,8 @@
     // outcome; any payload change must not replay the prior request, so it
     // mints a fresh key instead.
     const fingerprint = `${personID}\u0000${trimmedTitle}\u0000${effectiveList}`;
-    if (!retryRequestID || retryFingerprint !== fingerprint) {
-      retryRequestID = globalThis.crypto.randomUUID();
-      retryFingerprint = fingerprint;
-    }
-    const requestID = retryRequestID;
+    const requestID = retryRequests.get(fingerprint) ?? globalThis.crypto.randomUUID();
+    retryRequests.set(fingerprint, requestID);
     // Drop stale errors when the selection changes, but refresh the submitted
     // person if the user returns before the write finishes.
     const current = generation;
@@ -172,12 +168,9 @@
       if (!data) throw new Error(messageFor(responseError, ''));
       const cleared = listDraft.read('agenda') === submittedList && draft.clearIfSubmitted(submittedTitle);
       if (cleared) listDraft.clear();
+      if (retryRequests.get(fingerprint) === requestID) retryRequests.delete(fingerprint);
       if (personID !== submittedPersonID || client !== submittedClient) return;
       if (cleared) title = '';
-      if (retryRequestID === requestID) {
-        retryRequestID = '';
-        retryFingerprint = '';
-      }
       onAnnounce('Task added.');
       if (mutating && token !== mutationToken) return;
       await load();
