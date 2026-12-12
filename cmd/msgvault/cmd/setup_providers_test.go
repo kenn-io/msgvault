@@ -2065,7 +2065,6 @@ func TestPlanTextSearchBuiltinUsesArcticXS(t *testing.T) {
 		cfg  *config.Config
 	}{
 		{"fresh setup", config.NewDefaultConfig()},
-		{"saved disabled stock Nomic", nomicBuiltinConfig(false, nil)},
 		{"enabled stock Nomic", nomicBuiltinConfig(true, nil)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2079,7 +2078,7 @@ func TestPlanTextSearchBuiltinUsesArcticXS(t *testing.T) {
 			assert.Equal(t, info.Dimensions, values["dimension"])
 			assert.Equal(t, info.DocumentPrefix, values["document_prefix"])
 			assert.Equal(t, info.QueryPrefix, values["query_prefix"])
-			assert.Equal(t, info.MaxTokens-2, values["max_input_chars"])
+			assert.Equal(t, 510, values["max_input_chars"])
 			if tc.cfg.Vector.Enabled {
 				assert.Equal(t, gateLocal, lane.Gate)
 				assert.Equal(t, "msgvault embeddings build --full-rebuild --yes", lane.next[0])

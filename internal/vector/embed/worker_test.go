@@ -582,6 +582,7 @@ func TestWorker_SkipsInvisibleOnlyContent(t *testing.T) {
 		messages      []message
 		stripQuotes   bool
 		maxInputChars int
+		maxSpans      int
 		want          [][]string
 		wantSucceeded int
 		wantChunks    []chunk
@@ -617,6 +618,18 @@ func TestWorker_SkipsInvisibleOnlyContent(t *testing.T) {
 			wantSucceeded: 0,
 			wantChunks:    []chunk{},
 		},
+		{
+			name:          "tail past the base span cap stays reachable under a wider cap",
+			messages:      []message{{text: strings.Repeat(blankWindow, maxSpansPerMessage+1) + "visible tail"}},
+			maxInputChars: 8,
+			maxSpans:      maxSpansPerMessage + 8,
+			want:          [][]string{{"visible ", "tail"}},
+			wantSucceeded: 1,
+			wantChunks: []chunk{
+				{messageID: 1, index: 0, start: 520, end: 528},
+				{messageID: 1, index: 1, start: 528, end: 532},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newWorkerFixture(t, len(tc.messages))
@@ -631,6 +644,7 @@ func TestWorker_SkipsInvisibleOnlyContent(t *testing.T) {
 			w.deps.Client = client
 			w.deps.Preprocess.StripQuotes = tc.stripQuotes
 			w.deps.MaxInputChars = tc.maxInputChars
+			w.deps.MaxSpans = tc.maxSpans
 			res, err := w.RunOnce(t.Context(), f.BuildingGen, testEmbeddingPassScope())
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, *calls)

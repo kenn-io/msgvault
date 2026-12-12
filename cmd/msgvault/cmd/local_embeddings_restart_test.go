@@ -19,50 +19,48 @@ func stubLocalEmbeddings(t *testing.T, endpoint func(context.Context, embedlocal
 	t.Cleanup(func() { localEmbeddingEndpoint, stopLocalEmbeddingServer = oldEndpoint, oldStop })
 }
 
-func TestLocalEmbeddingEndpointRestartingStopsAnOlderServerOnce(t *testing.T) {
-	var stops []int
-	calls := 0
-	stubLocalEmbeddings(t, func(context.Context, embedlocal.Options) (string, error) {
-		if calls++; calls == 1 {
-			return "", &embedlocal.RestartRequiredError{PID: 42}
-		}
-		return "http://127.0.0.1:1/v1", nil
-	}, func(_ context.Context, _ string, pid int) error {
-		stops = append(stops, pid)
-		return nil
-	})
-	endpoint, err := localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: t.TempDir(), Model: embedlocal.ArcticXSModel})
-	require.NoError(t, err)
-	assert.Equal(t, "http://127.0.0.1:1/v1", endpoint)
-	assert.Equal(t, []int{42}, stops)
-	assert.Equal(t, 2, calls)
-}
-
-func TestLocalEmbeddingEndpointRestartingStopsOnlyOnce(t *testing.T) {
-	stops, calls := 0, 0
-	stubLocalEmbeddings(t, func(context.Context, embedlocal.Options) (string, error) {
-		calls++
-		return "", &embedlocal.RestartRequiredError{PID: 42}
-	}, func(context.Context, string, int) error {
-		stops++
-		return nil
-	})
-	_, err := localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: t.TempDir()})
-	var old *embedlocal.RestartRequiredError
-	require.ErrorAs(t, err, &old)
-	assert.Equal(t, 1, stops)
-	assert.Equal(t, 2, calls)
-}
-
-func TestLocalEmbeddingEndpointRestartingReportsAFailedStop(t *testing.T) {
-	calls := 0
-	stubLocalEmbeddings(t, func(context.Context, embedlocal.Options) (string, error) {
-		calls++
-		return "", &embedlocal.RestartRequiredError{PID: 42}
-	}, func(context.Context, string, int) error { return errors.New("embeddings server changed; try again") })
-	_, err := localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: t.TempDir()})
-	require.ErrorContains(t, err, "changed")
-	assert.Equal(t, 1, calls)
+func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		restarts  int // lookups that still ask for a restart
+		stopErr   error
+		wantErr   bool
+		wantStops int
+		wantCalls int
+	}{
+		{"restarts then succeeds", 1, nil, false, 1, 2},
+		{"still restart-required after one stop", 2, nil, true, 1, 2},
+		{"stop error propagates", 1, errors.New("stop failed"), true, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stops, calls := 0, 0
+			stubLocalEmbeddings(t, func(context.Context, embedlocal.Options) (string, error) {
+				if calls++; calls <= tc.restarts {
+					return "", &embedlocal.RestartRequiredError{PID: 42}
+				}
+				return "http://127.0.0.1:1/v1", nil
+			}, func(_ context.Context, _ string, pid int) error {
+				assert.Equal(t, 42, pid)
+				stops++
+				return tc.stopErr
+			})
+			endpoint, err := localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: t.TempDir()})
+			assert.Equal(t, tc.wantStops, stops)
+			assert.Equal(t, tc.wantCalls, calls)
+			if !tc.wantErr {
+				require.NoError(t, err)
+				assert.Equal(t, "http://127.0.0.1:1/v1", endpoint)
+				return
+			}
+			require.Error(t, err)
+			if tc.stopErr != nil {
+				assert.ErrorIs(t, err, tc.stopErr)
+				return
+			}
+			var old *embedlocal.RestartRequiredError
+			assert.ErrorAs(t, err, &old)
+		})
+	}
 }
 
 func TestStopLocalEmbeddingServerRefusesWhenNoServerMatches(t *testing.T) {
@@ -76,7 +74,6 @@ func TestResolveLocalVectorConfigAsksForTheConfiguredModel(t *testing.T) {
 	localEmbeddingsDir = func() (string, error) { return dir, nil }
 	t.Cleanup(func() { localEmbeddingsDir = oldDir })
 	var models []string
-	var stops []int
 	calls := 0
 	stubLocalEmbeddings(t, func(_ context.Context, opts embedlocal.Options) (string, error) {
 		models = append(models, opts.Model)
@@ -84,13 +81,9 @@ func TestResolveLocalVectorConfigAsksForTheConfiguredModel(t *testing.T) {
 			return "", &embedlocal.RestartRequiredError{PID: 7}
 		}
 		return "http://127.0.0.1:2/v1", nil
-	}, func(_ context.Context, gotDir string, pid int) error {
-		assert.Equal(t, dir, gotDir)
-		stops = append(stops, pid)
-		return nil
-	})
+	}, func(context.Context, string, int) error { return nil })
 	for _, model := range []string{embedlocal.ArcticXSModel, "nomic-embed-text"} {
-		calls, models, stops = 0, nil, nil
+		calls, models = 0, nil
 		dimension := 384
 		if model == "nomic-embed-text" {
 			dimension = 768
@@ -100,6 +93,5 @@ func TestResolveLocalVectorConfigAsksForTheConfiguredModel(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "http://127.0.0.1:2/v1", resolved.Embeddings.Endpoint)
 		assert.Equal(t, []string{model, model}, models)
-		assert.Equal(t, []int{7}, stops)
 	}
 }

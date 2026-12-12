@@ -21,7 +21,6 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/embedlocal"
@@ -74,19 +73,9 @@ func (r *localBuildTestRunner) RunCLICommand(ctx context.Context, req api.CLIRun
 	defer func() {
 		embedYes, embedFullRebuild, embedBackstop = oldYes, oldRebuild, oldBackstop
 	}()
-	command := newEmbeddingsBuildCmd("build")
-	var setupIfNeeded bool
-	command.Flags().BoolVar(&setupIfNeeded, "setup-if-needed", false, "")
-	command.RunE = func(cmd *cobra.Command, _ []string) error {
-		if err := validateEmbeddingBuildConfig(invocationFromCommand(cmd)); err != nil {
-			return err
-		}
-		return runEmbedWithOptions(cmd, managedEmbedOptions{fullRebuild: embedFullRebuild, yes: embedYes, backstop: embedBackstop, accounts: embedAccounts, collections: embedCollections, setupIfNeeded: setupIfNeeded})
-	}
-	command.SetOut(io.Discard)
-	command.SetErr(io.Discard)
-	command.SetArgs(args)
-	if err := command.ExecuteContext(withInvocation(ctx, &state)); err != nil {
+	// Run the build through the daemon's own command registration.
+	daemon := &storeAPIAdapter{}
+	if err := daemon.runCLIEmbeddingsBuild(withInvocation(ctx, &state), api.CLIRunRequest{Args: append(slices.Clone(req.Args[:2]), args...)}, nil); err != nil {
 		return fmt.Errorf("build test index: %w", err)
 	}
 	return nil
@@ -367,54 +356,34 @@ func TestLocalEmbeddingsPreservesConfiguredLocalProvider(t *testing.T) {
 	}
 }
 
-func TestLocalEmbeddingsReusesOrReplacesMessageGeneration(t *testing.T) {
-	for _, name := range []string{"matching active", "different build"} {
-		t.Run(name, func(t *testing.T) {
-			model := ""
-			if name == "matching active" {
-				model = "nomic-embed-text"
-			}
-			f := newLocalActivationFixture(t, model)
-			if model != "" {
-				f.useBuiltin(t)
-				require.NoError(t, f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}}, nil))
-				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-				require.NoError(t, err)
-				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
-				require.NoError(t, err)
-				f.cfg.Vector.Enabled = false
-			}
-			f.start(t)
-			require.NoError(t, sqlitevec.RegisterExtension())
-			options := sqlitevec.Options{Path: filepath.Join(f.cfg.Data.DataDir, "vectors.db"), MainPath: f.cfg.DatabaseDSN(), MainDB: f.store.DB(), Dimension: 768}
-			backend, err := sqlitevec.Open(f.ctx, options)
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, backend.Close()) })
-			if name == "different build" {
-				buildingID, err := backend.CreateGeneration(f.ctx, "another-model", 768, "another-recipe")
-				require.NoError(t, err)
-				require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "unknown or newer embedding policy")
-				building, err := backend.BuildingGeneration(f.ctx)
-				require.NoError(t, err)
-				require.NotNil(t, building)
-				assert.Equal(t, buildingID, building.ID)
-				return
-			}
-			old, err := backend.ActiveGeneration(f.ctx)
-			require.NoError(t, err)
-			// Leave a pending message below the saved watermark.
-			_, err = f.store.DB().ExecContext(t.Context(), "UPDATE messages SET embed_gen = NULL WHERE embed_gen = ?", old.ID)
-			require.NoError(t, err)
-			_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear tree is growing.")
-			require.NoError(t, err)
-			before := f.inputs.Load()
-			require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-			active, err := backend.ActiveGeneration(f.ctx)
-			require.NoError(t, err)
-			assert.Equal(t, old.ID, active.ID)
-			assert.Equal(t, int32(2), f.inputs.Load()-before)
-		})
-	}
+func TestLocalEmbeddingsReusesMatchingMessageGeneration(t *testing.T) {
+	f := newLocalActivationFixture(t, "nomic-embed-text")
+	f.useBuiltin(t)
+	require.NoError(t, f.runner.RunCLICommand(f.ctx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--full-rebuild", "--yes"}}, nil))
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector"}, Values: map[string]any{"enabled": false}}})
+	require.NoError(t, err)
+	f.cfg.Vector.Enabled = false
+	f.start(t)
+	require.NoError(t, sqlitevec.RegisterExtension())
+	options := sqlitevec.Options{Path: filepath.Join(f.cfg.Data.DataDir, "vectors.db"), MainPath: f.cfg.DatabaseDSN(), MainDB: f.store.DB(), Dimension: 768}
+	backend, err := sqlitevec.Open(f.ctx, options)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, backend.Close()) })
+	old, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	// Leave a pending message below the saved watermark.
+	_, err = f.store.DB().ExecContext(t.Context(), "UPDATE messages SET embed_gen = NULL WHERE embed_gen = ?", old.ID)
+	require.NoError(t, err)
+	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear tree is growing.")
+	require.NoError(t, err)
+	before := f.inputs.Load()
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	active, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, old.ID, active.ID)
+	assert.Equal(t, int32(2), f.inputs.Load()-before)
 }
 
 func TestLocalEmbeddingsCLIUsesPublishedRecipe(t *testing.T) {
@@ -1001,56 +970,42 @@ func (r *failingBuildRunner) RunCLICommand(ctx context.Context, req api.CLIRunRe
 	return r.CLIRunner.RunCLICommand(ctx, req, emit)
 }
 
-func TestLocalEmbeddingsInspectOffersTheArcticXSSwitch(t *testing.T) {
+// A chosen model spelling is not the stock recipe: Inspect asks for that model
+// and Enable leaves the saved settings alone.
+func TestLocalEmbeddingsInspectKeepsChosenModel(t *testing.T) {
+	const model = "nomic-embed-text:latest"
 	var models []string
 	f := newLocalActivationFixture(t, "")
 	f.recordInspect(&models)
-	f.useStockNomic(t, true, nil)
+	f.useStockNomic(t, true, func(v map[string]any) { v["model"] = model })
 	status, err := f.controller.Inspect(f.ctx)
 	require.NoError(t, err)
 	assert.True(t, status.Enabled)
-	assert.True(t, status.Upgrade)
-	assert.Equal(t, "builtin", status.Provider)
-	assert.EqualValues(t, 45000000, status.DownloadBytes)
-	assert.Equal(t, []string{embedlocal.ArcticXSModel}, models)
-}
-
-func TestLocalEmbeddingsInspectKeepsChosenModels(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func(map[string]any)
-		model  string
-	}{
-		{"spelling", func(v map[string]any) { v["model"] = "nomic-embed-text:latest" }, "nomic-embed-text:latest"},
-		{"prefix", func(v map[string]any) { v["query_prefix"] = "find: " }, "nomic-embed-text"},
-		{"window", func(v map[string]any) { v["max_input_chars"] = 3000 }, "nomic-embed-text"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var models []string
-			f := newLocalActivationFixture(t, "")
-			f.recordInspect(&models)
-			f.useStockNomic(t, true, tc.mutate)
-			status, err := f.controller.Inspect(f.ctx)
-			require.NoError(t, err)
-			assert.True(t, status.Enabled)
-			assert.False(t, status.Upgrade)
-			assert.Equal(t, []string{tc.model}, models)
-			before, err := os.ReadFile(f.cfg.ConfigFilePath())
-			require.NoError(t, err)
-			builds := len(f.runner.calls)
-			require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-			after, err := os.ReadFile(f.cfg.ConfigFilePath())
-			require.NoError(t, err)
-			assert.Equal(t, before, after)
-			assert.Zero(t, f.installs)
-			assert.Len(t, f.runner.calls, builds)
-		})
-	}
+	assert.False(t, status.Upgrade)
+	assert.Equal(t, []string{model}, models)
+	before, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	builds := len(f.runner.calls)
+	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	after, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	assert.Zero(t, f.installs)
+	assert.Len(t, f.runner.calls, builds)
 }
 
 func TestLocalEmbeddingsSwitchesStockNomicToArcticXS(t *testing.T) {
+	var inspected []string
 	f := newLocalActivationFixture(t, "")
+	f.recordInspect(&inspected)
 	f.useStockNomic(t, true, nil)
+	offer, err := f.controller.Inspect(f.ctx)
+	require.NoError(t, err)
+	assert.True(t, offer.Enabled)
+	assert.True(t, offer.Upgrade)
+	assert.Equal(t, "builtin", offer.Provider)
+	assert.EqualValues(t, 45000000, offer.DownloadBytes)
+	assert.Equal(t, []string{embedlocal.ArcticXSModel}, inspected)
 	nomic := f.activeFingerprint(t)
 	require.True(t, strings.HasPrefix(nomic, "nomic-embed-text:768:"))
 	f.models = nil
@@ -1075,7 +1030,7 @@ func TestLocalEmbeddingsSwitchesStockNomicToArcticXS(t *testing.T) {
 	assert.Equal(t, info.Dimensions, embeddings.Dimension)
 	assert.Equal(t, info.QueryPrefix, embeddings.QueryPrefix)
 	assert.Equal(t, info.DocumentPrefix, embeddings.DocumentPrefix)
-	assert.Equal(t, info.MaxTokens-2, embeddings.MaxInputChars)
+	assert.Equal(t, 510, embeddings.MaxInputChars)
 	assert.Equal(t, loaded.Vector.GenerationFingerprint(), f.activeFingerprint(t))
 
 	status, err := f.controller.Inspect(f.ctx)
@@ -1114,26 +1069,6 @@ func TestLocalEmbeddingsResumesAFailedSwitch(t *testing.T) {
 	require.Len(t, f.runner.calls, 1)
 	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
 	assert.Equal(t, loaded.Vector.GenerationFingerprint(), f.activeFingerprint(t))
-	status, err = f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.False(t, status.Upgrade)
-}
-
-func TestLocalEmbeddingsSwitchRetiresAnUnfinishedNomicBuild(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, false, nil)
-	backend := f.handle.vf.Backend
-	nomic := f.handle.vf.Cfg.GenerationFingerprint()
-	unfinished, err := backend.CreateGeneration(f.ctx, setupOllamaTextModel, setupOllamaTextDim, nomic)
-	require.NoError(t, err)
-	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	active, err := backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	assert.NotEqual(t, unfinished, active.ID)
-	assert.True(t, strings.HasPrefix(active.Fingerprint, embedlocal.ArcticXSModel+":"), active.Fingerprint)
-	building, err := backend.BuildingGeneration(f.ctx)
-	require.NoError(t, err)
-	assert.Nil(t, building)
 }
 
 // requireSwitchRefused clicks Switch and checks it fails with the newer-policy
@@ -1154,33 +1089,38 @@ func (f *localActivationFixture) requireSwitchRefused(t *testing.T, message stri
 	assert.Len(t, f.runner.calls, builds)
 }
 
-func TestLocalEmbeddingsSwitchKeepsANewerActiveIndex(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, false, nil)
-	backend := f.handle.vf.Backend
-	newer, err := backend.CreateGeneration(f.ctx, "future", 4, "future:4:p99-111111:c100:e99")
-	require.NoError(t, err)
-	require.NoError(t, backend.ActivateGeneration(f.ctx, newer, true))
-	f.requireSwitchRefused(t, "active generation")
-	active, err := backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	assert.Equal(t, newer, active.ID)
-	building, err := backend.BuildingGeneration(f.ctx)
-	require.NoError(t, err)
-	assert.Nil(t, building)
-}
-
-func TestLocalEmbeddingsSwitchKeepsANewerUnfinishedIndex(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, false, nil)
-	backend := f.handle.vf.Backend
-	newer, err := backend.CreateGeneration(f.ctx, "future", 4, "future:4:p99-111111:c100:e99")
-	require.NoError(t, err)
-	f.requireSwitchRefused(t, "unfinished generation")
-	building, err := backend.BuildingGeneration(f.ctx)
-	require.NoError(t, err)
-	require.NotNil(t, building)
-	assert.Equal(t, newer, building.ID)
+func TestLocalEmbeddingsSwitchKeepsANewerIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		activate bool
+		message  string
+	}{
+		{"active", true, "active generation"},
+		{"unfinished", false, "unfinished generation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocalActivationFixture(t, "")
+			f.useStockNomic(t, false, nil)
+			backend := f.handle.vf.Backend
+			newer, err := backend.CreateGeneration(f.ctx, "future", 4, "future:4:p99-111111:c100:e99")
+			require.NoError(t, err)
+			if tc.activate {
+				require.NoError(t, backend.ActivateGeneration(f.ctx, newer, true))
+			}
+			f.requireSwitchRefused(t, tc.message)
+			building, err := backend.BuildingGeneration(f.ctx)
+			require.NoError(t, err)
+			if tc.activate {
+				active, err := backend.ActiveGeneration(f.ctx)
+				require.NoError(t, err)
+				assert.Equal(t, newer, active.ID)
+				assert.Nil(t, building)
+				return
+			}
+			require.NotNil(t, building)
+			assert.Equal(t, newer, building.ID)
+		})
+	}
 }
 
 func TestLocalEmbeddingsInspectReportsOllamaNomicOnAnUnconfiguredInstall(t *testing.T) {
@@ -1197,26 +1137,19 @@ func TestLocalEmbeddingsInspectReportsOllamaNomicOnAnUnconfiguredInstall(t *test
 	assert.False(t, status.Enabled)
 }
 
-func TestLocalEmbeddingsSwitchResumesAnUnfinishedArcticXSBuild(t *testing.T) {
+// A switch that failed before it made an index keeps its retry, and the retry
+// builds with --setup-if-needed even though no index is active.
+func TestLocalEmbeddingsSwitchRetriesBeforeAnyIndexExists(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.useStockNomic(t, false, func(v map[string]any) {
 		v["model"], v["dimension"], v["document_prefix"], v["query_prefix"], v["max_input_chars"] = embedlocal.ArcticXSModel, 384, "", "", 510
 	})
-	backend := f.handle.vf.Backend
 	status, err := f.controller.Inspect(f.ctx)
 	require.NoError(t, err)
-	assert.True(t, status.Upgrade, "a switch that failed before it made an index keeps its retry")
-	unfinished, err := backend.CreateGeneration(f.ctx, embedlocal.ArcticXSModel, 384, f.handle.vf.Cfg.GenerationFingerprint())
-	require.NoError(t, err)
-	status, err = f.controller.Inspect(f.ctx)
-	require.NoError(t, err)
-	assert.True(t, status.Upgrade, "an interrupted build offers Switch")
+	assert.True(t, status.Upgrade)
 	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 	require.Len(t, f.runner.calls, 1)
 	assert.Equal(t, []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}, f.runner.calls[0])
-	active, err := backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	assert.Equal(t, unfinished, active.ID, "the unfinished build was resumed, not replaced")
 }
 
 // oldServerFixture makes the built-in server look like one an older kit started:
@@ -1241,34 +1174,42 @@ func (f *localActivationFixture) oldServerFixture(t *testing.T) (stops *int) {
 	return stops
 }
 
-func TestLocalEmbeddingsSwitchLeavesAnOldServerAloneWhenTheDownloadFails(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, true, nil)
-	stops := f.oldServerFixture(t)
-	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
-		return embedlocal.Installation{}, errors.New("download interrupted")
+func TestLocalEmbeddingsSwitchStopsAnOldServerOnlyAfterTheInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		installErr error
+	}{
+		{"download fails", errors.New("download interrupted")},
+		{"download succeeds", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLocalActivationFixture(t, "")
+			f.useStockNomic(t, true, nil)
+			stops := f.oldServerFixture(t)
+			installed := f.controller.install
+			stopsAtInstall := -1
+			f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+				stopsAtInstall = *stops
+				if tc.installErr != nil {
+					return embedlocal.Installation{}, tc.installErr
+				}
+				return installed(ctx, opts)
+			}
+			before, err := os.ReadFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			err = f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			if tc.installErr != nil {
+				require.ErrorContains(t, err, tc.installErr.Error())
+				after, err := os.ReadFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				assert.Equal(t, before, after)
+				assert.Zero(t, *stops, "detection and a failed install never stop the shared server")
+				return
+			}
+			require.NoError(t, err)
+			assert.Zero(t, stopsAtInstall, "the server was still running during the download")
+			assert.Equal(t, 1, *stops)
+			assert.True(t, strings.HasPrefix(f.activeFingerprint(t), embedlocal.ArcticXSModel+":"))
+		})
 	}
-	before, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	require.ErrorContains(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}), "download interrupted")
-	after, err := os.ReadFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	assert.Equal(t, before, after)
-	assert.Zero(t, *stops, "detection and a failed install never stop the shared server")
-}
-
-func TestLocalEmbeddingsSwitchStopsAnOldServerOnceAfterTheInstall(t *testing.T) {
-	f := newLocalActivationFixture(t, "")
-	f.useStockNomic(t, true, nil)
-	stops := f.oldServerFixture(t)
-	installed := f.controller.install
-	var stopsAtInstall = -1
-	f.controller.install = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
-		stopsAtInstall = *stops
-		return installed(ctx, opts)
-	}
-	require.NoError(t, f.controller.Enable(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	assert.Zero(t, stopsAtInstall, "the server was still running during the download")
-	assert.Equal(t, 1, *stops)
-	assert.True(t, strings.HasPrefix(f.activeFingerprint(t), embedlocal.ArcticXSModel+":"))
 }

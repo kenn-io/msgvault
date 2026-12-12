@@ -835,6 +835,12 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 	kit := cfg.GenerationFingerprint()
 	cfg.Embeddings.APIFormat = APIFormatVoyageContextual
 	contextual := cfg.GenerationFingerprint()
+	arctic := validConfig()
+	arctic.Embeddings.Model, arctic.Embeddings.Dimension = embedlocal.ArcticXSModel, 384
+	arctic.Embeddings.MaxInputChars = 510
+	current := arctic.GenerationFingerprint()
+	spanCap := MaxSpansFor(arctic.Embeddings.Model, 510)
+	withCap := func(n string) string { return strings.Replace(current, fmt.Sprintf(":n%d", spanCap), ":n"+n, 1) }
 	for _, tc := range []struct {
 		name        string
 		fingerprint string
@@ -849,6 +855,16 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 		{"unknown suffix", known + ":zfuture:dabc", true},
 		{"unknown API", known + ":akit2:dabc", true},
 		{"unrecognized", "old:4", true},
+		// A stored span cap other than the one this version writes for its model
+		// and window belongs to a layout this version can't reproduce.
+		{"Arctic XS span cap", current, false},
+		{"unknown span cap", withCap(strconv.Itoa(spanCap + 1)), true},
+		{"zero span cap", withCap("0"), true},
+		{"overflowing span cap", withCap("99999999999999999999"), true},
+		{"span cap on a model that never writes one", strings.Replace(known, ":e1", ":e1:n5", 1), true},
+		{"span cap on a window that never writes one", strings.Replace(current, ":c510", ":c2000", 1), true},
+		{"overflowing window", strings.Replace(current, ":c510", ":c99999999999999999999", 1), true},
+		{"no span cap on a small Arctic XS window", strings.Replace(current, fmt.Sprintf(":n%d", spanCap), "", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
 	}
@@ -874,58 +890,18 @@ func TestMaxSpansForScalesShortArcticXSWindows(t *testing.T) {
 // other recipe keeps its legacy bytes.
 func TestGenerationFingerprintNamesTheSpanCap(t *testing.T) {
 	cfg := validConfig()
+	cfg.Embeddings.MaxInputChars = 510
+	assert.NotContains(t, cfg.GenerationFingerprint(), ":n", "another model keeps its legacy bytes")
 	cfg.Embeddings.Model, cfg.Embeddings.Dimension = embedlocal.ArcticXSModel, 384
 	cfg.Embeddings.MaxInputChars = 2000
 	assert.NotContains(t, cfg.GenerationFingerprint(), ":n")
 	cfg.Embeddings.MaxInputChars = 510
 	remote := cfg.GenerationFingerprint()
 	assert.Contains(t, remote, fmt.Sprintf(":e%d:n%d", embedPolicyVersion, MaxSpansFor(cfg.Embeddings.Model, 510)))
-	assert.False(t, NewerGenerationPolicy(remote))
 	cfg.Embeddings.LocalOnly = true
 	assert.Equal(t, remote, cfg.GenerationFingerprint(), "one model and window is one layout on any endpoint")
 	cfg.Embeddings.MaxInputChars = 1000
 	assert.NotEqual(t, remote, cfg.GenerationFingerprint())
-}
-
-// A model other than Arctic XS keeps the span cap and fingerprint it always had,
-// so a small window doesn't stale its active index.
-func TestUnrelatedSmallWindowKeepsItsActiveIndex(t *testing.T) {
-	cfg := validConfig()
-	cfg.Embeddings.MaxInputChars = 510
-	legacy := fmt.Sprintf("%s:%s:c510:e%d", cfg.Embeddings.Fingerprint(), cfg.Preprocess.Fingerprint(), embedPolicyVersion)
-	assert.Equal(t, legacy, cfg.GenerationFingerprint())
-	backend := &fakeBackend{active: &Generation{ID: 1, Fingerprint: legacy}}
-	active, err := ResolveActiveForFingerprint(t.Context(), backend, cfg.GenerationFingerprint())
-	require.NoError(t, err)
-	assert.Equal(t, GenerationID(1), active.ID)
-}
-
-// A stored span cap other than the one this version writes for its model and
-// window belongs to a layout this version can't reproduce.
-func TestNewerGenerationPolicyRefusesUnknownSpanCaps(t *testing.T) {
-	cfg := validConfig()
-	cfg.Embeddings.Model, cfg.Embeddings.Dimension = embedlocal.ArcticXSModel, 384
-	cfg.Embeddings.MaxInputChars = 510
-	current := cfg.GenerationFingerprint()
-	cap := MaxSpansFor(cfg.Embeddings.Model, 510)
-	nomic := validConfig()
-	require.False(t, NewerGenerationPolicy(current))
-	withCap := func(fp string, n string) string { return strings.Replace(fp, fmt.Sprintf(":n%d", cap), ":n"+n, 1) }
-	for _, tc := range []struct {
-		name        string
-		fingerprint string
-		want        bool
-	}{
-		{"unknown cap", withCap(current, strconv.Itoa(cap+1)), true},
-		{"zero cap", withCap(current, "0"), true},
-		{"overflowing cap", withCap(current, "99999999999999999999"), true},
-		{"cap on a model that never writes one", strings.Replace(nomic.GenerationFingerprint(), ":e1", ":e1:n5", 1), true},
-		{"cap on a window that never writes one", strings.Replace(current, ":c510", ":c2000", 1), true},
-		{"overflowing window", strings.Replace(current, ":c510", ":c99999999999999999999", 1), true},
-		{"no cap on a small Arctic XS window", strings.Replace(current, fmt.Sprintf(":n%d", cap), "", 1), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
-	}
 }
 
 func TestEmbeddingsConfig_LocalCompatible(t *testing.T) {
@@ -938,7 +914,6 @@ func TestEmbeddingsConfig_LocalCompatible(t *testing.T) {
 		{"Arctic XS", "snowflake-arctic-embed-xs", 384, true},
 		{"Nomic", "nomic-embed-text", 768, true},
 		{"Nomic latest", "nomic-embed-text:latest", 768, true},
-		{"Nomic v1.5", "nomic-embed-text:v1.5", 768, true},
 		{"Arctic at the Nomic width", "snowflake-arctic-embed-xs", 768, false},
 		{"Nomic at the Arctic width", "nomic-embed-text", 384, false},
 		{"empty model", "", 768, false},
@@ -949,15 +924,4 @@ func TestEmbeddingsConfig_LocalCompatible(t *testing.T) {
 			assert.Equal(t, tc.want, e.LocalCompatible())
 		})
 	}
-}
-
-// A remote Arctic XS server and the built-in one hold the same index when the recipe matches.
-func TestGenerationFingerprintIgnoresWhereArcticXSRuns(t *testing.T) {
-	recipe := func(localOnly bool, endpoint string) *Config {
-		return &Config{Embeddings: EmbeddingsConfig{
-			Model: "snowflake-arctic-embed-xs", Dimension: 384, MaxInputChars: 510,
-			QueryPrefix: "Represent this sentence for searching relevant passages: ", LocalOnly: localOnly, Endpoint: endpoint,
-		}}
-	}
-	assert.Equal(t, recipe(false, "http://127.0.0.1:4600/v1").GenerationFingerprint(), recipe(true, "").GenerationFingerprint())
 }

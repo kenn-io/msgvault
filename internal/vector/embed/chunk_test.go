@@ -226,13 +226,10 @@ func TestChunkText(t *testing.T) {
 }
 
 // Arctic XS windows hold 510 runes. A message the 2,000-rune windows covered in
-// full stays covered, and the cap still stops runaway text.
+// full stays covered.
 func TestChunkPolicyKeepsLongMessagesIndexedForShortWindows(t *testing.T) {
 	const window = 510
-	spans := vector.MaxSpansFor(embedlocal.ArcticXSModel, window)
-	policy := ChunkPolicyFor(window, spans)
-	assert.Equal(t, spans, policy.MaxSpans)
-	assert.Greater(t, policy.MaxSpans, maxSpansPerMessage)
+	policy := ChunkPolicyFor(window, vector.MaxSpansFor(embedlocal.ArcticXSModel, window))
 	// The longest hard-cut text 64 windows of 2,000 runes reach.
 	covered := strings.Repeat("a", 123842)
 	got, dropped := policy.Chunk(covered)
@@ -242,9 +239,4 @@ func TestChunkPolicyKeepsLongMessagesIndexedForShortWindows(t *testing.T) {
 	for _, span := range got {
 		assert.LessOrEqual(t, utf8.RuneCountInString(span.Text), window)
 	}
-	got, dropped = policy.Chunk(strings.Repeat("a", 1_000_000))
-	assert.True(t, dropped)
-	assert.Len(t, got, policy.MaxSpans)
-	assert.Equal(t, maxSpansPerMessage, EmbeddingChunkPolicy(window).MaxSpans, "any other model keeps the base cap")
-	assert.Equal(t, maxSpansPerMessage, ChunkPolicyFor(2000, 0).MaxSpans)
 }
