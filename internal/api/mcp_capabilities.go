@@ -82,6 +82,7 @@ func mcpOperationDescribed(operationID string, mcpEventsEnabled bool) bool {
 		"getOperationStatus", "listOperationRuns", "getOperationRun",
 		"getDocbankAttachmentStatus",
 		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment",
+		"listPersonFactTargets", "listPersonFactEvidence", "listPersonFactClaims", "listPersonFactDecisions", "listPersonFactPins", "setPersonFactPin", "setPersonTracking",
 		"listRelationshipTypes", "getRelationshipType", "getPersonRelationship", "createRelationshipType", "patchRelationshipType", "deleteRelationshipType",
 		"createPersonRelationship", "patchPersonRelationship", "deletePersonRelationship",
 		"listPersonRelationships", "listPersonRelationshipReviews", "getPersonNetwork":

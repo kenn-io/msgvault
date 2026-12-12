@@ -70,7 +70,12 @@ func operationMCPSession(t *testing.T, backend *daemonMCPOperations, families []
 
 func sourceOperationFixture(t *testing.T, fixture *api.Server) *daemonMCPOperations {
 	t.Helper()
-	server := httptest.NewServer(fixture.Router())
+	return sourceOperationHandlerFixture(t, fixture, fixture.Router())
+}
+
+func sourceOperationHandlerFixture(t *testing.T, fixture *api.Server, handler http.Handler) *daemonMCPOperations {
+	t.Helper()
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 10*time.Second)

@@ -118,6 +118,8 @@ func ToolSummaries() []ToolSummary {
 				summary.Security, summary.Flag = "attribute_write", "--allow-attribute-writes"
 			case OperationFamilyBriefs:
 				summary.Security, summary.Flag = "brief_write", "--allow-brief-writes"
+			case OperationFamilyPersonFacts:
+				summary.Security, summary.Flag = "person_fact_write", "--allow-person-fact-writes"
 			case OperationFamilyLoops:
 				summary.Security, summary.Flag = "loop_write", "--allow-loop-writes"
 			case OperationFamilyEnrichmentSettings:
