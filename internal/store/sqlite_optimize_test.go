@@ -642,6 +642,9 @@ func TestDailyMaintenanceRetriesBusyCheckpoint(t *testing.T) {
 	require.NoError(s.InitSchema())
 	seedLiveMessages(t, s, 10)
 	s.checkpointRetryBackoff = []time.Duration{0, 0}
+	sqliteDialect, ok := s.dialect.(*SQLiteDialect)
+	require.True(ok)
+	sqliteDialect.checkpointBusyLimit = time.Second
 
 	// A reader outside the store's pool pins an old snapshot, so later WAL
 	// frames cannot be checkpointed and TRUNCATE reports busy.
@@ -730,6 +733,144 @@ func TestCheckpointWALContextInterruptsBusyCheckpoint(t *testing.T) {
 	var restoredBusyTimeout int64
 	require.NoError(s.db.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&restoredBusyTimeout))
 	assert.Equal(configuredBusyTimeout, restoredBusyTimeout)
+}
+
+func TestCheckpointWALContextUsesConfiguredBusyCap(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	dbPath := filepath.Join(t.TempDir(), "archive.db")
+	s, err := OpenForTest(t.Context(), dbPath)
+	require.NoError(err)
+	t.Cleanup(func() { _ = s.Close() })
+	require.NoError(s.InitSchema())
+	s.db.SetMaxOpenConns(1)
+
+	var configuredBusyTimeout int64
+	require.NoError(s.db.QueryRowContext(t.Context(), "PRAGMA busy_timeout").Scan(&configuredBusyTimeout))
+	require.Greater(configuredBusyTimeout, sqliteCheckpointBusyTimeout.Milliseconds())
+
+	var (
+		mu              sync.Mutex
+		busyTimeoutSets []int64
+	)
+	conn, err := s.db.Conn(t.Context())
+	require.NoError(err)
+	require.NoError(conn.Raw(func(raw any) error {
+		sqliteConn, ok := raw.(*sqlite3.SQLiteConn)
+		require.True(ok)
+		sqliteConn.RegisterAuthorizer(func(action int, arg1, arg2, _ string) int {
+			if action == sqlite3.SQLITE_PRAGMA && arg1 == "busy_timeout" && arg2 != "" {
+				if value, parseErr := strconv.ParseInt(arg2, 10, 64); parseErr == nil {
+					mu.Lock()
+					busyTimeoutSets = append(busyTimeoutSets, value)
+					mu.Unlock()
+				}
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	}))
+	require.NoError(conn.Close())
+
+	require.NoError(s.CheckpointWALContext(t.Context()))
+
+	mu.Lock()
+	recorded := append([]int64(nil), busyTimeoutSets...)
+	mu.Unlock()
+	require.Len(recorded, 2)
+	assert.Equal(sqliteCheckpointBusyTimeout.Milliseconds(), recorded[0],
+		"without a tighter context deadline, TRUNCATE must wait up to sqliteCheckpointBusyTimeout")
+	assert.Equal(configuredBusyTimeout, recorded[1],
+		"busy_timeout must be restored after checkpoint")
+}
+
+func TestCheckpointWALIfOversized(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	dbPath := filepath.Join(t.TempDir(), "archive.db")
+	s, err := OpenForTest(t.Context(), dbPath)
+	require.NoError(err)
+	t.Cleanup(func() { _ = s.Close() })
+	require.NoError(s.InitSchema())
+	seedLiveMessages(t, s, 20)
+
+	walSize := s.WALBytes()
+	require.Positive(walSize, "seeded writes leave WAL frames")
+
+	// Below threshold: no checkpoint runs.
+	s.SetWALTruncateThresholdForTest(walSize + 1)
+	assert.False(s.WALOversized())
+	ran, err := s.CheckpointWALIfOversized(t.Context())
+	require.NoError(err)
+	assert.False(ran)
+	assert.Equal(walSize, s.WALBytes(), "WAL under threshold must not be truncated")
+
+	// At or above threshold with a pinned reader: attempts and reports busy.
+	s.SetWALTruncateThresholdForTest(walSize)
+	sqliteDialect, ok := s.dialect.(*SQLiteDialect)
+	require.True(ok)
+	sqliteDialect.checkpointBusyLimit = time.Second
+	assert.True(s.WALOversized())
+
+	reader, err := sql.Open("sqlite3", dbPath)
+	require.NoError(err)
+	t.Cleanup(func() { _ = reader.Close() })
+	readerTx, err := reader.BeginTx(t.Context(), nil)
+	require.NoError(err)
+	var n int
+	require.NoError(readerTx.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&n))
+	_, err = s.db.DB.ExecContext(t.Context(), `UPDATE messages SET snippet = 'after reader snapshot'`)
+	require.NoError(err)
+
+	ran, err = s.CheckpointWALIfOversized(t.Context())
+	require.ErrorIs(err, errWALCheckpointBusy)
+	assert.True(ran)
+
+	// Once the reader clears, the oversized WAL truncates to 0 bytes.
+	require.NoError(readerTx.Rollback())
+	ran, err = s.CheckpointWALIfOversized(t.Context())
+	require.NoError(err)
+	assert.True(ran)
+	assert.Zero(s.WALBytes())
+	assert.False(s.WALOversized())
+}
+
+func TestTruncateOversizedWALAfterSyncRespectsCooldown(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	dbPath := filepath.Join(t.TempDir(), "archive.db")
+	s, err := OpenForTest(t.Context(), dbPath)
+	require.NoError(err)
+	t.Cleanup(func() { _ = s.Close() })
+	require.NoError(s.InitSchema())
+
+	src, err := s.GetOrCreateSourceContext(t.Context(), "gmail", "wal-cooldown@example.com")
+	require.NoError(err)
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	s.walTruncateNow = func() time.Time { return now }
+	s.syncOptimizeNow = func() time.Time { return now }
+	s.SetWALTruncateThresholdForTest(1)
+
+	completeOneSync := func() {
+		t.Helper()
+		syncID, startErr := s.StartSyncContext(t.Context(), src.ID, "incremental")
+		require.NoError(startErr)
+		require.NoError(s.CompleteSyncAndUpdateSourceCursorContext(t.Context(), syncID, src.ID, "cursor"))
+	}
+
+	// First completion sees WAL >= 1 byte and truncates it to 0.
+	completeOneSync()
+	assert.Zero(s.WALBytes(), "first sync over threshold truncates WAL")
+
+	// A second completion inside walTruncateCooldown skips truncation.
+	now = now.Add(time.Minute)
+	completeOneSync()
+	assert.Positive(s.WALBytes(), "sync within cooldown skips WAL truncation")
+
+	// Once cooldown elapses, the next completion truncates again.
+	now = now.Add(walTruncateCooldown)
+	completeOneSync()
+	assert.Zero(s.WALBytes(), "sync after cooldown truncates WAL again")
 }
 
 func TestCheckpointWALPassiveContextHonorsDeadlineWaitingForPool(t *testing.T) {
