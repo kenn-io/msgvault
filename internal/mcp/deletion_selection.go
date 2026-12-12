@@ -165,6 +165,9 @@ func deletionSelectionDescription(selection generated.ExploreSelection) string {
 	return description
 }
 
+// deletionSelectionAvailable requires a session that can ask the client to
+// confirm: stateless HTTP before protocol 2026-07-28 cannot.
 func deletionSelectionAvailable(opts ServeOptions) bool {
-	return opts.Operations != nil && !opts.DelegatedOnly && slices.Contains(opts.OperationCapabilities, operationStageDeletionSelection)
+	return opts.Operations != nil && !opts.DelegatedOnly && !opts.legacyHTTP &&
+		slices.Contains(opts.OperationCapabilities, operationStageDeletionSelection)
 }

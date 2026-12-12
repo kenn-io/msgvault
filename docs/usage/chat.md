@@ -1444,8 +1444,8 @@ IDs. If the archive or search index changed since you explored, or the search
 matched more candidates than the daemon can evaluate exactly, staging refuses
 with a fixed code such as `archive_revision_changed` or
 `candidate_pool_saturated`; explore again or narrow the query. These tools
-appear only in owner sessions with writes enabled, when the daemon advertises
-selection staging.
+appear only in owner sessions with writes enabled, over stdio or HTTP protocol
+`2026-07-28` or newer, when the daemon advertises selection staging.
 
 Calling `stage_deletion` writes a pending deletion manifest through your
 selected daemon (on the remote host if one is configured, or on the local
