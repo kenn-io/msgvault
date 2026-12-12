@@ -170,8 +170,8 @@
         { ...client, headers: { 'Idempotency-Key': requestID } },
       );
       if (!data) throw new Error(messageFor(responseError, ''));
-      const cleared = draft.clearIfSubmitted(submittedTitle);
-      if (cleared) listDraft.clearIfSubmitted(submittedList, 'agenda');
+      const cleared = listDraft.read('agenda') === submittedList && draft.clearIfSubmitted(submittedTitle);
+      if (cleared) listDraft.clear();
       if (personID !== submittedPersonID || client !== submittedClient) return;
       if (cleared) title = '';
       if (retryRequestID === requestID) {

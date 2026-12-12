@@ -124,8 +124,10 @@
           throw new Error(errorMessage(failure, 'The issue this key filed was deleted in Kata or is not visible to this credential.'));
         }
         if (!data) throw new Error(errorMessage(failure, 'The issue may not have been created. Submit again to retry safely.'));
-        titleDraft.clearIfSubmitted(submittedTitle, defaultTitle);
-        briefDraft.clearIfSubmitted(submittedBrief, defaultBrief);
+        if (titleDraft.read(defaultTitle) === submittedTitle && briefDraft.read(defaultBrief) === submittedBrief) {
+          titleDraft.clear();
+          briefDraft.clear();
+        }
         receipt = data.issue;
         replayed = data.replayed;
       } else {

@@ -89,8 +89,10 @@
         },
       );
       if (!data) throw new Error(messageFor(responseError));
-      titleDraft.clearIfSubmitted(submittedTitle, defaultTitle);
-      descriptionDraft.clearIfSubmitted(submittedDescription);
+      if (titleDraft.read(defaultTitle) === submittedTitle && descriptionDraft.read() === submittedDescription) {
+        titleDraft.clear();
+        descriptionDraft.clear();
+      }
       oncreated();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Unable to create task.';

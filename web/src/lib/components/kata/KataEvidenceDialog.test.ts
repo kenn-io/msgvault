@@ -248,12 +248,13 @@ it('keeps newer issue text when an earlier save finishes', async () => {
   await waitFor(() => expect(finish).toBeDefined());
   const second = render(KataEvidenceDialog, props);
   await within(second.container).findByText('Opening passage');
-  await fireEvent.input(within(second.container).getByLabelText('Issue title'), { target: { value: 'Newer draft' } });
+  await fireEvent.input(within(second.container).getByLabelText('Description'), { target: { value: 'Newer description' } });
   finish(Response.json({ issue, replayed: false }, { status: 201 }));
   await within(first.container).findByText('example#abcd');
   first.unmount(); second.unmount();
   const third = render(KataEvidenceDialog, props);
-  expect(await within(third.container).findByLabelText('Issue title')).toHaveProperty('value', 'Newer draft');
+  expect(await within(third.container).findByLabelText('Issue title')).toHaveProperty('value', 'First draft');
+  expect(within(third.container).getByLabelText('Description')).toHaveProperty('value', 'Newer description');
 });
 
 it('keeps a newer draft from another view when an older view files an issue', async () => {

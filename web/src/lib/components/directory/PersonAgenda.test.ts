@@ -611,6 +611,34 @@ it('refreshes the person returned to while their task is being saved', async () 
   expect(await screen.findByText('Follow up')).toBeDefined();
 });
 
+it('keeps the title when the destination changes during a save', async () => {
+  let finish!: (response: Response) => void;
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') return new Promise<Response>(resolve => { finish = resolve; });
+    return Response.json({ project: 'example', items: [{ ...item('existing', 'Existing'), list: 'waiting' }] });
+  });
+  const view = render(PersonAgenda, { client, personID: 912 });
+  await openForm();
+  await typeTask('Follow up');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  await view.rerender({ personID: 913 });
+  await screen.findByText('Existing');
+  await view.rerender({ personID: 912 });
+  await screen.findByLabelText('New task');
+  await openTypeahead('List');
+  await fireEvent.mouseDown(screen.getByRole('option', { name: 'waiting' }));
+  await act(async () => { finish(Response.json({ item: item('created', 'Follow up') }, { status: 201 })); });
+  await waitFor(() => expect(screen.getByLabelText('New task')).toHaveProperty('value', 'Follow up'));
+  expect(screen.getByRole('button', { name: 'List: waiting' })).toBeDefined();
+  view.unmount();
+  render(PersonAgenda, { client, personID: 912 });
+  expect(await screen.findByLabelText('New task')).toHaveProperty('value', 'Follow up');
+  expect(screen.getByRole('button', { name: 'List: waiting' })).toBeDefined();
+});
+
 it.each([null, 'Newer task', 'return'])('clears a submitted agenda draft after switching people, preserving newer text=%s', async (edit) => {
   let finish!: (response: Response) => void;
   const client = createAPIClient(async (input, init) => {

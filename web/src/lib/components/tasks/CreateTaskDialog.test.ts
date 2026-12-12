@@ -135,12 +135,14 @@ it('keeps edits made while task creation is pending', async () => {
   const oncreated = vi.fn();
   const props = { client, oncreated, messageId: 903, project: 'project', defaultTitle: 'Original', archiveUID: 'archive-a', conversationId: 7, sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: '' };
   const view = render(CreateTaskDialog, props);
+  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: 'Edited title' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
   await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Later edit' } });
   finish(Response.json({ task: { id: 'one', project: 'project', title: 'Original', revision: '1' } }));
   await waitFor(() => expect(oncreated).toHaveBeenCalledOnce());
   view.unmount();
   render(CreateTaskDialog, props);
+  expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Edited title');
   expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Later edit');
 });
 
