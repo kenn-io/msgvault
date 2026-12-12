@@ -36,11 +36,11 @@ func (s *Syncer) prepareEnrollment(ctx context.Context, st *store.Store, state *
 	}
 	if mail.HistoryOnly || mail.MergedIntoSourceID != 0 || !enrollmentMailSource(mail.SourceType) {
 		state.Enrollment = mailCursor{}
-		return errors.New("Parcel enrollment requires an active Gmail, IMAP or Microsoft Mail source")
+		return errors.New("enrollment in Parcel requires an active Gmail, IMAP or Microsoft Mail source")
 	}
 	if len(s.trustedReceivers) == 0 {
 		state.Enrollment = mailCursor{}
-		return errors.New("Parcel enrollment requires a trusted sender_auth receiver for its mail source")
+		return errors.New("enrollment in Parcel requires a trusted sender_auth receiver for its mail source")
 	}
 	if state.Enrollment.SourceID == mail.ID && !state.Enrollment.EnabledAt.IsZero() {
 		return nil
@@ -176,7 +176,7 @@ func (s *Syncer) enrollDispatch(ctx context.Context, st *store.Store, sourceID, 
 	}
 	logErr := recordEnrollmentOutcome(cleanup, st, run, marker.Name, store.SyncRunItemStatusError, "unconfirmed_enrollment",
 		"The enrollment attempt may have succeeded. Check the delivery in Parcel.")
-	return false, errors.Join(fmt.Errorf("Parcel enrollment outcome is unconfirmed: %w", err), logErr)
+	return false, errors.Join(fmt.Errorf("enrollment outcome is unconfirmed by Parcel: %w", err), logErr)
 }
 
 func (s *Syncer) reconcileEnrollments(ctx context.Context, st *store.Store, sourceID, run int64, known map[string]bool) error {

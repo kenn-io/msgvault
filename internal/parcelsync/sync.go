@@ -128,7 +128,7 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 	}
 	var state syncState
 	if source.SyncCursor.String != "" && json.Unmarshal([]byte(source.SyncCursor.String), &state) != nil {
-		return summary, errors.New("Parcel sync state is unreadable")
+		return summary, errors.New("unreadable sync state for Parcel")
 	}
 	if jobctx.PreemptionRequested(ctx) {
 		return summary, nil

@@ -88,7 +88,7 @@ func (c *Client) recent(ctx context.Context) ([]delivery, error) {
 		return nil, fmt.Errorf("read recent Parcel deliveries: %w", err)
 	}
 	if response.Deliveries == nil {
-		return nil, errors.New("Parcel response omitted its delivery list")
+		return nil, errors.New("missing delivery list in Parcel response")
 	}
 	return response.Deliveries, nil
 }
@@ -120,21 +120,21 @@ func (c *Client) request(ctx context.Context, method, path string, body []byte) 
 		if ctx.Err() != nil {
 			return response, ctx.Err()
 		}
-		return response, errors.New("Parcel request failed before a response was available")
+		return response, errors.New("request to Parcel failed before a response was available")
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return response, fmt.Errorf("Parcel returned HTTP %d", res.StatusCode)
+		return response, fmt.Errorf("request to Parcel returned HTTP %d", res.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
 	if err != nil || len(data) > maxResponseBytes || json.Unmarshal(data, &response) != nil || response.Success == nil {
-		return response, errors.New("Parcel returned an unreadable response")
+		return response, errors.New("unreadable response from Parcel")
 	}
 	if !*response.Success {
 		if method == http.MethodPost {
 			return response, errEnrollmentRefused
 		}
-		return response, errors.New("Parcel refused to list deliveries")
+		return response, errors.New("delivery list request refused by Parcel")
 	}
 	return response, nil
 }

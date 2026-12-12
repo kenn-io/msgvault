@@ -63,7 +63,7 @@ func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Sou
 		item.TrackingNumber = strings.TrimSpace(item.TrackingNumber)
 		if !carrierCodePattern.MatchString(item.CarrierCode) || item.TrackingNumber == "" || item.StatusCode == nil {
 			summary.Failed++
-			collected = errors.Join(collected, errors.New("Parcel returned a delivery missing its carrier, tracking number or status"))
+			collected = errors.Join(collected, errors.New("delivery from Parcel lacks a carrier, tracking number or status"))
 			continue
 		}
 		key := packageKey(item.CarrierCode, item.TrackingNumber)
@@ -82,7 +82,7 @@ func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Sou
 		}
 		if conflicts[key] {
 			summary.Failed++
-			collected = errors.Join(collected, errors.New("Parcel returned conflicting rows for a delivery"))
+			collected = errors.Join(collected, errors.New("conflicting rows for one delivery from Parcel"))
 			continue
 		}
 		known[key] = true
