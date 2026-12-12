@@ -267,6 +267,11 @@ func sendBeeperMessage(ctx context.Context, client *beeper.Client, source *store
 		return draftReplyError("provider_identity_mismatch", errors.New("beeper returned another chat"))
 	case chat.Merge != nil:
 		return draftReplyError("not_supported", errors.New("send to a member chat, not a merged chat"))
+	case !chat.IsDirect():
+		// Archived route proof can be days old; a chat that has since become
+		// a group would reach recipients the delivery policy never admitted.
+		output.Reason = "chat_not_direct"
+		return draftReplyError("draft_required", errors.New("beeper no longer reports a direct chat"))
 	}
 	if replyTo != nil {
 		if err := client.VerifyArchivedMessage(ctx, intent.To, replyTo.SourceMessageID, replyTo.SentAt); err != nil {

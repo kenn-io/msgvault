@@ -616,8 +616,9 @@ these checks, in order, and the first failure stops it:
    person-wide policy must be `send_allowed`. Group chats, chats with unbound
    members, stale route evidence, and `draft_only` people return
    `draft_required` before Beeper is contacted.
-6. Beeper still reports the chat for the same account and the archived
-   `--reply-to` message unchanged.
+6. Beeper still reports a direct chat for the same account, and the archived
+   `--reply-to` message is unchanged. A chat that has become a group since the
+   last sync returns `draft_required` with reason `chat_not_direct`.
 
 Chats have no per-address policy. Approve a person for every route with
 `msgvault person set-delivery-policy <person-uid> send_allowed

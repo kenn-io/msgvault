@@ -115,6 +115,10 @@ type Chat struct {
 	Draft jsontext.Value `json:"draft"`
 }
 
+// IsDirect reports whether Beeper currently reports the chat as a direct
+// (single) chat rather than a group.
+func (c Chat) IsDirect() bool { return c.Type == chatTypeSingle }
+
 // Reaction is one participant's reaction to a message.
 type Reaction struct {
 	ID            string `json:"id"`

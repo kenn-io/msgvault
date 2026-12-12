@@ -39,6 +39,7 @@ type fakeBeeperSend struct {
 	sent         map[string]any
 	account      string
 	merged       bool
+	chatType     string // live chat type; empty means "single"
 	sendStatus   int
 	uploadStatus int
 	upload       string
@@ -56,7 +57,11 @@ func (f *fakeBeeperSend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.merged {
 			merge = "{}"
 		}
-		_, _ = fmt.Fprintf(w, `{"id":%q,"accountID":%q,"merge":%s}`, messageSendTestChat, f.account, merge)
+		chatType := f.chatType
+		if chatType == "" {
+			chatType = "single"
+		}
+		_, _ = fmt.Fprintf(w, `{"id":%q,"accountID":%q,"type":%q,"merge":%s}`, messageSendTestChat, f.account, chatType, merge)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/assets/upload":
 		file, _, err := r.FormFile("file")
 		if err == nil {
@@ -320,6 +325,30 @@ func TestMessageSendProviderOutcomes(t *testing.T) {
 				assert.Equal(cliStreamStderr, events[len(events)-1].Type)
 			}
 			assert.Len(f.beeper.requests, tc.requests)
+		})
+	}
+}
+
+// Archived route proof can lag the live chat. A chat Beeper now reports as
+// anything but a direct chat gets no upload and no message.
+func TestMessageSendRefusesChatThatIsNoLongerDirect(t *testing.T) {
+	for _, chatType := range []string{"group", "channel"} {
+		t.Run(chatType, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			f := newMessageSendFixture(t, "direct_chat")
+			f.beeper.chatType = chatType
+			req := api.CLIRunRequest{Cwd: t.TempDir()}
+			require.NoError(os.WriteFile(filepath.Join(req.Cwd, "photo.txt"), []byte("content"), 0o600))
+			output, events, err := f.run(t, req, "--body", "On my way", "--file", "photo.txt")
+			assertBeeperDraftCode(t, err, "draft_required")
+			assert.Equal("draft_required", output.Status)
+			assert.Equal("chat_not_direct", output.Reason)
+			if assert.NotEmpty(events) {
+				assert.Equal(cliStreamStderr, events[len(events)-1].Type)
+			}
+			assert.Equal([]string{"GET /v1/chats/" + messageSendTestChat}, f.beeper.requests)
+			assert.Empty(f.beeper.upload)
+			assert.Nil(f.beeper.sent)
 		})
 	}
 }
