@@ -1,11 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
+import { person } from '../src/lib/directory/person-fixtures.test-support';
+import { emptyProfile } from '../src/lib/directory/profile-fixtures.test-support';
 
 import {
   assertCardDAVForbiddenMarkersAbsent,
   CARD_DAV_FORBIDDEN_MARKERS,
   installCardDAV
 } from './e2e/fixtures/carddav';
-import { installMixedArchive } from './e2e/fixtures/mixed-archive';
 
 // Browser boundary: Playwright proves the built Svelte application's request
 // construction, state transitions, keyboard/focus behavior, responsive UI,
@@ -174,7 +175,7 @@ test('keyboard conflict resolution submits once and returns focus to the queue',
 
 test('keyboard publication ambiguity locks mutation, retries GET only, and repeats a keyed handoff', async ({ page }) => {
   test.slow();
-  await installMixedArchive(page);
+  await installDirectoryPerson42(page);
   const fixture = await installCardDAV(page, { configured: true });
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({
     workspace: 'directory', directoryPersonID: 42
@@ -270,6 +271,47 @@ test('binding conflict list stays with its sentence and separates wrapped items'
   // Space between wrapped items exceeds the space between lines inside one item.
   expect(second.y - (first.y + first.height)).toBeGreaterThanOrEqual(metrics.lineHeight - metrics.fontSize);
 });
+
+test('card review covers the publish pop-up it opens from', async ({ page }) => {
+  await installDirectoryPerson42(page);
+  await installCardDAV(page, { configured: true });
+  await page.route('**/api/v1/carddav/publications/42', (route) => route.request().method() === 'POST'
+    ? route.fulfill({ status: 409, json: { error: 'carddav_inference_review_required', message: 'Synthetic review required.' } })
+    : route.fallback());
+  await page.route('**/api/v1/carddav/publications/42/preview', (route) => route.fulfill({ json: {
+    person_id: 42, kind: 'pending', approval_token: 'synthetic-token', address_book: { id: 6, name: 'Synthetic contacts' },
+    vcard: 'BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Archive Person\r\nEND:VCARD\r\n'
+  } }));
+
+  for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'directory', directoryPersonID: 42 }))}`);
+    await page.getByRole('button', { name: 'More actions', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Publish to address book…', exact: true }).click();
+    await page.getByRole('switch', { name: 'Publish person to CardDAV' }).click();
+    const review = await page.getByRole('dialog', { name: 'Review changes' }).boundingBox();
+    const popUp = await page.getByRole('dialog', { name: 'Publish to address book' }).boundingBox();
+    if (!review || !popUp) throw new Error('both dialogs should render');
+    expect(review.y, `${viewport.width}px: review top`).toBeLessThanOrEqual(popUp.y);
+    expect(review.y + review.height, `${viewport.width}px: review bottom`).toBeGreaterThanOrEqual(popUp.y + popUp.height);
+  }
+});
+
+async function installDirectoryPerson42(page: Page): Promise<void> {
+  const record = { ...person(42, 1, [], 'Archive Person'), vcard_uid: 'urn:uuid:archive-person' };
+  await page.route('**/api/v1/people/42', (route) => route.fulfill({ json: record }));
+  await page.route('**/api/v1/people/42/profile', (route) => route.fulfill({ json: emptyProfile(record) }));
+  await page.route('**/api/v1/people/42/*', (route) => {
+    const bodies: Record<string, unknown> = {
+      attributes: { person_id: 42, attributes: [] },
+      'contact-state': { person_id: 42, cadence_status: 'unknown', interaction_count: 0, computed_at: record.updated_at, stale: false },
+      employments: { employments: [] }, relationships: { relationships: [] },
+      network: { root_person_id: 42, depth: 1, nodes: [], edges: [], truncated: false },
+    };
+    const section = new URL(route.request().url()).pathname.split('/')[5];
+    return section in bodies ? route.fulfill({ json: bodies[section] }) : route.fallback();
+  });
+}
 
 async function openCardDAVSettings(page: Page): Promise<void> {
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings' }))}`);

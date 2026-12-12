@@ -1,7 +1,7 @@
 import { lane, lanes } from './test/operations';
 import canonical from '../tests/e2e/fixtures/operations-public.json';
 import type { OperationRunsResponse } from './lib/api/generated/models';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it } from 'vitest';
 
 import App from './App.svelte';
