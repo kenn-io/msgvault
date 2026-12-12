@@ -625,3 +625,46 @@ describe('PersonBriefCard', () => {
     else expect((screen.getByRole('switch') as HTMLInputElement).checked).toBe(false);
   });
 });
+
+it('keeps each person’s rejection draft after changing people and remounting', async () => {
+  const client = createAPIClient(async (input) => {
+    const request = requestOf(input);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: Number(path.split('/')[4]) });
+    if (path.endsWith('/brief')) return Response.json(brief());
+    if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief()] });
+    throw new Error(`Unexpected ${path}`);
+  });
+  const view = render(PersonBriefCard, { client, personID: 901 });
+  const label = 'Why this brief is wrong (optional)';
+  await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: 'First reason' } });
+  await view.rerender({ personID: 902 });
+  await waitFor(() => expect(screen.getByRole('textbox', { name: label })).toHaveProperty('value', ''));
+  await fireEvent.input(screen.getByRole('textbox', { name: label }), { target: { value: 'Second reason' } });
+  await view.rerender({ personID: 901 });
+  await waitFor(() => expect(screen.getByRole('textbox', { name: label })).toHaveProperty('value', 'First reason'));
+  view.unmount();
+  render(PersonBriefCard, { client, personID: 902 });
+  expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', 'Second reason');
+});
+
+it('clears the saved reason after rejecting a brief', async () => {
+  const client = createAPIClient(async input => {
+    const request = requestOf(input);
+    const path = new URL(request.url).pathname;
+    if (path.endsWith('/brief/reject')) return Response.json(brief({ status: 'rejected' }));
+    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: 923 });
+    if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief()] });
+    if (path.endsWith('/brief')) return Response.json(brief());
+    throw new Error(`Unexpected ${path}`);
+  });
+  const onAnnounce = vi.fn();
+  const view = render(PersonBriefCard, { client, personID: 923, onAnnounce });
+  const label = 'Why this brief is wrong (optional)';
+  await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: 'Wrong person' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Reject this brief version' }));
+  await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Brief version 2 rejected.'));
+  view.unmount();
+  render(PersonBriefCard, { client, personID: 923 });
+  expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', '');
+});

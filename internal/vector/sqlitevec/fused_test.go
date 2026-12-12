@@ -1392,3 +1392,70 @@ func TestFusedSearch_CandidatePoolOmission(t *testing.T) {
 		})
 	}
 }
+
+func TestFusedAndVectorSearchExclusions(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	b, ctx := newFusedBackendForTest(t)
+	gid := seedAndEmbed(t, b, map[int64][]float32{
+		1: unitVec(768, 0),
+		2: unitVec(768, 0),
+		3: unitVec(768, 0),
+	})
+	require.NoError(b.ActivateGeneration(ctx, gid, true))
+
+	// Populate subjects, attachments, labels, and FTS content for messages 1, 2, 3.
+	_, err := b.mainDB.ExecContext(ctx, `
+		UPDATE messages SET subject = 'Quarterly report', has_attachments = 1 WHERE id = 1;
+		UPDATE messages SET subject = 'Quarterly draft', has_attachments = 0 WHERE id = 2;
+		UPDATE messages SET subject = 'Quarterly final', has_attachments = 0 WHERE id = 3;
+		INSERT INTO message_labels (message_id, label_id) VALUES (1, 10);
+		DELETE FROM messages_fts;
+		INSERT INTO messages_fts (rowid, subject, body) VALUES
+			(1, 'Quarterly report', 'quarterly report from sam'),
+			(2, 'Quarterly draft', 'quarterly draft notes'),
+			(3, 'Quarterly final', 'quarterly final approved');
+	`)
+	require.NoError(err)
+
+	cases := []struct {
+		name    string
+		excl    vector.FilterExclusions
+		wantIDs []int64
+	}{
+		{"exclude_label", vector.FilterExclusions{LabelGroups: [][]int64{{10}}}, []int64{2, 3}},
+		{"exclude_subject", vector.FilterExclusions{SubjectSubstrings: []string{"draft"}}, []int64{1, 3}},
+		{"exclude_has_attachment", vector.FilterExclusions{HasAttachment: new(true)}, []int64{2, 3}},
+		{"exclude_text_term", vector.FilterExclusions{TextTerms: []string{"sam"}}, []int64{2, 3}},
+		{"exclude_combined", vector.FilterExclusions{TextTerms: []string{"sam"}, SubjectSubstrings: []string{"draft"}}, []int64{3}},
+	}
+
+	for _, tc := range cases {
+		t.Run("vector/"+tc.name, func(t *testing.T) {
+			hits, err := b.Search(ctx, gid, unitVec(768, 0), 10, vector.Filter{Exclude: tc.excl})
+			require.NoError(err)
+			got := make([]int64, len(hits))
+			for i, h := range hits {
+				got[i] = h.MessageID
+			}
+			assert.ElementsMatch(tc.wantIDs, got)
+		})
+		t.Run("fused/"+tc.name, func(t *testing.T) {
+			hits, _, err := b.FusedSearch(ctx, vector.FusedRequest{
+				FTSTerms:   []string{"quarterly"},
+				QueryVec:   unitVec(768, 0),
+				Generation: gid,
+				KPerSignal: 10,
+				Limit:      10,
+				RRFK:       60,
+				Filter:     vector.Filter{Exclude: tc.excl},
+			})
+			require.NoError(err)
+			got := make([]int64, len(hits))
+			for i, h := range hits {
+				got[i] = h.MessageID
+			}
+			assert.ElementsMatch(tc.wantIDs, got)
+		})
+	}
+}

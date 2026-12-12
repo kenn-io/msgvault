@@ -34,7 +34,7 @@ var grammarGroups = map[string]struct{ short, group string }{
 	"fts":         {"Maintain full-text search", helpGroupIndex},
 	"import":      {"Import messages from local exports", helpGroupImport},
 	"label":       {"List archive labels", helpGroupRead},
-	"message":     {"Manage archived messages", helpGroupWrite},
+	"message":     {"Send messages and manage archived message tags", helpGroupWrite},
 	"repair":      {"Repair archived messages and metadata", helpGroupMaintenance},
 	"sender":      {"List message senders", helpGroupRead},
 	"show":        {"Show an archived message", helpGroupRead},
@@ -81,6 +81,8 @@ func ensureCommandGrammar(root *cobra.Command) {
 		markLegacyCommandTree(original, move.Canonical)
 		parent.AddCommand(canonical)
 	}
+	// Commands added after the grammar have only canonical paths.
+	directCommand(root, "message").AddCommand(newMessageSendCommand())
 	configureImportGroup()
 	var updateHelp func(*cobra.Command)
 	updateHelp = func(cmd *cobra.Command) {

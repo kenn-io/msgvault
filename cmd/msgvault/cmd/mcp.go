@@ -576,7 +576,7 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 	flags.BoolVar(bind(&mcpAllowIdentityScoring), prefix+"allow-identity-scoring", false,
 		"Expose manual identity scoring that sends evidence to the fixed Jev provider. Each call requires MCP client confirmation; the client must obtain user approval.")
 	flags.BoolVar(bind(&mcpAllowPersonMerges), prefix+"allow-person-merges", false,
-		"Expose local person merge tools. Each call requires MCP client confirmation; the client must obtain user approval.")
+		"Expose local person merge, merge review and split tools. Each call requires MCP client confirmation; the client must obtain user approval.")
 	flags.BoolVar(bind(&mcpAllowDeliveryPolicyWrites), prefix+"allow-delivery-policy-writes", false,
 		"Expose separate owner-authorized contact delivery policy writes with client confirmation.")
 	flags.BoolVar(bind(&mcpAllowKataWrites), prefix+"allow-kata-writes", false,
@@ -609,6 +609,9 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 	opts.AllowIdentityDecisions, _ = cmd.Flags().GetBool(prefix + "allow-identity-decisions")
 	opts.AllowIdentityScoring, _ = cmd.Flags().GetBool(prefix + "allow-identity-scoring")
 	opts.AllowPersonMerges, _ = cmd.Flags().GetBool(prefix + "allow-person-merges")
+	if opts.AllowPersonMerges {
+		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyPersonMerges)
+	}
 	opts.AllowDeliveryPolicyWrites, _ = cmd.Flags().GetBool(prefix + "allow-delivery-policy-writes")
 	opts.AllowKataWrites, _ = cmd.Flags().GetBool(prefix + "allow-kata-writes")
 	opts.AllowCardDAVWrites, _ = cmd.Flags().GetBool(prefix + "allow-carddav-writes")

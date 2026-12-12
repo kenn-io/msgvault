@@ -1,10 +1,16 @@
 package cmd
 
 import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/cligrammar"
@@ -43,6 +49,25 @@ func notFoundMessageErr(ref string) error {
 		ExitCode: 4,
 		Err:      store.ErrMessageNotFound,
 	}
+}
+
+// inputNotFoundErr reports err as "file not found" when the failed call was
+// reading the selected input path itself; other failures pass through.
+func inputNotFoundErr(path string, err error) error {
+	if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return err
+	}
+	pathErr, ok := errors.AsType[*fs.PathError](err)
+	if !ok {
+		return err
+	}
+	if abs, absErr := filepath.Abs(path); pathErr.Path != path && (absErr != nil || pathErr.Path != abs) {
+		return err
+	}
+	// JSON quoting keeps a name with a newline on one line.
+	name := filepath.Base(path)
+	quoted, _ := json.Marshal(name, jsontext.AllowInvalidUTF8(true))
+	return &cliError{Kind: cliNotFoundKind, Code: "file_not_found", Message: fmt.Sprintf("file not found: %s: %s", quoted, err), ExitCode: 4, Err: err}
 }
 
 func validationErr(cmd *cobra.Command, err error) error {

@@ -76,7 +76,7 @@ func runDaemonCLICommandHTTPWithEnv(
 	}
 
 	var draftFailureReported, paused bool
-	isDraft := api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args)
+	isDraft := api.IsCLIRunDraftCreate(args) || api.IsCLIRunDraftLifecycle(args) || api.IsCLIRunDraftSendAs(args) || api.IsCLIRunMessageSend(args)
 	stderr := &childStderr{w: cmd.ErrOrStderr()}
 	runErr := st.RunCLICommand(cmd.Context(), daemonclient.CLIRunRequest{
 		Args: args, Env: env, Cwd: cwd, GrantDecided: grantDecided,

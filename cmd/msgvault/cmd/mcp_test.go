@@ -185,6 +185,7 @@ func TestMCPCommandForwardsHTTPPolicy(t *testing.T) {
 		mcpserver.OperationFamilyBriefs,
 		mcpserver.OperationFamilyEnrichmentSettings,
 		mcpserver.OperationFamilySweep,
+		mcpserver.OperationFamilyPersonMerges,
 	}, gotServeOpts.OperationWriteFamilies)
 	assert.True(gotServeOpts.AllowProfileWrites)
 	assert.True(gotServeOpts.AllowIdentityDecisions)

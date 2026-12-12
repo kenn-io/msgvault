@@ -15,9 +15,25 @@ import (
 // gate, so it can afford to wait for the connection pool and the checkpoint.
 const (
 	dailyOptimizeTimeout = 90 * time.Second
+	// defaultWALTruncateThreshold triggers an out-of-band TRUNCATE checkpoint
+	// once the SQLite -wal file reaches 256 MiB, so WAL growth does not wait
+	// until the daily maintenance window.
+	defaultWALTruncateThreshold int64 = 256 << 20
+	// walTruncateCooldown throttles post-sync oversized-WAL attempts so a
+	// long-lived reader does not make every back-to-back sync wait on a busy
+	// checkpoint.
+	walTruncateCooldown = 10 * time.Minute
 )
 
-var defaultCheckpointRetryBackoff = []time.Duration{5 * time.Second, 15 * time.Second}
+// defaultCheckpointRetryBackoff spreads daily maintenance retries over ~100s
+// (five 5s attempts with 5s, 10s, 20s, 40s backoff) so a brief reader does not
+// skip a whole day's truncation.
+var defaultCheckpointRetryBackoff = []time.Duration{
+	5 * time.Second,
+	10 * time.Second,
+	20 * time.Second,
+	40 * time.Second,
+}
 
 // MaintenanceReport describes one RunDailyMaintenance pass.
 type MaintenanceReport struct {
@@ -45,7 +61,7 @@ func (s *Store) RunDailyMaintenance(ctx context.Context) (MaintenanceReport, err
 		delays = defaultCheckpointRetryBackoff
 	}
 	policy := backoff.NewExponentialBackOff()
-	policy.Multiplier = 3
+	policy.Multiplier = 2
 	if len(delays) != 0 {
 		policy.InitialInterval = delays[0]
 		policy.MaxInterval = delays[len(delays)-1]
@@ -89,11 +105,107 @@ func (s *Store) CheckpointWALPassive(ctx context.Context) error {
 	return s.dialect.CheckpointWALPassive(ctx, s.db.DB)
 }
 
-func (s *Store) walBytes() int64 {
-	if s.dbPath == "" {
+// SetWALTruncateThresholdForTest sets the WAL size threshold on this Store so
+// tests can exercise threshold-triggered truncation on small fixtures. Passing
+// 0 restores defaultWALTruncateThreshold.
+func (s *Store) SetWALTruncateThresholdForTest(bytes int64) {
+	s.walTruncateThreshold.Store(bytes)
+}
+
+func (s *Store) walTruncateLimit() int64 {
+	if limit := s.walTruncateThreshold.Load(); limit > 0 {
+		return limit
+	}
+	return defaultWALTruncateThreshold
+}
+
+// WALBytes returns the current size in bytes of the SQLite -wal file, or 0 for
+// PostgreSQL, in-memory, or checkpointed archives without a -wal file.
+func (s *Store) WALBytes() int64 {
+	if s.IsPostgreSQL() {
 		return 0
 	}
-	info, err := os.Stat(s.dbPath + "-wal")
+	return s.walBytes()
+}
+
+// WALOversized reports whether the SQLite -wal file has reached the truncation
+// threshold. It performs only a stat syscall and acquires no database lock.
+func (s *Store) WALOversized() bool {
+	if s.IsPostgreSQL() || s.readOnly {
+		return false
+	}
+	return s.walBytes() >= s.walTruncateLimit()
+}
+
+// CheckpointWALIfOversized truncates the SQLite WAL when the -wal file has
+// reached the size threshold. It returns (false, nil) when the WAL is below
+// threshold or on PostgreSQL and read-only stores.
+func (s *Store) CheckpointWALIfOversized(ctx context.Context) (bool, error) {
+	if s.IsPostgreSQL() || s.readOnly {
+		return false, nil
+	}
+	threshold := s.walTruncateLimit()
+	before := s.walBytes()
+	if before < threshold {
+		return false, nil
+	}
+	err := s.CheckpointWALContext(ctx)
+	after := s.walBytes()
+	if err != nil {
+		if isSQLiteContention(err) || errors.Is(err, errWALCheckpointBusy) {
+			slog.Debug("oversized SQLite WAL checkpoint busy",
+				"wal_bytes_before", before,
+				"wal_bytes_after", after,
+				"threshold_bytes", threshold,
+				"error", err)
+		} else {
+			slog.Warn("oversized SQLite WAL checkpoint failed",
+				"wal_bytes_before", before,
+				"wal_bytes_after", after,
+				"threshold_bytes", threshold,
+				"error", err)
+		}
+		return true, fmt.Errorf("checkpoint oversized SQLite WAL: %w", err)
+	}
+	slog.Info("SQLite WAL truncated after passing size threshold",
+		"wal_bytes_before", before,
+		"wal_bytes_after", after,
+		"threshold_bytes", threshold)
+	return true, nil
+}
+
+// truncateOversizedWALAfterSync attempts a truncating WAL checkpoint after a
+// completed sync when the WAL has grown past the size threshold, throttled by
+// walTruncateCooldown.
+func (s *Store) truncateOversizedWALAfterSync(ctx context.Context) {
+	if !s.WALOversized() {
+		return
+	}
+	now := time.Now()
+	if s.walTruncateNow != nil {
+		now = s.walTruncateNow()
+	}
+	s.walTruncateMu.Lock()
+	due := s.lastWALTruncateAttempt.IsZero() || now.Sub(s.lastWALTruncateAttempt) >= walTruncateCooldown
+	if due {
+		s.lastWALTruncateAttempt = now
+	}
+	s.walTruncateMu.Unlock()
+	if !due {
+		return
+	}
+	_, _ = s.CheckpointWALIfOversized(ctx)
+}
+
+func (s *Store) walBytes() int64 {
+	path := s.sqliteFilesystemPath
+	if path == "" {
+		path = s.dbPath
+	}
+	if path == "" {
+		return 0
+	}
+	info, err := os.Stat(path + "-wal")
 	if err != nil {
 		return 0
 	}

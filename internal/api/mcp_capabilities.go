@@ -84,7 +84,8 @@ func mcpOperationDescribed(operationID string, mcpEventsEnabled bool) bool {
 		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment",
 		"listRelationshipTypes", "getRelationshipType", "getPersonRelationship", "createRelationshipType", "patchRelationshipType", "deleteRelationshipType",
 		"createPersonRelationship", "patchPersonRelationship", "deletePersonRelationship",
-		"listPersonRelationships", "listPersonRelationshipReviews", "getPersonNetwork":
+		"listPersonRelationships", "listPersonRelationshipReviews", "getPersonNetwork",
+		"listPersonMerges", "getPersonMerge", "decidePersonMergeCandidate", "splitPersonMerge":
 		return true
 	default:
 		return false

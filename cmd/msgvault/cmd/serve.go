@@ -520,6 +520,18 @@ func runServe(cmd *cobra.Command, args []string) error {
 		stopSyncAlerts()
 		<-syncAlertsDone
 	}()
+	if !s.IsPostgreSQL() {
+		walWatcherCtx, stopWALWatcher := context.WithCancel(ctx)
+		walWatcherDone := make(chan struct{})
+		go func() {
+			defer close(walWatcherDone)
+			runSQLiteWALWatcher(walWatcherCtx, s, operationGate, sqliteWALCheckInterval)
+		}()
+		defer func() {
+			stopWALWatcher()
+			<-walWatcherDone
+		}()
+	}
 	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
 	sched.WithRunWrapper(state.syncAttempts.wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
@@ -1129,6 +1141,25 @@ func runServe(cmd *cobra.Command, args []string) error {
 			logger.Error("failed to schedule Twenty source", "source", source.Identifier, "error", err)
 		} else {
 			logger.Info("scheduled Twenty source", "source", source.Identifier, "schedule", source.Schedule)
+		}
+	}
+	for _, src := range cfg.CalDAV {
+		if src.Enabled && src.Schedule == "" {
+			logger.Warn("CalDAV account is enabled but has no schedule; the daemon will not sync it",
+				"account", src.Name, "hint", `set schedule on the [[caldav]] entry`)
+		}
+	}
+	for _, src := range cfg.ScheduledCalDAVSources() {
+		source := src
+		if err := sched.AddJob(scheduler.Job{
+			Name: api.CalDAVJobName(source.Name), Schedule: source.Schedule,
+			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+				return runConfiguredCalDAVSync(ctx, s, source)
+			}),
+		}); err != nil {
+			logger.Error("failed to schedule CalDAV account", "account", source.Name, "error", err)
+		} else {
+			logger.Info("scheduled CalDAV account", "account", source.Name, "schedule", source.Schedule)
 		}
 	}
 
@@ -3199,6 +3230,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 			return nil
 		}
 		return emit(api.CLIRunEvent{Type: stream, Data: data})
+	}
+	if api.IsCLIRunMessageSend(req.Args) {
+		return a.runCLIMessageSend(ctx, req, emit)
 	}
 	if api.IsCLIRunDraftCreate(req.Args) {
 		if api.IsCLIRunDraftForward(req.Args) {

@@ -14,7 +14,7 @@
   import AppShell from './lib/components/shell/AppShell.svelte';
   import { startSessionReporting } from './lib/telemetry/session';
   import type { ExploreSearchMode } from './lib/explore/models';
-  import { availableSearchModeStorage, parseSearchMode, rememberSearchMode } from './lib/search/modes';
+  import { parseSearchMode, rememberSearchMode } from './lib/search/modes';
   import {
     createAppearancePreferences,
     mergeSavedAppearance,
@@ -113,7 +113,7 @@
     const mode = parseSearchMode(saved.defaultSearchMode);
     // The open view keeps its mode and URL; tabs opened later without a mode
     // in their link read this browser's remembered mode first.
-    if (mode) rememberSearchMode(mode, availableSearchModeStorage());
+    if (mode) rememberSearchMode(mode);
   }
   async function logout(): Promise<void> {
     if (session.loading) return;

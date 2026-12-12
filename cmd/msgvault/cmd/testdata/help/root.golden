@@ -75,7 +75,7 @@ Drafts, calendar, and Kata (write to providers):
   comment     Act on archived Facebook and Instagram comments
   draft       Create and manage provider drafts
   kata        Create Kata issues that quote archived evidence
-  message     Manage archived messages
+  message     Send messages and manage archived message tags
   unarchive   Restore a Gmail message or a Beeper chat to its inbox
 
 Review and delete:

@@ -49,6 +49,24 @@ describe('appearance preferences', () => {
     expect(restored.current).toEqual({ theme: 'system', density: 'compact', overridden: false });
   });
 
+  it('keeps this tab’s appearance when another tab changes its theme', () => {
+    const preferences = createAppearancePreferences({ theme: 'light', density: 'compact' });
+    try {
+      preferences.setTemporary({ theme: 'dark' });
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+
+      localStorage.setItem('msgvault.appearance.theme', 'light');
+      window.dispatchEvent(Object.assign(new Event('storage'), {
+        key: 'msgvault.appearance.theme', newValue: 'light', storageArea: localStorage
+      }));
+
+      expect(preferences.current.theme).toBe('dark');
+      expect(document.documentElement.classList.contains('dark')).toBe(true);
+    } finally {
+      preferences.destroy();
+    }
+  });
+
   it('tracks system dark mode while system is effective and stops after disposal', () => {
     let listener: ((event: MediaQueryListEvent) => void) | undefined;
     const media = {
@@ -66,6 +84,17 @@ describe('appearance preferences', () => {
 
     preferences.destroy();
     expect(media.removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
+  });
+
+  it('keeps the other session override when one field is cleared', () => {
+    sessionStorage.setItem('msgvault.appearance.override', JSON.stringify({ theme: 'dark', density: 'comfortable' }));
+    const preferences = createAppearancePreferences({ theme: 'light', density: 'compact' });
+
+    preferences.clearTemporary('theme');
+
+    expect(sessionStorage.getItem('msgvault.appearance.override')).toBe(JSON.stringify({ density: 'comfortable' }));
+    expect(createAppearancePreferences({ theme: 'light', density: 'compact' }).current)
+      .toEqual({ theme: 'light', density: 'comfortable', overridden: true });
   });
 
   it('keeps the replacement subscription alive when a superseded instance disposes', () => {

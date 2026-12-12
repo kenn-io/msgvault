@@ -1285,6 +1285,7 @@ func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, 
 	if err == nil {
 		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
+		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
 }
@@ -1389,6 +1390,7 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 	if err == nil {
 		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
+		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
 }

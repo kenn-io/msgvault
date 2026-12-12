@@ -26,7 +26,9 @@
     running: { tone: 'working', label: 'Running' },
     failed: { tone: 'unclean', label: 'Needs attention' },
   } as const;
-  const status = $derived(store.loaded ? STATUS[store.health] : { tone: 'idle', label: 'Loading' } as const);
+  // Any known job shows before both status reads return.
+  const ready = $derived(store.loaded || store.health !== 'unavailable');
+  const status = $derived(ready ? STATUS[store.health] : { tone: 'idle', label: 'Loading' } as const);
 </script>
 
 <Menu bind:open align="start" onopenchange={(open) => open && void store.refresh()}>
@@ -34,7 +36,7 @@
     <MenuTrigger ariaLabel={`Sync status: ${status.label}`}>
       {#snippet child({ attachment })}
         <button type="button" class="sync-status" class:sync-status--rail={collapsed} {@attach attachment}>
-          <span class="sync-status__dot" style:--accent-green={store.loaded ? undefined : 'var(--text-muted)'} aria-hidden="true"><StatusDot status={status.tone} label={status.label} /></span>
+          <span class="sync-status__dot" style:--accent-green={ready ? undefined : 'var(--text-muted)'} aria-hidden="true"><StatusDot status={status.tone} label={status.label} /></span>
           <span class:kit-sr-only={collapsed}>{status.label}</span>
         </button>
       {/snippet}

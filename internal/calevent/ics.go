@@ -25,8 +25,12 @@ import (
 
 // EmailInviteSQL identifies email-derived events; source merges preserve source types.
 func EmailInviteSQL(messageType, sourceType, archiveOnly string) string {
-	return fmt.Sprintf("(COALESCE(%s, '') = 'calendar_event' AND COALESCE(%s, '') NOT IN ('gcal', 'mscalendar', 'ics', 'message_import') AND %s)", messageType, sourceType, archiveOnly)
+	return fmt.Sprintf("(COALESCE(%s, '') = 'calendar_event' AND COALESCE(%s, '') NOT IN ('gcal', 'mscalendar', 'caldav', 'ics', 'message_import') AND %s)", messageType, sourceType, archiveOnly)
 }
+
+// ErrNoEvent reports a calendar without a VEVENT, such as one holding only
+// tasks or journal entries.
+var ErrNoEvent = errors.New("calendar has no VEVENT")
 
 // ICSMetadata records the accepted revision independently of the retained raw.
 type ICSMetadata struct {
@@ -38,6 +42,9 @@ type ICSMetadata struct {
 	TimeZone string    `json:"time_zone,omitempty"`
 	ICalUID  string    `json:"ical_uid,omitempty"`
 	Stamp    time.Time `json:"ics_stamp"`
+	// Superseded marks an occurrence edit that a calendar server undid while
+	// keeping its series. It stays archived but overrides nothing.
+	Superseded bool `json:"superseded,omitzero"`
 }
 
 type ICSComponent struct {
@@ -61,6 +68,9 @@ func DecodeICS(raw, metadata []byte, calendarZone string) (Event, bool, error) {
 	var meta ICSMetadata
 	if err := json.Unmarshal(metadata, &meta); err != nil {
 		return Event{}, false, fmt.Errorf("decode ICS metadata: %w", err)
+	}
+	if meta.Superseded {
+		return Event{}, false, nil
 	}
 	// A MIME-only cancellation can omit both METHOD and DTSTART in retained raw.
 	components, err := parseICS(raw, "", calendarZone, meta.Status == "cancelled")
@@ -146,7 +156,7 @@ func parseICS(raw []byte, method, calendarZone string, retainedCancellation bool
 	calendarZone = normalizeICSZone(cmp.Or(calendarZone, strings.TrimSpace(declaredZone), "UTC"))
 	events := cal.Events()
 	if len(events) == 0 {
-		return nil, errors.New("calendar has no VEVENT")
+		return nil, ErrNoEvent
 	}
 	var zoneComponents []*ical.Component
 	for _, comp := range cal.Children {
