@@ -16,9 +16,12 @@ function expectOneInitialTaskRead(requests: Request[]): void {
 }
 
 describe('TaskLinks', () => {
-  afterEach(() => window.dispatchEvent(Object.assign(new Event('storage'), {
-    key: 'msgvault.tasks.setup-notice-hidden', newValue: null, storageArea: localStorage
-  })));
+  afterEach(() => {
+    localStorage.setItem('msgvault.tasks.setup-notice-hidden', 'false');
+    window.dispatchEvent(Object.assign(new Event('storage'), {
+      key: 'msgvault.tasks.setup-notice-hidden', newValue: 'false', storageArea: localStorage
+    }));
+  });
 
   it('unlinks two tasks from the same message in sequence', async () => {
     let tasks = [{ id: 'one', title: 'First task' }, { id: 'two', title: 'Second task' }];
