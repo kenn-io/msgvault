@@ -43,7 +43,7 @@ func AssembleMeetingDocument(row AssemblyMessage, policy AssemblyPolicy) (Docume
 
 	addRegion := func(start, end int) {
 		chunks = append(chunks, genericMeetingRegion(row.ID, body, header, start, end,
-			policy.MaxChunkRunes, len(chunks))...)
+			policy.MaxChunkRunes, policy.maxSpans(), len(chunks))...)
 	}
 
 	if !layout.hasHeader {
@@ -56,7 +56,7 @@ func AssembleMeetingDocument(row AssemblyMessage, policy AssemblyPolicy) (Docume
 			oversizedDocument := policy.MaxDocumentUTF8Bytes > 0 && len(body) > policy.MaxDocumentUTF8Bytes
 			if layout.stableTurns && !oversizedDocument {
 				chunks = append(chunks, packMeetingTurns(row.ID, body, header, layout.turns,
-					policy.MaxChunkRunes, len(chunks))...)
+					policy.MaxChunkRunes, policy.maxSpans(), len(chunks))...)
 			} else {
 				addRegion(layout.transcriptStart, layout.transcriptEnd)
 			}
@@ -175,13 +175,13 @@ func lineRegion(lines []meetingLine, first, limit int) (int, int) {
 	return lines[first].start, lines[limit-1].end
 }
 
-func genericMeetingRegion(messageID int64, body, header string, start, end, maxRunes, firstIndex int) []OwnedChunk {
+func genericMeetingRegion(messageID int64, body, header string, start, end, maxRunes, maxSpans, firstIndex int) []OwnedChunk {
 	if end <= start {
 		return nil
 	}
 	runes := []rune(body)
 	region := string(runes[start:end])
-	spans, tailDropped := ChunkText(region, maxRunes, 0, maxSpansPerMessage)
+	spans, tailDropped := ChunkText(region, maxRunes, 0, maxSpans)
 	chunks := make([]OwnedChunk, 0, len(spans))
 	for i, span := range spans {
 		chunks = append(chunks, OwnedChunk{
@@ -194,7 +194,7 @@ func genericMeetingRegion(messageID int64, body, header string, start, end, maxR
 	return chunks
 }
 
-func packMeetingTurns(messageID int64, body, header string, turns []meetingLine, maxRunes, firstIndex int) []OwnedChunk {
+func packMeetingTurns(messageID int64, body, header string, turns []meetingLine, maxRunes, maxSpans, firstIndex int) []OwnedChunk {
 	if len(turns) == 0 {
 		return nil
 	}
@@ -217,7 +217,7 @@ func packMeetingTurns(messageID int64, body, header string, turns []meetingLine,
 				packStart = -1
 			}
 			chunks = append(chunks, genericMeetingRegion(messageID, body, header,
-				turn.start, turn.end, maxRunes, firstIndex+len(chunks))...)
+				turn.start, turn.end, maxRunes, maxSpans, firstIndex+len(chunks))...)
 			continue
 		}
 		if packStart < 0 {

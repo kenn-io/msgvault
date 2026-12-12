@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"regexp"
 	"runtime"
@@ -88,19 +89,26 @@ func ChunkOverlapRunes(maxRunes int) int {
 	return maxRunes / 30
 }
 
-// MaxSpansFor returns how many windows one message may use. Windows of 2,000
-// runes and above keep BaseMaxSpans. Smaller windows get as many as reach the
-// same text, plus 5% because soft breaks end a window early, so a model with a
-// short input still indexes as much of a long message as a 2,000-rune one.
-// The cap follows the window alone, and the window is part of the generation
-// fingerprint, so one fingerprint always names one chunk layout.
-func MaxSpansFor(maxRunes int) int {
-	if maxRunes >= 2000 || maxRunes <= 0 {
+// MaxSpansFor returns how many windows one message may use. Only Arctic XS in
+// a window under 2,000 runes gets more than BaseMaxSpans: as many windows as
+// reach the same text as BaseMaxSpans windows of 2,000 runes, plus 5% because
+// soft breaks end a window early, so its short input still indexes as much of a
+// long message as a 2,000-rune one. Every other model and window keeps
+// BaseMaxSpans and its prior generation fingerprint. The cap follows the model
+// and window, both part of the generation fingerprint, so one fingerprint
+// always names one chunk layout.
+func MaxSpansFor(model string, maxRunes int) int {
+	if model != embedlocal.ArcticXSModel || maxRunes >= 2000 || maxRunes <= 0 {
 		return BaseMaxSpans
 	}
 	step := maxRunes - ChunkOverlapRunes(maxRunes)
 	n := 1 + (nomicReachRunes-maxRunes+step-1)/step
 	return min((n*105+99)/100, maxWindowSpans)
+}
+
+// MaxSpans returns how many windows one message may use under this recipe.
+func (e EmbeddingsConfig) MaxSpans() int {
+	return MaxSpansFor(e.Model, e.MaxInputChars)
 }
 
 const (
@@ -573,9 +581,9 @@ func (c *Config) GenerationFingerprint() string {
 	fp := fmt.Sprintf("%s:%s:c%d:e%d",
 		c.Embeddings.Fingerprint(), c.Preprocess.Fingerprint(), c.Embeddings.MaxInputChars,
 		embedPolicyVersion)
-	// A window under 2,000 runes spans more windows than it once did; the segment
-	// stales an index laid out under the old cap of 64.
-	if spans := MaxSpansFor(c.Embeddings.MaxInputChars); spans != BaseMaxSpans {
+	// Arctic XS in a window under 2,000 runes spans more windows than it once
+	// did; the segment stales an index laid out under the old cap of 64.
+	if spans := c.Embeddings.MaxSpans(); spans != BaseMaxSpans {
 		fp += ":n" + strconv.Itoa(spans)
 	}
 	if c.Embeddings.VectorIdentity != "" {
@@ -599,19 +607,39 @@ func (c *Config) GenerationFingerprint() string {
 // GeminiQueryPrefix is the search query prefix for Gemini embedding models.
 const GeminiQueryPrefix = "task: search result | query: "
 
-var generationPolicyPattern = regexp.MustCompile(`^.+:[0-9]+:p([0-9]+)-[01]{6}:c[0-9]+:e([0-9]+)(?::n[0-9]+)?(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
+var generationPolicyPattern = regexp.MustCompile(`^(.+):([0-9]+):p([0-9]+)-[01]{6}:c([0-9]+):e([0-9]+)(?::n([0-9]+))?(:[kt][0-9a-f]{64})?(:akit:d[0-9a-f]{64}|:avoyage-contextual:v([0-9]+))?(:s(mt-[a-z0-9_,-]+(:src-[0-9,]+)?|src-[0-9,]+))?$`)
 
-// NewerGenerationPolicy reports whether a fingerprint has an unknown or newer policy.
+// NewerGenerationPolicy reports whether a fingerprint has an unknown or newer
+// policy: a version above this one's, a numeric field that doesn't parse, or a
+// span cap other than the one this version writes for the stored model and
+// window.
 func NewerGenerationPolicy(fingerprint string) bool {
 	match := generationPolicyPattern.FindStringSubmatch(fingerprint)
 	if match == nil {
 		return true
 	}
-	newer := func(value string, current uint64) bool {
-		version, err := strconv.ParseUint(value, 10, 64)
-		return err != nil || version > current
+	number := func(value string) (uint64, bool) {
+		n, err := strconv.ParseUint(value, 10, 64)
+		return n, err == nil
 	}
-	return newer(match[1], preprocessVersion) || newer(match[2], embedPolicyVersion) || (match[5] != "" && newer(match[5], contextPolicyVersion))
+	newer := func(value string, current uint64) bool {
+		version, ok := number(value)
+		return !ok || version > current
+	}
+	if _, ok := number(match[2]); !ok {
+		return true
+	}
+	window, ok := number(match[4])
+	if !ok || window > math.MaxInt32 {
+		return true
+	}
+	if match[6] != "" {
+		spans, ok := number(match[6])
+		if !ok || spans != uint64(MaxSpansFor(match[1], int(window))) || spans == BaseMaxSpans {
+			return true
+		}
+	}
+	return newer(match[3], preprocessVersion) || newer(match[5], embedPolicyVersion) || (match[9] != "" && newer(match[9], contextPolicyVersion))
 }
 
 // destinationFingerprint hashes the normalized embedding destination so

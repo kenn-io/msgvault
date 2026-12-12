@@ -1183,6 +1183,36 @@ func TestLocalEmbeddingsSwitchKeepsANewerUnfinishedIndex(t *testing.T) {
 	assert.Equal(t, newer, building.ID)
 }
 
+// A span cap this version doesn't write for the stored model and window comes
+// from a layout it can't reproduce, so the switch leaves that index alone.
+const unknownSpanCapFingerprint = "snowflake-arctic-embed-xs:384:p1-111111:c510:e1:n999"
+
+func TestLocalEmbeddingsSwitchKeepsAnActiveIndexWithAnUnknownSpanCap(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, false, nil)
+	backend := f.handle.vf.Backend
+	unknown, err := backend.CreateGeneration(f.ctx, "snowflake-arctic-embed-xs", 384, unknownSpanCapFingerprint)
+	require.NoError(t, err)
+	require.NoError(t, backend.ActivateGeneration(f.ctx, unknown, true))
+	f.requireSwitchRefused(t, "active generation")
+	active, err := backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, unknown, active.ID)
+}
+
+func TestLocalEmbeddingsSwitchKeepsAnUnfinishedIndexWithAnUnknownSpanCap(t *testing.T) {
+	f := newLocalActivationFixture(t, "")
+	f.useStockNomic(t, false, nil)
+	backend := f.handle.vf.Backend
+	unknown, err := backend.CreateGeneration(f.ctx, "snowflake-arctic-embed-xs", 384, unknownSpanCapFingerprint)
+	require.NoError(t, err)
+	f.requireSwitchRefused(t, "unfinished generation")
+	building, err := backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, building)
+	assert.Equal(t, unknown, building.ID)
+}
+
 func TestLocalEmbeddingsInspectReportsOllamaNomicOnAnUnconfiguredInstall(t *testing.T) {
 	f := newLocalActivationFixture(t, "")
 	f.ollamaTags = true

@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -228,8 +229,9 @@ func TestChunkText(t *testing.T) {
 // full stays covered, and the cap still stops runaway text.
 func TestChunkPolicyKeepsLongMessagesIndexedForShortWindows(t *testing.T) {
 	const window = 510
-	policy := EmbeddingChunkPolicy(window)
-	assert.Equal(t, vector.MaxSpansFor(window), policy.MaxSpans)
+	spans := vector.MaxSpansFor(embedlocal.ArcticXSModel, window)
+	policy := ChunkPolicyFor(window, spans)
+	assert.Equal(t, spans, policy.MaxSpans)
 	assert.Greater(t, policy.MaxSpans, maxSpansPerMessage)
 	// The longest hard-cut text 64 windows of 2,000 runes reach.
 	covered := strings.Repeat("a", 123842)
@@ -243,5 +245,39 @@ func TestChunkPolicyKeepsLongMessagesIndexedForShortWindows(t *testing.T) {
 	got, dropped = policy.Chunk(strings.Repeat("a", 1_000_000))
 	assert.True(t, dropped)
 	assert.Len(t, got, policy.MaxSpans)
-	assert.Equal(t, maxSpansPerMessage, EmbeddingChunkPolicy(2000).MaxSpans)
+	assert.Equal(t, maxSpansPerMessage, EmbeddingChunkPolicy(window).MaxSpans, "any other model keeps the base cap")
+	assert.Equal(t, maxSpansPerMessage, ChunkPolicyFor(2000, 0).MaxSpans)
+}
+
+// Every assembly path chunks under the span cap its policy carries, and a policy
+// without one keeps the base cap.
+func TestAssemblyPolicyAppliesItsSpanCapToEveryPath(t *testing.T) {
+	const window, wide = 8, maxSpansPerMessage + 20
+	body := strings.Repeat("abcdefgh", wide+10)
+	row := AssemblyMessage{ID: 1, ConversationID: 2, MessageType: "email", Body: body, LastModified: "v1"}
+	for _, tc := range []struct {
+		name   string
+		chunks func(AssemblyPolicy) int
+	}{
+		{"ordinary", func(p AssemblyPolicy) int {
+			doc, ok := assembleOrdinaryDocument(row, p)
+			require.True(t, ok)
+			return len(doc.Chunks)
+		}},
+		{"meeting", func(p AssemblyPolicy) int {
+			doc, err := AssembleMeetingDocument(row, p)
+			require.NoError(t, err)
+			return len(doc.Chunks)
+		}},
+		{"chat", func(p AssemblyPolicy) int {
+			return len(ChatWindowAssembler{Policy: p}.members([]AssemblyMessage{{
+				ID: 1, ConversationID: 2, MessageType: contextualChatMessageType, Body: body,
+			}})[0].chunks)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, maxSpansPerMessage, tc.chunks(AssemblyPolicy{MaxChunkRunes: window}))
+			assert.Equal(t, wide, tc.chunks(AssemblyPolicy{MaxChunkRunes: window, MaxSpans: wide}))
+		})
+	}
 }

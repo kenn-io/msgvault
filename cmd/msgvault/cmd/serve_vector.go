@@ -242,8 +242,8 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 		messageWorker := embed.NewWorker(embed.WorkerDeps{
 			Backend: deps.Backend, VectorsDB: deps.VectorsDB, MainDB: deps.MainDB,
 			Store: deps.Store, Client: messageClient, Preprocess: embed.PreprocessConfigFor(vectorCfg),
-			MaxInputChars: vectorCfg.Embeddings.MaxInputChars,
-			BatchSize:     vectorCfg.Embeddings.BatchSize, BuildScope: vectorCfg.Embed.Scope.BuildScope(),
+			MaxInputChars: vectorCfg.Embeddings.MaxInputChars, MaxSpans: vectorCfg.Embeddings.MaxSpans(),
+			BatchSize: vectorCfg.Embeddings.BatchSize, BuildScope: vectorCfg.Embed.Scope.BuildScope(),
 			Rebind: deps.Rebind, LastModifiedExpr: deps.LastModifiedExpr,
 			TotalPending: deps.TotalPending, Progress: deps.Progress, Log: deps.Log,
 			Recorder:    deps.Store,
@@ -275,6 +275,7 @@ func newEmbeddingRuntime(vectorCfg vector.Config, deps embeddingRuntimeDeps) (*e
 		personClient := embed.NewVoyageClient(clientConfig)
 		policy := embed.AssemblyPolicy{
 			MaxChunkRunes:           vectorCfg.Embeddings.MaxInputChars,
+			MaxSpans:                vectorCfg.Embeddings.MaxSpans(),
 			MaxDocumentUTF8Bytes:    contextualDocumentUTF8Limit,
 			DocumentPrefixUTF8Bytes: len(vectorCfg.Embeddings.DocumentPrefix),
 			Preprocess:              embed.PreprocessConfigFor(vectorCfg),

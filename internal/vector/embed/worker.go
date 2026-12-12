@@ -78,7 +78,9 @@ type WorkerDeps struct {
 	Preprocess    PreprocessConfig
 	BuildScope    vector.BuildScope
 	MaxInputChars int
-	BatchSize     int
+	// MaxSpans caps the windows one message may use. Zero means BaseMaxSpans.
+	MaxSpans  int
+	BatchSize int
 	// beforeSkipStamp is a test hook for read-to-stamp race coverage.
 	beforeSkipStamp func(ctx context.Context, ids []int64)
 	// MaxConsecutiveFailures caps the number of consecutive batch
@@ -889,7 +891,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 		// gets its prose tail through the cap.
 		preprocessCfg := w.deps.Preprocess
 		if preprocessCfg.MaxBodyRunes == 0 && w.deps.MaxInputChars > 0 {
-			preprocessCfg.MaxBodyRunes = EmbeddingChunkPolicy(w.deps.MaxInputChars).MaxBodyRunes
+			preprocessCfg.MaxBodyRunes = ChunkPolicyFor(w.deps.MaxInputChars, w.deps.MaxSpans).MaxBodyRunes
 		}
 		// Pass maxChars=0 so Preprocess does NOT truncate the final
 		// output by character count. Chunking (below) takes the full
@@ -966,7 +968,7 @@ func (w *Worker) embedBatch(ctx context.Context, gen vector.GenerationID, ids []
 	// system error dumps, base64 blobs that survived sanitize): one
 	// such message could otherwise produce thousands of chunks and
 	// blow the batch past the embedder's request-time budget.
-	chunkPolicy := EmbeddingChunkPolicy(w.deps.MaxInputChars)
+	chunkPolicy := ChunkPolicyFor(w.deps.MaxInputChars, w.deps.MaxSpans)
 	var pieces []inputChunk
 	var inputs []string
 	for _, m := range msgs {
@@ -1693,9 +1695,18 @@ type ChunkPolicy struct {
 
 // EmbeddingChunkPolicy returns the current production message chunk policy.
 func EmbeddingChunkPolicy(maxRunes int) ChunkPolicy {
+	return ChunkPolicyFor(maxRunes, maxSpansPerMessage)
+}
+
+// ChunkPolicyFor returns the message chunk policy for a window and span cap; a
+// zero cap means BaseMaxSpans. Callers take the cap from EmbeddingsConfig.MaxSpans.
+func ChunkPolicyFor(maxRunes, maxSpans int) ChunkPolicy {
+	if maxSpans <= 0 {
+		maxSpans = maxSpansPerMessage
+	}
 	return ChunkPolicy{
-		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: vector.MaxSpansFor(maxRunes),
-		MaxBodyRunes: maxRunes * vector.MaxSpansFor(maxRunes) * rawBodyMultiplier,
+		MaxRunes: maxRunes, OverlapRunes: chunkOverlapFor(maxRunes), MaxSpans: maxSpans,
+		MaxBodyRunes: maxRunes * maxSpans * rawBodyMultiplier,
 	}
 }
 

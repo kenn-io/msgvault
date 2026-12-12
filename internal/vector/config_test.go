@@ -2,6 +2,7 @@ package vector
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal"
 )
 
 func TestConfig_Validate(t *testing.T) {
@@ -852,31 +854,79 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 	}
 }
 
-func TestMaxSpansForScalesShortWindows(t *testing.T) {
-	assert.Equal(t, BaseMaxSpans, MaxSpansFor(0))
-	assert.Equal(t, BaseMaxSpans, MaxSpansFor(2000))
-	assert.Equal(t, BaseMaxSpans, MaxSpansFor(32768))
-	assert.Equal(t, maxWindowSpans, MaxSpansFor(100))
+func TestMaxSpansForScalesShortArcticXSWindows(t *testing.T) {
+	arctic := embedlocal.ArcticXSModel
+	assert.Equal(t, BaseMaxSpans, MaxSpansFor(arctic, 0))
+	assert.Equal(t, BaseMaxSpans, MaxSpansFor(arctic, 2000))
+	assert.Equal(t, BaseMaxSpans, MaxSpansFor(arctic, 32768))
+	assert.Equal(t, maxWindowSpans, MaxSpansFor(arctic, 100))
 	// A window reaches as much text as 64 windows of 2,000 runes, with 5% extra.
 	for _, window := range []int{400, 510, 1000, 1999} {
 		step := window - ChunkOverlapRunes(window)
-		assert.GreaterOrEqual(t, window+(MaxSpansFor(window)-1)*step, nomicReachRunes, "window %d", window)
-		assert.Greater(t, MaxSpansFor(window), BaseMaxSpans, "window %d", window)
+		assert.GreaterOrEqual(t, window+(MaxSpansFor(arctic, window)-1)*step, nomicReachRunes, "window %d", window)
+		assert.Greater(t, MaxSpansFor(arctic, window), BaseMaxSpans, "window %d", window)
+		assert.Equal(t, BaseMaxSpans, MaxSpansFor("nomic-embed-text", window), "window %d", window)
 	}
 }
 
-// One fingerprint names one chunk layout: a window under 2,000 runes carries its
-// span cap, and a window of 2,000 runes or more keeps its legacy bytes.
+// One fingerprint names one chunk layout: Arctic XS in a window under 2,000
+// runes carries its span cap whether the server is built in or remote, and every
+// other recipe keeps its legacy bytes.
 func TestGenerationFingerprintNamesTheSpanCap(t *testing.T) {
 	cfg := validConfig()
+	cfg.Embeddings.Model, cfg.Embeddings.Dimension = embedlocal.ArcticXSModel, 384
 	cfg.Embeddings.MaxInputChars = 2000
 	assert.NotContains(t, cfg.GenerationFingerprint(), ":n")
 	cfg.Embeddings.MaxInputChars = 510
-	fp := cfg.GenerationFingerprint()
-	assert.Contains(t, fp, fmt.Sprintf(":e%d:n%d", embedPolicyVersion, MaxSpansFor(510)))
-	assert.False(t, NewerGenerationPolicy(fp))
+	remote := cfg.GenerationFingerprint()
+	assert.Contains(t, remote, fmt.Sprintf(":e%d:n%d", embedPolicyVersion, MaxSpansFor(cfg.Embeddings.Model, 510)))
+	assert.False(t, NewerGenerationPolicy(remote))
+	cfg.Embeddings.LocalOnly = true
+	assert.Equal(t, remote, cfg.GenerationFingerprint(), "one model and window is one layout on any endpoint")
 	cfg.Embeddings.MaxInputChars = 1000
-	assert.NotEqual(t, fp, cfg.GenerationFingerprint())
+	assert.NotEqual(t, remote, cfg.GenerationFingerprint())
+}
+
+// A model other than Arctic XS keeps the span cap and fingerprint it always had,
+// so a small window doesn't stale its active index.
+func TestUnrelatedSmallWindowKeepsItsActiveIndex(t *testing.T) {
+	cfg := validConfig()
+	cfg.Embeddings.MaxInputChars = 510
+	legacy := fmt.Sprintf("%s:%s:c510:e%d", cfg.Embeddings.Fingerprint(), cfg.Preprocess.Fingerprint(), embedPolicyVersion)
+	assert.Equal(t, legacy, cfg.GenerationFingerprint())
+	backend := &fakeBackend{active: &Generation{ID: 1, Fingerprint: legacy}}
+	active, err := ResolveActiveForFingerprint(t.Context(), backend, cfg.GenerationFingerprint())
+	require.NoError(t, err)
+	assert.Equal(t, GenerationID(1), active.ID)
+}
+
+// A stored span cap other than the one this version writes for its model and
+// window belongs to a layout this version can't reproduce.
+func TestNewerGenerationPolicyRefusesUnknownSpanCaps(t *testing.T) {
+	cfg := validConfig()
+	cfg.Embeddings.Model, cfg.Embeddings.Dimension = embedlocal.ArcticXSModel, 384
+	cfg.Embeddings.MaxInputChars = 510
+	current := cfg.GenerationFingerprint()
+	cap := MaxSpansFor(cfg.Embeddings.Model, 510)
+	nomic := validConfig()
+	require.False(t, NewerGenerationPolicy(current))
+	withCap := func(fp string, n string) string { return strings.Replace(fp, fmt.Sprintf(":n%d", cap), ":n"+n, 1) }
+	for _, tc := range []struct {
+		name        string
+		fingerprint string
+		want        bool
+	}{
+		{"unknown cap", withCap(current, strconv.Itoa(cap+1)), true},
+		{"zero cap", withCap(current, "0"), true},
+		{"overflowing cap", withCap(current, "99999999999999999999"), true},
+		{"cap on a model that never writes one", strings.Replace(nomic.GenerationFingerprint(), ":e1", ":e1:n5", 1), true},
+		{"cap on a window that never writes one", strings.Replace(current, ":c510", ":c2000", 1), true},
+		{"overflowing window", strings.Replace(current, ":c510", ":c99999999999999999999", 1), true},
+		{"overflowing dimension", strings.Replace(current, ":384:", ":99999999999999999999:", 1), true},
+		{"no cap on a small Arctic XS window", strings.Replace(current, fmt.Sprintf(":n%d", cap), "", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
+	}
 }
 
 func TestEmbeddingsConfig_LocalCompatible(t *testing.T) {
