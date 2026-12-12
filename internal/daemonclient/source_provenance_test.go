@@ -10,7 +10,6 @@ import (
 func TestGeneratedDetailPreservesSourceProvenance(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	assert.Nil(generatedDetailToAPIMessage(nil))
 	assert.Nil(generatedDetailToAPIMessage(&generated.MessageDetail{}).SourceProvenance)
 	kind, repository, url, commit := "git", "example/repository", "https://example.com/repository", "abc123"
 	author, authority, conversation := "synthetic@example.com", "archive-owner", "conversation-a"

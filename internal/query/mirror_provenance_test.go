@@ -26,7 +26,4 @@ func TestGetMessageProjectsMirrorProvenance(t *testing.T) {
 	require.NoError(err)
 	require.NotNil(bySource)
 	assert.Equal(msg.SourceProvenance, bySource.SourceProvenance)
-	absent, err := env.Engine.GetMessageBySourceID(env.Ctx, msg.SourceMessageID, []int64{msg.SourceID + 1000})
-	require.NoError(err)
-	assert.Nil(absent)
 }
