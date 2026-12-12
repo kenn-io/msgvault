@@ -725,16 +725,32 @@ func mergeIntoExclusions(dst *Exclusions, src *Query) {
 		dst.HasAttachment = src.HasAttachment
 	}
 	if src.BeforeDate != nil {
-		dst.BeforeDate = src.BeforeDate
+		// -before:T excludes sent_at < T (keeps sent_at >= T); repeating
+		// requires every bound, which tightens to the latest cutoff.
+		if dst.BeforeDate == nil || src.BeforeDate.After(*dst.BeforeDate) {
+			dst.BeforeDate = src.BeforeDate
+		}
 	}
 	if src.AfterDate != nil {
-		dst.AfterDate = src.AfterDate
+		// -after:T excludes sent_at >= T (keeps sent_at < T); repeating
+		// requires every bound, which tightens to the earliest cutoff.
+		if dst.AfterDate == nil || src.AfterDate.Before(*dst.AfterDate) {
+			dst.AfterDate = src.AfterDate
+		}
 	}
 	if src.LargerThan != nil {
-		dst.LargerThan = src.LargerThan
+		// -larger:N excludes size > N (keeps size <= N); repeating
+		// requires every bound, which tightens to the smallest threshold.
+		if dst.LargerThan == nil || *src.LargerThan < *dst.LargerThan {
+			dst.LargerThan = src.LargerThan
+		}
 	}
 	if src.SmallerThan != nil {
-		dst.SmallerThan = src.SmallerThan
+		// -smaller:N excludes size < N (keeps size >= N); repeating
+		// requires every bound, which tightens to the largest threshold.
+		if dst.SmallerThan == nil || *src.SmallerThan > *dst.SmallerThan {
+			dst.SmallerThan = src.SmallerThan
+		}
 	}
 	dst.ConversationIDs = append(dst.ConversationIDs, src.ConversationIDs...)
 	dst.MessageTypes = append(dst.MessageTypes, src.MessageTypes...)

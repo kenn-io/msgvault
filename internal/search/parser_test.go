@@ -906,3 +906,51 @@ func TestParseNegationPredicatesAndOR(t *testing.T) {
 		assert.Equal(t, []string{"draft"}, q.Alternatives[1].Exclude.TextTerms)
 	})
 }
+
+func TestParseNegationRepeatedBoundsOrderIndependent(t *testing.T) {
+	t.Run("repeated -larger keeps smallest threshold", func(t *testing.T) {
+		q1 := Parse("-larger:100 -larger:500")
+		q2 := Parse("-larger:500 -larger:100")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.Exclude.LargerThan)
+		require.NotNil(t, q2.Exclude.LargerThan)
+		assert.Equal(t, int64(100), *q1.Exclude.LargerThan)
+		assert.Equal(t, int64(100), *q2.Exclude.LargerThan)
+	})
+
+	t.Run("repeated -smaller keeps largest threshold", func(t *testing.T) {
+		q1 := Parse("-smaller:100 -smaller:500")
+		q2 := Parse("-smaller:500 -smaller:100")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.Exclude.SmallerThan)
+		require.NotNil(t, q2.Exclude.SmallerThan)
+		assert.Equal(t, int64(500), *q1.Exclude.SmallerThan)
+		assert.Equal(t, int64(500), *q2.Exclude.SmallerThan)
+	})
+
+	t.Run("repeated -before keeps latest date", func(t *testing.T) {
+		want := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC)
+		q1 := Parse("-before:2024-01-01 -before:2024-06-01")
+		q2 := Parse("-before:2024-06-01 -before:2024-01-01")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.Exclude.BeforeDate)
+		require.NotNil(t, q2.Exclude.BeforeDate)
+		assert.Equal(t, want, *q1.Exclude.BeforeDate)
+		assert.Equal(t, want, *q2.Exclude.BeforeDate)
+	})
+
+	t.Run("repeated -after keeps earliest date", func(t *testing.T) {
+		want := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+		q1 := Parse("-after:2024-01-01 -after:2024-06-01")
+		q2 := Parse("-after:2024-06-01 -after:2024-01-01")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.Exclude.AfterDate)
+		require.NotNil(t, q2.Exclude.AfterDate)
+		assert.Equal(t, want, *q1.Exclude.AfterDate)
+		assert.Equal(t, want, *q2.Exclude.AfterDate)
+	})
+}

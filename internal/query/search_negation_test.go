@@ -61,8 +61,16 @@ func TestSQLiteEngineSearchNegation(t *testing.T) {
 			{"quarterly -subject:Question", []int64{1, 2, 3}},
 			{"quarterly -before:2024-02-01", []int64{3, 4}},
 			{"quarterly -after:2024-02-01", []int64{1, 2}},
+			{"quarterly -before:2024-01-20 -before:2024-02-10", []int64{4}},
+			{"quarterly -before:2024-02-10 -before:2024-01-20", []int64{4}},
+			{"quarterly -after:2024-01-20 -after:2024-02-10", []int64{1, 2}},
+			{"quarterly -after:2024-02-10 -after:2024-01-20", []int64{1, 2}},
 			{"quarterly -larger:1800", []int64{1, 3}},
 			{"quarterly -smaller:1800", []int64{2, 4}},
+			{"quarterly -larger:1200 -larger:2500", []int64{1}},
+			{"quarterly -larger:2500 -larger:1200", []int64{1}},
+			{"quarterly -smaller:1200 -smaller:2500", []int64{4}},
+			{"quarterly -smaller:2500 -smaller:1200", []int64{4}},
 			{"-sam -label:Work", []int64{2, 3, 5}},
 			{"-label:IMPORTANT -label:Work", []int64{3, 5}},
 			{"hello - world", []int64{1}},
@@ -105,28 +113,79 @@ func TestSQLiteEngineSearchNegation(t *testing.T) {
 	})
 
 	t.Run("SearchMessageBodies excludes negated body terms", func(t *testing.T) {
-		q := search.Parse("quarterly -sam -label:Work")
+		// -label:Work removes msgs 1 and 4; -co-op independently removes msg 2, leaving only msg 3.
+		q := search.Parse("quarterly -co-op -label:Work")
 		require.NoError(q.Err())
 		res, err := env.Engine.SearchMessageBodies(env.Ctx, q, 100, 0)
 		require.NoError(err)
-		assertMessageIDs(t, res.Messages, []int64{2, 3})
+		assertMessageIDs(t, res.Messages, []int64{3})
+	})
+
+	t.Run("SearchMessageBodies excludes SQLite unicode61 emoji tokens", func(t *testing.T) {
+		dbtest.SkipIfPostgres(t, "SQLite unicode61 emoji tokenization regression")
+		_, err := env.DB.ExecContext(t.Context(), `
+			UPDATE message_bodies SET body_text = CASE message_id
+				WHEN 3 THEN '🫨 needle marker'
+				WHEN 4 THEN 'needle only'
+				ELSE body_text
+			END;
+		`)
+		require.NoError(err)
+		env.EnableFTS()
+
+		q := search.Parse("needle -🫨")
+		require.NoError(q.Err())
+		res, err := env.Engine.SearchMessageBodies(env.Ctx, q, 100, 0)
+		require.NoError(err)
+		assertMessageIDs(t, res.Messages, []int64{4})
+
+		// Separators that produce no unicode61 tokens remain harmless no-ops.
+		for _, benign := range []string{"needle -!!!", "needle -©"} {
+			qBenign := search.Parse(benign)
+			require.NoError(qBenign.Err())
+			resBenign, err := env.Engine.SearchMessageBodies(env.Ctx, qBenign, 100, 0)
+			require.NoError(err)
+			assertMessageIDs(t, resBenign.Messages, []int64{3, 4})
+		}
+
+		// Restore msg 3 and 4 bodies for subsequent subtests.
+		_, err = env.DB.ExecContext(t.Context(), `
+			UPDATE message_bodies SET body_text = CASE message_id
+				WHEN 3 THEN 'quarterly follow up from alice'
+				WHEN 4 THEN 'quarterly report for finance'
+				ELSE body_text
+			END;
+		`)
+		require.NoError(err)
+		env.EnableFTS()
 	})
 
 	t.Run("Aggregate and GetTotalStats honor exclusions", func(t *testing.T) {
-		opts := DefaultAggregateOptions()
-		opts.SearchQuery = "quarterly -label:SPAM -sam"
-		rows, err := env.Engine.Aggregate(env.Ctx, ViewSenders, opts)
-		require.NoError(err)
-		// Remaining matches: msg 2 (alice), msg 3 (bob), msg 4 (alice) -> total 3.
-		var total int64
-		for _, r := range rows {
-			total += r.Count
-		}
-		assert.Equal(t, int64(3), total)
+		// Check label and text exclusions independently so neither masks the other.
+		for _, tc := range []struct {
+			query string
+			want  int64
+		}{
+			{"quarterly -label:SPAM", 3}, // msgs 2, 3, 4
+			{"quarterly -co-op", 3},      // msgs 1, 3, 4
+			{"quarterly -label:SPAM -co-op", 2},
+		} {
+			t.Run(tc.query, func(t *testing.T) {
+				opts := DefaultAggregateOptions()
+				opts.SearchQuery = tc.query
+				rows, err := env.Engine.Aggregate(env.Ctx, ViewSenders, opts)
+				require.NoError(err)
+				var total int64
+				for _, r := range rows {
+					total += r.Count
+				}
+				assert.Equal(t, tc.want, total)
 
-		stats, err := env.Engine.GetTotalStats(env.Ctx, StatsOptions{SearchQuery: opts.SearchQuery, GroupBy: ViewSenders})
-		require.NoError(err)
-		assert.Equal(t, int64(3), stats.MessageCount)
+				stats, err := env.Engine.GetTotalStats(env.Ctx, StatsOptions{SearchQuery: opts.SearchQuery, GroupBy: ViewSenders})
+				require.NoError(err)
+				assert.Equal(t, tc.want, stats.MessageCount)
+			})
+		}
 	})
 }
 
@@ -219,14 +278,31 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 	}
 
 	t.Run("parquet/aggregate_and_stats", func(t *testing.T) {
-		opts := DefaultAggregateOptions()
-		opts.SearchQuery = "quarterly -label:SPAM -sam"
-		rows, err := engine.Aggregate(t.Context(), ViewSenders, opts)
-		require.NoError(err)
-		// Default email-only aggregate excludes sms (m3); m1 is excluded by -label:SPAM -sam -> only m2 (bob).
-		require.Len(rows, 1)
-		assert.Equal(t, "bob@example.org", rows[0].Key)
-		assert.Equal(t, int64(1), rows[0].Count)
+		// Check label exclusion and text exclusion separately so removing either
+		// path from buildAggregateSearchConditions or buildStatsSearchConditions fails.
+		for _, tc := range []struct {
+			query   string
+			wantKey string
+			wantCnt int64
+		}{
+			{"quarterly -label:SPAM", "bob@example.org", 1}, // m1 excluded by label, m3 is sms -> m2 (bob)
+			{"quarterly -sam", "bob@example.org", 1},        // m1 excluded by text, m3 is sms -> m2 (bob)
+			{"quarterly -co-op", "alice@example.com", 1},    // m2 excluded by text, m3 is sms -> m1 (alice)
+		} {
+			t.Run(tc.query, func(t *testing.T) {
+				opts := DefaultAggregateOptions()
+				opts.SearchQuery = tc.query
+				rows, err := engine.Aggregate(t.Context(), ViewSenders, opts)
+				require.NoError(err)
+				require.Len(rows, 1)
+				assert.Equal(t, tc.wantKey, rows[0].Key)
+				assert.Equal(t, tc.wantCnt, rows[0].Count)
+
+				stats, err := engine.GetTotalStats(t.Context(), StatsOptions{SearchQuery: tc.query, GroupBy: ViewSenders})
+				require.NoError(err)
+				assert.Equal(t, tc.wantCnt, stats.MessageCount)
+			})
+		}
 
 		// -message_type:email opts out of the email-only default and finds the SMS message (m3).
 		nonEmailOpts := DefaultAggregateOptions()
@@ -235,6 +311,86 @@ func TestDuckDBEngineSearchNegation(t *testing.T) {
 		require.NoError(err)
 		require.Len(nonEmailRows, 1)
 		assert.Equal(t, int64(1), nonEmailRows[0].Count)
+	})
+
+	t.Run("parquet/recipient_stats_parity", func(t *testing.T) {
+		rb := NewTestDataBuilder(t)
+		rb.AddSource("owner@example.com")
+		carol := rb.AddParticipant("carol@example.net", "example.net", "Carol")
+		rAlice := rb.AddParticipant("alice@example.com", "example.com", "Alice")
+		rBob := rb.AddParticipant("bob@example.org", "example.org", "Bob")
+
+		// Addressed to both Alice and Bob, with neutral sender/subject/snippet.
+		bothMsg := rb.AddMessage(MessageOpt{
+			Subject:      "Status update",
+			Snippet:      "weekly numbers",
+			MessageType:  "email",
+			SentAt:       time.Date(2024, 4, 1, 10, 0, 0, 0, time.UTC),
+			SizeEstimate: 1200,
+		})
+		rb.AddFrom(bothMsg, carol, "Carol")
+		rb.AddTo(bothMsg, rAlice, "Alice")
+		rb.AddTo(bothMsg, rBob, "Bob")
+
+		// Addressed only to Alice.
+		aliceOnlyMsg := rb.AddMessage(MessageOpt{
+			Subject:      "Private note",
+			Snippet:      "budget draft",
+			MessageType:  "email",
+			SentAt:       time.Date(2024, 4, 2, 10, 0, 0, 0, time.UTC),
+			SizeEstimate: 800,
+		})
+		rb.AddFrom(aliceOnlyMsg, carol, "Carol")
+		rb.AddTo(aliceOnlyMsg, rAlice, "Alice")
+
+		rEngine := rb.BuildEngine()
+
+		for _, tc := range []struct {
+			name    string
+			view    ViewType
+			query   string
+			wantKey string
+		}{
+			{"recipients_-alice", ViewRecipients, "-alice", "bob@example.org"},
+			{"recipient_names_-alice", ViewRecipientNames, "-alice", "Bob"},
+			{"recipients_bob_-alice", ViewRecipients, "bob -alice", "bob@example.org"},
+			{"recipient_names_bob_-alice", ViewRecipientNames, "bob -alice", "Bob"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := DefaultAggregateOptions()
+				opts.SearchQuery = tc.query
+				rows, err := rEngine.Aggregate(t.Context(), tc.view, opts)
+				require.NoError(err)
+				require.Len(rows, 1)
+				assert.Equal(t, tc.wantKey, rows[0].Key)
+				assert.Equal(t, int64(1), rows[0].Count)
+				assert.Equal(t, int64(1200), rows[0].TotalSize)
+
+				stats, err := rEngine.GetTotalStats(t.Context(), StatsOptions{
+					SearchQuery: tc.query,
+					GroupBy:     tc.view,
+				})
+				require.NoError(err)
+				assert.Equal(t, int64(1), stats.MessageCount)
+				assert.Equal(t, int64(1200), stats.TotalSize)
+			})
+		}
+
+		// Positive and excluded term matching the same recipient must match zero rows and zero stats.
+		for _, view := range []ViewType{ViewRecipients, ViewRecipientNames} {
+			opts := DefaultAggregateOptions()
+			opts.SearchQuery = "alice -alice"
+			rows, err := rEngine.Aggregate(t.Context(), view, opts)
+			require.NoError(err)
+			assert.Empty(t, rows)
+
+			stats, err := rEngine.GetTotalStats(t.Context(), StatsOptions{
+				SearchQuery: "alice -alice",
+				GroupBy:     view,
+			})
+			require.NoError(err)
+			assert.Equal(t, int64(0), stats.MessageCount)
+		}
 	})
 
 	t.Run("sqlite_scan_fallback", func(t *testing.T) {

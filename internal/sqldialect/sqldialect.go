@@ -74,12 +74,26 @@ func PostgreSQLBodyPredicate(arg string, terms []string) string {
 
 func ftsTokenRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
+// sqliteFTSTokenRune reports whether r may be emitted as part of a token by
+// SQLite's default unicode61 FTS5 tokenizer. Under unicode61, ASCII (< 128)
+// token characters are strictly [0-9A-Za-z], while non-ASCII code points
+// outside its frozen Unicode 6.1 separator table (including newer emoji such
+// as U+1FAE8) are treated as token characters. Allowing non-ASCII non-space,
+// non-control runes through preserves all searchable unicode61 tokens while
+// letting SQLite treat Unicode 6.1 separators as empty FTS5_EOF matches.
+func sqliteFTSTokenRune(r rune) bool {
+	if r < 128 {
+		return (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z')
+	}
+	return !unicode.IsSpace(r) && !unicode.IsControl(r)
+}
+
 // HasFTSToken reports whether s contains at least one rune that SQLite's
-// default unicode61 FTS5 tokenizer emits as part of a token (a Unicode letter
-// or digit). Punctuation-only strings tokenize to nothing.
+// default unicode61 FTS5 tokenizer may emit as part of a token. Pure ASCII
+// punctuation and whitespace tokenize to nothing.
 func HasFTSToken(s string) bool {
 	for _, r := range s {
-		if ftsTokenRune(r) {
+		if sqliteFTSTokenRune(r) {
 			return true
 		}
 	}

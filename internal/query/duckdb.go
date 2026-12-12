@@ -1386,48 +1386,70 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 			SELECT 1 FROM ml ml_rs
 			JOIN lbl lbl_rs ON lbl_rs.id = ml_rs.label_id
 			WHERE ml_rs.message_id = msg.id
+			  AND lbl_rs.name IS NOT NULL
 			  AND (`+strings.Join(labelRowConditions, " AND ")+`)
 		)`)
 		args = append(args, labelRowArgs...)
 	}
 
-	// Text terms always search subject, snippet, and sender. For 1:N views,
-	// also use EXISTS for the grouping key because the stats query has no
-	// participant/label joins.
+	// For participant 1:N views (Recipients, RecipientNames, SenderNames),
+	// evaluate all positive and excluded text terms together against a single
+	// grouping row via EXISTS so GetTotalStats matches the rows Aggregate shows
+	// (e.g. searching "-alice" on a message addressed to both Alice and Bob
+	// keeps Bob's row and counts that message once).
+	if (groupBy == ViewRecipients || groupBy == ViewRecipientNames || groupBy == ViewSenderNames) &&
+		(len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) {
+		recipientTypeCondition := "mr_rs.recipient_type IN ('to', 'cc', 'bcc')"
+		if groupBy == ViewSenderNames {
+			recipientTypeCondition = "mr_rs.recipient_type = 'from'"
+		}
+		var nullGuard string
+		var keyColumns []string
+		if groupBy == ViewRecipients {
+			nullGuard = "p_rs.email_address IS NOT NULL"
+			keyColumns = []string{"p_rs.email_address", "p_rs.display_name"}
+		} else {
+			nullGuard = recipientNameExpr("mr_rs", "p_rs") + " != ''"
+			keyColumns = aggregateNameKeyColumns("mr_rs", "p_rs")
+		}
+		var rowConditions []string
+		var rowArgs []any
+		appendRowTerms := func(terms []string, negate bool) {
+			for _, term := range terms {
+				termPattern := "%" + escapeILIKE(term) + "%"
+				parts, termArgs := aggregateTextSearchParts(termPattern)
+				for _, col := range keyColumns {
+					parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+					termArgs = append(termArgs, termPattern)
+				}
+				cond := "(" + strings.Join(parts, " OR ") + ")"
+				if negate {
+					cond = "NOT COALESCE(" + cond + ", FALSE)"
+				}
+				rowConditions = append(rowConditions, cond)
+				rowArgs = append(rowArgs, termArgs...)
+			}
+		}
+		appendRowTerms(q.TextTerms, false)
+		appendRowTerms(q.Exclude.TextTerms, true)
+		q.TextTerms = nil
+		q.Exclude.TextTerms = nil
+		conditions = append(conditions, fmt.Sprintf(`EXISTS (
+			SELECT 1 FROM mr mr_rs
+			JOIN p p_rs ON p_rs.id = mr_rs.participant_id
+			WHERE mr_rs.message_id = msg.id
+			  AND %s
+			  AND %s
+			  AND (%s)
+		)`, recipientTypeCondition, nullGuard, strings.Join(rowConditions, " AND ")))
+		args = append(args, rowArgs...)
+	}
+
+	// Remaining views search subject, snippet, and sender on the message itself.
 	appendStatsTextTerms := func(terms []string, negate bool) {
 		for _, term := range terms {
 			termPattern := "%" + escapeILIKE(term) + "%"
 			parts, termArgs := aggregateTextSearchParts(termPattern)
-			switch groupBy {
-			case ViewSenderNames, ViewRecipientNames:
-				recipientTypeCondition := "mr_rs.recipient_type = 'from'"
-				if groupBy == ViewRecipientNames {
-					recipientTypeCondition = "mr_rs.recipient_type IN ('to', 'cc', 'bcc')"
-				}
-				var keyParts []string
-				for _, col := range aggregateNameKeyColumns("mr_rs", "p_rs") {
-					keyParts = append(keyParts, "COALESCE("+col+", '') ILIKE ? ESCAPE '\\'")
-					termArgs = append(termArgs, termPattern)
-				}
-				parts = append(parts, fmt.Sprintf(`EXISTS (
-				SELECT 1 FROM mr mr_rs
-				JOIN p p_rs ON p_rs.id = mr_rs.participant_id
-				WHERE mr_rs.message_id = msg.id
-				  AND %s
-				  AND (%s)
-			)`, recipientTypeCondition, strings.Join(keyParts, " OR ")))
-			case ViewRecipients:
-				parts = append(parts, `EXISTS (
-				SELECT 1 FROM mr mr_rs
-				JOIN p p_rs ON p_rs.id = mr_rs.participant_id
-				WHERE mr_rs.message_id = msg.id
-				  AND mr_rs.recipient_type IN ('to', 'cc', 'bcc')
-				  AND (COALESCE(p_rs.email_address, '') ILIKE ? ESCAPE '\' OR COALESCE(p_rs.display_name, '') ILIKE ? ESCAPE '\')
-			)`)
-				termArgs = append(termArgs, termPattern, termPattern)
-			default:
-				// Other views use only the shared message and sender predicates.
-			}
 			cond := "(" + strings.Join(parts, " OR ") + ")"
 			if negate {
 				cond = "NOT COALESCE(" + cond + ", FALSE)"

@@ -69,7 +69,9 @@ func TestSQLiteFTSExpr(t *testing.T) {
 		{"and_terms", []string{"security", "alert"}, " ", `"security"* "alert"*`},
 		{"or_terms", []string{"sam", "weekly digest"}, " OR ", `"sam"* OR "weekly digest"*`},
 		{"drops_tokenless_terms", []string{"hello", "-", "!!!", "---", "world"}, " ", `"hello"* "world"*`},
-		{"all_tokenless_returns_empty", []string{"-", "---", "!!!"}, " OR ", ""},
+		{"all_tokenless_returns_empty", []string{"-", "---", "!!!", "   \t\u00a0"}, " OR ", ""},
+		{"preserves_unicode61_post61_emoji", []string{"🫨"}, " OR ", `"🫨"*`},
+		{"preserves_unicode61_emoji_with_ascii_punct", []string{"!!!", "🫨", "sam"}, " OR ", `"🫨"* OR "sam"*`},
 		{"escapes_quotes_and_strips_stars", []string{`a"b*c`}, " ", `"a""bc"*`},
 	}
 	for _, tc := range tests {
