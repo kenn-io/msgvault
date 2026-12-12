@@ -71,16 +71,16 @@
   });
   async function create(): Promise<void> {
     if (!title.trim() || pending || disabled) return;
-    const submittedTitle = title;
-    const submittedDescription = description;
-    lastAttemptFingerprint = payloadFingerprint;
+    const payload = currentPayload();
+    const fingerprint = JSON.stringify(payload);
+    lastAttemptFingerprint = fingerprint;
     pending = true;
     error = '';
     try {
       const { data, error: responseError } = await generatedCreateOrLinkMessageTask(
         { id: messageId },
         {
-          ...currentPayload(),
+          ...payload,
           added_at: addedAt,
         },
         {
@@ -89,10 +89,8 @@
         },
       );
       if (!data) throw new Error(messageFor(responseError));
-      if (titleDraft.read(defaultTitle) === submittedTitle && descriptionDraft.read() === submittedDescription) {
-        titleDraft.clear();
-        descriptionDraft.clear();
-      }
+      titleDraft.clear();
+      descriptionDraft.clear();
       oncreated();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : 'Unable to create task.';
@@ -145,8 +143,8 @@
   >
     <p class="project"><span>Project</span><strong>{project}</strong></p>
     <div class="message"><span>Message</span><Chip tone="neutral" uppercase={false} ariaLabel={fullContext} title={fullContext}><span class="context">{fullContext}</span></Chip></div>
-    <label>Task title<TextInput ariaLabel="Task title" bind:value={() => title, (value) => { title = value; titleDraft.write(value, true); }} autocomplete="off" block /></label>
-    <label>Description<textarea aria-label="Description" bind:value={() => description, (value) => { description = value; descriptionDraft.write(value, true); }}></textarea></label>
+    <label>Task title<TextInput ariaLabel="Task title" bind:value={() => title, (value) => { title = value; titleDraft.write(value); }} autocomplete="off" block /></label>
+    <label>Description<textarea aria-label="Description" bind:value={() => description, (value) => { description = value; descriptionDraft.write(value); }}></textarea></label>
     <label
       >Priority<SelectDropdown
         title="Priority"

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
@@ -114,11 +114,11 @@ it('restores message drafts after closing and clears them after creation', async
     sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: ''
   };
   const first = render(CreateTaskDialog, props);
-  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: '' } });
+  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: 'Draft title' } });
   await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Draft notes' } });
   first.unmount();
   const second = render(CreateTaskDialog, props);
-  expect(screen.getByLabelText('Task title')).toHaveProperty('value', '');
+  expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Draft title');
   expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Draft notes');
   await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: 'Saved' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
@@ -127,58 +127,4 @@ it('restores message drafts after closing and clears them after creation', async
   render(CreateTaskDialog, props);
   expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Original');
   expect(screen.getByLabelText('Description')).toHaveProperty('value', '');
-});
-
-it('keeps edits made while task creation is pending', async () => {
-  let finish!: (response: Response) => void;
-  const client = createAPIClient(() => new Promise<Response>(resolve => { finish = resolve; }));
-  const oncreated = vi.fn();
-  const props = { client, oncreated, messageId: 903, project: 'project', defaultTitle: 'Original', archiveUID: 'archive-a', conversationId: 7, sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: '' };
-  const view = render(CreateTaskDialog, props);
-  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: 'Edited title' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Create task' }));
-  await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Later edit' } });
-  finish(Response.json({ task: { id: 'one', project: 'project', title: 'Original', revision: '1' } }));
-  await waitFor(() => expect(oncreated).toHaveBeenCalledOnce());
-  view.unmount();
-  render(CreateTaskDialog, props);
-  expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Edited title');
-  expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Later edit');
-});
-
-it('keeps message drafts separate across archives', async () => {
-  const props = { client: createAPIClient(async () => Response.json({})), messageId: 904, project: 'example', defaultTitle: 'Original', archiveUID: 'archive-a', conversationId: 7, sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: '' };
-  const first = render(CreateTaskDialog, props);
-  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: 'Archive A' } });
-  await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Archive A notes' } });
-  first.unmount();
-  const second = render(CreateTaskDialog, { ...props, archiveUID: 'archive-b' });
-  expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Original');
-  expect(screen.getByLabelText('Description')).toHaveProperty('value', '');
-  second.unmount();
-  render(CreateTaskDialog, props);
-  expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Archive A');
-  expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Archive A notes');
-});
-
-it('keeps another open view’s newer draft when an older view submits', async () => {
-  const requests: Request[] = [];
-  const props = {
-    client: createAPIClient(async (input, init) => {
-      requests.push(input instanceof Request ? input : new Request(input, init));
-      return Response.json({ task: { id: 'one', project: 'example', title: 'Original', revision: '1' } });
-    }),
-    messageId: 907, project: 'example', defaultTitle: 'Original', archiveUID: 'archive-a', conversationId: 7,
-    sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: ''
-  };
-  const first = render(CreateTaskDialog, props);
-  await fireEvent.input(within(first.container).getByLabelText('Description'), { target: { value: 'Older notes' } });
-  const second = render(CreateTaskDialog, props);
-  await fireEvent.input(within(second.container).getByLabelText('Description'), { target: { value: 'Newer notes' } });
-  await fireEvent.click(within(first.container).getByRole('button', { name: 'Create task' }));
-  await waitFor(() => expect(requests).toHaveLength(1));
-  await expect(requests[0].clone().json()).resolves.toMatchObject({ description: `Older notes\n\n${location.origin}/messages/907` });
-  first.unmount(); second.unmount();
-  const reopened = render(CreateTaskDialog, props);
-  expect(within(reopened.container).getByLabelText('Description')).toHaveProperty('value', 'Newer notes');
 });

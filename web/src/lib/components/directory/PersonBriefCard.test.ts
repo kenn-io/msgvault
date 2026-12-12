@@ -1,9 +1,8 @@
 import { requestOf } from '../../directory/entity-fixtures.test-support';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
-import { textDraft } from '../../drafts';
 import PersonBriefCard from './PersonBriefCard.svelte';
 
 // Nothing on this list may reach the DOM: the API sends no archive excerpt,
@@ -649,123 +648,23 @@ it('keeps each person’s rejection draft after changing people and remounting',
   expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', 'Second reason');
 });
 
-it.each([null, 'New reason', 'return'])('clears a sent reason after changing people, preserving newer text=%s', async (edit) => {
-  const pending = deferredResponse();
-  let requestSignal: AbortSignal | undefined;
-  const client = createAPIClient(async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
+it('clears the saved reason after rejecting a brief', async () => {
+  const client = createAPIClient(async input => {
+    const request = requestOf(input);
     const path = new URL(request.url).pathname;
-    if (path.endsWith('/brief/reject')) { requestSignal = request.signal; return pending.promise; }
-    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: Number(path.split('/')[4]) });
-    if (path.endsWith('/brief')) return Response.json(brief());
+    if (path.endsWith('/brief/reject')) return Response.json(brief({ status: 'rejected' }));
+    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: 923 });
     if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief()] });
+    if (path.endsWith('/brief')) return Response.json(brief());
     throw new Error(`Unexpected ${path}`);
   });
-  const view = render(PersonBriefCard, { client, personID: 901 });
-  const label = 'Why this brief is wrong (optional)';
-  await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: 'Sent reason' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Reject this brief version' }));
-  await waitFor(() => expect(requestSignal).toBeDefined());
-  await view.rerender({ personID: 902 });
-  await screen.findByRole('textbox', { name: label });
-  if (edit === 'return') {
-    await view.rerender({ personID: 901 });
-    await screen.findByRole('textbox', { name: label });
-  } else if (edit) {
-    await view.rerender({ personID: 901 });
-    await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: edit } });
-    await view.rerender({ personID: 902 });
-  }
-  expect(requestSignal?.aborted).toBe(false);
-  await act(async () => { pending.resolve(Response.json(brief({ status: 'rejected' }))); await pending.promise; });
-  await waitFor(() => expect(textDraft('brief', '901').read()).toBe(edit === 'return' ? '' : edit ?? ''));
-  if (edit === 'return') {
-    await waitFor(() => expect(screen.getByRole('textbox', { name: label })).toHaveProperty('value', ''));
-    return;
-  }
-  await view.rerender({ personID: 901 });
-  expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', edit ?? '');
-});
-
-it('reloads a rejected brief after leaving and returning during the rejection', async () => {
-  const pending = deferredResponse();
-  let rejected = false;
-  const client = createAPIClient(async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const path = new URL(request.url).pathname;
-    if (path.endsWith('/brief/reject')) return pending.promise;
-    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: Number(path.split('/')[4]) });
-    if (path.endsWith('/brief')) return rejected ? Response.json({ error: 'person_brief_not_found' }, { status: 404 }) : Response.json(brief());
-    if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief(rejected ? { status: 'rejected' } : {})] });
-    throw new Error(`Unexpected ${path}`);
-  });
-  const view = render(PersonBriefCard, { client, personID: 901 });
-  const label = 'Why this brief is wrong (optional)';
-  await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: 'Wrong person' } });
-  await fireEvent.click(screen.getByRole('button', { name: 'Reject this brief version' }));
-  await view.rerender({ personID: 902 });
-  await screen.findByRole('textbox', { name: label });
-  await view.rerender({ personID: 901 });
-  await screen.findByRole('textbox', { name: label });
-  rejected = true;
-  await act(async () => { pending.resolve(Response.json(brief({ status: 'rejected' }))); await pending.promise; });
-  await screen.findByText('No current brief.');
-  await waitFor(() => expect(textDraft('brief', '901').read()).toBe(''));
-});
-
-it('keeps a newer reason from another view when an older view rejects a brief', async () => {
   const onAnnounce = vi.fn();
-  const pending = deferredResponse();
-  let requested = false;
-  const client = createAPIClient(async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const path = new URL(request.url).pathname;
-    if (path.endsWith('/brief/reject')) { requested = true; return pending.promise; }
-    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: 909 });
-    if (path.endsWith('/brief')) return Response.json(brief());
-    if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief()] });
-    throw new Error(`Unexpected ${path}`);
-  });
+  const view = render(PersonBriefCard, { client, personID: 923, onAnnounce });
   const label = 'Why this brief is wrong (optional)';
-  const first = render(PersonBriefCard, { client, personID: 909, onAnnounce });
-  await fireEvent.input(await within(first.container).findByLabelText(label), { target: { value: 'Older reason' } });
-  await fireEvent.click(within(first.container).getByRole('button', { name: 'Reject this brief version' }));
-  await waitFor(() => expect(requested).toBe(true));
-  const second = render(PersonBriefCard, { client, personID: 909 });
-  await fireEvent.input(await within(second.container).findByLabelText(label), { target: { value: 'Newer reason' } });
-  await act(async () => { pending.resolve(Response.json(brief({ status: 'rejected' }))); await pending.promise; });
-  await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Brief version 2 rejected.'));
-  first.unmount(); second.unmount();
-  const reopened = render(PersonBriefCard, { client, personID: 909 });
-  expect(await within(reopened.container).findByLabelText(label)).toHaveProperty('value', 'Newer reason');
-});
-
-it('updates the replacement brief after an earlier view rejects it', async () => {
-  const pending = deferredResponse();
-  let requested = false;
-  let rejected = false;
-  const client = createAPIClient(async (input, init) => {
-    const request = input instanceof Request ? input : new Request(input, init);
-    const path = new URL(request.url).pathname;
-    if (path.endsWith('/brief/reject')) { requested = true; return pending.promise; }
-    if (path.endsWith('/brief-enrollment')) return Response.json({ ...enrollment(true), person_id: Number(path.split('/')[4]) });
-    if (path.endsWith('/brief')) return rejected ? Response.json({ error: 'person_brief_not_found' }, { status: 404 }) : Response.json(brief());
-    if (path.endsWith('/brief/versions')) return Response.json({ versions: [brief()] });
-    throw new Error(`Unexpected ${path}`);
-  });
-  const label = 'Why this brief is wrong (optional)';
-  const first = render(PersonBriefCard, { client, personID: 985 });
   await fireEvent.input(await screen.findByRole('textbox', { name: label }), { target: { value: 'Wrong person' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Reject this brief version' }));
-  await waitFor(() => expect(requested).toBe(true));
-  first.unmount();
-  const other = render(PersonBriefCard, { client, personID: 986 });
-  await screen.findByRole('textbox', { name: label });
-  other.unmount();
-  render(PersonBriefCard, { client, personID: 985 });
-  expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', 'Wrong person');
-  rejected = true;
-  await act(async () => { pending.resolve(Response.json(brief({ status: 'rejected' }))); await pending.promise; });
-  await waitFor(() => expect(textDraft('brief', '985').read()).toBe(''));
-  await waitFor(() => expect(screen.getByRole('textbox', { name: label })).toHaveProperty('value', ''));
+  await waitFor(() => expect(onAnnounce).toHaveBeenCalledWith('Brief version 2 rejected.'));
+  view.unmount();
+  render(PersonBriefCard, { client, personID: 923 });
+  expect(await screen.findByRole('textbox', { name: label })).toHaveProperty('value', '');
 });

@@ -268,19 +268,13 @@ export class PersonBriefController {
     this.actionError = null;
     this.runOutcome = null;
     try {
-      // Keep the response when the selection changes so a confirmed rejection can clear its draft.
       const { data, error, response } = await generatedRejectPersonBrief(
         { id: personID },
         { reason: reason.trim() },
-        this.client,
+        { ...this.client, signal: abort.signal },
       );
+      if (!this.currentMutation(context, mutation, personID, abort.signal)) return ignored;
       const rejected = data ? safeBrief(data) : undefined;
-      if (!this.currentMutation(context, mutation, personID, abort.signal)) {
-        if (response.ok && rejected && this.personID === personID && !this.disposed) {
-          await Promise.all([this.loadBrief(personID), this.refreshVersions(personID)]);
-        }
-        return response.ok && rejected ? confirmed : ignored;
-      }
       if (!response.ok || !rejected) {
         this.actionError = rejectErrorMessage(error, response.status);
         return failed;
