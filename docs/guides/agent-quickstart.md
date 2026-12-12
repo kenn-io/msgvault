@@ -285,6 +285,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `draft_get` | read | — | backend-dependent |
 | `draft_send_as` | read | — | backend-dependent |
 | `explain_person_tier` | read | — | owner-only |
+| `explore_deletion_selection` | read | — | owner-only |
 | `export_eml` | read | — | owner-only |
 | `export_person_messages` | read | — | owner-only |
 | `find_chat` | read | — | owner-only |

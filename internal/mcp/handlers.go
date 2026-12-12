@@ -174,6 +174,8 @@ type handlers struct {
 	chatDiscoveryBackend ChatDiscoveryBackend
 	emailFamilyBackend   EmailFamilyBackend
 	deliveryPolicies     DeliveryPolicyBackend
+	// deletionSelections is set only when the daemon supports selection staging.
+	deletionSelections OperationBackend
 
 	// Optional vector-search wiring. When hybridEngine is nil, the
 	// search_message_bodies handler rejects mode=vector and mode=hybrid with
@@ -2524,6 +2526,9 @@ const maxStageDeletionResults = query.MaxDeletionTargetSearchResults - 1
 
 func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
+	if _, ok := args["selection"]; ok {
+		return h.stageDeletionSelection(ctx, req)
+	}
 
 	// Look up account filter
 	account, _ := args[toolArgAccount].(string)
@@ -2702,18 +2707,21 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 		return nil, newInternalError("save deletion manifest", err)
 	}
 
-	resp := stageDeletionResponse{
+	return jsonResult(stageDeletionResponse{
 		BatchID:      manifest.ID,
 		SkippedCount: skipped,
 		MessageCount: len(gmailIDs),
 		Status:       string(manifest.Status),
-		NextStep:     searchNote + "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault delete-staged'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged'. Run 'msgvault cancel-deletion " + manifest.ID + "' to cancel",
-	}
+		NextStep:     deletionNextStep(manifest.ID, skipped, len(targets), searchNote),
+	})
+}
 
+func deletionNextStep(id string, skipped, staged int, searchNote string) string {
+	next := searchNote + "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault deletion execute'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute'. Run 'msgvault deletion cancel " + id + "' to cancel"
 	if skipped > 0 {
-		resp.NextStep = fmt.Sprintf("%d of %d matching item(s) were skipped because they are no longer in the archive or cannot be deleted from their source. ", skipped, skipped+len(targets)) + resp.NextStep
+		next = fmt.Sprintf("%d of %d matching item(s) were skipped because they are no longer in the archive or cannot be deleted from their source. ", skipped, skipped+staged) + next
 	}
-	return jsonResult(resp)
+	return next
 }
 
 func (h *handlers) saveDeletionManifest(ctx context.Context, manifest *deletion.Manifest) error {

@@ -663,7 +663,8 @@ The MCP server exposes these tools to connected AI clients:
 | `delete_saved_view` | Delete a Saved View definition, not archive messages. Write-class and destructive. | `id` (int, required), `revision` (int, required) |
 | `list_deletions` | List staged deletion batches, optionally by status. | Optional `status`: `pending`, `in_progress`, `completed`, `failed`, or `cancelled` |
 | `get_deletion` | Read a staged batch lifecycle receipt. | Required `batch_id` |
-| `stage_deletion` | Stage every match its source can delete (creates manifest only); refuses above 100000 Gmail, Microsoft Graph, or IMAP matches | `query` (string) OR structured filters: `from` (string), `domain` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool); optional: `account` (string) |
+| `explore_deletion_selection` | Browse native rows and get the predicate, revisions, and row keys for a `stage_deletion` selection. Owner sessions with writes enabled, when the daemon supports selection staging. | Native explore fields: `query`, `search_mode`, `filters`, `sort`, `limit`, `cursor` |
+| `stage_deletion` | Stage every match its source can delete (creates manifest only); refuses above 100000 Gmail, Microsoft Graph, or IMAP matches | `query` (string) OR structured filters: `from` (string), `domain` (string), `label` (string), `after` (string), `before` (string), `has_attachment` (bool); optional: `account` (string); OR only `selection` (object) when the daemon supports selection staging |
 | `find_contact_candidates` | Find durable people by saved or observed names; returns stable UIDs and explicit ambiguity. Available with daemon API schema 3.20.0 or newer. | `query` (required), `limit` (1–100, default 20), `after_id` |
 | `get_email_family` | Read the other archived copies, replies and forwards of an email across accounts, with each copy's direction and the header evidence connecting it. Owner-only and read-only. Available with daemon API schema 5.12.0 or newer. | `message_id` (int, required) |
 | `get_person_messaging_routes` | Resolve a selected UID to curated points, bound observations, unreviewed suggestions and exact archived routes, with status and evidence. | `person_uid` (required), `network`, `source_id`, `limit` (1–100 per section, default 20), `after_conversation_id`, `after_contact_point_id`, `after_observation_id`, `after_suggestion_id` |
@@ -1431,10 +1432,25 @@ metadata first and fall back to full-text search only when metadata finds
 nothing and the query includes text terms. The CLI `stage-delete` command
 refuses candidate sets above 10,000 messages.
 
+To stage exactly the messages you reviewed, call `explore_deletion_selection`
+first. Build a `selection` from its response: the returned `predicate`
+unchanged, `cache_revision`, `search_provenance`, any `candidate_snapshot_id`,
+and either `mode: "all_matching"` with optional `exclusions` or
+`mode: "explicit"` with `row_keys`. Pass only that `selection` to
+`stage_deletion`. The daemon runs a dry run first, and your client must confirm
+a prompt that shows the account, mode, query, filters, selected rows,
+exclusions, matched, staged, and skipped counts, and up to 10 sample message
+IDs. If the archive or search index changed since you explored, or the search
+matched more candidates than the daemon can evaluate exactly, staging refuses
+with a fixed code such as `archive_revision_changed` or
+`candidate_pool_saturated`; explore again or narrow the query. These tools
+appear only in owner sessions with writes enabled, over stdio or HTTP protocol
+`2026-07-28` or newer, when the daemon advertises selection staging.
+
 Calling `stage_deletion` writes a pending deletion manifest through your
 selected daemon (on the remote host if one is configured, or on the local
 daemon otherwise). It does **not** delete any messages. To run the deletion,
-execute `msgvault delete-staged` from the CLI. See
+execute `msgvault deletion execute` from the CLI. See
 [Deleting Email](/docs/usage/deletion/) for the full workflow.
 
 The tool returns the batch ID, message count, and next steps:
@@ -1444,7 +1460,7 @@ The tool returns the batch ID, message count, and next steps:
   "batch_id": "20260224-095132-from-linkedin",
   "message_count": 150,
   "status": "pending",
-  "next_step": "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault delete-staged'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault delete-staged'. Run 'msgvault cancel-deletion 20260224-095132-from-linkedin' to cancel"
+  "next_step": "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault deletion execute'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute'. Run 'msgvault deletion cancel 20260224-095132-from-linkedin' to cancel"
 }
 ```
 
