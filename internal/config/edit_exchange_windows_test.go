@@ -5,6 +5,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -368,6 +369,9 @@ func TestWindowsEditMigratesCurrentUserInheritedDACL(t *testing.T) {
 	require.NoError(os.WriteFile(path, []byte("[web]\ntheme = \"system\"\n"), 0o600))
 	world, err := windows.StringToSid("S-1-1-0")
 	require.NoError(err)
+	var pinner runtime.Pinner
+	pinner.Pin(world)
+	defer pinner.Unpin()
 	acl, err := windows.ACLFromEntries([]windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.GENERIC_READ,
 		AccessMode:        windows.SET_ACCESS,
