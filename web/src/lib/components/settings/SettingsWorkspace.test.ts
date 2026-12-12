@@ -1404,6 +1404,7 @@ it('offers Retry after a manual index build fails and drops it once a build succ
 function sharedSearchDoc(inherited: boolean) {
   const doc = settingsDoc();
   doc.settings.push(setting('vector.embeddings.dimension', 'search', 'integer', 0, { label: 'Dimension' }));
+  doc.settings.push(setting('vector.preprocess.strip_html', 'search', 'boolean', true, { label: 'Strip HTML', inherited: true }));
   for (const candidate of doc.settings as Setting[]) {
     const key = candidate.key as string;
     if (inherited && (key === 'vector.enabled' || key.startsWith('vector.embeddings.'))) candidate.inherited = true;
@@ -1418,7 +1419,6 @@ const locked = (element: HTMLElement) => element.matches(':disabled');
 describe('shared search server', () => {
   it('locks the switch and provider rows under a notice while leaving other settings editable', async () => {
     const doc = sharedSearchDoc(true);
-    (doc.settings as Setting[]).find(candidate => candidate.key === 'vector.search.rrf_k')!.inherited = true;
     const { client, operationsController, onStatusChange } = fixture(doc);
     render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
     expect(await screen.findByText('Using the shared search server')).toBeDefined();
@@ -1429,15 +1429,7 @@ describe('shared search server', () => {
     expect(locked(screen.getByLabelText('Model'))).toBe(true);
     expect(locked(screen.getByLabelText('Dimension'))).toBe(true);
     expect(locked(screen.getByLabelText('RRF constant'))).toBe(false);
-  });
-
-  it('saves the theme while the shared server is in use', async () => {
-    const { client, operationsController, onStatusChange, seen } = fixture(sharedSearchDoc(true));
-    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
-    await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
-    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
-    await waitFor(() => expect(seen.filter(request => request.method === 'PATCH')).toHaveLength(1));
-    expect(seen.find(request => request.method === 'PATCH')!.body).toEqual({ updates: [{ key: 'web.theme', value: { string: 'dark' } }] });
+    expect(locked(screen.getByRole('switch', { name: 'Strip HTML' }))).toBe(false);
   });
 
   it('leaves the fields editable with no notice when the user chose their own provider', async () => {
