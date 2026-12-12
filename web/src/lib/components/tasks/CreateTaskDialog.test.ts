@@ -143,3 +143,18 @@ it('keeps edits made while task creation is pending', async () => {
   render(CreateTaskDialog, props);
   expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Later edit');
 });
+
+it('keeps message drafts separate across archives', async () => {
+  const props = { client: createAPIClient(async () => Response.json({})), messageId: 904, project: 'example', defaultTitle: 'Original', archiveUID: 'archive-a', conversationId: 7, sourceType: 'gmail', sourceIdentifier: 'archive@example.com', sourceMessageId: 'source', subject: 'Original', from: '', sentAt: '' };
+  const first = render(CreateTaskDialog, props);
+  await fireEvent.input(screen.getByLabelText('Task title'), { target: { value: 'Archive A' } });
+  await fireEvent.input(screen.getByLabelText('Description'), { target: { value: 'Archive A notes' } });
+  first.unmount();
+  const second = render(CreateTaskDialog, { ...props, archiveUID: 'archive-b' });
+  expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Original');
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', '');
+  second.unmount();
+  render(CreateTaskDialog, props);
+  expect(screen.getByLabelText('Task title')).toHaveProperty('value', 'Archive A');
+  expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Archive A notes');
+});

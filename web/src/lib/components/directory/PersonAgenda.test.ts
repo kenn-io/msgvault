@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/svelte
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
+import { textDraft } from '../../drafts';
 import PersonAgenda from './PersonAgenda.svelte';
 
 const STATUS_PATH = '/api/v1/integrations/kata/status';
@@ -474,10 +475,58 @@ it('keeps separate agenda drafts when changing people and remounting', async () 
   expect(screen.getByLabelText('New task')).toHaveProperty('value', '');
   await typeTask('Second person');
   await view.rerender({ personID: 901 });
-  await openForm();
-  expect(screen.getByLabelText('New task')).toHaveProperty('value', 'First person');
+  expect(await screen.findByLabelText('New task')).toHaveProperty('value', 'First person');
   view.unmount();
   render(PersonAgenda, { client, personID: 902 });
-  await openForm();
+  await screen.findByLabelText('New task');
   expect(screen.getByLabelText('New task')).toHaveProperty('value', 'Second person');
+});
+
+it.each([null, 'Newer task', 'Call Ann', 'return'])('clears a submitted agenda draft after switching people, preserving newer text=%s', async (edit) => {
+  let finish!: (response: Response) => void;
+  const client = createAPIClient(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    if (isStatus(request)) return readyStatus();
+    if (request.method === 'POST') return new Promise<Response>(resolve => { finish = resolve; });
+    return Response.json({ project: 'example', items: [] });
+  });
+  const view = render(PersonAgenda, { client, personID: 901 });
+  await openForm();
+  await typeTask('Call Ann');
+  await fireEvent.click(screen.getByRole('button', { name: 'Add task' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  await view.rerender({ personID: 902 });
+  if (edit === 'return') {
+    await view.rerender({ personID: 901 });
+    await screen.findByLabelText('New task');
+  } else if (edit) {
+    await view.rerender({ personID: 901 });
+    await fireEvent.input(await screen.findByLabelText('New task'), { target: { value: edit } });
+    await view.rerender({ personID: 902 });
+  }
+  await act(async () => { finish(Response.json({ item: item('created', 'Call Ann') }, { status: 201 })); });
+  await waitFor(() => expect(textDraft('agenda', '901').read()).toBe(edit === 'return' ? '' : edit ?? ''));
+  if (edit === 'return') {
+    await waitFor(() => expect(screen.getByLabelText('New task')).toHaveProperty('value', ''));
+    return;
+  }
+  await view.rerender({ personID: 901 });
+  if (edit) expect(await screen.findByLabelText('New task')).toHaveProperty('value', edit);
+  else {
+    await openForm();
+    expect(screen.getByLabelText('New task')).toHaveProperty('value', '');
+  }
+});
+
+it('removes a draft entry when its agenda text is erased', async () => {
+  const client = createAPIClient(async input => {
+    const request = input instanceof Request ? input : new Request(input);
+    return isStatus(request) ? readyStatus() : Response.json({ project: 'example', items: [] });
+  });
+  render(PersonAgenda, { client, personID: 905 });
+  await openForm();
+  await typeTask('Temporary task');
+  expect(Object.keys(localStorage).some(key => key.includes('agenda%3A905'))).toBe(true);
+  await typeTask('');
+  expect(Object.keys(localStorage).some(key => key.includes('agenda%3A905'))).toBe(false);
 });

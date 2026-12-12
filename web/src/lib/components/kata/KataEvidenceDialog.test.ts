@@ -236,3 +236,22 @@ it('restores an issue draft after closing and clears it after filing', async () 
   expect(screen.getByLabelText('Issue title')).toHaveProperty('value', 'Original');
   expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Link');
 });
+
+it('keeps newer issue text when an earlier save finishes', async () => {
+  let finish!: (response: Response) => void;
+  const h = harness(() => new Promise<Response>(resolve => { finish = resolve; }));
+  const props = { client: h.client, selector: { ...selector, message_id: 906 }, defaultTitle: 'Original' };
+  const first = render(KataEvidenceDialog, props);
+  await within(first.container).findByText('Opening passage');
+  await fireEvent.input(within(first.container).getByLabelText('Issue title'), { target: { value: 'First draft' } });
+  await fireEvent.click(within(first.container).getByRole('button', { name: 'Create issue' }));
+  await waitFor(() => expect(finish).toBeDefined());
+  const second = render(KataEvidenceDialog, props);
+  await within(second.container).findByText('Opening passage');
+  await fireEvent.input(within(second.container).getByLabelText('Issue title'), { target: { value: 'Newer draft' } });
+  finish(Response.json({ issue, replayed: false }, { status: 201 }));
+  await within(first.container).findByText('example#abcd');
+  first.unmount(); second.unmount();
+  const third = render(KataEvidenceDialog, props);
+  expect(await within(third.container).findByLabelText('Issue title')).toHaveProperty('value', 'Newer draft');
+});

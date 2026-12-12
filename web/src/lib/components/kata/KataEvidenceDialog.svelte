@@ -113,6 +113,8 @@
     busy = true; error = ''; deletedKey = '';
     try {
       if (mode === 'create') {
+        const titleSnapshot = titleDraft.snapshot(defaultTitle);
+        const briefSnapshot = briefDraft.snapshot(defaultBrief);
         const request: KataIssueCreateRequest = { title: title.trim(), evidence: [preview.reference] };
         if (brief.trim()) request.brief = brief.trim();
         const key = retryKey(request, [preview], salt);
@@ -122,8 +124,8 @@
           throw new Error(errorMessage(failure, 'The issue this key filed was deleted in Kata or is not visible to this credential.'));
         }
         if (!data) throw new Error(errorMessage(failure, 'The issue may not have been created. Submit again to retry safely.'));
-        titleDraft.clear();
-        briefDraft.clear();
+        titleDraft.clearIfUnchanged(titleSnapshot, defaultTitle);
+        briefDraft.clearIfUnchanged(briefSnapshot, defaultBrief);
         receipt = data.issue;
         replayed = data.replayed;
       } else {
@@ -175,8 +177,8 @@
         {#snippet issueMode()}<SegmentedControl variant="borderless" ariaLabel="Issue" options={actionOptions} value={mode} disabled={busy} onchange={(value) => mode = value === 'link' ? 'link' : 'create'} />{/snippet}
         {#if modeLabel}<div class="issue-mode"><span>Issue</span>{@render issueMode()}</div>{:else}{@render issueMode()}{/if}
         {#if mode === 'create'}
-          <label>Issue title<TextInput ariaLabel="Issue title" bind:value={() => title, (value) => { title = value; titleDraft.write(value); }} disabled={busy} autocomplete="off" block /></label>
-          <label>Description<textarea aria-label="Description" bind:value={() => brief, (value) => { brief = value; briefDraft.write(value); }} disabled={busy} rows="3" maxlength="2000"></textarea></label>
+          <label>Issue title<TextInput ariaLabel="Issue title" bind:value={() => title, (value) => { title = value; titleDraft.write(value, true); }} disabled={busy} autocomplete="off" block /></label>
+          <label>Description<textarea aria-label="Description" bind:value={() => brief, (value) => { brief = value; briefDraft.write(value, true); }} disabled={busy} rows="3" maxlength="2000"></textarea></label>
         {:else}
           <TaskIssuePicker load={loadIssues} noun="open issues" hint="Search by whole word. The list is capped at 25." empty="No open issues yet." project={kata?.project} disabled={busy} bind:selected />
         {/if}

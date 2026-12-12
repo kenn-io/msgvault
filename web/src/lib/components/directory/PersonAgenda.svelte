@@ -71,8 +71,8 @@
         selectedClient = nextClient;
         retryRequestID = '';
         retryFingerprint = '';
-        adding = false;
         title = textDraft('agenda', String(nextPersonID)).read();
+        adding = title !== '';
         // Release the new person's controls while the prior person's write
         // settles. Its token can no longer change this selection's state.
         mutationToken++;
@@ -139,7 +139,11 @@
   }
 
   async function createItem(): Promise<void> {
-    const trimmedTitle = title.trim();
+    const submittedTitle = title;
+    const submittedPersonID = personID;
+    const draft = textDraft('agenda', String(submittedPersonID));
+    const snapshot = draft.snapshot();
+    const trimmedTitle = submittedTitle.trim();
     const effectiveList = canonicalList(listName);
     if (!trimmedTitle || mutating || !mutationReady) return;
     // Bind the retry key to the exact submission (person, title, list). An
@@ -166,10 +170,10 @@
         { title: trimmedTitle, list: effectiveList },
         { ...client, headers: { 'Idempotency-Key': retryRequestID } },
       );
-      if (current !== generation) return;
       if (!data) throw new Error(messageFor(responseError, ''));
-      title = '';
-      textDraft('agenda', String(personID)).clear();
+      const cleared = draft.clearIfUnchanged(snapshot);
+      if (cleared && personID === submittedPersonID) title = '';
+      if (current !== generation) return;
       retryRequestID = '';
       retryFingerprint = '';
       onAnnounce('Task added.');
