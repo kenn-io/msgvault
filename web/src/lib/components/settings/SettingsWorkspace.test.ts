@@ -1417,7 +1417,9 @@ const locked = (element: HTMLElement) => element.matches(':disabled');
 
 describe('shared search server', () => {
   it('locks the switch and provider rows under a notice while leaving other settings editable', async () => {
-    const { client, operationsController, onStatusChange } = fixture(sharedSearchDoc(true));
+    const doc = sharedSearchDoc(true);
+    (doc.settings as Setting[]).find(candidate => candidate.key === 'vector.search.rrf_k')!.inherited = true;
+    const { client, operationsController, onStatusChange } = fixture(doc);
     render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
     expect(await screen.findByText('Using the shared search server')).toBeDefined();
     const toggle = screen.getByRole('switch', { name: 'Semantic search' }) as HTMLInputElement;
@@ -1429,21 +1431,15 @@ describe('shared search server', () => {
     expect(locked(screen.getByLabelText('RRF constant'))).toBe(false);
   });
 
-  it('keeps defaulted rows editable, whether or not the shared server is in use', async () => {
+  it('keeps inherited source defaults editable', async () => {
     const doc = sharedSearchDoc(true);
-    for (const candidate of doc.settings as Setting[]) {
-      if (candidate.key === 'vector.search.rrf_k' || candidate.key === 'sync.rate_limit_qps') candidate.inherited = true;
-    }
+    (doc.settings as Setting[]).find(candidate => candidate.key === 'sync.rate_limit_qps')!.inherited = true;
     const { client, operationsController, onStatusChange } = fixture(doc);
-    const search = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
-    expect(locked(await screen.findByLabelText('RRF constant'))).toBe(false);
-    expect(locked(screen.getByLabelText('Endpoint'))).toBe(true);
-    search.unmount();
     render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'sources' });
     expect(locked(await screen.findByLabelText('Requests per second'))).toBe(false);
   });
 
-  it('saves an unrelated setting with one PATCH while the shared server is in use', async () => {
+  it('saves the theme while the shared server is in use', async () => {
     const { client, operationsController, onStatusChange, seen } = fixture(sharedSearchDoc(true));
     render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'browser' });
     await chooseSelectOption(await screen.findByLabelText('Theme'), 'Dark');
@@ -1471,6 +1467,7 @@ describe('shared search server', () => {
         const key = candidate.key as string;
         if (key === 'vector.enabled' || key.startsWith('vector.embeddings.')) candidate.inherited = true;
         if (key === 'vector.enabled') candidate.value = typed(true);
+        if (key === 'vector.embeddings.endpoint') candidate.value = typed('https://shared.example.test/v1');
       }
       return Response.json({ error: 'conflict' }, { status: 412 });
     });
@@ -1481,7 +1478,7 @@ describe('shared search server', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await screen.findByText('Using the shared search server');
     expect(screen.getByText('1 unsaved change.')).toBeDefined();
-    expect((screen.getByLabelText('Endpoint') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Endpoint') as HTMLInputElement).value).toBe('https://shared.example.test/v1');
     await waitFor(() => expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false));
     await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(seen.filter(request => request.method === 'PATCH')).toHaveLength(2));
