@@ -23,6 +23,7 @@ explains their defaults. Flags a parent command defines, such as
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
 | Archive or restore a Gmail message or Beeper chat | [archive and unarchive](#archive-and-unarchive) |
 | Edit live email tags | [message tags](#message-tags) |
+| Send to an archived Beeper chat | [message send](#message-send) |
 | Find a partial address | [address](#address) |
 | Inspect room policy | [policy](#policy) |
 | Organize accounts | [account list](#list-accounts), [identity](#identity), [collection](#collection), [account update](#update-account), [account merge](#merge-account) |
@@ -118,7 +119,7 @@ at the root:
 | `diagnose <target>` | `diagnose acquisition`, `diagnose gmail-inventory` |
 | `repair <target>` | `repair dates`, `repair derived`, `repair encoding`, `repair identity`, `repair labels`, `repair list-ids`, `repair message`, `repair senders`, `repair attachment-roles` |
 | `fts rebuild` | Rebuild the full-text search index |
-| `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, `message tags` | Direct read and message actions (`show` accepts alias `get`; `search` accepts alias `find`) |
+| `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, `message tags`, `message send` | Direct read and message actions (`show` accepts alias `get`; `search` accepts alias `find`) |
 
 Gmail, IMAP, and Microsoft mail continue to sync with `msgvault sync` and
 `msgvault sync-full`. `msgvault sync full` still syncs an account named `full`.
@@ -589,6 +590,55 @@ can still reject a later write. If an edit partly applies or readback fails,
 inspect the current tags before retrying. If the command returns
 `remote_accepted_local_failed`, the provider accepted and verified the change
 but local persistence failed, so sync the account.
+
+## message send
+
+Send text, one file, or both to an archived Beeper chat right away. Unlike
+`draft-compose`, nothing waits in the composer. The command has no flat alias.
+
+```bash
+msgvault message send --source-id 42 --to '!room:beeper.local' --body 'On my way'
+msgvault message send --source-id 42 --to '!room:beeper.local' --file ./photo.jpg --json
+msgvault message send --account work --to '!room:beeper.local' --body 'Yes' --reply-to 1234
+```
+
+Sending is owner only. Agent tokens and MCP tools cannot send. Each send passes
+these checks, in order, and the first failure stops it:
+
+1. The source has an enabled `[[beeper.drafts]]` grant (see
+   [Beeper chat drafts](#beeper-chat-drafts)); otherwise `draft_disabled`.
+2. The chat is archived under that source; otherwise `chat_not_found`.
+3. The text passes [draft lint](#draft-lint-and-validation) with no errors;
+   otherwise `draft_lint_failed`. Warnings appear in the result.
+4. No sync or draft write holds the source; otherwise `sync_active`.
+5. The contact delivery policy admits the chat. The chat must be
+   an archive-verified direct route to exactly one person, and that person's
+   person-wide policy must be `send_allowed`. Group chats, chats with unbound
+   members, stale route evidence, and `draft_only` people return
+   `draft_required` before Beeper is contacted.
+6. Beeper still reports a direct chat for the same account, and the archived
+   `--reply-to` message is unchanged. A chat that has become a group since the
+   last sync returns `draft_required` with reason `chat_not_direct`.
+
+Chats have no per-address policy. Approve a person for every route with
+`msgvault person set-delivery-policy <person-uid> send_allowed
+--person-all-routes --expected-revision <n> --reason '...'`. A refusal reports
+the `reason` and, when one person matched, the `person_uid`.
+
+| Flag | Contract |
+|---|---|
+| `--account`, `--source-id` | Select exactly one Beeper source |
+| `--to` | Archived Beeper chat ID |
+| `--body` | Message text; required unless `--file` is given |
+| `--file` | One file on the daemon host; a relative path needs the local daemon |
+| `--reply-to` | Archived message ID in the same chat to reply to |
+| `--json` | Return one JSON result |
+
+Beeper's send endpoint takes no idempotency key, so msgvault posts each message
+once and never retries. `accepted` returns Beeper's `pending_message_id`.
+`provider_rejected` means Beeper refused the upload or message. `remote_unknown`
+means the message may have been sent; read the chat before sending again. The
+sent message reaches the archive on the next Beeper sync.
 
 ## draft-reply
 

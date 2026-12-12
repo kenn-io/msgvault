@@ -17,6 +17,11 @@ per source to place text in Beeper's message box for review. msgvault never
 sends it. Writes stop if the box already contains unrelated text, though text
 typed between the check and the write can still be lost.
 
+To send right away instead, the owner can run
+[`msgvault message send`](../cli-reference.md#message-send). It sends only to a
+direct chat with one person whose delivery policy is `send_allowed`, and refuses
+every other chat before contacting Beeper.
+
 You can also archive or unarchive an entire Beeper chat from msgvault using
 `msgvault archive --message <id> --whole-chat` and
 `msgvault unarchive --message <id> --whole-chat` (or MCP `archive_message` with

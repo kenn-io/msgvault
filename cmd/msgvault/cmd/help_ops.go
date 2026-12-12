@@ -35,8 +35,8 @@ func applyOpsHelp(root *cobra.Command) {
 			"  msgvault fts rebuild",
 		},
 		"message": {
-			"Inspect or update provider tags for an archived message ID returned by search. tags without edit flags reads the current provider state; --add and --remove change native tags. Preview an edit using --dry-run.",
-			"  msgvault message tags 1234 --json",
+			"Inspect or update provider tags for an archived message ID returned by search, or send to an archived Beeper chat. tags without edit flags reads the current provider state; --add and --remove change native tags. Preview an edit using --dry-run. send posts immediately, only to chats whose person allows sending.",
+			"  msgvault message tags 1234 --json\n  msgvault message send --source-id 42 --to '!room:beeper.local' --body 'On my way'",
 		},
 		"repair": {
 			"Repair archive evidence and derived data. dates, labels, list-ids, and senders report changes by default and require --apply to write. encoding, identity, and derived write immediately. message refreshes one Gmail snapshot from the provider; message --audit checks stored MIME without writing. Back up before repairs that write.",

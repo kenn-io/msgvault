@@ -3200,6 +3200,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		}
 		return emit(api.CLIRunEvent{Type: stream, Data: data})
 	}
+	if api.IsCLIRunMessageSend(req.Args) {
+		return a.runCLIMessageSend(ctx, req, emit)
+	}
 	if api.IsCLIRunDraftCreate(req.Args) {
 		if api.IsCLIRunDraftForward(req.Args) {
 			return a.runCLIForwardDraft(ctx, req, emit)
