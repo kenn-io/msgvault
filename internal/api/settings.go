@@ -190,28 +190,13 @@ type SettingsPatchRequest struct {
 	Updates []SettingUpdate `json:"updates" minItems:"1"`
 }
 
-// invalidSettingUpdateError names the setting whose update failed validation.
-type invalidSettingUpdateError struct {
-	key   string
-	empty bool
-}
+// requiredSettingError names a setting whose update left it empty.
+type requiredSettingError struct{ key string }
 
-func (e *invalidSettingUpdateError) Error() string { return "invalid setting update: " + e.key }
-
-func (e *invalidSettingUpdateError) message() string {
-	label := metadataForSetting(e.key).label
-	if e.empty {
-		return label + " is required."
-	}
-	return label + " is invalid."
-}
-
-func isEmptySettingValue(value any) bool {
-	text, ok := value.(string)
-	return ok && text == ""
-}
+func (e *requiredSettingError) Error() string { return "required setting: " + e.key }
 
 var (
+	errInvalidSettingUpdate      = errors.New("invalid setting update")
 	errSuppressionRollbackFailed = errors.New("generated suppression key could not be rolled back")
 )
 
@@ -642,8 +627,12 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	edits, restartRequired, err := settingsEdits(current, request.Updates)
 	if err != nil {
-		if updateErr, ok := errors.AsType[*invalidSettingUpdateError](err); ok {
-			writeError(w, http.StatusUnprocessableEntity, "validation_failed", updateErr.message())
+		if requiredErr, ok := errors.AsType[*requiredSettingError](err); ok {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(requiredErr.key).label+" is required.")
+			return
+		}
+		if errors.Is(err, errInvalidSettingUpdate) {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 			return
 		}
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -1077,7 +1066,10 @@ func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Ed
 			value = normalizeSettingValue(update.Key, converted)
 		}
 		if err := validateSettingUpdate(update.Key, value, definition.options); err != nil {
-			return nil, false, &invalidSettingUpdateError{key: update.Key, empty: isEmptySettingValue(value)}
+			if text, ok := value.(string); ok && text == "" {
+				return nil, false, &requiredSettingError{key: update.Key}
+			}
+			return nil, false, fmt.Errorf("%w: %s", errInvalidSettingUpdate, update.Key)
 		}
 		edits = append(edits, config.Edit{Key: update.Key, Value: value})
 		if update.Key == "vector.embeddings.endpoint" {
