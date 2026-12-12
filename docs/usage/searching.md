@@ -86,6 +86,18 @@ msgvault supports a local subset of Gmail-like search syntax.
 
 Bare words and `"quoted phrases"` run a full-text search across message subjects and bodies.
 
+### Exclude terms and filters
+
+Prefix a word, `"quoted phrase"`, or filter operator with `-` to exclude matching messages:
+
+- `-label:SPAM`, `-from:alerts@example.com`, `-has:attachment`, `-subject:digest`, and other supported filter operators exclude messages that match that operator.
+- `-word` and `-"exact phrase"` exclude messages matching that text term or phrase.
+- Repeated exclusions are combined with AND, so `-label:SPAM -label:TRASH -draft` excludes messages matching any of those terms.
+- Hyphenated words such as `co-op`, standalone `-`, and `--flag` stay literal text terms. To search for a literal word with a leading hyphen, quote it as `"-word"`.
+- `include:cold` is a scope modifier and cannot be negated.
+- In the CLI, pass `--` before any query that starts with `-` so the CLI does not parse it as a flag (for example `msgvault search -- -label:SPAM -draft` or `msgvault search --json -- -label:SPAM`). Shell quotes preserve spaces for multi-term queries such as `msgvault search 'project -label:SPAM -draft'`, but quotes are stripped by the shell and do not prevent flag parsing when the query itself starts with `-`.
+- Negated-only queries such as `-label:SPAM` or `-draft` work in full-text and metadata searches. Vector, hybrid, and exact body-only searches still require at least one positive free-text term.
+
 List-Id matching ignores case and treats `%`, `_`, and `\` literally. If a value contains spaces, quote it, for example `list-id:"Example Announcements"`. Repeating `list:` or `list-id:` uses AND semantics, requiring every supplied substring to appear in the stored List-Id.
 
 ### Find mail by the address that received it
@@ -153,6 +165,13 @@ msgvault search 'list-id:announce list-id:example.org'
 
 # Combined filters
 msgvault search "from:boss@company.com has:attachment after:2024-01-01"
+
+# Exclude a label, sender, and text term
+msgvault search 'quarterly report -label:SPAM -from:digest@example.com -draft'
+
+# Leading-hyphen queries require -- before the query
+msgvault search -- -label:SPAM -draft
+msgvault search --json -- -from:digest@example.com
 
 # Full-text search
 msgvault search "quarterly report"

@@ -74,6 +74,99 @@ func PostgreSQLBodyPredicate(arg string, terms []string) string {
 
 func ftsTokenRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
 
+// HasFTSToken reports whether s contains at least one Unicode letter or digit.
+// Positive FTS queries and no-FTS LIKE fallbacks skip terms without a token
+// (including ASCII punctuation and non-indexed symbols such as ©) so both
+// paths agree on required search terms.
+func HasFTSToken(s string) bool {
+	for _, r := range s {
+		if ftsTokenRune(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSQLiteExcludeCandidate reports whether s may produce a token under
+// SQLite's unicode61 FTS5 tokenizer. Under unicode61, ASCII (< 128) tokens use
+// strictly [0-9A-Za-z], while non-ASCII code points outside its frozen Unicode
+// 6.1 separator table (including post-6.1 emoji such as U+1FAE8) are indexed
+// as tokens. Letting non-ASCII non-space, non-control runes reach FTS5 MATCH
+// in exclusion clauses preserves searchable emoji while SQLite treats
+// non-indexed Unicode 6.1 symbols (such as ©) as empty FTS5_EOF matches.
+func hasSQLiteExcludeCandidate(s string) bool {
+	for _, r := range s {
+		if r < 128 {
+			if (r >= '0' && r <= '9') || (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') {
+				return true
+			}
+			continue
+		}
+		if !unicode.IsSpace(r) && !unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func quoteSQLiteFTSTerm(t string) string {
+	t = strings.ReplaceAll(t, `"`, `""`)
+	t = strings.ReplaceAll(t, "*", "")
+	return `"` + t + `"*`
+}
+
+// SQLiteFTSExpr formats positive user-supplied terms as an FTS5 MATCH argument
+// joined by separator (" " for implicit AND, " OR " for disjunction). Terms
+// without a Unicode letter or digit are dropped; returns "" when none remain.
+func SQLiteFTSExpr(terms []string, separator string) string {
+	quoted := make([]string, 0, len(terms))
+	for _, t := range terms {
+		if !HasFTSToken(t) {
+			continue
+		}
+		quoted = append(quoted, quoteSQLiteFTSTerm(t))
+	}
+	return strings.Join(quoted, separator)
+}
+
+// SQLiteFTSExcludeExpr formats excluded user-supplied terms as an OR-joined
+// FTS5 MATCH argument for NOT IN exclusion subqueries. Unlike SQLiteFTSExpr,
+// it preserves non-ASCII symbols/emoji that SQLite's unicode61 tokenizer
+// indexes (such as post-6.1 emoji); non-indexed Unicode 6.1 separators produce
+// harmless FTS5_EOF matches inside NOT IN.
+func SQLiteFTSExcludeExpr(terms []string) string {
+	quoted := make([]string, 0, len(terms))
+	for _, t := range terms {
+		if !hasSQLiteExcludeCandidate(t) {
+			continue
+		}
+		quoted = append(quoted, quoteSQLiteFTSTerm(t))
+	}
+	return strings.Join(quoted, " OR ")
+}
+
+// PostgreSQLSearchExcludeClauses returns one NULL-safe NOT predicate per
+// usable excluded term so a message matching any excluded term is dropped.
+// Tokenless terms match nothing and are omitted.
+func PostgreSQLSearchExcludeClauses(terms []string, bodyOnly bool, bind func(any) string) []string {
+	var clauses []string
+	for _, term := range terms {
+		arg := TSQuery([]string{term}, "", " & ")
+		if arg == "" {
+			continue
+		}
+		placeholder := bind(arg)
+		var pred string
+		if bodyOnly {
+			pred = PostgreSQLBodyPredicate(placeholder, []string{term})
+		} else {
+			pred = PostgreSQLSearchPredicate(placeholder, []string{term})
+		}
+		clauses = append(clauses, "NOT COALESCE("+pred+", FALSE)")
+	}
+	return clauses
+}
+
 // EscapeTSQueryTerm tokenizes a single user-supplied search term into
 // PostgreSQL `to_tsquery`-safe lexemes. The input is split on every
 // rune that isn't a Unicode letter or digit, so inputs that previously

@@ -107,7 +107,79 @@ func BuildFilter(ctx context.Context, db store.SQLReader, rebind func(string) st
 			f.ConversationIDs = append([]int64(nil), q.ConversationIDs...)
 		}
 	}
+
+	if !q.Exclude.IsEmpty() {
+		if err := buildFilterExclusions(ctx, db, rebind, q.Exclude, &f.Exclude); err != nil {
+			return f, err
+		}
+	}
 	return f, nil
+}
+
+func buildFilterExclusions(
+	ctx context.Context, db store.SQLReader, rebind func(string) string,
+	excl search.Exclusions, dst *vector.FilterExclusions,
+) error {
+	dst.TextTerms = append([]string(nil), excl.TextTerms...)
+	dst.SenderTerms = append([]string(nil), excl.FromAddrs...)
+	dst.SubjectSubstrings = append([]string(nil), excl.SubjectTerms...)
+	dst.FilenameSubstrings = append([]string(nil), excl.Filenames...)
+	dst.ListIDSubstrings = append([]string(nil), excl.ListIDs...)
+	dst.AccountAddrs = append([]string(nil), excl.AccountAddrs...)
+	dst.ReceivedAddrs = append([]string(nil), excl.ReceivedAddrs...)
+	dst.ConversationIDs = append([]int64(nil), excl.ConversationIDs...)
+	dst.MessageTypes = append([]string(nil), excl.MessageTypes...)
+	if excl.HasAttachment != nil {
+		v := *excl.HasAttachment
+		dst.HasAttachment = &v
+	}
+	if excl.AfterDate != nil {
+		t := *excl.AfterDate
+		dst.After = &t
+	}
+	if excl.BeforeDate != nil {
+		t := *excl.BeforeDate
+		dst.Before = &t
+	}
+	if excl.LargerThan != nil {
+		v := *excl.LargerThan
+		dst.LargerThan = &v
+	}
+	if excl.SmallerThan != nil {
+		v := *excl.SmallerThan
+		dst.SmallerThan = &v
+	}
+
+	for _, gf := range []struct {
+		addrs []string
+		dst   *[][]int64
+	}{
+		{excl.ToAddrs, &dst.ToGroups},
+		{excl.CcAddrs, &dst.CcGroups},
+		{excl.BccAddrs, &dst.BccGroups},
+	} {
+		for _, a := range gf.addrs {
+			ids, err := resolveParticipantIDs(ctx, db, rebind, []string{a})
+			if err != nil {
+				return err
+			}
+			// An excluded address that matches zero participants excludes nothing.
+			if len(ids) > 0 {
+				*gf.dst = append(*gf.dst, ids)
+			}
+		}
+	}
+	for _, l := range excl.Labels {
+		ids, err := resolveLabelIDs(ctx, db, rebind, []string{l})
+		if err != nil {
+			return err
+		}
+		// An excluded label that matches zero labels excludes nothing.
+		if len(ids) > 0 {
+			dst.LabelGroups = append(dst.LabelGroups, ids)
+		}
+	}
+	return nil
 }
 
 // ApplyMessageFilter intersects an exact structured TUI filter with the

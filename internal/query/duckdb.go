@@ -1105,10 +1105,20 @@ func (e *DuckDBEngine) buildAggregateSearchConditions(q *search.Query, keyColumn
 		termPattern := "%" + escapeILIKE(term) + "%"
 		parts, termArgs := aggregateTextSearchParts(termPattern)
 		for _, col := range keyColumns {
-			parts = append(parts, col+` ILIKE ? ESCAPE '\'`)
+			parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
 			termArgs = append(termArgs, termPattern)
 		}
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
+		args = append(args, termArgs...)
+	}
+	for _, term := range q.Exclude.TextTerms {
+		termPattern := "%" + escapeILIKE(term) + "%"
+		parts, termArgs := aggregateTextSearchParts(termPattern)
+		for _, col := range keyColumns {
+			parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+			termArgs = append(termArgs, termPattern)
+		}
+		conditions = append(conditions, "NOT COALESCE("+strings.Join(parts, " OR ")+", FALSE)")
 		args = append(args, termArgs...)
 	}
 
@@ -1240,6 +1250,86 @@ func (e *DuckDBEngine) buildNonTextSearchConditions(q *search.Query, keyColumns 
 		}
 	}
 
+	conditions, args = e.appendDuckDBExclusionConditions(conditions, args, q)
+
+	return conditions, args
+}
+
+func (e *DuckDBEngine) appendDuckDBExclusionConditions(conditions []string, args []any, q *search.Query) ([]string, []any) {
+	excl := q.Exclude
+	if excl.IsEmpty() {
+		return conditions, args
+	}
+
+	if len(excl.MessageTypes) > 0 {
+		condition, conditionArgs := duckDBMessageTypeCondition("msg", excl.MessageTypes)
+		if condition != "" {
+			conditions = append(conditions, "NOT COALESCE("+condition+", FALSE)")
+			args = append(args, conditionArgs...)
+		}
+	}
+	if len(excl.ConversationIDs) > 0 {
+		placeholders := make([]string, len(excl.ConversationIDs))
+		for i, id := range excl.ConversationIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		conditions = append(conditions, "(msg.conversation_id IS NULL OR msg.conversation_id NOT IN ("+strings.Join(placeholders, ",")+"))")
+	}
+
+	conditions, args = appendDuckDBExcludeSenderConditions(conditions, args, excl.FromAddrs)
+	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.ToAddrs, "to")
+	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.CcAddrs, "cc")
+	conditions, args = appendDuckDBExcludeRecipientSearchCondition(conditions, args, excl.BccAddrs, "bcc")
+
+	for _, subj := range excl.SubjectTerms {
+		conditions = append(conditions, `NOT (COALESCE(msg.subject, '') ILIKE ? ESCAPE '\')`)
+		args = append(args, "%"+escapeILIKE(subj)+"%")
+	}
+	for _, listID := range excl.ListIDs {
+		if strings.TrimSpace(listID) == "" {
+			continue
+		}
+		conditions = append(conditions, `NOT (COALESCE(msg.list_id, '') ILIKE ? ESCAPE '\')`)
+		args = append(args, "%"+escapeILIKE(listID)+"%")
+	}
+	if exclAccountConds, exclAccountArgs := search.ExcludedAccountConditions(q, "msg"); len(exclAccountConds) > 0 {
+		conditions = append(conditions, exclAccountConds...)
+		args = append(args, exclAccountArgs...)
+	}
+	for _, filename := range excl.Filenames {
+		conditions = append(conditions, "NOT ("+e.filenameCondition()+")")
+		args = append(args, "%"+escapeILIKE(filename)+"%")
+	}
+	for _, label := range excl.Labels {
+		conditions = append(conditions, `NOT EXISTS (
+			SELECT 1 FROM ml ml_label
+			JOIN lbl l_label ON l_label.id = ml_label.label_id
+			WHERE ml_label.message_id = msg.id
+			  AND l_label.name ILIKE ? ESCAPE '\'
+		)`)
+		args = append(args, "%"+escapeILIKE(label)+"%")
+	}
+	if excl.HasAttachment != nil && *excl.HasAttachment {
+		conditions = append(conditions, "COALESCE(TRY_CAST(msg.has_attachments AS BOOLEAN), false) = false")
+	}
+	if excl.AfterDate != nil {
+		conditions = append(conditions, "(msg.sent_at IS NULL OR msg.sent_at < CAST(? AS TIMESTAMP))")
+		args = append(args, duckDBDateParam(*excl.AfterDate))
+	}
+	if excl.BeforeDate != nil {
+		conditions = append(conditions, "(msg.sent_at IS NULL OR msg.sent_at >= CAST(? AS TIMESTAMP))")
+		args = append(args, duckDBDateParam(*excl.BeforeDate))
+	}
+	if excl.LargerThan != nil {
+		conditions = append(conditions, "(msg.size_estimate IS NULL OR msg.size_estimate <= ?)")
+		args = append(args, *excl.LargerThan)
+	}
+	if excl.SmallerThan != nil {
+		conditions = append(conditions, "(msg.size_estimate IS NULL OR msg.size_estimate >= ?)")
+		args = append(args, *excl.SmallerThan)
+	}
+
 	return conditions, args
 }
 
@@ -1259,7 +1349,7 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 
 	var conditions []string
 	var args []any
-	if groupBy == ViewLabels && (len(q.Labels) > 0 || len(q.TextTerms) > 0) {
+	if groupBy == ViewLabels && (len(q.Labels) > 0 || len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) {
 		var labelRowConditions []string
 		var labelRowArgs []any
 		if len(q.Labels) > 0 {
@@ -1275,61 +1365,101 @@ func (e *DuckDBEngine) buildStatsSearchConditions(q *search.Query, groupBy ViewT
 		for _, term := range q.TextTerms {
 			termPattern := "%" + escapeILIKE(term) + "%"
 			parts, termArgs := aggregateTextSearchParts(termPattern)
-			parts = append(parts, `lbl_rs.name ILIKE ? ESCAPE '\'`)
+			parts = append(parts, `COALESCE(lbl_rs.name, '') ILIKE ? ESCAPE '\'`)
 			termArgs = append(termArgs, termPattern)
 			labelRowConditions = append(labelRowConditions,
 				"("+strings.Join(parts, " OR ")+")")
 			labelRowArgs = append(labelRowArgs, termArgs...)
 		}
+		for _, term := range q.Exclude.TextTerms {
+			termPattern := "%" + escapeILIKE(term) + "%"
+			parts, termArgs := aggregateTextSearchParts(termPattern)
+			parts = append(parts, `COALESCE(lbl_rs.name, '') ILIKE ? ESCAPE '\'`)
+			termArgs = append(termArgs, termPattern)
+			labelRowConditions = append(labelRowConditions,
+				"NOT COALESCE("+strings.Join(parts, " OR ")+", FALSE)")
+			labelRowArgs = append(labelRowArgs, termArgs...)
+		}
 		q.TextTerms = nil
+		q.Exclude.TextTerms = nil
 		conditions = append(conditions, `EXISTS (
 			SELECT 1 FROM ml ml_rs
 			JOIN lbl lbl_rs ON lbl_rs.id = ml_rs.label_id
 			WHERE ml_rs.message_id = msg.id
+			  AND lbl_rs.name IS NOT NULL
 			  AND (`+strings.Join(labelRowConditions, " AND ")+`)
 		)`)
 		args = append(args, labelRowArgs...)
 	}
 
-	// Text terms always search subject, snippet, and sender. For 1:N views,
-	// also use EXISTS for the grouping key because the stats query has no
-	// participant/label joins.
-	for _, term := range q.TextTerms {
-		termPattern := "%" + escapeILIKE(term) + "%"
-		parts, termArgs := aggregateTextSearchParts(termPattern)
-		switch groupBy {
-		case ViewSenderNames, ViewRecipientNames:
-			recipientTypeCondition := "mr_rs.recipient_type = 'from'"
-			if groupBy == ViewRecipientNames {
-				recipientTypeCondition = "mr_rs.recipient_type IN ('to', 'cc', 'bcc')"
-			}
-			var keyParts []string
-			for _, col := range aggregateNameKeyColumns("mr_rs", "p_rs") {
-				keyParts = append(keyParts, "COALESCE("+col+", '') ILIKE ? ESCAPE '\\'")
-				termArgs = append(termArgs, termPattern)
-			}
-			parts = append(parts, fmt.Sprintf(`EXISTS (
-				SELECT 1 FROM mr mr_rs
-				JOIN p p_rs ON p_rs.id = mr_rs.participant_id
-				WHERE mr_rs.message_id = msg.id
-				  AND %s
-				  AND (%s)
-			)`, recipientTypeCondition, strings.Join(keyParts, " OR ")))
-		case ViewRecipients:
-			parts = append(parts, `EXISTS (
-				SELECT 1 FROM mr mr_rs
-				JOIN p p_rs ON p_rs.id = mr_rs.participant_id
-				WHERE mr_rs.message_id = msg.id
-				  AND mr_rs.recipient_type IN ('to', 'cc', 'bcc')
-				  AND (p_rs.email_address ILIKE ? ESCAPE '\' OR p_rs.display_name ILIKE ? ESCAPE '\')
-			)`)
-			termArgs = append(termArgs, termPattern, termPattern)
-		default:
-			// Other views use only the shared message and sender predicates.
+	// For participant 1:N views (Recipients, RecipientNames, SenderNames),
+	// evaluate all positive and excluded text terms together against a single
+	// grouping row via EXISTS so GetTotalStats matches the rows Aggregate shows
+	// (e.g. searching "-alice" on a message addressed to both Alice and Bob
+	// keeps Bob's row and counts that message once).
+	if (groupBy == ViewRecipients || groupBy == ViewRecipientNames || groupBy == ViewSenderNames) &&
+		(len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0) {
+		recipientTypeCondition := "mr_rs.recipient_type IN ('to', 'cc', 'bcc')"
+		if groupBy == ViewSenderNames {
+			recipientTypeCondition = "mr_rs.recipient_type = 'from'"
 		}
-		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
-		args = append(args, termArgs...)
+		var nullGuard string
+		var keyColumns []string
+		if groupBy == ViewRecipients {
+			nullGuard = "p_rs.email_address IS NOT NULL"
+			keyColumns = []string{"p_rs.email_address", "p_rs.display_name"}
+		} else {
+			nullGuard = recipientNameExpr("mr_rs", "p_rs") + " != ''"
+			keyColumns = aggregateNameKeyColumns("mr_rs", "p_rs")
+		}
+		var rowConditions []string
+		var rowArgs []any
+		appendRowTerms := func(terms []string, negate bool) {
+			for _, term := range terms {
+				termPattern := "%" + escapeILIKE(term) + "%"
+				parts, termArgs := aggregateTextSearchParts(termPattern)
+				for _, col := range keyColumns {
+					parts = append(parts, "COALESCE("+col+`, '') ILIKE ? ESCAPE '\'`)
+					termArgs = append(termArgs, termPattern)
+				}
+				cond := "(" + strings.Join(parts, " OR ") + ")"
+				if negate {
+					cond = "NOT COALESCE(" + cond + ", FALSE)"
+				}
+				rowConditions = append(rowConditions, cond)
+				rowArgs = append(rowArgs, termArgs...)
+			}
+		}
+		appendRowTerms(q.TextTerms, false)
+		appendRowTerms(q.Exclude.TextTerms, true)
+		q.TextTerms = nil
+		q.Exclude.TextTerms = nil
+		conditions = append(conditions, fmt.Sprintf(`EXISTS (
+			SELECT 1 FROM mr mr_rs
+			JOIN p p_rs ON p_rs.id = mr_rs.participant_id
+			WHERE mr_rs.message_id = msg.id
+			  AND %s
+			  AND %s
+			  AND (%s)
+		)`, recipientTypeCondition, nullGuard, strings.Join(rowConditions, " AND ")))
+		args = append(args, rowArgs...)
 	}
+
+	// Remaining views search subject, snippet, and sender on the message itself.
+	appendStatsTextTerms := func(terms []string, negate bool) {
+		for _, term := range terms {
+			termPattern := "%" + escapeILIKE(term) + "%"
+			parts, termArgs := aggregateTextSearchParts(termPattern)
+			cond := "(" + strings.Join(parts, " OR ") + ")"
+			if negate {
+				cond = "NOT COALESCE(" + cond + ", FALSE)"
+			}
+			conditions = append(conditions, cond)
+			args = append(args, termArgs...)
+		}
+	}
+	appendStatsTextTerms(q.TextTerms, false)
+	appendStatsTextTerms(q.Exclude.TextTerms, true)
 
 	// Non-text filters (from:, to:, subject:, label:, etc.) are the same
 	// regardless of view — delegate to the non-text helper directly so we
@@ -2526,6 +2656,110 @@ func (e *DuckDBEngine) Search(ctx context.Context, q *search.Query, limit, offse
 		conditions, args, "m.conversation_id", q.ConversationIDs,
 	)
 
+	// Excluded criteria (-word, -op:value) for sqlite_scan fallback.
+	if !q.Exclude.IsEmpty() {
+		excl := q.Exclude
+		for _, address := range excl.FromAddrs {
+			condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "sqlite_db.messages", "sqlite_db.message_recipients", "sqlite_db.participants", "m", scannerEligibility)
+			conditions = append(conditions, "NOT ("+condition+")")
+			args = append(args, senderArgs...)
+		}
+		for _, group := range []struct {
+			role  string
+			addrs []string
+		}{{"to", excl.ToAddrs}, {"cc", excl.CcAddrs}, {"bcc", excl.BccAddrs}} {
+			for _, addr := range group.addrs {
+				lower := strings.ToLower(addr)
+				if strings.HasPrefix(lower, "@") {
+					conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
+						SELECT 1 FROM sqlite_db.message_recipients mr_ex
+						JOIN sqlite_db.participants p_ex ON p_ex.id = mr_ex.participant_id
+						WHERE mr_ex.message_id = m.id
+						  AND mr_ex.recipient_type = '%s'
+						  AND LOWER(p_ex.email_address) LIKE ? ESCAPE '\'
+						  AND %s
+					)`, group.role, scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'email'", "p_ex.email_address"))))
+					args = append(args, "%"+escapeILIKE(lower))
+				} else {
+					conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
+						SELECT 1 FROM sqlite_db.message_recipients mr_ex
+						JOIN sqlite_db.participants p_ex ON p_ex.id = mr_ex.participant_id
+						WHERE mr_ex.message_id = m.id
+						  AND mr_ex.recipient_type = '%s'
+						  AND ((LOWER(p_ex.email_address) = ? AND %s) OR (p_ex.phone_number = ? AND %s))
+					)`, group.role, scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'email'", "p_ex.email_address")), scannerPolicySQL(store.FullParticipantValueWhere("p_ex.id", "'phone'", "p_ex.phone_number"))))
+					args = append(args, lower, lower)
+				}
+			}
+		}
+		for _, label := range excl.Labels {
+			conditions = append(conditions, `NOT EXISTS (
+				SELECT 1 FROM sqlite_db.message_labels ml_ex
+				JOIN sqlite_db.labels l_ex ON l_ex.id = ml_ex.label_id
+				WHERE ml_ex.message_id = m.id AND l_ex.name ILIKE ? ESCAPE '\'
+			)`)
+			args = append(args, "%"+escapeILIKE(label)+"%")
+		}
+		for _, term := range excl.SubjectTerms {
+			conditions = append(conditions, `NOT (COALESCE(m.subject, '') ILIKE ? ESCAPE '\')`)
+			args = append(args, "%"+escapeILIKE(term)+"%")
+		}
+		for _, listID := range excl.ListIDs {
+			if strings.TrimSpace(listID) == "" {
+				continue
+			}
+			conditions = append(conditions, `NOT (COALESCE(m.list_id, '') ILIKE ? ESCAPE '\')`)
+			args = append(args, "%"+escapeILIKE(listID)+"%")
+		}
+		if exclAccountConds, exclAccountArgs := search.ExcludedAccountConditions(q, "m"); len(exclAccountConds) > 0 {
+			conditions = append(conditions, exclAccountConds...)
+			args = append(args, exclAccountArgs...)
+		}
+		for _, filename := range excl.Filenames {
+			conditions = append(conditions, `NOT EXISTS (SELECT 1 FROM sqlite_db.attachments fa WHERE fa.message_id = m.id AND fa.filename ILIKE ? ESCAPE '\')`)
+			args = append(args, "%"+escapeILIKE(filename)+"%")
+		}
+		if len(excl.MessageTypes) > 0 {
+			condition, conditionArgs := duckDBMessageTypeCondition("m", excl.MessageTypes)
+			if condition != "" {
+				conditions = append(conditions, "NOT COALESCE("+condition+", FALSE)")
+				args = append(args, conditionArgs...)
+			}
+		}
+		if excl.HasAttachment != nil && *excl.HasAttachment {
+			conditions = append(conditions, "COALESCE(TRY_CAST(m.has_attachments AS BOOLEAN), false) = false")
+		}
+		if excl.AfterDate != nil {
+			conditions = append(conditions, "(m.sent_at IS NULL OR m.sent_at < CAST(? AS TIMESTAMP))")
+			args = append(args, duckDBDateParam(*excl.AfterDate))
+		}
+		if excl.BeforeDate != nil {
+			conditions = append(conditions, "(m.sent_at IS NULL OR m.sent_at >= CAST(? AS TIMESTAMP))")
+			args = append(args, duckDBDateParam(*excl.BeforeDate))
+		}
+		if excl.LargerThan != nil {
+			conditions = append(conditions, "(m.size_estimate IS NULL OR m.size_estimate <= ?)")
+			args = append(args, *excl.LargerThan)
+		}
+		if excl.SmallerThan != nil {
+			conditions = append(conditions, "(m.size_estimate IS NULL OR m.size_estimate >= ?)")
+			args = append(args, *excl.SmallerThan)
+		}
+		if len(excl.ConversationIDs) > 0 {
+			placeholders := make([]string, len(excl.ConversationIDs))
+			for i, id := range excl.ConversationIDs {
+				placeholders[i] = "?"
+				args = append(args, id)
+			}
+			conditions = append(conditions, "(m.conversation_id IS NULL OR m.conversation_id NOT IN ("+strings.Join(placeholders, ",")+"))")
+		}
+		for _, term := range excl.TextTerms {
+			likeTerm := "%" + escapeILIKE(term) + "%"
+			conditions = append(conditions, `NOT (COALESCE(m.subject, '') ILIKE ? ESCAPE '\' OR COALESCE(m.snippet, '') ILIKE ? ESCAPE '\')`)
+			args = append(args, likeTerm, likeTerm)
+		}
+	}
+
 	if limit == 0 {
 		limit = 100
 	}
@@ -3323,7 +3557,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	tempTable := fmt.Sprintf("_search_matches_%d", seq)
 
 	senderCTEs, senderJoins := "", ""
-	if q.HasTextTerms() {
+	if q.HasAnyTextTerms() {
 		senderCTEs = "," + duckDBSenderCTEs("")
 		senderJoins = "LEFT JOIN msg_sender ms ON ms.message_id = msg.id LEFT JOIN direct_sender ds ON ds.message_id = msg.id"
 	}
@@ -3417,10 +3651,9 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 	// all from rows as well as recipients because msg_sender retains only one
 	// display sender for result hydration.
 	// Uses ILIKE for performance on Parquet scans.
-	if len(q.TextTerms) > 0 {
-		for _, term := range q.TextTerms {
-			termPattern := "%" + escapeILIKE(term) + "%"
-			conditions = append(conditions, `(
+	duckDBMetadataTextCond := func(term string) (string, []any) {
+		termPattern := "%" + escapeILIKE(term) + "%"
+		cond := `(
 				msg.subject ILIKE ? ESCAPE '\' OR
 				COALESCE(msg.snippet, '') ILIKE ? ESCAPE '\' OR
 				COALESCE(ms.from_email, ds.from_email, '') ILIKE ? ESCAPE '\' OR
@@ -3438,11 +3671,22 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 						COALESCE(mr_meta.display_name, '') ILIKE ? ESCAPE '\'
 					  )
 				)
-			)`)
-			for range 9 {
-				args = append(args, termPattern)
-			}
+			)`
+		termArgs := make([]any, 9)
+		for i := range termArgs {
+			termArgs[i] = termPattern
 		}
+		return cond, termArgs
+	}
+	for _, term := range q.TextTerms {
+		cond, termArgs := duckDBMetadataTextCond(term)
+		conditions = append(conditions, cond)
+		args = append(args, termArgs...)
+	}
+	for _, term := range q.Exclude.TextTerms {
+		cond, termArgs := duckDBMetadataTextCond(term)
+		conditions = append(conditions, "NOT COALESCE("+cond+", FALSE)")
+		args = append(args, termArgs...)
 	}
 
 	conditions, args = appendDuckDBSenderConditions(conditions, args, q.FromAddrs)
@@ -3529,6 +3773,8 @@ func (e *DuckDBEngine) buildSearchCriteria(q *search.Query) ([]string, []any) {
 		conditions, args, "msg.conversation_id", q.ConversationIDs,
 	)
 
+	conditions, args = e.appendDuckDBExclusionConditions(conditions, args, q)
+
 	// Default conditions if none specified
 	if len(conditions) == 0 {
 		conditions = append(conditions, "1=1")
@@ -3597,10 +3843,53 @@ func (e *DuckDBEngine) ListThread(ctx context.Context, q ThreadQuery) (*ThreadPa
 	return e.sqliteEngine.ListThread(ctx, q)
 }
 
+func appendDuckDBExcludeRecipientSearchCondition(
+	conditions []string,
+	args []any,
+	addresses []string,
+	recipientType string,
+) ([]string, []any) {
+	if len(addresses) == 0 {
+		return conditions, args
+	}
+
+	addressParts := make([]string, 0, len(addresses))
+	recipientArgs := []any{recipientType}
+	for _, address := range addresses {
+		address = strings.ToLower(address)
+		if strings.HasPrefix(address, "@") {
+			addressParts = append(addressParts, `LOWER(p_recipient.email_address) LIKE ? ESCAPE '\'`)
+			recipientArgs = append(recipientArgs, "%"+escapeILIKE(address))
+		} else {
+			addressParts = append(addressParts,
+				"(LOWER(p_recipient.email_address) = ? OR p_recipient.phone_number = ?)")
+			recipientArgs = append(recipientArgs, address, address)
+		}
+	}
+	conditions = append(conditions, fmt.Sprintf(`NOT EXISTS (
+		SELECT 1 FROM mr mr_recipient
+		JOIN p p_recipient ON p_recipient.id = mr_recipient.participant_id
+		WHERE mr_recipient.message_id = msg.id
+		  AND mr_recipient.recipient_type = ?
+		  AND (%s)
+	)`, strings.Join(addressParts, " OR ")))
+	args = append(args, recipientArgs...)
+	return conditions, args
+}
+
 func appendDuckDBSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
 	for _, address := range addresses {
 		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
 		conditions = append(conditions, condition)
+		args = append(args, senderArgs...)
+	}
+	return conditions, args
+}
+
+func appendDuckDBExcludeSenderConditions(conditions []string, args []any, addresses []string) ([]string, []any) {
+	for _, address := range addresses {
+		condition, _, senderArgs := search.SenderLookup(address, func(column string) string { return "LOWER(" + column + ")" }, "msg", "mr", "p", "msg", nil)
+		conditions = append(conditions, "NOT ("+condition+")")
 		args = append(args, senderArgs...)
 	}
 	return conditions, args

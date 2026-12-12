@@ -86,6 +86,13 @@ messages attributed to that address.
 List-Id values are matched as case-insensitive literal substrings. Quote values
 that contain spaces. Repeating list: or list-id: requires every value to match.
 Bare words and "quoted phrases" perform full-text search in the default mode.
+Prefix a word, "quoted phrase", or filter operator with - to exclude matches,
+for example -label:SPAM, -from:alerts@example.com, -draft, or -"weekly digest".
+When a query starts with -, pass -- before it so the CLI does not parse it as a
+flag (for example msgvault search -- -label:SPAM -draft); shell quotes preserve
+spaces for multi-term queries but do not stop flag parsing on a leading -.
+Hyphenated words like co-op stay literal, and quoting "-word" searches for the
+leading hyphen literally.
 Use | between alternatives, for example invoice from:alice | receipt from:bob.
 filename: values use case-insensitive literal substring matching, including
 %, _, and backslashes. Repeat filename: to require every value to match.
@@ -96,6 +103,8 @@ Examples:
   msgvault search 'list:"<announce.example.org>"'
   msgvault search project report newer_than:30d
   msgvault search '"exact phrase"' label:INBOX
+  msgvault search -- -label:SPAM -draft
+  msgvault search --json -- -from:alerts@example.com
   msgvault search 'planning the next release after:2026-01-01 from:sender@example.com' --mode hybrid --explain
   msgvault search 'a discussion about release planning newer_than:30d' --mode vector --sort date --snippet
   msgvault search 'filename:"project plan.pdf"' --json`,

@@ -431,3 +431,35 @@ func TestBuildFilterSourceScope(t *testing.T) {
 		assert.Equal(t, tc.want, got.SourceIDs)
 	}
 }
+
+func TestBuildFilterExclusions(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	db := newFilterTestDB(t)
+
+	q := search.Parse(`budget -sam -"weekly digest" -from:alice@example.com -to:bob@example.com -to:nobody@missing.org -label:Work -label:Nonexistent -has:attachment -subject:draft -filename:tmp.pdf -list:alerts.example.org -account:work@example.org -received:mask@example.org -message_type:sms -conversation_id:7 -after:2024-01-01 -before:2024-06-01 -larger:5M -smaller:100K`)
+	require.NoError(q.Err())
+
+	f, err := BuildFilter(t.Context(), db, nil, q)
+	require.NoError(err)
+	assert.False(f.IsEmpty())
+	assert.Equal([]string{"sam", "weekly digest"}, f.Exclude.TextTerms)
+	assert.Equal([]string{"alice@example.com"}, f.Exclude.SenderTerms)
+	// Existing excluded recipient resolves to bob (id=2); missing excluded recipient is omitted (not noMatchSentinel).
+	assert.Equal([][]int64{{2}}, f.Exclude.ToGroups)
+	// Existing excluded label resolves to Work (id=2); missing excluded label is omitted.
+	assert.Equal([][]int64{{2}}, f.Exclude.LabelGroups)
+	assert.Equal([]string{"draft"}, f.Exclude.SubjectSubstrings)
+	assert.Equal([]string{"tmp.pdf"}, f.Exclude.FilenameSubstrings)
+	assert.Equal([]string{"alerts.example.org"}, f.Exclude.ListIDSubstrings)
+	assert.Equal([]string{"work@example.org"}, f.Exclude.AccountAddrs)
+	assert.Equal([]string{"mask@example.org"}, f.Exclude.ReceivedAddrs)
+	assert.Equal([]string{"sms"}, f.Exclude.MessageTypes)
+	assert.Equal([]int64{7}, f.Exclude.ConversationIDs)
+	require.NotNil(f.Exclude.HasAttachment)
+	assert.True(*f.Exclude.HasAttachment)
+	require.NotNil(f.Exclude.After)
+	require.NotNil(f.Exclude.Before)
+	require.NotNil(f.Exclude.LargerThan)
+	require.NotNil(f.Exclude.SmallerThan)
+}

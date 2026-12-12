@@ -26,13 +26,26 @@ func requestQueryShape(params url.Values) []string {
 		for _, text := range params[key] {
 			q := search.Parse(text)
 			for name, present := range map[string]bool{
-				"text": len(q.TextTerms) > 0,
-				"from": len(q.FromAddrs) > 0, "to": len(q.ToAddrs) > 0, "cc": len(q.CcAddrs) > 0, "bcc": len(q.BccAddrs) > 0,
-				"subject": len(q.SubjectTerms) > 0, "label": len(q.Labels) > 0, "list": len(q.ListIDs) > 0,
-				"account": len(q.AccountAddrs) > 0, "received": len(q.ReceivedAddrs) > 0,
-				"has": q.HasAttachment != nil, "before": q.BeforeDate != nil, "after": q.AfterDate != nil,
-				"larger": q.LargerThan != nil, "smaller": q.SmallerThan != nil, "in": len(q.AccountIDs) > 0,
-				"conversation_id": len(q.ConversationIDs) > 0, "message_type": len(q.MessageTypes) > 0,
+				"text":            len(q.TextTerms) > 0 || len(q.Exclude.TextTerms) > 0,
+				"from":            len(q.FromAddrs) > 0 || len(q.Exclude.FromAddrs) > 0,
+				"to":              len(q.ToAddrs) > 0 || len(q.Exclude.ToAddrs) > 0,
+				"cc":              len(q.CcAddrs) > 0 || len(q.Exclude.CcAddrs) > 0,
+				"bcc":             len(q.BccAddrs) > 0 || len(q.Exclude.BccAddrs) > 0,
+				"subject":         len(q.SubjectTerms) > 0 || len(q.Exclude.SubjectTerms) > 0,
+				"label":           len(q.Labels) > 0 || len(q.Exclude.Labels) > 0,
+				"list":            len(q.ListIDs) > 0 || len(q.Exclude.ListIDs) > 0,
+				"filename":        len(q.Filenames) > 0 || len(q.Exclude.Filenames) > 0,
+				"account":         len(q.AccountAddrs) > 0 || len(q.Exclude.AccountAddrs) > 0,
+				"received":        len(q.ReceivedAddrs) > 0 || len(q.Exclude.ReceivedAddrs) > 0,
+				"has":             q.HasAttachment != nil || q.Exclude.HasAttachment != nil,
+				"before":          q.BeforeDate != nil || q.Exclude.BeforeDate != nil,
+				"after":           q.AfterDate != nil || q.Exclude.AfterDate != nil,
+				"larger":          q.LargerThan != nil || q.Exclude.LargerThan != nil,
+				"smaller":         q.SmallerThan != nil || q.Exclude.SmallerThan != nil,
+				"in":              len(q.AccountIDs) > 0,
+				"conversation_id": len(q.ConversationIDs) > 0 || len(q.Exclude.ConversationIDs) > 0,
+				"message_type":    len(q.MessageTypes) > 0 || len(q.Exclude.MessageTypes) > 0,
+				"negation":        q.HasExclusions(),
 			} {
 				if present {
 					operators[name] = true

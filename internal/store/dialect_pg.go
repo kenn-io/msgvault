@@ -336,6 +336,19 @@ func (d *PostgreSQLDialect) BuildFTSArg(terms []string) string {
 	return sqldialect.TSQuery(terms, "", " & ")
 }
 
+// FTSExcludeClause returns NULL-safe NOT predicates for each excluded text term.
+func (d *PostgreSQLDialect) FTSExcludeClause(terms []string) (string, []any) {
+	var args []any
+	clauses := sqldialect.PostgreSQLSearchExcludeClauses(terms, false, func(v any) string {
+		args = append(args, v)
+		return "?"
+	})
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return strings.Join(clauses, " AND "), args
+}
+
 // InsertOrIgnore rewrites INSERT OR IGNORE INTO to INSERT INTO and appends
 // " ON CONFLICT DO NOTHING" for complete statements. A statement is treated
 // as a prefix (caller will append VALUES tuples + InsertOrIgnoreSuffix) only

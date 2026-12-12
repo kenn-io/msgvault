@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -186,6 +187,108 @@ func buildPGFilterClauses(f vector.Filter, bind func(any) string, eligible searc
 			"LOWER(m.list_id) = LOWER(%s)", bind(f.ListID)))
 	}
 
+	if !f.Exclude.IsEmpty() {
+		clauses = append(clauses, buildPGExclusionClauses(f.Exclude, bind, eligible)...)
+	}
+
+	return clauses
+}
+
+func buildPGExclusionClauses(excl vector.FilterExclusions, bind func(any) string, eligible search.SenderEligibility) []string {
+	var clauses []string
+	if len(excl.ConversationIDs) > 0 {
+		clauses = append(clauses, fmt.Sprintf("(m.conversation_id IS NULL OR NOT (m.conversation_id = ANY(%s::bigint[])))", bind(int64Array(excl.ConversationIDs))))
+	}
+	if len(excl.MessageTypes) > 0 {
+		var exact []string
+		includeLegacyEmail := false
+		for _, value := range excl.MessageTypes {
+			if strings.EqualFold(value, "email") {
+				includeLegacyEmail = true
+			} else {
+				exact = append(exact, value)
+			}
+		}
+		var parts []string
+		if len(exact) > 0 {
+			parts = append(parts, fmt.Sprintf("COALESCE(m.message_type, '') = ANY(%s::text[])", bind(textArray(exact))))
+		}
+		if includeLegacyEmail {
+			parts = append(parts, fmt.Sprintf(
+				"(m.message_type = %s OR m.message_type IS NULL OR m.message_type = '')", bind("email")))
+		}
+		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
+	}
+	for _, term := range excl.SenderTerms {
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.PostgreSQLDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", eligible)
+		for _, arg := range senderArgs {
+			predicate = strings.Replace(predicate, "?", bind(arg), 1)
+		}
+		clauses = append(clauses, "NOT ("+predicate+")")
+	}
+	appendExcludeRecipientGroups := func(recipientType string, groups [][]int64) {
+		for _, ids := range groups {
+			if len(ids) == 0 {
+				continue
+			}
+			clauses = append(clauses, fmt.Sprintf(
+				`NOT EXISTS (
+				SELECT 1 FROM message_recipients mr
+				 WHERE mr.message_id = m.id
+				   AND mr.recipient_type = '%s'
+				   AND mr.participant_id = ANY(%s::bigint[])
+			)`, recipientType, bind(int64Array(ids))))
+		}
+	}
+	appendExcludeRecipientGroups("to", excl.ToGroups)
+	appendExcludeRecipientGroups("cc", excl.CcGroups)
+	appendExcludeRecipientGroups("bcc", excl.BccGroups)
+
+	for _, ids := range excl.LabelGroups {
+		if len(ids) == 0 {
+			continue
+		}
+		clauses = append(clauses, fmt.Sprintf(
+			`NOT EXISTS (SELECT 1 FROM message_labels ml
+			          WHERE ml.message_id = m.id
+			            AND ml.label_id = ANY(%s::bigint[]))`,
+			bind(int64Array(ids))))
+	}
+	if excl.HasAttachment != nil && *excl.HasAttachment {
+		clauses = append(clauses, "NOT COALESCE(m.has_attachments, FALSE)")
+	}
+	if excl.After != nil {
+		clauses = append(clauses, "(m.sent_at IS NULL OR m.sent_at < "+bind(*excl.After)+")")
+	}
+	if excl.Before != nil {
+		clauses = append(clauses, "(m.sent_at IS NULL OR m.sent_at >= "+bind(*excl.Before)+")")
+	}
+	if excl.LargerThan != nil {
+		clauses = append(clauses, "(m.size_estimate IS NULL OR m.size_estimate <= "+bind(*excl.LargerThan)+")")
+	}
+	if excl.SmallerThan != nil {
+		clauses = append(clauses, "(m.size_estimate IS NULL OR m.size_estimate >= "+bind(*excl.SmallerThan)+")")
+	}
+	for _, term := range excl.SubjectSubstrings {
+		clauses = append(clauses, fmt.Sprintf(
+			`NOT (LOWER(COALESCE(m.subject, '')) LIKE LOWER(%s) ESCAPE '\')`,
+			bind("%"+escapeLikeSubject(term)+"%")))
+	}
+	for _, filename := range excl.FilenameSubstrings {
+		clauses = append(clauses, fmt.Sprintf(`NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND LOWER(COALESCE(fa.filename, '')) LIKE LOWER(%s) ESCAPE '\')`, bind("%"+escapeLikeSubject(filename)+"%")))
+	}
+	for _, term := range excl.ListIDSubstrings {
+		clauses = append(clauses, fmt.Sprintf(
+			`NOT (LOWER(COALESCE(m.list_id, '')) LIKE LOWER(%s) ESCAPE '\')`,
+			bind("%"+escapeLikeSubject(term)+"%")))
+	}
+	clauses = append(clauses, search.ExcludedAccountConditionsBound(search.Exclusions{
+		AccountAddrs:  excl.AccountAddrs,
+		ReceivedAddrs: excl.ReceivedAddrs,
+	}, "m", bind)...)
+	if len(excl.TextTerms) > 0 {
+		clauses = append(clauses, sqldialect.PostgreSQLSearchExcludeClauses(excl.TextTerms, false, bind)...)
+	}
 	return clauses
 }
 

@@ -453,6 +453,11 @@ type Dialect interface {
 	// to_tsquery and the FTS5 MATCH parser).
 	BuildFTSArg(terms []string) string
 
+	// FTSExcludeClause returns a SQL WHERE predicate and arguments excluding
+	// messages matching any of terms via FTS. Tokenless terms are skipped;
+	// returns ("", nil) when no usable term remains.
+	FTSExcludeClause(terms []string) (where string, args []any)
+
 	// JSONBindExpr returns the SQL fragment to use in place of a bare ?
 	// when binding a Go string (or []byte) to a JSON column. SQLite has
 	// no JSON type and stores JSON as plain TEXT, so the placeholder

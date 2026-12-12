@@ -52,7 +52,8 @@ func TestSearchMessagesQueryImpl_NoFTS_TokenlessTerms(t *testing.T) {
 		{"empty_string", []string{""}},
 		{"only_punctuation", []string{"!!!"}},
 		{"only_dashes", []string{"---"}},
-		{"mixed_all_empty", []string{"!!!", "---", ""}},
+		{"only_non_indexed_symbol", []string{"©"}},
+		{"mixed_all_empty", []string{"!!!", "---", "©", ""}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -63,4 +64,15 @@ func TestSearchMessagesQueryImpl_NoFTS_TokenlessTerms(t *testing.T) {
 			assert.Empty(t, msgs)
 		})
 	}
+
+	// Mixed queries pairing a real term with an ignored symbol must still match
+	// messages lacking that symbol in subject/snippet.
+	t.Run("mixed_real_and_non_indexed_symbol", func(t *testing.T) {
+		msgs, total, err := st.searchMessagesQueryImpl(
+			t.Context(), &search.Query{TextTerms: []string{"invoice", "©"}}, 0, 50, false)
+		require.NoError(err, "mixed LIKE search")
+		assert.Equal(t, int64(1), total)
+		require.Len(msgs, 1)
+		assert.Equal(t, "invoice attached", msgs[0].Subject)
+	})
 }

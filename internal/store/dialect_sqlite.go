@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -364,16 +364,16 @@ func (d *SQLiteDialect) JSONIsDistinctExpr(col string) string { return col + " I
 // errors at the driver. Mirrors the empty-fallback shape in
 // PostgreSQLDialect.BuildFTSArg.
 func (d *SQLiteDialect) BuildFTSArg(terms []string) string {
-	quoted := make([]string, 0, len(terms))
-	for _, t := range terms {
-		if !hasFTSToken(t) {
-			continue
-		}
-		t = strings.ReplaceAll(t, `"`, `""`)
-		t = strings.ReplaceAll(t, "*", "")
-		quoted = append(quoted, `"`+t+`"*`)
+	return sqldialect.SQLiteFTSExpr(terms, " ")
+}
+
+// FTSExcludeClause excludes messages whose FTS5 row matches any excluded term.
+func (d *SQLiteDialect) FTSExcludeClause(terms []string) (string, []any) {
+	expr := sqldialect.SQLiteFTSExcludeExpr(terms)
+	if expr == "" {
+		return "", nil
 	}
-	return strings.Join(quoted, " ")
+	return "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", []any{expr}
 }
 
 // hasFTSToken reports whether s contains at least one rune that the
@@ -381,12 +381,7 @@ func (d *SQLiteDialect) BuildFTSArg(terms []string) string {
 // i.e., a Unicode letter or digit. Punctuation-only strings tokenize
 // to nothing, so a MATCH built from them is a syntax error.
 func hasFTSToken(s string) bool {
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return true
-		}
-	}
-	return false
+	return sqldialect.HasFTSToken(s)
 }
 
 // InsertOrIgnorePrefix is a no-op for SQLite — OR IGNORE stays in the prefix.
