@@ -3,7 +3,7 @@ package cmd
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -244,7 +244,7 @@ func graniteMigrationDigest(file config.ConfigFile) (string, string, error) {
 	}
 	saved, _ := marker["settings"].(string)
 	delete(vec, "granite_migration")
-	encoded, err := json.Marshal(vec)
+	encoded, err := json.Marshal(vec, json.Deterministic(true))
 	if err != nil {
 		return "", "", err
 	}

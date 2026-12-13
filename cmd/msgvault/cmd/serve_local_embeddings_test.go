@@ -1720,7 +1720,7 @@ func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {
 }
 
 func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
-	serve := func(t *testing.T, dir, version string) *httptest.Server {
+	serve := func(t *testing.T, dir, version string) {
 		t.Helper()
 		require.NoError(t, os.MkdirAll(dir, 0700))
 		ping := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: version}))
@@ -1729,7 +1729,6 @@ func TestLocalEmbeddingsDirFollowsRunningServers(t *testing.T) {
 		require.NoError(t, err)
 		_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, version, ep))
 		require.NoError(t, err)
-		return ping
 	}
 	for _, tc := range []struct {
 		name, model        string
