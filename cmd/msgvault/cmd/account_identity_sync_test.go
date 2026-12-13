@@ -34,9 +34,12 @@ type testTransport func(*http.Request) (*http.Response, error)
 
 func (f testTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	saveAddAccountFlags(t)
+// serviceAccountGmail configures a service account whose Google token and Gmail
+// responses are simulated, and reports whether the mailbox was listed. It
+// replaces http.DefaultTransport, so callers must not run in parallel.
+func serviceAccountGmail(t *testing.T) (*config.Config, *bool) {
+	t.Helper()
+	require := require.New(t)
 	// Only Google's token and profile responses are simulated. Registration,
 	// service-account token creation, scheduled sync, and database writes are real.
 	// Scheduled Gmail sync constructs its HTTP client with context.Background(),
@@ -80,6 +83,15 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	require.NoError(os.WriteFile(keyPath, keyJSON, 0600))
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home},
 		OAuth: config.OAuthConfig{ServiceAccountKey: keyPath}}
+	return cfg, &listed
+}
+
+func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	saveAddAccountFlags(t)
+	// Registration, service-account token creation, scheduled sync, and database
+	// writes are real.
+	cfg, _ := serviceAccountGmail(t)
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 
 	for _, flag := range []string{"--no-default-identity", "", "--no-default-identity=false"} {
@@ -101,19 +113,12 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		t.Cleanup(func() { _ = st.Close() })
 		src, err := findGmailSource(st, "user@example.com")
 		require.NoError(err)
-		if flag == "--no-default-identity" {
-			// A first sync that stopped partway leaves a run and no history position.
-			stopFullSync(t, st, *msgsync.DefaultOptions())
-		}
+		// Seed the cursor of an already-synced mailbox so this scheduled run
+		// completes with no new messages.
+		require.NoError(st.UpdateSourceSyncCursor(src.ID, "100"))
 		summary, err := runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
 		require.NoError(err)
 		assert.Zero(summary.Errors)
-		if flag == "--no-default-identity" {
-			assert.True(listed, "a full sync lists the mailbox")
-			synced, err := st.GetSourceByID(src.ID)
-			require.NoError(err)
-			assert.Equal("100", synced.SyncCursor.String)
-		}
 		ids, err := st.ListAccountIdentities(src.ID)
 		require.NoError(err)
 		if optOut {
@@ -134,39 +139,48 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestScheduledSyncResumesOnlyStoppedFirstSync(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	cfg, listed := serviceAccountGmail(t)
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
+	st := testutil.NewTestStore(t)
+	scheduledSync := func(src *store.Source) error {
+		*listed = false
+		_, err := runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
+		return err
+	}
+	stopped := func(opts msgsync.Options) *store.Source {
+		src, err := st.GetOrCreateSource(sourceTypeGmail, "user@example.com")
+		require.NoError(err)
+		stopFullSync(t, st, opts)
+		return src
+	}
+
+	// A stopped first sync resumes, also after the Spam/Trash setting changed.
+	for _, skipSpamTrash := range []bool{false, true} {
+		src := stopped(*msgsync.DefaultOptions())
+		cfg.Accounts = []config.AccountSchedule{{Email: "user@example.com", GmailSkipSpamTrash: skipSpamTrash}}
+		require.NoError(scheduledSync(src))
+		assert.True(*listed, "a full sync lists the mailbox")
+		synced, err := st.GetSourceByID(src.ID)
+		require.NoError(err)
+		assert.Equal("100", synced.SyncCursor.String)
+		require.NoError(st.RemoveSource(src.ID))
+	}
+
 	// A removed account keeps its schedule, and the service account still has
 	// access, so the next scheduled run must not download the mailbox again.
-	st, err := store.Open(cfg.DatabaseDSN())
-	require.NoError(err)
-	t.Cleanup(func() { _ = st.Close() })
-	src, err := findGmailSource(st, "user@example.com")
-	require.NoError(err)
-	require.NoError(st.RemoveSource(src.ID))
-	listed = false
-	_, err = runScheduledGmailSync(ctx, "user@example.com", nil, st, nil, invocationFromContext(ctx))
-	require.ErrorContains(err, "run full sync first")
-	assert.False(listed, "a removed account's mailbox is not listed")
+	require.NoError(st.RemoveSource(stopped(*msgsync.DefaultOptions()).ID))
+	require.ErrorContains(scheduledSync(nil), "run full sync first")
+	assert.False(*listed, "a removed account's mailbox is not listed")
+
 	// A stopped limited sync must not widen to the whole mailbox.
-	src, err = st.GetOrCreateSource(sourceTypeGmail, "user@example.com")
-	require.NoError(err)
 	limited := *msgsync.DefaultOptions()
 	limited.Limit = 10
-	stopFullSync(t, st, limited)
-	_, err = runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
-	require.ErrorContains(err, "run full sync first")
-	assert.False(listed, "a narrowed sync's mailbox is not listed")
-	// Changing the Spam/Trash setting must not strand a stopped first sync.
-	require.NoError(st.RemoveSource(src.ID))
-	src, err = st.GetOrCreateSource(sourceTypeGmail, "user@example.com")
-	require.NoError(err)
-	stopFullSync(t, st, *msgsync.DefaultOptions())
-	cfg.Accounts = []config.AccountSchedule{{Email: "user@example.com", GmailSkipSpamTrash: true}}
-	_, err = runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
-	require.NoError(err)
-	assert.True(listed, "a full sync lists the mailbox")
-	synced, err := st.GetSourceByID(src.ID)
-	require.NoError(err)
-	assert.Equal("100", synced.SyncCursor.String)
+	require.ErrorContains(scheduledSync(stopped(limited)), "run full sync first")
+	assert.False(*listed, "a narrowed sync's mailbox is not listed")
 }
 
 // stopFullSync runs a real full sync of user@example.com that fails while
