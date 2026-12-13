@@ -3339,6 +3339,20 @@ func TestScheduledSyncDefersLeftoverScheduleWithoutSavedSignIn(t *testing.T) {
 	require.ErrorIs(err, store.ErrSourceNotFound, "a leftover schedule must not recreate the account")
 }
 
+func TestScheduledSyncUsesDefaultServiceAccountWithoutSource(t *testing.T) {
+	f := storetest.New(t)
+	cfg := &config.Config{
+		Data:  config.DataConfig{DataDir: t.TempDir()},
+		OAuth: config.OAuthConfig{ServiceAccountKey: filepath.Join(t.TempDir(), "missing-key.json")},
+	}
+	state := &invocation{cfg: cfg, logger: slog.New(slog.DiscardHandler)}
+	ctx := withInvocation(t.Context(), state)
+
+	err := runScheduledSync(ctx, "reader@example.test", f.Store, nil, state)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.NotErrorIs(t, err, scheduler.ErrDeferUntilNextTrigger)
+}
+
 func TestScheduledGmailSyncWithoutHistoryCursorRunsFullSync(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
 	savedTransport := http.DefaultTransport

@@ -93,21 +93,19 @@ func (s *Store) GetSourcesByIdentifierOrDisplayName(query string) ([]*Source, er
 }
 
 // GetSourcesByIdentifierOrDisplayNameContext is the request-aware form of
-// GetSourcesByIdentifierOrDisplayName. Rows are ordered by source type, and
-// within a type an identifier match comes before a display-name or alias match.
+// GetSourcesByIdentifierOrDisplayName.
 func (s *Store) GetSourcesByIdentifierOrDisplayNameContext(
 	ctx context.Context,
 	query string,
 ) ([]*Source, error) {
 	authorized, sourceArgs := sourceScopeClause(ctx, "id")
 	args := append([]any{query, query, strings.ToLower(query)}, sourceArgs...)
-	args = append(args, query)
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+sourceCatalogColumns+`
 		FROM sources
 		WHERE (LOWER(identifier) = LOWER(?) OR LOWER(display_name) = LOWER(?)
  OR EXISTS (SELECT 1 FROM source_settings WHERE source_id = sources.id AND alias_key = ?))`+authorized+`
-		ORDER BY source_type, CASE WHEN LOWER(identifier) = LOWER(?) THEN 0 ELSE 1 END, id
+		ORDER BY source_type
 	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query sources: %w", err)
