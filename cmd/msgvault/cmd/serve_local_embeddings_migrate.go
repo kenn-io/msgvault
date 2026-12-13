@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 )
 
-func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, report func(api.LocalEmbeddingsStatus), snapshot config.ConfigFile, loaded *config.Config) error {
+func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, report func(api.LocalEmbeddingsStatus), snapshot config.ConfigFile, loaded *config.Config, recovery bool) error {
 	if !c.handle.WaitContext(ctx) {
 		return ctx.Err()
 	}
@@ -99,7 +101,10 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		if err := publish(); err != nil {
 			return err
 		}
-		return edit(ctx)
+		if err := edit(ctx); err != nil {
+			return err
+		}
+		return clearGraniteMigration(loaded.ConfigFilePath(), committed)
 	}
 	if !hasActive {
 		if err := edit(ctx); err != nil {
@@ -129,16 +134,13 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	})
 	if err != nil {
 		err = localEmbeddingsCommandError(ctx, err, string(stderr.tail))
-		if edited {
+		if edited && !recovery {
 			// Restore the settings even when shutdown canceled the build.
 			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 			defer cancel()
 			err = errors.Join(err, c.revertGraniteEdit(rollbackCtx, live.Backend, fingerprint, loaded, committed))
 		}
 		return err
-	}
-	if !hasActive {
-		return nil
 	}
 	if now, err := live.Backend.ActiveGeneration(ctx); err != nil || now.Fingerprint != fingerprint {
 		return err
@@ -148,7 +150,56 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 			return err
 		}
 	}
-	return publish()
+	if err := clearGraniteMigration(loaded.ConfigFilePath(), committed); err != nil {
+		return err
+	}
+	if hasActive {
+		return publish()
+	}
+	return nil
+}
+
+// The marker is saved with the settings, so a restart can distinguish an
+// interrupted migration from a user choosing Granite independently.
+func graniteMigrationDigest(file config.ConfigFile) (string, string, error) {
+	var data map[string]any
+	if _, err := toml.Decode(string(file.Content), &data); err != nil {
+		return "", "", err
+	}
+	vec, _ := data["vector"].(map[string]any)
+	marker, _ := vec["granite_migration"].(map[string]any)
+	saved, _ := marker["settings"].(string)
+	delete(vec, "granite_migration")
+	encoded, err := json.Marshal(vec)
+	if err != nil {
+		return "", "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(encoded)), saved, nil
+}
+
+func graniteMigrationPending(file config.ConfigFile) (bool, error) {
+	digest, saved, err := graniteMigrationDigest(file)
+	return saved != "" && saved == digest, err
+}
+
+func clearGraniteMigration(path string, expected config.ConfigFile) error {
+	current, err := config.ReadConfigFile(path)
+	if err != nil {
+		return err
+	}
+	_, expectedMarker, err := graniteMigrationDigest(expected)
+	if err != nil {
+		return err
+	}
+	_, currentMarker, err := graniteMigrationDigest(current)
+	if err != nil {
+		return err
+	}
+	if expectedMarker == "" || currentMarker != expectedMarker {
+		return config.ErrConfigConflict
+	}
+	_, err = config.EditConfigTables(path, current.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Remove: true}})
+	return err
 }
 
 // graniteEndpoint installs the built-in server unless Granite is already
@@ -210,7 +261,7 @@ func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backe
 	_, err := editGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
 		"model": e.Model, "dimension": e.Dimension, "document_prefix": e.DocumentPrefix,
 		"query_prefix": e.QueryPrefix, "max_input_chars": e.MaxInputChars,
-	}}}, false)
+	}}, {Path: []string{"vector", "granite_migration"}, Remove: true}}, false)
 	return err
 }
 
@@ -236,6 +287,17 @@ func editGraniteConfig(path string, expected config.ConfigFile, edits []config.T
 	if !reflect.DeepEqual(before.Vector.Embeddings, now.Vector.Embeddings) ||
 		(checkIndexing && (!reflect.DeepEqual(before.Vector.Preprocess, now.Vector.Preprocess) || !reflect.DeepEqual(before.Vector.Embed["scope"], now.Vector.Embed["scope"]))) {
 		return current, config.ErrConfigConflict
+	}
+	if checkIndexing {
+		candidate, err := config.PreviewConfigTableEdits(current, edits)
+		if err != nil {
+			return current, err
+		}
+		digest, _, err := graniteMigrationDigest(candidate)
+		if err != nil {
+			return current, err
+		}
+		edits = append(edits, config.TableEdit{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"settings": digest}})
 	}
 	return config.EditConfigTables(path, current.ETag, edits)
 }

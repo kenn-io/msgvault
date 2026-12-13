@@ -209,8 +209,23 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if err != nil {
 		return err
 	}
-	if loaded.Vector.Enabled && stockBuiltinNomic(loaded.Vector.Embeddings) {
-		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded)
+	recovery, err := graniteMigrationPending(snapshot)
+	if err != nil {
+		return err
+	}
+	if !recovery {
+		_, marker, err := graniteMigrationDigest(snapshot)
+		if err != nil {
+			return err
+		}
+		if marker != "" {
+			if err := clearGraniteMigration(loaded.ConfigFilePath(), snapshot); err != nil {
+				return err
+			}
+		}
+	}
+	if loaded.Vector.Enabled && (stockBuiltinNomic(loaded.Vector.Embeddings) || recovery) {
+		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded, recovery)
 		if err != nil {
 			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
 		}

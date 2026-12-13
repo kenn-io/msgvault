@@ -1146,6 +1146,63 @@ func TestGraniteMigrationResumesAfterBuildFailure(t *testing.T) {
 	}
 }
 
+func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
+	for _, change := range []string{"resume", "changed settings", "intentional Granite"} {
+		t.Run(change, func(t *testing.T) {
+			f := stockNomicFixture(t)
+			old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			f.controller.runner = migrationTestRunner{
+				run:    &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate},
+				before: func(context.Context) {},
+				after:  func() error { return nil },
+			}
+			runner := f.controller.runner
+			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+				before := api.BeforeActivation(ctx)
+				return runner.RunCLICommand(api.WithBeforeActivation(ctx, func(ctx context.Context) error {
+					require.NoError(t, before(ctx))
+					panic("interrupted")
+				}), req, emit)
+			})
+			func() {
+				defer func() { assert.Equal(t, "interrupted", recover()) }()
+				_ = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+			}()
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			pending, err := graniteMigrationPending(snapshot)
+			require.NoError(t, err)
+			require.True(t, pending)
+			if change == "changed settings" {
+				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "preprocess"}, Values: map[string]any{"strip_quotes": false}}})
+				require.NoError(t, err)
+			} else if change == "intentional Granite" {
+				require.NoError(t, clearGraniteMigration(f.cfg.ConfigFilePath(), snapshot))
+			}
+			f.controller.choice = func() (bool, error) { return false, nil }
+			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			if change == "resume" {
+				assert.NotEqual(t, old.ID, active.ID)
+				assert.Equal(t, embedlocal.Granite30MModel, active.Model)
+				results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+				require.NoError(t, err)
+				assert.NotEmpty(t, results)
+			} else {
+				assert.Equal(t, old.ID, active.ID)
+			}
+			snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+			require.NoError(t, err)
+			_, marker, err := graniteMigrationDigest(snapshot)
+			require.NoError(t, err)
+			assert.Empty(t, marker)
+		})
+	}
+}
+
 func TestGraniteMigrationRefusesNewerIndex(t *testing.T) {
 	f := stockNomicFixture(t)
 	backend := f.handle.vf.Backend
