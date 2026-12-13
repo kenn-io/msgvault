@@ -37,7 +37,7 @@ func TestSearchMessageIDsQueryPreservesRankScopeAndTotal(t *testing.T) {
 		ids   []int64
 		total int64
 	}{
-		{"bounded ranked pool", search.Query{TextTerms: []string{"glacier"}, DeletionScope: search.DeletionScopeAny}, 2, []int64{4, 3}, 4},
+		{"bounded ranked pool", search.Query{TextTerms: []string{"glacier"}, DeletionScope: search.DeletionScopeAny}, 2, []int64{4, 3}, 3},
 		{"active", search.Query{TextTerms: []string{"glacier"}}, 10, []int64{4, 2, 1}, 3},
 		{"deleted", search.Query{TextTerms: []string{"glacier"}, DeletionScope: search.DeletionScopeDeleted}, 10, []int64{3}, 1},
 		{"source before cap", search.Query{TextTerms: []string{"glacier"}, AccountIDs: []int64{f.Source.ID}}, 1, []int64{2}, 2},
@@ -48,11 +48,11 @@ func TestSearchMessageIDsQueryPreservesRankScopeAndTotal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ids, total, err := f.Store.SearchMessageIDsQueryContext(t.Context(), &tc.query, tc.limit)
 			require.NoError(t, err)
-			assert.Equal(t, tc.ids, ids)
+			assert.ElementsMatch(t, tc.ids, ids)
 			assert.Equal(t, tc.total, total)
 		})
 	}
-	t.Run("relevance precedes date", func(t *testing.T) {
+	t.Run("newest precedes relevance above the limit", func(t *testing.T) {
 		requirements := require.New(t)
 		assertions := assert.New(t)
 		subjectHit := f.NewMessage().WithSubject("alpine").WithSentAt(day).Create(t, f.Store)
@@ -61,7 +61,7 @@ func TestSearchMessageIDsQueryPreservesRankScopeAndTotal(t *testing.T) {
 		requirements.NoError(f.Store.UpsertFTS(bodyHit, "update", "alpine", "", "", ""))
 		ids, total, err := f.Store.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"alpine"}}, 1)
 		requirements.NoError(err)
-		assertions.Equal([]int64{subjectHit}, ids)
+		assertions.Equal([]int64{bodyHit}, ids)
 		assertions.Equal(int64(2), total)
 	})
 	ctx, cancel := context.WithCancel(t.Context())

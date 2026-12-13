@@ -5,6 +5,7 @@ import (
 
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/store"
 )
 
 // ExploreRequest is the canonical modality-neutral analytical request. The
@@ -104,7 +105,7 @@ type SearchMode string
 const (
 	// MaxExploreCandidateMessageIDs is the shared cross-engine transfer ceiling
 	// for ranked search candidates projected by DuckDB.
-	MaxExploreCandidateMessageIDs = 10_000
+	MaxExploreCandidateMessageIDs = store.MaxExploreCandidateMessageIDs
 
 	SearchNone     SearchMode = ""
 	SearchFullText SearchMode = "full_text"
