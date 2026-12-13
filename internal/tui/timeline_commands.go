@@ -77,6 +77,14 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 			m.timelineState.result = msg.result
 			m.timelineState.cursor, m.timelineState.scroll = 0, 0
 			m.rebuildTimelineRows()
+			// An Around view opens on the entry it is centered on.
+			for i, entry := range m.timelineState.entries {
+				if entry.Entry.Anchor {
+					m.timelineState.cursor = i
+					m.revealTimelineCursor()
+					break
+				}
+			}
 		}
 	}
 	return m, nil

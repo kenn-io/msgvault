@@ -258,7 +258,11 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 		m.searchLoadingMore = false
 		switch m.mode {
 		case modeTimeline:
-			return m, m.activateTimeline(), true
+			cmd := m.activateTimeline()
+			if cmd == nil {
+				return m, nil, true
+			}
+			return m, tea.Batch(m.startSpinner(), cmd), true
 		case modeTexts:
 			return m, m.activateTextPresentation(), true
 		case modeMeetings:

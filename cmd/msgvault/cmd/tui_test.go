@@ -303,7 +303,7 @@ func TestAnalyticsCacheNoticeClearsAfterBackgroundSwap(t *testing.T) {
 
 func TestTUITimelineBackendRequiresTimelineSchema(t *testing.T) {
 	assert.Nil(t, tuiTimelineBackend(t.Context(), nil))
-	for _, version := range []string{"5.79.0", "5.80.0"} {
+	for _, version := range []string{"5.97.0", "5.98.0"} {
 		t.Run(version, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -315,7 +315,7 @@ func TestTUITimelineBackendRequiresTimelineSchema(t *testing.T) {
 			require.NoError(err)
 			t.Cleanup(func() { require.NoError(client.Close()) })
 			backend := tuiTimelineBackend(t.Context(), client)
-			if version != "5.80.0" {
+			if version != "5.98.0" {
 				assert.Nil(backend)
 			} else {
 				require.NotNil(backend)

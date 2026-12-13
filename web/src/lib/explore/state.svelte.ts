@@ -104,8 +104,13 @@ const RESTORATION_INVALIDATING_FIELDS = new Set<keyof ExploreURLState>([
   'operationStartedBefore',
   'operationStatus',
   'settingsAuthority',
-  'settingsCategory'
+  'settingsCategory',
+  'timelineTab',
+  'timelineDate',
+  'timelineWith',
+  'timelineAround'
 ]);
+const TIMELINE_REFERENCE_MAX = 512;
 const FILE_MIME_FAMILIES = new Set<FileMIMEFamily>([
   'image', 'pdf', 'audio', 'video', 'text', 'document', 'archive', 'other'
 ]);
@@ -199,6 +204,10 @@ export const defaultExploreURLState: ExploreURLState = {
   operationStatus: '',
   settingsAuthority: '',
   settingsCategory: 'overview',
+  timelineTab: 'day',
+  timelineDate: '',
+  timelineWith: '',
+  timelineAround: '',
   columns: [...DEFAULT_EXPLORE_COLUMNS],
   columnWidths: {},
   activeRow: null,
@@ -343,6 +352,12 @@ function directoryPersonID(value: unknown): number | null {
 
 function directoryDay(value: unknown): string {
   return typeof value === 'string' && isCalendarDate(value) ? value : '';
+}
+
+function timelineReference(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed.length <= TIMELINE_REFERENCE_MAX ? trimmed : '';
 }
 
 function operationDateBound(value: unknown): string {
@@ -534,6 +549,10 @@ function normalize(value: unknown): ExploreURLState {
     operationStatus,
     settingsAuthority,
     settingsCategory: settingsCategory(value.workspace === 'operations' ? 'overview' : value.settingsCategory, settingsAuthority),
+    timelineTab: value.timelineTab === 'person' || value.timelineTab === 'around' ? value.timelineTab : 'day',
+    timelineDate: directoryDay(value.timelineDate),
+    timelineWith: timelineReference(value.timelineWith),
+    timelineAround: timelineReference(value.timelineAround),
     columns: columns(value.columns),
     columnWidths: widths(value.columnWidths),
     activeRow:
@@ -582,7 +601,11 @@ const WORKSPACE_FIELDS: Partial<Record<keyof ExploreURLState, ReadonlyArray<Expl
   relationshipSaved: ['relationships'],
   relationshipSort: ['relationships'],
   settingsAuthority: ['settings'],
-  settingsCategory: ['settings']
+  settingsCategory: ['settings'],
+  timelineTab: ['timeline'],
+  timelineDate: ['timeline'],
+  timelineWith: ['timeline'],
+  timelineAround: ['timeline']
 };
 // Keyboard focus and scroll position live only in browser history.
 const SESSION_ONLY_FIELDS = new Set<keyof ExploreURLState>(['activeRow', 'scrollAnchor']);

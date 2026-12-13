@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/query"
@@ -89,6 +91,148 @@ func TestTimelineViewRendersSharedMarkdownAndSanitizesControlSequences(t *testin
 	assert.Equal("msg:7", m.timelineState.entries[0].Entry.AnchorRef)
 }
 
+// timelineRelationshipFixture has a wrapped brief, an agenda, two sections of
+// entries, and trailing notes, so display rows differ from Markdown lines.
+func timelineRelationshipFixture(history int) *timeline.Timeline {
+	at := time.Date(2027, 3, 14, 18, 30, 0, 0, time.UTC)
+	tl := &timeline.Timeline{
+		Mode:     timeline.ModeRelationship,
+		Timezone: "UTC",
+		Now:      at,
+		Window:   timeline.Window{From: "2027-02-01", To: "2027-03-14"},
+		Person: &timeline.PersonHeader{
+			PersonID: 42, Name: "Example Contact", Address: "contact@example.com", InteractionCount: 12,
+			Brief:  &timeline.UntrustedText{Text: strings.Repeat("Works on the harbor survey with the planning group. ", 6)},
+			Agenda: []string{"Confirm the survey dates", "Share the draft report"},
+		},
+		OpenLoops: []timeline.Entry{{
+			Kind: "loop", Ref: "conv:5", AnchorRef: "msg:50", Time: at,
+			Loop: &timeline.LoopEntry{
+				Kind: "reply_owed", Channel: "email", OwedSince: at,
+				Person:  timeline.Person{PersonID: 42, Name: "Example Contact"},
+				Summary: timeline.UntrustedText{Text: "Survey dates"},
+			},
+		}},
+		Truncated: true,
+	}
+	for i := range history {
+		tl.History = append(tl.History, timeline.Entry{
+			Kind: "burst", Ref: fmt.Sprintf("conv:%d", i+100), AnchorRef: fmt.Sprintf("msg:%d", i+100),
+			Time: at.Add(-time.Duration(i) * time.Hour),
+			Burst: &timeline.BurstEntry{
+				Channel: "email", Inbound: 1,
+				People:  []timeline.Person{{PersonID: 42, Name: "Example Contact"}},
+				Snippet: timeline.UntrustedText{Text: fmt.Sprintf("History item %d", i+1)},
+			},
+		})
+	}
+	return tl
+}
+
+func timelineBodyLines(m Model) []string {
+	lines := strings.Split(stripANSI(m.renderView()), "\n")
+	return lines[2 : len(lines)-1]
+}
+
+func timelineSelectedLine(t *testing.T, m Model) string {
+	t.Helper()
+	for _, line := range timelineBodyLines(m) {
+		if strings.HasPrefix(line, "▶") {
+			return line
+		}
+	}
+	require.Fail(t, "no selected timeline row on screen")
+	return ""
+}
+
+func TestTimelineViewStylesMarkdownAndKeepsEntrySelectionExact(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	m := NewBuilder().WithSize(72, 40).Build()
+	m.mode = modeTimeline
+	m.timelineState.result = timelineRelationshipFixture(3)
+	m.rebuildTimelineRows()
+	m.loading = false
+
+	lines := strings.Split(stripANSI(m.renderView()), "\n")
+	require.Len(lines, m.height)
+	assert.Contains(lines[1], "Timeline — Example Contact (UTC)")
+	assert.Contains(lines[1], "1/4")
+	body := lines[2 : len(lines)-1]
+	briefRows := 0
+	for _, line := range body {
+		trimmed := strings.TrimSpace(line)
+		assert.LessOrEqual(lipgloss.Width(line), m.width)
+		for _, marker := range []string{"# ", "## ", "### ", "- ", "> "} {
+			assert.False(strings.HasPrefix(trimmed, marker), "raw Markdown marker in %q", line)
+		}
+		if strings.Contains(line, "│ ") {
+			briefRows++
+		}
+	}
+	assert.Greater(briefRows, 1, "the brief wraps instead of truncating")
+	joined := strings.Join(body, "\n")
+	assert.Contains(joined, " Agenda")
+	assert.Contains(joined, "• Confirm the survey dates")
+	assert.Contains(joined, " Open loops")
+
+	// Wrapping the brief shifts every entry down; selection still tracks it.
+	assert.Contains(timelineSelectedLine(t, m), "Survey dates")
+	m, _ = sendKey(t, m, key('j'))
+	assert.Contains(timelineSelectedLine(t, m), "History item 1")
+	m, _ = sendKey(t, m, key('j'))
+	assert.Contains(timelineSelectedLine(t, m), "History item 2")
+	entry := m.highlightedTimelineEntry()
+	require.NotNil(entry)
+	assert.Equal("msg:101", entry.AnchorRef)
+
+	narrow, _ := m.handleWindowSize(tea.WindowSizeMsg{Width: 44, Height: 40})
+	resized, ok := narrow.(Model)
+	require.True(ok)
+	assert.Contains(timelineSelectedLine(t, resized), "17:30 [email]", "the second history item stays selected")
+	for _, line := range strings.Split(stripANSI(resized.renderView()), "\n") {
+		assert.LessOrEqual(lipgloss.Width(line), resized.width)
+	}
+	assert.Equal("↑/↓ │ [/] │ a │ w │ Enter │ Esc │ ?", strings.TrimSpace(stripANSI(resized.timelineFooterView())))
+
+	// Between the narrow and full layouts, optional keys drop out whole.
+	medium, _ := m.handleWindowSize(tea.WindowSizeMsg{Width: 72, Height: 40})
+	footer := strings.TrimSpace(stripANSI(medium.(Model).timelineFooterView()))
+	assert.Equal("↑/k │ ↓/j │ [/] day │ a around │ w person │ Enter │ Esc back │ ? help", footer)
+}
+
+func TestTimelinePagingMovesSelectionAndEndReachesTrailingNotes(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	m := NewBuilder().WithSize(100, 20).Build()
+	m.mode = modeTimeline
+	m.timelineState.result = timelineRelationshipFixture(40)
+	m.rebuildTimelineRows()
+	m.loading = false
+	visible := m.timelineVisibleRows()
+
+	paged, _ := sendKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	require.Equal(visible, paged.timelineState.scroll)
+	first := paged.timelineState.cursor
+	require.Positive(first, "PgDn moves the selection into the new page")
+	stepped, _ := sendKey(t, paged, key('j'))
+	assert.Equal(first+1, stepped.timelineState.cursor)
+	assert.Equal(paged.timelineState.scroll, stepped.timelineState.scroll, "the next move continues from the new page")
+
+	back, _ := sendKey(t, stepped, tea.KeyPressMsg{Code: tea.KeyPgUp})
+	assert.Equal(0, back.timelineState.scroll)
+	assert.Less(back.timelineState.cursor, stepped.timelineState.cursor)
+	stepped, _ = sendKey(t, back, key('k'))
+	assert.Equal(0, stepped.timelineState.scroll)
+
+	end, _ := sendKey(t, m, key('G'))
+	assert.Equal(len(end.timelineState.entries)-1, end.timelineState.cursor)
+	assert.Contains(strings.Join(timelineBodyLines(end), "\n"), "Results capped to per-section limits")
+	assert.Contains(timelineSelectedLine(t, end), "History item 40")
+
+	home, _ := sendKey(t, end, keyHome())
+	assert.Equal(0, home.timelineState.cursor)
+	assert.Equal(0, home.timelineState.scroll)
+}
+
 func TestTimelineViewFitsTerminalHeightWithPopulatedLinesAndStatus(t *testing.T) {
 	at := time.Date(2027, 3, 14, 8, 30, 0, 0, time.UTC)
 	bursts := make([]timeline.Entry, 35)
@@ -111,7 +255,7 @@ func TestTimelineViewFitsTerminalHeightWithPopulatedLinesAndStatus(t *testing.T)
 		want    string
 	}{
 		{"populated list", false, nil, timelineReaderNone, "Timeline item 1"},
-		{"populated list loading", true, nil, timelineReaderNone, "Loading…"},
+		{"populated list loading", true, nil, timelineReaderNone, "Loading timeline..."},
 		{"populated list loading and error", true, errors.New("daemon unavailable"), timelineReaderNone, "daemon unavailable"},
 		{"reader error", false, errors.New("reader unavailable"), timelineReaderMessage, "reader unavailable"},
 	} {
@@ -128,10 +272,14 @@ func TestTimelineViewFitsTerminalHeightWithPopulatedLinesAndStatus(t *testing.T)
 			}
 			plain := stripANSI(m.renderView())
 			renderedLines := strings.Split(plain, "\n")
-			assert.LessOrEqual(len(renderedLines), m.height, "rendered view must fit inside terminal height")
-			assert.Contains(renderedLines[0], "msgvault [Timeline]")
+			assert.Len(renderedLines, m.height, "the view fills the terminal exactly")
+			assert.Contains(renderedLines[0], "[Timeline]")
+			assert.Contains(renderedLines[1], "Timeline 2027-03-14")
 			assert.Contains(renderedLines[len(renderedLines)-1], "Esc back")
 			assert.Contains(plain, tc.want)
+			if tc.reader == timelineReaderNone {
+				assert.Contains(renderedLines[1], "1/35")
+			}
 		})
 	}
 }
@@ -191,19 +339,150 @@ func TestTimelineKeysSwitchToAroundAndRelationship(t *testing.T) {
 	}
 }
 
-func TestTimelineRelationshipKeySkipsUnresolvedPeople(t *testing.T) {
-	for _, person := range []timeline.Person{{PersonID: 9}, {ParticipantID: 10}} {
-		m := timelineModeModel()
-		m.timelineState.result.Days[0].Bursts[0].Burst.People = []timeline.Person{{Name: "Unresolved"}, person}
-		m.rebuildTimelineRows()
-		updated, cmd := sendKey(t, m, key('w'))
-		defer updated.cancelTimelineRequest()
-		require.NotNil(t, cmd)
-		want := "person:9"
-		if person.ParticipantID > 0 {
-			want = "participant:10"
+func TestTimelineRelationshipKeyUsesFirstUsablePersonReference(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		people []timeline.Person
+		want   string
+	}{
+		{"person id", []timeline.Person{{Name: "Unresolved"}, {PersonID: 9, ParticipantID: 10, Address: "nine@example.com"}}, "person:9"},
+		{"participant id", []timeline.Person{{Name: "Unresolved"}, {ParticipantID: 10, Address: "ten@example.com"}}, "participant:10"},
+		{"attendee address", []timeline.Person{{Name: "Unresolved"}, {Name: "Attendee", Address: " attendee@example.com "}}, "attendee@example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := timelineModeModel()
+			m.timelineState.result.Days[0].Bursts[0].Burst.People = tc.people
+			m.rebuildTimelineRows()
+			updated, cmd := sendKey(t, m, key('w'))
+			defer updated.cancelTimelineRequest()
+			require.NotNil(t, cmd)
+			assert.Equal(t, timeline.ModeRelationship, updated.timelineState.pending.Mode)
+			assert.Equal(t, tc.want, updated.timelineState.pending.With)
+		})
+	}
+}
+
+func TestTimelineMeetingAttendeeOpensPersonTimelineByAddress(t *testing.T) {
+	m := timelineModeModel()
+	m.timelineState.result.Days[0].Bursts = nil
+	m.timelineState.result.Days[0].Meetings = []timeline.Entry{{
+		Kind: "meeting", Ref: "evt:42@20270314T083000Z", AnchorRef: "evt:42@20270314T083000Z",
+		Time: m.timelineState.result.Now,
+		Meeting: &timeline.MeetingEntry{
+			Title:     timeline.UntrustedText{Text: "Planning"},
+			Attendees: []timeline.Person{{Name: "Attendee", Address: "attendee@example.com"}},
+		},
+	}}
+	m.rebuildTimelineRows()
+	updated, cmd := sendKey(t, m, key('w'))
+	defer updated.cancelTimelineRequest()
+	require.NotNil(t, cmd)
+	assert.Equal(t, "attendee@example.com", updated.timelineState.pending.With)
+}
+
+func TestTimelineKeysReportWhenTheyCannotAct(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		key    rune
+		mutate func(*timeline.Entry)
+		notice string
+	}{
+		{"w without a usable person", 'w', func(e *timeline.Entry) { e.Burst.People = []timeline.Person{{Name: "Unresolved"}} }, "No person on this entry"},
+		{"w without people", 'w', func(e *timeline.Entry) { e.Burst.People = nil }, "No person on this entry"},
+		{"a without an anchor", 'a', func(e *timeline.Entry) { e.AnchorRef = "" }, "No entry to center on"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			m := timelineModeModel()
+			tc.mutate(&m.timelineState.result.Days[0].Bursts[0])
+			m.rebuildTimelineRows()
+			backend, ok := m.timelineBackend.(*timelineModeBackend)
+			require.True(t, ok)
+			updated, _ := sendKey(t, m, key(tc.key))
+			assert.False(updated.timelineState.loading)
+			assert.Empty(backend.requests)
+			assert.Equal(m.timelineState.request, updated.timelineState.request)
+			lines := strings.Split(stripANSI(updated.renderView()), "\n")
+			assert.Contains(lines[len(lines)-2], tc.notice)
+		})
+	}
+}
+
+func TestTimelineTodayKeyRequestsTheDefaultDay(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	m := timelineModeModel()
+	m.timelineState.result.Mode = timeline.ModeRelationship
+	m.timelineState.request = timeline.Request{Mode: timeline.ModeRelationship, With: "person:42", Format: "json"}
+	updated, cmd := sendKey(t, m, key('t'))
+	defer updated.cancelTimelineRequest()
+	require.NotNil(cmd)
+	assert.Equal(timeline.Request{Mode: timeline.ModeDay, Format: "json"}, updated.timelineState.pending)
+}
+
+func TestTimelineAroundViewOpensOnItsAnchorEntry(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	m := timelineModeModel()
+	around := timelineRelationshipFixture(30)
+	around.Mode = timeline.ModeAnchor
+	around.Person, around.OpenLoops = nil, nil
+	around.History[24].Anchor = true
+	backend, ok := m.timelineBackend.(*timelineModeBackend)
+	require.True(ok)
+	backend.result = around
+	loading, cmd := sendKey(t, m, key('a'))
+	require.NotNil(cmd)
+	loaded := sendMsg(t, loading, cmd())
+	assert.Equal(24, loaded.timelineState.cursor)
+	assert.Contains(timelineSelectedLine(t, loaded), "[anchor]")
+}
+
+func TestTimelineDaySteppingUsesAllDayMeetingCalendarDate(t *testing.T) {
+	// Midnight UTC on the 14th is still the 13th in Vancouver; the all-day
+	// meeting belongs to the 14th regardless.
+	allDay := timeline.Entry{
+		Kind: "meeting", Ref: "evt:42@20270314", AnchorRef: "evt:42@20270314",
+		Time: time.Date(2027, 3, 14, 0, 0, 0, 0, time.UTC),
+		Meeting: &timeline.MeetingEntry{
+			Title: timeline.UntrustedText{Text: "Offsite"}, AllDay: true,
+			StartDate: "2027-03-14", EndDate: "2027-03-15",
+		},
+	}
+	timed := allDay
+	timed.Meeting = &timeline.MeetingEntry{Title: timeline.UntrustedText{Text: "Late call"}}
+	for _, tc := range []struct {
+		name           string
+		mode           timeline.Mode
+		entry          timeline.Entry
+		previous, next string
+	}{
+		{"relationship all-day", timeline.ModeRelationship, allDay, "2027-03-13", "2027-03-15"},
+		{"relationship timed", timeline.ModeRelationship, timed, "2027-03-12", "2027-03-14"},
+		{"anchor all-day", timeline.ModeAnchor, allDay, "2027-03-13", "2027-03-15"},
+		{"anchor timed", timeline.ModeAnchor, timed, "2027-03-12", "2027-03-14"},
+	} {
+		for _, step := range []struct {
+			key  rune
+			date string
+		}{{'[', tc.previous}, {']', tc.next}} {
+			t.Run(tc.name+string(step.key), func(t *testing.T) {
+				require := require.New(t)
+				m := timelineModeModel()
+				result := m.timelineState.result
+				result.Mode, result.Days = tc.mode, nil
+				result.Window = timeline.Window{From: "2027-02-11", To: "2027-04-14"}
+				entry := tc.entry
+				if tc.mode == timeline.ModeAnchor {
+					entry.Anchor = true
+					result.Anchor = &timeline.Anchor{Ref: entry.Ref, Kind: "meeting", Time: entry.Time}
+				}
+				result.History = []timeline.Entry{entry}
+				m.rebuildTimelineRows()
+				updated, cmd := sendKey(t, m, key(step.key))
+				require.NotNil(cmd)
+				defer updated.cancelTimelineRequest()
+				assert.Equal(t, timeline.Request{Mode: timeline.ModeDay, Date: step.date, Format: "json"}, updated.timelineState.pending)
+			})
 		}
-		assert.Equal(t, want, updated.timelineState.pending.With)
 	}
 }
 

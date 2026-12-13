@@ -1806,6 +1806,11 @@ func (m Model) handleWindowSize(msg tea.WindowSizeMsg) (tea.Model, tea.Cmd) {
 	if m.timelineState.meeting.detail != nil {
 		m.timelineState.meeting = m.reflowMeetingReader(m.timelineState.meeting)
 	}
+	if m.timelineState.result != nil {
+		// Header text wraps to the terminal width.
+		m.rebuildTimelineRows()
+		m.revealTimelineCursor()
+	}
 	return m, nil
 }
 

@@ -32,7 +32,8 @@ type timelineState struct {
 	remember       bool
 	request        timeline.Request
 	result         *timeline.Timeline
-	lines          []string
+	title          string
+	rows           []timelineRow
 	entries        []timeline.RenderedEntry
 	cursor, scroll int
 	history        []timelineNavigation

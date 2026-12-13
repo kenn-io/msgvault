@@ -43,7 +43,7 @@ Email mode provides aggregate views by:
 Press 'm' to cycle through Email, Texts, Meetings, People, and Timeline. Texts is skipped
 when its engine is unavailable. Meetings remains available before a source is
 configured. People browses every observed contact and remains available when
-Texts is absent. Timeline requires daemon API schema 5.80.0 or newer.
+Texts is absent. Timeline requires daemon API schema 5.98.0 or newer.
 
 Navigation:
   ↑/k, ↓/j    Move up/down
@@ -389,7 +389,7 @@ func tuiActionReporter(gate *tuiTelemetryGate, client *daemonclient.Client) func
 	}
 }
 
-const timelineMinAPISchemaVersion = "5.80.0"
+const timelineMinAPISchemaVersion = "5.98.0"
 
 // tuiTimelineBackend gates the mode on the selected daemon's actual schema.
 func tuiTimelineBackend(ctx context.Context, client *daemonclient.Client) tui.TimelineBackend {

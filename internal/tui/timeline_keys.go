@@ -25,23 +25,22 @@ func (m Model) handleTimelineKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	if m.timelineState.reader == timelineReaderNone {
 		switch msg.String() {
 		case "a":
-			if entry := m.highlightedTimelineEntry(); entry != nil && entry.AnchorRef != "" {
-				return m.requestTimeline(timeline.Request{
-					Mode:   timeline.ModeAnchor,
-					Around: entry.AnchorRef,
-				})
+			entry := m.highlightedTimelineEntry()
+			if entry == nil || entry.AnchorRef == "" {
+				return m.showFlash("No entry to center on")
 			}
-			return m, nil
+			return m.requestTimeline(timeline.Request{Mode: timeline.ModeAnchor, Around: entry.AnchorRef})
 		case "w":
+			ref := ""
 			if entry := m.highlightedTimelineEntry(); entry != nil {
-				if ref := timelineFirstPerson(*entry); ref != "" {
-					return m.requestTimeline(timeline.Request{
-						Mode: timeline.ModeRelationship,
-						With: ref,
-					})
-				}
+				ref = timelineFirstPerson(*entry)
 			}
-			return m, nil
+			if ref == "" {
+				return m.showFlash("No person on this entry")
+			}
+			return m.requestTimeline(timeline.Request{Mode: timeline.ModeRelationship, With: ref})
+		case "t":
+			return m.requestTimeline(timeline.Request{Mode: timeline.ModeDay})
 		case "[", "]":
 			return m.stepTimelineDay(msg.String() == "[")
 		}
@@ -99,26 +98,83 @@ func (m Model) handleTimelineKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			return m.openTimelineEntry(*entry)
 		}
 	case "up", "k", keyNameCtrlP:
-		m.timelineState.cursor = max(m.timelineState.cursor-1, 0)
+		m.moveTimelineCursor(-1)
 	case keyNameDown, "j", keyNameCtrlN:
-		m.timelineState.cursor = min(m.timelineState.cursor+1, max(len(m.timelineState.entries)-1, 0))
+		m.moveTimelineCursor(1)
 	case keyNamePageUp, keyNameCtrlU:
-		m.timelineState.scroll = max(m.timelineState.scroll-m.visibleRows(), 0)
-		return m, nil
+		m.pageTimeline(-1)
 	case keyNamePageDown, keyNameCtrlD:
-		m.timelineState.scroll = min(m.timelineState.scroll+m.visibleRows(), max(len(m.timelineState.lines)-m.visibleRows(), 0))
-		return m, nil
+		m.pageTimeline(1)
 	case keyNameHome:
 		m.timelineState.cursor, m.timelineState.scroll = 0, 0
 	case keyNameEnd, "G":
+		// The bottom of the view holds trailing notes that no entry selects.
 		m.timelineState.cursor = max(len(m.timelineState.entries)-1, 0)
-	default:
-		return m, nil
-	}
-	if len(m.timelineState.entries) > 0 {
-		m.timelineState.scroll = calculateScrollOffset(m.timelineState.entries[m.timelineState.cursor].Line, m.timelineState.scroll, m.visibleRows())
+		m.timelineState.scroll = m.timelineMaxScroll()
 	}
 	return m, nil
+}
+
+// moveTimelineCursor selects the neighboring entry. At either end it scrolls
+// one row instead, so text above the first entry and below the last stays
+// reachable.
+func (m *Model) moveTimelineCursor(delta int) {
+	state := &m.timelineState
+	if len(state.entries) == 0 {
+		state.scroll = min(max(state.scroll+delta, 0), m.timelineMaxScroll())
+		return
+	}
+	next := state.cursor + delta
+	if next < 0 || next >= len(state.entries) {
+		state.scroll = min(max(state.scroll+delta, 0), m.timelineMaxScroll())
+		return
+	}
+	state.cursor = next
+	m.revealTimelineCursor()
+}
+
+// revealTimelineCursor scrolls the selected entry into view, along with the
+// heading directly above it when the entry starts a section.
+func (m *Model) revealTimelineCursor() {
+	state := &m.timelineState
+	if len(state.entries) == 0 {
+		return
+	}
+	visible := m.timelineVisibleRows()
+	row := state.entries[state.cursor].Line
+	top := row
+	if state.cursor == 0 {
+		top = 0
+	} else if row > 0 && state.rows[row-1].kind == timelineRowHeading {
+		top = row - 1
+	}
+	if top < state.scroll {
+		state.scroll = top
+	}
+	if row >= state.scroll+visible {
+		state.scroll = row - visible + 1
+	}
+	state.scroll = min(max(state.scroll, 0), m.timelineMaxScroll())
+}
+
+// pageTimeline scrolls one page and moves the selection into the new page, so
+// the next cursor move continues from there instead of scrolling back.
+func (m *Model) pageTimeline(direction int) {
+	state := &m.timelineState
+	visible := m.timelineVisibleRows()
+	state.scroll = min(max(state.scroll+direction*visible, 0), m.timelineMaxScroll())
+	if len(state.entries) == 0 {
+		return
+	}
+	if row := state.entries[state.cursor].Line; row >= state.scroll && row < state.scroll+visible {
+		return
+	}
+	for i, entry := range state.entries {
+		if entry.Line >= state.scroll && entry.Line < state.scroll+visible {
+			state.cursor = i
+			return
+		}
+	}
 }
 
 // stepTimelineDay requests the previous or next local archive day. Day views
@@ -143,10 +199,18 @@ func (m Model) stepTimelineDay(back bool) (tea.Model, tea.Cmd) {
 		if result.Anchor != nil {
 			date = result.Anchor.Time.In(loc).Format(time.DateOnly)
 		}
+		// The anchor's timestamp is an instant; an all-day meeting belongs to
+		// its calendar date in every zone.
+		for _, entry := range result.History {
+			if entry.Anchor {
+				date = timeline.EntryLocalDate(entry, loc)
+				break
+			}
+		}
 	case timeline.ModeRelationship:
 		date = edge
 		if entry := m.highlightedTimelineEntry(); entry != nil {
-			date = entry.Time.In(loc).Format(time.DateOnly)
+			date = timeline.EntryLocalDate(*entry, loc)
 		}
 	default:
 		date = edge
@@ -258,6 +322,9 @@ func timelineEventMessageID(ref string) int64 {
 	return id
 }
 
+// timelineFirstPerson returns a relationship reference for the entry's first
+// person who has one. Stable IDs come first; calendar attendees carry only an
+// email address, which the daemon resolves like a typed --with value.
 func timelineFirstPerson(entry timeline.Entry) string {
 	for _, p := range timeline.EntryPeople(entry) {
 		if p.PersonID > 0 {
@@ -266,18 +333,21 @@ func timelineFirstPerson(entry timeline.Entry) string {
 		if p.ParticipantID > 0 {
 			return "participant:" + strconv.FormatInt(p.ParticipantID, 10)
 		}
+		if address := strings.TrimSpace(p.Address); strings.Contains(address, "@") {
+			return address
+		}
 	}
 	return ""
 }
 
 func (m Model) requestTimeline(req timeline.Request) (tea.Model, tea.Cmd) {
 	cmd := m.startTimelineRequest(req, true)
-	return m, cmd
+	return m, tea.Batch(m.startSpinner(), cmd)
 }
 
 func (m Model) openTimelineReader(reader timelineReader, id int64) (tea.Model, tea.Cmd) {
 	cmd := m.loadTimelineReader(reader, id)
-	return m, cmd
+	return m, tea.Batch(m.startSpinner(), cmd)
 }
 
 var errTimelineLoadCancelled = errors.New("timeline load cancelled")

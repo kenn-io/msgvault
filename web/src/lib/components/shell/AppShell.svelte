@@ -416,7 +416,13 @@
     (patch, history) => (history === 'replace' ? replaceCommittedDraft(patch) : commitNavigation(patch)),
     () => { void relationshipsController.refreshList(); void identityChanged(); },
   );
-  const timelineController = new TimelineController(untrack(() => client));
+  const timelineController = new TimelineController(untrack(() => client), (patch) => commitNavigation(patch));
+  // The URL owns the Timeline's tab, date, person, and anchor, so reload and Back/Forward restore the view.
+  $effect(() => {
+    if (exploreState.current.workspace !== 'timeline') return;
+    const { timelineTab, timelineDate, timelineWith, timelineAround } = exploreState.current;
+    untrack(() => timelineController.applyURLState({ timelineTab, timelineDate, timelineWith, timelineAround }));
+  });
   const directoryReviewController = new DirectoryReviewController(
     untrack(() => client),
     (patch) => commitNavigation(patch),
@@ -837,6 +843,7 @@
       '[role="grid"][aria-label="Messages results"]',
       '[role="grid"][aria-label^="Messages grouped by"]',
       '[role="grid"][aria-label^="Files grouped by"]',
+      '[data-timeline-rows]',
     ].join(', '));
   }
   function focusableResultsGrid(): HTMLElement | null {
@@ -1042,7 +1049,9 @@
     },
     'toggle-selection': (event) => relay(event, ' '),
     'extend-selection': (event) => relay(event, ' ', { shiftKey: true }),
-    'select-visible': (event) => relay(event, 'A'),
+    // In the Timeline, a shows activity around the focused entry.
+    'select-visible': (event) => relay(event, exploreState.current.workspace === 'timeline' ? 'a' : 'A'),
+    'timeline-around': (event) => relay(event, 'a'),
     'clear-selection': (event) => {
       if (event) relay(event, 'x');
       else {
