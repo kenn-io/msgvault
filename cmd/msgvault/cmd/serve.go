@@ -5175,7 +5175,7 @@ func newDaemonGmailClient(
 }
 
 // runScheduledGmailSync runs a Gmail sync for the daemon: incremental, or a
-// resumable full sync while the account has no history position.
+// resumable full sync when an earlier run left no history position.
 // Token-source lookup uses oauthMgr.TokenSource directly (not
 // getTokenSourceWithReauth) because serve runs as a daemon and cannot
 // open a browser for OAuth — the error path tells the user how to
@@ -5254,8 +5254,8 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 	}
 
 	var summary *gmail.SyncSummary
-	if !source.SyncCursor.Valid || source.SyncCursor.String == "" {
-		// A first sync that stopped partway saves no history position.
+	if _, runErr := s.GetLatestSync(source.ID); source.SyncCursor.String == "" && runErr == nil {
+		// A stopped first sync leaves a run; a removed account that kept its schedule has none.
 		summary, err = syncer.FullWithFinalizer(ctx, source, nil)
 	} else {
 		summary, err = syncer.IncrementalWithHistoryRecovery(ctx, source, func(resumed bool) {

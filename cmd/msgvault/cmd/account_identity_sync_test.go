@@ -98,6 +98,12 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		t.Cleanup(func() { _ = st.Close() })
 		src, err := findGmailSource(st, "user@example.com")
 		require.NoError(err)
+		if flag == "--no-default-identity" {
+			// A first sync that stopped partway leaves a run and no history position.
+			runID, err := st.StartSync(src.ID, "full")
+			require.NoError(err)
+			require.NoError(st.FailSync(runID, "interrupted"))
+		}
 		summary, err := runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
 		require.NoError(err)
 		assert.Zero(summary.Errors)
@@ -127,6 +133,21 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 			}
 		}
 	}
+	// A removed account keeps its schedule, and the service account still has
+	// access, so the next scheduled run must not download the mailbox again.
+	st, err := store.Open(cfg.DatabaseDSN())
+	require.NoError(err)
+	t.Cleanup(func() { _ = st.Close() })
+	src, err := findGmailSource(st, "user@example.com")
+	require.NoError(err)
+	require.NoError(st.RemoveSource(src.ID))
+	originalRebuild := rebuildCacheAfterScheduledSourceRun
+	rebuildCacheAfterScheduledSourceRun = func(context.Context, string) error { return nil }
+	t.Cleanup(func() { rebuildCacheAfterScheduledSourceRun = originalRebuild })
+	listed = false
+	err = runScheduledSync(ctx, "user@example.com", st, nil, invocationFromContext(ctx))
+	require.ErrorContains(err, "run full sync first")
+	assert.False(listed, "a removed account's mailbox is not listed")
 }
 
 func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
