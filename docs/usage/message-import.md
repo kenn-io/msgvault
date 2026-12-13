@@ -108,7 +108,7 @@ with up to 18 integer digits and four fractional digits for amounts.
 | `Invoice` | `invoice_number`, `merchant`, `amount`, `currency`, `payment_due_date`, `status` |
 | `FlightReservation` | `confirmation_code`, `status`, `flight_number`, `carrier`, `starts_at`, `ends_at`, `origin`, `destination` |
 | `LodgingReservation` | `confirmation_code`, `status`, `merchant`, `starts_at`, `ends_at` |
-| `EventReservation` | `confirmation_code`, `status`, `merchant`, `starts_at`, `location` |
+| `EventReservation` | `confirmation_code`, `status`, `merchant`, `starts_at`, `ends_at`, `location` |
 
 An invalid record rejects the whole message and leaves the previous copy
 intact. A replacement without records withdraws the earlier imported claims.

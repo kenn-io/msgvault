@@ -47,7 +47,9 @@ With enrollment off, msgvault looks for a single active Gmail, IMAP or
 Microsoft Mail account matching the configured address. With enrollment
 on, it uses the selected mail source. It searches indexed text for the
 tracking number and checks structured ParcelDelivery markup for a matching
-number and carrier. A single order number and sender can also identify an
+number and one of the eight carrier names supported for enrollment
+(Australia Post, Canada Post, DHL Express, FedEx, Purolator, Royal Mail,
+UPS, and USPS). A single order number and sender can also identify an
 order confirmation from that sender. The reader shows [links in both
 directions](message-import.md#link-messages).
 
