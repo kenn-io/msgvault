@@ -52,7 +52,7 @@ you already have, start with
 ## Turn on search by meaning
 
 To enable semantic search from the Web UI, open **Settings**, go to
-**Overview**, and click **Turn on** beside **Search by meaning**. MsgVault
+**Overview** or **Search by meaning**, and click **Turn on** beside **Search by meaning**. MsgVault
 downloads the shared local server if needed, builds the message index, and
 turns on semantic search in the running daemon. You can watch download and
 indexing progress in that row, or close the page and keep using keyword
