@@ -165,9 +165,7 @@
       if (active) statusRevision += 1;
       if (indexing || ended) await loadSettings(true);
       if (ended) refreshFeatureStatus();
-    } catch {
-      // Keep observing an active setup after a temporary request failure.
-    }
+    } catch { /* Keep observing an active setup after a temporary request failure. */ }
     finally {
       // With no status to show, offer a Retry.
       if (!localStatus && !localError && !localController.signal.aborted) localError = "Couldn't check built-in search.";
