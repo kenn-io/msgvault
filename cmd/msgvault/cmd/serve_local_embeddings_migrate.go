@@ -20,9 +20,6 @@ import (
 )
 
 func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, report func(api.LocalEmbeddingsStatus), snapshot config.ConfigFile, loaded *config.Config, recovery bool) error {
-	if !c.handle.WaitContext(ctx) {
-		return ctx.Err()
-	}
 	c.handle.mu.Lock()
 	live := c.handle.vf
 	c.handle.mu.Unlock()

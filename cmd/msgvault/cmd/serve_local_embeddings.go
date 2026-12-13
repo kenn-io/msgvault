@@ -211,11 +211,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
 		return nil
 	}
-	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
-	if err != nil {
-		return err
-	}
-	loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
+	snapshot, loaded, err := c.settledSettings(ctx)
 	if err != nil {
 		return err
 	}
@@ -267,11 +263,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 			return err
 		}
 	}
-	snapshot, err = config.ReadConfigFile(c.state.cfg.ConfigFilePath())
-	if err != nil {
-		return err
-	}
-	loaded, err = c.state.cfg.ReloadConfigFile(snapshot)
+	_, loaded, err = c.settledSettings(ctx)
 	if err != nil {
 		return err
 	}
@@ -291,6 +283,20 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 		return err
 	}
 	return c.enable(ctx, report, true, nil)
+}
+
+// settledSettings reads the saved settings once vector init has finished, since
+// init restores the settings an interrupted migration left behind.
+func (c *localEmbeddingsController) settledSettings(ctx context.Context) (config.ConfigFile, *config.Config, error) {
+	if !c.handle.WaitContext(ctx) {
+		return config.ConfigFile{}, nil, ctx.Err()
+	}
+	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
+	if err != nil {
+		return snapshot, nil, err
+	}
+	loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
+	return snapshot, loaded, err
 }
 
 func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.LocalEmbeddingsStatus), startup bool, named *embedlocal.Server) (result error) {
