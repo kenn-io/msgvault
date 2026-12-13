@@ -464,7 +464,7 @@ describe('ConversationView', () => {
       props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 }
     });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Conversation network error');
+    expect(await screen.findByText("Couldn't reach the server. Error code: network")).toBeDefined();
     await waitFor(() => expect(telemetryEvents).toEqual([{ event: 'error_shown', properties: { surface: 'web', kind: 'message' } }]));
   });
 
@@ -491,10 +491,11 @@ describe('ConversationView', () => {
       props: { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 }
     });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Conversation details are unavailable');
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByText('Error code: 503')).toBeDefined();
+    expect(screen.getByText("Can't load conversation")).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('article', { name: 'Message 2' })).toBeTruthy();
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText("Can't load conversation")).toBeNull();
   });
 
   it('reports each failed body while earlier errors stay expanded', async () => {

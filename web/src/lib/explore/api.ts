@@ -121,8 +121,11 @@ function retryDelay(signal?: AbortSignal): Promise<void> {
 }
 export class ExploreAPIError extends Error {
   readonly code: string | undefined;
+  /** False when `message` is a stand-in for a body that carried none. */
+  readonly explained: boolean;
   constructor(readonly status: number, error: unknown) {
     super(messageFor(error, status));
+    this.explained = typeof error === 'object' && error !== null && 'message' in error && Boolean(error.message);
     this.code = typeof error === 'object' && error !== null && 'error' in error && typeof error.error === 'string'
       ? error.error : undefined;
   }

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, EmptyState, MEDIA, overlayScrollbars, Tooltip, virtualSlice } from '@kenn-io/kit-ui';
+  import { Button, EmptyState, LoadError, MEDIA, overlayScrollbars, Tooltip, virtualSlice } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
 
@@ -10,6 +10,7 @@
     ExploreFilter,
     ExploreScrollAnchor
   } from '../../explore/models';
+  import type { LoadFailure } from '../../explore/loader.svelte';
   import { EXPLORE_COLUMNS } from '../../explore/labels';
   import { providerMailboxStatus } from '../../explore/mailbox-state';
   import { DEFAULT_EXPLORE_COLUMNS, isEmailMessageType } from '../../explore/models';
@@ -32,6 +33,7 @@
     totalCount?: number;
     generation?: number;
     error?: string;
+    loadFailure?: LoadFailure;
     pageError?: string;
     errorAction?: { label: string; onclick: () => void };
     unavailable?: ExploreCacheUnavailable;
@@ -60,6 +62,7 @@
     totalCount = undefined,
     generation = 0,
     error = '',
+    loadFailure = undefined,
     pageError = '',
     errorAction = undefined,
     unavailable = undefined,
@@ -466,20 +469,11 @@
         </div>
         </div>
       {:else if error}
-        <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}><div class="request-error" role="alert">
-            <span>{error}</span>
-            {#if errorAction}
-              <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
-            {/if}
-            <Button
-              label={restoring ? 'Retry restoration' : 'Retry request'}
-              tone="info"
-              surface="outline"
-              onclick={() => onRetry?.()}
-            />
-          </div>
-        </div>
-        </div>
+        <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}>
+          <LoadError title={loadFailure && !loadFailure.explained ? "Can't load messages" : error} message={error}
+            code={loadFailure?.code} unreachable={loadFailure?.unreachable} retryLabel={errorAction?.label}
+            onretry={errorAction?.onclick ?? (() => onRetry?.())} align="top" />
+        </div></div>
       {:else if loading && rows.length === 0}
         <div class="skeletons">
           {#each { length: 10 } as _, index (index)}
@@ -848,18 +842,6 @@
   .cache-unavailable strong {
     color: var(--text-primary);
     font-size: var(--font-size-lg);
-  }
-
-  .request-error {
-    display: grid;
-    min-height: 200px;
-    place-content: center;
-    padding: var(--space-7);
-    border: 1px solid var(--accent-red);
-    border-radius: var(--radius-md);
-    background: var(--status-error-bg);
-    color: var(--text-primary);
-    font-size: var(--font-size-sm);
   }
 
   .page-error {

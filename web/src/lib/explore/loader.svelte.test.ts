@@ -494,19 +494,59 @@ describe('ExploreLoader', () => {
     state.destroy();
   });
 
-  it('leaves initial-load failures on the global error state', async () => {
+  it.each([
+    ['a server error', async () => Response.json({ message: 'Synthetic initial failure' }, { status: 500 }),
+      'Synthetic initial failure', { code: 500, unreachable: false, explained: false }],
+    ['a rejected fetch', async () => { throw new TypeError('network unreachable'); },
+      'network unreachable', { unreachable: true }],
+    ['an unreadable answer', async () => { throw new Error('Synthetic failure'); },
+      'Synthetic failure', { unreachable: false }],
+    ['a server explanation', async () => Response.json(
+      { error: 'query_resource_exhausted', message: 'Try narrowing the results with filters.' }, { status: 503 }
+    ), 'Try narrowing the results with filters.', { code: 503, unreachable: false, explained: true }],
+    ['a bad search', async () => Response.json(
+      { error: 'invalid_query', message: 'Synthetic invalid query' }, { status: 400 }
+    ), 'Synthetic invalid query', { code: 400, unreachable: false, explained: true }],
+    ['a code with no message', async () => Response.json({ error: 'query_resource_exhausted' }, { status: 503 }),
+      'Exploration request failed (503)', { code: 503, unreachable: false, explained: false }],
+    ['a crash that names a code', async () => Response.json(
+      { error: 'internal_error', message: 'Synthetic internal failure' }, { status: 500 }
+    ), 'Synthetic internal failure', { code: 500, unreachable: false, explained: false }]
+  ])('keeps %s on the global error state until the next load', async (_name, respond, message, failure) => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const request = input as Request;
-      if (new URL(request.url).pathname !== '/api/v1/explore') return Response.json(exploreResponse());
-      return Response.json({ message: 'Synthetic initial failure' }, { status: 500 });
-    });
+    const fetchFn = vi.fn<typeof fetch>(respond as () => Promise<Response>);
     const state = new ExploreState(window);
     const { loader, cleanup } = setup(fetchFn, state);
 
-    await vi.waitFor(() => expect(loader.error).toBe('Synthetic initial failure'));
+    await vi.waitFor(() => expect(loader.error).toBe(message));
+    expect(loader.loadFailure).toEqual(failure);
     expect(loader.rows).toHaveLength(0);
     expect(loader.pageError).toBe('');
+    fetchFn.mockImplementation(async () => Response.json(exploreResponse()));
+    loader.retry();
+    flushSync();
+    expect(loader.error).toBe('');
+    expect(loader.loadFailure).toBeUndefined();
+
+    cleanup();
+    state.destroy();
+  });
+
+  it('records the status of a later page that fails while restoring', async () => {
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+    let pages = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      if (new URL((input as Request).url).pathname !== '/api/v1/explore') return Response.json(exploreResponse());
+      pages += 1;
+      if (pages > 1) return Response.json({ message: 'Synthetic page failure' }, { status: 502 });
+      return Response.json(exploreResponse({ rows: [entry(1)], total_count: 3, next_cursor: 'cursor-1' }));
+    });
+    const state = new ExploreState(window);
+    state.replaceTransient({ selectedRow: 'message:3' });
+    const { loader, cleanup } = setup(fetchFn, state);
+
+    await vi.waitFor(() => expect(loader.error).toBe('Synthetic page failure'));
+    expect(loader.loadFailure).toEqual({ code: 502, unreachable: false, explained: false });
 
     cleanup();
     state.destroy();

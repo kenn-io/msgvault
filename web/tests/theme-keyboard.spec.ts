@@ -36,14 +36,14 @@ test('query failures explain recovery in Everything and Files', async ({ page })
   const failFiles = (route: import('@playwright/test').Route) => route.fulfill({ status: 503, json: failure });
   await page.route('**/api/v1/files/search', failFiles);
   await page.reload();
-  await expect(page.getByRole('alert')).toContainText('analytics.query_memory_limit');
-  await expect(page.getByRole('alert')).toContainText('restart the server');
+  await expect(page.getByText('analytics.query_memory_limit')).toBeVisible();
+  await expect(page.getByText('restart the server')).toBeVisible();
 
   await selectWorkspace(page, 'Files');
-  await expect(page.getByRole('alert')).toContainText('analytics.query_temp_limit');
+  await expect(page.getByText('analytics.query_temp_limit')).toBeVisible();
   await expect(page.getByText('0 files', { exact: true })).toHaveCount(0);
   await page.unroute('**/api/v1/files/search', failFiles);
-  await page.getByRole('button', { name: 'Retry request' }).click();
+  await page.getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByText('SyntheticArchiveAttachmentWithAnUnbrokenDescriptiveFilename.pdf', { exact: true })).toBeVisible();
 });
 

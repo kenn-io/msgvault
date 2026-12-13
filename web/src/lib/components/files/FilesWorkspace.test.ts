@@ -217,7 +217,7 @@ describe('FilesWorkspace', () => {
         { error: 'internal_error', message: 'Synthetic file failure.' }, { status: 500 }
       )),
       expected: null,
-      rendered: 'Synthetic file failure.'
+      rendered: "Can't load files"
     },
     {
       state: 'degraded',
@@ -253,12 +253,32 @@ describe('FilesWorkspace', () => {
       sort: { field: 'occurred_at', direction: 'desc' }
     });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('more memory or temporary disk space');
+    expect(await screen.findByText('This query needs more memory or temporary disk space.')).toBeDefined();
+    expect(screen.getByText('Error code: 503')).toBeDefined();
     await waitFor(() => expect(telemetryEvents).toEqual([{ event: 'error_shown', properties: { surface: 'web', kind: 'other' } }]));
     failed = false;
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry request' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('fixture.pdf')).not.toBeNull();
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText('Error code: 503')).toBeNull();
+  });
+
+  it.each([
+    ['a server error', async () => Response.json({ error: 'internal_error', message: 'Synthetic file failure.' }, { status: 500 }), 'Error code: 500'],
+    ['a rejected fetch', async () => { throw new TypeError('network unreachable'); }, "Couldn't reach the server. Error code: network"]
+  ])('shows a failed list after %s and reloads it', async (_name, respond, description) => {
+    let failed = true;
+    const fetchFn: typeof fetch = async () => failed ? respond() : Response.json(response());
+    render(FilesWorkspace, {
+      client: createAPIClient(fetchFn), predicate: { filters: [], presentation: 'table' },
+      sort: { field: 'occurred_at', direction: 'desc' }
+    });
+
+    expect(await screen.findByText(description)).toBeDefined();
+    expect(screen.getByText("Can't load files")).toBeDefined();
+    expect(screen.getByRole('button', { name: /Copy details/ })).toBeDefined();
+    failed = false;
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('fixture.pdf')).not.toBeNull();
   });
 
   it('shows mailbox and source type labels in file rows', async () => {

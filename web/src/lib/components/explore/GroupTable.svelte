@@ -1,8 +1,9 @@
 <script lang="ts">
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
+  import type { LoadFailure } from '../../explore/loader.svelte';
   import { groupRowName, type SourceInventory } from '../../explore/labels';
   import { formatBytes, formatDate } from '../../util/format';
-  import { Button, IconButton, MEDIA, overlayScrollbars, virtualSlice } from '@kenn-io/kit-ui';
+  import { Button, IconButton, LoadError, MEDIA, overlayScrollbars, virtualSlice } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
 
@@ -24,6 +25,7 @@
     totalCount = undefined,
     generation = 0,
     error = '',
+    loadFailure = undefined,
     errorAction = undefined,
     pageError = '',
     unavailable = undefined,
@@ -50,6 +52,7 @@
     totalCount?: number;
     generation?: number;
     error?: string;
+    loadFailure?: LoadFailure;
     errorAction?: { label: string; onclick: () => void };
     pageError?: string;
     unavailable?: ExploreCacheUnavailable;
@@ -326,18 +329,11 @@
         {/if}
         </div></div></div>
       {:else if error}
-        <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-request-error" role="alert">
-        <span>{error}</span>
-        {#if errorAction}
-        <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
-        {/if}
-        <Button
-          label={restoring ? 'Retry restoration' : 'Retry request'}
-          tone="info"
-          surface="outline"
-          onclick={() => onRetry?.()}
-        />
-        </div></div></div>
+        <div role="row"><div role="gridcell" aria-colspan={columnCount}>
+          <LoadError title={loadFailure && !loadFailure.explained ? `Can't load ${workspaceLabel.toLowerCase()}` : error}
+            message={error} code={loadFailure?.code} unreachable={loadFailure?.unreachable} retryLabel={errorAction?.label}
+            onretry={errorAction?.onclick ?? (() => onRetry?.())} align="top" />
+        </div></div>
       {:else if loading && rows.length === 0}
         <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-state" role="status">Loading grouped results…</div></div></div>
       {:else if rows.length === 0}
@@ -533,8 +529,7 @@
     font-size: var(--font-size-sm);
   }
 
-  .group-cache-unavailable,
-  .group-request-error {
+  .group-cache-unavailable {
     display: grid;
     min-height: 200px;
     gap: var(--space-3);
@@ -544,8 +539,7 @@
     font-size: var(--font-size-sm);
   }
 
-  .group-cache-unavailable strong,
-  .group-request-error {
+  .group-cache-unavailable strong {
     color: var(--status-warning-ink);
   }
 

@@ -41,6 +41,6 @@ test('URL mode overrides the remembered default and remains selected through a n
   await expect(page.getByRole('radio', { name: 'Semantic' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('radio', { name: 'Hybrid' })).toBeVisible();
   await expect(page.getByText(/Semantic index: 50% of 2 items/)).toBeVisible();
-  await expect(page.getByRole('alert')).toContainText('Vector search is still building.');
+  await expect(page.getByText('Vector search is still building.')).toBeVisible();
   await expect(page.getByRole('radio', { name: 'Semantic' })).toHaveAttribute('aria-checked', 'true');
 });

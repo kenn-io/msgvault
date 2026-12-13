@@ -61,6 +61,50 @@ describe('AccountFilter', () => {
     expect(screen.queryAllByRole('combobox', { name: /^Account:/ })).toHaveLength(count);
   });
 
+  it('stands in for a heading without its label, before and without any account', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ accounts: [] }));
+    render(AccountFilter, { client: createAPIClient(fetchFn), filters: [], onChange: vi.fn(), showLabel: false });
+    const select = screen.getByRole('combobox', { name: /^Account:/ });
+    await waitFor(() => expect(select).toHaveProperty('disabled', false));
+    expect(select.textContent).toContain('All accounts');
+    expect(screen.queryByText('Account:')).toBeNull();
+  });
+
+  const openers: [string, (select: HTMLElement) => Promise<unknown>][] = [
+    ['a click', (select) => fireEvent.pointerDown(select)],
+    ['focus', (select) => fireEvent.focusIn(select)],
+    ['Enter', (select) => fireEvent.keyDown(select, { key: 'Enter' })],
+    ['Space', (select) => fireEvent.keyDown(select, { key: ' ' })],
+    ['Down', (select) => fireEvent.keyDown(select, { key: 'ArrowDown' })],
+    ['Up', (select) => fireEvent.keyDown(select, { key: 'ArrowUp' })],
+  ];
+  it.each(openers)('lists an account added since the first read, after %s', async (_name, open) => {
+    const account = (id: number, email: string) => ({ id, email, virtual_accounts: [
+      { key: `identity:${id}`, source_id: id, account_address: email, message_count: 1, source_deleted_count: 0 },
+    ] });
+    let accounts = [account(7, 'inbox@example.net')];
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ accounts }));
+    render(AccountFilter, { client: createAPIClient(fetchFn), filters: [], onChange: vi.fn(), showSingleMailbox: true });
+    const select = await screen.findByRole('combobox', { name: /^Account:/ });
+    await waitFor(() => expect(select).toHaveProperty('disabled', false));
+    accounts = [...accounts, account(8, 'work@example.org')];
+    await open(select);
+    await waitFor(() => expect(fetchFn).toHaveBeenCalledTimes(2));
+    if (select.getAttribute('aria-expanded') !== 'true') await fireEvent.click(select);
+    expect(await screen.findByRole('option', { name: /work@example\.org/ })).toBeDefined();
+  });
+
+  it('does not reread the catalog for keys inside the open list', async () => {
+    const fetchFn = accountsResponse([]);
+    render(AccountFilter, { client: createAPIClient(fetchFn), filters: [], onChange: vi.fn(), showLabel: false });
+    const select = screen.getByRole('combobox', { name: /^Account:/ });
+    await waitFor(() => expect(select).toHaveProperty('disabled', false));
+    await fireEvent.click(select);
+    await fireEvent.keyDown(select, { key: 'ArrowDown' });
+    await fireEvent.keyDown(select, { key: 'Enter' });
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
   it('retries an unavailable catalog until the receiving addresses arrive', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
