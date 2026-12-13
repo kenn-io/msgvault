@@ -533,17 +533,12 @@ func TestImportMboxCmd_TildeZip(t *testing.T) {
 	home := t.TempDir()
 	setTestHome(t, home)
 
-	var archive bytes.Buffer
-	zw := zip.NewWriter(&archive)
-	w, err := zw.Create("Takeout/Mail/All mail.mbox")
-	require.NoError(err)
-	_, err = w.Write([]byte("From a@example.com Mon Jan 1 00:00:00 2024\n" +
-		"From: a@example.com\nSubject: hi\nMessage-ID: <one@example.com>\n\nbody\n"))
-	require.NoError(err)
-	require.NoError(zw.Close())
 	name := "takeout-20261213T100000Z-001.zip"
 	require.NoError(os.Mkdir(filepath.Join(home, "Downloads"), 0o700))
-	require.NoError(os.WriteFile(filepath.Join(home, "Downloads", name), archive.Bytes(), 0o600))
+	writeZipFile(t, filepath.Join(home, "Downloads", name), map[string]string{
+		"Takeout/Mail/All mail.mbox": "From a@example.com Mon Jan 1 00:00:00 2024\n" +
+			"From: a@example.com\nSubject: hi\nMessage-ID: <one@example.com>\n\nbody\n",
+	})
 
 	var out bytes.Buffer
 	cmd := &cobra.Command{Use: "import-mbox"}
