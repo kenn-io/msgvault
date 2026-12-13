@@ -1334,7 +1334,7 @@ func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {
 	assert.Equal(t, old.ID, active.ID, "the Nomic index should remain active")
 	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.NotEmpty(t, results)
 }
 
