@@ -260,7 +260,7 @@ func (r *evalRerankReport) json(cutoffs eval.Cutoffs) map[string]any {
 	}
 	return map[string]any{
 		"shapes": r.Shapes, "top": r.Top, "max_requests": r.MaxRequests,
-		"model": r.Model, "endpoint": r.Endpoint, "preprocess": r.Preprocess,
+		modelField: r.Model, "endpoint": r.Endpoint, "preprocess": r.Preprocess,
 		"input_usd_per_million":  r.InputUSDPerM,
 		"output_usd_per_million": r.OutputUSDPerM, "complete": r.Complete,
 		"failure": nullableString(r.Failure), "results": results,

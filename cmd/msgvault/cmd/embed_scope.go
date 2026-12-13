@@ -264,7 +264,7 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 		if stockBuiltinNomic(cfg.Embeddings) {
 			status, err := embedlocal.Inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 			if err != nil {
-				return vector.Config{}, err
+				return vector.Config{}, fmt.Errorf("inspect local embeddings: %w", err)
 			}
 			if status.DownloadBytes != 0 {
 				return vector.Config{}, errors.New("local embeddings server upgrade is incomplete")

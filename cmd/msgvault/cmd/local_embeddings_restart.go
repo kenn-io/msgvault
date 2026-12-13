@@ -18,7 +18,11 @@ var inspectLocalEmbeddingInstallation = embedlocal.Inspect
 
 func findLocalEmbeddingServer(ctx context.Context, dir string) (daemon.RuntimeRecord, daemon.PingInfo, bool, error) {
 	manager := daemon.Manager{Store: daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}, Discover: daemon.DiscoverOptions{RequirePIDAlive: true, Probe: daemon.ProbeOptions{ExpectedService: embedlocal.Service}}}
-	return manager.Find(ctx)
+	record, info, found, err := manager.Find(ctx)
+	if err != nil {
+		return record, info, found, fmt.Errorf("find local embedding server: %w", err)
+	}
+	return record, info, found, nil
 }
 
 // localEmbeddingsDirFor returns the directory that serves model. Granite keeps
