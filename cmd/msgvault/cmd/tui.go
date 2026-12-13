@@ -53,7 +53,7 @@ Navigation:
   m           Cycle Email / Texts / Meetings / People
   ,           Open Settings
   g           Cycle aggregate view (Email and Texts)
-  /           Search; Tab adds active-message-only Semantic mode when enabled
+  /           Search; Tab adds active-message-only Semantic mode
   A           Filter by account or named Email collection
   s           Cycle sort field
   r           Reverse sort direction
@@ -94,7 +94,7 @@ HTTP Mode:
 		}
 		defer backend.cleanup()
 		if backend.info.Kind == HTTPStoreConfiguredRemote {
-			fmt.Printf("Connected to remote: %s\n", state.cfg.Remote.URL)
+			fmt.Printf("Connected to remote: %s\n", currentCfg.Remote.URL)
 		}
 
 		// The shipped daemon engine provides Texts directly. People uses the
@@ -110,11 +110,11 @@ HTTP Mode:
 		// Create and run TUI
 		semanticSearch := tuiSemanticSearcher(cmd.Context(), backend.client, backend.engine)
 		collectionScopes := tuiCollectionScopes(backend.client, backend.engine)
-		gate := newTUITelemetryGate(state.cfg.Data.DataDir, backend.client.BaseURL())
+		gate := newTUITelemetryGate(currentCfg.Data.DataDir, backend.client.BaseURL())
 		localTimezone, _ := resolveLocalTimezone()
 		model := tui.New(backend.engine, tui.Options{
-			DataDir:               state.cfg.Data.DataDir,
-			ExportDir:             state.cfg.ExportDir(),
+			DataDir:               currentCfg.Data.DataDir,
+			ExportDir:             currentCfg.ExportDir(),
 			Version:               Version,
 			Distribution:          Distribution,
 			TextEngine:            textEngine,
@@ -148,11 +148,11 @@ HTTP Mode:
 		// the render. The daily log file still receives
 		// everything, so 'msgvault logs -f' in another pane
 		// continues to work for diagnostics.
-		if err := withTUIFileLogger(state.logResult, func() error {
+		if err := withTUIFileLogger(currentLogResult, func() error {
 			started := time.Now()
 			_, err := p.Run()
 			if err == nil || errors.Is(err, tea.ErrInterrupted) {
-				reportTUISession(cmd.Context(), state.cfg, backend.info, time.Since(started), gate)
+				reportTUISession(cmd.Context(), currentCfg, backend.info, time.Since(started), gate)
 			}
 			if err != nil {
 				return fmt.Errorf("run tui: %w", err)
@@ -216,7 +216,7 @@ func tuiSemanticSearcher(
 	if client == nil || engine == nil {
 		return nil
 	}
-	available, err := client.VectorSearchAvailableForMessageType(ctx, tuiSemanticMessageType)
+	available, err := client.VectorIndexCoversMessageType(ctx, tuiSemanticMessageType)
 	if err != nil || !available {
 		return nil
 	}

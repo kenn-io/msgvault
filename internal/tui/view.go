@@ -675,7 +675,7 @@ func (m Model) messageListView() string {
 		infoContent = fmt.Sprintf(" Search: %q", m.searchQuery)
 		if m.searchTotalCount > 0 {
 			infoContent += fmt.Sprintf(" (%d results)", m.searchTotalCount)
-		} else if m.searchTotalCount == 0 {
+		} else if m.searchTotalCount == 0 && !m.searchFailed {
 			infoContent += " (0 results)"
 		} else if m.searchTotalCount == -1 {
 			infoContent += fmt.Sprintf(" (%d+ results, PgDn for more)", len(m.messages))

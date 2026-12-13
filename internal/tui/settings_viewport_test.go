@@ -285,7 +285,7 @@ func TestSettingsViewportCodexRestartNotice(t *testing.T) {
 	screen := uv.NewScreenBuffer(80, 24)
 	uv.NewStyledString(model.View().Content).Draw(screen, screen.Bounds())
 	view := strings.Join(strings.Fields(screen.String()), " ")
-	assert.Equal(t, 1, strings.Count(view, "msgvault daemon restart"))
+	assert.Equal(t, 1, strings.Count(view, "Press R to restart msgvault now; running syncs stop."))
 	assert.Contains(t, view, "[Esc] Cancel and return")
 }
 
@@ -380,7 +380,7 @@ func TestSettingsViewportListFillsPanelForSelectedDetail(t *testing.T) {
 	short := resizeModel(t, loadedSettingsModel(t, settingsManyFieldsSnapshot(30)), 100, 14)
 	screen14 := uv.NewScreenBuffer(100, 14)
 	uv.NewStyledString(short.View().Content).Draw(screen14, screen14.Bounds())
-	assert.Equal(t, 4, settingsListRows(screen14.String()))
+	assert.Equal(t, 7, settingsListRows(screen14.String()))
 }
 
 func TestSettingsViewportRestartNoticeKeepsSpacerAboveFooter(t *testing.T) {

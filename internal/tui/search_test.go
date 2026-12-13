@@ -2173,4 +2173,3 @@ func TestFailedSearchDoesNotReportZeroResults(t *testing.T) {
 	assert.NotContains(t, screen, "No results found", "the search failed rather than matching nothing")
 	assert.Equal(t, 24, strings.Count(screen, "\n")+1, "the screen keeps its height")
 }
-
