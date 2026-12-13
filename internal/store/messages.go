@@ -2143,7 +2143,8 @@ func upsertMessageBody(
 	}
 	if dialect.DriverName() != postgresDriverName {
 		// Body edits can change JSON-LD or make a message with explicit
-		// records ineligible under the verification-message rule.
+		// records ineligible under the verification-message rule, including
+		// when a first body row is added to an existing message.
 		if _, err := q.Exec(`INSERT INTO cache_related_change_journal (dataset, message_id)
 			SELECT 'message_records', ? WHERE EXISTS (
 				SELECT 1 FROM message_bodies WHERE message_id = ?
@@ -2153,7 +2154,12 @@ func upsertMessageBody(
 						AND instr(m.metadata, '"imported_records"') > 0))
 			) OR (instr(lower(?), 'application/ld+json') > 0 AND NOT EXISTS (
 				SELECT 1 FROM message_bodies WHERE message_id = ? AND body_html IS ?
-			))`, messageID, messageID, bodyText, bodyHTML, nullStringValue(bodyHTML), messageID, bodyHTML); err != nil {
+			)) OR (NOT EXISTS (
+				SELECT 1 FROM message_bodies WHERE message_id = ?
+			) AND (? IS NOT NULL OR ? IS NOT NULL) AND EXISTS (
+				SELECT 1 FROM messages m WHERE m.id = ? AND instr(COALESCE(m.metadata, ''), '"imported_records"') > 0
+			))`, messageID, messageID, bodyText, bodyHTML, nullStringValue(bodyHTML), messageID, bodyHTML,
+			messageID, bodyText, bodyHTML, messageID); err != nil {
 			return fmt.Errorf("journal message records change: %w", err)
 		}
 	}
