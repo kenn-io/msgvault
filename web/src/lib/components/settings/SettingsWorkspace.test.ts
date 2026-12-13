@@ -1582,6 +1582,21 @@ describe('Search by meaning tab', () => {
     expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
   });
 
+  it('clears a failed save error when Turn on is clicked', async () => {
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/settings' && request.method === 'PATCH') return Response.json({ error: 'invalid', message: 'Text embedding endpoint is required.' }, { status: 400 });
+      if (path === '/api/v1/embeddings/local') return Response.json(localStatus({}), { status: request.method === 'POST' ? 202 : 200 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await screen.findByRole('button', { name: 'Turn on' });
+    await fireEvent.click(screen.getByRole('switch', { name: 'Semantic search' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Text embedding endpoint is required.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(screen.queryByText('Text embedding endpoint is required.')).toBeNull());
+  });
+
   it.each(['network', 'empty 503'] as const)('offers Retry when the first local status read fails (%s)', async failure => {
     let reads = 0;
     const { client, operationsController, seen } = fixture(settingsDoc(), request => {
@@ -1592,6 +1607,7 @@ describe('Search by meaning tab', () => {
     });
     render(SettingsWorkspace, { client, operationsController, category: 'search' });
     expect((await screen.findByRole('alert')).textContent).toBe("Couldn't check built-in search.");
+    expect(screen.queryByRole('button', { name: 'Set up Search by meaning' })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry, Search by meaning' }));
     expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
     expect(screen.queryByRole('alert')).toBeNull();

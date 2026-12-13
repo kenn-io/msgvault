@@ -179,6 +179,7 @@
     if (localPosting || localStatus?.running || (localStatus && localStatus.phase !== 'idle')) return;
     localPosting = true;
     localError = '';
+    error = '';
     try {
       const { data, response, error } = await enableLocalEmbeddings(client);
       if (!response.ok || !data) throw new Error(error?.message || 'Could not turn on search by meaning.');
@@ -736,7 +737,7 @@
           />
         {:else}
           {#if activeId === 'search' && searchTabRow}
-            {@render featureStatus(features.filter(row => row.id === 'message_embedding'))}
+            {@render featureStatus(features.filter(row => row.id === 'message_embedding').map(row => row.action?.kind === 'settings' ? { ...row, action: undefined } : row))}
           {/if}
 
           {@render blocks(layout.blocks)}
