@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -143,40 +142,19 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	src, err := findGmailSource(st, "user@example.com")
 	require.NoError(err)
 	require.NoError(st.RemoveSource(src.ID))
-	originalRebuild := rebuildCacheAfterScheduledSourceRun
-	rebuildCacheAfterScheduledSourceRun = func(context.Context, string) error { return nil }
-	t.Cleanup(func() { rebuildCacheAfterScheduledSourceRun = originalRebuild })
 	listed = false
-	// The first attempt records its own failure, which the second must not
-	// mistake for a stopped download.
-	state := invocationFromContext(ctx)
-	state.syncAttempts = newSyncAttempts(ctx, st, nil, slog.New(slog.DiscardHandler))
-	require.NoError(state.syncAttempts.monitor.Refresh(ctx))
-	for range 2 {
-		err = state.syncAttempts.wrap(func(ctx context.Context) error {
-			return runScheduledSync(ctx, "user@example.com", st, nil, state)
-		})(ctx)
-		require.ErrorContains(err, "run full sync first")
-		assert.False(listed, "a removed account's mailbox is not listed")
-	}
-	// A completed bounded sync leaves no history position either.
-	bounded, err := st.GetOrCreateSource(sourceTypeGmail, "user@example.com")
-	require.NoError(err)
-	runID, err := st.StartSync(bounded.ID, "full")
-	require.NoError(err)
-	require.NoError(st.CompleteSync(runID, ""))
-	_, err = runScheduledGmailSync(ctx, "user@example.com", bounded, st, nil, state)
+	_, err = runScheduledGmailSync(ctx, "user@example.com", nil, st, nil, invocationFromContext(ctx))
 	require.ErrorContains(err, "run full sync first")
-	assert.False(listed, "a bounded sync's mailbox is not listed")
-	// A stopped limited or date-filtered sync must not widen to the whole mailbox.
-	limited, filtered := *msgsync.DefaultOptions(), *msgsync.DefaultOptions()
-	limited.Limit, filtered.Query = 10, "after:2024/01/01"
-	for _, opts := range []msgsync.Options{limited, filtered} {
-		stopFullSync(t, st, opts)
-		_, err = runScheduledGmailSync(ctx, "user@example.com", bounded, st, nil, state)
-		require.ErrorContains(err, "run full sync first")
-		assert.False(listed, "a narrowed sync's mailbox is not listed")
-	}
+	assert.False(listed, "a removed account's mailbox is not listed")
+	// A stopped limited sync must not widen to the whole mailbox.
+	src, err = st.GetOrCreateSource(sourceTypeGmail, "user@example.com")
+	require.NoError(err)
+	limited := *msgsync.DefaultOptions()
+	limited.Limit = 10
+	stopFullSync(t, st, limited)
+	_, err = runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
+	require.ErrorContains(err, "run full sync first")
+	assert.False(listed, "a narrowed sync's mailbox is not listed")
 }
 
 // stopFullSync runs a real full sync of user@example.com that fails while

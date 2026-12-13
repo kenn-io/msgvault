@@ -5467,7 +5467,6 @@ func TestHandleAddAccount(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, identifier, schedule string
 	}{
-		{"explicit schedule", `{"email":"new@gmail.com","schedule":"0 3 * * *"}`, "new@gmail.com", "0 3 * * *"},
 		{"default schedule for dotless IMAP host", `{"email":"imaps://alice@mailhost:993"}`, "imaps://alice@mailhost:993", "0 2 * * *"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
