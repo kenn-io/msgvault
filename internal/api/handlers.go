@@ -2737,7 +2737,7 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// An IMAP account is registered under its server URL, whose host needs no dot.
 	imapConfig, imapErr := imapclient.ParseIdentifier(req.Email)
-	isIMAP := imapErr == nil && imapConfig.Host != ""
+	isIMAP := imapErr == nil && imapConfig.Host != "" && imapConfig.Username != ""
 	if !isIMAP && (!strings.Contains(req.Email, "@") || !strings.Contains(req.Email, ".")) {
 		writeError(w, http.StatusBadRequest, "invalid_email", "Invalid email format")
 		return
