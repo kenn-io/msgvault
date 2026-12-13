@@ -15,7 +15,6 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
-	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -115,23 +114,10 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	buildCtx = api.WithBeforeGeneration(buildCtx, func(ctx context.Context, backend vector.Backend) error {
 		return c.refuseCustomBuild(ctx, backend, loaded.Vector, fingerprint)
 	})
-	published := false
 	if hasActive {
-		// Searches wait while the saved settings, active index, and running engine
-		// move to Granite together. The config write comes first, so a conflict
-		// leaves Nomic active and the config untouched.
-		buildCtx = api.WithAroundActivation(buildCtx, func(ctx context.Context, activate func() error) error {
-			return c.server.SwitchVectorIndex(func() error {
-				if err := edit(ctx); err != nil {
-					return err
-				}
-				if err := activate(); err != nil {
-					return err
-				}
-				published = true
-				return publish()
-			})
-		})
+		// The config write is the commit point: it runs just before the build
+		// activates Granite, so a conflict leaves Nomic active and the config untouched.
+		buildCtx = api.WithBeforeActivation(buildCtx, edit)
 	}
 	err = c.runner.RunCLICommand(buildCtx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}}, func(event api.CLIRunEvent) error {
 		if event.Type == cliStreamStderr {
@@ -158,73 +144,12 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 			return err
 		}
 	}
-	if hasActive && !published {
+	if hasActive {
 		if err := publish(); err != nil {
 			return err
 		}
 	}
 	return clearGraniteMigration(loaded.ConfigFilePath(), committed)
-}
-
-// restoreInterruptedMigration puts the Nomic settings back when msgvault stopped
-// after saving Granite but before activating its index, so the daemon starts
-// searching with the model that built the active index. Start migrates again.
-func restoreInterruptedMigration(ctx context.Context, s *store.Store, vf *vectorFeatures, state *invocation) (*vectorFeatures, error) {
-	if e := state.cfg.Vector.Embeddings; !e.LocalOnly || e.Model != embedlocal.Granite30MModel {
-		return vf, nil
-	}
-	snapshot, err := config.ReadConfigFile(state.cfg.ConfigFilePath())
-	if err != nil {
-		return vf, err
-	}
-	pending, err := graniteMigrationPending(snapshot)
-	if err != nil || !pending {
-		return vf, err
-	}
-	active, err := vf.Backend.ActiveGeneration(ctx)
-	if errors.Is(err, vector.ErrNoActiveGeneration) {
-		return vf, nil
-	}
-	if err != nil {
-		return vf, fmt.Errorf("read active index: %w", err)
-	}
-	edits := []config.TableEdit{
-		builtinRecipeEdit(setupOllamaTextModel, setupOllamaTextDim, setupOllamaDocPrefix, setupOllamaQueryPrefix, setupOllamaMaxInput),
-		{Path: []string{tomlTableVector, "granite_migration"}, Remove: true},
-	}
-	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
-	if err != nil {
-		return vf, err
-	}
-	loaded, err := state.cfg.ReloadConfigFile(candidate)
-	if err != nil {
-		return vf, err
-	}
-	nomic, err := resolvedVectorConfig(ctx, s, loaded.Vector)
-	if err != nil || active.Fingerprint != nomic.GenerationFingerprint() {
-		return vf, err
-	}
-	nomic, err = resolveLocalVectorConfig(ctx, nomic)
-	if err != nil {
-		return vf, err
-	}
-	nomic.Multimodal = vf.Cfg.Multimodal
-	next := *state
-	runtimeConfig := *loaded
-	runtimeConfig.Vector = nomic
-	next.cfg = &runtimeConfig
-	credentials, err := providercredentials.Read(next.cfg.TokensDir())
-	if err != nil {
-		return vf, fmt.Errorf("load text embedding credentials: %w", err)
-	}
-	restored, err := vf.configureText(ctx, &next, nomic, credentials)
-	if err != nil {
-		return vf, err
-	}
-	if _, err := editGraniteConfig(state.cfg.ConfigFilePath(), snapshot, edits, false); err != nil {
-		return vf, err
-	}
-	return restored, nil
 }
 
 // The marker is saved with the settings, so a restart can distinguish an

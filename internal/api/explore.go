@@ -1634,7 +1634,6 @@ func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) 
 }
 
 func (s *Server) resolveExploreVectorSearch(ctx context.Context, w http.ResponseWriter, request ExploreHTTPRequest) (query.SearchSpec, string, bool) {
-	defer s.holdVectorIndex()()
 	// Gate BEFORE the snapshot branch: a cached candidate snapshot would
 	// otherwise keep serving a wrongly-scoped index after scope drift
 	// without touching any fingerprint check at all.

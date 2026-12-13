@@ -285,8 +285,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 	return c.enable(ctx, report, true, nil)
 }
 
-// settledSettings reads the saved settings once vector init has finished, since
-// init restores the settings an interrupted migration left behind.
+// settledSettings reads the saved settings once vector init has finished.
 func (c *localEmbeddingsController) settledSettings(ctx context.Context) (config.ConfigFile, *config.Config, error) {
 	if !c.handle.WaitContext(ctx) {
 		return config.ConfigFile{}, nil, ctx.Err()

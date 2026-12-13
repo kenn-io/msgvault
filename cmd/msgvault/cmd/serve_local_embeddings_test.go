@@ -12,11 +12,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -37,7 +35,6 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
-	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
 type localBuildTestRunner struct {
@@ -1144,25 +1141,6 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
 }
 
-// searchBlockedOnSwitch reports whether a search is waiting for the index switch.
-func searchBlockedOnSwitch() bool {
-	stacks := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(stacks, true)
-		if n < len(stacks) {
-			stacks = stacks[:n]
-			break
-		}
-		stacks = make([]byte, 2*len(stacks))
-	}
-	for goroutine := range strings.SplitSeq(string(stacks), "\n\n") {
-		if strings.Contains(goroutine, "[sync.RWMutex.RLock") && strings.Contains(goroutine, ".holdVectorIndex") {
-			return true
-		}
-	}
-	return false
-}
-
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	f := stockNomicFixture(t)
 	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear orchard.")
@@ -1190,7 +1168,6 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	started := make(chan context.Context, 1)
 	release := make(chan struct{}, 1)
 	done := make(chan error, 1)
-	response := make(chan *httptest.ResponseRecorder, 1)
 	t.Cleanup(func() {
 		select {
 		case release <- struct{}{}:
@@ -1210,26 +1187,7 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 		require.NoError(t, err)
 		_, err = file.WriteString("\n[unrelated]\nvalue = \"saved\"\n")
 		require.NoError(t, errors.Join(err, file.Close()))
-		around := api.AroundActivation(ctx)
-		return runner.RunCLICommand(api.WithAroundActivation(ctx, func(ctx context.Context, activate func() error) error {
-			return around(ctx, func() error {
-				if err := activate(); err != nil {
-					return err
-				}
-				// Granite is active and the Nomic engine is still published.
-				go func() {
-					request := httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/api/v1/search?q=orchard&mode=vector", nil)
-					request.Header.Set("X-Api-Key", "owner")
-					recorder := httptest.NewRecorder()
-					f.server.Router().ServeHTTP(recorder, request)
-					response <- recorder
-				}()
-				assert.Eventually(t, func() bool { return len(response) > 0 || searchBlockedOnSwitch() },
-					time.Minute, time.Millisecond, "search neither finished nor waited")
-				assert.Empty(t, response, "search did not wait for the switch")
-				return nil
-			})
-		}), req, emit)
+		return runner.RunCLICommand(ctx, req, emit)
 	})
 	go func() { done <- f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }()
 	var buildCtx context.Context
@@ -1256,13 +1214,6 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(time.Minute):
 		require.FailNow(t, "migration did not finish")
-	}
-	select {
-	case got := <-response:
-		assert.Equal(t, http.StatusOK, got.Code, got.Body.String())
-		assert.Contains(t, got.Body.String(), "Orchard")
-	case <-time.After(time.Minute):
-		require.FailNow(t, "search did not finish")
 	}
 	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 	current, err = os.ReadFile(f.cfg.ConfigFilePath())
@@ -1376,29 +1327,18 @@ func TestGraniteMigrationResumesAfterBuildFailure(t *testing.T) {
 	}
 }
 
-// waitSignalContext calls signal whenever something starts waiting on it.
-type waitSignalContext struct {
-	context.Context
-
-	signal func()
-}
-
-func (c *waitSignalContext) Done() <-chan struct{} {
-	c.signal()
-	return c.Context.Done()
-}
-
 func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
-	for _, change := range []string{"resume", "changed search settings", "start before recovery", "changed settings"} {
+	for _, change := range []string{"resume", "changed search settings", "changed settings"} {
 		t.Run(change, func(t *testing.T) {
 			f := stockNomicFixture(t)
 			old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
 			runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-				around := api.AroundActivation(ctx)
-				return runner.RunCLICommand(api.WithAroundActivation(ctx, func(ctx context.Context, _ func() error) error {
-					return around(ctx, func() error { panic("interrupted") })
+				before := api.BeforeActivation(ctx)
+				return runner.RunCLICommand(api.WithBeforeActivation(ctx, func(ctx context.Context) error {
+					require.NoError(t, before(ctx))
+					panic("interrupted")
 				}), req, emit)
 			})
 			func() {
@@ -1420,38 +1360,18 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 			}
 			f.controller.choice = func() (bool, error) { return false, nil }
 			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-			ctx := f.ctx
 			if change != "changed settings" {
-				// A restart loads the saved Granite settings; search must still
-				// answer from the Nomic index before the migration runs again.
+				// A restart loads the saved Granite settings before the migration runs again.
 				f.handle.CloseFeatures(f.state.logger)
 				snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
 				require.NoError(t, err)
 				f.state.cfg, err = f.cfg.ReloadConfigFile(snapshot)
 				require.NoError(t, err)
 				require.Equal(t, embedlocal.Granite30MModel, f.state.cfg.Vector.Embeddings.Model)
-				if change == "start before recovery" {
-					// Hold recovery back until Start first waits on its context.
-					release := make(chan struct{})
-					setup := setupVectorFeaturesForRun
-					t.Cleanup(func() { setupVectorFeaturesForRun = setup })
-					setupVectorFeaturesForRun = func(ctx context.Context, s *store.Store, dbPath string, readOnly bool, openers ...visual.StreamOpener) (*vectorFeatures, error) {
-						<-release
-						return setup(ctx, s, dbPath, readOnly, openers...)
-					}
-					ctx = &waitSignalContext{Context: f.ctx, signal: sync.OnceFunc(func() { close(release) })}
-				}
 				f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
 				f.controller.handle = f.handle
 			}
-			if change == "resume" || change == "changed search settings" {
-				require.True(t, f.handle.WaitContext(t.Context()))
-				assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
-				results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
-				require.NoError(t, err)
-				assert.NotEmpty(t, results)
-			}
-			require.NoError(t, f.controller.Start(ctx, func(api.LocalEmbeddingsStatus) {}))
+			require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
 			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
 			if change != "changed settings" {
@@ -1604,7 +1524,7 @@ func TestGraniteMigrationRollback(t *testing.T) {
 			}
 			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, _ api.CLIRunRequest, _ func(api.CLIRunEvent) error) error {
 				if tc.activation {
-					require.ErrorIs(t, api.AroundActivation(ctx)(ctx, func() error { return failure }), failure)
+					require.NoError(t, api.BeforeActivation(ctx)(ctx))
 				} else if !tc.cancel {
 					assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 					contents, err := os.ReadFile(f.cfg.ConfigFilePath())

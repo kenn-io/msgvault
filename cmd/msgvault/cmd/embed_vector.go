@@ -385,29 +385,24 @@ func activateBuiltGeneration(
 		_, _ = fmt.Fprintln(stderr, incomplete)
 		return false, nil
 	}
-	activate := func() error {
-		if apiFormat.PerMessage() {
-			if err := backend.ActivateGeneration(ctx, gen, false); err != nil {
-				return fmt.Errorf("activate generation: %w", err)
-			}
-			return nil
+	if before := api.BeforeActivation(ctx); before != nil {
+		if err := before(ctx); err != nil {
+			return false, err
 		}
-		activator, ok := backend.(vector.ConvergedGenerationActivator)
-		if !ok {
-			return errors.New("contextual backend lacks sequence-bound activation")
-		}
-		if err := activator.ActivateGenerationIfConverged(ctx, gen, state.LatestJournalSequence); err != nil {
-			return fmt.Errorf("activate generation: %w", err)
-		}
-		return nil
 	}
-	if around := api.AroundActivation(ctx); around != nil {
-		err = around(ctx, activate)
-	} else {
-		err = activate()
+	if apiFormat.PerMessage() {
+		if err := backend.ActivateGeneration(ctx, gen, false); err != nil {
+			return false, fmt.Errorf("activate generation: %w", err)
+		}
+		_, _ = fmt.Fprintf(stdout, "Generation %d activated.\n", gen)
+		return true, nil
 	}
-	if err != nil {
-		return false, err
+	activator, ok := backend.(vector.ConvergedGenerationActivator)
+	if !ok {
+		return false, errors.New("contextual backend lacks sequence-bound activation")
+	}
+	if err := activator.ActivateGenerationIfConverged(ctx, gen, state.LatestJournalSequence); err != nil {
+		return false, fmt.Errorf("activate generation: %w", err)
 	}
 	_, _ = fmt.Fprintf(stdout, "Generation %d activated.\n", gen)
 	return true, nil
