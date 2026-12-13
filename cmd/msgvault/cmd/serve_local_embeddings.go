@@ -238,17 +238,17 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 			}
 		}
 	}
-	if loaded.Vector.Enabled && (stockBuiltinNomic(loaded.Vector.Embeddings) || recovery) {
+	if loaded.Vector.Enabled && (recovery || (stockBuiltinNomic(loaded.Vector.Embeddings) && !loaded.Vector.People.Enabled)) {
 		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded, recovery)
 		if err != nil {
 			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
 		}
 		return err
 	}
-	if store.IsPostgresURL(c.dbPath) {
+	// Keep Nomic while people search is enabled: its consent names the model.
+	if store.IsPostgresURL(c.dbPath) || (loaded.Vector.Enabled && loaded.Vector.People.Enabled && stockBuiltinNomic(loaded.Vector.Embeddings)) {
 		return nil
 	}
-	// msgvault's own provider wins, then the named server, then the built-in choice.
 	named := c.namedServer(ctx)
 	if named == nil {
 		chosen, err := c.choice()

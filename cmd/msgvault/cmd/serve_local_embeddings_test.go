@@ -1250,6 +1250,44 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.NotEmpty(t, results)
 }
 
+func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
+	f := stockNomicFixture(t)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{
+		"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training",
+	}}})
+	require.NoError(t, err)
+	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	configured, err := f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	profile, err := configured.Vector.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	_, err = f.store.EnsurePersonSemanticEmbeddingProfile(f.ctx, profile)
+	require.NoError(t, err)
+	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	participant, err := f.store.EnsureParticipantByIdentifier("email", "person@example.test", "Synthetic Person")
+	require.NoError(t, err)
+	person, _, err := f.store.CreatePersonFromParticipantContext(f.ctx, participant)
+	require.NoError(t, err)
+	generation, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	_, err = f.handle.vf.Runner.RunOnce(f.ctx, generation.ID, testCLIEmbeddingPassScope())
+	require.NoError(t, err)
+	results, err := f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, person.ID, results[0].Person.ID)
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, person.ID, results[0].Person.ID)
+}
+
 func TestSearchWaitsForGraniteActivation(t *testing.T) {
 	f := stockNomicFixture(t)
 	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
