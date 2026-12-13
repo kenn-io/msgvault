@@ -83,13 +83,15 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	conversation, err := st.EnsureConversation(t.Context(), source.ID, "thread", "Synthetic")
 	require.NoError(t, err)
 	subject := strings.Repeat("a", 42) + "é"
-	addMessage := func(id string) {
+	addMessage := func(id, snippet string) {
 		t.Helper()
-		_, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: id, MessageType: "email", Subject: sql.NullString{String: subject, Valid: true}, Snippet: sql.NullString{String: "synthetic preview", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+		_, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: id, MessageType: "email", Subject: sql.NullString{String: subject, Valid: true}, Snippet: sql.NullString{String: snippet, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
 		require.NoError(t, err)
 	}
-	addMessage("first")
-	addMessage("second")
+	// An attachment-only message has no text preview; a page with it must
+	// still be explorable.
+	addMessage("first", "")
+	addMessage("second", "synthetic preview")
 	_, err = st.BackfillFTSContext(t.Context(), nil)
 	require.NoError(t, err)
 	_, err = buildCache(t.Context(), dbPath, analytics, false)
@@ -136,6 +138,9 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	nextPage := loopToolOutput[exploredSelection](t, call(session, "explore_deletion_selection", map[string]any{"filters": sourceFilter["filters"], "limit": 1, "cursor": *firstPage.NextCursor}))
 	assert.Equal(t, firstPage.Predicate, nextPage.Predicate)
 	firstKey := fmt.Sprintf("source:%d:message:first", source.ID)
+	firstIndex := slices.IndexFunc(explored.Rows, func(row generated.EntryRow) bool { return row.Key == firstKey })
+	require.NotEqual(t, -1, firstIndex)
+	assert.Empty(t, explored.Rows[firstIndex].Preview)
 	selection := explored.selection("all_matching", map[string]any{"exclusions": []string{firstKey}})
 	assert.True(t, call(session, "stage_deletion", map[string]any{"selection": selection}).IsError)
 	assert.Empty(t, manifests())
@@ -174,7 +179,7 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 	assert.Equal(t, []string{strings.TrimPrefix(searched.Rows[0].Key, fmt.Sprintf("source:%d:message:", source.ID))}, listed[explicitIndex].GmailIDs)
 
 	// A selection explored before the archive changed is refused unchanged.
-	addMessage("third")
+	addMessage("third", "synthetic preview")
 	_, err = buildCache(t.Context(), dbPath, analytics, false)
 	require.NoError(t, err)
 	failure := loopToolFailure(t, call(session, "stage_deletion", map[string]any{"selection": selection}))
@@ -223,7 +228,7 @@ func TestMCPDeletionSelectionRefusalAllowlist(t *testing.T) {
 	}{
 		{"preflight_deletion_selection", "search_revision_changed", "search_revision_changed", false},
 		{"preflight_deletion_selection", "candidate_snapshot_expired", "candidate_snapshot_expired", false},
-		{"preflight_deletion_selection", "internal_error", "operation_refused", true},
+		{"preflight_deletion_selection", "internal_error", "operation_refused", false},
 		{"stage_deletion_selection", "operation_token_invalid", "operation_token_invalid", false},
 		{"stage_deletion_selection", "selection_not_deletable", "selection_not_deletable", false},
 		{"stage_deletion_selection", "stage_deletion_failed", "stage_deletion_failed", true},

@@ -80,7 +80,7 @@ func (b *daemonMCPOperations) executeDeletionReviewOperation(ctx context.Context
 		if err != nil {
 			return operationFailure("invalid_arguments", false), true, nil //nolint:nilerr // Invalid arguments become a fixed structured tool refusal.
 		}
-		result, err := readMCPOperationJSONWithClassifier[generated.ExploreHTTPResponse](ctx, b.client, http.MethodPost, "/api/v1/explore", &generated.ExploreRequestOptions{Body: &input}, deletionSelectionRefusal, http.StatusOK)
+		result, err := readMCPQueryJSON[generated.ExploreHTTPResponse](ctx, b.client, "/api/v1/explore", &generated.ExploreRequestOptions{Body: &input}, deletionSelectionRefusal)
 		if err != nil || result.IsError {
 			return result, true, err
 		}
@@ -93,7 +93,7 @@ func (b *daemonMCPOperations) executeDeletionReviewOperation(ctx context.Context
 		if err != nil {
 			return operationFailure("invalid_arguments", false), true, nil //nolint:nilerr // Invalid arguments become a fixed structured tool refusal.
 		}
-		result, err := readMCPOperationJSONWithClassifier[generated.ExplorePreflightResponse](ctx, b.client, http.MethodPost, "/api/v1/explore/preflight", &generated.PreflightExploreSelectionRequestOptions{Body: &input}, deletionSelectionRefusal, http.StatusOK)
+		result, err := readMCPQueryJSON[generated.ExplorePreflightResponse](ctx, b.client, "/api/v1/explore/preflight", &generated.PreflightExploreSelectionRequestOptions{Body: &input}, deletionSelectionRefusal)
 		return result, true, err
 	case "stage_deletion_selection":
 		input, err := decodeMCPOperationArguments[generated.StageDeletionBody](args)

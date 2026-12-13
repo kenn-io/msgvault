@@ -288,18 +288,25 @@ func readMCPOperationJSONWithClassifier[T any](ctx context.Context, client *daem
 }
 
 func readMCPOperationJSONWithUncertainCodes[T any](ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, uncertainCodes []string, success ...int) (*mcpserver.OperationResult, error) {
-	return readMCPOperationResponse[T](ctx, client, method, path, options, classify, uncertainCodes, false, false, success...)
+	return readMCPOperationResponse[T](ctx, client, method, path, options, classify, uncertainCodes, false, false, false, success...)
+}
+
+// readMCPQueryJSON reads a POST that only queries the archive. It is not a
+// mutation, so its success body skips receipt validation and a refusal never
+// reports possible completion.
+func readMCPQueryJSON[T any](ctx context.Context, client *daemonclient.Client, path string, options runtime.RequestOptions, classify func(string) bool) (*mcpserver.OperationResult, error) {
+	return readMCPOperationResponse[T](ctx, client, http.MethodPost, path, options, classify, nil, false, false, true, http.StatusOK)
 }
 
 // readMCPArchivePageJSON reads a successful archive page without the 1 MiB
 // cap. One stored message can exceed it, and a capped read would leave the
 // caller unable to page past that message. Error responses stay capped.
 func readMCPArchivePageJSON[T any](ctx context.Context, client *daemonclient.Client, path string, options runtime.RequestOptions, classify func(string) bool) (*mcpserver.OperationResult, error) {
-	return readMCPOperationResponse[T](ctx, client, http.MethodGet, path, options, classify, nil, true, false, http.StatusOK)
+	return readMCPOperationResponse[T](ctx, client, http.MethodGet, path, options, classify, nil, true, false, false, http.StatusOK)
 }
 
-func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, uncertainCodes []string, uncappedSuccess, attributeWrite bool, success ...int) (*mcpserver.OperationResult, error) {
-	writes := method != http.MethodGet
+func readMCPOperationResponse[T any](ctx context.Context, client *daemonclient.Client, method, path string, options runtime.RequestOptions, classify func(string) bool, uncertainCodes []string, uncappedSuccess, attributeWrite, query bool, success ...int) (*mcpserver.OperationResult, error) {
+	writes := method != http.MethodGet && !query
 	request := client.DoGeneratedRequestWithContext
 	if attributeWrite {
 		request = client.DoGeneratedAttributeWriteWithContext
