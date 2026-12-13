@@ -551,7 +551,8 @@ for (const theme of ['light', 'dark'] as const) {
 
       exploreMode = 'error';
       await page.reload();
-      await expect(page.getByRole('alert')).toContainText('Synthetic request failure.');
+      await expect(page.getByText("Can't load messages")).toBeVisible();
+      await expect(page.getByText('Error code: 500')).toBeVisible();
       await assertNoViolations(page, `error ${theme}/${density}`);
 
       exploreMode = 'degraded';
