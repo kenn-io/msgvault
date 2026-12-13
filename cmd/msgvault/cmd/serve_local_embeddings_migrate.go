@@ -100,25 +100,15 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		}
 		return clearGraniteMigration(loaded.ConfigFilePath(), committed)
 	}
-	if !hasActive {
-		if err := edit(ctx); err != nil {
-			return err
-		}
-		if err := publish(); err != nil {
-			return err
-		}
-	}
 	report(api.LocalEmbeddingsStatus{Phase: "indexing"})
 	stderr := &childStderr{w: io.Discard}
 	buildCtx := api.WithVectorConfig(withInvocation(ctx, &state), runtimeConfig.Vector)
 	buildCtx = api.WithBeforeGeneration(buildCtx, func(ctx context.Context, backend vector.Backend) error {
 		return c.refuseCustomBuild(ctx, backend, loaded.Vector, fingerprint)
 	})
-	if hasActive {
-		// The config write is the commit point: it runs just before the build
-		// activates Granite, so a conflict leaves Nomic active and the config untouched.
-		buildCtx = api.WithBeforeActivation(buildCtx, edit)
-	}
+	// The config write is the commit point: it runs just before the build
+	// activates Granite, so a conflict leaves the config untouched.
+	buildCtx = api.WithBeforeActivation(buildCtx, edit)
 	err = c.runner.RunCLICommand(buildCtx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}}, func(event api.CLIRunEvent) error {
 		if event.Type == cliStreamStderr {
 			_, err := stderr.Write([]byte(event.Data))
@@ -144,10 +134,8 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 			return err
 		}
 	}
-	if hasActive {
-		if err := publish(); err != nil {
-			return err
-		}
+	if err := publish(); err != nil {
+		return err
 	}
 	return clearGraniteMigration(loaded.ConfigFilePath(), committed)
 }

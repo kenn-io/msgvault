@@ -241,7 +241,7 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 					return fmt.Errorf("check people search consent: %w", err)
 				}
 				if active {
-					loggerFromContext(ctx).Info("Keeping Nomic for people search; to move to Granite, run `msgvault person provider revoke --semantic-embeddings`, restart msgvault, then review `msgvault person provider consent --semantic-embeddings` and grant consent with `msgvault person provider consent --semantic-embeddings --yes`")
+					loggerFromContext(ctx).Info("Keeping Nomic for people search; to move to Granite, run `msgvault person provider revoke --semantic-embeddings`, restart msgvault, wait until `msgvault embeddings list` shows the Granite index active, then review `msgvault person provider consent --semantic-embeddings`, check that it names Granite, and grant consent with `msgvault person provider consent --semantic-embeddings --yes`")
 					return nil
 				}
 			}

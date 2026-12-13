@@ -1435,7 +1435,7 @@ func TestGraniteMigrationRollback(t *testing.T) {
 		{name: "build failure"},
 		{name: "build failure with an active index", active: true},
 		{name: "download failure", active: true, download: true},
-		{name: "concurrent embedding settings", concurrent: true},
+		{name: "concurrent embedding settings", activation: true, concurrent: true},
 		{name: "cancellation", cancel: true},
 		{name: "activation failure", active: true, activation: true},
 	} {
@@ -1467,10 +1467,10 @@ func TestGraniteMigrationRollback(t *testing.T) {
 					buildingID, err = f.handle.vf.Backend.CreateGeneration(ctx, cfg.Embeddings.Model, cfg.Embeddings.Dimension, cfg.GenerationFingerprint())
 					require.NoError(t, err)
 				} else if !tc.cancel {
-					assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+					assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 					contents, err := os.ReadFile(f.cfg.ConfigFilePath())
 					require.NoError(t, err)
-					assert.Contains(t, string(contents), embedlocal.Granite30MModel)
+					assert.NotContains(t, string(contents), embedlocal.Granite30MModel)
 				}
 				if tc.concurrent {
 					snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
@@ -1500,15 +1500,15 @@ func TestGraniteMigrationRollback(t *testing.T) {
 				return
 			}
 			assert.Contains(t, string(contents), setupOllamaTextModel)
+			assert.NotContains(t, string(contents), embedlocal.Granite30MModel)
+			assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 			if !tc.download {
 				assert.Contains(t, string(contents), "value = \"saved\"")
 			}
 			if tc.active {
-				assert.NotContains(t, string(contents), embedlocal.Granite30MModel)
 				active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 				require.NoError(t, err)
 				assert.Equal(t, old.ID, active.ID)
-				assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 				results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 				require.NoError(t, err)
 				assert.NotEmpty(t, results)
