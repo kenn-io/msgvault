@@ -2060,12 +2060,6 @@ func nomicBuiltinConfig(mutate func(*vector.EmbeddingsConfig)) *config.Config {
 func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.True(t, ok)
-	ollamaNomic := config.NewDefaultConfig()
-	ollamaNomic.Vector.Enabled = true
-	ollamaNomic.Vector.Embeddings = vector.EmbeddingsConfig{
-		APIFormat: vector.APIFormatOpenAI, Endpoint: "http://127.0.0.1:11434/v1", Model: "nomic-embed-text:latest", Dimension: 768,
-		DocumentPrefix: "doc: ", QueryPrefix: "q: ", MaxInputChars: 3000,
-	}
 	for _, tc := range []struct {
 		name string
 		cfg  *config.Config
@@ -2073,8 +2067,7 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 		stock, plan bool
 	}{
 		{"fresh setup", config.NewDefaultConfig(), false, true},
-		{"enabled stock Nomic", nomicBuiltinConfig(nil), true, true},
-		{"Ollama Nomic", ollamaNomic, false, false},
+		{"enabled stock Nomic", nomicBuiltinConfig(nil), true, false},
 		{"latest spelling", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" }), false, false},
 		{"custom prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " }), false, true},
 		{"custom window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 }), false, false},

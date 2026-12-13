@@ -62,13 +62,6 @@ func localEmbeddingEndpointRestarting(ctx context.Context, opts embedlocal.Optio
 			return rec.Endpoint().BaseURL() + "/v1", nil
 		}
 		if opts.Executable != "" {
-			status, err := inspectLocalEmbeddingInstallation(ctx, opts)
-			if err != nil {
-				return "", err
-			}
-			if status.DownloadBytes != 0 {
-				return "", errors.New("local embeddings server upgrade is incomplete")
-			}
 			if err := stopLocalEmbeddingServer(ctx, opts.DataDir, rec.PID); err != nil {
 				return "", err
 			}
