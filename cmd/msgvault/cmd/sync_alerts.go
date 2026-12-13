@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -55,22 +58,20 @@ func isSyncAttemptFailure(ctx context.Context, err error) bool {
 // newSyncAttempts builds the daemon's failing-source monitor. The monitor's
 // Run loads its baseline in the background; scheduled sync attempts wait for
 // it, so a source that fails again while the daemon starts is still
-// reported. Each source that starts or stops failing is logged and, when
-// configured, passed to the alert command.
-func newSyncAttempts(ctx context.Context, s *store.Store, alertCommand []string, logger *slog.Logger) *syncAttempts {
+// reported. Each scheduled source that starts or stops failing is logged and,
+// when configured, passed to the alert command; unschedulable sources (such as
+// re-anchor-blocked or config-filtered sources) are separated into the
+// attention list so health does not stay degraded for them.
+func newSyncAttempts(ctx context.Context, s *store.Store, cfg *config.Config, logger *slog.Logger) *syncAttempts {
+	var alertCommand []string
+	if cfg != nil {
+		alertCommand = cfg.Sync.AlertCommand
+	}
 	command := syncalert.CommandNotifier(ctx, alertCommand, logger)
-	monitor := syncalert.NewMonitor(func(ctx context.Context) ([]syncalert.Source, error) {
+	monitor := syncalert.NewSnapshotMonitor(func(ctx context.Context) (syncalert.Snapshot, error) {
 		ctx, cancel := context.WithTimeout(ctx, syncAlertQueryTimeout)
 		defer cancel()
-		runs, err := s.ListSourceFailureRuns(ctx, syncalert.FailingThreshold)
-		if err != nil {
-			return nil, err
-		}
-		sources := make([]syncalert.Source, 0, len(runs))
-		for _, run := range runs {
-			sources = append(sources, syncalert.Source(run))
-		}
-		return sources, nil
+		return listSyncAlertSnapshot(ctx, s, cfg)
 	}, func(tr syncalert.Transition) {
 		if tr.Failing {
 			logger.Warn("source sync is failing",
@@ -88,6 +89,55 @@ func newSyncAttempts(ctx context.Context, s *store.Store, alertCommand []string,
 		}
 	}, logger)
 	return &syncAttempts{store: s, monitor: monitor, logger: logger}
+}
+
+func listSyncAlertSnapshot(ctx context.Context, s *store.Store, cfg *config.Config) (syncalert.Snapshot, error) {
+	runs, err := s.ListSourceFailureRuns(ctx, syncalert.FailingThreshold)
+	if err != nil {
+		return syncalert.Snapshot{}, err
+	}
+	blocked, err := s.ListReanchorBlockedSources(ctx)
+	if err != nil {
+		return syncalert.Snapshot{}, err
+	}
+	var snap syncalert.Snapshot
+	for _, run := range runs {
+		if reason := cfg.SourceFilterReason(run.SourceType, run.Identifier); reason != "" {
+			snap.Attention = append(snap.Attention, syncalert.AttentionSource{
+				SourceID:            run.SourceID,
+				SourceType:          run.SourceType,
+				Identifier:          run.Identifier,
+				Reason:              reason,
+				Hint:                syncalert.ConfigFilterHint(run.SourceID, run.SourceType, run.Identifier, reason),
+				ConsecutiveFailures: run.ConsecutiveFailures,
+				FailingSince:        run.FailingSince,
+				LastSuccessAt:       run.LastSuccessAt,
+				LastError:           run.LastError,
+			})
+			continue
+		}
+		snap.Failing = append(snap.Failing, syncalert.Source(run))
+	}
+	for _, src := range blocked {
+		snap.Attention = append(snap.Attention, syncalert.AttentionSource{
+			SourceID:            src.SourceID,
+			SourceType:          src.SourceType,
+			Identifier:          src.Identifier,
+			Reason:              syncalert.AttentionReasonReanchorRequired,
+			Hint:                syncalert.ReanchorHint(src.SourceID, src.Identifier),
+			ConsecutiveFailures: src.ConsecutiveFailures,
+			FailingSince:        src.FailingSince,
+			LastSuccessAt:       src.LastSuccessAt,
+			LastError:           cmp.Or(src.LastError, src.MarkerReason),
+		})
+	}
+	slices.SortFunc(snap.Attention, func(a, b syncalert.AttentionSource) int {
+		return cmp.Or(
+			cmp.Compare(a.SourceType, b.SourceType),
+			cmp.Compare(a.Identifier, b.Identifier),
+		)
+	})
+	return snap, nil
 }
 
 // wrap waits for the monitor's baseline, marks where sync history stood when

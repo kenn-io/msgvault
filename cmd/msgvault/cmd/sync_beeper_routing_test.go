@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"testing"
 
@@ -159,6 +160,9 @@ func TestFilterBeeperReanchorMarkedAccounts(t *testing.T) {
 	assert.Equal([]string{"ready"}, eligible)
 	assert.Contains(logs.String(), "skipping scheduled Beeper sync until manual anchor verification")
 	assert.Contains(logs.String(), "account=blocked")
+	assert.Contains(logs.String(), fmt.Sprintf("source_id=%d", blocked.ID))
+	assert.Contains(logs.String(), "msgvault sync-beeper reanchor --account blocked")
+	assert.Contains(logs.String(), fmt.Sprintf("msgvault update-account --source-id %d --history-only", blocked.ID))
 }
 
 func TestScheduledBeeperAttemptsRebuildAfterPartialFailure(t *testing.T) {

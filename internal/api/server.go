@@ -452,10 +452,11 @@ type Server struct {
 	blobStore AttachmentBlobStore
 	// messageRecordings joins recordings with Docbank transcripts. Nil serves
 	// an empty list.
-	messageRecordings  *MessageRecordingReader
-	docbankAttachments *DocbankAttachmentReader
-	mcpEvents          *mcpevents.Service
-	failingSources     func() []syncalert.Source
+	messageRecordings        *MessageRecordingReader
+	docbankAttachments       *DocbankAttachmentReader
+	mcpEvents                *mcpevents.Service
+	syncAlerts               func() syncalert.Snapshot
+	onSourceLifecycleChanged func()
 	// remoteImages is the SSRF-hardened fetcher behind
 	// POST /api/v1/content/remote-image. Tests replace it to inject a fake
 	// resolver and dialer.
@@ -612,9 +613,13 @@ type ServerOptions struct {
 	// GET /api/v1/messages/{id}/recordings. Nil serves an empty list.
 	MessageRecordings  *MessageRecordingReader
 	DocbankAttachments *DocbankAttachmentReader
-	// FailingSources lists sources whose syncs keep failing, for /health and
-	// source status. Nil reports none.
-	FailingSources func() []syncalert.Source
+	// SyncAlerts returns failing and attention-requiring sources for /health
+	// and source status. Nil reports none.
+	SyncAlerts func() syncalert.Snapshot
+	// OnSourceLifecycleChanged is notified after account maintenance changes
+	// a source's schedulability (for example, history-only, accept-reanchor,
+	// or merge) so the daemon can refresh sync health promptly.
+	OnSourceLifecycleChanged func()
 	// RequestTimeout caps each request by adding a deadline to the request
 	// context. Zero defaults to 60s. The underlying http.Server's WriteTimeout
 	// is set to RequestTimeout + 5s so handlers that honor cancellation can
@@ -729,7 +734,8 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		blobStore:                opts.BlobStore,
 		messageRecordings:        opts.MessageRecordings,
 		docbankAttachments:       opts.DocbankAttachments,
-		failingSources:           opts.FailingSources,
+		syncAlerts:               opts.SyncAlerts,
+		onSourceLifecycleChanged: opts.OnSourceLifecycleChanged,
 		remoteImages:             remoteimage.NewFetcher(),
 		inlineCache:              newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
 		spaHandler:               opts.SPAHandler,
@@ -1698,8 +1704,9 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 // drift details can name configured account identifiers.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
+	alerts := s.syncAlertSnapshot()
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:          healthStatus(s.listFailingSources()),
+		Status:          healthStatus(alerts.Failing, alerts.Attention),
 		Vector:          s.vectorHealthPublic(),
 		Operation:       s.operationBusyHealth(),
 		AnalyticsEngine: s.analyticsModeForContext(r.Context()),
@@ -1713,10 +1720,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // operation labels that name configured account identifiers.
 func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
+	alerts := s.syncAlertSnapshot()
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated || auth.Mode == AuthModeRemoteClient || sourcescope.Restricted(r.Context()) {
 		writeJSON(w, http.StatusOK, HealthResponse{
-			Status:           healthStatus(s.listFailingSources()),
+			Status:           healthStatus(alerts.Failing, alerts.Attention),
 			Vector:           s.vectorHealthPublic(),
 			Operation:        s.operationBusyHealth(),
 			AnalyticsEngine:  s.healthAnalyticsMode(r.Context()),
@@ -1724,14 +1732,14 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	failing := s.listFailingSources()
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:           healthStatus(failing),
+		Status:           healthStatus(alerts.Failing, alerts.Attention),
 		Vector:           s.vectorHealth(),
 		Operation:        s.operationHealth(),
 		AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
 		APISchemaVersion: APISchemaVersion,
-		FailingSources:   failingSourceHealth(failing),
+		FailingSources:   failingSourceHealth(alerts.Failing),
+		AttentionSources: attentionSourceHealth(alerts.Attention),
 	})
 }
 
@@ -1745,23 +1753,35 @@ func (s *Server) healthAnalyticsMode(ctx context.Context) string {
 	return s.analyticsModeForContext(ctx)
 }
 
-// Health statuses. A failing source degrades health but keeps HTTP 200, so
-// liveness checks built on /health stay green while the daemon serves.
+// Health statuses. Failing scheduled sources degrade health; unschedulable
+// sources awaiting operator action report needs_attention instead. Both keep
+// HTTP 200, so liveness checks built on /health stay green while the daemon
+// serves.
 const (
-	HealthStatusOK       = "ok"
-	HealthStatusDegraded = "degraded"
+	HealthStatusOK             = "ok"
+	HealthStatusNeedsAttention = "needs_attention"
+	HealthStatusDegraded       = "degraded"
 )
 
-func (s *Server) listFailingSources() []syncalert.Source {
-	if s.failingSources == nil {
-		return nil
+func (s *Server) syncAlertSnapshot() syncalert.Snapshot {
+	if s.syncAlerts == nil {
+		return syncalert.Snapshot{}
 	}
-	return s.failingSources()
+	return s.syncAlerts()
 }
 
-func healthStatus(failing []syncalert.Source) string {
+func (s *Server) pokeSyncAlerts() {
+	if s.onSourceLifecycleChanged != nil {
+		s.onSourceLifecycleChanged()
+	}
+}
+
+func healthStatus(failing []syncalert.Source, attention []syncalert.AttentionSource) string {
 	if len(failing) > 0 {
 		return HealthStatusDegraded
+	}
+	if len(attention) > 0 {
+		return HealthStatusNeedsAttention
 	}
 	return HealthStatusOK
 }
@@ -1778,6 +1798,32 @@ func failingSourceHealth(failing []syncalert.Source) []FailingSourceHealth {
 			ConsecutiveFailures: src.ConsecutiveFailures,
 			FailingSince:        src.FailingSince.UTC(),
 			LastError:           src.LastError,
+		}
+		if !src.LastSuccessAt.IsZero() {
+			item.LastSuccessAt = new(src.LastSuccessAt.UTC())
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func attentionSourceHealth(attention []syncalert.AttentionSource) []AttentionSourceHealth {
+	if len(attention) == 0 {
+		return nil
+	}
+	out := make([]AttentionSourceHealth, 0, len(attention))
+	for _, src := range attention {
+		item := AttentionSourceHealth{
+			SourceID:            src.SourceID,
+			SourceType:          src.SourceType,
+			Identifier:          src.Identifier,
+			Reason:              src.Reason,
+			Hint:                src.Hint,
+			ConsecutiveFailures: src.ConsecutiveFailures,
+			LastError:           src.LastError,
+		}
+		if !src.FailingSince.IsZero() {
+			item.FailingSince = new(src.FailingSince.UTC())
 		}
 		if !src.LastSuccessAt.IsZero() {
 			item.LastSuccessAt = new(src.LastSuccessAt.UTC())

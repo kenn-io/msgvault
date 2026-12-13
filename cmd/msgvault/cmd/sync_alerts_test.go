@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -38,7 +40,25 @@ func TestFailingSourceStatusLines(t *testing.T) {
 
 	assert.Equal(t, []string{"  sync:    sources are failing; details need the daemon API key"},
 		failingSourceStatusLines(&api.HealthResponse{Status: api.HealthStatusDegraded}))
+	assert.Equal(t, []string{"  sync:    sources need attention; details need the daemon API key"},
+		failingSourceStatusLines(&api.HealthResponse{Status: api.HealthStatusNeedsAttention}))
 	assert.Empty(t, failingSourceStatusLines(&api.HealthResponse{Status: api.HealthStatusOK}))
+
+	attLines := failingSourceStatusLines(&api.HealthResponse{
+		Status: api.HealthStatusNeedsAttention,
+		AttentionSources: []api.AttentionSourceHealth{{
+			SourceID:            9,
+			SourceType:          "beeper",
+			Identifier:          "dead-bridge",
+			Reason:              syncalert.AttentionReasonReanchorRequired,
+			Hint:                syncalert.ReanchorHint(9, "dead-bridge"),
+			ConsecutiveFailures: 3,
+		}},
+	})
+	assert.Equal(t, []string{
+		"  attention: beeper dead-bridge (source 9, re-anchor required), 3 prior failed syncs",
+		"             " + syncalert.ReanchorHint(9, "dead-bridge"),
+	}, attLines)
 }
 
 func TestSyncAttemptsRecordFailureBeforeImporterStarts(t *testing.T) {
@@ -235,4 +255,121 @@ func TestSyncAttemptsPokeMonitorOnlyOnFailure(t *testing.T) {
 		synctest.Wait()
 		assert.Equal(t, int32(6), refreshes.Load(), "the periodic ticker must still refresh the monitor")
 	})
+}
+
+func TestSyncAttemptsClassifiesUnschedulableBeeperSourcesAsAttention(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	recordFailures := func(sourceID int64, n int, msg string) {
+		t.Helper()
+		for range n {
+			require.NoError(t, st.RecordNotStartedSync(ctx, sourceID, msg))
+		}
+	}
+
+	active, err := st.GetOrCreateSourceContext(ctx, "beeper", "active-acct")
+	require.NoError(t, err)
+	recordFailures(active.ID, 3, "unauthorized (401)")
+
+	reanchor, err := st.GetOrCreateSourceContext(ctx, "beeper", "dead-bridge")
+	require.NoError(t, err)
+	recordFailures(reanchor.ID, 3, "bridge deleted")
+	require.NoError(t, st.SetArchiveMarker(ctx, fmt.Sprintf("beeper.reanchor_required:%d", reanchor.ID), "anchor mismatch"))
+
+	excludedFailing, err := st.GetOrCreateSourceContext(ctx, "beeper", "excluded-failing")
+	require.NoError(t, err)
+	recordFailures(excludedFailing.ID, 3, "old failure")
+
+	// Excluded source with no failures must not produce a false attention alert.
+	_, err = st.GetOrCreateSourceContext(ctx, "beeper", "excluded-healthy")
+	require.NoError(t, err)
+
+	unlistedFailing, err := st.GetOrCreateSourceContext(ctx, "beeper", "unlisted-failing")
+	require.NoError(t, err)
+	recordFailures(unlistedFailing.ID, 3, "old allowlist failure")
+
+	cfg := config.NewDefaultConfig()
+	cfg.Beeper.Accounts = []string{"active-acct", "dead-bridge", "excluded-failing", "excluded-healthy"}
+	cfg.Beeper.ExcludeAccounts = []string{"excluded-failing", "excluded-healthy"}
+
+	attempts := newSyncAttempts(ctx, st, cfg, slog.New(slog.DiscardHandler))
+	require.NoError(t, attempts.monitor.Refresh(ctx))
+
+	snap := attempts.monitor.Snapshot()
+	require.Len(t, snap.Failing, 1, "only the schedulable failing source should degrade health")
+	assert.Equal(t, "active-acct", snap.Failing[0].Identifier)
+
+	require.Len(t, snap.Attention, 3)
+	byID := make(map[string]syncalert.AttentionSource, len(snap.Attention))
+	for _, a := range snap.Attention {
+		byID[a.Identifier] = a
+	}
+	require.Contains(t, byID, "dead-bridge")
+	assert.Equal(t, syncalert.AttentionReasonReanchorRequired, byID["dead-bridge"].Reason)
+	assert.Contains(t, byID["dead-bridge"].Hint, "sync-beeper reanchor --account dead-bridge")
+	assert.Contains(t, byID["dead-bridge"].Hint, fmt.Sprintf("update-account --source-id %d --history-only", reanchor.ID))
+
+	require.Contains(t, byID, "excluded-failing")
+	assert.Equal(t, syncalert.AttentionReasonExcludedByConfig, byID["excluded-failing"].Reason)
+	assert.Contains(t, byID["excluded-failing"].Hint, "msgvault daemon restart")
+	assert.Contains(t, byID["excluded-failing"].Hint, fmt.Sprintf("update-account --source-id %d --history-only", excludedFailing.ID))
+
+	require.Contains(t, byID, "unlisted-failing")
+	assert.Equal(t, syncalert.AttentionReasonNotInAllowlist, byID["unlisted-failing"].Reason)
+	assert.Contains(t, byID["unlisted-failing"].Hint, "msgvault daemon restart")
+	assert.Contains(t, byID["unlisted-failing"].Hint, fmt.Sprintf("update-account --source-id %d --history-only", unlistedFailing.ID))
+	assert.NotContains(t, byID, "excluded-healthy")
+
+	// Marking all three history-only clears every attention entry.
+	historyOnly := true
+	for _, id := range []int64{reanchor.ID, excludedFailing.ID, unlistedFailing.ID} {
+		_, err = st.UpdateSourceSettingsContext(ctx, id, store.SourceSettingsUpdate{HistoryOnly: &historyOnly})
+		require.NoError(t, err)
+	}
+	require.NoError(t, attempts.monitor.Refresh(ctx))
+	assert.Empty(t, attempts.monitor.Attention())
+	assert.Len(t, attempts.monitor.Failing(), 1)
+}
+
+func TestSyncAttemptsUsesLastScheduledGCalProfileForFailureClassification(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	activeCal, err := st.GetOrCreateSourceContext(ctx, "gcal", "user@example.com/work")
+	require.NoError(t, err)
+	unlistedCal, err := st.GetOrCreateSourceContext(ctx, "gcal", "user@example.com/old")
+	require.NoError(t, err)
+	for range 3 {
+		require.NoError(t, st.RecordNotStartedSync(ctx, activeCal.ID, "oauth expired"))
+		require.NoError(t, st.RecordNotStartedSync(ctx, unlistedCal.ID, "oauth expired"))
+	}
+
+	cfg := config.NewDefaultConfig()
+	cfg.GCal = []config.GCalSource{
+		{
+			Name:      "disabled-earlier",
+			Email:     "user@example.com",
+			Enabled:   false,
+			Schedule:  "0 */6 * * *",
+			Calendars: []string{"old"},
+		},
+		{
+			Name:      "active-scheduled",
+			Email:     "user@example.com",
+			Enabled:   true,
+			Schedule:  "0 */6 * * *",
+			Calendars: []string{"work"},
+		},
+	}
+
+	attempts := newSyncAttempts(ctx, st, cfg, slog.New(slog.DiscardHandler))
+	require.NoError(t, attempts.monitor.Refresh(ctx))
+
+	snap := attempts.monitor.Snapshot()
+	require.Len(t, snap.Failing, 1, "active calendar from later scheduled profile must still degrade health")
+	assert.Equal(t, "user@example.com/work", snap.Failing[0].Identifier)
+	require.Len(t, snap.Attention, 1, "calendar omitted by later scheduled profile moves to attention")
+	assert.Equal(t, "user@example.com/old", snap.Attention[0].Identifier)
+	assert.Equal(t, syncalert.AttentionReasonNotInAllowlist, snap.Attention[0].Reason)
 }
