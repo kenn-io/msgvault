@@ -148,6 +148,28 @@ func (s *Store) ListMessages(offset, limit int) ([]APIMessage, int64, error) {
 	return s.ListMessagesContext(context.Background(), offset, limit, nil)
 }
 
+func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any) {
+	filter := func(column string) (string, []any) {
+		var clause string
+		var args []any
+		if sourceIDs != nil {
+			predicate := "0 = 1"
+			if len(sourceIDs) > 0 {
+				predicate, args = messageExportInClause(column, sourceIDs)
+			}
+			clause = " AND " + predicate
+		}
+		authorized, authorizedArgs := sourceScopeClause(ctx, column)
+		return clause + authorized, append(args, authorizedArgs...)
+	}
+	countsScope, countsArgs := filter("smc.source_id")
+	messagesScope, messagesArgs := filter("m.source_id")
+	query := `SELECT (SELECT COALESCE(SUM(live_count), 0) FROM source_message_counts smc WHERE 1=1` + countsScope +
+		`) - (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) +
+		` AND m.conversation_id IN (` + excludedConversationsSQL(false) + `)` + messagesScope + `)`
+	return query, append(countsArgs, messagesArgs...)
+}
+
 // ListMessagesContext is the context-aware form of ListMessages. Request
 // paths pass the request context so the count, list, and hydration queries
 // carry the request_id for SQL logging and are cancelled together when the
@@ -169,9 +191,17 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
 	args = append(args, incomingArgs...)
-	// Get total count. Use the canonical live-messages predicate so
-	// dedup-hidden rows (deleted_at) are excluded alongside source-
-	// deleted rows.
+	countQuery := "SELECT COUNT(*) FROM messages m WHERE " + LiveMessagesWhere("m", true) + scope
+	countArgs := args
+	if !sourcescope.IncomingRestricted(ctx) {
+		applied, err := s.IsMigrationAppliedContext(ctx, migrationSourceMessageCounts, 1)
+		if err != nil {
+			return nil, 0, err
+		}
+		if applied {
+			countQuery, countArgs = listMessagesCountSQL(ctx, sourceIDs)
+		}
+	}
 	// Query messages with sender info
 	query := fmt.Sprintf(`
 		SELECT
@@ -209,7 +239,7 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 	err := RunIndependentReads(ctx, s.db.DB,
 		func(ctx context.Context) error {
 			return s.db.QueryRowContext(ctx,
-				"SELECT COUNT(*) FROM messages m WHERE "+LiveMessagesWhere("m", true)+scope, args...,
+				countQuery, countArgs...,
 			).Scan(&total)
 		},
 		func(ctx context.Context) error {

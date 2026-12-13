@@ -1,8 +1,10 @@
 package store_test
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,6 +15,68 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestListMessagesCountVisibility(t *testing.T) {
+	req := require.New(t)
+	s := testutil.NewTestStore(t)
+	chat, err := s.GetOrCreateSource("slack", "synthetic:count-chat")
+	req.NoError(err)
+	mail, err := s.GetOrCreateSource("gmail", "synthetic:count-mail")
+	req.NoError(err)
+	rooms := map[string]int64{}
+	for _, tier := range []string{"full", "cold", "stub", "skip", "missing"} {
+		rooms[tier], err = s.EnsureConversation(t.Context(), chat.ID, tier, tier)
+		req.NoError(err)
+		if tier == "missing" {
+			_, err = s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), rooms[tier])
+		} else {
+			_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier=? WHERE conversation_id=?`), tier, rooms[tier])
+		}
+		req.NoError(err)
+		_, err = s.UpsertMessage(&store.Message{SourceID: chat.ID, ConversationID: rooms[tier], SourceMessageID: tier})
+		req.NoError(err)
+	}
+	room, err := s.EnsureConversation(t.Context(), mail.ID, "mail", "mail")
+	req.NoError(err)
+	_, err = s.UpsertMessage(&store.Message{SourceID: mail.ID, ConversationID: room, SourceMessageID: "mail"})
+	req.NoError(err)
+	for i, column := range []string{"deleted_at", "deleted_from_source_at"} {
+		id, err := s.UpsertMessage(&store.Message{SourceID: chat.ID, ConversationID: rooms["cold"], SourceMessageID: strconv.Itoa(i)})
+		req.NoError(err)
+		_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET `+column+`=CURRENT_TIMESTAMP WHERE id=?`), id)
+		req.NoError(err)
+	}
+	check := func(ctx context.Context, selected []int64, where string, args ...any) {
+		t.Helper()
+		var expected int64
+		err := s.DB().QueryRowContext(ctx, s.Rebind(`SELECT COUNT(*) FROM messages m WHERE `+store.LiveMessagesWhere("m", true)+` AND `+store.FullMessageWhere("m")+where), args...).Scan(&expected)
+		req.NoError(err)
+		rows, total, err := s.ListMessagesContext(ctx, 0, 100, selected)
+		req.NoError(err)
+		assert.Equal(t, expected, total)
+		assert.Len(t, rows, int(expected))
+		for _, row := range rows {
+			var eligible int
+			err := s.DB().QueryRowContext(ctx, s.Rebind(`SELECT COUNT(*) FROM messages m WHERE m.id=? AND `+store.LiveMessagesWhere("m", true)+` AND `+store.FullMessageWhere("m")+where), append([]any{row.ID}, args...)...).Scan(&eligible)
+			req.NoError(err)
+			assert.Equal(t, 1, eligible)
+		}
+	}
+	check(t.Context(), nil, "")
+	check(t.Context(), []int64{chat.ID}, " AND m.source_id=?", chat.ID)
+	check(sourcescope.WithSourceIDs(t.Context(), []int64{mail.ID}), []int64{chat.ID, mail.ID}, " AND m.source_id=?", mail.ID)
+	check(sourcescope.WithSourceIDs(t.Context(), []int64{}), nil, " AND 1=0")
+	check(sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{mail.ID: {}}), nil, " AND m.source_id=?", mail.ID)
+	check(sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{mail.ID: {"nobody@example.test"}}), nil, " AND 1=0")
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier='full' WHERE conversation_id=?`), rooms["cold"])
+	req.NoError(err)
+	check(t.Context(), nil, "")
+	_, err = s.DB().ExecContext(t.Context(), `DELETE FROM source_message_counts`)
+	req.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM applied_migrations WHERE name=?`), "source_message_counts_v1")
+	req.NoError(err)
+	check(t.Context(), nil, "")
+}
 
 func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 	requirements := require.New(t)

@@ -141,10 +141,10 @@ func TestListMessages_UsesLiveIndex(t *testing.T) {
 	).Scan(&idxCount))
 	assert.Equal(1, idxCount, "idx_messages_live_sent_at should be created by InitSchema")
 
-	countSQL := "SELECT COUNT(*) FROM messages WHERE " + LiveMessagesWhere("", true)
-	countPlan := explainPlan(t, s, countSQL)
-	assert.Contains(countPlan, "USING INDEX idx_messages_live_",
-		"COUNT should use the partial index, not a full scan:\n%s", countPlan)
+	countSQL, countArgs := listMessagesCountSQL(t.Context(), nil)
+	countPlan := explainPlan(t, s, countSQL, countArgs...)
+	assert.Contains(countPlan, "SCAN smc")
+	assert.NotContains(countPlan, "SCAN m")
 
 	pageSQL := fmt.Sprintf(`SELECT m.id FROM messages m
 		WHERE %s
