@@ -743,7 +743,7 @@ func (m Model) peopleNewFieldFormView() string {
 	if form.submitting {
 		lines = append(lines, "", "Saving field...")
 	} else if form.notice != "" {
-		lines = append(lines, "", m.styles.err.Render(form.notice))
+		lines = append(lines, "", m.styles.err.Render(strings.Join(wrapText(form.notice, 60), "\n")))
 	}
 	lines = append(lines, "", "Tab moves · Esc cancels")
 	return strings.Join(lines, "\n")
@@ -800,7 +800,7 @@ func (m Model) peopleAttributeValueFormView() string {
 	if form.submitting {
 		lines = append(lines, "", "Saving value...")
 	} else if form.notice != "" {
-		lines = append(lines, "", m.styles.err.Render(form.notice))
+		lines = append(lines, "", m.styles.err.Render(strings.Join(wrapText(form.notice, 60), "\n")))
 	}
 	if form.longText {
 		lines = append(lines, "", "Ctrl+S saves · Enter inserts newline · Esc cancels")

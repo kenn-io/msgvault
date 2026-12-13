@@ -1302,31 +1302,24 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
 });
 
 it.each([
-  { coverage: 'incomplete', counts: { eligible_count: 10, embedded_count: 2, percentage: 20 }, actions: [], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--backstop', '--yes'] },
-  { coverage: 'unavailable', counts: { eligible_count: 0, embedded_count: 0, percentage: 0 }, actions: ['build_index'], retry: 'Retry, Search by meaning', args: ['embeddings', 'build', '--full-rebuild', '--yes'] },
-] as const)('retries a failed local search build with a $coverage index', async ({ coverage, counts, actions, retry, args }) => {
-  let built = false;
+  { coverage: 'incomplete', counts: { eligible_count: 10, embedded_count: 2, percentage: 20 }, actions: [] },
+  { coverage: 'unavailable', counts: { eligible_count: 0, embedded_count: 0, percentage: 0 }, actions: ['build_index'] },
+] as const)('retries a failed local search setup with a $coverage index', async ({ coverage, counts, actions }) => {
   const { client, operationsController, seen } = fixture(settingsDoc(), request => {
     const path = new URL(request.url).pathname;
     if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-    if (path === '/api/v1/search/coverage') return Response.json(built ? { eligible_count: 10, embedded_count: 10, percentage: 100, cache_revision: 'cache-1', status: 'ready', actions: [] } : { ...counts, cache_revision: 'cache-1', status: coverage, actions });
-    if (path === '/api/v1/cli/run') {
-      built = true;
-      return new Response('{"type":"complete"}\n');
-    }
-    // The daemon keeps a failed setup's error after a later build succeeds.
+    if (path === '/api/v1/search/coverage') return Response.json({ ...counts, cache_revision: 'cache-1', status: coverage, actions });
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') return Response.json(localStatus({ enabled: true, provider: 'builtin', running: true }), { status: 202 });
     if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'builtin', error: 'Index build failed.' }));
   });
   render(SettingsWorkspace, { client, operationsController });
   await screen.findByRole('list', { name: 'Features' });
   const row = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
   await waitFor(() => expect(within(row()).getByText('Index build failed.')).toBeDefined(), { timeout: 3000 });
-  expect(within(row()).getAllByRole('button', { name: retry })).toHaveLength(1);
-  await fireEvent.click(within(row()).getByRole('button', { name: retry }));
-  if (actions.length) await fireEvent.click(within(row()).getByRole('button', { name: 'Confirm full rebuild' }));
-  await waitFor(() => expect(within(row()).queryByRole('alert')).toBeNull());
-  expect(seen.filter(request => request.path === '/api/v1/cli/run').map(request => request.body)).toEqual([{ args }]);
-  expect(localPosts(seen)).toEqual([]);
+  expect(within(row()).getAllByRole('button', { name: 'Retry, Search by meaning' })).toHaveLength(1);
+  await fireEvent.click(within(row()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+  expect(seen.filter(request => request.path === '/api/v1/cli/run')).toEqual([]);
 });
 
 it('builds the index after a failed local status read without turning on local search', async () => {
@@ -1399,4 +1392,205 @@ it('offers Retry after a manual index build fails and drops it once a build succ
   await waitFor(() => expect(within(row()).getByRole('button', { name: 'Build index, Search by meaning' })).toBeDefined());
   expect(screen.queryByRole('alert')).toBeNull();
   expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(2);
+});
+
+const unavailableCoverage = { eligible_count: 10, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', status: 'unavailable', actions: ['build_index'] };
+const searchRow = () => document.querySelector<HTMLElement>('[data-feature="message_embedding"]')!;
+const savedCustom = { provider: 'configured', download_bytes: 0, host: '' };
+
+it('retries a saved custom provider that failed to start, and drops its row once it works', async () => {
+  let fixed = false;
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(unavailableCoverage);
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') { fixed = true; return Response.json(localStatus({ ...savedCustom, running: true }), { status: 202 }); }
+    if (path === '/api/v1/embeddings/local') return Response.json(fixed ? localStatus({ ...savedCustom, enabled: true }) : localStatus({ ...savedCustom, error: "Search by meaning couldn't start: key saved for a different provider" }));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  expect((await within(await screen.findByRole('list', { name: 'Features' })).findByText("Search by meaning couldn't start: key saved for a different provider.")).tagName).toBe('P');
+  await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry' }));
+  expect(localPosts(seen)).toHaveLength(1);
+  await waitFor(() => expect(within(searchRow()).queryByRole('alert')).toBeNull(), { timeout: 3000 });
+  await waitFor(() => expect(within(searchRow()).queryByRole('button', { name: 'Retry' })).toBeNull(), { timeout: 3000 });
+  expect(localPosts(seen)).toHaveLength(1);
+});
+
+it('shows a saved custom provider only while startup runs or after it failed', async () => {
+  vi.useFakeTimers();
+  let reads = 0;
+  let release!: () => void;
+  const startup = new Promise<void>(resolve => { release = resolve; });
+  const { client, operationsController, seen } = fixture(settingsDoc(), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json({ error: 'unavailable', message: 'coverage unavailable' }, { status: 503 });
+    if (path === '/api/v1/embeddings/local') {
+      reads += 1;
+      if (reads === 1) return Response.json(localStatus({ ...savedCustom, running: true }));
+      if (reads === 2) { await startup; return Response.json(localStatus({ ...savedCustom, error: "Search by meaning couldn't start: model files are missing" })); }
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(within(screen.getByRole('list', { name: 'Features' })).getByText('Turning on')).toBeDefined();
+  expect(within(searchRow()).queryByRole('button', { name: 'Retry' })).toBeNull();
+  release();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(within(searchRow()).getByRole('alert').textContent).toBe("Search by meaning couldn't start: model files are missing.");
+  expect(within(searchRow()).getByRole('button', { name: 'Retry' })).toBeDefined();
+  const localReads = () => seen.filter(request => request.path === '/api/v1/embeddings/local' && request.method === 'GET').length;
+  const settled = localReads();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(localReads()).toBe(settled);
+});
+
+it('shows no search row for a healthy or explicitly disabled custom provider', async () => {
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus(savedCustom));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await screen.findByRole('list', { name: 'Features' });
+  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/embeddings/local')).toHaveLength(1));
+  await act(async () => {});
+  expect(within(searchRow()).queryByRole('button', { name: 'Turn on' })).toBeNull();
+  expect(within(searchRow()).queryByText('Turning on')).toBeNull();
+});
+
+const readyCoverage = { eligible_count: 10, embedded_count: 10, percentage: 100, cache_revision: 'cache-1', status: 'ready', actions: [] };
+
+it('shows a failed provider setup and retries it through Turn on while an older index stays ready', async () => {
+  let phase = 'failed';
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(readyCoverage);
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') { phase = 'running'; return Response.json(localStatus({ ...savedCustom, enabled: true, running: true }), { status: 202 }); }
+    if (path === '/api/v1/embeddings/local') {
+      if (phase === 'running') { phase = 'done'; return Response.json(localStatus({ ...savedCustom, enabled: true, running: true })); }
+      return Response.json(localStatus({ ...savedCustom, enabled: true, ...(phase === 'failed' ? { error: 'Index publication failed.' } : {}) }));
+    }
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await within(await screen.findByRole('list', { name: 'Features' })).findByText('Index publication failed.');
+  await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+  await waitFor(() => expect(within(searchRow()).queryByRole('alert')).toBeNull(), { timeout: 4000 });
+  await waitFor(() => expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull(), { timeout: 4000 });
+  expect(seen.filter(request => request.path === '/api/v1/cli/run')).toEqual([]);
+});
+
+it('retries a failed provider setup through Turn on while the index is incomplete', async () => {
+  let failed = true;
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: 'incomplete', actions: [] });
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') { failed = false; return Response.json(localStatus({ ...savedCustom, enabled: true, running: true }), { status: 202 }); }
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ ...savedCustom, enabled: true, ...(failed ? { error: 'Index publication failed.' } : {}) }));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await within(await screen.findByRole('list', { name: 'Features' })).findByText('Index publication failed.');
+  await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+  expect(seen.filter(request => request.path === '/api/v1/cli/run')).toEqual([]);
+});
+
+it('keeps a followed server with an incomplete index retrying its build', async () => {
+  const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json({ eligible_count: 10, embedded_count: 2, percentage: 20, cache_revision: 'cache-1', status: 'incomplete', actions: [] });
+    if (path === '/api/v1/cli/run') return new Response('{"type":"complete"}\n');
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'server', server: 'embed.example.test/team-a', download_bytes: 0, error: 'Index build failed.' }));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await within(await screen.findByRole('list', { name: 'Features' })).findByText('Index build failed.');
+  await fireEvent.click(within(searchRow()).getByRole('button', { name: 'Retry, Search by meaning' }));
+  await waitFor(() => expect(seen.filter(request => request.path === '/api/v1/cli/run')).toHaveLength(1));
+  expect(localPosts(seen)).toEqual([]);
+});
+
+it('keeps a followed server whose index chip says On free of the setup error and Retry', async () => {
+  const { client, operationsController } = fixture(settingsDoc(), request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+    if (path === '/api/v1/search/coverage') return Response.json(readyCoverage);
+    if (path === '/api/v1/embeddings/local') return Response.json(localStatus({ enabled: true, provider: 'server', server: 'embed.example.test/team-a', download_bytes: 0, error: 'Index build failed.' }));
+  });
+  render(SettingsWorkspace, { client, operationsController });
+  await screen.findByText('On · embed.example.test/team-a');
+  expect(within(searchRow()).queryByRole('alert')).toBeNull();
+  expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull();
+});
+
+function sharedSearchDoc(inherited: boolean) {
+  const doc = settingsDoc();
+  doc.settings.push(setting('vector.embeddings.dimension', 'search', 'integer', 0, { label: 'Dimension' }));
+  doc.settings.push(setting('vector.preprocess.strip_html', 'search', 'boolean', true, { label: 'Strip HTML', inherited: true }));
+  for (const candidate of doc.settings as Setting[]) {
+    const key = candidate.key as string;
+    if (inherited && (key === 'vector.enabled' || key.startsWith('vector.embeddings.'))) candidate.inherited = true;
+    if (inherited && key === 'vector.enabled') candidate.value = typed(true);
+  }
+  return doc;
+}
+
+// jsdom's `disabled` property ignores a disabled fieldset; `:disabled` follows it, as browsers do.
+const locked = (element: HTMLElement) => element.matches(':disabled');
+
+describe('shared search server', () => {
+  it('locks the switch and provider rows under a notice while leaving other settings editable', async () => {
+    const doc = sharedSearchDoc(true);
+    const { client, operationsController, onStatusChange } = fixture(doc);
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+    expect(await screen.findByText('Using the shared search server')).toBeDefined();
+    const toggle = screen.getByRole('switch', { name: 'Semantic search' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(locked(toggle)).toBe(true);
+    expect(locked(screen.getByLabelText('Endpoint'))).toBe(true);
+    expect(locked(screen.getByLabelText('Model'))).toBe(true);
+    expect(locked(screen.getByLabelText('Dimension'))).toBe(true);
+    expect(locked(screen.getByLabelText('RRF constant'))).toBe(false);
+    expect(locked(screen.getByRole('switch', { name: 'Strip HTML' }))).toBe(false);
+  });
+
+  it('leaves the fields editable with no notice when the user chose their own provider', async () => {
+    const { client, operationsController, onStatusChange } = fixture(sharedSearchDoc(false));
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+    expect(await screen.findByRole('switch', { name: 'Semantic search' })).toBeDefined();
+    expect(screen.queryByText('Using the shared search server')).toBeNull();
+    expect(locked(screen.getByRole('switch', { name: 'Semantic search' }))).toBe(false);
+    expect(locked(screen.getByLabelText('Endpoint'))).toBe(false);
+  });
+
+  it('drops an endpoint draft when a reload shows the shared server took over the row', async () => {
+    const doc = sharedSearchDoc(false);
+    let conflicted = false;
+    const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
+      if (request.method !== 'PATCH' || conflicted) return undefined;
+      conflicted = true;
+      for (const candidate of doc.settings as Setting[]) {
+        const key = candidate.key as string;
+        if (key === 'vector.enabled' || key.startsWith('vector.embeddings.')) candidate.inherited = true;
+        if (key === 'vector.enabled') candidate.value = typed(true);
+        if (key === 'vector.embeddings.endpoint') candidate.value = typed('https://shared.example.test/v1');
+      }
+      return Response.json({ error: 'conflict' }, { status: 412 });
+    });
+    render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+    await fireEvent.input(await screen.findByLabelText('Endpoint'), { target: { value: 'https://typed.example.test' } });
+    await fireEvent.input(screen.getByLabelText('RRF constant'), { target: { value: '70' } });
+    expect(screen.getByText('2 unsaved changes.')).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Using the shared search server');
+    expect(screen.getByText('1 unsaved change.')).toBeDefined();
+    expect((screen.getByLabelText('Endpoint') as HTMLInputElement).value).toBe('https://shared.example.test/v1');
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(seen.filter(request => request.method === 'PATCH')).toHaveLength(2));
+    expect(seen.filter(request => request.method === 'PATCH').at(-1)!.body).toEqual({ updates: [{ key: 'vector.search.rrf_k', value: { integer: 70 } }] });
+  });
 });

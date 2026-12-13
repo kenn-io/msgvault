@@ -2,7 +2,9 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import SplitPane from './SplitPane.svelte';
+import SplitPaneTestHarness from './SplitPaneTestHarness.svelte';
 import { splitHandleSize } from './split-handle';
+import { savedSplitSizes } from './split-size.svelte';
 
 const observers = new Map<Element, ResizeObserverCallback>();
 
@@ -26,6 +28,7 @@ vi.stubGlobal('ResizeObserver', ResizeObserverMock);
 
 afterEach(() => {
   localStorage.clear();
+  savedSplitSizes.clear();
   observers.clear();
 });
 
@@ -43,6 +46,68 @@ function reportWidth(target: Element, width: number): void {
 }
 
 describe('SplitPane', () => {
+  it('uses another tab’s saved width when a collapsed pane reopens', async () => {
+    localStorage.setItem('archive:cross-tab', '380');
+    const pane = render(SplitPaneTestHarness);
+    const primary = pane.container.querySelector('[data-pane="primary"]') as HTMLElement;
+    await waitFor(() => expect(primary.style.flexBasis).toBe('380px'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle pane' }));
+    localStorage.setItem('archive:cross-tab', '450');
+    window.dispatchEvent(Object.assign(new Event('storage'), {
+      key: 'archive:cross-tab', newValue: '450', storageArea: localStorage
+    }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Toggle pane' }));
+    expect(pane.container.querySelector('[data-pane="primary"]')).toBe(primary);
+    expect(primary.style.flexBasis).toBe('450px');
+  });
+  it('keeps an unsaved width when a pane reopens', async () => {
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try {
+      const pane = render(SplitPaneTestHarness);
+      await fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize' }), { key: 'ArrowRight' });
+      await fireEvent.click(screen.getByRole('button', { name: 'Toggle pane' }));
+      await fireEvent.click(screen.getByRole('button', { name: 'Toggle pane' }));
+      expect((pane.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('384px');
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+  it('uses a pane width saved in another tab when reopened', () => {
+    localStorage.setItem('archive:cross-tab', '380');
+    const first = render(SplitPane, { props: { storageKey: 'archive:cross-tab', ariaLabel: 'Resize', initialSize: 360 } });
+    expect((first.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('380px');
+    first.unmount();
+    localStorage.setItem('archive:cross-tab', '450');
+    window.dispatchEvent(Object.assign(new Event('storage'), {
+      key: 'archive:cross-tab', newValue: '450', storageArea: localStorage
+    }));
+    const second = render(SplitPane, { props: { storageKey: 'archive:cross-tab', ariaLabel: 'Resize', initialSize: 360 } });
+    expect((second.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('450px');
+  });
+  it('keeps each pane width when storage is full and the orientation changes', async () => {
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try {
+      const pane = render(SplitPane, { props: { storageKey: 'test:right', ariaLabel: 'Resize', initialSize: 360 } });
+      await fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize' }), { key: 'ArrowRight' });
+      expect((pane.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('384px');
+      await pane.rerender({ storageKey: 'test:below', ariaLabel: 'Resize', orientation: 'vertical', initialSize: 360 });
+      await pane.rerender({ storageKey: 'test:right', ariaLabel: 'Resize', orientation: 'horizontal', initialSize: 360 });
+      expect((pane.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('384px');
+      pane.unmount();
+      const reopened = render(SplitPane, { props: { storageKey: 'test:right', ariaLabel: 'Resize', initialSize: 360 } });
+      expect((reopened.container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('384px');
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+  it('uses the default size for an empty saved size', () => {
+    localStorage.setItem('archive:test-split', '');
+    const { container } = render(SplitPane, {
+      props: { storageKey: 'archive:test-split', ariaLabel: 'Resize result list' }
+    });
+    expect((container.querySelector('[data-pane="primary"]') as HTMLElement).style.flexBasis).toBe('360px');
+  });
+
   it('remains usable when the storage accessor throws during reads and writes', async () => {
     const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
     let container: HTMLElement | undefined;

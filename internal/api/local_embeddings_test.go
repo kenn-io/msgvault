@@ -19,10 +19,22 @@ type localSetupTestController struct {
 	calls   atomic.Int32
 	started chan context.Context
 	release chan struct{}
+	running bool
 }
 
 func (c *localSetupTestController) Inspect(context.Context) (LocalEmbeddingsStatus, error) {
-	return LocalEmbeddingsStatus{Phase: "idle", DownloadBytes: 290000000}, nil
+	return LocalEmbeddingsStatus{Phase: "idle", DownloadBytes: 290000000, Running: c.running}, nil
+}
+
+func TestLocalEmbeddingsReportsStartupRunning(t *testing.T) {
+	server := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: &mockStore{}, Logger: testLogger()})
+	t.Cleanup(func() { assert.NoError(t, server.Shutdown(context.WithoutCancel(t.Context()))) })
+	server.SetLocalEmbeddings(&localSetupTestController{running: true})
+	response := httptest.NewRecorder()
+	server.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/embeddings/local", nil))
+	var status LocalEmbeddingsStatus
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &status))
+	assert.True(t, status.Running)
 }
 func (c *localSetupTestController) Enable(ctx context.Context, report func(LocalEmbeddingsStatus)) error {
 	c.calls.Add(1)

@@ -163,3 +163,45 @@ func TestFormatPipeORIntersectsScopes(t *testing.T) {
 		})
 	}
 }
+
+func TestFormatRoundTripsExclusions(t *testing.T) {
+	after := time.Date(2024, 2, 1, 0, 0, 0, 0, time.UTC)
+	before := time.Date(2024, 3, 1, 0, 0, 0, 0, time.UTC)
+	larger := int64(1024)
+	smaller := int64(4096)
+	want := Query{
+		TextTerms: []string{"plain", "-literal", "-", "--flag"},
+		Exclude: Exclusions{
+			TextTerms:       []string{"sam", "weekly digest", "from:not-op", "-dashed", "-", "--flag"},
+			FromAddrs:       []string{"alerts@example.com", "bot name"},
+			ToAddrs:         []string{"list@example.com"},
+			CcAddrs:         []string{"cc@example.com"},
+			BccAddrs:        []string{"bcc@example.com"},
+			SubjectTerms:    []string{"out of office"},
+			Labels:          []string{"SPAM", `My "Custom" Label`},
+			Filenames:       []string{"draft plan.pdf"},
+			ListIDs:         []string{"digest.example.org"},
+			AccountAddrs:    []string{"work@example.org"},
+			ReceivedAddrs:   []string{"mask@example.org"},
+			HasAttachment:   new(true),
+			AfterDate:       &after,
+			BeforeDate:      &before,
+			LargerThan:      &larger,
+			SmallerThan:     &smaller,
+			ConversationIDs: []int64{42, 84},
+			MessageTypes:    []string{"sms", "mms"},
+		},
+	}
+
+	formatted := Format(&want)
+	got := Parse(formatted)
+	require.NoError(t, got.Err(), "formatted excluded query parses: %s", formatted)
+	assertQueryEqual(t, *got, want)
+
+	// Verify Pipe OR with exclusions also round-trips.
+	orParsed := ParseOR(`report -label:SPAM -"weekly digest" | -from:bot@example.com -draft`)
+	require.NoError(t, orParsed.Err())
+	orRoundTrip := ParseOR(Format(orParsed))
+	require.NoError(t, orRoundTrip.Err())
+	assert.Equal(t, orParsed, orRoundTrip)
+}

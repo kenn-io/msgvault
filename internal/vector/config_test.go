@@ -851,3 +851,24 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
 	}
 }
+
+func TestEmbeddingsRequiredFields(t *testing.T) {
+	for _, format := range []EmbeddingAPIFormat{APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual} {
+		t.Run(string(format), func(t *testing.T) {
+			cfg := validConfig().Embeddings
+			cfg.APIFormat = format
+			cfg.Endpoint = ""
+			err := cfg.Validate()
+			var field *FieldError
+			require.ErrorAs(t, err, &field)
+			require.ErrorIs(t, err, ErrRequired)
+			assert.Equal(t, "vector.embeddings.endpoint", field.Key)
+			cfg.Endpoint = "https://example.com"
+			cfg.Model = ""
+			err = cfg.Validate()
+			require.ErrorAs(t, err, &field)
+			require.ErrorIs(t, err, ErrRequired)
+			assert.Equal(t, "vector.embeddings.model", field.Key)
+		})
+	}
+}

@@ -100,3 +100,12 @@ func TestMeetingEscapeClearsSearchAndRestoresList(t *testing.T) {
 	require.Len(t, updated.meetingState.messages, 1)
 	assert.Equal("Original meeting", updated.meetingState.messages[0].Subject)
 }
+
+func TestMeetingSearchParseErrorOffersNoRetry(t *testing.T) {
+	model := New(&querytest.MockEngine{}, Options{})
+
+	loaded := runPeopleCommandMessage[meetingSearchLoadedMsg](t, model.loadMeetingSearch("after:banana", 0, false))
+
+	require.Error(t, loaded.err)
+	assert.Nil(t, loaded.retry)
+}

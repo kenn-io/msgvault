@@ -10,6 +10,7 @@ import { meetingAction, meetingActions, meetingFixtureResponse } from '../../mee
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import { IntegrationReadiness } from '../../kata/kata-ready.svelte';
 import { mediaReadinessKey } from '../../search/media-ready.svelte';
+import { searchModePreference } from '../../search/modes';
 import { LOAD_THROUGH_END_MAX_PAGES } from '../../explore/paging';
 import { sourceGroup } from '../../explore/fixtures.test-support';
 import { ExploreState, parseExploreURLState } from '../../explore/state.svelte';
@@ -18,7 +19,7 @@ import AppShell from './AppShell.svelte';
 vi.mock('../../telemetry/screen-views', () => ({ startScreenViewReporting: () => () => {} }));
 
 const telemetryEvents: Array<{ event: string; properties: { kind: string } }> = [];
-beforeEach(() => { telemetryEvents.length = 0; });
+beforeEach(() => { telemetryEvents.length = 0; searchModePreference.reset(); });
 const createAPIClient = (fetchFn: typeof fetch, localFetch: typeof fetch = async () => Response.json({ host: 'archive.example.test', enabled: true, provider: 'builtin', download_bytes: 0, phase: 'idle', done_bytes: 0, total_bytes: 0 })) => createCaptureClient(async (input, init) => {
   const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
   if (path === '/api/v1/deletions') return Response.json({ manifests: [] });

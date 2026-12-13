@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"runtime"
 	"unsafe"
 
 	"go.kenn.io/msgvault/internal/fileutil"
@@ -80,6 +81,10 @@ func secureConfigCandidate(file *os.File, _ string, mode fs.FileMode) error {
 }
 
 func ownerOnlyConfigACL(user *windows.SID) (*windows.ACL, error) {
+	// Windows stores the SID as an integer address until it builds the ACL.
+	var pinner runtime.Pinner
+	pinner.Pin(user)
+	defer pinner.Unpin()
 	entries := []windows.EXPLICIT_ACCESS{{
 		AccessPermissions: windows.GENERIC_ALL,
 		AccessMode:        windows.SET_ACCESS,
