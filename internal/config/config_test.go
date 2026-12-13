@@ -2718,3 +2718,8 @@ func TestMicrosoftNamedApps(t *testing.T) {
 	_, err = cfg.App("empty")
 	require.ErrorContains(t, err, "[microsoft.apps.empty]")
 }
+
+func TestExpandTildeKeepsQuotes(t *testing.T) {
+	// Windows allows quotes in file names, so an import path must keep them.
+	assert.Equal(t, "'archive.mbox'", ExpandTilde("'archive.mbox'"))
+}

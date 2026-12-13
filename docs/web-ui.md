@@ -684,11 +684,11 @@ leave Messages or search first, the sync continues and Sources shows its
 progress.
 
 The source choices, on an empty Sources page and in **Add source**, also
-offer **Import a mail file** for a Google Takeout `.mbox` or Outlook `.pst`
-file on the computer running msgvault. Enter the file's location and the
+offer **Import a mail file** for a Google Takeout `.zip` or `.mbox`, or an
+Outlook `.pst` file, on the computer running msgvault. Enter the file's location and the
 email address it belongs to, then select **Import**; it runs
 `msgvault import-mbox` or `msgvault import-pst`. **Look in Downloads** lists
-`.mbox` and `.pst` files in Downloads and in an unzipped Takeout's
+`.zip`, `.mbox`, and `.pst` files in Downloads and in an unzipped Takeout's
 `Takeout/Mail` folder there; select one to fill in its location.
 
 A notice at the top of Sources follows the import while you use other pages.

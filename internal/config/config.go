@@ -3042,6 +3042,12 @@ func expandPath(path string) string {
 			(path[0] == '"' && path[len(path)-1] == '"')) {
 		path = path[1 : len(path)-1]
 	}
+	return ExpandTilde(path)
+}
+
+// ExpandTilde replaces a leading "~" with the user's home directory. Unlike
+// expandPath it keeps quotes, which can be part of a file name.
+func ExpandTilde(path string) string {
 	if path == "~" || strings.HasPrefix(path, "~"+string(os.PathSeparator)) || strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {
