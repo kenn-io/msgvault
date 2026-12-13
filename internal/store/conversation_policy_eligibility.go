@@ -36,19 +36,17 @@ func LexicalMessageWhere(alias string, includeCold bool) string {
 
 // sqliteLexicalMessageWhere builds the set of excluded conversations once per query.
 func sqliteLexicalMessageWhere(alias string, includeCold bool) string {
-	return alias + `.conversation_id NOT IN (` + excludedConversationsSQL(includeCold) + `)`
-}
-
-func excludedConversationsSQL(includeCold bool) string {
 	allowed := "'full'"
 	if includeCold {
 		allowed += ",'cold'"
 	}
-	return `SELECT conversation_id FROM conversation_policy WHERE effective_tier NOT IN (` + allowed + `)
+	return alias + `.conversation_id NOT IN (
+		SELECT conversation_id FROM conversation_policy WHERE effective_tier NOT IN (` + allowed + `)
 		UNION ALL
 		SELECT excluded_conversation.id FROM conversations excluded_conversation JOIN sources excluded_source ON excluded_source.id=excluded_conversation.source_id
 		WHERE excluded_source.source_type IN (` + chatSourceTypes + `)
-		AND NOT EXISTS (SELECT 1 FROM conversation_policy excluded_policy WHERE excluded_policy.conversation_id=excluded_conversation.id)`
+		AND NOT EXISTS (SELECT 1 FROM conversation_policy excluded_policy WHERE excluded_policy.conversation_id=excluded_conversation.id)
+	)`
 }
 
 var ErrConversationPolicyStale = errors.New("conversation policy work is no longer eligible")

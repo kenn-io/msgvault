@@ -143,8 +143,11 @@ func TestListMessages_UsesLiveIndex(t *testing.T) {
 
 	countSQL, countArgs := listMessagesCountSQL(t.Context(), nil)
 	countPlan := explainPlan(t, s, countSQL, countArgs...)
+	t.Logf("count query plan:\n%s", countPlan)
 	assert.Contains(countPlan, "SCAN smc")
 	assert.NotContains(countPlan, "SCAN m")
+	assert.Contains(countPlan, "SCAN cp")
+	assert.Contains(countPlan, "idx_messages_conversation")
 
 	pageSQL := fmt.Sprintf(`SELECT m.id FROM messages m
 		WHERE %s

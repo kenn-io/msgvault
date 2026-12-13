@@ -148,26 +148,40 @@ func (s *Store) ListMessages(offset, limit int) ([]APIMessage, int64, error) {
 	return s.ListMessagesContext(context.Background(), offset, limit, nil)
 }
 
-func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any) {
-	filter := func(column string) (string, []any) {
-		var clause string
-		var args []any
-		if sourceIDs != nil {
-			predicate := "0 = 1"
-			if len(sourceIDs) > 0 {
-				predicate, args = messageExportInClause(column, sourceIDs)
-			}
-			clause = " AND " + predicate
+func listMessagesSourceFilter(ctx context.Context, sourceIDs []int64, column string) (string, []any) {
+	var clause string
+	var args []any
+	if sourceIDs != nil {
+		predicate := "0 = 1"
+		if len(sourceIDs) > 0 {
+			predicate, args = messageExportInClause(column, sourceIDs)
 		}
-		authorized, authorizedArgs := sourceScopeClause(ctx, column)
-		return clause + authorized, append(args, authorizedArgs...)
+		clause = " AND " + predicate
 	}
-	countsScope, countsArgs := filter("smc.source_id")
-	messagesScope, messagesArgs := filter("m.source_id")
-	query := `SELECT (SELECT COALESCE(SUM(live_count), 0) FROM source_message_counts smc WHERE 1=1` + countsScope +
-		`) - (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) +
-		` AND m.conversation_id IN (` + excludedConversationsSQL(false) + `)` + messagesScope + `)`
-	return query, append(countsArgs, messagesArgs...)
+	authorized, authorizedArgs := sourceScopeClause(ctx, column)
+	return clause + authorized, append(args, authorizedArgs...)
+}
+
+// Production writers keep each message's source_id equal to its conversation's source_id.
+func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any) {
+	countsScope, countsArgs := listMessagesSourceFilter(ctx, sourceIDs, "smc.source_id")
+	messagesScope, messagesArgs := listMessagesSourceFilter(ctx, sourceIDs, "m.source_id")
+	conversationsScope, conversationsArgs := listMessagesSourceFilter(ctx, sourceIDs, "c.source_id")
+	query := `SELECT (SELECT COALESCE(SUM(smc.live_count), 0) FROM source_message_counts smc
+		JOIN sources s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + chatSourceTypes + `)` + countsScope + `)
+		- (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + messagesScope + `
+		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
+		CROSS JOIN conversations c JOIN sources s ON s.id = c.source_id
+		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + chatSourceTypes + `)` + conversationsScope + `))
+		+ (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + messagesScope + `
+		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
+		CROSS JOIN conversations c JOIN sources s ON s.id = c.source_id
+		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + chatSourceTypes + `)` + conversationsScope + `))`
+	args := countsArgs
+	args = append(args, messagesArgs...)
+	args = append(args, conversationsArgs...)
+	args = append(args, messagesArgs...)
+	return query, append(args, conversationsArgs...)
 }
 
 // ListMessagesContext is the context-aware form of ListMessages. Request
@@ -175,19 +189,8 @@ func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any
 // carry the request_id for SQL logging and are cancelled together when the
 // request is abandoned or times out.
 func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sourceIDs []int64) ([]APIMessage, int64, error) {
-	scope := ""
-	var args []any
-	if sourceIDs != nil {
-		predicate := "0 = 1"
-		if len(sourceIDs) > 0 {
-			predicate, args = messageExportInClause("m.source_id", sourceIDs)
-		}
-		scope = " AND " + predicate
-	}
-	authorizedScope, authorizedArgs := sourceScopeClause(ctx, "m.source_id")
+	scope, args := listMessagesSourceFilter(ctx, sourceIDs, "m.source_id")
 	scope += " AND " + FullMessageWhere("m")
-	scope += authorizedScope
-	args = append(args, authorizedArgs...)
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
 	args = append(args, incomingArgs...)
