@@ -1988,7 +1988,7 @@ func runDaemonSQLQueryWithJobs(
 	// even if the aggregate engine is a SQL-capable fallback.
 	querier, ok := engine.(*query.DuckDBEngine)
 	if options.archiveOnly {
-		duckOptions, err := daemonDuckDBOptions(c)
+		duckOptions, err := requestDuckDBOptions(c)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -2004,7 +2004,7 @@ func runDaemonSQLQueryWithJobs(
 		defer func() { _ = duckEngine.Close() }()
 		querier = duckEngine
 	} else if !ok {
-		duckEngine, err := openDaemonDuckDBEngine(ctx, c, s)
+		duckEngine, err := openRequestDuckDBEngine(ctx, c, s)
 		if err != nil {
 			if errors.Is(err, query.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
@@ -2286,10 +2286,22 @@ func openDaemonAnalyticsEngineWithRebuild(
 var openDaemonDuckDBEngineForRun = openDaemonDuckDBEngine
 
 func openDaemonDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
+	return openDuckDBEngineWithOptions(ctx, c, s, daemonDuckDBOptions)
+}
+
+// openRequestDuckDBEngine opens a temporary engine for one SQL request.
+func openRequestDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
+	return openDuckDBEngineWithOptions(ctx, c, s, requestDuckDBOptions)
+}
+
+func openDuckDBEngineWithOptions(
+	ctx context.Context, c *config.Config, s *store.Store,
+	engineOptions func(*config.Config) (query.DuckDBOptions, error),
+) (*query.DuckDBEngine, error) {
 	if c == nil || s == nil {
 		return nil, errors.New("daemon DuckDB engine unavailable")
 	}
-	options, err := daemonDuckDBOptions(c)
+	options, err := engineOptions(c)
 	if err != nil {
 		return nil, err
 	}
@@ -2320,6 +2332,17 @@ func daemonDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
 		Threads:                     c.Analytics.QueryThreads,
 		MaxTempDirectorySize:        c.Analytics.QueryTempLimit,
 	}, nil
+}
+
+// requestDuckDBOptions keeps a fixed memory default for per-request SQL
+// engines. Requests have no concurrency cap, so a RAM-based share for each one
+// could exhaust the host.
+func requestDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
+	options, err := daemonDuckDBOptions(c)
+	if options.MemoryLimit == "" {
+		options.MemoryLimit = "512MB"
+	}
+	return options, err
 }
 
 func hasServeOAuthConfig(c *config.Config) bool {

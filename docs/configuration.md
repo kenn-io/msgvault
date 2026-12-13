@@ -1340,7 +1340,7 @@ configured remote server.
 | `builder_memory_limit` | Adaptive | DuckDB buffer-manager budget for cache builds; an explicit value such as `16GiB` or `512MiB` replaces the adaptive default. Total process memory can exceed it |
 | `builder_threads` | min(CPUs, 2) | Maximum DuckDB threads for cache builds; SQLite scanner builds use one worker. Zero keeps the default |
 | `builder_temp_limit` | `32GB` | Maximum spill-to-disk size for cache builds |
-| `query_memory_limit` | `512MB` | DuckDB memory limit for daemon aggregate queries; raise it on a large archive |
+| `query_memory_limit` | Adaptive | DuckDB memory limit for daemon aggregate queries; an explicit value replaces the adaptive default |
 | `query_threads` | min(CPUs, 4) | DuckDB threads for daemon aggregate queries; zero keeps the default |
 | `query_temp_limit` | `2GB` | Maximum spill-to-disk size for daemon aggregate queries; a query that spills past it fails with a DuckDB out-of-memory error |
 
@@ -1363,6 +1363,12 @@ cgroup v2 ancestor limits. If host memory cannot be detected, it falls back to
 `2GB` while keeping any lower headroom already detected. The `256MiB` floor is
 an attempt budget and can exceed available memory on an exhausted host. Setting
 `builder_memory_limit` explicitly skips memory detection.
+
+Daemon aggregate queries size `query_memory_limit` the same way, from the
+memory available when the query engine opens, with the same Linux container
+rules and `2GB` fallback, but its floor is `512MB`. Setting
+`query_memory_limit` explicitly skips memory detection. Raw SQL requests that
+open their own engine stay at `512MB` unless `query_memory_limit` is set.
 
 Start with the builder defaults, including at most two threads. More threads can
 increase peak memory use. DuckDB's memory budget covers only its

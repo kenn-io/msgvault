@@ -146,9 +146,10 @@ type DuckDBOptions struct {
 	// OwnTempDirectory removes TempDirectory after DuckDB closes.
 	OwnTempDirectory bool
 	// MemoryLimit, Threads and MaxTempDirectorySize override the interactive
-	// DuckDB policy. Empty and zero values keep its defaults, which are sized
-	// for a laptop; a large archive must raise them or heavy queries fail with
-	// a DuckDB out-of-memory error once they spill past the cap.
+	// DuckDB policy. Empty and zero values keep its defaults. The memory
+	// default scales with available memory; the temp limit is sized for a
+	// laptop, and a large archive must raise it or heavy queries fail with a
+	// DuckDB out-of-memory error once they spill past the cap.
 	MemoryLimit          string
 	Threads              int
 	MaxTempDirectorySize string
