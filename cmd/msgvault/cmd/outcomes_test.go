@@ -126,8 +126,6 @@ func TestScheduledGmailTokenFirstFailureOutcome(t *testing.T) {
 	oauthFailure := func(context.Context, string) (*oauth.Manager, error) {
 		return nil, errors.New("synthetic OAuth failure")
 	}
-	// The token-first fallback runs only for an uploaded sign-in.
-	require.NoError(oauth.NewTokenStore(cfg.TokensDir(), cfg.OAuth.Tokens).Write(ctx, "gmail@example.com", []byte(`{}`)))
 	require.Error(runScheduledSync(ctx, "gmail@example.com", st.Store, oauthFailure, state))
 	assert.Equal([]map[string]any{{"sync_source": "gmail", "reason": "other"}}, events)
 }

@@ -120,6 +120,24 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	}
 }
 
+func writeScheduledTestServiceAccountKey(t *testing.T, home string) string {
+	t.Helper()
+	require := require.New(t)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(err)
+	keyJSON, err := json.Marshal(map[string]string{
+		"type": "service_account", "client_email": "service@example.test",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+		"token_uri":   "https://token.example.com/oauth2",
+	})
+	require.NoError(err)
+	keyPath := filepath.Join(home, "service-account.json")
+	require.NoError(os.WriteFile(keyPath, keyJSON, 0600))
+	return keyPath
+}
+
 func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
 	savedTransport := http.DefaultTransport
@@ -140,18 +158,7 @@ func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
 	})
 
 	home := t.TempDir()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(err)
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	require.NoError(err)
-	keyJSON, err := json.Marshal(map[string]string{
-		"type": "service_account", "client_email": "service@example.test",
-		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
-		"token_uri":   "https://token.example.com/oauth2",
-	})
-	require.NoError(err)
-	keyPath := filepath.Join(home, "service-account.json")
-	require.NoError(os.WriteFile(keyPath, keyJSON, 0600))
+	keyPath := writeScheduledTestServiceAccountKey(t, home)
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home},
 		OAuth: config.OAuthConfig{ServiceAccountKey: keyPath}}
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})

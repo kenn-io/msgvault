@@ -4876,10 +4876,9 @@ func (a *schedulerAdapter) StartJob(name string, manual bool) (scheduler.JobDisp
 
 // runScheduledSync performs a sync for a scheduled account. It resolves
 // ALL syncable source rows for the identifier (gmail, imap, teams, discord) and
-// dispatches each in turn. When no source row matches and a Google sign-in is
-// saved for the identifier, including a default service-account key, it falls
-// back to Gmail sync so that legacy deployments keep working. Without one the
-// schedule is a leftover and defers.
+// dispatches each in turn. When no source row matches, it falls back to
+// the Gmail token-first workflow (tokens uploaded via API before the
+// source row exists) so that legacy deployments keep working.
 //
 // Under scan-and-fill there is no enqueue step — newly-ingested messages
 // get embed_gen = NULL by column default, so subsequent embed runs
@@ -4914,19 +4913,11 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 
 	// No source row found: fall back to the Gmail token-first workflow
 	// (preserves behaviour for tokens uploaded via API before the source
-	// row exists). A read failure other than "no token" reaches the fallback,
-	// which reports it.
+	// row exists).
 	if len(srcs) == 0 {
 		if retiredMatch {
 			logger.Info("skipping scheduled sync for retired source", "identifier", identifier)
 			return scheduler.ErrDeferUntilNextTrigger
-		}
-		if state.cfg.OAuth.ServiceAccountKeyFor("") == "" {
-			tokens := oauth.NewTokenStore(state.cfg.TokensDir(), state.cfg.OAuth.Tokens)
-			if _, err := tokens.Read(context.WithoutCancel(ctx), identifier); errors.Is(err, os.ErrNotExist) {
-				logger.Info("skipping scheduled sync with no account or saved sign-in", "identifier", identifier)
-				return scheduler.ErrDeferUntilNextTrigger
-			}
 		}
 		startTime := time.Now()
 		summary, syncErr := runScheduledGmailSync(ctx, identifier, nil, s, getOAuthMgr, state)

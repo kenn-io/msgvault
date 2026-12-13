@@ -3,12 +3,8 @@ package cmd
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
 	"database/sql"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -3323,36 +3319,6 @@ func TestScheduledSyncSkipsRetiredLegacyGmailSourceWithoutFallback(t *testing.T)
 	assert.Same(scheduler.ErrDeferUntilNextTrigger, err, "retired legacy source defers without entering the Gmail fallback")
 }
 
-func TestScheduledSyncDefersLeftoverScheduleWithoutSavedSignIn(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
-	f := storetest.New(t)
-	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
-	state := &invocation{cfg: cfg, logger: slog.New(slog.DiscardHandler)}
-	ctx := withInvocation(t.Context(), state)
-
-	err := runScheduledSync(ctx, "removed@example.test", f.Store, func(context.Context, string) (*oauth.Manager, error) {
-		return nil, errors.New("removed account incorrectly reached Gmail fallback")
-	}, state)
-	assert.Same(scheduler.ErrDeferUntilNextTrigger, err)
-	_, err = f.Store.GetSourceByTypeAndIdentifier(t.Context(), sourceTypeGmail, "removed@example.test")
-	require.ErrorIs(err, store.ErrSourceNotFound, "a leftover schedule must not recreate the account")
-}
-
-func TestScheduledSyncUsesDefaultServiceAccountWithoutSource(t *testing.T) {
-	f := storetest.New(t)
-	cfg := &config.Config{
-		Data:  config.DataConfig{DataDir: t.TempDir()},
-		OAuth: config.OAuthConfig{ServiceAccountKey: filepath.Join(t.TempDir(), "missing-key.json")},
-	}
-	state := &invocation{cfg: cfg, logger: slog.New(slog.DiscardHandler)}
-	ctx := withInvocation(t.Context(), state)
-
-	err := runScheduledSync(ctx, "reader@example.test", f.Store, nil, state)
-	require.ErrorIs(t, err, os.ErrNotExist)
-	assert.NotErrorIs(t, err, scheduler.ErrDeferUntilNextTrigger)
-}
-
 func TestScheduledGmailSyncWithoutHistoryCursorRunsFullSync(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
 	savedTransport := http.DefaultTransport
@@ -3378,18 +3344,7 @@ func TestScheduledGmailSyncWithoutHistoryCursorRunsFullSync(t *testing.T) {
 	})
 
 	home := t.TempDir()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(err)
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	require.NoError(err)
-	keyJSON, err := json.Marshal(map[string]string{
-		"type": "service_account", "client_email": "service@example.test",
-		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
-		"token_uri":   "https://token.example.com/oauth2",
-	})
-	require.NoError(err)
-	keyPath := filepath.Join(home, "service-account.json")
-	require.NoError(os.WriteFile(keyPath, keyJSON, 0600))
+	keyPath := writeScheduledTestServiceAccountKey(t, home)
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home},
 		OAuth: config.OAuthConfig{ServiceAccountKey: keyPath}}
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
