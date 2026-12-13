@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getFile as generatedGetFile, getFileContent as generatedGetFileContent } from '../../api/generated/api/api';
-  import { Button, EmptyState, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Modal, overlayScrollbars, Table, TableHeaderCell, appShortcuts } from '@kenn-io/kit-ui';
+  import { Button, EmptyState, LoadError, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Modal, overlayScrollbars, Table, TableHeaderCell, appShortcuts } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { FileMetadata, FileViewerTarget } from '../../explore/models';
@@ -461,9 +461,8 @@
           {#if textTruncated}<p class="truncated">Showing the start of this file.</p>{/if}
         {/if}
       {:else if error}
-        <div class="load-error">
-          <p class="error" role="alert">{error}</p>
-          <Button label="Retry" size="sm" surface="soft" onclick={startLoad} />
+        <div role="alert">
+          <LoadError title={error} onretry={startLoad} retryLabel="Retry" align="top" />
         </div>
       {/if}
     </div>
@@ -569,20 +568,6 @@
     display: block;
     width: 100%;
     height: 100%;
-  }
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-2);
-    margin-top: var(--space-3);
-  }
-  .error {
-    justify-self: stretch;
-    margin: 0;
-    padding: var(--pane-pad-y) var(--pane-pad-x);
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-md);
-    color: var(--accent-red);
   }
   .viewer-footer,
   .metadata,
