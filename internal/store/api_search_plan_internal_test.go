@@ -5,7 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
-	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -41,7 +41,7 @@ func TestCommonTextSearchThresholdAndDateIndexes(t *testing.T) {
 	require.NoError(t, err)
 	var ids []int64
 	for i := range 3 {
-		id, err := st.UpsertMessage(&Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: fmt.Sprint(i), MessageType: "email", Subject: sql.NullString{String: "meeting", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, i+1, 0, 0, 0, 0, time.UTC), Valid: true}})
+		id, err := st.UpsertMessage(&Message{SourceID: source.ID, ConversationID: conversation, SourceMessageID: strconv.Itoa(i), MessageType: "email", Subject: sql.NullString{String: "meeting", Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, i+1, 0, 0, 0, 0, time.UTC), Valid: true}})
 		require.NoError(t, err)
 		if i == 0 {
 			require.NoError(t, st.UpsertFTS(id, "meeting", "", "", "", ""))
