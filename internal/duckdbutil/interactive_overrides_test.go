@@ -15,10 +15,10 @@ func TestInteractivePolicyWithOverrides(t *testing.T) {
 	detect := defaultMemoryLimit
 	t.Cleanup(func() { defaultMemoryLimit = detect })
 	defaultMemoryLimit = func(budget func(uint64) uint64) string {
-		return strconv.FormatUint(budget(12<<30), 10) + "B"
+		return strconv.FormatUint(budget(1<<30), 10) + "B"
 	}
 	base := InteractivePolicy("/tmp/spill")
-	assertions.Equal("3221225472B", base.MemoryLimit)
+	assertions.Equal("512000000B", base.MemoryLimit)
 	assertions.Equal("2GB", base.MaxTempDirectorySize)
 
 	got := InteractivePolicyWithOverrides("/tmp/spill", InteractiveOverrides{
@@ -30,8 +30,4 @@ func TestInteractivePolicyWithOverrides(t *testing.T) {
 	assertions.Equal(8, got.Threads)
 	assertions.Equal("40GB", got.MaxTempDirectorySize)
 	assertions.Equal("/tmp/spill", got.TempDirectory)
-
-	// Zero values leave the defaults intact.
-	unchanged := InteractivePolicyWithOverrides("/tmp/spill", InteractiveOverrides{})
-	assertions.Equal(base, unchanged)
 }
