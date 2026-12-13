@@ -517,8 +517,10 @@ describe('SourcesWorkspace', () => {
     const summary = await screen.findByText('At :00 past every 6th hour');
     expect(summary.getAttribute('title')).toBe('0 */6 * * *');
     expect(screen.queryByText('0 */6 * * *')).toBeNull();
-    expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
-    expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
+    const row = screen.getByRole('row', { name: /Archive/ });
+    expect(within(row).getByText('Partial')).toBeDefined();
+    expect(within(row).getByText(formatDateTime('2026-07-19T18:00:00Z')).closest('span')!.textContent).toBe(`Next sync ${formatDateTime('2026-07-19T18:00:00Z')}`);
+    expect(within(screen.getByRole('region', { name: 'Schedule' })).getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();

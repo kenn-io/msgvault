@@ -492,7 +492,8 @@ import (
 // 5.97.0 adds visibility filters for person fact evidence and pin writes.
 // 5.98.0 adds GET /api/v1/timeline for bounded day, relationship, and anchor views.
 // 5.99.0 adds owner-only GET /api/v1/people/{ref}/card for bounded cited person cards.
-const APISchemaVersion = "5.99.0"
+// 5.100.0 accepts an IMAP server URL with a dotless host when adding an account.
+const APISchemaVersion = "5.100.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

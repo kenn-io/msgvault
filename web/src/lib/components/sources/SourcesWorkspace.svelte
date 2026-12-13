@@ -479,6 +479,9 @@
             {#if source.scheduler_queued_at && !source.active_sync}
               <span class="muted">Queued since <time datetime={source.scheduler_queued_at} title={formatDateTime(source.scheduler_queued_at, 'long')}>{formatDateTime(source.scheduler_queued_at)}</time></span>
             {/if}
+            {#if source.scheduled && source.next_sync_at}
+              <span class="muted">Next sync <time datetime={source.next_sync_at} title={formatDateTime(source.next_sync_at, 'long')}>{formatDateTime(source.next_sync_at)}</time></span>
+            {/if}
           </div></td>
           <td>{@render lastGood(source.last_successful_sync?.completed_at)}</td>
           <td class="action">

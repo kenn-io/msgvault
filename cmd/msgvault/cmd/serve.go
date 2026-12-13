@@ -5174,7 +5174,8 @@ func newDaemonGmailClient(
 	), saKeyPath != "", nil
 }
 
-// runScheduledGmailSync runs an incremental Gmail sync for the daemon.
+// runScheduledGmailSync runs a Gmail sync for the daemon: incremental, or a
+// resumable full sync when a stopped first sync left no history position.
 // Token-source lookup uses oauthMgr.TokenSource directly (not
 // getTokenSourceWithReauth) because serve runs as a daemon and cannot
 // open a browser for OAuth — the error path tells the user how to
@@ -5252,13 +5253,26 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
-	summary, err := syncer.IncrementalWithHistoryRecovery(ctx, source, func(resumed bool) {
-		if resumed {
-			logger.Warn("resuming interrupted Gmail history recovery", keyEmail, email)
-		} else {
-			logger.Warn("gmail history expired; reconciling complete mailbox", keyEmail, email)
-		}
-	})
+	var summary *gmail.SyncSummary
+	// Only a stopped unlimited first sync may resume. A completed or narrowed
+	// sync also leaves no history position, and a removed account that kept its
+	// schedule has no run; none of these may download the whole mailbox.
+	resumeFirstSync := false
+	if source.SyncCursor.String == "" {
+		run, runErr := s.GetLatestStartedSyncContext(ctx, source.ID, 0)
+		resumeFirstSync = runErr == nil && run.Status != store.SyncStatusCompleted && syncer.CanResumeFullSync(run)
+	}
+	if resumeFirstSync {
+		summary, err = syncer.FullWithFinalizer(ctx, source, nil)
+	} else {
+		summary, err = syncer.IncrementalWithHistoryRecovery(ctx, source, func(resumed bool) {
+			if resumed {
+				logger.Warn("resuming interrupted Gmail history recovery", keyEmail, email)
+			} else {
+				logger.Warn("gmail history expired; reconciling complete mailbox", keyEmail, email)
+			}
+		})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("gmail sync failed: %w", err)
 	}
