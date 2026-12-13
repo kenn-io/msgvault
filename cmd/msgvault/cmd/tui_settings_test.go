@@ -61,6 +61,31 @@ func TestTUISettingsBackendLoadsSelfDescribingCatalog(t *testing.T) {
 	assertions.Equal("auto", *field.Value.String)
 }
 
+func TestTUISettingsBackendLocksInheritedSharedSearchFields(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"settings":[
+			{"key":"vector.enabled","inherited":true},
+			{"key":"vector.embeddings.model","inherited":true},
+			{"key":"vector.embeddings.api_key","inherited":true},
+			{"key":"vector.embeddings.batch_size"},
+			{"key":"vector.preprocess.strip_html","inherited":true},
+			{"key":"vector.embeddings.endpoint"}
+		]}`)
+	}))
+	t.Cleanup(server.Close)
+	snapshot, err := newTUISettingsBackend(newTUISettingsDaemonClient(t, server)).LoadSettings(t.Context())
+	require.NoError(t, err)
+	require.Len(t, snapshot.Fields, 6)
+	for _, field := range snapshot.Fields[:3] {
+		assert.True(t, field.ReadOnly, field.Key)
+		assert.Contains(t, field.Description, "shared search server")
+	}
+	for _, field := range snapshot.Fields[3:] {
+		assert.False(t, field.ReadOnly, field.Key)
+	}
+}
+
 func TestTUISettingsBackendSeparatesConfigAndCredentialWrites(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

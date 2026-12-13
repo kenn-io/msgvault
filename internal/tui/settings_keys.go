@@ -161,7 +161,7 @@ func (m Model) beginSettingsEdit() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if field.ReadOnly {
-		m.settings.status, m.settings.scrollOffset = "This setting is read-only; edit it on the daemon host.", 0
+		m.settings.status, m.settings.scrollOffset = "This setting is read-only.", 0
 		m.settings.statusIsError = false
 		return m, nil
 	}
