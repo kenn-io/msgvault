@@ -110,6 +110,9 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	report(api.LocalEmbeddingsStatus{Phase: "indexing"})
 	stderr := &childStderr{w: io.Discard}
 	buildCtx := api.WithVectorConfig(withInvocation(ctx, &state), runtimeConfig.Vector)
+	buildCtx = api.WithBeforeGeneration(buildCtx, func(ctx context.Context, backend vector.Backend) error {
+		return c.refuseCustomBuild(ctx, backend, loaded.Vector, fingerprint)
+	})
 	if hasActive {
 		// The config write is the commit point: it runs just before the build
 		// activates Granite, so a conflict leaves Nomic active and the config untouched.

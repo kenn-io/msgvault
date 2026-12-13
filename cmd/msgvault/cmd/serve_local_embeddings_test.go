@@ -1222,6 +1222,23 @@ func TestGraniteMigrationWithoutActiveIndexPublishesBeforeBuild(t *testing.T) {
 	assert.True(t, called)
 }
 
+func TestGraniteMigrationRestoresSettingsAfterCancellation(t *testing.T) {
+	f := stockNomicFixture(t)
+	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.handle.vf.Backend.RetireGeneration(f.ctx, active.ID, true))
+	ctx, cancel := context.WithCancel(f.ctx)
+	defer cancel()
+	f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error {
+		cancel()
+		return context.Canceled
+	})
+	require.ErrorIs(t, f.controller.Start(ctx, func(api.LocalEmbeddingsStatus) {}), context.Canceled)
+	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), setupOllamaTextModel)
+}
+
 func TestReviewSearchSurvivesOldServerRestart(t *testing.T) {
 	f := stockNomicFixture(t)
 	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear orchard.")
@@ -1300,7 +1317,7 @@ func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {
 	id, err := backend.CreateGeneration(f.ctx, scoped.Embeddings.Model, scoped.Embeddings.Dimension, scoped.GenerationFingerprint())
 	require.NoError(t, err)
 	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-	_ = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "custom index build")
 	building, err := backend.BuildingGeneration(f.ctx)
 	require.NoError(t, err)
 	if assert.NotNil(t, building, "the user's scoped rebuild should remain available") {
@@ -1313,6 +1330,26 @@ func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	assert.NoError(t, err)
 	assert.NotEmpty(t, results)
+}
+
+func TestGraniteMigrationPreservesScopedRebuildCreatedDuringInstall(t *testing.T) {
+	f := stockNomicFixture(t)
+	backend := f.handle.vf.Backend
+	var id vector.GenerationID
+	f.controller.install = func(ctx context.Context, _ embedlocal.InstallOptions) (embedlocal.Installation, error) {
+		scoped := f.handle.vf.Cfg
+		scoped.Embed.Scope.SourceIDs = []int64{123}
+		var err error
+		id, err = backend.CreateGeneration(ctx, scoped.Embeddings.Model, scoped.Embeddings.Dimension, scoped.GenerationFingerprint())
+		require.NoError(t, err)
+		return embedlocal.Installation{}, nil
+	}
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "custom index build")
+	building, err := backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, building)
+	assert.Equal(t, id, building.ID)
 }
 
 func TestGraniteMigrationActivationFailureAfterConfigWriteKeepsSearch(t *testing.T) {

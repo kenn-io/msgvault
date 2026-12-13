@@ -152,6 +152,11 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		closeFn = sb.Close
 	}
 	defer func() { _ = closeFn() }()
+	if before := api.BeforeGeneration(ctx); before != nil {
+		if err := before(ctx, backend); err != nil {
+			return err
+		}
+	}
 
 	genOpts := embedGenerationOpts{
 		FullRebuild:   opts.fullRebuild,
