@@ -1206,4 +1206,110 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal("2018-11-04", defaultTL.Days[0].Date)
 		assert.Equal("2018-11-03", defaultTL.Days[1].Date)
 	})
+
+	t.Run("all-day events across differing calendar and view timezones use civil dates for upcoming, anchoring, ordering, and windows", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		nyLoc, err := time.LoadLocation("America/New_York")
+		require.NoError(err)
+
+		fresh := storetest.New(t)
+		alicePart := fresh.EnsureParticipant("alice-tz@example.test", "Alice TZ", "example.test")
+		alicePerson, _, err := fresh.Store.CreatePersonFromParticipant(alicePart)
+		require.NoError(err)
+		_ = alicePerson
+
+		calSrc, err := fresh.Store.GetOrCreateSource("gcal", "owner@example.test")
+		require.NoError(err)
+		require.NoError(fresh.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
+
+		// Timed message with Alice on 2026-10-22 21:00 EDT (2026-10-23T01:00:00Z).
+		msgAt := time.Date(2026, 10, 23, 1, 0, 0, 0, time.UTC)
+		cID, err := fresh.Store.EnsureConversation(t.Context(), fresh.Source.ID, "tz-msg-conv", "Evening Check-in")
+		require.NoError(err)
+		m := fresh.NewMessage().WithSourceMessageID("tz-msg-1").WithSubject("Evening Check-in").WithSentAt(msgAt).Build()
+		m.ConversationID = cID
+		m.SenderID = sql.NullInt64{Int64: alicePart, Valid: true}
+		m.Snippet = sql.NullString{String: "See you tomorrow", Valid: true}
+		msgID, err := fresh.Store.UpsertMessage(m)
+		require.NoError(err)
+		require.NoError(fresh.Store.ReplaceMessageRecipients(msgID, "from", []int64{alicePart}, []string{"Alice TZ"}))
+
+		// Timed meeting tonight at 2026-10-22 22:00 EDT (2026-10-23T02:00:00Z).
+		lateStart := time.Date(2026, 10, 23, 2, 0, 0, 0, time.UTC)
+		lateRaw := fmt.Sprintf(`{"id":"evt-tz-late","status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"}}`,
+			lateStart.Format(time.RFC3339), lateStart.Add(30*time.Minute).Format(time.RFC3339))
+		_, err = fresh.Store.PersistMessage(&store.MessagePersistData{
+			Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: "cal-tz-late", MessageType: "calendar_event", SentAt: sql.NullTime{Time: lateStart, Valid: true}, Subject: sql.NullString{String: "Late Night Call", Valid: true}},
+			Conversation: &store.ConversationPersistData{SourceConversationID: "cal-tz-late", ConversationType: "calendar", Title: "Late Night Call"},
+			RawMIME:      []byte(lateRaw), RawFormat: "gcal_json",
+			Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+		})
+		require.NoError(err)
+
+		// All-day event on UTC calendar for 2026-10-23 (Start = 2026-10-23T00:00:00Z).
+		allDayRaw := `{"id":"evt-tz-allday","status":"confirmed","start":{"date":"2026-10-23"},"end":{"date":"2026-10-24"},"attendees":[{"email":"alice-tz@example.test","displayName":"Alice TZ"}]}`
+		allDayID, err := fresh.Store.PersistMessage(&store.MessagePersistData{
+			Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: "cal-tz-allday", MessageType: "calendar_event", SentAt: sql.NullTime{Time: time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC), Valid: true}, Subject: sql.NullString{String: "Summit Day", Valid: true}},
+			Conversation: &store.ConversationPersistData{SourceConversationID: "cal-tz-allday", ConversationType: "calendar", Title: "Summit Day"},
+			RawMIME:      []byte(allDayRaw), RawFormat: "gcal_json",
+			Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(fresh.Store.ReplaceMessageRecipients(allDayID, "to", []int64{alicePart}, []string{"Alice TZ"}))
+
+		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "America/New_York"})
+		require.NoError(err)
+		_, err = proj.RunOnce(t.Context())
+		require.NoError(err)
+
+		// Clock is 2026-10-22 21:00 EDT (2026-10-23T01:00:00Z): past UTC midnight of Oct 23,
+		// but still Oct 22 in America/New_York.
+		nySrc := timeline.Sources{
+			Store:    fresh.Store,
+			Location: nyLoc,
+			Clock:    func() time.Time { return time.Date(2026, 10, 23, 1, 0, 0, 0, time.UTC) },
+		}
+
+		// 1. Day view for today (Oct 22 EDT): tomorrow's all-day event must still be in Upcoming,
+		// ordered after tonight's 22:00 EDT timed call, while preserving original UTC Start timestamp.
+		dayTL, err := timeline.Build(t.Context(), nySrc, timeline.Request{
+			Date:  "2026-10-22",
+			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+		})
+		require.NoError(err)
+		require.Len(dayTL.Upcoming, 2)
+		assert.Equal("Late Night Call", dayTL.Upcoming[0].Meeting.Title.Text)
+		assert.Equal("Summit Day", dayTL.Upcoming[1].Meeting.Title.Text)
+		assert.Equal(time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC), dayTL.Upcoming[1].Meeting.Start)
+
+		// 2. Anchor view with before=0, after=0 on the all-day event must report window 2026-10-23..2026-10-23.
+		anchorTL, err := timeline.Build(t.Context(), nySrc, timeline.Request{
+			Around:    "evt:" + strconv.FormatInt(allDayID, 10),
+			Before:    0,
+			BeforeSet: true,
+			After:     0,
+			AfterSet:  true,
+			Scope:     timeline.Scope{Owner: true, AllowCalendar: true},
+		})
+		require.NoError(err)
+		assert.Equal(timeline.Window{From: "2026-10-23", To: "2026-10-23"}, anchorTL.Window)
+		require.NotNil(anchorTL.Anchor)
+		assert.Equal("2026-10-23", anchorTL.Anchor.Time.In(nyLoc).Format(time.DateOnly))
+		require.Len(anchorTL.History, 1)
+		assert.Equal(time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC), anchorTL.History[0].Meeting.Start)
+
+		// 3. Unbounded relationship view with Alice: Oct 23 all-day meeting must sort newer
+		// than Oct 22 21:00 EDT message and span Window 2026-10-22..2026-10-23.
+		relTL, err := timeline.Build(t.Context(), nySrc, timeline.Request{
+			With:  "alice-tz@example.test",
+			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+		})
+		require.NoError(err)
+		assert.Equal(timeline.Window{From: "2026-10-22", To: "2026-10-23"}, relTL.Window)
+		require.Len(relTL.History, 2)
+		assert.Equal("meeting", relTL.History[0].Kind)
+		assert.Equal("Summit Day", relTL.History[0].Meeting.Title.Text)
+		assert.Equal(time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC), relTL.History[0].Meeting.Start)
+		assert.Equal("burst", relTL.History[1].Kind)
+	})
 }

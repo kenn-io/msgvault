@@ -275,6 +275,12 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			return err
 		}
 		appendCalendarWarnings(out, occPage.Unexpandable)
+		slices.SortStableFunc(occPage.Occurrences, func(a, b store.CalendarOccurrence) int {
+			if c := occurrenceEffectiveTime(a, loc).Compare(occurrenceEffectiveTime(b, loc)); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.Ref, b.Ref)
+		})
 		visibleOccs := make([]store.CalendarOccurrence, 0, len(occPage.Occurrences))
 		visibleOccDays := make([][]string, 0, len(occPage.Occurrences))
 		dayCounts := make(map[string]int, len(dates))
@@ -283,7 +289,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			if strings.EqualFold(occ.Status, "cancelled") || occ.DeletedFromSource {
 				continue
 			}
-			upcomingEligible := includeUpcoming && occ.Start.After(now)
+			upcomingEligible := includeUpcoming && occurrenceEffectiveTime(occ, loc).After(now)
 			inUpcoming := upcomingEligible && upcomingCount < maxUpcoming
 			if upcomingEligible && !inUpcoming {
 				out.Truncated = true
@@ -323,7 +329,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 		}
 		for i, occ := range visibleOccs {
 			entry := meetingToEntry(occ, linked[occ.Ref], req.Scope)
-			if includeUpcoming && occ.Start.After(now) && len(out.Upcoming) < maxUpcoming {
+			if includeUpcoming && occurrenceEffectiveTime(occ, loc).After(now) && len(out.Upcoming) < maxUpcoming {
 				out.Upcoming = append(out.Upcoming, entry)
 			}
 			for _, dayKey := range visibleOccDays[i] {
@@ -375,7 +381,7 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 	}
 	for d := range meetingsByDay {
 		slices.SortStableFunc(meetingsByDay[d], func(a, b Entry) int {
-			if c := a.Time.Compare(b.Time); c != 0 {
+			if c := entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc)); c != 0 {
 				return c
 			}
 			return cmp.Compare(a.Ref, b.Ref)
@@ -576,15 +582,15 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 	}
 
 	slices.SortStableFunc(out.History, func(a, b Entry) int {
-		if c := b.Time.Compare(a.Time); c != 0 {
+		if c := entryEffectiveTime(b, loc).Compare(entryEffectiveTime(a, loc)); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.Ref, b.Ref)
 	})
 	if out.Window.From == "" && len(out.History) > 0 {
 		out.Window = Window{
-			From: out.History[len(out.History)-1].Time.In(loc).Format(time.DateOnly),
-			To:   out.History[0].Time.In(loc).Format(time.DateOnly),
+			From: entryLocalDate(out.History[len(out.History)-1], loc),
+			To:   entryLocalDate(out.History[0], loc),
 		}
 	}
 	return nil
@@ -687,7 +693,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		if err != nil {
 			return err
 		}
-		anchorTime = occ.Start.UTC()
+		anchorTime = occurrenceEffectiveTime(occ, loc)
 		anchorKind = "meeting"
 		e := meetingToEntry(occ, linked[occ.Ref], req.Scope)
 		e.Anchor = true
@@ -760,11 +766,13 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 	if before > 0 || after > 0 {
 		spanStart, spanEnd := anchorTime.Add(-24*time.Hour), anchorTime.Add(24*time.Hour)
 		if len(entries) > 0 {
-			if entries[0].Time.Before(spanStart) {
-				spanStart = entries[0].Time
+			firstTime := entryEffectiveTime(entries[0], loc)
+			if firstTime.Before(spanStart) {
+				spanStart = firstTime
 			}
-			if entries[len(entries)-1].Time.After(spanEnd) {
-				spanEnd = entries[len(entries)-1].Time
+			lastTime := entryEffectiveTime(entries[len(entries)-1], loc)
+			if lastTime.After(spanEnd) {
+				spanEnd = lastTime
 			}
 		}
 		linkedTranscripts := make(map[int64]bool)
@@ -797,18 +805,20 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 			if len(filtered) > maxMeetingsPerDay {
 				out.Truncated = true
 				slices.SortStableFunc(filtered, func(a, b store.CalendarOccurrence) int {
-					da := a.Start.Sub(anchorTime)
+					at := occurrenceEffectiveTime(a, loc)
+					bt := occurrenceEffectiveTime(b, loc)
+					da := at.Sub(anchorTime)
 					if da < 0 {
 						da = -da
 					}
-					db := b.Start.Sub(anchorTime)
+					db := bt.Sub(anchorTime)
 					if db < 0 {
 						db = -db
 					}
 					if c := cmp.Compare(da, db); c != 0 {
 						return c
 					}
-					return a.Start.Compare(b.Start)
+					return at.Compare(bt)
 				})
 				filtered = filtered[:maxMeetingsPerDay]
 			}
@@ -889,18 +899,20 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		if len(meetingEntries) > maxMeetingsPerDay {
 			out.Truncated = true
 			slices.SortStableFunc(meetingEntries, func(a, b Entry) int {
-				da := a.Time.Sub(anchorTime)
+				at := entryEffectiveTime(a, loc)
+				bt := entryEffectiveTime(b, loc)
+				da := at.Sub(anchorTime)
 				if da < 0 {
 					da = -da
 				}
-				db := b.Time.Sub(anchorTime)
+				db := bt.Sub(anchorTime)
 				if db < 0 {
 					db = -db
 				}
 				if c := cmp.Compare(da, db); c != 0 {
 					return c
 				}
-				return a.Time.Compare(b.Time)
+				return at.Compare(bt)
 			})
 			meetingEntries = meetingEntries[:maxMeetingsPerDay]
 		}
@@ -908,7 +920,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 	}
 
 	slices.SortStableFunc(entries, func(a, b Entry) int {
-		if c := a.Time.Compare(b.Time); c != 0 {
+		if c := entryEffectiveTime(a, loc).Compare(entryEffectiveTime(b, loc)); c != 0 {
 			return c
 		}
 		return cmp.Compare(a.Ref, b.Ref)
@@ -916,8 +928,8 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 	out.History = entries
 	if len(entries) > 0 {
 		out.Window = Window{
-			From: entries[0].Time.In(loc).Format(time.DateOnly),
-			To:   entries[len(entries)-1].Time.In(loc).Format(time.DateOnly),
+			From: entryLocalDate(entries[0], loc),
+			To:   entryLocalDate(entries[len(entries)-1], loc),
 		}
 	} else {
 		out.Window = Window{From: anchorDate, To: anchorDate}
@@ -1238,6 +1250,34 @@ func transcriptMeetingToEntry(pm store.TimelinePersonMeeting, scope Scope) Entry
 
 // occurrenceDatesInWindow returns every local date in [fromDate, toDate]
 // occupied by occ, honoring exclusive all-day EndDate and half-open timed [Start, End).
+// occurrenceEffectiveTime resolves an all-day event's civil StartDate at the
+// activity timezone boundary so differing calendar and activity timezones do
+// not shift it onto the previous or next day. Timed events keep occ.Start.UTC().
+func occurrenceEffectiveTime(occ store.CalendarOccurrence, loc *time.Location) time.Time {
+	if occ.AllDay && occ.StartDate != "" {
+		if boundary, _, err := calrecur.CivilDateBoundary(occ.StartDate, loc); err == nil {
+			return boundary.UTC()
+		}
+	}
+	return occ.Start.UTC()
+}
+
+func entryEffectiveTime(e Entry, loc *time.Location) time.Time {
+	if e.Kind == "meeting" && e.Meeting != nil && e.Meeting.AllDay && e.Meeting.StartDate != "" {
+		if boundary, _, err := calrecur.CivilDateBoundary(e.Meeting.StartDate, loc); err == nil {
+			return boundary.UTC()
+		}
+	}
+	return e.Time
+}
+
+func entryLocalDate(e Entry, loc *time.Location) string {
+	if e.Kind == "meeting" && e.Meeting != nil && e.Meeting.AllDay && e.Meeting.StartDate != "" {
+		return e.Meeting.StartDate
+	}
+	return e.Time.In(loc).Format(time.DateOnly)
+}
+
 func occurrenceDatesInWindow(occ store.CalendarOccurrence, fromDate, toDate string, loc *time.Location) []string {
 	var firstStr, lastStr string
 	if occ.AllDay {
