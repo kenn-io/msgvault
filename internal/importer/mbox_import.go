@@ -376,16 +376,30 @@ func ImportMbox(
 			log.Warn("existence check failed (any)", "error", err)
 		}
 
-		messageIDs := make([]int64, 0, len(existingWithRaw))
-		for _, id := range existingWithRaw {
-			messageIDs = append(messageIDs, id)
-		}
-		existingLabels, err := st.MessageLabelIDsBatchContext(ctx, messageIDs)
-		if err != nil {
-			log.Warn("failed to load message labels", "error", err)
+		batchHeaderLabels := make([][]string, len(pending))
+		hasLabels := len(labelIDs) > 0
+		for i, p := range pending {
+			if groupFallback != "" {
+				batchHeaderLabels[i] = mime.ParseGoogleGroupsHeaders(p.Msg.Raw, groupFallback).Labels
+			} else {
+				batchHeaderLabels[i] = mime.ParseGmailLabels(p.Msg.Raw)
+			}
+			hasLabels = hasLabels || len(batchHeaderLabels[i]) > 0
 		}
 
-		for _, p := range pending {
+		var existingLabels map[int64][]int64
+		if hasLabels {
+			messageIDs := make([]int64, 0, len(existingWithRaw))
+			for _, id := range existingWithRaw {
+				messageIDs = append(messageIDs, id)
+			}
+			existingLabels, err = st.MessageLabelIDsBatchContext(ctx, messageIDs)
+			if err != nil {
+				log.Warn("failed to load message labels", "error", err)
+			}
+		}
+
+		for i, p := range pending {
 			if ctx.Err() != nil {
 				stopCancelled()
 				return true
@@ -396,14 +410,8 @@ func ImportMbox(
 			summary.BytesProcessed += int64(len(p.Msg.Raw))
 
 			messageLabelIDs := append([]int64(nil), labelIDs...)
-			var headerLabels []string
-			if groupFallback != "" {
-				headerLabels = mime.ParseGoogleGroupsHeaders(p.Msg.Raw, groupFallback).Labels
-			} else {
-				headerLabels = mime.ParseGmailLabels(p.Msg.Raw)
-			}
 			var labelErr error
-			for _, name := range headerLabels {
+			for _, name := range batchHeaderLabels[i] {
 				id, ok := headerLabelIDs[name]
 				if !ok {
 					id, labelErr = st.EnsureLabel(ctx, src.ID, name, name, "user")
@@ -465,6 +473,8 @@ func ImportMbox(
 									stopCancelled()
 									return true
 								}
+								cp.ErrorsCount++
+								summary.Errors++
 								log.Warn("failed to add labels to existing message",
 									"source_message_id", p.SourceMsg, "error", err)
 							} else {

@@ -2,6 +2,7 @@ package mime
 
 import (
 	"encoding/csv"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -57,11 +58,18 @@ func ParseGmailLabels(raw []byte) []string {
 	return gmailLabels(tokenizeHeaders(raw))
 }
 
+var encodedWord = regexp.MustCompile(`=\?[^?\s]+\?[bBqQ]\?[^?]*\?=`)
+
 func gmailLabels(headers map[string][]string) []string {
 	var result []string
 	for _, value := range headers["x-gmail-labels"] {
-		// One encoded word can hold the whole list, so decode before splitting.
-		value = decodeHeader(value)
+		// A comma outside encoded words separates labels, so each label is
+		// decoded after splitting and keeps its own encoded commas. Otherwise
+		// encoded words may hold the whole list, so decode before splitting.
+		perLabel := strings.Contains(encodedWord.ReplaceAllString(value, ""), ",")
+		if !perLabel {
+			value = decodeHeader(value)
+		}
 		reader := csv.NewReader(strings.NewReader(value))
 		reader.TrimLeadingSpace = true
 		labels, err := reader.Read()
@@ -69,6 +77,9 @@ func gmailLabels(headers map[string][]string) []string {
 			labels = strings.Split(value, ",")
 		}
 		for _, label := range labels {
+			if perLabel {
+				label = decodeHeader(label)
+			}
 			if label = strings.TrimSpace(textutil.ReplaceNUL(strings.ToValidUTF8(label, "\uFFFD"))); label != "" {
 				result = append(result, label)
 			}

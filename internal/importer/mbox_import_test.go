@@ -281,6 +281,26 @@ func TestImportMbox_GmailTakeoutLabels(t *testing.T) {
 	assert.ElementsMatch([]string{"Sent", "Important"}, labelNames())
 }
 
+func TestImportMbox_ReimportCountsLabelWriteFailure(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger")
+	assert, require := assert.New(t), require.New(t)
+	st, dir := openTestStore(t)
+	path := filepath.Join(dir, "takeout.mbox")
+	require.NoError(os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Gmail-Labels: Sent\nSubject: One\n\nHello.\n"), 0600))
+	opts := MboxImportOptions{Identifier: "me@example.com"}
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_labels`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_message_labels BEFORE INSERT ON message_labels BEGIN SELECT RAISE(FAIL, 'label failed'); END`)
+	require.NoError(err)
+
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(err)
+	assert.Equal(int64(1), summary.Errors)
+	assert.Zero(summary.LabelsUpdated)
+}
+
 func TestImportMbox_UnchangedRejectsReservedOperation(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	path := filepath.Join(t.TempDir(), "archive.mbox")
