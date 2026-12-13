@@ -354,6 +354,7 @@ func (e *LiveExploreEngine) loadLiveExploreStats(
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	stats := make(map[string]liveExploreEntryStats, len(values))
 	for rows.Next() {
 		var key string
@@ -362,7 +363,6 @@ func (e *LiveExploreEngine) loadLiveExploreStats(
 			&key, &st.anchorID, &st.messageCount, &st.hasAttachments,
 			&st.deletedFromSource, &st.attachmentCount, &st.attachmentSize,
 		); err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
 		stats[key] = st
@@ -397,13 +397,13 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	participants := make(map[string]*liveExploreEntryParticipants, len(values))
 	for rows.Next() {
 		var key, label string
 		var participantID int64
 		var hasPerson bool
 		if err := rows.Scan(&key, &participantID, &hasPerson, &label); err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
 		entry := participants[key]
