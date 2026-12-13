@@ -403,15 +403,33 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		memberPred, memberArgs = timelineParticipantPredicate("ae", q.ParticipantID)
 	}
 
-	// 1. Person/participant-linked calendar candidates that can overlap [expandFrom, expandTo).
+	// 1. Person/participant-linked calendar candidates.
+	// When undated, include older completed recurring series and exceptions so
+	// historical recurring meetings are not dropped behind the default 1-year
+	// trailing window used for ongoing series.
+	undated := fromDate == "" && toDate == ""
 	expandFrom, expandTo := personCalendarExpansionWindow(fromDate, toDate, loc, now)
 	lower := expandFrom.UTC().Add(-calendarCandidateMargin)
 	upper := expandTo.UTC().Add(calendarCandidateMargin)
-	excPred, excArgs := calendarExceptionWindow(s.dialect, lower, upper)
+
+	var seriesCond string
+	var seriesArgs []any
+	var excPred string
+	var excArgs []any
+	if undated {
+		seriesCond = "e.kind = ? AND COALESCE(e.status, '') <> ? AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%')"
+		seriesArgs = []any{calendarSeriesKind, calendarCancelledStatus, upper}
+		excPred = "e.kind = ? AND COALESCE(e.status, '') <> ?"
+		excArgs = []any{calendarExceptionKind, calendarCancelledStatus}
+	} else {
+		seriesCond = "e.kind = ? AND COALESCE(e.status, '') <> ? AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%') AND (e.recurrence_end_at IS NULL OR e.recurrence_end_at >= ?)"
+		seriesArgs = []any{calendarSeriesKind, calendarCancelledStatus, upper, lower}
+		excPred, excArgs = calendarExceptionWindow(s.dialect, lower, upper)
+	}
 
 	singleCond := "e.kind = ? AND COALESCE(e.status, '') <> ?"
 	singleArgs := []any{calendarSingleKind, calendarCancelledStatus}
-	if fromDate != "" || toDate != "" {
+	if !undated {
 		// Use interval overlap so multi-day single events starting before the
 		// requested window are still selected.
 		singleCond += " AND ((e.start_at < ? AND e.end_at >= ?) OR (e.start_at IS NULL OR e.end_at IS NULL))"
@@ -424,11 +442,11 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		"m.deleted_from_source_at IS NULL",
 		FullActivityEventWhere("ae"),
 		memberPred,
-		"((e.kind = ? AND COALESCE(e.status, '') <> ? AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%') AND (e.recurrence_end_at IS NULL OR e.recurrence_end_at >= ?)) OR (" + excPred + ") OR (" + singleCond + "))",
+		"((" + seriesCond + ") OR (" + excPred + ") OR (" + singleCond + "))",
 	}
 	calArgs := []any{messageTypeCalendarEvent}
 	calArgs = append(calArgs, memberArgs...)
-	calArgs = append(calArgs, calendarSeriesKind, calendarCancelledStatus, upper, lower)
+	calArgs = append(calArgs, seriesArgs...)
 	calArgs = append(calArgs, excArgs...)
 	calArgs = append(calArgs, singleArgs...)
 	if scope, scopeArgs := sourceScopeClause(ctx, "ae.source_id"); scope != "" {
@@ -439,9 +457,10 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 
 	calIDs := make([]int64, 0)
 	personCalIDs := make(map[int64]bool)
+	recurrenceEnds := make(map[int64]time.Time)
 	if err := func() error {
 		idRows, queryErr := reader.QueryContext(ctx, `
-			SELECT ae.message_id
+			SELECT ae.message_id, e.recurrence_end_at
 			FROM activity_events ae
 			JOIN messages m ON m.id = ae.message_id
 			JOIN calendar_events e ON e.message_id = ae.message_id
@@ -454,7 +473,8 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		defer func() { _ = idRows.Close() }()
 		for idRows.Next() {
 			var id int64
-			if scanErr := idRows.Scan(&id); scanErr != nil {
+			var recEnd nullableTimestamp
+			if scanErr := idRows.Scan(&id, &recEnd); scanErr != nil {
 				return fmt.Errorf("scan person calendar event: %w", scanErr)
 			}
 			if len(calIDs) == maxTimelineBurstLimit {
@@ -464,6 +484,9 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 			if !personCalIDs[id] {
 				personCalIDs[id] = true
 				calIDs = append(calIDs, id)
+			}
+			if recEnd.Valid {
+				recurrenceEnds[id] = recEnd.Time.UTC()
 			}
 		}
 		return idRows.Err()
@@ -482,13 +505,114 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 		if err != nil {
 			return result, err
 		}
-		relatedRows, err := s.meetingRelatedRows(ctx, seedRows, expandFrom, expandTo, &budget)
-		if err != nil {
-			return result, err
+		page := CalendarOccurrencePage{
+			Occurrences:  []CalendarOccurrence{},
+			Unexpandable: []CalendarUnexpandable{},
 		}
-		page, err := s.expandCalendarRows(ctx, relatedRows, expandFrom, expandTo, false, &budget)
-		if err != nil {
-			return result, err
+		expandSeedBatch := func(batch []CalendarEventRow, from, to time.Time) error {
+			if len(batch) == 0 {
+				return nil
+			}
+			relatedRows, err := s.meetingRelatedRows(ctx, batch, from, to, &budget)
+			if err != nil {
+				return err
+			}
+			sub, err := s.expandCalendarRows(ctx, relatedRows, from, to, false, &budget)
+			if err != nil {
+				return err
+			}
+			page.Occurrences = append(page.Occurrences, sub.Occurrences...)
+			page.Unexpandable = append(page.Unexpandable, sub.Unexpandable...)
+			return nil
+		}
+		if !undated {
+			if err := expandSeedBatch(seedRows, expandFrom, expandTo); err != nil {
+				return result, err
+			}
+		} else {
+			type seriesKey struct {
+				source int64
+				id     string
+			}
+			olderSeriesKeys := make(map[seriesKey]bool)
+			var olderSeries, olderExceptions, recentSeeds []CalendarEventRow
+			for _, row := range seedRows {
+				if row.Event.Kind == calendarSeriesKind {
+					if recEnd, ok := recurrenceEnds[row.MessageID]; ok && recEnd.Before(expandFrom) {
+						olderSeries = append(olderSeries, row)
+						if row.Event.ProviderEventID != "" {
+							olderSeriesKeys[seriesKey{row.SourceID, row.Event.ProviderEventID}] = true
+						}
+					}
+				}
+			}
+			for _, row := range seedRows {
+				if row.Event.Kind == calendarSeriesKind {
+					if recEnd, ok := recurrenceEnds[row.MessageID]; ok && recEnd.Before(expandFrom) {
+						continue
+					}
+				}
+				if row.Event.Kind == calendarExceptionKind {
+					if olderSeriesKeys[seriesKey{row.SourceID, row.Event.SeriesProviderID}] {
+						continue
+					}
+					var at time.Time
+					if row.Event.Start != nil {
+						at = row.Event.Start.UTC()
+					} else if row.Event.Original != nil {
+						if parsed, err := meetingIdentityTime(*row.Event.Original); err == nil {
+							at = parsed.UTC()
+						}
+					}
+					if !at.IsZero() && at.Before(expandFrom) {
+						olderExceptions = append(olderExceptions, row)
+						continue
+					}
+				}
+				recentSeeds = append(recentSeeds, row)
+			}
+			if err := expandSeedBatch(recentSeeds, expandFrom, expandTo); err != nil {
+				return result, err
+			}
+			slices.SortStableFunc(olderSeries, func(a, b CalendarEventRow) int {
+				if c := recurrenceEnds[b.MessageID].Compare(recurrenceEnds[a.MessageID]); c != 0 {
+					return c
+				}
+				return cmp.Compare(b.MessageID, a.MessageID)
+			})
+			for _, row := range olderSeries {
+				recEnd := recurrenceEnds[row.MessageID]
+				sTo := recEnd.Add(24 * time.Hour)
+				if sTo.After(expandTo) {
+					sTo = expandTo
+				}
+				sFrom := recEnd.AddDate(-1, 0, 0)
+				if row.Event.Start != nil {
+					startBound := row.Event.Start.UTC().Add(-24 * time.Hour)
+					if startBound.After(sFrom) {
+						sFrom = startBound
+					}
+				}
+				if err := expandSeedBatch([]CalendarEventRow{row}, sFrom, sTo); err != nil {
+					return result, err
+				}
+			}
+			for _, row := range olderExceptions {
+				var at time.Time
+				if row.Event.Start != nil {
+					at = row.Event.Start.UTC()
+				} else if row.Event.Original != nil {
+					if parsed, err := meetingIdentityTime(*row.Event.Original); err == nil {
+						at = parsed.UTC()
+					}
+				}
+				if at.IsZero() {
+					continue
+				}
+				if err := expandSeedBatch([]CalendarEventRow{row}, at.Add(-48*time.Hour), at.Add(48*time.Hour)); err != nil {
+					return result, err
+				}
+			}
 		}
 		result.Unexpandable = append(result.Unexpandable, page.Unexpandable...)
 

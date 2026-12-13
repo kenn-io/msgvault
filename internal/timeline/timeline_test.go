@@ -1312,4 +1312,51 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal(time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC), relTL.History[0].Meeting.Start)
 		assert.Equal("burst", relTL.History[1].Kind)
 	})
+
+	t.Run("undated relationship view includes older completed recurring series", func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		fresh := storetest.New(t)
+		colleaguePart := fresh.EnsureParticipant("former-colleague@example.test", "Former Colleague", "example.test")
+		_, _, err := fresh.Store.CreatePersonFromParticipant(colleaguePart)
+		require.NoError(err)
+
+		calSrc, err := fresh.Store.GetOrCreateSource("gcal", "owner@example.test")
+		require.NoError(err)
+		require.NoError(fresh.Store.UpdateSourceSyncConfig(t.Context(), calSrc.ID, `{"calendar_id":"owner@example.test","time_zone":"UTC"}`))
+
+		// Completed 3-occurrence weekly series from March 2023 (over 3 years before clock in Oct 2026).
+		seriesStart := time.Date(2023, 3, 1, 15, 0, 0, 0, time.UTC)
+		seriesEnd := seriesStart.Add(30 * time.Minute)
+		rawSeries := fmt.Sprintf(`{"id":"evt-old-series","status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},"recurrence":["RRULE:FREQ=WEEKLY;COUNT=3"],"attendees":[{"email":"former-colleague@example.test","displayName":"Former Colleague"}]}`,
+			seriesStart.Format(time.RFC3339), seriesEnd.Format(time.RFC3339))
+		seriesID, err := fresh.Store.PersistMessage(&store.MessagePersistData{
+			Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: "cal-old-series", MessageType: "calendar_event", SentAt: sql.NullTime{Time: seriesStart, Valid: true}, Subject: sql.NullString{String: "2023 Weekly Sync", Valid: true}},
+			Conversation: &store.ConversationPersistData{SourceConversationID: "cal-old-series", ConversationType: "calendar", Title: "2023 Weekly Sync"},
+			RawMIME:      []byte(rawSeries), RawFormat: "gcal_json",
+			Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(fresh.Store.ReplaceMessageRecipients(seriesID, "to", []int64{colleaguePart}, []string{"Former Colleague"}))
+
+		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
+		require.NoError(err)
+		_, err = proj.RunOnce(t.Context())
+		require.NoError(err)
+
+		freshSrc := timeline.Sources{
+			Store:    fresh.Store,
+			Location: time.UTC,
+			Clock:    func() time.Time { return time.Date(2026, 10, 22, 18, 0, 0, 0, time.UTC) },
+		}
+		tl, err := timeline.Build(t.Context(), freshSrc, timeline.Request{
+			With:  "former-colleague@example.test",
+			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
+		})
+		require.NoError(err)
+		require.Len(tl.History, 3, "undated relationship view must include completed recurring series older than 1 year")
+		assert.Equal("2023-03-15", tl.History[0].Time.UTC().Format(time.DateOnly))
+		assert.Equal("2023-03-08", tl.History[1].Time.UTC().Format(time.DateOnly))
+		assert.Equal("2023-03-01", tl.History[2].Time.UTC().Format(time.DateOnly))
+		assert.Equal(timeline.Window{From: "2023-03-01", To: "2023-03-15"}, tl.Window)
+	})
 }
