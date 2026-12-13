@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 const (
@@ -606,6 +607,14 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
+	if s.sharedTextProvider(r.Context(), current) {
+		for _, update := range request.Updates {
+			if sharedTextProviderSetting(update.Key) {
+				writeError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
+				return
+			}
+		}
+	}
 	credentials, err := providercredentials.Read(current.TokensDir())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
@@ -613,6 +622,10 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	edits, restartRequired, err := settingsEdits(current, request.Updates)
 	if err != nil {
+		if fieldErr, ok := errors.AsType[*vector.FieldError](err); ok {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+			return
+		}
 		if errors.Is(err, errInvalidSettingUpdate) {
 			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 			return
@@ -717,6 +730,13 @@ func (s *Server) writeSettingsConfigError(w http.ResponseWriter, err error) {
 	case errors.Is(err, config.ErrAmbiguousConfigTarget), errors.Is(err, config.ErrUnsafeConfigTarget):
 		writeError(w, http.StatusConflict, "settings_edit_rejected", "Settings could not be edited safely")
 	case errors.Is(err, config.ErrInvalidConfigCandidate):
+		var fieldErr *vector.FieldError
+		if errors.As(err, &fieldErr) && errors.Is(fieldErr, vector.ErrRequired) {
+			if _, ok := settingsDefinitionByKey()[fieldErr.Key]; ok {
+				writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+				return
+			}
+		}
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 	default:
 		writeError(w, http.StatusInternalServerError, "settings_write_failed", "Could not write settings")
@@ -735,12 +755,50 @@ func (s *Server) readPersistedSettings() (config.ConfigFile, *config.Config, err
 	return snapshot, loaded, nil
 }
 
+// sharedTextProvider reports whether the runtime follows a shared embedding
+// server, named or built in, that the saved settings don't configure.
+func (s *Server) sharedTextProvider(ctx context.Context, saved *config.Config) bool {
+	s.importMu.Lock()
+	controller := s.localEmbeddings
+	s.importMu.Unlock()
+	if controller == nil {
+		return false
+	}
+	status, err := controller.Inspect(ctx)
+	if err != nil {
+		return false
+	}
+	return status.Provider == "server" || (status.Provider == "builtin" && !saved.Vector.TextProviderConfigured())
+}
+
+// sharedTextProviderSettings are the settings the shared server supplies.
+// Tuning settings such as timeout and batch size stay editable.
+var sharedTextProviderSettings = map[string]struct{}{
+	"vector.enabled":                    {},
+	"vector.embeddings.api_format":      {},
+	"vector.embeddings.endpoint":        {},
+	"vector.embeddings.api_key_env":     {},
+	"vector.embeddings.api_key":         {},
+	"vector.embeddings.model":           {},
+	"vector.embeddings.document_prefix": {},
+	"vector.embeddings.query_prefix":    {},
+	"vector.embeddings.dimension":       {},
+	"vector.embeddings.max_input_chars": {},
+}
+
+func sharedTextProviderSetting(key string) bool {
+	_, ok := sharedTextProviderSettings[key]
+	return ok
+}
+
 func (s *Server) buildSettingsResponse(
 	ctx context.Context,
 	cfg *config.Config,
 	credentials providercredentials.Snapshot,
 	pendingRestart bool,
 ) (SettingsResponse, error) {
+	_, _, runtimeConfig := s.vectorComponents()
+	shared := s.sharedTextProvider(ctx, cfg)
 	settings := make([]Setting, 0, len(settingsCatalog))
 	for _, definition := range settingsCatalog {
 		metadata := metadataForSetting(definition.key)
@@ -784,6 +842,12 @@ func (s *Server) buildSettingsResponse(
 			setting.Secret = &SecretSettingState{Configured: value != "", Hint: secretHint(value)}
 		} else {
 			setting.Value = settingValue(definition.kind, definition.read(cfg))
+		}
+		if shared && sharedTextProviderSetting(definition.key) {
+			setting.Inherited = true
+			if setting.Secret == nil {
+				setting.Value = settingValue(definition.kind, definition.read(&config.Config{Vector: runtimeConfig}))
+			}
 		}
 		settings = append(settings, setting)
 	}
@@ -997,6 +1061,9 @@ func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Ed
 			value = normalizeSettingValue(update.Key, converted)
 		}
 		if err := validateSettingUpdate(update.Key, value, definition.options); err != nil {
+			if text, ok := value.(string); ok && text == "" {
+				return nil, false, &vector.FieldError{Key: update.Key, Err: vector.ErrRequired}
+			}
 			return nil, false, fmt.Errorf("%w: %s", errInvalidSettingUpdate, update.Key)
 		}
 		edits = append(edits, config.Edit{Key: update.Key, Value: value})

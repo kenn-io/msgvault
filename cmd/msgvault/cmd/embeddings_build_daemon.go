@@ -47,7 +47,7 @@ func (a *storeAPIAdapter) runCLIEmbeddingsBuild(ctx context.Context, req api.CLI
 						// Adopt a migration candidate or settings applied from the shared choice.
 						if ok && api.ExplicitVectorConfig(cmd.Context()) {
 							saved.Vector = published
-						} else if ok && published.Enabled && !textProviderConfigured(saved.Vector) {
+						} else if ok && published.Enabled && !saved.Vector.TextProviderConfigured() {
 							saved.Vector.Enabled = published.Enabled
 							saved.Vector.Embeddings = published.Embeddings
 						}
