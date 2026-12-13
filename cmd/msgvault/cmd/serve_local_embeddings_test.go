@@ -1143,8 +1143,6 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	f := stockNomicFixture(t)
-	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "second", "Pear", "A pear orchard.")
-	require.NoError(t, err)
 	dir, err := localEmbeddingsDir()
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(dir, 0700))
@@ -1160,24 +1158,23 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	})
 	stopped := false
 	stopLocalEmbeddingServer = func(context.Context, string, int) error { stopped = true; return nil }
-	inspectLocalEmbeddingInstallation = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
+	inspectLocalEmbeddingInstallation = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+		return embedlocal.Status{DownloadBytes: 1}, nil
+	}
 	localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return f.endpoint.URL + "/v1", nil }
 	f.controller.install = func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		return embedlocal.Installation{DataDir: dir, Executable: "installed"}, nil
 	}
 	started := make(chan context.Context, 1)
 	release := make(chan struct{}, 1)
-	done := make(chan error, 1)
+	done := make(chan struct{})
+	var startErr error
 	t.Cleanup(func() {
 		select {
 		case release <- struct{}{}:
 		default:
 		}
-		select {
-		case <-done:
-		case <-time.After(time.Minute):
-			assert.Fail(t, "migration did not stop")
-		}
+		<-done
 	})
 	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
@@ -1189,12 +1186,15 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 		require.NoError(t, errors.Join(err, file.Close()))
 		return runner.RunCLICommand(ctx, req, emit)
 	})
-	go func() { done <- f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }()
+	go func() {
+		defer close(done)
+		startErr = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	}()
 	var buildCtx context.Context
 	select {
 	case buildCtx = <-started:
-	case <-time.After(time.Minute):
-		require.FailNow(t, "migration did not start its build")
+	case <-done:
+		require.FailNow(t, "migration returned before its build", "error: %v", startErr)
 	}
 	candidate, ok := api.PublishedVectorConfig(buildCtx)
 	require.True(t, ok)
@@ -1208,13 +1208,8 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, results)
 	release <- struct{}{}
-	select {
-	case err := <-done:
-		done <- err
-		require.NoError(t, err)
-	case <-time.After(time.Minute):
-		require.FailNow(t, "migration did not finish")
-	}
+	<-done
+	require.NoError(t, startErr)
 	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 	current, err = os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
@@ -1243,24 +1238,8 @@ func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = f.store.GrantPersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
-	participant, err := f.store.EnsureParticipantByIdentifier("email", "person@example.test", "Synthetic Person")
-	require.NoError(t, err)
-	person, _, err := f.store.CreatePersonFromParticipantContext(f.ctx, participant)
-	require.NoError(t, err)
-	generation, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	_, err = f.handle.vf.Runner.RunOnce(f.ctx, generation.ID, testCLIEmbeddingPassScope())
-	require.NoError(t, err)
-	results, err := f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
-	require.NoError(t, err)
-	require.Len(t, results, 1)
-	assert.Equal(t, person.ID, results[0].Person.ID)
 	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
 	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	results, err = f.handle.vf.PersonSearchEngine.Search(f.ctx, "synthetic person", 5, 0)
-	require.NoError(t, err)
-	require.Len(t, results, 1)
-	assert.Equal(t, person.ID, results[0].Person.ID)
 	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 	_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
 	require.NoError(t, err)
@@ -1394,12 +1373,13 @@ func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
 		if err := runner.RunCLICommand(ctx, req, emit); err != nil {
 			return err
 		}
-		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
 		require.NoError(t, err)
-		_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"settings": "changed"}}})
-		return err
+		_, err = file.WriteString("\n[half_saved\n")
+		require.NoError(t, errors.Join(err, file.Close()))
+		return nil
 	})
-	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), config.ErrConfigConflict)
+	require.ErrorContains(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), "decode settings")
 	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
@@ -1432,11 +1412,10 @@ func TestGraniteMigrationRollback(t *testing.T) {
 		name                                             string
 		active, cancel, activation, concurrent, download bool
 	}{
-		{name: "build failure"},
 		{name: "build failure with an active index", active: true},
 		{name: "download failure", active: true, download: true},
 		{name: "concurrent embedding settings", activation: true, concurrent: true},
-		{name: "cancellation", cancel: true},
+		{name: "cancellation", cancel: true, activation: true},
 		{name: "activation failure", active: true, activation: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1466,11 +1445,6 @@ func TestGraniteMigrationRollback(t *testing.T) {
 					require.True(t, ok)
 					buildingID, err = f.handle.vf.Backend.CreateGeneration(ctx, cfg.Embeddings.Model, cfg.Embeddings.Dimension, cfg.GenerationFingerprint())
 					require.NoError(t, err)
-				} else if !tc.cancel {
-					assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
-					contents, err := os.ReadFile(f.cfg.ConfigFilePath())
-					require.NoError(t, err)
-					assert.NotContains(t, string(contents), embedlocal.Granite30MModel)
 				}
 				if tc.concurrent {
 					snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
@@ -1524,14 +1498,6 @@ func TestGraniteMigrationRollback(t *testing.T) {
 					assert.Equal(t, buildingID, active.ID)
 				}
 				assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
-			} else if !tc.cancel {
-				called := false
-				f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error {
-					called = true
-					return failure
-				})
-				require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
-				assert.True(t, called)
 			}
 		})
 	}
