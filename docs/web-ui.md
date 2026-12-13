@@ -822,7 +822,7 @@ it and asks for confirmation before starting a full rebuild.
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
 and **Advanced**. **Appearance** holds theme, density, and default search mode.
-**Search by meaning** configures text and visual embeddings and displays any
+**Search by meaning** has **Turn on** like **Overview**, configures text and visual embeddings, and displays any
 shared local embedding server recorded for msgvault when no dedicated provider
 is configured. **People** holds **People lookups**, named enrichment providers,
 People sweep profiles, **Fields kept updated** (the fields **Keep this profile

@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/operations"
 	"go.kenn.io/msgvault/internal/providercredentials"
@@ -151,6 +152,11 @@ func runEmbedWithOptions(cmd *cobra.Command, opts managedEmbedOptions) error {
 		closeFn = sb.Close
 	}
 	defer func() { _ = closeFn() }()
+	if before := api.BeforeGeneration(ctx); before != nil {
+		if err := before(ctx, backend); err != nil {
+			return err
+		}
+	}
 
 	genOpts := embedGenerationOpts{
 		FullRebuild:   opts.fullRebuild,
@@ -379,6 +385,11 @@ func activateBuiltGeneration(
 		_, _ = fmt.Fprintln(stderr, incomplete)
 		return false, nil
 	}
+	if before := api.BeforeActivation(ctx); before != nil {
+		if err := before(ctx); err != nil {
+			return false, err
+		}
+	}
 	if apiFormat.PerMessage() {
 		if err := backend.ActivateGeneration(ctx, gen, false); err != nil {
 			return false, fmt.Errorf("activate generation: %w", err)
@@ -438,12 +449,8 @@ type embedGenerationOpts struct {
 // generation; activation is considered only in that case.
 func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embedGenerationOpts) (vector.GenerationID, bool, error) {
 	if opts.SetupIfNeeded {
-		active, err := backend.ActiveGeneration(ctx)
-		if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
-			return 0, false, fmt.Errorf("lookup active generation: %w", err)
-		}
-		if err == nil && active.Fingerprint != opts.Fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
-			return 0, false, fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+		if err := refuseNewerActiveGeneration(ctx, backend, opts.Fingerprint); err != nil {
+			return 0, false, err
 		}
 	}
 	if opts.FullRebuild && !opts.SetupIfNeeded {
@@ -478,8 +485,8 @@ func pickEmbedGeneration(ctx context.Context, backend vector.Backend, opts embed
 	}
 	if building != nil {
 		if opts.SetupIfNeeded && building.Fingerprint != opts.Fingerprint {
-			if vector.NewerGenerationPolicy(building.Fingerprint) {
-				return 0, false, fmt.Errorf("unfinished generation %d uses an unknown or newer embedding policy; use a newer msgvault to finish it, or retire it explicitly with msgvault embeddings retire %d", building.ID, building.ID)
+			if err := refuseNewerBuilding(building, opts.Fingerprint); err != nil {
+				return 0, false, err
 			}
 			if err := backend.RetireGeneration(ctx, building.ID, false); err != nil {
 				return 0, false, fmt.Errorf("retire unfinished generation: %w", err)

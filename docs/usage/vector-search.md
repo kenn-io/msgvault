@@ -52,7 +52,7 @@ you already have, start with
 ## Turn on search by meaning
 
 To enable semantic search from the Web UI, open **Settings**, go to
-**Overview**, and click **Turn on** beside **Search by meaning**. MsgVault
+**Overview** or **Search by meaning**, and click **Turn on** beside **Search by meaning**. MsgVault
 downloads the shared local server if needed, builds the message index, and
 turns on semantic search in the running daemon. You can watch download and
 indexing progress in that row, or close the page and keep using keyword
@@ -68,6 +68,12 @@ If another app recorded an embedding server for MsgVault to use, MsgVault uses
 that server in place of the built-in one under the same conditions, and
 **Settings** shows the server's address. When the server or its model changes,
 MsgVault rebuilds the message index at its next start.
+
+The built-in server uses Granite 30M. Existing setups using the standard built-in Nomic recipe migrate automatically at startup. Meaning search continues using Nomic while the Granite index builds. If the build fails, it retries at the next start. Custom built-in recipes and Ollama, OpenAI, Voyage, and named-server setups keep their models.
+
+An active people-search consent for the current Nomic model keeps that model in place. To move to Granite, run `msgvault person provider revoke --semantic-embeddings`, then restart msgvault with `msgvault daemon restart`. After migration, review the new policy with `msgvault person provider consent --semantic-embeddings` and grant consent with `msgvault person provider consent --semantic-embeddings --yes`. Consent for Nomic does not transfer to Granite.
+
+The Granite index covers roughly the first 31,000 characters of very long messages. Keyword search can still find text beyond that point.
 
 If Ollama already serves `nomic-embed-text`, **Turn on** uses it, and an
 existing Ollama configuration stays on Ollama. When you open the Web UI from

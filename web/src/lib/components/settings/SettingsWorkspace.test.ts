@@ -135,6 +135,8 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
       if (path.endsWith('/runs')) return Response.json({ runs: [] });
       return Response.json({ conflicts: [] });
     }
+    // A working custom provider, which adds no built-in search row or error.
+    if (path === '/api/v1/embeddings/local') return Response.json({ provider: 'configured', phase: 'idle', running: false });
     if (path.includes('/embeddings/status')) return Response.json({}, { status: 503 });
     if (path.includes('/multimodal/status')) return Response.json({}, { status: 503 });
     if (path.includes('/settings/people-inference')) {
@@ -581,11 +583,15 @@ it('keeps a failed Overview action error on Overview', async () => {
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('carddav_sync', { supported_actions: ['carddav_sync'] })) });
     if (request.url.endsWith('/carddav/sync')) throw new Error('Synthetic sync failure');
+    if (request.url.endsWith('/embeddings/local')) return Response.json(localStatus({}));
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Sync now, Contacts' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
   await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Search by meaning' }));
+  expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
   expect(screen.queryByRole('alert')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
@@ -1301,6 +1307,28 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
   expect(screen.getByText('1 unsaved change')).toBeDefined();
 });
 
+it('reloads settings once when a followed setup starts indexing', async () => {
+  vi.useFakeTimers();
+  let phase = 'downloading';
+  const doc = settingsDoc();
+  const { client, operationsController, seen } = fixture(doc, request => {
+    if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+    return Response.json(localStatus({ phase, running: true }));
+  });
+  render(SettingsWorkspace, { client, operationsController, category: 'search' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const toggle = () => screen.getByRole('switch', { name: 'Semantic search' }) as HTMLInputElement;
+  const settingsReads = () => seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+  expect(toggle().checked).toBe(false);
+  const mounted = settingsReads();
+  // Setup saves the switch before it starts indexing.
+  phase = 'indexing';
+  (doc.settings as Setting[]).find(candidate => candidate.key === 'vector.enabled')!.value = typed(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(toggle().checked).toBe(true);
+  expect(settingsReads()).toBe(mounted + 1);
+});
+
 it.each([
   { coverage: 'incomplete', counts: { eligible_count: 10, embedded_count: 2, percentage: 20 }, actions: [] },
   { coverage: 'unavailable', counts: { eligible_count: 0, embedded_count: 0, percentage: 0 }, actions: ['build_index'] },
@@ -1428,7 +1456,7 @@ it('shows a saved custom provider only while startup runs or after it failed', a
     if (path === '/api/v1/embeddings/local') {
       reads += 1;
       if (reads === 1) return Response.json(localStatus({ ...savedCustom, running: true }));
-      if (reads === 2) { await startup; return Response.json(localStatus({ ...savedCustom, error: "Search by meaning couldn't start: model files are missing" })); }
+      if (reads >= 2) { await startup; return Response.json(localStatus({ ...savedCustom, error: "Search by meaning couldn't start: model files are missing" })); }
     }
   });
   render(SettingsWorkspace, { client, operationsController });
@@ -1524,6 +1552,67 @@ it('keeps a followed server whose index chip says On free of the setup error and
   await screen.findByText('On · embed.example.test/team-a');
   expect(within(searchRow()).queryByRole('alert')).toBeNull();
   expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull();
+});
+
+describe('Search by meaning tab', () => {
+  it('turns on built-in search without an endpoint when no provider is set', async () => {
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+      return Response.json(localStatus({}), { status: request.method === 'POST' ? 202 : 200 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
+    expect(seen.filter(request => request.method === 'PATCH')).toEqual([]);
+    expect(seen.filter(request => request.path === '/api/v1/multimodal/status')).toEqual([]);
+  });
+
+  it('drops the Turn on row after saving a custom provider', async () => {
+    let custom = false;
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/settings' && request.method === 'PATCH') { custom = true; return; }
+      if (path === '/api/v1/embeddings/local') return Response.json(localStatus(custom ? savedCustom : {}));
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await screen.findByRole('button', { name: 'Turn on' });
+    await fireEvent.input(screen.getByLabelText('Endpoint'), { target: { value: 'https://embed.example.test/v1' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull());
+    expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
+  });
+
+  it('clears a failed save error when Turn on is clicked', async () => {
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/settings' && request.method === 'PATCH') return Response.json({ error: 'invalid', message: 'Text embedding endpoint is required.' }, { status: 400 });
+      if (path === '/api/v1/embeddings/local') return Response.json(localStatus({}), { status: request.method === 'POST' ? 202 : 200 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await screen.findByRole('button', { name: 'Turn on' });
+    await fireEvent.click(screen.getByRole('switch', { name: 'Semantic search' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await screen.findByText('Text embedding endpoint is required.');
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(screen.queryByText('Text embedding endpoint is required.')).toBeNull());
+  });
+
+  it.each(['network', 'empty 503'] as const)('offers Retry when the first local status read fails (%s)', async failure => {
+    let reads = 0;
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+      if (++reads > 1) return Response.json(localStatus({}));
+      if (failure === 'network') throw new TypeError('Network interrupted');
+      return new Response('', { status: 503 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't check built-in search.");
+    expect(screen.queryByRole('button', { name: 'Set up Search by meaning' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry, Search by meaning' }));
+    expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(localPosts(seen)).toEqual([]);
+  });
 });
 
 function sharedSearchDoc(inherited: boolean) {
