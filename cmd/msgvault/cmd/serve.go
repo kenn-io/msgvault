@@ -5254,7 +5254,7 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 	}
 
 	var summary *gmail.SyncSummary
-	if _, runErr := s.GetLatestSync(source.ID); source.SyncCursor.String == "" && runErr == nil {
+	if _, runErr := s.GetLatestStartedSyncContext(ctx, source.ID, 0); source.SyncCursor.String == "" && runErr == nil {
 		// A stopped first sync leaves a run; a removed account that kept its schedule has none.
 		summary, err = syncer.FullWithFinalizer(ctx, source, nil)
 	} else {

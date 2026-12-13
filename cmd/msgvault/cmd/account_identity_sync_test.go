@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -145,9 +146,18 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	rebuildCacheAfterScheduledSourceRun = func(context.Context, string) error { return nil }
 	t.Cleanup(func() { rebuildCacheAfterScheduledSourceRun = originalRebuild })
 	listed = false
-	err = runScheduledSync(ctx, "user@example.com", st, nil, invocationFromContext(ctx))
-	require.ErrorContains(err, "run full sync first")
-	assert.False(listed, "a removed account's mailbox is not listed")
+	// The first attempt records its own failure, which the second must not
+	// mistake for a stopped download.
+	state := invocationFromContext(ctx)
+	state.syncAttempts = newSyncAttempts(ctx, st, nil, slog.New(slog.DiscardHandler))
+	require.NoError(state.syncAttempts.monitor.Refresh(ctx))
+	for range 2 {
+		err = state.syncAttempts.wrap(func(ctx context.Context) error {
+			return runScheduledSync(ctx, "user@example.com", st, nil, state)
+		})(ctx)
+		require.ErrorContains(err, "run full sync first")
+		assert.False(listed, "a removed account's mailbox is not listed")
+	}
 }
 
 func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {

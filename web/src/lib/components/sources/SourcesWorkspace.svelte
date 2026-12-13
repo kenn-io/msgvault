@@ -480,7 +480,7 @@
               <span class="muted">Queued since <time datetime={source.scheduler_queued_at} title={formatDateTime(source.scheduler_queued_at, 'long')}>{formatDateTime(source.scheduler_queued_at)}</time></span>
             {/if}
             {#if source.scheduled && source.next_sync_at}
-              <span class="muted next-sync">Next sync <time datetime={source.next_sync_at} title={formatDateTime(source.next_sync_at, 'long')}>{formatDateTime(source.next_sync_at)}</time></span>
+              <span class="muted">Next sync <time datetime={source.next_sync_at} title={formatDateTime(source.next_sync_at, 'long')}>{formatDateTime(source.next_sync_at)}</time></span>
             {/if}
           </div></td>
           <td>{@render lastGood(source.last_successful_sync?.completed_at)}</td>
@@ -634,9 +634,6 @@
   }
   :global(.source-table tbody td) {
     padding-inline: var(--pane-pad-x);
-  }
-  /* The three classes outrank the kit table, which top-aligns rows that hold a button. */
-  :global(.kit-table-wrapper.source-table .kit-table tbody td) {
     vertical-align: middle;
   }
   :global(.source-table thead th) {
@@ -684,13 +681,6 @@
   .action {
     text-align: right;
     white-space: nowrap;
-  }
-  /* In a phone's narrow column the date starts its own line and wraps evenly, so "AM" never sits alone. */
-  @media (max-width: 640px) {
-    .next-sync time {
-      display: block;
-      text-wrap: balance;
-    }
   }
   .notice {
     display: flex;
