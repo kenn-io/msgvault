@@ -1,0 +1,723 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"go.kenn.io/msgvault/internal/calrecur"
+)
+
+// TimelinePersonMeeting is one projected calendar event or standalone meeting
+// transcript linked to a saved person in activity_event_persons.
+type TimelinePersonMeeting struct {
+	Occurrence          *CalendarOccurrence
+	LinkedTranscriptIDs []int64
+	MessageID           int64
+	Subject             string
+	OccurredAt          time.Time
+	LocalDate           string
+}
+
+// ErrCalendarOccurrenceNotFound is returned when an evt:<id>[@key] anchor does
+// not match any visible archived calendar occurrence.
+var ErrCalendarOccurrenceNotFound = errors.New("calendar occurrence not found")
+
+// GetCalendarOccurrenceContext resolves a single evt:<id>[@key] reference within
+// the caller's source scope without scanning unrelated calendar series.
+func (s *Store) GetCalendarOccurrenceContext(ctx context.Context, rawRef string) (CalendarOccurrence, error) {
+	ref, err := ParseMeetingLinkRef(rawRef)
+	if err != nil || ref.Kind != meetingRefEvent {
+		return CalendarOccurrence{}, fmt.Errorf("%w: invalid calendar event reference", ErrInvalidActivityRequest)
+	}
+	ctx, release, err := s.BeginReadSnapshotContext(ctx)
+	if err != nil {
+		return CalendarOccurrence{}, err
+	}
+	defer release()
+
+	budget := calrecur.RequestReadBudget
+	key, err := s.meetingOccurrenceKey(ctx, endpointFromRef(ref), &budget)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
+		}
+		if errors.Is(err, ErrMeetingOccurrenceRequired) {
+			return CalendarOccurrence{}, fmt.Errorf("%w: %w", ErrInvalidActivityRequest, err)
+		}
+		return CalendarOccurrence{}, err
+	}
+	rows, err := s.meetingEventRows(ctx, "e.message_id = ?", []any{key.ID}, &budget)
+	if err != nil {
+		return CalendarOccurrence{}, err
+	}
+	if len(rows) == 0 {
+		return CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
+	}
+	row := rows[0]
+	var page CalendarOccurrencePage
+	identity := ref.Identity
+	if identity == (calrecur.Identity{}) && row.Event.Original != nil {
+		identity = *row.Event.Original
+	}
+	if row.Event.Kind == calendarSeriesKind && identity != (calrecur.Identity{}) {
+		at, parseErr := meetingIdentityTime(identity)
+		if parseErr != nil {
+			return CalendarOccurrence{}, fmt.Errorf("%w: invalid occurrence date", ErrInvalidActivityRequest)
+		}
+		page, err = s.meetingExpandWindow(ctx, rows, at.Add(-48*time.Hour), at.Add(48*time.Hour), &budget)
+	} else if row.Event.Start != nil {
+		page, err = s.meetingExpandWindow(ctx, rows, row.Event.Start.Add(-24*time.Hour), row.Event.Start.Add(24*time.Hour), &budget)
+	} else if identity != (calrecur.Identity{}) {
+		// Expand sparse recurring-event exceptions (such as cancellations with
+		// originalStartTime and no start/end) together with their related master
+		// so inherited occurrence bounds and metadata are populated.
+		at, parseErr := meetingIdentityTime(identity)
+		if parseErr != nil {
+			return CalendarOccurrence{}, fmt.Errorf("%w: invalid occurrence date", ErrInvalidActivityRequest)
+		}
+		page, err = s.meetingExpandWindow(ctx, rows, at.Add(-48*time.Hour), at.Add(48*time.Hour), &budget)
+	} else if row.Event.End != nil {
+		page, err = s.meetingExpandWindow(ctx, rows, row.Event.End.Add(-24*time.Hour), row.Event.End.Add(24*time.Hour), &budget)
+	} else {
+		page, err = s.expandCalendarRows(ctx, rows, time.Time{}, time.Time{}, false, &budget)
+	}
+	if err != nil {
+		return CalendarOccurrence{}, err
+	}
+	checkBounds := func(occ CalendarOccurrence) (CalendarOccurrence, error) {
+		if occ.Start.IsZero() {
+			reason := "calendar occurrence bounds are unavailable"
+			for _, u := range page.Unexpandable {
+				if u.MessageID == occ.MessageID && u.Reason != "" {
+					reason = u.Reason
+					break
+				}
+			}
+			return CalendarOccurrence{}, fmt.Errorf("%w: %s", ErrInvalidActivityRequest, reason)
+		}
+		return occ, nil
+	}
+	wantRef := key.ref()
+	for _, occ := range page.Occurrences {
+		if occ.Ref == wantRef {
+			return checkBounds(occ)
+		}
+		// Single events and exceptions already had their occurrence key validated
+		// by meetingOccurrenceKey above, so matching by MessageID accepts valid
+		// keyed single-event refs (evt:<id>@<key>) and exception refs.
+		if row.Event.Kind != calendarSeriesKind && occ.MessageID == key.ID {
+			return checkBounds(occ)
+		}
+	}
+	return CalendarOccurrence{}, ErrCalendarOccurrenceNotFound
+}
+
+// ResolveTimelineMeetingsContext resolves linked meeting transcript message IDs
+// for all occurrences in one batched decision-graph lookup (no per-meeting N+1).
+func (s *Store) ResolveTimelineMeetingsContext(ctx context.Context, occurrences []CalendarOccurrence) (map[string][]int64, error) {
+	if len(occurrences) == 0 {
+		return map[string][]int64{}, nil
+	}
+	ctx, release, err := s.BeginReadSnapshotContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.resolveTimelineMeetingsInSnapshot(ctx, occurrences)
+}
+
+func (s *Store) resolveTimelineMeetingsInSnapshot(ctx context.Context, occurrences []CalendarOccurrence) (map[string][]int64, error) {
+	out := make(map[string][]int64, len(occurrences))
+	if len(occurrences) == 0 {
+		return out, nil
+	}
+
+	budget := calrecur.RequestReadBudget
+	seeds := make([]meetingDecisionEndpoint, 0, len(occurrences))
+	seedByRef := make(map[string]meetingDecisionEndpoint, len(occurrences))
+	for _, occ := range occurrences {
+		if occ.Ref == "" {
+			continue
+		}
+		parsed, err := ParseMeetingLinkRef(occ.Ref)
+		if err != nil {
+			continue
+		}
+		seed, err := s.meetingOccurrenceKey(ctx, endpointFromRef(parsed), &budget)
+		if err != nil {
+			continue
+		}
+		if _, dup := seedByRef[occ.Ref]; dup {
+			continue
+		}
+		seedByRef[occ.Ref] = seed
+		seeds = append(seeds, seed)
+	}
+	if len(seeds) == 0 {
+		return out, nil
+	}
+
+	graph, err := s.loadMeetingDecisionGraph(ctx, seeds, &budget, false)
+	if err != nil {
+		return nil, err
+	}
+	for ref, seed := range seedByRef {
+		record := graph.record(seed)
+		if len(record.MessageIDs) == 0 {
+			continue
+		}
+		ids := slices.Clone(record.MessageIDs)
+		slices.Sort(ids)
+		out[ref] = slices.Compact(ids)
+	}
+	return out, nil
+}
+
+// TimelineTranscriptQuery bounds one read of standalone meeting transcripts.
+type TimelineTranscriptQuery struct {
+	FromDate              string
+	ToDate                string
+	OccurredAfter         *time.Time
+	OccurredAfterID       int64
+	OccurredAfterOrEqual  bool
+	OccurredBefore        *time.Time
+	OccurredBeforeID      int64
+	OccurredBeforeOrEqual bool
+	ExcludeIDs            []int64
+	Descending            bool
+	Limit                 int
+}
+
+// TimelinePersonMeetingsPage returns capped person-linked meetings plus any
+// unexpandable calendar series warnings and truncation signal.
+type TimelinePersonMeetingsPage struct {
+	Meetings     []TimelinePersonMeeting
+	Unexpandable []CalendarUnexpandable
+	Truncated    bool
+}
+
+// ListTimelineTranscriptsContext returns bounded standalone meeting transcripts
+// (activity_events with ref_kind = 'meeting' whose message_type is not
+// calendar_event) within the optional local-date and timestamp bounds,
+// respecting the caller's source scope.
+func (s *Store) ListTimelineTranscriptsContext(
+	ctx context.Context, q TimelineTranscriptQuery,
+) ([]TimelinePersonMeeting, bool, error) {
+	if q.Limit < 1 || q.Limit > maxTimelineBurstLimit {
+		return nil, false, fmt.Errorf("%w: invalid transcript query limit", ErrInvalidActivityRequest)
+	}
+	if q.FromDate != "" && !IsValidLocalDate(q.FromDate) {
+		return nil, false, fmt.Errorf("%w: invalid from date", ErrInvalidActivityRequest)
+	}
+	if q.ToDate != "" && !IsValidLocalDate(q.ToDate) {
+		return nil, false, fmt.Errorf("%w: invalid to date", ErrInvalidActivityRequest)
+	}
+
+	ctx, release, err := s.BeginReadSnapshotContext(ctx)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
+
+	where := []string{
+		"ae.ref_kind = 'meeting'",
+		"COALESCE(m.message_type, '') <> ?",
+		FullActivityEventWhere("ae"),
+	}
+	args := []any{messageTypeCalendarEvent}
+	if q.FromDate != "" && q.ToDate != "" {
+		where = append(where, "ae.local_date BETWEEN ? AND ?")
+		args = append(args, q.FromDate, q.ToDate)
+	} else if q.FromDate != "" {
+		where = append(where, "ae.local_date >= ?")
+		args = append(args, q.FromDate)
+	} else if q.ToDate != "" {
+		where = append(where, "ae.local_date <= ?")
+		args = append(args, q.ToDate)
+	}
+	if q.OccurredAfter != nil {
+		after := q.OccurredAfter.UTC()
+		switch {
+		case q.OccurredAfterID > 0:
+			where = append(where, "(ae.occurred_at > ? OR (ae.occurred_at = ? AND ae.message_id > ?))")
+			args = append(args, after, after, q.OccurredAfterID)
+		case q.OccurredAfterOrEqual:
+			where = append(where, "ae.occurred_at >= ?")
+			args = append(args, after)
+		default:
+			where = append(where, "ae.occurred_at > ?")
+			args = append(args, after)
+		}
+	}
+	if q.OccurredBefore != nil {
+		before := q.OccurredBefore.UTC()
+		switch {
+		case q.OccurredBeforeID > 0:
+			where = append(where, "(ae.occurred_at < ? OR (ae.occurred_at = ? AND ae.message_id < ?))")
+			args = append(args, before, before, q.OccurredBeforeID)
+		case q.OccurredBeforeOrEqual:
+			where = append(where, "ae.occurred_at <= ?")
+			args = append(args, before)
+		default:
+			where = append(where, "ae.occurred_at < ?")
+			args = append(args, before)
+		}
+	}
+	if len(q.ExcludeIDs) > 0 {
+		where = append(where, "ae.message_id NOT IN ("+placeholders(len(q.ExcludeIDs))+")")
+		for _, id := range q.ExcludeIDs {
+			args = append(args, id)
+		}
+	}
+	if scope, scopeArgs := sourceScopeClause(ctx, "ae.source_id"); scope != "" {
+		where = append(where, strings.TrimPrefix(scope, " AND "))
+		args = append(args, scopeArgs...)
+	}
+	order := "ASC"
+	if q.Descending {
+		order = "DESC"
+	}
+	args = append(args, q.Limit+1)
+
+	rows, err := s.meetingSQLReader(ctx).QueryContext(ctx, `
+		SELECT ae.message_id, COALESCE(m.subject, ''), ae.occurred_at, ae.local_date
+		FROM activity_events ae
+		JOIN messages m ON m.id = ae.message_id
+		WHERE `+strings.Join(where, " AND ")+`
+		ORDER BY ae.occurred_at `+order+`, ae.message_id `+order+`
+		LIMIT ?`, args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("list timeline transcripts: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make([]TimelinePersonMeeting, 0, q.Limit)
+	truncated := false
+	for rows.Next() {
+		var item TimelinePersonMeeting
+		var occurred nullableTimestamp
+		if scanErr := rows.Scan(&item.MessageID, &item.Subject, &occurred, &item.LocalDate); scanErr != nil {
+			return nil, false, fmt.Errorf("scan timeline transcript: %w", scanErr)
+		}
+		if len(out) == q.Limit {
+			truncated = true
+			continue
+		}
+		item.OccurredAt = occurred.Time.UTC()
+		out = append(out, item)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return nil, false, rowsErr
+	}
+	return out, truncated, nil
+}
+
+// TimelinePersonMeetingQuery selects bounded calendar occurrences and
+// standalone meeting transcripts for either a saved person (PersonID > 0)
+// or an unbound participant (ParticipantID > 0).
+type TimelinePersonMeetingQuery struct {
+	PersonID      int64
+	ParticipantID int64
+	FromDate      string
+	ToDate        string
+	Location      *time.Location
+	Now           time.Time
+	Limit         int
+}
+
+// ListTimelinePersonMeetingsContext returns bounded person- or
+// participant-linked calendar occurrences (including expanded recurring series
+// and exceptions) and standalone meeting transcripts.
+func (s *Store) ListTimelinePersonMeetingsContext(
+	ctx context.Context, q TimelinePersonMeetingQuery,
+) (TimelinePersonMeetingsPage, error) {
+	result := TimelinePersonMeetingsPage{
+		Meetings:     []TimelinePersonMeeting{},
+		Unexpandable: []CalendarUnexpandable{},
+	}
+	if (q.PersonID <= 0 && q.ParticipantID <= 0) || q.Limit < 1 || q.Limit > maxTimelineBurstLimit {
+		return result, fmt.Errorf("%w: invalid person meeting query", ErrInvalidActivityRequest)
+	}
+	if q.FromDate != "" && !IsValidLocalDate(q.FromDate) {
+		return result, fmt.Errorf("%w: invalid from date", ErrInvalidActivityRequest)
+	}
+	if q.ToDate != "" && !IsValidLocalDate(q.ToDate) {
+		return result, fmt.Errorf("%w: invalid to date", ErrInvalidActivityRequest)
+	}
+	loc := q.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	now := q.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	fromDate, toDate, limit := q.FromDate, q.ToDate, q.Limit
+
+	ctx, release, err := s.BeginReadSnapshotContext(ctx)
+	if err != nil {
+		return result, err
+	}
+	defer release()
+
+	reader := s.meetingSQLReader(ctx)
+	sortPersonMeetings := func(items []TimelinePersonMeeting) {
+		slices.SortStableFunc(items, func(a, b TimelinePersonMeeting) int {
+			if c := b.OccurredAt.Compare(a.OccurredAt); c != 0 {
+				return c
+			}
+			aRef, bRef := "", ""
+			if a.Occurrence != nil {
+				aRef = a.Occurrence.Ref
+			}
+			if b.Occurrence != nil {
+				bRef = b.Occurrence.Ref
+			}
+			if c := cmp.Compare(bRef, aRef); c != 0 {
+				return c
+			}
+			return cmp.Compare(b.MessageID, a.MessageID)
+		})
+	}
+
+	var memberPred string
+	var memberArgs []any
+	if q.PersonID > 0 {
+		memberPred = "EXISTS (SELECT 1 FROM activity_event_persons aep WHERE aep.message_id = ae.message_id AND aep.person_id = ?)"
+		memberArgs = []any{q.PersonID}
+	} else {
+		memberPred, memberArgs = timelineParticipantPredicate("ae", q.ParticipantID)
+	}
+
+	// 1. Person/participant-linked calendar candidates that can overlap [expandFrom, expandTo).
+	expandFrom, expandTo := personCalendarExpansionWindow(fromDate, toDate, loc, now)
+	lower := expandFrom.UTC().Add(-calendarCandidateMargin)
+	upper := expandTo.UTC().Add(calendarCandidateMargin)
+	excPred, excArgs := calendarExceptionWindow(s.dialect, lower, upper)
+
+	singleCond := "e.kind = ? AND COALESCE(e.status, '') <> ?"
+	singleArgs := []any{calendarSingleKind, calendarCancelledStatus}
+	if fromDate != "" || toDate != "" {
+		// Use interval overlap so multi-day single events starting before the
+		// requested window are still selected.
+		singleCond += " AND ((e.start_at < ? AND e.end_at >= ?) OR (e.start_at IS NULL OR e.end_at IS NULL))"
+		singleArgs = append(singleArgs, upper, lower)
+	}
+
+	calWhere := []string{
+		"ae.ref_kind = 'meeting'",
+		"m.message_type = ?",
+		"m.deleted_from_source_at IS NULL",
+		FullActivityEventWhere("ae"),
+		memberPred,
+		"((e.kind = ? AND COALESCE(e.status, '') <> ? AND (e.start_at IS NULL OR e.start_at < ? OR e.recurrence_json LIKE '%RDATE%') AND (e.recurrence_end_at IS NULL OR e.recurrence_end_at >= ?)) OR (" + excPred + ") OR (" + singleCond + "))",
+	}
+	calArgs := []any{messageTypeCalendarEvent}
+	calArgs = append(calArgs, memberArgs...)
+	calArgs = append(calArgs, calendarSeriesKind, calendarCancelledStatus, upper, lower)
+	calArgs = append(calArgs, excArgs...)
+	calArgs = append(calArgs, singleArgs...)
+	if scope, scopeArgs := sourceScopeClause(ctx, "ae.source_id"); scope != "" {
+		calWhere = append(calWhere, strings.TrimPrefix(scope, " AND "))
+		calArgs = append(calArgs, scopeArgs...)
+	}
+	calArgs = append(calArgs, maxTimelineBurstLimit+1)
+
+	calIDs := make([]int64, 0)
+	personCalIDs := make(map[int64]bool)
+	if err := func() error {
+		idRows, queryErr := reader.QueryContext(ctx, `
+			SELECT ae.message_id
+			FROM activity_events ae
+			JOIN messages m ON m.id = ae.message_id
+			JOIN calendar_events e ON e.message_id = ae.message_id
+			WHERE `+strings.Join(calWhere, " AND ")+`
+			ORDER BY ae.occurred_at DESC, ae.message_id DESC
+			LIMIT ?`, calArgs...)
+		if queryErr != nil {
+			return fmt.Errorf("list person calendar events: %w", queryErr)
+		}
+		defer func() { _ = idRows.Close() }()
+		for idRows.Next() {
+			var id int64
+			if scanErr := idRows.Scan(&id); scanErr != nil {
+				return fmt.Errorf("scan person calendar event: %w", scanErr)
+			}
+			if len(calIDs) == maxTimelineBurstLimit {
+				result.Truncated = true
+				continue
+			}
+			if !personCalIDs[id] {
+				personCalIDs[id] = true
+				calIDs = append(calIDs, id)
+			}
+		}
+		return idRows.Err()
+	}(); err != nil {
+		return result, err
+	}
+
+	calItems := make([]TimelinePersonMeeting, 0, limit+1)
+	if len(calIDs) > 0 {
+		budget := calrecur.RequestReadBudget
+		inArgs := make([]any, 0, len(calIDs))
+		for _, id := range calIDs {
+			inArgs = append(inArgs, id)
+		}
+		seedRows, err := s.meetingEventRows(ctx, "e.message_id IN ("+placeholders(len(calIDs))+")", inArgs, &budget)
+		if err != nil {
+			return result, err
+		}
+		relatedRows, err := s.meetingRelatedRows(ctx, seedRows, expandFrom, expandTo, &budget)
+		if err != nil {
+			return result, err
+		}
+		page, err := s.expandCalendarRows(ctx, relatedRows, expandFrom, expandTo, false, &budget)
+		if err != nil {
+			return result, err
+		}
+		result.Unexpandable = append(result.Unexpandable, page.Unexpandable...)
+
+		// Verify person/participant membership for any reloaded rows (masters or
+		// exceptions) that were pulled in by meetingRelatedRows outside the
+		// initial candidate cap.
+		extraIDs := make([]int64, 0)
+		seenExtra := make(map[int64]bool)
+		for _, occ := range page.Occurrences {
+			if personCalIDs[occ.MessageID] || seenExtra[occ.MessageID] {
+				continue
+			}
+			seenExtra[occ.MessageID] = true
+			extraIDs = append(extraIDs, occ.MessageID)
+		}
+		if len(extraIDs) > 0 {
+			if err := func() error {
+				var checkQuery string
+				var checkArgs []any
+				if q.PersonID > 0 {
+					checkQuery = `SELECT message_id FROM activity_event_persons WHERE person_id = ? AND message_id IN (` + placeholders(len(extraIDs)) + `)`
+					checkArgs = make([]any, 0, 1+len(extraIDs))
+					checkArgs = append(checkArgs, q.PersonID)
+					for _, id := range extraIDs {
+						checkArgs = append(checkArgs, id)
+					}
+				} else {
+					checkQuery = `SELECT ae.message_id FROM activity_events ae WHERE ` + FullActivityEventWhere("ae") + ` AND ae.message_id IN (` + placeholders(len(extraIDs)) + `) AND ` + memberPred
+					checkArgs = make([]any, 0, len(extraIDs)+len(memberArgs))
+					for _, id := range extraIDs {
+						checkArgs = append(checkArgs, id)
+					}
+					checkArgs = append(checkArgs, memberArgs...)
+				}
+				rows, queryErr := reader.QueryContext(ctx, checkQuery, checkArgs...)
+				if queryErr != nil {
+					return fmt.Errorf("check person calendar membership: %w", queryErr)
+				}
+				defer func() { _ = rows.Close() }()
+				for rows.Next() {
+					var id int64
+					if scanErr := rows.Scan(&id); scanErr != nil {
+						return fmt.Errorf("scan person calendar membership: %w", scanErr)
+					}
+					personCalIDs[id] = true
+				}
+				return rows.Err()
+			}(); err != nil {
+				return result, err
+			}
+		}
+
+		seenRefs := make(map[string]bool, len(page.Occurrences))
+		for _, occ := range page.Occurrences {
+			if strings.EqualFold(occ.Status, calendarCancelledStatus) || occ.DeletedFromSource {
+				continue
+			}
+			if !personCalIDs[occ.MessageID] {
+				continue
+			}
+			occFirst, occLast := calendarOccurrenceDateBounds(occ, loc)
+			if fromDate != "" && occLast < fromDate {
+				continue
+			}
+			if toDate != "" && occFirst > toDate {
+				continue
+			}
+			refKey := occ.Ref
+			if refKey == "" {
+				refKey = fmt.Sprintf("evt:%d@%s", occ.MessageID, occ.Start.UTC().Format(time.RFC3339))
+			}
+			if seenRefs[refKey] {
+				continue
+			}
+			seenRefs[refKey] = true
+			occCopy := occ
+			calItems = append(calItems, TimelinePersonMeeting{
+				Occurrence: &occCopy,
+				MessageID:  occ.MessageID,
+				Subject:    occ.Subject,
+				OccurredAt: occ.Start.UTC(),
+				LocalDate:  occFirst,
+			})
+		}
+	}
+
+	sortPersonMeetings(calItems)
+	if len(calItems) > limit {
+		result.Truncated = true
+		calItems = calItems[:limit]
+	}
+
+	// 2. Resolve linked transcripts for the retained calendar occurrences before
+	// querying standalone transcripts so linked transcripts never consume
+	// separate meeting slots.
+	linkedTranscriptIDs := make([]int64, 0)
+	linkedSeen := make(map[int64]bool)
+	if len(calItems) > 0 {
+		occs := make([]CalendarOccurrence, len(calItems))
+		for i, item := range calItems {
+			occs[i] = *item.Occurrence
+		}
+		linkedByRef, err := s.resolveTimelineMeetingsInSnapshot(ctx, occs)
+		if err != nil {
+			return result, err
+		}
+		for i := range calItems {
+			ids := linkedByRef[calItems[i].Occurrence.Ref]
+			if len(ids) == 0 {
+				continue
+			}
+			calItems[i].LinkedTranscriptIDs = ids
+			for _, id := range ids {
+				if !linkedSeen[id] {
+					linkedSeen[id] = true
+					linkedTranscriptIDs = append(linkedTranscriptIDs, id)
+				}
+			}
+		}
+	}
+
+	// 3. Standalone meeting transcripts linked to the person or participant,
+	// excluding any transcript already linked to a retained calendar occurrence.
+	trWhere := []string{
+		"ae.ref_kind = 'meeting'",
+		"COALESCE(m.message_type, '') <> ?",
+		FullActivityEventWhere("ae"),
+		memberPred,
+	}
+	trArgs := []any{messageTypeCalendarEvent}
+	trArgs = append(trArgs, memberArgs...)
+	if fromDate != "" && toDate != "" {
+		trWhere = append(trWhere, "ae.local_date BETWEEN ? AND ?")
+		trArgs = append(trArgs, fromDate, toDate)
+	} else if fromDate != "" {
+		trWhere = append(trWhere, "ae.local_date >= ?")
+		trArgs = append(trArgs, fromDate)
+	} else if toDate != "" {
+		trWhere = append(trWhere, "ae.local_date <= ?")
+		trArgs = append(trArgs, toDate)
+	}
+	if len(linkedTranscriptIDs) > 0 {
+		trWhere = append(trWhere, "ae.message_id NOT IN ("+placeholders(len(linkedTranscriptIDs))+")")
+		for _, id := range linkedTranscriptIDs {
+			trArgs = append(trArgs, id)
+		}
+	}
+	if scope, scopeArgs := sourceScopeClause(ctx, "ae.source_id"); scope != "" {
+		trWhere = append(trWhere, strings.TrimPrefix(scope, " AND "))
+		trArgs = append(trArgs, scopeArgs...)
+	}
+	trArgs = append(trArgs, limit+1)
+
+	merged := make([]TimelinePersonMeeting, 0, len(calItems)+limit)
+	merged = append(merged, calItems...)
+	if err := func() error {
+		trRows, queryErr := reader.QueryContext(ctx, `
+			SELECT ae.message_id, COALESCE(m.subject, ''), ae.occurred_at, ae.local_date
+			FROM activity_events ae
+			JOIN messages m ON m.id = ae.message_id
+			WHERE `+strings.Join(trWhere, " AND ")+`
+			ORDER BY ae.occurred_at DESC, ae.message_id DESC
+			LIMIT ?`, trArgs...)
+		if queryErr != nil {
+			return fmt.Errorf("list person transcripts: %w", queryErr)
+		}
+		defer func() { _ = trRows.Close() }()
+		trCount := 0
+		for trRows.Next() {
+			var item TimelinePersonMeeting
+			var occurred nullableTimestamp
+			if scanErr := trRows.Scan(&item.MessageID, &item.Subject, &occurred, &item.LocalDate); scanErr != nil {
+				return fmt.Errorf("scan person transcript: %w", scanErr)
+			}
+			if trCount == limit {
+				result.Truncated = true
+				continue
+			}
+			trCount++
+			item.OccurredAt = occurred.Time.UTC()
+			merged = append(merged, item)
+		}
+		return trRows.Err()
+	}(); err != nil {
+		return result, err
+	}
+
+	sortPersonMeetings(merged)
+	if len(merged) > limit {
+		result.Truncated = true
+		merged = merged[:limit]
+	}
+	result.Meetings = merged
+	return result, nil
+}
+
+// calendarOccurrenceDateBounds returns the inclusive [first, last] local dates
+// occupied by occ, honoring exclusive all-day EndDate and half-open timed [Start, End).
+func calendarOccurrenceDateBounds(occ CalendarOccurrence, loc *time.Location) (string, string) {
+	if occ.AllDay {
+		first := occ.StartDate
+		if first == "" {
+			first = occ.Start.In(loc).Format(time.DateOnly)
+		}
+		last := first
+		if occ.EndDate != "" && occ.EndDate > first {
+			if endParsed, err := time.Parse(time.DateOnly, occ.EndDate); err == nil {
+				last = endParsed.AddDate(0, 0, -1).Format(time.DateOnly)
+			}
+		}
+		return first, last
+	}
+	first := occ.Start.In(loc).Format(time.DateOnly)
+	last := first
+	if !occ.End.IsZero() && occ.End.After(occ.Start) {
+		last = occ.End.Add(-time.Nanosecond).In(loc).Format(time.DateOnly)
+	}
+	return first, last
+}
+
+func personCalendarExpansionWindow(fromDate, toDate string, loc *time.Location, now time.Time) (time.Time, time.Time) {
+	if fromDate != "" && toDate != "" {
+		startDay, _ := time.ParseInLocation(time.DateOnly, fromDate, loc)
+		endDay, _ := time.ParseInLocation(time.DateOnly, toDate, loc)
+		return startDay.Add(-24 * time.Hour).UTC(), endDay.AddDate(0, 0, 1).Add(24 * time.Hour).UTC()
+	}
+	if fromDate != "" {
+		startDay, _ := time.ParseInLocation(time.DateOnly, fromDate, loc)
+		end := now.AddDate(0, 0, 30)
+		if !end.After(startDay) {
+			end = startDay.AddDate(1, 0, 0)
+		}
+		return startDay.Add(-24 * time.Hour).UTC(), end.UTC()
+	}
+	if toDate != "" {
+		endDay, _ := time.ParseInLocation(time.DateOnly, toDate, loc)
+		return endDay.AddDate(-1, 0, 0).UTC(), endDay.AddDate(0, 0, 1).Add(24 * time.Hour).UTC()
+	}
+	return now.AddDate(-1, 0, 0).UTC(), now.AddDate(0, 0, 30).UTC()
+}

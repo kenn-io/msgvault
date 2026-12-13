@@ -61,6 +61,7 @@ func daemonProxyMemoryOptions() ServeOptions {
 		VisualSearcher:       struct{ VisualSearcher }{},
 		SavedViews:           struct{ savedview.Service }{},
 		CalEvents:            struct{ CalendarEventsBackend }{},
+		Timeline:             struct{ TimelineBackend }{},
 		Meetings:             struct{ MeetingBackend }{},
 		MeetingRecords:       true,
 		MeetingSuggestions:   true,
