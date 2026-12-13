@@ -1286,6 +1286,31 @@ func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, results, 1)
 	assert.Equal(t, person.ID, results[0].Person.ID)
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+	_, err = f.store.RevokePersonSemanticEmbeddingConsent(f.ctx, profile.Fingerprint, "test")
+	require.NoError(t, err)
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	newProfile, err := f.handle.vf.Cfg.SemanticPersonEmbeddingProfile()
+	require.NoError(t, err)
+	assert.NotEqual(t, profile.Fingerprint, newProfile.Fingerprint)
+	active, err := f.store.HasActivePersonSemanticEmbeddingConsent(f.ctx, newProfile.Fingerprint)
+	require.NoError(t, err)
+	assert.False(t, active)
+}
+
+func TestGraniteMigrationPropagatesConsentLookupError(t *testing.T) {
+	f := stockNomicFixture(t)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{
+		"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training",
+	}}})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(f.ctx)
+	cancel()
+	require.ErrorIs(t, f.controller.Start(ctx, func(api.LocalEmbeddingsStatus) {}), context.Canceled)
+	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 }
 
 func TestSearchWaitsForGraniteActivation(t *testing.T) {
