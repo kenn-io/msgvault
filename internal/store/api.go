@@ -1082,18 +1082,23 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 }
 
-// newestMessageSearchPlan walks the date index while testing FTS membership.
+// newestMessageSearchPlan orders common searches by date, using the date index
+// for unrestricted FTS searches and leaving filtered searches to the planner.
 func (s *Store) newestMessageSearchPlan(ctx context.Context, q *search.Query, ftsAvailable, candidates bool) messageSearchSQL {
 	plan := s.buildMessageSearchSQLMode(ctx, q, ftsAvailable, true)
 	plan.rank = ""
 	plan.orderArgs = nil
 	plan.orderBy = messageSearchDateOrder
+	// The three conditions are visibility, the FTS predicate, and lexical
+	// policy. OR branches can hide other filters inside their one condition.
+	unrestricted := plan.fts && len(q.TextTerms) > 0 && !q.HasOR() && len(plan.conditions) == 3 &&
+		!sourcescope.Restricted(ctx) && !sourcescope.IncomingRestricted(ctx) && q.DeletionScope != search.DeletionScopeDeleted
 	if candidates {
 		plan.orderBy = "m.sent_at DESC NULLS LAST, m.source_id ASC, COALESCE(NULLIF(m.source_message_id, ''), CAST(m.id AS TEXT)) ASC"
-		if !s.IsPostgreSQL() {
+		if !s.IsPostgreSQL() && unrestricted {
 			plan.indexHint = " INDEXED BY idx_messages_sent_at"
 		}
-	} else if !s.IsPostgreSQL() && (q.DeletionScope == search.DeletionScopeActive || q.DeletionScope == "") {
+	} else if !s.IsPostgreSQL() && unrestricted && (q.DeletionScope == search.DeletionScopeActive || q.DeletionScope == "") {
 		plan.indexHint = " INDEXED BY idx_messages_live_sent_at"
 	}
 	return plan

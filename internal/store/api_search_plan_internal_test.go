@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
@@ -27,6 +29,35 @@ func TestSearchFTSSelectsPageBeforeDetails(t *testing.T) {
 		position := strings.Index(explain, lookup)
 		require.GreaterOrEqual(t, position, 0, explain)
 		assert.Less(t, sort, position, explain)
+	}
+}
+
+func TestCommonTextSearchFilteredPlans(t *testing.T) {
+	dbtest.SkipIfPostgres(t, "SQLite query plan")
+	st := openTestStore(t)
+	account := search.Parse("meeting")
+	account.AccountIDs = []int64{1}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		q    *search.Query
+	}{
+		{"account", t.Context(), account},
+		{"before", t.Context(), search.Parse("meeting before:2014-07-01")},
+		{"sender", t.Context(), search.Parse("meeting from:person@example.test")},
+		{"scope", sourcescope.WithSourceIDs(t.Context(), []int64{1}), search.Parse("meeting")},
+		{"incoming", sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{1: {"person@example.test"}}), search.Parse("meeting")},
+		{"alternative", t.Context(), search.Parse("meeting OR invoice before:2014-07-01")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, candidates := range []bool{false, true} {
+				plan := st.newestMessageSearchPlan(tc.ctx, tc.q, true, candidates)
+				assert.Empty(t, plan.indexHint)
+				statement := "SELECT m.id FROM messages m" + plan.indexHint + " " + plan.join + " WHERE " + plan.where + " ORDER BY " + plan.orderBy + " LIMIT 2"
+				explained := dbtest.ExplainQueryPlan(t, st.db.DB, statement, plan.args...)
+				t.Logf("candidates=%t: %s", candidates, explained)
+			}
+		})
 	}
 }
 
