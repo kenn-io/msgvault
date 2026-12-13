@@ -367,9 +367,17 @@ func (s *Store) ListTimelinePersonMeetingsContext(
 	defer release()
 
 	reader := s.meetingSQLReader(ctx)
+	meetingSortTime := func(item TimelinePersonMeeting) time.Time {
+		if item.Occurrence != nil && item.Occurrence.AllDay && item.Occurrence.StartDate != "" {
+			if boundary, _, err := calrecur.CivilDateBoundary(item.Occurrence.StartDate, loc); err == nil {
+				return boundary.UTC()
+			}
+		}
+		return item.OccurredAt
+	}
 	sortPersonMeetings := func(items []TimelinePersonMeeting) {
 		slices.SortStableFunc(items, func(a, b TimelinePersonMeeting) int {
-			if c := b.OccurredAt.Compare(a.OccurredAt); c != 0 {
+			if c := meetingSortTime(b).Compare(meetingSortTime(a)); c != 0 {
 				return c
 			}
 			aRef, bRef := "", ""

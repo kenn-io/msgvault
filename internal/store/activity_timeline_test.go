@@ -547,4 +547,56 @@ func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	}
 	require.Len(aliasPage.Bursts[0].Counterparts, 1)
 	assert.Equal(eve, aliasPage.Bursts[0].Counterparts[0].ParticipantID)
+
+	// All-day cutoff ordering: with differing calendar (UTC) and view
+	// (America/New_York) timezones, a 2026-10-23 all-day event (00:00Z) must
+	// outrank a 2026-10-22 21:00 EDT timed meeting (2026-10-23T01:00Z) under
+	// Limit=1 while preserving its original UTC timestamp.
+	nyLoc, err := time.LoadLocation("America/New_York")
+	require.NoError(err)
+	heidi := f.EnsureParticipant("heidi@example.test", "Heidi", "example.test")
+	heidiPerson, _, err := f.Store.CreatePersonFromParticipant(heidi)
+	require.NoError(err)
+
+	timedStart := time.Date(2026, 10, 23, 1, 0, 0, 0, time.UTC) // Oct 22 21:00 EDT
+	timedRaw := fmt.Sprintf(`{"id":"evt-heidi-timed","status":"confirmed","start":{"dateTime":%q,"timeZone":"UTC"},"end":{"dateTime":%q,"timeZone":"UTC"},"attendees":[{"email":"heidi@example.test","displayName":"Heidi"}]}`,
+		timedStart.Format(time.RFC3339), timedStart.Add(30*time.Minute).Format(time.RFC3339))
+	timedID, err := f.Store.PersistMessage(&store.MessagePersistData{
+		Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: "cal-heidi-timed", MessageType: "calendar_event", SentAt: sql.NullTime{Time: timedStart, Valid: true}, Subject: sql.NullString{String: "Oct 22 Evening Call", Valid: true}},
+		Conversation: &store.ConversationPersistData{SourceConversationID: "cal-heidi-timed", ConversationType: "calendar", Title: "Oct 22 Evening Call"},
+		RawMIME:      []byte(timedRaw), RawFormat: "gcal_json",
+		Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(f.Store.ReplaceMessageRecipients(timedID, "to", []int64{heidi}, []string{"Heidi"}))
+
+	allDayStart := time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC) // Oct 23 all-day on UTC calendar
+	allDayRaw := `{"id":"evt-heidi-allday","status":"confirmed","start":{"date":"2026-10-23"},"end":{"date":"2026-10-24"},"attendees":[{"email":"heidi@example.test","displayName":"Heidi"}]}`
+	allDayID, err := f.Store.PersistMessage(&store.MessagePersistData{
+		Message:      &store.Message{SourceID: calSrc.ID, SourceMessageID: "cal-heidi-allday", MessageType: "calendar_event", SentAt: sql.NullTime{Time: allDayStart, Valid: true}, Subject: sql.NullString{String: "Oct 23 Summit", Valid: true}},
+		Conversation: &store.ConversationPersistData{SourceConversationID: "cal-heidi-allday", ConversationType: "calendar", Title: "Oct 23 Summit"},
+		RawMIME:      []byte(allDayRaw), RawFormat: "gcal_json",
+		Metadata: &sql.NullString{String: `{"calendar_id":"owner@example.test"}`, Valid: true},
+	})
+	require.NoError(err)
+	require.NoError(f.Store.ReplaceMessageRecipients(allDayID, "to", []int64{heidi}, []string{"Heidi"}))
+
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(err)
+
+	cutoffPage, err := f.Store.ListTimelinePersonMeetingsContext(t.Context(), store.TimelinePersonMeetingQuery{
+		PersonID: heidiPerson.ID,
+		FromDate: "2026-10-22",
+		ToDate:   "2026-10-23",
+		Location: nyLoc,
+		Now:      timedStart,
+		Limit:    1,
+	})
+	require.NoError(err)
+	assert.True(cutoffPage.Truncated)
+	require.Len(cutoffPage.Meetings, 1)
+	assert.Equal(allDayID, cutoffPage.Meetings[0].MessageID, "newer Oct 23 all-day event must win Limit=1 over Oct 22 evening timed meeting")
+	assert.Equal(allDayStart, cutoffPage.Meetings[0].OccurredAt)
+	require.NotNil(cutoffPage.Meetings[0].Occurrence)
+	assert.Equal(allDayStart, cutoffPage.Meetings[0].Occurrence.Start.UTC())
 }
