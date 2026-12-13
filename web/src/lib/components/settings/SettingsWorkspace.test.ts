@@ -1528,19 +1528,74 @@ it('keeps a followed server whose index chip says On free of the setup error and
 
 describe('Search by meaning tab', () => {
   it('turns on built-in search without an endpoint when no provider is set', async () => {
-    let enabled = false;
+    let started = false;
+    let done = false;
     const { client, operationsController, seen } = fixture(settingsDoc(), request => {
       const path = new URL(request.url).pathname;
       if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
       if (path !== '/api/v1/embeddings/local') return;
-      if (request.method === 'POST') enabled = true;
-      return Response.json(localStatus({ enabled, provider: enabled ? 'builtin' : '' }), { status: request.method === 'POST' ? 202 : 200 });
+      if (request.method === 'POST') started = true;
+      const running = started && !done;
+      return Response.json(localStatus({ enabled: started, provider: started ? 'builtin' : '', running, phase: running ? 'downloading' : 'idle' }),
+        { status: request.method === 'POST' ? 202 : 200 });
     });
     render(SettingsWorkspace, { client, operationsController, category: 'search' });
     await fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }));
-    expect(await within(searchRow()).findByText('On')).toBeDefined();
+    expect(await screen.findByRole('progressbar', { name: 'Search by meaning setup' })).toBeDefined();
+    done = true;
+    expect(await within(searchRow()).findByText('On', {}, { timeout: 3000 })).toBeDefined();
+    expect(screen.queryByRole('progressbar', { name: 'Search by meaning setup' })).toBeNull();
     expect(localPosts(seen)).toHaveLength(1);
     expect(seen.filter(request => request.method === 'PATCH')).toEqual([]);
+    expect(seen.filter(request => request.path === '/api/v1/multimodal/status')).toEqual([]);
+  });
+
+  it('drops the Turn on row after saving a custom provider', async () => {
+    let custom = false;
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/settings' && request.method === 'PATCH') { custom = true; return; }
+      if (path === '/api/v1/embeddings/local') return Response.json(localStatus(custom ? savedCustom : {}));
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await screen.findByRole('button', { name: 'Turn on' });
+    await fireEvent.input(screen.getByLabelText('Endpoint'), { target: { value: 'https://embed.example.test/v1' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull());
+    expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
+  });
+
+  it('recovers through Refresh when the first local status request drops', async () => {
+    let reads = 0;
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+      if (path !== '/api/v1/embeddings/local') return;
+      if (++reads === 1) throw new TypeError('Network interrupted');
+      return Response.json(localStatus({}));
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await screen.findByLabelText('Endpoint');
+    await waitFor(() => expect(reads).toBe(1));
+    await act(async () => {});
+    expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
+    await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
+    expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
+  });
+
+  it('keeps another feature\'s failed start off the tab', async () => {
+    const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding'), lane('carddav_sync', { supported_actions: ['carddav_sync'] })) });
+      if (path === '/api/v1/embeddings/local') return Response.json(localStatus({}));
+      if (path === '/api/v1/carddav/sync') throw new Error('Synthetic sync failure');
+    });
+    render(SettingsWorkspace, { client, operationsController, onStatusChange });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Sync now, Contacts' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
+    await fireEvent.click(screen.getByRole('button', { name: 'Search by meaning' }));
+    expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('shows no row when the user set their own provider', async () => {

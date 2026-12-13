@@ -122,7 +122,7 @@
     restarting = true;
     restartError = '';
     try {
-      await restartAndReconnect(client, restartController.signal, async signal => { await loadSettings(true, signal); onStatusChange(); });
+      await restartAndReconnect(client, restartController.signal, async signal => { await loadSettings(true, signal); refreshFeatureStatus(); onStatusChange(); });
     } catch (cause) {
       if (!restartController.signal.aborted) restartError = cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
     } finally {
@@ -269,11 +269,13 @@
         if (!controller.signal.aborted) embeddingStatus = response.ok ? data : undefined;
       })
       .catch(() => { if (!controller.signal.aborted) embeddingStatus = undefined; });
-    void generatedGetVisualAttachmentStatus({ ...client, signal: controller.signal })
-      .then(({ data, response }) => {
-        if (!controller.signal.aborted) visualStatus = response.ok ? data : undefined;
-      })
-      .catch(() => { if (!controller.signal.aborted) visualStatus = undefined; });
+    if (activeCategory === 'overview') {
+      void generatedGetVisualAttachmentStatus({ ...client, signal: controller.signal })
+        .then(({ data, response }) => {
+          if (!controller.signal.aborted) visualStatus = response.ok ? data : undefined;
+        })
+        .catch(() => { if (!controller.signal.aborted) visualStatus = undefined; });
+    }
     return () => controller.abort();
   });
 
@@ -489,7 +491,7 @@
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "Can't save settings.";
     } finally {
-      statusRevision += 1;
+      refreshFeatureStatus();
       saving = false;
       onStatusChange();
     }
@@ -703,7 +705,7 @@
             <InlineNotice tone="warning" message="This connection uses plain HTTP. Use HTTPS for remote access." />
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
-          {#if buildError && (activeId === 'overview' || activeId === 'search')}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
+          {#if buildError && (activeId === 'overview' || (activeId === 'search' && searchTabRow && buildFailedID === 'messages'))}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
           {#if pendingRestart || inference.status?.pending_restart}
             <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restarting ? "Restarting msgvault… This page reconnects when it's back. If it doesn't, start msgvault again on its computer." : restartError || 'Restart pending.'} actions={restarting || unsaved ? undefined : [{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon() }]} /></div>
           {/if}
@@ -711,7 +713,7 @@
 
         <div class="category-heading">
           <h2 id="settings-category-heading" tabindex="-1">{label}</h2>
-          {#if activeId === 'overview'}
+          {#if activeId === 'overview' || activeId === 'search'}
             <IconButton class="feature-refresh" ariaLabel="Refresh feature status" onclick={refreshFeatureStatus}><RefreshCwIcon size={16} /></IconButton>
           {/if}
         </div>
