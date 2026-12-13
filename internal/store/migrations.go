@@ -14,6 +14,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/mime"
@@ -257,22 +258,30 @@ func (s *Store) backfillGmailSnippetUnescape(ctx context.Context) error {
 	var checked, updated int64
 	for {
 		// Target only provider-synced Gmail messages (email and Gmail Chat).
-		// Exclude email-derived calendar_event rows and locally authored drafts
-		// tracked in gmail_drafts, both of which already store plain-text snippets.
+		// Exclude email-derived calendar_event rows, which already store plain-
+		// text snippets. Draft rows (current, pending, retired, or labelled
+		// DRAFT) are checked against message_bodies by primary key so locally
+		// authored drafts (where snippet == TrimSpace(body_text)) keep literal
+		// entities while provider-synced or adopted drafts still decode once.
+		const candidateColumns = `m.id, m.conversation_id, m.snippet,
+			(m.draft_authored
+			 OR EXISTS (SELECT 1 FROM gmail_drafts d WHERE d.current_message_id = m.id)
+			 OR EXISTS (SELECT 1 FROM gmail_drafts d WHERE d.pending_original_message_id = m.id)
+			 OR EXISTS (SELECT 1 FROM message_labels ml
+			            JOIN labels l ON l.id = ml.label_id
+			            WHERE ml.message_id = m.id AND l.source_label_id = 'DRAFT'))`
 		const candidateFilter = `
 			  AND m.message_type IN ('email', 'google_chat')
 			  AND EXISTS (SELECT 1 FROM sources src WHERE src.id = m.source_id AND src.source_type = 'gmail')
-			  AND NOT EXISTS (SELECT 1 FROM gmail_drafts d WHERE d.current_message_id = m.id)
-			  AND NOT EXISTS (SELECT 1 FROM gmail_drafts d WHERE d.pending_original_message_id = m.id)
 			  AND m.snippet LIKE '%&%'`
-		query := `SELECT m.id, m.conversation_id, m.snippet
+		query := `SELECT ` + candidateColumns + `
 			FROM messages m
 			WHERE m.id <= ?` + candidateFilter + `
 			ORDER BY m.id
 			LIMIT ?`
 		args := []any{maxID, batchSize}
 		if haveCursor {
-			query = `SELECT m.id, m.conversation_id, m.snippet
+			query = `SELECT ` + candidateColumns + `
 				FROM messages m
 				WHERE m.id > ? AND m.id <= ?` + candidateFilter + `
 				ORDER BY m.id
@@ -281,9 +290,10 @@ func (s *Store) backfillGmailSnippetUnescape(ctx context.Context) error {
 		}
 
 		type snippetCandidate struct {
-			id             int64
-			conversationID int64
-			snippet        string
+			id              int64
+			conversationID  int64
+			snippet         string
+			maybeLocalDraft bool
 		}
 		var candidates []snippetCandidate
 		var batchUpdated int64
@@ -294,7 +304,7 @@ func (s *Store) backfillGmailSnippetUnescape(ctx context.Context) error {
 			}
 			for rows.Next() {
 				var c snippetCandidate
-				if err := rows.Scan(&c.id, &c.conversationID, &c.snippet); err != nil {
+				if err := rows.Scan(&c.id, &c.conversationID, &c.snippet, &c.maybeLocalDraft); err != nil {
 					_ = rows.Close()
 					return fmt.Errorf("scan Gmail snippet unescape candidate: %w", err)
 				}
@@ -320,6 +330,16 @@ func (s *Store) backfillGmailSnippetUnescape(ctx context.Context) error {
 				unescaped := html.UnescapeString(c.snippet)
 				if unescaped == c.snippet {
 					continue
+				}
+				if c.maybeLocalDraft {
+					var bodyText sql.NullString
+					err := tx.QueryRowContext(ctx, `SELECT body_text FROM message_bodies WHERE message_id = ?`, c.id).Scan(&bodyText)
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return fmt.Errorf("read body text for draft message %d: %w", c.id, err)
+					}
+					if bodyText.Valid && strings.TrimSpace(bodyText.String) == c.snippet {
+						continue
+					}
 				}
 				repaired := textutil.ReplaceNUL(textutil.EnsureUTF8(unescaped))
 				if repaired == c.snippet {

@@ -98,26 +98,36 @@ func TestGmailSnippetUnescapeMigration(t *testing.T) {
 		"Local draft literal &amp; and &#39; untouched",
 		base.Add(4*time.Minute+15*time.Second),
 	)
-	pendingDraftOrigID, pendingDraftConvID := seedLegacySnippetRow(
-		t, st, gmailSrc.ID, "c-pending-draft", "m-pending-draft", store.MessageTypeEmail,
-		"Pending draft original &amp; and &#39; untouched",
+	require.NoError(st.UpsertMessageBody(localDraftID, sql.NullString{String: "  Local draft literal &amp; and &#39; untouched\n", Valid: true}, sql.NullString{}))
+	editedPredecessorID, editedPredecessorConvID := seedLegacySnippetRow(
+		t, st, gmailSrc.ID, "c-edited-pred", "m-edited-pred", store.MessageTypeEmail,
+		"Edited local draft predecessor &amp; and &#39; untouched",
+		base.Add(4*time.Minute+20*time.Second),
+	)
+	require.NoError(st.UpsertMessageBody(editedPredecessorID, sql.NullString{String: "Edited local draft predecessor &amp; and &#39; untouched", Valid: true}, sql.NullString{}))
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET draft_authored = TRUE, deleted_from_source_at = ? WHERE id = ?`), base.Add(4*time.Minute+25*time.Second), editedPredecessorID)
+	require.NoError(err)
+	adoptedSyncedDraftID, adoptedSyncedDraftConvID := seedLegacySnippetRow(
+		t, st, gmailSrc.ID, "c-adopted-draft", "m-adopted-draft", store.MessageTypeEmail,
+		"Adopted Gmail draft&#39;s &amp; preview",
 		base.Add(4*time.Minute+30*time.Second),
 	)
+	require.NoError(st.UpsertMessageBody(adoptedSyncedDraftID, sql.NullString{String: "Adopted Gmail draft's & preview", Valid: true}, sql.NullString{}))
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`
 		INSERT INTO gmail_drafts (
 			draft_id, source_id, gmail_draft_id, current_message_id,
-			current_gmail_message_id, thread_id, revision,
-			pending_operation, pending_original_message_id, pending_original_gmail_message_id, pending_raw
-		) VALUES (
-			'draft-local-1', ?, 'r-local-1', ?, 'm-local-draft', 'c-local-draft', 1,
-			'edit', ?, 'm-pending-draft', ?
-		)`), gmailSrc.ID, localDraftID, pendingDraftOrigID, []byte("From: a@example.com\r\n\r\nbody"))
+			current_gmail_message_id, thread_id, revision
+		) VALUES
+			('draft-local-1', ?, 'r-local-1', ?, 'm-local-draft', 'c-local-draft', 1),
+			('draft-adopted-1', ?, 'r-adopted-1', ?, 'm-adopted-draft', 'c-adopted-draft', 2)
+		`), gmailSrc.ID, localDraftID, gmailSrc.ID, adoptedSyncedDraftID)
 	require.NoError(err)
 	syncedDraftID, syncedDraftConvID := seedLegacySnippetRow(
 		t, st, gmailSrc.ID, "c-synced-draft", "m-synced-draft", store.MessageTypeEmail,
 		"Synced Gmail draft&#39;s &amp; preview",
 		base.Add(4*time.Minute+40*time.Second),
 	)
+	require.NoError(st.UpsertMessageBody(syncedDraftID, sql.NullString{String: "Synced Gmail draft's & preview", Valid: true}, sql.NullString{}))
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET draft_authored = TRUE WHERE id = ?`), syncedDraftID)
 	require.NoError(err)
 	calEventID, calEventConvID := seedLegacySnippetRow(
@@ -174,8 +184,10 @@ func TestGmailSnippetUnescapeMigration(t *testing.T) {
 	assert.Equal("Plain snippet without entities", readSnippet(noAmpID))
 	assert.Equal("Local draft literal &amp; and &#39; untouched", readSnippet(localDraftID))
 	assert.Equal("Local draft literal &amp; and &#39; untouched", readPreview(localDraftConvID))
-	assert.Equal("Pending draft original &amp; and &#39; untouched", readSnippet(pendingDraftOrigID))
-	assert.Equal("Pending draft original &amp; and &#39; untouched", readPreview(pendingDraftConvID))
+	assert.Equal("Edited local draft predecessor &amp; and &#39; untouched", readSnippet(editedPredecessorID))
+	assert.Equal("Edited local draft predecessor &amp; and &#39; untouched", readPreview(editedPredecessorConvID))
+	assert.Equal("Adopted Gmail draft's & preview", readSnippet(adoptedSyncedDraftID))
+	assert.Equal("Adopted Gmail draft's & preview", readPreview(adoptedSyncedDraftConvID))
 	assert.Equal("Synced Gmail draft's & preview", readSnippet(syncedDraftID))
 	assert.Equal("Synced Gmail draft's & preview", readPreview(syncedDraftConvID))
 	assert.Equal("Calendar invite literal &amp; and &#39; untouched", readSnippet(calEventID))
