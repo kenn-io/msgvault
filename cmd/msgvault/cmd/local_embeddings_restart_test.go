@@ -14,12 +14,16 @@ import (
 
 func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
 	for _, tc := range []struct {
-		name, executable, version string
-		wantStops                 int
+		name, executable, version, model string
+		downloadBytes                    int64
+		wantStops                        int
+		oldEndpoint, wantError           bool
 	}{
-		{"old server after installation", "installed", "1", 1},
-		{"old server before installation", "", "1", 0},
-		{"current server", "installed", embedlocal.Version, 0},
+		{name: "old server after installation", executable: "installed", version: "1", model: embedlocal.Granite30MModel, wantStops: 1},
+		{name: "old server before installation", version: "1", model: embedlocal.Granite30MModel},
+		{name: "current server", executable: "installed", version: embedlocal.Version, model: embedlocal.Granite30MModel},
+		{name: "Nomic keeps old server", version: "1", model: "nomic-embed-text", oldEndpoint: true},
+		{name: "incomplete upgrade", executable: "old-server", version: "1", model: "nomic-embed-text", downloadBytes: 1, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -33,7 +37,9 @@ func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
 			t.Cleanup(func() {
 				stopLocalEmbeddingServer, localEmbeddingEndpoint, inspectLocalEmbeddingInstallation = oldStop, oldEndpoint, oldInspect
 			})
-			inspectLocalEmbeddingInstallation = func(context.Context, embedlocal.Options) (embedlocal.Status, error) { return embedlocal.Status{}, nil }
+			inspectLocalEmbeddingInstallation = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
+				return embedlocal.Status{DownloadBytes: tc.downloadBytes}, nil
+			}
 			stops := 0
 			stopLocalEmbeddingServer = func(_ context.Context, _ string, pid int) error {
 				assert.Equal(t, os.Getpid(), pid)
@@ -41,33 +47,20 @@ func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
 				return nil
 			}
 			localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return "http://127.0.0.1:1/v1", nil }
-			endpoint, err := localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: dir, Executable: tc.executable})
-			require.NoError(t, err)
-			assert.Equal(t, "http://127.0.0.1:1/v1", endpoint)
+			endpoint, err := localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: dir, Executable: tc.executable, Model: tc.model, SkipOllama: true})
+			if tc.wantError {
+				require.ErrorContains(t, err, "upgrade is incomplete")
+			} else {
+				require.NoError(t, err)
+				want := "http://127.0.0.1:1/v1"
+				if tc.oldEndpoint {
+					want = server.URL + "/v1"
+				}
+				assert.Equal(t, want, endpoint)
+			}
 			assert.Equal(t, tc.wantStops, stops)
 		})
 	}
-}
-
-func TestOldLocalEmbeddingServerRemainsAvailable(t *testing.T) {
-	dir := t.TempDir()
-	server := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: embedlocal.Service, Version: "1"}))
-	t.Cleanup(server.Close)
-	ep, err := daemon.ParseEndpoint(server.URL, daemon.ParseEndpointOptions{TCPPolicy: daemon.RequireLoopback})
-	require.NoError(t, err)
-	_, err = (daemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(daemon.NewRuntimeRecord(embedlocal.Service, "1", ep))
-	require.NoError(t, err)
-	endpoint, err := localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: dir, Model: "nomic-embed-text", SkipOllama: true})
-	require.NoError(t, err)
-	assert.Equal(t, server.URL+"/v1", endpoint)
-
-	oldInspect := inspectLocalEmbeddingInstallation
-	t.Cleanup(func() { inspectLocalEmbeddingInstallation = oldInspect })
-	inspectLocalEmbeddingInstallation = func(context.Context, embedlocal.Options) (embedlocal.Status, error) {
-		return embedlocal.Status{DownloadBytes: 1}, nil
-	}
-	_, err = localEmbeddingEndpointRestarting(t.Context(), embedlocal.Options{DataDir: dir, Model: "nomic-embed-text", Executable: "old-server"})
-	require.ErrorContains(t, err, "upgrade is incomplete")
 }
 
 func TestStopLocalEmbeddingServerRefusesWhenNoServerMatches(t *testing.T) {
