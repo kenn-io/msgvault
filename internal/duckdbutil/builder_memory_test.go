@@ -10,6 +10,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestQueryMemoryBudget(t *testing.T) {
+	for _, tc := range []struct{ available, want uint64 }{
+		{12 << 30, 3 << 30}, {0, 512_000_000}, {1 << 30, 512_000_000},
+		{192 << 30, 16 << 30},
+	} {
+		assert.Equal(t, tc.want, queryMemoryBudget(tc.available))
+	}
+}
+
 func TestBuilderMemoryBudget(t *testing.T) {
 	for _, tc := range []struct{ available, want uint64 }{
 		{0, 256 << 20}, {1, 256 << 20}, {1 << 30, 256 << 20},

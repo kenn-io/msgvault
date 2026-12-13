@@ -20,7 +20,14 @@ func builderMemoryBudget(available uint64) uint64 {
 	return min(uint64(16<<30), max(uint64(256<<20), available/4))
 }
 
-func defaultBuilderMemoryLimit() string {
+// queryMemoryBudget sizes daemon queries like the cache builder, but never
+// below the 512MB they had when the default was fixed.
+func queryMemoryBudget(available uint64) uint64 {
+	return max(uint64(512_000_000), builderMemoryBudget(available))
+}
+
+// defaultMemoryLimit applies budget to the memory available to this process.
+func defaultMemoryLimit(budget func(available uint64) uint64) string {
 	memory, err := mem.VirtualMemory()
 	if err != nil || memory.Total == 0 {
 		return "2GB"
@@ -29,13 +36,13 @@ func defaultBuilderMemoryLimit() string {
 	if runtime.GOOS == "linux" {
 		available, err = cgroupAvailableMemory(os.DirFS("/"), available)
 	}
-	budget := builderMemoryBudget(available)
+	limit := budget(available)
 	if err != nil {
 		// Unknown container topology must not enable a larger default. Retain
 		// any lower bound successfully read before discovery failed.
-		budget = min(budget, 2_000_000_000)
+		limit = min(limit, 2_000_000_000)
 	}
-	return strconv.FormatUint(budget, 10) + "B"
+	return strconv.FormatUint(limit, 10) + "B"
 }
 
 // cgroupAvailableMemory returns the lower of host availability and remaining

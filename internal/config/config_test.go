@@ -353,7 +353,7 @@ builder_temp_limit = "12gB"
 }
 
 // The daemon-query knobs mirror the cache-builder ones: the InteractivePolicy
-// defaults are laptop-sized, and a large archive has to raise them or heavy
+// temp-limit default is laptop-sized, and a large archive has to raise them or heavy
 // queries fail once they spill past max_temp_directory_size.
 func TestLoadWithAnalyticsQueryResourceLimits(t *testing.T) {
 	assertions := assert.New(t)

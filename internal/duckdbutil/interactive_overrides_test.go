@@ -6,13 +6,13 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-// The interactive defaults are laptop-sized; a large archive must be able to
+// The interactive temp limit is laptop-sized; a large archive must be able to
 // raise them, because a query that spills past max_temp_directory_size fails
 // outright ("Out of Memory Error") instead of running slowly.
 func TestInteractivePolicyWithOverrides(t *testing.T) {
 	assertions := assert.New(t)
 	base := InteractivePolicy("/tmp/spill")
-	assertions.Equal("512MB", base.MemoryLimit)
+	assertions.True(ValidSize(base.MemoryLimit), base.MemoryLimit)
 	assertions.Equal("2GB", base.MaxTempDirectorySize)
 
 	got := InteractivePolicyWithOverrides("/tmp/spill", InteractiveOverrides{
@@ -27,5 +27,8 @@ func TestInteractivePolicyWithOverrides(t *testing.T) {
 
 	// Zero values leave the defaults intact.
 	unchanged := InteractivePolicyWithOverrides("/tmp/spill", InteractiveOverrides{})
-	assertions.Equal(base, unchanged)
+	assertions.True(ValidSize(unchanged.MemoryLimit), unchanged.MemoryLimit)
+	assertions.Equal(base.Threads, unchanged.Threads)
+	assertions.Equal(base.TempDirectory, unchanged.TempDirectory)
+	assertions.Equal(base.MaxTempDirectorySize, unchanged.MaxTempDirectorySize)
 }
