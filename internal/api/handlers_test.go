@@ -5517,29 +5517,41 @@ func TestHandleAddAccountReportsRefusedSave(t *testing.T) {
 
 func TestHandleAddAccountDuplicate(t *testing.T) {
 	t.Parallel()
-	cfg := &config.Config{
-		HomeDir: t.TempDir(),
-		Server:  config.ServerConfig{APIPort: 8080},
-		Accounts: []config.AccountSchedule{
-			{Email: "existing@example.test", Schedule: "0 2 * * *", Enabled: true},
-		},
+	const email = "existing@example.test"
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		started []string
+	}{
+		{"starts a saved schedule awaiting restart", true, []string{email}},
+		{"leaves a schedule turned off", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			saved := config.AccountSchedule{Email: email, Schedule: "0 5 * * *", Enabled: tc.enabled}
+			cfg := &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIPort: 8080}}
+			toml := fmt.Sprintf("[[accounts]]\nemail = %q\nschedule = %q\nenabled = %t\n", saved.Email, saved.Schedule, saved.Enabled)
+			require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte(toml), 0600))
+			sched := newMockScheduler()
+			srv := NewServer(cfg, nil, sched, testLogger())
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(`{"email":"`+email+`"}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
+
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			var resp map[string]string
+			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "decode")
+			assert.Equal(t, "exists", resp["status"], "status")
+			assert.Equal(t, tc.started, sched.addedAccts)
+			if tc.enabled {
+				assert.Equal(t, []config.AccountSchedule{saved}, cfg.Accounts)
+			} else {
+				assert.Empty(t, cfg.Accounts)
+			}
+		})
 	}
-	require.NoError(t, os.WriteFile(filepath.Join(cfg.HomeDir, "config.toml"), []byte("[[accounts]]\nemail = \"existing@example.test\"\nschedule = \"0 2 * * *\"\nenabled = true\n"), 0600))
-	sched := newMockScheduler()
-	srv := NewServer(cfg, nil, sched, testLogger())
-
-	body := `{"email": "existing@example.test"}`
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(w, req)
-
-	assert.Equal(t, http.StatusOK, w.Code, "status")
-
-	var resp map[string]string
-	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp), "decode")
-	assert.Equal(t, "exists", resp["status"], "status")
 }
 
 func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {

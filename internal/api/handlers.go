@@ -2765,7 +2765,15 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, account := range persisted.Accounts {
 		if account.Email == req.Email && account.Schedule != "" {
+			// A schedule saved from the panel waits for a restart; start it now.
+			start := account.Enabled && s.scheduler != nil && !s.scheduler.IsScheduled(req.Email)
+			if start {
+				s.setLiveAccountLocked(account)
+			}
 			s.cfgMu.Unlock()
+			if start {
+				s.startAccountSchedule(account.Email, account.Schedule)
+			}
 			writeJSON(w, http.StatusOK, StatusMessageResponse{Status: "exists", Message: "Account already configured for " + req.Email})
 			return
 		}
@@ -2792,21 +2800,16 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// Only the newly registered schedule becomes live. Other saved changes
 	// remain pending until restart.
-	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool { return acc.Email == req.Email })
-	if index >= 0 {
-		s.cfg.Accounts[index].Schedule = req.Schedule
-		s.cfg.Accounts[index].Enabled = req.Enabled
-	} else {
-		s.cfg.Accounts = append(s.cfg.Accounts, config.AccountSchedule{Email: req.Email, Schedule: req.Schedule, Enabled: req.Enabled})
+	live := config.AccountSchedule{Email: req.Email}
+	if index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool { return acc.Email == req.Email }); index >= 0 {
+		live = s.cfg.Accounts[index]
 	}
+	live.Schedule, live.Enabled = req.Schedule, req.Enabled
+	s.setLiveAccountLocked(live)
 	s.cfgMu.Unlock()
 
-	// Register with live scheduler (best-effort — config is already saved)
 	if s.scheduler != nil {
-		if err := s.scheduler.AddAccount(req.Email, req.Schedule); err != nil {
-			s.logger.Warn("account saved but scheduler registration failed",
-				"email", req.Email, "error", err)
-		}
+		s.startAccountSchedule(req.Email, req.Schedule)
 	}
 
 	s.logger.Info("account added via API", "email", req.Email, "schedule", req.Schedule)
@@ -2814,6 +2817,26 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		Status:  "created",
 		Message: "Account added for " + req.Email,
 	})
+}
+
+// setLiveAccountLocked replaces or appends one account in the running config.
+// The caller holds cfgMu.
+func (s *Server) setLiveAccountLocked(account config.AccountSchedule) {
+	index := slices.IndexFunc(s.cfg.Accounts, func(acc config.AccountSchedule) bool { return acc.Email == account.Email })
+	if index >= 0 {
+		s.cfg.Accounts[index] = account
+	} else {
+		s.cfg.Accounts = append(s.cfg.Accounts, account)
+	}
+}
+
+// startAccountSchedule registers a saved schedule with the live scheduler,
+// best-effort because the config is already saved.
+func (s *Server) startAccountSchedule(email, schedule string) {
+	if err := s.scheduler.AddAccount(email, schedule); err != nil {
+		s.logger.Warn("account saved but scheduler registration failed",
+			"email", email, "error", err)
+	}
 }
 
 // ============================================================================

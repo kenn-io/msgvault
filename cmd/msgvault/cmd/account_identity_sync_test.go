@@ -158,6 +158,15 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		require.ErrorContains(err, "run full sync first")
 		assert.False(listed, "a removed account's mailbox is not listed")
 	}
+	// A completed bounded sync leaves no history position either.
+	bounded, err := st.GetOrCreateSource(sourceTypeGmail, "user@example.com")
+	require.NoError(err)
+	runID, err := st.StartSync(bounded.ID, "full")
+	require.NoError(err)
+	require.NoError(st.CompleteSync(runID, ""))
+	_, err = runScheduledGmailSync(ctx, "user@example.com", bounded, st, nil, state)
+	require.ErrorContains(err, "run full sync first")
+	assert.False(listed, "a bounded sync's mailbox is not listed")
 }
 
 func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {

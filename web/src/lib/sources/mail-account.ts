@@ -51,11 +51,12 @@ export async function registerAccount(client: APIClient, args: string[], passwor
   throw new Error('Account registration did not return a source ID');
 }
 
-/** Gives a new mail account the daemon's default sync schedule, keeping any schedule it already has. */
+/** Gives a new mail account the daemon's default sync schedule, keeping any schedule it already has and starting one still waiting for a restart. */
 export async function scheduleNewAccount(client: APIClient, sourceID: number, identifier: string): Promise<void> {
   const settings = await getSourceSyncSettings({ sourceId: sourceID }, client);
   if (!settings.data) throw new Error(settings.error?.message || 'Could not read the sync schedule');
-  if (settings.data.schedule) return;
+  const { schedule, enabled, next_sync_at: nextSync } = settings.data;
+  if (schedule && (!enabled || nextSync)) return;
   const result = await addAccount({ email: identifier, schedule: '', enabled: true }, client);
   if (!result.data) throw new Error(result.error?.message || 'Could not save the sync schedule');
 }
