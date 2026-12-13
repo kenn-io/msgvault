@@ -147,6 +147,22 @@ func (s *Store) SetContentChangedBackfillBatchSizeForTest(n int64) func() {
 	return func() { s.contentChangedBackfillBatchSizeOverride = prev }
 }
 
+// SetGmailSnippetUnescapeBatchHookForTest installs a per-Store hook consulted
+// before each Gmail snippet unescape batch updates rows, with that batch's
+// first and last candidate ID (inclusive).
+func (s *Store) SetGmailSnippetUnescapeBatchHookForTest(fn func(fromID, toID int64) error) func() {
+	s.gmailSnippetUnescapeBatchHook = fn
+	return func() { s.gmailSnippetUnescapeBatchHook = nil }
+}
+
+// SetGmailSnippetUnescapeBatchSizeForTest overrides the per-batch candidate
+// limit for the Gmail snippet unescape migration on this Store.
+func (s *Store) SetGmailSnippetUnescapeBatchSizeForTest(n int) func() {
+	prev := s.gmailSnippetUnescapeBatchSizeOverride
+	s.gmailSnippetUnescapeBatchSizeOverride = n
+	return func() { s.gmailSnippetUnescapeBatchSizeOverride = prev }
+}
+
 // SetInitSchemaWindowHookForTest installs (or, with nil, clears) the test-only
 // hook that fires inside InitSchema after the content_changed_at backfill has
 // recorded itself and while the remaining index builds are still pending. Tests

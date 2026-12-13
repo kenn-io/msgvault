@@ -111,6 +111,7 @@ type Store struct {
 	attributeSeedReadHook                 func(slug string)
 	organizationProfileRootReadHook       func()
 	contentChangedBackfillBatchHook       func(fromID, toID int64) error
+	gmailSnippetUnescapeBatchHook         func(fromID, toID int64) error
 	backfillFTSBatchErrHook               func(fromID, toID int64) error
 	attachmentRoleRepairPreparedHook      func()
 	listIDRepairBeforeApplyHook           func()
@@ -148,6 +149,7 @@ type Store struct {
 	// contentChangedBackfillBatch and rfc822IDBackfillBatch. Per-Store for
 	// the same reason.
 	contentChangedBackfillBatchSizeOverride int64
+	gmailSnippetUnescapeBatchSizeOverride   int
 	// accountRepairPageSizeOverride shrinks account-attribution repair pages in tests.
 	accountRepairPageSizeOverride     int
 	rfc822IDBackfillBatchSizeOverride int
@@ -2411,6 +2413,20 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 				})
 			},
 		)
+	}); err != nil {
+		return err
+	}
+
+	if deferred != nil {
+		if err := s.captureGmailSnippetUnescapeBound(ctx); err != nil {
+			return err
+		}
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationGmailSnippetUnescape, 1, false, s.backfillGmailSnippetUnescape); err != nil {
+			return fmt.Errorf("unescape legacy Gmail snippets: %w", err)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
