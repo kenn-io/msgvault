@@ -3319,47 +3319,6 @@ func TestScheduledSyncSkipsRetiredLegacyGmailSourceWithoutFallback(t *testing.T)
 	assert.Same(scheduler.ErrDeferUntilNextTrigger, err, "retired legacy source defers without entering the Gmail fallback")
 }
 
-func TestScheduledGmailSyncWithoutHistoryCursorRunsFullSync(t *testing.T) {
-	require, assert := require.New(t), assert.New(t)
-	savedTransport := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = savedTransport })
-	listed := false
-	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
-		var body string
-		switch req.Method + " " + req.URL.Host + req.URL.Path {
-		case "POST token.example.com/oauth2":
-			body = `{"access_token":"synthetic-token","token_type":"Bearer","expires_in":3600}`
-		case "GET gmail.googleapis.com/gmail/v1/users/me/profile":
-			body = `{"emailAddress":"reader@example.test","historyId":"100"}`
-		case "GET gmail.googleapis.com/gmail/v1/users/me/labels":
-			body = `{"labels":[]}`
-		case "GET gmail.googleapis.com/gmail/v1/users/me/messages":
-			listed = true
-			body = `{"resultSizeEstimate":0}`
-		default:
-			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, req.URL)
-		}
-		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header),
-			Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	})
-
-	home := t.TempDir()
-	keyPath := writeScheduledTestServiceAccountKey(t, home)
-	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home},
-		OAuth: config.OAuthConfig{ServiceAccountKey: keyPath}}
-	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
-	source, err := st.GetOrCreateSource(sourceTypeGmail, "reader@example.test")
-	require.NoError(err)
-
-	_, err = runScheduledGmailSync(ctx, source.Identifier, source, st, nil, invocationFromContext(ctx))
-	require.NoError(err)
-	assert.True(listed, "a full sync lists the mailbox")
-	synced, err := st.GetSourceByID(source.ID)
-	require.NoError(err)
-	assert.Equal("100", synced.SyncCursor.String)
-}
-
 func TestScheduledTeamsImportOptionsApplyMediaPolicy(t *testing.T) {
 	cfg := testConfigValue()
 

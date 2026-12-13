@@ -5464,33 +5464,35 @@ func TestHandleAddAccountPreservesSavedMailClients(t *testing.T) {
 
 func TestHandleAddAccount(t *testing.T) {
 	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
+	for _, tc := range []struct {
+		name, body, identifier, schedule string
+	}{
+		{"explicit schedule", `{"email":"new@gmail.com","schedule":"0 3 * * *"}`, "new@gmail.com", "0 3 * * *"},
+		{"default schedule for dotless IMAP host", `{"email":"imaps://alice@mailhost:993"}`, "imaps://alice@mailhost:993", "0 2 * * *"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tmpDir := t.TempDir()
+			cfg := &config.Config{Server: config.ServerConfig{APIPort: 8080}, HomeDir: tmpDir}
+			sched := newMockScheduler()
+			srv := NewServer(cfg, nil, sched, testLogger())
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			srv.Router().ServeHTTP(w, req)
 
-	cfg := &config.Config{
-		Server:  config.ServerConfig{APIPort: 8080},
-		HomeDir: tmpDir,
+			require.Equal(t, http.StatusCreated, w.Code, "status (body: %s)", w.Body.String())
+			require.Len(t, cfg.Accounts, 1)
+			assert.Equal(t, tc.identifier, cfg.Accounts[0].Email)
+			assert.Equal(t, []string{tc.identifier}, sched.addedAccts)
+			var saved struct {
+				Accounts []config.AccountSchedule `toml:"accounts"`
+			}
+			_, err := toml.DecodeFile(filepath.Join(tmpDir, "config.toml"), &saved)
+			require.NoError(t, err)
+			assert.Equal(t, []config.AccountSchedule{{Email: tc.identifier, Schedule: tc.schedule, Enabled: true}}, saved.Accounts)
+		})
 	}
-	sched := newMockScheduler()
-	srv := NewServer(cfg, nil, sched, testLogger())
-
-	body := `{"email": "new@gmail.com", "schedule": "0 3 * * *"}`
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-
-	srv.Router().ServeHTTP(w, req)
-
-	require.Equal(http.StatusCreated, w.Code, "status (body: %s)", w.Body.String())
-
-	// Verify account was added to config
-	require.Len(cfg.Accounts, 1, "expected 1 account")
-	assert.Equal("new@gmail.com", cfg.Accounts[0].Email, "email")
-
-	// Verify scheduler was notified
-	require.Len(sched.addedAccts, 1, "scheduler.AddAccount not called, addedAccts = %v", sched.addedAccts)
-	assert.Equal("new@gmail.com", sched.addedAccts[0], "scheduler.AddAccount account")
 }
 
 func TestHandleAddAccountReportsRefusedSave(t *testing.T) {
@@ -5568,31 +5570,6 @@ func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {
 	assert.Equal(t, []config.AccountSchedule{
 		{Email: "filtered@example.com", Schedule: "0 3 * * *", Enabled: true, GmailSkipSpamTrash: true},
 	}, saved.Accounts)
-}
-
-func TestHandleAddAccountSchedulesDotlessIMAPIdentifier(t *testing.T) {
-	t.Parallel()
-	require := require.New(t)
-	assert := assert.New(t)
-	tmpDir := t.TempDir()
-	cfg := &config.Config{Server: config.ServerConfig{APIPort: 8080}, HomeDir: tmpDir}
-	sched := newMockScheduler()
-	srv := NewServer(cfg, nil, sched, testLogger())
-
-	const identifier = "imaps://alice@mailhost:993"
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(`{"email":"`+identifier+`"}`))
-	req.Header.Set("Content-Type", "application/json")
-	w := httptest.NewRecorder()
-	srv.Router().ServeHTTP(w, req)
-
-	require.Equal(http.StatusCreated, w.Code, "status (body: %s)", w.Body.String())
-	assert.Equal([]string{identifier}, sched.addedAccts)
-	var saved struct {
-		Accounts []config.AccountSchedule `toml:"accounts"`
-	}
-	_, err := toml.DecodeFile(filepath.Join(tmpDir, "config.toml"), &saved)
-	require.NoError(err)
-	assert.Equal([]config.AccountSchedule{{Email: identifier, Schedule: "0 2 * * *", Enabled: true}}, saved.Accounts)
 }
 
 func TestHandleAddAccountInvalidCron(t *testing.T) {

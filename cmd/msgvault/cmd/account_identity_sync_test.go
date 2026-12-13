@@ -41,13 +41,19 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	// Keep this test nonparallel and restore the transport after it runs.
 	savedTransport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = savedTransport })
+	listed := false
 	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
 		var body string
-		switch req.Method + " " + req.URL.String() {
-		case "POST https://token.example.com/oauth2":
+		switch req.Method + " " + req.URL.Host + req.URL.Path {
+		case "POST token.example.com/oauth2":
 			body = `{"access_token":"synthetic-token","token_type":"Bearer","expires_in":3600}`
-		case "GET https://gmail.googleapis.com/gmail/v1/users/me/profile":
+		case "GET gmail.googleapis.com/gmail/v1/users/me/profile":
 			body = `{"emailAddress":"user@example.com","historyId":"100"}`
+		case "GET gmail.googleapis.com/gmail/v1/users/me/labels":
+			body = `{"labels":[]}`
+		case "GET gmail.googleapis.com/gmail/v1/users/me/messages":
+			listed = true
+			body = `{"resultSizeEstimate":0}`
 		default:
 			return nil, fmt.Errorf("unexpected request: %s %s", req.Method, req.URL)
 		}
@@ -92,12 +98,15 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		t.Cleanup(func() { _ = st.Close() })
 		src, err := findGmailSource(st, "user@example.com")
 		require.NoError(err)
-		// Seed the cursor of an already-synced mailbox so this scheduled run
-		// completes with no new messages.
-		require.NoError(st.UpdateSourceSyncCursor(src.ID, "100"))
 		summary, err := runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
 		require.NoError(err)
 		assert.Zero(summary.Errors)
+		if flag == "--no-default-identity" {
+			assert.True(listed, "a full sync lists the mailbox")
+			synced, err := st.GetSourceByID(src.ID)
+			require.NoError(err)
+			assert.Equal("100", synced.SyncCursor.String)
+		}
 		ids, err := st.ListAccountIdentities(src.ID)
 		require.NoError(err)
 		if optOut {
@@ -120,24 +129,6 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	}
 }
 
-func writeScheduledTestServiceAccountKey(t *testing.T, home string) string {
-	t.Helper()
-	require := require.New(t)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(err)
-	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
-	require.NoError(err)
-	keyJSON, err := json.Marshal(map[string]string{
-		"type": "service_account", "client_email": "service@example.test",
-		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
-		"token_uri":   "https://token.example.com/oauth2",
-	})
-	require.NoError(err)
-	keyPath := filepath.Join(home, "service-account.json")
-	require.NoError(os.WriteFile(keyPath, keyJSON, 0600))
-	return keyPath
-}
-
 func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
 	require, assert := require.New(t), assert.New(t)
 	savedTransport := http.DefaultTransport
@@ -158,7 +149,18 @@ func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {
 	})
 
 	home := t.TempDir()
-	keyPath := writeScheduledTestServiceAccountKey(t, home)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(err)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(err)
+	keyJSON, err := json.Marshal(map[string]string{
+		"type": "service_account", "client_email": "service@example.test",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})),
+		"token_uri":   "https://token.example.com/oauth2",
+	})
+	require.NoError(err)
+	keyPath := filepath.Join(home, "service-account.json")
+	require.NoError(os.WriteFile(keyPath, keyJSON, 0600))
 	cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home},
 		OAuth: config.OAuthConfig{ServiceAccountKey: keyPath}}
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})

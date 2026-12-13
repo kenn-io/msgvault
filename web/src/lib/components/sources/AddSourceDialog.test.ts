@@ -319,29 +319,25 @@ it('shows the entered username and keeps the primary action steady while adding 
 });
 
 it.each([
-  ['schedules a new IMAP account before the first sync', '', ['/accounts', '/imports']],
-  ['keeps a schedule the account already has', '0 5 * * *', ['/imports']],
-])('%s', async (_, savedSchedule, posted) => {
-  const fake = daemon({ savedSchedule });
+  ['schedules a new IMAP account before the first sync', '', '', ['/accounts', '/imports']],
+  ['keeps a schedule the account already has', '0 5 * * *', '', ['/imports']],
+  ['warns and still runs the first sync when the schedule cannot be saved', '', 'refusing to save config', ['/accounts', '/imports']],
+])('%s', async (_, savedSchedule, refuseSchedule, posted) => {
+  const fake = daemon({ savedSchedule, refuseSchedule });
   open('imap', fake);
   await fillIMAP();
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   await screen.findByText('First sync finished · 3 added');
   expect(fake.calls.filter(call => call.method === 'POST').map(call => call.path.replace('/api/v1', ''))).toEqual(['/cli/run', ...posted]);
   if (!savedSchedule) expect(fake.posts('/accounts')[0].body).toEqual({ email: 'imaps://reader%40example.com@imap.example.com:993', schedule: '', enabled: true });
-  expect(screen.queryByRole('alert')).toBeNull();
-});
-
-it('warns and still runs the first sync when the schedule cannot be saved', async () => {
-  const fake = daemon({ refuseSchedule: 'refusing to save config' });
-  open('imap', fake);
-  await fillIMAP();
-  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
-  await screen.findByText('First sync finished · 3 added');
-  const notice = within(screen.getByRole('alert'));
-  notice.getByText(`New mail won't sync on its own. Turn on "Sync on a schedule" in this account's panel, then restart msgvault.`);
-  await fireEvent.click(notice.getByText('Details'));
-  notice.getByText('refusing to save config');
+  if (refuseSchedule) {
+    const notice = within(screen.getByRole('alert'));
+    notice.getByText(`New mail won't sync on its own. Turn on "Sync on a schedule" in this account's panel, then restart msgvault.`);
+    await fireEvent.click(notice.getByText('Details'));
+    notice.getByText(refuseSchedule);
+  } else {
+    expect(screen.queryByRole('alert')).toBeNull();
+  }
 });
 
 it('fills a provider preset over earlier server settings', async () => {
