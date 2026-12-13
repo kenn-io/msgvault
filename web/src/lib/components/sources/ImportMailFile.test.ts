@@ -79,5 +79,5 @@ it('says the file must be on the computer running msgvault', () => {
 it('says when Downloads has no mail files', async () => {
   render(ImportMailFile, { client: daemon().client });
   await fireEvent.click(screen.getByRole('button', { name: 'Look in Downloads' }));
-  await screen.findByText(/^No .mbox or .pst files in Downloads./);
+  await screen.findByText(/^No .zip, .mbox, or .pst files in Downloads./);
 });

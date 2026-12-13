@@ -68,7 +68,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		exportPath := config.UnquoteWindowsPath(args[1])
+		exportPath := config.ExpandTilde(config.UnquoteWindowsPath(args[1]))
 
 		// Handle Ctrl+C gracefully (save checkpoint and exit cleanly).
 		ctx, cancel := context.WithCancel(cmd.Context())

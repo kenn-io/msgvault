@@ -246,7 +246,7 @@ Schema 5.48.0 adds exact organization scope to Directory and semantic person sea
 
 Schema 5.46.0 adds `accelerator`, `took_ms`, and phase `timings` to `GET /api/v1/search/similar` responses and structured phase-timing `details` to `503` deadline and cancellation errors (`embedding_timeout`, `query_timeout`, `query_canceled`) on semantic and similar-message search.
 
-Schema 5.45.0 adds `GET /api/v1/mail-files`, which lists `.mbox` and `.pst` files in the daemon user's Downloads folder and in `Downloads/Takeout*/Mail/`, with their sizes.
+Schema 5.45.0 adds `GET /api/v1/mail-files`, which lists `.mbox` and `.pst` files in the daemon user's Downloads folder and in `Downloads/Takeout*/Mail/`, with their sizes. Schema 5.97.0 adds `.zip` files to the list.
 
 Schema 5.44.0 adds collection membership lookup and empty semantic collection scopes.
 
