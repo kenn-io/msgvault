@@ -10,6 +10,8 @@ backend uses a different scoring model.
 
 ## Full-Text Ranking
 
+Full-text API searches with more than 10,000 matches return results newest first rather than by relevance.
+
 ### SQLite
 
 SQLite uses FTS5 `bm25()` over the `messages_fts` virtual table. msgvault passes
@@ -215,5 +217,3 @@ unique edges. No request repairs person bindings, publishes contacts, scans
 message bodies or backfills the projection. Directory's existing four-rune
 typo threshold and numeric behavior remain unchanged; its one-edit verifier now
 uses linear work instead of a distance matrix.
-
-Full-text API searches with more than 10,000 matches return results newest first rather than by relevance.

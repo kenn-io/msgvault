@@ -7,11 +7,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
-func TestSearchMessageIDsQueryPreservesRankScopeAndTotal(t *testing.T) {
+func TestSearchMessageIDsQueryScopeAndTotal(t *testing.T) {
 	t.Parallel()
 	requirements := require.New(t)
 	f := storetest.New(t)
@@ -37,7 +38,7 @@ func TestSearchMessageIDsQueryPreservesRankScopeAndTotal(t *testing.T) {
 		ids   []int64
 		total int64
 	}{
-		{"bounded ranked pool", search.Query{TextTerms: []string{"glacier"}, DeletionScope: search.DeletionScopeAny}, 2, []int64{4, 3}, 3},
+		{"bounded newest pool", search.Query{TextTerms: []string{"glacier"}, DeletionScope: search.DeletionScopeAny}, 2, []int64{4, 3}, 3},
 		{"active", search.Query{TextTerms: []string{"glacier"}}, 10, []int64{4, 2, 1}, 3},
 		{"deleted", search.Query{TextTerms: []string{"glacier"}, DeletionScope: search.DeletionScopeDeleted}, 10, []int64{3}, 1},
 		{"source before cap", search.Query{TextTerms: []string{"glacier"}, AccountIDs: []int64{f.Source.ID}}, 1, []int64{2}, 2},
@@ -68,6 +69,50 @@ func TestSearchMessageIDsQueryPreservesRankScopeAndTotal(t *testing.T) {
 	cancel()
 	_, _, err = f.Store.SearchMessageIDsQueryContext(ctx, &search.Query{TextTerms: []string{"glacier"}}, 10)
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestSearchMessageIDsQueryTiesAtCap(t *testing.T) {
+	f := storetest.New(t)
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	other, err := f.Store.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
+	conversation, err := f.Store.EnsureConversation(t.Context(), other.ID, "other", "Other")
+	require.NoError(t, err)
+	for _, message := range []struct {
+		source, conversation int64
+		externalID           string
+	}{
+		{other.ID, conversation, "a"},
+		{f.Source.ID, f.ConvID, "z"},
+		{f.Source.ID, f.ConvID, "a"},
+	} {
+		id := storetest.NewMessage(message.source, message.conversation).WithSourceMessageID(message.externalID).WithSubject("glacier").WithSentAt(day).Create(t, f.Store)
+		require.NoError(t, f.Store.UpsertFTS(id, "glacier", "", "", "", ""))
+	}
+	ids, total, err := f.Store.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"glacier"}}, 1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	assert.Equal(t, []int64{3}, ids)
+}
+
+func TestSearchMessageIDsQueryExcludesRestrictedChatAboveCap(t *testing.T) {
+	f := storetest.New(t)
+	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 2 {
+		id := f.NewMessage().WithSubject("glacier").WithSentAt(day.Add(time.Duration(i)*time.Hour)).Create(t, f.Store)
+		require.NoError(t, f.Store.UpsertFTS(id, "glacier", "", "", "", ""))
+	}
+	chat, err := f.Store.GetOrCreateSource("slack", "chat@example.test")
+	require.NoError(t, err)
+	conversation, err := f.Store.EnsureConversation(t.Context(), chat.ID, "restricted", "Restricted")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.SetConversationPolicyOverride(t.Context(), chat.ID, "restricted", conversationpolicy.Cold))
+	id := storetest.NewMessage(chat.ID, conversation).WithSubject("glacier").WithSentAt(day.Add(2*time.Hour)).Create(t, f.Store)
+	require.NoError(t, f.Store.UpsertFTS(id, "glacier", "", "", "", ""))
+	ids, total, err := f.Store.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"glacier"}}, 1)
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	assert.Equal(t, []int64{2}, ids)
 }
 
 func TestSearchMessagesFilenameLiteralFilters(t *testing.T) {
