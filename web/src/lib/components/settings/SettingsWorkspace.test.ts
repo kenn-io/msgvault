@@ -1565,9 +1565,9 @@ describe('Search by meaning tab', () => {
     expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
   });
 
-  it('recovers through Refresh when the first local status request drops', async () => {
+  it('offers Retry when the first local status request drops', async () => {
     let reads = 0;
-    const { client, operationsController } = fixture(settingsDoc(), request => {
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
       const path = new URL(request.url).pathname;
       if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
       if (path !== '/api/v1/embeddings/local') return;
@@ -1575,12 +1575,11 @@ describe('Search by meaning tab', () => {
       return Response.json(localStatus({}));
     });
     render(SettingsWorkspace, { client, operationsController, category: 'search' });
-    await screen.findByLabelText('Endpoint');
-    await waitFor(() => expect(reads).toBe(1));
-    await act(async () => {});
-    expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Refresh feature status' }));
+    expect((await screen.findByRole('alert')).textContent).toBe("Couldn't check built-in search.");
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry, Search by meaning' }));
     expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(localPosts(seen)).toEqual([]);
   });
 
   it('keeps another feature\'s failed start off the tab', async () => {

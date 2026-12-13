@@ -166,7 +166,10 @@
         await loadSettings(true);
         refreshFeatureStatus();
       }
-    } catch { /* Keep observing an active setup after a temporary request failure. */ }
+    } catch {
+      // Keep observing an active setup after a temporary request failure. With no status to show, offer a Retry.
+      if (!localStatus && !localController.signal.aborted) localError = "Couldn't check built-in search.";
+    }
     finally {
       clearTimeout(localTimer);
       if (!localController.signal.aborted && localStatus && (localStatus.running || localStatus.phase !== 'idle')) {
