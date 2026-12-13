@@ -558,6 +558,34 @@ func TestSettingsConflictReloadsLatestETagAndRetainsDrafts(t *testing.T) {
 	assertions.Empty(backend.saves[0].Credentials)
 }
 
+func TestSettingsConflictDropsNewlyReadOnlyDrafts(t *testing.T) {
+	initial := SettingsSnapshot{
+		ETag: "old", Groups: []SettingsGroup{{ID: "search", Label: "Search"}},
+		Fields: []SettingField{
+			{Key: "vector.enabled", Group: "search", Kind: SettingKindBoolean, Value: boolSettingValue(false)},
+			{Key: "vector.embeddings.api_key", Group: "search", Kind: SettingKindSecret, CredentialID: "vector.embeddings", Secret: &SecretSettingState{}},
+			{Key: "vector.embeddings.batch_size", Group: "search", Kind: SettingKindInteger, Value: intSettingValue(4)},
+		},
+	}
+	latest := initial
+	latest.Fields = append([]SettingField(nil), initial.Fields...)
+	latest.Fields[0].ReadOnly = true
+	latest.Fields[1].ReadOnly = true
+	backend := &fakeSettingsBackend{loads: []SettingsSnapshot{initial, latest}, saveErr: &SettingsConflictError{Scope: SettingsConflictConfig}}
+	model := loadedSettingsModelWithBackend(t, backend)
+	model.settings.drafts["vector.enabled"] = SettingUpdate{Key: "vector.enabled", Value: boolSettingValue(true)}
+	model.settings.drafts["vector.embeddings.batch_size"] = SettingUpdate{Key: "vector.embeddings.batch_size", Value: intSettingValue(8)}
+	model.settings.credentialDrafts["vector.embeddings.api_key"] = CredentialUpdate{Key: "vector.embeddings.api_key", CredentialID: "vector.embeddings", Action: "set", Value: "secret"}
+	model, save := sendKey(t, model, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	require.NotNil(t, save)
+	model = sendSettingsMsg(t, model, save())
+	assert.NotContains(t, model.settings.drafts, "vector.enabled")
+	assert.Empty(t, model.settings.credentialDrafts)
+	assert.Contains(t, model.settings.drafts, "vector.embeddings.batch_size")
+	model, _ = sendKey(t, model, key(' '))
+	assert.NotContains(t, model.settings.drafts, "vector.enabled")
+}
+
 func TestSettingsCredentialConflictUsesCredentialETagAndRetainsSecretDraft(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

@@ -56,6 +56,7 @@ type tuiSettingsHTTPField struct {
 	Secret          *tuiSettingsHTTPSecret    `json:"secret"`
 	Options         []string                  `json:"options"`
 	ReadOnly        bool                      `json:"read_only"`
+	Inherited       bool                      `json:"inherited"`
 	RestartRequired bool                      `json:"restart_required"`
 	Validation      tuiSettingsHTTPValidation `json:"validation"`
 }
@@ -136,6 +137,7 @@ func tuiSettingsSnapshot(
 		snapshot.Groups = append(snapshot.Groups, tui.SettingsGroup{ID: group.ID, Label: group.Label})
 	}
 	for _, field := range document.Settings {
+		shared := field.Inherited && (field.Key == "vector.enabled" || strings.HasPrefix(field.Key, "vector.embeddings."))
 		converted := tui.SettingField{
 			Key:             field.Key,
 			CredentialID:    field.CredentialID,
@@ -144,12 +146,15 @@ func tuiSettingsSnapshot(
 			Description:     field.Description,
 			Kind:            tui.SettingKind(field.Kind),
 			Options:         append([]string(nil), field.Options...),
-			ReadOnly:        field.ReadOnly,
+			ReadOnly:        field.ReadOnly || shared,
 			RestartRequired: field.RestartRequired,
 			Validation: tui.SettingValidation{
 				Hint: field.Validation.Hint, Required: field.Validation.Required,
 				Minimum: field.Validation.Minimum, Maximum: field.Validation.Maximum,
 			},
+		}
+		if shared {
+			converted.Description = "Managed by the shared search server. " + converted.Description
 		}
 		if field.Value != nil {
 			converted.Value = &tui.SettingValue{
