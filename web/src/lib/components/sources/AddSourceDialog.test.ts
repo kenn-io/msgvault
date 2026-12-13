@@ -332,7 +332,7 @@ it.each([
   if (!savedSchedule) expect(fake.posts('/accounts')[0].body).toEqual({ email: 'imaps://reader%40example.com@imap.example.com:993', schedule: '', enabled: true });
   if (refuseSchedule) {
     const notice = within(screen.getByRole('alert'));
-    notice.getByText(`New mail won't sync on its own. Turn on "Sync on a schedule" in this account's panel, then restart msgvault.`);
+    notice.getByText(`New mail won't sync on its own. Turn on "Sync on a schedule" in this account's panel, save, and restart msgvault.`);
     await fireEvent.click(notice.getByText('Details'));
     notice.getByText(refuseSchedule);
   } else {
