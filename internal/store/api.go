@@ -1219,13 +1219,41 @@ func (s *Store) searchMessagesQueryWithThreshold(ctx context.Context, q *search.
 		func(ctx context.Context) error {
 			pagePlan := plan
 			if plan.fts {
-				cappedTotal, err := s.cappedMessageSearchCount(ctx, plan, threshold)
-				if err != nil {
-					queryErr = err
+				rankedCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				var cappedTotal int64
+				var probeErr, rankedQueryErr error
+				var rankedMessages []APIMessage
+				var rankedIDs []int64
+				rankedScanErr := RunIndependentReads(ctx, s.db.DB,
+					func(ctx context.Context) error {
+						cappedTotal, probeErr = s.cappedMessageSearchCount(ctx, plan, threshold)
+						if probeErr != nil || cappedTotal > int64(threshold) {
+							cancel()
+						}
+						return nil
+					},
+					func(context.Context) error {
+						searchSQL, resultArgs := messageSearchPageSQL(plan, offset, limit)
+						rows, err := s.db.QueryContext(rankedCtx, searchSQL, resultArgs...)
+						if err != nil {
+							rankedQueryErr = err
+							return nil
+						}
+						defer func() { _ = rows.Close() }()
+						rankedMessages, rankedIDs, err = scanMessageRows(rows)
+						return err
+					},
+				)
+				if probeErr != nil {
+					queryErr = probeErr
 					return nil
 				}
 				if cappedTotal > int64(threshold) {
 					pagePlan = s.newestMessageSearchPlan(ctx, q, ftsAvailable, false)
+				} else {
+					messages, ids, queryErr = rankedMessages, rankedIDs, rankedQueryErr
+					return rankedScanErr
 				}
 			}
 			searchSQL, resultArgs := messageSearchPageSQL(pagePlan, offset, limit)

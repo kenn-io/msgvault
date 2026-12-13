@@ -68,6 +68,20 @@ func TestCommonTextSearchThresholdAndDateIndexes(t *testing.T) {
 			assert.ElementsMatch(t, ids, got)
 		}
 	}
+	ctx, release, err := st.BeginReadSnapshotContext(t.Context())
+	require.NoError(t, err)
+	defer release()
+	for _, threshold := range []int{2, 3} {
+		messages, total, err := st.searchMessagesQueryWithThreshold(ctx, q, 0, 3, true, threshold)
+		require.NoError(t, err)
+		assert.Equal(t, int64(3), total)
+		require.Len(t, messages, 3)
+		if threshold < 3 {
+			assert.Equal(t, []int64{ids[2], ids[1], ids[0]}, []int64{messages[0].ID, messages[1].ID, messages[2].ID})
+		} else {
+			assert.Equal(t, ids[0], messages[0].ID)
+		}
+	}
 	for _, candidates := range []bool{false, true} {
 		plan := st.newestMessageSearchPlan(t.Context(), q, true, candidates)
 		statement := "SELECT m.id FROM messages m" + plan.indexHint + " " + plan.join + " WHERE " + plan.where + " ORDER BY " + plan.orderBy + " LIMIT 2"
