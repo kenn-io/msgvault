@@ -1367,9 +1367,8 @@ an attempt budget and can exceed available memory on an exhausted host. Setting
 Daemon aggregate queries size `query_memory_limit` the same way, from the
 memory available when the query engine opens, with the same Linux container
 rules and `2GB` fallback, but its floor is `512MB`. Setting
-`query_memory_limit` explicitly skips memory detection; restart the daemon to
-apply a change. Raw SQL requests that open their own engine stay at `512MB`
-unless `query_memory_limit` is set.
+`query_memory_limit` explicitly skips memory detection. Raw SQL requests that
+open their own engine stay at `512MB` unless `query_memory_limit` is set.
 
 Start with the builder defaults, including at most two threads. More threads can
 increase peak memory use. DuckDB's memory budget covers only its
