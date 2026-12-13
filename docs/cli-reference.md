@@ -7318,7 +7318,9 @@ update aborts, keeps your installed binary, and prints the new binary's output
 (for example, a missing glibc version).
 
 Homebrew installs check and report whether a newer release exists without
-replacing themselves; run `brew upgrade msgvault` instead.
+replacing themselves; run `brew upgrade msgvault` instead. If you installed from
+PyPI, run `uv tool upgrade msgvault` or `pip install --upgrade msgvault` instead
+of `update`.
 
 | Flag | Description |
 |---|---|
