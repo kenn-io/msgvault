@@ -497,7 +497,8 @@ import (
 // 5.102.0 adds owner-only local message purge planning and execution endpoints for CLI use.
 // 5.103.0 adds Telegram sync settings and Telegram chat lists, with usernames.
 // 5.104.0 adds conversation presentation and counterpart labels to explore.
-const APISchemaVersion = "5.104.0"
+// 5.105.0 adds owner-only GET /api/v1/people/who-knows to rank people who wrote about a topic.
+const APISchemaVersion = "5.105.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
