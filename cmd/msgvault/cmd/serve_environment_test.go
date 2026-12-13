@@ -51,7 +51,9 @@ func TestRunServeFailedRestartKeepsRunningDaemonKey(t *testing.T) { //nolint:par
 		}
 	})
 	waitForServeHealthBounded(t, port, done)
-	initial, _, err := OpenHTTPStore(withStoreResolverConfig(t, running))
+	clientConfig, err := config.Load(path, home)
+	require.NoError(err)
+	initial, _, err := OpenHTTPStore(withStoreResolverConfig(t, clientConfig))
 	require.NoError(err)
 	require.NoError(initial.Close())
 
@@ -100,7 +102,9 @@ func TestRunServeRejectedContenderKeepsRunningDaemonKey(t *testing.T) { //nolint
 		}
 	})
 	waitForServeHealthBounded(t, port, done)
-	initial, _, err := OpenHTTPStore(withStoreResolverConfig(t, running))
+	clientConfig, err := config.Load(path, home)
+	require.NoError(err)
+	initial, _, err := OpenHTTPStore(withStoreResolverConfig(t, clientConfig))
 	require.NoError(err)
 	require.NoError(initial.Close())
 

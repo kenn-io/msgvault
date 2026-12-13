@@ -137,6 +137,12 @@ func TestChunkDownloadsThroughDaemon(t *testing.T) {
 	})
 }
 
+func downloadCacheState(cache *downloadCache, key downloadKey) (*downloadSnapshot, int) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	return cache.entries[key], cache.bytes
+}
+
 func TestDownloadSnapshotExpiryAndShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		checks := assert.New(t)
@@ -153,17 +159,20 @@ func TestDownloadSnapshotExpiryAndShutdown(t *testing.T) {
 			first.validate = func(context.Context) error { return validationErr }
 			_, err = cache.get(t.Context(), key, chunkRequest{}, load)
 			must.ErrorIs(err, validationErr)
-			checks.Same(first, cache.entries[key])
-			checks.Equal(len(first.data), cache.bytes)
+			entry, size := downloadCacheState(&cache, key)
+			checks.Same(first, entry)
+			checks.Equal(len(first.data), size)
 		}
 		first.validate = nil
 		_, err = cache.get(t.Context(), key, chunkRequest{digest: "wrong"}, load)
 		must.ErrorIs(err, errDownloadExpired)
-		checks.Same(first, cache.entries[key])
+		entry, _ := downloadCacheState(&cache, key)
+		checks.Same(first, entry)
 		first.validate = func(context.Context) error { return errDownloadExpired }
 		_, err = cache.get(t.Context(), key, chunkRequest{offset: 1, digest: first.digest}, load)
 		must.ErrorIs(err, errDownloadExpired)
-		checks.Zero(cache.bytes)
+		_, size := downloadCacheState(&cache, key)
+		checks.Zero(size)
 		first, err = cache.get(t.Context(), key, chunkRequest{}, load)
 		must.NoError(err, "invalidated entry can restart immediately")
 		first.validate = func(context.Context) error { return fmt.Errorf("snapshot changed: %w", errDownloadExpired) }
@@ -171,18 +180,21 @@ func TestDownloadSnapshotExpiryAndShutdown(t *testing.T) {
 		first, err = cache.get(t.Context(), key, chunkRequest{}, load)
 		must.NoError(err, "offset zero also replaces an invalidated cached entry directly")
 		checks.Equal([]byte("updated bytes"), first.data)
-		checks.Equal(len(first.data), cache.bytes)
+		_, size = downloadCacheState(&cache, key)
+		checks.Equal(len(first.data), size)
 		time.Sleep(downloadLifetime)
 		synctest.Wait()
 		_, err = cache.get(t.Context(), key, chunkRequest{offset: 1, digest: first.digest}, load)
 		must.ErrorIs(err, errDownloadExpired)
-		checks.Zero(cache.bytes, "expiry releases the retained download budget")
+		_, size = downloadCacheState(&cache, key)
+		checks.Zero(size, "expiry releases the retained download budget")
 		_, err = cache.get(t.Context(), key, chunkRequest{}, load)
 		must.NoError(err, "offset zero can start a new download")
 		cache.close()
 		_, err = cache.get(t.Context(), key, chunkRequest{}, load)
 		must.ErrorIs(err, errDownloadExpired)
-		checks.Zero(cache.bytes, "shutdown releases snapshots without waiting for expiry")
+		_, size = downloadCacheState(&cache, key)
+		checks.Zero(size, "shutdown releases snapshots without waiting for expiry")
 	})
 }
 
@@ -207,7 +219,8 @@ func TestDownloadSnapshotEviction(t *testing.T) {
 		}
 		_, err := cache.get(t.Context(), downloadKey{attachment: 1}, chunkRequest{offset: 1, digest: first.digest}, load)
 		must.ErrorIs(err, errDownloadExpired)
-		checks.Equal(maxDownloads, cache.bytes)
+		_, size := downloadCacheState(&cache, downloadKey{})
+		checks.Equal(maxDownloads, size)
 	})
 }
 
@@ -226,7 +239,8 @@ func TestDownloadSnapshotByteBudget(t *testing.T) {
 	must.NoError(err)
 	_, err = cache.get(t.Context(), downloadKey{attachment: 1}, chunkRequest{offset: 1, digest: first.digest}, load)
 	must.ErrorIs(err, errDownloadExpired, "byte budget evicts before the entry limit")
-	checks.Equal(len(data), cache.bytes)
+	_, size := downloadCacheState(&cache, downloadKey{})
+	checks.Equal(len(data), size)
 }
 
 func TestDownloadSnapshotLoadCoordination(t *testing.T) {

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -21,7 +22,8 @@ import (
 func TestQuickStartRestartsAutomaticDaemon(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	binary, home := buildNativeCLI(t), t.TempDir()
-	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte("[server]\nbind_addr = '127.0.0.1'\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n"), 0o600))
+	port := freeTCPPort(t)
+	require.NoError(os.WriteFile(filepath.Join(home, "config.toml"), []byte(fmt.Sprintf("[server]\nbind_addr = '127.0.0.1'\napi_port = %d\n[analytics]\nengine = 'sql'\n[vector]\nenabled = false\n[people.sweep]\nenabled = false\n", port)), 0o600))
 	run := func(ctx context.Context, args ...string) string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -55,13 +57,46 @@ func TestQuickStartRestartsAutomaticDaemon(t *testing.T) {
 		assert.Equal(http.StatusOK, response.StatusCode)
 		assert.NoError(response.Body.Close())
 	}
+	keepActive := func(fn func()) {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(200 * time.Millisecond)
+			defer ticker.Stop()
+			client := &http.Client{Timeout: time.Second}
+			defer client.CloseIdleConnections()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					request, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/health", port), nil)
+					if err == nil {
+						if response, err := client.Do(request); err == nil {
+							_ = response.Body.Close()
+						}
+					}
+				}
+			}
+		}()
+		defer func() { cancel(); <-done }()
+		fn()
+	}
 
-	run(t.Context(), "init-db")
-	assert.Contains(run(t.Context(), "daemon", "status"), "Exits after 2s idle (started automatically)")
-	assertStillAnswers(run(t.Context(), "daemon", "restart"))
+	// Keep the automatic daemon active while separate CLI processes start and exit.
+	var restarted string
+	keepActive(func() {
+		run(t.Context(), "init-db")
+		assert.Contains(run(t.Context(), "daemon", "status"), "Exits after 2s idle (started automatically)")
+		restarted = run(t.Context(), "daemon", "restart")
+	})
+	assertStillAnswers(restarted)
 	run(t.Context(), "daemon", "stop")
-	run(t.Context(), "search", "example")
-	assert.Contains(run(t.Context(), "daemon", "status"), "Exits after 2s idle (started automatically)")
+	keepActive(func() {
+		run(t.Context(), "search", "example")
+		assert.Contains(run(t.Context(), "daemon", "status"), "Exits after 2s idle (started automatically)")
+	})
 	waitForIdleWindow()
 	assert.Contains(run(t.Context(), "daemon", "status"), "No msgvault daemon is running.")
 	assertStillAnswers(run(t.Context(), "daemon", "start"))

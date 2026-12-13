@@ -117,6 +117,7 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 		},
 		Logger: slog.New(slog.DiscardHandler),
 	})
+	t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	for _, test := range []struct {
 		body, label string
 	}{
