@@ -66,7 +66,7 @@ require (
 	go.kenn.io/docbank v0.20.0
 	go.kenn.io/kata v0.26.0
 	go.kenn.io/kit v0.66.1-0.20261213172534-a4430ab82f3a
-	go.kenn.io/kit/kennembed v0.0.0-20261212235744-c4ce2f05c851
+	go.kenn.io/kit/kennembed v0.1.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
