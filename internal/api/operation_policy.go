@@ -44,6 +44,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"mergeCLIAccounts":           {},
 	"previewPersonTiers":         {},
 	"reopenLoop":                 {},
+	"setCommitmentDecision":      {},
 	"searchChats":                {},
 	"snoozeLoop":                 {},
 	"suggestFiles":               {},

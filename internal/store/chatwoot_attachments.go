@@ -115,6 +115,7 @@ func (s *Store) syncChatwootSelfAgentsTx(ctx context.Context, tx *loggedTx, sour
 		}
 	}
 	changed := false
+	var addedAddresses []string
 	for _, address := range wanted {
 		if slices.Contains(prior, address) {
 			continue
@@ -123,7 +124,13 @@ func (s *Store) syncChatwootSelfAgentsTx(ctx context.Context, tx *loggedTx, sour
 		if err != nil {
 			return fmt.Errorf("add self agent identity: %w", err)
 		}
+		if added {
+			addedAddresses = append(addedAddresses, address)
+		}
 		changed = changed || added
+	}
+	if err := s.resetCommitmentBackfillForAddressesTx(ctx, tx, addedAddresses); err != nil {
+		return fmt.Errorf("reset commitment backfill for self agent identities: %w", err)
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT address, source_signal FROM account_identities WHERE source_id = ?`, sourceID)
 	if err != nil {
@@ -143,6 +150,7 @@ func (s *Store) syncChatwootSelfAgentsTx(ctx context.Context, tx *loggedTx, sour
 	if err != nil {
 		return fmt.Errorf("list account identities: %w", err)
 	}
+	var removedAddresses []string
 	for _, identity := range identities {
 		if slices.Contains(wanted, identity.Address) {
 			continue
@@ -156,10 +164,14 @@ func (s *Store) syncChatwootSelfAgentsTx(ctx context.Context, tx *loggedTx, sour
 			if _, err = tx.ExecContext(ctx, `DELETE FROM account_identities WHERE source_id = ? AND address = ?`, sourceID, identity.Address); err != nil {
 				return fmt.Errorf("remove self agent identity: %w", err)
 			}
+			removedAddresses = append(removedAddresses, identity.Address)
 			changed = true
 		} else if _, err = tx.ExecContext(ctx, `UPDATE account_identities SET source_signal = ? WHERE source_id = ? AND address = ?`, strings.Join(signals, ","), sourceID, identity.Address); err != nil {
 			return fmt.Errorf("remove self agent signal: %w", err)
 		}
+	}
+	if err := s.resetCommitmentBackfillForAddressesTx(ctx, tx, removedAddresses); err != nil {
+		return fmt.Errorf("reset commitment backfill for removed self agent identities: %w", err)
 	}
 	config["chatwoot_self_agents"], err = json.Marshal(wanted)
 	if err != nil {

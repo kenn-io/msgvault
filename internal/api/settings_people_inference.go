@@ -133,6 +133,7 @@ type peopleInferenceConsentStore interface {
 
 type peopleInferenceCredentialAuthorityStore interface {
 	RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error)
+	RevokePersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (bool, error)
 	InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 }
 
@@ -557,6 +558,9 @@ type peopleInferenceKeyTarget struct {
 func (target peopleInferenceKeyTarget) revokeAuthority(ctx context.Context) error {
 	for _, fingerprint := range target.fingerprints {
 		if _, err := target.store.RevokePersonInferenceConsent(ctx, fingerprint, "web"); err != nil {
+			return err
+		}
+		if _, err := target.store.RevokePersonCommitmentConsent(ctx, fingerprint, "web"); err != nil {
 			return err
 		}
 		if _, err := target.store.InvalidatePersonInferenceCheck(ctx, fingerprint); err != nil {

@@ -297,6 +297,17 @@ func (s *Store) applyPersonSweepWithAligner(
 	if err != nil {
 		return peoplesweep.ApplyResult{}, err
 	}
+	var commitmentPrepared *preparedCommitmentSweep
+	commitmentFailure := request.CommitmentFailureClass
+	if request.Commitment != nil {
+		commitmentPrepared, err = s.prepareCommitmentSweep(request)
+		if prepErr, ok := errors.AsType[commitmentPrepareError](err); ok {
+			commitmentFailure = peoplesweep.FailureClass(prepErr)
+			commitmentPrepared = nil
+		} else if err != nil {
+			return peoplesweep.ApplyResult{}, fmt.Errorf("prepare person sweep commitments: %w", err)
+		}
+	}
 
 	var result peoplesweep.ApplyResult
 	// The shared policy lock comes first, as a tier change takes it before
@@ -358,6 +369,24 @@ func (s *Store) applyPersonSweepWithAligner(
 			if !active {
 				return peoplesweep.ErrPersonSweepConsentRevoked
 			}
+			hasCommitment := false
+			for _, batch := range request.Batches {
+				if personSweepCommitmentPurpose(batch.Purpose) {
+					hasCommitment = true
+					break
+				}
+			}
+			if hasCommitment {
+				commitActive, err := lockActiveConsentTx(ctx, tx, s.dialect,
+					ConsentPeopleCommitments, request.Generation.Policy.ProviderPolicyFingerprint)
+				if err != nil {
+					return err
+				}
+				if !commitActive {
+					commitmentPrepared = nil
+					commitmentFailure = peoplesweep.FailurePolicy
+				}
+			}
 			if err := personSweepApplyStage(ctx, "consent"); err != nil {
 				return err
 			}
@@ -399,6 +428,25 @@ func (s *Store) applyPersonSweepWithAligner(
 				return err
 			}
 		}
+
+		if commitmentPrepared != nil {
+			current, err := s.commitmentWindowCurrentTx(ctx, tx, request, commitmentPrepared)
+			if err != nil {
+				return err
+			}
+			if !current {
+				commitmentFailure = peoplesweep.FailureArchiveGap
+			} else {
+				applied, err := s.applyCommitmentSweepTx(ctx, tx, request, commitmentPrepared)
+				if err != nil {
+					return err
+				}
+				if !applied {
+					commitmentFailure = peoplesweep.FailureArchiveGap
+				}
+			}
+		}
+		result.CommitmentFailureClass = commitmentFailure
 
 		batchCount, err := s.reconcilePersonSweepSuccessBatchesTx(ctx, tx, request)
 		if err != nil {
@@ -475,6 +523,9 @@ func validatePersonSweepApplyRequest(request peoplesweep.ApplyRequest) error {
 	if err := validatePersonSweepApplyBrief(request); err != nil {
 		return err
 	}
+	if err := validatePersonSweepApplyCommitment(request); err != nil {
+		return err
+	}
 	statusOnly := len(request.Batches) == 0
 	if statusOnly {
 		if request.Usage != (peoplesweep.Usage{}) || len(request.Generation.Claims) != 0 ||
@@ -527,8 +578,12 @@ func validatePersonSweepApplyRequest(request peoplesweep.ApplyRequest) error {
 		}
 		return a.callOrdinal - b.callOrdinal
 	})
-	if err := validatePersonSweepCallCoordinateSet(coordinates); err != nil {
-		return fmt.Errorf("apply person sweep: %w", err)
+	// A failed optional call can leave a gap in the completed subset.
+	// Its full sequence is validated against the durable reservations.
+	if request.BriefFailureClass == "" && request.CommitmentFailureClass == "" {
+		if err := validatePersonSweepCallCoordinateSet(coordinates); err != nil {
+			return fmt.Errorf("apply person sweep: %w", err)
+		}
 	}
 	return nil
 }
@@ -615,6 +670,9 @@ func (s *Store) personSweepApplyBatchCoordinatesTx(
 	if err != nil {
 		return nil, err
 	}
+	if err := validatePersonSweepCallCoordinateSet(coordinates); err != nil {
+		return nil, err
+	}
 	if err := verifyPersonSweepApplyCoverage(request, coordinates); err != nil {
 		return nil, err
 	}
@@ -640,7 +698,7 @@ func verifyPersonSweepApplyCoverage(
 			covered++
 			continue
 		}
-		if !personSweepBriefPurpose(coordinate.purpose) || request.BriefFailureClass == "" {
+		if personSweepOptionalFailure(request, coordinate.purpose) == "" {
 			return errors.New("apply person sweep batches do not exactly cover durable reservations")
 		}
 	}
@@ -653,6 +711,22 @@ func verifyPersonSweepApplyCoverage(
 func personSweepBriefPurpose(purpose string) bool {
 	return purpose == peoplesweep.ProviderCallPurposeBrief ||
 		purpose == peoplesweep.ProviderCallPurposeBriefRepair
+}
+
+func personSweepCommitmentPurpose(purpose string) bool {
+	return purpose == peoplesweep.ProviderCallPurposeCommitment ||
+		purpose == peoplesweep.ProviderCallPurposeCommitmentRepair
+}
+
+func personSweepOptionalFailure(request peoplesweep.ApplyRequest, purpose string) peoplesweep.FailureClass {
+	switch {
+	case personSweepBriefPurpose(purpose):
+		return request.BriefFailureClass
+	case personSweepCommitmentPurpose(purpose):
+		return request.CommitmentFailureClass
+	default:
+		return ""
+	}
 }
 
 func completedBatchCoordinate(batch peoplesweep.CompletedBatch) peoplesweep.ProviderCallCoordinate {
@@ -885,6 +959,18 @@ func (s *Store) advanceBoundPersonSweepCursorsTx(
 				s.dialect.TimestampParam(request.CompletedAt), advance.Key.PersonID,
 				advance.Key.SourceLane, advance.Key.ProgramFingerprint, advance.Key.CatalogFingerprint,
 				advance.ExpectedSequence, advance.ExpectedBackstopUpperKey, advance.ExpectedReconcileKey}
+		case peoplesweep.GenerationCursorCaughtUp:
+			if advance.ExpectedSequence != advance.NextSequence {
+				return 0, errors.New("person sweep caught-up advance cannot change sequence")
+			}
+			query = `UPDATE person_sweep_cursors SET updated_at = ` + s.dialect.Now() + `
+				WHERE person_id = ? AND source_lane = ? AND program_fingerprint = ?
+				AND catalog_fingerprint = ? AND optimistic_sequence = ?
+				AND (reconciliation_complete = TRUE OR reconcile_after_key = reconcile_upper_key)
+				AND backstop_upper_key = ''`
+			args = []any{advance.Key.PersonID, advance.Key.SourceLane,
+				advance.Key.ProgramFingerprint, advance.Key.CatalogFingerprint,
+				advance.ExpectedSequence}
 		default:
 			return 0, errors.New("apply person sweep has unsupported cursor advance mode")
 		}
@@ -909,8 +995,10 @@ func personSweepCursorApplyOrder(mode peoplesweep.GenerationCursorMode) int {
 		return 1
 	case peoplesweep.GenerationCursorOptimistic:
 		return 2
-	default:
+	case peoplesweep.GenerationCursorCaughtUp:
 		return 3
+	default:
+		return 4
 	}
 }
 
@@ -1138,7 +1226,7 @@ func (s *Store) failPersonSweepBriefBatchTx(
 		actual_cost_micro_usd = ?, failure_class = ?, completed_at = ?
 		WHERE attempt_id = ? AND batch_ordinal = ? AND call_ordinal = ? AND status = ?`,
 		status, actual.Requests, actual.InputTokens, actual.OutputTokens,
-		actual.EstimatedCostMicroUSD, request.BriefFailureClass,
+		actual.EstimatedCostMicroUSD, personSweepOptionalFailure(request, coordinate.purpose),
 		s.dialect.TimestampParam(request.CompletedAt), request.AttemptID,
 		coordinate.ordinal, coordinate.callOrdinal, batch.status)
 	if err != nil {

@@ -534,6 +534,234 @@ func TestRunnerExecutionConsentFailureOccursBeforeStartedMarker(t *testing.T) {
 	assert.Zero(started)
 }
 
+type commitmentConsent struct {
+	*countingConsent
+
+	commitmentActive bool
+	commitmentErr    error
+	commitmentCalls  atomic.Int64
+}
+
+func (c *commitmentConsent) HasActivePersonCommitmentConsent(
+	_ context.Context,
+	_ string,
+) (bool, error) {
+	c.commitmentCalls.Add(1)
+	if c.order != nil {
+		c.order("commitment_consent")
+	}
+	return c.commitmentActive, c.commitmentErr
+}
+
+func commitmentTestRequest() peoplesweep.StructuredRequest {
+	request := structuredTestRequest()
+	request.ProgramID = peoplesweep.CommitmentProgramID
+	return request
+}
+
+func TestRunnerCommitmentConsentMissingBlocksStartAndSend(t *testing.T) {
+	consentErr := errors.New("commitment consent store unavailable")
+	cases := []struct {
+		name      string
+		authority peoplesweep.ProviderAuthority
+		wantErr   error
+	}{
+		{
+			name:      "authority_without_commitment_consent",
+			authority: &countingConsent{active: true},
+			wantErr:   peoplesweep.ErrPersonSweepConsentRevoked,
+		},
+		{
+			name: "commitment_consent_inactive",
+			authority: &commitmentConsent{
+				countingConsent:  &countingConsent{active: true},
+				commitmentActive: false,
+			},
+			wantErr: peoplesweep.ErrPersonSweepConsentRevoked,
+		},
+		{
+			name: "commitment_consent_error",
+			authority: &commitmentConsent{
+				countingConsent: &countingConsent{active: true},
+				commitmentErr:   consentErr,
+			},
+			wantErr: consentErr,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			transport := &repairTransport{responses: []peoplesweep.DriverResponse{{
+				CandidateJSON:   json.RawMessage(`{"ok":true}`),
+				ProviderVersion: "provider-v1", ModelVersion: "model-v1",
+			}}}
+			credentialCalls := 0
+			runner, err := peoplesweep.NewRunner(
+				runnerTestConfig(), tc.authority, testDriverRegistry(transport),
+				lookupCredentialResolver(func(string) (string, bool) {
+					credentialCalls++
+					return "test-key", true
+				}),
+			)
+			require.NoError(err)
+
+			primary, err := runner.PrepareStructured(t.Context(), commitmentTestRequest())
+			require.NoError(err)
+
+			_, err = runner.BeginStructuredExecution(t.Context(), primary)
+			require.ErrorIs(err, tc.wantErr)
+			_, err = runner.RunPreparedStructured(t.Context(), primary)
+			require.ErrorIs(err, tc.wantErr)
+			_, err = runner.RunStructured(t.Context(), commitmentTestRequest())
+			require.ErrorIs(err, tc.wantErr)
+			assert.Zero(credentialCalls, "missing commitment consent must fail before credential resolution")
+			assert.Zero(transport.calls, "missing commitment consent must not send text")
+
+			// Ordinary extraction remains authorized with the same authority.
+			ordinary, err := runner.PrepareStructured(t.Context(), structuredTestRequest())
+			require.NoError(err)
+			session, err := runner.BeginStructuredExecution(t.Context(), ordinary)
+			require.NoError(err)
+			call, err := session.PrimaryCall(ordinary)
+			require.NoError(err)
+			started := 0
+			_, err = call.Execute(t.Context(), func(context.Context) error {
+				started++
+				return nil
+			})
+			require.NoError(err)
+			assert.Equal(1, started)
+			assert.Equal(1, transport.calls)
+		})
+	}
+}
+
+func TestRunnerCommitmentConsentRevocationAfterSessionBlocksInitialAndRepair(t *testing.T) {
+	t.Run("initial_send", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		consent := &commitmentConsent{
+			countingConsent:  &countingConsent{active: true},
+			commitmentActive: true,
+		}
+		transport := &repairTransport{responses: []peoplesweep.DriverResponse{{
+			CandidateJSON:   json.RawMessage(`{"ok":true}`),
+			ProviderVersion: "provider-v1", ModelVersion: "model-v1",
+		}}}
+		runner, err := peoplesweep.NewRunner(
+			runnerTestConfig(), consent, testDriverRegistry(transport),
+			lookupCredentialResolver(func(string) (string, bool) { return "test-key", true }),
+		)
+		require.NoError(err)
+
+		primary, err := runner.PrepareStructured(t.Context(), commitmentTestRequest())
+		require.NoError(err)
+		session, err := runner.BeginStructuredExecution(t.Context(), primary)
+		require.NoError(err)
+		call, err := session.PrimaryCall(primary)
+		require.NoError(err)
+
+		// Revoke only promise-extraction consent after session creation.
+		consent.commitmentActive = false
+		started := 0
+		_, err = call.Execute(t.Context(), func(context.Context) error {
+			started++
+			return nil
+		})
+		require.ErrorIs(err, peoplesweep.ErrPersonSweepConsentRevoked)
+		assert.Zero(started, "revoked commitment consent must block recording a start")
+		assert.Zero(transport.calls, "revoked commitment consent must block sending text")
+
+		// Ordinary extraction remains authorized while commitment consent is revoked.
+		ordinary, err := runner.PrepareStructured(t.Context(), structuredTestRequest())
+		require.NoError(err)
+		ordinarySession, err := runner.BeginStructuredExecution(t.Context(), ordinary)
+		require.NoError(err)
+		ordinaryCall, err := ordinarySession.PrimaryCall(ordinary)
+		require.NoError(err)
+		_, err = ordinaryCall.Execute(t.Context(), func(context.Context) error {
+			started++
+			return nil
+		})
+		require.NoError(err)
+		assert.Equal(1, started)
+		assert.Equal(1, transport.calls)
+	})
+
+	t.Run("corrective_send", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		consent := &commitmentConsent{
+			countingConsent:  &countingConsent{active: true},
+			commitmentActive: true,
+		}
+		transport := &repairTransport{responses: []peoplesweep.DriverResponse{
+			{
+				CandidateJSON:   json.RawMessage(`{"ok":false}`),
+				ProviderVersion: "provider-v1", ModelVersion: "model-v1",
+			},
+			{
+				CandidateJSON:   json.RawMessage(`{"ok":true}`),
+				ProviderVersion: "provider-v1", ModelVersion: "model-v1",
+			},
+		}}
+		runner, err := peoplesweep.NewRunner(
+			runnerTestConfig(), consent, testDriverRegistry(transport),
+			lookupCredentialResolver(func(string) (string, bool) { return "test-key", true }),
+		)
+		require.NoError(err)
+
+		primary, err := runner.PrepareStructured(t.Context(), commitmentTestRequest())
+		require.NoError(err)
+		session, err := runner.BeginStructuredExecution(t.Context(), primary)
+		require.NoError(err)
+		primaryCall, err := session.PrimaryCall(primary)
+		require.NoError(err)
+
+		started := 0
+		_, err = primaryCall.Execute(t.Context(), func(context.Context) error {
+			started++
+			return nil
+		})
+		var failure *peoplesweep.ValidationFailure
+		require.ErrorAs(err, &failure)
+		require.Equal(1, started)
+		require.Equal(1, transport.calls)
+
+		repair, err := session.PrepareRepair(*failure)
+		require.NoError(err)
+		repairCall, err := session.RepairCall(repair)
+		require.NoError(err)
+
+		// Revoke only promise-extraction consent before the corrective send.
+		consent.commitmentActive = false
+		_, err = repairCall.Execute(t.Context(), func(context.Context) error {
+			started++
+			return nil
+		})
+		require.ErrorIs(err, peoplesweep.ErrPersonSweepConsentRevoked)
+		assert.Equal(1, started, "revoked commitment consent must block recording a repair start")
+		assert.Equal(1, transport.calls, "revoked commitment consent must block sending corrective text")
+
+		// Ordinary extraction remains authorized while commitment consent is revoked.
+		ordinary, err := runner.PrepareStructured(t.Context(), structuredTestRequest())
+		require.NoError(err)
+		ordinarySession, err := runner.BeginStructuredExecution(t.Context(), ordinary)
+		require.NoError(err)
+		ordinaryCall, err := ordinarySession.PrimaryCall(ordinary)
+		require.NoError(err)
+		_, err = ordinaryCall.Execute(t.Context(), func(context.Context) error {
+			started++
+			return nil
+		})
+		require.NoError(err)
+		assert.Equal(2, started)
+		assert.Equal(2, transport.calls)
+	})
+}
+
 func (t *countingTransport) Prepare(
 	profile peoplesweep.ProviderProfile,
 	request peoplesweep.StructuredRequest,

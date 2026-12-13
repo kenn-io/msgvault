@@ -286,7 +286,7 @@ func appendPersonSweepMessageInsert(q querier, d Dialect, messageID int64) error
 		       affected.person_id, affected.source_lane, 'upsert', '',
 		       affected.source_id, affected.message_id, %s
 		FROM (`+scope+`) affected
-		CROSS JOIN (SELECT COUNT(*) AS total FROM (`+scope+`)) totals
+		CROSS JOIN (SELECT COUNT(*) AS total FROM (`+scope+`) counted) totals
 		JOIN person_sweep_change_clock clock ON clock.singleton = TRUE
 		WHERE clock.enabled = TRUE`, d.Now()), insertArgs...); err != nil {
 		return fmt.Errorf("append inserted message sweep changes: %w", err)

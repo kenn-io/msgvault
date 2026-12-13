@@ -1685,6 +1685,11 @@ func (s *Store) applyConversationPolicyCandidatesTx(
 		if err := s.enqueueConversationActivityProjectionTx(ctx, tx, id); err != nil {
 			return result, fmt.Errorf("queue activity for policy conversation %d: %w", id, err)
 		}
+		if tier == conversationpolicy.Full && c.old != string(conversationpolicy.Full) {
+			if err := s.resetCommitmentBackfillForConversationsTx(ctx, tx, []int64{id}); err != nil {
+				return result, fmt.Errorf("reset commitment backfill for policy conversation %d: %w", id, err)
+			}
+		}
 		result.ChangedConversationIDs = append(result.ChangedConversationIDs, id)
 		if effectiveChanged {
 			effectiveChangedIDs = append(effectiveChangedIDs, id)

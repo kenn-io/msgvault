@@ -1829,6 +1829,7 @@ func TestCopySubset_UpgradedMessageColumnOrder(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), `
 		DROP TRIGGER trg_activity_queue_messages_update;
 		DROP TRIGGER trg_cache_message_facts_update;
+		DROP TRIGGER trg_person_sweep_messages_update;
 		DROP INDEX idx_messages_source_owner;
 		ALTER TABLE messages DROP COLUMN identity_is_from_me;
 		ALTER TABLE messages DROP COLUMN source_is_from_me;
@@ -1836,6 +1837,7 @@ func TestCopySubset_UpgradedMessageColumnOrder(t *testing.T) {
 		WHERE name IN ('message_attribution_provenance_v3',
 		               'activity_projection_triggers_v6',
 		               'cache_message_source_attribution',
+		               'person_sweep_change_triggers_v7',
 		               'chat_members_v1');
 	`)
 	require.NoError(err, "simulate pre-attribution schema")
@@ -3817,6 +3819,7 @@ func TestCopySubset_LegacySourceMissingAttributionColumns(t *testing.T) {
 
 	_, err = db.ExecContext(t.Context(), `DROP TRIGGER trg_activity_queue_messages_update;
 		DROP TRIGGER trg_cache_message_facts_update;
+		DROP TRIGGER trg_person_sweep_messages_update;
 		DROP INDEX idx_messages_source_owner`)
 	require.NoError(err, "drop triggers and index that name source_is_from_me")
 

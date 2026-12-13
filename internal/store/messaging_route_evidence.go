@@ -37,14 +37,47 @@ func (s *Store) SetConversationMessagingRouteEvidence(ctx context.Context, conve
 	// a concurrent refresh, which rewrites revisit times from the metadata it
 	// read, cannot erase this one.
 	return s.withConversationPolicySharedTx(ctx, nil, func(tx *loggedTx) error {
-		return s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, func(metadata map[string]jsontext.Value) (bool, error) {
-			if existing, ok := metadata["messaging_route"]; ok && sameJSONValue(existing, value) {
+		resetCommitments := false
+		if err := s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, conversationID, true, func(metadata map[string]jsontext.Value) (bool, error) {
+			existing, ok := metadata["messaging_route"]
+			if ok && sameJSONValue(existing, value) {
 				return false, nil
 			}
+			resetCommitments = routeSelfProofChanged(existing, ok, e)
 			metadata["messaging_route"] = value
 			return true, nil
-		})
+		}); err != nil {
+			return err
+		}
+		if !resetCommitments {
+			return nil
+		}
+		return s.resetCommitmentBackfillForDirectChatsTx(ctx, tx, []int64{conversationID})
 	})
+}
+
+func routeSelfProofChanged(prevRaw jsontext.Value, hadPrev bool, next MessagingRouteEvidence) bool {
+	if !hadPrev {
+		return len(next.SelfParticipantIDs) > 0
+	}
+	var prev MessagingRouteEvidence
+	if err := json.Unmarshal(prevRaw, &prev); err != nil {
+		return len(next.SelfParticipantIDs) > 0
+	}
+	if len(prev.SelfParticipantIDs) == 0 && len(next.SelfParticipantIDs) == 0 {
+		return false
+	}
+	return prev.ChatID != next.ChatID ||
+		prev.AccountID != next.AccountID ||
+		prev.Network != next.Network ||
+		prev.ProviderType != next.ProviderType ||
+		prev.SelfParticipantIDsComplete != next.SelfParticipantIDsComplete ||
+		prev.Truncated != next.Truncated ||
+		prev.Merged != next.Merged ||
+		prev.Failure != next.Failure ||
+		prev.ObservedAt.IsZero() != next.ObservedAt.IsZero() ||
+		prev.ObservedAt.After(next.ObservedAt) ||
+		!slices.Equal(prev.SelfParticipantIDs, next.SelfParticipantIDs)
 }
 
 // SetSourceMessagingRouteFailureContext records an account-level route proof
@@ -79,6 +112,11 @@ func (s *Store) SetSourceMessagingRouteFailureContext(ctx context.Context, sourc
 		}
 		if affected == 0 {
 			return nil
+		}
+		if failure == "" {
+			if err := s.resetCommitmentBackfillForSourceDirectChatsTx(ctx, tx, sourceID); err != nil {
+				return err
+			}
 		}
 		return s.markSourceConversationPolicyActivityDirtyTx(ctx, tx, sourceID)
 	})

@@ -235,7 +235,7 @@ func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx,
 	insert := s.dialect.InsertOrIgnore(
 		`INSERT OR IGNORE INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, ?)`,
 	)
-	bindingsChanged := false
+	var addedMembers []int64
 	for _, memberID := range members {
 		result, err := tx.ExecContext(ctx, insert, personID, memberID, owned)
 		if err != nil {
@@ -245,10 +245,16 @@ func (s *Store) bindPersonParticipantsOwnedTx(ctx context.Context, tx *loggedTx,
 		if err != nil {
 			return false, fmt.Errorf("check person %d binding for participant %d: %w", personID, memberID, err)
 		}
-		bindingsChanged = bindingsChanged || changed > 0
+		if changed > 0 {
+			addedMembers = append(addedMembers, memberID)
+		}
 	}
+	bindingsChanged := len(addedMembers) > 0
 	if bindingsChanged {
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {
+			return false, err
+		}
+		if err := s.resetCommitmentBackfillIfOwnerPersonTx(ctx, tx, personID, addedMembers); err != nil {
 			return false, err
 		}
 	}

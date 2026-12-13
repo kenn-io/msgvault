@@ -622,6 +622,24 @@ func (c CliMessageResponseSenderRelationship) Validate() error {
 	}
 }
 
+type CommitmentDecisionRequestState string
+
+const (
+	CommitmentDecisionRequestStateDone    CommitmentDecisionRequestState = "done"
+	CommitmentDecisionRequestStateOpen    CommitmentDecisionRequestState = "open"
+	CommitmentDecisionRequestStateSnoozed CommitmentDecisionRequestState = "snoozed"
+)
+
+// Validate checks if the CommitmentDecisionRequestState value is valid
+func (c CommitmentDecisionRequestState) Validate() error {
+	switch c {
+	case CommitmentDecisionRequestStateDone, CommitmentDecisionRequestStateOpen, CommitmentDecisionRequestStateSnoozed:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CommitmentDecisionRequestState value, got: %v", c))
+	}
+}
+
 type ConnectionSyncOutcomeStatus string
 
 const (
@@ -1360,6 +1378,58 @@ func (l LocalEmbeddingsStatusPhase) Validate() error {
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LocalEmbeddingsStatusPhase value, got: %v", l))
+	}
+}
+
+type LoopCommitmentDirection string
+
+const (
+	OwedBy LoopCommitmentDirection = "owed_by"
+	OwedTo LoopCommitmentDirection = "owed_to"
+)
+
+// Validate checks if the LoopCommitmentDirection value is valid
+func (l LoopCommitmentDirection) Validate() error {
+	switch l {
+	case OwedBy, OwedTo:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LoopCommitmentDirection value, got: %v", l))
+	}
+}
+
+type LoopCommitmentFreshness string
+
+const (
+	Fresh                        LoopCommitmentFreshness = "fresh"
+	LoopCommitmentFreshnessStale LoopCommitmentFreshness = "stale"
+)
+
+// Validate checks if the LoopCommitmentFreshness value is valid
+func (l LoopCommitmentFreshness) Validate() error {
+	switch l {
+	case Fresh, LoopCommitmentFreshnessStale:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LoopCommitmentFreshness value, got: %v", l))
+	}
+}
+
+type LoopCommitmentState string
+
+const (
+	LoopCommitmentStateDone    LoopCommitmentState = "done"
+	LoopCommitmentStateOpen    LoopCommitmentState = "open"
+	LoopCommitmentStateSnoozed LoopCommitmentState = "snoozed"
+)
+
+// Validate checks if the LoopCommitmentState value is valid
+func (l LoopCommitmentState) Validate() error {
+	switch l {
+	case LoopCommitmentStateDone, LoopCommitmentStateOpen, LoopCommitmentStateSnoozed:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid LoopCommitmentState value, got: %v", l))
 	}
 }
 
@@ -2667,14 +2737,14 @@ type PersonFactClaimStatus string
 
 const (
 	Expired                    PersonFactClaimStatus = "expired"
-	Fresh                      PersonFactClaimStatus = "fresh"
+	PersonFactClaimStatusFresh PersonFactClaimStatus = "fresh"
 	PersonFactClaimStatusStale PersonFactClaimStatus = "stale"
 )
 
 // Validate checks if the PersonFactClaimStatus value is valid
 func (p PersonFactClaimStatus) Validate() error {
 	switch p {
-	case Expired, Fresh, PersonFactClaimStatusStale:
+	case Expired, PersonFactClaimStatusFresh, PersonFactClaimStatusStale:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid PersonFactClaimStatus value, got: %v", p))
