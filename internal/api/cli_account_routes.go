@@ -38,6 +38,7 @@ func (s *Server) registerCLIAccountHumaRoutes(api huma.API) {
 		// account-identity revision. Dry runs and journaled retries do neither.
 		if !result.DryRun && !result.AlreadyMerged {
 			s.scheduleAccountIdentityCacheRebuild(ctx)
+			s.pokeSyncAlerts()
 		}
 		return &cliAccountMergeOutput{Body: result}, nil
 	})

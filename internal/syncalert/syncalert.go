@@ -4,6 +4,7 @@ package syncalert
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -17,6 +18,14 @@ import (
 // three in a row is a source that needs attention.
 const FailingThreshold = 3
 
+// Attention reason codes for active sources that cannot be scheduled and need
+// operator action.
+const (
+	AttentionReasonReanchorRequired = "reanchor_required"
+	AttentionReasonExcludedByConfig = "excluded_by_config"
+	AttentionReasonNotInAllowlist   = "not_in_allowlist"
+)
+
 const (
 	// commandTimeout bounds one run of the configured alert command.
 	commandTimeout = 30 * time.Second
@@ -27,6 +36,7 @@ const (
 
 // Source is one source's run of failed sync attempts since its last success.
 type Source struct {
+	SourceID            int64
 	SourceType          string
 	Identifier          string
 	ConsecutiveFailures int
@@ -36,6 +46,60 @@ type Source struct {
 	// it never has.
 	LastSuccessAt time.Time
 	LastError     string
+}
+
+// AttentionSource is an active source that cannot be scheduled and requires
+// operator action (for example, re-anchoring or marking history-only).
+type AttentionSource struct {
+	SourceID            int64
+	SourceType          string
+	Identifier          string
+	Reason              string
+	Hint                string
+	ConsecutiveFailures int
+	FailingSince        time.Time
+	LastSuccessAt       time.Time
+	LastError           string
+}
+
+// Snapshot holds the failing and attention-requiring sources from one refresh.
+type Snapshot struct {
+	Failing   []Source
+	Attention []AttentionSource
+}
+
+// ReanchorHint describes both ways to clear a Beeper re-anchor hold.
+func ReanchorHint(sourceID int64, accountID string) string {
+	return fmt.Sprintf(
+		"If the account still exists: msgvault sync-beeper reanchor --account %s. If it is gone: msgvault update-account --source-id %d --history-only.",
+		accountID, sourceID,
+	)
+}
+
+// ConfigFilterHint describes how to resolve a source excluded by config or
+// omitted from an allowlist.
+func ConfigFilterHint(sourceID int64, sourceType, identifier, reason string) string {
+	switch sourceType {
+	case "beeper":
+		switch reason {
+		case AttentionReasonExcludedByConfig:
+			return fmt.Sprintf("Excluded by beeper.exclude_accounts. Remove %q from exclude_accounts and run 'msgvault daemon restart' to resume syncing, or run 'msgvault update-account --source-id %d --history-only' to keep it as history.", identifier, sourceID)
+		case AttentionReasonNotInAllowlist:
+			return fmt.Sprintf("Not in beeper.accounts. Add %q to beeper.accounts and run 'msgvault daemon restart' to resume syncing, or run 'msgvault update-account --source-id %d --history-only' to keep it as history.", identifier, sourceID)
+		}
+	case "chatwoot":
+		switch reason {
+		case AttentionReasonExcludedByConfig:
+			return "Excluded by chatwoot.exclude_inboxes. Remove it from exclude_inboxes and run 'msgvault daemon restart' to resume syncing."
+		case AttentionReasonNotInAllowlist:
+			return "Not in chatwoot.inboxes. Add it to chatwoot.inboxes and run 'msgvault daemon restart' to resume syncing."
+		}
+	case "gcal":
+		if reason == AttentionReasonNotInAllowlist {
+			return "Not in gcal.calendars. Add it to gcal.calendars and run 'msgvault daemon restart' to resume syncing."
+		}
+	}
+	return ""
 }
 
 // Transition reports a source entering or leaving the failing state.
@@ -49,10 +113,11 @@ type Transition struct {
 
 type key struct{ sourceType, identifier string }
 
-// Monitor keeps the current list of failing sources, read from sync
-// history, and reports each change. It is safe for concurrent use.
+// Monitor keeps the current lists of failing and attention-requiring sources,
+// read from sync history, and reports each change. It is safe for concurrent
+// use.
 type Monitor struct {
-	list    func(context.Context) ([]Source, error)
+	list    func(context.Context) (Snapshot, error)
 	notify  func(Transition)
 	logger  *slog.Logger
 	refresh chan struct{}
@@ -62,14 +127,28 @@ type Monitor struct {
 	baseline     chan struct{}
 	baselineOnce sync.Once
 
-	mu      sync.Mutex
-	failing []Source
-	loaded  bool
+	mu        sync.Mutex
+	failing   []Source
+	attention []AttentionSource
+	loaded    bool
 }
 
 // NewMonitor returns a monitor that reads failing sources with list and
 // calls notify, when non-nil, for each source that starts or stops failing.
 func NewMonitor(list func(context.Context) ([]Source, error), notify func(Transition), logger *slog.Logger) *Monitor {
+	return NewSnapshotMonitor(func(ctx context.Context) (Snapshot, error) {
+		sources, err := list(ctx)
+		if err != nil {
+			return Snapshot{}, err
+		}
+		return Snapshot{Failing: sources}, nil
+	}, notify, logger)
+}
+
+// NewSnapshotMonitor returns a monitor that reads both failing and
+// attention-requiring sources in one snapshot, calling notify on failing-state
+// transitions and logging attention-state transitions.
+func NewSnapshotMonitor(list func(context.Context) (Snapshot, error), notify func(Transition), logger *slog.Logger) *Monitor {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -86,9 +165,10 @@ func (m *Monitor) Baseline() <-chan struct{} {
 	return m.baseline
 }
 
-// Refresh reloads the failing sources and reports changes since the last
-// load. The first load is the baseline and reports nothing, so a restart
-// does not announce sources that were already failing.
+// Refresh reloads the failing and attention-requiring sources and reports
+// changes since the last load. The first load is the baseline and reports
+// nothing, so a restart does not announce sources that were already failing
+// or awaiting attention.
 func (m *Monitor) Refresh(ctx context.Context) error {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
@@ -98,27 +178,55 @@ func (m *Monitor) Refresh(ctx context.Context) error {
 		return err
 	}
 	m.mu.Lock()
-	previous, loaded := m.failing, m.loaded
-	m.failing, m.loaded = current, true
+	previousFailing, previousAttention, loaded := m.failing, m.attention, m.loaded
+	m.failing, m.attention, m.loaded = current.Failing, current.Attention, true
 	m.mu.Unlock()
-	if !loaded || m.notify == nil {
+	if !loaded {
 		return nil
 	}
-	before := make(map[key]bool, len(previous))
-	for _, src := range previous {
-		before[key{src.SourceType, src.Identifier}] = true
-	}
-	now := make(map[key]bool, len(current))
-	for _, src := range current {
-		k := key{src.SourceType, src.Identifier}
-		now[k] = true
-		if !before[k] {
-			m.notify(Transition{Source: src, Failing: true})
+	if m.notify != nil {
+		before := make(map[key]bool, len(previousFailing))
+		for _, src := range previousFailing {
+			before[key{src.SourceType, src.Identifier}] = true
+		}
+		now := make(map[key]bool, len(current.Failing))
+		for _, src := range current.Failing {
+			k := key{src.SourceType, src.Identifier}
+			now[k] = true
+			if !before[k] {
+				m.notify(Transition{Source: src, Failing: true})
+			}
+		}
+		for _, src := range previousFailing {
+			if !now[key{src.SourceType, src.Identifier}] {
+				m.notify(Transition{Source: src, Failing: false})
+			}
 		}
 	}
-	for _, src := range previous {
-		if !now[key{src.SourceType, src.Identifier}] {
-			m.notify(Transition{Source: src, Failing: false})
+	beforeAtt := make(map[key]string, len(previousAttention))
+	for _, src := range previousAttention {
+		beforeAtt[key{src.SourceType, src.Identifier}] = src.Reason
+	}
+	nowAtt := make(map[key]bool, len(current.Attention))
+	for _, src := range current.Attention {
+		k := key{src.SourceType, src.Identifier}
+		nowAtt[k] = true
+		if beforeAtt[k] != src.Reason {
+			m.logger.Warn("source needs attention",
+				"source_id", src.SourceID,
+				"source_type", src.SourceType,
+				"identifier", src.Identifier,
+				"reason", src.Reason,
+				"hint", src.Hint)
+		}
+	}
+	for _, src := range previousAttention {
+		if !nowAtt[key{src.SourceType, src.Identifier}] {
+			m.logger.Info("source no longer needs attention",
+				"source_id", src.SourceID,
+				"source_type", src.SourceType,
+				"identifier", src.Identifier,
+				"reason", src.Reason)
 		}
 	}
 	return nil
@@ -152,14 +260,29 @@ func (m *Monitor) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// Failing returns the sources failing at the last refresh.
-func (m *Monitor) Failing() []Source {
+// Snapshot returns the failing and attention-requiring sources from the last
+// refresh.
+func (m *Monitor) Snapshot() Snapshot {
 	if m == nil {
-		return nil
+		return Snapshot{}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return append([]Source(nil), m.failing...)
+	return Snapshot{
+		Failing:   append([]Source(nil), m.failing...),
+		Attention: append([]AttentionSource(nil), m.attention...),
+	}
+}
+
+// Failing returns the sources failing at the last refresh.
+func (m *Monitor) Failing() []Source {
+	return m.Snapshot().Failing
+}
+
+// Attention returns the unschedulable sources needing attention at the last
+// refresh.
+func (m *Monitor) Attention() []AttentionSource {
+	return m.Snapshot().Attention
 }
 
 // CommandNotifier runs argv once per transition, in the background, with the

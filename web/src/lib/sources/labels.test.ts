@@ -1,6 +1,6 @@
 import { sourceDisplayName } from './labels';
 import { describe, expect, it } from 'vitest';
-import { syncCommand, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncUnavailableLabel } from './labels';
+import { historyOnlyCommand, syncCommand, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncUnavailableLabel } from './labels';
 
 const run = (status: string, errors = 0) => ({
   id: 1, source_id: 1, started_at: '2026-07-19T10:00:00Z', completed_at: null, status,
@@ -17,7 +17,10 @@ describe('source labels', () => {
 
   it.each([
     ['source_not_schedulable', 'Imported file — nothing to sync'],
+    ['history_only', 'History only'],
     ['reanchor_required', 'Re-anchor required'],
+    ['excluded_by_config', 'Excluded by config'],
+    ['not_in_allowlist', 'Not in allowlist'],
     ['future_reason', 'Sync unavailable'],
     [undefined, 'Sync unavailable']
   ])('names sync reason %j', (code, want) => expect(syncUnavailableLabel(code)).toBe(want));
@@ -58,6 +61,16 @@ it.each([
   ['msmail', 'user@example.com', 'sync_not_configured', null, 'msgvault sync --source-id 4'],
 ] as const)('offers a manual sync command for %s (%s) with reason %s and last successful sync %j', (source_type, identifier, sync_unavailable_reason, last_successful_sync, want) => {
   expect(syncCommand({ id: 4, identifier, source_type, sync_unavailable_reason, last_successful_sync })).toBe(want);
+});
+
+it.each([
+  ['beeper', 'reanchor_required', 'msgvault update-account --source-id 4 --history-only'],
+  ['beeper', 'excluded_by_config', 'msgvault update-account --source-id 4 --history-only'],
+  ['beeper', 'not_in_allowlist', 'msgvault update-account --source-id 4 --history-only'],
+  ['beeper', 'history_only', undefined],
+  ['gmail', 'excluded_by_config', undefined],
+] as const)('offers a history-only command for %s with reason %s', (source_type, sync_unavailable_reason, want) => {
+  expect(historyOnlyCommand({ id: 4, source_type, sync_unavailable_reason })).toBe(want);
 });
 
 describe('sourceDisplayName', () => {

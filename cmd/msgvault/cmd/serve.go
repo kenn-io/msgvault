@@ -507,7 +507,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Create and configure scheduler
 	state.syncFailures = &telemetry.SyncFailures{Capture: telemetryReporter.Capture}
-	state.syncAttempts = newSyncAttempts(ctx, s, cfg.Sync.AlertCommand, logger)
+	state.syncAttempts = newSyncAttempts(ctx, s, cfg, logger)
 	// The monitor loads its baseline in the background, so a long sync
 	// history never holds up the listener. Stop it before the store closes.
 	syncAlertsCtx, stopSyncAlerts := context.WithCancel(ctx)
@@ -1340,7 +1340,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 		TelemetryCapture:              telemetry.CaptureHandler(telemetryReporter, cfg.Data.DataDir),
 		MessageRecordings:             messageRecordings,
 		DocbankAttachments:            docbankAttachments,
-		FailingSources:                state.syncAttempts.monitor.Failing,
+		SyncAlerts:                    state.syncAttempts.monitor.Snapshot,
+		OnSourceLifecycleChanged:      state.syncAttempts.monitor.Poke,
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
 		client, serviceAccount, err := newDaemonGmailClient(

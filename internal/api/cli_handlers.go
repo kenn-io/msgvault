@@ -2909,6 +2909,9 @@ func (s *Server) updateCLIAccount(
 			"Failed to update account",
 		)
 	}
+	if req.HistoryOnly != nil || req.AcceptReanchor {
+		s.pokeSyncAlerts()
+	}
 	return result, nil
 }
 
