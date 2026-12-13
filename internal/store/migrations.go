@@ -256,20 +256,25 @@ func (s *Store) backfillGmailSnippetUnescape(ctx context.Context) error {
 	started, lastLog := time.Now(), time.Now()
 	var checked, updated int64
 	for {
+		// Target only provider-synced Gmail messages (email and Gmail Chat).
+		// Exclude email-derived calendar_event rows and locally authored drafts
+		// tracked in gmail_drafts, both of which already store plain-text snippets.
+		const candidateFilter = `
+			  AND m.message_type IN ('email', 'google_chat')
+			  AND EXISTS (SELECT 1 FROM sources src WHERE src.id = m.source_id AND src.source_type = 'gmail')
+			  AND NOT EXISTS (SELECT 1 FROM gmail_drafts d WHERE d.current_message_id = m.id)
+			  AND NOT EXISTS (SELECT 1 FROM gmail_drafts d WHERE d.pending_original_message_id = m.id)
+			  AND m.snippet LIKE '%&%'`
 		query := `SELECT m.id, m.conversation_id, m.snippet
 			FROM messages m
-			WHERE m.id <= ?
-			  AND EXISTS (SELECT 1 FROM sources src WHERE src.id = m.source_id AND src.source_type = 'gmail')
-			  AND m.snippet LIKE '%&%'
+			WHERE m.id <= ?` + candidateFilter + `
 			ORDER BY m.id
 			LIMIT ?`
 		args := []any{maxID, batchSize}
 		if haveCursor {
 			query = `SELECT m.id, m.conversation_id, m.snippet
 				FROM messages m
-				WHERE m.id > ? AND m.id <= ?
-				  AND EXISTS (SELECT 1 FROM sources src WHERE src.id = m.source_id AND src.source_type = 'gmail')
-				  AND m.snippet LIKE '%&%'
+				WHERE m.id > ? AND m.id <= ?` + candidateFilter + `
 				ORDER BY m.id
 				LIMIT ?`
 			args = []any{afterID, maxID, batchSize}

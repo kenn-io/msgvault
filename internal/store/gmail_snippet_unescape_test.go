@@ -93,6 +93,38 @@ func TestGmailSnippetUnescapeMigration(t *testing.T) {
 		"Plain snippet without entities",
 		base.Add(4*time.Minute),
 	)
+	localDraftID, localDraftConvID := seedLegacySnippetRow(
+		t, st, gmailSrc.ID, "c-local-draft", "m-local-draft", store.MessageTypeEmail,
+		"Local draft literal &amp; and &#39; untouched",
+		base.Add(4*time.Minute+15*time.Second),
+	)
+	pendingDraftOrigID, pendingDraftConvID := seedLegacySnippetRow(
+		t, st, gmailSrc.ID, "c-pending-draft", "m-pending-draft", store.MessageTypeEmail,
+		"Pending draft original &amp; and &#39; untouched",
+		base.Add(4*time.Minute+30*time.Second),
+	)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`
+		INSERT INTO gmail_drafts (
+			draft_id, source_id, gmail_draft_id, current_message_id,
+			current_gmail_message_id, thread_id, revision,
+			pending_operation, pending_original_message_id, pending_original_gmail_message_id, pending_raw
+		) VALUES (
+			'draft-local-1', ?, 'r-local-1', ?, 'm-local-draft', 'c-local-draft', 1,
+			'edit', ?, 'm-pending-draft', ?
+		)`), gmailSrc.ID, localDraftID, pendingDraftOrigID, []byte("From: a@example.com\r\n\r\nbody"))
+	require.NoError(err)
+	syncedDraftID, syncedDraftConvID := seedLegacySnippetRow(
+		t, st, gmailSrc.ID, "c-synced-draft", "m-synced-draft", store.MessageTypeEmail,
+		"Synced Gmail draft&#39;s &amp; preview",
+		base.Add(4*time.Minute+40*time.Second),
+	)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET draft_authored = TRUE WHERE id = ?`), syncedDraftID)
+	require.NoError(err)
+	calEventID, calEventConvID := seedLegacySnippetRow(
+		t, st, gmailSrc.ID, "c-cal-event", "m-cal-event", "calendar_event",
+		"Calendar invite literal &amp; and &#39; untouched",
+		base.Add(4*time.Minute+50*time.Second),
+	)
 	imapID, imapConvID := seedLegacySnippetRow(
 		t, st, imapSrc.ID, "c-imap", "m-imap", store.MessageTypeEmail,
 		"IMAP literal &amp; and &#39; untouched",
@@ -140,6 +172,14 @@ func TestGmailSnippetUnescapeMigration(t *testing.T) {
 	assert.False(doublePreview.Valid, "NULL conversation previews must remain NULL")
 	assert.Equal("AT&T R&D update", readSnippet(plainAmpID))
 	assert.Equal("Plain snippet without entities", readSnippet(noAmpID))
+	assert.Equal("Local draft literal &amp; and &#39; untouched", readSnippet(localDraftID))
+	assert.Equal("Local draft literal &amp; and &#39; untouched", readPreview(localDraftConvID))
+	assert.Equal("Pending draft original &amp; and &#39; untouched", readSnippet(pendingDraftOrigID))
+	assert.Equal("Pending draft original &amp; and &#39; untouched", readPreview(pendingDraftConvID))
+	assert.Equal("Synced Gmail draft's & preview", readSnippet(syncedDraftID))
+	assert.Equal("Synced Gmail draft's & preview", readPreview(syncedDraftConvID))
+	assert.Equal("Calendar invite literal &amp; and &#39; untouched", readSnippet(calEventID))
+	assert.Equal("Calendar invite literal &amp; and &#39; untouched", readPreview(calEventConvID))
 	assert.Equal("IMAP literal &amp; and &#39; untouched", readSnippet(imapID))
 	assert.Equal("IMAP literal &amp; and &#39; untouched", readPreview(imapConvID))
 	assert.Equal("Chat literal &amp; and &#39; untouched", readSnippet(beeperID))
