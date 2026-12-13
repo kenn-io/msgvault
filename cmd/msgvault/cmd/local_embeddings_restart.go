@@ -57,8 +57,8 @@ func localEmbeddingEndpointRestarting(ctx context.Context, opts embedlocal.Optio
 	if err != nil {
 		return "", err
 	}
-	if ok && info.Version != embedlocal.Version {
-		if opts.Executable == "" && info.Version == "1" && (opts.Model == "nomic-embed-text" || opts.Model == "nomic-embed-text:latest" || opts.Model == "nomic-embed-text:v1.5") {
+	if ok && info.Version == "1" && info.Version != embedlocal.Version {
+		if opts.Executable == "" && (opts.Model == "nomic-embed-text" || opts.Model == "nomic-embed-text:latest" || opts.Model == "nomic-embed-text:v1.5") {
 			return rec.Endpoint().BaseURL() + "/v1", nil
 		}
 		if opts.Executable != "" {

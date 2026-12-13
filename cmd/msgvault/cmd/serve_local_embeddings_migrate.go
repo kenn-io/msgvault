@@ -150,13 +150,12 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 			return err
 		}
 	}
-	if err := clearGraniteMigration(loaded.ConfigFilePath(), committed); err != nil {
-		return err
-	}
 	if hasActive {
-		return publish()
+		if err := publish(); err != nil {
+			return err
+		}
 	}
-	return nil
+	return clearGraniteMigration(loaded.ConfigFilePath(), committed)
 }
 
 // The marker is saved with the settings, so a restart can distinguish an
@@ -168,6 +167,9 @@ func graniteMigrationDigest(file config.ConfigFile) (string, string, error) {
 	}
 	vec, _ := data["vector"].(map[string]any)
 	marker, _ := vec["granite_migration"].(map[string]any)
+	if marker != nil && marker["version"] != int64(1) {
+		return "", "", fmt.Errorf("unsupported Granite migration marker version %v", marker["version"])
+	}
 	saved, _ := marker["settings"].(string)
 	delete(vec, "granite_migration")
 	encoded, err := json.Marshal(vec)
@@ -297,7 +299,7 @@ func editGraniteConfig(path string, expected config.ConfigFile, edits []config.T
 		if err != nil {
 			return current, err
 		}
-		edits = append(edits, config.TableEdit{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"settings": digest}})
+		edits = append(edits, config.TableEdit{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"version": 1, "settings": digest}})
 	}
 	return config.EditConfigTables(path, current.ETag, edits)
 }

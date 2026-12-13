@@ -22,6 +22,8 @@ func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
 		{name: "old server after installation", executable: "installed", version: "1", model: embedlocal.Granite30MModel, wantStops: 1},
 		{name: "old server before installation", version: "1", model: embedlocal.Granite30MModel},
 		{name: "current server", executable: "installed", version: embedlocal.Version, model: embedlocal.Granite30MModel},
+		{name: "newer server", executable: "installed", version: "999", model: embedlocal.Granite30MModel},
+		{name: "unknown server", executable: "installed", version: "future", model: embedlocal.Granite30MModel},
 		{name: "Nomic keeps old server", version: "1", model: "nomic-embed-text", oldEndpoint: true},
 		{name: "versioned Nomic keeps old server", version: "1", model: "nomic-embed-text:v1.5", oldEndpoint: true},
 		{name: "incomplete upgrade", executable: "old-server", version: "1", model: "nomic-embed-text", downloadBytes: 1, wantError: true},

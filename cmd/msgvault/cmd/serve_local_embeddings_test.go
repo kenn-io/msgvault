@@ -1243,6 +1243,42 @@ func TestGraniteMigrationRecoversAfterActivation(t *testing.T) {
 	assert.Contains(t, string(contents), embedlocal.Granite30MModel)
 }
 
+func TestGraniteMigrationPreservesUnknownMarker(t *testing.T) {
+	f := stockNomicFixture(t)
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"version": 2, "settings": "future"}}})
+	require.NoError(t, err)
+	before, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	require.ErrorContains(t, err, "unsupported Granite migration marker version")
+	after, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
+	f := stockNomicFixture(t)
+	f.controller.runner = migrationTestRunner{
+		run:    &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate},
+		before: func(context.Context) {},
+		after: func() error {
+			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+			if err != nil {
+				return err
+			}
+			_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"settings": "changed"}}})
+			return err
+		},
+	}
+	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), config.ErrConfigConflict)
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	require.NotEmpty(t, results)
+}
+
 func TestGraniteMigrationLeavesOtherProvidersAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
