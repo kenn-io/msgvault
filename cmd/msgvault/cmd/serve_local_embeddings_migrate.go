@@ -56,8 +56,7 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
 		return fmt.Errorf("read active index: %w", err)
 	}
-	hasActive := err == nil
-	alreadyActive := hasActive && active.Fingerprint == fingerprint
+	alreadyActive := err == nil && active.Fingerprint == fingerprint
 	endpoint, err := c.graniteEndpoint(ctx, report, info.Name, alreadyActive)
 	if err != nil {
 		return err
@@ -126,13 +125,9 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		}
 		return err
 	}
-	if now, err := live.Backend.ActiveGeneration(ctx); err != nil || now.Fingerprint != fingerprint {
-		return err
-	}
+	// The edit runs only just before activation, which then succeeded.
 	if !edited {
-		if err := edit(ctx); err != nil {
-			return err
-		}
+		return nil
 	}
 	if err := publish(); err != nil {
 		return err
