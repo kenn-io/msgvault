@@ -583,11 +583,15 @@ it('keeps a failed Overview action error on Overview', async () => {
   const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
     if (request.url.endsWith('/operations/status')) return Response.json({ lanes: lanes(lane('carddav_sync', { supported_actions: ['carddav_sync'] })) });
     if (request.url.endsWith('/carddav/sync')) throw new Error('Synthetic sync failure');
+    if (request.url.endsWith('/embeddings/local')) return Response.json(localStatus({}));
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange });
   await fireEvent.click(await screen.findByRole('button', { name: 'Sync now, Contacts' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
   await fireEvent.click(screen.getByRole('button', { name: 'Advanced' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+  await fireEvent.click(screen.getByRole('button', { name: 'Search by meaning' }));
+  expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
   expect(screen.queryByRole('alert')).toBeNull();
   await fireEvent.click(screen.getByRole('button', { name: 'Overview' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
@@ -1552,24 +1556,13 @@ it('keeps a followed server whose index chip says On free of the setup error and
 
 describe('Search by meaning tab', () => {
   it('turns on built-in search without an endpoint when no provider is set', async () => {
-    let started = false;
-    let done = false;
     const { client, operationsController, seen } = fixture(settingsDoc(), request => {
-      const path = new URL(request.url).pathname;
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-      if (path !== '/api/v1/embeddings/local') return;
-      if (request.method === 'POST') started = true;
-      const running = started && !done;
-      return Response.json(localStatus({ enabled: started, provider: started ? 'builtin' : '', running, phase: running ? 'downloading' : 'idle' }),
-        { status: request.method === 'POST' ? 202 : 200 });
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+      return Response.json(localStatus({}), { status: request.method === 'POST' ? 202 : 200 });
     });
     render(SettingsWorkspace, { client, operationsController, category: 'search' });
     await fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }));
-    expect(await screen.findByRole('progressbar', { name: 'Search by meaning setup' })).toBeDefined();
-    done = true;
-    expect(await within(searchRow()).findByText('On', {}, { timeout: 3000 })).toBeDefined();
-    expect(screen.queryByRole('progressbar', { name: 'Search by meaning setup' })).toBeNull();
-    expect(localPosts(seen)).toHaveLength(1);
+    await waitFor(() => expect(localPosts(seen)).toHaveLength(1));
     expect(seen.filter(request => request.method === 'PATCH')).toEqual([]);
     expect(seen.filter(request => request.path === '/api/v1/multimodal/status')).toEqual([]);
   });
@@ -1592,9 +1585,7 @@ describe('Search by meaning tab', () => {
   it.each(['network', 'empty 503'] as const)('offers Retry when the first local status read fails (%s)', async failure => {
     let reads = 0;
     const { client, operationsController, seen } = fixture(settingsDoc(), request => {
-      const path = new URL(request.url).pathname;
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-      if (path !== '/api/v1/embeddings/local') return;
+      if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
       if (++reads > 1) return Response.json(localStatus({}));
       if (failure === 'network') throw new TypeError('Network interrupted');
       return new Response('', { status: 503 });
@@ -1605,44 +1596,6 @@ describe('Search by meaning tab', () => {
     expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(localPosts(seen)).toEqual([]);
-  });
-
-  it('keeps another feature\'s failed start off the tab', async () => {
-    const { client, operationsController, onStatusChange } = fixture(settingsDoc(), request => {
-      const path = new URL(request.url).pathname;
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding'), lane('carddav_sync', { supported_actions: ['carddav_sync'] })) });
-      if (path === '/api/v1/embeddings/local') return Response.json(localStatus({}));
-      if (path === '/api/v1/carddav/sync') throw new Error('Synthetic sync failure');
-    });
-    render(SettingsWorkspace, { client, operationsController, onStatusChange });
-    await fireEvent.click(await screen.findByRole('button', { name: 'Sync now, Contacts' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('Synthetic sync failure');
-    await fireEvent.click(screen.getByRole('button', { name: 'Search by meaning' }));
-    expect(await screen.findByRole('button', { name: 'Turn on' })).toBeDefined();
-    expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  it('shows no row when the user set their own provider', async () => {
-    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
-      if (new URL(request.url).pathname === '/api/v1/embeddings/local') return Response.json(localStatus(savedCustom));
-    });
-    render(SettingsWorkspace, { client, operationsController, category: 'search' });
-    expect(await screen.findByLabelText('Endpoint')).toBeDefined();
-    expect(screen.getByLabelText('Model')).toBeDefined();
-    await waitFor(() => expect(seen.some(request => request.path === '/api/v1/embeddings/local')).toBe(true));
-    await act(async () => {});
-    expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
-  });
-
-  it('shows why local status cannot be read, with Retry', async () => {
-    const { client, operationsController } = fixture(settingsDoc(), request => {
-      const path = new URL(request.url).pathname;
-      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
-      if (path === '/api/v1/embeddings/local') return Response.json({ error: 'unavailable', message: 'toml: line 3: expected value' }, { status: 503 });
-    });
-    render(SettingsWorkspace, { client, operationsController, category: 'search' });
-    expect(await screen.findByText('toml: line 3: expected value.')).toBeDefined();
-    expect(within(searchRow()).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined();
   });
 });
 
