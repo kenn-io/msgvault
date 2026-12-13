@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -150,6 +151,18 @@ func TestClassifyCLIErrorExitCodesAndHints(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClassifyCLIErrorNetworkHintInDaemonSubprocess(t *testing.T) {
+	assert := assert.New(t)
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+
+	got := classifyCLIError(&cobra.Command{Use: "list-folders"},
+		&net.DNSError{Err: "no such host", Name: "mail.example"})
+
+	assert.Equal(7, got.ExitCode)
+	assert.Equal("unavailable", got.Code)
+	assert.Empty(got.Hint)
 }
 
 func TestRenderCLIErrorTextAndJSON(t *testing.T) {
