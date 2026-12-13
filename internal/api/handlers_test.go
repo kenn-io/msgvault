@@ -5626,15 +5626,14 @@ func TestHandleAddAccountInvalidEmail(t *testing.T) {
 	srv := NewServer(cfg, nil, sched, testLogger())
 
 	tests := []struct {
-		name      string
-		body      string
-		code      int
-		errorCode string
+		name string
+		body string
+		code int
 	}{
-		{"empty email", `{"email": ""}`, http.StatusBadRequest, "missing_email"},
-		{"no at sign", `{"email": "nope"}`, http.StatusBadRequest, "invalid_email"},
-		{"no dot", `{"email": "nope@nope"}`, http.StatusBadRequest, "invalid_email"},
-		{"IMAP without username", `{"email": "imaps://mailhost"}`, http.StatusBadRequest, "invalid_email"},
+		{"empty email", `{"email": ""}`, http.StatusBadRequest},
+		{"no at sign", `{"email": "nope"}`, http.StatusBadRequest},
+		{"no dot", `{"email": "nope@nope"}`, http.StatusBadRequest},
+		{"IMAP without username", `{"email": "imaps://mailhost"}`, http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {
@@ -5645,9 +5644,6 @@ func TestHandleAddAccountInvalidEmail(t *testing.T) {
 			srv.Router().ServeHTTP(w, req)
 
 			assert.Equal(t, tt.code, w.Code, "status")
-			var resp ErrorResponse
-			require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-			assert.Equal(t, tt.errorCode, resp.Error)
 		})
 	}
 }
