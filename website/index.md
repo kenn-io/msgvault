@@ -33,7 +33,13 @@ On Windows (PowerShell):
 irm https://msgvault.io/install.ps1 | iex
 ```
 
-The installers fetch the latest GitHub release and verify its SHA-256
+Or from [PyPI](https://pypi.org/project/msgvault/) on any of them:
+
+```sh
+uv tool install msgvault   # or: pip install msgvault
+```
+
+The install scripts fetch the latest GitHub release and verify its SHA-256
 checksum. msgvault is also on
 [conda-forge](https://prefix.dev/channels/conda-forge/packages/msgvault), and
 the [setup documentation](/docs/setup/) covers building from source.
