@@ -21,11 +21,6 @@ curl -fsSL https://msgvault.io/install.sh | bash
 powershell -ExecutionPolicy ByPass -c "irm https://msgvault.io/install.ps1 | iex"
 ```
 
-**Python ([PyPI](#python-pypi)):**
-```bash
-uv tool install msgvault   # or: pip install msgvault
-```
-
 The install script detects your OS and architecture, downloads the latest release
 from [GitHub Releases](https://github.com/kenn-io/msgvault/releases), checks the
 SHA-256 checksum, and installs the binary. On Unix, it also adds msgvault to
