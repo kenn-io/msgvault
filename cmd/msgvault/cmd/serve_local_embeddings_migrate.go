@@ -88,7 +88,7 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	}
 	edited, committed := false, config.ConfigFile{}
 	edit := func(context.Context) error {
-		file, err := editGraniteConfig(loaded.ConfigFilePath(), snapshot, edits)
+		file, err := editGraniteConfig(loaded.ConfigFilePath(), snapshot, edits, true)
 		if errors.Is(err, config.ErrConfigConflict) {
 			return localEmbeddingsConflictError{cause: err}
 		}
@@ -210,11 +210,11 @@ func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backe
 	_, err := editGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
 		"model": e.Model, "dimension": e.Dimension, "document_prefix": e.DocumentPrefix,
 		"query_prefix": e.QueryPrefix, "max_input_chars": e.MaxInputChars,
-	}}})
+	}}}, false)
 	return err
 }
 
-func editGraniteConfig(path string, expected config.ConfigFile, edits []config.TableEdit) (config.ConfigFile, error) {
+func editGraniteConfig(path string, expected config.ConfigFile, edits []config.TableEdit, checkIndexing bool) (config.ConfigFile, error) {
 	current, err := config.ReadConfigFile(path)
 	if err != nil {
 		return current, err
@@ -222,16 +222,19 @@ func editGraniteConfig(path string, expected config.ConfigFile, edits []config.T
 	type settings struct {
 		Vector struct {
 			Embeddings map[string]any `toml:"embeddings"`
+			Preprocess map[string]any `toml:"preprocess"`
+			Embed      map[string]any `toml:"embed"`
 		} `toml:"vector"`
 	}
 	var before, now settings
 	if _, err := toml.Decode(string(expected.Content), &before); err != nil {
-		return current, err
+		return current, fmt.Errorf("decode expected settings: %w", err)
 	}
 	if _, err := toml.Decode(string(current.Content), &now); err != nil {
-		return current, err
+		return current, fmt.Errorf("decode current settings: %w", err)
 	}
-	if !reflect.DeepEqual(before.Vector.Embeddings, now.Vector.Embeddings) {
+	if !reflect.DeepEqual(before.Vector.Embeddings, now.Vector.Embeddings) ||
+		(checkIndexing && (!reflect.DeepEqual(before.Vector.Preprocess, now.Vector.Preprocess) || !reflect.DeepEqual(before.Vector.Embed["scope"], now.Vector.Embed["scope"]))) {
 		return current, config.ErrConfigConflict
 	}
 	return config.EditConfigTables(path, current.ETag, edits)

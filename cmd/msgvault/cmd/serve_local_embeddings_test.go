@@ -1320,6 +1320,36 @@ func TestGraniteMigrationPreservesConcurrentEmbeddingConfig(t *testing.T) {
 	assert.Equal(t, saved, contents, "the user's saved configuration should remain untouched")
 }
 
+func TestGraniteMigrationRejectsConcurrentIndexingConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		path   []string
+		values map[string]any
+	}{
+		{name: "preprocessing", path: []string{"vector", "preprocess"}, values: map[string]any{"strip_quotes": false}},
+		{name: "scope", path: []string{"vector", "embed", "scope"}, values: map[string]any{"message_types": []string{"email"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := stockNomicFixture(t)
+			old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+			f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+				snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+				require.NoError(t, err)
+				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: tc.path, Values: tc.values}})
+				require.NoError(t, err)
+				return runner.RunCLICommand(ctx, req, emit)
+			})
+			require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), config.ErrConfigConflict)
+			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+			require.NoError(t, err)
+			assert.Equal(t, old.ID, active.ID)
+			assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
+		})
+	}
+}
+
 func TestGraniteMigrationRollbackPreservesConcurrentEmbeddingConfig(t *testing.T) {
 	f := stockNomicFixture(t)
 	old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
