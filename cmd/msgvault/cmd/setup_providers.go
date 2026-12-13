@@ -48,9 +48,7 @@ const (
 	ollamaProbeTimeout = 2 * time.Second
 	ollamaProbeMaxBody = 1 << 20
 
-	tomlTableVector = "vector"
-
-	tomlKeyDimension    = "dimension"
+	tomlTableVector     = "vector"
 	tomlTableEmbeddings = "embeddings"
 )
 
@@ -576,11 +574,6 @@ func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
 		e.MaxRetries == defaults.Embeddings.MaxRetries && e.ETAWindow == defaults.Embeddings.ETAWindow
 }
 
-// keepBuiltinRecipe reports whether setup keeps the configured built-in model.
-func keepBuiltinRecipe(e vector.EmbeddingsConfig) bool {
-	return e.LocalCompatible()
-}
-
 // builtinTextModel is the model the built-in server serves for this config:
 // the configured one when setup keeps it, Granite 30M otherwise.
 func builtinTextModel(e vector.EmbeddingsConfig) string {
@@ -652,7 +645,6 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 			lane.Action, lane.Reason = planActionPending, detection.embeddingError.Error()
 			return lane
 		}
-		keep := keepBuiltinRecipe(embeddings)
 		localOnly := detection.localEmbeddings || (detection.embeddingEndpoint != detection.ollamaEndpoint && detection.embeddingEndpoint != "http://127.0.0.1:11434/v1")
 		lane.local = localOnly
 		endpoint := detection.embeddingEndpoint
@@ -660,7 +652,10 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 			endpoint = ""
 		}
 		model, dimension, docPrefix, queryPrefix, maxInput := setupOllamaTextModel, setupOllamaTextDim, setupOllamaDocPrefix, setupOllamaQueryPrefix, setupOllamaMaxInput
-		if localOnly {
+		if embeddings.LocalCompatible() {
+			// The fingerprint hashes the spelling, prefixes, and window, so a kept recipe is copied verbatim.
+			model, dimension, docPrefix, queryPrefix, maxInput = embeddings.Model, embeddings.Dimension, embeddings.DocumentPrefix, embeddings.QueryPrefix, embeddings.MaxInputChars
+		} else if localOnly {
 			info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 			// One rune is at most one token, so MaxTokens-2 runes plus [CLS] and [SEP] fit the window.
 			model, dimension, docPrefix, queryPrefix, maxInput = info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2
@@ -668,28 +663,18 @@ func planTextSearch(loaded *config.Config, detection setupDetection) setupLanePl
 		lane.Action, lane.Provider, lane.Model = planActionEnable, "local", model
 		lane.Reason = "local embeddings; message text stays on this machine"
 		if loaded.Vector.Enabled {
-			if keep {
+			if embeddings.LocalCompatible() {
 				lane.Reason += "; keeps the message index when its recipe matches"
 			} else {
 				lane.Reason, lane.Gate = lane.Reason+"; different model: run `msgvault embeddings build --full-rebuild --yes`", gateLocal
 			}
 		}
-		values := map[string]any{
-			"api_format": "openai", "local_only": localOnly, "endpoint": endpoint, "api_key_env": "",
-			"model": model, "dimension": dimension,
-			"document_prefix": docPrefix, "query_prefix": queryPrefix,
-			"max_input_chars": maxInput,
-		}
-		// The fingerprint hashes the spelling, prefixes, and window, so a kept recipe is copied verbatim.
-		if keep {
-			lane.Model, values["model"], values["dimension"] = embeddings.Model, embeddings.Model, embeddings.Dimension
-			values["document_prefix"], values["query_prefix"] = embeddings.DocumentPrefix, embeddings.QueryPrefix
-			values["max_input_chars"] = embeddings.MaxInputChars
-		}
+		values := builtinRecipeEdit(model, dimension, docPrefix, queryPrefix, maxInput).Values
+		values["api_format"], values["local_only"], values["endpoint"], values["api_key_env"] = "openai", localOnly, endpoint, ""
 		lane.edits = append([]config.TableEdit{vectorEdit, {Path: []string{tomlTableVector, tomlTableEmbeddings}, Values: values}}, setupScheduleEdits(detection.configKeys, "embed")...)
 	}
 	build := "msgvault embeddings build --full-rebuild --yes"
-	if loaded.Vector.Enabled && keepBuiltinRecipe(embeddings) && embeddings.Model == lane.Model {
+	if loaded.Vector.Enabled && embeddings.LocalCompatible() && embeddings.Model == lane.Model {
 		build = "msgvault embeddings build --yes"
 	}
 	lane.next = append([]string{build}, lane.next...)

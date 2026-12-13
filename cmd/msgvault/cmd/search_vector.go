@@ -215,7 +215,7 @@ func outputHybridResultsJSON(resp *daemonclient.CLIHybridSearch, explain bool) e
 	output := map[string]any{
 		"generation": map[string]any{
 			"id":          resp.Generation.ID,
-			modelField:    resp.Generation.Model,
+			"model":       resp.Generation.Model,
 			"dimension":   resp.Generation.Dimension,
 			"fingerprint": resp.Generation.Fingerprint,
 			"state":       resp.Generation.State,

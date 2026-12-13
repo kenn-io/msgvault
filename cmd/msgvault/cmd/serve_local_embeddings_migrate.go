@@ -33,10 +33,7 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	if !ok {
 		return errors.New("built-in Granite model unavailable")
 	}
-	edits := []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{
-		"model": info.Name, tomlKeyDimension: info.Dimensions, "document_prefix": info.DocumentPrefix,
-		"query_prefix": info.QueryPrefix, "max_input_chars": info.MaxTokens - 2,
-	}}}
+	edits := []config.TableEdit{builtinRecipeEdit(info.Name, info.Dimensions, info.DocumentPrefix, info.QueryPrefix, info.MaxTokens-2)}
 	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
 	if err != nil {
 		return err
@@ -194,10 +191,10 @@ func restoreInterruptedMigration(ctx context.Context, s *store.Store, vf *vector
 	if err != nil {
 		return vf, fmt.Errorf("read active index: %w", err)
 	}
-	edits := []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{
-		"model": setupOllamaTextModel, tomlKeyDimension: setupOllamaTextDim, "document_prefix": setupOllamaDocPrefix,
-		"query_prefix": setupOllamaQueryPrefix, "max_input_chars": setupOllamaMaxInput,
-	}}, {Path: []string{tomlTableVector, "granite_migration"}, Remove: true}}
+	edits := []config.TableEdit{
+		builtinRecipeEdit(setupOllamaTextModel, setupOllamaTextDim, setupOllamaDocPrefix, setupOllamaQueryPrefix, setupOllamaMaxInput),
+		{Path: []string{tomlTableVector, "granite_migration"}, Remove: true},
+	}
 	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
 	if err != nil {
 		return vf, err
@@ -335,11 +332,18 @@ func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backe
 		return err
 	}
 	e := saved.Vector.Embeddings
-	_, err := editGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{
-		"model": e.Model, tomlKeyDimension: e.Dimension, "document_prefix": e.DocumentPrefix,
-		"query_prefix": e.QueryPrefix, "max_input_chars": e.MaxInputChars,
-	}}, {Path: []string{tomlTableVector, "granite_migration"}, Remove: true}}, false)
+	_, err := editGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{
+		builtinRecipeEdit(e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars),
+		{Path: []string{tomlTableVector, "granite_migration"}, Remove: true},
+	}, false)
 	return err
+}
+
+// builtinRecipeEdit sets the recipe fields that select the built-in model.
+func builtinRecipeEdit(model string, dimension int, docPrefix, queryPrefix string, maxInput int) config.TableEdit {
+	return config.TableEdit{Path: []string{tomlTableVector, tomlTableEmbeddings}, Values: map[string]any{
+		"model": model, "dimension": dimension, "document_prefix": docPrefix, "query_prefix": queryPrefix, "max_input_chars": maxInput,
+	}}
 }
 
 func editGraniteConfig(path string, expected config.ConfigFile, edits []config.TableEdit, checkIndexing bool) (config.ConfigFile, error) {

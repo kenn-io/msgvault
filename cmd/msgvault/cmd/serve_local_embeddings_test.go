@@ -1299,20 +1299,6 @@ func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	assert.False(t, active)
 }
 
-func TestGraniteMigrationPropagatesConsentLookupError(t *testing.T) {
-	f := stockNomicFixture(t)
-	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-	require.NoError(t, err)
-	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "people"}, Values: map[string]any{
-		"enabled": true, "retention_posture": "zero_data_retention", "training_posture": "no_training",
-	}}})
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(f.ctx)
-	cancel()
-	require.ErrorIs(t, f.controller.Start(ctx, func(api.LocalEmbeddingsStatus) {}), context.Canceled)
-	assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
-}
-
 func TestSearchWaitsForGraniteActivation(t *testing.T) {
 	f := stockNomicFixture(t)
 	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}

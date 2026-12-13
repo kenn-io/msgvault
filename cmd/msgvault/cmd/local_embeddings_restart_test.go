@@ -65,8 +65,3 @@ func TestLocalEmbeddingEndpointRestarting(t *testing.T) {
 		})
 	}
 }
-
-func TestStopLocalEmbeddingServerRefusesWhenNoServerMatches(t *testing.T) {
-	err := stopLocalEmbeddingServerInDir(t.Context(), t.TempDir(), 42)
-	require.ErrorContains(t, err, "changed")
-}

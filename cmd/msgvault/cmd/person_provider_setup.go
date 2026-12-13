@@ -195,10 +195,8 @@ func newPersonProviderSetCommand(deps personProviderCommandDeps) *cobra.Command 
 	return command
 }
 
-const modelField = "model"
-
 var personProviderSetMutableFlags = []string{
-	modelField, "retention-posture", "training-posture", "source", "source-since", "source-until",
+	"model", "retention-posture", "training-posture", "source", "source-since", "source-until",
 	"allow-sensitive", "reasoning-effort", "reasoning-mode", "request-timeout",
 }
 
