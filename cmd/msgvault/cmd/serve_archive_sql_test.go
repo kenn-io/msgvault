@@ -55,6 +55,33 @@ func TestDaemonArchiveSQLUsesRestrictedEngine(t *testing.T) {
 	assertions.Equal("synthetic outside content", result.Rows[0][0])
 }
 
+func TestDaemonRequestSQLEngineMemoryLimit(t *testing.T) {
+	for _, tc := range []struct{ name, configured, want string }{
+		{"unset", "", "488.2 MiB"},
+		{"explicit", "1GiB", "1.0 GiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			c, s := openTestDaemonAnalyticsStore(t)
+			c.Analytics.AutoBuildCache = false
+			c.Analytics.QueryMemoryLimit = tc.configured
+			_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+			requirements.NoError(err)
+			jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { return nil })
+
+			// A nil owner engine makes both routes open a per-request engine.
+			for _, archiveOnly := range []bool{true, false} {
+				result, _, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, nil,
+					"SELECT current_setting('memory_limit')",
+					daemonSQLQueryOptions{archiveOnly: archiveOnly}, jobs)
+				requirements.NoError(err)
+				requirements.Len(result.Rows, 1)
+				assert.Equal(t, tc.want, result.Rows[0][0], "archiveOnly=%t", archiveOnly)
+			}
+		})
+	}
+}
+
 func TestDaemonArchiveSQLRejectsLivePolicyDrift(t *testing.T) {
 	requirements := require.New(t)
 

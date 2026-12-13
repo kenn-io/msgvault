@@ -1,6 +1,7 @@
 package duckdbutil
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,8 +12,13 @@ import (
 // outright ("Out of Memory Error") instead of running slowly.
 func TestInteractivePolicyWithOverrides(t *testing.T) {
 	assertions := assert.New(t)
+	detect := defaultMemoryLimit
+	t.Cleanup(func() { defaultMemoryLimit = detect })
+	defaultMemoryLimit = func(budget func(uint64) uint64) string {
+		return strconv.FormatUint(budget(12<<30), 10) + "B"
+	}
 	base := InteractivePolicy("/tmp/spill")
-	assertions.True(ValidSize(base.MemoryLimit), base.MemoryLimit)
+	assertions.Equal("3221225472B", base.MemoryLimit)
 	assertions.Equal("2GB", base.MaxTempDirectorySize)
 
 	got := InteractivePolicyWithOverrides("/tmp/spill", InteractiveOverrides{
@@ -27,8 +33,5 @@ func TestInteractivePolicyWithOverrides(t *testing.T) {
 
 	// Zero values leave the defaults intact.
 	unchanged := InteractivePolicyWithOverrides("/tmp/spill", InteractiveOverrides{})
-	assertions.True(ValidSize(unchanged.MemoryLimit), unchanged.MemoryLimit)
-	assertions.Equal(base.Threads, unchanged.Threads)
-	assertions.Equal(base.TempDirectory, unchanged.TempDirectory)
-	assertions.Equal(base.MaxTempDirectorySize, unchanged.MaxTempDirectorySize)
+	assertions.Equal(base, unchanged)
 }

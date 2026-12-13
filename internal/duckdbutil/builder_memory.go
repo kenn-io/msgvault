@@ -26,8 +26,11 @@ func queryMemoryBudget(available uint64) uint64 {
 	return max(uint64(512_000_000), builderMemoryBudget(available))
 }
 
-// defaultMemoryLimit applies budget to the memory available to this process.
-func defaultMemoryLimit(budget func(available uint64) uint64) string {
+// defaultMemoryLimit is a variable so tests can fix the available memory.
+var defaultMemoryLimit = detectedMemoryLimit
+
+// detectedMemoryLimit applies budget to the memory available to this process.
+func detectedMemoryLimit(budget func(available uint64) uint64) string {
 	memory, err := mem.VirtualMemory()
 	if err != nil || memory.Total == 0 {
 		return "2GB"
