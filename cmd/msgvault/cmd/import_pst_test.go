@@ -335,19 +335,6 @@ func TestImportPstMissingFileIsNotFound(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 
 	markDaemonCLISubprocessForTest(t)
-	tmp := t.TempDir()
-	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(tmp))
-	cmd := &cobra.Command{Use: "import-pst"}
-	cmd.SetContext(testCtx)
-
-	err := importPstCmd.RunE(cmd, []string{"archive@example.com", filepath.Join(tmp, "Downlods", "Outlook.pst")})
-	require.Error(err)
-	assert.True(strings.HasPrefix(err.Error(), `file not found: "Outlook.pst": `), err.Error())
-}
-
-func TestImportPstExpandsHomeInMissingFileError(t *testing.T) {
-	markDaemonCLISubprocessForTest(t)
-	t.Cleanup(saveImportPstState(t))
 	home := t.TempDir()
 	setTestHome(t, home)
 	cmd := &cobra.Command{Use: "import-pst"}
@@ -355,7 +342,8 @@ func TestImportPstExpandsHomeInMissingFileError(t *testing.T) {
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 
-	err := importPstCmd.RunE(cmd, []string{"archive@example.com", "~/Outlook.pst"})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), filepath.Join(home, "Outlook.pst"))
+	err := importPstCmd.RunE(cmd, []string{"archive@example.com", "~/Downlods/Outlook.pst"})
+	require.Error(err)
+	assert.True(strings.HasPrefix(err.Error(), `file not found: "Outlook.pst": `), err.Error())
+	assert.Contains(err.Error(), filepath.Join(home, "Downlods", "Outlook.pst"))
 }

@@ -1085,6 +1085,10 @@ func TestExpandPath(t *testing.T) {
 			assert.Equal(t, tt.expected, expandPath(tt.input), "expandPath(%q)", tt.input)
 		})
 	}
+
+	// Windows allows quotes in file names, so an import path must keep them.
+	// expandPath strips them there, so this calls ExpandTilde directly.
+	assert.Equal(t, "'archive.mbox'", ExpandTilde("'archive.mbox'"))
 }
 
 func TestUnquoteWindowsPath(t *testing.T) {
@@ -2717,9 +2721,4 @@ func TestMicrosoftNamedApps(t *testing.T) {
 	require.ErrorContains(t, err, "[microsoft.apps.missing]")
 	_, err = cfg.App("empty")
 	require.ErrorContains(t, err, "[microsoft.apps.empty]")
-}
-
-func TestExpandTildeKeepsQuotes(t *testing.T) {
-	// Windows allows quotes in file names, so an import path must keep them.
-	assert.Equal(t, "'archive.mbox'", ExpandTilde("'archive.mbox'"))
 }
