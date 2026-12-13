@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -36,6 +37,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/sqlitevec"
+	"go.kenn.io/msgvault/internal/vector/visual"
 )
 
 type localBuildTestRunner struct {
@@ -1374,8 +1376,20 @@ func TestGraniteMigrationResumesAfterBuildFailure(t *testing.T) {
 	}
 }
 
+// waitSignalContext calls signal whenever something starts waiting on it.
+type waitSignalContext struct {
+	context.Context
+
+	signal func()
+}
+
+func (c *waitSignalContext) Done() <-chan struct{} {
+	c.signal()
+	return c.Context.Done()
+}
+
 func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
-	for _, change := range []string{"resume", "changed settings"} {
+	for _, change := range []string{"resume", "changed search settings", "start before recovery", "changed settings"} {
 		t.Run(change, func(t *testing.T) {
 			f := stockNomicFixture(t)
 			old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
@@ -1400,9 +1414,14 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "preprocess"}, Values: map[string]any{"strip_quotes": false}}})
 				require.NoError(t, err)
 			}
+			if change == "changed search settings" {
+				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "search"}, Values: map[string]any{"rrf_k": 70}}})
+				require.NoError(t, err)
+			}
 			f.controller.choice = func() (bool, error) { return false, nil }
 			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-			if change == "resume" {
+			ctx := f.ctx
+			if change != "changed settings" {
 				// A restart loads the saved Granite settings; search must still
 				// answer from the Nomic index before the migration runs again.
 				f.handle.CloseFeatures(f.state.logger)
@@ -1411,18 +1430,31 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 				f.state.cfg, err = f.cfg.ReloadConfigFile(snapshot)
 				require.NoError(t, err)
 				require.Equal(t, embedlocal.Granite30MModel, f.state.cfg.Vector.Embeddings.Model)
+				if change == "start before recovery" {
+					// Hold recovery back until Start first waits on its context.
+					release := make(chan struct{})
+					setup := setupVectorFeaturesForRun
+					t.Cleanup(func() { setupVectorFeaturesForRun = setup })
+					setupVectorFeaturesForRun = func(ctx context.Context, s *store.Store, dbPath string, readOnly bool, openers ...visual.StreamOpener) (*vectorFeatures, error) {
+						<-release
+						return setup(ctx, s, dbPath, readOnly, openers...)
+					}
+					ctx = &waitSignalContext{Context: f.ctx, signal: sync.OnceFunc(func() { close(release) })}
+				}
 				f.handle = startVectorInit(f.ctx, f.store, f.cfg.DatabaseDSN(), nil, f.server, f.scheduler)
-				require.True(t, f.handle.WaitContext(t.Context()))
 				f.controller.handle = f.handle
+			}
+			if change == "resume" || change == "changed search settings" {
+				require.True(t, f.handle.WaitContext(t.Context()))
 				assert.Equal(t, setupOllamaTextModel, f.handle.vf.Cfg.Embeddings.Model)
 				results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 				require.NoError(t, err)
 				assert.NotEmpty(t, results)
 			}
-			require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+			require.NoError(t, f.controller.Start(ctx, func(api.LocalEmbeddingsStatus) {}))
 			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
 			require.NoError(t, err)
-			if change == "resume" {
+			if change != "changed settings" {
 				assert.NotEqual(t, old.ID, active.ID)
 				assert.Equal(t, embedlocal.Granite30MModel, active.Model)
 				results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})

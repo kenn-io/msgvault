@@ -243,8 +243,8 @@ func graniteMigrationDigest(file config.ConfigFile) (string, string, error) {
 		return "", "", fmt.Errorf("unsupported Granite migration marker version %v", marker["version"])
 	}
 	saved, _ := marker["settings"].(string)
-	delete(vec, "granite_migration")
-	encoded, err := json.Marshal(vec, json.Deterministic(true))
+	embed, _ := vec["embed"].(map[string]any)
+	encoded, err := json.Marshal([]any{vec["embeddings"], vec["preprocess"], embed["scope"]}, json.Deterministic(true))
 	if err != nil {
 		return "", "", err
 	}
