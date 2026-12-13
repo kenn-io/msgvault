@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -32,8 +33,8 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	if !ok {
 		return errors.New("built-in Granite model unavailable")
 	}
-	edits := []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
-		"model": info.Name, "dimension": info.Dimensions, "document_prefix": info.DocumentPrefix,
+	edits := []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{
+		"model": info.Name, tomlKeyDimension: info.Dimensions, "document_prefix": info.DocumentPrefix,
 		"query_prefix": info.QueryPrefix, "max_input_chars": info.MaxTokens - 2,
 	}}}
 	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
@@ -120,10 +121,23 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	buildCtx = api.WithBeforeGeneration(buildCtx, func(ctx context.Context, backend vector.Backend) error {
 		return c.refuseCustomBuild(ctx, backend, loaded.Vector, fingerprint)
 	})
+	published := false
 	if hasActive {
-		// The config write is the commit point: it runs just before the build
-		// activates Granite, so a conflict leaves Nomic active and the config untouched.
-		buildCtx = api.WithBeforeActivation(buildCtx, edit)
+		// Searches wait while the saved settings, active index, and running engine
+		// move to Granite together. The config write comes first, so a conflict
+		// leaves Nomic active and the config untouched.
+		buildCtx = api.WithAroundActivation(buildCtx, func(ctx context.Context, activate func() error) error {
+			return c.server.SwitchVectorIndex(func() error {
+				if err := edit(ctx); err != nil {
+					return err
+				}
+				if err := activate(); err != nil {
+					return err
+				}
+				published = true
+				return publish()
+			})
+		})
 	}
 	err = c.runner.RunCLICommand(buildCtx, api.CLIRunRequest{Args: []string{"embeddings", "build", "--backstop", "--yes", "--setup-if-needed"}}, func(event api.CLIRunEvent) error {
 		if event.Type == cliStreamStderr {
@@ -150,7 +164,7 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 			return err
 		}
 	}
-	if hasActive {
+	if hasActive && !published {
 		if err := publish(); err != nil {
 			return err
 		}
@@ -158,12 +172,73 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	return clearGraniteMigration(loaded.ConfigFilePath(), committed)
 }
 
+// restoreInterruptedMigration puts the Nomic settings back when msgvault stopped
+// after saving Granite but before activating its index, so the daemon starts
+// searching with the model that built the active index. Start migrates again.
+func restoreInterruptedMigration(ctx context.Context, s *store.Store, vf *vectorFeatures, state *invocation) (*vectorFeatures, error) {
+	if e := state.cfg.Vector.Embeddings; !e.LocalOnly || e.Model != embedlocal.Granite30MModel {
+		return vf, nil
+	}
+	snapshot, err := config.ReadConfigFile(state.cfg.ConfigFilePath())
+	if err != nil {
+		return vf, err
+	}
+	pending, err := graniteMigrationPending(snapshot)
+	if err != nil || !pending {
+		return vf, err
+	}
+	active, err := vf.Backend.ActiveGeneration(ctx)
+	if errors.Is(err, vector.ErrNoActiveGeneration) {
+		return vf, nil
+	}
+	if err != nil {
+		return vf, fmt.Errorf("read active index: %w", err)
+	}
+	edits := []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{
+		"model": setupOllamaTextModel, tomlKeyDimension: setupOllamaTextDim, "document_prefix": setupOllamaDocPrefix,
+		"query_prefix": setupOllamaQueryPrefix, "max_input_chars": setupOllamaMaxInput,
+	}}, {Path: []string{tomlTableVector, "granite_migration"}, Remove: true}}
+	candidate, err := config.PreviewConfigTableEdits(snapshot, edits)
+	if err != nil {
+		return vf, err
+	}
+	loaded, err := state.cfg.ReloadConfigFile(candidate)
+	if err != nil {
+		return vf, err
+	}
+	nomic, err := resolvedVectorConfig(ctx, s, loaded.Vector)
+	if err != nil || active.Fingerprint != nomic.GenerationFingerprint() {
+		return vf, err
+	}
+	nomic, err = resolveLocalVectorConfig(ctx, nomic)
+	if err != nil {
+		return vf, err
+	}
+	nomic.Multimodal = vf.Cfg.Multimodal
+	next := *state
+	runtimeConfig := *loaded
+	runtimeConfig.Vector = nomic
+	next.cfg = &runtimeConfig
+	credentials, err := providercredentials.Read(next.cfg.TokensDir())
+	if err != nil {
+		return vf, fmt.Errorf("load text embedding credentials: %w", err)
+	}
+	restored, err := vf.configureText(ctx, &next, nomic, credentials)
+	if err != nil {
+		return vf, err
+	}
+	if _, err := editGraniteConfig(state.cfg.ConfigFilePath(), snapshot, edits, false); err != nil {
+		return vf, err
+	}
+	return restored, nil
+}
+
 // The marker is saved with the settings, so a restart can distinguish an
 // interrupted migration from a user choosing Granite independently.
 func graniteMigrationDigest(file config.ConfigFile) (string, string, error) {
 	var data map[string]any
 	if _, err := toml.Decode(string(file.Content), &data); err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("decode settings: %w", err)
 	}
 	vec, _ := data["vector"].(map[string]any)
 	marker, _ := vec["granite_migration"].(map[string]any)
@@ -200,7 +275,7 @@ func clearGraniteMigration(path string, expected config.ConfigFile) error {
 	if expectedMarker == "" || currentMarker != expectedMarker {
 		return config.ErrConfigConflict
 	}
-	_, err = config.EditConfigTables(path, current.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Remove: true}})
+	_, err = config.EditConfigTables(path, current.ETag, []config.TableEdit{{Path: []string{tomlTableVector, "granite_migration"}, Remove: true}})
 	return err
 }
 
@@ -260,10 +335,10 @@ func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backe
 		return err
 	}
 	e := saved.Vector.Embeddings
-	_, err := editGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
-		"model": e.Model, "dimension": e.Dimension, "document_prefix": e.DocumentPrefix,
+	_, err := editGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{{Path: []string{tomlTableVector, "embeddings"}, Values: map[string]any{
+		"model": e.Model, tomlKeyDimension: e.Dimension, "document_prefix": e.DocumentPrefix,
 		"query_prefix": e.QueryPrefix, "max_input_chars": e.MaxInputChars,
-	}}, {Path: []string{"vector", "granite_migration"}, Remove: true}}, false)
+	}}, {Path: []string{tomlTableVector, "granite_migration"}, Remove: true}}, false)
 	return err
 }
 
@@ -299,7 +374,7 @@ func editGraniteConfig(path string, expected config.ConfigFile, edits []config.T
 		if err != nil {
 			return current, err
 		}
-		edits = append(edits, config.TableEdit{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"version": 1, "settings": digest}})
+		edits = append(edits, config.TableEdit{Path: []string{tomlTableVector, "granite_migration"}, Values: map[string]any{"version": 1, "settings": digest}})
 	}
 	return config.EditConfigTables(path, current.ETag, edits)
 }

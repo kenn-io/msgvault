@@ -48,7 +48,9 @@ const (
 	ollamaProbeTimeout = 2 * time.Second
 	ollamaProbeMaxBody = 1 << 20
 
-	tomlTableVector     = "vector"
+	tomlTableVector = "vector"
+
+	tomlKeyDimension    = "dimension"
 	tomlTableEmbeddings = "embeddings"
 )
 

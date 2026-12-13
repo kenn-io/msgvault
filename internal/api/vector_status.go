@@ -397,6 +397,21 @@ func (s *Server) refreshVectorStatus(ctx context.Context) {
 	s.refreshVectorStatusIfStale(ctx)
 }
 
+// SwitchVectorIndex runs change with no vector search in flight, so a search
+// never pairs one index's engine with another index.
+func (s *Server) SwitchVectorIndex(change func() error) error {
+	s.vectorSwitchMu.Lock()
+	defer s.vectorSwitchMu.Unlock()
+	return change()
+}
+
+// holdVectorIndex keeps SwitchVectorIndex waiting until the returned release
+// runs. A holder must not call it again: a waiting switch would deadlock it.
+func (s *Server) holdVectorIndex() func() {
+	s.vectorSwitchMu.RLock()
+	return s.vectorSwitchMu.RUnlock
+}
+
 // vectorSearchPreflight gates a vector-search entry point on the stale
 // status. The installed components validate the STARTUP fingerprint at
 // query time, which still matches after embedding-scope drift, so without
@@ -477,7 +492,7 @@ func WithVectorConfig(ctx context.Context, cfg vector.Config) context.Context {
 	return context.WithValue(ctx, explicitVectorConfigKey{}, true)
 }
 
-type beforeActivationKey struct{}
+type aroundActivationKey struct{}
 type beforeGenerationKey struct{}
 
 // WithBeforeGeneration checks a managed build after it acquires exclusive access.
@@ -491,16 +506,19 @@ func BeforeGeneration(ctx context.Context) func(context.Context, vector.Backend)
 	return before
 }
 
-// WithBeforeActivation registers a step a managed build runs just before it
-// activates its index. An error from it stops the activation.
-func WithBeforeActivation(ctx context.Context, before func(context.Context) error) context.Context {
-	return context.WithValue(ctx, beforeActivationKey{}, before)
+// ActivationWrapper runs a managed build's activation, so its caller can act
+// before and after it. It must call activate to activate the index.
+type ActivationWrapper func(ctx context.Context, activate func() error) error
+
+// WithAroundActivation registers the wrapper a managed build activates through.
+func WithAroundActivation(ctx context.Context, around ActivationWrapper) context.Context {
+	return context.WithValue(ctx, aroundActivationKey{}, around)
 }
 
-// BeforeActivation returns the step registered by WithBeforeActivation, if any.
-func BeforeActivation(ctx context.Context) func(context.Context) error {
-	before, _ := ctx.Value(beforeActivationKey{}).(func(context.Context) error)
-	return before
+// AroundActivation returns the wrapper registered by WithAroundActivation, if any.
+func AroundActivation(ctx context.Context) ActivationWrapper {
+	around, _ := ctx.Value(aroundActivationKey{}).(ActivationWrapper)
+	return around
 }
 
 // ExplicitVectorConfig reports whether a managed command supplied a candidate recipe.

@@ -144,6 +144,12 @@ func startVectorInit(
 			logger.Warn("vector init returned no components despite no error; leaving vector search uninitialized")
 			return
 		}
+		if cfg.Vector.Enabled {
+			vf, err = restoreInterruptedMigration(ctx, s, vf, state)
+			if err != nil {
+				logger.Warn("could not restore search settings after an interrupted migration", "error", err)
+			}
+		}
 		h.mu.Lock()
 		h.vf = vf
 		h.mu.Unlock()

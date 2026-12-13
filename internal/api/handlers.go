@@ -1199,6 +1199,7 @@ func (s *Server) handleAutoSearch(
 	searchText string, parsedQuery *search.Query, baseAccountIDs []int64,
 	explain bool, scope cliScope,
 ) {
+	defer s.holdVectorIndex()()
 	page, _, err := queryInt(r, "page")
 	if err != nil {
 		s.rejectBadParam(w, err)
@@ -1472,6 +1473,7 @@ func (s *Server) handleHybridSearch(
 	offset, pageSize int, includeMatches bool, minScore float64,
 	scope cliScope,
 ) {
+	defer s.holdVectorIndex()()
 	hybridEngine, backend, vectorCfg := s.vectorComponents()
 	if hybridEngine == nil {
 		s.writeVectorUnavailable(w)
@@ -1850,6 +1852,7 @@ func embeddingBodyText(msg *APIMessage) string {
 }
 
 func (s *Server) handleSimilarSearch(w http.ResponseWriter, r *http.Request) {
+	defer s.holdVectorIndex()()
 	_, backend, vectorCfg := s.vectorComponents()
 	if backend == nil {
 		s.writeVectorUnavailable(w)

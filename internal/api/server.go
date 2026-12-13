@@ -414,6 +414,7 @@ type Server struct {
 	visualRetry        func(context.Context, operations.PassScope, int64, string) error
 	visualStatus       func(context.Context, bool) (visual.Status, error)
 	embeddingStatus    func(context.Context, int64) (vector.EmbeddingStatus, error)
+	vectorSwitchMu     sync.RWMutex
 	embeddingETAWindow int
 	// visualAction prevents concurrent HTTP build/resume requests from both
 	// passing the active-run check before either worker records its run.

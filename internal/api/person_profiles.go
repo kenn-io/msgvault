@@ -178,6 +178,7 @@ func (s *Server) registerPersonProfileRoutes(api huma.API) {
 }
 
 func (s *Server) handleSemanticPersonSearch(w http.ResponseWriter, r *http.Request) {
+	defer s.holdVectorIndex()()
 	w.Header().Set("Cache-Control", "no-store")
 	var request PersonSearchRequest
 	if !decodePersonRequest(w, r, &request) {
