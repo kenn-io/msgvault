@@ -19,6 +19,9 @@ var (
 	// ErrMessageBodySearchInvalidQuery means exact body search rejected a
 	// bounded-work query limit before touching the index.
 	ErrMessageBodySearchInvalidQuery = errors.New("invalid message body search query")
+	// ErrSemanticSearchRefused means a semantic search cannot run with this
+	// query or scope; repeating it unchanged fails the same way.
+	ErrSemanticSearchRefused = errors.New("semantic search refused")
 )
 
 // Engine provides query operations for msgvault data.

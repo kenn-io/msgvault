@@ -52,8 +52,10 @@ func TestSaveMessageKeyDoesNotWriteMissingOrNonEmailRaw(t *testing.T) {
 		name        string
 		messageType string
 		raw         []byte
+		retry       bool
 	}{
-		{name: "no raw message"},
+		// A sync or duplicate merge can supply a raw email the archive lacked.
+		{name: "no raw message", retry: true},
 		{name: "non-email payload", messageType: "slack", raw: []byte(`{"text":"Test message"}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,6 +72,11 @@ func TestSaveMessageKeyDoesNotWriteMissingOrNonEmailRaw(t *testing.T) {
 			entries, err := os.ReadDir(".")
 			require.NoError(err)
 			assert.Empty(entries)
+			if tc.retry {
+				assert.NotNil(result.retry)
+			} else {
+				assert.Nil(result.retry, "a payload that is not an email cannot be saved by retrying")
+			}
 		})
 	}
 }
@@ -79,9 +86,14 @@ func TestSaveMessageKeyReportsReadFailureWithoutCreatingFile(t *testing.T) {
 	require := require.New(t)
 	t.Chdir(t.TempDir())
 	m := NewBuilder().WithLevel(levelMessageDetail).WithDetail(&query.MessageDetail{ID: 42}).Build()
+	calls := 0
 	m.actions = NewActionController(&querytest.MockEngine{
 		GetMessageRawFunc: func(context.Context, int64) ([]byte, error) {
-			return nil, errors.New("archive unavailable")
+			calls++
+			if calls == 1 {
+				return nil, errors.New("archive unavailable")
+			}
+			return []byte("Subject: Test\r\n\r\nBody"), nil
 		},
 	}, "", nil)
 	updated, cmd := m.Update(key('s'))
@@ -90,10 +102,21 @@ func TestSaveMessageKeyReportsReadFailureWithoutCreatingFile(t *testing.T) {
 	require.True(ok)
 	require.ErrorContains(result.Err, "archive unavailable")
 	finished, _ := updated.Update(result)
-	assert.Contains(asModel(t, finished).modalResult, "archive unavailable")
+	failed := asModel(t, finished)
+	assert.Contains(failed.modalResult, "archive unavailable")
 	entries, err := os.ReadDir(".")
 	require.NoError(err)
 	assert.Empty(entries)
+
+	assert.Equal("Save Failed", failed.modalResultTitle)
+	model, cmd := sendKey(t, failed, key('r'))
+	require.NotNil(cmd)
+	assert.True(model.savingMessage)
+	model = sendMsg(t, model, runPeopleCommandMessage[saveMessageResultMsg](t, cmd))
+
+	assert.Equal("Message Saved", model.modalResultTitle)
+	assert.NotContains(stripANSI(model.renderExportResultModal()), "[r] Retry")
+	assert.FileExists("message-42.eml")
 }
 
 func TestSaveMessageKeyWithoutLoadedDetail(t *testing.T) {

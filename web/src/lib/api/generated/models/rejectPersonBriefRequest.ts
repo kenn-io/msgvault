@@ -4,4 +4,9 @@
 
 export interface RejectPersonBriefRequest {
   reason?: string;
+  /**
+   * Reject only this version; 409 person_brief_version_changed when a newer version replaced it
+   * @minimum 1
+   */
+  version?: number;
 }

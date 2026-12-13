@@ -3121,6 +3121,8 @@ type RejectPersonBriefErrorResponse = ErrorResponse
 
 type RejectPersonBriefErrorResponseJSON = ErrorResponse
 
+type RejectPersonBriefErrorResponseJSON409 = ErrorResponse
+
 type RejectPersonBriefErrorResponseJSON503 = ErrorResponse
 
 type RejectPersonBriefErrorResponseJSONDefault = ErrorResponse
@@ -7257,6 +7259,7 @@ type RejectPersonBriefResp struct {
 	JSON200      *RejectPersonBriefResponse
 	JSON400      *RejectPersonBriefErrorResponse
 	JSON404      *RejectPersonBriefErrorResponseJSON
+	JSON409      *RejectPersonBriefErrorResponseJSON409
 	JSON503      *RejectPersonBriefErrorResponseJSON503
 	JSONDefault  *RejectPersonBriefErrorResponseJSONDefault
 }

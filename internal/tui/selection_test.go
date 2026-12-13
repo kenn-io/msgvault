@@ -424,6 +424,7 @@ func TestUppercaseDReportsNoMatchingDeletableMessages(t *testing.T) {
 
 	assertModal(t, model, modalDeleteResult)
 	assert.Contains(t, model.modalResult, "no deletable messages match the current filter or search")
+	assert.NotContains(t, stripANSI(model.renderDeleteResultModal()), "[r] Retry")
 }
 
 func TestAllMatchesManifestRecordsMatchScopeInsteadOfStaleSelection(t *testing.T) {

@@ -30,5 +30,6 @@ func TestConversationPolicyIncludeColdNeverReranksCold(t *testing.T) {
 	e := NewEngineAdapter(s)
 	_, err := e.SearchSemanticMessages(t.Context(), query.SemanticMessageSearchRequest{Query: "needle include:cold"})
 	require.ErrorContains(t, err, "use Fast or Deep search with include:cold")
+	require.ErrorIs(t, err, query.ErrSemanticSearchRefused)
 	assert.Zero(t, calls)
 }
