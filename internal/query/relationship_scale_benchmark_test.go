@@ -39,15 +39,20 @@ func buildRelationshipScaleCache(b *testing.B, emailCount, contactCount int) {
 	if root == "" {
 		b.Skip("set -relationship-bench-root to an empty scratch directory")
 	}
+	buildRelationshipScaleFixture(b, root, emailCount, contactCount, 2000, b.N)
+}
+
+func buildRelationshipScaleFixture(tb testing.TB, root string, emailCount, contactCount, chatCount, iterations int) {
+	tb.Helper()
 	if _, err := os.Stat(filepath.Join(root, datasetSources)); os.IsNotExist(err) {
-		seed, cleanup := NewTestDataBuilder(b).Build()
+		seed, cleanup := NewTestDataBuilder(tb).Build()
 		defer cleanup()
-		require.NoError(b, os.CopyFS(root, os.DirFS(seed)))
+		require.NoError(tb, os.CopyFS(root, os.DirFS(seed)))
 	}
-	db, err := duckdbutil.Open(b.Context(), duckdbutil.BuilderPolicy(b.TempDir()))
-	require.NoError(b, err)
-	defer func() { require.NoError(b, db.Close()) }()
-	_, err = db.ExecContext(b.Context(), fmt.Sprintf(`CREATE VIEW scale_messages AS
+	db, err := duckdbutil.Open(tb.Context(), duckdbutil.BuilderPolicy(tb.TempDir()))
+	require.NoError(tb, err)
+	defer func() { require.NoError(tb, db.Close()) }()
+	_, err = db.ExecContext(tb.Context(), fmt.Sprintf(`CREATE VIEW scale_messages AS
 		SELECT i::BIGINT AS id, 1::BIGINT AS source_id,
 		       'message-' || i AS source_message_id,
 		       false AS archive_only,
@@ -60,9 +65,10 @@ func buildRelationshipScaleCache(b *testing.B, emailCount, contactCount int) {
 		       (2 + i %% %[2]d)::BIGINT AS sender_id, 1::BIGINT AS owner_participant_id,
 		       CASE WHEN i <= %[1]d THEN 'email' ELSE 'imessage' END AS message_type,
 		       NULL::VARCHAR AS list_id, false AS is_from_me,
+		       NULL::VARCHAR AS account_address, NULL::VARCHAR AS account_path,
 		       CASE WHEN i <= %[1]d / 2 THEN 2024 ELSE 2025 END::INTEGER AS year, 1::INTEGER AS month
-		FROM range(1, %[1]d + 2001) t(i)`, emailCount, contactCount))
-	require.NoError(b, err)
+		FROM range(1, %[1]d + %[3]d + 1) t(i)`, emailCount, contactCount, chatCount))
+	require.NoError(tb, err)
 	for dataset, query := range map[string]string{
 		datasetMessages: `SELECT * FROM scale_messages`,
 		datasetSources:  `SELECT 1::BIGINT AS id, 'owner@example.test' AS account_email, 'gmail' AS source_type`,
@@ -79,41 +85,59 @@ func buildRelationshipScaleCache(b *testing.B, emailCount, contactCount int) {
 		datasetOwnerParticipants:        `SELECT 1::BIGINT AS source_id, 1::BIGINT AS participant_id`,
 		"message_recipients": `SELECT id AS message_id, sender_id AS participant_id, 'from' AS recipient_type,
 			'' AS display_name, 'person-' || sender_id || '@domain-' || sender_id % 1000 || '.example.test' AS email_address,
-			NULL::VARCHAR AS envelope_address FROM scale_messages
-			UNION ALL SELECT id, 1::BIGINT, 'to', '', 'owner@example.test', NULL::VARCHAR FROM scale_messages`,
+			NULL::VARCHAR AS envelope_address, false AS is_relayed FROM scale_messages
+			UNION ALL SELECT id, 1::BIGINT, 'to', '', 'owner@example.test', NULL::VARCHAR, false FROM scale_messages`,
 	} {
 		dir := filepath.Join(root, dataset)
-		require.NoError(b, os.RemoveAll(dir))
-		require.NoError(b, os.MkdirAll(dir, 0o700))
+		require.NoError(tb, os.RemoveAll(dir))
+		require.NoError(tb, os.MkdirAll(dir, 0o700))
 		output := filepath.Join(dir, "data.parquet")
 		options := "FORMAT PARQUET"
 		if dataset == datasetMessages {
 			output = dir
 			options += ", PARTITION_BY (year), WRITE_PARTITION_COLUMNS true"
 		}
-		_, err := db.ExecContext(b.Context(), "COPY ("+query+") TO '"+escapePath(output)+"' ("+options+")")
-		require.NoError(b, err)
+		_, err := db.ExecContext(tb.Context(), "COPY ("+query+") TO '"+escapePath(output)+"' ("+options+")")
+		require.NoError(tb, err)
 	}
 	var result identityindex.BuildResult
-	b.ResetTimer()
-	for range b.N {
-		result, err = identityindex.Build(b.Context(), db, identityindex.BuildOptions{
+	if b, ok := tb.(*testing.B); ok {
+		b.ResetTimer()
+	}
+	for range iterations {
+		result, err = identityindex.Build(tb.Context(), db, identityindex.BuildOptions{
 			Mode: identityindex.ModeFull, StagedBaseRoot: root, OutputRoot: root,
 			EffectiveAt: time.Date(2025, 12, 31, 23, 59, 59, 0, time.UTC),
 		})
-		require.NoError(b, err)
+		require.NoError(tb, err)
 	}
-	b.StopTimer()
+	if b, ok := tb.(*testing.B); ok {
+		b.StopTimer()
+	}
 	fingerprint, err := CacheDatasetFingerprint(root)
-	require.NoError(b, err)
+	require.NoError(tb, err)
 	marker, err := json.Marshal(CacheSyncState{
-		LastMessageID: int64(emailCount + 2000), LastSyncAt: time.Now(), PublishedAt: time.Now(),
+		LastMessageID: int64(emailCount + chatCount), LastSyncAt: time.Now(), PublishedAt: time.Now(),
 		SchemaVersion: CacheSchemaVersion, DatasetFingerprint: fingerprint,
 		ConversationParticipantsFingerprint: result.ConversationParticipantsFingerprint,
 		Stats:                               result.Stats,
 	})
-	require.NoError(b, err)
-	require.NoError(b, os.WriteFile(CacheStatePath(root), marker, 0o600))
+	require.NoError(tb, err)
+	require.NoError(tb, os.WriteFile(CacheStatePath(root), marker, 0o600))
+}
+
+func TestRelationshipScaleFixture(t *testing.T) {
+	root := t.TempDir()
+	buildRelationshipScaleFixture(t, root, 10, 303, 2, 1)
+	engine, err := NewDuckDBEngine(t.Context(), root, "", nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, engine.Close()) }()
+	for _, col := range []string{"account_address", "account_path"} {
+		require.True(t, engine.optionalCols[datasetMessages][col], col)
+	}
+	result, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "domain", Page: PageSpec{Limit: 50}})
+	require.NoError(t, err)
+	require.NotEmpty(t, result.Rows)
 }
 
 // BenchmarkExploreScaleBuild reuses the relationship fixture with 2,560,000
