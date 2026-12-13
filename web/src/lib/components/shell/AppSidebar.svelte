@@ -218,7 +218,7 @@
   .sidebar__corner {
     flex: 1;
     min-width: 0;
-    min-height: var(--control-height);
+    min-height: var(--control-h);
     font-size: var(--font-size-sm);
     font-weight: normal;
   }
