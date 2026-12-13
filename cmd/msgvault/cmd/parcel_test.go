@@ -63,3 +63,19 @@ func TestParcelSyncCLIReadsDaemonCredential(t *testing.T) {
 	assert.Contains(t, output.String(), "Archived 0 new Parcel messages")
 	assert.NotContains(t, output.String(), "Enrolled")
 }
+
+func TestParcelSyncCLINotesIgnoredShellKeyWithoutEchoingValue(t *testing.T) {
+	t.Setenv(daemonCLISubprocessEnv, "")
+	const secret = "synthetic-shell-parcel-key"
+	t.Setenv(config.DefaultParcelAPIKeyEnv, secret)
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Server.DaemonAutoStart = new(false)
+	cmd := newSyncParcelCmd()
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	require.Error(t, cmd.ExecuteContext(testInvocationContext(t.Context(), cfg, invocationOptions{})))
+	assert.Contains(t, stderr.String(), "Note: "+config.DefaultParcelAPIKeyEnv+" in this shell is not sent to the daemon")
+	assert.NotContains(t, stderr.String(), secret)
+	assert.NotContains(t, stdout.String(), secret)
+}

@@ -1,6 +1,7 @@
 package parcelsync
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -427,4 +429,212 @@ func jsonDelivery(carrier, tracking, status string) string {
 		status = `,"deliveryStatus":` + status
 	}
 	return fmt.Sprintf(`<script type="application/ld+json">{"@context":"https://schema.org","@type":"ParcelDelivery","carrier":{"name":%q},"trackingNumber":%q%s}</script>`, carrier, tracking, status)
+}
+
+func TestNewClientRejectsInvalidKeysWithoutEchoing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, key string }{
+		{"empty", ""},
+		{"spaces", "   "},
+		{"newline", "synthetic-secret\nnext"},
+		{"control", "synthetic-secret\x00key"},
+		{"non_ascii", "synthetic-secret-é"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := NewClient(tc.key)
+			require.Error(t, err)
+			assert.Nil(t, client)
+			assert.NotContains(t, err.Error(), "synthetic-secret")
+		})
+	}
+}
+
+func TestClientDoesNotFollowRedirectsOrLeakCredentials(t *testing.T) {
+	t.Parallel()
+	const secret = "synthetic-secret-parcel-key"
+
+	var redirectHits atomic.Int64
+	redirectTarget := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		redirectHits.Add(1)
+		_, _ = w.Write([]byte(`{"success":true,"deliveries":[]}`))
+	}))
+	t.Cleanup(redirectTarget.Close)
+
+	for _, tc := range []struct {
+		name      string
+		handler   http.HandlerFunc
+		wantError string
+	}{
+		{
+			name: "redirect_not_followed",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, redirectTarget.URL, http.StatusFound)
+			},
+			wantError: "HTTP 302",
+		},
+		{
+			name: "http_error_drops_body_and_key",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				http.Error(w, "rejected "+secret, http.StatusUnauthorized)
+			},
+			wantError: "HTTP 401",
+		},
+		{
+			name: "get_refused_drops_provider_message",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"success":false,"error_message":"provider detail ` + secret + `"}`))
+			},
+			wantError: "refused by Parcel",
+		},
+		{
+			name: "missing_deliveries_list",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"success":true}`))
+			},
+			wantError: "missing delivery list",
+		},
+		{
+			name: "malformed_json",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`not-json ` + secret))
+			},
+			wantError: "unreadable response",
+		},
+		{
+			name: "oversized_response",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write(bytes.Repeat([]byte("x"), maxResponseBytes+1))
+			},
+			wantError: "unreadable response",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(tc.handler)
+			t.Cleanup(server.Close)
+			client, err := NewClient(secret)
+			require.NoError(t, err)
+			client.base = server.URL
+			_, err = client.recent(t.Context())
+			require.ErrorContains(t, err, tc.wantError)
+			assert.NotContains(t, err.Error(), secret)
+			assert.NotContains(t, err.Error(), "provider detail")
+		})
+	}
+	assert.Zero(t, redirectHits.Load(), "Parcel API key must never be forwarded across HTTP redirects")
+}
+
+func TestEnrollmentValidationFailsClosedWhileArchivingReads(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 2, 5, 12, 0, 0, 0, time.UTC)
+
+	for _, tc := range []struct {
+		name       string
+		setup      func(t *testing.T, st *store.Store) (int64, []string)
+		wantErrMsg string
+	}{
+		{
+			name: "missing_sender_auth_pins",
+			setup: func(t *testing.T, st *store.Store) (int64, []string) {
+				t.Helper()
+				mail := mailSource(t, st, testAccount)
+				return mail.ID, nil
+			},
+			wantErrMsg: "sender_auth receiver",
+		},
+		{
+			name: "non_mail_source",
+			setup: func(t *testing.T, st *store.Store) (int64, []string) {
+				t.Helper()
+				src, err := st.GetOrCreateSourceContext(t.Context(), "message_import", "custom")
+				require.NoError(t, err)
+				return src.ID, []string{testPin}
+			},
+			wantErrMsg: "Gmail, IMAP or Microsoft Mail",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			mailID, pins := tc.setup(t, st)
+			var posts atomic.Int64
+			client := fakeParcel(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					posts.Add(1)
+					_, _ = w.Write([]byte(`{"success":true}`))
+					return
+				}
+				serveDeliveries(t, w, delivery{CarrierCode: "ups", TrackingNumber: "SYN00099", StatusCode: new(2)})
+			})
+			syncer := NewSyncer(st, client, testAccount, mailID).WithTrustedMailReceivers(pins)
+			syncer.now = func() time.Time { return now }
+			summary, err := syncer.Sync(t.Context())
+			require.ErrorContains(t, err, tc.wantErrMsg)
+			assert.Equal(t, 1, summary.Added, "read-only deliveries should still be archived")
+			assert.Zero(t, posts.Load(), "misconfigured enrollment must never POST to Parcel")
+		})
+	}
+}
+
+func TestEnrollmentDisableClearsCursorBeforeReenable(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	mail := mailSource(t, st, testAccount)
+	now := time.Date(2026, 2, 5, 12, 0, 0, 0, time.UTC)
+	posts := make(chan enrollment, 4)
+	client := fakeParcel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			serveDeliveries(t, w)
+			return
+		}
+		var payload enrollment
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload))
+		posts <- payload
+		_, _ = w.Write([]byte(`{"success":true}`))
+	})
+	run := func(enrollSource int64) {
+		t.Helper()
+		syncer := NewSyncer(st, client, testAccount, enrollSource).WithTrustedMailReceivers([]string{testPin})
+		syncer.now = func() time.Time { return now }
+		_, err := syncer.Sync(t.Context())
+		require.NoError(t, err)
+	}
+
+	// Enable enrollment, then turn it off.
+	run(mail.ID)
+	now = now.Add(time.Minute)
+	run(0)
+
+	// Mail arriving while enrollment is disabled must never be back-enrolled
+	// when enrollment is later re-enabled.
+	now = now.Add(time.Minute)
+	putMail(t, st, mail, now, "Your parcel has shipped", "SYN00071", jsonDelivery("UPS", "SYN00071", `"OrderInTransit"`), testPin)
+	now = now.Add(time.Minute)
+	run(mail.ID)
+	assert.Empty(t, posts)
+
+	// Dispatches arriving after re-enable enroll normally.
+	now = now.Add(time.Minute)
+	putMail(t, st, mail, now, "Your parcel has shipped", "SYN00072", jsonDelivery("UPS", "SYN00072", `"OrderInTransit"`), testPin)
+	now = now.Add(time.Minute)
+	run(mail.ID)
+	require.Len(t, posts, 1)
+	assert.Equal(t, "SYN00072", (<-posts).TrackingNumber)
+}
+
+func TestSyncPreemptionPausesWithoutFailure(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	var hits atomic.Int64
+	client := fakeParcel(t, func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		serveDeliveries(t, w)
+	})
+	ctx, preempt := jobctx.WithPreemption(t.Context())
+	preempt()
+	summary, err := NewSyncer(st, client, testAccount, 0).Sync(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, hits.Load(), "preempted sync must yield before calling Parcel")
+	latest, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, store.SyncStatusPaused, latest.Status)
 }

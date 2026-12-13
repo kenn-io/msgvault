@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/api"
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/parcelsync"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
@@ -70,6 +72,9 @@ func newSyncParcelCmd() *cobra.Command {
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !isDaemonCLISubprocess() {
+				if os.Getenv(config.DefaultParcelAPIKeyEnv) != "" {
+					_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Note: %s in this shell is not sent to the daemon; the daemon reads [parcel] api_key_file or its own environment.\n", config.DefaultParcelAPIKeyEnv)
+				}
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			state := invocationFromCommand(cmd)
