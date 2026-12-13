@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
@@ -338,7 +338,10 @@ it('warns and still runs the first sync when the schedule cannot be saved', asyn
   await fillIMAP();
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   await screen.findByText('First sync finished · 3 added');
-  expect(screen.getByRole('alert').textContent).toBe("New mail won't sync on its own. Turn on Sync on a schedule in this account's panel.\nrefusing to save config");
+  const notice = within(screen.getByRole('alert'));
+  notice.getByText(`New mail won't sync on its own. Turn on "Sync on a schedule" in this account's panel, then restart msgvault.`);
+  await fireEvent.click(notice.getByText('Details'));
+  notice.getByText('refusing to save config');
 });
 
 it('fills a provider preset over earlier server settings', async () => {

@@ -4876,9 +4876,10 @@ func (a *schedulerAdapter) StartJob(name string, manual bool) (scheduler.JobDisp
 
 // runScheduledSync performs a sync for a scheduled account. It resolves
 // ALL syncable source rows for the identifier (gmail, imap, teams, discord) and
-// dispatches each in turn. When no source row matches, it falls back to
-// the Gmail token-first workflow (tokens uploaded via API before the
-// source row exists) so that legacy deployments keep working.
+// dispatches each in turn. When no source row matches and a Google sign-in is
+// saved for the identifier, it falls back to the Gmail token-first workflow
+// (tokens uploaded via API before the source row exists) so that legacy
+// deployments keep working. Without one the schedule is a leftover and defers.
 //
 // Under scan-and-fill there is no enqueue step — newly-ingested messages
 // get embed_gen = NULL by column default, so subsequent embed runs
@@ -4913,10 +4914,16 @@ func runScheduledSync(ctx context.Context, identifier string, s *store.Store, ge
 
 	// No source row found: fall back to the Gmail token-first workflow
 	// (preserves behaviour for tokens uploaded via API before the source
-	// row exists).
+	// row exists). A read failure other than "no token" reaches the fallback,
+	// which reports it.
 	if len(srcs) == 0 {
 		if retiredMatch {
 			logger.Info("skipping scheduled sync for retired source", "identifier", identifier)
+			return scheduler.ErrDeferUntilNextTrigger
+		}
+		tokens := oauth.NewTokenStore(state.cfg.TokensDir(), state.cfg.OAuth.Tokens)
+		if _, err := tokens.Read(context.WithoutCancel(ctx), identifier); errors.Is(err, os.ErrNotExist) {
+			logger.Info("skipping scheduled sync with no account or saved sign-in", "identifier", identifier)
 			return scheduler.ErrDeferUntilNextTrigger
 		}
 		startTime := time.Now()
@@ -5174,7 +5181,8 @@ func newDaemonGmailClient(
 	), saKeyPath != "", nil
 }
 
-// runScheduledGmailSync runs an incremental Gmail sync for the daemon.
+// runScheduledGmailSync runs a Gmail sync for the daemon: incremental, or a
+// resumable full sync while the account has no history position.
 // Token-source lookup uses oauthMgr.TokenSource directly (not
 // getTokenSourceWithReauth) because serve runs as a daemon and cannot
 // open a browser for OAuth — the error path tells the user how to
@@ -5252,13 +5260,19 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
-	summary, err := syncer.IncrementalWithHistoryRecovery(ctx, source, func(resumed bool) {
-		if resumed {
-			logger.Warn("resuming interrupted Gmail history recovery", keyEmail, email)
-		} else {
-			logger.Warn("gmail history expired; reconciling complete mailbox", keyEmail, email)
-		}
-	})
+	var summary *gmail.SyncSummary
+	if !source.SyncCursor.Valid || source.SyncCursor.String == "" {
+		// A first sync that stopped partway saves no history position.
+		summary, err = syncer.FullWithFinalizer(ctx, source, nil)
+	} else {
+		summary, err = syncer.IncrementalWithHistoryRecovery(ctx, source, func(resumed bool) {
+			if resumed {
+				logger.Warn("resuming interrupted Gmail history recovery", keyEmail, email)
+			} else {
+				logger.Warn("gmail history expired; reconciling complete mailbox", keyEmail, email)
+			}
+		})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("gmail sync failed: %w", err)
 	}

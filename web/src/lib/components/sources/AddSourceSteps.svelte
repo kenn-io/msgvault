@@ -102,7 +102,7 @@
       password = '';
       // No abort signal: closing the dialog still adds the account, so it still gets its schedule.
       try { await scheduleNewAccount(client, sourceID, identifier); }
-      catch (e) { scheduleError = `New mail won't sync on its own. Turn on Sync on a schedule in this account's panel.\n${message(e, '')}`; }
+      catch (e) { scheduleError = message(e, 'Could not save the sync schedule'); }
       await sync(signal);
     } catch (e) {
       if (registering) onpartial();
@@ -217,7 +217,8 @@
   {:else if stage === 'done'}
     <InlineNotice tone="success" message={`First sync finished · ${(job?.summary?.added ?? job?.added ?? 0).toLocaleString()} added${job?.summary?.errors ? ` · ${job.summary.errors.toLocaleString()} errors` : ''}`} />
   {/if}
-  {#if scheduleError || error || lookupError}<p role="alert">{[scheduleError, error || lookupError].filter(Boolean).join('\n')}</p>{/if}
+  {#if scheduleError}<InlineNotice message={`New mail won't sync on its own. Turn on "Sync on a schedule" in this account's panel, then restart msgvault.`} details={scheduleError} />{/if}
+  {#if error || lookupError}<p role="alert">{error || lookupError}</p>{/if}
   {#if stage === 'form' && kind.id === 'imap'}
     {#if preset}<p>{preset.name} requires an app password. <a href={preset.appPasswords} target="_blank" rel="noreferrer">Create one</a></p>
     {:else}<p>Use an app password if your provider offers one.</p>{/if}

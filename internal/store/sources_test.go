@@ -72,6 +72,22 @@ func TestStore_GetSourcesByIdentifierOrDisplayNameIgnoresCase(t *testing.T) {
 	assert.Equal(source.ID, byDisplayName[0].ID)
 }
 
+func TestStore_GetSourcesByIdentifierOrDisplayNamePrefersIdentifier(t *testing.T) {
+	require := require.New(t)
+	st := testutil.NewTestStore(t)
+
+	older, err := st.GetOrCreateSource("gmail", "other@example.com")
+	require.NoError(err)
+	require.NoError(st.UpdateSourceDisplayName(older.ID, "reader@example.com"))
+	exact, err := st.GetOrCreateSource("gmail", "reader@example.com")
+	require.NoError(err)
+
+	sources, err := st.GetSourcesByIdentifierOrDisplayName("Reader@example.com")
+	require.NoError(err)
+	require.Len(sources, 2)
+	assert.Equal(t, []int64{exact.ID, older.ID}, []int64{sources[0].ID, sources[1].ID})
+}
+
 func TestStore_RemoveSource(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
