@@ -68,7 +68,9 @@ for (const width of [1280, 390]) {
       expect(spacing.firstGap).toBeGreaterThan(spacing.errorGap);
       expect(spacing.firstGap).toBeLessThanOrEqual(spacing.rowPadding + (provider === 'ollama' ? spacing.rowGap : 0));
       expect(spacing.errorGap).toBeGreaterThanOrEqual(0);
-      if (provider === 'ollama') await expect(row.getByRole('button')).toHaveCount(1);
+      await expect(row.getByRole('button', { name: /^Retry/ })).toHaveCount(1);
+      await expect(row.getByRole('button', { name: 'Build index, Search by meaning' })).toHaveCount(1);
+      if (provider === 'ollama') await expect(row.getByRole('button')).toHaveText(['Retry', 'Build index']);
     });
   }
 }
