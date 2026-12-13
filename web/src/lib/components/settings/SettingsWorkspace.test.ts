@@ -1303,6 +1303,28 @@ it.each(['http', 'network'] as const)('turns on local search once and keeps unre
   expect(screen.getByText('1 unsaved change')).toBeDefined();
 });
 
+it('reloads settings once when a followed setup starts indexing', async () => {
+  vi.useFakeTimers();
+  let phase = 'downloading';
+  const doc = settingsDoc();
+  const { client, operationsController, seen } = fixture(doc, request => {
+    if (new URL(request.url).pathname !== '/api/v1/embeddings/local') return;
+    return Response.json(localStatus({ phase, running: true }));
+  });
+  render(SettingsWorkspace, { client, operationsController, category: 'search' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const toggle = () => screen.getByRole('switch', { name: 'Semantic search' }) as HTMLInputElement;
+  const settingsReads = () => seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+  expect(toggle().checked).toBe(false);
+  const mounted = settingsReads();
+  // Setup saves the switch before it starts indexing.
+  phase = 'indexing';
+  (doc.settings as Setting[]).find(candidate => candidate.key === 'vector.enabled')!.value = typed(true);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(toggle().checked).toBe(true);
+  expect(settingsReads()).toBe(mounted + 1);
+});
+
 it.each([
   { coverage: 'incomplete', counts: { eligible_count: 10, embedded_count: 2, percentage: 20 }, actions: [] },
   { coverage: 'unavailable', counts: { eligible_count: 0, embedded_count: 0, percentage: 0 }, actions: ['build_index'] },

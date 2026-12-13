@@ -157,15 +157,14 @@
         localError = error.message;
       }
       if (!response.ok || !data) return;
-      const previous = localStatus && (localStatus.running || localStatus.phase !== 'idle');
+      const active = data.running || data.phase !== 'idle';
+      const indexing = localStatus && localStatus.phase !== 'indexing' && data.phase === 'indexing';
+      const ended = !active && localStatus && (localStatus.running || localStatus.phase !== 'idle');
       localStatus = data;
       localError = data.error ?? '';
-      if (data.running || data.phase !== 'idle') {
-        statusRevision += 1;
-      } else if (previous) {
-        await loadSettings(true);
-        refreshFeatureStatus();
-      }
+      if (active) statusRevision += 1;
+      if (indexing || ended) await loadSettings(true);
+      if (ended) refreshFeatureStatus();
     } catch {
       // Keep observing an active setup after a temporary request failure.
     }
