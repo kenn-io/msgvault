@@ -93,8 +93,7 @@ Examples:
 			profile, err := imapClient.GetProfile(cmd.Context())
 			_ = imapClient.Close()
 			if err != nil {
-				// Without its own hint, a network error reads as an unreachable msgvault daemon.
-				if _, ok := errors.AsType[net.Error](err); ok {
+				if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
 					return withHint(fmt.Errorf("couldn't reach mail server %s: %w", imapCfg.Addr(), err),
 						"check the server name and port")
 				}

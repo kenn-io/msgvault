@@ -77,11 +77,14 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 	})
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
-	run := func(t *testing.T, host, port, password string) *cliError {
+	run := func(t *testing.T, host, port, password string, security ...string) *cliError {
 		t.Setenv("MSGVAULT_IMAP_PASSWORD", password)
 		cmd := newAddIMAPCmd()
 		cmd.SetContext(testInvocationContext(t.Context(), config.NewDefaultConfig(), invocationOptions{}))
-		cmd.SetArgs([]string{"--host", host, "--port", port, "--username", testutil.IMAPTestUsername, "--no-tls"})
+		if security == nil {
+			security = []string{"--no-tls"}
+		}
+		cmd.SetArgs(append([]string{"--host", host, "--port", port, "--username", testutil.IMAPTestUsername}, security...))
 		err := cmd.Execute()
 		require.Error(t, err)
 		return classifyCLIError(cmd, err)
@@ -92,6 +95,32 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 		got := run(t, "imap.invalid", "993", "secret")
 		assert.Contains(got.Message, "couldn't reach mail server imap.invalid:993")
 		assert.Equal("check the server name and port", got.Hint)
+	})
+
+	t.Run("TLS alert", func(t *testing.T) {
+		assert := assert.New(t)
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = ln.Close() })
+		go func() {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }()
+			// Read the ClientHello, then answer with a fatal handshake_failure alert.
+			if _, err := conn.Read(make([]byte, 4096)); err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x28})
+		}()
+		alertHost, alertPort, err := net.SplitHostPort(ln.Addr().String())
+		require.NoError(t, err)
+
+		got := run(t, alertHost, alertPort, "secret", "--starttls=false")
+		assert.Contains(got.Message, "handshake failure")
+		assert.NotContains(got.Message, "couldn't reach")
+		assert.Empty(got.Hint)
 	})
 
 	t.Run("rejected password", func(t *testing.T) {

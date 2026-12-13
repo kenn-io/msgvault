@@ -159,7 +159,10 @@ func classifyCLIError(cmd *cobra.Command, err error) *cliError {
 			result.Kind = cliUnavailableKind
 			result.Code = cliUnavailableKind
 			result.ExitCode = 7
-			result.Hint = "check 'msgvault daemon status'; start a local daemon with 'msgvault daemon start', or check [remote].url in config.toml"
+			// Inside the daemon's subprocess the daemon is already running.
+			if !isDaemonCLISubprocess() {
+				result.Hint = "check 'msgvault daemon status'; start a local daemon with 'msgvault daemon start', or check [remote].url in config.toml"
+			}
 		}
 		if result.Hint == "" {
 			result.Hint = hintForAPICode(code)
