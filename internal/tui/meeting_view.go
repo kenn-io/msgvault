@@ -188,12 +188,12 @@ func (m Model) meetingListView() string {
 }
 
 func (m Model) meetingFooterView() string {
-	keys := []string{"↑/k", "↓/j", helpLabelEnter, "A source", "/ search", helpLabelMode, helpLabelHelp}
+	keys := []string{helpLabelUp, helpLabelDown, helpLabelEnter, "A source", "/ search", helpLabelMode, helpLabelHelp}
 	if m.width < 60 {
 		keys = []string{helpLabelVertical, helpLabelEnter, "/", "m", "?"}
 	}
 	if m.meetingState.level == meetingLevelDetail {
-		keys = []string{"↑/k", "↓/j", "←/h prev", "→/l next", "/ find", helpLabelBack, helpLabelMode, helpLabelHelp}
+		keys = []string{helpLabelUp, helpLabelDown, "←/h prev", "→/l next", "/ find", helpLabelBack, helpLabelMode, helpLabelHelp}
 		if m.width < 60 {
 			keys = []string{helpLabelVertical, "←/→", "/", helpLabelEsc, "?"}
 		}

@@ -2236,16 +2236,72 @@ func discordGuildMaximums(guilds map[string]DiscordGuildConfig) map[string]int {
 	return maximums
 }
 
+// Source exclusion reasons returned by SourceFilterReason.
+const (
+	SourceFilterExcludedByConfig = "excluded_by_config"
+	SourceFilterNotInAllowlist   = "not_in_allowlist"
+)
+
+// AccountFilterReason reports why Beeper config excludes accountID from
+// scheduled syncing ("excluded_by_config" or "not_in_allowlist"), or ""
+// when accountID is included.
+func (b BeeperConfig) AccountFilterReason(accountID string) string {
+	if slices.Contains(b.ExcludeAccounts, accountID) {
+		return SourceFilterExcludedByConfig
+	}
+	if len(b.Accounts) > 0 && !slices.Contains(b.Accounts, accountID) {
+		return SourceFilterNotInAllowlist
+	}
+	return ""
+}
+
 // AccountIncluded reports whether a Beeper accountID passes the
 // include/exclude filters.
 func (b BeeperConfig) AccountIncluded(accountID string) bool {
-	if slices.Contains(b.ExcludeAccounts, accountID) {
-		return false
+	return b.AccountFilterReason(accountID) == ""
+}
+
+// SourceFilterReason reports why config excludes an active source from
+// scheduled syncing ("excluded_by_config" or "not_in_allowlist"), or ""
+// when config does not filter the source out.
+func (c *Config) SourceFilterReason(sourceType, identifier string) string {
+	if c == nil {
+		return ""
 	}
-	if len(b.Accounts) == 0 {
-		return true
+	switch sourceType {
+	case "beeper":
+		return c.Beeper.AccountFilterReason(identifier)
+	case "chatwoot":
+		return c.chatwootInboxFilterReason(identifier)
+	case "gcal":
+		return c.gcalCalendarFilterReason(identifier)
+	default:
+		return ""
 	}
-	return slices.Contains(b.Accounts, accountID)
+}
+
+func (c *Config) gcalCalendarFilterReason(identifier string) string {
+	email, calendarID, found := strings.Cut(identifier, "/")
+	if !found || email == "" || calendarID == "" {
+		return ""
+	}
+	var active *GCalSource
+	for i := range c.GCal {
+		src := &c.GCal[i]
+		if !src.Enabled || src.Schedule == "" {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(src.Email), email) {
+			active = src
+		}
+	}
+	if active == nil {
+		return ""
+	}
+	if len(active.Calendars) > 0 && !slices.Contains(active.Calendars, calendarID) {
+		return SourceFilterNotInAllowlist
+	}
+	return ""
 }
 
 // GCalSource is one configured Google Calendar sync target. Each entry is a

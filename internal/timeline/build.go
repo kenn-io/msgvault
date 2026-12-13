@@ -589,8 +589,8 @@ func buildRelationship(ctx context.Context, src Sources, req Request, loc *time.
 	})
 	if out.Window.From == "" && len(out.History) > 0 {
 		out.Window = Window{
-			From: entryLocalDate(out.History[len(out.History)-1], loc),
-			To:   entryLocalDate(out.History[0], loc),
+			From: EntryLocalDate(out.History[len(out.History)-1], loc),
+			To:   EntryLocalDate(out.History[0], loc),
 		}
 	}
 	return nil
@@ -928,8 +928,8 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 	out.History = entries
 	if len(entries) > 0 {
 		out.Window = Window{
-			From: entryLocalDate(entries[0], loc),
-			To:   entryLocalDate(entries[len(entries)-1], loc),
+			From: EntryLocalDate(entries[0], loc),
+			To:   EntryLocalDate(entries[len(entries)-1], loc),
 		}
 	} else {
 		out.Window = Window{From: anchorDate, To: anchorDate}
@@ -1271,7 +1271,9 @@ func entryEffectiveTime(e Entry, loc *time.Location) time.Time {
 	return e.Time
 }
 
-func entryLocalDate(e Entry, loc *time.Location) string {
+// EntryLocalDate returns the local calendar date an entry belongs to. All-day
+// meetings use their calendar start date, which has no time zone.
+func EntryLocalDate(e Entry, loc *time.Location) string {
 	if e.Kind == "meeting" && e.Meeting != nil && e.Meeting.AllDay && e.Meeting.StartDate != "" {
 		return e.Meeting.StartDate
 	}

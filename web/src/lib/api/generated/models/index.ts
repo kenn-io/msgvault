@@ -39,6 +39,7 @@ export * from "./archiveResult";
 export * from "./attachmentInfo";
 export * from "./attachmentSearchResult";
 export * from "./attendee";
+export * from "./attentionSourceHealth";
 export * from "./attributeChoice";
 export * from "./attributeDefinition";
 export * from "./attributeDefinitionsResponse";

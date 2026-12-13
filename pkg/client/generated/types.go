@@ -590,6 +590,22 @@ func (a Attendee) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(a))
 }
 
+type AttentionSourceHealth struct {
+	ConsecutiveFailures *int64     `json:"consecutive_failures,omitempty"`
+	FailingSince        *time.Time `json:"failing_since,omitempty"`
+	Hint                *string    `json:"hint,omitzero"`
+	Identifier          string     `json:"identifier" validate:"required"`
+	LastError           *string    `json:"last_error,omitzero"`
+	LastSuccessAt       *time.Time `json:"last_success_at,omitempty"`
+	Reason              string     `json:"reason" validate:"required"`
+	SourceID            int64      `json:"source_id"`
+	SourceType          string     `json:"source_type" validate:"required"`
+}
+
+func (a AttentionSourceHealth) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(a))
+}
+
 type AttributeChoice struct {
 	Label string `json:"label" validate:"required"`
 	Value string `json:"value" validate:"required"`
@@ -6553,16 +6569,24 @@ func (g GmailIDsResponse) Validate() error {
 }
 
 type HealthResponse struct {
-	AnalyticsEngine  *string               `json:"analytics_engine,omitzero"`
-	APISchemaVersion *string               `json:"api_schema_version,omitzero"`
-	FailingSources   []FailingSourceHealth `json:"failing_sources,omitempty"`
-	Operation        *OperationHealth      `json:"operation,omitempty"`
-	Status           string                `json:"status" validate:"required"`
-	Vector           *VectorHealth         `json:"vector,omitempty"`
+	AnalyticsEngine  *string                 `json:"analytics_engine,omitzero"`
+	APISchemaVersion *string                 `json:"api_schema_version,omitzero"`
+	AttentionSources []AttentionSourceHealth `json:"attention_sources,omitempty"`
+	FailingSources   []FailingSourceHealth   `json:"failing_sources,omitempty"`
+	Operation        *OperationHealth        `json:"operation,omitempty"`
+	Status           string                  `json:"status" validate:"required"`
+	Vector           *VectorHealth           `json:"vector,omitempty"`
 }
 
 func (h HealthResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	for i, item := range h.AttentionSources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("AttentionSources[%d]", i), err)
+			}
+		}
+	}
 	for i, item := range h.FailingSources {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
@@ -17617,6 +17641,7 @@ type SourceStatus struct {
 	SchedulerQueuedAt     *string            `json:"scheduler_queued_at,omitzero"`
 	SchedulerStartedAt    *string            `json:"scheduler_started_at,omitzero"`
 	SourceType            string             `json:"source_type" validate:"required"`
+	SyncUnavailableHint   *string            `json:"sync_unavailable_hint,omitzero"`
 	SyncUnavailableReason *string            `json:"sync_unavailable_reason,omitzero"`
 	Unresolved            *UnresolvedSummary `json:"unresolved,omitempty"`
 	UpdatedAt             string             `json:"updated_at" validate:"required"`

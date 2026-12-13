@@ -1381,13 +1381,18 @@ or builds, `sql` for deliberate live SQL, `postgres` for PostgreSQL, and
 available during startup, while analytics routes return `503` until the required
 engine is ready.
 
-`status` is `degraded` while any source is failing to sync: its last three or
-more sync attempts in a row failed. The response is still `200`, so liveness
-checks stay healthy; monitor `status` to catch a source that stopped syncing.
-`status` returns to `ok` after the source's next successful sync.
+`status` is `degraded` while any scheduled source is failing to sync: its last
+three or more sync attempts in a row failed. Sources that cannot be scheduled
+(re-anchor required, excluded by config, or omitted from a configured allowlist)
+stay out of `failing_sources` and instead put `status` in `needs_attention` when
+no scheduled source is failing. The response is still `200`, so liveness checks
+stay healthy; monitor `status` to catch a source that stopped syncing. `status`
+returns to `ok` after failing sources succeed and attention sources are
+re-anchored, re-included, or marked history-only.
 
 Authenticated `GET /api/v1/health` adds `api_schema_version`. With the full API
-key it also lists each failing source in `failing_sources`:
+key it also lists each failing source in `failing_sources` and each
+unschedulable source that needs operator action in `attention_sources`:
 
 ```json
 {
@@ -1399,18 +1404,27 @@ key it also lists each failing source in `failing_sources`:
     "failing_since": "2026-11-27T08:00:00Z",
     "last_success_at": "2026-11-27T07:30:00Z",
     "last_error": "verify beeper sync anchor: unauthorized (401): ..."
+  }],
+  "attention_sources": [{
+    "source_id": 7,
+    "source_type": "beeper",
+    "identifier": "acct-2",
+    "reason": "reanchor_required",
+    "hint": "If the account still exists: msgvault sync-beeper reanchor --account acct-2. If it is gone: msgvault update-account --source-id 7 --history-only."
   }]
 }
 ```
 
 `last_success_at` is omitted when the source has never synced. Delegated,
-remote-client, and source-scoped callers get `status` without the list.
-`GET /api/v1/sources/status` marks the same sources with
-`consecutive_failures` and `failing_since`. Starting in schema
-2.28.0, its `vector` object can also include `text_enabled` and `visual_enabled`.
-Each flag reflects whether its own lane is configured, reporting `false` for an
-unconfigured lane and `true` for a configured lane, even while that lane
-initializes or fails. Public and delegated health responses omit them.
+remote-client, and source-scoped callers get `status` without either list.
+`GET /api/v1/sources/status` marks failing sources with
+`consecutive_failures` and `failing_since`, and sets `sync_unavailable_reason`
+and `sync_unavailable_hint` for sources that cannot be scheduled. Starting in
+schema 2.28.0, its `vector` object can also include `text_enabled` and
+`visual_enabled`. Each flag reflects whether its own lane is configured,
+reporting `false` for an unconfigured lane and `true` for a configured lane,
+even while that lane initializes or fails. Public and delegated health responses
+omit them.
 
 ---
 

@@ -1,8 +1,10 @@
 package syncalert_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -166,4 +168,81 @@ func TestCommandNotifierPassesTransitionInEnvironment(t *testing.T) {
 
 func TestCommandNotifierDisabledWithoutCommand(t *testing.T) {
 	assert.Nil(t, syncalert.CommandNotifier(t.Context(), nil, nil))
+}
+
+func TestSnapshotMonitorSeparatesFailingAndAttentionTransitions(t *testing.T) {
+	ctx := t.Context()
+	var mu sync.Mutex
+	snap := syncalert.Snapshot{Failing: []syncalert.Source{beeper}}
+	var transitions []syncalert.Transition
+	var logs bytes.Buffer
+
+	m := syncalert.NewSnapshotMonitor(
+		func(context.Context) (syncalert.Snapshot, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return snap, nil
+		},
+		func(tr syncalert.Transition) { transitions = append(transitions, tr) },
+		slog.New(slog.NewTextHandler(&logs, nil)),
+	)
+
+	// Baseline load reports nothing.
+	require.NoError(t, m.Refresh(ctx))
+	assert.Empty(t, transitions)
+	assert.Empty(t, logs.String())
+	assert.Len(t, m.Failing(), 1)
+	assert.Empty(t, m.Attention())
+
+	// Source moves from failing to attention (e.g. re-anchor marker set).
+	att := syncalert.AttentionSource{
+		SourceID:            7,
+		SourceType:          "beeper",
+		Identifier:          "acct-1",
+		Reason:              syncalert.AttentionReasonReanchorRequired,
+		Hint:                syncalert.ReanchorHint(7, "acct-1"),
+		ConsecutiveFailures: 3,
+	}
+	mu.Lock()
+	snap = syncalert.Snapshot{Attention: []syncalert.AttentionSource{att}}
+	mu.Unlock()
+
+	require.NoError(t, m.Refresh(ctx))
+	require.Len(t, transitions, 1, "leaving failing fires a single cleared transition")
+	assert.False(t, transitions[0].Failing)
+	assert.Empty(t, m.Failing())
+	assert.Equal(t, []syncalert.AttentionSource{att}, m.Attention())
+	assert.Contains(t, logs.String(), "source needs attention")
+	assert.Contains(t, logs.String(), "update-account --source-id 7 --history-only")
+
+	// Clearing attention logs recovery without invoking failing notifier.
+	mu.Lock()
+	snap = syncalert.Snapshot{}
+	mu.Unlock()
+	require.NoError(t, m.Refresh(ctx))
+	assert.Len(t, transitions, 1)
+	assert.Empty(t, m.Attention())
+	assert.Contains(t, logs.String(), "source no longer needs attention")
+}
+
+func TestConfigFilterHintMentionsDaemonRestart(t *testing.T) {
+	tests := []struct {
+		sourceType string
+		identifier string
+		reason     string
+		wantSubstr []string
+	}{
+		{"beeper", "whatsapp", syncalert.AttentionReasonExcludedByConfig, []string{"beeper.exclude_accounts", "msgvault daemon restart", "update-account --source-id 5 --history-only"}},
+		{"beeper", "telegram", syncalert.AttentionReasonNotInAllowlist, []string{"beeper.accounts", "msgvault daemon restart", "update-account --source-id 5 --history-only"}},
+		{"chatwoot", "https://chatwoot.example.com/accounts/7/inboxes/11", syncalert.AttentionReasonExcludedByConfig, []string{"chatwoot.exclude_inboxes", "msgvault daemon restart"}},
+		{"chatwoot", "https://chatwoot.example.com/accounts/7/inboxes/12", syncalert.AttentionReasonNotInAllowlist, []string{"chatwoot.inboxes", "msgvault daemon restart"}},
+		{"gcal", "user@example.com/holidays", syncalert.AttentionReasonNotInAllowlist, []string{"gcal.calendars", "msgvault daemon restart"}},
+	}
+	for _, tt := range tests {
+		hint := syncalert.ConfigFilterHint(5, tt.sourceType, tt.identifier, tt.reason)
+		for _, sub := range tt.wantSubstr {
+			assert.Contains(t, hint, sub)
+		}
+	}
+	assert.Empty(t, syncalert.ConfigFilterHint(5, "mscalendar", "user@example.com/holidays", syncalert.AttentionReasonNotInAllowlist))
 }

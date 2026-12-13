@@ -98,3 +98,67 @@ func TestBeeperAccountIncluded(t *testing.T) {
 		})
 	}
 }
+
+func TestSourceFilterReason(t *testing.T) {
+	cfg := &Config{
+		Beeper: BeeperConfig{
+			Accounts:        []string{"signal", "whatsapp"},
+			ExcludeAccounts: []string{"whatsapp"},
+		},
+		Chatwoot: []ChatwootSource{{
+			Identifier:     "support",
+			URL:            "https://chatwoot.example.com/",
+			AccountID:      7,
+			Inboxes:        []int64{10, 11},
+			ExcludeInboxes: []int64{11},
+		}},
+		GCal: []GCalSource{
+			{
+				Name:      "disabled-old",
+				Email:     "User@Example.com",
+				Enabled:   false,
+				Schedule:  "0 */6 * * *",
+				Calendars: []string{"old-only"},
+			},
+			{
+				Name:      "active-first",
+				Email:     "User@Example.com",
+				Enabled:   true,
+				Schedule:  "0 */6 * * *",
+				Calendars: []string{"old-only"},
+			},
+			{
+				Name:      "active-last",
+				Email:     "User@Example.com",
+				Enabled:   true,
+				Schedule:  "0 */6 * * *",
+				Calendars: []string{"primary"},
+			},
+		},
+	}
+	tests := []struct {
+		name       string
+		sourceType string
+		identifier string
+		want       string
+	}{
+		{"beeper allowed", "beeper", "signal", ""},
+		{"beeper exclude beats allowlist", "beeper", "whatsapp", SourceFilterExcludedByConfig},
+		{"beeper not in allowlist", "beeper", "telegram", SourceFilterNotInAllowlist},
+		{"chatwoot allowed inbox", "chatwoot", "https://chatwoot.example.com/accounts/7/inboxes/10", ""},
+		{"chatwoot excluded inbox", "chatwoot", "https://chatwoot.example.com/accounts/7/inboxes/11", SourceFilterExcludedByConfig},
+		{"chatwoot unlisted inbox", "chatwoot", "https://chatwoot.example.com/accounts/7/inboxes/12", SourceFilterNotInAllowlist},
+		{"gcal allowed calendar from last scheduled profile", "gcal", "user@example.com/primary", ""},
+		{"gcal unlisted calendar despite earlier profile", "gcal", "user@example.com/old-only", SourceFilterNotInAllowlist},
+		{"gcal unlisted calendar", "gcal", "user@example.com/holidays", SourceFilterNotInAllowlist},
+		{"mscalendar unaffected by gcal allowlist", "mscalendar", "user@example.com/holidays", ""},
+		{"gmail unaffected", "gmail", "user@example.com", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, cfg.SourceFilterReason(tt.sourceType, tt.identifier))
+		})
+	}
+	var nilCfg *Config
+	assert.Empty(t, nilCfg.SourceFilterReason("beeper", "signal"))
+}

@@ -4,6 +4,7 @@ import { expectKitTheme, selectKitOption, selectWorkspace, setKitTheme, setTempo
 import { assertCardDAVForbiddenMarkersAbsent, installCardDAV } from './fixtures/carddav';
 import { installDirectoryReviewArchive, installMixedArchive } from './fixtures/mixed-archive';
 import { installOperations } from './fixtures/operations';
+import { installTimeline } from '../timeline-fixture';
 import { sourceStatus } from '../../src/lib/jobs/fixtures.test-support';
 
 async function openPersonFacts(page: Page): Promise<void> {
@@ -53,6 +54,36 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByRole('button', { name: 'Open Visual attachment status' }).click();
     await expect(page.getByRole('button', { name: 'Open visual attachment settings' })).toBeVisible();
     await assertNoViolations(page, `Visual setup ${theme}`);
+  });
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`${theme} Timeline views, notices, and the people picker have no axe violations`, async ({ page }) => {
+    test.slow();
+    await installTimeline(page);
+    await page.goto('/?workspace=timeline');
+    await setKitTheme(page, theme);
+    const view = page.getByRole('main', { name: 'Timeline' });
+    await expect(view.getByRole('heading', { name: 'Thursday, Oct 22', exact: true })).toBeVisible();
+    await assertNoViolations(page, `Timeline day ${theme}`);
+    await view.getByRole('button', { name: 'Previous day' }).click();
+    await expect(view.getByText('No activity', { exact: true })).toBeVisible();
+    await assertNoViolations(page, `Timeline empty day ${theme}`);
+
+    await view.getByRole('tab', { name: 'Person' }).click();
+    const people = view.getByRole('region', { name: 'People' });
+    await expect(people.getByRole('button', { name: /Alex Example/ })).toBeVisible();
+    await assertNoViolations(page, `Timeline people ${theme}`);
+    await people.getByRole('button', { name: /Alex Example/ }).click();
+    await expect(view.getByRole('heading', { name: 'Alex Example', level: 2 })).toBeVisible();
+    await view.getByText('Details', { exact: true }).click();
+    await assertNoViolations(page, `Timeline person ${theme}`);
+
+    await view.getByRole('listitem').filter({ hasText: 'Thanks for the notes' }).getByRole('button', { name: 'Around' }).click();
+    await expect(view.locator('[aria-current="true"]')).toBeVisible();
+    await assertNoViolations(page, `Timeline around ${theme}`);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await assertNoViolations(page, `Narrow Timeline around ${theme}`);
   });
 }
 

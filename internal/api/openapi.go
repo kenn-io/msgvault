@@ -493,8 +493,9 @@ import (
 // 5.98.0 adds GET /api/v1/timeline for bounded day, relationship, and anchor views.
 // 5.99.0 adds owner-only GET /api/v1/people/{ref}/card for bounded cited person cards.
 // 5.100.0 accepts an IMAP server URL with a dotless host when adding an account.
-// 5.101.0 adds imported transactional claims, related messages and Parcel sync.
-const APISchemaVersion = "5.101.0"
+// 5.101.0 separates unschedulable sources from degraded health.
+// 5.102.0 adds imported transactional claims, related messages and Parcel sync.
+const APISchemaVersion = "5.102.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
