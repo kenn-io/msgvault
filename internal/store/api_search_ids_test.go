@@ -86,9 +86,9 @@ func TestSearchMessageIDsQueryTiesAtCap(t *testing.T) {
 		source, conversation int64
 		externalID           string
 	}{
-		{other.ID, conversation, "a"},
 		{f.Source.ID, f.ConvID, "z"},
 		{f.Source.ID, f.ConvID, "a"},
+		{other.ID, conversation, "0"},
 	} {
 		id := storetest.NewMessage(message.source, message.conversation).WithSourceMessageID(message.externalID).WithSubject("glacier").WithSentAt(day).Create(t, f.Store)
 		require.NoError(t, f.Store.UpsertFTS(id, "glacier", "", "", "", ""))
@@ -96,7 +96,7 @@ func TestSearchMessageIDsQueryTiesAtCap(t *testing.T) {
 	ids, total, err := f.Store.SearchMessageIDsQueryContext(t.Context(), &search.Query{TextTerms: []string{"glacier"}}, 1)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), total)
-	assert.Equal(t, []int64{3}, ids)
+	assert.Equal(t, []int64{2}, ids)
 }
 
 func TestSearchMessageIDsQueryExcludesRestrictedChatAboveCap(t *testing.T) {
