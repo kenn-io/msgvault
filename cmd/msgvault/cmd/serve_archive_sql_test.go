@@ -92,8 +92,18 @@ func TestDaemonDuckDBEngineMemoryLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
-			if tc.configured == "" && duckdbutil.InteractivePolicy(t.TempDir()).MemoryLimit == "512000000B" {
-				t.Skip("too little available memory to tell the adaptive default from 512MB")
+			if tc.configured == "" {
+				// DuckDB rounds what it reports, so budgets just above the floor
+				// look like the fixed default too.
+				db, err := duckdbutil.Open(t.Context(), duckdbutil.InteractivePolicy(t.TempDir()))
+				requirements.NoError(err)
+				var adaptive string
+				requirements.NoError(db.QueryRowContext(t.Context(),
+					"SELECT current_setting('memory_limit')").Scan(&adaptive))
+				requirements.NoError(db.Close())
+				if adaptive == fixed {
+					t.Skip("too little available memory to tell the adaptive default from 512MB")
+				}
 			}
 			c, s := openTestDaemonAnalyticsStore(t)
 			c.Analytics.AutoBuildCache = false
