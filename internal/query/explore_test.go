@@ -1388,6 +1388,7 @@ func TestExploreCounterpartParticipantIDExcludesOwnerAndRooms(t *testing.T) {
 		require.Len(response.Rows, 1)
 		require.NotNil(response.Rows[0].CounterpartParticipantID)
 		assert.Equal(min(counterpartA, counterpartB), *response.Rows[0].CounterpartParticipantID)
+		assert.Equal("Alice", response.Rows[0].CounterpartLabel)
 		assert.Contains(response.Rows[0].ParticipantIDs, room)
 	}
 }
@@ -1411,6 +1412,7 @@ func TestExploreCounterpartParticipantIDNilWhenOwnerOnly(t *testing.T) {
 	require.NoError(err)
 	require.Len(response.Rows, 1)
 	assert.Nil(t, response.Rows[0].CounterpartParticipantID)
+	assert.Empty(t, response.Rows[0].CounterpartLabel)
 }
 
 // TestExploreCounterpartSkipsOwnerIdentityFromAnotherSource pins the

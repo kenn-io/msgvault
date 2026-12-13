@@ -102,7 +102,7 @@ type ExploreHTTPRequest struct {
 	Query               string                  `json:"query,omitempty" doc:"Search query; full_text accepts standalone pipe-separated OR alternatives; other modes read pipes as text"`
 	SearchMode          string                  `json:"search_mode,omitempty" enum:"full_text,semantic,hybrid" doc:"Search mode; pipe OR is full_text only"`
 	Grouping            []ExploreGroupDimension `json:"grouping,omitempty"`
-	Presentation        string                  `json:"presentation,omitempty" enum:"table,timeline,files"`
+	Presentation        string                  `json:"presentation,omitempty" enum:"table,timeline,files,conversations"`
 	Sort                []ExploreSort           `json:"sort,omitempty"`
 	Cursor              string                  `json:"cursor,omitempty"`
 	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"500"`
@@ -1427,7 +1427,7 @@ func prepareExplorePredicate(request ExploreHTTPRequest) (explorePrepared, error
 	if request.Presentation == "" {
 		request.Presentation = "table"
 	}
-	if !slices.Contains([]string{"table", "timeline", "files"}, request.Presentation) {
+	if !explorecatalog.IsPresentation(request.Presentation) {
 		return explorePrepared{}, fmt.Errorf("unknown presentation %q", request.Presentation)
 	}
 	if len(request.Sort) == 0 {

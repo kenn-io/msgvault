@@ -876,6 +876,7 @@ func entryRowFromGenerated(row generated.EntryRow) query.EntryRow {
 		AttachmentCount: row.AttachmentCount, AttachmentSize: row.AttachmentSize,
 		DeletedFromSource:        row.DeletedFromSource,
 		CounterpartParticipantID: copyInt64(row.CounterpartParticipantID),
+		CounterpartLabel:         stringValue(row.CounterpartLabel),
 	}
 }
 

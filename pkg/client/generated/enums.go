@@ -993,15 +993,16 @@ func (e ExploreGroupsHTTPRequestSearchMode) Validate() error {
 type ExploreHTTPRequestPresentation string
 
 const (
-	ExploreHTTPRequestPresentationFiles    ExploreHTTPRequestPresentation = "files"
-	ExploreHTTPRequestPresentationTable    ExploreHTTPRequestPresentation = "table"
-	ExploreHTTPRequestPresentationTimeline ExploreHTTPRequestPresentation = "timeline"
+	ExploreHTTPRequestPresentationConversations ExploreHTTPRequestPresentation = "conversations"
+	ExploreHTTPRequestPresentationFiles         ExploreHTTPRequestPresentation = "files"
+	ExploreHTTPRequestPresentationTable         ExploreHTTPRequestPresentation = "table"
+	ExploreHTTPRequestPresentationTimeline      ExploreHTTPRequestPresentation = "timeline"
 )
 
 // Validate checks if the ExploreHTTPRequestPresentation value is valid
 func (e ExploreHTTPRequestPresentation) Validate() error {
 	switch e {
-	case ExploreHTTPRequestPresentationFiles, ExploreHTTPRequestPresentationTable, ExploreHTTPRequestPresentationTimeline:
+	case ExploreHTTPRequestPresentationConversations, ExploreHTTPRequestPresentationFiles, ExploreHTTPRequestPresentationTable, ExploreHTTPRequestPresentationTimeline:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreHTTPRequestPresentation value, got: %v", e))
@@ -3183,15 +3184,16 @@ func (s SavedViewSortField) Validate() error {
 type SavedViewStateEnvelopePresentation string
 
 const (
-	Files    SavedViewStateEnvelopePresentation = "files"
-	Table    SavedViewStateEnvelopePresentation = "table"
-	Timeline SavedViewStateEnvelopePresentation = "timeline"
+	Conversations SavedViewStateEnvelopePresentation = "conversations"
+	Files         SavedViewStateEnvelopePresentation = "files"
+	Table         SavedViewStateEnvelopePresentation = "table"
+	Timeline      SavedViewStateEnvelopePresentation = "timeline"
 )
 
 // Validate checks if the SavedViewStateEnvelopePresentation value is valid
 func (s SavedViewStateEnvelopePresentation) Validate() error {
 	switch s {
-	case Files, Table, Timeline:
+	case Conversations, Files, Table, Timeline:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SavedViewStateEnvelopePresentation value, got: %v", s))

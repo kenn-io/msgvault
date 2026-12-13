@@ -5321,6 +5321,8 @@ components:
           type: integer
         conversation_type:
           type: string
+        counterpart_label:
+          type: string
         counterpart_participant_id:
           format: int64
           type: integer
@@ -5895,11 +5897,13 @@ components:
             - table
             - timeline
             - files
+            - conversations
           type: string
           x-enum-names:
             - ExploreHTTPRequestPresentationTable
             - ExploreHTTPRequestPresentationTimeline
             - ExploreHTTPRequestPresentationFiles
+            - ExploreHTTPRequestPresentationConversations
         query:
           description: Search query; full_text accepts standalone pipe-separated OR alternatives; other modes read pipes as text
           type: string
@@ -16610,6 +16614,7 @@ components:
             - table
             - timeline
             - files
+            - conversations
           type: string
         query:
           type: string

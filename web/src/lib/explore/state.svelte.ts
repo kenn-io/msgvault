@@ -431,7 +431,8 @@ function normalize(value: unknown): ExploreURLState {
   const presentation =
     value.presentation === 'table' ||
     value.presentation === 'timeline' ||
-    value.presentation === 'files'
+    value.presentation === 'files' ||
+    value.presentation === 'conversations'
       ? value.presentation
       : defaultExploreURLState.presentation;
   const legacyFacet: RelationshipFacet | undefined =

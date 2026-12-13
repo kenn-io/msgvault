@@ -77,7 +77,7 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants))
 	}
 
-	rows, err := e.db.QueryContext(ctx, queryText, args...)
+	rows, err := e.db.QueryContext(ctx, withCounterpartLabel(queryText), args...)
 	if err != nil {
 		return nil, fmt.Errorf("explore analytical entries: %w", err)
 	}
@@ -844,6 +844,19 @@ ORDER BY p.occurred_at DESC, p.source_id ASC, p.entry_key ASC`,
 		clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
 }
 
+// withCounterpartLabel appends counterpart_label to an entry page query:
+// the counterpart's name, with the label participant_labels uses.
+// participant_labels and participant_ids are sorted independently, so a
+// client cannot pair them to name the other side of an entry itself.
+func withCounterpartLabel(pageSQL string) string {
+	return "SELECT page_rows.*, CASE WHEN cp.id IS NULL THEN '' ELSE " + sqlAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
+FROM (
+` + pageSQL + `
+) page_rows
+LEFT JOIN participants cp ON cp.id = page_rows.counterpart_participant_id
+ORDER BY page_rows.occurred_at DESC, page_rows.source_id ASC, page_rows.entry_key ASC`
+}
+
 func buildExploreLogicalSQL(conditions string) string {
 	return buildExploreLogicalSQLWithCandidateRank(conditions, "NULL::BIGINT")
 }
@@ -1073,6 +1086,7 @@ func scanExploreRows(rows *sql.Rows, response *ExploreResponse) error {
 			&participantIDsJSON, &participantLabelsJSON, &strongestMatchedMessageID, &row.MessageCount,
 			&row.HasAttachments, &row.AttachmentCount, &row.AttachmentSize,
 			&row.InboxState, &row.ReadState, &row.DeletedFromSource, &response.TotalCount, &counterpartParticipantID, &row.SenderLabel,
+			&row.CounterpartLabel,
 		); err != nil {
 			return fmt.Errorf("scan analytical entry: %w", err)
 		}
