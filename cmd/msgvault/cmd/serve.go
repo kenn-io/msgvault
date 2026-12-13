@@ -5254,13 +5254,13 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 	}
 
 	var summary *gmail.SyncSummary
-	// A stopped first sync leaves a run that is not completed. A completed
-	// bounded sync also leaves no history position, and a removed account that
-	// kept its schedule has no run; neither may download the whole mailbox.
+	// Only a stopped unlimited first sync may resume. A completed or narrowed
+	// sync also leaves no history position, and a removed account that kept its
+	// schedule has no run; none of these may download the whole mailbox.
 	resumeFirstSync := false
 	if source.SyncCursor.String == "" {
 		run, runErr := s.GetLatestStartedSyncContext(ctx, source.ID, 0)
-		resumeFirstSync = runErr == nil && run.Status != store.SyncStatusCompleted
+		resumeFirstSync = runErr == nil && run.Status != store.SyncStatusCompleted && syncer.CanResumeFullSync(run)
 	}
 	if resumeFirstSync {
 		summary, err = syncer.FullWithFinalizer(ctx, source, nil)

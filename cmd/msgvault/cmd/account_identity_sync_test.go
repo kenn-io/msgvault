@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json/v2"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,9 +23,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/gmail"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/store"
+	msgsync "go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -101,9 +104,7 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 		require.NoError(err)
 		if flag == "--no-default-identity" {
 			// A first sync that stopped partway leaves a run and no history position.
-			runID, err := st.StartSync(src.ID, "full")
-			require.NoError(err)
-			require.NoError(st.FailSync(runID, "interrupted"))
+			stopFullSync(t, st, *msgsync.DefaultOptions())
 		}
 		summary, err := runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
 		require.NoError(err)
@@ -167,6 +168,26 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	_, err = runScheduledGmailSync(ctx, "user@example.com", bounded, st, nil, state)
 	require.ErrorContains(err, "run full sync first")
 	assert.False(listed, "a bounded sync's mailbox is not listed")
+	// A stopped limited or date-filtered sync must not widen to the whole mailbox.
+	limited, filtered := *msgsync.DefaultOptions(), *msgsync.DefaultOptions()
+	limited.Limit, filtered.Query = 10, "after:2024/01/01"
+	for _, opts := range []msgsync.Options{limited, filtered} {
+		stopFullSync(t, st, opts)
+		_, err = runScheduledGmailSync(ctx, "user@example.com", bounded, st, nil, state)
+		require.ErrorContains(err, "run full sync first")
+		assert.False(listed, "a narrowed sync's mailbox is not listed")
+	}
+}
+
+// stopFullSync runs a real full sync of user@example.com that fails while
+// listing the mailbox.
+func stopFullSync(t *testing.T, st *store.Store, opts msgsync.Options) {
+	t.Helper()
+	api := gmail.NewMockAPI()
+	api.Profile = &gmail.Profile{EmailAddress: "user@example.com", HistoryID: 100}
+	api.ListMessagesError = errors.New("interrupted")
+	_, err := msgsync.New(api, st, &opts).Full(t.Context(), "user@example.com")
+	require.ErrorContains(t, err, "interrupted")
 }
 
 func TestScheduledSyncResolvesGmailAliasToCanonicalIdentifier(t *testing.T) {

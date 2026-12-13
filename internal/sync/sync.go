@@ -533,6 +533,12 @@ func (s *Syncer) fullSyncRequestFingerprint() string {
 	return fmt.Sprintf("%s:%x", version, sha256.Sum256([]byte(request)))
 }
 
+// CanResumeFullSync reports whether run was started by the same full-sync
+// request this Syncer makes, including its query and limit.
+func (s *Syncer) CanResumeFullSync(run *store.SyncRun) bool {
+	return checkpointMatchesRequest(run, s.fullSyncRequestFingerprint())
+}
+
 // failStoppedSync attempts to mark a stopped worker's run failed.
 // Checkpoints on failed runs remain resumable. If the terminal write fails,
 // the run can remain running; callers must still return without completing it.

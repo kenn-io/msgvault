@@ -322,7 +322,7 @@ it.each([
   ['schedules a new IMAP account before the first sync', {}, '', ['/accounts', '/imports']],
   ['keeps a running schedule', { schedule: '0 5 * * *', enabled: true, next_sync_at: '2026-01-02T05:00:00Z' }, '', ['/imports']],
   ['keeps a schedule turned off', { schedule: '0 5 * * *', enabled: false }, '', ['/imports']],
-  ['starts a saved schedule awaiting restart', { schedule: '0 5 * * *', enabled: true, pending_restart: true }, '', ['/accounts', '/imports']],
+  ['keeps a saved schedule awaiting restart', { schedule: '0 5 * * *', enabled: true, pending_restart: true }, '', ['/imports']],
   ['warns and still runs the first sync when the schedule cannot be saved', {}, 'refusing to save config', ['/accounts', '/imports']],
 ])('%s', async (_, savedSchedule: Record<string, unknown>, refuseSchedule: string, posted: string[]) => {
   const fake = daemon({ savedSchedule, refuseSchedule });
