@@ -541,6 +541,9 @@ func newMCPServerWithPolicy(
 		emailFamilyBackend:   opts.EmailFamilyBackend,
 		deliveryPolicies:     opts.DeliveryPolicies,
 	}
+	if deletionSelectionAvailable(opts) {
+		h.deletionSelections = opts.Operations
+	}
 
 	definitions := authorizedOperationCatalog(opts, allowWrites)
 	operations := operationalCatalog(opts, allowWrites)
