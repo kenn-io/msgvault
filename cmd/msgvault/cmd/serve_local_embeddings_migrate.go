@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
@@ -84,13 +86,13 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 		c.handle.mu.Unlock()
 		return publishTextVectorFeatures(ctx, c.store, c.server, c.scheduler, vf, &state)
 	}
-	edited, committed := false, ""
+	edited, committed := false, config.ConfigFile{}
 	edit := func(context.Context) error {
-		file, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, edits)
+		file, err := editGraniteConfig(loaded.ConfigFilePath(), snapshot, edits)
 		if errors.Is(err, config.ErrConfigConflict) {
 			return localEmbeddingsConflictError{cause: err}
 		}
-		edited, committed = err == nil, file.ETag
+		edited, committed = err == nil, file
 		return err
 	}
 	if alreadyActive {
@@ -195,8 +197,8 @@ func (c *localEmbeddingsController) refuseCustomBuild(ctx context.Context, backe
 
 // revertGraniteEdit restores the saved Nomic settings when the build failed
 // after the config write without activating Granite, so startup can retry.
-// A config changed since the write stays as the user left it.
-func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backend vector.Backend, granite string, saved *config.Config, etag string) error {
+// Embedding settings changed since the write stay as the user left them.
+func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backend vector.Backend, granite string, saved *config.Config, committed config.ConfigFile) error {
 	if active, err := backend.ActiveGeneration(ctx); err == nil {
 		if active.Fingerprint == granite {
 			return nil
@@ -205,9 +207,32 @@ func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backe
 		return err
 	}
 	e := saved.Vector.Embeddings
-	_, err := config.EditConfigTables(saved.ConfigFilePath(), etag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
+	_, err := editGraniteConfig(saved.ConfigFilePath(), committed, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{
 		"model": e.Model, "dimension": e.Dimension, "document_prefix": e.DocumentPrefix,
 		"query_prefix": e.QueryPrefix, "max_input_chars": e.MaxInputChars,
 	}}})
 	return err
+}
+
+func editGraniteConfig(path string, expected config.ConfigFile, edits []config.TableEdit) (config.ConfigFile, error) {
+	current, err := config.ReadConfigFile(path)
+	if err != nil {
+		return current, err
+	}
+	type settings struct {
+		Vector struct {
+			Embeddings map[string]any `toml:"embeddings"`
+		} `toml:"vector"`
+	}
+	var before, now settings
+	if _, err := toml.Decode(string(expected.Content), &before); err != nil {
+		return current, err
+	}
+	if _, err := toml.Decode(string(current.Content), &now); err != nil {
+		return current, err
+	}
+	if !reflect.DeepEqual(before.Vector.Embeddings, now.Vector.Embeddings) {
+		return current, config.ErrConfigConflict
+	}
+	return config.EditConfigTables(path, current.ETag, edits)
 }

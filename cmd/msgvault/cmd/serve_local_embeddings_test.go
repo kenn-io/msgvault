@@ -1021,15 +1021,12 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 		before: func(ctx context.Context) {
 			started <- ctx
 			<-release
-		},
-		after: func() error {
 			file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
-			if err != nil {
-				return err
-			}
-			_, err = file.WriteString("\n# saved during migration\n")
-			return errors.Join(err, file.Close())
+			require.NoError(t, err)
+			_, err = file.WriteString("\n[unrelated]\nvalue = \"saved\"\n")
+			require.NoError(t, errors.Join(err, file.Close()))
 		},
+		after: func() error { return nil },
 	}
 	go func() { done <- f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }()
 	var buildCtx context.Context
@@ -1061,7 +1058,7 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	current, err = os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	assert.Contains(t, string(current), embedlocal.Granite30MModel)
-	assert.Contains(t, string(current), "# saved during migration")
+	assert.Contains(t, string(current), "value = \"saved\"")
 	results, _, err = f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
 	require.NoError(t, err)
 	require.NotEmpty(t, results)
@@ -1258,12 +1255,17 @@ func TestGraniteMigrationRollback(t *testing.T) {
 				if tc.cancel {
 					cancel()
 				}
+				file, err := os.OpenFile(f.cfg.ConfigFilePath(), os.O_APPEND|os.O_WRONLY, 0)
+				require.NoError(t, err)
+				_, err = file.WriteString("\n[unrelated]\nvalue = \"saved\"\n")
+				require.NoError(t, errors.Join(err, file.Close()))
 				return failure
 			})
 			require.ErrorIs(t, f.controller.Start(ctx, func(api.LocalEmbeddingsStatus) {}), failure)
 			contents, err := os.ReadFile(f.cfg.ConfigFilePath())
 			require.NoError(t, err)
 			assert.Contains(t, string(contents), setupOllamaTextModel)
+			assert.Contains(t, string(contents), "value = \"saved\"")
 			if tc.activation {
 				assert.NotContains(t, string(contents), embedlocal.Granite30MModel)
 				active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
@@ -1316,6 +1318,28 @@ func TestGraniteMigrationPreservesConcurrentEmbeddingConfig(t *testing.T) {
 	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
 	require.NoError(t, err)
 	assert.Equal(t, saved, contents, "the user's saved configuration should remain untouched")
+}
+
+func TestGraniteMigrationRollbackPreservesConcurrentEmbeddingConfig(t *testing.T) {
+	f := stockNomicFixture(t)
+	old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.handle.vf.Backend.RetireGeneration(f.ctx, old.ID, true))
+	failure := errors.New("migration failed")
+	f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error {
+		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"query_prefix": "user query: "}}})
+		require.NoError(t, err)
+		return failure
+	})
+	err = f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {})
+	require.ErrorIs(t, err, failure)
+	require.ErrorIs(t, err, config.ErrConfigConflict)
+	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), "user query: ")
+	assert.Contains(t, string(contents), embedlocal.Granite30MModel)
 }
 
 func TestGraniteMigrationPreservesScopedRebuild(t *testing.T) {

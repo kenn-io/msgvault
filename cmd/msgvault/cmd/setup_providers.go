@@ -576,7 +576,7 @@ func stockBuiltinNomic(e vector.EmbeddingsConfig) bool {
 
 // keepBuiltinRecipe reports whether setup keeps the configured built-in model.
 func keepBuiltinRecipe(e vector.EmbeddingsConfig) bool {
-	return e.LocalCompatible() && !stockBuiltinNomic(e)
+	return e.LocalCompatible()
 }
 
 // builtinTextModel is the model the built-in server serves for this config:

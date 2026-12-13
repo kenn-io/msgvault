@@ -2085,7 +2085,7 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 		migrate bool
 	}{
 		{"fresh setup", config.NewDefaultConfig(), true},
-		{"enabled stock Nomic", nomicBuiltinConfig(nil), true},
+		{"enabled stock Nomic", nomicBuiltinConfig(nil), false},
 		{"Ollama Nomic", ollamaNomic, false},
 		{"latest spelling", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" }), false},
 		{"custom prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " }), false},
@@ -2102,7 +2102,7 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := tc.cfg.Vector.Embeddings
-			if !tc.migrate {
+			if !tc.migrate && tc.name != "enabled stock Nomic" {
 				assert.False(t, stockBuiltinNomic(before))
 			}
 			lane := planTextSearch(tc.cfg, setupDetection{backend: "sqlite-vec", localEmbeddings: true})
