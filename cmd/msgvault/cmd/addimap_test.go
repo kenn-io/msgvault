@@ -78,6 +78,7 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
 
 	run := func(t *testing.T, host, port, password string, security ...string) *cliError {
+		t.Helper()
 		t.Setenv("MSGVAULT_IMAP_PASSWORD", password)
 		cmd := newAddIMAPCmd()
 		cmd.SetContext(testInvocationContext(t.Context(), config.NewDefaultConfig(), invocationOptions{}))
