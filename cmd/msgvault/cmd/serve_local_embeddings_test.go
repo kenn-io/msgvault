@@ -1035,24 +1035,30 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	require.NotEmpty(t, results)
 }
 
-func TestNomicReceivesNewMessagesDuringGraniteBuild(t *testing.T) {
+func TestScheduledMaintenancePreservesPartialGraniteBuild(t *testing.T) {
 	f := stockNomicFixture(t)
 	backend := f.handle.vf.Backend
 	active, err := backend.ActiveGeneration(f.ctx)
 	require.NoError(t, err)
-	_, err = backend.CreateGeneration(f.ctx, embedlocal.Granite30MModel, 384, "granite-candidate")
+	buildingID, err := backend.CreateGeneration(f.ctx, embedlocal.Granite30MModel, 384, "granite-candidate")
+	require.NoError(t, err)
+	_, err = f.store.DB().ExecContext(f.ctx, "UPDATE messages SET embed_gen = ? WHERE embed_gen = ?", buildingID, active.ID)
 	require.NoError(t, err)
 	_, _, err = testutil.CreateIndexedSourceMessage(f.ctx, f.store, "archive@example.test", "second", "New harvest", "Fresh pears arrived.")
 	require.NoError(t, err)
-	missing, err := f.store.MissingCount(f.ctx, int64(active.ID))
+	missing, err := f.store.MissingCount(f.ctx, int64(buildingID))
 	require.NoError(t, err)
 	require.EqualValues(t, 1, missing)
 	job := newSchedulerEmbedJob(f.handle.vf, f.store, f.state.logger)
 	job.BackstopInterval = -1
 	require.NoError(t, job.Run(f.ctx))
-	missing, err = f.store.MissingCount(f.ctx, int64(active.ID))
+	missing, err = f.store.MissingCount(f.ctx, int64(buildingID))
 	require.NoError(t, err)
-	assert.Zero(t, missing)
+	assert.EqualValues(t, 1, missing)
+	building, err := backend.BuildingGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NotNil(t, building)
+	assert.Equal(t, buildingID, building.ID)
 	current, err := backend.ActiveGeneration(f.ctx)
 	require.NoError(t, err)
 	assert.Equal(t, active.ID, current.ID)
