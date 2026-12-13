@@ -421,7 +421,7 @@
   $effect(() => {
     if (exploreState.current.workspace !== 'timeline') return;
     const { timelineTab, timelineDate, timelineWith, timelineAround } = exploreState.current;
-    untrack(() => timelineController.applyURLState({ timelineTab, timelineDate, timelineWith, timelineAround }));
+    untrack(() => void timelineController.applyURLState({ timelineTab, timelineDate, timelineWith, timelineAround }));
   });
   const directoryReviewController = new DirectoryReviewController(
     untrack(() => client),

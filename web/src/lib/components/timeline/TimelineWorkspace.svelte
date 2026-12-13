@@ -7,7 +7,7 @@
   import { channelLabel } from '../../directory/labels';
   import { defaultExploreURLState, serializeExploreURLState } from '../../explore/state.svelte';
   import { NEIGHBOR_MAX, type TimelineController, type TimelineTab } from '../../timeline/controller.svelte';
-  import { civilDateLabel, dateLabel, dateTimeLabel, dayHeading, localDate, windowLabel } from '../../timeline/format';
+  import { browserTimeZone, civilDateLabel, dateLabel, dateTimeLabel, dayHeading, localDate, timeZoneName, windowLabel } from '../../timeline/format';
   import { bufferedCallback } from '../../util/buffered-callback';
   import EmptyLine from '../common/EmptyLine.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
@@ -114,6 +114,15 @@
       cadence,
     ].filter(Boolean).join(' · ');
   });
+  // Times read in the archive's zone. Where that is not the browser's zone, the page says so,
+  // because an unlabeled time reads as local.
+  const zoneNote = $derived.by(() => {
+    if (!result || result.timezone === browserTimeZone()) return '';
+    const name = timeZoneName(result.timezone, result.now);
+    return result.timezone_is_default
+      ? `Times are in ${name}, the default. Set [activity].timezone to change it.`
+      : `Times are in ${name}.`;
+  });
   const aroundHeading = $derived.by(() => {
     if (result?.mode !== 'anchor' || !result.anchor) return 'Around';
     const centered = result.history?.find((entry) => entry.anchor)?.meeting;
@@ -124,7 +133,7 @@
 
   const searchPeople = bufferedCallback((query: string) => void controller.searchPeople(query), PEOPLE_SEARCH_DEBOUNCE_MS);
 
-  onMount(() => controller.applyURLState(controller.urlState()));
+  onMount(() => { void controller.applyURLState(controller.urlState()); });
   onDestroy(() => {
     searchPeople.cancel();
     controller.cancel();
@@ -172,6 +181,14 @@
     searchPeople.cancel();
     pickerExpanded = false;
     controller.showPerson(reference);
+  }
+
+  // A person picked from the list replaces the search that found them.
+  function pickPerson(choose: () => void): void {
+    searchPeople.cancel();
+    pickerExpanded = false;
+    controller.personQuery = '';
+    choose();
   }
 
   // Clearing the search returns to the person already on screen.
@@ -312,11 +329,16 @@
                 {:else}{result.person.name}{/if}
               </h2>
               {#if personSummary}<p class="summary">{personSummary}</p>{/if}
+              {#if zoneNote}<p class="summary">{zoneNote}</p>{/if}
             </header>
           {:else if result.mode === 'anchor'}
-            <header class="result-head"><h2>{aroundHeading}</h2></header>
+            <header class="result-head">
+              <h2>{aroundHeading}</h2>
+              {#if zoneNote}<p class="summary">{zoneNote}</p>{/if}
+            </header>
           {:else}
             <h2 class="kit-sr-only">{windowLabel(result.window.from, result.window.to)}</h2>
+            {#if zoneNote}<p class="summary">{zoneNote}</p>{/if}
           {/if}
 
           {#if !hasContent}
@@ -397,7 +419,7 @@
       <ul>
         {#each controller.candidates as candidate, index (`${candidate.person_id ?? candidate.participant_id ?? candidate.address}:${index}`)}
           <li>
-            <button class="kit-control-states" type="button" onclick={() => { pickerExpanded = false; controller.chooseCandidate(candidate); }}>
+            <button class="kit-control-states" type="button" onclick={() => pickPerson(() => controller.chooseCandidate(candidate))}>
               <span class="person-name">{candidate.display_name || candidate.address}</span>
               {#if candidate.display_name && candidate.address}<span class="person-detail">{candidate.address}</span>{/if}
             </button>
@@ -417,7 +439,7 @@
       <ul aria-busy={directory.loading || directory.loadingMore}>
         {#each directory.rows as row (row.id)}
           <li>
-            <button class="kit-control-states" type="button" aria-current={result?.person?.person_id === row.id ? 'true' : undefined} onclick={() => choosePerson(`person:${row.id}`)}>
+            <button class="kit-control-states" type="button" aria-current={result?.person?.person_id === row.id ? 'true' : undefined} onclick={() => pickPerson(() => controller.showPerson(`person:${row.id}`))}>
               <span class="person-name">{row.display_name || 'Unnamed person'}</span>
               {#if row.organizations[0] || row.primary_channel}
                 <span class="person-detail">{row.organizations[0] ?? channelLabel(row.primary_channel ?? '')}</span>
@@ -473,7 +495,8 @@
   .group { display: grid; min-width: 0; }
   h4 { margin: 0; color: var(--text-muted); font-size: var(--type-meta-size); font-weight: var(--font-weight-medium, 500); line-height: var(--type-meta-line); }
   .prose { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .agenda { display: grid; gap: var(--space-2); padding-left: var(--space-box); list-style: disc; }
+  /* The bullets sit inside the text column. */
+  .agenda { display: grid; gap: var(--space-2); padding-left: 1.25em; list-style: disc; }
   .state { display: flex; align-items: center; gap: var(--space-2); margin: 0; color: var(--text-muted); font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
 
   /* One person per row: the name, then the organization or channel at the right. */

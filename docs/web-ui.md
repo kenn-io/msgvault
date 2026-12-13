@@ -323,7 +323,9 @@ selection limits, source coverage, unknown duration, and action filters.
 ## Timeline
 
 **Timeline** puts meetings, conversations, open loops, and daily notes in one
-dated list. Times are shown in the daemon's `[activity].timezone`.
+dated list. Times are shown in the daemon's `[activity].timezone`, which is
+UTC until you set it. When that is not your browser's time zone, the page
+names the zone above the results.
 
 - **Day** opens on yesterday and today, with **Open loops** and **Upcoming**
   meetings above them. Pick a date, step with **Previous day** and **Next

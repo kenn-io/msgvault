@@ -1,11 +1,15 @@
 // Timeline times are shown in the archive's configured zone, which the daemon
 // reports with every result, so a row reads the same in any browser.
 
-function formatter(options: Intl.DateTimeFormatOptions, timezone: string): Intl.DateTimeFormat {
+// Dates the code computes with are ISO: Gregorian years in Latin digits, whatever
+// calendar and digits the browser's locale displays.
+const ISO_LOCALE = 'en-u-ca-gregory-nu-latn';
+
+function formatter(options: Intl.DateTimeFormatOptions, timezone: string, locale: string | undefined = undefined): Intl.DateTimeFormat {
   try {
-    return new Intl.DateTimeFormat(undefined, { ...options, timeZone: timezone });
+    return new Intl.DateTimeFormat(locale, { ...options, timeZone: timezone });
   } catch {
-    return new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' });
+    return new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' });
   }
 }
 
@@ -25,7 +29,7 @@ const CLOCK: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
 export function localDate(value: string, timezone: string): string {
   const date = instant(value);
   if (!date) return '';
-  const parts = formatter({ year: 'numeric', month: '2-digit', day: '2-digit' }, timezone).formatToParts(date);
+  const parts = formatter({ year: 'numeric', month: '2-digit', day: '2-digit' }, timezone, ISO_LOCALE).formatToParts(date);
   const part = (type: string) => parts.find((item) => item.type === type)?.value ?? '';
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
@@ -101,4 +105,24 @@ export function allDayLastDate(startDate: string, endDate: string | undefined): 
   if (!endDate || endDate <= startDate) return startDate;
   const last = addDays(endDate, -1);
   return last > startDate ? last : startDate;
+}
+
+/** The browser's own zone, or '' when it cannot be read. */
+export function browserTimeZone(): string {
+  try {
+    return new Intl.DateTimeFormat().resolvedOptions().timeZone ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** "Central Time" for a zone, or its identifier when the browser has no name for it. */
+export function timeZoneName(timezone: string, at = ''): string {
+  if (timezone === 'UTC' || timezone === 'Etc/UTC') return 'UTC';
+  try {
+    const parts = new Intl.DateTimeFormat(undefined, { timeZone: timezone, timeZoneName: 'longGeneric' }).formatToParts(instant(at) ?? new Date());
+    return parts.find((part) => part.type === 'timeZoneName')?.value || timezone;
+  } catch {
+    return timezone;
+  }
 }

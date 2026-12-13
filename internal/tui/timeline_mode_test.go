@@ -794,3 +794,33 @@ func TestTimelineReaderKeepsLocalNavigationKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestTimelineDayStepsContinueFromTheDayStillLoading(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	m := timelineModeModel()
+	m.timelineState.result.Window = timeline.Window{From: "2027-03-13", To: "2027-03-14"}
+	shown := m.timelineState.result
+
+	// Neither load completes between presses.
+	m, cmd := sendKey(t, m, key(']'))
+	require.NotNil(cmd)
+	require.Equal("2027-03-15", m.timelineState.pending.Date)
+	m, cmd = sendKey(t, m, key(']'))
+	require.NotNil(cmd)
+	assert.Equal("2027-03-16", m.timelineState.pending.Date, "a second press moves one more day")
+	m, cmd = sendKey(t, m, key('['))
+	require.NotNil(cmd)
+	defer m.cancelTimelineRequest()
+	assert.Equal("2027-03-15", m.timelineState.pending.Date, "reversing steps back from the day being loaded")
+	assert.Same(shown, m.timelineState.result)
+
+	// Once the day arrives, steps use it; a view of several days steps past its edge.
+	loaded := sendMsg(t, m, cmd())
+	require.False(loaded.timelineState.needsLoad)
+	loaded.timelineState.result = timelineModeFixture()
+	loaded.timelineState.result.Window = timeline.Window{From: "2027-03-13", To: "2027-03-14"}
+	next, cmd := sendKey(t, loaded, key('['))
+	require.NotNil(cmd)
+	defer next.cancelTimelineRequest()
+	assert.Equal("2027-03-12", next.timelineState.pending.Date)
+}

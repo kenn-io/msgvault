@@ -135,6 +135,8 @@ describe('TimelineWorkspace', () => {
 
     await fireEvent.keyDown(search, { key: 'Enter' });
     await screen.findByText('More than one match');
+    // The typed name stays beside the matches it produced.
+    expect((search as HTMLInputElement).value).toBe('Alex');
     const matches = within(screen.getByRole('region', { name: 'People' }));
     expect(matches.getAllByRole('button').map((button) => button.textContent!.replace(/\s+/g, ' ').trim()))
       .toEqual(['Alex Choice alex@example.test', 'Alex Other other@example.test']);
@@ -222,6 +224,35 @@ describe('TimelineWorkspace', () => {
     for (const raw of ['America/Chicago', 'default timezone', 'primary:', 'overdue ·', '2026-10-']) expect(page).not.toContain(raw);
     expect(within(screen.getByRole('region', { name: 'Brief' })).getByText('Leads the survey…')).toBeTruthy();
     expect(within(screen.getByRole('region', { name: 'Agenda' })).getByText('Confirm dates')).toBeTruthy();
+  });
+
+  it('names the zone the times are in when it is not the browser zone', async () => {
+    const here = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const elsewhere = here === 'Pacific/Auckland' ? 'America/Chicago' : 'Pacific/Auckland';
+    let response: Partial<TimelineResult> = { timezone: elsewhere };
+    const { controller } = setup(() => Response.json({ ...golden(), ...response }));
+    // A time with no zone beside it reads as local, so a meeting would be planned for the wrong hour.
+    await screen.findByText(`Times are in ${elsewhere === 'Pacific/Auckland' ? 'New Zealand Time' : 'Central Time'}.`);
+
+    response = { timezone: 'UTC', timezone_is_default: true };
+    await controller.reload();
+    if (here === 'UTC') expect(screen.queryByText(/^Times are in/)).toBeNull();
+    else expect(screen.getByText('Times are in UTC, the default. Set [activity].timezone to change it.')).toBeTruthy();
+
+    response = { timezone: here };
+    await controller.reload();
+    await waitFor(() => expect(screen.queryByText(/^Times are in/)).toBeNull());
+  });
+
+  it('reads the days up to today again when the workspace reopens', async () => {
+    let today = '2026-10-22';
+    const { controller, timeline, unmount } = setup(() => Response.json(only({ window: { from: today, to: today }, days: [{ date: today }] })));
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Date/ }).textContent).toContain('Oct 22, 2026'));
+    unmount();
+    today = '2026-10-23';
+    render(TimelineWorkspace, { controller });
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Date/ }).textContent).toContain('Oct 23, 2026'));
+    expect(timeline()).toHaveLength(2);
   });
 
   it.each(entries)('uses the exact $kind anchor_ref for Around', async (entry) => {

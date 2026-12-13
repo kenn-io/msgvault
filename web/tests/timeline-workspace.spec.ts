@@ -33,6 +33,8 @@ test('opens from the sidebar on the latest days and steps between days', async (
   await expect(view).not.toContainText(/msg:|conv:|evt:|inbound|reply_owed/);
   await expect(view.getByText('Hidden text', { exact: true })).toBeVisible();
   await expect(view).not.toContainText('Travel dates');
+  // The archive's zone is not this browser's, so the page names it.
+  await expect(view.getByText('Times are in Central Time.')).toBeVisible();
   // The date control reflects the window the daemon chose.
   await expect(view.getByRole('button', { name: 'Date' })).toContainText('Oct 22, 2026');
 

@@ -1,10 +1,38 @@
-import { describe, expect, it } from 'vitest';
-import { addDays, allDayLastDate, civilDateLabel, clock, clockRange, dateLabel, dateTimeLabel, dayHeading, localDate, windowLabel } from './format';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { addDays, allDayLastDate, civilDateLabel, clock, clockRange, dateLabel, dateTimeLabel, dayHeading, localDate, timeZoneName, windowLabel } from './format';
 
 // Node separates the time from AM/PM with a narrow no-break space.
 const plain = (text: string) => text.replace(/\s/g, ' ');
 
+// Makes the browser's default locale `locale`, as on a device set to it.
+function useBrowserLocale(locale: string): void {
+  const Native = Intl.DateTimeFormat;
+  vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function (requested?: string | string[], options?: Intl.DateTimeFormatOptions) {
+    return new Native(requested ?? locale, options);
+  } as typeof Intl.DateTimeFormat);
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 describe('timeline formatting', () => {
+  it.each(['th-TH', 'ar-EG', 'fa-IR'])('computes ISO dates in a %s browser and leaves its labels localized', (locale) => {
+    useBrowserLocale(locale);
+    // Thai and Persian calendars count other years, and Arabic and Persian write other digits.
+    expect(localDate('2026-10-22T03:30:00Z', 'America/Chicago')).toBe('2026-10-21');
+    expect(addDays(localDate('2026-10-22T15:00:00Z', 'UTC'), 1)).toBe('2026-10-23');
+    const label = dateLabel('2026-10-22T15:00:00Z', 'UTC', '2026-10-22T15:00:00Z');
+    expect(label).toBe(new Intl.DateTimeFormat(locale, { timeZone: 'UTC', month: 'short', day: 'numeric' }).format(new Date('2026-10-22T15:00:00Z')));
+    expect(label).not.toBe('Oct 22');
+  });
+
+  it('names a zone the way a person would', () => {
+    expect(timeZoneName('UTC')).toBe('UTC');
+    expect(timeZoneName('America/Chicago', '2026-10-22T15:00:00Z')).toBe('Central Time');
+    expect(timeZoneName('Not/A_Zone')).toBe('Not/A_Zone');
+  });
+
   it('reads instants in the archive zone, not the browser zone', () => {
     expect(localDate('2026-10-22T03:30:00Z', 'America/Chicago')).toBe('2026-10-21');
     expect(plain(clock('2026-10-22T03:30:00Z', 'America/Chicago'))).toBe('10:30 PM');

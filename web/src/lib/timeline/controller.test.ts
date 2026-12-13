@@ -67,15 +67,20 @@ describe('TimelineController', () => {
     const { controller, requests } = recording((_, index) =>
       index === 0 ? first.promise : Response.json({ ...golden(), mode: 'anchor' }));
     try {
-      controller.applyURLState(day);
+      const superseded = controller.applyURLState(day);
       controller.showAround('msg:14');
       await settled(controller);
       expect(requests[0]!.signal.aborted).toBe(true);
       expect(query(requests[1]!).around).toBe('msg:14');
+      const shown = controller.result;
+      expect(shown?.mode).toBe('anchor');
+
+      // The Day response arrives after the Around view it lost to.
       first.resolve(Response.json(golden()));
-      await Promise.resolve();
-      expect(controller.result?.mode).toBe('anchor');
+      await superseded;
+      expect(controller.result).toBe(shown);
       expect(controller.tab).toBe('around');
+      expect(controller.loading).toBe(false);
     } finally {
       controller.destroy();
     }
@@ -209,19 +214,47 @@ describe('TimelineController', () => {
 
   it('cancels an in-flight request when its view goes away and loads again on return', async () => {
     const pending = deferred<Response>();
-    const { controller, requests } = recording((_, index) => index === 0 ? pending.promise : Response.json(golden()));
-    controller.applyURLState(day);
+    const { controller, requests } = recording((search, index) => index === 0
+      ? pending.promise
+      : Response.json({ ...golden(), window: { from: search.get('date'), to: search.get('date') } }));
+    const dated = { ...day, timelineDate: '2026-10-20' };
+    const cancelled = controller.applyURLState(dated);
     controller.cancel();
     expect(requests[0]!.signal.aborted).toBe(true);
     pending.resolve(Response.json(golden()));
-    await Promise.resolve();
+    await cancelled;
     expect(controller.result).toBeNull();
     expect(controller.loading).toBe(false);
 
-    controller.applyURLState(day);
-    await settled(controller);
+    await controller.applyURLState(dated);
     expect(requests).toHaveLength(2);
-    expect(controller.result).not.toBeNull();
+    expect(controller.result?.window.from).toBe('2026-10-20');
+    controller.destroy();
+  });
+
+  it('reads the days up to today again on return, and keeps a chosen date as loaded', async () => {
+    let today = '2026-10-22';
+    const { controller, requests } = recording((search) => {
+      const date = search.get('date') ?? today;
+      return Response.json({ ...golden(), window: { from: date, to: date } });
+    });
+    await controller.applyURLState(day);
+    expect(controller.result?.window.to).toBe('2026-10-22');
+
+    // The workspace closes overnight; the archive's day moves on.
+    controller.cancel();
+    today = '2026-10-23';
+    const reopened = controller.applyURLState(day);
+    expect(controller.result?.window.to).toBe('2026-10-22');
+    await reopened;
+    expect(requests).toHaveLength(2);
+    expect(controller.result?.window.to).toBe('2026-10-23');
+
+    await controller.applyURLState({ ...day, timelineDate: '2026-10-20' });
+    controller.cancel();
+    await controller.applyURLState({ ...day, timelineDate: '2026-10-20' });
+    expect(requests).toHaveLength(3);
+    expect(controller.result?.window.to).toBe('2026-10-20');
     controller.destroy();
   });
 });

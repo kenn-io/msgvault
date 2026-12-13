@@ -181,49 +181,66 @@ func (m *Model) pageTimeline(direction int) {
 // step from the window edge in the direction of travel so multi-day windows are
 // not revisited.
 func (m Model) stepTimelineDay(back bool) (tea.Model, tea.Cmd) {
-	result := m.timelineState.result
-	if result == nil {
+	date, ok := m.timelineStepBase(back)
+	if !ok {
 		return m, nil
-	}
-	loc, err := time.LoadLocation(result.Timezone)
-	if err != nil {
-		loc = time.UTC
-	}
-	delta, edge := 1, result.Window.To
-	if back {
-		delta, edge = -1, result.Window.From
-	}
-	date := result.Now.In(loc).Format(time.DateOnly)
-	switch result.Mode {
-	case timeline.ModeAnchor:
-		if result.Anchor != nil {
-			date = result.Anchor.Time.In(loc).Format(time.DateOnly)
-		}
-		// The anchor's timestamp is an instant; an all-day meeting belongs to
-		// its calendar date in every zone.
-		for _, entry := range result.History {
-			if entry.Anchor {
-				date = timeline.EntryLocalDate(entry, loc)
-				break
-			}
-		}
-	case timeline.ModeRelationship:
-		date = edge
-		if entry := m.highlightedTimelineEntry(); entry != nil {
-			date = timeline.EntryLocalDate(*entry, loc)
-		}
-	default:
-		date = edge
 	}
 	parsed, err := time.Parse(time.DateOnly, date)
 	if err != nil {
 		return m, nil
 	}
-	nextDate := parsed.AddDate(0, 0, delta).Format(time.DateOnly)
+	delta := 1
+	if back {
+		delta = -1
+	}
 	return m.requestTimeline(timeline.Request{
 		Mode: timeline.ModeDay,
-		Date: nextDate,
+		Date: parsed.AddDate(0, 0, delta).Format(time.DateOnly),
 	})
+}
+
+// timelineStepBase returns the local date a day step starts from.
+func (m Model) timelineStepBase(back bool) (string, bool) {
+	// A day that is still loading is where the reader already is, so a second
+	// press, or a press the other way, continues from it and not from the
+	// result still on screen.
+	if pending := m.timelineState.pending; m.timelineState.needsLoad && pending.Mode == timeline.ModeDay && pending.Date != "" {
+		return pending.Date, true
+	}
+	result := m.timelineState.result
+	if result == nil {
+		return "", false
+	}
+	loc, err := time.LoadLocation(result.Timezone)
+	if err != nil {
+		loc = time.UTC
+	}
+	edge := result.Window.To
+	if back {
+		edge = result.Window.From
+	}
+	switch result.Mode {
+	case timeline.ModeAnchor:
+		// The anchor's timestamp is an instant; an all-day meeting belongs to
+		// its calendar date in every zone.
+		for _, entry := range result.History {
+			if entry.Anchor {
+				return timeline.EntryLocalDate(entry, loc), true
+			}
+		}
+		if result.Anchor != nil {
+			return result.Anchor.Time.In(loc).Format(time.DateOnly), true
+		}
+		return result.Now.In(loc).Format(time.DateOnly), true
+	case timeline.ModeRelationship:
+		if entry := m.highlightedTimelineEntry(); entry != nil {
+			return timeline.EntryLocalDate(*entry, loc), true
+		}
+		return edge, true
+	case timeline.ModeDay:
+		return edge, true
+	}
+	return edge, true
 }
 
 func (m Model) handleTimelineMeetingKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {

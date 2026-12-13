@@ -41,19 +41,20 @@ export class TimelineController {
   constructor(private readonly client: APIClient, commit?: TimelineCommit) {
     this.directory = new DirectoryController(client);
     // Without a URL owner the controller keeps its own state.
-    this.commit = commit ?? ((patch) => this.applyURLState({ ...this.urlState(), ...patch }));
+    this.commit = commit ?? ((patch) => void this.applyURLState({ ...this.urlState(), ...patch }));
   }
 
   urlState(): TimelineURLState {
     return { timelineTab: this.tab, timelineDate: this.date, timelineWith: this.personRef, timelineAround: this.anchor };
   }
 
-  applyURLState(state: TimelineURLState): void {
+  /** Resolves when the load this state starts, if any, has settled. */
+  applyURLState(state: TimelineURLState): Promise<void> {
     this.tab = state.timelineTab;
     this.date = state.timelineDate;
     this.personRef = state.timelineWith;
     this.anchor = state.timelineAround;
-    this.sync();
+    return this.sync();
   }
 
   selectTab(tab: TimelineTab): void {
@@ -82,7 +83,6 @@ export class TimelineController {
   showPerson(reference: string): void {
     const trimmed = reference.trim();
     if (!trimmed) return;
-    this.personQuery = '';
     this.navigate({ timelineTab: 'person', timelineWith: trimmed });
   }
 
@@ -104,7 +104,7 @@ export class TimelineController {
   setNeighbors(before: number, after: number): void {
     this.before = before;
     this.after = after;
-    this.sync();
+    void this.sync();
   }
 
   searchPeople(query = this.personQuery): Promise<void> {
@@ -130,8 +130,9 @@ export class TimelineController {
     this.abort?.abort();
     this.directory.destroy();
     this.peopleSearched = false;
-    // A cancelled load must run again when the view returns.
-    if (this.loading) this.requestKey = null;
+    // A cancelled load must run again when the view returns. So must the view
+    // up to today: by then the archive's day may have changed.
+    if (this.loading || (this.tab === 'day' && !this.date)) this.requestKey = null;
     this.loading = false;
   }
 
@@ -154,14 +155,11 @@ export class TimelineController {
     return this.anchor ? { mode: 'anchor', around: this.anchor, before: this.before, after: this.after } : null;
   }
 
-  private sync(): void {
+  private sync(): Promise<void> {
     const request = this.request();
     const key = request ? JSON.stringify(request) : '';
-    if (key === this.requestKey) return;
-    if (request) {
-      void this.load(request);
-      return;
-    }
+    if (key === this.requestKey) return Promise.resolve();
+    if (request) return this.load(request);
     ++this.generation;
     this.abort?.abort();
     this.requestKey = key;
@@ -170,6 +168,7 @@ export class TimelineController {
     this.candidates = [];
     this.error = null;
     this.loading = false;
+    return Promise.resolve();
   }
 
   private async load(request: GetTimelineParams): Promise<void> {
@@ -190,6 +189,9 @@ export class TimelineController {
       if (abort.signal.aborted || generation !== this.generation) return;
       this.result = result;
       this.resultKey = key;
+      // The search text has done its job once its person is on screen. It stays
+      // beside a list of candidates, which it explains.
+      if (request.mode === 'relationship' && this.personQuery.trim() === request.with) this.personQuery = '';
     } catch (cause: unknown) {
       if (abort.signal.aborted || generation !== this.generation) return;
       // Rows from another request would misrepresent the one that failed.
