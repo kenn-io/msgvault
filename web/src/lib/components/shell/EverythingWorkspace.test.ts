@@ -3080,12 +3080,35 @@ it.each([
   const view = render(AppShell, { client, state });
   try {
     await screen.findByText(message);
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
     await waitFor(() => expect(state.current.workspace).toBe('settings'));
     state.commitNavigation({ workspace: 'everything' });
     await waitFor(() => expect(requests).toBe(2));
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  } finally { view.unmount(); state.destroy(); }
+});
+
+it('says search by meaning is off once', async () => {
+  window.history.replaceState(null, '', '/');
+  let coverageAnswered = false;
+  const client = createAPIClient(async input => {
+    const path = new URL((input as Request).url).pathname;
+    if (path === '/api/v1/explore') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
+    if (path.endsWith('/coverage')) {
+      coverageAnswered = true;
+      return Response.json({ status: 'disabled', eligible_count: 0, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', actions: [] });
+    }
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(window);
+  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
+  const view = render(AppShell, { client, state });
+  try {
+    await screen.findByText('Search by meaning is off.');
+    await waitFor(() => expect(coverageAnswered).toBe(true));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(screen.queryByText(/Semantic search is disabled/)).toBeNull();
   } finally { view.unmount(); state.destroy(); }
 });
 

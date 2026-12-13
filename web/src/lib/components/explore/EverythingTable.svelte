@@ -470,9 +470,11 @@
         </div>
       {:else if error}
         <div role="row"><div role="gridcell" aria-colspan={visibleColumns.length + 1}>
-          <LoadError title={loadFailure && !loadFailure.explained ? "Can't load messages" : error} message={error}
-            code={loadFailure?.code} unreachable={loadFailure?.unreachable} retryLabel={errorAction?.label}
-            onretry={errorAction?.onclick ?? (() => onRetry?.())} align="top" />
+          <LoadError title={loadFailure && !loadFailure.explained ? "Can't load messages" : error} message={loadFailure?.message ?? error}
+            code={loadFailure?.code} unreachable={loadFailure?.unreachable} onretry={() => onRetry?.()} align="top" />
+          {#if errorAction}
+            <div class="error-action"><Button label={errorAction.label} onclick={errorAction.onclick} /></div>
+          {/if}
         </div></div>
       {:else if loading && rows.length === 0}
         <div class="skeletons">
@@ -609,6 +611,10 @@
 </section>
 
 <style>
+  .error-action {
+    display: flex;
+    justify-content: center;
+  }
   .cell--people :global(.kit-tooltip) { white-space: normal; overflow-wrap: anywhere; }
   .everything-table {
     display: flex;

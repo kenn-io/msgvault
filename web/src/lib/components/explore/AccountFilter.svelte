@@ -199,7 +199,8 @@
   });
 
   // A sync can add an account at any time, so opening the picker reads the
-  // catalog again. Focus covers a picker that is already open to the keyboard.
+  // catalog again. Keyboard focus covers a picker the user is about to open; a
+  // pointer's focus is not visible, and its press has already read it.
   function rereadOnOpen(event: Event): void {
     const trigger = (event.target as Element).closest('[aria-haspopup="listbox"]');
     if (!trigger) return;
@@ -217,7 +218,8 @@
 
 {#if !showLabel || options.length > 0 || selected || error || unavailable || pending.length > 0}
   <div class="account-filter">
-    <label onpointerdown={rereadOnOpen} onfocusin={rereadOnOpen} onkeydowncapture={rereadOnOpen}>
+    <label onpointerdown={rereadOnOpen} onkeydowncapture={rereadOnOpen}
+      onfocusin={(event) => (event.target as Element).matches(':focus-visible') && rereadOnOpen(event)}>
       {#if showLabel}<span>Account:</span>{/if}
       <SelectDropdown title="Account" options={visibleOptions} value={selected} disabled={loading} onchange={select} />
     </label>

@@ -70,9 +70,21 @@ describe('AccountFilter', () => {
     expect(screen.queryByText('Account:')).toBeNull();
   });
 
+  it('reads the accounts once when a pointer opens the picker', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ accounts: [] }));
+    render(AccountFilter, { client: createAPIClient(fetchFn), filters: [], onChange: vi.fn(), showLabel: false });
+    const select = screen.getByRole('combobox', { name: /^Account:/ });
+    await waitFor(() => expect(select).toHaveProperty('disabled', false));
+    fetchFn.mockClear();
+    await fireEvent.pointerDown(select);
+    await fireEvent.mouseDown(select);
+    select.focus();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
   const openers: [string, (select: HTMLElement) => Promise<unknown>][] = [
     ['a click', (select) => fireEvent.pointerDown(select)],
-    ['focus', (select) => fireEvent.focusIn(select)],
+    ['keyboard focus', async (select) => { await fireEvent.keyDown(document.body, { key: 'Tab' }); select.focus(); }],
     ['Enter', (select) => fireEvent.keyDown(select, { key: 'Enter' })],
     ['Space', (select) => fireEvent.keyDown(select, { key: ' ' })],
     ['Down', (select) => fireEvent.keyDown(select, { key: 'ArrowDown' })],

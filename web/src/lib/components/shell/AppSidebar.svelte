@@ -207,6 +207,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: var(--space-2);
     padding: var(--space-2) var(--pane-pad-x);
     color: var(--text-primary);
     font-size: var(--font-size-md);

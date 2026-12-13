@@ -331,8 +331,11 @@
       {:else if error}
         <div role="row"><div role="gridcell" aria-colspan={columnCount}>
           <LoadError title={loadFailure && !loadFailure.explained ? `Can't load ${workspaceLabel.toLowerCase()}` : error}
-            message={error} code={loadFailure?.code} unreachable={loadFailure?.unreachable} retryLabel={errorAction?.label}
-            onretry={errorAction?.onclick ?? (() => onRetry?.())} align="top" />
+            message={loadFailure?.message ?? error} code={loadFailure?.code} unreachable={loadFailure?.unreachable}
+            onretry={() => onRetry?.()} align="top" />
+          {#if errorAction}
+            <div class="error-action"><Button label={errorAction.label} onclick={errorAction.onclick} /></div>
+          {/if}
         </div></div>
       {:else if loading && rows.length === 0}
         <div role="row"><div role="gridcell" aria-colspan={columnCount}><div class="group-state" role="status">Loading grouped results…</div></div></div>
@@ -413,6 +416,10 @@
 </section>
 
 <style>
+  .error-action {
+    display: flex;
+    justify-content: center;
+  }
   .group-table {
     display: flex;
     min-height: 0;

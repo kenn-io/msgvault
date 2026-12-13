@@ -124,6 +124,25 @@ describe('GroupTable', () => {
     });
     expect(failedCell()).toContain('The search index is still building.');
     expect(failedCell()).toContain('Error code: 503');
+
+    const onclick = vi.fn();
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    try {
+      await rendered.rerender({
+        rows: [], dimension: 'source', onDrill: vi.fn(), error: 'Search by meaning is off.',
+        loadFailure: { code: 503, unreachable: false, message: 'Vector search is not enabled.' },
+        errorAction: { label: 'Open Settings', onclick }, unavailable: undefined, onRetry
+      });
+      await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+      expect(onclick).toHaveBeenCalledOnce();
+      await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onRetry).toHaveBeenCalledTimes(4);
+      await fireEvent.click(screen.getByRole('button', { name: /Copy details/ }));
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Vector search is not enabled.')));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps loaded groups visible with an inline retry when a cursor page fails', async () => {

@@ -770,7 +770,8 @@
     </div>
   {/if}
 
-  {#if session.coverage}
+  <!-- The failed search already says that search by meaning is off. -->
+  {#if session.coverage && !(session.coverage.status === 'disabled' && loader.error && loader.errorCode === 'vector_not_enabled')}
     <SearchCoverage
       requestedMode={exploreState.current.searchMode}
       coverage={session.coverage}

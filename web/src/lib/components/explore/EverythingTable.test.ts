@@ -537,7 +537,7 @@ describe('EverythingTable', () => {
     expect(screen.getByRole('grid', { name: 'Messages results' }).getAttribute('aria-rowcount')).toBeNull();
   });
 
-  it('puts the action for an error the reader can fix beside the code and Copy details', async () => {
+  it('adds the action for an error the reader can fix below Try again, and copies the server message', async () => {
     const onclick = vi.fn();
     const onRetry = vi.fn();
     const writeText = vi.fn(async (_text: string) => {});
@@ -554,12 +554,13 @@ describe('EverythingTable', () => {
 
       expect(screen.getByText('Search by meaning is off.')).toBeDefined();
       expect(screen.getByText('Error code: 503')).toBeDefined();
-      expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
       expect(onclick).toHaveBeenCalledOnce();
       expect(onRetry).not.toHaveBeenCalled();
+      await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onRetry).toHaveBeenCalledOnce();
       await fireEvent.click(screen.getByRole('button', { name: /Copy details/ }));
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Search by meaning is off.\nError code: 503\nSearch by meaning is off.'));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Search by meaning is off.\nError code: 503\nVector search is not enabled.'));
     } finally {
       vi.unstubAllGlobals();
     }

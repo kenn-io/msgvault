@@ -60,15 +60,13 @@ function samePageAuthority(
 /** What a failed load can report: the HTTP status, or that the server never
  * answered. `explained` means the server's message says what went wrong and
  * can stand as the title; a 500's cannot. */
-export type LoadFailure = { code?: number; unreachable: boolean; explained?: boolean };
+export type LoadFailure = { code?: number; unreachable: boolean; explained?: boolean; message?: string };
 
 export function loadFailureFrom(cause: unknown): LoadFailure {
-  if (!(cause instanceof ExploreAPIError)) return { unreachable: cause instanceof TypeError };
-  return {
-    code: cause.status,
-    unreachable: false,
-    explained: cause.explained && cause.code !== undefined && cause.status !== 500
-  };
+  const message = (cause as Partial<Error> | undefined)?.message;
+  if (!(cause instanceof ExploreAPIError)) return { message, unreachable: cause instanceof TypeError };
+  const explained = cause.explained && cause.code !== undefined && cause.status !== 500;
+  return { code: cause.status, message, unreachable: false, explained };
 }
 
 /**

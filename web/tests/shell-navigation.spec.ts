@@ -95,6 +95,19 @@ test.describe('touch navigation', () => {
     await retry.tap();
     await expect(drawer.getByRole('button', { name: 'Project notes', exact: true })).toBeVisible();
   });
+
+  test('host tab drawer separates the account picker from close', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(() => Object.assign(window, {
+      __KIT_UI_HOST_THEME_CHOICE__: { subscribe(run: (theme: string) => void) { run('quiet'); return () => {}; } }
+    }));
+    await page.goto('/?workspace=everything');
+    await page.getByRole('button', { name: 'Open navigation' }).tap();
+    const drawer = page.getByRole('dialog', { name: 'Navigation' });
+    const picker = (await drawer.getByRole('combobox', { name: /^Account:/ }).boundingBox())!;
+    const close = (await drawer.getByRole('button', { name: 'Close navigation' }).boundingBox())!;
+    expect(close.x - picker.x - picker.width).toBeGreaterThanOrEqual(4);
+  });
 });
 
 test('mouse navigation retains compact control sizes', async ({ page }) => {

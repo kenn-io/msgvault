@@ -844,6 +844,15 @@
     .settings :global(.kit-settings__title) {
       padding-left: var(--space-4);
     }
+    /* A dropdown takes its own line, as wide as the card. */
+    .setting:not(.setting--switch) > .setting__control:has(:global(.field[data-size='md'])) {
+      flex-basis: 100%;
+    }
+    .setting__control :global(.field[data-size='md']),
+    .setting__control :global(.field[data-size='md'] .kit-select-dropdown) {
+      width: 100%;
+      max-width: none;
+    }
   }
   .settings :global(.kit-settings__nav-item) {
     line-height: var(--type-meta-line);
