@@ -23,7 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/kit/embedclient"
-	"go.kenn.io/kit/embedserver"
+	"go.kenn.io/kit/kennembed/embedserver"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"

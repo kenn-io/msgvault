@@ -18,10 +18,55 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/pgvector"
 )
+
+func TestGraniteMigrationPostgres(t *testing.T) {
+	_, dsn := openServePGSchema(t)
+	f := newLocalActivationFixture(t, setupOllamaTextModel)
+	require.NoError(t, f.server.Shutdown(context.WithoutCancel(t.Context())))
+	require.NoError(t, f.store.Close())
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{
+		{Path: []string{"data"}, Values: map[string]any{"database_url": dsn}},
+		{Path: []string{"vector", "embeddings"}, Values: map[string]any{
+			"local_only": true, "endpoint": "", "document_prefix": setupOllamaDocPrefix,
+			"query_prefix": setupOllamaQueryPrefix, "max_input_chars": setupOllamaMaxInput,
+		}},
+	})
+	require.NoError(t, err)
+	snapshot, err = config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	f.cfg, err = f.cfg.ReloadConfigFile(snapshot)
+	require.NoError(t, err)
+	f.state.cfg = f.cfg
+	f.store, err = store.Open(dsn)
+	require.NoError(t, err)
+	require.NoError(t, f.store.InitSchema())
+	_, _, err = testutil.CreateIndexedSourceMessage(t.Context(), f.store, "archive@example.test", "first", "Orchard", "The orchard has apples.")
+	require.NoError(t, err)
+	f.controller.store = f.store
+	f.controller.dbPath = dsn
+	f.server = api.NewServerWithOptions(api.ServerOptions{OperationGate: f.controller.gate, Config: f.cfg, Store: &storeAPIAdapter{store: f.store, config: f.cfg}, Logger: f.state.logger, VectorCfg: f.cfg.Vector})
+	f.controller.server = f.server
+	f.start(t)
+	f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
+	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, embedlocal.Granite30MModel, active.Model)
+	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
+	require.NoError(t, err)
+	assert.NotEmpty(t, results)
+}
 
 func TestReviewSwitchRejectsNewerActiveGenerationPostgres(t *testing.T) {
 	_, dsn := openServePGSchema(t)
