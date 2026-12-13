@@ -285,26 +285,40 @@ func TestRFC3339DueDateAgendaRankingAndMarkdownDetails(t *testing.T) {
 		Person:      Person{PersonID: 10, Tracked: true, UntrustedText: PersonText{DisplayName: "Pat"}},
 		Actions: []Action{
 			{MessageID: 1, Ordinal: 1, Status: "pending", Text: "Omi timestamp task", Assignee: "Sam", DueDate: "2026-06-15T11:30:00Z", OccurredAt: now.Add(-48 * time.Hour)},
+			{MessageID: 3, Ordinal: 1, Status: "pending", Text: "Upcoming timestamp task", Assignee: "Alex", DueDate: "2026-06-15T10:00:00-05:00", OccurredAt: now.Add(-36 * time.Hour)},
+			{MessageID: 4, Ordinal: 1, Status: "pending", Text: "Date-only task", Assignee: "Pat", DueDate: "2026-06-15", OccurredAt: now.Add(-30 * time.Hour)},
 			{MessageID: 2, Ordinal: 1, Status: "pending", Text: "Undated action", OccurredAt: now.Add(-24 * time.Hour)},
 		},
 		Agenda:            agenda,
 		Meetings:          []Meeting{{Ref: "evt:12@20260615T140000Z", Start: now.Add(-time.Hour), Title: "Standup", Invited: true}},
 		MeetingsTruncated: true,
 		LoopsTruncated:    true,
-	}, Options{AsOf: now, MaxItems: 3, MaxBytes: DefaultMaxBytes, Format: FormatMarkdown})
+	}, Options{AsOf: now, MaxItems: 5, MaxBytes: DefaultMaxBytes, Format: FormatMarkdown})
 
-	require.Len(t, card.Items, 3)
+	require.Len(t, card.Items, 5)
 	assert.Equal(t, 24, card.ItemsDroppedByRank)
 	assert.Equal(t, "action", card.Items[0].Kind)
 	assert.True(t, card.Items[0].Overdue, "RFC3339 deadline 30m before as_of must be overdue")
 	assert.Equal(t, "due", card.Items[0].DateRole)
+	assert.Equal(t, "2026-06-15T11:30:00Z", card.Items[0].Date)
 	assert.Equal(t, "action", card.Items[1].Kind)
-	assert.Equal(t, "recorded", card.Items[1].DateRole)
-	assert.Equal(t, "agenda", card.Items[2].Kind)
-	assert.Equal(t, "Urgent agenda topic", card.Items[2].UntrustedText.Text)
+	assert.False(t, card.Items[1].Overdue, "RFC3339 deadline 3h after as_of must not be overdue")
+	assert.Equal(t, "due", card.Items[1].DateRole)
+	assert.Equal(t, "2026-06-15T15:00:00Z", card.Items[1].Date)
+	assert.Equal(t, "action", card.Items[2].Kind)
+	assert.False(t, card.Items[2].Overdue)
+	assert.Equal(t, "due", card.Items[2].DateRole)
+	assert.Equal(t, "2026-06-15", card.Items[2].Date)
+	assert.Equal(t, "action", card.Items[3].Kind)
+	assert.Equal(t, "recorded", card.Items[3].DateRole)
+	assert.Equal(t, "2026-06-14", card.Items[3].Date)
+	assert.Equal(t, "agenda", card.Items[4].Kind)
+	assert.Equal(t, "Urgent agenda topic", card.Items[4].UntrustedText.Text)
 
 	md := RenderMarkdown(card)
-	assert.Contains(t, md, "(assignee: Sam) [due 2026-06-15 · meeting:1]")
+	assert.Contains(t, md, "- (action [overdue]) Omi timestamp task (assignee: Sam) [due 2026-06-15T11:30:00Z · meeting:1]")
+	assert.Contains(t, md, "- (action) Upcoming timestamp task (assignee: Alex) [due 2026-06-15T15:00:00Z · meeting:3]")
+	assert.Contains(t, md, "- (action) Date-only task (assignee: Pat) [due 2026-06-15 · meeting:4]")
 	assert.Contains(t, md, "(assignee: unassigned) [recorded 2026-06-14 · meeting:2]")
 	assert.Contains(t, md, "24 more follow-up(s) omitted by rank limit; increase max_items (1-10) to see more.")
 	assert.Contains(t, md, "Total: 1+ (capped)")

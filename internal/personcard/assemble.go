@@ -378,15 +378,18 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 			continue
 		}
 		when := action.OccurredAt
+		date := formatDate(when)
 		dateRole := "recorded"
 		overdue := false
 		if dueRaw := strings.TrimSpace(action.DueDate); dueRaw != "" {
 			if due, err := time.Parse(time.DateOnly, dueRaw); err == nil {
 				when = due.UTC()
+				date = formatDate(when)
 				dateRole = "due"
 				overdue = due.UTC().Before(c.AsOf.Truncate(24 * time.Hour))
 			} else if dueTS, err := time.Parse(time.RFC3339Nano, dueRaw); err == nil {
 				when = dueTS.UTC()
+				date = when.Format(time.RFC3339)
 				dateRole = "due"
 				overdue = dueTS.UTC().Before(c.AsOf)
 			}
@@ -394,7 +397,7 @@ func (c *Card) buildItems(in Inputs, opts Options) {
 		candidates = append(candidates, Item{
 			ID:           fmt.Sprintf("action:%d:%d", action.MessageID, action.Ordinal),
 			Kind:         "action",
-			Date:         formatDate(when),
+			Date:         date,
 			DateRole:     dateRole,
 			Overdue:      overdue,
 			Stale:        !action.OccurredAt.IsZero() && c.AsOf.Sub(action.OccurredAt) > 30*24*time.Hour,
