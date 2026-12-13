@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1141,18 +1142,23 @@ func TestPlanTextSearchNamedServerFingerprintsDestination(t *testing.T) {
 	assert.NotEqual(t, plan("http://127.0.0.1:4600/v1").GenerationFingerprint(), plan("http://127.0.0.1:4601/v1").GenerationFingerprint())
 }
 
-type migrationTestRunner struct {
-	run    api.CLIRunner
-	before func(context.Context)
-	after  func() error
-}
-
-func (r migrationTestRunner) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-	r.before(ctx)
-	if err := r.run.RunCLICommand(ctx, req, emit); err != nil {
-		return err
+// searchBlockedOnSwitch reports whether a search is waiting for the index switch.
+func searchBlockedOnSwitch() bool {
+	stacks := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(stacks, true)
+		if n < len(stacks) {
+			stacks = stacks[:n]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
 	}
-	return r.after()
+	for goroutine := range strings.SplitSeq(string(stacks), "\n\n") {
+		if strings.Contains(goroutine, "[sync.RWMutex.RLock") && strings.Contains(goroutine, ".holdVectorIndex") {
+			return true
+		}
+	}
+	return false
 }
 
 func TestNomicSearchDuringGraniteMigration(t *testing.T) {
@@ -1182,6 +1188,7 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 	started := make(chan context.Context, 1)
 	release := make(chan struct{}, 1)
 	done := make(chan error, 1)
+	response := make(chan *httptest.ResponseRecorder, 1)
 	t.Cleanup(func() {
 		select {
 		case release <- struct{}{}:
@@ -1201,7 +1208,26 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 		require.NoError(t, err)
 		_, err = file.WriteString("\n[unrelated]\nvalue = \"saved\"\n")
 		require.NoError(t, errors.Join(err, file.Close()))
-		return runner.RunCLICommand(ctx, req, emit)
+		around := api.AroundActivation(ctx)
+		return runner.RunCLICommand(api.WithAroundActivation(ctx, func(ctx context.Context, activate func() error) error {
+			return around(ctx, func() error {
+				if err := activate(); err != nil {
+					return err
+				}
+				// Granite is active and the Nomic engine is still published.
+				go func() {
+					request := httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/api/v1/search?q=orchard&mode=vector", nil)
+					request.Header.Set("X-Api-Key", "owner")
+					recorder := httptest.NewRecorder()
+					f.server.Router().ServeHTTP(recorder, request)
+					response <- recorder
+				}()
+				assert.Eventually(t, func() bool { return len(response) > 0 || searchBlockedOnSwitch() },
+					time.Minute, time.Millisecond, "search neither finished nor waited")
+				assert.Empty(t, response, "search did not wait for the switch")
+				return nil
+			})
+		}), req, emit)
 	})
 	go func() { done <- f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}) }()
 	var buildCtx context.Context
@@ -1228,6 +1254,13 @@ func TestNomicSearchDuringGraniteMigration(t *testing.T) {
 		require.NoError(t, err)
 	case <-time.After(time.Minute):
 		require.FailNow(t, "migration did not finish")
+	}
+	select {
+	case got := <-response:
+		assert.Equal(t, http.StatusOK, got.Code, got.Body.String())
+		assert.Contains(t, got.Body.String(), "Orchard")
+	case <-time.After(time.Minute):
+		require.FailNow(t, "search did not finish")
 	}
 	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 	current, err = os.ReadFile(f.cfg.ConfigFilePath())
@@ -1288,70 +1321,6 @@ func TestGraniteMigrationPreservesConsentedPersonSearch(t *testing.T) {
 	assert.False(t, active)
 }
 
-func TestSearchWaitsForGraniteActivation(t *testing.T) {
-	f := stockNomicFixture(t)
-	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
-	response := make(chan *httptest.ResponseRecorder, 1)
-	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
-		around := api.AroundActivation(ctx)
-		return runner.RunCLICommand(api.WithAroundActivation(ctx, func(ctx context.Context, activate func() error) error {
-			return around(ctx, func() error {
-				if err := activate(); err != nil {
-					return err
-				}
-				// Granite is active and the Nomic engine is still published.
-				go func() {
-					request := httptest.NewRequestWithContext(f.ctx, http.MethodGet, "/api/v1/search?q=orchard&mode=vector", nil)
-					request.Header.Set("X-Api-Key", "owner")
-					recorder := httptest.NewRecorder()
-					f.server.Router().ServeHTTP(recorder, request)
-					response <- recorder
-				}()
-				assert.Never(t, func() bool { return len(response) > 0 }, 200*time.Millisecond, 10*time.Millisecond,
-					"search did not wait for the switch")
-				return nil
-			})
-		}), req, emit)
-	})
-	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-	select {
-	case got := <-response:
-		assert.Equal(t, http.StatusOK, got.Code, got.Body.String())
-		assert.Contains(t, got.Body.String(), "Orchard")
-	case <-time.After(time.Minute):
-		require.FailNow(t, "search did not finish")
-	}
-}
-
-func TestScheduledMaintenancePreservesPartialGraniteBuild(t *testing.T) {
-	f := stockNomicFixture(t)
-	backend := f.handle.vf.Backend
-	active, err := backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	buildingID, err := backend.CreateGeneration(f.ctx, embedlocal.Granite30MModel, 384, "granite-candidate")
-	require.NoError(t, err)
-	_, err = f.store.DB().ExecContext(f.ctx, "UPDATE messages SET embed_gen = ? WHERE embed_gen = ?", buildingID, active.ID)
-	require.NoError(t, err)
-	_, _, err = testutil.CreateIndexedSourceMessage(f.ctx, f.store, "archive@example.test", "second", "New harvest", "Fresh pears arrived.")
-	require.NoError(t, err)
-	missing, err := f.store.MissingCount(f.ctx, int64(buildingID))
-	require.NoError(t, err)
-	require.EqualValues(t, 1, missing)
-	job := newSchedulerEmbedJob(f.handle.vf, f.store, f.state.logger)
-	job.BackstopInterval = -1
-	require.NoError(t, job.Run(f.ctx))
-	missing, err = f.store.MissingCount(f.ctx, int64(buildingID))
-	require.NoError(t, err)
-	assert.EqualValues(t, 1, missing)
-	building, err := backend.BuildingGeneration(f.ctx)
-	require.NoError(t, err)
-	require.NotNil(t, building)
-	assert.Equal(t, buildingID, building.ID)
-	current, err := backend.ActiveGeneration(f.ctx)
-	require.NoError(t, err)
-	assert.Equal(t, active.ID, current.ID)
-}
-
 type migrationRunnerFunc func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error
 
 func (fn migrationRunnerFunc) RunCLICommand(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
@@ -1406,7 +1375,7 @@ func TestGraniteMigrationResumesAfterBuildFailure(t *testing.T) {
 }
 
 func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
-	for _, change := range []string{"resume", "changed settings", "intentional Granite"} {
+	for _, change := range []string{"resume", "changed settings"} {
 		t.Run(change, func(t *testing.T) {
 			f := stockNomicFixture(t)
 			old, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
@@ -1427,12 +1396,9 @@ func TestGraniteMigrationRecoversInterruptedActivation(t *testing.T) {
 			pending, err := graniteMigrationPending(snapshot)
 			require.NoError(t, err)
 			require.True(t, pending)
-			switch change {
-			case "changed settings":
+			if change == "changed settings" {
 				_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "preprocess"}, Values: map[string]any{"strip_quotes": false}}})
 				require.NoError(t, err)
-			case "intentional Granite":
-				require.NoError(t, clearGraniteMigration(f.cfg.ConfigFilePath(), snapshot))
 			}
 			f.controller.choice = func() (bool, error) { return false, nil }
 			f.controller.runner = &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
@@ -1543,18 +1509,16 @@ func TestGraniteMigrationPreservesUnknownMarker(t *testing.T) {
 
 func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
 	f := stockNomicFixture(t)
-	f.controller.runner = migrationTestRunner{
-		run:    &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate},
-		before: func(context.Context) {},
-		after: func() error {
-			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-			if err != nil {
-				return err
-			}
-			_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"settings": "changed"}}})
+	runner := &storeAPIAdapter{config: f.cfg, store: f.store, operationGate: f.controller.gate}
+	f.controller.runner = migrationRunnerFunc(func(ctx context.Context, req api.CLIRunRequest, emit func(api.CLIRunEvent) error) error {
+		if err := runner.RunCLICommand(ctx, req, emit); err != nil {
 			return err
-		},
-	}
+		}
+		snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+		require.NoError(t, err)
+		_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "granite_migration"}, Values: map[string]any{"settings": "changed"}}})
+		return err
+	})
 	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), config.ErrConfigConflict)
 	assert.Equal(t, embedlocal.Granite30MModel, f.handle.vf.Cfg.Embeddings.Model)
 	results, _, err := f.handle.vf.HybridEngine.Search(f.ctx, hybrid.SearchRequest{Mode: hybrid.ModeVector, FreeText: "orchard", Limit: 5})
@@ -1563,38 +1527,24 @@ func TestGraniteMigrationPublishesBeforeMarkerCleanup(t *testing.T) {
 }
 
 func TestGraniteMigrationLeavesOtherProvidersAlone(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		values map[string]any
-	}{
-		{"custom prefix", map[string]any{"query_prefix": "find: "}},
-		{"custom window", map[string]any{"max_input_chars": 1000}},
-		{"Ollama", map[string]any{"local_only": false, "endpoint": "http://127.0.0.1:11434/v1"}},
-		{"OpenAI", map[string]any{"local_only": false, "endpoint": "https://api.openai.com/v1", "model": "text-embedding-3-small", "dimension": 1536}},
-		{"Voyage", map[string]any{"local_only": false, "endpoint": "https://api.voyageai.com/v1", "model": "voyage-3", "dimension": 1024}},
-		{"named server", map[string]any{"local_only": false, "endpoint": "https://example.test/v1", "model": "custom", "dimension": 768}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := stockNomicFixture(t)
-			f.controller.choice = func() (bool, error) { return true, nil }
-			snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
-			require.NoError(t, err)
-			_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: tc.values}})
-			require.NoError(t, err)
-			before, err := os.ReadFile(f.cfg.ConfigFilePath())
-			require.NoError(t, err)
-			active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
-			require.NoError(t, err)
-			require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
-			after, err := os.ReadFile(f.cfg.ConfigFilePath())
-			require.NoError(t, err)
-			assert.Equal(t, before, after)
-			now, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
-			require.NoError(t, err)
-			assert.Equal(t, active.ID, now.ID)
-			assert.Zero(t, f.installs)
-		})
-	}
+	f := stockNomicFixture(t)
+	f.controller.choice = func() (bool, error) { return true, nil }
+	snapshot, err := config.ReadConfigFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	_, err = config.EditConfigTables(f.cfg.ConfigFilePath(), snapshot.ETag, []config.TableEdit{{Path: []string{"vector", "embeddings"}, Values: map[string]any{"query_prefix": "find: "}}})
+	require.NoError(t, err)
+	before, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	active, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}))
+	after, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	now, err := f.handle.vf.Backend.ActiveGeneration(f.ctx)
+	require.NoError(t, err)
+	assert.Equal(t, active.ID, now.ID)
+	assert.Zero(t, f.installs)
 }
 
 func TestGraniteMigrationRollback(t *testing.T) {

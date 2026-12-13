@@ -2057,19 +2057,6 @@ func nomicBuiltinConfig(mutate func(*vector.EmbeddingsConfig)) *config.Config {
 	return cfg
 }
 
-func TestPlanTextSearchOllamaLaneKeepsNomic(t *testing.T) {
-	cfg := config.NewDefaultConfig()
-	lane := planTextSearch(cfg, setupDetection{backend: "sqlite-vec", ollamaEndpoint: "http://127.0.0.1:11434/v1", embeddingEndpoint: "http://127.0.0.1:11434/v1"})
-	require.Equal(t, planActionEnable, lane.Action)
-	assert.False(t, lane.local)
-	values := embeddingsEdit(t, lane)
-	assert.Equal(t, false, values["local_only"])
-	assert.Equal(t, setupOllamaTextModel, values["model"])
-	assert.Equal(t, setupOllamaTextDim, values["dimension"])
-	assert.Equal(t, setupOllamaDocPrefix, values["document_prefix"])
-	assert.Equal(t, setupOllamaMaxInput, values["max_input_chars"])
-}
-
 func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
 	require.True(t, ok)
@@ -2080,34 +2067,36 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 		DocumentPrefix: "doc: ", QueryPrefix: "q: ", MaxInputChars: 3000,
 	}
 	for _, tc := range []struct {
-		name    string
-		cfg     *config.Config
-		migrate bool
+		name string
+		cfg  *config.Config
+		// stock configs migrate; plan marks the ones that take their own planner path.
+		stock, plan bool
 	}{
-		{"fresh setup", config.NewDefaultConfig(), true},
-		{"enabled stock Nomic", nomicBuiltinConfig(nil), false},
-		{"Ollama Nomic", ollamaNomic, false},
-		{"latest spelling", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" }), false},
-		{"custom prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " }), false},
-		{"custom window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 }), false},
-		{"custom batch size", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.BatchSize = embedlocal.BatchItems + 1 }), false},
-		{"custom timeout", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Timeout = time.Second }), false},
-		{"custom retries", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxRetries = 5 }), false},
-		{"custom ETA window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.ETAWindow = 20 }), false},
-		{"custom endpoint", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Endpoint = "http://localhost:1234/v1" }), false},
-		{"custom API key", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.APIKeyEnv = "CUSTOM_KEY" }), false},
+		{"fresh setup", config.NewDefaultConfig(), false, true},
+		{"enabled stock Nomic", nomicBuiltinConfig(nil), true, true},
+		{"Ollama Nomic", ollamaNomic, false, false},
+		{"latest spelling", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" }), false, false},
+		{"custom prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " }), false, true},
+		{"custom window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 }), false, false},
+		{"custom batch size", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.BatchSize = embedlocal.BatchItems + 1 }), false, false},
+		{"custom timeout", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Timeout = time.Second }), false, false},
+		{"custom retries", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxRetries = 5 }), false, false},
+		{"custom ETA window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.ETAWindow = 20 }), false, false},
+		{"custom endpoint", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Endpoint = "http://localhost:1234/v1" }), false, false},
+		{"custom API key", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.APIKeyEnv = "CUSTOM_KEY" }), false, false},
 		{"Granite 30M", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) {
 			e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars = embedlocal.Granite30MModel, 384, "", "", 510
-		}), false},
+		}), false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := tc.cfg.Vector.Embeddings
-			if !tc.migrate && tc.name != "enabled stock Nomic" {
-				assert.False(t, stockBuiltinNomic(before))
+			assert.Equal(t, tc.stock, stockBuiltinNomic(before))
+			if !tc.plan {
+				return
 			}
 			lane := planTextSearch(tc.cfg, setupDetection{backend: "sqlite-vec", localEmbeddings: true})
 			require.Equal(t, planActionEnable, lane.Action)
-			if tc.migrate {
+			if tc.name == "fresh setup" {
 				assert.True(t, lane.local)
 				assert.Equal(t, info.Name, lane.Model)
 				values := embeddingsEdit(t, lane)

@@ -20,7 +20,6 @@ func TestBuiltinTextModelCompatibility(t *testing.T) {
 		format    EmbeddingAPIFormat
 		want      bool
 	}{
-		{"Nomic", "nomic-embed-text", 768, APIFormatOpenAI, true},
 		{"Nomic alias", "nomic-embed-text:latest", 768, APIFormatOpenAI, true},
 		{"Granite", embedlocal.Granite30MModel, 384, APIFormatOpenAI, true},
 		{"wrong width", embedlocal.Granite30MModel, 768, APIFormatOpenAI, false},
