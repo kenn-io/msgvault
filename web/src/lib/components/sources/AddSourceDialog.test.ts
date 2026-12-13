@@ -13,7 +13,7 @@ const encoder = new TextEncoder();
 type Call = { method: string; path: string; body?: Record<string, unknown>; signal: AbortSignal };
 
 /** A fake daemon: the sign-in stream stays open until the test sends its events. */
-function daemon({ googleClient = false, microsoftClient = false, redirectURI = 'http://localhost:8089/callback/microsoft', jobs = [{ status: 'done', processed: 3, added: 3 }] as Record<string, unknown>[], holdRegistration = false } = {}) {
+function daemon({ googleClient = false, microsoftClient = false, redirectURI = 'http://localhost:8089/callback/microsoft', jobs = [{ status: 'done', processed: 3, added: 3 }] as Record<string, unknown>[], holdRegistration = false, savedSchedule = '', refuseSchedule = '' } = {}) {
   const calls: Call[] = [];
   let releaseRegistration = () => {};
   const registration = holdRegistration ? new Promise<void>(resolve => (releaseRegistration = resolve)) : Promise.resolve();
@@ -40,6 +40,10 @@ function daemon({ googleClient = false, microsoftClient = false, redirectURI = '
         args[0] === 'add-o365' ? 'imaps://reader%40example.com@outlook.office365.com:993' : 'reader@example.com';
       return new Response(`${JSON.stringify({ type: 'stdout', data: `Account added.\n${JSON.stringify({ source_id: 42, identifier })}\n` })}\n{"type":"complete"}\n`);
     }
+    if (path === '/api/v1/sources/42/sync-settings') return Response.json({ schedule: savedSchedule, enabled: false, pending_restart: false }, { headers: { ETag: '"one"' } });
+    if (path === '/api/v1/accounts') return refuseSchedule
+      ? Response.json({ message: refuseSchedule }, { status: 500 })
+      : Response.json({ status: 'created', message: 'Account added' }, { status: 201 });
     const job = jobs[Math.min(imports++, jobs.length - 1)];
     return Response.json({ account: 'reader@example.com', job_id: 'job', processed: 0, added: 0, skipped: 0, created_at: '2026-01-01T00:00:00Z', started_at: null, finished_at: null, ...job });
   });
@@ -91,6 +95,7 @@ it.each(['client file', 'Workspace'])("adds Gmail on a fresh install from the cl
     expect(screen.getByRole('button', { name: 'Back to Add source' })).toBeDefined();
     expect(fake.posts('/cli/run')[0].body?.args).toEqual(expect.arrayContaining(['add-account', '--', 'reader@example.com']));
     expect(fake.posts('/imports')[0].body).toEqual({ account: 'reader@example.com', source_id: 42 });
+    expect(fake.posts('/accounts')[0].body).toEqual({ email: 'reader@example.com', schedule: '', enabled: true });
     await fireEvent.click(screen.getByRole('button', { name: 'Back to Add source' }));
     expect(screen.getByRole('list', { name: 'Source kinds' })).toBeDefined();
   } else {
@@ -311,6 +316,29 @@ it('shows the entered username and keeps the primary action steady while adding 
   expect(screen.queryByText(/imaps:/)).toBeNull();
   expect(args).toEqual(expect.arrayContaining(['--host=imap.example.com', '--username=reader@example.com', '--starttls']));
   expect(fake.posts('/imports')[0].body).toEqual({ account: 'imap://reader%40example.com@imap.example.com:143', source_id: 42 });
+});
+
+it.each([
+  ['schedules a new IMAP account before the first sync', '', ['/accounts', '/imports']],
+  ['keeps a schedule the account already has', '0 5 * * *', ['/imports']],
+])('%s', async (_, savedSchedule, posted) => {
+  const fake = daemon({ savedSchedule });
+  open('imap', fake);
+  await fillIMAP();
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  await screen.findByText('First sync finished · 3 added');
+  expect(fake.calls.filter(call => call.method === 'POST').map(call => call.path.replace('/api/v1', ''))).toEqual(['/cli/run', ...posted]);
+  if (!savedSchedule) expect(fake.posts('/accounts')[0].body).toEqual({ email: 'imaps://reader%40example.com@imap.example.com:993', schedule: '', enabled: true });
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('warns and still runs the first sync when the schedule cannot be saved', async () => {
+  const fake = daemon({ refuseSchedule: 'refusing to save config' });
+  open('imap', fake);
+  await fillIMAP();
+  await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
+  await screen.findByText('First sync finished · 3 added');
+  expect(screen.getByRole('alert').textContent).toBe("New mail won't sync on its own. Turn on Sync on a schedule in this account's panel. refusing to save config");
 });
 
 it('fills a provider preset over earlier server settings', async () => {

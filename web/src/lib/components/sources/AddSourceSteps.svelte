@@ -4,7 +4,7 @@
   import type { APIClient } from '../../api/client';
   import type { ImportJobResponse } from '../../api/generated/models/importJobResponse';
   import type { MailSignInStatus } from '../../api/generated/models/mailSignInStatus';
-  import { importStatus, registerAccount, signIn, signInStatus, startImport } from '../../sources/mail-account';
+  import { importStatus, registerAccount, scheduleNewAccount, signIn, signInStatus, startImport } from '../../sources/mail-account';
   import { IMAP_PRESETS, type CommandSourceKind } from '../../sources/add-source';
   import InlineNotice from '../common/InlineNotice.svelte';
 
@@ -30,6 +30,7 @@
   let lookupError = $state('');
   let settingsRevision = $state(0);
   let stage = $state<'form' | 'waiting' | 'adding' | 'syncing' | 'done' | 'failed'>('form');
+  let scheduleError = $state('');
   let error = $state(''), urls = $state<string[]>([]), account = $state(''), job = $state<ImportJobResponse>();
   // The daemon's source identifier (for IMAP, a URL) starts the sync; `account` keeps what the user entered.
   let sourceID = 0, identifier = '';
@@ -99,6 +100,9 @@
       identifier = registered.identifier;
       registering = false;
       password = '';
+      // No abort signal: closing the dialog still adds the account, so it still gets its schedule.
+      try { await scheduleNewAccount(client, sourceID, identifier); }
+      catch (e) { scheduleError = `New mail won't sync on its own. Turn on Sync on a schedule in this account's panel. ${message(e, '')}`; }
       await sync(signal);
     } catch (e) {
       if (registering) onpartial();
@@ -213,7 +217,7 @@
   {:else if stage === 'done'}
     <InlineNotice tone="success" message={`First sync finished · ${(job?.summary?.added ?? job?.added ?? 0).toLocaleString()} added${job?.summary?.errors ? ` · ${job.summary.errors.toLocaleString()} errors` : ''}`} />
   {/if}
-  {#if error || lookupError}<p role="alert">{error || lookupError}</p>{/if}
+  {#if scheduleError || error || lookupError}<p role="alert">{[scheduleError, error || lookupError].filter(Boolean).join('\n')}</p>{/if}
   {#if stage === 'form' && kind.id === 'imap'}
     {#if preset}<p>{preset.name} requires an app password. <a href={preset.appPasswords} target="_blank" rel="noreferrer">Create one</a></p>
     {:else}<p>Use an app password if your provider offers one.</p>{/if}

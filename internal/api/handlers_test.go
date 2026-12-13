@@ -5570,6 +5570,31 @@ func TestHandleAddAccountSchedulesEntryWithoutSchedule(t *testing.T) {
 	}, saved.Accounts)
 }
 
+func TestHandleAddAccountSchedulesDotlessIMAPIdentifier(t *testing.T) {
+	t.Parallel()
+	require := require.New(t)
+	assert := assert.New(t)
+	tmpDir := t.TempDir()
+	cfg := &config.Config{Server: config.ServerConfig{APIPort: 8080}, HomeDir: tmpDir}
+	sched := newMockScheduler()
+	srv := NewServer(cfg, nil, sched, testLogger())
+
+	const identifier = "imaps://alice@mailhost:993"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(`{"email":"`+identifier+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+
+	require.Equal(http.StatusCreated, w.Code, "status (body: %s)", w.Body.String())
+	assert.Equal([]string{identifier}, sched.addedAccts)
+	var saved struct {
+		Accounts []config.AccountSchedule `toml:"accounts"`
+	}
+	_, err := toml.DecodeFile(filepath.Join(tmpDir, "config.toml"), &saved)
+	require.NoError(err)
+	assert.Equal([]config.AccountSchedule{{Email: identifier, Schedule: "0 2 * * *", Enabled: true}}, saved.Accounts)
+}
+
 func TestHandleAddAccountInvalidCron(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{

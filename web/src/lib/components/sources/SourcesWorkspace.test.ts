@@ -329,6 +329,17 @@ describe('SourcesWorkspace', () => {
     expect(await screen.findByText('Channel unavailable')).toBeDefined();
   });
 
+  it('shows when a scheduled source syncs next, only while it is scheduled', async () => {
+    const next = '2026-07-20T02:00:00Z';
+    render(SourcesWorkspace, { client: createAPIClient(api([
+      source({ scheduled: true, next_sync_at: next }),
+      source({ id: 2, display_name: 'Unscheduled', scheduled: false, next_sync_at: next }),
+    ])) });
+    const scheduled = (await screen.findByRole('button', { name: 'Details for Archive' })).closest('tr')!;
+    expect(within(scheduled).getByText(formatDateTime(next)).closest('span')!.textContent).toBe(`Next sync ${formatDateTime(next)}`);
+    expect(screen.getByRole('button', { name: 'Details for Unscheduled' }).closest('tr')!.textContent).not.toContain('Next sync');
+  });
+
   it('shows a scheduled sync that queues after the page opens until it starts', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const queuedAt = '2026-10-01T15:04:00Z';
@@ -518,7 +529,7 @@ describe('SourcesWorkspace', () => {
     expect(summary.getAttribute('title')).toBe('0 */6 * * *');
     expect(screen.queryByText('0 */6 * * *')).toBeNull();
     expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
-    expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
+    expect(within(screen.getByRole('region', { name: 'Schedule' })).getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();

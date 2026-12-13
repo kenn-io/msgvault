@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
+	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/meta"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/personscope/resolver"
@@ -2734,7 +2735,10 @@ func (s *Server) handleAddAccount(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing_email", "Email is required")
 		return
 	}
-	if !strings.Contains(req.Email, "@") || !strings.Contains(req.Email, ".") {
+	// An IMAP account is registered under its server URL, whose host needs no dot.
+	imapConfig, imapErr := imapclient.ParseIdentifier(req.Email)
+	isIMAP := imapErr == nil && imapConfig.Host != ""
+	if !isIMAP && (!strings.Contains(req.Email, "@") || !strings.Contains(req.Email, ".")) {
 		writeError(w, http.StatusBadRequest, "invalid_email", "Invalid email format")
 		return
 	}
