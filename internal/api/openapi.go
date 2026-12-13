@@ -490,7 +490,8 @@ import (
 // 5.94.0 binds a person brief rejection to an optional version.
 // 5.95.0 reports saved search provider startup and retry status.
 // 5.97.0 adds visibility filters for person fact evidence and pin writes.
-const APISchemaVersion = "5.97.0"
+// 5.98.0 adds GET /api/v1/timeline for bounded day, relationship, and anchor views.
+const APISchemaVersion = "5.98.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1368,6 +1369,16 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			}
 			rawFilter.Extensions["x-go-type"] = "jsontext.Value"
 			rawFilter.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
+		}
+	}
+	if open := schemas["TimelineOpen"]; open != nil {
+		if args := open.Properties["args"]; args != nil {
+			if args.Extensions == nil {
+				args.Extensions = map[string]any{}
+			}
+			args.AdditionalProperties = true
+			args.Extensions["x-go-type"] = "map[string]jsontext.Value"
+			args.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
 		}
 	}
 	for schemaName, properties := range map[string][]string{
