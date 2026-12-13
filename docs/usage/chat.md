@@ -1450,7 +1450,7 @@ appear only in owner sessions with writes enabled, over stdio or HTTP protocol
 Calling `stage_deletion` writes a pending deletion manifest through your
 selected daemon (on the remote host if one is configured, or on the local
 daemon otherwise). It does **not** delete any messages. To run the deletion,
-execute `msgvault deletion execute` from the CLI. See
+execute `msgvault deletion execute <batch_id>` from the CLI. See
 [Deleting Email](/docs/usage/deletion/) for the full workflow.
 
 The tool returns the batch ID, message count, and next steps:
@@ -1460,7 +1460,7 @@ The tool returns the batch ID, message count, and next steps:
   "batch_id": "20260224-095132-from-linkedin",
   "message_count": 150,
   "status": "pending",
-  "next_step": "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault deletion execute'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute'. Run 'msgvault deletion cancel 20260224-095132-from-linkedin' to cancel"
+  "next_step": "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault deletion execute 20260224-095132-from-linkedin'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute 20260224-095132-from-linkedin'. Run 'msgvault deletion cancel 20260224-095132-from-linkedin' to cancel"
 }
 ```
 

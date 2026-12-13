@@ -987,7 +987,7 @@ func stageDeletionDefinition(selection bool) toolDefinition {
 		description += "Alternatively pass only a 'selection' built from explore_deletion_selection; the client must confirm its query, filters, exclusions, counts, and sample message IDs. "
 		output = operationalOutputSchema(output)
 	}
-	description += "To execute, set '[deletion] remote_enabled = true' in the invoking CLI's config.toml for durable consent, then run 'msgvault deletion execute'. One-command alternative: MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute."
+	description += "To execute, set '[deletion] remote_enabled = true' in the invoking CLI's config.toml for durable consent, then run 'msgvault deletion execute <batch_id>'. One-command alternative: MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute <batch_id>."
 	return writeDefinition(ToolStageDeletion, description, input, output, (*handlers).stageDeletion)
 }
 

@@ -3478,6 +3478,8 @@ func TestStageDeletion(t *testing.T) {
 			assert.Equal(2, resp.MessageCount)
 			assert.Equal("pending", resp.Status)
 			assert.NotEmpty(resp.BatchID)
+			assert.Contains(resp.NextStep, "'msgvault deletion execute "+resp.BatchID+"'")
+			assert.Contains(resp.NextStep, "'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute "+resp.BatchID+"'")
 			if tc.matched == 2 {
 				assert.Zero(resp.SkippedCount)
 				assert.NotContains(resp.NextStep, "skipped")

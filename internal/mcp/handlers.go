@@ -2718,7 +2718,8 @@ func (h *handlers) stageDeletion(ctx context.Context, req toolRequest) (*toolRes
 }
 
 func deletionNextStep(id string, skipped, staged int, searchNote string) string {
-	next := searchNote + "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault deletion execute'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute'. Run 'msgvault deletion cancel " + id + "' to cancel"
+	// Name the batch so execution cannot pick up another pending batch.
+	next := searchNote + "In the invoking CLI's config.toml, set '[deletion] remote_enabled = true' for durable consent and run 'msgvault deletion execute " + id + "'; for one command instead, run 'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute " + id + "'. Run 'msgvault deletion cancel " + id + "' to cancel"
 	if skipped > 0 {
 		next = fmt.Sprintf("%d of %d matching item(s) were skipped because they are no longer in the archive or cannot be deleted from their source. ", skipped, skipped+staged) + next
 	}

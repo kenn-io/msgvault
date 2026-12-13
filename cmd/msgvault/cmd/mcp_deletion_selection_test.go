@@ -153,7 +153,11 @@ func TestMCPStageDeletionSelectionConfirmsReviewedSelection(t *testing.T) {
 		BatchID  string `json:"batch_id"`
 		NextStep string `json:"next_step"`
 	}](t, call(session, "stage_deletion", map[string]any{"selection": selection}))
-	assert.Contains(t, staged.NextStep, "msgvault deletion cancel "+staged.BatchID)
+	// Each suggested command names this batch, so executing it cannot pick up
+	// another pending batch for the same account.
+	for _, command := range []string{"'msgvault deletion execute " + staged.BatchID + "'", "'MSGVAULT_ENABLE_REMOTE_DELETE=1 msgvault deletion execute " + staged.BatchID + "'", "'msgvault deletion cancel " + staged.BatchID + "'"} {
+		assert.Contains(t, staged.NextStep, command)
+	}
 	listed := manifests()
 	require.Len(t, listed, 1)
 	assert.Equal(t, staged.BatchID, listed[0].ID)
