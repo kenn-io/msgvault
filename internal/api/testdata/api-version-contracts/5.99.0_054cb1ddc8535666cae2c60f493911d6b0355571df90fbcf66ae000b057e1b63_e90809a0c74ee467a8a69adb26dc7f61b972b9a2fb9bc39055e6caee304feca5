@@ -1,0 +1,1 @@
+Add owner-only GET /api/v1/people/{ref}/card for bounded cited person cards.

@@ -61,6 +61,7 @@ type catalogCapabilities struct {
 	meetingSuggestions   bool
 	meetingDecisions     bool
 	personAgenda         bool
+	personCards          bool
 	personTier           bool
 	kata                 bool
 	kataLookup           bool
@@ -166,6 +167,7 @@ func capabilitiesFor(opts ServeOptions) catalogCapabilities {
 		meetingSuggestions:   opts.Meetings != nil && opts.MeetingSuggestions,
 		meetingDecisions:     opts.Meetings != nil && opts.MeetingDecisions,
 		personAgenda:         opts.PersonAgendaBackend != nil,
+		personCards:          opts.PersonCardsBackend != nil && !opts.DelegatedOnly,
 		personTier:           opts.PersonTierBackend != nil,
 		kata:                 opts.Kata != nil,
 		kataLookup:           opts.Kata != nil && opts.KataLookup,
@@ -299,6 +301,7 @@ func operationDefinitions(capabilities catalogCapabilities) []toolDefinition {
 		getPersonProfileDefinition(nil),
 		getPersonRelationshipDefinition(nil),
 		getPersonAgendaDefinition(),
+		getPersonCardDefinition(),
 		previewPersonTiersDefinition(),
 		explainPersonTierDefinition(),
 		findContactCandidatesDefinition(),

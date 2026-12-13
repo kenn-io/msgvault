@@ -3657,6 +3657,23 @@ func (s SetPersonFactPinPathKind) Validate() error {
 	}
 }
 
+type GetPersonCardQueryFormat string
+
+const (
+	GetPersonCardQueryFormatJSON     GetPersonCardQueryFormat = "json"
+	GetPersonCardQueryFormatMarkdown GetPersonCardQueryFormat = "markdown"
+)
+
+// Validate checks if the GetPersonCardQueryFormat value is valid
+func (g GetPersonCardQueryFormat) Validate() error {
+	switch g {
+	case GetPersonCardQueryFormatJSON, GetPersonCardQueryFormatMarkdown:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid GetPersonCardQueryFormat value, got: %v", g))
+	}
+}
+
 type ListPersonRelationshipReviewsQueryStatus string
 
 const (
