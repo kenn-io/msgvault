@@ -534,9 +534,15 @@ func (s *Syncer) fullSyncRequestFingerprint() string {
 }
 
 // CanResumeFullSync reports whether run was started by the same full-sync
-// request this Syncer makes, including its query and limit.
+// request this Syncer makes, including its query and limit but ignoring
+// GmailSkipSpamTrash. A run with the other setting is not reused as a
+// checkpoint: the full sync starts its scan over.
 func (s *Syncer) CanResumeFullSync(run *store.SyncRun) bool {
-	return checkpointMatchesRequest(run, s.fullSyncRequestFingerprint())
+	opts := *s.opts
+	opts.GmailSkipSpamTrash = !opts.GmailSkipSpamTrash
+	other := Syncer{opts: &opts}
+	return checkpointMatchesRequest(run, s.fullSyncRequestFingerprint()) ||
+		checkpointMatchesRequest(run, other.fullSyncRequestFingerprint())
 }
 
 // failStoppedSync attempts to mark a stopped worker's run failed.

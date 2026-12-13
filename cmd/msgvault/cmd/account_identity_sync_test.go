@@ -155,6 +155,18 @@ func TestAddServiceAccountDefaultIdentityScheduledSync(t *testing.T) {
 	_, err = runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
 	require.ErrorContains(err, "run full sync first")
 	assert.False(listed, "a narrowed sync's mailbox is not listed")
+	// Changing the Spam/Trash setting must not strand a stopped first sync.
+	require.NoError(st.RemoveSource(src.ID))
+	src, err = st.GetOrCreateSource(sourceTypeGmail, "user@example.com")
+	require.NoError(err)
+	stopFullSync(t, st, *msgsync.DefaultOptions())
+	cfg.Accounts = []config.AccountSchedule{{Email: "user@example.com", GmailSkipSpamTrash: true}}
+	_, err = runScheduledGmailSync(ctx, "user@example.com", src, st, nil, invocationFromContext(ctx))
+	require.NoError(err)
+	assert.True(listed, "a full sync lists the mailbox")
+	synced, err := st.GetSourceByID(src.ID)
+	require.NoError(err)
+	assert.Equal("100", synced.SyncCursor.String)
 }
 
 // stopFullSync runs a real full sync of user@example.com that fails while
