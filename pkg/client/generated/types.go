@@ -12145,6 +12145,359 @@ func (p PersonBriefVersionsResponse) Validate() error {
 	return errors
 }
 
+type PersonCardBrief struct {
+	Citations      []string  `json:"citations" validate:"required"`
+	CitationsCount int64     `json:"citations_count"`
+	ContentTrust   string    `json:"content_trust" validate:"required"`
+	Evidence       []string  `json:"evidence" validate:"required"`
+	GeneratedAt    time.Time `json:"generated_at" validate:"required"`
+	Text           *string   `json:"text,omitzero"`
+	Version        int64     `json:"version"`
+}
+
+func (p PersonCardBrief) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PersonCardCandidate struct {
+	ContentTrust  string `json:"content_trust" validate:"required"`
+	DisplayName   string `json:"display_name" validate:"required"`
+	ParticipantID *int64 `json:"participant_id,omitempty"`
+	PersonID      *int64 `json:"person_id,omitempty"`
+}
+
+func (p PersonCardCandidate) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PersonCardCard struct {
+	Brief              *PersonCardBrief           `json:"brief" validate:"omitempty"`
+	Coverage           PersonCardCoverage         `json:"coverage"`
+	Excluded           []string                   `json:"excluded" validate:"required"`
+	Items              []PersonCardItem           `json:"items" validate:"required"`
+	ItemsDroppedByRank int64                      `json:"items_dropped_by_rank"`
+	LastInteraction    *PersonCardLastInteraction `json:"last_interaction" validate:"omitempty"`
+	Meetings           PersonCardMeetings         `json:"meetings"`
+	Person             PersonCardPerson           `json:"person"`
+}
+
+func (p PersonCardCard) Validate() error {
+	var errors runtime.ValidationErrors
+	if p.Brief != nil {
+		if v, ok := any(p.Brief).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Brief", err)
+			}
+		}
+	}
+	if v, ok := any(p.Coverage).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Coverage", err)
+		}
+	}
+	if err := typesValidator.Var(p.Excluded, "required"); err != nil {
+		errors = errors.Append("Excluded", err)
+	}
+	if err := typesValidator.Var(p.Items, "required"); err != nil {
+		errors = errors.Append("Items", err)
+	}
+	for i, item := range p.Items {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Items[%d]", i), err)
+			}
+		}
+	}
+	if p.LastInteraction != nil {
+		if v, ok := any(p.LastInteraction).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("LastInteraction", err)
+			}
+		}
+	}
+	if v, ok := any(p.Meetings).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Meetings", err)
+		}
+	}
+	if v, ok := any(p.Person).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Person", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type PersonCardCite struct {
+	At          *time.Time `json:"at" validate:"required"`
+	EvidenceRef *string    `json:"evidence_ref,omitzero"`
+	Kind        string     `json:"kind" validate:"required"`
+	Ref         string     `json:"ref" validate:"required"`
+	WebURL      *string    `json:"web_url,omitzero"`
+}
+
+func (p PersonCardCite) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PersonCardCoverage struct {
+	ActionsTruncated  bool `json:"actions_truncated"`
+	AgendaTruncated   bool `json:"agenda_truncated"`
+	LoopsTruncated    bool `json:"loops_truncated"`
+	MeetingsTruncated bool `json:"meetings_truncated"`
+}
+
+type PersonCardItem struct {
+	Cite          PersonCardCite     `json:"cite"`
+	ContentTrust  string             `json:"content_trust" validate:"required"`
+	Date          string             `json:"date" validate:"required"`
+	DateRole      string             `json:"date_role" validate:"required"`
+	ID            string             `json:"id" validate:"required"`
+	Kind          string             `json:"kind" validate:"required"`
+	Overdue       bool               `json:"overdue"`
+	Rank          int64              `json:"rank"`
+	Stale         bool               `json:"stale"`
+	Subkind       *string            `json:"subkind,omitzero"`
+	UntrustedText PersonCardItemText `json:"untrusted_text"`
+}
+
+func (p PersonCardItem) Validate() error {
+	var errors runtime.ValidationErrors
+	if v, ok := any(p.Cite).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Cite", err)
+		}
+	}
+	if err := typesValidator.Var(p.ContentTrust, "required"); err != nil {
+		errors = errors.Append("ContentTrust", err)
+	}
+	if err := typesValidator.Var(p.Date, "required"); err != nil {
+		errors = errors.Append("Date", err)
+	}
+	if err := typesValidator.Var(p.DateRole, "required"); err != nil {
+		errors = errors.Append("DateRole", err)
+	}
+	if err := typesValidator.Var(p.ID, "required"); err != nil {
+		errors = errors.Append("ID", err)
+	}
+	if err := typesValidator.Var(p.Kind, "required"); err != nil {
+		errors = errors.Append("Kind", err)
+	}
+	if v, ok := any(p.UntrustedText).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("UntrustedText", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type PersonCardItemText struct {
+	Assignee    *string `json:"assignee,omitzero"`
+	Label       *string `json:"label,omitzero"`
+	List        *string `json:"list,omitzero"`
+	StatusLabel *string `json:"status_label,omitzero"`
+	Text        string  `json:"text" validate:"required"`
+	WebURL      *string `json:"web_url,omitzero"`
+}
+
+func (p PersonCardItemText) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PersonCardLastInteraction struct {
+	At                   *time.Time `json:"at" validate:"required"`
+	CadenceDueAt         *time.Time `json:"cadence_due_at" validate:"required"`
+	CadenceOverdueAtAsOf bool       `json:"cadence_overdue_at_as_of"`
+	CadenceStatus        string     `json:"cadence_status" validate:"required"`
+	Channel              string     `json:"channel" validate:"required"`
+	Direction            string     `json:"direction" validate:"required"`
+	InteractionCount     int64      `json:"interaction_count"`
+	LastInboundAt        *time.Time `json:"last_inbound_at" validate:"required"`
+	LastOutboundAt       *time.Time `json:"last_outbound_at" validate:"required"`
+	ProjectionComputedAt time.Time  `json:"projection_computed_at" validate:"required"`
+	ProjectionStale      bool       `json:"projection_stale"`
+	Ref                  string     `json:"ref" validate:"required"`
+}
+
+func (p PersonCardLastInteraction) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PersonCardMeetings struct {
+	Count         int64                     `json:"count"`
+	LastInvitedAt *time.Time                `json:"last_invited_at" validate:"required"`
+	LastMetAt     *time.Time                `json:"last_met_at" validate:"required"`
+	Recent        []PersonCardRecentMeeting `json:"recent" validate:"required"`
+	WindowDays    int64                     `json:"window_days"`
+}
+
+func (p PersonCardMeetings) Validate() error {
+	var errors runtime.ValidationErrors
+	if p.LastInvitedAt != nil {
+		if err := typesValidator.Var(p.LastInvitedAt, "required"); err != nil {
+			errors = errors.Append("LastInvitedAt", err)
+		}
+	}
+	if p.LastMetAt != nil {
+		if err := typesValidator.Var(p.LastMetAt, "required"); err != nil {
+			errors = errors.Append("LastMetAt", err)
+		}
+	}
+	if err := typesValidator.Var(p.Recent, "required"); err != nil {
+		errors = errors.Append("Recent", err)
+	}
+	for i, item := range p.Recent {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Recent[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type PersonCardOmitted struct {
+	Brief    bool  `json:"brief"`
+	Items    int64 `json:"items"`
+	Meetings int64 `json:"meetings"`
+}
+
+type PersonCardPerson struct {
+	ContentTrust    string               `json:"content_trust" validate:"required"`
+	Emails          []string             `json:"emails" validate:"required"`
+	InferredChannel string               `json:"inferred_channel" validate:"required"`
+	PersonID        int64                `json:"person_id"`
+	PrimaryChannel  string               `json:"primary_channel" validate:"required"`
+	Tracked         bool                 `json:"tracked"`
+	UntrustedText   PersonCardPersonText `json:"untrusted_text"`
+	VcardUID        string               `json:"vcard_uid" validate:"required"`
+}
+
+func (p PersonCardPerson) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(p.ContentTrust, "required"); err != nil {
+		errors = errors.Append("ContentTrust", err)
+	}
+	if err := typesValidator.Var(p.Emails, "required"); err != nil {
+		errors = errors.Append("Emails", err)
+	}
+	if err := typesValidator.Var(p.InferredChannel, "required"); err != nil {
+		errors = errors.Append("InferredChannel", err)
+	}
+	if err := typesValidator.Var(p.PrimaryChannel, "required"); err != nil {
+		errors = errors.Append("PrimaryChannel", err)
+	}
+	if v, ok := any(p.UntrustedText).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("UntrustedText", err)
+		}
+	}
+	if err := typesValidator.Var(p.VcardUID, "required"); err != nil {
+		errors = errors.Append("VcardUID", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type PersonCardPersonText struct {
+	Categories       []string `json:"categories" validate:"required"`
+	DisplayName      string   `json:"display_name" validate:"required"`
+	OrganizationName string   `json:"organization_name" validate:"required"`
+	Title            string   `json:"title" validate:"required"`
+}
+
+func (p PersonCardPersonText) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PersonCardRecentMeeting struct {
+	Basis        string    `json:"basis" validate:"required"`
+	ContentTrust string    `json:"content_trust" validate:"required"`
+	Ref          string    `json:"ref" validate:"required"`
+	Start        time.Time `json:"start" validate:"required"`
+	Title        string    `json:"title" validate:"required"`
+}
+
+func (p PersonCardRecentMeeting) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(p))
+}
+
+type PersonCardResult struct {
+	AsOf          time.Time             `json:"as_of" validate:"required"`
+	Candidates    []PersonCardCandidate `json:"candidates" validate:"required"`
+	Card          *PersonCardCard       `json:"card" validate:"omitempty"`
+	CollectedAt   time.Time             `json:"collected_at" validate:"required"`
+	Content       *string               `json:"content" validate:"omitempty"`
+	ContentBytes  int64                 `json:"content_bytes"`
+	Format        string                `json:"format" validate:"required"`
+	Gaps          []string              `json:"gaps" validate:"required"`
+	Omitted       PersonCardOmitted     `json:"omitted"`
+	ParticipantID *int64                `json:"participant_id" validate:"omitempty"`
+	Ref           string                `json:"ref" validate:"required"`
+	SchemaVersion int64                 `json:"schema_version"`
+	Status        string                `json:"status" validate:"required"`
+	Truncated     bool                  `json:"truncated"`
+}
+
+func (p PersonCardResult) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(p.AsOf, "required"); err != nil {
+		errors = errors.Append("AsOf", err)
+	}
+	if err := typesValidator.Var(p.Candidates, "required"); err != nil {
+		errors = errors.Append("Candidates", err)
+	}
+	for i, item := range p.Candidates {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Candidates[%d]", i), err)
+			}
+		}
+	}
+	if p.Card != nil {
+		if v, ok := any(p.Card).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Card", err)
+			}
+		}
+	}
+	if err := typesValidator.Var(p.CollectedAt, "required"); err != nil {
+		errors = errors.Append("CollectedAt", err)
+	}
+	if err := typesValidator.Var(p.Format, "required"); err != nil {
+		errors = errors.Append("Format", err)
+	}
+	if err := typesValidator.Var(p.Gaps, "required"); err != nil {
+		errors = errors.Append("Gaps", err)
+	}
+	if v, ok := any(p.Omitted).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Omitted", err)
+		}
+	}
+	if err := typesValidator.Var(p.Ref, "required"); err != nil {
+		errors = errors.Append("Ref", err)
+	}
+	if err := typesValidator.Var(p.Status, "required"); err != nil {
+		errors = errors.Append("Status", err)
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
 type PersonCategory struct {
 	Envelope        ValueEnvelope `json:"envelope"`
 	NormalizedValue string        `json:"normalized_value" validate:"required"`

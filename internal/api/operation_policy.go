@@ -203,6 +203,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"generatePersonBrief":      {},
 	"getPersonBrief":           {},
 	"getPersonBriefEnrollment": {},
+	"getPersonCard":            {},
 	"listPersonBriefVersions":  {},
 	"rejectPersonBrief":        {},
 	"setPersonBriefEnrollment": {},

@@ -53,6 +53,7 @@ func daemonProxyMemoryOptions() ServeOptions {
 			peoplebrowser.OrganizationLister
 		}{},
 		PersonAgendaBackend:  struct{ PersonAgendaBackend }{},
+		PersonCardsBackend:   struct{ PersonCardsBackend }{},
 		PersonTierBackend:    struct{ PersonTierBackend }{},
 		ContactRoutesBackend: struct{ ContactRoutesBackend }{},
 		Kata:                 struct{ KataBackend }{},

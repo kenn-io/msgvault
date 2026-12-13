@@ -163,6 +163,7 @@ type handlers struct {
 	calEvents            CalendarEventsBackend
 	timelineBackend      TimelineBackend
 	personAgendaBackend  PersonAgendaBackend
+	personCards          PersonCardsBackend
 	personTierBackend    PersonTierBackend
 	kata                 KataBackend
 	identityReview       IdentityReviewBackend
