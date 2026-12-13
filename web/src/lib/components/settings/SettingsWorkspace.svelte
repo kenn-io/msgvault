@@ -167,10 +167,11 @@
         refreshFeatureStatus();
       }
     } catch {
-      // Keep observing an active setup after a temporary request failure. With no status to show, offer a Retry.
-      if (!localStatus && !localController.signal.aborted) localError = "Couldn't check built-in search.";
+      // Keep observing an active setup after a temporary request failure.
     }
     finally {
+      // With no status to show, offer a Retry.
+      if (!localStatus && !localError && !localController.signal.aborted) localError = "Couldn't check built-in search.";
       clearTimeout(localTimer);
       if (!localController.signal.aborted && localStatus && (localStatus.running || localStatus.phase !== 'idle')) {
         localTimer = setTimeout(() => void loadLocalSearch(), 1000);

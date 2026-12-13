@@ -135,6 +135,8 @@ function fixture(doc: ReturnType<typeof settingsDoc> = settingsDoc(), extra?: (r
       if (path.endsWith('/runs')) return Response.json({ runs: [] });
       return Response.json({ conflicts: [] });
     }
+    // A working custom provider, which adds no built-in search row or error.
+    if (path === '/api/v1/embeddings/local') return Response.json({ provider: 'configured', phase: 'idle', running: false });
     if (path.includes('/embeddings/status')) return Response.json({}, { status: 503 });
     if (path.includes('/multimodal/status')) return Response.json({}, { status: 503 });
     if (path.includes('/settings/people-inference')) {
@@ -1428,7 +1430,7 @@ it('shows a saved custom provider only while startup runs or after it failed', a
     if (path === '/api/v1/embeddings/local') {
       reads += 1;
       if (reads === 1) return Response.json(localStatus({ ...savedCustom, running: true }));
-      if (reads === 2) { await startup; return Response.json(localStatus({ ...savedCustom, error: "Search by meaning couldn't start: model files are missing" })); }
+      if (reads >= 2) { await startup; return Response.json(localStatus({ ...savedCustom, error: "Search by meaning couldn't start: model files are missing" })); }
     }
   });
   render(SettingsWorkspace, { client, operationsController });
@@ -1565,14 +1567,15 @@ describe('Search by meaning tab', () => {
     expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
   });
 
-  it('offers Retry when the first local status request drops', async () => {
+  it.each(['network', 'empty 503'] as const)('offers Retry when the first local status read fails (%s)', async failure => {
     let reads = 0;
     const { client, operationsController, seen } = fixture(settingsDoc(), request => {
       const path = new URL(request.url).pathname;
       if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
       if (path !== '/api/v1/embeddings/local') return;
-      if (++reads === 1) throw new TypeError('Network interrupted');
-      return Response.json(localStatus({}));
+      if (++reads > 1) return Response.json(localStatus({}));
+      if (failure === 'network') throw new TypeError('Network interrupted');
+      return new Response('', { status: 503 });
     });
     render(SettingsWorkspace, { client, operationsController, category: 'search' });
     expect((await screen.findByRole('alert')).textContent).toBe("Couldn't check built-in search.");
