@@ -35,6 +35,8 @@ const (
 	listIndicatorBlank = "   "
 	helpLabelHelp      = "? help"
 	helpLabelVertical  = "↑/↓"
+	helpLabelUp        = "↑/k"
+	helpLabelDown      = "↓/j"
 	helpLabelBack      = "Esc back"
 	helpLabelEsc       = "Esc"
 	helpLabelEnter     = "Enter"

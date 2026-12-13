@@ -877,7 +877,7 @@ func pluralSuffix(count int) string {
 }
 
 func (m Model) peopleFooterView() string {
-	keys := []string{"↑/k", "↓/j", helpLabelEnter, "/ search", helpLabelMode, helpLabelHelp}
+	keys := []string{helpLabelUp, helpLabelDown, helpLabelEnter, "/ search", helpLabelMode, helpLabelHelp}
 	if m.peopleState.level == peopleLevelDirectory && m.peopleState.searchActive {
 		keys = []string{"↑/↓ suggest", "Tab accept", "Enter open", "Esc cancel", helpLabelHelp}
 	}

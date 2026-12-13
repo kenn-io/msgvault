@@ -189,14 +189,16 @@ func TestTimelineViewStylesMarkdownAndKeepsEntrySelectionExact(t *testing.T) {
 	resized, ok := narrow.(Model)
 	require.True(ok)
 	assert.Contains(timelineSelectedLine(t, resized), "17:30 [email]", "the second history item stays selected")
-	for _, line := range strings.Split(stripANSI(resized.renderView()), "\n") {
+	for line := range strings.SplitSeq(stripANSI(resized.renderView()), "\n") {
 		assert.LessOrEqual(lipgloss.Width(line), resized.width)
 	}
 	assert.Equal("↑/↓ │ [/] │ a │ w │ Enter │ Esc │ ?", strings.TrimSpace(stripANSI(resized.timelineFooterView())))
 
 	// Between the narrow and full layouts, optional keys drop out whole.
 	medium, _ := m.handleWindowSize(tea.WindowSizeMsg{Width: 72, Height: 40})
-	footer := strings.TrimSpace(stripANSI(medium.(Model).timelineFooterView()))
+	mediumModel, ok := medium.(Model)
+	require.True(ok)
+	footer := strings.TrimSpace(stripANSI(mediumModel.timelineFooterView()))
 	assert.Equal("↑/k │ ↓/j │ [/] day │ a around │ w person │ Enter │ Esc back │ ? help", footer)
 }
 

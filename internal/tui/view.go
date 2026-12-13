@@ -1043,8 +1043,8 @@ func (m Model) footerView() string {
 	switch m.level {
 	case levelAggregates:
 		keys = []string{
-			"↑/k",
-			"↓/j",
+			helpLabelUp,
+			helpLabelDown,
 			helpLabelEnter,
 			"g group",
 			"s sort",
@@ -1066,8 +1066,8 @@ func (m Model) footerView() string {
 
 	case levelDrillDown:
 		keys = []string{
-			"↑/k",
-			"↓/j",
+			helpLabelUp,
+			helpLabelDown,
 			helpLabelEnter,
 			helpLabelEsc,
 			"g group",
@@ -1090,8 +1090,8 @@ func (m Model) footerView() string {
 
 	case levelMessageList:
 		keys = []string{
-			"↑/k",
-			"↓/j",
+			helpLabelUp,
+			helpLabelDown,
 			helpLabelEnter,
 			helpLabelEsc,
 			"Space",

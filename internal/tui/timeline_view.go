@@ -252,11 +252,11 @@ func (m Model) timelineFooterView() string {
 	case state.reader != timelineReaderNone && narrow:
 		keys = []string{helpLabelVertical, "/", helpLabelEsc, "?"}
 	case state.reader != timelineReaderNone:
-		keys = []string{"↑/k", "↓/j", "/ find", helpLabelBack, helpLabelMode, helpLabelHelp}
+		keys = []string{helpLabelUp, helpLabelDown, "/ find", helpLabelBack, helpLabelMode, helpLabelHelp}
 	case narrow:
 		keys = []string{helpLabelVertical, "[/]", "a", "w", helpLabelEnter, helpLabelEsc, "?"}
 	default:
-		keys = []string{"↑/k", "↓/j", "[/] day", "t today", "a around", "w person", helpLabelEnter, "r refresh", helpLabelBack, helpLabelMode, helpLabelHelp}
+		keys = []string{helpLabelUp, helpLabelDown, "[/] day", "t today", "a around", "w person", helpLabelEnter, "r refresh", helpLabelBack, helpLabelMode, helpLabelHelp}
 	}
 	if state.reader != timelineReaderNone && state.err != nil {
 		keys = append([]string{"r retry"}, keys...)
