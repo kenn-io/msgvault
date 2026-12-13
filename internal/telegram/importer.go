@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"database/sql"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -261,12 +262,18 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 				return lastFlushedID, err
 			}
 		}
+		fromMe := sender != 0 && sender == ownerPID
 		id, exists := existing[key]
 		writes, err := mediaWrites(ctx, st, id, m, opts, summary)
 		if err != nil {
 			return lastFlushedID, err
 		}
 		if exists {
+			if chat.Type == "bot_chat" && !fromMe {
+				if err := markExistingMessageAutomated(ctx, st, id); err != nil {
+					return lastFlushedID, err
+				}
+			}
 			for _, write := range writes {
 				if err := st.UpsertAttachmentRecordWithStats(ctx, id, write, true); err != nil {
 					return lastFlushedID, err
@@ -287,7 +294,6 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 			}
 			continue
 		}
-		fromMe := sender != 0 && sender == ownerPID
 		members := []store.ConversationParticipantRef{{ParticipantID: ownerPID, Role: "member"}}
 		if sender != 0 {
 			members = append(members, store.ConversationParticipantRef{ParticipantID: sender, Role: "member"})
@@ -309,7 +315,11 @@ func importChatProgress(ctx context.Context, st *store.Store, resolve func(strin
 		metadata := struct {
 			ReferencedMessageID string `json:"referenced_message_id,omitempty"`
 			ForwardedFrom       string `json:"forwarded_from,omitempty"`
-		}{ForwardedFrom: m.ForwardedFrom}
+			Automated           bool   `json:"automated,omitzero"`
+		}{
+			ForwardedFrom: m.ForwardedFrom,
+			Automated:     chat.Type == "bot_chat" && !fromMe,
+		}
 		if m.ReplyTo != 0 {
 			parentPeer := m.ReplyToPeerID
 			if parentPeer == "" {
@@ -405,6 +415,36 @@ func prepareChat(ctx context.Context, st *store.Store, sourceID int64, peer stri
 		existing[key] = row.ID
 	}
 	return existing, prior, err
+}
+
+// markExistingMessageAutomated merges automated=true into an existing message's
+// JSON metadata without overwriting archived content or other metadata keys.
+func markExistingMessageAutomated(ctx context.Context, st *store.Store, messageID int64) error {
+	existing, err := st.GetMessageMetadataContext(ctx, messageID)
+	if err != nil {
+		return fmt.Errorf("telegram: %w", err)
+	}
+	fields := map[string]jsontext.Value{}
+	if existing.Valid && strings.TrimSpace(existing.String) != "" {
+		if err := json.Unmarshal([]byte(existing.String), &fields); err != nil {
+			return fmt.Errorf("telegram: decode message metadata (id=%d): %w", messageID, err)
+		}
+	}
+	if raw, ok := fields["automated"]; ok {
+		var automated bool
+		if err := json.Unmarshal(raw, &automated); err == nil && automated {
+			return nil
+		}
+	}
+	fields["automated"] = jsontext.Value("true")
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return fmt.Errorf("telegram: encode message metadata (id=%d): %w", messageID, err)
+	}
+	if err := st.SetMessageMetadataContext(ctx, messageID, sql.NullString{String: string(encoded), Valid: true}); err != nil {
+		return fmt.Errorf("telegram: %w", err)
+	}
+	return nil
 }
 
 // replacement leaves a text-only message's attachments untouched instead of clearing them.
