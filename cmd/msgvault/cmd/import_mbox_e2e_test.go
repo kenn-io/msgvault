@@ -524,3 +524,28 @@ func TestImportMboxCmd_MissingFileIsNotFound(t *testing.T) {
 	require.Error(err)
 	assert.True(strings.HasPrefix(err.Error(), `file not found: "All mail.mbox": `), err.Error())
 }
+
+func TestImportMboxCmd_TildeZip(t *testing.T) {
+	require := require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	home := t.TempDir()
+	setTestHome(t, home)
+
+	name := "takeout-20261213T100000Z-001.zip"
+	require.NoError(os.Mkdir(filepath.Join(home, "Downloads"), 0o700))
+	writeZipFile(t, filepath.Join(home, "Downloads", name), map[string]string{
+		"Takeout/Mail/All mail.mbox": "From a@example.com Mon Jan 1 00:00:00 2024\n" +
+			"From: a@example.com\nSubject: hi\nMessage-ID: <one@example.com>\n\nbody\n",
+	})
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(withStoreResolverConfig(t, lifecycleTestConfig(tmp)))
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+
+	require.NoError(importMboxCmd.RunE(cmd, []string{"archive@example.com", "~/Downloads/" + name}))
+	assert.Contains(t, out.String(), "added=1")
+}

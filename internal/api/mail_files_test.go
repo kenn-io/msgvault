@@ -15,7 +15,7 @@ import (
 func TestListMailFiles(t *testing.T) {
 	downloads := filepath.Join(t.TempDir(), "Downloads[2026]")
 	for path, contents := range map[string]string{
-		"a.MBOX": "abc", "b.pst": "abcde", "c.txt": "x",
+		"a.MBOX": "abc", "b.pst": "abcde", "takeout-1.ZIP": "abcd", "c.txt": "x",
 		"Takeout/Mail/x.mbox": "x", "Takeout (1)/Mail/x.mbox": "xx", "Takeout/Mail/Deep/y.mbox": "x",
 	} {
 		path = filepath.Join(downloads, filepath.FromSlash(path))
@@ -30,6 +30,7 @@ func TestListMailFiles(t *testing.T) {
 		{Name: filepath.Join("Takeout", "Mail", "x.mbox"), Path: filepath.Join(downloads, "Takeout", "Mail", "x.mbox"), SizeBytes: 1},
 		{Name: "a.MBOX", Path: filepath.Join(downloads, "a.MBOX"), SizeBytes: 3},
 		{Name: "b.pst", Path: filepath.Join(downloads, "b.pst"), SizeBytes: 5},
+		{Name: "takeout-1.ZIP", Path: filepath.Join(downloads, "takeout-1.ZIP"), SizeBytes: 4},
 	}, files)
 	files, err = listMailFiles(filepath.Join(downloads, "missing"))
 	require.NoError(t, err)

@@ -144,7 +144,7 @@ func emlxBudgetCommand(t *testing.T, home string) func(...string) (string, error
 		rootCmd.SetContext(oldRootCtx)
 		importEmlxCmd.SetContext(oldCmdCtx)
 	})
-	for _, name := range []string{"identifier", "source-type", "no-default-identity", "accounts-db", "full-reconcile", "no-resume", "max-message-bytes"} {
+	for _, name := range []string{"identifier", "source-type", "no-default-identity", "no-build-cache", "accounts-db", "full-reconcile", "no-resume", "max-message-bytes"} {
 		if flag := importEmlxCmd.Flags().Lookup(name); flag != nil {
 			previous, changed := flag.Value.String(), flag.Changed
 			t.Cleanup(func() { r.NoError(flag.Value.Set(previous)); flag.Changed = changed })
@@ -153,7 +153,7 @@ func emlxBudgetCommand(t *testing.T, home string) func(...string) (string, error
 		}
 	}
 	return func(args ...string) (string, error) {
-		for _, name := range []string{"identifier", "accounts-db", "full-reconcile", "no-resume", "max-message-bytes"} {
+		for _, name := range []string{"identifier", "no-build-cache", "accounts-db", "full-reconcile", "no-resume", "max-message-bytes"} {
 			flag := importEmlxCmd.Flags().Lookup(name)
 			r.NoError(flag.Value.Set(flag.DefValue))
 			flag.Changed = false

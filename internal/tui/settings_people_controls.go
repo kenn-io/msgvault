@@ -232,7 +232,7 @@ func (m Model) peopleControlsParts() (string, string, string, int) {
 		lines = append(lines, "Change in progress; wait for the result before leaving.")
 	}
 	if s.status != nil && s.status.PendingRestart {
-		lines = append(lines, settingsRestartNotice)
+		lines = append(lines, m.settingsRestartNoticeText())
 	}
 	if s.loading {
 		lines = append(lines, "Loading people inference status…")
@@ -275,7 +275,7 @@ func (m Model) peopleControlsParts() (string, string, string, int) {
 				actions += "\nAdd another profile before removing this one."
 			}
 		}
-		actions += "\n[r] Refresh  [Esc] Back"
+		actions += "\n[r] Refresh  [Esc] Back" + m.settingsRestartAction()
 	}
 	return m.styles.titleBar.Render("People inference controls"), strings.Join(lines, "\n"), actions, focus
 }

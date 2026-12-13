@@ -684,11 +684,11 @@ leave Messages or search first, the sync continues and Sources shows its
 progress.
 
 The source choices, on an empty Sources page and in **Add source**, also
-offer **Import a mail file** for a Google Takeout `.mbox` or Outlook `.pst`
-file on the computer running msgvault. Enter the file's location and the
+offer **Import a mail file** for a Google Takeout `.zip` or `.mbox`, or an
+Outlook `.pst` file, on the computer running msgvault. Enter the file's location and the
 email address it belongs to, then select **Import**; it runs
 `msgvault import-mbox` or `msgvault import-pst`. **Look in Downloads** lists
-`.mbox` and `.pst` files in Downloads and in an unzipped Takeout's
+`.zip`, `.mbox`, and `.pst` files in Downloads and in an unzipped Takeout's
 `Takeout/Mail` folder there; select one to fill in its location.
 
 A notice at the top of Sources follows the import while you use other pages.
@@ -822,7 +822,7 @@ it and asks for confirmation before starting a full rebuild.
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
 and **Advanced**. **Appearance** holds theme, density, and default search mode.
-**Search by meaning** configures text and visual embeddings and displays any
+**Search by meaning** has **Turn on** like **Overview**, configures text and visual embeddings, and displays any
 shared local embedding server recorded for msgvault when no dedicated provider
 is configured. **People** holds **People lookups**, named enrichment providers,
 People sweep profiles, **Fields kept updated** (the fields **Keep this profile

@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"runtime/debug"
 	"slices"
@@ -530,6 +531,18 @@ func (s *Syncer) fullSyncRequestFingerprint() string {
 		version += ":refresh-labels:v1"
 	}
 	return fmt.Sprintf("%s:%x", version, sha256.Sum256([]byte(request)))
+}
+
+// CanResumeFullSync reports whether run was started by the same full-sync
+// request this Syncer makes, including its query and limit but ignoring
+// GmailSkipSpamTrash. A run with the other setting is not reused as a
+// checkpoint: the full sync starts its scan over.
+func (s *Syncer) CanResumeFullSync(run *store.SyncRun) bool {
+	opts := *s.opts
+	opts.GmailSkipSpamTrash = !opts.GmailSkipSpamTrash
+	other := Syncer{opts: &opts}
+	return checkpointMatchesRequest(run, s.fullSyncRequestFingerprint()) ||
+		checkpointMatchesRequest(run, other.fullSyncRequestFingerprint())
 }
 
 // failStoppedSync attempts to mark a stopped worker's run failed.
@@ -2014,6 +2027,15 @@ func (s *Syncer) prepareMessage(
 		}
 	}
 
+	rawSnippet := raw.Snippet
+	if s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail {
+		// Gmail's API returns snippet HTML-escaped (for example &#39;, &amp;).
+		// Unescape once before UTF-8 and NUL sanitization so the stored preview
+		// and MIME-recovery fallback subject are plain text.
+		rawSnippet = html.UnescapeString(rawSnippet)
+	}
+	snippet := textutil.ReplaceNUL(textutil.EnsureUTF8(rawSnippet))
+
 	// Parse MIME - on failure, salvage headers and store a placeholder body
 	// (threading override for IMAP happens after parsing below)
 	var parsed *mime.Message
@@ -2026,7 +2048,7 @@ func (s *Syncer) prepareMessage(
 	} else {
 		parsed, parseErr = mime.ParseWithRecovery(
 			raw.Raw,
-			extractSubjectFromSnippet(raw.Snippet),
+			extractSubjectFromSnippet(snippet),
 		)
 	}
 	if parseErr != nil {
@@ -2054,7 +2076,6 @@ func (s *Syncer) prepareMessage(
 	subject := textutil.EnsureUTF8(parsed.Subject)
 	bodyText := textutil.EnsureUTF8(parsed.GetBodyText())
 	bodyHTML := textutil.EnsureUTF8(parsed.BodyHTML)
-	snippet := textutil.ReplaceNUL(textutil.EnsureUTF8(raw.Snippet))
 
 	// Ensure participant names are valid UTF-8 before database insertion
 	ensureAddressUTF8(parsed.From)

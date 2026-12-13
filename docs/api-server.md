@@ -27,6 +27,26 @@ browser login, secure remote deployment, search states, and keyboard controls.
 
 Connect AI assistants through the [native MCP endpoints](usage/chat.md#native-daemon-endpoints).
 
+### Timeline
+
+API schema `5.98.0` adds `GET /api/v1/timeline` (`operationId: getTimeline`) for
+bounded day, relationship, and anchor reads over archived messages, meetings,
+linked transcripts, open loops, briefs, and daily notes.
+
+- **Query parameters**: `mode` (`day`, `relationship`, or `anchor`; inferred
+  from `with` or `around`), `date`, `from` + `to` (max 31 days), `days`
+  (1–31, default 2), `with`, `around` (`msg:<id>`, `conv:<id>`,
+  `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339), `before`/`after` (0–50,
+  default 5), and `format` (`json` default, or `markdown`).
+- **Ambiguity**: when `with` matches multiple saved people or participants, the
+  endpoint returns `409 Conflict` (`ambiguous_reference`) with bounded
+  `candidates`.
+- **Authorization**: delegated agent tokens require `message.read` on granted
+  sources, cannot use `with` / relationship mode or incoming-sender-restricted
+  grants, and omit calendar meetings, upcoming events, `evt:` anchors, and
+  `get_meeting_record` open targets unless the grant also holds
+  `calendar.event.read`.
+
 ### Person fact decisions
 
 Call `GET /api/v1/people/{id}/fact-decisions` to list decisions in newest-first order. Pass `claim_key` to narrow the list to one claim before applying `limit` and `offset`. Each decision includes its target, resolver version, score, and the score maxima for that version, though an unknown resolver version omits score maxima. The outcome is `saved`, `value-retired`, `current-value-kept`, `pinned-value-kept`, `too-close-to-choose`, or `not-used`, and `reason` explains the decision. Older decisions return a `null` outcome when their history cannot establish the result.
@@ -246,7 +266,7 @@ Schema 5.48.0 adds exact organization scope to Directory and semantic person sea
 
 Schema 5.46.0 adds `accelerator`, `took_ms`, and phase `timings` to `GET /api/v1/search/similar` responses and structured phase-timing `details` to `503` deadline and cancellation errors (`embedding_timeout`, `query_timeout`, `query_canceled`) on semantic and similar-message search.
 
-Schema 5.45.0 adds `GET /api/v1/mail-files`, which lists `.mbox` and `.pst` files in the daemon user's Downloads folder and in `Downloads/Takeout*/Mail/`, with their sizes.
+Schema 5.45.0 adds `GET /api/v1/mail-files`, which lists `.mbox` and `.pst` files in the daemon user's Downloads folder and in `Downloads/Takeout*/Mail/`, with their sizes. Schema 5.97.0 adds `.zip` files to the list.
 
 Schema 5.44.0 adds collection membership lookup and empty semantic collection scopes.
 
@@ -1104,6 +1124,34 @@ route.
 
 ---
 
+### Person card {#get-apiv1peoplerefcard}
+
+**Endpoint:** `GET /api/v1/people/{ref}/card`
+
+Owner-only, read-only projection that combines one person's profile, last
+interaction, ranked follow-up items (open loops, pending meeting actions, live
+Kata agenda items, and recent non-sensitive fact changes), 365-day meeting
+history, current brief, and explicit gaps in one bounded response. Delegated
+agent tokens and remote clients are rejected.
+
+`{ref}` accepts a numeric person ID, `person:<id>`, `participant:<id>`, or
+`email:<address>` without creating contacts. Query parameters:
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `format` | `json` | `json` (populates `card`) or `markdown` (populates `content`); both return the same JSON envelope. |
+| `as_of` | now | RFC3339 evaluation time (within 10 years before and 1 year after now) for overdue and staleness checks; does not reconstruct historical profiles. |
+| `max_items` | `3` | Maximum ranked follow-up items (`1`–`10`). |
+| `max_bytes` | `16384` | Rendered payload byte budget (`2048`–`65536`). Sheds brief text, tail items, and tail recent meetings before failing with `400` / `budget_too_small`. |
+
+Non-profile references return `200` with `status` set to `ambiguous` (up to five
+sorted `candidates`), `observed_only` (`participant_id` plus gap
+`not_a_saved_profile`), or `unknown` (gap `not_in_archive`). A missing durable
+person ID returns `404` / `person_not_found`. Private notes, sensitive
+attributes, and media are always excluded (`excluded: ["sensitive_attributes", "notes", "media"]`).
+
+---
+
 ### Person brief enrollment {#get-apiv1peopleidbrief-enrollment}
 
 **Endpoint:** `GET /api/v1/people/{id}/brief-enrollment`
@@ -1263,6 +1311,12 @@ eligible run creates a replacement without waiting out `min_interval`. If the
 person has no current version, this endpoint returns `404` /
 `person_brief_not_found`, and `GET /api/v1/people/{id}/brief` does the same
 after a rejection until a replacement version is generated.
+
+`version` is optional and binds the rejection to the version the client
+showed. If a newer version replaced it first, the endpoint rejects nothing and
+returns `409` / `person_brief_version_changed`. If that version is already
+rejected, the endpoint returns it unchanged, so retrying after a lost response
+never rejects a newer version.
 
 ---
 
@@ -4128,7 +4182,7 @@ schedules go in `[[accounts]]` sections.
 | `builder_memory_limit` | Adaptive | DuckDB buffer-manager budget for cache builds; see [builder sizing and overrides](configuration.md#analytics) |
 | `builder_threads` | min(CPUs, 2) | DuckDB threads for cache builds; zero keeps the default |
 | `builder_temp_limit` | `32GB` | Maximum spill-to-disk size for cache builds |
-| `query_memory_limit` | `512MB` | DuckDB memory limit for daemon aggregate queries; raise it on a large archive |
+| `query_memory_limit` | Adaptive | DuckDB memory limit for daemon aggregate queries; see [query sizing and overrides](configuration.md#analytics) |
 | `query_threads` | min(CPUs, 4) | DuckDB threads for daemon aggregate queries; zero keeps the default |
 | `query_temp_limit` | `2GB` | Maximum spill-to-disk size for daemon aggregate queries; a query that spills past it fails with a DuckDB out-of-memory error |
 
@@ -4163,9 +4217,10 @@ Call `GET /api/v1/embeddings/local` to inspect the selected provider, download
 size, and setup progress. When msgvault follows a shared embedding server
 recorded by another app, `provider` is `"server"` and `server` reports that
 server's host and path. `host` names the daemon host for remote browsers and
-is empty on loopback addresses. `running` indicates an active setup, `phase` is
+is empty on loopback addresses. `running` indicates an active setup or startup
+of an enabled saved provider, `phase` is
 `idle`, `downloading`, or `indexing`, `done_bytes` and `total_bytes` track
-download progress, and `error` reports a failed setup's explanation for the
+download progress, and `error` reports a startup or setup failure for the
 current daemon session.
 
 Call `POST /api/v1/embeddings/local` with no body to turn on local message
@@ -4173,9 +4228,12 @@ search. If Ollama already serves `nomic-embed-text`, setup reuses it;
 otherwise, setup downloads the local model when needed, saves the
 message-search configuration, publishes it to the running daemon, and builds
 the message index. Poll `GET` for completion; setup continues after the HTTP
-connection closes. Existing configured providers require a
-configuration change before activation, and document and people consent stay
-separate from message activation.
+connection closes. If a saved, enabled provider failed at startup, `POST`
+retries the current saved settings and key. A disabled custom provider stays
+off; Turn on activates a disabled built-in provider and downloads its model when
+needed. If a provider is already running,
+the setup retry uses its running settings; changes waiting for a restart stay
+pending. Document and people consent stay separate from message activation.
 
 Both routes require owner access. `POST` returns `202` for a new or
 already-running setup, or `503 unavailable` when setup cannot be admitted.

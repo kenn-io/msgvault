@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-07"
+last_edited: "2026-12-11"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -1340,7 +1340,7 @@ configured remote server.
 | `builder_memory_limit` | Adaptive | DuckDB buffer-manager budget for cache builds; an explicit value such as `16GiB` or `512MiB` replaces the adaptive default. Total process memory can exceed it |
 | `builder_threads` | min(CPUs, 2) | Maximum DuckDB threads for cache builds; SQLite scanner builds use one worker. Zero keeps the default |
 | `builder_temp_limit` | `32GB` | Maximum spill-to-disk size for cache builds |
-| `query_memory_limit` | `512MB` | DuckDB memory limit for daemon aggregate queries; raise it on a large archive |
+| `query_memory_limit` | Adaptive | DuckDB memory limit for daemon aggregate queries; an explicit value replaces the adaptive default |
 | `query_threads` | min(CPUs, 4) | DuckDB threads for daemon aggregate queries; zero keeps the default |
 | `query_temp_limit` | `2GB` | Maximum spill-to-disk size for daemon aggregate queries; a query that spills past it fails with a DuckDB out-of-memory error |
 
@@ -1363,6 +1363,12 @@ cgroup v2 ancestor limits. If host memory cannot be detected, it falls back to
 `2GB` while keeping any lower headroom already detected. The `256MiB` floor is
 an attempt budget and can exceed available memory on an exhausted host. Setting
 `builder_memory_limit` explicitly skips memory detection.
+
+Daemon aggregate queries size `query_memory_limit` the same way, from the
+memory available when the query engine opens, with the same Linux container
+rules and `2GB` fallback, but its floor is `512MB`. Setting
+`query_memory_limit` explicitly skips memory detection. Raw SQL requests that
+open their own engine stay at `512MB` unless `query_memory_limit` is set.
 
 Start with the builder defaults, including at most two threads. More threads can
 increase peak memory use. DuckDB's memory budget covers only its
@@ -2547,6 +2553,37 @@ callback listens on `localhost:8091/callback/plaud`, and tokens are saved to
 even if configuration changes. Use a new identifier for another account. A
 scheduled entry must stay registered; removing the source stops sync from
 recreating it automatically.
+
+### CalDAV sources {#caldav-sources}
+
+Add top-level `[[caldav]]` entries on the daemon host to archive CalDAV
+calendars read-only. Register each account with `msgvault source caldav add
+<name>`. See [CalDAV calendars](/docs/usage/calendar/#caldav-calendars-unreleased).
+
+```toml
+[[caldav]]
+name = "work"
+url = "https://caldav.example.com/"
+username = "you@example.com"
+password_file = "caldav-work.password"
+schedule = "0 */6 * * *"
+enabled = true
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `name` | (required) | Stable label for commands and the `caldav:<name>` scheduler job; lowercase letters, digits, `_` and `-` |
+| `url` | (required) | HTTPS URL where discovery starts: the server origin, its `/.well-known/caldav`, or a principal URL |
+| `username` | (required) | Account user name; an email address also identifies you in the account's events |
+| `password_file` | (required) | File holding the password; relative paths resolve against the config directory |
+| `time_zone` | — | IANA zone for event times without a zone; otherwise the calendar's `X-WR-TIMEZONE`, then UTC |
+| `calendars` | all | Collection URLs on the same server to archive, each ending with `/` |
+| `schedule` | — | Five-field cron expression used by `msgvault serve` |
+| `enabled` | `false` | Opt into daemon scheduling; manual sync remains available |
+| `trusted_origin`, `trusted_addresses` | — | Allow a server on a private address, as for [CardDAV](#carddav) |
+
+Discovery stays on the origin of `url`; a server that points elsewhere is
+rejected. Enabled entries without a `schedule` are not scheduled.
 
 ### Twenty sources
 

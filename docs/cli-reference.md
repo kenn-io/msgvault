@@ -17,12 +17,13 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import instagram](#import-instagram), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import weechat](#import-weechat), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
-| Search and browse | [search](#search), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
+| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import instagram](#import-instagram), [import signal-export](#import-signal-export), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import weechat](#import-weechat), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
+| Search and browse | [search](#search), [timeline](#timeline), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
 | Archive or restore a Gmail message or Beeper chat | [archive and unarchive](#archive-and-unarchive) |
 | Edit live email tags | [message tags](#message-tags) |
+| Send to an archived Beeper chat | [message send](#message-send) |
 | Find a partial address | [address](#address) |
 | Inspect room policy | [policy](#policy) |
 | Organize accounts | [account list](#list-accounts), [identity](#identity), [collection](#collection), [account update](#update-account), [account merge](#merge-account) |
@@ -33,6 +34,31 @@ explains their defaults. Flags a parent command defines, such as
 | Compare Gmail presence | [diagnose gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
 | Repair older records | [repair identity](#repair-identity), [repair senders](#repair-senders), [repair message](#repair-message), [repair derived](#repair-derived), [repair attachment-roles](#repair-attachment-roles), [repair labels](#repair-labels), [repair list-ids](#repair-list-ids), [repair dates](#repair-dates) |
 | Operate or integrate | [setup](#setup), [credentials](#credentials), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
+
+## timeline
+
+Read a bounded timeline of archived messages, meetings, linked transcripts, open
+loops, person briefs, and daily notes through the selected daemon. Defaults to
+Markdown covering the last two days in `[activity].timezone`.
+
+```bash
+msgvault timeline
+msgvault timeline --date 2026-10-22
+msgvault timeline --from 2026-10-15 --to 2026-10-22 --json
+msgvault timeline --with person:7
+msgvault timeline --with alice@example.com
+msgvault timeline --around msg:42 --before 5 --after 5
+```
+
+| Flag | What it does |
+|---|---|
+| `--date YYYY-MM-DD` | One local date. |
+| `--from`, `--to YYYY-MM-DD` | Inclusive local date range (at most 31 days); pass both together. |
+| `--days N` | Days ending today (1–31; default 2 when no other date bound is set). |
+| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Prints disambiguation candidates to stderr on ambiguous names. |
+| `--around <ref>` | Anchor view around `msg:<id>`, `conv:<id>`, `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339 timestamp. |
+| `--before N`, `--after N` | Anchor neighbor bursts before and after the target (0–50; default 5). |
+| `--json` | Output compact JSON instead of Markdown. |
 
 ## loops
 
@@ -118,7 +144,7 @@ at the root:
 | `diagnose <target>` | `diagnose acquisition`, `diagnose gmail-inventory` |
 | `repair <target>` | `repair dates`, `repair derived`, `repair encoding`, `repair identity`, `repair labels`, `repair list-ids`, `repair message`, `repair senders`, `repair attachment-roles` |
 | `fts rebuild` | Rebuild the full-text search index |
-| `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, `message tags` | Direct read and message actions (`show` accepts alias `get`; `search` accepts alias `find`) |
+| `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, `message tags`, `message send` | Direct read and message actions (`show` accepts alias `get`; `search` accepts alias `find`) |
 
 Gmail, IMAP, and Microsoft mail continue to sync with `msgvault sync` and
 `msgvault sync-full`. `msgvault sync full` still syncs an account named `full`.
@@ -589,6 +615,55 @@ can still reject a later write. If an edit partly applies or readback fails,
 inspect the current tags before retrying. If the command returns
 `remote_accepted_local_failed`, the provider accepted and verified the change
 but local persistence failed, so sync the account.
+
+## message send
+
+Send text, one file, or both to an archived Beeper chat right away. Unlike
+`draft-compose`, nothing waits in the composer. The command has no flat alias.
+
+```bash
+msgvault message send --source-id 42 --to '!room:beeper.local' --body 'On my way'
+msgvault message send --source-id 42 --to '!room:beeper.local' --file ./photo.jpg --json
+msgvault message send --account work --to '!room:beeper.local' --body 'Yes' --reply-to 1234
+```
+
+Sending is owner only. Agent tokens and MCP tools cannot send. Each send passes
+these checks, in order, and the first failure stops it:
+
+1. The source has an enabled `[[beeper.drafts]]` grant (see
+   [Beeper chat drafts](#beeper-chat-drafts)); otherwise `draft_disabled`.
+2. The chat is archived under that source; otherwise `chat_not_found`.
+3. The text passes [draft lint](#draft-lint-and-validation) with no errors;
+   otherwise `draft_lint_failed`. Warnings appear in the result.
+4. No sync or draft write holds the source; otherwise `sync_active`.
+5. The contact delivery policy admits the chat. The chat must be
+   an archive-verified direct route to exactly one person, and that person's
+   person-wide policy must be `send_allowed`. Group chats, chats with unbound
+   members, stale route evidence, and `draft_only` people return
+   `draft_required` before Beeper is contacted.
+6. Beeper still reports a direct chat for the same account, and the archived
+   `--reply-to` message is unchanged. A chat that has become a group since the
+   last sync returns `draft_required` with reason `chat_not_direct`.
+
+Chats have no per-address policy. Approve a person for every route with
+`msgvault person set-delivery-policy <person-uid> send_allowed
+--person-all-routes --expected-revision <n> --reason '...'`. A refusal reports
+the `reason` and, when one person matched, the `person_uid`.
+
+| Flag | Contract |
+|---|---|
+| `--account`, `--source-id` | Select exactly one Beeper source |
+| `--to` | Archived Beeper chat ID |
+| `--body` | Message text; required unless `--file` is given |
+| `--file` | One file on the daemon host; a relative path needs the local daemon |
+| `--reply-to` | Archived message ID in the same chat to reply to |
+| `--json` | Return one JSON result |
+
+Beeper's send endpoint takes no idempotency key, so msgvault posts each message
+once and never retries. `accepted` returns Beeper's `pending_message_id`.
+`provider_rejected` means Beeper refused the upload or message. `remote_unknown`
+means the message may have been sent; read the chat before sending again. The
+sent message reaches the archive on the next Beeper sync.
 
 ## draft-reply
 
@@ -2174,12 +2249,46 @@ Run `msgvault source github sync` to discover and follow GitHub threads your
 account has participated in. Configure the token and schedule as described in
 [GitHub activity](usage/github.md).
 
+---
+
 ## source parcel sync
 
 Run `msgvault source parcel sync` to archive recent deliveries and carrier scans
 from the configured Parcel account. The daemon reads the API key and applies any
 mail-based enrollment you enabled. Use `--build-cache` to request an analytics
 cache refresh or `--no-build-cache` to skip it. [Parcel deliveries](usage/parcel.md).
+
+---
+
+## source caldav add
+
+Discover the calendars of a configured [`[[caldav]]`](configuration.md#caldav-sources)
+account and register one source per calendar. No events are read, and the
+server is never written. See [CalDAV calendars](usage/calendar.md#caldav-calendars-unreleased).
+
+```bash
+msgvault source caldav add work
+```
+
+---
+
+## source caldav sync
+
+Archive the events of every calendar of the named `[[caldav]]` accounts, or of
+every account when you omit the name. Each run reads every event and stores the
+ones that changed; events deleted on the server stay archived and are marked
+deleted. Calendars discovered for the first time are registered. The server is
+never written.
+
+```bash
+msgvault source caldav sync
+msgvault source caldav sync work
+```
+
+Accepts `--build-cache` and `--no-build-cache`. Schedule it with the entry's
+`schedule` and `enabled` keys.
+
+---
 
 ## source feeds add
 
@@ -3016,6 +3125,7 @@ run added.
 | `--checkpoint-interval` | `200` | Save progress every N messages |
 | `--no-attachments` | `false` | Skip writing attachments to disk |
 | `--no-default-identity` | `false` | Do not auto-confirm the identifier as this source's "me" identity |
+| `--no-build-cache` | `false` | Skip analytics cache refresh after this import |
 
 Each completed `.emlx` file receives a receipt. Repeat imports still walk every
 mailbox directory and check file metadata, including cached attachments, then
@@ -3107,6 +3217,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--display-name` | No | Database only: display name for the phone owner |
 | `--full` | No | Apple only: compare every message, including chats unchanged since the last import |
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |
+| `--no-build-cache` | No | Skip analytics cache refresh after this import |
 
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
@@ -3175,6 +3286,7 @@ trees, and voice notes.
 | `--messages-root` | `~/Library/Messages` | Messages folder to read attachments from; rebase copied Mac paths here |
 | `--no-attachments` | `false` | Do not copy attachment files (attachment metadata is still recorded) |
 | `--max-media-mb` | `0` | Skip files larger than this many MiB; `0` uses `max_media_mb` from `[imessage]` (default 250) |
+| `--no-build-cache` | `false` | Skip analytics cache refresh after this import |
 
 The participant limit and the default size cap come from `[imessage]` in
 [Configuration](/docs/configuration/#imessage).
@@ -3357,6 +3469,29 @@ comes from `[telegram]`. See [Telegram](usage/telegram.md#sync-messages) for
 interrupted runs and skipped chats.
 
 ---
+
+## import signal-export
+
+Available on `main`, unreleased. Import standard messages and available media
+from a native Signal readable directory (`metadata.json` version 1,
+`main.jsonl`, optional `files/`):
+
+```bash
+msgvault import signal-export <export-dir> --phone <your-number>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--phone` | Required | Your Signal phone number in E.164 format (must start with `+`) |
+| `--no-default-identity` | `false` | Do not auto-confirm the phone number as this source's "me" identity |
+
+The export directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`. See
+[Signal readable exports](usage/text-messages.md#import-signal-export) for
+coverage, identity, and limits.
+
+---
+
 ## import-telegram
 
 Import a Telegram Desktop machine-readable JSON export along with available
@@ -5285,6 +5420,24 @@ the operation without enabling scheduled sweeps.
 
 ---
 
+## person card
+
+Read an owner-only, bounded brief for one person before a meeting or reply.
+
+```bash
+msgvault person card <person-ref> [--format markdown|json] [--json] [--as-of <rfc3339>] [--max-items 3] [--max-bytes 16384]
+```
+
+`<person-ref>` accepts a numeric person ID, `person:<id>`, `participant:<id>`,
+or `email:<address>` without creating contacts. Ambiguous email matches,
+observed-only participants, and unknown references return explicit status values.
+`--format` defaults to `markdown`; `--json` overrides `--format` and prints the
+full JSON envelope. `--as-of` evaluates overdue and staleness checks at the
+given timestamp without reconstructing historical profiles. Private notes,
+sensitive attributes, and media are excluded.
+
+---
+
 ## person brief
 
 Read a short summary before your next conversation with someone, or generate a
@@ -6158,6 +6311,7 @@ msgvault mcp [flags]
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-enrichment-settings-writes` | `false` | On unreleased `main`, expose approved existing enrichment provider policy edits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. See [write controls](usage/chat.md#write-controls). |
 | `--confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Grants no tools; HTTP writes still require `--http-allow-writes`. |
@@ -6339,6 +6493,7 @@ owner bearer key; native MCP never allows keyless access.
 | `--mcp-allow-sweep-writes` | `false` | On unreleased `main`, enable approved people sweep runs. |
 | `--mcp-allow-attribute-writes` | `false` | On unreleased `main`, enable person attribute and definition writes that require client confirmation. |
 | `--mcp-allow-brief-writes` | `false` | On unreleased `main`, enable approved person brief enrollment changes. |
+| `--mcp-allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. |
 | `--mcp-allow-loop-writes` | `false` | Enable approved open-loop done, snooze, and reopen decisions. |
 | `--mcp-allow-enrichment-settings-writes` | `false` | On unreleased `main`, enable approved existing enrichment provider policy edits. |
 | `--mcp-confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Writes still require `--mcp-allow-writes`. |
@@ -7190,7 +7345,9 @@ update aborts, keeps your installed binary, and prints the new binary's output
 (for example, a missing glibc version).
 
 Homebrew installs check and report whether a newer release exists without
-replacing themselves; run `brew upgrade msgvault` instead.
+replacing themselves; run `brew upgrade msgvault` instead. If you installed from
+PyPI, run `uv tool upgrade msgvault` or `pip install --upgrade msgvault` instead
+of `update`.
 
 | Flag | Description |
 |---|---|

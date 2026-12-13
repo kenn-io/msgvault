@@ -199,7 +199,7 @@ func (s *Server) authorizeAgentRead(r *http.Request, operation string, grant *ag
 		}
 	}
 	switch operation {
-	case "getMeetingRecord", "suggestMeetingLinks", "listChangedMessages":
+	case "getMeetingRecord", "suggestMeetingLinks", "listChangedMessages", "getTimeline":
 		if grant != nil {
 			for _, source := range grant.Sources {
 				if len(source.IncomingSenderKeys) > 0 {

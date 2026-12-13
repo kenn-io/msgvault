@@ -21,7 +21,7 @@ curl -fsSL https://msgvault.io/install.sh | bash
 powershell -ExecutionPolicy ByPass -c "irm https://msgvault.io/install.ps1 | iex"
 ```
 
-The installer detects your OS and architecture, downloads the latest release
+The install script detects your OS and architecture, downloads the latest release
 from [GitHub Releases](https://github.com/kenn-io/msgvault/releases), checks the
 SHA-256 checksum, and installs the binary. On Unix, it also adds msgvault to
 your Bash, Zsh, or Fish profile; set `MSGVAULT_NO_MODIFY_PATH=1` to skip that
@@ -133,6 +133,27 @@ binary again. Older releases do not include the future-version guard.
 See [schema-version](cli-reference.md#schema-version) for the exact probe
 contract and [migrate](cli-reference.md#migrate) for its scope and failure
 behavior.
+
+## Python (PyPI)
+
+Install the release binary from [PyPI](https://pypi.org/project/msgvault/) with
+`uv` or `pip`:
+
+```bash
+uv tool install msgvault   # or: pip install msgvault
+```
+
+To run a command once without installing, use `uvx msgvault version`.
+
+PyPI has wheels for macOS 14 or newer, glibc-based Linux, and Windows, each
+on x86-64 and ARM64. They need Python 3.9 or newer.
+
+Upgrade with the same tool. `msgvault update` would replace the binary without
+telling `uv` or `pip`.
+
+```bash
+uv tool upgrade msgvault   # or: pip install --upgrade msgvault
+```
 
 ## Conda-Forge
 
@@ -556,7 +577,7 @@ Open the URL it prints in your browser. On a new archive with no sources yet,
 Messages opens with **Add your first source** so you can connect Gmail,
 Microsoft 365/Outlook.com, or IMAP (with presets for Fastmail, iCloud, and
 Yahoo) directly in the browser, or open **Sources → Add source…** to import a
-local `.mbox` or `.pst` file. If the analytical cache is missing or
+local `.mbox`, `.pst`, or `.zip` file. If the analytical cache is missing or
 stale, the daemon builds it during startup. With the default loopback bind, the
 daemon trusts the local browser. If you bind the daemon to another interface,
 you must configure an API key; the browser then shows a login screen and stores

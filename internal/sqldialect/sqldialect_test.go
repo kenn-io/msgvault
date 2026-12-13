@@ -58,3 +58,64 @@ func TestEscapeTSQueryTerm(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLiteFTSExpr(t *testing.T) {
+	tests := []struct {
+		name      string
+		terms     []string
+		separator string
+		want      string
+	}{
+		{"and_terms", []string{"security", "alert"}, " ", `"security"* "alert"*`},
+		{"or_terms", []string{"sam", "weekly digest"}, " OR ", `"sam"* OR "weekly digest"*`},
+		{"drops_tokenless_and_non_indexed_symbols", []string{"hello", "-", "!!!", "---", "©", "world"}, " ", `"hello"* "world"*`},
+		{"all_tokenless_returns_empty", []string{"-", "---", "!!!", "©", "   \t\u00a0"}, " OR ", ""},
+		{"escapes_quotes_and_strips_stars", []string{`a"b*c`}, " ", `"a""bc"*`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, SQLiteFTSExpr(tc.terms, tc.separator))
+		})
+	}
+}
+
+func TestSQLiteFTSExcludeExpr(t *testing.T) {
+	tests := []struct {
+		name  string
+		terms []string
+		want  string
+	}{
+		{"or_terms", []string{"sam", "weekly digest"}, `"sam"* OR "weekly digest"*`},
+		{"drops_ascii_punctuation_and_whitespace", []string{"-", "---", "!!!", "   \t\u00a0"}, ""},
+		{"preserves_unicode61_post61_emoji", []string{"🫨"}, `"🫨"*`},
+		{"preserves_unicode61_emoji_with_ascii_punct", []string{"!!!", "🫨", "sam"}, `"🫨"* OR "sam"*`},
+		{"escapes_quotes_and_strips_stars", []string{`a"b*c`}, `"a""bc"*`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, SQLiteFTSExcludeExpr(tc.terms))
+		})
+	}
+}
+
+func TestPostgreSQLSearchExcludeClauses(t *testing.T) {
+	var args []any
+	clauses := PostgreSQLSearchExcludeClauses([]string{"sam", "weekly digest", "---"}, false, func(v any) string {
+		args = append(args, v)
+		return "?"
+	})
+	assert.Len(t, clauses, 2)
+	assert.Equal(t, []any{"sam:*", "weekly & digest:*"}, args)
+	assert.Contains(t, clauses[0], "NOT COALESCE(")
+	assert.Contains(t, clauses[1], "weekly <-> digest:*")
+
+	// Body-only exclusions scope to weight D / search_fts_fields[5].
+	var bodyArgs []any
+	bodyClauses := PostgreSQLSearchExcludeClauses([]string{"sam"}, true, func(v any) string {
+		bodyArgs = append(bodyArgs, v)
+		return "?"
+	})
+	assert.Len(t, bodyClauses, 1)
+	assert.Equal(t, []any{"sam:*"}, bodyArgs)
+	assert.Contains(t, bodyClauses[0], "sam:*D")
+}

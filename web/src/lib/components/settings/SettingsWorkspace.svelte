@@ -122,7 +122,7 @@
     restarting = true;
     restartError = '';
     try {
-      await restartAndReconnect(client, restartController.signal, async signal => { await loadSettings(true, signal); onStatusChange(); });
+      await restartAndReconnect(client, restartController.signal, async signal => { await loadSettings(true, signal); refreshFeatureStatus(); onStatusChange(); });
     } catch (cause) {
       if (!restartController.signal.aborted) restartError = cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
     } finally {
@@ -157,17 +157,18 @@
         localError = error.message;
       }
       if (!response.ok || !data) return;
-      const previous = localStatus && (localStatus.running || localStatus.phase !== 'idle');
+      const active = data.running || data.phase !== 'idle';
+      const indexing = localStatus && localStatus.phase !== 'indexing' && data.phase === 'indexing';
+      const ended = !active && localStatus && (localStatus.running || localStatus.phase !== 'idle');
       localStatus = data;
       localError = data.error ?? '';
-      if (data.running || data.phase !== 'idle') {
-        statusRevision += 1;
-      } else if (previous) {
-        await loadSettings(true);
-        refreshFeatureStatus();
-      }
+      if (active) statusRevision += 1;
+      if (indexing || ended) await loadSettings(true);
+      if (ended) refreshFeatureStatus();
     } catch { /* Keep observing an active setup after a temporary request failure. */ }
     finally {
+      // With no status to show, offer a Retry.
+      if (!localStatus && !localError && !localController.signal.aborted) localError = "Couldn't check built-in search.";
       clearTimeout(localTimer);
       if (!localController.signal.aborted && localStatus && (localStatus.running || localStatus.phase !== 'idle')) {
         localTimer = setTimeout(() => void loadLocalSearch(), 1000);
@@ -178,6 +179,7 @@
     if (localPosting || localStatus?.running || (localStatus && localStatus.phase !== 'idle')) return;
     localPosting = true;
     localError = '';
+    error = '';
     try {
       const { data, response, error } = await enableLocalEmbeddings(client);
       if (!response.ok || !data) throw new Error(error?.message || 'Could not turn on search by meaning.');
@@ -187,6 +189,10 @@
     } catch (cause) { localError = cause instanceof Error ? cause.message : 'Could not turn on search by meaning.'; }
     finally { localPosting = false; }
   }
+  // A working custom provider has no built-in search row.
+  const offersLocalSearch = $derived(Boolean(localStatus && (localStatus.provider !== 'configured' || localStatus.error || localStatus.running || localStatus.phase !== 'idle')));
+  const localSearch = $derived(localStatus && offersLocalSearch ? localSearchState(localStatus, embeddingStatus) : undefined);
+  const searchTabRow = $derived(offersLocalSearch || Boolean(localError));
   let visualStatus = $state<VisualStatus>();
   const operationStatus = $derived(operationsController.snapshot);
   const lanes = $derived(operationStatus.statusLanes.flatMap(lane => lane.kinds));
@@ -254,7 +260,7 @@
   // Refresh index counts when a build starts or ends.
   let statusRevision = $state(0);
   $effect(() => {
-    if (activeCategory !== 'overview') return;
+    if (activeCategory !== 'overview' && !(activeCategory === 'search' && searchTabRow)) return;
     void [statusRevision, Object.keys(building)];
     const controller = new AbortController();
     void createExploreAPI(client).coverage([], controller.signal)
@@ -265,11 +271,13 @@
         if (!controller.signal.aborted) embeddingStatus = response.ok ? data : undefined;
       })
       .catch(() => { if (!controller.signal.aborted) embeddingStatus = undefined; });
-    void generatedGetVisualAttachmentStatus({ ...client, signal: controller.signal })
-      .then(({ data, response }) => {
-        if (!controller.signal.aborted) visualStatus = response.ok ? data : undefined;
-      })
-      .catch(() => { if (!controller.signal.aborted) visualStatus = undefined; });
+    if (activeCategory === 'overview') {
+      void generatedGetVisualAttachmentStatus({ ...client, signal: controller.signal })
+        .then(({ data, response }) => {
+          if (!controller.signal.aborted) visualStatus = response.ok ? data : undefined;
+        })
+        .catch(() => { if (!controller.signal.aborted) visualStatus = undefined; });
+    }
     return () => controller.abort();
   });
 
@@ -288,6 +296,8 @@
       const operation = run();
       onStatusChange();
       await operation;
+      // The daemon keeps a failed local setup's error, which a finished index build settles.
+      if (id === 'messages') localError = '';
     } catch (cause) {
       buildError = cause instanceof Error ? cause.message : "Can't build the index.";
       buildFailedID = id;
@@ -387,12 +397,19 @@
     }
     drafts = { ...drafts, [key]: value };
   }
+  // Only the search switch and the text provider rows follow the shared server;
+  // other inherited rows are plain defaults and stay editable.
+  function sharedLocked(setting: SettingState | undefined): boolean {
+    return Boolean(setting?.inherited)
+      && (setting!.key === 'vector.enabled' || setting!.key.startsWith('vector.embeddings.'));
+  }
   // After a reload that keeps local edits, drop the ones the daemon already
   // holds: a draft equal to the new persisted value, or a clear for a secret
-  // that is no longer configured.
+  // that is no longer configured. Rows the shared search server now owns lock,
+  // so their edits go too.
   function pruneSettledDrafts() {
-    drafts = Object.fromEntries(Object.entries(drafts).filter(([key, value]) => isChange(find(key), value)));
-    secretUpdates = Object.fromEntries(Object.entries(secretUpdates).filter(([key, update]) => update.action === 'set' || find(key)?.secret?.configured));
+    drafts = Object.fromEntries(Object.entries(drafts).filter(([key, value]) => !sharedLocked(find(key)) && isChange(find(key), value)));
+    secretUpdates = Object.fromEntries(Object.entries(secretUpdates).filter(([key, update]) => !sharedLocked(find(key)) && (update.action === 'set' || find(key)?.secret?.configured)));
   }
   function setSecret(setting: SettingState, value: string) {
     secretUpdates = { ...secretUpdates, [setting.key]: { action: 'set', value } };
@@ -476,7 +493,7 @@
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "Can't save settings.";
     } finally {
-      statusRevision += 1;
+      refreshFeatureStatus();
       saving = false;
       onStatusChange();
     }
@@ -562,6 +579,8 @@
 {#snippet control(setting: SettingState)}
   {@const text = rowLabel(setting)}
   {@const on = Boolean(currentValue(setting))}
+  {@const locked = sharedLocked(setting)}
+  <fieldset class="setting-lock" disabled={locked}>
   <div
     class="setting"
     class:setting--switch={isSwitch(setting)}
@@ -572,6 +591,9 @@
     {#if isSwitch(setting)}
       <Toggle ariaLabel={text} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
       <span class="setting__label">{text}</span>
+      {#if setting.key === 'vector.enabled' && locked}
+        <div class="setting__notice"><InlineNotice tone="info" message="Using the shared search server" /></div>
+      {/if}
     {:else}
       <span class="setting__label">{text}</span>
       <div class="setting__control">
@@ -619,6 +641,22 @@
     {/if}
     {#if isDirty(setting.key)}<span class="kit-sr-only"> (unsaved)</span>{/if}
   </div>
+  </fieldset>
+{/snippet}
+
+{#snippet featureStatus(rows: typeof features)}
+  {#if operationStatus.statusError}
+    <EmptyState title="Can't load status"><Button label="Retry" onclick={refreshFeatureStatus} /></EmptyState>
+  {:else if !operationStatus.statusReadable}
+    <p class="state" role="status">Loading…</p>
+  {:else}
+    <SettingsOverview
+      {localSearch}
+      localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
+      followedServer={localStatus?.provider === 'server'}
+      {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
+      onDetails={onOpenStatus} {onSources} {rows} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
+  {/if}
 {/snippet}
 
 {#snippet blocks(list: readonly Block[])}
@@ -669,7 +707,7 @@
             <InlineNotice tone="warning" message="This connection uses plain HTTP. Use HTTPS for remote access." />
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
-          {#if buildError && activeId === 'overview'}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
+          {#if buildError && (activeId === 'overview' || (activeId === 'search' && searchTabRow && buildFailedID === 'messages'))}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
           {#if pendingRestart || inference.status?.pending_restart}
             <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restarting ? "Restarting msgvault… This page reconnects when it's back. If it doesn't, start msgvault again on its computer." : restartError || 'Restart pending.'} actions={restarting || unsaved ? undefined : [{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon() }]} /></div>
           {/if}
@@ -677,24 +715,14 @@
 
         <div class="category-heading">
           <h2 id="settings-category-heading" tabindex="-1">{label}</h2>
-          {#if activeId === 'overview'}
+          {#if activeId === 'overview' || activeId === 'search'}
             <IconButton class="feature-refresh" ariaLabel="Refresh feature status" onclick={refreshFeatureStatus}><RefreshCwIcon size={16} /></IconButton>
           {/if}
         </div>
 
         <fieldset class="settings-fields" disabled={saving || restarting}>
         {#if activeId === 'overview'}
-          {#if operationStatus.statusError}
-            <EmptyState title="Can't load status"><Button label="Retry" onclick={refreshFeatureStatus} /></EmptyState>
-          {:else if !operationStatus.statusReadable}
-            <p class="state" role="status">Loading…</p>
-          {:else}
-            <SettingsOverview
-              localSearch={localStatus && localStatus.provider !== 'configured' ? localSearchState(localStatus, embeddingStatus) : undefined}
-              localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
-              {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
-              onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
-          {/if}
+          {@render featureStatus(features)}
         {:else if activeId === 'carddav'}
           <CardDAVSettingsWorkspace
             {onStatusChange}
@@ -708,6 +736,10 @@
             }}
           />
         {:else}
+          {#if activeId === 'search' && searchTabRow}
+            {@render featureStatus(features.filter(row => row.id === 'message_embedding').map(row => row.action?.kind === 'settings' ? { ...row, action: undefined } : row))}
+          {/if}
+
           {@render blocks(layout.blocks)}
 
           {#if activeId === 'people_catalog'}
@@ -921,6 +953,10 @@
   /* A switch sits first, then its label and status. Other settings put the
      label above the field. */
   /* Label, field, and hint are 4 apart. */
+  /* A bare wrapper: the row keeps its place in the grid. */
+  .setting-lock {
+    display: contents;
+  }
   .setting {
     display: grid;
     gap: var(--space-tight);
@@ -936,6 +972,13 @@
     align-items: center;
     justify-content: start;
     gap: var(--control-gap);
+  }
+  /* The notice hangs under the switch it explains, as wide as its text. */
+  .setting__notice {
+    grid-column: 1 / -1;
+    justify-self: start;
+    max-width: 100%;
+    min-width: 0;
   }
   .setting__label {
     color: var(--text-secondary);

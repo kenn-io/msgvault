@@ -677,3 +677,280 @@ func TestLiteralORWarnings(t *testing.T) {
 		})
 	}
 }
+
+func TestParseNegation(t *testing.T) {
+	fixedNow := time.Date(2025, 6, 15, 0, 0, 0, 0, time.UTC)
+	p := &Parser{Now: func() time.Time { return fixedNow }}
+
+	tests := []struct {
+		name  string
+		query string
+		want  Query
+	}{
+		{
+			name:  "negated word and positive terms",
+			query: "quarterly report -sam",
+			want: Query{
+				TextTerms: []string{"quarterly", "report"},
+				Exclude:   Exclusions{TextTerms: []string{"sam"}},
+			},
+		},
+		{
+			name:  "negated double-quoted phrase",
+			query: `project -"weekly digest"`,
+			want: Query{
+				TextTerms: []string{"project"},
+				Exclude:   Exclusions{TextTerms: []string{"weekly digest"}},
+			},
+		},
+		{
+			name:  "negated single-quoted phrase",
+			query: `project -'weekly digest'`,
+			want: Query{
+				TextTerms: []string{"project"},
+				Exclude:   Exclusions{TextTerms: []string{"weekly digest"}},
+			},
+		},
+		{
+			name:  "negated quoted phrase with colon stays text",
+			query: `-"from:alice"`,
+			want: Query{
+				Exclude: Exclusions{TextTerms: []string{"from:alice"}},
+			},
+		},
+		{
+			name:  "negated quoted phrase with escaped quotes",
+			query: `-"say \"hello\""`,
+			want: Query{
+				Exclude: Exclusions{TextTerms: []string{`say "hello"`}},
+			},
+		},
+		{
+			name:  "quoted leading dash stays positive text",
+			query: `"-sam" "-label:SPAM"`,
+			want: Query{
+				TextTerms: []string{"-sam", "-label:SPAM"},
+			},
+		},
+		{
+			name:  "hyphenated words stay literal positive text",
+			query: "co-op follow-up foo-bar-baz",
+			want: Query{
+				TextTerms: []string{"co-op", "follow-up", "foo-bar-baz"},
+			},
+		},
+		{
+			name:  "negated hyphenated word",
+			query: "-co-op",
+			want: Query{
+				Exclude: Exclusions{TextTerms: []string{"co-op"}},
+			},
+		},
+		{
+			name:  "standalone dash and double dashes stay literal positive text",
+			query: "hello - world -- --verbose ---",
+			want: Query{
+				TextTerms: []string{"hello", "-", "world", "--", "--verbose", "---"},
+			},
+		},
+		{
+			name:  "empty negated quote dropped",
+			query: `hello -""`,
+			want: Query{
+				TextTerms: []string{"hello"},
+			},
+		},
+		{
+			name:  "negated labels and shorthand",
+			query: `report -label:SPAM -l:INBOX -label:"My Label"`,
+			want: Query{
+				TextTerms: []string{"report"},
+				Exclude:   Exclusions{Labels: []string{"SPAM", "INBOX", "My Label"}},
+			},
+		},
+		{
+			name:  "negated address operators with domain normalization",
+			query: `-from:alice@example.com -from:spam.org -to:bob@example.com -cc:team.io -bcc:archive@example.com`,
+			want: Query{
+				Exclude: Exclusions{
+					FromAddrs: []string{"alice@example.com", "@spam.org"},
+					ToAddrs:   []string{"bob@example.com"},
+					CcAddrs:   []string{"@team.io"},
+					BccAddrs:  []string{"archive@example.com"},
+				},
+			},
+		},
+		{
+			name:  "negated subject filename list account received",
+			query: `-subject:"out of office" -filename:"draft plan.pdf" -list:digest.example.org -list-id:alerts -account:work@example.org -received:mask@example.org`,
+			want: Query{
+				Exclude: Exclusions{
+					SubjectTerms:  []string{"out of office"},
+					Filenames:     []string{"draft plan.pdf"},
+					ListIDs:       []string{"digest.example.org", "alerts"},
+					AccountAddrs:  []string{"work@example.org"},
+					ReceivedAddrs: []string{"mask@example.org"},
+				},
+			},
+		},
+		{
+			name:  "negated has dates sizes type conversation",
+			query: `-has:attachment -after:2024-01-01 -before:2024-06-01 -larger:5M -smaller:100K -message_type:sms -message_type=MMS -conversation_id:42`,
+			want: Query{
+				Exclude: Exclusions{
+					HasAttachment:   new(true),
+					AfterDate:       new(ptr.Date(2024, 1, 1)),
+					BeforeDate:      new(ptr.Date(2024, 6, 1)),
+					LargerThan:      new(int64(5 * 1024 * 1024)),
+					SmallerThan:     new(int64(100 * 1024)),
+					MessageTypes:    []string{"sms", "mms"},
+					ConversationIDs: []int64{42},
+				},
+			},
+		},
+		{
+			name:  "negated relative dates",
+			query: `-newer_than:7d -older_than:1y`,
+			want: Query{
+				Exclude: Exclusions{
+					AfterDate:  new(ptr.Date(2025, 6, 8)),
+					BeforeDate: new(ptr.Date(2024, 6, 15)),
+				},
+			},
+		},
+		{
+			name:  "unknown negated operator treated as excluded text",
+			query: `-foo:bar -10:30`,
+			want: Query{
+				Exclude: Exclusions{TextTerms: []string{"foo:bar", "10:30"}},
+			},
+		},
+		{
+			name:  "empty negated label and subject are no-ops",
+			query: `hello -label: -subject:""`,
+			want: Query{
+				TextTerms: []string{"hello"},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := p.Parse(tt.query)
+			require.NoError(t, got.Err(), "Parse(%q).Err()", tt.query)
+			assertQueryEqual(t, *got, tt.want)
+		})
+	}
+}
+
+func TestParseNegationErrors(t *testing.T) {
+	cases := []struct {
+		name        string
+		query       string
+		wantContain string
+	}{
+		{"negated include cold", "-include:cold", "cannot be negated"},
+		{"negated empty from", "-from:", "non-empty address"},
+		{"negated empty to", `-to:""`, "non-empty address"},
+		{"negated bad date", "-before:2025-13-45", "before:"},
+		{"negated bad size", "-larger:5X", "larger:"},
+		{"negated bad has", "-has:banana", "has:"},
+		{"negated bad conversation id", "-conversation_id:0", "conversation_id:"},
+		{"negated sentinel conversation id", "-conversation_id:__none__", "conversation_id:"},
+		{"negated bad account", "-account:not-an-email", "account:"},
+		{"negated parenthesized list", "-list:(alerts)", "parenthesized"},
+		{"empty negated branch in OR", "alpha | -label:", "every pipe"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := ParseOR(tc.query)
+			require.Error(t, q.Err(), "ParseOR(%q).Err()", tc.query)
+			assert.Contains(t, q.Err().Error(), tc.wantContain)
+		})
+	}
+}
+
+func TestParseNegationPredicatesAndOR(t *testing.T) {
+	t.Run("negated-only text query", func(t *testing.T) {
+		q := Parse("-sam")
+		require.NoError(t, q.Err())
+		assert.False(t, q.IsEmpty())
+		assert.False(t, q.HasOperators())
+		assert.False(t, q.HasTextTerms())
+		assert.True(t, q.HasAnyTextTerms())
+		assert.True(t, q.HasExclusions())
+	})
+
+	t.Run("negated-only operator query", func(t *testing.T) {
+		q := Parse("-label:SPAM")
+		require.NoError(t, q.Err())
+		assert.False(t, q.IsEmpty())
+		assert.True(t, q.HasOperators())
+		assert.False(t, q.HasTextTerms())
+		assert.False(t, q.HasAnyTextTerms())
+		assert.True(t, q.HasExclusions())
+	})
+
+	t.Run("pipe OR with negation", func(t *testing.T) {
+		q := ParseOR("report -label:SPAM | -from:bot@example.com -draft")
+		require.NoError(t, q.Err())
+		require.Len(t, q.Alternatives, 2)
+		assert.False(t, q.IsEmpty())
+		assert.True(t, q.HasExclusions())
+		assert.True(t, q.HasTextTerms())
+		assert.True(t, q.HasAnyTextTerms())
+		assert.Equal(t, []string{"report"}, q.Alternatives[0].TextTerms)
+		assert.Equal(t, []string{"SPAM"}, q.Alternatives[0].Exclude.Labels)
+		assert.Equal(t, []string{"bot@example.com"}, q.Alternatives[1].Exclude.FromAddrs)
+		assert.Equal(t, []string{"draft"}, q.Alternatives[1].Exclude.TextTerms)
+	})
+}
+
+func TestParseNegationRepeatedBoundsOrderIndependent(t *testing.T) {
+	t.Run("repeated -larger keeps smallest threshold", func(t *testing.T) {
+		q1 := Parse("-larger:100 -larger:500")
+		q2 := Parse("-larger:500 -larger:100")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.Exclude.LargerThan)
+		require.NotNil(t, q2.Exclude.LargerThan)
+		assert.Equal(t, int64(100), *q1.Exclude.LargerThan)
+		assert.Equal(t, int64(100), *q2.Exclude.LargerThan)
+	})
+
+	t.Run("repeated -smaller keeps largest threshold", func(t *testing.T) {
+		q1 := Parse("-smaller:100 -smaller:500")
+		q2 := Parse("-smaller:500 -smaller:100")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.Exclude.SmallerThan)
+		require.NotNil(t, q2.Exclude.SmallerThan)
+		assert.Equal(t, int64(500), *q1.Exclude.SmallerThan)
+		assert.Equal(t, int64(500), *q2.Exclude.SmallerThan)
+	})
+
+	t.Run("repeated -before keeps latest date", func(t *testing.T) {
+		want := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC)
+		q1 := Parse("-before:2024-01-01 -before:2024-06-01")
+		q2 := Parse("-before:2024-06-01 -before:2024-01-01")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.Exclude.BeforeDate)
+		require.NotNil(t, q2.Exclude.BeforeDate)
+		assert.Equal(t, want, *q1.Exclude.BeforeDate)
+		assert.Equal(t, want, *q2.Exclude.BeforeDate)
+	})
+
+	t.Run("repeated -after keeps earliest date", func(t *testing.T) {
+		want := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+		q1 := Parse("-after:2024-01-01 -after:2024-06-01")
+		q2 := Parse("-after:2024-06-01 -after:2024-01-01")
+		require.NoError(t, q1.Err())
+		require.NoError(t, q2.Err())
+		require.NotNil(t, q1.Exclude.AfterDate)
+		require.NotNil(t, q2.Exclude.AfterDate)
+		assert.Equal(t, want, *q1.Exclude.AfterDate)
+		assert.Equal(t, want, *q2.Exclude.AfterDate)
+	})
+}

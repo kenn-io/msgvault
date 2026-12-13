@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, overlayScrollbars } from '@kenn-io/kit-ui';
+  import { Button, LoadError, overlayScrollbars } from '@kenn-io/kit-ui';
   import { onDestroy, setContext, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
@@ -438,9 +438,8 @@
   {#if loading && messages.length === 0}
     <p role="status">Loading conversation…</p>
   {:else if error}
-    <div class="load-error">
-      <p role="alert">{error}</p>
-      <Button label="Retry" size="sm" surface="soft" onclick={() => void loadConversation(conversationId, anchorId, start, end)} />
+    <div role="alert">
+      <LoadError title={error} onretry={() => void loadConversation(conversationId, anchorId, start, end)} retryLabel="Retry" align="top" />
     </div>
   {:else}
     {#if hasBefore}{@render pageControl('before')}{/if}
@@ -509,21 +508,10 @@
 
   .page-edge,
   .conversation-view > [role='status'],
-  .conversation-view > [role='alert'],
-  .load-error {
+  .conversation-view > [role='alert'] {
     margin: 0;
     padding: var(--pane-pad-y) var(--pane-pad-x);
     color: var(--text-muted);
     font-size: var(--font-size-xs);
-  }
-
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-2);
-  }
-
-  .load-error p {
-    margin: 0;
   }
 </style>

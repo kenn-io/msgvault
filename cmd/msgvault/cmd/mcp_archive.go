@@ -15,13 +15,13 @@ func addMCPSourceFamilies(f *mcpserver.ArchiveFamilies, kind string) {
 	switch kind {
 	case "gcal":
 		f.Calendar = true
-	case "ics", sourceTypeMSCalendar, sourceTypeGmail, "imap", "o365", "msmail", "mbox", "hey", "apple-mail", "eml", "emlx", "maildir", "pst", "google-groups":
+	case "ics", "caldav", sourceTypeMSCalendar, sourceTypeGmail, "imap", "o365", "msmail", "mbox", "hey", "apple-mail", "eml", "emlx", "maildir", "pst", "google-groups":
 		f.CalendarRecords = true
 	case "granola", "circleback", "pocket", "muesli", "hex", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "bland", "twenty", "chatwoot":
 		f.Meetings = true
 	}
 	switch kind {
-	case "gmail", "google_voice", "inline", "beeper", "slack", "slackdump", "teams", "discord", "discord_package", "whatsapp", "signal", "telegram", "telegram_sync", "google_chat", "reddit", "x_archive", "line", "tiktok_export", "linkedin_export", "weechat", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "instagram_export", "chatwoot":
+	case "gmail", "google_voice", "inline", "beeper", "slack", "slackdump", "teams", "discord", "discord_package", "whatsapp", "signal", "signal_export", "telegram", "telegram_sync", "google_chat", "reddit", "x_archive", "line", "tiktok_export", "linkedin_export", "weechat", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "instagram_export", "chatwoot":
 		f.Chat = true
 	}
 	if kind == "slack" || kind == "slackdump" {

@@ -25,7 +25,8 @@ type Policy struct {
 
 // InteractiveOverrides contains optional interactive/daemon-query policy
 // values. Empty size values and zero threads retain InteractivePolicy
-// defaults, which are sized for a laptop-scale archive: a query that spills
+// defaults. The memory default scales with available memory; the temp limit is
+// sized for a laptop-scale archive: a query that spills
 // past max_temp_directory_size fails outright with a DuckDB out-of-memory
 // error rather than running slowly, so a large archive needs to raise them.
 type InteractiveOverrides struct {
@@ -44,20 +45,21 @@ type BuilderOverrides struct {
 
 // InteractivePolicy returns the bounded policy for daemon-side queries.
 func InteractivePolicy(tempDirectory string) Policy {
-	return Policy{
-		MemoryLimit:          "512MB",
-		Threads:              min(runtime.GOMAXPROCS(0), 4),
-		TempDirectory:        tempDirectory,
-		MaxTempDirectorySize: "2GB",
-	}
+	return InteractivePolicyWithOverrides(tempDirectory, InteractiveOverrides{})
 }
 
 // InteractivePolicyWithOverrides applies non-zero overrides to
 // InteractivePolicy.
 func InteractivePolicyWithOverrides(tempDirectory string, overrides InteractiveOverrides) Policy {
-	policy := InteractivePolicy(tempDirectory)
-	if overrides.MemoryLimit != "" {
-		policy.MemoryLimit = overrides.MemoryLimit
+	memoryLimit := overrides.MemoryLimit
+	if memoryLimit == "" {
+		memoryLimit = defaultMemoryLimit(queryMemoryBudget)
+	}
+	policy := Policy{
+		MemoryLimit:          memoryLimit,
+		Threads:              min(runtime.GOMAXPROCS(0), 4),
+		TempDirectory:        tempDirectory,
+		MaxTempDirectorySize: "2GB",
 	}
 	if overrides.Threads != 0 {
 		policy.Threads = overrides.Threads
@@ -77,7 +79,7 @@ func BuilderPolicy(tempDirectory string) Policy {
 func BuilderPolicyWithOverrides(tempDirectory string, overrides BuilderOverrides) Policy {
 	memoryLimit := overrides.MemoryLimit
 	if memoryLimit == "" {
-		memoryLimit = defaultBuilderMemoryLimit()
+		memoryLimit = defaultMemoryLimit(builderMemoryBudget)
 	}
 	policy := Policy{
 		MemoryLimit:          memoryLimit,
@@ -160,6 +162,8 @@ func Apply(ctx context.Context, db *sql.DB, policy Policy) error {
 		{name: "memory_limit", sql: "SET memory_limit = '" + policy.MemoryLimit + "'"},
 		{name: "threads", sql: fmt.Sprintf("SET threads = %d", policy.Threads)},
 		{name: "async_threads", sql: fmt.Sprintf("SET async_threads = %d", policy.Threads)},
+		// Without these, the allocator keeps freed query memory while idle.
+		{name: "allocator_background_threads", sql: "SET allocator_background_threads = true"},
 		{name: "preserve_insertion_order", sql: "SET preserve_insertion_order = false"},
 		{name: "temp_directory", sql: "SET temp_directory = '" + quotedTemp + "'"},
 		{name: "max_temp_directory_size", sql: "SET max_temp_directory_size = '" + policy.MaxTempDirectorySize + "'"},

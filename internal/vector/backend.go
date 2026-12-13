@@ -274,6 +274,53 @@ type Filter struct {
 	MessageTypes       []string // exact m.message_type values; empty = unrestricted
 
 	ListIDExactGroups [][]string // exact structured groups (AND across, OR within)
+
+	// Exclude holds negated criteria from leading '-' search syntax.
+	Exclude FilterExclusions
+}
+
+// FilterExclusions holds negated filter criteria ANDed as independent NOT
+// predicates against the candidate message set.
+type FilterExclusions struct {
+	TextTerms          []string   // excluded FTS terms (-word, -"phrase")
+	SenderTerms        []string   // excluded from: values
+	ToGroups           [][]int64  // excluded to: participant ID groups
+	CcGroups           [][]int64  // excluded cc: participant ID groups
+	BccGroups          [][]int64  // excluded bcc: participant ID groups
+	LabelGroups        [][]int64  // excluded label: ID groups
+	HasAttachment      *bool      // -has:attachment
+	After, Before      *time.Time // -after: / -before:
+	LargerThan         *int64     // -larger:
+	SmallerThan        *int64     // -smaller:
+	SubjectSubstrings  []string   // -subject:
+	FilenameSubstrings []string   // -filename:
+	ListIDSubstrings   []string   // -list: / -list-id:
+	AccountAddrs       []string   // -account:
+	ReceivedAddrs      []string   // -received:
+	ConversationIDs    []int64    // -conversation_id:
+	MessageTypes       []string   // -message_type:
+}
+
+// IsEmpty reports whether no exclusion predicates are set.
+func (e FilterExclusions) IsEmpty() bool {
+	return len(e.TextTerms) == 0 &&
+		len(e.SenderTerms) == 0 &&
+		len(e.ToGroups) == 0 &&
+		len(e.CcGroups) == 0 &&
+		len(e.BccGroups) == 0 &&
+		len(e.LabelGroups) == 0 &&
+		e.HasAttachment == nil &&
+		e.After == nil &&
+		e.Before == nil &&
+		e.LargerThan == nil &&
+		e.SmallerThan == nil &&
+		len(e.SubjectSubstrings) == 0 &&
+		len(e.FilenameSubstrings) == 0 &&
+		len(e.ListIDSubstrings) == 0 &&
+		len(e.AccountAddrs) == 0 &&
+		len(e.ReceivedAddrs) == 0 &&
+		len(e.ConversationIDs) == 0 &&
+		len(e.MessageTypes) == 0
 }
 
 // IsEmpty reports whether the filter has no restrictions. A zero-value
@@ -301,7 +348,8 @@ func (f Filter) IsEmpty() bool {
 		len(f.ListIDSubstrings) == 0 &&
 		len(f.ListIDExactGroups) == 0 &&
 		f.ListID == "" &&
-		len(f.MessageTypes) == 0
+		len(f.MessageTypes) == 0 &&
+		f.Exclude.IsEmpty()
 }
 
 const MaxFilterMessageIDs = 2_000

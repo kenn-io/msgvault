@@ -77,15 +77,19 @@ func TestSourceFailureRunsFindLastSuccessOncePerSource(t *testing.T) {
 		if strings.Contains(st.detail, "SEARCH ok ") {
 			assert.Contains(t, st.detail, "idx_sync_runs_completed_order")
 		}
+		if strings.Contains(st.detail, "SEARCH r ") {
+			assert.Contains(t, st.detail, "idx_sync_runs_failed_order", "failures must seek failed runs by (source_id, id):\n%s", joined)
+		}
 		if strings.Contains(st.detail, "TEMP B-TREE") {
 			assert.False(t, underActive(id), "the last-success lookup must not sort:\n%s", joined)
 		}
 	}
+	assert.Contains(t, joined, "idx_sync_runs_failed_order", "failures CTE must use the partial failed-runs index:\n%s", joined)
 }
 
-// BenchmarkListSourceFailureRuns reads failing sources from one source's
-// alternating history. Before the CTE was materialized, SQLite repeated the
-// last-success lookup, with a sort, for every failed run.
+// BenchmarkListSourceFailureRuns reads failing sources from alternating
+// history and from a mixed fleet with a never-succeeded source alongside
+// healthy sources.
 func BenchmarkListSourceFailureRuns(b *testing.B) {
 	for _, runs := range []int{2000, 20000} {
 		b.Run(strconv.Itoa(runs), func(b *testing.B) {
@@ -98,4 +102,21 @@ func BenchmarkListSourceFailureRuns(b *testing.B) {
 			}
 		})
 	}
+	b.Run("mixed-20000", func(b *testing.B) {
+		s := openFailureHistoryStore(b, 10, 2000)
+		stale, err := s.GetOrCreateSourceContext(b.Context(), "beeper", "acct-never-ok")
+		require.NoError(b, err)
+		for range 5 {
+			require.NoError(b, s.RecordNotStartedSync(b.Context(), stale.ID, "unauthorized (401)"))
+		}
+		_, err = s.db.ExecContext(b.Context(), `ANALYZE`)
+		require.NoError(b, err)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			runs, err := s.ListSourceFailureRuns(b.Context(), 3)
+			require.NoError(b, err)
+			require.Len(b, runs, 1)
+		}
+	})
 }

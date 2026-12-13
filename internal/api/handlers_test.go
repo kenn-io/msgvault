@@ -5475,7 +5475,8 @@ func TestHandleAddAccount(t *testing.T) {
 	sched := newMockScheduler()
 	srv := NewServer(cfg, nil, sched, testLogger())
 
-	body := `{"email": "new@gmail.com", "schedule": "0 3 * * *"}`
+	// An IMAP account's identifier is its server URL, and its host may have no dot.
+	body := `{"email": "imaps://alice@mailhost:993"}`
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/accounts", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -5483,14 +5484,14 @@ func TestHandleAddAccount(t *testing.T) {
 	srv.Router().ServeHTTP(w, req)
 
 	require.Equal(http.StatusCreated, w.Code, "status (body: %s)", w.Body.String())
-
-	// Verify account was added to config
 	require.Len(cfg.Accounts, 1, "expected 1 account")
-	assert.Equal("new@gmail.com", cfg.Accounts[0].Email, "email")
-
-	// Verify scheduler was notified
-	require.Len(sched.addedAccts, 1, "scheduler.AddAccount not called, addedAccts = %v", sched.addedAccts)
-	assert.Equal("new@gmail.com", sched.addedAccts[0], "scheduler.AddAccount account")
+	assert.Equal([]string{"imaps://alice@mailhost:993"}, sched.addedAccts, "scheduler.AddAccount accounts")
+	var saved struct {
+		Accounts []config.AccountSchedule `toml:"accounts"`
+	}
+	_, err := toml.DecodeFile(filepath.Join(tmpDir, "config.toml"), &saved)
+	require.NoError(err)
+	assert.Equal([]config.AccountSchedule{{Email: "imaps://alice@mailhost:993", Schedule: "0 2 * * *", Enabled: true}}, saved.Accounts)
 }
 
 func TestHandleAddAccountReportsRefusedSave(t *testing.T) {
@@ -5608,6 +5609,7 @@ func TestHandleAddAccountInvalidEmail(t *testing.T) {
 		{"empty email", `{"email": ""}`, http.StatusBadRequest},
 		{"no at sign", `{"email": "nope"}`, http.StatusBadRequest},
 		{"no dot", `{"email": "nope@nope"}`, http.StatusBadRequest},
+		{"IMAP without username", `{"email": "imaps://mailhost"}`, http.StatusBadRequest},
 	}
 
 	for _, tt := range tests {

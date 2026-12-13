@@ -353,7 +353,7 @@ builder_temp_limit = "12gB"
 }
 
 // The daemon-query knobs mirror the cache-builder ones: the InteractivePolicy
-// defaults are laptop-sized, and a large archive has to raise them or heavy
+// temp-limit default is laptop-sized, and a large archive has to raise them or heavy
 // queries fail once they spill past max_temp_directory_size.
 func TestLoadWithAnalyticsQueryResourceLimits(t *testing.T) {
 	assertions := assert.New(t)
@@ -1085,6 +1085,10 @@ func TestExpandPath(t *testing.T) {
 			assert.Equal(t, tt.expected, expandPath(tt.input), "expandPath(%q)", tt.input)
 		})
 	}
+
+	// Windows allows quotes in file names, so an import path must keep them.
+	// expandPath strips them there, so this calls ExpandTilde directly.
+	assert.Equal(t, "'archive.mbox'", ExpandTilde("'archive.mbox'"))
 }
 
 func TestUnquoteWindowsPath(t *testing.T) {

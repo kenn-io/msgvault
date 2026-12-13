@@ -72,7 +72,7 @@ type AnalyticsConfig struct {
 	BuilderMemoryLimit string        `toml:"builder_memory_limit"` // Empty: quarter of available memory, 256MiB–16GiB; 2GB fallback
 	BuilderThreads     int           `toml:"builder_threads"`      // Optional DuckDB cache-builder threads; zero uses the default
 	BuilderTempLimit   string        `toml:"builder_temp_limit"`   // Optional DuckDB cache-builder temp-directory limit
-	QueryMemoryLimit   string        `toml:"query_memory_limit"`   // Optional DuckDB daemon-query memory limit; empty uses the default
+	QueryMemoryLimit   string        `toml:"query_memory_limit"`   // Empty: quarter of available memory, 512MB–16GiB; 2GB fallback
 	QueryThreads       int           `toml:"query_threads"`        // Optional DuckDB daemon-query threads; zero uses the default
 	QueryTempLimit     string        `toml:"query_temp_limit"`     // Optional DuckDB daemon-query temp-directory limit; empty uses the default
 }
@@ -698,6 +698,7 @@ type Config struct {
 	Fastmail           []FastmailSource          `toml:"fastmail"`
 	CardDAV            CardDAVConfig             `toml:"carddav"`
 	CardDAVConnections map[string]CardDAVConfig  `toml:"carddav_connections,omitempty"`
+	CalDAV             []CalDAVSource            `toml:"caldav"`
 	Accounts           []AccountSchedule         `toml:"accounts"`
 	EmailPush          EmailPushConfig           `toml:"email_push"`
 	WhatsAppApple      []WhatsAppAppleSource     `toml:"whatsapp_apple"`
@@ -1446,6 +1447,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	_, _, err = cfg.CardDAV.TrustedDestination()
 	cfg.deferDaemonError(err)
 	cfg.deferDaemonError(cfg.validateCardDAVConnections())
+	cfg.deferDaemonError(cfg.validateCalDAV())
 	cfg.deferDaemonError(cfg.EmailPush.Validate())
 	cfg.Integrations.Tasks.ApplyDefaults()
 	cfg.deferDaemonError(cfg.Integrations.Tasks.Validate("tasks"))
@@ -3044,6 +3046,12 @@ func expandPath(path string) string {
 			(path[0] == '"' && path[len(path)-1] == '"')) {
 		path = path[1 : len(path)-1]
 	}
+	return ExpandTilde(path)
+}
+
+// ExpandTilde replaces a leading "~" with the user's home directory. Unlike
+// expandPath it keeps quotes, which can be part of a file name.
+func ExpandTilde(path string) string {
 	if path == "~" || strings.HasPrefix(path, "~"+string(os.PathSeparator)) || strings.HasPrefix(path, "~/") {
 		home, err := os.UserHomeDir()
 		if err != nil {

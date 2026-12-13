@@ -19,6 +19,7 @@ import (
 	sqlite3 "github.com/mattn/go-sqlite3"
 	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -1621,7 +1622,7 @@ func (b *Backend) senderEligibility() search.SenderEligibility {
 }
 
 func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, limit int) ([]int64, error) {
-	if len(f.ListIDSubstrings) > 0 || len(f.ListIDExactGroups) > 0 || f.ListID != "" {
+	if len(f.ListIDSubstrings) > 0 || len(f.ListIDExactGroups) > 0 || f.ListID != "" || len(f.Exclude.ListIDSubstrings) > 0 {
 		hasListID, err := sqliteColumnExists(ctx, b.mainDB, "messages", "list_id")
 		if err != nil {
 			return nil, err
@@ -1824,6 +1825,13 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		}
 	}
 
+	if !f.Exclude.IsEmpty() {
+		clauses = append(clauses, b.buildSQLiteExclusionClauses(f.Exclude, func(v any) string {
+			args = append(args, v)
+			return "?"
+		})...)
+	}
+
 	query := `SELECT m.id FROM messages m WHERE ` + strings.Join(clauses, " AND ")
 	if limit > 0 {
 		query += ` LIMIT ?`
@@ -1848,6 +1856,114 @@ func (b *Backend) filteredMessageIDsLimit(ctx context.Context, f vector.Filter, 
 		return nil, fmt.Errorf("iterate filter ids: %w", err)
 	}
 	return out, nil
+}
+
+func (b *Backend) buildSQLiteExclusionClauses(excl vector.FilterExclusions, bind func(any) string) []string {
+	var clauses []string
+	bindInt64In := func(col string, ids []int64) string {
+		placeholders := make([]string, len(ids))
+		for i, id := range ids {
+			placeholders[i] = bind(id)
+		}
+		return col + " IN (" + strings.Join(placeholders, ",") + ")"
+	}
+	bindStringIn := func(col string, values []string) string {
+		placeholders := make([]string, len(values))
+		for i, v := range values {
+			placeholders[i] = bind(v)
+		}
+		return col + " IN (" + strings.Join(placeholders, ",") + ")"
+	}
+
+	if len(excl.ConversationIDs) > 0 {
+		clauses = append(clauses, "(m.conversation_id IS NULL OR NOT ("+bindInt64In("m.conversation_id", excl.ConversationIDs)+"))")
+	}
+	if len(excl.MessageTypes) > 0 {
+		var exact []string
+		includeLegacyEmail := false
+		for _, typ := range excl.MessageTypes {
+			if strings.EqualFold(typ, "email") {
+				includeLegacyEmail = true
+			} else {
+				exact = append(exact, typ)
+			}
+		}
+		var parts []string
+		if len(exact) > 0 {
+			parts = append(parts, bindStringIn("COALESCE(m.message_type, '')", exact))
+		}
+		if includeLegacyEmail {
+			parts = append(parts, "(m.message_type = "+bind("email")+" OR m.message_type IS NULL OR m.message_type = '')")
+		}
+		clauses = append(clauses, "NOT ("+strings.Join(parts, " OR ")+")")
+	}
+	for _, term := range excl.SenderTerms {
+		predicate, _, senderArgs := search.SenderLookup(term, (&store.SQLiteDialect{}).UnicodeLowerExpression, "messages", "message_recipients", "participants", "m", b.senderEligibility())
+		for _, arg := range senderArgs {
+			predicate = strings.Replace(predicate, "?", bind(arg), 1)
+		}
+		clauses = append(clauses, "NOT ("+predicate+")")
+	}
+	addExcludeRecipientGroups := func(recipientType string, groups [][]int64) {
+		for _, ids := range groups {
+			if len(ids) == 0 {
+				continue
+			}
+			clauses = append(clauses, fmt.Sprintf(
+				`NOT EXISTS (
+					SELECT 1 FROM message_recipients mr
+					 WHERE mr.message_id = m.id
+					   AND mr.recipient_type = '%s'
+					   AND %s
+				)`, recipientType, bindInt64In("mr.participant_id", ids)))
+		}
+	}
+	addExcludeRecipientGroups("to", excl.ToGroups)
+	addExcludeRecipientGroups("cc", excl.CcGroups)
+	addExcludeRecipientGroups("bcc", excl.BccGroups)
+
+	for _, ids := range excl.LabelGroups {
+		if len(ids) == 0 {
+			continue
+		}
+		clauses = append(clauses, fmt.Sprintf(
+			`NOT EXISTS (SELECT 1 FROM message_labels ml WHERE ml.message_id = m.id AND %s)`,
+			bindInt64In("ml.label_id", ids)))
+	}
+	if excl.HasAttachment != nil && *excl.HasAttachment {
+		clauses = append(clauses, "COALESCE(m.has_attachments, 0) = 0")
+	}
+	if excl.After != nil {
+		clauses = append(clauses, "(m.sent_at IS NULL OR julianday(m.sent_at) < julianday("+bind(excl.After.UTC().Format(time.RFC3339Nano))+"))")
+	}
+	if excl.Before != nil {
+		clauses = append(clauses, "(m.sent_at IS NULL OR julianday(m.sent_at) >= julianday("+bind(excl.Before.UTC().Format(time.RFC3339Nano))+"))")
+	}
+	if excl.LargerThan != nil {
+		clauses = append(clauses, "(m.size_estimate IS NULL OR m.size_estimate <= "+bind(*excl.LargerThan)+")")
+	}
+	if excl.SmallerThan != nil {
+		clauses = append(clauses, "(m.size_estimate IS NULL OR m.size_estimate >= "+bind(*excl.SmallerThan)+")")
+	}
+	for _, term := range excl.SubjectSubstrings {
+		clauses = append(clauses, `NOT (`+sqliteutil.UnicodeLowerFunction+`(COALESCE(m.subject, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(term)+"%")+`) ESCAPE '\')`)
+	}
+	for _, filename := range excl.FilenameSubstrings {
+		clauses = append(clauses, `NOT EXISTS (SELECT 1 FROM attachments fa WHERE fa.message_id = m.id AND `+sqliteutil.UnicodeLowerFunction+`(COALESCE(fa.filename, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(filename)+"%")+`) ESCAPE '\')`)
+	}
+	for _, term := range excl.ListIDSubstrings {
+		clauses = append(clauses, `NOT (`+sqliteutil.UnicodeLowerFunction+`(COALESCE(m.list_id, '')) LIKE `+sqliteutil.UnicodeLowerFunction+`(`+bind("%"+escapeLikeSubject(term)+"%")+`) ESCAPE '\')`)
+	}
+	clauses = append(clauses, search.ExcludedAccountConditionsBound(search.Exclusions{
+		AccountAddrs:  excl.AccountAddrs,
+		ReceivedAddrs: excl.ReceivedAddrs,
+	}, "m", bind)...)
+	if len(excl.TextTerms) > 0 {
+		if ftsExpr := sqldialect.SQLiteFTSExcludeExpr(excl.TextTerms); ftsExpr != "" {
+			clauses = append(clauses, "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH "+bind(ftsExpr)+")")
+		}
+	}
+	return clauses
 }
 
 // inClause returns "col IN (?,?,?)" for len(ids) placeholders. Caller

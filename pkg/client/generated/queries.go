@@ -1245,6 +1245,9 @@ type ListPersonFactEvidenceQuery struct {
 
 	// EvidenceID Restrict to one evidence row
 	EvidenceID *int64 `json:"evidence_id,omitempty"`
+
+	// VisibleOnly Exclude evidence linked to sensitive or retired targets
+	VisibleOnly *bool `json:"visible_only,omitempty"`
 }
 
 type ListPersonFactEvidenceStatusEventsQuery struct {
@@ -1259,6 +1262,11 @@ type ListPersonFactEvidenceStatusEventsQuery struct {
 
 	// Offset Zero-based event offset
 	Offset *int64 `json:"offset,omitempty"`
+}
+
+type SetPersonFactPinQuery struct {
+	// VisibleOnly Reject sensitive and retired targets
+	VisibleOnly *bool `json:"visible_only,omitempty"`
 }
 
 type ListPersonMergesQuery struct {
@@ -1288,6 +1296,45 @@ type AppendPersonNoteQuery struct {
 
 type ListPersonRelationshipsQuery struct {
 	IncludeEnded *bool `json:"include_ended,omitempty"`
+}
+
+type GetPersonCardQuery struct {
+	// AsOf RFC3339 evaluation time; defaults to collection time
+	AsOf *string `json:"as_of,omitempty"`
+
+	// MaxItems Ranked follow-up items (default 3, range 1-10)
+	MaxItems *int64 `json:"max_items,omitempty" validate:"omitempty,gte=1,lte=10"`
+
+	// MaxBytes Rendered payload byte budget (default 16384, range 2048-65536)
+	MaxBytes *int64 `json:"max_bytes,omitempty" validate:"omitempty,gte=2048,lte=65536"`
+
+	// Format json (default) or markdown; both return a JSON envelope
+	Format *GetPersonCardQueryFormat `json:"format,omitempty"`
+}
+
+func (g GetPersonCardQuery) Validate() error {
+	var errors runtime.ValidationErrors
+	if g.MaxItems != nil {
+		if err := typesValidator.Var(g.MaxItems, "omitempty,gte=1,lte=10"); err != nil {
+			errors = errors.Append("MaxItems", err)
+		}
+	}
+	if g.MaxBytes != nil {
+		if err := typesValidator.Var(g.MaxBytes, "omitempty,gte=2048,lte=65536"); err != nil {
+			errors = errors.Append("MaxBytes", err)
+		}
+	}
+	if g.Format != nil {
+		if v, ok := any(g.Format).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Format", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type ListPersonFactTargetsQuery struct {
@@ -1840,4 +1887,36 @@ type GetTextStatsQuery struct {
 
 	// SearchQuery Search query
 	SearchQuery *string `json:"search_query,omitempty"`
+}
+
+type GetTimelineQuery struct {
+	// Mode View: day, relationship, or anchor; inferred from with or around when omitted
+	Mode *string `json:"mode,omitempty"`
+
+	// Date One local date (YYYY-MM-DD)
+	Date *string `json:"date,omitempty"`
+
+	// From First local date, inclusive; requires to
+	From *string `json:"from,omitempty"`
+
+	// To Last local date, inclusive; requires from
+	To *string `json:"to,omitempty"`
+
+	// Days Days ending today (1-31); defaults to two without other date bounds
+	Days *int64 `json:"days,omitempty"`
+
+	// With Person, participant, email, or exact display name reference
+	With *string `json:"with,omitempty"`
+
+	// Around Message, conversation, event, date, or RFC3339 datetime reference
+	Around *string `json:"around,omitempty"`
+
+	// Before Anchor neighbors before the target (0-50); default five
+	Before *int64 `json:"before,omitempty"`
+
+	// After Anchor neighbors after the target (0-50); default five
+	After *int64 `json:"after,omitempty"`
+
+	// Format Response encoding: json (default) or markdown
+	Format *string `json:"format,omitempty"`
 }

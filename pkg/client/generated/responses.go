@@ -3121,6 +3121,8 @@ type RejectPersonBriefErrorResponse = ErrorResponse
 
 type RejectPersonBriefErrorResponseJSON = ErrorResponse
 
+type RejectPersonBriefErrorResponseJSON409 = ErrorResponse
+
 type RejectPersonBriefErrorResponseJSON503 = ErrorResponse
 
 type RejectPersonBriefErrorResponseJSONDefault = ErrorResponse
@@ -3486,6 +3488,22 @@ type SetPersonTrackingErrorResponseJSON = ErrorResponse
 type SetPersonTrackingErrorResponseJSON503 = ErrorResponse
 
 type SetPersonTrackingErrorResponseJSONDefault = ErrorResponse
+
+type GetPersonCardResponse = PersonCardResult
+
+type GetPersonCardErrorResponse = ErrorResponse
+
+type GetPersonCardErrorResponseJSON = ErrorResponse
+
+type GetPersonCardErrorResponseJSON403 = ErrorResponse
+
+type GetPersonCardErrorResponseJSON404 = ErrorResponse
+
+type GetPersonCardErrorResponseJSON500 = ErrorResponse
+
+type GetPersonCardErrorResponseJSON503 = ErrorResponse
+
+type GetPersonCardErrorResponseJSONDefault = ErrorResponse
 
 type ListPersonFactTargetsResponse = Catalog
 
@@ -4386,6 +4404,22 @@ type SearchTextMessagesErrorResponse = ErrorResponse
 type GetTextStatsResponse = TotalStatsResponse
 
 type GetTextStatsErrorResponse = ErrorResponse
+
+type GetTimelineResponse = TimelineResult
+
+type GetTimelineErrorResponse = ErrorResponse
+
+type GetTimelineErrorResponseJSON = ErrorResponse
+
+type GetTimelineErrorResponseJSON403 = ErrorResponse
+
+type GetTimelineErrorResponseJSON409 = TimelineAmbiguityResponse
+
+type GetTimelineErrorResponseJSON500 = ErrorResponse
+
+type GetTimelineErrorResponseJSON503 = ErrorResponse
+
+type GetTimelineErrorResponseJSONDefault = ErrorResponse
 
 type HealthResponseJSON = HealthResponse
 
@@ -7257,6 +7291,7 @@ type RejectPersonBriefResp struct {
 	JSON200      *RejectPersonBriefResponse
 	JSON400      *RejectPersonBriefErrorResponse
 	JSON404      *RejectPersonBriefErrorResponseJSON
+	JSON409      *RejectPersonBriefErrorResponseJSON409
 	JSON503      *RejectPersonBriefErrorResponseJSON503
 	JSONDefault  *RejectPersonBriefErrorResponseJSONDefault
 }
@@ -7610,6 +7645,20 @@ type SetPersonTrackingResp struct {
 	JSON404      *SetPersonTrackingErrorResponseJSON
 	JSON503      *SetPersonTrackingErrorResponseJSON503
 	JSONDefault  *SetPersonTrackingErrorResponseJSONDefault
+}
+
+type GetPersonCardResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetPersonCardResponse
+	JSON400      *GetPersonCardErrorResponse
+	JSON401      *GetPersonCardErrorResponseJSON
+	JSON403      *GetPersonCardErrorResponseJSON403
+	JSON404      *GetPersonCardErrorResponseJSON404
+	JSON500      *GetPersonCardErrorResponseJSON500
+	JSON503      *GetPersonCardErrorResponseJSON503
+	JSONDefault  *GetPersonCardErrorResponseJSONDefault
 }
 
 type ListPersonFactTargetsResp struct {
@@ -8498,6 +8547,20 @@ type GetTextStatsResp struct {
 	StatusCode   int
 	JSON200      *GetTextStatsResponse
 	JSONDefault  *GetTextStatsErrorResponse
+}
+
+type GetTimelineResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *GetTimelineResponse
+	JSON400      *GetTimelineErrorResponse
+	JSON401      *GetTimelineErrorResponseJSON
+	JSON403      *GetTimelineErrorResponseJSON403
+	JSON409      *GetTimelineErrorResponseJSON409
+	JSON500      *GetTimelineErrorResponseJSON500
+	JSON503      *GetTimelineErrorResponseJSON503
+	JSONDefault  *GetTimelineErrorResponseJSONDefault
 }
 
 type HealthResp struct {

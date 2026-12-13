@@ -17,6 +17,7 @@ const (
 )
 
 func runWhatsAppTextImport(cmd *cobra.Command, args []string, opts whatsapp.TextOptions) error {
+	noBuildCache := importNoBuildCacheFlag(cmd)
 	state := invocationFromCommand(cmd)
 	if !isDaemonCLISubprocess() && (isRemoteModeFor(state) || isAgentMode(state)) {
 		_, err := daemonCLIRunCwd(HTTPStoreInfo{Kind: HTTPStoreConfiguredRemote}, true)
@@ -48,7 +49,10 @@ func runWhatsAppTextImport(cmd *cobra.Command, args []string, opts whatsapp.Text
 		identityops.ConfirmDefaultIdentity(post, cmd.OutOrStdout(), st, summary.SourceID, opts.Phone, opts.Phone, "phone-e164", state.logger)
 	}
 	migrationErr := runPostSourceCreateMigrationsForInvocation(post, st, state)
-	cacheErr := rebuildCacheAfterWrite(post, state.cfg.DatabaseDSN(), state)
+	var cacheErr error
+	if !noBuildCache {
+		cacheErr = rebuildCacheAfterWrite(post, state.cfg.DatabaseDSN(), state)
+	}
 	resultErr := errors.Join(importErr, migrationErr, cacheErr)
 	status := whatsappTextImportComplete
 	if resultErr != nil {

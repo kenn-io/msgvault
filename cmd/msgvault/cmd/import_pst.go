@@ -55,7 +55,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		pstPath := config.UnquoteWindowsPath(args[1])
+		pstPath := config.ExpandTilde(config.UnquoteWindowsPath(args[1]))
 
 		// Graceful Ctrl+C: first signal saves checkpoint, second exits immediately.
 		ctx, cancel := context.WithCancel(cmd.Context())

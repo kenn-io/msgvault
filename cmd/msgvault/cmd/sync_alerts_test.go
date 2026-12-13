@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"path/filepath"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -158,4 +163,76 @@ func TestGitHubSyncRecordsFailureBeforeImporterStarts(t *testing.T) {
 			assert.Equal(t, 3, runs[0].ConsecutiveFailures)
 		})
 	}
+}
+
+func TestSyncAttemptsPokeMonitorOnlyOnFailure(t *testing.T) {
+	// Use in-process SQLite inside synctest: pgx creates an internal timer on
+	// pooled connections inside the bubble and resets it from outside on Close.
+	st := testutil.NewSQLiteTestStoreAt(t, filepath.Join(t.TempDir(), "archive.db"))
+	_, err := st.GetOrCreateSourceContext(t.Context(), "granola", "notes")
+	require.NoError(t, err)
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var refreshes atomic.Int32
+		monitor := syncalert.NewMonitor(func(context.Context) ([]syncalert.Source, error) {
+			refreshes.Add(1)
+			return nil, nil
+		}, nil, slog.New(slog.DiscardHandler))
+		attempts := &syncAttempts{store: st, monitor: monitor, logger: slog.New(slog.DiscardHandler)}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			monitor.Run(ctx, syncAlertInterval)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-done
+		})
+
+		synctest.Wait()
+		require.Equal(t, int32(1), refreshes.Load(), "startup baseline runs once")
+
+		// Healthy, interrupted, continuation, and clean deferral runs must not trigger extra refreshes.
+		require.NoError(t, attempts.wrap(func(context.Context) error { return nil })(ctx))
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return context.Canceled })(ctx), context.Canceled)
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return jobctx.ErrYieldedToWaiter })(ctx), jobctx.ErrYieldedToWaiter)
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return jobctx.ErrRunBudgetExceeded })(ctx), jobctx.ErrRunBudgetExceeded)
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return scheduler.ErrReschedule })(ctx), scheduler.ErrReschedule)
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return scheduler.ErrDeferUntilNextTrigger })(ctx), scheduler.ErrDeferUntilNextTrigger)
+		synctest.Wait()
+		assert.Equal(t, int32(1), refreshes.Load(), "successful, interrupted, continuation, and deferred runs must not poke the monitor")
+
+		// A returned sync failure pokes the monitor.
+		syncErr := errors.New("provider timeout")
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return syncErr })(ctx), syncErr)
+		synctest.Wait()
+		assert.Equal(t, int32(2), refreshes.Load(), "a returned failure must poke the monitor")
+
+		// A RescheduleError carrying an error still pokes the monitor.
+		reschedErr := &scheduler.RescheduleError{Err: errors.New("batch failed")}
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return reschedErr })(ctx), reschedErr)
+		synctest.Wait()
+		assert.Equal(t, int32(3), refreshes.Load(), "a failed continuation must poke the monitor")
+
+		// A deferral joined with a real failure still pokes the monitor.
+		deferErr := errors.Join(scheduler.ErrDeferUntilNextTrigger, errors.New("account failed"))
+		require.ErrorIs(t, attempts.wrap(func(context.Context) error { return deferErr })(ctx), deferErr)
+		synctest.Wait()
+		assert.Equal(t, int32(4), refreshes.Load(), "a deferral carrying a real error must poke the monitor")
+
+		// A recorded sub-account failure also pokes the monitor even if the job defers or returns nil.
+		require.ErrorIs(t, attempts.wrap(func(ctx context.Context) error {
+			attempts.record(ctx, "granola", "notes", errors.New("unauthorized (401)"))
+			return scheduler.ErrDeferUntilNextTrigger
+		})(ctx), scheduler.ErrDeferUntilNextTrigger)
+		synctest.Wait()
+		assert.Equal(t, int32(5), refreshes.Load(), "a recorded sub-account failure must poke the monitor")
+
+		// The fixed interval still refreshes without any pokes.
+		time.Sleep(syncAlertInterval)
+		synctest.Wait()
+		assert.Equal(t, int32(6), refreshes.Load(), "the periodic ticker must still refresh the monitor")
+	})
 }

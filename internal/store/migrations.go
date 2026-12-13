@@ -8,13 +8,18 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/personfacts"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 // One-time data migrations run by InitSchema and gated on the
@@ -125,11 +130,302 @@ const (
 	// Hard deletes erase the message text person fact evidence quoted; this
 	// erases text left behind by deletes that ran before they did.
 	migrationPersonFactEvidenceErase = "person_fact_evidence_erase_v1"
+	// Gmail's API returns snippets HTML-escaped (for example &#39;, &amp;).
+	// Unescape pre-existing Gmail snippets once so archived rows match new syncs.
+	migrationGmailSnippetUnescape = "gmail_snippet_unescape_v1"
 )
 
 // hiddenTextBackfillCursorKey is the archive_metadata key holding the last
 // message ID the hidden text backfill committed, so an interrupted run resumes.
 const hiddenTextBackfillCursorKey = "hidden_text_backfill_cursor"
+
+const (
+	gmailSnippetUnescapeCursorKey  = "gmail_snippet_unescape_cursor"
+	gmailSnippetUnescapeMaxIDKey   = "gmail_snippet_unescape_max_id"
+	gmailSnippetUnescapeEmptyBound = "empty"
+	gmailSnippetUnescapeBatchSize  = 1000
+)
+
+func (s *Store) gmailSnippetUnescapeBatch() int {
+	if s.gmailSnippetUnescapeBatchSizeOverride > 0 {
+		return s.gmailSnippetUnescapeBatchSizeOverride
+	}
+	return gmailSnippetUnescapeBatchSize
+}
+
+// captureGmailSnippetUnescapeBound pins the highest pre-existing message ID
+// before a deferred daemon upgrade allows post-upgrade syncs to insert already-
+// unescaped Gmail snippets. Repeating it is a no-op once recorded or applied.
+func (s *Store) captureGmailSnippetUnescapeBound(ctx context.Context) error {
+	applied, err := s.IsMigrationAppliedContext(ctx, migrationGmailSnippetUnescape, 1)
+	if err != nil {
+		return fmt.Errorf("check Gmail snippet unescape migration: %w", err)
+	}
+	if applied {
+		return nil
+	}
+	var existing string
+	err = s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`,
+		gmailSnippetUnescapeMaxIDKey).Scan(&existing)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read Gmail snippet unescape bound: %w", err)
+	}
+	var maxID sql.NullInt64
+	if err := s.db.QueryRowContext(ctx, `SELECT MAX(id) FROM messages`).Scan(&maxID); err != nil {
+		return fmt.Errorf("read max message ID for Gmail snippet unescape: %w", err)
+	}
+	bound := gmailSnippetUnescapeEmptyBound
+	if maxID.Valid {
+		bound = strconv.FormatInt(maxID.Int64, 10)
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?)
+		ON CONFLICT (key) DO NOTHING`, gmailSnippetUnescapeMaxIDKey, bound); err != nil {
+		return fmt.Errorf("record Gmail snippet unescape bound: %w", err)
+	}
+	return nil
+}
+
+// backfillGmailSnippetUnescape decodes HTML entities left in legacy Gmail
+// message snippets in bounded, resumable transactions. It only visits Gmail
+// rows up to the pre-upgrade max ID bound so newly synced unescaped snippets
+// are never double-unescaped, refreshes affected conversation previews, and
+// advances derived_data_revision whenever a batch updates at least one row.
+func (s *Store) backfillGmailSnippetUnescape(ctx context.Context) error {
+	complete := func() error {
+		return s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key IN (?, ?)`,
+				gmailSnippetUnescapeCursorKey, gmailSnippetUnescapeMaxIDKey); err != nil {
+				return fmt.Errorf("clear Gmail snippet unescape metadata: %w", err)
+			}
+			return s.markMigrationAppliedContext(ctx, tx, migrationGmailSnippetUnescape, 1)
+		})
+	}
+
+	var maxID int64
+	boundSaved := false
+	var boundValue string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`,
+		gmailSnippetUnescapeMaxIDKey).Scan(&boundValue)
+	switch {
+	case err == nil:
+		if boundValue == gmailSnippetUnescapeEmptyBound {
+			return complete()
+		}
+		maxID, err = strconv.ParseInt(boundValue, 10, 64)
+		if err != nil {
+			return fmt.Errorf("parse Gmail snippet unescape bound %q: %w", boundValue, err)
+		}
+		boundSaved = true
+	case errors.Is(err, sql.ErrNoRows):
+		var maxIDNull sql.NullInt64
+		if err := s.db.QueryRowContext(ctx, `SELECT MAX(id) FROM messages`).Scan(&maxIDNull); err != nil {
+			return fmt.Errorf("read max message ID for Gmail snippet unescape: %w", err)
+		}
+		if !maxIDNull.Valid {
+			return complete()
+		}
+		maxID = maxIDNull.Int64
+	default:
+		return fmt.Errorf("read Gmail snippet unescape bound: %w", err)
+	}
+
+	var hasGmail bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sources WHERE source_type = 'gmail')`).Scan(&hasGmail); err != nil {
+		return fmt.Errorf("check Gmail sources for snippet unescape: %w", err)
+	}
+	if !hasGmail {
+		return complete()
+	}
+
+	var afterID int64
+	var cursorValue string
+	err = s.db.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key = ?`,
+		gmailSnippetUnescapeCursorKey).Scan(&cursorValue)
+	haveCursor := err == nil
+	if haveCursor {
+		if afterID, err = strconv.ParseInt(cursorValue, 10, 64); err != nil {
+			return fmt.Errorf("parse Gmail snippet unescape cursor %q: %w", cursorValue, err)
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read Gmail snippet unescape cursor: %w", err)
+	}
+
+	batchSize := s.gmailSnippetUnescapeBatch()
+	started, lastLog := time.Now(), time.Now()
+	var checked, updated int64
+	for {
+		// Target only provider-synced Gmail messages (email and Gmail Chat).
+		// Exclude email-derived calendar_event rows, which already store plain-
+		// text snippets. Draft rows (current, pending, retired, or labelled
+		// DRAFT) are checked against message_bodies by primary key so locally
+		// authored drafts (where snippet == TrimSpace(body_text)) keep literal
+		// entities while provider-synced or adopted drafts still decode once.
+		const candidateColumns = `m.id, m.conversation_id, m.snippet,
+			(m.draft_authored
+			 OR EXISTS (SELECT 1 FROM gmail_drafts d WHERE d.current_message_id = m.id)
+			 OR EXISTS (SELECT 1 FROM gmail_drafts d WHERE d.pending_original_message_id = m.id)
+			 OR EXISTS (SELECT 1 FROM message_labels ml
+			            JOIN labels l ON l.id = ml.label_id
+			            WHERE ml.message_id = m.id AND l.source_label_id = 'DRAFT'))`
+		const candidateFilter = `
+			  AND m.message_type IN ('email', 'google_chat')
+			  AND EXISTS (SELECT 1 FROM sources src WHERE src.id = m.source_id AND src.source_type = 'gmail')
+			  AND m.snippet LIKE '%&%'`
+		query := `SELECT ` + candidateColumns + `
+			FROM messages m
+			WHERE m.id <= ?` + candidateFilter + `
+			ORDER BY m.id
+			LIMIT ?`
+		args := []any{maxID, batchSize}
+		if haveCursor {
+			query = `SELECT ` + candidateColumns + `
+				FROM messages m
+				WHERE m.id > ? AND m.id <= ?` + candidateFilter + `
+				ORDER BY m.id
+				LIMIT ?`
+			args = []any{afterID, maxID, batchSize}
+		}
+
+		type snippetCandidate struct {
+			id              int64
+			conversationID  int64
+			snippet         string
+			maybeLocalDraft bool
+		}
+		var candidates []snippetCandidate
+		var batchUpdated int64
+		if err := s.runMaintenance(ctx, func(ctx context.Context, tx *loggedTx) error {
+			rows, err := tx.QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf("read Gmail snippet unescape candidates: %w", err)
+			}
+			for rows.Next() {
+				var c snippetCandidate
+				if err := rows.Scan(&c.id, &c.conversationID, &c.snippet, &c.maybeLocalDraft); err != nil {
+					_ = rows.Close()
+					return fmt.Errorf("scan Gmail snippet unescape candidate: %w", err)
+				}
+				candidates = append(candidates, c)
+			}
+			err = rows.Err()
+			closeErr := rows.Close()
+			if err != nil {
+				return fmt.Errorf("iterate Gmail snippet unescape candidates: %w", err)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("close Gmail snippet unescape candidates: %w", closeErr)
+			}
+
+			if len(candidates) > 0 && s.gmailSnippetUnescapeBatchHook != nil {
+				if err := s.gmailSnippetUnescapeBatchHook(candidates[0].id, candidates[len(candidates)-1].id); err != nil {
+					return err
+				}
+			}
+
+			touchedConversations := make(map[int64]struct{})
+			for _, c := range candidates {
+				unescaped := html.UnescapeString(c.snippet)
+				if unescaped == c.snippet {
+					continue
+				}
+				if c.maybeLocalDraft {
+					var bodyText sql.NullString
+					err := tx.QueryRowContext(ctx, `SELECT body_text FROM message_bodies WHERE message_id = ?`, c.id).Scan(&bodyText)
+					if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return fmt.Errorf("read body text for draft message %d: %w", c.id, err)
+					}
+					if bodyText.Valid && strings.TrimSpace(bodyText.String) == c.snippet {
+						continue
+					}
+				}
+				repaired := textutil.ReplaceNUL(textutil.EnsureUTF8(unescaped))
+				if repaired == c.snippet {
+					continue
+				}
+				result, err := tx.ExecContext(ctx, `UPDATE messages SET snippet = ? WHERE id = ? AND snippet = ?`,
+					repaired, c.id, c.snippet)
+				if err != nil {
+					return fmt.Errorf("unescape snippet for message %d: %w", c.id, err)
+				}
+				affected, err := result.RowsAffected()
+				if err != nil {
+					return fmt.Errorf("count unescaped snippet update for message %d: %w", c.id, err)
+				}
+				if affected > 0 {
+					batchUpdated++
+					touchedConversations[c.conversationID] = struct{}{}
+				}
+			}
+
+			for _, convID := range slices.Sorted(maps.Keys(touchedConversations)) {
+				if _, err := tx.ExecContext(ctx, fmt.Sprintf(`
+					UPDATE conversations
+					SET last_message_preview = %s
+					WHERE id = ?
+					  AND last_message_preview IS NOT NULL
+					  AND last_message_preview IS DISTINCT FROM %s
+				`, latestConversationPreviewSubquery, latestConversationPreviewSubquery), convID); err != nil {
+					return fmt.Errorf("refresh preview for conversation %d: %w", convID, err)
+				}
+			}
+
+			if batchUpdated > 0 {
+				if err := s.bumpDerivedDataRevisionContext(ctx, tx); err != nil {
+					return err
+				}
+			}
+
+			if len(candidates) < batchSize {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM archive_metadata WHERE key IN (?, ?)`,
+					gmailSnippetUnescapeCursorKey, gmailSnippetUnescapeMaxIDKey); err != nil {
+					return fmt.Errorf("clear Gmail snippet unescape metadata: %w", err)
+				}
+				return s.markMigrationAppliedContext(ctx, tx, migrationGmailSnippetUnescape, 1)
+			}
+
+			if !boundSaved {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?)
+					ON CONFLICT (key) DO NOTHING`,
+					gmailSnippetUnescapeMaxIDKey, strconv.FormatInt(maxID, 10)); err != nil {
+					return fmt.Errorf("save Gmail snippet unescape bound: %w", err)
+				}
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?)
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
+				gmailSnippetUnescapeCursorKey, strconv.FormatInt(candidates[len(candidates)-1].id, 10)); err != nil {
+				return fmt.Errorf("save Gmail snippet unescape cursor: %w", err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+
+		boundSaved = true
+		checked += int64(len(candidates))
+		updated += batchUpdated
+		if len(candidates) < batchSize {
+			if time.Since(started) >= 30*time.Second {
+				slog.Info("unescaped legacy Gmail snippets",
+					slog.Int64("checked", checked),
+					slog.Int64("updated", updated),
+					slog.Duration("elapsed", time.Since(started)))
+			}
+			return nil
+		}
+		afterID, haveCursor = candidates[len(candidates)-1].id, true
+		if time.Since(lastLog) >= 30*time.Second {
+			slog.Info("unescaping legacy Gmail snippets",
+				slog.Int64("checked", checked),
+				slog.Int64("updated", updated),
+				slog.Int64("checked_to_id", afterID),
+				slog.Duration("elapsed", time.Since(started)))
+			lastLog = time.Now()
+		}
+	}
+}
 
 // backfillMessagesHiddenText walks non-empty HTML bodies in bounded transactions.
 // Bodies are streamed in message-ID order, one at a time.

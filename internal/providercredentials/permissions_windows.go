@@ -133,6 +133,10 @@ func secureOwnerOnlyHandle(handle windows.Handle) error {
 		access = fileutil.FileAllAccess
 		inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
 	}
+	// Windows stores the SID as an integer address until it builds the ACL.
+	var pinner runtime.Pinner
+	pinner.Pin(user.User.Sid)
+	defer pinner.Unpin()
 	entries := []windows.EXPLICIT_ACCESS{{
 		AccessPermissions: access,
 		AccessMode:        windows.SET_ACCESS,

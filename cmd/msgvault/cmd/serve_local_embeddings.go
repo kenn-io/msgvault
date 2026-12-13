@@ -90,15 +90,28 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 		}
 		cfg = loaded.Vector
 	}
-	configured := textProviderConfigured(cfg)
+	configured := cfg.TextProviderConfigured()
+	var running bool
+	var initError string
 	if missingRuntime {
+		if c.state.cfg.Vector.Enabled {
+			select {
+			case <-c.handle.done:
+				if state, detail := c.server.VectorStatus(); state == api.VectorStatusError {
+					initError = detail
+				}
+			default:
+				running = true
+			}
+		}
 		cfg.Enabled = false
 	}
-	dir, err := localEmbeddingsDir()
+	model := builtinTextModel(cfg.Embeddings)
+	dir, err := localEmbeddingsDirFor(ctx, model)
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
 	}
-	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, SkipOllama: configured})
+	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: configured})
 	if err != nil {
 		return api.LocalEmbeddingsStatus{}, err
 	}
@@ -118,8 +131,62 @@ func (c *localEmbeddingsController) Inspect(ctx context.Context) (api.LocalEmbed
 	if provider == "" && status.OllamaAvailable {
 		provider = "ollama"
 	}
+	// Turning on prefers an existing local Nomic model over a download.
+	if !configured && provider != "ollama" && c.ollamaHoldsText(ctx) {
+		provider, status.DownloadBytes = "ollama", 0
+	}
+	if provider == "configured" {
+		status.DownloadBytes = 0
+	}
 	return api.LocalEmbeddingsStatus{Enabled: cfg.Enabled, Provider: provider, Server: server,
-		DownloadBytes: status.DownloadBytes, Phase: "idle"}, nil
+		DownloadBytes: status.DownloadBytes, Phase: "idle", Running: running, Error: initError}, nil
+}
+
+// ollamaHoldsText reports whether the Ollama server msgvault is set to use runs
+// on this machine and holds the Nomic text model, which setup prefers for an
+// unconfigured install.
+func (c *localEmbeddingsController) ollamaHoldsText(ctx context.Context) bool {
+	server := strings.TrimRight(strings.TrimSpace(c.state.cfg.Chat.Server), "/")
+	if embeddingProviderName(server) != "local" {
+		return false
+	}
+	probe := probeOllamaServer(ctx, server)
+	return probe.Reachable && probe.hasModel(setupOllamaTextModel)
+}
+
+// refuseNewerActiveGeneration fails when the active index differs from the
+// fingerprint and uses an unknown or newer embedding policy.
+func refuseNewerActiveGeneration(ctx context.Context, backend vector.Backend, fingerprint string) error {
+	active, err := backend.ActiveGeneration(ctx)
+	if err != nil && !errors.Is(err, vector.ErrNoActiveGeneration) {
+		return fmt.Errorf("lookup active generation: %w", err)
+	}
+	if err == nil && active.Fingerprint != fingerprint && vector.NewerGenerationPolicy(active.Fingerprint) {
+		return fmt.Errorf("active generation %d uses an unknown or newer embedding policy; use a newer msgvault to replace it, or retire it explicitly with msgvault embeddings retire %d", active.ID, active.ID)
+	}
+	return nil
+}
+
+// refuseNewerBuilding fails when an unfinished index differs from the
+// fingerprint and uses an unknown or newer embedding policy.
+func refuseNewerBuilding(building *vector.Generation, fingerprint string) error {
+	if building != nil && building.Fingerprint != fingerprint && vector.NewerGenerationPolicy(building.Fingerprint) {
+		return fmt.Errorf("unfinished generation %d uses an unknown or newer embedding policy; use a newer msgvault to finish it, or retire it explicitly with msgvault embeddings retire %d", building.ID, building.ID)
+	}
+	return nil
+}
+
+// refuseNewerGenerations applies both checks the setup-if-needed build makes,
+// so a caller can refuse before it changes anything.
+func refuseNewerGenerations(ctx context.Context, backend vector.Backend, fingerprint string) error {
+	if err := refuseNewerActiveGeneration(ctx, backend, fingerprint); err != nil {
+		return err
+	}
+	building, err := backend.BuildingGeneration(ctx)
+	if err != nil {
+		return fmt.Errorf("lookup building generation: %w", err)
+	}
+	return refuseNewerBuilding(building, fingerprint)
 }
 
 // embeddingServerLabel names a recorded server by its host and path, so
@@ -129,10 +196,6 @@ func embeddingServerLabel(server string) string {
 		return u.Host + strings.TrimRight(u.Path, "/")
 	}
 	return server
-}
-
-func textProviderConfigured(cfg vector.Config) bool {
-	return cfg.Enabled || cfg.Embeddings.LocalOnly || cfg.Embeddings.Endpoint != "" || cfg.Embeddings.Model != ""
 }
 
 func isOllamaEmbeddingEndpoint(ctx context.Context, endpoint string) bool {
@@ -145,10 +208,51 @@ func (c *localEmbeddingsController) Enable(ctx context.Context, report func(api.
 }
 
 func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.LocalEmbeddingsStatus)) error {
-	if store.IsPostgresURL(c.dbPath) {
+	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
 		return nil
 	}
-	if _, unavailable := setupVectorBackend(c.state.cfg); unavailable != "" {
+	snapshot, loaded, err := c.settledSettings(ctx)
+	if err != nil {
+		return err
+	}
+	recovery, err := graniteMigrationPending(snapshot)
+	if err != nil {
+		return err
+	}
+	if !recovery {
+		_, marker, err := graniteMigrationDigest(snapshot)
+		if err != nil {
+			return err
+		}
+		if marker != "" {
+			if err := clearGraniteMigration(loaded.ConfigFilePath(), snapshot); err != nil {
+				return err
+			}
+		}
+	}
+	if loaded.Vector.Enabled && (recovery || stockBuiltinNomic(loaded.Vector.Embeddings)) {
+		if !recovery {
+			// An invalid policy cannot have a matching consent; disabled people
+			// search commonly has no retention or training posture configured.
+			profile, profileErr := loaded.Vector.SemanticPersonEmbeddingProfile()
+			if profileErr == nil {
+				active, err := c.store.HasActivePersonSemanticEmbeddingConsent(ctx, profile.Fingerprint)
+				if err != nil {
+					return fmt.Errorf("check people search consent: %w", err)
+				}
+				if active {
+					loggerFromContext(ctx).Info("Keeping Nomic for people search; to move to Granite, run `msgvault person provider revoke --semantic-embeddings`, restart msgvault, wait until `msgvault embeddings list` shows the Granite index active, then review `msgvault person provider consent --semantic-embeddings`, check that it names Granite, and grant consent with `msgvault person provider consent --semantic-embeddings --yes`")
+					return nil
+				}
+			}
+		}
+		err := c.migrateBuiltinNomic(ctx, report, snapshot, loaded, recovery)
+		if err != nil {
+			loggerFromContext(ctx).Warn("Built-in search migration failed", "error", err)
+		}
+		return err
+	}
+	if store.IsPostgresURL(c.dbPath) {
 		return nil
 	}
 	// msgvault's own provider wins, then the named server, then the built-in choice.
@@ -159,29 +263,39 @@ func (c *localEmbeddingsController) Start(ctx context.Context, report func(api.L
 			return err
 		}
 	}
-	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
+	_, loaded, err = c.settledSettings(ctx)
 	if err != nil {
 		return err
 	}
-	loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
-	if err != nil {
-		return err
-	}
-	if textProviderConfigured(loaded.Vector) {
+	if loaded.Vector.TextProviderConfigured() {
 		return nil
 	}
 	if named != nil {
 		return c.enable(ctx, report, true, named)
 	}
-	dir, err := localEmbeddingsDir()
+	model := builtinTextModel(loaded.Vector.Embeddings)
+	dir, err := localEmbeddingsDirFor(ctx, model)
 	if err != nil {
 		return err
 	}
-	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true})
+	status, err := c.inspect(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 	if err != nil || status.DownloadBytes != 0 {
 		return err
 	}
 	return c.enable(ctx, report, true, nil)
+}
+
+// settledSettings reads the saved settings once vector init has finished.
+func (c *localEmbeddingsController) settledSettings(ctx context.Context) (config.ConfigFile, *config.Config, error) {
+	if !c.handle.WaitContext(ctx) {
+		return config.ConfigFile{}, nil, ctx.Err()
+	}
+	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
+	if err != nil {
+		return snapshot, nil, err
+	}
+	loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
+	return snapshot, loaded, err
 }
 
 func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.LocalEmbeddingsStatus), startup bool, named *embedlocal.Server) (result error) {
@@ -193,7 +307,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		return ctx.Err()
 	}
 	c.handle.mu.Lock()
-	live := c.handle.vf
+	live, followed := c.handle.vf, c.followed
 	c.handle.mu.Unlock()
 	if startup && live == nil {
 		if status, detail := c.server.VectorStatus(); status == api.VectorStatusError {
@@ -201,37 +315,51 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		}
 	}
 
-	snapshot, err := config.ReadConfigFile(c.state.cfg.ConfigFilePath())
-	if err != nil {
-		return err
-	}
-	loaded, err := c.state.cfg.ReloadConfigFile(snapshot)
-	if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
-		err = loaded.Vector.Embeddings.Validate() // Keep a saved custom model instead of replacing it with Nomic.
-	}
-	if err != nil {
-		return err
-	}
-	dir, err := localEmbeddingsDir()
-	if err != nil {
-		return err
-	}
-	configKeys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
-	if err != nil {
-		return fmt.Errorf("read local search settings: %w", err)
-	}
-	deps := defaultSetupProvidersDeps(ctx)
-	deps.lookupEnv = func(string) (string, bool) { return "", false }
-	deps.localEndpoint = localEmbeddingEndpoint
-	var detection setupDetection
-	if named != nil {
-		detection.server = named
-		detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
+	retry := !startup && named == nil && followed == "" && ((live == nil && c.state.cfg.Vector.Enabled) || (live != nil && live.Cfg.Enabled))
+	var loaded *config.Config
+	var snapshot config.ConfigFile
+	var err error
+	if retry && live != nil {
+		liveConfig := *c.state.cfg
+		liveConfig.Vector = live.Cfg
+		loaded = &liveConfig
 	} else {
-		detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+		snapshot, err = config.ReadConfigFile(c.state.cfg.ConfigFilePath())
+		if err != nil {
+			return err
+		}
+		loaded, err = c.state.cfg.ReloadConfigFile(snapshot)
+		if err == nil && retry && !loaded.Vector.Enabled {
+			retry = false
+		}
+		if err == nil && !loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly {
+			err = loaded.Vector.Embeddings.Validate() // Keep a saved custom model instead of replacing it with Nomic.
+		}
+		if err != nil {
+			return err
+		}
 	}
-	detection.configKeys = configKeys
-	lane := planTextSearch(loaded, detection)
+	var lane setupLanePlan
+	if retry {
+		lane = setupLanePlan{Action: planActionEnable, local: loaded.Vector.Embeddings.LocalOnly}
+	} else {
+		configKeys, err := toml.Decode(string(snapshot.Content), &map[string]any{})
+		if err != nil {
+			return fmt.Errorf("read local search settings: %w", err)
+		}
+		deps := defaultSetupProvidersDeps(ctx)
+		deps.lookupEnv = func(string) (string, bool) { return "", false }
+		deps.localEndpoint = localEmbeddingEndpoint
+		var detection setupDetection
+		if named != nil {
+			detection.server = named
+			detection.backend, detection.backendUnavailable = setupVectorBackend(loaded)
+		} else {
+			detection = detectSetupProviders(ctx, loaded, deps, setupProvidersOptions{localEmbeddings: startup || (!loaded.Vector.Enabled && loaded.Vector.Embeddings.LocalOnly)})
+		}
+		detection.configKeys = configKeys
+		lane = planTextSearch(loaded, detection)
+	}
 	if lane.Action == planActionKeep {
 		if status, err := c.Inspect(ctx); err == nil && status.Enabled && status.Provider != "configured" {
 			return nil
@@ -240,21 +368,29 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	if lane.Action != planActionEnable {
 		return errors.New(lane.Reason)
 	}
-	candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
-	if err != nil {
-		return err
-	}
-	nextConfig, err := c.state.cfg.ReloadConfigFile(candidate)
-	if err != nil {
-		return err
+	nextConfig := loaded
+	if len(lane.edits) != 0 {
+		candidate, err := config.PreviewConfigTableEdits(snapshot, lane.edits)
+		if err != nil {
+			return err
+		}
+		nextConfig, err = c.state.cfg.ReloadConfigFile(candidate)
+		if err != nil {
+			return err
+		}
 	}
 	if nextConfig.DatabaseDSN() != c.dbPath || nextConfig.Data.DataDir != c.state.cfg.Data.DataDir ||
 		(live != nil && nextConfig.Vector.DBPath != live.Cfg.DBPath) {
 		return errors.New("Restart msgvault to use the new storage settings.") //nolint:revive,staticcheck // Displayed directly as a recovery message in Settings.
 	}
 	var builtinEndpoint string
-	if lane.local && !startup {
-		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir,
+	if lane.local && !startup && (!retry || live == nil) {
+		model := nextConfig.Vector.Embeddings.Model
+		dir, err := localEmbeddingsDirFor(ctx, model)
+		if err != nil {
+			return err
+		}
+		installation, err := c.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model,
 			Confirm: func(context.Context, int64) (bool, error) { return true, nil },
 			Progress: func(done, total int64) {
 				if done == 0 {
@@ -266,7 +402,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if err != nil {
 			return err
 		}
-		builtinEndpoint, err = localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: installation.DataDir, Executable: installation.Executable, SkipOllama: true})
+		builtinEndpoint, err = localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: model, SkipOllama: true})
 		if err != nil {
 			return err
 		}
@@ -306,7 +442,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		if resolveErr != nil {
 			return resolveErr
 		}
-		if lane.local && startup {
+		if lane.local && (startup || retry && live != nil) {
 			vecCfg, err = resolveLocalVectorConfig(workCtx, vecCfg)
 			if err != nil {
 				return err
@@ -349,7 +485,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 			return errors.New("An existing search index uses a different model. Turn on search in Settings to rebuild it.") //nolint:revive,staticcheck // Displayed in Settings.
 		}
 	}
-	if !startup {
+	if !startup && (!retry || live == nil) {
 		if _, err := config.EditConfigTables(loaded.ConfigFilePath(), snapshot.ETag, lane.edits); err != nil {
 			if live == nil {
 				_ = vf.Close()
@@ -379,7 +515,11 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 	fingerprint := vf.Cfg.GenerationFingerprint()
 	run := func(args ...string) error {
 		stderr := &childStderr{w: io.Discard}
-		err := c.runner.RunCLICommand(c.server.WithPublishedVectorConfig(workCtx), api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
+		buildCtx := c.server.WithPublishedVectorConfig(workCtx)
+		if retry {
+			buildCtx = context.WithValue(buildCtx, setupRetryConfigKey{}, true)
+		}
+		err := c.runner.RunCLICommand(buildCtx, api.CLIRunRequest{Args: args}, func(event api.CLIRunEvent) error {
 			if event.Type == cliStreamStderr {
 				_, err := stderr.Write([]byte(event.Data))
 				return err
@@ -394,7 +534,7 @@ func (c *localEmbeddingsController) enable(ctx context.Context, report func(api.
 		return fmt.Errorf("read active index: %w", err)
 	}
 	switch {
-	case named != nil:
+	case named != nil || retry:
 		// Resume or top up a matching index, retire an older unfinished one,
 		// and keep one from a newer msgvault, as setup does.
 		args = append(args, "--setup-if-needed")

@@ -61,11 +61,36 @@ func TestAgentVerificationReads(t *testing.T) {
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			assertions.Equal(http.StatusOK, w.Code, w.Body.String())
-			assertions.NotContains(w.Body.String(), "482913")
-			assertions.NotContains(w.Body.String(), "4829")
-			assertions.Contains(w.Body.String(), "[verification content masked]")
 			var masked map[string]json.RawMessage
 			requirements.NoError(json.Unmarshal(w.Body.Bytes(), &masked))
+			rows := masked["messages"]
+			if strings.HasPrefix(path, "/cli/search?") {
+				rows = masked["results"]
+			}
+			var messages []struct {
+				Subject           string `json:"subject"`
+				Snippet           string `json:"snippet"`
+				MatchSnippet      string `json:"match_snippet"`
+				ConversationTitle string `json:"conversation_title"`
+			}
+			requirements.NoError(json.Unmarshal(rows, &messages))
+			requirements.Len(messages, 1)
+			assertions.Equal("[verification content masked]", messages[0].Subject)
+			assertions.Equal("[verification content masked]", messages[0].Snippet)
+			if strings.HasPrefix(path, "/cli/search?") {
+				assertions.Equal("[verification content masked]", messages[0].MatchSnippet)
+				assertions.Equal("[verification content masked]", messages[0].ConversationTitle)
+			}
+			var messageFields []map[string]json.RawMessage
+			requirements.NoError(json.Unmarshal(rows, &messageFields))
+			for _, field := range []string{"sent_at", "deleted_at", "deleted_from_source_at", "content_changed_at"} {
+				delete(messageFields[0], field)
+			}
+			messageContent, err := json.Marshal(messageFields[0])
+			requirements.NoError(err)
+			assertions.NotContains(string(messageContent), "4829")
+			assertions.NotContains(string(masked["body_contexts"]), "482913")
+			assertions.NotContains(string(masked["body_contexts"]), "4829")
 			for _, credential := range []string{"owner", revealToken} {
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+path, nil)
 				req.RemoteAddr = "127.0.0.1:1234"
