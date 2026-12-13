@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
+	"go.kenn.io/msgvault/internal/duckdbutil"
 	"go.kenn.io/msgvault/internal/query"
 )
 
@@ -77,6 +78,39 @@ func TestDaemonRequestSQLEngineMemoryLimit(t *testing.T) {
 				requirements.NoError(err)
 				requirements.Len(result.Rows, 1)
 				assert.Equal(t, tc.want, result.Rows[0][0], "archiveOnly=%t", archiveOnly)
+			}
+		})
+	}
+}
+
+func TestDaemonDuckDBEngineMemoryLimit(t *testing.T) {
+	// DuckDB reports 512MB, the fixed per-request default, as 488.2 MiB.
+	const fixed = "488.2 MiB"
+	for _, tc := range []struct{ name, configured string }{
+		{"unset", ""},
+		{"explicit", "1GiB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			if tc.configured == "" && duckdbutil.InteractivePolicy(t.TempDir()).MemoryLimit == "512000000B" {
+				t.Skip("too little available memory to tell the adaptive default from 512MB")
+			}
+			c, s := openTestDaemonAnalyticsStore(t)
+			c.Analytics.AutoBuildCache = false
+			c.Analytics.QueryMemoryLimit = tc.configured
+			_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+			requirements.NoError(err)
+			e, err := openDaemonDuckDBEngine(t.Context(), c, s)
+			requirements.NoError(err)
+			t.Cleanup(func() { requirements.NoError(e.Close()) })
+
+			result, err := e.QuerySQL(t.Context(), "SELECT current_setting('memory_limit')")
+			requirements.NoError(err)
+			requirements.Len(result.Rows, 1)
+			if tc.configured == "" {
+				assert.NotEqual(t, fixed, result.Rows[0][0])
+			} else {
+				assert.Equal(t, "1.0 GiB", result.Rows[0][0])
 			}
 		})
 	}

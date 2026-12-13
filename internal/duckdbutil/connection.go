@@ -162,6 +162,8 @@ func Apply(ctx context.Context, db *sql.DB, policy Policy) error {
 		{name: "memory_limit", sql: "SET memory_limit = '" + policy.MemoryLimit + "'"},
 		{name: "threads", sql: fmt.Sprintf("SET threads = %d", policy.Threads)},
 		{name: "async_threads", sql: fmt.Sprintf("SET async_threads = %d", policy.Threads)},
+		// Without these, the allocator keeps freed query memory while idle.
+		{name: "allocator_background_threads", sql: "SET allocator_background_threads = true"},
 		{name: "preserve_insertion_order", sql: "SET preserve_insertion_order = false"},
 		{name: "temp_directory", sql: "SET temp_directory = '" + quotedTemp + "'"},
 		{name: "max_temp_directory_size", sql: "SET max_temp_directory_size = '" + policy.MaxTempDirectorySize + "'"},

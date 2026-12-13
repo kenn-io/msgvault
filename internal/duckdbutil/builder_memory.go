@@ -17,13 +17,18 @@ import (
 // allocations outside DuckDB's buffer manager. The floor is an attempt budget;
 // it cannot guarantee that a build will succeed on an exhausted host.
 func builderMemoryBudget(available uint64) uint64 {
-	return min(uint64(16<<30), max(uint64(256<<20), available/4))
+	return memoryBudget(available, 256<<20)
 }
 
 // queryMemoryBudget sizes daemon queries like the cache builder, but never
 // below the 512MB they had when the default was fixed.
 func queryMemoryBudget(available uint64) uint64 {
-	return max(uint64(512_000_000), builderMemoryBudget(available))
+	return memoryBudget(available, 512_000_000)
+}
+
+// memoryBudget is a quarter of available, held between floor and 16GiB.
+func memoryBudget(available, floor uint64) uint64 {
+	return min(uint64(16<<30), max(floor, available/4))
 }
 
 // defaultMemoryLimit is a variable so tests can fix the available memory.
