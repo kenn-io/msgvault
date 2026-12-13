@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mbox"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -250,6 +251,34 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A Gmail Takeout carries each message's labels in a header. Archives
+// imported before that header was read gain the labels on a second import.
+func TestImportMbox_GmailTakeoutLabels(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	st := testutil.NewTestStore(t)
+	path := filepath.Join(t.TempDir(), "takeout.mbox")
+	require.NoError(os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Gmail-Labels: Sent,Important\nSubject: One\n\nHello.\n"), 0600))
+	opts := MboxImportOptions{Identifier: "me@example.com"}
+	labelNames := func() []string {
+		messages, total, err := st.SearchMessagesQuery(search.Parse("label:important"), 0, 10)
+		require.NoError(err)
+		require.Equal(int64(1), total, "label:important must find the message")
+		return messages[0].Labels
+	}
+
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(err)
+	assert.ElementsMatch([]string{"Sent", "Important"}, labelNames())
+
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_labels`)
+	require.NoError(err)
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(err)
+	assert.Zero(summary.MessagesAdded)
+	assert.Equal(int64(1), summary.LabelsUpdated)
+	assert.ElementsMatch([]string{"Sent", "Important"}, labelNames())
 }
 
 func TestImportMbox_UnchangedRejectsReservedOperation(t *testing.T) {

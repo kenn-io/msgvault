@@ -47,8 +47,21 @@ func ParseGoogleGroupsHeaders(raw []byte, fallbackGroup string) GoogleGroupsHead
 	if id, err := strconv.ParseUint(thread, 10, 64); err == nil && id != 0 {
 		result.ThreadID = strconv.FormatUint(id, 10)
 	}
-	result.Labels = append(result.Labels, result.Group)
+	result.Labels = append([]string{result.Group}, gmailLabels(headers)...)
+	return result
+}
+
+// ParseGmailLabels returns the labels a Gmail Takeout records on a message in
+// X-Gmail-Labels, reading only the bounded header block.
+func ParseGmailLabels(raw []byte) []string {
+	return gmailLabels(tokenizeHeaders(raw))
+}
+
+func gmailLabels(headers map[string][]string) []string {
+	var result []string
 	for _, value := range headers["x-gmail-labels"] {
+		// One encoded word can hold the whole list, so decode before splitting.
+		value = decodeHeader(value)
 		reader := csv.NewReader(strings.NewReader(value))
 		reader.TrimLeadingSpace = true
 		labels, err := reader.Read()
@@ -56,8 +69,8 @@ func ParseGoogleGroupsHeaders(raw []byte, fallbackGroup string) GoogleGroupsHead
 			labels = strings.Split(value, ",")
 		}
 		for _, label := range labels {
-			if label = strings.TrimSpace(textutil.ReplaceNUL(strings.ToValidUTF8(decodeHeader(label), "\uFFFD"))); label != "" {
-				result.Labels = append(result.Labels, label)
+			if label = strings.TrimSpace(textutil.ReplaceNUL(strings.ToValidUTF8(label, "\uFFFD"))); label != "" {
+				result = append(result, label)
 			}
 		}
 	}
