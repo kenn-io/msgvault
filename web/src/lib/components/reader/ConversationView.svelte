@@ -13,7 +13,8 @@
   import type { ArchiveMessageDetail } from '../../archive/types';
   import { ArchiveMessageLoader } from '../../archive/message-loader.svelte';
   import type { MessageViewMode } from '../../archive/types';
-  import type { LoadFailure } from '../../explore/loader.svelte';
+  import { ExploreAPIError } from '../../explore/api';
+  import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { isEmailMessageType } from '../../explore/models';
   import MessageCard from './MessageCard.svelte';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
@@ -241,7 +242,7 @@
         messages = [];
         loadedWindow = undefined;
         error = errorMessage(responseError, `Could not load conversation (${response.status})`);
-        loadFailure = { code: response.status, unreachable: false };
+        loadFailure = loadFailureFrom(new ExploreAPIError(response.status, responseError));
         return;
       }
       messages = data.messages ?? [];
@@ -442,7 +443,7 @@
   {#if loading && messages.length === 0}
     <p role="status">Loading conversation…</p>
   {:else if error}
-    <LoadError title="Can't load conversation" message={error} code={loadFailure.code} unreachable={loadFailure.unreachable}
+    <LoadError title={loadFailure.explained ? error : "Can't load conversation"} message={error} code={loadFailure.code} unreachable={loadFailure.unreachable}
       onretry={() => void loadConversation(conversationId, anchorId, start, end)} align="top" />
   {:else}
     {#if hasBefore}{@render pageControl('before')}{/if}

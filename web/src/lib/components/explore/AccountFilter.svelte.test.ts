@@ -82,9 +82,18 @@ describe('AccountFilter', () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
+  it('does not reread the catalog when keyboard focus lands on the picker', async () => {
+    const fetchFn = accountsResponse([]);
+    render(AccountFilter, { client: createAPIClient(fetchFn), filters: [], onChange: vi.fn(), showLabel: false });
+    const select = screen.getByRole('combobox', { name: /^Account:/ });
+    await waitFor(() => expect(select).toHaveProperty('disabled', false));
+    await fireEvent.keyDown(document.body, { key: 'Tab' });
+    select.focus();
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
   const openers: [string, (select: HTMLElement) => Promise<unknown>][] = [
     ['a click', (select) => fireEvent.pointerDown(select)],
-    ['keyboard focus', async (select) => { await fireEvent.keyDown(document.body, { key: 'Tab' }); select.focus(); }],
     ['Enter', (select) => fireEvent.keyDown(select, { key: 'Enter' })],
     ['Space', (select) => fireEvent.keyDown(select, { key: ' ' })],
     ['Down', (select) => fireEvent.keyDown(select, { key: 'ArrowDown' })],

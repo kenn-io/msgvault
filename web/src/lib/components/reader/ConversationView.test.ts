@@ -492,7 +492,8 @@ describe('ConversationView', () => {
     });
 
     expect(await screen.findByText('Error code: 503')).toBeDefined();
-    expect(screen.getByText("Can't load conversation")).toBeDefined();
+    expect(screen.getAllByText('Conversation details are unavailable')).not.toHaveLength(0);
+    expect(screen.queryByText("Can't load conversation")).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('article', { name: 'Message 2' })).toBeTruthy();
     expect(screen.queryByText("Can't load conversation")).toBeNull();

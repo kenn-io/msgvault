@@ -15,7 +15,8 @@
   import FileX from '@lucide/svelte/icons/file-x';
   import FileVolume from '@lucide/svelte/icons/file-volume';
   import { decodeText, parseDelimited } from './text-preview';
-  import type { LoadFailure } from '../../explore/loader.svelte';
+  import { ExploreAPIError } from '../../explore/api';
+  import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { fileTypeLabel } from '../../explore/labels';
   import { isEmailMessageType } from '../../explore/models';
   import { kataReadiness } from '../../kata/kata-ready.svelte';
@@ -149,7 +150,7 @@
         responseError && typeof responseError === 'object' && 'message' in responseError
           ? String(responseError.message)
           : 'File metadata could not be loaded.';
-      loadFailure = { code: metadataResponse.response.status, unreachable: false };
+      loadFailure = loadFailureFrom(new ExploreAPIError(metadataResponse.response.status, responseError));
       loading = false;
       return;
     }
@@ -176,7 +177,7 @@
     if (!truncate && value.size_bytes > maxBytes) throw new PreviewTooLargeError();
     let status: number | undefined;
     try {
-      const { data, response } = await generatedGetFileContent(
+      const { data, error: responseError, response } = await generatedGetFileContent(
         { id: value.id },
         {
           ...client,
@@ -184,7 +185,7 @@
         },
       );
       if (!response.ok) status = response.status;
-      if (!response.ok || !(data instanceof ReadableStream)) throw new Error('Archived content could not be loaded.');
+      if (!response.ok || !(data instanceof ReadableStream)) throw new Error(responseError?.message || 'Archived content could not be loaded.');
       return {
         ...(truncate ? await readStreamPrefix(data, signal, maxBytes) : { bytes: await readBoundedStream(data, response.headers, signal, maxBytes), truncated: false }),
         contentType: response.headers.get('Content-Type'),
@@ -425,7 +426,7 @@
       {#if loading}
         <p role="status">Loading file…</p>
       {:else if error && (canRetry || !metadata)}
-        <LoadError title="Can't load file" message={error} code={loadFailure.code} unreachable={loadFailure.unreachable}
+        <LoadError title={loadFailure.explained ? error : "Can't load file"} message={error} code={loadFailure.code} unreachable={loadFailure.unreachable}
           onretry={startLoad} align="top" />
       {:else if metadata}
         {#if metadata.content_state !== 'local_content'}

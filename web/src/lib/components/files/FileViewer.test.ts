@@ -547,6 +547,26 @@ it.each([
   expect(await screen.findByText('Synthetic notes')).toBeDefined();
 });
 
+it('titles a metadata failure with the sentence the server explained', async () => {
+  const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: 'file_unavailable', message: 'File details are unavailable' }, { status: 503 }));
+  render(FileViewer, { client: createAPIClient(fetchFn), file: file() });
+  expect(await screen.findByText('Error code: 503')).toBeDefined();
+  expect(screen.queryByText("Can't load file")).toBeNull();
+});
+
+it('copies why the server refused the file content', async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const target = file({ filename: 'notes.txt', mime_type: 'text/plain' });
+  const fetchFn = vi.fn<typeof fetch>(async input => new URL((input as Request).url).pathname === '/api/v1/files/7'
+    ? Response.json({ ...target, content_state: 'local_content' })
+    : Response.json({ error: 'internal_error', message: 'Failed to open file content' }, { status: 500 }));
+  render(FileViewer, { client: createAPIClient(fetchFn), file: target });
+  await fireEvent.click(await screen.findByRole('button', { name: /Copy details/ }));
+  expect(writeText).toHaveBeenCalledWith("Can't load file\nError code: 500\nFailed to open file content");
+  Reflect.deleteProperty(navigator, 'clipboard');
+});
+
 it.each([
   ['whose worker failed to load', new PreviewLoadError(), true],
   ['the renderer rejects', new Error('PDF exceeds the 40-page preview limit.'), false],
