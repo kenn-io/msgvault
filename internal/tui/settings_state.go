@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -19,6 +20,9 @@ import (
 type SettingsBackend interface {
 	LoadSettings(ctx context.Context) (SettingsSnapshot, error)
 	SaveSettings(ctx context.Context, request SettingsSaveRequest) (SettingsSnapshot, error)
+	// RestartDaemon restarts the daemon and returns once the new process
+	// answers.
+	RestartDaemon(ctx context.Context) error
 }
 
 // SettingsConflictScope identifies which optimistic-concurrency token became
@@ -30,6 +34,11 @@ const (
 	SettingsConflictCredentials       SettingsConflictScope = "credentials"
 	SettingsConflictPeopleCredentials SettingsConflictScope = "people_credentials"
 )
+
+// ErrRestartUnconfirmed reports that a restart request got no confirmation in
+// time, so the daemon may still be restarting, may have stopped, or may never
+// have received the request.
+var ErrRestartUnconfirmed = errors.New("msgvault restart not confirmed")
 
 // SettingsConflictError reports an optimistic-concurrency conflict. The TUI
 // reloads the latest snapshot and reapplies the user's unsaved drafts.
@@ -185,6 +194,8 @@ type settingsState struct {
 	peopleInferenceStatus *PeopleInferenceStatus
 	loading               bool
 	saving                bool
+	restarting            bool
+	restartFailed         bool
 	confirmDiscard        bool
 	narrowFields          bool
 	scrollOffset          int
@@ -296,6 +307,21 @@ type settingsSavedMsg struct {
 	reloadErr error
 }
 
+type settingsRestartedMsg struct {
+	err       error
+	requestID uint64
+	snapshot  SettingsSnapshot
+	reloadErr error
+	// peopleStatus and peopleStatusErr carry the people inference status
+	// reloaded from the restarted daemon; both stay nil when it wasn't shown.
+	peopleStatus    *PeopleInferenceStatus
+	peopleStatusErr error
+}
+
+// settingsRestartCheckTimeout bounds the settings reload after a restart, so a
+// stalled daemon can't leave Settings waiting.
+const settingsRestartCheckTimeout = 15 * time.Second
+
 func (m Model) openSettings() (tea.Model, tea.Cmd) {
 	m.settings = newSettingsState()
 	m.settings.active = true
@@ -330,6 +356,90 @@ func (m Model) handleSettingsLoaded(msg settingsLoadedMsg) (tea.Model, tea.Cmd) 
 	}
 	m.applySettingsSnapshot(msg.snapshot, false)
 	return m, nil
+}
+
+// settingsRestartPending reports whether main Settings says the daemon needs
+// a restart.
+func (m Model) settingsRestartPending() bool {
+	return m.settings.pendingRestart ||
+		(m.settings.peopleInferenceStatus != nil && m.settings.peopleInferenceStatus.PendingRestart)
+}
+
+// settingsRestartOffered reports whether R restarts the daemon from the
+// current Settings screen: Settings has loaded, the screen shows a pending
+// restart, and nothing there is unfinished.
+func (m Model) settingsRestartOffered() bool {
+	if m.settingsBackend == nil || m.settings.restarting || m.settings.loading {
+		return false
+	}
+	s := m.settings
+	switch {
+	case s.peopleControls.active:
+		c := s.peopleControls
+		return c.status != nil && c.status.PendingRestart &&
+			!c.loading && !c.pending && c.confirm == "" && !s.dirty()
+	case s.codex.active:
+		return s.codex.stage == "selected" && s.codex.status.PendingRestart && !s.dirty()
+	default:
+		return m.settingsRestartPending() &&
+			!s.saving && !s.editing && !s.confirmDiscard && !s.dirty()
+	}
+}
+
+func (m Model) restartSettingsDaemon() (tea.Model, tea.Cmd) {
+	var closeCmd tea.Cmd
+	if m.settings.peopleControls.active {
+		m = m.closePeopleInferenceControls()
+	}
+	if m.settings.codex.active {
+		m, closeCmd = m.closeCodexSettings()
+	}
+	m.settings.restarting = true
+	m.settings.restartFailed = false
+	m.settings.status = ""
+	m.settings.scrollOffset = 0
+	m.settingsRequestID++
+	m.settings.requestID = m.settingsRequestID
+	requestID, check := m.settingsRequestID, m.restartCheck()
+	backend := m.settingsBackend
+	return m, tea.Batch(closeCmd, func() tea.Msg {
+		ctx := context.Background()
+		if err := backend.RestartDaemon(ctx); err != nil {
+			return settingsRestartedMsg{err: err, requestID: requestID}
+		}
+		return check(ctx, backend, requestID)
+	})
+}
+
+// handleSettingsRestarted keeps the user in Settings and shows settings as the
+// new daemon reports them.
+func (m Model) handleSettingsRestarted(msg settingsRestartedMsg) (tea.Model, tea.Cmd) {
+	if !m.settings.active || msg.requestID != m.settings.requestID {
+		return m, nil
+	}
+	m.settings.restarting = false
+	if msg.err != nil {
+		m.failSettingsRestart(msg.err)
+		return m, nil
+	}
+	m.settings.peopleInferenceStatus, m.settings.pendingRestart = msg.peopleStatus, false
+	if msg.reloadErr == nil {
+		m.applySettingsSnapshot(msg.snapshot, false)
+	}
+	m.settings.status, m.settings.statusIsError = m.restartedStatusWithPeople(msg)
+	return m, nil
+}
+
+// failSettingsRestart shows a failed restart. When the request went
+// unconfirmed, the daemon's state is unknown, so it stops offering a restart
+// and says to reopen Settings, which shows what the daemon now has.
+func (m *Model) failSettingsRestart(err error) {
+	s := &m.settings
+	s.restartFailed, s.status, s.statusIsError = true, err.Error(), true
+	if errors.Is(err, ErrRestartUnconfirmed) {
+		s.peopleInferenceStatus, s.pendingRestart = nil, false
+		s.status += settingsReopenStep + settingsRelaunchStep
+	}
 }
 
 func (m *Model) applySettingsSnapshot(snapshot SettingsSnapshot, preserveDrafts bool) {
@@ -734,4 +844,51 @@ func validateSettingNumber(validation SettingValidation, value float64) error {
 		return fmt.Errorf("value must be at most %s", strconv.FormatFloat(*validation.Maximum, 'g', -1, 64))
 	}
 	return nil
+}
+
+// checkRestartedDaemon reloads settings from the restarted daemon, giving up
+// when it takes too long to answer.
+func checkRestartedDaemon(ctx context.Context, backend SettingsBackend, requestID uint64) settingsRestartedMsg {
+	ctx, cancel := context.WithTimeout(ctx, settingsRestartCheckTimeout)
+	defer cancel()
+	msg := settingsRestartedMsg{requestID: requestID}
+	msg.snapshot, msg.reloadErr = backend.LoadSettings(ctx)
+	msg.reloadErr = settingsCheckError(msg.reloadErr)
+	return msg
+}
+
+// settingsCheckError puts a timed-out check in plain words.
+func settingsCheckError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return errors.New("msgvault took too long to answer")
+	}
+	return err
+}
+
+// settingsReopenStep tells the user how to load settings again when the TUI
+// couldn't.
+const settingsReopenStep = "\nPress Esc, then [,] to reload Settings."
+
+// settingsRelaunchStep tells the user to relaunch the TUI. The daemon applies
+// ranking changes on its own, but the TUI decides at launch whether to offer
+// semantic search, and keeps results it loaded before the restart.
+const settingsRelaunchStep = "\nRelaunch msgvault tui to update whether semantic search is offered and refresh results already shown."
+
+// settingsRestartedStatus is the status line after a restart: what failed and
+// how to reload, or that the restart worked, each with the relaunch step.
+func (m Model) settingsRestartedStatus(msg settingsRestartedMsg) (string, bool) {
+	if msg.reloadErr != nil {
+		return "msgvault restarted, but settings didn't reload: " + msg.reloadErr.Error() + settingsReopenStep + settingsRelaunchStep, true
+	}
+	return "msgvault restarted." + settingsRelaunchStep, false
+}
+
+// settingsRestartKey handles R when the current Settings screen offers a
+// restart.
+func (m Model) settingsRestartKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+	if msg.String() != "R" || !m.settingsRestartOffered() {
+		return m, nil, false
+	}
+	next, cmd := m.restartSettingsDaemon()
+	return next, cmd, true
 }

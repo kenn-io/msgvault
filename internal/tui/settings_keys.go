@@ -26,6 +26,9 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.settings.scrollOffset = v.YOffset()
 		return m, nil
 	}
+	if next, cmd, ok := m.settingsRestartKey(msg); ok {
+		return next, cmd
+	}
 	if m.settings.peopleControls.active {
 		return m.handlePeopleInferenceControlKey(msg)
 	}
@@ -59,6 +62,9 @@ func (m Model) handleSettingsKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		return m.handleSettingsEditorKey(msg)
 	}
 
+	if m.settings.restarting {
+		return m, nil
+	}
 	switch msg.String() {
 	case "p":
 		return m.openCodexSettings()
