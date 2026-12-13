@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mbox"
-	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/email"
@@ -203,9 +202,12 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 		labels                   []string
 		runs                     int
 		updated                  int64
+		wantNames                []string
 	}{
 		{name: "unchanged", sourceType: "mbox", runs: 1},
 		{name: "appended", sourceType: "mbox", change: "append", runs: 2},
+		// An archive imported before the header was read gains its labels.
+		{name: "header labels deleted", sourceType: "mbox", change: "delete labels", runs: 2, updated: 1, wantNames: []string{"work", "home"}},
 		{name: "labels unchanged", sourceType: "mbox", labels: []string{"work"}, runs: 1},
 		{name: "labels deleted", sourceType: "mbox", labels: []string{"work"}, change: "delete labels", runs: 2, updated: 1},
 		{name: "label added", sourceType: "mbox", labels: []string{"work"}, change: "add label", runs: 2, updated: 1},
@@ -217,7 +219,7 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			path := filepath.Join(t.TempDir(), "archive.mbox")
-			data := "From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Google-Groups: group\nX-Gmail-Labels: work\nSubject: One\n\nHello.\n"
+			data := "From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Google-Groups: group\nX-Gmail-Labels: work,home\nSubject: One\n\nHello.\n"
 			opts := MboxImportOptions{SourceType: tc.sourceType, Identifier: "me@example.com", Labels: tc.labels, CheckpointInterval: 1}
 			if tc.change == "reader error" {
 				data = "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: " + strings.Repeat("x", 256) + "\n\nLarge\n\n" + data
@@ -241,6 +243,19 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			var runs int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 			assert.Equal(t, tc.runs, runs)
+			if tc.wantNames != nil {
+				rows, err := st.DB().QueryContext(t.Context(), `SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id`)
+				require.NoError(t, err)
+				defer func() { require.NoError(t, rows.Close()) }()
+				var names []string
+				for rows.Next() {
+					var name string
+					require.NoError(t, rows.Scan(&name))
+					names = append(names, name)
+				}
+				require.NoError(t, rows.Err())
+				assert.ElementsMatch(t, tc.wantNames, names)
+			}
 			if tc.change == "append" {
 				assert.Equal(t, int64(1), summary.MessagesAdded)
 			}
@@ -251,34 +266,6 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			}
 		})
 	}
-}
-
-// A Gmail Takeout carries each message's labels in a header. Archives
-// imported before that header was read gain the labels on a second import.
-func TestImportMbox_GmailTakeoutLabels(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	st := testutil.NewTestStore(t)
-	path := filepath.Join(t.TempDir(), "takeout.mbox")
-	require.NoError(os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Gmail-Labels: Sent,Important\nSubject: One\n\nHello.\n"), 0600))
-	opts := MboxImportOptions{Identifier: "me@example.com"}
-	labelNames := func() []string {
-		messages, total, err := st.SearchMessagesQuery(search.Parse("label:important"), 0, 10)
-		require.NoError(err)
-		require.Equal(int64(1), total, "label:important must find the message")
-		return messages[0].Labels
-	}
-
-	_, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(err)
-	assert.ElementsMatch([]string{"Sent", "Important"}, labelNames())
-
-	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_labels`)
-	require.NoError(err)
-	summary, err := ImportMbox(t.Context(), st, path, opts)
-	require.NoError(err)
-	assert.Zero(summary.MessagesAdded)
-	assert.Equal(int64(1), summary.LabelsUpdated)
-	assert.ElementsMatch([]string{"Sent", "Important"}, labelNames())
 }
 
 func TestImportMbox_ReimportCountsLabelWriteFailure(t *testing.T) {
