@@ -72,6 +72,10 @@ type ApplyRequest struct {
 	Budget             BudgetConfig
 	CursorAdvances     []CursorAdvance
 	DeferredCursorWork bool
+
+	Commitment             *CommitmentResult
+	CommitmentFailureClass FailureClass
+
 	// Brief is the version this attempt generated, or nil when the attempt ran
 	// no brief call or the call produced nothing storable.
 	Brief *BriefResult
@@ -116,6 +120,7 @@ type ApplyResult struct {
 	Mutations  ApplyMutationMetadata
 	// AttemptProjectedWrites includes writes committed by an earlier status phase.
 	AttemptProjectedWrites int
+	CommitmentFailureClass FailureClass
 }
 
 type sequenceCursorCoordinate struct {
@@ -206,6 +211,15 @@ func encodePersonFactSourceCursor(cursor GenerationCursor) (personfacts.SourceCu
 		if err == nil {
 			end, err = json.Marshal(sourceKeyCursorCoordinate{Bound: "inclusive", SourceKey: cursor.ReconcileToKey}, json.Deterministic(true))
 		}
+	case GenerationCursorCaughtUp:
+		if cursor.CursorFrom < 0 || cursor.CursorThrough != cursor.CursorFrom ||
+			cursor.ReconcileFromKey != "" || cursor.ReconcileToKey != "" || cursor.BackstopUpperKey != "" {
+			return personfacts.SourceCursor{}, errors.New("person sweep caught-up cursor has an invalid range")
+		}
+		start, err = json.Marshal(sequenceCursorCoordinate{Bound: "inclusive", Sequence: cursor.CursorFrom}, json.Deterministic(true))
+		if err == nil {
+			end, err = json.Marshal(sequenceCursorCoordinate{Bound: "inclusive", Sequence: cursor.CursorThrough}, json.Deterministic(true))
+		}
 	default:
 		return personfacts.SourceCursor{}, fmt.Errorf("person sweep cursor has unknown mode %q", cursor.Mode)
 	}
@@ -241,7 +255,7 @@ func rejectOverlappingPersonFactCursors(cursors []encodedGenerationCursor) error
 	}
 	for _, ranges := range byKey {
 		sort.Slice(ranges, func(i, j int) bool {
-			if ranges[i].Mode == GenerationCursorOptimistic {
+			if ranges[i].Mode == GenerationCursorOptimistic || ranges[i].Mode == GenerationCursorCaughtUp {
 				if ranges[i].CursorFrom != ranges[j].CursorFrom {
 					return ranges[i].CursorFrom < ranges[j].CursorFrom
 				}
@@ -253,12 +267,19 @@ func rejectOverlappingPersonFactCursors(cursors []encodedGenerationCursor) error
 			return ranges[i].ReconcileToKey < ranges[j].ReconcileToKey
 		})
 		for i := 1; i < len(ranges); i++ {
-			if ranges[i].Mode == GenerationCursorOptimistic {
+			switch ranges[i].Mode {
+			case GenerationCursorOptimistic:
 				if ranges[i].CursorFrom < ranges[i-1].CursorThrough {
 					return errors.New("person sweep cursor ranges overlap or duplicate")
 				}
-			} else if ranges[i].ReconcileFromKey < ranges[i-1].ReconcileToKey {
-				return errors.New("person sweep cursor ranges overlap or duplicate")
+			case GenerationCursorCaughtUp:
+				if ranges[i].CursorFrom <= ranges[i-1].CursorThrough {
+					return errors.New("person sweep cursor ranges overlap or duplicate")
+				}
+			default:
+				if ranges[i].ReconcileFromKey < ranges[i-1].ReconcileToKey {
+					return errors.New("person sweep cursor ranges overlap or duplicate")
+				}
 			}
 		}
 	}
@@ -272,12 +293,19 @@ func ValidatePersonFactCursorBinding(
 	if err != nil {
 		return "", err
 	}
+	hasCaughtUp := false
 	for _, cursor := range cursors {
+		if cursor.Mode == GenerationCursorCaughtUp {
+			hasCaughtUp = true
+		}
 		if cursor.Key.PersonID != generation.PersonID ||
 			cursor.Key.ProgramFingerprint != generation.ProgramFingerprint ||
 			cursor.Key.CatalogFingerprint != generation.CatalogFingerprint {
 			return "", errors.New("person sweep cursor does not match generation identity")
 		}
+	}
+	if hasCaughtUp && (len(cursors) != 1 || len(generation.Claims) != 0) {
+		return "", errors.New("person sweep caught-up cursor cannot be combined with cursor progress or claims")
 	}
 	if !reflect.DeepEqual(sources, generation.SourceCursors) {
 		return "", errors.New("person sweep generation source cursors do not match cursor envelope")
@@ -324,6 +352,11 @@ func advanceMatchesCursor(advance CursorAdvance, cursor GenerationCursor) bool {
 			advance.CapturedBackstopUpperKey == cursor.BackstopUpperKey &&
 			!advance.ReconciliationDone &&
 			advance.BackstopComplete == (cursor.ReconcileToKey == cursor.BackstopUpperKey)
+	case GenerationCursorCaughtUp:
+		return advance.ExpectedSequence == cursor.CursorFrom &&
+			advance.NextSequence == cursor.CursorThrough &&
+			advance.ExpectedReconcileKey == "" && advance.NextReconcileKey == "" &&
+			!advance.ReconciliationDone && !advance.BackstopComplete
 	default:
 		return false
 	}
@@ -387,12 +420,15 @@ type PersonRunResult struct {
 	BriefVersion int
 	// BriefFailureClass is why a brief call produced no version while the
 	// attempt succeeded. Empty when no brief ran or the brief was stored.
-	BriefFailureClass FailureClass
-	CursorAdvances    []CursorAdvance
-	Usage             Usage
+	BriefFailureClass      FailureClass
+	CommitmentFailureClass FailureClass
+	CursorAdvances         []CursorAdvance
+	Usage                  Usage
 }
 
 type Worker struct {
+	Timezone string
+
 	Config  Config
 	Store   WorkStore
 	Source  AssemblySource
@@ -593,6 +629,10 @@ func (w *Worker) runPerson(
 ) (PersonRunResult, error) {
 	ctx, releaseLease := w.holdLease(ctx, lease)
 	defer releaseLease()
+	commitmentPlanned, err := w.commitmentDue(ctx, lease.PersonID, profile, resolvedAt)
+	if err != nil {
+		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
+	}
 	plan, err := w.planPersonBrief(ctx, lease.PersonID, briefMode, profile, resolvedAt)
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
@@ -650,47 +690,44 @@ func (w *Worker) runPerson(
 		MaxBatches: maxBatches, ContextPerTarget: w.Config.ContextPerTarget,
 		HistoricalMessageCap: w.Config.HistoricalMessageCap,
 		MaxOutputTokens:      w.Config.ExtractionMaxOutputTokens}
-	discoverAssembly := func(selected []Cursor, maxProgressWindows int, forceBackstop bool) (AssemblyProgress, error) {
+	discoverAssembly := func(selected []Cursor, maxProgressWindows int) (AssemblyProgress, error) {
 		request := assemblyRequest
 		request.Cursors = selected
-		request.ForceBackstop = request.ForceBackstop || forceBackstop
 		candidate := assembler
 		candidate.MaxProgressWindows = maxProgressWindows
 		return candidate.Discover(ctx, request)
 	}
-	buildPacket := func(selected []Cursor, progress AssemblyProgress, forceBackstop bool) (Assembly, error) {
+	buildPacket := func(selected []Cursor, progress AssemblyProgress) (Assembly, error) {
 		request := assemblyRequest
 		request.Cursors = selected
-		request.ForceBackstop = request.ForceBackstop || forceBackstop
 		return assembler.BuildPacket(ctx, request, progress)
 	}
-	buildAssembly := func(selected []Cursor, maxProgressWindows int, forceBackstop bool) (Assembly, error) {
-		progress, err := discoverAssembly(selected, maxProgressWindows, forceBackstop)
+	buildAssembly := func(selected []Cursor, maxProgressWindows int) (Assembly, error) {
+		progress, err := discoverAssembly(selected, maxProgressWindows)
 		if err != nil {
 			return Assembly{}, err
 		}
-		return buildPacket(selected, progress, forceBackstop)
+		return buildPacket(selected, progress)
 	}
-	progress, err := discoverAssembly(cursors, 0, false)
+	progress, err := discoverAssembly(cursors, 0)
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
-	// forcedBackstop records that the assembly below came from the brief's
-	// fallback, so the batch-narrowing loop rebuilds it the same way.
-	forcedBackstop := false
-	discoveryLimit := 0
-	if len(progress.CursorEnvelope) == 0 && plan.run {
-		// A person whose sweep is fully caught up has no cursor progress to
-		// bind a generation to, and every generation must name a source range.
-		// Re-reading one bounded backstop page gives the attempt a real range
-		// without inventing one, which is what lets a manual brief run on a
-		// person the scheduled sweep already finished. The store bounds an
-		// empty archive with its zero source key, so that attempt can still
-		// succeed without a provider call or a new brief version.
-		if forced, forcedErr := discoverAssembly(cursors, 1, true); forcedErr == nil &&
-			len(forced.CursorEnvelope) > 0 {
-			progress, forcedBackstop, discoveryLimit = forced, true, 1
+	caughtUpBinding := false
+	if len(progress.CursorEnvelope) == 0 && (plan.run || commitmentPlanned) && len(cursors) > 0 {
+		// Briefs and promise discovery on a person whose fact sweep is caught
+		// up bind their generation to the verified cursor position without
+		// re-extracting unchanged history or starting a backstop.
+		anchor := caughtUpAnchorCursor(cursors)
+		progress = AssemblyProgress{
+			CursorEnvelope: []GenerationCursor{{
+				Key:           anchor.Key,
+				Mode:          GenerationCursorCaughtUp,
+				CursorFrom:    anchor.OptimisticSequence,
+				CursorThrough: anchor.OptimisticSequence,
+			}},
 		}
+		caughtUpBinding = true
 	}
 	assembly := Assembly{Windows: progress.Windows, CursorEnvelope: progress.CursorEnvelope,
 		EvidenceStatusChanges: progress.EvidenceStatusChanges}
@@ -766,7 +803,7 @@ func (w *Worker) runPerson(
 			if err := applyStatusOnly(progress.CursorEnvelope, progress.EvidenceStatusChanges); err != nil {
 				return PersonRunResult{}, err
 			}
-			refreshed, refreshErr := discoverAssembly(cursors, discoveryLimit, forcedBackstop)
+			refreshed, refreshErr := discoverAssembly(cursors, 0)
 			if refreshErr != nil {
 				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, refreshErr, resolvedAt)
 			}
@@ -775,7 +812,7 @@ func (w *Worker) runPerson(
 				return PersonRunResult{}, w.deferAttempt(ctx, lease, attemptID, resolvedAt)
 			}
 			progress = refreshed
-			assembly, err = buildPacket(cursors, progress, forcedBackstop)
+			assembly, err = buildPacket(cursors, progress)
 			if err != nil {
 				return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, err, resolvedAt)
 			}
@@ -784,8 +821,8 @@ func (w *Worker) runPerson(
 			statusesAlreadyApplied = true
 		}
 	}
-	if !statusOnlyBeforePacket {
-		assembly, err = buildPacket(cursors, progress, forcedBackstop)
+	if !statusOnlyBeforePacket && !caughtUpBinding {
+		assembly, err = buildPacket(cursors, progress)
 		if err != nil && !errors.Is(err, ErrNoChangedSeed) {
 			return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 		}
@@ -794,11 +831,11 @@ func (w *Worker) runPerson(
 		}
 	}
 	deferredCursorWork := false
-	selectedCursors, progressLimit := cursors, discoveryLimit
+	selectedCursors, progressLimit := cursors, 0
 	if len(assembly.Batches) > maxBatches {
 		bounded := false
 		for index := range cursors {
-			candidate, candidateErr := buildAssembly(cursors[index:index+1], 0, forcedBackstop)
+			candidate, candidateErr := buildAssembly(cursors[index:index+1], 0)
 			if candidateErr != nil && !errors.Is(candidateErr, ErrNoChangedSeed) {
 				return PersonRunResult{}, failAttemptOrClaim(candidateErr)
 			}
@@ -806,7 +843,7 @@ func (w *Worker) runPerson(
 				continue
 			}
 			if len(candidate.Batches) > maxBatches {
-				candidate, candidateErr = buildAssembly(cursors[index:index+1], 1, forcedBackstop)
+				candidate, candidateErr = buildAssembly(cursors[index:index+1], 1)
 				progressLimit = 1
 				if candidateErr != nil && !errors.Is(candidateErr, ErrNoChangedSeed) {
 					return PersonRunResult{}, failAttemptOrClaim(candidateErr)
@@ -855,7 +892,7 @@ func (w *Worker) runPerson(
 		}
 	}
 	if len(assembly.CursorEnvelope) == 0 {
-		if !plan.run {
+		if !plan.run && !commitmentPlanned {
 			// A queued brief can become ineligible while waiting to retry. With
 			// extraction caught up, finish the idle claim without an inference
 			// attempt. The store preserves work that arrived during assembly.
@@ -895,7 +932,7 @@ func (w *Worker) runPerson(
 		if err := applyStatusOnly(assembly.CursorEnvelope, assembly.EvidenceStatusChanges); err != nil {
 			return PersonRunResult{}, err
 		}
-		rebuilt, buildErr := buildAssembly(selectedCursors, progressLimit, forcedBackstop)
+		rebuilt, buildErr := buildAssembly(selectedCursors, progressLimit)
 		if buildErr != nil {
 			return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, nil, nil, buildErr, resolvedAt)
 		}
@@ -1103,6 +1140,24 @@ func (w *Worker) runPerson(
 		}
 	}
 
+	var commitment *CommitmentResult
+	var commitmentFailure FailureClass
+	if commitmentPlanned {
+		ordinal := len(assembly.Batches)
+		for _, reservation := range reservations {
+			ordinal = max(ordinal, reservation.Request.BatchOrdinal+1)
+		}
+		var fatal error
+		commitment, commitmentFailure, lease, fatal = w.runCommitmentCall(ctx, briefCall{
+			runID: runID, attemptID: attemptID, lease: lease, profile: profile,
+			catalog: catalog, resolvedAt: resolvedAt, batchOrdinal: ordinal,
+		}, accounting, &reservations)
+		if fatal != nil {
+			return PersonRunResult{}, w.finalizeFailure(ctx, lease, attemptID, reservations,
+				accounting.completedUsage, fatal, resolvedAt)
+		}
+	}
+
 	provider, model := string(profile.Protocol), profile.Model
 	providerVersion, modelVersion := accounting.providerVersion, accounting.modelVersion
 	if len(accounting.completedBatches) == 0 {
@@ -1138,7 +1193,9 @@ func (w *Worker) runPerson(
 		AttemptID: attemptID, Generation: generation, CursorEnvelope: assembly.CursorEnvelope,
 		Batches: accounting.completedBatches, Usage: accounting.totalUsage,
 		Budget: w.Config.Budgets, CursorAdvances: advances,
-		DeferredCursorWork: deferredCursorWork, Brief: brief, BriefFailureClass: briefFailure,
+		DeferredCursorWork: deferredCursorWork,
+		Commitment:         commitment, CommitmentFailureClass: commitmentFailure,
+		Brief: brief, BriefFailureClass: briefFailure,
 		BriefRetryAt: briefRetryAt, CompletedAt: completedAt}
 	apply, applyErr := w.Sink.ApplyPersonSweep(ctx, applyRequest)
 	if brief != nil && (errors.Is(applyErr, ErrBriefEventEvidenceChanged) ||
@@ -1158,8 +1215,8 @@ func (w *Worker) runPerson(
 	}
 	return PersonRunResult{PersonID: lease.PersonID, AttemptID: attemptID,
 		ProjectedWrites: apply.AttemptProjectedWrites, BriefVersion: apply.Mutations.BriefVersion,
-		BriefFailureClass: briefFailure,
-		CursorAdvances:    advances, Usage: accounting.totalUsage}, nil
+		BriefFailureClass: briefFailure, CommitmentFailureClass: apply.CommitmentFailureClass,
+		CursorAdvances: advances, Usage: accounting.totalUsage}, nil
 }
 
 func hasEvidenceRetraction(changes []personfacts.EvidenceStatusChange) bool {
@@ -1355,6 +1412,22 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 				}
 			}
 		}
+		if store, ok := w.Store.(CommitmentStore); ok && w.Config.Commitments.Enabled {
+			for _, personID := range page.PersonIDs {
+				if request.PersonID > 0 && personID != request.PersonID {
+					continue
+				}
+				due, err := w.commitmentDue(ctx, personID, profile, now)
+				if err != nil {
+					return err
+				}
+				if due {
+					if _, err := store.EnsurePersonSweepWork(ctx, personID, false); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		after = page.NextPersonID
 	}
 }
@@ -1384,12 +1457,36 @@ func cursorAdvances(envelope []GenerationCursor, cursors []Cursor, hash string) 
 			advance.ExpectedBackstopUpperKey = current.BackstopUpperKey
 			advance.CapturedBackstopUpperKey = item.BackstopUpperKey
 			advance.BackstopComplete = item.ReconcileToKey == item.BackstopUpperKey
+		case GenerationCursorCaughtUp:
+			advance.ExpectedSequence, advance.NextSequence = item.CursorFrom, item.CursorThrough
 		default:
 			return nil, errors.New("person sweep generation cursor has unknown mode")
 		}
 		result = append(result, advance)
 	}
 	return result, nil
+}
+
+func caughtUpAnchorCursor(cursors []Cursor) Cursor {
+	best := cursors[0]
+	for _, cursor := range cursors[1:] {
+		if cursor.Key.SourceLane != best.Key.SourceLane {
+			if cursor.Key.SourceLane < best.Key.SourceLane {
+				best = cursor
+			}
+			continue
+		}
+		if cursor.Key.ProgramFingerprint != best.Key.ProgramFingerprint {
+			if cursor.Key.ProgramFingerprint < best.Key.ProgramFingerprint {
+				best = cursor
+			}
+			continue
+		}
+		if cursor.Key.CatalogFingerprint < best.Key.CatalogFingerprint {
+			best = cursor
+		}
+	}
+	return best
 }
 
 type invalidOutputError struct{ error }

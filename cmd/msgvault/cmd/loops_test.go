@@ -87,6 +87,7 @@ func TestLoopsListRejectsBadFlags(t *testing.T) {
 		{"list", "--limit", "201"}, {"list", "--limit", "0"},
 		{"list", "--person", "0"}, {"list", "--person", "-1"},
 		{"done", "7", "--questions", "7,0"}, {"snooze", "7", "--until", "48h", "--questions", "-1"},
+		{"done", "c12", "--questions", "99"}, {"done", "c0"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			require := require.New(t)
@@ -207,4 +208,43 @@ func TestLoopsReopenClearsDecision(t *testing.T) {
 		anchors = append(anchors, item.AnchorMessageID)
 	}
 	assert.Contains(anchors, anchor)
+}
+
+func TestLoopsCommitmentsOutputAndValidation(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	due := "2026-10-23"
+	commitTrunc := true
+
+	var out bytes.Buffer
+	require.NoError(writeLoops(&out, generated.LoopListResponse{
+		Commitments: []generated.LoopCommitment{
+			{
+				ID:         "c12",
+				PersonID:   42,
+				Direction:  generated.OwedBy,
+				Freshness:  generated.Fresh,
+				State:      generated.LoopCommitmentStateOpen,
+				PromisedAt: now.Add(-3 * 24 * time.Hour),
+				DueOn:      &due,
+				Promise:    generated.CommitmentQuote{MessageID: 99, Text: "I'll send the deck by 2026-10-23."},
+			},
+			{
+				ID:         "c13",
+				PersonID:   42,
+				Direction:  generated.OwedBy,
+				Freshness:  generated.Fresh,
+				State:      generated.LoopCommitmentStateOpen,
+				PromisedAt: now.Add(-14 * 24 * time.Hour),
+				Promise:    generated.CommitmentQuote{MessageID: 100, Text: "I'll send it tomorrow."},
+			},
+		},
+		CommitmentsTruncated: &commitTrunc,
+	}, 50, now))
+	assert.Contains(out.String(), "Promises you made")
+	assert.Contains(out.String(), "c12   person 42   2026-10-17 (3d)   due 2026-10-23")
+	assert.Contains(out.String(), "message 99: I'll send the deck by 2026-10-23.")
+	assert.Contains(out.String(), "c13   person 42   2026-10-06 (14d)\n    message 100: I'll send it tomorrow.")
+	assert.Contains(out.String(), "Showing up to 50 cited promises. Use --limit up to 200 to see more.\n")
 }

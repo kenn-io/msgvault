@@ -29,6 +29,7 @@ type CheckConsentStore interface {
 type RevocationStore interface {
 	CheckConsentStore
 	RevokePersonInferenceConsent(ctx context.Context, fingerprint, actor string) (bool, error)
+	RevokePersonCommitmentConsent(ctx context.Context, fingerprint, actor string) (bool, error)
 	InvalidatePersonInferenceCheck(ctx context.Context, fingerprint string) (bool, error)
 }
 
@@ -83,6 +84,9 @@ func RemoveUnconfiguredKey(ctx context.Context, removal UnconfiguredKeyRemoval) 
 	}
 	for _, fingerprint := range fingerprints {
 		if _, err := removal.Store.RevokePersonInferenceConsent(ctx, fingerprint, removal.Actor); err != nil {
+			return err
+		}
+		if _, err := removal.Store.RevokePersonCommitmentConsent(ctx, fingerprint, removal.Actor); err != nil {
 			return err
 		}
 		if _, err := removal.Store.InvalidatePersonInferenceCheck(ctx, fingerprint); err != nil {
@@ -246,6 +250,9 @@ func (s *Service) Disable(
 		if _, err := revocations.RevokePersonInferenceConsent(ctx, fingerprint, actor); err != nil {
 			return Selection{}, err
 		}
+		if _, err := revocations.RevokePersonCommitmentConsent(ctx, fingerprint, actor); err != nil {
+			return Selection{}, err
+		}
 	}
 	written, err := config.EditConfigTables(s.configPath, snapshot.ETag, []config.TableEdit{{
 		Path: []string{"people", "sweep"}, Values: map[string]any{"enabled": false},
@@ -329,6 +336,9 @@ func (s *Service) RemoveProfile(
 	}
 	for _, fingerprint := range fingerprints {
 		if _, err := revocations.RevokePersonInferenceConsent(ctx, fingerprint, actor); err != nil {
+			return Selection{}, err
+		}
+		if _, err := revocations.RevokePersonCommitmentConsent(ctx, fingerprint, actor); err != nil {
 			return Selection{}, err
 		}
 		if _, err := revocations.InvalidatePersonInferenceCheck(ctx, fingerprint); err != nil {

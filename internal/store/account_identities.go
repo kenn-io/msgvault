@@ -245,6 +245,9 @@ func (s *Store) addAccountIdentityOnce(
 					return err
 				}
 			}
+			if err := s.resetCommitmentBackfillForAddressesTx(ctx, tx, []string{addr}); err != nil {
+				return err
+			}
 			pending, err = s.markAccountAttributionPendingForAddressesTx(ctx, tx, sourceID, []string{addr})
 			return err
 		}
@@ -588,6 +591,9 @@ func (s *Store) RemoveAccountIdentityContext(
 			return err
 		}
 		if err := refreshIdentityMessageAttributionContext(ctx, tx, sourceID, removedAddresses, ""); err != nil {
+			return err
+		}
+		if err := s.resetCommitmentBackfillForAddressesTx(ctx, tx, removedAddresses); err != nil {
 			return err
 		}
 		pending, err = s.markAccountAttributionPendingForAddressesTx(ctx, tx, sourceID, removedAddresses)

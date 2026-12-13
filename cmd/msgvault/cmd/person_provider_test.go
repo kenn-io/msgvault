@@ -1996,4 +1996,33 @@ func TestPersonProviderLoginAndModelsUseConfiguredTimeout(t *testing.T) {
 	}
 }
 
+func TestPersonProviderCommitmentConsentDisclosure(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	cfg := personProviderTestConfig()
+	mutateConfiguredPersonProvider(&cfg, func(provider *peoplesweep.ProviderConfig) {
+		provider.AllowSensitive = true
+	})
+	profile, err := cfg.Profile()
+	require.NoError(err)
+	st := testutil.NewSQLiteTestStore(t)
+	deps := localPersonProviderDeps(cfg, st, nil)
+
+	out, err := executePersonProviderCommand(t, deps, "consent", "--commitments")
+	require.Error(err)
+	assert.Contains(err.Error(), "--yes")
+	assert.Contains(out, profile.Fingerprint)
+	assert.Contains(out, "This grant covers promise extraction only.")
+	assert.NotContains(out, personBriefProviderDisclosureLine)
+
+	out, err = executePersonProviderCommand(t, deps, "consent", "--commitments", "--yes")
+	require.NoError(err)
+	assert.Contains(out, "Commitment consent active.")
+	assert.NotContains(out, personBriefProviderDisclosureLine)
+
+	active, err := st.HasActivePersonCommitmentConsent(t.Context(), profile.Fingerprint)
+	require.NoError(err)
+	assert.True(active)
+}
+
 var _ personProviderStore = (*store.Store)(nil)

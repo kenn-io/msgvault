@@ -386,6 +386,33 @@ max_rendered_runes = 560
 | `max_output_tokens` | `2048` | Output cap for the brief call. Must be positive and must not exceed `[people.sweep.budgets] max_output_tokens_per_person`, because a brief is one more call against the same per-person ceiling. |
 | `max_rendered_runes` | `560` | Target length of the rendered paragraph, in Unicode runes. After the model answers, msgvault drops structured items from the tail: uncertainties first, then follow-ups, then ordinary highlights. It keeps event highlights and the last-interaction sentence, and never trims mid-sentence, so the paragraph can exceed this target. Every dropped item is counted in the version's `dropped_item_count`, and the stored structure and evidence pointers are the trimmed ones. Must be at least 240, which is the interaction summary's own maximum length. |
 
+### `[people.sweep.commitments]`
+
+Use `[people.sweep.commitments]` to opt into extracting cited promises from
+direct conversations during the people sweep. The lane is off by default and
+requires both ordinary people inference consent and separate commitment consent
+(`msgvault person provider consent --commitments --yes`) for a provider profile
+that allows sensitive content and `conversation_text`.
+
+```toml
+[people.sweep.commitments]
+enabled = false
+min_interval = "24h"
+window = "2160h"
+max_items = 60
+max_bytes = 65536
+max_output_tokens = 2048
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Run the commitment lane during people sweeps when commitment consent is active. |
+| `min_interval` | `24h` | Minimum time between incremental commitment passes for one person once backfill is complete. |
+| `window` | `2160h` | Discovery and freshness window (90 days) for scanning messages. |
+| `max_items` | `60` | Maximum messages sent per commitment call (1 through 2000). |
+| `max_bytes` | `65536` | Maximum encoded message text bytes per request (up to 122880). Individual messages above this limit are skipped. |
+| `max_output_tokens` | `2048` | Output token cap per commitment call, within the per-person budget. |
+
 If you set an invalid value, configuration validation fails and names the
 offending key instead of clamping it.
 

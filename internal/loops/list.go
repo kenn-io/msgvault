@@ -17,20 +17,24 @@ import (
 
 // Options selects which loops List returns. A zero Limit means the default.
 type Options struct {
-	PersonID int64
-	Limit    int
+	PersonID         int64
+	Limit            int
+	CommitmentWindow time.Duration
 }
 
-// Result is the oldest-first slice of open loops. Truncated is set when more
-// than Limit loops are open. SkippedUnparseable counts the stored originals
-// the list could not read, which may hide a reply that settled a loop.
+// Result lists reply loops and cited promises. Truncated is set when more than
+// Limit reply loops are open; CommitmentsTruncated is set when more than Limit
+// promises are open. SkippedUnparseable counts the stored originals the list
+// could not read, which may hide a reply that settled a loop.
 // CoverageIncomplete is set when List stopped after MaxListEvidenceComputations
 // uncached messages; the loops come from the conversations read in full.
 type Result struct {
-	Loops              []Loop
-	Truncated          bool
-	SkippedUnparseable int
-	CoverageIncomplete bool
+	Loops                []Loop
+	Commitments          []store.PersonCommitment
+	Truncated            bool
+	CommitmentsTruncated bool
+	SkippedUnparseable   int
+	CoverageIncomplete   bool
 }
 
 // MaxListEvidenceComputations bounds uncached message classifications per request.
@@ -79,6 +83,8 @@ type Store interface {
 	MarkLoopDoneContext(ctx context.Context, anchorID int64, questions []store.LoopMessage) (store.LoopDecision, error)
 	SnoozeLoopContext(ctx context.Context, anchorID int64, until time.Time, questions []store.LoopMessage) (store.LoopDecision, error)
 	ClearLoopDecisionContext(ctx context.Context, messageID int64) (bool, error)
+	ListPersonCommitmentsContext(ctx context.Context, personID int64, now time.Time, window time.Duration, limit int) ([]store.PersonCommitment, error)
+	DecidePersonCommitmentContext(ctx context.Context, id int64, state string, until *time.Time, now time.Time) (store.PersonCommitment, error)
 }
 
 type storeReader struct {
@@ -174,7 +180,20 @@ func graceElapsed(kind string, asked, now time.Time) bool {
 	return !now.Before(asked.Add(after))
 }
 
-// List returns unanswered questions. Decisions apply only to marked questions.
+func requestStop(ctx context.Context, err error) (bool, error) {
+	if err != nil && ctx.Err() != nil {
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return false, ctx.Err()
+		}
+		err = ErrEvidenceIncomplete
+	}
+	if errors.Is(err, ErrEvidenceIncomplete) {
+		return true, nil
+	}
+	return false, err
+}
+
+// List returns unanswered questions and cited promises. Decisions apply only to marked questions.
 func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, error) {
 	if opts.Limit <= 0 {
 		opts.Limit = DefaultLimit
@@ -196,21 +215,30 @@ func List(ctx context.Context, st Store, opts Options, now time.Time) (Result, e
 			kept = kept[:min(len(kept), opts.Limit+1)]
 			return nil
 		})
-	if err != nil && ctx.Err() != nil {
-		// A request deadline returns the conversations checked in full, as
-		// when the evidence budget runs out. A caller that left gets the error.
-		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return Result{}, ctx.Err()
-		}
-		err = ErrEvidenceIncomplete
-	}
-	incomplete := errors.Is(err, ErrEvidenceIncomplete)
-	if err != nil && !incomplete {
+	incomplete, err := requestStop(ctx, err)
+	if err != nil {
 		return Result{}, err
 	}
 	result := Result{Loops: kept, SkippedUnparseable: unparsed, CoverageIncomplete: incomplete}
 	if len(kept) > opts.Limit {
 		result.Loops, result.Truncated = kept[:opts.Limit], true
+	}
+	var commitments []store.PersonCommitment
+	commitErr := ctx.Err()
+	if commitErr == nil {
+		commitments, commitErr = st.ListPersonCommitmentsContext(ctx, opts.PersonID, now, opts.CommitmentWindow, opts.Limit+1)
+	}
+	commitIncomplete, commitErr := requestStop(ctx, commitErr)
+	if commitErr != nil {
+		return Result{}, commitErr
+	}
+	if commitIncomplete {
+		result.CoverageIncomplete = true
+	} else {
+		if len(commitments) > opts.Limit {
+			commitments, result.CommitmentsTruncated = commitments[:opts.Limit], true
+		}
+		result.Commitments = commitments
 	}
 	return result, nil
 }

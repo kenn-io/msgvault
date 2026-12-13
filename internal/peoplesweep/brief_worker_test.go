@@ -976,30 +976,25 @@ func TestPersonSweepWorkerKeepsBriefAttributesAsSuggestions(t *testing.T) {
 }
 
 // A person the scheduled sweep already finished has no cursor progress, and a
-// generation must name a source range. A planned brief re-reads one bounded
-// backstop page so the attempt has a real range to bind to, which is what makes
-// "generate this person's brief now" work at all.
-func TestPersonSweepWorkerForcesABackstopWhenABriefHasNoCursorProgress(t *testing.T) {
+// generation must name a source range. A planned brief binds to the caught-up
+// cursor without re-extracting unchanged history, which lets "generate this
+// person's brief now" work even under a single-request budget.
+func TestPersonSweepWorkerBindsCaughtUpCursorWhenABriefHasNoCursorProgress(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	items := briefWorkerArchiveItems()
 	config, catalog := workerTestConfig(t)
 	mutateTestProvider(&config, func(provider *ProviderConfig) { provider.AllowSensitive = true })
-	config.Budgets.MaxRequestsPerPerson = 3
-	config.Budgets.MaxOutputTokensPerPerson = 3 * extractionMaxOutputTokens
+	config.Budgets.MaxRequestsPerPerson = 1
+	config.Budgets.MaxOutputTokensPerPerson = extractionMaxOutputTokens
 	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	// Reconciliation is complete, the backstop is not due, and no lane has new
 	// changes, so the ordinary assembly makes no progress at all.
 	store := &workerFailureStore{cursor: Cursor{ReconciliationComplete: true, LastBackstopAt: &now}}
 	source := &workerProductionSource{windows: map[GenerationCursorMode]PersonWindow{
 		GenerationCursorOptimistic: {},
-		GenerationCursorBackstop: {
-			Seeds:            []EvidenceItem{packetTestEvidence(90, SourceConversationText, "history")},
-			CapturedUpperKey: "0090", NextReconcileKey: "0090", ReconciliationDone: true,
-		},
 	}}
 	driver := &workerRepairDriver{responses: []DriverResponse{
-		briefDriverResponse(json.RawMessage(`{"claims":[]}`), "request-extraction"),
 		briefDriverResponse(briefWorkerCandidate(items), "request-brief"),
 	}}
 	sink := &workerProductionSink{}
@@ -1009,17 +1004,18 @@ func TestPersonSweepWorkerForcesABackstopWhenABriefHasNoCursorProgress(t *testin
 		Brief:   &briefFakeStore{enrolled: true, highWater: 90, changedAfter: 0},
 		Archive: &briefFakeArchive{items: items},
 		Catalog: workerFailureCatalog{catalog: catalog}, Clock: func() time.Time { return now },
-		NewID: func() string { return "attempt-forced-backstop" }, WorkerID: "worker-fixture"}
+		NewID: func() string { return "attempt-caught-up-brief" }, WorkerID: "worker-fixture"}
 
-	_, err := worker.RunPersonBrief(t.Context(), "run-forced-backstop", Lease{PersonID: 7,
+	_, err := worker.RunPersonBrief(t.Context(), "run-caught-up-brief", Lease{PersonID: 7,
 		WorkerID: "worker-fixture", Fence: 1, ExpiresAt: now.Add(time.Hour)},
 		RunIncremental, BriefModeForce)
 	require.NoError(err)
 	require.Len(sink.requests, 1)
 	applied := sink.requests[0]
 	require.Len(applied.CursorEnvelope, 1)
-	assert.Equal(GenerationCursorBackstop, applied.CursorEnvelope[0].Mode,
-		"the forced page is a backstop, not an invented cursor range")
+	assert.Equal(GenerationCursorCaughtUp, applied.CursorEnvelope[0].Mode,
+		"a caught-up brief binds to the verified cursor without re-extracting history")
+	assert.Equal(1, driver.calls, "no redundant extraction call runs when facts are caught up")
 	assert.NotNil(applied.Brief)
 }
 

@@ -76,7 +76,7 @@ func TestDropDocumentIndexUpgrade(t *testing.T) {
 				requirements.NoError(err)
 				exec(string(hook))
 			}
-			exec(`DELETE FROM applied_migrations WHERE name IN ('drop_document_index_v1','person_sweep_change_triggers_v6')`)
+			exec(`DELETE FROM applied_migrations WHERE name IN ('drop_document_index_v1','person_sweep_change_triggers_v7')`)
 			consumer, _, err := f.Store.RegisterAttachmentChangeConsumer(ctx, "document-index/v1")
 			requirements.NoError(err)
 			requirements.NoError(f.Store.CompleteAttachmentChangeReconciliation(ctx, "document-index/v1", consumer.BaselineSequence))
