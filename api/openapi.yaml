@@ -18690,7 +18690,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.94.0
+  version: 5.95.0
 openapi: 3.1.0
 paths:
   /api/ping:
