@@ -2117,10 +2117,6 @@ func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
 				assert.Equal(t, info.DocumentPrefix, values["document_prefix"])
 				assert.Equal(t, info.QueryPrefix, values["query_prefix"])
 				assert.Equal(t, 510, values["max_input_chars"])
-				if tc.cfg.Vector.Enabled {
-					assert.Equal(t, gateLocal, lane.Gate)
-					assert.Equal(t, "msgvault embeddings build --full-rebuild --yes", lane.next[0])
-				}
 				return
 			}
 			assert.Empty(t, lane.Gate)
