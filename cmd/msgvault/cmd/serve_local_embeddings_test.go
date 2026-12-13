@@ -1210,6 +1210,16 @@ func TestGraniteMigrationWithoutActiveIndexPublishesBeforeBuild(t *testing.T) {
 		return failure
 	})
 	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
+	contents, err := os.ReadFile(f.cfg.ConfigFilePath())
+	require.NoError(t, err)
+	assert.Contains(t, string(contents), setupOllamaTextModel)
+	called := false
+	f.controller.runner = migrationRunnerFunc(func(context.Context, api.CLIRunRequest, func(api.CLIRunEvent) error) error {
+		called = true
+		return failure
+	})
+	require.ErrorIs(t, f.controller.Start(f.ctx, func(api.LocalEmbeddingsStatus) {}), failure)
+	assert.True(t, called)
 }
 
 func TestReviewSearchSurvivesOldServerRestart(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/msgvault/internal/api"
@@ -124,7 +125,10 @@ func (c *localEmbeddingsController) migrateBuiltinNomic(ctx context.Context, rep
 	if err != nil {
 		err = localEmbeddingsCommandError(ctx, err, string(stderr.tail))
 		if edited {
-			err = errors.Join(err, c.revertGraniteEdit(ctx, live.Backend, fingerprint, loaded, committed))
+			// Restore the settings even when shutdown canceled the build.
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			err = errors.Join(err, c.revertGraniteEdit(rollbackCtx, live.Backend, fingerprint, loaded, committed))
 		}
 		return err
 	}
@@ -187,10 +191,14 @@ func (c *localEmbeddingsController) refuseCustomBuild(ctx context.Context, backe
 }
 
 // revertGraniteEdit restores the saved Nomic settings when the build failed
-// after the config write but left Nomic active, so a restart keeps search
-// working. A config changed since the write stays as the user left it.
+// after the config write without activating Granite, so startup can retry.
+// A config changed since the write stays as the user left it.
 func (c *localEmbeddingsController) revertGraniteEdit(ctx context.Context, backend vector.Backend, granite string, saved *config.Config, etag string) error {
-	if active, err := backend.ActiveGeneration(ctx); err != nil || active.Fingerprint == granite {
+	if active, err := backend.ActiveGeneration(ctx); err == nil {
+		if active.Fingerprint == granite {
+			return nil
+		}
+	} else if !errors.Is(err, vector.ErrNoActiveGeneration) {
 		return err
 	}
 	e := saved.Vector.Embeddings
