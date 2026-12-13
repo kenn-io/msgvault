@@ -49,7 +49,11 @@ func TestSearchMessageIDsQueryScopeAndTotal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ids, total, err := f.Store.SearchMessageIDsQueryContext(t.Context(), &tc.query, tc.limit)
 			require.NoError(t, err)
-			assert.ElementsMatch(t, tc.ids, ids)
+			if tc.name == "bounded newest pool" {
+				assert.Equal(t, tc.ids, ids)
+			} else {
+				assert.ElementsMatch(t, tc.ids, ids)
+			}
 			assert.Equal(t, tc.total, total)
 		})
 	}
