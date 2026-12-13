@@ -338,7 +338,7 @@ it('warns and still runs the first sync when the schedule cannot be saved', asyn
   await fillIMAP();
   await fireEvent.click(screen.getByRole('button', { name: 'Add mailbox' }));
   await screen.findByText('First sync finished · 3 added');
-  expect(screen.getByRole('alert').textContent).toBe("New mail won't sync on its own. Turn on Sync on a schedule in this account's panel. refusing to save config");
+  expect(screen.getByRole('alert').textContent).toBe("New mail won't sync on its own. Turn on Sync on a schedule in this account's panel.\nrefusing to save config");
 });
 
 it('fills a provider preset over earlier server settings', async () => {

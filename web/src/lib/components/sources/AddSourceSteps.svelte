@@ -102,7 +102,7 @@
       password = '';
       // No abort signal: closing the dialog still adds the account, so it still gets its schedule.
       try { await scheduleNewAccount(client, sourceID, identifier); }
-      catch (e) { scheduleError = `New mail won't sync on its own. Turn on Sync on a schedule in this account's panel. ${message(e, '')}`; }
+      catch (e) { scheduleError = `New mail won't sync on its own. Turn on Sync on a schedule in this account's panel.\n${message(e, '')}`; }
       await sync(signal);
     } catch (e) {
       if (registering) onpartial();
