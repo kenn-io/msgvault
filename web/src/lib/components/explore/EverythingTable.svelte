@@ -615,6 +615,10 @@
     display: flex;
     justify-content: center;
   }
+  /* The message's own bottom padding would set the action apart from its buttons. */
+  [role='gridcell'] > :global(.kit-empty-state:has(~ .error-action)) {
+    padding-bottom: var(--space-4);
+  }
   .cell--people :global(.kit-tooltip) { white-space: normal; overflow-wrap: anywhere; }
   .everything-table {
     display: flex;

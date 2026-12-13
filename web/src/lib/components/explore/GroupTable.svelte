@@ -420,6 +420,10 @@
     display: flex;
     justify-content: center;
   }
+  /* The message's own bottom padding would set the action apart from its buttons. */
+  [role='gridcell'] > :global(.kit-empty-state:has(~ .error-action)) {
+    padding-bottom: var(--space-4);
+  }
   .group-table {
     display: flex;
     min-height: 0;
