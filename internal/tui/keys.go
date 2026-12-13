@@ -26,6 +26,7 @@ const (
 	keyNameCtrlU     = "ctrl+u"
 	keyNameCtrlD     = "ctrl+d"
 	keyNameRight     = "right"
+	keyNameLeft      = "left"
 	keyNamePageUp    = "pgup"
 	keyNamePageDown  = "pgdown"
 	keyNameHome      = "home"
@@ -34,6 +35,8 @@ const (
 	listIndicatorBlank = "   "
 	helpLabelHelp      = "? help"
 	helpLabelVertical  = "↑/↓"
+	helpLabelUp        = "↑/k"
+	helpLabelDown      = "↓/j"
 	helpLabelBack      = "Esc back"
 	helpLabelEsc       = "Esc"
 	helpLabelEnter     = "Enter"
@@ -243,7 +246,10 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 			m.swapPeopleMeetingState()
 			m.swapPeopleTextState()
 		}
-		next := nextMode(m.mode, m.textEngine != nil, m.peopleBackend != nil)
+		next := nextMode(m.mode, m.textEngine != nil, m.peopleBackend != nil, m.timelineBackend != nil)
+		if m.mode == modeTimeline {
+			m.cancelTimelineRequest()
+		}
 		m.switchMessageReaderState(next)
 		m.presentationGeneration++
 		m.mode = next
@@ -253,6 +259,12 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 		m.inlineSearchLoading = false
 		m.searchLoadingMore = false
 		switch m.mode {
+		case modeTimeline:
+			cmd := m.activateTimeline()
+			if cmd == nil {
+				return m, nil, true
+			}
+			return m, tea.Batch(m.startSpinner(), cmd), true
 		case modeTexts:
 			return m, m.activateTextPresentation(), true
 		case modeMeetings:
@@ -1315,7 +1327,7 @@ func (m Model) handleAccountSelectorKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 			if !previous.matches(selected) {
 				m.invalidateSourceScope()
 			}
-		case modePeople, modeCount:
+		case modePeople, modeTimeline, modeCount:
 		}
 		m.modal = modalNone
 		m.loading = true
