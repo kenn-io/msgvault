@@ -477,9 +477,15 @@ func ImportMbox(
 								summary.Errors++
 								log.Warn("failed to add labels to existing message",
 									"source_message_id", p.SourceMsg, "error", err)
-							} else {
-								summary.LabelsUpdated++
+								if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, "mbox_ingest", p.Seq); err != nil {
+									runErr = fmt.Errorf("record mbox item: %w", err)
+									failSync(runErr.Error())
+									return true
+								}
+								checkpointBlocked, hardErrors = true, true
+								continue
 							}
+							summary.LabelsUpdated++
 						}
 					}
 				}

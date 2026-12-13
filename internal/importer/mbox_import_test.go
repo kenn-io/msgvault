@@ -299,6 +299,22 @@ func TestImportMbox_ReimportCountsLabelWriteFailure(t *testing.T) {
 	require.NoError(err)
 	assert.Equal(int64(1), summary.Errors)
 	assert.Zero(summary.LabelsUpdated)
+	assert.True(summary.HardErrors)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	assert.EqualValues(1, unresolved.Messages)
+
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_message_labels`)
+	require.NoError(err)
+	_, err = ImportMbox(t.Context(), st, path, opts)
+	require.NoError(err)
+	unresolved, err = st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	assert.Zero(unresolved.Messages)
+	messages, total, err := st.SearchMessagesQuery(search.Parse("label:sent"), 0, 10)
+	require.NoError(err)
+	require.Equal(int64(1), total)
+	assert.Equal([]string{"Sent"}, messages[0].Labels)
 }
 
 func TestImportMbox_UnchangedRejectsReservedOperation(t *testing.T) {
