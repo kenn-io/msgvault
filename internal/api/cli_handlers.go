@@ -1477,7 +1477,7 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 	if name == clirun.EnvTelegramLogin {
 		return len(args) > 0 && args[0] == "add-telegram"
 	}
-	if IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
+	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
 		return false
 	}
 	if len(args) >= 3 && args[0] == cliRunPersonCommand {
@@ -1733,6 +1733,8 @@ func cliRunCommandAllowed(args []string) bool {
 			case "add", "list", "remove", "sync":
 				return true
 			}
+		case "caldav":
+			return args[2] == "add" || args[2] == "sync"
 		}
 		return false
 	}
@@ -1744,7 +1746,7 @@ func cliRunCommandAllowed(args []string) bool {
 	if len(args) > 1 && strings.HasPrefix(args[1], "__") {
 		return false
 	}
-	if IsCLIRunDraftCreate(args) {
+	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
 		return len(args) >= 2
 	}
 	if IsCLIRunDraftSendAs(args) {

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"unsafe"
@@ -65,6 +66,10 @@ func currentUserACL(path string, inherit uint32) (*windows.ACL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fileutil: get current user SID for %s: %w", path, err)
 	}
+	// Windows stores the SID as an integer address until it builds the ACL.
+	var pinner runtime.Pinner
+	pinner.Pin(user.User.Sid)
+	defer pinner.Unpin()
 	ea := []windows.EXPLICIT_ACCESS{
 		{
 			AccessPermissions: FileAllAccess,

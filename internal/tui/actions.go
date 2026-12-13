@@ -28,7 +28,27 @@ type ExportResultMsg struct {
 	Title  string
 	Result string
 	Err    error
+
+	// permanent marks a failure that repeating the action cannot fix.
+	permanent bool
+	// retry repeats a failed action.
+	retry tea.Cmd
 }
+
+// retryableAction gives a failed action's result the command that repeats it.
+func retryableAction(run func() ExportResultMsg, wrap func(ExportResultMsg) tea.Msg) tea.Cmd {
+	var action tea.Cmd
+	action = func() tea.Msg {
+		result := run()
+		if result.Err != nil && !result.permanent {
+			result.retry = action
+		}
+		return wrap(result)
+	}
+	return action
+}
+
+func exportResult(result ExportResultMsg) tea.Msg { return result }
 
 // DeletionContext bundles the parameters needed for staging deletions.
 type DeletionContext struct {
@@ -276,7 +296,7 @@ func (c *ActionController) resolveDeletionTargets(ctx context.Context, dctx Dele
 				targets, err = c.queries.GetDeletionTargetsByFilter(ctx, filter)
 			}
 			if err != nil {
-				return nil, fmt.Errorf("error loading messages: %w", err)
+				return nil, archiveQueryError(err)
 			}
 			for _, target := range targets {
 				targetsByMessageID[target.MessageID] = target
@@ -321,7 +341,7 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 	if dctx.SearchQuery == "" {
 		targets, err := c.queries.GetDeletionTargetsByFilter(ctx, filter)
 		if err != nil {
-			return nil, fmt.Errorf("error loading messages: %w", err)
+			return nil, archiveQueryError(err)
 		}
 		return targets, nil
 	}
@@ -334,7 +354,7 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 			ctx, dctx.SearchQuery, filter, dctx.AggregateViewType, *dctx.AggregateMatchKey,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("error loading messages: %w", err)
+			return nil, archiveQueryError(err)
 		}
 		return targets, nil
 	}
@@ -355,9 +375,21 @@ func (c *ActionController) resolveAllMatchingDeletionTargets(
 	}
 	targets, err := resolver.GetDeletionTargetsBySearch(ctx, parsed, filter, mode)
 	if err != nil {
-		return nil, fmt.Errorf("error loading messages: %w", err)
+		return nil, archiveQueryError(err)
 	}
 	return targets, nil
+}
+
+// retryableDeletionError marks a preparation failure that running the same
+// preparation again can fix, such as the archive query failing. Errors the
+// preparation builds itself repeat on every attempt and carry no mark.
+type retryableDeletionError struct{ err error }
+
+func (e *retryableDeletionError) Error() string { return e.err.Error() }
+func (e *retryableDeletionError) Unwrap() error { return e.err }
+
+func archiveQueryError(err error) error {
+	return &retryableDeletionError{err: fmt.Errorf("error loading messages: %w", err)}
 }
 
 func deletionSearchModeName(mode searchModeKind) string {
@@ -585,31 +617,35 @@ func (c *ActionController) ExportAttachments(detail *query.MessageDetail, select
 	}
 	zipFilename := fmt.Sprintf("%s_%d.zip", subject, detail.ID)
 
-	return func() tea.Msg {
+	return retryableAction(func() ExportResultMsg {
 		outputDir, err := c.attachmentOutputDirectory()
 		if err != nil {
 			return ExportResultMsg{Title: "Export Failed", Err: err}
 		}
 		stats := c.exportSelectedAttachments(filepath.Join(outputDir, zipFilename), attachmentsDir, selectedAttachments)
 		msg := ExportResultMsg{Title: "Export Complete", Result: export.FormatExportResult(stats)}
-		// Only set Err for true failures: write errors or zero exported files.
-		// Partial success (some files exported, some errors) should show the
-		// detailed Result which includes both the success info and error list.
+		// Title a write error or an empty export as failed. A partial export
+		// still reports its ZIP and the error list under "Export Complete".
 		if stats.WriteError || stats.Count == 0 {
-			msg.Err = errors.New("export failed")
 			msg.Title = "Export Failed"
 		}
+		if stats.WriteError || len(stats.Errors) > 0 {
+			msg.Err = errors.New("export failed")
+		}
+		// When every exportable attachment made it in, only links or invalid
+		// entries failed, and repeating the export cannot add them.
+		msg.permanent = msg.Err != nil && !stats.WriteError && stats.Count+stats.Skipped == len(selectedAttachments)
 		return msg
-	}
+	}, exportResult)
 }
 
 // DownloadAttachment writes one exact attachment into the local output
 // directory without overwriting an existing file.
 func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd {
-	return func() tea.Msg {
-		exported, err := c.exportOneAttachment(att)
+	return retryableAction(func() ExportResultMsg {
+		exported, skipped, err := c.exportOneAttachment(att)
 		if err != nil {
-			msg := ExportResultMsg{Title: "Download Failed", Err: err}
+			msg := ExportResultMsg{Title: "Download Failed", Err: err, permanent: skipped}
 			if exported.Path != "" {
 				msg.Result = fmt.Sprintf("%v\n\nThe attachment was downloaded to:\n%s", err, exported.Path)
 			}
@@ -620,27 +656,27 @@ func (c *ActionController) DownloadAttachment(att query.AttachmentInfo) tea.Cmd 
 			Result: fmt.Sprintf("Downloaded %s (%s)\n\nSaved to:\n%s",
 				filepath.Base(exported.Path), export.FormatBytesLong(exported.Size), exported.Path),
 		}
-	}
+	}, exportResult)
 }
 
 // OpenAttachment opens a URL-backed attachment directly, or first downloads a
 // content-backed attachment locally and then hands it to the OS default app.
 func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
-	return func() tea.Msg {
+	return retryableAction(func() ExportResultMsg {
 		target := att.URL
 		var savedPath string
 		if target != "" {
 			parsed, err := url.Parse(target)
 			if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
-				return ExportResultMsg{Title: "Open Failed", Err: errors.New("attachment URL must use http or https")}
+				return ExportResultMsg{Title: "Open Failed", Err: errors.New("attachment URL must use http or https"), permanent: true}
 			}
 		} else {
 			if err := validateAttachmentOpen(att); err != nil {
-				return ExportResultMsg{Title: "Open Blocked", Err: err}
+				return ExportResultMsg{Title: "Open Blocked", Err: err, permanent: true}
 			}
-			exported, err := c.exportOneAttachment(att)
+			exported, skipped, err := c.exportOneAttachment(att)
 			if err != nil {
-				msg := ExportResultMsg{Title: "Open Failed", Err: err}
+				msg := ExportResultMsg{Title: "Open Failed", Err: err, permanent: skipped}
 				if exported.Path != "" {
 					msg.Result = fmt.Sprintf("%v\n\nThe attachment was downloaded to:\n%s", err, exported.Path)
 				}
@@ -672,16 +708,17 @@ func (c *ActionController) OpenAttachment(att query.AttachmentInfo) tea.Cmd {
 			result += "\n\nSaved to:\n" + savedPath
 		}
 		return ExportResultMsg{Title: "Attachment Opened", Result: result}
-	}
+	}, exportResult)
 }
 
-func (c *ActionController) exportOneAttachment(att query.AttachmentInfo) (export.ExportedFile, error) {
-	if att.URL != "" {
-		return export.ExportedFile{}, errors.New("URL-backed attachments can be opened but not downloaded")
-	}
+// exportOneAttachment saves att to a new, unused filename and marks it
+// untrusted. Each try downloads again, so a retry never opens a file that
+// changed since the last try. The bool reports a link or a file the archive
+// never stored, which no try can save.
+func (c *ActionController) exportOneAttachment(att query.AttachmentInfo) (export.ExportedFile, bool, error) {
 	outputDir, err := c.attachmentOutputDirectory()
 	if err != nil {
-		return export.ExportedFile{}, err
+		return export.ExportedFile{}, false, err
 	}
 	result := export.AttachmentsToDirWithOpener(outputDir, []query.AttachmentInfo{att}, c.attachmentOpener())
 	if len(result.Files) == 1 {
@@ -691,14 +728,14 @@ func (c *ActionController) exportOneAttachment(att query.AttachmentInfo) (export
 			marker = markAttachmentUntrusted
 		}
 		if err := marker(exported.Path); err != nil {
-			return exported, fmt.Errorf("mark downloaded attachment as untrusted: %w", err)
+			return exported, false, fmt.Errorf("mark downloaded attachment as untrusted: %w", err)
 		}
-		return exported, nil
+		return exported, false, nil
 	}
 	if len(result.Errors) > 0 {
-		return export.ExportedFile{}, errors.New(result.Errors[0])
+		return export.ExportedFile{}, result.Skipped > 0, errors.New(result.Errors[0])
 	}
-	return export.ExportedFile{}, errors.New("attachment was not downloaded")
+	return export.ExportedFile{}, false, errors.New("attachment was not downloaded")
 }
 
 func (c *ActionController) attachmentOutputDirectory() (string, error) {

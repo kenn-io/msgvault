@@ -99,6 +99,7 @@ type peopleState struct {
 	briefErr                     error
 	briefNotice                  string
 	briefCommandRunning          bool
+	briefRetry                   peopleBriefRetry
 	briefStructured              bool
 	relationshipCalendar         *query.RelationshipCalendarResponse
 	relationshipCalendars        map[peopleRelationshipCacheKey]*query.RelationshipCalendarResponse
@@ -327,6 +328,7 @@ func (p *peopleState) resetBrief() {
 	p.briefLoading = false
 	p.briefErr = nil
 	p.briefNotice = ""
+	p.briefRetry = peopleBriefRetry{}
 	p.briefCommandRunning = false
 	p.briefStructured = false
 }

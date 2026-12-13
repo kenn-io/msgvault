@@ -63,7 +63,7 @@ func defaultsToEmail(q *search.Query, filter *MessageFilter, accountScopes []sea
 	if len(accountScopes) > 0 || (filter != nil && (strings.TrimSpace(filter.MessageType) != "" || len(filter.AccountScopes) > 0)) {
 		return false
 	}
-	return q == nil || (!q.HasOR() && len(q.MessageTypes) == 0 && len(q.AccountAddrs) == 0)
+	return q == nil || (!q.HasOR() && len(q.MessageTypes) == 0 && len(q.AccountAddrs) == 0 && len(q.Exclude.MessageTypes) == 0 && len(q.Exclude.AccountAddrs) == 0)
 }
 
 func parseAnalyticsSearch(raw string, defaultEmail bool) *search.Query {

@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,15 +81,15 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 
 	storePath := filepath.Join(dir, Filename)
 	setProviderCredentialTestACL(t, storePath, []windows.EXPLICIT_ACCESS{
-		providerCredentialTestAccess(user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
+		providerCredentialTestAccess(t, user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
 	}, true)
 	_, err = Read(dir)
 	requirements.ErrorIs(err, ErrUnavailable, "the writable store still requires full control")
 
 	everyone := windowsProviderCredentialSID(t, "S-1-1-0")
 	setProviderCredentialTestACL(t, storePath, []windows.EXPLICIT_ACCESS{
-		providerCredentialTestAccess(user, windows.GENERIC_ALL, windows.TRUSTEE_IS_USER),
-		providerCredentialTestAccess(everyone, windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
+		providerCredentialTestAccess(t, user, windows.GENERIC_ALL, windows.TRUSTEE_IS_USER),
+		providerCredentialTestAccess(t, everyone, windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
 	}, true)
 	var unavailable Snapshot
 	unavailable, err = Read(dir)
@@ -109,7 +111,7 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 	}{
 		{
 			name:      "valid mapped file all access",
-			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(user, windows.GENERIC_ALL, windows.TRUSTEE_IS_USER)},
+			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(t, user, windows.GENERIC_ALL, windows.TRUSTEE_IS_USER)},
 			protected: true,
 			wantErr:   false,
 			check: func(t *testing.T, dacl *windows.ACL, control windows.SECURITY_DESCRIPTOR_CONTROL) {
@@ -137,8 +139,8 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 		{
 			name: "additional principal",
 			entries: []windows.EXPLICIT_ACCESS{
-				providerCredentialTestAccess(user, windows.GENERIC_ALL, windows.TRUSTEE_IS_USER),
-				providerCredentialTestAccess(everyone, windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
+				providerCredentialTestAccess(t, user, windows.GENERIC_ALL, windows.TRUSTEE_IS_USER),
+				providerCredentialTestAccess(t, everyone, windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
 			},
 			protected: true,
 			check: func(t *testing.T, dacl *windows.ACL, _ windows.SECURITY_DESCRIPTOR_CONTROL) {
@@ -151,7 +153,7 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 		},
 		{
 			name:      "inherited or unprotected",
-			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(user, windows.GENERIC_ALL, windows.TRUSTEE_IS_USER)},
+			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(t, user, windows.GENERIC_ALL, windows.TRUSTEE_IS_USER)},
 			protected: false,
 			wantErr:   true,
 			check: func(t *testing.T, _ *windows.ACL, control windows.SECURITY_DESCRIPTOR_CONTROL) {
@@ -161,7 +163,7 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 		},
 		{
 			name:      "wrong SID",
-			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(everyone, windows.GENERIC_ALL, windows.TRUSTEE_IS_WELL_KNOWN_GROUP)},
+			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(t, everyone, windows.GENERIC_ALL, windows.TRUSTEE_IS_WELL_KNOWN_GROUP)},
 			protected: true,
 			wantErr:   true,
 			check: func(t *testing.T, dacl *windows.ACL, _ windows.SECURITY_DESCRIPTOR_CONTROL) {
@@ -173,7 +175,7 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 		},
 		{
 			name:      "insufficient access mask",
-			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER)},
+			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(t, user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER)},
 			protected: true,
 			wantErr:   true,
 			check: func(t *testing.T, dacl *windows.ACL, _ windows.SECURITY_DESCRIPTOR_CONTROL) {
@@ -187,7 +189,7 @@ func TestWindowsProviderCredentialACLValidation(t *testing.T) {
 			name:      "inherit-only entry",
 			directory: true,
 			entries: func() []windows.EXPLICIT_ACCESS {
-				entry := providerCredentialTestAccess(user, fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
+				entry := providerCredentialTestAccess(t, user, fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
 				entry.Inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE | windows.INHERIT_ONLY_ACE
 				return []windows.EXPLICIT_ACCESS{entry}
 			}(),
@@ -239,21 +241,21 @@ func TestWindowsReadSecretFileACL(t *testing.T) {
 	}{
 		{
 			name:      "owner read only",
-			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER)},
+			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(t, user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER)},
 			protected: true,
 		},
 		{
 			name: "additional principal",
 			entries: []windows.EXPLICIT_ACCESS{
-				providerCredentialTestAccess(user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
-				providerCredentialTestAccess(everyone, windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
+				providerCredentialTestAccess(t, user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
+				providerCredentialTestAccess(t, everyone, windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
 			},
 			protected: true,
 			wantError: true,
 		},
 		{
 			name:      "unprotected",
-			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER)},
+			entries:   []windows.EXPLICIT_ACCESS{providerCredentialTestAccess(t, user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER)},
 			wantError: true,
 		},
 	} {
@@ -280,6 +282,37 @@ func TestWindowsReadSecretFileACL(t *testing.T) {
 	}
 }
 
+func TestWindowsCredentialTestAccessSurvivesGC(t *testing.T) {
+	var owner string
+	entries := func() []windows.EXPLICIT_ACCESS {
+		user := currentWindowsProviderCredentialSID(t)
+		owner = user.String()
+		return []windows.EXPLICIT_ACCESS{
+			providerCredentialTestAccess(t, user, windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
+			providerCredentialTestAccess(t, windowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
+		}
+	}()
+	runtime.GC()
+	// Reuse freed memory before Windows reads the principal addresses.
+	churn := make([][]byte, 10000)
+	for i := range churn {
+		churn[i] = []byte("overwritten data")
+	}
+	acl, err := windows.ACLFromEntries(entries, nil)
+	runtime.KeepAlive(churn)
+	require.NoError(t, err)
+	require.Equal(t, uint16(2), acl.AceCount)
+	var principals []string
+	for i := range uint32(acl.AceCount) {
+		var ace *windows.ACCESS_ALLOWED_ACE
+		require.NoError(t, windows.GetAce(acl, i, &ace))
+		// #nosec G103 -- SidStart is the first word of the SID within this access entry.
+		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+		principals = append(principals, sid.String())
+	}
+	assert.ElementsMatch(t, []string{owner, "S-1-1-0"}, principals)
+}
+
 func TestWindowsCredentialWritesRepairReadOnlyDirectory(t *testing.T) {
 	for _, operation := range []string{"server key", "provider credential"} {
 		t.Run(operation, func(t *testing.T) {
@@ -288,7 +321,7 @@ func TestWindowsCredentialWritesRepairReadOnlyDirectory(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "tokens")
 			require.NoError(os.Mkdir(dir, 0o700))
 			handle := setProviderCredentialTestACL(t, dir, []windows.EXPLICIT_ACCESS{
-				providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
+				providerCredentialTestAccess(t, currentWindowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
 			}, true)
 			// Restore write access even if the operation fails so TempDir can clean up.
 			t.Cleanup(func() { assert.NoError(secureOwnerOnlyHandle(handle)) })
@@ -383,8 +416,8 @@ func TestSecureRestoredRejectsIntermediateJunctionBeforeChangingOutsideACL(t *te
 	file := filepath.Join(nested, "credential.json")
 	require.NoError(os.WriteFile(file, []byte("credential"), 0o600))
 	setProviderCredentialTestACL(t, file, []windows.EXPLICIT_ACCESS{
-		providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), windows.GENERIC_ALL, windows.TRUSTEE_IS_USER),
-		providerCredentialTestAccess(windowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
+		providerCredentialTestAccess(t, currentWindowsProviderCredentialSID(t), windows.GENERIC_ALL, windows.TRUSTEE_IS_USER),
+		providerCredentialTestAccess(t, windowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP),
 	}, true)
 	before := restoredTestDescriptor(t, file, false)
 	junction := filepath.Join(root, "junction")
@@ -414,7 +447,12 @@ func windowsProviderCredentialSID(t *testing.T, values ...string) *windows.SID {
 	return value
 }
 
-func providerCredentialTestAccess(sid *windows.SID, permissions windows.ACCESS_MASK, trusteeType windows.TRUSTEE_TYPE) windows.EXPLICIT_ACCESS {
+func providerCredentialTestAccess(t *testing.T, sid *windows.SID, permissions windows.ACCESS_MASK, trusteeType windows.TRUSTEE_TYPE) windows.EXPLICIT_ACCESS {
+	t.Helper()
+	// Windows stores the SID as an integer address until it builds the ACL.
+	var pinner runtime.Pinner
+	pinner.Pin(sid)
+	t.Cleanup(pinner.Unpin)
 	return windows.EXPLICIT_ACCESS{
 		AccessPermissions: permissions,
 		AccessMode:        windows.SET_ACCESS,
@@ -486,8 +524,8 @@ func restoredTestDescriptor(t *testing.T, path string, directory bool) string {
 // shareRestoredTestDirectory grants Everyone access beside the owner, as an existing token tree might.
 func shareRestoredTestDirectory(t *testing.T, dir string, inheritance uint32) windows.Handle {
 	t.Helper()
-	owner := providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), windows.GENERIC_ALL, windows.TRUSTEE_IS_USER)
-	other := providerCredentialTestAccess(windowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP)
+	owner := providerCredentialTestAccess(t, currentWindowsProviderCredentialSID(t), windows.GENERIC_ALL, windows.TRUSTEE_IS_USER)
+	other := providerCredentialTestAccess(t, windowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_WELL_KNOWN_GROUP)
 	owner.Inheritance, other.Inheritance = inheritance, inheritance
 	return setProviderCredentialTestACL(t, dir, []windows.EXPLICIT_ACCESS{owner, other}, true)
 }
@@ -535,7 +573,7 @@ func TestSecureRestoredPreservesOrRejectsInheritedOmittedACL(t *testing.T) {
 		omitted := filepath.Join(dir, "omitted")
 		requirements.NoError(os.WriteFile(omitted, []byte("omitted"), 0600))
 		setProviderCredentialTestACL(t, omitted, []windows.EXPLICIT_ACCESS{
-			providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
+			providerCredentialTestAccess(t, currentWindowsProviderCredentialSID(t), windows.GENERIC_READ, windows.TRUSTEE_IS_USER),
 		}, false)
 		requirements.NoError(os.WriteFile(filepath.Join(dir, "selected"), []byte("selected"), 0600))
 		beforeDir, beforeOmitted := restoredTestDescriptor(t, dir, true), restoredTestDescriptor(t, omitted, false)
@@ -590,7 +628,7 @@ func TestSecureRestoredPreservesOrRejectsInheritedOmittedACL(t *testing.T) {
 		root := shareRestoredTestDirectory(t, dir, windows.NO_INHERITANCE)
 		nested := filepath.Join(dir, "nested")
 		require.NoError(t, os.Mkdir(nested, 0700))
-		owner := providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
+		owner := providerCredentialTestAccess(t, currentWindowsProviderCredentialSID(t), fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
 		owner.Inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
 		ancestor := setProviderCredentialTestACL(t, nested, []windows.EXPLICIT_ACCESS{owner}, true)
 		require.NoError(t, verifyOwnerOnlyHandle(ancestor, false))
@@ -609,7 +647,7 @@ func TestSecureRestoredPreservesOrRejectsInheritedOmittedACL(t *testing.T) {
 		root := shareRestoredTestDirectory(t, dir, windows.NO_INHERITANCE)
 		otherDir := filepath.Join(dir, "other")
 		require.NoError(t, os.Mkdir(otherDir, 0700))
-		owner := providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
+		owner := providerCredentialTestAccess(t, currentWindowsProviderCredentialSID(t), fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
 		owner.Inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
 		other := setProviderCredentialTestACL(t, otherDir, []windows.EXPLICIT_ACCESS{owner}, true)
 		_, control := readProviderCredentialTestACL(t, other)
@@ -635,7 +673,7 @@ func TestSecureRestoredPreservesOrRejectsInheritedOmittedACL(t *testing.T) {
 		shareRestoredTestDirectory(t, dir, windows.NO_INHERITANCE)
 		otherDir := filepath.Join(dir, "other")
 		requirements.NoError(os.Mkdir(otherDir, 0700))
-		owner := providerCredentialTestAccess(currentWindowsProviderCredentialSID(t), fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
+		owner := providerCredentialTestAccess(t, currentWindowsProviderCredentialSID(t), fileutil.FileAllAccess, windows.TRUSTEE_IS_USER)
 		owner.Inheritance = windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE
 		other := setProviderCredentialTestACL(t, otherDir, []windows.EXPLICIT_ACCESS{owner}, false)
 		_, control := readProviderCredentialTestACL(t, other)

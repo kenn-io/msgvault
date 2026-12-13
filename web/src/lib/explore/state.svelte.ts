@@ -39,11 +39,9 @@ import {
   type SettingsNavigationAuthority
 } from '../carddav/navigation';
 import {
-  availableSearchModeStorage,
   explicitSearchModeFromURL,
   rememberSearchMode,
-  resolveInitialSearchMode,
-  type SearchModeStorage
+  resolveInitialSearchMode
 } from '../search/modes';
 
 const STATE_PARAMETER = 'explore';
@@ -656,7 +654,6 @@ export class ExploreState {
   cancelHeldLeave?: () => void;
   private readonly browser: ExploreWindow;
   private readonly detached: boolean;
-  private readonly preferenceStorage: SearchModeStorage | null;
   private configuredDefaultSearchMode: ExploreSearchMode | undefined;
   private committed: ExploreURLState;
   private historyIndex: number;
@@ -725,22 +722,15 @@ export class ExploreState {
     this.browser.history.pushState(historyEntry(search, this.committed, this.historyIndex), '', `${pathname}${search}${hash}`);
   }
 
-  constructor(
-    browser: ExploreWindow | null = window,
-    preferenceStorage: SearchModeStorage | null = browser === globalThis.window
-      ? availableSearchModeStorage()
-      : null
-  ) {
+  constructor(browser: ExploreWindow | null = window) {
     this.detached = browser === null;
     if (browser === null) {
       this.browser = window;
-      this.preferenceStorage = null;
       this.historyIndex = 0;
       this.committed = normalize(this.current);
       return;
     }
     this.browser = browser;
-    this.preferenceStorage = preferenceStorage;
     this.historyIndex = browser.history.state?.exploreIndex ?? 0;
     browser.history.replaceState({ ...browser.history.state, exploreIndex: this.historyIndex }, '', browser.location.href);
     this.current = this.readURLState();
@@ -782,7 +772,6 @@ export class ExploreState {
     this.configuredDefaultSearchMode = mode;
     const resolved = resolveInitialSearchMode(
       explicitSearchModeFromURL(this.browser.location.search),
-      this.preferenceStorage,
       mode
     );
     if (resolved === this.current.searchMode) return;
@@ -815,7 +804,7 @@ export class ExploreState {
   }
 
   replaceSearchDraft(query: string, searchMode: ExploreSearchMode): void {
-	rememberSearchMode(searchMode, this.preferenceStorage);
+    if (!this.detached) rememberSearchMode(searchMode);
     this.pendingSearchPriorFocus ??= {
       activeRow: this.current.activeRow,
       scrollAnchor: this.current.scrollAnchor
@@ -826,7 +815,7 @@ export class ExploreState {
   }
 
   commitSearch(query: string, searchMode: ExploreSearchMode): void {
-	rememberSearchMode(searchMode, this.preferenceStorage);
+    if (!this.detached) rememberSearchMode(searchMode);
     this.navigate({ query, searchMode, selectedRow: null, conversationAnchor: null, activeRow: null, scrollAnchor: null }, 'push');
   }
 
@@ -852,7 +841,7 @@ export class ExploreState {
   }
 
   commitSearchIn(workspace: ExploreWorkspace, query: string, searchMode: ExploreSearchMode): void {
-    rememberSearchMode(searchMode, this.preferenceStorage);
+    if (!this.detached) rememberSearchMode(searchMode);
     this.navigate({
       workspace,
       query,
@@ -968,7 +957,6 @@ export class ExploreState {
       : parseExploreURLState(this.browser.location.search);
     parsed.searchMode = resolveInitialSearchMode(
       explicitSearchModeFromURL(this.browser.location.search),
-      this.preferenceStorage,
       this.configuredDefaultSearchMode
     );
     return parsed;

@@ -31,6 +31,7 @@ var (
 	importImessageContacts      string
 	importImessageMessagesRoot  string
 	importImessageNoAttachments bool
+	importImessageNoBuildCache  bool
 
 	importImessageMaxMediaMB int64
 )
@@ -213,18 +214,23 @@ func finishImessageImport(ctx context.Context, s *store.Store, state *invocation
 		mutated = true
 	}
 
+	if importImessageNoBuildCache {
+		return nil
+	}
+
 	cfg := state.cfg
 	dbPath := cfg.DatabaseDSN()
 	if !store.IsPostgresURL(dbPath) && (mutated || (summary != nil && summary.DatesCleared > 0)) {
 		// Title/display_name updates aren't visible to the message-id-keyed
 		// staleness check, so the standard rebuildCacheAfterWrite would skip.
 		// A date clear also leaves the message ID unchanged, so it must re-export
-		// messages.parquet as well as the affected conversation datasets.
-		if _, err := buildCache(
+		// messages.parquet as well as the affected conversation datasets, while
+		// still keeping committed email message_records.
+		if _, err := buildCacheFullKeepingMailRecords(
 			ctx,
 			dbPath,
 			cfg.AnalyticsDir(),
-			true,
+			"iMessage post-import updates",
 			analyticsBuilderOverrides(cfg.Analytics),
 		); err != nil {
 			return fmt.Errorf("refresh analytics cache: %w", err)
@@ -589,6 +595,10 @@ func init() {
 	importImessageCmd.Flags().Int64Var(
 		&importImessageMaxMediaMB, "max-media-mb", 0,
 		"maximum attachment size in MiB (0 = configured/default limit)",
+	)
+	importImessageCmd.Flags().BoolVar(
+		&importImessageNoBuildCache, "no-build-cache", false,
+		"skip analytics cache refresh after this import",
 	)
 	rootCmd.AddCommand(importImessageCmd)
 }

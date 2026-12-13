@@ -353,7 +353,7 @@ func (a *storeAPIAdapter) writeBeeperDraft(ctx context.Context, client *beeper.C
 	fail := func(err error) error {
 		evidenceCtx, cancel := localDraftEvidenceContext(ctx)
 		defer cancel()
-		var writeErr *beeper.DraftWriteError
+		var writeErr *beeper.WriteError
 		if errors.As(err, &writeErr) && writeErr.Status >= 400 && writeErr.Status < 500 && !changed {
 			if _, abortErr := a.store.AbortBeeperDraftContext(evidenceCtx, claimed.DraftID, claimed.Revision); abortErr == nil {
 				return a.beeperDraftFailure(ctx, emit, intent, claimed.DraftID, "provider_rejected", err)

@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-07"
+last_edited: "2026-12-11"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -2533,6 +2533,37 @@ callback listens on `localhost:8091/callback/plaud`, and tokens are saved to
 even if configuration changes. Use a new identifier for another account. A
 scheduled entry must stay registered; removing the source stops sync from
 recreating it automatically.
+
+### CalDAV sources {#caldav-sources}
+
+Add top-level `[[caldav]]` entries on the daemon host to archive CalDAV
+calendars read-only. Register each account with `msgvault source caldav add
+<name>`. See [CalDAV calendars](/docs/usage/calendar/#caldav-calendars-unreleased).
+
+```toml
+[[caldav]]
+name = "work"
+url = "https://caldav.example.com/"
+username = "you@example.com"
+password_file = "caldav-work.password"
+schedule = "0 */6 * * *"
+enabled = true
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `name` | (required) | Stable label for commands and the `caldav:<name>` scheduler job; lowercase letters, digits, `_` and `-` |
+| `url` | (required) | HTTPS URL where discovery starts: the server origin, its `/.well-known/caldav`, or a principal URL |
+| `username` | (required) | Account user name; an email address also identifies you in the account's events |
+| `password_file` | (required) | File holding the password; relative paths resolve against the config directory |
+| `time_zone` | — | IANA zone for event times without a zone; otherwise the calendar's `X-WR-TIMEZONE`, then UTC |
+| `calendars` | all | Collection URLs on the same server to archive, each ending with `/` |
+| `schedule` | — | Five-field cron expression used by `msgvault serve` |
+| `enabled` | `false` | Opt into daemon scheduling; manual sync remains available |
+| `trusted_origin`, `trusted_addresses` | — | Allow a server on a private address, as for [CardDAV](#carddav) |
+
+Discovery stays on the origin of `url`; a server that points elsewhere is
+rejected. Enabled entries without a `schedule` are not scheduled.
 
 ### Twenty sources
 
