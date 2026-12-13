@@ -1526,6 +1526,47 @@ it('keeps a followed server whose index chip says On free of the setup error and
   expect(within(searchRow()).queryByRole('button', { name: /Retry/ })).toBeNull();
 });
 
+describe('Search by meaning tab', () => {
+  it('turns on built-in search without an endpoint when no provider is set', async () => {
+    let enabled = false;
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+      if (path !== '/api/v1/embeddings/local') return;
+      if (request.method === 'POST') enabled = true;
+      return Response.json(localStatus({ enabled, provider: enabled ? 'builtin' : '' }), { status: request.method === 'POST' ? 202 : 200 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Turn on' }));
+    expect(await within(searchRow()).findByText('On')).toBeDefined();
+    expect(localPosts(seen)).toHaveLength(1);
+    expect(seen.filter(request => request.method === 'PATCH')).toEqual([]);
+  });
+
+  it('shows no row when the user set their own provider', async () => {
+    const { client, operationsController, seen } = fixture(settingsDoc(), request => {
+      if (new URL(request.url).pathname === '/api/v1/embeddings/local') return Response.json(localStatus(savedCustom));
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    expect(await screen.findByLabelText('Endpoint')).toBeDefined();
+    expect(screen.getByLabelText('Model')).toBeDefined();
+    await waitFor(() => expect(seen.some(request => request.path === '/api/v1/embeddings/local')).toBe(true));
+    await act(async () => {});
+    expect(screen.queryByRole('list', { name: 'Features' })).toBeNull();
+  });
+
+  it('shows why local status cannot be read, with Retry', async () => {
+    const { client, operationsController } = fixture(settingsDoc(), request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/api/v1/operations/status') return Response.json({ lanes: lanes(lane('message_embedding')) });
+      if (path === '/api/v1/embeddings/local') return Response.json({ error: 'unavailable', message: 'toml: line 3: expected value' }, { status: 503 });
+    });
+    render(SettingsWorkspace, { client, operationsController, category: 'search' });
+    expect(await screen.findByText('toml: line 3: expected value.')).toBeDefined();
+    expect(within(searchRow()).getByRole('button', { name: 'Retry, Search by meaning' })).toBeDefined();
+  });
+});
+
 function sharedSearchDoc(inherited: boolean) {
   const doc = settingsDoc();
   doc.settings.push(setting('vector.embeddings.dimension', 'search', 'integer', 0, { label: 'Dimension' }));
