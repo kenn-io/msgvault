@@ -71,7 +71,7 @@ func (s *Service) recoverPendingPublications(ctx context.Context) (map[int64]boo
 		if isGlobalSyncFailure(ctx, err) || retryStatus(err) != nil {
 			return recovered, err
 		}
-		if errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired) {
+		if errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired) || errors.Is(err, ErrGroupCard) {
 			continue
 		}
 		if err != nil {
@@ -385,7 +385,9 @@ func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPub
 	defer func() {
 		// Clear the intent when a stored or fetched card is a group.
 		if errors.Is(err, ErrGroupCard) {
-			err = errors.Join(err, s.rollbackDefinitiveMutation(ctx, pending))
+			if rollbackErr := s.rollbackDefinitiveMutation(ctx, pending); rollbackErr != nil {
+				err = fmt.Errorf("rollback group card publication: %w", rollbackErr)
+			}
 		}
 		if pending.PersonID > 0 && errors.Is(err, ErrMicrosoftContactTooLarge) {
 			slog.WarnContext(ctx, "CardDAV contact is over Outlook's 4 MB limit", "person_id", pending.PersonID)

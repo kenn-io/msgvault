@@ -633,13 +633,14 @@ func TestSyncSkipsGroupCards(t *testing.T) {
 	const (
 		apple    = "/books/personal/team.vcf"
 		standard = "/books/personal/family.vcf"
+		legacy   = "/books/personal/legacy.vcf"
 		person   = "/books/personal/alice.vcf"
 	)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, "REPORT", r.Method)
 		body := readRequestBody(t, r)
 		if strings.Contains(body, "sync-collection") {
-			events := changedResponse(apple, `"1"`) + changedResponse(standard, `"2"`)
+			events := changedResponse(apple, `"1"`) + changedResponse(standard, `"2"`) + changedResponse(legacy, `"4"`)
 			if syncRequestToken(body) == "" {
 				events += changedResponse(person, `"3"`)
 				writeDAVXML(t, w, syncResponse(events, "initial"))
@@ -652,7 +653,9 @@ func TestSyncSkipsGroupCards(t *testing.T) {
 		cards := cardResponseRaw(apple, `"1"`, "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:team\r\nFN:Team\r\n"+
 			"X-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:alice\r\nEND:VCARD\r\n") +
 			cardResponseRaw(standard, `"2"`, "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:family\r\nFN:Family\r\n"+
-				"kind:GrOuP\r\nMEMBER:urn:uuid:alice\r\nEMAIL:alice@example.test\r\nEND:VCARD\r\n")
+				"kind:GrOuP\r\nMEMBER:urn:uuid:alice\r\nEMAIL:alice@example.test\r\nEND:VCARD\r\n") +
+			cardResponseRaw(legacy, `"4"`, "BEGIN:VCARD\r\nVERSION:2.1\r\nUID:legacy\r\nFN:Legacy\r\n"+
+				"X-ADDRESSBOOKSERVER-KIND;ENCODING=QUOTED-PRINTABLE:=67roup\r\nEND:VCARD\r\n")
 		if strings.Contains(body, person) {
 			cards += cardResponseRaw(person, `"3"`, "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:alice\r\nFN:Alice\r\n"+
 				"KIND:individual\r\nEMAIL:alice@example.test\r\nEND:VCARD\r\n")
@@ -671,7 +674,7 @@ func TestSyncSkipsGroupCards(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, books, 1)
 	assert.Equal(t, "incremental", books[0].SyncToken)
-	for _, href := range []string{apple, standard} {
+	for _, href := range []string{apple, standard, legacy} {
 		_, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+href)
 		require.ErrorIs(t, err, store.ErrCardDAVResourceNotFound)
 	}
@@ -709,6 +712,71 @@ func TestPublishDoesNotAdoptGroupAtCreateHref(t *testing.T) {
 	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
 	require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
 	require.NoError(t, service.UnpublishPerson(t.Context(), personID))
+}
+
+func TestSyncRecoversPendingGroupBeforeImport(t *testing.T) {
+	for _, rollbackFails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rollbackFails=%t", rollbackFails), func(t *testing.T) {
+			const group = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Family\r\nKIND:group\r\nEND:VCARD\r\n"
+			const contact = "/books/personal/bob.vcf"
+			ready := false
+			puts, reports := 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPut:
+					puts++
+					w.WriteHeader(http.StatusPreconditionFailed)
+				case http.MethodGet:
+					if !ready {
+						w.WriteHeader(http.StatusGatewayTimeout)
+						return
+					}
+					w.Header().Set("ETag", `"group"`)
+					_, _ = io.WriteString(w, group)
+				case "REPORT":
+					reports++
+					body := readRequestBody(t, r)
+					if strings.Contains(body, "sync-collection") {
+						writeDAVXML(t, w, syncResponse(changedResponse(contact, `"contact"`), "token"))
+					} else {
+						writeDAVXML(t, w, syncResponse(cardResponse(contact, `"contact"`, "bob"), ""))
+					}
+				default:
+					assert.Fail(t, "unexpected method", "%s", r.Method)
+				}
+			}))
+			t.Cleanup(server.Close)
+			service, st, book := newPullService(t, server, true)
+			var personID int64
+			err := st.DB().QueryRowContext(t.Context(), st.Rebind(`INSERT INTO persons (vcard_uid, display_name) VALUES (?, ?) RETURNING id`), "person", "Alice").Scan(&personID)
+			require.NoError(t, err)
+			require.Error(t, service.PublishPerson(t.Context(), personID))
+			pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			require.NoError(t, err)
+			require.Equal(t, store.CardDAVMutationCreate, pending.PendingOperation)
+			if rollbackFails {
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_group_rollback BEFORE DELETE ON carddav_publications BEGIN SELECT RAISE(FAIL, 'rollback rejected'); END`)
+				require.NoError(t, err)
+			}
+			ready = true
+			result, err := service.Sync(t.Context(), SyncOptions{})
+			if rollbackFails {
+				var syncErr *cardDAVSyncError
+				require.ErrorAs(t, err, &syncErr)
+				assert.ErrorContains(t, syncErr.Unwrap(), "rollback rejected")
+				assert.Zero(t, reports)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, 1, result.Created)
+				resource, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+contact)
+				require.NoError(t, err)
+				assert.NotNil(t, resource.PersonID)
+				_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
+				require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+			}
+			assert.Equal(t, 1, puts)
+		})
+	}
 }
 
 func TestSyncMultigetUsesBatchesOfOneHundred(t *testing.T) {

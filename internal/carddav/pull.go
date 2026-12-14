@@ -384,7 +384,16 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 		property := occurrence.Property
 		switch strings.ToUpper(property.Name) {
 		case "KIND", "X-ADDRESSBOOKSERVER-KIND":
-			if strings.EqualFold(strings.TrimSpace(property.RawValue), "group") {
+			decoded, err := vcard.DecodeLegacyRawValue(property)
+			if err != nil {
+				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+			}
+			property.RawValue = decoded
+			value, err := vcard.PropertyValue(envelope.RenderMetadata.StoredVersion, property)
+			if err != nil {
+				return store.CardDAVRemoteResource{}, fmt.Errorf("decode CardDAV %s: %w", property.Name, err)
+			}
+			if strings.EqualFold(strings.TrimSpace(value), "group") {
 				return store.CardDAVRemoteResource{}, ErrGroupCard
 			}
 		}
