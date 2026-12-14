@@ -1991,3 +1991,64 @@ func rerunPersonFactOutcomeBackfill(t *testing.T, st *Store) {
 	require.NoError(t, err)
 	require.NoError(t, st.InitSchemaContext(t.Context()))
 }
+
+func TestPersonFactEquivalentTextPreservesCurrentAfterEvidenceLoss(t *testing.T) {
+	st, personID, _ := newPersonFactProjectionStore(t)
+	target := projectionTargetBySlug(t, st, AttributeSlugLocation)
+	seed := personFactProjectionInput(personID, "location-seed", []personfacts.ProposedClaim{personFactProjectionClaim(personID, target, `"Lisbon"`, "location-seed")}, nil)
+	first, err := st.ApplyPersonFactGenerationContext(t.Context(), seed, nil)
+	require.NoError(t, err)
+	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), personID, personfacts.EvidenceFilter{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, evidence, 1)
+	evidenceKey := evidence[0].Key
+	claim := personFactProjectionClaim(personID, target, `"LISBON ."`, "equivalent-live")
+	input := personFactProjectionInput(personID, "equivalent-live", []personfacts.ProposedClaim{claim}, nil)
+	input.ResolvedAt = input.ResolvedAt.Add(time.Hour)
+	result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+	require.NoError(t, err)
+	require.Len(t, result.Resolutions, 1)
+	assert.Equal(t, personfacts.ResolverVersionV2, result.Resolutions[0].ResolverVersion)
+	values, err := st.ListPersonAttributeValuesContext(t.Context(), personID, PersonAttributeQuery{DefinitionSlug: AttributeSlugLocation})
+	require.NoError(t, err)
+	require.Len(t, values, 1)
+	assert.Equal(t, "Lisbon", *values[0].Value.Text)
+	assert.Equal(t, first.Projections[0].RowID, values[0].ID)
+	status := personFactProjectionInput(personID, "equivalent-unsupported", nil, []personfacts.EvidenceStatusChange{{EvidenceKey: evidenceKey, SourceVersion: "source-v1", Supported: false, Reason: personfacts.EvidenceStatusSourceDeleted}})
+	status.ResolvedAt = input.ResolvedAt.Add(time.Hour)
+	_, err = st.ApplyPersonFactGenerationContext(t.Context(), status, nil)
+	require.NoError(t, err)
+	values, err = st.ListPersonAttributeValuesContext(t.Context(), personID, PersonAttributeQuery{DefinitionSlug: AttributeSlugLocation})
+	require.NoError(t, err)
+	require.Len(t, values, 1)
+	assert.Equal(t, "Lisbon", *values[0].Value.Text)
+	assert.Equal(t, first.Projections[0].RowID, values[0].ID)
+}
+
+func TestPersonFactEquivalentTextContradictionRetiresCurrent(t *testing.T) {
+	st, personID, _ := newPersonFactProjectionStore(t)
+	target := projectionTargetBySlug(t, st, AttributeSlugLocation)
+	seed := personFactProjectionClaim(personID, target, `"Lisbon"`, "location-negative-seed")
+	seed.Confidence.ReportedScore = 0
+	_, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(personID, "location-negative-seed", []personfacts.ProposedClaim{seed}, nil), nil)
+	require.NoError(t, err)
+	negative := personFactProjectionClaim(personID, target, `"LISBON ."`, "location-negative")
+	negative.Relation = personfacts.RelationContradict
+	negative.Confidence.ReportedScore = 1000
+	input := personFactProjectionInput(personID, "location-negative", []personfacts.ProposedClaim{negative}, nil)
+	input.ResolvedAt = input.ResolvedAt.Add(time.Hour)
+	result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
+	require.NoError(t, err)
+	var found bool
+	for _, decision := range result.Decisions {
+		if decision.Reason == personfacts.ReasonExplicitContradiction && decision.Action == personfacts.DecisionApplied {
+			found = true
+			require.NotNil(t, decision.Outcome)
+			assert.Equal(t, personfacts.OutcomeValueRetired, *decision.Outcome)
+		}
+	}
+	assert.True(t, found)
+	values, err := st.ListPersonAttributeValuesContext(t.Context(), personID, PersonAttributeQuery{DefinitionSlug: AttributeSlugLocation})
+	require.NoError(t, err)
+	assert.Empty(t, values)
+}

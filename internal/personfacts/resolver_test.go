@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1294,4 +1295,93 @@ func TestDecisionOutcomeForWithoutProjection(t *testing.T) {
 		require.True(t, known)
 		assert.Equal(t, tc.want, outcome)
 	}
+}
+
+func TestResolverV2GroupsEquivalentFreeText(t *testing.T) {
+	input := resolverTestInput(resolverTestSingleTarget())
+	input.Claims = []ResolvedClaim{
+		resolverTestClaim("first", "Lisbon", 800, resolverTestEvidence("first", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+		resolverTestClaim("second", "lisbon", 800, resolverTestEvidence("second", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+	}
+	v1 := resolverTestResolve(t, input)
+	resolverTestDecision(t, v1, "first", DecisionAmbiguousRetained)
+	policy := DefaultPolicyV2()
+	resolver, err := NewResolver(policy)
+	require.NoError(t, err)
+	v2, err := resolver.Resolve(input)
+	require.NoError(t, err)
+	decision := resolverTestDecision(t, v2, "first", DecisionApplied)
+	assert.Equal(t, 50, decision.Score.Corroboration)
+	require.Len(t, v2.Projections, 1)
+	assert.Equal(t, "first", v2.Projections[0].ClaimKey)
+}
+
+func TestResolverV2DirectionScopeAndCurrent(t *testing.T) {
+	target := resolverTestSingleTarget()
+	value := func(s string) NormalizedValue {
+		return NormalizedValue{JSON: json.RawMessage(strconv.Quote(s)), Fingerprint: s}
+	}
+	key := func(target TargetDescriptor, s string) string {
+		return DirectionKey(ResolverVersionV2, target, value(s))
+	}
+	assert.Equal(t, key(target, "Straße  Berlin ."), key(target, "STRASSE Berlin"))
+	assert.NotEqual(t, key(target, "Lisbon"), key(target, "Porto"))
+	assert.NotEqual(t, key(target, "."), key(target, "!"))
+	for _, mutate := range []func(*TargetDescriptor){
+		func(t *TargetDescriptor) { t.Cardinality = CardinalityMulti },
+		func(t *TargetDescriptor) { t.ValueType = ValueInteger },
+		func(t *TargetDescriptor) { t.ValueType = ValueDate },
+		func(t *TargetDescriptor) { t.Kind = TargetEmployment },
+		func(t *TargetDescriptor) { t.Choices = []ChoiceDescriptor{{}} },
+	} {
+		other := target
+		mutate(&other)
+		assert.NotEqual(t, key(other, "Lisbon"), key(other, "lisbon"))
+	}
+	assert.NotEqual(t, DirectionKey(ResolverVersionV1, target, value("Lisbon")), DirectionKey(ResolverVersionV1, target, value("lisbon")))
+	assert.Equal(t, ScoreMaxima(ResolverVersionV1), ScoreMaxima(ResolverVersionV2))
+	policy := DefaultPolicyV2()
+	policy.ApplyThreshold++
+	_, err := NewResolver(policy)
+	require.Error(t, err)
+
+	for _, relation := range []ClaimRelation{RelationSupport, RelationContradict, RelationSupersede} {
+		t.Run(string(relation), func(t *testing.T) {
+			input := resolverTestInput(target)
+			input.Current = []CurrentProjection{resolverTestCurrent("Lisbon", false, 42)}
+			input.Claims = []ResolvedClaim{resolverTestClaimWithRelation("claim", "LISBON .", relation, 1000, resolverTestEvidence("source", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0))}
+			resolver, err := NewResolver(DefaultPolicyV2())
+			require.NoError(t, err)
+			result, err := resolver.Resolve(input)
+			require.NoError(t, err)
+			resolverTestDecision(t, result, "claim", DecisionApplied)
+			if relation == RelationSupport {
+				assert.Empty(t, result.Projections)
+			} else {
+				require.Len(t, result.Projections, 1)
+				assert.Equal(t, ProjectionRetire, result.Projections[0].Operation)
+				assert.Equal(t, input.Current[0].Ref, *result.Projections[0].CurrentRef)
+			}
+		})
+	}
+}
+
+func TestResolverV2ShuffledEquivalentText(t *testing.T) {
+	input := resolverTestInput(resolverTestSingleTarget())
+	input.Claims = []ResolvedClaim{
+		resolverTestClaim("first", "Lisbon", 800, resolverTestEvidence("first", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+		resolverTestClaim("second", "lisbon .", 800, resolverTestEvidence("second", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+	}
+	resolver, err := NewResolver(DefaultPolicyV2())
+	require.NoError(t, err)
+	first, err := resolver.Resolve(input)
+	require.NoError(t, err)
+	input.Claims[0], input.Claims[1] = input.Claims[1], input.Claims[0]
+	second, err := resolver.Resolve(input)
+	require.NoError(t, err)
+	a, err := json.Marshal(first)
+	require.NoError(t, err)
+	b, err := json.Marshal(second)
+	require.NoError(t, err)
+	assert.Equal(t, a, b)
 }

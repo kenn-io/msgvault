@@ -690,7 +690,7 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 			return false, err
 		}
 	}
-	resolver, err := personfacts.NewResolver(personfacts.DefaultPolicyV1())
+	resolver, err := personfacts.NewResolver(personfacts.DefaultPolicyV2())
 	if err != nil {
 		return false, err
 	}
@@ -771,7 +771,7 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 	if attribute, ok := projector.(*personFactAttributeProjector); ok && !pin.Pinned {
 		retired, retireChanged, retireErr := attribute.retireUnsupported(
 			ctx, generation.PersonID, resolution.ResolvedAt, transactionTime, current, resolvedClaims,
-			resolution.Decisions, plannedCurrent)
+			resolution.Decisions, plannedCurrent, resolver.Policy.Version, descriptor)
 		if retireErr != nil {
 			return false, retireErr
 		}
@@ -858,10 +858,10 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 				}
 			}
 			hasCurrent = true
-			matchesCurrent = matchesCurrent || (claim.Normalized != nil && claim.Normalized.Fingerprint == value.Normalized.Fingerprint)
+			matchesCurrent = matchesCurrent || (claim.Normalized != nil && personfacts.DirectionKey(resolver.Policy.Version, descriptor, *claim.Normalized) == personfacts.DirectionKey(resolver.Policy.Version, descriptor, value.Normalized))
 		}
 		competitor := claimByKey[decision.CompetingClaimKey]
-		duplicate := claim.Normalized != nil && competitor.Normalized != nil && claim.Normalized.Fingerprint == competitor.Normalized.Fingerprint && claim.Claim.Relation == competitor.Claim.Relation
+		duplicate := claim.Normalized != nil && competitor.Normalized != nil && personfacts.DirectionKey(resolver.Policy.Version, descriptor, *claim.Normalized) == personfacts.DirectionKey(resolver.Policy.Version, descriptor, *competitor.Normalized) && claim.Claim.Relation == competitor.Claim.Relation
 		closeCompetition := decision.Action == personfacts.DecisionAmbiguousRetained
 		if competingIndex, ok := decisionIndex[decision.CompetingClaimKey]; ok && !duplicate && (decision.Action == personfacts.DecisionRetained || decision.Action == personfacts.DecisionConflictRejected) {
 			difference := decision.Score.Total - resolution.Decisions[competingIndex].Score.Total
@@ -2492,6 +2492,7 @@ func (p *personFactAttributeProjector) retireUnsupported(
 	ctx context.Context, personID int64, activeUntil, transactionTime time.Time,
 	current []personfacts.CurrentProjection, claims []personfacts.ResolvedClaim,
 	decisions []personfacts.Decision, planned map[personfacts.ProjectionRef]struct{},
+	version string, descriptor personfacts.TargetDescriptor,
 ) ([]personFactRetiredProjection, bool, error) {
 	live := make(map[string]struct{})
 	retired := make([]personFactRetiredProjection, 0)
@@ -2509,7 +2510,7 @@ func (p *personFactAttributeProjector) retireUnsupported(
 			decision.Action == personfacts.DecisionPolicyRejected {
 			continue
 		}
-		live[claim.Normalized.Fingerprint] = struct{}{}
+		live[personfacts.DirectionKey(version, descriptor, *claim.Normalized)] = struct{}{}
 	}
 	for _, item := range current {
 		if item.Declared {
@@ -2525,7 +2526,7 @@ func (p *personFactAttributeProjector) retireUnsupported(
 		if _, exists := planned[item.Ref]; exists {
 			continue
 		}
-		if _, exists := live[item.Normalized.Fingerprint]; exists {
+		if _, exists := live[personfacts.DirectionKey(version, descriptor, item.Normalized)]; exists {
 			continue
 		}
 		currentValue, err := p.loadCurrentValue(ctx, item.Ref.RowID)
@@ -2537,7 +2538,7 @@ func (p *personFactAttributeProjector) retireUnsupported(
 		var expiredAt *time.Time
 		for _, decision := range decisions {
 			claim := claimByKey[decision.ClaimKey]
-			if claim.Normalized == nil || claim.Normalized.Fingerprint != item.Normalized.Fingerprint {
+			if claim.Normalized == nil || personfacts.DirectionKey(version, descriptor, *claim.Normalized) != personfacts.DirectionKey(version, descriptor, item.Normalized) {
 				continue
 			}
 			if decision.Reason == personfacts.ReasonEvidenceUnsupported {
