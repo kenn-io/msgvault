@@ -36,7 +36,6 @@
   trackUnsavedForm({ dirty: () => expanded && name.trim() !== '', discard: () => cancel() });
   const providerLabel = $derived(kind === 'exa' ? 'Exa' : 'SixtyFour');
   async function createProvider() {
-    if (saving) return;
     const stableName = name.trim();
     const invalid = providerNameError(stableName, existingNames);
     if (invalid) {
