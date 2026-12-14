@@ -9,8 +9,8 @@ export class DeletionsController {
   batches = $state<DeletionManifestSummary[]>([]);
   visible = $derived(this.batches.some(batch => ['pending', 'in_progress', 'failed'].includes(batch.status)));
   loading = $state(false);
-  error = $state('');
   loadFailure = $state<LoadFailure>();
+  error = $derived(this.loadFailure ? "Can't load staged deletions." : '');
   #client: APIClient;
   #disposed = false;
   #loaded = false;
@@ -35,19 +35,16 @@ export class DeletionsController {
         const { data, error, response } = await listDeletions(undefined, { ...this.#client, signal: controller.signal });
         if (controller.signal.aborted || this.#disposed) return;
         if (!data) {
-          this.error = "Can't load staged deletions.";
           this.loadFailure = loadFailureFrom(new ExploreAPIError(response.status, error));
           return;
         }
         const next = data.manifests ?? [];
         this.batches = next;
         this.#loaded = true;
-        this.error = '';
         this.loadFailure = undefined;
         this.loading = false;
       } catch (cause) {
         if (controller.signal.aborted || this.#disposed) return;
-        this.error = "Can't load staged deletions.";
         this.loadFailure = loadFailureFrom(cause);
       }
       finally { this.loading = false; this.#list = undefined; }
