@@ -163,6 +163,7 @@ func cachePublishPlanForMode(replaceAll bool) cachePublishPlan {
 		tablePersonDisplayNames,
 		identityindex.DatasetPeople,
 		identityindex.DatasetDomains,
+		identityindex.DatasetExploreGroupTotals,
 		identityindex.DatasetRelationshipDaily,
 		identityindex.DatasetLogicalContributions,
 		identityindex.DatasetTemperatureContributions,

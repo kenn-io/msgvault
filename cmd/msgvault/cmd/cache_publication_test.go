@@ -125,6 +125,7 @@ func TestIncrementalPublicationPlanAppendsActivityAndReplacesCompactDatasets(t *
 		tableParticipantClusters,
 		identityindex.DatasetPeople,
 		identityindex.DatasetDomains,
+		identityindex.DatasetExploreGroupTotals,
 		identityindex.DatasetRelationshipDaily,
 		identityindex.DatasetMeetingGroups,
 	} {
@@ -135,6 +136,7 @@ func TestIncrementalPublicationPlanAppendsActivityAndReplacesCompactDatasets(t *
 
 func TestDerivedPublicationReplacesMeetingGroups(t *testing.T) {
 	assert.True(t, derivedCachePublishPlan(false, false, false, false, false).Replace[identityindex.DatasetMeetingGroups])
+	assert.True(t, derivedCachePublishPlan(false, false, false, false, false).Replace[identityindex.DatasetExploreGroupTotals])
 }
 
 func TestCleanupStaleCacheStagingUsesBuilderPID(t *testing.T) {

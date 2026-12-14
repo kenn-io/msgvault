@@ -363,7 +363,7 @@ func assertIncrementalDatasetsMatchFullBuild(
 	})
 	require.NoError(t, err)
 	for _, dataset := range []string{
-		DatasetPeople, DatasetDomains, DatasetRelationshipDaily,
+		DatasetPeople, DatasetDomains, DatasetExploreGroupTotals, DatasetRelationshipDaily,
 		DatasetLogicalContributions, DatasetTemperatureContributions,
 	} {
 		t.Run(dataset+" matches full build", func(t *testing.T) {

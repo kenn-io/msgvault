@@ -50,7 +50,7 @@ func TestCacheIdentityDriftWithAppendPreservesMessageShards(t *testing.T) {
 	require.NoError(err)
 	defer func() { require.NoError(duckDB.Close()) }()
 	for _, dataset := range []string{identityindex.DatasetActivity, identityindex.DatasetLogicalContributions,
-		identityindex.DatasetTemperatureContributions, identityindex.DatasetRelationshipDaily, identityindex.DatasetDomains} {
+		identityindex.DatasetTemperatureContributions, identityindex.DatasetRelationshipDaily, identityindex.DatasetDomains, identityindex.DatasetExploreGroupTotals} {
 		pattern := func(root string) string {
 			return "read_parquet('" + strings.ReplaceAll(filepath.ToSlash(filepath.Join(root, dataset, "**", "*.parquet")), "'", "''") + "')"
 		}

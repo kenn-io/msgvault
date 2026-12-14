@@ -40,6 +40,7 @@ func Validate(
 			filepath.Join(opts.OutputRoot, DatasetDomains, "*.parquet"),
 			false,
 		),
+		DatasetExploreGroupTotals: activityRelation(filepath.Join(opts.OutputRoot, DatasetExploreGroupTotals, "*.parquet"), false),
 		DatasetRelationshipDaily: activityRelation(
 			filepath.Join(opts.OutputRoot, DatasetRelationshipDaily, "*.parquet"),
 			false,
@@ -255,6 +256,7 @@ type schemaColumn struct {
 const duckDBTypeBigInt = "BIGINT"
 const duckDBTypeBoolean = "BOOLEAN"
 const duckDBTypeVarchar = "VARCHAR"
+const duckDBTypeTimestamp = "TIMESTAMP"
 
 var datasetSchemas = map[string][]schemaColumn{
 	DatasetMeetingGroups: {{"message_id", duckDBTypeBigInt}, {"group_id", duckDBTypeBigInt}},
@@ -263,7 +265,7 @@ var datasetSchemas = map[string][]schemaColumn{
 		{"conversation_id", duckDBTypeBigInt},
 		{"source_id", duckDBTypeBigInt},
 		{"source_type", duckDBTypeVarchar},
-		{"occurred_at", "TIMESTAMP"},
+		{"occurred_at", duckDBTypeTimestamp},
 		{"message_type", duckDBTypeVarchar},
 		{"conversation_type", duckDBTypeVarchar},
 		{"entry_kind", duckDBTypeVarchar},
@@ -297,8 +299,8 @@ var datasetSchemas = map[string][]schemaColumn{
 		{"activity_count", duckDBTypeBigInt},
 		{"meeting_count", duckDBTypeBigInt},
 		{"file_count", duckDBTypeBigInt},
-		{"first_at", "TIMESTAMP"},
-		{"last_at", "TIMESTAMP"},
+		{"first_at", duckDBTypeTimestamp},
+		{"last_at", duckDBTypeTimestamp},
 		{"source_counts", "STRUCT(source_type VARCHAR, count BIGINT)[]"},
 		{
 			"source_rollups",
@@ -313,7 +315,7 @@ var datasetSchemas = map[string][]schemaColumn{
 		{"current_meeting_signal", "DOUBLE"},
 		{"current_modalities", "INTEGER"},
 		{"temperature_effective_date", "DATE"},
-		{"temperature_effective_at", "TIMESTAMP"},
+		{"temperature_effective_at", duckDBTypeTimestamp},
 		{"temperature_score_version", "INTEGER"},
 		{
 			"annual_temperatures",
@@ -327,9 +329,16 @@ var datasetSchemas = map[string][]schemaColumn{
 		{"activity_count", duckDBTypeBigInt},
 		{"person_count", duckDBTypeBigInt},
 		{"file_count", duckDBTypeBigInt},
-		{"first_at", "TIMESTAMP"},
-		{"last_at", "TIMESTAMP"},
+		{"first_at", duckDBTypeTimestamp},
+		{"last_at", duckDBTypeTimestamp},
 		{"source_counts", "STRUCT(source_type VARCHAR, count BIGINT)[]"},
+	},
+	DatasetExploreGroupTotals: {
+		{"dimension", duckDBTypeVarchar},
+		{"group_value", duckDBTypeVarchar},
+		{"group_count", duckDBTypeBigInt},
+		{"estimated_bytes", duckDBTypeBigInt},
+		{"latest_at", duckDBTypeTimestamp},
 	},
 	DatasetRelationshipDaily: {
 		{"canonical_id", duckDBTypeBigInt},
@@ -338,7 +347,7 @@ var datasetSchemas = map[string][]schemaColumn{
 		{"received_units", duckDBTypeBigInt},
 		{"meeting_units", duckDBTypeBigInt},
 		{"modality_mask", "UTINYINT"},
-		{"last_at", "TIMESTAMP"},
+		{"last_at", duckDBTypeTimestamp},
 	},
 	DatasetLogicalContributions: {
 		{"relation_kind", "UTINYINT"},
@@ -347,7 +356,7 @@ var datasetSchemas = map[string][]schemaColumn{
 		{"conversation_id", duckDBTypeBigInt},
 		{"source_id", duckDBTypeBigInt},
 		{"source_type", duckDBTypeVarchar},
-		{"occurred_at", "TIMESTAMP"},
+		{"occurred_at", duckDBTypeTimestamp},
 		{"message_type", duckDBTypeVarchar},
 		{"entry_kind", duckDBTypeVarchar},
 		{"is_from_me", duckDBTypeBoolean},
@@ -369,7 +378,7 @@ var datasetSchemas = map[string][]schemaColumn{
 		{"chat_count", duckDBTypeBigInt},
 		{"total_count", duckDBTypeBigInt},
 		{"modality_mask", "UTINYINT"},
-		{"last_at", "TIMESTAMP"},
+		{"last_at", duckDBTypeTimestamp},
 	},
 }
 

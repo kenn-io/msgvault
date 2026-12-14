@@ -69,7 +69,7 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	textStats, err := e.GetTextStats(t.Context(), query.TextStatsOptions{})
 	requirements.NoError(err)
 	assertions.Equal(int64(1), textStats.MessageCount)
-	for _, name := range []string{"relationship_activity", "relationship_people", "relationship_daily", "relationship_logical_contributions", "relationship_temperature_contributions"} {
+	for _, name := range []string{"relationship_activity", "relationship_people", "relationship_daily", "relationship_logical_contributions", "relationship_temperature_contributions", "explore_group_totals"} {
 		result, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), name, "**", "*.parquet")), "'", "''")+"') WHERE canonical_id=2")
 		requirements.NoError(err)
 		assertions.EqualValues(0, result.Rows[0][0], name)

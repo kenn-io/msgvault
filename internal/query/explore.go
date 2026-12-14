@@ -815,12 +815,9 @@ func buildExploreLogicalSQL(conditions string) string {
 }
 
 // buildExploreLogicalSQLNoLists renders logical_entries without the
-// participant list columns. It retains the wide analytical_entries view for
-// filters that need those lists. Queries whose filters need only scalar
-// columns can use buildExploreNarrowFilteredClassifiedCTE to avoid building
-// the lists at all, including when DuckDB materializes a shared CTE.
+// participant list columns and avoids building archive-wide participant lists.
 func buildExploreLogicalSQLNoLists(conditions string) string {
-	return buildExploreFilteredClassifiedCTE(conditions, "NULL::BIGINT") +
+	return buildExploreNarrowFilteredClassifiedCTE(conditions, "NULL::BIGINT") +
 		exploreLogicalEntriesCTE(false)
 }
 
@@ -878,11 +875,7 @@ func buildExploreLogicalSQLWithCandidateRank(conditions, candidateRankExpression
 		exploreLogicalEntriesCTE(true)
 }
 
-// These importers include attachment bytes in their message estimates.
-// Known attachment bytes still bound an incomplete estimate from below.
-const exploreEstimatedBytesSQL = `CASE WHEN lower(source_type) IN ('beeper', 'matrix', 'slack', 'teams', 'inline')
-	THEN GREATEST(size_estimate, attachment_size)
-	ELSE size_estimate + attachment_size END`
+const exploreEstimatedBytesSQL = identityindex.ExploreEstimatedBytesSQL
 
 // exploreLogicalEntriesCTE renders the logical_entries CTE (appended directly
 // after buildExploreFilteredClassifiedCTE, left unclosed for the caller).
