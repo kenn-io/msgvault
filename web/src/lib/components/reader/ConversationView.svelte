@@ -77,6 +77,8 @@
   let scroller = $state<HTMLElement>();
   let messages = $state<APIMessageDetail[]>([]);
   let activeAnchor = $state(0);
+  // The window carries the conversation's name as the anchor's tab title; a single message carries it as conversation_title.
+  const groupTitle = $derived(messages.map((message) => message.conversation_title || message.tab_title).find(Boolean) ?? '');
   let lastReportedAnchor = 0;
   $effect(() => {
     if (!expanded.has(activeAnchor)) {
@@ -472,7 +474,7 @@
       <ChatThread
         client={apiClient}
         messages={messages.map(archiveDetail)}
-        title={messages.find((message) => message.conversation_title)?.conversation_title ?? ''}
+        title={groupTitle}
         pageTitle={anchorTitle}
         activeId={activeAnchor}
         bodyPending={(id) => loadingBodies.has(id)}

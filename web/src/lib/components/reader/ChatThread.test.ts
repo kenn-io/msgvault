@@ -92,6 +92,29 @@ describe('ChatThread', () => {
     expect(within(header).getAllByRole('button', { name: 'Alice' })).toHaveLength(1);
   });
 
+  it('keeps a silent group recipient reachable when the window holds only incoming messages', async () => {
+    const onOpenPerson = vi.fn();
+    render(ChatThread, {
+      messages: [bubble(1, { recipientParticipants: [{ display: 'You', participantID: 99 }, { display: 'Bea <+15550111>', participantID: 21 }] })],
+      title: 'Trail crew',
+      activeId: 1,
+      onOpenPerson,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Bea' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
+  });
+
+  it('expands the header list to reach participants beyond the sixth', async () => {
+    const onOpenPerson = vi.fn();
+    const senders = Array.from({ length: 7 }, (_, index) => bubble(index + 1, { sender: `Person ${index + 1}`, senderParticipantID: 100 + index }));
+    render(ChatThread, { messages: senders, title: 'Big group', activeId: 1, onOpenPerson });
+    const header = screen.getByRole('banner');
+    expect(within(header).queryByRole('button', { name: 'Person 7' })).toBeNull();
+    await fireEvent.click(within(header).getByRole('button', { name: 'and 1 more' }));
+    await fireEvent.click(within(header).getByRole('button', { name: 'Person 7' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(106, 1);
+  });
+
   it('renders the selected message through the archived content frame and offers its plain text', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ message_id: 1, recordings: [] }));
     const html = '<p>See <a href="https://example.org/guide">the guide</a></p>';

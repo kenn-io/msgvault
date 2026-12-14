@@ -74,6 +74,8 @@
   let recorded = $state<{ messageID: number; ids: number[] }>({ messageID: 0, ids: [] });
   let tasksRefresh = $state(0);
   const days = $derived(chatRuns(messages));
+  // The owner's own participant IDs, known from the messages they sent.
+  const ownerIDs = $derived(new Set(messages.flatMap((message) => (message.ownerParticipantID === undefined ? [] : [message.ownerParticipantID]))));
   // The people in this window, most active first: the senders heard from, or
   // the recipients when only the owner's messages are loaded.
   const people = $derived.by(() => {
@@ -83,16 +85,14 @@
       entry.count += weight;
       byKey.set(key, entry);
     };
-    // The owner's own participant IDs, known from the messages they sent.
-    const owners = new Set(messages.flatMap((message) => (message.ownerParticipantID === undefined ? [] : [message.ownerParticipantID])));
     for (const message of messages) {
       if (!message.fromMe && message.sender) add(senderKey(message), message.sender, message.senderParticipantID, 1);
     }
     // Recipients count for nothing in the ordering, so senders stay first, but each stays reachable.
     for (const message of messages) {
       for (const recipient of message.recipientParticipants ?? []) {
-        if (owners.has(recipient.participantID)) continue;
-        if (!message.fromMe && owners.size === 0) continue;
+        if (ownerIDs.has(recipient.participantID)) continue;
+        if (!message.fromMe && ownerIDs.size === 0) continue;
         add(`participant:${recipient.participantID}`, recipient.display, recipient.participantID, message.fromMe ? 1 : 0);
       }
     }
@@ -100,6 +100,14 @@
   });
   // A group shows each sender's name and avatar; a one-to-one chat does not.
   const isGroup = $derived(people.length > 1);
+  const headLimit = 6;
+  let allPeople = $state(false);
+  const headPeople = $derived(allPeople ? people : people.slice(0, headLimit));
+  /** A group message's recipients, so a silent one stays reachable even when no sent message names the owner. */
+  function groupRecipients(message: ArchiveMessageDetail) {
+    const all = message.recipientParticipants ?? [];
+    return all.length > 1 ? all.filter((recipient) => !ownerIDs.has(recipient.participantID)) : [];
+  }
 
   const labels: Record<string, string> = { image: 'Photo', video: 'Video', gif: 'GIF', audio: 'Audio' };
   function iconFor(mediaType: string | undefined) {
@@ -156,7 +164,7 @@
       {#if isGroup || people.length === 0}
         <strong>{title || people.map((p) => p.name).join(', ') || 'Chat'}</strong>
         {#if isGroup}
-          <span class="chat-head-sub">{#each people.slice(0, 6) as person, index (person.key)}{#if index > 0}, {/if}<PersonLink name={person.name} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}{#if people.length > 6} and {people.length - 6} more{/if}</span>
+          <span class="chat-head-sub" class:wrap={allPeople}>{#each headPeople as person, index (person.key)}{#if index > 0}, {/if}<PersonLink name={person.name} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}{#if !allPeople && people.length > headLimit} <button type="button" class="more-people" onclick={() => allPeople = true}>and {people.length - headLimit} more</button>{/if}</span>
         {/if}
       {:else}
         <strong class:kit-sr-only={narrow && people[0].name === pageTitle}><PersonLink name={people[0].name} participantID={people[0].participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} /></strong>
@@ -254,6 +262,10 @@
                 <time datetime={message.sentAt} data-mono>{time(message.sentAt)}</time>
               </article>
               {#if active}
+                {@const recipients = groupRecipients(message)}
+                {#if recipients.length > 0}
+                  <span class="recipients">to {#each recipients as recipient, recipientIndex (recipient.participantID)}{#if recipientIndex > 0}, {/if}<PersonLink name={splitSender(recipient.display).name} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
+                {/if}
                 {#if message.relatedMessageId}
                   <a class="related" href={`/messages/${message.relatedMessageId}`}>
                     {message.messageType === 'meeting_transcript' ? 'Open conversation' : 'Open meeting'}
@@ -326,6 +338,19 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  .chat-head-sub.wrap { white-space: normal; }
+
+  .more-people {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--link-ink);
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .recipients { color: var(--text-muted); font-size: var(--font-size-xs); }
 
   .chat-body {
     width: 100%;

@@ -1,3 +1,5 @@
+import LinkifyIt from 'linkify-it';
+
 import type { ArchiveMessageDetail } from '../../archive/types';
 
 /** The identity a sender is grouped by: the participant when known, else the sender text. */
@@ -79,31 +81,17 @@ export interface TextPart {
   href?: string;
 }
 
-const urlPattern = /\bhttps?:\/\/[^\s<>"']+/g;
+const finder = new LinkifyIt({ fuzzyLink: false, fuzzyEmail: false, fuzzyIP: false });
 
-const openerFor: Record<string, string> = { ')': '(', ']': '[' };
-
-/** Drops trailing punctuation, and a closing bracket the URL itself never opened. */
-function trimUrl(url: string): string {
-  for (;;) {
-    const last = url.at(-1) ?? '';
-    const opener = openerFor[last];
-    const closing = opener ? url.split(last).length > url.split(opener).length : '.,;:!?'.includes(last);
-    if (!closing) return url;
-    url = url.slice(0, -1);
-  }
-}
-
-/** Splits plain text into text and http(s) links. Trailing punctuation stays text. */
+/** Splits plain text into text and http(s) links. */
 export function linkify(text: string): TextPart[] {
   const parts: TextPart[] = [];
   let last = 0;
-  for (const match of text.matchAll(urlPattern)) {
-    const url = trimUrl(match[0]);
-    const start = match.index ?? 0;
-    if (start > last) parts.push({ text: text.slice(last, start) });
-    parts.push({ text: url, href: url });
-    last = start + url.length;
+  for (const match of finder.match(text) ?? []) {
+    if (!/^https?:\/\//i.test(match.raw)) continue;
+    if (match.index > last) parts.push({ text: text.slice(last, match.index) });
+    parts.push({ text: match.raw, href: match.url });
+    last = match.lastIndex;
   }
   if (last < text.length) parts.push({ text: text.slice(last) });
   return parts;

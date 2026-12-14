@@ -40,6 +40,14 @@ describe('chat-thread', () => {
     ]);
   });
 
+  it('links only http URLs, and leaves an unopened closing brace as text', () => {
+    expect(linkify('{https://x.org/a} mailto:a@b.co, ftp://x.org/f, www.x.org')).toEqual([
+      { text: '{' },
+      { text: 'https://x.org/a', href: 'https://x.org/a' },
+      { text: '} mailto:a@b.co, ftp://x.org/f, www.x.org' },
+    ]);
+  });
+
   it('splits by local day, then into runs of one sender without long pauses', () => {
     const at = (h: number, m = 0) => new Date(2026, 10, 14, h, m).toISOString();
     const days = chatRuns([
