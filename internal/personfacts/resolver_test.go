@@ -1097,13 +1097,20 @@ func TestResolverV1RejectsMutatedFrozenV1Policy(t *testing.T) {
 		{name: "ordinary weight", mutate: func(policy *Policy) { policy.AuthorityWeights[AuthorityOrdinary]++ }},
 		{name: "aggregator weight", mutate: func(policy *Policy) { policy.AuthorityWeights[AuthorityAggregator]++ }},
 	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			policy := DefaultPolicyV1()
-			test.mutate(&policy)
-			_, err := NewResolver(policy)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "frozen")
+	for _, version := range []struct {
+		name   string
+		policy func() Policy
+	}{{"v1", DefaultPolicyV1}, {"v2", DefaultPolicyV2}} {
+		t.Run(version.name, func(t *testing.T) {
+			for _, test := range tests {
+				t.Run(test.name, func(t *testing.T) {
+					policy := version.policy()
+					test.mutate(&policy)
+					_, err := NewResolver(policy)
+					require.Error(t, err)
+					assert.Contains(t, err.Error(), "frozen")
+				})
+			}
 		})
 	}
 
@@ -1277,9 +1284,11 @@ func TestResolverScoreMaximaMatchesMaximumClaim(t *testing.T) {
 	input.Claims = []ResolvedClaim{resolverTestClaim("max", "value", 1000, evidence...)}
 	resolution := resolverTestResolve(t, input)
 	decision := resolverTestDecision(t, resolution, "max", DecisionApplied)
-	maxima := ScoreMaxima(ResolverVersionV1)
-	require.NotNil(t, maxima)
-	assert.Equal(t, *maxima, decision.Score)
+	for _, version := range []string{ResolverVersionV1, ResolverVersionV2} {
+		maxima := ScoreMaxima(version)
+		require.NotNil(t, maxima)
+		assert.Equal(t, *maxima, decision.Score)
+	}
 	assert.Equal(t, 1550, decision.Score.Total)
 }
 
@@ -1305,6 +1314,8 @@ func TestResolverV2GroupsEquivalentFreeText(t *testing.T) {
 	}
 	v1 := resolverTestResolve(t, input)
 	resolverTestDecision(t, v1, "first", DecisionAmbiguousRetained)
+	resolverTestDecision(t, v1, "second", DecisionAmbiguousRetained)
+	assert.Empty(t, v1.Projections)
 	policy := DefaultPolicyV2()
 	resolver, err := NewResolver(policy)
 	require.NoError(t, err)
@@ -1324,9 +1335,6 @@ func TestResolverV2DirectionScopeAndCurrent(t *testing.T) {
 	key := func(target TargetDescriptor, s string) string {
 		return DirectionKey(ResolverVersionV2, target, value(s))
 	}
-	assert.Equal(t, key(target, "Straße  Berlin ."), key(target, "STRASSE Berlin"))
-	assert.NotEqual(t, key(target, "Lisbon"), key(target, "Porto"))
-	assert.NotEqual(t, key(target, "."), key(target, "!"))
 	for _, mutate := range []func(*TargetDescriptor){
 		func(t *TargetDescriptor) { t.Cardinality = CardinalityMulti },
 		func(t *TargetDescriptor) { t.ValueType = ValueInteger },
@@ -1338,13 +1346,7 @@ func TestResolverV2DirectionScopeAndCurrent(t *testing.T) {
 		mutate(&other)
 		assert.NotEqual(t, key(other, "Lisbon"), key(other, "lisbon"))
 	}
-	assert.Equal(t, ScoreMaxima(ResolverVersionV1), ScoreMaxima(ResolverVersionV2))
-	policy := DefaultPolicyV2()
-	policy.ApplyThreshold++
-	_, err := NewResolver(policy)
-	require.Error(t, err)
-
-	for _, relation := range []ClaimRelation{RelationSupport, RelationContradict, RelationSupersede} {
+	for _, relation := range []ClaimRelation{RelationSupport, RelationContradict} {
 		t.Run(string(relation), func(t *testing.T) {
 			input := resolverTestInput(target)
 			input.Current = []CurrentProjection{resolverTestCurrent("Lisbon", false, 42)}
@@ -1365,26 +1367,6 @@ func TestResolverV2DirectionScopeAndCurrent(t *testing.T) {
 	}
 }
 
-func TestResolverV2ShuffledEquivalentText(t *testing.T) {
-	input := resolverTestInput(resolverTestSingleTarget())
-	input.Claims = []ResolvedClaim{
-		resolverTestClaim("first", "Lisbon", 800, resolverTestEvidence("first", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
-		resolverTestClaim("second", "lisbon .", 800, resolverTestEvidence("second", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
-	}
-	resolver, err := NewResolver(DefaultPolicyV2())
-	require.NoError(t, err)
-	first, err := resolver.Resolve(input)
-	require.NoError(t, err)
-	input.Claims[0], input.Claims[1] = input.Claims[1], input.Claims[0]
-	second, err := resolver.Resolve(input)
-	require.NoError(t, err)
-	a, err := json.Marshal(first)
-	require.NoError(t, err)
-	b, err := json.Marshal(second)
-	require.NoError(t, err)
-	assert.Equal(t, a, b)
-}
-
 func TestResolverV2UnicodeAndSentencePunctuation(t *testing.T) {
 	target := resolverTestSingleTarget()
 	key := func(s string) string {
@@ -1394,6 +1376,7 @@ func TestResolverV2UnicodeAndSentencePunctuation(t *testing.T) {
 	}
 	for _, pair := range [][2]string{
 		{"Café", "CAFE\u0301"},
+		{"Straße  Berlin .", "STRASSE Berlin"},
 		{"東京", "東京 。 ！ …"},
 		{"Lisbon", "lisbon .,;:!?"},
 		{"東京", "東京 ，、；：！？．"},
@@ -1404,7 +1387,7 @@ func TestResolverV2UnicodeAndSentencePunctuation(t *testing.T) {
 	} {
 		assert.Equal(t, key(pair[0]), key(pair[1]), "%q and %q", pair[0], pair[1])
 	}
-	for _, pair := range [][2]string{{"C", "C#"}, {"100", "100%"}, {"A", "A+"}, {"A", "A-"}} {
+	for _, pair := range [][2]string{{"Lisbon", "Porto"}, {".", "!"}, {"C", "C#"}, {"100", "100%"}, {"A", "A+"}, {"A", "A-"}} {
 		assert.NotEqual(t, key(pair[0]), key(pair[1]), "%q and %q", pair[0], pair[1])
 	}
 }

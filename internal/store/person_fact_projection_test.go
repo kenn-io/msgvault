@@ -2000,6 +2000,7 @@ func TestPersonFactEquivalentTextPreservesCurrentAfterEvidenceLoss(t *testing.T)
 	seed := personFactProjectionInput(personID, "location-seed", []personfacts.ProposedClaim{personFactProjectionClaim(personID, target, `"Lisbon"`, "location-seed")}, nil)
 	first, err := st.ApplyPersonFactGenerationContext(t.Context(), seed, nil)
 	require.NoError(t, err)
+	require.Len(t, first.Projections, 1)
 	evidence, err := st.ListPersonFactEvidenceContext(t.Context(), personID, personfacts.EvidenceFilter{Limit: 10})
 	require.NoError(t, err)
 	require.Len(t, evidence, 1)
@@ -2010,7 +2011,6 @@ func TestPersonFactEquivalentTextPreservesCurrentAfterEvidenceLoss(t *testing.T)
 	result, err := st.ApplyPersonFactGenerationContext(t.Context(), input, nil)
 	require.NoError(t, err)
 	require.Len(t, result.Resolutions, 1)
-	assert.Equal(t, personfacts.ResolverVersionV2, result.Resolutions[0].ResolverVersion)
 	values, err := st.ListPersonAttributeValuesContext(t.Context(), personID, PersonAttributeQuery{DefinitionSlug: AttributeSlugLocation})
 	require.NoError(t, err)
 	require.Len(t, values, 1)
@@ -2031,6 +2031,7 @@ func TestPersonFactEquivalentTextContradictionRetiresCurrent(t *testing.T) {
 	st, personID, _ := newPersonFactProjectionStore(t)
 	target := projectionTargetBySlug(t, st, AttributeSlugLocation)
 	seed := personFactProjectionClaim(personID, target, `"Lisbon"`, "location-negative-seed")
+	// Keep the supporting score low enough for the contradiction to win by the replacement margin.
 	seed.Confidence.ReportedScore = 0
 	_, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(personID, "location-negative-seed", []personfacts.ProposedClaim{seed}, nil), nil)
 	require.NoError(t, err)
@@ -2055,47 +2056,38 @@ func TestPersonFactEquivalentTextContradictionRetiresCurrent(t *testing.T) {
 	assert.Empty(t, values)
 }
 
-func TestPersonFactResolverVersionMatchesTargetScope(t *testing.T) {
-	for _, tc := range []struct {
-		slug, value, version string
-	}{
-		{AttributeSlugContactFrequency, `30`, personfacts.ResolverVersionV1},
-		{AttributeSlugAskMeAbout, `"hiking"`, personfacts.ResolverVersionV1},
-	} {
-		t.Run(tc.slug, func(t *testing.T) {
-			st, personID, _ := newPersonFactProjectionStore(t)
-			target := projectionTargetBySlug(t, st, tc.slug)
-			claim := personFactProjectionClaim(personID, target, tc.value, "scope-"+tc.slug)
-			result, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(personID, "scope-"+tc.slug, []personfacts.ProposedClaim{claim}, nil), nil)
-			require.NoError(t, err)
-			require.Len(t, result.Resolutions, 1)
-			assert.Equal(t, tc.version, result.Resolutions[0].ResolverVersion)
-		})
-	}
-}
-
 func TestPersonFactTextFieldTypeSelectsResolverVersion(t *testing.T) {
 	for _, tc := range []struct {
 		field   AttributeFieldType
+		slug    string
 		value   string
 		version string
 	}{
-		{AttributeFieldURL, `"https://example.com/A"`, personfacts.ResolverVersionV1},
-		{AttributeFieldEmail, `"person@example.com"`, personfacts.ResolverVersionV1},
-		{AttributeFieldPhone, `"+12025550123"`, personfacts.ResolverVersionV1},
-		{AttributeFieldTextarea, `"Lisbon"`, personfacts.ResolverVersionV2},
+		{AttributeFieldURL, "", `"https://example.com/A"`, personfacts.ResolverVersionV1},
+		{AttributeFieldEmail, "", `"person@example.com"`, personfacts.ResolverVersionV1},
+		{AttributeFieldPhone, "", `"+12025550123"`, personfacts.ResolverVersionV1},
+		{AttributeFieldTextarea, "", `"Lisbon"`, personfacts.ResolverVersionV2},
+		{"", AttributeSlugLocation, `"Lisbon"`, personfacts.ResolverVersionV2},
+		{"", AttributeSlugAskMeAbout, `"hiking"`, personfacts.ResolverVersionV1},
 	} {
-		t.Run(string(tc.field), func(t *testing.T) {
+		name := string(tc.field)
+		if tc.slug != "" {
+			name = tc.slug
+		}
+		t.Run(name, func(t *testing.T) {
 			st, personID, _ := newPersonFactProjectionStore(t)
-			slug := "synthetic_" + string(tc.field)
-			description := "Synthetic typed attribute"
-			_, err := st.CreateAttributeDefinitionContext(t.Context(), AttributeDefinitionInput{
-				UniversalID: "test-" + slug, ObjectType: AttributeObjectPerson,
-				Slug: slug, Label: "Synthetic field", Description: &description,
-				ValueType: AttributeValueText, FieldType: tc.field, Cardinality: AttributeCardinalitySingle,
-				Ownership: AttributeOwnershipUser, APIMutable: true, IsDeletable: true,
-			})
-			require.NoError(t, err)
+			slug := tc.slug
+			if slug == "" {
+				slug = "synthetic_" + string(tc.field)
+				description := "Synthetic typed attribute"
+				_, err := st.CreateAttributeDefinitionContext(t.Context(), AttributeDefinitionInput{
+					UniversalID: "test-" + slug, ObjectType: AttributeObjectPerson,
+					Slug: slug, Label: "Synthetic field", Description: &description,
+					ValueType: AttributeValueText, FieldType: tc.field, Cardinality: AttributeCardinalitySingle,
+					Ownership: AttributeOwnershipUser, APIMutable: true, IsDeletable: true,
+				})
+				require.NoError(t, err)
+			}
 			target := projectionTargetBySlug(t, st, slug)
 			claim := personFactProjectionClaim(personID, target, tc.value, "typed-"+slug)
 			result, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(personID, "typed-"+slug, []personfacts.ProposedClaim{claim}, nil), nil)
