@@ -276,7 +276,7 @@ func TestRunBackupRestoreRejectsLiveDestinationFromDifferentHome(t *testing.T) {
 			Subject:         sql.NullString{String: subject, Valid: true},
 		})
 		require.NoError(err)
-		require.NoError(st.UpsertMessageBody(ctx, messageID,
+		require.NoError(st.UpsertMessageBody(messageID,
 			sql.NullString{String: "Notebook", Valid: true}, sql.NullString{}))
 	}
 
