@@ -176,7 +176,7 @@
       localStatus = data;
       localError = data.error ?? '';
       if (active) statusRevision += 1;
-      if (indexing || ended) await loadSettings(true);
+      if ((indexing || ended) && !configSaving) await loadSettings(true);
       if (ended) refreshFeatureStatus();
     } catch { /* Keep observing an active setup after a temporary request failure. */ }
     finally {

@@ -194,6 +194,42 @@ it('shows restart guidance after saving a restart-required setting', async () =>
   await screen.findByText(/Restart pending/);
 });
 
+it('keeps the saved revision when local search finishes during a provider save', async () => {
+  let finishWrite!: () => void;
+  let finishStatus!: () => void;
+  const write = new Promise<void>(resolve => { finishWrite = resolve; });
+  const status = new Promise<void>(resolve => { finishStatus = resolve; });
+  let localReads = 0;
+  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/embeddings/local') {
+      if (++localReads === 1) return Response.json(localStatus({ phase: 'downloading', running: true }));
+      await status;
+      return Response.json(localStatus({ enabled: true, provider: 'builtin' }));
+    }
+    if (path.endsWith('/providers/primary') && request.method === 'PUT') await write;
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await fireEvent.input(await screen.findByLabelText('primary endpoint'), { target: { value: 'https://changed.example.test' } });
+  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
+  try {
+    await waitFor(() => expect(seen.some(request => request.method === 'PUT')).toBe(true));
+    await waitFor(() => expect(localReads).toBe(2), { timeout: 3000 });
+    const reads = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+    await act(async () => { finishStatus(); await status; });
+    await waitFor(() => expect(localReads).toBe(3));
+    expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(reads);
+  } finally {
+    finishStatus();
+    finishWrite();
+  }
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save primary provider' })).toHaveProperty('disabled', false));
+  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
+  await waitFor(() => expect(seen.filter(request => request.method === 'PUT').map(request => request.ifMatch)).toEqual(['"s1"', '"s2"']));
+});
+
 it.each([
   [true, false, 'advanced'],
   [false, true, 'advanced'],
