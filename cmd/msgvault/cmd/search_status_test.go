@@ -48,7 +48,7 @@ func TestFormatSearchStatus(t *testing.T) {
 func TestSearchStatusLineRenderTTYRewritesInPlace(t *testing.T) {
 	assert := assert.New(t)
 	var buf bytes.Buffer
-	l := &searchStatusLine{out: &buf, prefix: "Searching...", tty: true}
+	l := &searchStatusLine{out: &buf, prefix: "Searching..."}
 
 	l.render(10*time.Second, &api.OperationHealth{
 		Busy:  true,
@@ -73,24 +73,6 @@ func TestSearchStatusLineRenderTTYRewritesInPlace(t *testing.T) {
 	assert.Empty(strings.Trim(cleared, "\r "), "clear must write only spaces")
 }
 
-func TestSearchStatusLineRenderNonTTYPrintsNoticeOnce(t *testing.T) {
-	assert := assert.New(t)
-	var buf bytes.Buffer
-	l := &searchStatusLine{out: &buf, prefix: "Searching...", tty: false}
-
-	l.render(5*time.Second, nil)
-	assert.Empty(buf.String(), "no output while the daemon reports nothing")
-
-	op := &api.OperationHealth{Busy: true, Label: "checking the search index"}
-	l.render(7*time.Second, op)
-	l.render(9*time.Second, op)
-	notice := "Search still running after 7s. The daemon is also running: checking the search index."
-	assert.Equal(1, strings.Count(buf.String(), notice),
-		"the busy notice must be printed exactly once")
-	assert.NotContains(buf.String(), "Daemon is busy")
-	assert.NotContains(buf.String(), "will finish when it does")
-}
-
 func TestStartSearchStatusLoopShowsDaemonActivity(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
@@ -107,7 +89,6 @@ func TestStartSearchStatusLoopShowsDaemonActivity(t *testing.T) {
 	l := &searchStatusLine{
 		out:    &buf,
 		prefix: "Searching...",
-		tty:    true,
 		start:  time.Now(),
 		fetchOp: func(context.Context) *api.OperationHealth {
 			select {
