@@ -1164,3 +1164,22 @@ func TestExploreGroupOverviewSerialization(t *testing.T) {
 	require.Len(detail.Rows, 1)
 	assert.InDelta(4, detail.Rows[0]["total_items"], 0)
 }
+
+func TestExploreConversationsPresentation(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, newExploreDuckDBFixture(t))
+	first := postExploreJSON(t, srv, "/api/v1/explore", `{"presentation":"conversations","limit":1}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	var page ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
+	require.NotEmpty(t, page.NextCursor)
+	second := postExploreJSON(t, srv, "/api/v1/explore", fmt.Sprintf(`{"presentation":"conversations","limit":1,"cursor":%q}`, page.NextCursor))
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+	groups := postExploreJSON(t, srv, "/api/v1/explore/groups", `{"presentation":"conversations","grouping":["source"],"limit":1}`)
+	require.Equal(t, http.StatusOK, groups.Code, groups.Body.String())
+	var groupPage ExploreGroupsHTTPResponse
+	require.NoError(t, json.Unmarshal(groups.Body.Bytes(), &groupPage))
+	require.NotEmpty(t, groupPage.NextCursor)
+	nextGroup := postExploreJSON(t, srv, "/api/v1/explore/groups", fmt.Sprintf(`{"presentation":"conversations","grouping":["source"],"limit":1,"cursor":%q}`, groupPage.NextCursor))
+	require.Equal(t, http.StatusOK, nextGroup.Code, nextGroup.Body.String())
+}

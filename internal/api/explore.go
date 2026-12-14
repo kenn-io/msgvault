@@ -137,7 +137,7 @@ type ExploreGroupsHTTPRequest struct {
 	Query        string                  `json:"query,omitempty" doc:"Search query; full_text accepts standalone pipe-separated OR alternatives; other modes read pipes as text"`
 	SearchMode   string                  `json:"search_mode,omitempty" enum:"full_text,semantic,hybrid" doc:"Search mode; pipe OR is full_text only"`
 	Grouping     []ExploreGroupDimension `json:"grouping" minItems:"1" maxItems:"1" doc:"Day counts individual messages; other dimensions count entries, with chats collapsed into conversations"`
-	Presentation string                  `json:"presentation,omitempty" enum:"table"`
+	Presentation string                  `json:"presentation,omitempty" enum:"table,conversations"`
 	Sort         []ExploreGroupSort      `json:"sort,omitempty" maxItems:"1"`
 	Cursor       string                  `json:"cursor,omitempty"`
 	Limit        int                     `json:"limit,omitzero" minimum:"0" maximum:"500"`
@@ -542,8 +542,11 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 	if request.Presentation == "" {
 		request.Presentation = "table"
 	}
+	if request.Presentation == "conversations" {
+		request.Presentation = "table"
+	}
 	if request.Presentation != "table" {
-		writeError(w, http.StatusBadRequest, "invalid_presentation", "Grouped exploration supports presentation=table")
+		writeError(w, http.StatusBadRequest, "invalid_presentation", "Grouped exploration supports presentation=table or conversations")
 		return
 	}
 	if len(request.Grouping) != 1 {
@@ -867,8 +870,11 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 	if request.Presentation == "" {
 		request.Presentation = "table"
 	}
+	if request.Presentation == "conversations" {
+		request.Presentation = "table"
+	}
 	if request.Presentation != "table" {
-		writeError(w, http.StatusBadRequest, "invalid_presentation", "Entry exploration supports presentation=table")
+		writeError(w, http.StatusBadRequest, "invalid_presentation", "Entry exploration supports presentation=table or conversations")
 		return explorePrepared{}, false
 	}
 	if len(request.Sort) == 0 {

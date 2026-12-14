@@ -285,6 +285,8 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		if p, ok := participants[row.Key]; ok {
 			row.ParticipantIDs = p.ids
 			row.ParticipantLabels = p.labels
+			row.CounterpartParticipantID = p.counterpartID
+			row.CounterpartLabel = p.counterpartLabel
 		}
 	}
 	return response, nil
@@ -308,8 +310,10 @@ type liveExploreEntryStats struct {
 }
 
 type liveExploreEntryParticipants struct {
-	ids    []int64
-	labels []string
+	ids              []int64
+	labels           []string
+	counterpartID    *int64
+	counterpartLabel string
 }
 
 func buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols string, values []string, materialized bool) string {
@@ -380,16 +384,64 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 	args []any,
 ) (map[string]*liveExploreEntryParticipants, error) {
 	const selectCols = `p.entry_key, analytical_entries.message_id, analytical_entries.sender_id`
-	query := buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols, values, true) + `, links AS (
+	query := strings.Replace(buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols, values, true), "WITH ", "WITH RECURSIVE ", 1) + `, links AS (
   SELECT m.entry_key, mr.participant_id FROM members m JOIN message_recipients mr ON mr.message_id = m.message_id
   UNION
   SELECT entry_key, sender_id FROM members WHERE sender_id IS NOT NULL
   UNION
   SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN conversation_participants cp ON cp.conversation_id = p.page_conversation_id
   WHERE p.entry_kind = 'conversation'
+ ), owners(id) AS (
+  SELECT p.id FROM account_identities ai JOIN participants p
+    ON p.email_address IS NOT NULL AND TRIM(p.email_address) <> '' AND LOWER(p.email_address) = LOWER(ai.address)
+  UNION
+  SELECT pi.participant_id FROM account_identities ai JOIN participant_identifiers pi
+    ON (pi.identifier_type = 'email' AND LOWER(pi.identifier_value) = LOWER(ai.address)
+        AND NOT EXISTS (SELECT 1 FROM participants p WHERE p.id = pi.participant_id AND p.email_address IS NOT NULL AND TRIM(p.email_address) <> ''))
+    OR (pi.identifier_type <> 'email' AND pi.identifier_value = ai.address)
+ ), entry_owners(entry_key, id) AS (
+  SELECT p.entry_key, owners.id FROM page_keys p CROSS JOIN owners
+  UNION
+  SELECT p.entry_key, CASE WHEN COALESCE(m.source_is_from_me, 0)
+    THEN COALESCE(m.sender_id, matched.participant_id, single_sender.participant_id)
+    ELSE COALESCE(matched.participant_id, m.sender_id, single_sender.participant_id) END
+  FROM page_keys p JOIN messages m ON m.id = p.anchor_id
+  LEFT JOIN (
+    SELECT mr.message_id, MIN(mr.participant_id) AS participant_id
+    FROM page_keys page_owner JOIN message_recipients mr ON mr.message_id = page_owner.anchor_id
+    JOIN messages msg ON msg.id = mr.message_id
+    JOIN account_identities ai ON ai.source_id = msg.source_id AND LOWER(ai.address) = LOWER(mr.email_address)
+    WHERE mr.recipient_type = 'from' AND mr.email_address IS NOT NULL AND TRIM(mr.email_address) <> ''
+    GROUP BY mr.message_id
+  ) matched ON matched.message_id = m.id
+  LEFT JOIN (
+    SELECT mr.message_id, CASE WHEN COUNT(*) = 1 THEN MIN(mr.participant_id) END AS participant_id
+    FROM page_keys page_owner JOIN message_recipients mr ON mr.message_id = page_owner.anchor_id
+    WHERE mr.recipient_type = 'from' GROUP BY mr.message_id
+  ) single_sender ON single_sender.message_id = m.id
+  WHERE m.is_from_me AND COALESCE(m.sender_id, matched.participant_id, single_sender.participant_id) IS NOT NULL
+ ), candidate_cluster(root, id) AS (
+  SELECT participant_id, participant_id FROM links
+  UNION
+  SELECT id, id FROM entry_owners
+  UNION
+  SELECT c.root, CASE WHEN edge.participant_a = c.id THEN edge.participant_b ELSE edge.participant_a END
+  FROM candidate_cluster c JOIN participant_links edge ON edge.participant_a = c.id OR edge.participant_b = c.id
+ ), eligible_participants(id) AS (
+  SELECT DISTINCT cc.root FROM candidate_cluster cc JOIN participants human ON human.id = cc.id
+  WHERE LOWER(COALESCE(human.domain, '')) <> 'resource.calendar.google.com'
+    AND LOWER(COALESCE(human.domain, '')) NOT LIKE '%.resource.calendar.google.com'
+ ), owner_cluster(entry_key, id) AS (
+  SELECT o.entry_key, o.id FROM entry_owners o JOIN eligible_participants eligible ON eligible.id = o.id
+  UNION
+  SELECT c.entry_key, CASE WHEN edge.participant_a = c.id THEN edge.participant_b ELSE edge.participant_a END
+  FROM owner_cluster c JOIN participant_links edge ON edge.participant_a = c.id OR edge.participant_b = c.id
  )
  SELECT l.entry_key, l.participant_id, person.id IS NOT NULL,
-  CASE WHEN person.id IS NOT NULL THEN ` + sqlAnalyticalEntriesParticipantLabel("person") + ` ELSE '' END
+  CASE WHEN person.id IS NOT NULL THEN ` + sqlAnalyticalEntriesParticipantLabel("person") + ` ELSE '' END,
+  EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key),
+  EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key AND o.id = l.participant_id),
+  EXISTS (SELECT 1 FROM eligible_participants eligible WHERE eligible.id = l.participant_id)
  FROM links l
  LEFT JOIN participants person ON person.id = l.participant_id
  ORDER BY l.entry_key, l.participant_id`
@@ -402,8 +454,8 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 	for rows.Next() {
 		var key, label string
 		var participantID int64
-		var hasPerson bool
-		if err := rows.Scan(&key, &participantID, &hasPerson, &label); err != nil {
+		var hasPerson, ownerKnown, isOwner, eligible bool
+		if err := rows.Scan(&key, &participantID, &hasPerson, &label, &ownerKnown, &isOwner, &eligible); err != nil {
 			return nil, err
 		}
 		entry := participants[key]
@@ -420,6 +472,10 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 				label = string([]rune(label))
 			}
 			entry.labels = append(entry.labels, label)
+			if entry.counterpartID == nil && ownerKnown && !isOwner && eligible {
+				entry.counterpartID = new(participantID)
+				entry.counterpartLabel = label
+			}
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -437,7 +493,7 @@ const noMailboxStateSQL = "SELECT CAST(NULL AS INTEGER) AS message_id, CAST(NULL
 
 func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string {
 	// SQLite's bare grouped columns select one sender row, like DuckDB FIRST.
-	senders := strings.ReplaceAll(sqlPageSenderLabels("SELECT anchor_id FROM page WHERE entry_kind <> 'conversation'"), "FIRST(", "(")
+	senders := strings.ReplaceAll(sqlPageSenderLabels("SELECT anchor_id FROM page"), "FIRST(", "(")
 	return `WITH page(entry_key, entry_kind, anchor_id, position) AS MATERIALIZED (
  VALUES ` + strings.Join(values, ",") + `
  ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `)
@@ -449,7 +505,7 @@ func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string 
  COALESCE(m.snippet, ''),
  '[]', '[]', NULL, 0, 0, 0, 0,
  COALESCE(mailbox.inbox_state, 'unknown'), COALESCE(mailbox.read_state, 'unknown'),
- 0, ?, NULL, CASE WHEN p.entry_kind = 'conversation' THEN '' ELSE COALESCE(senders.sender_label, '') END, ''
+ 0, ?, NULL, COALESCE(senders.sender_label, ''), ''
  FROM page p JOIN messages m ON m.id = p.anchor_id
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
  LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_id

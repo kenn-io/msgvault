@@ -364,3 +364,17 @@ func TestRunSavedViewFilesDeclaresSemanticDeletionScope(t *testing.T) {
 	assertions.Equal("active", page.SearchDeletionScope)
 	assertions.NotEmpty(page.CandidateSnapshotID)
 }
+
+func TestRunSavedViewConversationsPresentation(t *testing.T) {
+	t.Parallel()
+	srv, st := newSavedViewRunTestServer(t)
+	view := createRunTestView(t, st, "Conversations", `{"presentation":"conversations"}`)
+	response, page := runSavedView(t, srv, view.ID, `{"limit":1}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Equal(t, string(savedview.ResultEntries), page.ResultKind)
+	require.Len(t, page.Rows, 1)
+	require.NotEmpty(t, page.NextCursor)
+	response, page = runSavedView(t, srv, view.ID, `{"limit":1,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Len(t, page.Rows, 1)
+}

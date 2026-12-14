@@ -328,3 +328,72 @@ func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
 		assert.ErrorAs(err, &unavailable, name)
 	}
 }
+
+func TestExploreConversationLastSenderAcrossEngines(t *testing.T) {
+	t.Parallel()
+	fixture := liveExploreFixture(t)
+	for name, engine := range map[string]interface {
+		Explore(context.Context, ExploreRequest) (*ExploreResponse, error)
+	}{"sqlite": fixture.live, "duckdb": fixture.cache} {
+		t.Run(name, func(t *testing.T) {
+			page, err := engine.Explore(t.Context(), ExploreRequest{Context: Context{SourceIDs: []int64{2}}})
+			require.NoError(t, err)
+			for _, row := range page.Rows {
+				if row.Title == "Chat" {
+					assert.Equal(t, "Alice", row.SenderLabel)
+					return
+				}
+			}
+			require.Fail(t, "group chat missing")
+		})
+	}
+}
+
+func TestExploreDirectConversationCounterpartAcrossEngines(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st, err := store.OpenForTest(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("owner@example.test", "whatsapp")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	alias := b.AddParticipant("alias@example.test", "example.test", "Owner alias")
+	bob := b.AddParticipant("bob@example.test", "example.test", "Bob")
+	b.LinkCluster(owner, alias)
+	b.AddOwnerParticipant(source, owner)
+	b.AddConversationParticipant(900, owner)
+	b.AddConversationParticipant(900, alias)
+	b.AddConversationParticipant(900, bob)
+	at := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	message := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct", MessageType: "whatsapp", SenderID: &bob, SentAt: at})
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO sources(id, source_type, identifier) VALUES (?, 'whatsapp', 'owner@example.test')`, source)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO account_identities(source_id, address) VALUES (?, 'owner@example.test')`, source)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, 'owner@example.test', 'example.test', 'Owner'), (?, 'alias@example.test', 'example.test', 'Owner alias'), (?, 'bob@example.test', 'example.test', 'Bob')`, owner, alias, bob)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participant_links(participant_a,participant_b) VALUES (?,?)`, owner, alias)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title) VALUES (900,?, 'direct', 'direct', '')`, source)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (900,?),(900,?),(900,?)`, owner, alias, bob)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,sent_at) VALUES (?,?,'first',900,'whatsapp',?,?)`, message, source, bob, at)
+	require.NoError(t, err)
+	live := NewLiveExploreEngine(st.DB(), path)
+	t.Cleanup(func() { require.NoError(t, live.Close()) })
+	for name, engine := range map[string]interface {
+		Explore(context.Context, ExploreRequest) (*ExploreResponse, error)
+	}{"sqlite": live, "duckdb": b.BuildEngine()} {
+		t.Run(name, func(t *testing.T) {
+			page, err := engine.Explore(t.Context(), ExploreRequest{})
+			require.NoError(t, err)
+			require.Len(t, page.Rows, 1)
+			assert.Equal(t, "Bob", page.Rows[0].CounterpartLabel)
+			require.NotNil(t, page.Rows[0].CounterpartParticipantID)
+			assert.Equal(t, bob, *page.Rows[0].CounterpartParticipantID)
+		})
+	}
+}

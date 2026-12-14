@@ -958,13 +958,14 @@ func (e ExploreGroupSortField) Validate() error {
 type ExploreGroupsHTTPRequestPresentation string
 
 const (
+	Conversations                             ExploreGroupsHTTPRequestPresentation = "conversations"
 	ExploreGroupsHTTPRequestPresentationTable ExploreGroupsHTTPRequestPresentation = "table"
 )
 
 // Validate checks if the ExploreGroupsHTTPRequestPresentation value is valid
 func (e ExploreGroupsHTTPRequestPresentation) Validate() error {
 	switch e {
-	case ExploreGroupsHTTPRequestPresentationTable:
+	case Conversations, ExploreGroupsHTTPRequestPresentationTable:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ExploreGroupsHTTPRequestPresentation value, got: %v", e))
@@ -3184,16 +3185,16 @@ func (s SavedViewSortField) Validate() error {
 type SavedViewStateEnvelopePresentation string
 
 const (
-	Conversations SavedViewStateEnvelopePresentation = "conversations"
-	Files         SavedViewStateEnvelopePresentation = "files"
-	Table         SavedViewStateEnvelopePresentation = "table"
-	Timeline      SavedViewStateEnvelopePresentation = "timeline"
+	Files                                           SavedViewStateEnvelopePresentation = "files"
+	SavedViewStateEnvelopePresentationConversations SavedViewStateEnvelopePresentation = "conversations"
+	Table                                           SavedViewStateEnvelopePresentation = "table"
+	Timeline                                        SavedViewStateEnvelopePresentation = "timeline"
 )
 
 // Validate checks if the SavedViewStateEnvelopePresentation value is valid
 func (s SavedViewStateEnvelopePresentation) Validate() error {
 	switch s {
-	case Conversations, Files, Table, Timeline:
+	case Files, SavedViewStateEnvelopePresentationConversations, Table, Timeline:
 		return nil
 	default:
 		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid SavedViewStateEnvelopePresentation value, got: %v", s))

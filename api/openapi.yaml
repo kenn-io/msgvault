@@ -5792,6 +5792,7 @@ components:
         presentation:
           enum:
             - table
+            - conversations
           type: string
         query:
           description: Search query; full_text accepts standalone pipe-separated OR alternatives; other modes read pipes as text

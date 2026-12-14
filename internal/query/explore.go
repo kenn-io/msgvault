@@ -641,12 +641,11 @@ SELECT
     END AS counterpart_participant_id,
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page
-LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id AND page.entry_kind <> 'conversation'
+LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
 LEFT JOIN message_owner_canon message_owner
-  ON message_owner.message_id = page.anchor_message_id
-ORDER BY occurred_at DESC, source_id ASC, entry_key ASC`,
-		sqlPageSenderLabels("SELECT anchor_message_id FROM page WHERE entry_kind <> 'conversation'"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
+  ON message_owner.message_id = page.anchor_message_id`,
+		sqlPageSenderLabels("SELECT anchor_message_id FROM page"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
 }
 
 func buildExploreCountSQL(conditions, candidateRankExpression string) string {
@@ -832,13 +831,12 @@ SELECT
     END AS counterpart_participant_id,
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page p
-LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id AND p.entry_kind <> 'conversation'
+LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
-LEFT JOIN message_owner_canon message_owner ON message_owner.message_id = p.anchor_message_id
-ORDER BY p.occurred_at DESC, p.source_id ASC, p.entry_key ASC`,
+LEFT JOIN message_owner_canon message_owner ON message_owner.message_id = p.anchor_message_id`,
 		population, populationConditions, sqlIsChatPredicate("message_type", "conversation_type"),
-		sqlPageSenderLabels("SELECT anchor_message_id FROM page WHERE entry_kind <> 'conversation'"),
+		sqlPageSenderLabels("SELECT anchor_message_id FROM page"),
 		sqlAnalyticalEntriesParticipantLabel("pt"),
 		sqlIsChatPredicate("message_type", "conversation_type"), population, populationConditions,
 		clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
@@ -848,6 +846,7 @@ ORDER BY p.occurred_at DESC, p.source_id ASC, p.entry_key ASC`,
 // the counterpart's name, with the label participant_labels uses.
 // participant_labels and participant_ids are sorted independently, so a
 // client cannot pair them to name the other side of an entry itself.
+// The outer ORDER BY preserves page order after the join.
 func withCounterpartLabel(pageSQL string) string {
 	return "SELECT page_rows.*, CASE WHEN cp.id IS NULL THEN '' ELSE " + sqlAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
 FROM (

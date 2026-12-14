@@ -5810,6 +5810,7 @@ components:
         presentation:
           enum:
             - table
+            - conversations
           type: string
           x-enum-names:
             - ExploreGroupsHTTPRequestPresentationTable
