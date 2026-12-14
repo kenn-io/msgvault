@@ -618,6 +618,7 @@ func derivedCachePublishPlan(
 		identityindex.DatasetPeople,
 		identityindex.DatasetDomains,
 		identityindex.DatasetExploreGroupTotals,
+		identityindex.DatasetDomainMembers,
 		identityindex.DatasetRelationshipDaily,
 		identityindex.DatasetLogicalContributions,
 		identityindex.DatasetTemperatureContributions,

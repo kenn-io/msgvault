@@ -355,7 +355,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(request.Explore)
+	conditions, args := e.exploreConditions(request.Explore)
 	conditions, err = e.sentIdentityConditions(conditions)
 	if err != nil {
 		return nil, err
@@ -687,7 +687,7 @@ func (e *DuckDBEngine) searchDomainsLegacy(ctx context.Context, request DomainSe
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(request.Explore)
+	conditions, args := e.exploreConditions(request.Explore)
 	conditions, err = e.sentIdentityConditions(conditions)
 	if err != nil {
 		return nil, err

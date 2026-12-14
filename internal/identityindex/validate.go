@@ -40,6 +40,7 @@ func Validate(
 			filepath.Join(opts.OutputRoot, DatasetDomains, "*.parquet"),
 			false,
 		),
+		DatasetDomainMembers:      activityRelation(filepath.Join(opts.OutputRoot, DatasetDomainMembers, "*.parquet"), false),
 		DatasetExploreGroupTotals: activityRelation(filepath.Join(opts.OutputRoot, DatasetExploreGroupTotals, "*.parquet"), false),
 		DatasetRelationshipDaily: activityRelation(
 			filepath.Join(opts.OutputRoot, DatasetRelationshipDaily, "*.parquet"),
@@ -332,6 +333,11 @@ var datasetSchemas = map[string][]schemaColumn{
 		{"first_at", duckDBTypeTimestamp},
 		{"last_at", duckDBTypeTimestamp},
 		{"source_counts", "STRUCT(source_type VARCHAR, count BIGINT)[]"},
+	},
+	DatasetDomainMembers: {
+		{"domain", duckDBTypeVarchar},
+		{"kind", "UTINYINT"},
+		{"id", duckDBTypeBigInt},
 	},
 	DatasetExploreGroupTotals: {
 		{"dimension", duckDBTypeVarchar},

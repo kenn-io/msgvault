@@ -95,15 +95,14 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 		if err != nil {
 			return nil, err
 		}
-		conditions, legacyArgs := buildExploreConditions(explore)
+		conditions, legacyArgs := e.exploreConditions(explore)
 		args = legacyArgs
 		if narrowDomain && request.Dimension == "domain" && request.GroupKey != "" {
 			// Keep every selected fragment of a matching chat: its domain can
 			// come from a different speaker than the fragment being scanned.
-			conditions += ` AND (message_id IN (SELECT message_id FROM read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetActivity)) + `') WHERE is_direct AND participant_domain = ?)
-				OR conversation_id IN (SELECT conversation_id FROM read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetActivity)) + `') WHERE is_direct AND participant_domain = ?)
-				OR conversation_id IN (SELECT cp.conversation_id FROM conversation_participants cp JOIN participants p ON p.id = cp.participant_id WHERE lower(p.domain) = ?))`
-			args = append(args, request.GroupKey, request.GroupKey, request.GroupKey)
+			path := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers))
+			conditions += ` AND message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 1 AND domain = ?)`
+			args = append(args, request.GroupKey)
 		}
 		if timeGroup {
 			args = append(args, zone)
@@ -588,7 +587,7 @@ func (e *DuckDBEngine) ExploreSelectionStats(ctx context.Context, request Explor
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	selectionConditions := make([]string, 0, 2)
 	if request.IncludedKeys != nil {
 		if len(request.IncludedKeys) == 0 {
@@ -684,7 +683,7 @@ func (e *DuckDBEngine) ExploreFiles(ctx context.Context, request ExploreFilesReq
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = maxExploreFilesLimit
@@ -765,7 +764,7 @@ func (e *DuckDBEngine) ExploreMatchCounts(ctx context.Context, request ExploreMa
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	placeholders := make([]string, len(request.RowKeys))
 	for i, key := range request.RowKeys {
 		placeholders[i] = "?"
