@@ -95,11 +95,12 @@ func TestPersonAgendaBackendAcceptsNativeKataService(t *testing.T) {
 				"instance_uid": "instance-1", "version": "0.18.0",
 				"auth": map[string]any{}, "web_ui_capabilities": map[string]any{},
 			}))
-		case "/api/v1/projects":
-			assert.NoError(json.NewEncoder(w).Encode(map[string]any{"projects": []map[string]any{{
+		case "/api/v1/projects/resolve":
+			assert.Equal(http.MethodPost, r.Method)
+			assert.NoError(json.NewEncoder(w).Encode(map[string]any{"project": map[string]any{
 				"id": 1, "uid": "project-uid", "name": "msgvault", "active": true, "revision": 4,
 				"created_at": "2026-09-22T00:00:00Z", "metadata": map[string]any{},
-			}}}))
+			}}))
 		case "/api/v1/projects/1/issues":
 			assert.Equal("msgvault.person=person-a", r.URL.Query().Get("meta"))
 			assert.Equal("open", r.URL.Query().Get("status"))

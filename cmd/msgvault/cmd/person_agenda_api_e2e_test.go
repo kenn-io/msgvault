@@ -36,11 +36,12 @@ func nativeKataStub(t *testing.T) *httptest.Server {
 				"instance_uid": "instance-1", "version": "0.18.0",
 				"auth": map[string]any{}, "web_ui_capabilities": map[string]any{},
 			}))
-		case "/api/v1/projects":
-			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"projects": []map[string]any{{
+		case "/api/v1/projects/resolve":
+			assert.Equal(t, http.MethodPost, r.Method)
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"project": map[string]any{
 				"id": 1, "uid": "project-uid", "name": "msgvault", "active": true, "revision": 4,
 				"created_at": "2026-09-22T00:00:00Z", "metadata": map[string]any{},
-			}}}))
+			}}))
 		case "/api/v1/projects/1/issues":
 			assert.True(t, strings.HasPrefix(r.URL.Query().Get("meta"), "msgvault.person="))
 			assert.Equal(t, "open", r.URL.Query().Get("status"))
