@@ -118,9 +118,7 @@
 
 <div class="chat">
   <header class="chat-head">
-    <div class="chat-head-text">
-      <strong>{#each people as person, index (person.key)}{#if index > 0}{', '}{/if}<PersonLink name={person.identity} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{:else}Chat{/each}</strong>
-    </div>
+    <strong>{#each people as person, index (person.key)}{#if index > 0}{', '}{/if}<PersonLink name={person.identity} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{:else}Chat{/each}</strong>
   </header>
   <div class="chat-body">
     {#each days as day (day.key)}
@@ -149,6 +147,7 @@
                 data-message-id={message.id}
                 aria-label={`Message ${message.id} from ${senderName(message)}`}
                 aria-current={active ? 'true' : undefined}
+                {...active ? {} : { 'aria-description': 'Press Enter or Space for actions and transcripts' }}
                 tabindex="0"
                 onclick={(event) => selectFromClick(event, message.id)}
                 onkeydown={(event) => selectFromKeyboard(event, message.id)}
@@ -246,14 +245,10 @@
     background: var(--bg-surface);
   }
 
-  .chat-head-text {
-    display: grid;
+  /* Identities wrap, so the address that tells people apart is never cut off. */
+  .chat-head strong {
     min-width: 0;
     flex: 1;
-  }
-
-  /* Identities wrap, so the address that tells people apart is never cut off. */
-  .chat-head-text strong {
     max-height: 5em;
     overflow-y: auto;
     overflow-wrap: anywhere;

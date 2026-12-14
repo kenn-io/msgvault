@@ -23,7 +23,7 @@ export interface ChatDay<T> {
   runs: ChatRun<T>[];
 }
 
-export function dayLabel(date: Date): string {
+function dayLabel(date: Date): string {
   return date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
 }
 

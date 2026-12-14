@@ -37,6 +37,9 @@ describe('ChatThread', () => {
     render(ChatThread, { messages: [bubble(1, { body: 'see https://example.org/a' }), bubble(2)], activeId: 2, onSelect });
     const first = screen.getByRole('article', { name: /^Message 1 from / });
     expect(first.getAttribute('tabindex')).toBe('0');
+    // Unselected bubbles tell screen readers how to reach actions and transcripts.
+    expect(first.getAttribute('aria-description')).toBe('Press Enter or Space for actions and transcripts');
+    expect(screen.getByRole('article', { name: /^Message 2 from / }).hasAttribute('aria-description')).toBe(false);
     const link = within(first).getByRole('link');
     link.addEventListener('click', (event) => event.preventDefault());
     await fireEvent.click(link);

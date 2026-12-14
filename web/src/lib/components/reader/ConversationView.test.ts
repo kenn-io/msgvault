@@ -45,7 +45,7 @@ function omittedMessage(id: number) {
 }
 
 describe('ConversationView', () => {
-  it.each([{ type: 'email', hasGap: true }, { type: 'slack', hasGap: false }])('shows a gap between $type cards: $hasGap', async ({ type, hasGap }) => {
+  it.each([{ type: 'email', hasGap: true }, { type: 'calendar_event', hasGap: false }])('shows a gap between $type cards: $hasGap', async ({ type, hasGap }) => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 1, messages: [message(1, type), message(2, type)],
       has_before: false, has_after: false, total: 2
@@ -169,7 +169,7 @@ describe('ConversationView', () => {
     expect(ownCard.textContent).toContain('You');
     expect(within(ownCard).queryByRole('button', { name: 'You' })).toBeNull();
     expect(ownCard.textContent).not.toContain('Unknown sender');
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 3/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 3/ }));
     const incomingCard = screen.getByRole('article', { name: 'Message 3' });
     await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Mail sender' }));
     expect(onOpenPerson).toHaveBeenNthCalledWith(1, 22);
