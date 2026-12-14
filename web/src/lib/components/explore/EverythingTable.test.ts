@@ -416,6 +416,69 @@ describe('EverythingTable', () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ key: 'message:3' }));
   });
 
+  describe('as conversation cards', () => {
+    const chat = (index: number, overrides: Partial<EntryRow> = {}) => row(index, {
+      kind: 'conversation',
+      message_type: 'whatsapp',
+      conversation_type: 'direct_chat',
+      source_type: 'whatsapp',
+      title: `Chat ${index}`,
+      ...overrides
+    });
+
+    it('renders each row as a card with title, preview, channel, and a visible attachment count', () => {
+      const rendered = render(EverythingTable, {
+        layout: 'cards',
+        rows: [
+          chat(1, { preview: 'See you soon', has_attachments: true, attachment_count: 3, message_count: 12, read_state: 'unread' }),
+          chat(2, { title: 'Conversation', counterpart_label: 'Bob', conversation_type: 'group_chat', sender_label: 'Bob', preview: 'Second', participant_labels: ['Bob', 'Cleo', 'Me'] })
+        ],
+        selection: new ExploreSelectionState()
+      });
+
+      expect(rendered.container.querySelectorAll('.cell--card')).toHaveLength(2);
+      expect(screen.getByRole('columnheader', { name: 'Conversation' })).toBeDefined();
+      const first = screen.getByRole('row', { name: /Chat 1/ });
+      expect(within(first).getByText('See you soon')).toBeDefined();
+      expect(within(first).getByText(/WhatsApp · 12 messages/)).toBeDefined();
+      expect(first.querySelector('.attachments')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('3 attachments');
+      expect(within(first).getByRole('img', { name: 'Unread' })).toBeDefined();
+      expect(within(screen.getByRole('row', { name: /Bob/ })).getByText('Bob: Second')).toBeDefined();
+    });
+
+    it('selects, navigates, and pages like the table', async () => {
+      const selection = new ExploreSelectionState();
+      const onLoadMore = vi.fn().mockResolvedValue(undefined);
+      render(EverythingTable, { layout: 'cards', rows: [chat(1), chat(2)], selection, hasMore: true, onLoadMore });
+      const grid = screen.getByRole('grid', { name: 'Messages results' });
+      grid.focus();
+
+      await fireEvent.click(screen.getByRole('checkbox', { name: 'Select Chat 2' }));
+      expect(selection.isSelected('message:2')).toBe(true);
+
+      await fireEvent.keyDown(grid, { key: 'k' });
+      expect(grid.getAttribute('aria-activedescendant')).toContain('message-3a-1');
+      await fireEvent.keyDown(grid, { key: 'j' });
+      await fireEvent.keyDown(grid, { key: 'j' });
+      expect(onLoadMore).toHaveBeenCalled();
+    });
+
+    it('keeps the checkbox and the card in their own columns on a phone', async () => {
+      const originalMatchMedia = window.matchMedia;
+      const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ ...originalMatchMedia(query), matches: query === MEDIA.compact }));
+      try {
+        const rendered = render(EverythingTable, { layout: 'cards', rows: [chat(1)], selection: new ExploreSelectionState() });
+        const line = rendered.container.querySelector<HTMLElement>('.data-row')!;
+        expect(line.style.getPropertyValue('--row-template')).toBe('32px minmax(0, 1fr)');
+        expect(line.querySelector('.selection-cell')).not.toBeNull();
+        expect(line.querySelector('.cell--card')).not.toBeNull();
+        expect(line.querySelectorAll('.cell--kind, .cell--people, .cell--title')).toHaveLength(0);
+      } finally {
+        media.mockRestore();
+      }
+    });
+  });
+
   it('distinguishes loading, empty, and persistent cache-unavailable states', async () => {
     const selection = new ExploreSelectionState();
     const onRetry = vi.fn();

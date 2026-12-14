@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { cardMeta, cardPreview, cardTime, cardTitle, channelLabel, isOpaqueLabel, namedPeople } from './conversation-card';
+import { cardMeta, cardPreview, cardTime, cardTitle, channelLabel, isGroupConversation, isOpaqueLabel, namedPeople } from './conversation-card';
 
 const match = { strongest_excerpt: '' } as never;
 
@@ -29,6 +29,8 @@ describe('conversation-card', () => {
     expect(channelLabel({ kind: 'email', message_type: 'email', source_type: 'gmail' })).toBe('Mail');
     expect(channelLabel({ kind: 'event', message_type: 'calendar_event', source_type: 'imap' })).toBe('Calendar');
     expect(channelLabel({ kind: 'conversation', message_type: 'other', source_type: 'teams' })).toBe('Teams');
+    expect(channelLabel({ kind: 'conversation', message_type: 'other', source_type: 'apple_messages' })).toBe('Apple Messages');
+    expect(channelLabel({ kind: 'conversation', message_type: 'other', source_type: '' })).toBe('Message');
   });
 
   it('shows who spoke last only in groups', () => {
@@ -36,6 +38,7 @@ describe('conversation-card', () => {
     expect(cardPreview(row)).toBe('See you at noon');
     expect(cardPreview({ ...row, conversation_type: 'group_chat' })).toBe('Alice: See you at noon');
     expect(cardPreview({ ...row, conversation_type: 'group_chat', sender_label: '+EAA=' })).toBe('See you at noon');
+    expect(cardPreview({ ...row, conversation_type: 'channel', preview: 'Second', sender_label: 'Bob' })).toBe('Bob: Second');
   });
 
   it('counts members of groups and messages of threads', () => {
@@ -45,10 +48,24 @@ describe('conversation-card', () => {
     expect(cardMeta({ ...base, conversation_type: 'direct_chat', message_count: 1, participant_labels: ['a', 'b'] })).toBe('WhatsApp');
   });
 
+  it('treats group chats and channels as groups', () => {
+    expect(isGroupConversation('group_chat')).toBe(true);
+    expect(isGroupConversation('channel')).toBe(true);
+    expect(isGroupConversation('direct_chat')).toBe(false);
+    expect(isGroupConversation(undefined)).toBe(false);
+  });
+
   it('shortens the time as it gets older', () => {
     const now = new Date(2026, 11, 12, 18, 0);
     expect(cardTime(new Date(2026, 11, 12, 9, 5).toISOString(), now)).toMatch(/9|09/);
     expect(cardTime(new Date(2026, 11, 9, 9, 5).toISOString(), now)).not.toMatch(/2026/);
     expect(cardTime(new Date(2025, 2, 1).toISOString(), now)).toMatch(/2025/);
+  });
+
+  it('gives a future date its date, not the time of day', () => {
+    const now = new Date(2026, 11, 12, 18, 0);
+    expect(cardTime(new Date(2099, 3, 1, 12, 0).toISOString(), now)).toMatch(/2099/);
+    expect(cardTime(new Date(2026, 11, 13, 9, 0).toISOString(), now)).toMatch(/Dec/);
+    expect(cardTime(new Date(2026, 11, 12, 23, 0).toISOString(), now)).toMatch(/11/);
   });
 });

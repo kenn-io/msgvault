@@ -9,13 +9,13 @@
   import Video from '@lucide/svelte/icons/video';
   import type { EntryRow } from '../../explore/models';
   import IdentityAvatar from '../common/IdentityAvatar.svelte';
-  import { cardMeta, cardPreview, cardTime, cardTitle, channelLabel } from './conversation-card';
+  import { cardMeta, cardPreview, cardTime, cardTitle, channelLabel, isGroupConversation } from './conversation-card';
 
   let { row }: { row: EntryRow } = $props();
 
   const title = $derived(cardTitle(row));
   const channel = $derived(channelLabel(row));
-  const group = $derived(row.conversation_type === 'group_chat' || row.conversation_type === 'channel');
+  const group = $derived(isGroupConversation(row.conversation_type));
   const unread = $derived(row.read_state === 'unread');
   const Icon = $derived.by(() => {
     if (channel === 'Mail') return Mail;
@@ -44,8 +44,12 @@
     <span class="meta">
       <Icon size={12} aria-hidden="true" />
       <span class="meta-text">{cardMeta(row)}</span>
-      {#if row.has_attachments}<Paperclip size={12} aria-label={`${row.attachment_count} attachments`} />{/if}
-      {#if unread}<span class="unread-dot" aria-label="Unread"></span>{/if}
+      {#if row.has_attachments}
+        <span class="attachments">
+          <Paperclip size={12} aria-hidden="true" />{row.attachment_count}<span class="kit-sr-only">{row.attachment_count === 1 ? ' attachment' : ' attachments'}</span>
+        </span>
+      {/if}
+      {#if unread}<span class="unread-dot" role="img" aria-label="Unread"></span>{/if}
     </span>
   </span>
 </span>
@@ -55,12 +59,10 @@
     display: grid;
     height: 100%;
     grid-template-columns: 36px minmax(0, 1fr);
-    align-items: start;
+    align-items: center;
     gap: var(--space-4);
     padding: var(--space-3) var(--space-4);
   }
-
-  .face { margin-top: 2px; }
 
   .body {
     display: grid;
@@ -118,6 +120,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .attachments {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--space-1);
+    font-variant-numeric: tabular-nums;
   }
 
   .card--unread .title { color: var(--text-primary); font-weight: 700; }

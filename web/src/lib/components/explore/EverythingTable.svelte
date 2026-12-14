@@ -86,8 +86,8 @@
   const compact = new MediaQuery(MEDIA.compact);
   const geometry = new RowGeometry();
   const cards = $derived(layout === 'cards');
-  // A card holds a title, two lines of preview and a meta line.
-  const CARD_HEIGHT = 84;
+  // A card holds a title, two lines of preview and a meta line, with room for a larger phone font.
+  const CARD_HEIGHT = 100;
   const rowHeight = $derived(cards ? (geometry.height === undefined ? undefined : CARD_HEIGHT) : geometry.height);
   const OVERSCAN = 6;
 
@@ -208,10 +208,10 @@
     orderedKeys.some((key) => selection?.isSelected(key))
   );
   const selectionMode = $derived(selection?.mode === 'all_matching' || (selection?.count ?? 0) > 0);
-  const template = $derived(cards ? [...(selection ? ['32px'] : []), 'minmax(0, 1fr)'].join(' ') :
+  const template = $derived(
     [
       ...(selection ? ['32px'] : []),
-      ...visibleColumns.map((column) => {
+      ...(cards ? ['minmax(0, 1fr)'] : visibleColumns.map((column) => {
         const configured = columnWidths[column];
         if (configured !== undefined) return `${configured}px`;
         if (column === 'kind') return 'minmax(86px, 0.7fr)';
@@ -221,7 +221,7 @@
         if (column === 'time') return '112px';
         if (column === 'attachments') return '42px';
         return '76px';
-      })
+      }))
     ].join(' ')
   );
 
@@ -453,15 +453,15 @@
       {#if cards}
         <span role="columnheader" class="header-cell kit-sr-only">Conversation</span>
       {:else}
-      {#each visibleColumns as column (column)}
-        <span
-          role="columnheader"
-          class={['header-cell', `header-cell--${column}`, compact.current && 'kit-sr-only']}
-          aria-label={column === 'attachments' ? 'Attachments' : undefined}
-        >
-          {column === 'attachments' ? '⌕' : EXPLORE_COLUMNS.find((entry) => entry.id === column)?.label}
-        </span>
-      {/each}
+        {#each visibleColumns as column (column)}
+          <span
+            role="columnheader"
+            class={['header-cell', `header-cell--${column}`, compact.current && 'kit-sr-only']}
+            aria-label={column === 'attachments' ? 'Attachments' : undefined}
+          >
+            {column === 'attachments' ? '⌕' : EXPLORE_COLUMNS.find((entry) => entry.id === column)?.label}
+          </span>
+        {/each}
       {/if}
     </div>
     <div
@@ -554,45 +554,45 @@
                 {#if cards}
                   <span class="cell cell--card" role="gridcell"><ConversationCard {row} /></span>
                 {:else}
-                {#each visibleColumns as column (column)}
-                  <span class={`cell cell--${column}`} role="gridcell">
-                    {#if column === 'kind'}
-                      <RowKind kind={row.kind} messageType={row.message_type} />
-                    {:else if column === 'people'}
-                      {@const label = people(row)}
-                      {#if compact.current}
-                        <span class="phone-sender">{row.kind === 'conversation' ? label : row.sender_label || label}</span>
-                      {:else}
-                        <span class="desktop-people"><Tooltip text={label}><span class="people-label" title={label}>{label}</span></Tooltip></span>
+                  {#each visibleColumns as column (column)}
+                    <span class={`cell cell--${column}`} role="gridcell">
+                      {#if column === 'kind'}
+                        <RowKind kind={row.kind} messageType={row.message_type} />
+                      {:else if column === 'people'}
+                        {@const label = people(row)}
+                        {#if compact.current}
+                          <span class="phone-sender">{row.kind === 'conversation' ? label : row.sender_label || label}</span>
+                        {:else}
+                          <span class="desktop-people"><Tooltip text={label}><span class="people-label" title={label}>{label}</span></Tooltip></span>
+                        {/if}
+                        {#if isEmailMessageType(row.message_type)}
+                          <IdentityBadge
+                            senderIdentities={row.matched_sender_identities}
+                            recipientIdentities={row.matched_recipient_identities}
+                          />
+                        {/if}
+                      {:else if column === 'title'}
+                        <strong>{row.title || '(untitled)'}</strong>
+                        {@const mailboxStatus = providerMailboxStatus(row, filters)}
+                        {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}
+                      {:else if column === 'excerpt'}
+                        {row.match.strongest_excerpt || row.preview}
+                        {#if row.match.lexical_match_count !== undefined}
+                          <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
+                        {/if}
+                      {:else if column === 'time'}
+                        <time datetime={row.occurred_at} data-mono>{formatTime(row.occurred_at)}</time>
+                      {:else if column === 'attachments'}
+                        {#if row.has_attachments}
+                          <span class="attachment" aria-label={`${row.attachment_count} attachments`}>⌕</span>
+                        {:else}
+                          <span class="no-attachments" aria-label="No attachments">—</span>
+                        {/if}
+                      {:else if column === 'size'}
+                        <span data-mono>{formatBytes(row.attachment_size)}</span>
                       {/if}
-                      {#if isEmailMessageType(row.message_type)}
-                        <IdentityBadge
-                          senderIdentities={row.matched_sender_identities}
-                          recipientIdentities={row.matched_recipient_identities}
-                        />
-                      {/if}
-                    {:else if column === 'title'}
-                      <strong>{row.title || '(untitled)'}</strong>
-                      {@const mailboxStatus = providerMailboxStatus(row, filters)}
-                      {#if mailboxStatus}<span class="mailbox-status">{mailboxStatus}</span>{/if}
-                    {:else if column === 'excerpt'}
-                      {row.match.strongest_excerpt || row.preview}
-                      {#if row.match.lexical_match_count !== undefined}
-                        <span class="match-count">{row.match.lexical_match_count} lexical matches</span>
-                      {/if}
-                    {:else if column === 'time'}
-                      <time datetime={row.occurred_at} data-mono>{formatTime(row.occurred_at)}</time>
-                    {:else if column === 'attachments'}
-                      {#if row.has_attachments}
-                        <span class="attachment" aria-label={`${row.attachment_count} attachments`}>⌕</span>
-                      {:else}
-                        <span class="no-attachments" aria-label="No attachments">—</span>
-                      {/if}
-                    {:else if column === 'size'}
-                      <span data-mono>{formatBytes(row.attachment_size)}</span>
-                    {/if}
-                  </span>
-                {/each}
+                    </span>
+                  {/each}
                 {/if}
               </div>
             {/each}
@@ -947,6 +947,16 @@
     .table-header .selection-header { padding: 0; }
     .skeleton-row { grid-template-columns: minmax(0, 1fr); }
     .skeleton-cell:not(:first-child) { display: none; }
-    .table-grid--cards .data-row { grid-template-columns: var(--row-template); grid-template-areas: none; padding: 0; }
+    /* A card row keeps the desktop columns: the checkbox column, then the card. */
+    .table-grid--cards .data-row,
+    .table-grid--cards .data-row:not(:has(.cell--size)) {
+      grid-template-columns: var(--row-template);
+      grid-template-areas: none;
+      column-gap: 0;
+      padding: 0;
+    }
+    .table-grid--cards .selection-cell,
+    .table-grid--cards .cell--card { grid-area: auto; }
+    .table-grid--cards .table-header { grid-template-columns: var(--row-template); padding: 0; }
   }
 </style>
