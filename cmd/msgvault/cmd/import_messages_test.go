@@ -76,11 +76,12 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	cfg := lifecycleTestConfig(t.TempDir())
 	cfg.Server.APIPort = freeTCPPort(t)
 	cfg.Vector.Enabled = false
+	t.Setenv(daemonStartupCacheBuildEnv, "")
 	buildStarted := make(chan struct{})
 	startBuild := make(chan struct{})
 	buildRunning := make(chan struct{})
 	var started, running sync.Once
-	stubStartupCacheBuild(t, func(ctx context.Context, _ startupCacheBuildIntent) error {
+	stubBuildCacheSubprocess(t, func(ctx context.Context, _ bool) error {
 		started.Do(func() { close(buildStarted) })
 		select {
 		case <-startBuild:

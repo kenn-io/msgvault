@@ -165,23 +165,65 @@ func TestEnsureSeededRelationshipTypesRetriesConcurrentMissingSeed(t *testing.T)
 	f := storetest.New(t)
 	f.Store.DB().SetMaxOpenConns(2)
 
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
-		`DELETE FROM relationship_types WHERE universal_id = ?`),
-		"cb3869d4-683b-48e3-a30a-4e8f7e7dc7fb")
+	for _, slug := range []string{"child", "parent"} {
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+			`DELETE FROM relationship_types WHERE slug = ?`), slug)
+		require.NoError(err)
+	}
+
+	assertConcurrentRelationshipSeeders(t, f.Store, "parent")
+	parent, err := f.Store.GetRelationshipTypeBySlugContext(t.Context(), "parent")
 	require.NoError(err)
+	child, err := f.Store.GetRelationshipTypeBySlugContext(t.Context(), "child")
+	require.NoError(err)
+	require.NotNil(parent.InverseTypeID)
+	require.NotNil(child.InverseTypeID)
+	assert.Equal(child.ID, *parent.InverseTypeID)
+	assert.Equal(parent.ID, *child.InverseTypeID)
+	assert.Equal(int64(1), parent.Revision)
+	assert.Equal(int64(1), child.Revision)
+}
+
+func TestEnsureSeededRelationshipTypesRetriesConcurrentInverseLink(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	f := storetest.New(t)
+	f.Store.DB().SetMaxOpenConns(2)
+
+	// A canonical type may lack an inverse; the child must retain its link.
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+		`UPDATE relationship_types SET inverse_type_id = NULL WHERE slug = ?`), "parent")
+	require.NoError(err)
+	assertConcurrentRelationshipSeeders(t, f.Store, "child")
+
+	parent, err := f.Store.GetRelationshipTypeBySlugContext(t.Context(), "parent")
+	require.NoError(err)
+	child, err := f.Store.GetRelationshipTypeBySlugContext(t.Context(), "child")
+	require.NoError(err)
+	require.NotNil(parent.InverseTypeID)
+	require.NotNil(child.InverseTypeID)
+	assert.Equal(child.ID, *parent.InverseTypeID)
+	assert.Equal(parent.ID, *child.InverseTypeID)
+	assert.Equal(int64(2), parent.Revision)
+	assert.Equal(int64(1), child.Revision)
+}
+
+func assertConcurrentRelationshipSeeders(t *testing.T, st *store.Store, pauseSlug string) {
+	t.Helper()
+	require := require.New(t)
 
 	var calls atomic.Int32
 	ready := make(chan struct{}, 2)
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	hook := func(slug string) {
-		if slug != "parent" || calls.Add(1) > 2 {
+		if slug != pauseSlug || calls.Add(1) > 2 {
 			return
 		}
 		ready <- struct{}{}
 		<-release
 	}
-	t.Cleanup(f.Store.SetRelationshipSeedReadHookForTest(hook))
+	t.Cleanup(st.SetRelationshipSeedReadHookForTest(hook))
 
 	errs := make(chan error, 2)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -193,14 +235,14 @@ func TestEnsureSeededRelationshipTypesRetriesConcurrentMissingSeed(t *testing.T)
 			<-errs
 		}
 	})
-	go func() { errs <- f.Store.EnsureSeededRelationshipTypesContext(ctx) }()
-	go func() { errs <- f.Store.EnsureSeededRelationshipTypesContext(ctx) }()
+	go func() { errs <- st.EnsureSeededRelationshipTypesContext(ctx) }()
+	go func() { errs <- st.EnsureSeededRelationshipTypesContext(ctx) }()
 	for range 2 {
 		select {
 		case <-ready:
 		case <-time.After(5 * time.Second):
 			releaseOnce.Do(func() { close(release) })
-			require.FailNow("both seeders did not reach the missing-seed window")
+			require.FailNow("both seeders did not reach the seed read window")
 		}
 	}
 	releaseOnce.Do(func() { close(release) })
@@ -211,10 +253,6 @@ func TestEnsureSeededRelationshipTypesRetriesConcurrentMissingSeed(t *testing.T)
 	remaining--
 	require.NoError(err1)
 	require.NoError(err2)
-	parent, err := f.Store.GetRelationshipTypeBySlugContext(t.Context(), "parent")
-	require.NoError(err)
-	require.NotNil(parent.InverseTypeID)
-	assert.Equal(int64(1), parent.Revision)
 }
 
 func TestInitSchemaPreservesUserRemappedSeededVCardType(t *testing.T) {
