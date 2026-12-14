@@ -38,15 +38,10 @@ describe('PersonMediaGallery', () => {
     expect(screen.getByText('To them (to, cc) · Group conversation')).toBeDefined();
     expect(screen.getByText('Summer thread')).toBeDefined();
     expect(screen.getByText(/Jul 18, 2026/)).toBeDefined();
-    await fireEvent.click(screen.getByRole('button', { name: 'Open photo.png' }));
-    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ key: 'file:7' }), expect.any(HTMLElement));
-  });
-
-  it('names an item without a preview once', () => {
-    render(PersonMediaGallery, { client: createAPIClient(vi.fn<typeof fetch>()), rows: [media()] });
-
     expect(screen.getByText('No preview')).toBeDefined();
     expect(screen.getAllByText('photo.png')).toHaveLength(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Open photo.png' }));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ key: 'file:7' }), expect.any(HTMLElement));
   });
 
   it('offers explicit bounded pagination instead of eager loading every page', async () => {

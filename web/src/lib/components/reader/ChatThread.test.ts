@@ -75,6 +75,20 @@ describe('ChatThread', () => {
     expect(within(header).getAllByRole('button', { name: 'Bea <+15550111>' })).toHaveLength(1);
     await fireEvent.click(within(header).getByRole('button', { name: 'Bea <+15550111>' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 2);
+
+    const first = 'Sam <sam@example.com>';
+    const second = 'Sam <sam@example.org>';
+    await rerender({ messages: [
+      bubble(1, { sender: first, senderParticipantID: 1 }),
+      bubble(2, { sender: second, senderParticipantID: 2 }),
+      bubble(3, { sender: second, senderParticipantID: 2, recipientParticipants: [{ display: first, participantID: 1 }] }),
+    ], activeId: 3 });
+    await fireEvent.click(within(header).getByRole('button', { name: second }));
+    expect(onOpenPerson).toHaveBeenCalledWith(2, 3);
+    expect(within(screen.getByRole('article', { name: /^Message 1 from / })).getByRole('button', { name: first })).toBeTruthy();
+    expect(screen.getByRole('article', { name: /^Message 3 from / }).textContent).toContain(`${second}: `);
+    await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: first }));
+    expect(onOpenPerson).toHaveBeenCalledWith(1, 3);
   });
 
   it('renders the selected message through the archived content frame and offers its plain text', async () => {
@@ -134,17 +148,16 @@ describe('ChatThread', () => {
         bubble(1, { subject: 'Order #4', body: 'Where is my parcel?' }),
         bubble(2, { subject: 'Ticket closed', body: '', snippet: '' }),
         bubble(3, { subject: 'Same line', body: 'Same line' }),
+        bubble(4, { body: '  indented\nline  ', messageType: 'chatwoot', relatedMessageId: 90 }),
       ],
-      activeId: 1,
+      activeId: 4,
     });
     expect(within(screen.getByRole('article', { name: /^Message 1 from / })).getByText('Order #4')).toBeTruthy();
     expect(within(screen.getByRole('article', { name: /^Message 2 from / })).getByText('Ticket closed')).toBeTruthy();
     expect(within(screen.getByRole('article', { name: /^Message 3 from / })).getAllByText('Same line')).toHaveLength(1);
-  });
-
-  it('keeps leading and trailing whitespace of the text as written', () => {
-    render(ChatThread, { messages: [bubble(1, { body: '  indented\nline  ' })], activeId: 1 });
-    expect(screen.getByRole('article', { name: /^Message 1 from / }).querySelector('.text')?.textContent).toBe('  indented\nline  ');
+    const fourth = screen.getByRole('article', { name: /^Message 4 from / });
+    expect(fourth.querySelector('.text')?.textContent).toBe('  indented\nline  ');
+    expect(within(fourth).getByRole('link', { name: 'Open meeting' }).getAttribute('href')).toBe('/messages/90');
   });
 
   it('loads recordings for the selected bubble only, beside its audio tile', async () => {
@@ -158,7 +171,7 @@ describe('ChatThread', () => {
     const api = createAPIClient(fetchFn);
     const readiness = new KataReadiness(api);
     try {
-      const view = render(ChatThread, { props: { messages: [bubble(1, { attachments }), bubble(2, { attachments }), bubble(3)], activeId: 2, client: api }, context: new Map([[kataReadinessKey, readiness]]) });
+      const view = render(ChatThread, { props: { messages: [bubble(1, { attachments: [{ ...attachments[0], id: 4 }] }), bubble(2, { attachments }), bubble(3)], activeId: 2, client: api }, context: new Map([[kataReadinessKey, readiness]]) });
       await waitFor(() => expect(paths(fetchFn)).toContain('/api/v1/messages/2/recordings'));
       expect(paths(fetchFn)).not.toContain('/api/v1/messages/1/recordings');
       await waitFor(() => expect(view.container.querySelector('.recordings')).not.toBeNull());
@@ -172,28 +185,6 @@ describe('ChatThread', () => {
     } finally {
       readiness.dispose();
     }
-  });
-
-  it('tells people with the same display name apart by their full identity', async () => {
-    const onOpenPerson = vi.fn();
-    const first = 'Sam <sam@example.com>';
-    const second = 'Sam <sam@example.org>';
-    render(ChatThread, {
-      messages: [
-        bubble(1, { sender: first, senderParticipantID: 1 }),
-        bubble(2, { sender: second, senderParticipantID: 2 }),
-        bubble(3, { sender: second, senderParticipantID: 2, recipientParticipants: [{ display: first, participantID: 1 }] }),
-      ],
-      activeId: 3,
-      onOpenPerson,
-    });
-    const header = screen.getByRole('banner');
-    await fireEvent.click(within(header).getByRole('button', { name: second }));
-    expect(onOpenPerson).toHaveBeenCalledWith(2, 3);
-    expect(within(screen.getByRole('article', { name: /^Message 1 from / })).getByRole('button', { name: first })).toBeTruthy();
-    expect(screen.getByRole('article', { name: /^Message 3 from / }).textContent).toContain(`${second}: `);
-    await fireEvent.click(within(document.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: first }));
-    expect(onOpenPerson).toHaveBeenCalledWith(1, 3);
   });
 
   it('keeps the snippet and offers Retry when the full message fails to load', async () => {
@@ -215,18 +206,6 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(1);
   });
 
-  it('links the related message inside the selected bubble', () => {
-    render(ChatThread, { messages: [bubble(1, { messageType: 'chatwoot', relatedMessageId: 90 })], activeId: 1 });
-    const link = within(screen.getByRole('article', { name: /^Message 1 from / })).getByRole('link', { name: 'Open meeting' });
-    expect(link.getAttribute('href')).toBe('/messages/90');
-  });
-
-  it('names an unnamed photo link', () => {
-    const attachments: ArchiveAttachment[] = [{ id: 8, stored: true, filename: '', mimeType: 'image/jpeg', sizeBytes: 2_000 }];
-    render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 2, client: createAPIClient(vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }))) });
-    expect(screen.getByRole('link', { name: 'Attachment' }).getAttribute('title')).toBe('Attachment');
-  });
-
   it('previews photos through the bounded thumbnail and falls back to a download tile', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       if (new URL((input as Request).url).pathname === '/api/v1/files/8/content') {
@@ -244,7 +223,8 @@ describe('ChatThread', () => {
       { id: 7, stored: false, filename: 'gone.jpg', mimeType: 'image/jpeg', sizeBytes: 2_000 },
       { id: 8, stored: true, filename: 'limit.jpg', mimeType: 'image/jpeg', sizeBytes: MAX_THUMBNAIL_BYTES },
     ];
-    render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(fetchFn) });
+    const unnamed: ArchiveAttachment[] = [{ id: 9, stored: true, filename: '', mimeType: 'image/jpeg', sizeBytes: 2_000 }];
+    render(ChatThread, { messages: [bubble(1, { attachments }), bubble(2, { attachments: unnamed })], activeId: 1, client: createAPIClient(fetchFn) });
     const article = screen.getByRole('article', { name: /^Message 1 from / });
     expect(within(article).getByRole('link', { name: /huge\.jpg/ }).getAttribute('download')).toBe('huge.jpg');
     const atLimit = await within(article).findByRole('img', { name: 'Thumbnail limit.jpg' });
@@ -253,5 +233,6 @@ describe('ChatThread', () => {
     expect(atLimit.closest('a')?.getAttribute('title')).toBe('limit.jpg');
     expect(within(article).getByRole('link', { name: /IMG_1\.heic/ }).getAttribute('download')).toBe('IMG_1.heic');
     expect(within(article).getByText('Not archived')).toBeTruthy();
+    expect(within(screen.getByRole('article', { name: /^Message 2 from / })).getByRole('link', { name: 'Attachment' }).getAttribute('title')).toBe('Attachment');
   });
 });
