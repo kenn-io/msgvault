@@ -43,7 +43,7 @@ func TestChatImportCivilDateFlags(t *testing.T) {
 				if tc.start == "" {
 					for _, err := range []error{whatsAppErr, imErr, gvErr} {
 						require.ErrorContains(t, err, "invalid --"+flag+" date")
-						assert.ErrorContains(t, err, "does not exist in the local time zone")
+						require.ErrorContains(t, err, "does not exist in the local time zone")
 						assert.NotContains(t, err.Error(), "use YYYY-MM-DD format")
 					}
 					return
