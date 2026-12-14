@@ -487,6 +487,7 @@ type Server struct {
 	taskIdentityResolver     TaskIdentityResolver
 	fastmailInventoryFactory provideridentity.Factory
 	gmailProfileAddress      func(context.Context, *store.Source) (string, error)
+	telegramChats            TelegramChats
 	// personBriefGenerator runs one manual, forced person brief through the
 	// daemon's people sweep worker. Nil in every process that does not own the
 	// worker, which makes POST /people/{id}/brief/generate report unavailable.
@@ -659,6 +660,9 @@ type ServerOptions struct {
 	GmailProfileAddress func(context.Context, *store.Source) (string, error)
 	// MCPEvents owns opt-in native MCP Events subscriptions and delivery.
 	MCPEvents *mcpevents.Service
+	// TelegramChats lists the chats of Telegram accounts for Settings.
+	// Nil makes the listing unavailable.
+	TelegramChats TelegramChats
 }
 
 // NewServer creates a new API server.
@@ -758,6 +762,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		taskIdentityResolver:     opts.TaskIdentityResolver,
 		fastmailInventoryFactory: fastmailInventoryFactory,
 		gmailProfileAddress:      opts.GmailProfileAddress,
+		telegramChats:            opts.TelegramChats,
 		started:                  make(chan struct{}),
 		readSnapshotSlots:        make(chan struct{}, readSnapshotConcurrency),
 		mcpEvents:                opts.MCPEvents,

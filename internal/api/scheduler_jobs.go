@@ -48,6 +48,7 @@ const (
 	sourceTypeGmail        = "gmail"
 	sourceTypeMatrix       = "matrix"
 	sourceTypeSlack        = "slack"
+	sourceTypeTelegram     = "telegram"
 	sourceTypeTelegramSync = "telegram_sync"
 	sourceTypeInline       = "inline"
 )
