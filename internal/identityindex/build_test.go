@@ -1137,9 +1137,9 @@ func TestValidateRejectsDomainMembersMissingColumn(t *testing.T) {
 	require.NoError(t, err)
 	oldRoot := moveRelationshipDatasetAside(t, root, DatasetDomainMembers)
 	source := quoteSQLString(relationshipParquetGlob(oldRoot, DatasetDomainMembers))
-	writeRelationshipParquet(t, db, root, DatasetDomainMembers, "SELECT domain, kind FROM read_parquet('"+source+"')")
+	writeRelationshipParquet(t, db, root, DatasetDomainMembers, "SELECT domain, kind, id AS missing_id FROM read_parquet('"+source+"')")
 	err = Validate(t.Context(), db, ValidationOptions{OutputRoot: root, RequiredOutputDatasets: RequiredDatasets})
-	require.ErrorContains(t, err, "id")
+	require.ErrorContains(t, err, "validate explore_domain_members schema: column 3 expected id BIGINT, got missing_id BIGINT")
 }
 
 func TestBuildDomainMembersDistinctRows(t *testing.T) {
@@ -1168,7 +1168,7 @@ func TestBuildDomainMembersDistinctRows(t *testing.T) {
 	}, got)
 }
 
-func TestBuildAppendRepairDomainMembersMatchFullBuild(t *testing.T) {
+func TestBuildAppendRepairDatasetsMatchFullBuild(t *testing.T) {
 	committedRoot, db := writeRelationshipBaseFixture(t, false)
 	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot})
 	require.NoError(t, err)

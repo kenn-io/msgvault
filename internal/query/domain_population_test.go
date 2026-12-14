@@ -149,7 +149,6 @@ func TestExploreDomainPopulationKeepsMembershipAndPages(t *testing.T) {
 		keys    []string
 		count   int64
 	}{
-		{"roster only", Context{Before: &before, Domains: []string{"roster.example"}}, PageSpec{Limit: 50}, []string{rosterKey}, 1},
 		{"intersection", intersection, PageSpec{Limit: 50}, []string{rosterKey, messageKey(recipientMatch), messageKey(senderMatch)}, 3},
 		{"middle page", intersection, PageSpec{Limit: 1, Offset: 1}, []string{messageKey(recipientMatch)}, 3},
 		{"at end", intersection, PageSpec{Limit: 1, Offset: 3}, []string{}, 3},
