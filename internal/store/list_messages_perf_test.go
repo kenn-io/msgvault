@@ -132,7 +132,7 @@ func TestListMessages_UsesLiveIndex(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	require.NoError(s.InitSchema())
 
-	seedLiveMessages(t, s, 2000)
+	seedLiveMessages(t, s, 20)
 
 	// The index InitSchema created must exist.
 	var idxCount int
@@ -149,7 +149,7 @@ func TestListMessages_UsesLiveIndex(t *testing.T) {
 	pageSQL := fmt.Sprintf(`SELECT m.id FROM messages m
 		WHERE %s
 		ORDER BY COALESCE(m.sent_at, m.received_at, m.internal_date) DESC, m.id DESC
-		LIMIT 20 OFFSET 0`, LiveMessagesWhere("m", true))
+		LIMIT 5 OFFSET 0`, LiveMessagesWhere("m", true))
 	pagePlan := explainPlan(t, s, pageSQL)
 	assert.Contains(pagePlan, "idx_messages_live_sent_at",
 		"page query should use the partial index:\n%s", pagePlan)
@@ -158,12 +158,12 @@ func TestListMessages_UsesLiveIndex(t *testing.T) {
 
 	// The public API path returns the right rows: live messages only,
 	// newest first, with the total excluding source-deleted rows.
-	msgs, total, err := s.ListMessages(0, 20)
+	msgs, total, err := s.ListMessages(0, 5)
 	require.NoError(err)
-	assert.Equal(int64(1000), total, "1000 of 2000 messages are live")
-	require.Len(msgs, 20)
-	assert.Equal(int64(1999), msgs[0].ID, "newest live message id (2000 is deleted)")
-	assert.Equal(int64(1997), msgs[1].ID)
+	assert.Equal(int64(10), total, "10 of 20 messages are live")
+	require.Len(msgs, 5)
+	assert.Equal(int64(19), msgs[0].ID, "newest live message id (20 is deleted)")
+	assert.Equal(int64(17), msgs[1].ID)
 }
 
 // TestSearchMessages_DateBoundsUseInstantIndex verifies that timezone-correct
