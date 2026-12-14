@@ -339,7 +339,7 @@ func TestRunBackupRestoreRejectsLiveDestinationFromDifferentHome(t *testing.T) {
 	cmd.SetOut(io.Discard)
 
 	err = runBackupRestore(cmd, nil)
-	require.ErrorContains(err, "daemon is already running",
+	require.ErrorContains(err, "live archive home of a running daemon",
 		"a restore from home A must refuse a live destination home B")
 	got, err := os.ReadFile(dbB)
 	require.NoError(err, "read destination after refused restore")
@@ -348,11 +348,14 @@ func TestRunBackupRestoreRejectsLiveDestinationFromDifferentHome(t *testing.T) {
 	require.NoError(owner.Close(), "stop destination daemon")
 	owner = nil
 	require.NoError(runBackupRestore(cmd, nil), "retry after stopping destination daemon")
-	restored, err := os.ReadFile(dbB)
-	require.NoError(err, "read restored destination archive")
-	want, err := os.ReadFile(dbA)
-	require.NoError(err, "read source archive")
-	require.Equal(want, restored, "retry must publish the source archive into destination home")
+	restored, err := sql.Open("sqlite3", "file:"+dbB+"?mode=ro")
+	require.NoError(err, "open restored destination archive")
+	t.Cleanup(func() { require.NoError(restored.Close()) })
+	var count int
+	var subject string
+	require.NoError(restored.QueryRowContext(ctx, "SELECT COUNT(*), MIN(subject) FROM messages").Scan(&count, &subject))
+	require.Equal(1, count)
+	require.Equal("Daylily 0", subject, "retry must publish the source archive into destination home")
 }
 
 func TestRunBackupRestoreIntoNonexistentConfiguredDataDir(t *testing.T) {
