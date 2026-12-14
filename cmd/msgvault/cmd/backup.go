@@ -800,7 +800,7 @@ func refuseRestoreIntoDaemonHome(target, dataDir string) error {
 	}
 	if rt := findAnyDaemonRuntime(dataDir); rt != nil {
 		return fmt.Errorf(
-			"backup restore: target %s is the live archive home of a running daemon; stop the daemon first (msgvault daemon stop) or restore elsewhere",
+			"backup restore: target %s is the live archive home of a running daemon; stop the destination daemon first or restore elsewhere",
 			target)
 	}
 	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
@@ -809,7 +809,7 @@ func refuseRestoreIntoDaemonHome(target, dataDir string) error {
 	}
 	if ownershipHeld {
 		return fmt.Errorf(
-			"backup restore: target %s is the live archive home of a running daemon; stop the daemon first (msgvault daemon stop) or restore elsewhere",
+			"backup restore: target %s is the live archive home of a running daemon; stop the destination daemon first or restore elsewhere",
 			target)
 	}
 	return nil
