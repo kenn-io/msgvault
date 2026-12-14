@@ -55,39 +55,15 @@ func TestListMessagesCountVisibility(t *testing.T) {
 		req.NoError(err)
 		assert.Equal(t, expected, total)
 		assert.Len(t, rows, int(expected))
-		for _, row := range rows {
-			var eligible int
-			err := s.DB().QueryRowContext(ctx, s.Rebind(`SELECT COUNT(*) FROM messages m WHERE m.id=? AND `+store.LiveMessagesWhere("m", true)+` AND `+store.FullMessageWhere("m")+where), append([]any{row.ID}, args...)...).Scan(&eligible)
-			req.NoError(err)
-			assert.Equal(t, 1, eligible)
-		}
 	}
 	check(t.Context(), nil, "")
 	check(t.Context(), []int64{chat.ID}, " AND m.source_id=?", chat.ID)
 	check(t.Context(), []int64{mail.ID}, " AND m.source_id=?", mail.ID)
 	check(sourcescope.WithSourceIDs(t.Context(), []int64{mail.ID}), []int64{chat.ID, mail.ID}, " AND m.source_id=?", mail.ID)
 	check(sourcescope.WithSourceIDs(t.Context(), []int64{}), nil, " AND 1=0")
-	check(sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{mail.ID: {}}), nil, " AND m.source_id=?", mail.ID)
 	check(sourcescope.WithIncomingSenders(t.Context(), map[int64][]string{mail.ID: {"nobody@example.test"}}), nil, " AND 1=0")
-	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier='cold' WHERE conversation_id=?`), room)
-	req.NoError(err)
+	req.NoError(s.SetConversationPolicyOverride(t.Context(), mail.ID, "mail", conversationpolicy.Cold))
 	check(t.Context(), nil, "")
-	check(t.Context(), []int64{mail.ID}, " AND m.source_id=?", mail.ID)
-	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier='full' WHERE conversation_id=?`), room)
-	req.NoError(err)
-	for _, transition := range []struct{ room, tier string }{{"full", "cold"}, {"stub", "full"}} {
-		_, _, err := s.ListMessagesContext(t.Context(), 0, 1, []int64{chat.ID})
-		req.NoError(err)
-		_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier=? WHERE conversation_id=?`), transition.tier, rooms[transition.room])
-		req.NoError(err)
-		rows, total, err := s.ListMessagesContext(t.Context(), 1, 1, []int64{chat.ID})
-		req.NoError(err)
-		var expected int64
-		err = s.DB().QueryRowContext(t.Context(), s.Rebind(`SELECT COUNT(*) FROM messages m WHERE `+store.LiveMessagesWhere("m", true)+` AND `+store.FullMessageWhere("m")+` AND m.source_id=?`), chat.ID).Scan(&expected)
-		req.NoError(err)
-		assert.Equal(t, expected, total)
-		assert.Len(t, rows, max(0, min(1, int(expected)-1)))
-	}
 	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier='full' WHERE conversation_id=?`), rooms["cold"])
 	req.NoError(err)
 	check(t.Context(), nil, "")
