@@ -129,8 +129,7 @@ func runMatrixSync(
 					}
 				}
 				if bridgeErr != nil {
-					slog.Warn("WhatsApp bridge unavailable; importing portal rooms as Matrix", "error", bridgeErr)
-					bridge = nil
+					return fmt.Errorf("WhatsApp bridge unavailable: %w", bridgeErr)
 				}
 			}
 			imp := matrixsource.NewImporter(s, runtime)

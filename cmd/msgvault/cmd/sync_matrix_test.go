@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"fmt"
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -155,4 +158,23 @@ func TestMatrixSyncSummaryRefusedRoom(t *testing.T) {
 	require.ErrorContains(t, err, "M_FORBIDDEN")
 	require.ErrorContains(t, err, "!other:example.org")
 	assert.Contains(t, out.String(), "Matrix @archive:example.org: 0 rooms")
+}
+
+func TestMatrixSyncRejectsUnavailableWhatsAppBridge(t *testing.T) {
+	for _, invalidDB := range []bool{false, true} {
+		t.Run(fmt.Sprintf("invalid-db-%t", invalidDB), func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			source, err := st.GetOrCreateSource(sourceTypeMatrix, "@archive:example.org")
+			require.NoError(t, err)
+			home := t.TempDir()
+			cfg := &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}}
+			cfg.Matrix.WhatsAppBridgeDB = filepath.Join(home, "bridge.db")
+			if invalidDB {
+				require.NoError(t, os.WriteFile(cfg.Matrix.WhatsAppBridgeDB, []byte("invalid database"), 0600))
+			}
+			require.NoError(t, matrixsource.SaveCredentials(cfg.TokensDir(), matrixsource.Credentials{Homeserver: "https://example.org", UserID: source.Identifier, DeviceID: "ARCHIVE", AccessToken: "token"}))
+			err = runMatrixSync(t.Context(), st, cfg, "", false, false, nil, nil, io.Discard)
+			require.ErrorContains(t, err, "WhatsApp bridge unavailable")
+		})
+	}
 }

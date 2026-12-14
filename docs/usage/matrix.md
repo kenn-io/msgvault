@@ -226,6 +226,7 @@ source that `import-whatsapp --phone` uses for that number:
 - Media messages are stored as a label and caption (for example
   `[image] caption`). The bridge import does not download media, so the
   `[matrix]` media settings do not apply to these messages.
+- Reactions are imported from the bridge.
 - Edits from the original sender replace the body; replies link to the
   message they quote.
 - The raw form (`raw_format = matrix_whatsapp_json`) holds the Matrix event,
@@ -233,14 +234,15 @@ source that `import-whatsapp --phone` uses for that number:
   IDs.
 
 Existing copies in the `matrix` source remain there, so search can show both copies.
-Room inclusion and exclusion settings apply to bridge portals too. Encrypted bridge
+Room inclusion and exclusion settings apply to bridge portals too. Unlike other Matrix rooms, a bridged chat you include later doesn't get its older history automatically; run `sync-matrix --full` once.
+Encrypted bridge
 events use the Matrix key backup; a missing key fails the bridge sync so it can be
 retried. Events refused with 403 or 404 are counted in the sync summary.
 
 msgvault opens the bridge database read-only. The first run for a number
 imports everything the bridge has; later runs start seven days before the last
 successful run, and
-`sync-matrix --full` revisits everything. The bridge only knows messages from
+`sync-matrix --full` revisits everything. Deletions and edits of older messages outside the sync window require `--full`. The bridge only knows messages from
 the moment a number was linked (or what its history sync delivered), so keep
 an earlier WhatsApp Desktop import for older history.
 
