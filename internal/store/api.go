@@ -755,11 +755,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		}
 	}
 
-	// subject: filter — LOWER on both sides for PG portability.
-	// SQLite's default LIKE is ASCII-case-insensitive; PG's is strict-
-	// case, so a bare `m.subject LIKE '%invoice%'` returned zero hits
-	// against "Invoice from acme" on PG. Every other LIKE in this
-	// function already wraps with LOWER.
+	// subject: filters use the dialect's Unicode-aware lowercase on both
+	// sides for case-insensitive literal substring matching.
 	for _, term := range q.SubjectTerms {
 		// An empty subject term would build LIKE '%%' and match every
 		// message; skip it. (The parser already drops empties; this guards
@@ -768,8 +765,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		if strings.TrimSpace(term) == "" {
 			continue
 		}
-		conditions = append(conditions,
-			`LOWER(m.subject) LIKE LOWER(?) ESCAPE '\'`)
+		conditions = append(conditions, fmt.Sprintf(`%s LIKE %s ESCAPE '\'`,
+			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
 		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
 	}
 
@@ -989,7 +986,8 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		if strings.TrimSpace(term) == "" {
 			continue
 		}
-		conditions = append(conditions, `NOT (LOWER(COALESCE(m.subject, '')) LIKE LOWER(?) ESCAPE '\')`)
+		conditions = append(conditions, fmt.Sprintf(`NOT (%s LIKE %s ESCAPE '\')`,
+			s.dialect.UnicodeLowerExpression("COALESCE(m.subject, '')"), s.dialect.UnicodeLowerExpression("?")))
 		args = append(args, "%"+escapeLike(strings.ToLower(term))+"%")
 	}
 	for _, listID := range q.Exclude.ListIDs {

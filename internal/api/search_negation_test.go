@@ -16,7 +16,47 @@ import (
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+func TestHandleSearchUnicodeSubjectHTTP(t *testing.T) {
+	f := storetest.New(t)
+	accent := f.NewMessage().WithSubject("ÉCOLE résumé").Create(t, f.Store)
+	greek := f.NewMessage().WithSubject("ΣΧΟΛΕΙΟ").Create(t, f.Store)
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Store:  f.Store,
+		Engine: query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()),
+		Logger: testLogger(),
+	})
+	for _, tc := range []struct {
+		query string
+		ids   []int64
+	}{
+		{"subject:école", []int64{accent}},
+		{"subject:ÉCOLE", []int64{accent}},
+		{"subject:σχολειο", []int64{greek}},
+		{"-subject:école", []int64{greek}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			u := "/api/v1/search?mode=fts&q=" + url.QueryEscape(tc.query)
+			rec := httptest.NewRecorder()
+			srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, u, nil))
+			require.Equal(http.StatusOK, rec.Code, rec.Body.String())
+
+			var resp SearchResult
+			require.NoError(json.Unmarshal(rec.Body.Bytes(), &resp))
+			ids := make([]int64, len(resp.Messages))
+			for i, msg := range resp.Messages {
+				ids[i] = msg.ID
+			}
+			assert.ElementsMatch(tc.ids, ids)
+			assert.Equal(int64(len(tc.ids)), resp.Total)
+		})
+	}
+}
 
 func TestHandleSearchNegationHTTP(t *testing.T) {
 	t.Parallel()
