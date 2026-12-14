@@ -329,6 +329,14 @@ func TestGetMessage(t *testing.T) {
 	assert.Equal("Message body 1", msg.BodyText)
 }
 
+func TestGetMessagePreservesCancellation(t *testing.T) {
+	env := newTestEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := env.Engine.GetMessage(ctx, 1)
+	require.ErrorIs(t, err, context.Canceled)
+}
+
 func TestGetMessageWithAttachments(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

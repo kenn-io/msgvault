@@ -2257,13 +2257,9 @@ func TestGetMessage(t *testing.T) {
 	})
 
 	t.Run("nil message without error", func(t *testing.T) {
-		eng2 := &querytest.MockEngine{
-			GetMessageFunc: func(context.Context, int64) (*query.MessageDetail, error) {
-				return nil, nil //nolint:nilnil // mirrors Engine.GetMessage not-found contract
-			},
-		}
-		h2 := newTestHandlers(eng2)
-		runToolExpectError(t, "get_message", h2.getMessage, map[string]any{"id": float64(42)})
+		h2 := newTestHandlers(&querytest.MockEngine{})
+		r := runToolExpectError(t, "get_message", h2.getMessage, map[string]any{"id": float64(42)})
+		assert.Equal(t, "message not found", resultText(t, r))
 	})
 
 	t.Run("utf8 sequential paging", func(t *testing.T) {
@@ -3136,17 +3132,31 @@ func TestSearchInMessage(t *testing.T) {
 	})
 
 	t.Run("nil message without error", func(t *testing.T) {
-		eng := &querytest.MockEngine{
-			GetMessageFunc: func(context.Context, int64) (*query.MessageDetail, error) {
-				return nil, nil //nolint:nilnil // mirrors Engine.GetMessage not-found contract
-			},
-		}
-		h := newTestHandlers(eng)
-		runToolExpectError(t, "search_in_message", h.searchInMessage, map[string]any{
+		h := newTestHandlers(&querytest.MockEngine{})
+		r := runToolExpectError(t, "search_in_message", h.searchInMessage, map[string]any{
 			"id":    float64(42),
 			"query": "resistor",
 		})
+		assert.Equal(t, "message not found", resultText(t, r))
 	})
+}
+
+func TestMessageLookupPreservesOperationalError(t *testing.T) {
+	cause := errors.New("message lookup failed")
+	h := newTestHandlers(&querytest.MockEngine{
+		GetMessageFunc: func(context.Context, int64) (*query.MessageDetail, error) {
+			return nil, cause
+		},
+	})
+	for name, handler := range map[string]toolHandler{
+		ToolGetMessage: h.getMessage, ToolSearchInMessage: h.searchInMessage,
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, err := handler(t.Context(), toolRequest{arguments: map[string]any{"id": float64(42), "query": "resistor"}})
+			require.ErrorIs(t, err, cause)
+			assert.Nil(t, result)
+		})
+	}
 }
 
 // TestSearchInMessage_VectorNilMessage regression-guards roborev's finding that
@@ -3162,11 +3172,7 @@ func TestSearchInMessage_VectorNilMessage(t *testing.T) {
 	engine := hybrid.NewEngine(backend, nil, realEmbedder{dim: 4}, hybrid.Config{
 		ExpectedFingerprint: cfg.GenerationFingerprint(), RRFK: 60, KPerSignal: 10,
 	})
-	eng := &querytest.MockEngine{
-		GetMessageFunc: func(context.Context, int64) (*query.MessageDetail, error) {
-			return nil, nil //nolint:nilnil // mirrors Engine.GetMessage not-found contract
-		},
-	}
+	eng := &querytest.MockEngine{}
 	h := &handlers{
 		engine:       eng,
 		hybridEngine: engine,

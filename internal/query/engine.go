@@ -41,6 +41,9 @@ type Engine interface {
 
 	// Message queries
 	ListMessages(ctx context.Context, filter MessageFilter) ([]MessageSummary, error)
+
+	// GetMessage returns (nil, nil) if no message matches the ID in the current scope.
+	// It returns a non-nil error for operational failures.
 	GetMessage(ctx context.Context, id int64) (*MessageDetail, error)
 	GetMessageBySourceID(ctx context.Context, sourceMessageID string, sourceIDs []int64) (*MessageDetail, error)
 	GetAttachment(ctx context.Context, id int64) (*AttachmentInfo, error)
