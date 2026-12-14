@@ -108,13 +108,11 @@ func TestExportEMLHTTPRawDataHintOnlyWhenRawIsMissing(t *testing.T) {
 }
 
 func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
-	require := require.New(t)
-	assert := assert.New(t)
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("message_import", "north@example.test")
-	require.NoError(err)
+	require.NoError(t, err)
 	convID, err := st.EnsureConversation(t.Context(), src.ID, "room", "Room")
-	require.NoError(err)
+	require.NoError(t, err)
 	_, err = st.PersistMessage(&store.MessagePersistData{
 		Message: &store.Message{
 			SourceID:        src.ID,
@@ -125,7 +123,7 @@ func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
 		RawMIME:   []byte(`{"external_id":"post-8","message_type":"chat_line"}`),
 		RawFormat: "message_json",
 	})
-	require.NoError(err)
+	require.NoError(t, err)
 
 	cmd, out, dataDir := emlArchiveCommand(t, st, nil)
 	for _, tc := range []struct {
@@ -144,7 +142,8 @@ func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
 			checks.Contains(err.Error(), "original MIME unavailable")
 			checks.Empty(out.Bytes(), "stdout")
 			if tc.output != stdoutSentinel {
-				checks.ErrorIs(os.Stat(tc.output), os.ErrNotExist, "output file")
+				_, statErr := os.Stat(tc.output)
+				checks.ErrorIs(statErr, os.ErrNotExist, "output file")
 			}
 		})
 	}
