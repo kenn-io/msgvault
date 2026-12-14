@@ -273,12 +273,10 @@ func TestSearch_FromNameWithApostrophe(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	dana := env.AddParticipant(dbtest.ParticipantOpts{
-		Email:       new("dana@example.test"),
-		DisplayName: new("Dana O'Neil"),
+		Email: new("dana@example.test"),
 	})
 	otto := env.AddParticipant(dbtest.ParticipantOpts{
-		Email:       new("otto@example.test"),
-		DisplayName: new("Otto Bay"),
+		Email: new("otto@example.test"),
 	})
 	danaMessage := env.AddMessage(dbtest.MessageOpts{Subject: "Minutes", FromID: dana})
 	ottoMessage := env.AddMessage(dbtest.MessageOpts{Subject: "Lunch", FromID: otto})
@@ -286,7 +284,7 @@ func TestSearch_FromNameWithApostrophe(t *testing.T) {
 	env.SetFromName(ottoMessage, "Otto Bay")
 	_, err := env.DB.ExecContext(t.Context(), `
 		INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?), (?, ?)`,
-		danaMessage, "Blue folder.", ottoMessage, "Neil booked a table.")
+		danaMessage, "Don't forget the blue folder.", ottoMessage, "Neil booked a table.")
 	require.NoError(t, err)
 	env.EnableFTS()
 
@@ -303,6 +301,7 @@ func TestSearch_FromNameWithApostrophe(t *testing.T) {
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:O'Neil`))
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:"O'Neil"`))
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:O'Neil subject:Minutes`))
+	assert.ElementsMatch(t, []int64{danaMessage}, ids(`don't`))
 }
 
 // TestSearch_ListIDFilters catches Search dropping list: predicates after FTS

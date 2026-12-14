@@ -138,6 +138,16 @@ func TestParse(t *testing.T) {
 					want:  Query{TextTerms: []string{"hello", "world"}},
 				},
 				{
+					name:  "bare text with apostrophe",
+					query: "don't",
+					want:  Query{TextTerms: []string{"don't"}},
+				},
+				{
+					name:  "subject with apostrophe and following text",
+					query: "subject:Don't stop",
+					want:  Query{SubjectTerms: []string{"Don't"}, TextTerms: []string{"stop"}},
+				},
+				{
 					name:  "quoted phrase",
 					query: `"hello world"`,
 					want:  Query{TextTerms: []string{"hello world"}},
@@ -195,6 +205,34 @@ func TestParse(t *testing.T) {
 					name:  "quoted from display name with apostrophe",
 					query: `from:"O'Neil"`,
 					want:  Query{FromAddrs: []string{"o'neil"}},
+				},
+				{
+					name:  "from display name with apostrophe and following filter",
+					query: `from:O'Neil subject:Minutes`,
+					want: Query{
+						FromAddrs:    []string{"o'neil"},
+						SubjectTerms: []string{"Minutes"},
+					},
+				},
+				{
+					name:  "single-quoted phrase",
+					query: `'foo bar'`,
+					want:  Query{TextTerms: []string{"foo bar"}},
+				},
+				{
+					name:  "negated single-quoted phrase",
+					query: `-'foo bar'`,
+					want:  Query{Exclude: Exclusions{TextTerms: []string{"foo bar"}}},
+				},
+				{
+					name:  "single-quoted from display name phrase",
+					query: `from:'O Neil'`,
+					want:  Query{FromAddrs: []string{"'o neil'"}},
+				},
+				{
+					name:  "from address with apostrophe",
+					query: `from:dana.o'neil@example.test`,
+					want:  Query{FromAddrs: []string{"dana.o'neil@example.test"}},
 				},
 				{
 					name:  "empty subject value is dropped",
