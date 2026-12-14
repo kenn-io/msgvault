@@ -781,18 +781,26 @@ func TestMergeSourcesAllowsOverlappingBeeperNetworkFamilies(t *testing.T) {
 
 func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 	for _, tt := range []struct {
-		name, from, into string
-		compatible       bool
+		name, from, into         string
+		fromNetwork, intoNetwork string
+		refusal                  string
 	}{
-		{"WeChat", "sh-wechat sh-wechat-example-123", "wechat", true},
-		{"LINE", "line", "sh-line sh-line-example", true},
-		{"X", "x", "sh-twitter", true},
-		{"Messenger", "facebookgo local-facebook-example opaque", "sh-meta", true},
-		{"different networks", "signal", "whatsapp", false},
-		{"reverse LINE", "sh-line", "line", true},
-		{"ambiguous Meta", "instagram", "sh-meta", false},
-		{"unknown bridge", "opaque", "sh-opaque", false},
-		{"qualified only", "line", "sh-line-example", false},
+		{"WeChat", "sh-wechat sh-wechat-example-123", "wechat", "", "", ""},
+		{"reverse WeChat", "wechat", "sh-wechat", "", "", ""},
+		{"LINE", "line", "sh-line sh-line-example", "", "", ""},
+		{"reverse LINE", "sh-line", "line", "", "", ""},
+		{"X", "x", "sh-twitter", "", "", ""},
+		{"reverse X", "sh-twitter", "x", "", "", ""},
+		{"Messenger", "facebookgo local-facebook-example opaque", "sh-meta", "", "", "facebookgo"},
+		{"Instagram on Meta", "facebookgo", "sh-meta", "", "instagram", "instagram"},
+		{"ambiguous Meta", "instagram", "sh-meta", "", "", "sh-meta"},
+		{"different networks", "signal", "whatsapp", "", "", "from [signal], into [whatsapp]"},
+		{"multiple networks", "whatsapp signal", "sh-line sh-line-example", "", "", "from [signal whatsapp], into [sh-line unknown]"},
+		{"unknown bridge", "opaque", "sh-opaque", "", "", "unknown"},
+		{"qualified only", "line", "sh-line-example", "", "", "unknown"},
+		{"metadata only", "", "", "line", "sh-line", "incompatible recorded"},
+		{"conflicting metadata", "line", "sh-line", "", "signal", "signal"},
+		{"shared room conflict", "line", "sh-line", "line", "sh-line", "shared conversation has incompatible provider identity"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			require := require.New(t)
@@ -801,6 +809,15 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 			require.NoError(err)
 			into, err := st.GetOrCreateSource("beeper", "live-example")
 			require.NoError(err)
+			oldMessage, oldRoom := mergeFixtureMessage(t, st, from.ID, "shared-room", "old", "history", 1)
+			_, liveRoom := mergeFixtureMessage(t, st, into.ID, "shared-room", "new", "current", 2)
+			for room, network := range map[int64]string{oldRoom: tt.fromNetwork, liveRoom: tt.intoNetwork} {
+				if network != "" {
+					_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET metadata = ? WHERE id = ?`),
+						`{"network":"`+network+`"}`, room)
+					require.NoError(err)
+				}
+			}
 			participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
 			require.NoError(err)
 			for id, services := range map[int64]string{from.ID: tt.from, into.ID: tt.into} {
@@ -819,16 +836,22 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 				}
 			}
 			req := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: true}
-			_, err = st.MergeSourcesContext(t.Context(), req)
-			if !tt.compatible {
+			preview, err := st.MergeSourcesContext(t.Context(), req)
+			if tt.refusal != "" {
 				require.ErrorIs(err, store.ErrSourceMergeInvalid)
-				require.ErrorContains(err, fmt.Sprintf("from [%q], into [%q]", tt.from, tt.into))
+				require.ErrorContains(err, tt.refusal)
+				assert.NotContains(t, err.Error(), "example")
 				return
 			}
 			require.NoError(err)
+			assert.Equal(t, int64(1), preview.MessagesMoved)
+			assert.Zero(t, preview.DuplicatesHidden)
 			req.DryRun = false
 			_, err = st.MergeSourcesContext(t.Context(), req)
 			require.NoError(err)
+			var room int64
+			require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT conversation_id FROM messages WHERE id = ?`), oldMessage).Scan(&room))
+			assert.Equal(t, liveRoom, room)
 			observations, err := st.ListParticipantObservationsContext(t.Context(), participant, false)
 			require.NoError(err)
 			var got []string

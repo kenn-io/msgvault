@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -587,8 +586,11 @@ func buildSourceMergePlan(ctx context.Context, tx *loggedTx, from, into int64, r
 
 // Provider-recorded families are stronger evidence than mutable display names.
 func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into int64) error {
-	read := func(sourceID int64) (map[string]bool, error) {
-		families := map[string]bool{}
+	// Every key can match literally. Only observation slugs consistent with
+	// all conversation evidence can also match a bridge alias.
+	type family struct{ aliasEligible bool }
+	read := func(sourceID int64) (map[string]family, error) {
+		families := map[string]family{}
 		rows, err := tx.QueryContext(ctx, `SELECT CAST(metadata AS TEXT) FROM conversations WHERE source_id = ? AND metadata IS NOT NULL`, sourceID)
 		if err != nil {
 			return nil, err
@@ -603,7 +605,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			if json.Unmarshal([]byte(raw), &metadata) == nil {
 				for _, key := range []string{"network", "service"} {
 					if value, ok := metadata[key].(string); ok && strings.TrimSpace(value) != "" {
-						families[strings.ToLower(strings.TrimSpace(value))] = true
+						families[strings.ToLower(strings.TrimSpace(value))] = family{}
 					}
 				}
 			}
@@ -611,6 +613,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return nil, err
 		}
+		metadata := maps.Clone(families)
 		rows, err = tx.QueryContext(ctx, `SELECT slug FROM communication_services cs WHERE EXISTS (SELECT 1 FROM participant_contact_observations o WHERE o.source_id = ? AND o.service_id = cs.id AND o.source = 'archive_observation' AND o.source_ref LIKE 'beeper:%')`, sourceID)
 		if err != nil {
 			return nil, err
@@ -621,7 +624,8 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 				_ = rows.Close()
 				return nil, err
 			}
-			families[slug] = true
+			_, matches := metadata[slug]
+			families[slug] = family{aliasEligible: len(metadata) == 0 || (len(metadata) == 1 && matches)}
 		}
 		return families, errors.Join(rows.Err(), rows.Close())
 	}
@@ -636,24 +640,43 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 	if len(left) == 0 || len(right) == 0 {
 		return nil
 	}
-	for family := range left {
-		if right[family] {
+	for name := range left {
+		if _, ok := right[name]; ok {
 			return nil
 		}
 	}
 	// Only these recorded bridge names establish cross-generation compatibility.
 	// Account-qualified slugs and opaque IDs cannot be reduced by prefix.
-	for _, pair := range [][2]string{
-		{"wechat", "sh-wechat"},
-		{"line", "sh-line"},
-		{"x", "sh-twitter"},
-		{"facebookgo", "sh-meta"},
-	} {
-		a, b := pair[0], pair[1]
-		if (left[a] && right[b]) || (left[b] && right[a]) {
+	bridges := map[string]string{
+		"sh-wechat":  "wechat",
+		"sh-line":    "line",
+		"sh-twitter": "x",
+	}
+	for bridge, native := range bridges {
+		if (left[bridge].aliasEligible && right[native].aliasEligible) ||
+			(left[native].aliasEligible && right[bridge].aliasEligible) {
 			return nil
 		}
 	}
-	return invalidSourceMerge(fmt.Sprintf("sources have incompatible recorded Beeper networks (from %q, into %q)",
-		slices.Sorted(maps.Keys(left)), slices.Sorted(maps.Keys(right))))
+	// Dynamic slugs and metadata can contain account handles. Report only
+	// recognized names, keeping the output bounded by the service catalog.
+	known := map[string]bool{"facebookgo": true, "sh-meta": true}
+	for _, service := range seededCommunicationServices {
+		known[service.Slug] = true
+	}
+	describe := func(families map[string]family) []string {
+		var names []string
+		for name := range families {
+			if known[name] || bridges[name] != "" {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+		if len(names) < len(families) {
+			names = append(names, "unknown")
+		}
+		return names
+	}
+	return invalidSourceMerge(fmt.Sprintf("sources have incompatible recorded Beeper networks (from %v, into %v)",
+		describe(left), describe(right)))
 }
