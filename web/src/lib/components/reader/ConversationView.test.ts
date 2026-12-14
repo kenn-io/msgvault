@@ -42,24 +42,14 @@ function omittedMessage(id: number) {
 }
 
 describe('ConversationView', () => {
-  it('shows a gap between mail cards', async () => {
+  it.each([{ type: 'email', hasGap: true }, { type: 'slack', hasGap: false }])('shows a gap between $type cards: $hasGap', async ({ type, hasGap }) => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      id: 7, anchor_id: 1, messages: [message(1), message(2)],
+      id: 7, anchor_id: 1, messages: [message(1, type), message(2, type)],
       has_before: false, has_after: false, total: 2
     }));
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
     await screen.findByRole('article', { name: 'Message 1' });
-    expect(screen.getByText('1 day later')).toBeTruthy();
-  });
-
-  it('shows no gap between a chat message and a following mail message', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      id: 7, anchor_id: 1, messages: [message(1, 'slack'), message(2)],
-      has_before: false, has_after: false, total: 2
-    }));
-    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
-    await screen.findByRole('article', { name: 'Message 1' });
-    expect(screen.queryByText('1 day later')).toBeNull();
+    expect(Boolean(screen.queryByText('1 day later'))).toBe(hasGap);
   });
 
   it('loads the selected omitted message while it stays collapsed', async () => {

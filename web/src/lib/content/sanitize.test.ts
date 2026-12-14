@@ -246,17 +246,9 @@ describe('sanitizeArchivedHTML', () => {
     expect(template.content.textContent).toContain('Do you have any updates?');
   });
 
-  it('leaves an Outlook forward without new content visible', () => {
-    const result = sanitizeArchivedHTML('<div id="appendonsend"></div><hr><div id="divRplyFwdMsg">From: Alice</div><div>Forwarded content</div>', { messageId: 42, mail: true });
-    const template = document.createElement('template');
-    template.innerHTML = result.html;
-    expect(template.content.querySelector('details')).toBeNull();
-    expect(template.content.textContent).toContain('Forwarded content');
-  });
-
   it('does not treat earlier quotes or hidden preheaders as new content', () => {
-    for (const before of ['<blockquote>Earlier quote</blockquote>', '<div style="display:none">preview</div>']) {
-      const result = sanitizeArchivedHTML(`${before}<div id="appendonsend"></div><div>Forwarded content</div>`, { messageId: 42, mail: true });
+    for (const before of ['', '<blockquote>Earlier quote</blockquote>', '<div style="display:none">preview</div>']) {
+      const result = sanitizeArchivedHTML(`${before}<div id="appendonsend"></div><hr><div id="divRplyFwdMsg">From: Alice</div><div>Forwarded content</div>`, { messageId: 42, mail: true });
       const template = document.createElement('template');
       template.innerHTML = result.html;
       expect(template.content.querySelector('[data-archived-outlook-history]')).toBeNull();

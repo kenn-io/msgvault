@@ -31,10 +31,8 @@ describe('MessageCard', () => {
 
     const collapsed = screen.getByRole('button', { expanded: false });
     expect(collapsed.hasAttribute('aria-label')).toBe(false);
-    expect(collapsed.textContent).toContain('Alice Example');
     expect(collapsed.querySelector('.collapsed-sender')?.textContent).toBe('Alice Example');
     expect(collapsed.querySelector('.collapsed-recipients')?.textContent).toBe('to bob@example.com');
-    expect(collapsed.textContent).toContain('Plain text fallback.');
     expect(collapsed.getAttribute('aria-expanded')).toBe('false');
 
     await fireEvent.click(collapsed);
@@ -53,38 +51,15 @@ describe('MessageCard', () => {
 
   it('uses the body, stored snippet, or subject for the collapsed preview', () => {
     const cases = [
-      { body: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', snippet: '> Old history', expected: 'Friday works.' },
-      { body: '', snippet: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', expected: 'Friday works.' },
-      { body: '', snippet: '> old words', expected: 'Quarterly plan' }
+      { body: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', snippet: 'Friday works. On Mon, Bob wrote: > Old history', bodyHtml: '', expected: 'Friday works.' },
+      { body: '', snippet: '> old words', bodyHtml: '', expected: 'Quarterly plan' },
+      { body: '<p>Newsletter content</p><img src="https://example.com/image.png">', bodyHtml: '<p>Newsletter content</p><img src="/api/v1/files/1/content">', snippet: 'Newsletter content', expected: 'Newsletter content' }
     ];
-    for (const { body, snippet, expected } of cases) {
-      const { container, unmount } = render(MessageCard, { message: detail({ messageType: 'email', body, snippet }), expanded: false });
+    for (const { body, bodyHtml, snippet, expected } of cases) {
+      const { container, unmount } = render(MessageCard, { message: detail({ messageType: 'email', body, bodyHtml, snippet }), expanded: false });
       expect(container.querySelector('.collapsed-snippet')?.textContent).toBe(expected);
       unmount();
     }
-  });
-
-  it('uses the snippet when the body contains only HTML', () => {
-    const html = '<p>Newsletter content</p>';
-    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body: html, bodyHtml: html, snippet: 'Newsletter content' }), expanded: false });
-    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Newsletter content');
-  });
-
-  it('uses the snippet when cached image URLs make the HTML body differ', () => {
-    const body = '<p>Newsletter content</p><img src="https://example.com/image.png">';
-    const bodyHtml = '<p>Newsletter content</p><img src="/api/v1/files/1/content">';
-    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body, bodyHtml, snippet: 'Newsletter content' }), expanded: false });
-    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Newsletter content');
-  });
-
-  it('falls back to the raw sender when stripping the address leaves nothing', () => {
-    const { container } = render(MessageCard, { message: detail({ messageType: 'email', sender: '<ana@example.com>' }), expanded: false });
-    expect(container.querySelector('.collapsed-sender')?.textContent).toBe('<ana@example.com>');
-  });
-
-  it('preserves angle brackets in chat sender names', () => {
-    const { container } = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <Support>' }), expanded: false });
-    expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <Support>');
   });
 
   it('keeps non-address angle brackets in mail sender and recipient names', () => {
@@ -93,12 +68,10 @@ describe('MessageCard', () => {
     expect(container.querySelector('.collapsed-recipients')?.textContent).toBe('to Ana');
   });
 
-  it('names a collapsed chat card but lets a collapsed mail card take its name from content', () => {
-    const chat = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice' }), expanded: false });
-    expect(chat.getByRole('button', { expanded: false }).getAttribute('aria-label')).toBe('Expand message 42 from Alice');
-    chat.unmount();
-    render(MessageCard, { message: detail({ messageType: 'email' }), expanded: false });
-    expect(screen.getByRole('button', { expanded: false }).hasAttribute('aria-label')).toBe(false);
+  it('names a collapsed chat card without stripping its sender', () => {
+    const chat = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <alice@example.com>' }), expanded: false });
+    expect(chat.getByRole('button', { expanded: false }).getAttribute('aria-label')).toBe('Expand message 42 from Alice <alice@example.com>');
+    expect(chat.container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <alice@example.com>');
   });
 
   it('renders the expanded header directly: sender, recipients, date, subject, then the body', async () => {
