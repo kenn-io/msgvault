@@ -42,6 +42,16 @@ function omittedMessage(id: number) {
 }
 
 describe('ConversationView', () => {
+  it.each([{ type: 'email', hasGap: true }, { type: 'slack', hasGap: false }])('shows a gap between $type cards: $hasGap', async ({ type, hasGap }) => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [message(1, type), message(2, type)],
+      has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    await screen.findByRole('article', { name: 'Message 1' });
+    expect(Boolean(screen.queryByText('1 day later'))).toBe(hasGap);
+  });
+
   it('loads the selected omitted message while it stays collapsed', async () => {
     const fetchFn = vi.fn<typeof fetch>(async input => {
       const path = new URL((input as Request).url).pathname;
@@ -51,7 +61,7 @@ describe('ConversationView', () => {
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 1 });
     await screen.findByRole('article', { name: 'Message 2' });
     await waitFor(() => expect(fetchFn.mock.calls.some(([input]) => new URL((input as Request).url).pathname === '/api/v1/messages/1')).toBe(true));
-    expect(screen.getByRole('button', { name: /Expand message 1/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Preview 1/ })).toBeTruthy();
     expect(screen.queryByRole('article', { name: 'Message 1' })).toBeNull();
     expect(fetchFn.mock.calls.some(([input]) => new URL((input as Request).url).pathname === '/api/v1/messages/3')).toBe(false);
   });
@@ -111,8 +121,8 @@ describe('ConversationView', () => {
     expect(anchorCard.getAttribute('aria-current')).toBe('true');
     expect(anchorCard.textContent).toContain('alice@example.com');
     expect(anchorCard.textContent).toContain('to bob@example.com');
-    expect(screen.getByRole('button', { name: /Expand message 1/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /Expand message 3/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Preview 1/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Preview 3/ })).toBeTruthy();
     expect(screen.queryByRole('article', { name: 'Message 1' })).toBeNull();
     const url = new URL(requests[0]!.url);
     expect(url.pathname).toBe('/api/v1/conversations/7');
@@ -185,7 +195,7 @@ describe('ConversationView', () => {
     const onAnchorChange = vi.fn();
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onAnchorChange });
     await screen.findByRole('article', { name: 'Message 2' });
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     expect(await screen.findByRole('article', { name: 'Message 1' })).toBeTruthy();
     expect(screen.getByRole('article', { name: 'Message 2' })).toBeTruthy();
     expect(onAnchorChange).toHaveBeenCalledWith(1);
@@ -219,7 +229,7 @@ describe('ConversationView', () => {
     });
 
     await screen.findByRole('article', { name: 'Message 2' });
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     releaseStatus();
 
     await waitFor(() => expect(lookedUp.sort()).toEqual([1, 2]));
@@ -249,7 +259,7 @@ describe('ConversationView', () => {
     }, telemetryEvents, telemetryRequests);
     render(ConversationView, { client, conversationId: 7, anchorId: 1, titleAnchorId: 1 });
     await screen.findByText('Cached task 1');
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 2/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 2/ }));
     expect(await screen.findByText('Cached task 2')).toBeDefined();
     expect(screen.getByText('Cached task 1')).toBeDefined();
     expect(statusCalls).toBe(2);
@@ -279,7 +289,7 @@ describe('ConversationView', () => {
     await screen.findByRole('article', { name: 'Message 2' });
     await fireEvent.click(screen.getByRole('button', { name: /Collapse message 2/ }));
     expect(screen.queryByRole('article', { name: 'Message 2' })).toBeNull();
-    expect(screen.getByRole('button', { name: /Expand message 2/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Preview 2/ })).toBeTruthy();
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
@@ -372,7 +382,7 @@ describe('ConversationView', () => {
 
     // The stale thread disappears immediately; loading is shown while B pends.
     expect(screen.queryByRole('article', { name: 'Message 2' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Expand message 1/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Preview 1/ })).toBeNull();
     expect(screen.getByRole('status').textContent).toContain('Loading conversation');
 
     pending.get(8)!(Response.json({
@@ -508,7 +518,7 @@ describe('ConversationView', () => {
     render(ConversationView, { props: { client, conversationId: 7, anchorId: 1, titleAnchorId: 1 } });
     await screen.findByRole('alert');
     await waitFor(() => expect(telemetryEvents).toHaveLength(1));
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 2/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 2/ }));
     await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
     await waitFor(() => expect(telemetryEvents).toEqual([
       { event: 'error_shown', properties: { surface: 'web', kind: 'message' } },
@@ -541,7 +551,7 @@ describe('ConversationView', () => {
         if (action === 'collapse' || action === 'retry') {
           await fireEvent.click(screen.getByRole('button', { name: /Collapse message 1/ }));
           if (action === 'retry') {
-            await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+            await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
             await screen.findByText('Loading message…');
           }
         } else if (action === 'navigate') {
@@ -654,11 +664,11 @@ describe('ConversationView', () => {
     });
 
     await screen.findByRole('article', { name: 'Message 2' });
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     expect((await screen.findByRole('alert')).textContent).toContain('Failed to retrieve message');
 
     await fireEvent.click(screen.getByRole('button', { name: /Collapse message 1/ }));
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     await waitFor(() => expect(bodyRequests).toBe(2));
     await fireEvent.click(await screen.findByRole('button', { name: 'Retry' }));
     const card = await screen.findByRole('article', { name: 'Message 1' });
@@ -693,7 +703,7 @@ describe('ConversationView', () => {
       props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 }
     });
     await screen.findByRole('article', { name: 'Message 2' });
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 1/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 1/ }));
     await waitFor(() => expect(resolveBody).toBeDefined());
 
     await rendered.rerender({ client, conversationId: 8, anchorId: 80, titleAnchorId: 80 });
@@ -729,7 +739,7 @@ describe('ConversationView', () => {
     Object.defineProperty(card, 'offsetTop', { configurable: true, get: () => scroller.querySelector('[data-message-id="1"]') ? 320 : 200 });
     scroller.scrollTop = 70;
     await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
-    await screen.findByRole('button', { name: /Expand message 1/ });
+    await screen.findByRole('button', { name: /Preview 1/ });
     await waitFor(() => expect(scroller.scrollTop).toBe(190));
     expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
     expect(screen.getAllByRole('article', { name: 'Message 2' })).toHaveLength(1);
@@ -737,7 +747,7 @@ describe('ConversationView', () => {
     let url = new URL(requests.at(-1)!.url);
     expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after')]).toEqual(['2', '25', '0']);
     await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
-    await screen.findByRole('button', { name: /Expand message 3/ });
+    await screen.findByRole('button', { name: /Preview 3/ });
     expect(screen.queryByRole('button', { name: 'Load later messages' })).toBeNull();
     url = new URL(requests.at(-1)!.url);
     expect([url.searchParams.get('anchor'), url.searchParams.get('before'), url.searchParams.get('after'), url.searchParams.get('start'), url.searchParams.get('end')]).toEqual(['2', '0', '25', '2026-01-01', '2026-01-05']);
@@ -765,7 +775,7 @@ describe('ConversationView', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Load later messages' }));
     expect(fetchFn).toHaveBeenCalledTimes(3);
     resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: true, total: 3 }));
-    await screen.findByRole('button', { name: /Expand message 1/ });
+    await screen.findByRole('button', { name: /Preview 1/ });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Load later messages' }).getAttribute('aria-disabled')).toBeNull());
   });
 
@@ -784,7 +794,7 @@ describe('ConversationView', () => {
     await screen.findByRole('article', { name: 'Message 3' });
     resolvePage(Response.json({ id: 7, anchor_id: 2, messages: [message(1), message(2)], has_before: false, has_after: false, total: 2 }));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(screen.queryByRole('button', { name: /Expand message 1/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Preview 1/ })).toBeNull();
     expect(screen.getByRole('article', { name: 'Message 3' })).toBeTruthy();
   });
 });

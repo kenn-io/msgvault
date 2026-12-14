@@ -218,6 +218,64 @@ describe('sanitizeArchivedHTML', () => {
     expect(toggle?.textContent).not.toContain('Sounds good');
   });
 
+  it('does not fold Outlook marker IDs in chat HTML', () => {
+    for (const id of ['appendonsend', 'divRplyFwdMsg']) {
+      const result = sanitizeArchivedHTML(`<p>Chat message</p><div id="${id}">More chat</div>`, { messageId: 42 });
+      const template = document.createElement('template');
+      template.innerHTML = result.html;
+      expect(template.content.querySelector('details')).toBeNull();
+      expect(template.content.textContent).toContain('More chat');
+    }
+  });
+
+  it('folds the Outlook reply history that runs to the end of the body', () => {
+    const outlook = '<div>Do you have any updates?</div><div>Best, Omar</div>' +
+      '<div id="appendonsend"></div><hr style="display:inline-block;width:98%">' +
+      '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Omar<br><b>Sent:</b> Tuesday</div>' +
+      '<div>Hi Sam, thanks for your email.</div>';
+    const result = sanitizeArchivedHTML(outlook, { messageId: 42, mail: true });
+    const template = document.createElement('template');
+    template.innerHTML = result.html;
+
+    const toggle = template.content.querySelector('details[data-archived-quote-toggle]');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.textContent).toContain('From:');
+    expect(toggle?.textContent).toContain('thanks for your email');
+    expect(toggle?.querySelector('hr')).not.toBeNull();
+    expect(toggle?.textContent).not.toContain('Best, Omar');
+    expect(template.content.textContent).toContain('Do you have any updates?');
+  });
+
+  it('does not treat earlier quotes or hidden preheaders as new content', () => {
+    for (const before of ['', '<blockquote>Earlier quote</blockquote>', '<div style="display:none">preview</div>']) {
+      const result = sanitizeArchivedHTML(`${before}<div id="appendonsend"></div><hr><div id="divRplyFwdMsg">From: Alice</div><div>Forwarded content</div>`, { messageId: 42, mail: true });
+      const template = document.createElement('template');
+      template.innerHTML = result.html;
+      expect(template.content.querySelector('[data-archived-outlook-history]')).toBeNull();
+      expect(template.content.textContent).toContain('Forwarded content');
+    }
+  });
+
+  it('folds history after a nested Outlook marker through the end of the body', () => {
+    const result = sanitizeArchivedHTML('<div>New words</div><div><div id="divRplyFwdMsg">From: Alice</div><p>Inner history</p></div><p>Outer history</p>', { messageId: 42, mail: true });
+    const template = document.createElement('template');
+    template.innerHTML = result.html;
+    const toggle = template.content.querySelector('details');
+    expect(toggle?.textContent).toContain('Inner history');
+    expect(toggle?.textContent).toContain('Outer history');
+    expect(toggle?.textContent).not.toContain('New words');
+  });
+
+  it('uses the first Outlook marker outside an existing quote', () => {
+    const result = sanitizeArchivedHTML('<p>New words</p><blockquote><div id="appendonsend">Earlier quote</div></blockquote><div id="divRplyFwdMsg">First marker</div><div id="appendonsend">Second marker</div><p>History</p>', { messageId: 42, mail: true });
+    const template = document.createElement('template');
+    template.innerHTML = result.html;
+    const history = template.content.querySelector('[data-archived-outlook-history]');
+    expect(history?.textContent).toContain('First marker');
+    expect(history?.textContent).toContain('Second marker');
+    expect(history?.textContent).not.toContain('Earlier quote');
+  });
+
   it('styles short quotes without hiding them behind a toggle', () => {
     const short = `<p>Agreed.</p><blockquote>${'a'.repeat(QUOTE_COLLAPSE_THRESHOLD - 1)}</blockquote>`;
     const result = sanitizeArchivedHTML(short, { messageId: 42 });

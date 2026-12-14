@@ -197,7 +197,7 @@ describe('meeting archive reader navigation', () => {
     const view = render(AppShell, { client, state });
     try {
       const reader = await screen.findByRole('dialog', { name: 'Archived meeting' });
-      await fireEvent.click(await within(reader).findByRole('button', { name: /Expand message 43/ }));
+      await fireEvent.click(await within(reader).findByRole('button', { name: /Follow-up email/ }));
       await fireEvent.click(await within(reader).findByRole('button', { name: 'Set up' }));
       await waitFor(() => expect(state.current.workspace).toBe('settings'));
       expect(state.current.settingsCategory).toBe('tasks');

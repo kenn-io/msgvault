@@ -2864,7 +2864,7 @@ describe('EverythingWorkspace', () => {
     // Expanding another message moves the in-thread anchor. The anchor is
     // committed by replacement onto the pane's own history entry, so a
     // single Back closes the pane and restores the pre-open URL exactly.
-    await fireEvent.click(within(reading).getByRole('button', { name: 'Expand message 2 from alice@example.com' }));
+    await fireEvent.click(within(reading).getByRole('button', { expanded: false, name: /^alice@example\.com/ }));
     await waitFor(() => expect(state.current.conversationAnchor).toBe('2'));
     expect(within(reading).getByRole('button', { name: 'Collapse message 2 from alice@example.com' })).toBeDefined();
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button } from '@kenn-io/kit-ui';
+  import { Button, Disclosure } from '@kenn-io/kit-ui';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import { isEmailMessageType } from '../../explore/models';
   import MessageMenu from './MessageMenu.svelte';
@@ -13,6 +13,7 @@
   import type { ArchiveMessageDetail, MessageViewMode } from '../../archive/types';
   import IdentityAvatar from '../common/IdentityAvatar.svelte';
   import ContentFrame from './ContentFrame.svelte';
+  import { freshSnippet, splitReply } from './mail-thread';
   import MessageRecordings from './MessageRecordings.svelte';
   import RelatedCopies from './RelatedCopies.svelte';
 
@@ -66,6 +67,18 @@
     typeof message.bodyHtml === 'string' && message.bodyHtml.trim() !== '' && !sanitizationFailed
   );
   const renderAsHTML = $derived(hasRenderableHTML && viewMode === 'html');
+  const isMail = $derived(isEmailMessageType(message.messageType ?? ''));
+  // A reply's quoted history and signature fold away, so the card shows what was new.
+  const reply = $derived(isMail ? splitReply(message.body ?? '') : { fresh: message.body ?? '', folded: '' });
+  // The body can be the HTML fallback, so use the snippet when HTML is available.
+  const collapsedText = $derived(
+    isMail ? freshSnippet(message.bodyHtml ? '' : message.body ?? '') || freshSnippet(message.snippet ?? '') || message.subject : message.snippet || message.subject
+  );
+  // Only an address like <ana@x.com> is dropped; <Europe> is part of the name.
+  const stripAddress = (name: string) => name.replace(/\s*<[^<>@\s]+@[^<>\s]+>\s*$/, '').trim();
+  const senderName = $derived((isMail ? stripAddress(message.sender) : message.sender) || message.sender);
+  const firstRecipient = $derived(stripAddress(message.recipientParticipants?.[0]?.display ?? message.recipients[0] ?? ''));
+  const otherRecipients = $derived(Math.max(0, (message.recipientParticipants?.length ?? message.recipients.length) - 1));
 </script>
 
 {#if expanded}
@@ -117,12 +130,18 @@
           <ContentFrame
             {client}
             messageId={message.id}
+            mail={isMail}
             html={message.bodyHtml ?? ''}
             title="Message body"
             onShowPlainText={onViewModeChange ? () => onViewModeChange?.(message.id, 'text') : undefined}
           />
         {:else}
-          <pre>{message.body}</pre>
+          <pre>{reply.fresh}</pre>
+          {#if reply.folded}
+            <Disclosure variant="plain" class="folded-text" title="Quoted text and signature">
+              <pre>{reply.folded}</pre>
+            </Disclosure>
+          {/if}
         {/if}
       </section>
     </div>
@@ -154,14 +173,17 @@
   <button
     type="button"
     class="message-card message-card--collapsed"
-    aria-label={`Expand message ${message.id} from ${message.sender || 'unknown sender'}`}
+    aria-label={isMail ? undefined : `Expand message ${message.id} from ${message.sender || 'unknown sender'}`}
     aria-expanded="false"
     data-message-id={message.id}
     onclick={() => onToggle?.(message.id)}
   >
     <IdentityAvatar label={message.sender || '?'} size={24} />
-    <span class="collapsed-sender">{message.sender || 'Unknown sender'}</span>
-    <span class="collapsed-snippet">{message.snippet || message.subject}</span>
+    <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
+    {#if isMail && firstRecipient}
+      <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
+    {/if}
+    <span class="collapsed-snippet">{collapsedText}</span>
     <time datetime={message.sentAt} data-mono>{formatShortDateTime(message.sentAt)}</time>
   </button>
 {/if}
@@ -229,6 +251,20 @@
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .collapsed-recipients {
+    flex: none;
+    max-width: 180px;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .card-body :global(.folded-text) {
+    margin-top: var(--space-3);
   }
 
   .collapsed-snippet {
