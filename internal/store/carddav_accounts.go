@@ -109,6 +109,15 @@ var (
 	ErrCardDAVIdentityChangeOwned     = errors.New("CardDAV identity change blocked by owned remote state")
 )
 
+// CardDAVRoleError describes a role refusal using only public, fixed text.
+type CardDAVRoleError struct {
+	cause   error
+	message string
+}
+
+func (e *CardDAVRoleError) Error() string { return e.message }
+func (e *CardDAVRoleError) Unwrap() error { return e.cause }
+
 // ReplaceCardDAVDiscoveryContext atomically replaces the complete discovery
 // snapshot. Existing role choices survive rediscovery; deliberately ignored
 // books and books with unresolved remote-first work also survive a temporary
@@ -344,12 +353,12 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 		if ignored {
 			continue
 		}
-		protected, err := cardDAVBookHasProtectedStateTx(ctx, logged, stale.ID,
+		protected, err := cardDAVBookProtectedStateTx(ctx, logged, stale.ID,
 			cardDAVProtectedStateScope{IncludeAllConflicts: true})
 		if err != nil {
 			return nil, nil, err
 		}
-		if protected {
+		if protected.publications || protected.conflicts || protected.pendingConflictWork {
 			continue
 		}
 		if err := s.dropCardDAVBookResourcesTx(ctx, logged, stale.ID); err != nil {
@@ -421,25 +430,75 @@ type cardDAVProtectedStateScope struct {
 	IncludeAllConflicts        bool
 }
 
-func cardDAVBookHasProtectedStateTx(
+type cardDAVProtectedState struct {
+	publications, pendingPublications bool
+	conflicts, pendingConflictWork    bool
+}
+
+func checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete sql.NullBool) error {
+	var missing []string
+	if cardDAVCapabilityDenied(canCreate) {
+		missing = append(missing, "DAV:bind")
+	}
+	if cardDAVCapabilityDenied(canUpdate) {
+		missing = append(missing, "DAV:write-content")
+	}
+	if cardDAVCapabilityDenied(canDelete) {
+		missing = append(missing, "DAV:unbind")
+	}
+	if len(missing) > 0 {
+		return &CardDAVRoleError{
+			cause:   ErrCardDAVReadOnlyAddressBook,
+			message: ErrCardDAVReadOnlyAddressBook.Error() + ": server does not grant " + strings.Join(missing, ", "),
+		}
+	}
+	return nil
+}
+
+func (protected cardDAVProtectedState) roleChangeError() error {
+	var reasons []string
+	if protected.pendingPublications {
+		reasons = append(reasons, "pending publications")
+	} else if protected.publications {
+		reasons = append(reasons, "existing publications")
+	}
+	if protected.pendingConflictWork {
+		reasons = append(reasons, "pending conflict operations")
+	} else if protected.conflicts {
+		reasons = append(reasons, "unresolved conflicts")
+	}
+	if len(reasons) > 0 {
+		return &CardDAVRoleError{
+			cause:   ErrCardDAVRoleChangePending,
+			message: "CardDAV role change blocked by " + strings.Join(reasons, " and "),
+		}
+	}
+	return nil
+}
+
+func cardDAVBookProtectedStateTx(
 	ctx context.Context, tx *loggedTx, bookID int64, scope cardDAVProtectedStateScope,
-) (bool, error) {
-	var protected bool
+) (cardDAVProtectedState, error) {
+	var protected cardDAVProtectedState
 	if err := tx.QueryRowContext(ctx, `WITH affected_books AS (
 		SELECT id FROM carddav_address_books
 		WHERE id = ? OR (? AND is_write_target = TRUE)
 	)
 	SELECT
 		EXISTS (SELECT 1 FROM carddav_publications
-			WHERE address_book_id IN (SELECT id FROM affected_books))
-		OR EXISTS (SELECT 1 FROM carddav_conflicts
+			WHERE address_book_id IN (SELECT id FROM affected_books)),
+		EXISTS (SELECT 1 FROM carddav_publications
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NOT NULL),
+		EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books)
-			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL
-			       OR (? AND status = 'unresolved') OR ?))`,
+			  AND ((? AND status = 'unresolved') OR ?)),
+		EXISTS (SELECT 1 FROM carddav_conflicts
+			WHERE address_book_id IN (SELECT id FROM affected_books)
+			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL))`,
 		bookID, scope.IncludeCurrentWriteTarget, scope.IncludeUnresolvedConflicts,
 		scope.IncludeAllConflicts,
-	).Scan(&protected); err != nil {
-		return false, fmt.Errorf("check CardDAV address book protected state: %w", err)
+	).Scan(&protected.publications, &protected.pendingPublications, &protected.conflicts, &protected.pendingConflictWork); err != nil {
+		return cardDAVProtectedState{}, fmt.Errorf("check CardDAV address book protected state: %w", err)
 	}
 	return protected, nil
 }
@@ -618,9 +677,10 @@ func (s *Store) SetCardDAVBookRolesContext(
 			currentTarget != expected.WriteTargetBookID) {
 			return ErrCardDAVRolesChanged
 		}
-		if roles.IsWriteTarget && (cardDAVCapabilityDenied(canCreate) ||
-			cardDAVCapabilityDenied(canUpdate) || cardDAVCapabilityDenied(canDelete)) {
-			return ErrCardDAVReadOnlyAddressBook
+		if roles.IsWriteTarget {
+			if err := checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete); err != nil {
+				return err
+			}
 		}
 		if current == roles {
 			return nil
@@ -639,13 +699,13 @@ func (s *Store) SetCardDAVBookRolesContext(
 			protectedScope.IncludeUnresolvedConflicts = true
 		}
 		if checkProtectedState {
-			protected, err := cardDAVBookHasProtectedStateTx(ctx, tx, bookID,
+			protected, err := cardDAVBookProtectedStateTx(ctx, tx, bookID,
 				protectedScope)
 			if err != nil {
 				return err
 			}
-			if protected {
-				return ErrCardDAVRoleChangePending
+			if err := protected.roleChangeError(); err != nil {
+				return err
 			}
 		}
 

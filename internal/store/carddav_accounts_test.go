@@ -187,7 +187,7 @@ func TestCardDAVSetBookRolesPreservesScheduledReconcileAcrossNarrowing(t *testin
 }
 
 func TestCardDAVSetBookRolesRejectsLifecycleDeniedWriteTarget(t *testing.T) {
-	for _, capability := range []string{"create", "update", "delete"} {
+	for capability, privilege := range map[string]string{"create": "DAV:bind", "update": "DAV:write-content", "delete": "DAV:unbind"} {
 		t.Run(capability, func(t *testing.T) {
 			assert := assert.New(t)
 			require := require.New(t)
@@ -209,6 +209,7 @@ func TestCardDAVSetBookRolesRejectsLifecycleDeniedWriteTarget(t *testing.T) {
 				IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
 			}, nil)
 			require.ErrorIs(err, store.ErrCardDAVReadOnlyAddressBook)
+			assert.ErrorContains(err, privilege)
 			after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(listErr)
 			assert.True(after[0].IsWriteTarget)
@@ -937,6 +938,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingMutation(t *testing
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
 	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
+	assert.ErrorContains(err, "pending publications")
 	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(listErr)
 	assert.True(after[0].IsWriteTarget)
@@ -960,6 +962,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithSettledPublication(t *test
 		IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true,
 	}, nil)
 	require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
+	assert.ErrorContains(err, "existing publications")
 	after, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 	require.NoError(listErr)
 	assert.True(after[0].IsWriteTarget)
@@ -1052,6 +1055,7 @@ func TestCardDAVSetBookRolesRejectsWriteTargetSwapWithPendingConflictIntent(t *t
 
 			err = st.SetCardDAVBookRolesContext(t.Context(), targetBook.ID, roles, nil)
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
+			assert.ErrorContains(err, "pending conflict operations")
 			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(listErr)
 			var actualTargetID int64
@@ -1107,6 +1111,7 @@ func TestCardDAVSetBookRolesRejectsTransitionWithUnresolvedConflict(t *testing.T
 
 			err = st.SetCardDAVBookRolesContext(t.Context(), targetBook.ID, roles, nil)
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
+			assert.ErrorContains(err, "unresolved conflicts")
 			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(listErr)
 			assert.Equal(expectedTargetID, cardDAVRoleTestWriteTargetID(afterBooks))
