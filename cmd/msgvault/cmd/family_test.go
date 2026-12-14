@@ -55,10 +55,10 @@ func TestFamilyShowListsCopiesAndReplies(t *testing.T) {
 	}
 	text, stderr := run(strconv.FormatInt(id, 10))
 	assert.Contains(text, "Message "+strconv.FormatInt(id, 10)+": 2 related copies")
-	assert.Contains(text, "ID\tAccount\tDirection\tDate\tRelation\tSubject\n")
-	assert.Contains(text, strconv.FormatInt(copyID, 10)+"\thome@example.test\t")
+	assert.Contains(text, "2 related copies\n"+strconv.FormatInt(id, 10)+"\tAccount: work@example.test\treceived\t")
+	assert.Contains(text, strconv.FormatInt(copyID, 10)+"\tAccount: home@example.test\t")
 	assert.Contains(text, "\tsame message\tQuote")
-	assert.Contains(text, strconv.FormatInt(replyID, 10)+"\thome@example.test\t")
+	assert.Contains(text, strconv.FormatInt(replyID, 10)+"\tAccount: home@example.test\t")
 	assert.Contains(text, "\treply\tQuote")
 	assert.Empty(stderr)
 
@@ -75,6 +75,9 @@ func TestFamilyShowListsCopiesAndReplies(t *testing.T) {
 	assert.Equal("All messages shown are indexed. Other archived emails are awaiting indexing and may be related.\n", stderr)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = NULL WHERE id = ?`), otherID)
 	require.NoError(err)
+	// Only the pending reply is visible, even though another email also awaits indexing.
+	_, stderr = run(strconv.FormatInt(id, 10))
+	assert.Equal("Awaiting indexing: 1 of 3 messages shown. Related emails may be missing. Sync or run repair-derived, then retry.\n", stderr)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = 'complete' WHERE id = ?`), replyID)
 	require.NoError(err)
 	_, stderr = run(strconv.FormatInt(id, 10))
@@ -87,7 +90,7 @@ func TestFamilyShowListsCopiesAndReplies(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = 'size_limit' WHERE id = ?`), copyID)
 	require.NoError(err)
 	text, stderr = run(strconv.FormatInt(id, 10))
-	assert.Contains(text, strconv.FormatInt(copyID, 10)+"\thome@example.test\t")
+	assert.Contains(text, strconv.FormatInt(copyID, 10)+"\tAccount: home@example.test\t")
 	assert.Contains(text, "(headers not fully read)")
 	assert.Contains(stderr, "1 copies may have related emails this output cannot show")
 	assert.NotContains(stderr, "repair-derived")

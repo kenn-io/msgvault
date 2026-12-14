@@ -111,7 +111,7 @@ func relatedDirection(member store.EmailFamilyMember) string {
 
 func writeRelatedCopies(cmd *cobra.Command, family *store.EmailFamily) error {
 	out := cmd.OutOrStdout()
-	if _, err := fmt.Fprintf(out, "Message %d: %d related copies\nID\tAccount\tDirection\tDate\tRelation\tSubject\n", family.AnchorMessageID, len(family.Members)-1); err != nil {
+	if _, err := fmt.Fprintf(out, "Message %d: %d related copies\n", family.AnchorMessageID, len(family.Members)-1); err != nil {
 		return fmt.Errorf("write related copies: %w", err)
 	}
 	pending, unreadable := 0, 0
@@ -137,7 +137,7 @@ func writeRelatedCopies(cmd *cobra.Command, family *store.EmailFamily) error {
 			unreadable++
 			label += " (" + relatedUnreadableLabel(member.LinkageOutcome) + ")"
 		}
-		if _, err := fmt.Fprintf(out, "%d\t%s\t%s\t%s\t%s\t%s\n", member.MessageID,
+		if _, err := fmt.Fprintf(out, "%d\tAccount: %s\t%s\t%s\t%s\t%s\n", member.MessageID,
 			textutil.SanitizeTerminal(account), relatedDirection(member), date, label, textutil.SanitizeTerminal(member.Subject)); err != nil {
 			return fmt.Errorf("write related copies: %w", err)
 		}
