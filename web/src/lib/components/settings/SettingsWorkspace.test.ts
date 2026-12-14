@@ -233,6 +233,50 @@ it.each(['indexing', 'idle'])('defers local search transition to %s during a pro
   }
 });
 
+it('retries an idle to indexing transition observed during a provider save', async () => {
+  vi.useFakeTimers();
+  let finishWrite!: () => void;
+  let finishStatus!: () => void;
+  const write = new Promise<void>(resolve => { finishWrite = resolve; });
+  const status = new Promise<void>(resolve => { finishStatus = resolve; });
+  let localReads = 0;
+  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') return Response.json(localStatus({}), { status: 202 });
+    if (path === '/api/v1/embeddings/local') {
+      if (++localReads === 1) return Response.json(localStatus({}));
+      await status;
+      return Response.json(localStatus({ enabled: true, provider: 'builtin', phase: 'indexing', running: true }));
+    }
+    if (path.endsWith('/providers/primary') && request.method === 'PUT') await write;
+    return undefined;
+  });
+  const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(localReads).toBe(2);
+    await view.rerender({ category: 'people_catalog' });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(seen.some(request => request.method === 'PUT')).toBe(true);
+    const settingsReads = () => seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+    const beforeStatus = settingsReads();
+    await act(async () => { finishStatus(); await status; await vi.advanceTimersByTimeAsync(0); });
+    expect(settingsReads()).toBe(beforeStatus);
+    await act(async () => { finishWrite(); await write; await vi.advanceTimersByTimeAsync(0); });
+    const afterSave = settingsReads();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(settingsReads()).toBe(afterSave + 1);
+  } finally {
+    finishStatus();
+    finishWrite();
+    vi.useRealTimers();
+  }
+});
+
 it.each([
   [true, false, 'advanced'],
   [false, true, 'advanced'],

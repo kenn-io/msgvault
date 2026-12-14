@@ -160,6 +160,7 @@
   const localController = new AbortController();
   onDestroy(() => { localController.abort(); clearTimeout(localTimer); });
   async function loadLocalSearch(): Promise<void> {
+    let dropped = false;
     try {
       const { data, response, error } = await getLocalEmbeddings({ ...client, signal: localController.signal });
       if (localController.signal.aborted) return;
@@ -173,7 +174,7 @@
       const active = data.running || data.phase !== 'idle';
       const indexing = localStatus && localStatus.phase !== 'indexing' && data.phase === 'indexing';
       const ended = !active && localStatus && (localStatus.running || localStatus.phase !== 'idle');
-      if ((indexing || ended) && configSaving) return;
+      if ((indexing || ended) && configSaving) { dropped = true; return; }
       localStatus = data;
       localError = data.error ?? '';
       if (active) statusRevision += 1;
@@ -184,9 +185,7 @@
       // With no status to show, offer a Retry.
       if (!localStatus && !localError && !localController.signal.aborted) localError = "Couldn't check built-in search.";
       clearTimeout(localTimer);
-      if (!localController.signal.aborted && localStatus && (localStatus.running || localStatus.phase !== 'idle')) {
-        localTimer = setTimeout(() => void loadLocalSearch(), 1000);
-      }
+      if (!localController.signal.aborted && (dropped || localStatus && (localStatus.running || localStatus.phase !== 'idle'))) localTimer = setTimeout(() => void loadLocalSearch(), 1000);
     }
   }
   async function turnOnLocalSearch(): Promise<void> {
