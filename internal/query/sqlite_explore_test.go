@@ -161,6 +161,7 @@ func TestSQLiteExploreMatchesCache(t *testing.T) {
 		{"unicode domain", ExploreRequest{Context: Context{Domains: []string{"ÖMAIL.TEST"}}}, true},
 		{"unicode envelope", ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: 1, ParticipantIDs: []int64{1}, EmailIdentifier: "ÄLÏCE@example.test", Direction: IdentityDirectionSender}}}, true},
 		{"domain conjunction", ExploreRequest{Context: Context{Domains: []string{"example.test"}, AdditionalDomainGroups: [][]string{{"ömail.test"}}}}, true},
+		{"provider state with domain conjunction", ExploreRequest{Context: Context{InboxStates: []string{"inbox"}, ReadStates: []string{"unread"}, Domains: []string{"example.test"}, AdditionalDomainGroups: [][]string{{"ömail.test"}}}}, true},
 		{"mailing list", ExploreRequest{Context: Context{MailingLists: []string{"<LÏST@example.test>"}}}, true},
 		{"list conjunction", ExploreRequest{Context: Context{MailingLists: []string{"<lïst@example.test>"}, AdditionalMailingListGroups: [][]string{{"<LÏST@example.test>"}}}}, true},
 		{"active", ExploreRequest{Context: Context{Deletion: DeletionActive}}, true},
