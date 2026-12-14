@@ -13,7 +13,7 @@ import (
 	"go.kenn.io/kit/daemon"
 )
 
-const NoLocalKataMessage = "No Kata is running on this computer. Start Kata, or enter its address."
+const NoLocalKataMessage = "msgvault couldn't find Kata on this computer. Start Kata, or enter its address."
 const WindowsLocalKataMessage = "msgvault doesn't look for Kata on Windows yet. To connect, enter Kata's address and API key."
 
 // DiscoverLocalKata finds the Kata for the configured local SQLite database.

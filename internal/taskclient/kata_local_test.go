@@ -156,7 +156,7 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 				var statusErr *httpStatusError
 				require.True(t, errors.As(err, &statusErr))
 				assert.Equal(t, http.StatusInternalServerError, statusErr.statusCode)
-				assert.NotContains(t, EvaluateKata(t.Context(), cfg).Message, "No Kata is running on this computer")
+				assert.NotContains(t, EvaluateKata(t.Context(), cfg).Message, "msgvault couldn't find Kata on this computer")
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, EndpointLoopbackHTTP, client.transport.EndpointKind())

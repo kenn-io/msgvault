@@ -16,6 +16,7 @@ connection used by person agendas. On macOS or Linux, leave the address blank
 to use Kata on the same computer. msgvault creates the default `msgvault`
 project on first connection if needed; other projects must already exist. On
 Windows, enter Kata’s address and API key. Restart msgvault after saving.
+Connecting with a blank address requires Kata 0.27.0 or later.
 
 msgvault attributes its writes to the actor associated with your Kata
 credential. Because a static Kata token has no actor, msgvault writes as
