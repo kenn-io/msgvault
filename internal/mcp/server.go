@@ -317,7 +317,10 @@ func officialToolHandler(
 		if result.isError {
 			wireResult.Content = []sdkmcp.Content{&sdkmcp.TextContent{Text: result.text}}
 			if len(result.structuredContent) > 0 {
-				return wireResult, result.structuredContent, nil
+				// SDK v1.9 ignores typed output for tool errors. Preserve partial
+				// results and conflict details explicitly on the error result.
+				wireResult.StructuredContent = result.structuredContent
+				return wireResult, nil, nil
 			}
 			return wireResult, nil, nil
 		}
