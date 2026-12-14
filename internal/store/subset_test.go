@@ -6261,8 +6261,10 @@ func TestCopySubsetRepairsLegacyAttachmentsWithoutHash(t *testing.T) {
 		hash[:2]+"/"+hash)
 	require.NoError(err)
 
-	_, err = CopySubset(t.Context(), srcDB, dstDir, 2, false)
+	result, err := CopySubset(t.Context(), srcDB, dstDir, 2, false)
 	require.NoError(err)
+	assert.Equal(int64(1), result.OmittedAttachmentFiles,
+		"destination normalization must make a legacy CAS alias countable")
 
 	dst, err := sql.Open(sqliteutil.DriverName(), filepath.Join(dstDir, "msgvault.db"))
 	require.NoError(err)

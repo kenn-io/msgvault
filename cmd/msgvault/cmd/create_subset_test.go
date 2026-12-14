@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -16,6 +17,21 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vcard"
 )
+
+func TestWriteAttachmentOmissionSummary(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	writeAttachmentOmissionSummary(&stdout, &stderr, 3)
+	assert.Equal(t, "Attachment files omitted: 3\n", stdout.String())
+	assert.Contains(t, stderr.String(), "WARNING: 3 attachment file(s), including thumbnails")
+	assert.Contains(t, stderr.String(), "msgvault export attachments")
+
+	stdout.Reset()
+	stderr.Reset()
+	writeAttachmentOmissionSummary(&stdout, &stderr, 0)
+	assert.Empty(t, stdout.String())
+	assert.Empty(t, stderr.String())
+}
 
 // TestCreateSubsetVCardResourcesRequireFlag runs the command against a real
 // archive holding a native vCard body that names a person outside the subset,

@@ -333,6 +333,16 @@ func CopySubsetWithOptions(
 		cleanup()
 		return nil, fmt.Errorf("reconcile copied subset derived data: %w", err)
 	}
+	// InitSchemaContext runs the attachment migration that restores hashes for
+	// legacy content-addressed aliases. Count after that normalization so the
+	// summary covers every local file the destination now references.
+	if result.OmittedAttachmentFiles, err = countOmittedAttachmentFiles(
+		ctx, normalized.DB(),
+	); err != nil {
+		_ = normalized.Close()
+		cleanup()
+		return nil, fmt.Errorf("count omitted attachment files: %w", err)
+	}
 	// The copy bypassed UpsertMessage, which queues chats for the member
 	// projection, and schema creation ledgered the rebuild while empty.
 	if err := normalized.rebuildChatMembersContext(ctx); err != nil {
@@ -361,6 +371,20 @@ func CopySubsetWithOptions(
 
 	result.Elapsed = time.Since(start)
 	return result, nil
+}
+
+func countOmittedAttachmentFiles(ctx context.Context, db *sql.DB) (int64, error) {
+	var count int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+		SELECT content_hash AS h FROM attachments
+		WHERE `+ContentBearingAttachmentPredicate+`
+		UNION
+		SELECT thumbnail_hash AS h FROM attachments
+		WHERE `+ThumbnailBearingAttachmentPredicate+`
+	)`).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 // verifyForeignKeys runs PRAGMA foreign_key_check and returns an error
@@ -1007,17 +1031,6 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 	if _, err := copyByName(ctx, tx, "attachments",
 		`message_id IN (SELECT id FROM selected_messages)`); err != nil {
 		return nil, fmt.Errorf("copy attachments: %w", err)
-	}
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
-		SELECT content_hash AS h FROM src.attachments
-		WHERE message_id IN (SELECT id FROM selected_messages)
-			AND `+ContentBearingAttachmentPredicate+`
-		UNION
-		SELECT thumbnail_hash AS h FROM src.attachments
-		WHERE message_id IN (SELECT id FROM selected_messages)
-			AND `+ThumbnailBearingAttachmentPredicate+`
-	)`).Scan(&result.OmittedAttachmentFiles); err != nil {
-		return nil, fmt.Errorf("count omitted attachment files: %w", err)
 	}
 	hasPreservedAttachmentMarkers, err := sourceTableExists(
 		ctx,

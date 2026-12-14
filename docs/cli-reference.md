@@ -4292,12 +4292,14 @@ You can pass an internal numeric ID or a Gmail message ID. See
 Create a new SQLite archive containing a chosen number of your most recent
 messages and the records they reference. The output directory gets its own
 `msgvault.db` and works as a database-only msgvault home. Attachment metadata
-is copied, but referenced local attachment files stay in the source home; the
-command reports how many distinct files were omitted. Use a full backup or the
-original home when the recipient needs the attachment bytes.
+is copied, but referenced local attachment and thumbnail files stay in the
+source home; the command reports how many distinct files were omitted. Use a
+full backup or the original home when the recipient needs the attachment bytes.
+The canonical spelling is `msgvault export subset`; `msgvault create-subset`
+remains available as a compatibility command.
 
 ```bash
-msgvault create-subset --output ./subset-vault --rows 1000
+msgvault export subset --output ./subset-vault --rows 1000
 MSGVAULT_HOME=./subset-vault msgvault tui
 ```
 

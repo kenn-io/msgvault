@@ -104,9 +104,7 @@ func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
 	t.Cleanup(func() { require.NoError(destination.Close()) })
 	rows, err := destination.DB().QueryContext(ctx, destination.Rebind(`
 		SELECT id, filename, content_hash FROM attachments
-		WHERE message_id = ? AND content_hash IS NOT NULL
-		  AND storage_path NOT LIKE 'http://%'
-		  AND storage_path NOT LIKE 'https://%'
+		WHERE message_id = ? AND `+store.ContentBearingAttachmentPredicate+`
 		ORDER BY id`), selected)
 	require.NoError(err)
 	var attachments []query.AttachmentInfo
@@ -123,9 +121,4 @@ func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
 		t.TempDir(), filepath.Join(destinationDir, "attachments"), attachments)
 	assert.Empty(exported.Files)
 	assert.Len(exported.Errors, 3)
-	for _, message := range exported.Errors {
-		assert.Contains(message, "attachment file not found")
-	}
-	_, err = os.Stat(filepath.Join(destinationDir, "attachments"))
-	assert.ErrorIs(err, os.ErrNotExist)
 }

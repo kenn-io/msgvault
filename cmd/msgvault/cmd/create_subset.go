@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -18,8 +19,9 @@ var createSubsetCmd = &cobra.Command{
 most recent messages. Useful for testing, demos, or sharing.
 
 The destination directory will contain a database-only msgvault.db with
-the copied records and attachment metadata. Referenced attachment files
-remain in the source home; the command reports how many were omitted.
+the copied records and attachment metadata. Referenced attachment and
+thumbnail files remain in the source home; the command reports how many
+distinct files were omitted.
 Use a full backup or the original home when the recipient needs the
 attachment bytes.
 The database can be used directly:
@@ -161,13 +163,7 @@ func runCreateSubset(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Merge packets: %d copied, %d omitted\n",
 			result.PersonMergePackets, result.OmittedPersonMergePackets)
 	}
-	if result.OmittedAttachmentFiles > 0 {
-		fmt.Printf("Attachment files omitted: %d\n", result.OmittedAttachmentFiles)
-		fmt.Fprintf(os.Stderr,
-			"WARNING: %d attachment file(s) referenced by the subset were not copied. The attachment rows were copied, but `export attachments` will fail in the subset until the files are supplied.\n",
-			result.OmittedAttachmentFiles,
-		)
-	}
+	writeAttachmentOmissionSummary(os.Stdout, os.Stderr, result.OmittedAttachmentFiles)
 	fmt.Printf("Database size: %s\n", formatSize(result.DBSize))
 
 	if int64(subsetRows) > result.Messages {
@@ -182,4 +178,15 @@ func runCreateSubset(cmd *cobra.Command, args []string) error {
 	)
 
 	return nil
+}
+
+func writeAttachmentOmissionSummary(stdout, stderr io.Writer, count int64) {
+	if count <= 0 {
+		return
+	}
+	fmt.Fprintf(stdout, "Attachment files omitted: %d\n", count)
+	fmt.Fprintf(stderr,
+		"WARNING: %d attachment file(s), including thumbnails, referenced by the subset were not copied. The attachment rows were copied, but `msgvault export attachments` will fail in the subset until the files are supplied.\n",
+		count,
+	)
 }
