@@ -126,6 +126,7 @@ func TestIncrementalPublicationPlanAppendsActivityAndReplacesCompactDatasets(t *
 		identityindex.DatasetPeople,
 		identityindex.DatasetDomains,
 		identityindex.DatasetExploreGroupTotals,
+		identityindex.DatasetDomainMembers,
 		identityindex.DatasetRelationshipDaily,
 		identityindex.DatasetMeetingGroups,
 	} {
@@ -136,6 +137,60 @@ func TestIncrementalPublicationPlanAppendsActivityAndReplacesCompactDatasets(t *
 
 func TestDerivedPublicationReplacesMeetingGroups(t *testing.T) {
 	assert.True(t, derivedCachePublishPlan(false, false, false, false, false).Replace[identityindex.DatasetMeetingGroups])
+	plan := derivedCachePublishPlan(false, false, false, false, false)
+	assert.True(t, plan.Replace[identityindex.DatasetDomainMembers])
+	assert.False(t, plan.Append[identityindex.DatasetDomainMembers])
+}
+
+func TestDomainMembershipPublishedAfterCacheUpdates(t *testing.T) {
+	f := newUnsentCacheFixture(t)
+	dbPath, analyticsDir := f.dbPath, f.analytics
+	db := f.store.DB()
+	oldID, err := f.store.EnsureParticipant("old@old.example", "Old", "old.example")
+	require.NoError(t, err)
+	newID, err := f.store.EnsureParticipant("new@new.example", "New", "new.example")
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO conversation_participants (conversation_id, participant_id) VALUES (?, ?)`, f.conversationID, oldID)
+	require.NoError(t, err)
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(t, err)
+	var receivedID int64
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = 'received'`).Scan(&receivedID))
+
+	count := func(domain string, messageID int64) int64 {
+		t.Helper()
+		engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, engine.Close()) }()
+		result, err := engine.Explore(t.Context(), query.ExploreRequest{
+			Context: query.Context{Domains: []string{domain}},
+			Search:  query.SearchSpec{Mode: query.SearchFullText, Query: "fixture", CandidateMessageIDs: []int64{messageID}, LexicalIndexRevision: "fts5:fixture"},
+			Page:    query.PageSpec{Limit: 10},
+		})
+		require.NoError(t, err)
+		return result.TotalCount
+	}
+	assert.Equal(t, int64(1), count("old.example", receivedID))
+	assert.Zero(t, count("new.example", receivedID))
+
+	_, err = db.ExecContext(t.Context(), `DELETE FROM conversation_participants WHERE conversation_id = ? AND participant_id = ?`, f.conversationID, oldID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO conversation_participants (conversation_id, participant_id) VALUES (?, ?)`, f.conversationID, newID)
+	require.NoError(t, err)
+	_, err = refreshDerivedDatasetsOnly(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(t, err)
+	assert.Zero(t, count("old.example", receivedID))
+	assert.Equal(t, int64(1), count("new.example", receivedID))
+
+	result, err := db.ExecContext(t.Context(), `INSERT INTO messages
+		(source_id, source_message_id, conversation_id, message_type, sent_at) VALUES (?, 'new-message', ?, 'email', '2026-08-02 10:00:00')`, f.sourceID, f.conversationID)
+	require.NoError(t, err)
+	messageID, err := result.LastInsertId()
+	require.NoError(t, err)
+	require.NoError(t, f.store.ReplaceMessageRecipients(messageID, "to", []int64{oldID}, []string{"Old"}))
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, false)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), count("old.example", messageID))
 }
 
 func TestCleanupStaleCacheStagingUsesBuilderPID(t *testing.T) {
