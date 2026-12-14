@@ -80,23 +80,26 @@ func (b *WhatsAppBridge) Close() error { return b.db.Close() }
 // PortalRooms returns the Matrix room IDs of every bridged WhatsApp chat.
 // The Matrix importer skips them, since ImportWhatsAppBridge archives them.
 func (b *WhatsAppBridge) PortalRooms(ctx context.Context, userID string) ([]string, error) {
-	rows, err := b.db.QueryContext(ctx, `SELECT p.mxid, p.id FROM portal p
+	rows, err := b.db.QueryContext(ctx, `SELECT p.mxid, p.id, l.id FROM portal p
+		JOIN user_login l ON l.bridge_id = p.bridge_id AND l.user_mxid = ?
 		WHERE COALESCE(p.mxid, '') <> '' AND (
-		  (p.receiver <> '' AND EXISTS (SELECT 1 FROM user_login l WHERE l.bridge_id = p.bridge_id AND l.user_mxid = ? AND l.id = p.receiver)) OR
-		  (p.receiver = '' AND EXISTS (SELECT 1 FROM user_portal u JOIN user_login l ON l.bridge_id = u.bridge_id AND l.user_mxid = u.user_mxid AND l.id = u.login_id WHERE u.bridge_id = p.bridge_id AND u.user_mxid = ? AND u.portal_id = p.id AND u.portal_receiver = p.receiver))
-		) ORDER BY p.mxid`, userID, userID)
+		  (p.receiver <> '' AND l.id = p.receiver) OR
+		  (p.receiver = '' AND EXISTS (SELECT 1 FROM user_portal u WHERE u.bridge_id = p.bridge_id AND u.user_mxid = l.user_mxid AND u.login_id = l.id AND u.portal_id = p.id AND u.portal_receiver = p.receiver))
+		) ORDER BY p.mxid`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list WhatsApp portal rooms: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var rooms []string
+	seen := make(map[string]bool)
 	for rows.Next() {
-		var room, chat string
-		if err := rows.Scan(&room, &chat); err != nil {
+		var room, chat, login string
+		if err := rows.Scan(&room, &chat, &login); err != nil {
 			return nil, fmt.Errorf("list WhatsApp portal rooms: %w", err)
 		}
-		if importableWhatsAppChat(chat) {
+		if importableWhatsAppChat(chat) && whatsAppPhone(login) != "" && !seen[room] {
 			rooms = append(rooms, room)
+			seen[room] = true
 		}
 	}
 	return rooms, rows.Err()
@@ -908,11 +911,16 @@ func (imp *whatsAppBridgeImporter) reconcileMissing(ctx context.Context, since t
 		for _, item := range page {
 			after = item.MessageID
 			m := stored[item.SourceMessageID]
-			if m.DeletedFromSourceAt.Valid || !m.SentAt.Valid || m.SentAt.Time.Before(since) {
-				continue
-			}
 			var raw whatsAppBridgeRaw
 			if json.Unmarshal(item.Raw, &raw) != nil || raw.Event == nil || !slices.Contains(rooms, raw.Event.RoomID.String()) {
+				continue
+			}
+			if !m.ReplyToMessageID.Valid && parseContent(raw.Event) {
+				if err := imp.linkReply(ctx, item.MessageID, m.ConversationID, raw.Event.Content.AsMessage()); err != nil {
+					return err
+				}
+			}
+			if m.DeletedFromSourceAt.Valid || !m.SentAt.Valid || m.SentAt.Time.Before(since) {
 				continue
 			}
 			var exists bool
