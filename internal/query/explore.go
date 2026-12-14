@@ -865,7 +865,7 @@ LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
 // client cannot pair them to name the other side of an entry itself.
 // The outer ORDER BY preserves page order after the join.
 func withCounterpartLabel(pageSQL string) string {
-	return "SELECT page_rows.*, CASE WHEN cp.id IS NULL THEN '' ELSE " + sqlAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
+	return "SELECT page_rows.*, CASE WHEN page_rows.entry_kind <> 'conversation' OR cp.id IS NULL THEN '' ELSE " + sqlAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
 FROM (
 ` + pageSQL + `
 ) page_rows
