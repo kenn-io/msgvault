@@ -70,6 +70,7 @@ describe('MediaThumbnail', () => {
     const fetchFn = vi.fn<typeof fetch>();
     render(MediaThumbnail, { client: createAPIClient(fetchFn), file: media(overrides) });
     expect(await screen.findByText('No preview')).toBeDefined();
+    expect(screen.getByText(media(overrides).filename)).toBeDefined();
     expect(fetchFn).not.toHaveBeenCalled();
     expect(screen.queryByRole('img')).toBeNull();
   });

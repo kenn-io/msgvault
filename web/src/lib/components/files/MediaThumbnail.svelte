@@ -115,7 +115,7 @@
   {:else if thumbnailState === 'loading'}
     <span class="placeholder" role="status">Loading thumbnail…</span>
   {:else}
-    <span class="placeholder" data-kind="unavailable">No preview</span>
+    <span class="placeholder" data-kind="unavailable"><strong>{file.filename || `attachment ${file.id}`}</strong>No preview</span>
   {/if}
 </div>
 
@@ -147,6 +147,7 @@
   .placeholder strong {
     color: var(--text-secondary);
     font-size: var(--font-size-sm);
+    overflow-wrap: anywhere;
   }
   .placeholder small {
     font-size: var(--font-size-2xs);

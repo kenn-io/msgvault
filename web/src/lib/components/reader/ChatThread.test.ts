@@ -253,4 +253,16 @@ describe('ChatThread', () => {
     expect(within(article).getByRole('link', { name: /IMG_1\.heic/ }).getAttribute('download')).toBe('IMG_1.heic');
     expect(within(article).getByText('Not archived')).toBeTruthy();
   });
+
+  it('names each photo whose preview fails', async () => {
+    const attachments: ArchiveAttachment[] = [
+      { id: 4, stored: true, filename: 'first.png', mimeType: 'image/png', sizeBytes: 2_000 },
+      { id: 5, stored: true, filename: '', mimeType: 'image/png', sizeBytes: 2_000 },
+    ];
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }));
+    render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 0, client: createAPIClient(fetchFn) });
+    const article = screen.getByRole('article', { name: 'Message 1' });
+    expect((await within(article).findByRole('link', { name: /first\.png/ })).getAttribute('href')).toBe('/api/v1/files/4/content');
+    expect((await within(article).findByRole('link', { name: /attachment 5/ })).getAttribute('href')).toBe('/api/v1/files/5/content');
+  });
 });
