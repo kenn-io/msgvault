@@ -34,7 +34,7 @@ export function isGroupConversation(type: string | undefined): boolean {
 
 /**
  * The card title: the row's own title, else for a direct chat the person on
- * the other side, else the people named on the row. An unnamed group is
+ * the other side. An unnamed group is
  * titled by all its named people, since one counterpart can belong to
  * several groups.
  */
@@ -47,8 +47,6 @@ export function cardTitle(row: Pick<EntryRow, 'title' | 'participant_labels' | '
   }
   const counterpart = row.counterpart_label?.trim() ?? '';
   if (!isOpaqueLabel(counterpart)) return counterpart;
-  // An opaque counterpart means the other side is unknown; with several people the owner may be one of them.
-  if (counterpart === '' && people.length === 1) return people[0];
   return title || row.source_identifier || '(untitled)';
 }
 

@@ -14,12 +14,12 @@ describe('conversation-card', () => {
   });
 
   it('names a chat by its people when its title says nothing', () => {
-    const row = { title: 'Conversation', participant_labels: ['+EAA=', 'Alice Martin', 'Me'], source_identifier: '+33' };
+    const row = { title: 'Conversation', participant_labels: ['+EAA=', 'Alice Martin', 'Me'], source_identifier: '+33', counterpart_label: 'Alice Martin' };
     expect(namedPeople(row)).toEqual(['Alice Martin']);
     expect(cardTitle(row)).toBe('Alice Martin');
     expect(cardTitle({ ...row, title: 'La secte' })).toBe('La secte');
-    expect(cardTitle({ ...row, title: '+CgAQ9Y/e0gY=', participant_labels: ['+CgAQ9Y/e0gY='] })).toBe('+CgAQ9Y/e0gY=');
-    expect(cardTitle({ ...row, counterpart_label: '' })).toBe('Alice Martin');
+    expect(cardTitle({ ...row, title: '+CgAQ9Y/e0gY=', participant_labels: ['+CgAQ9Y/e0gY='], counterpart_label: '' })).toBe('+CgAQ9Y/e0gY=');
+    expect(cardTitle({ ...row, counterpart_label: '' })).toBe('Conversation');
   });
 
   it('does not guess the counterpart of a direct chat', () => {

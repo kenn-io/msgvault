@@ -240,12 +240,6 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate live entries: %w", err)
 	}
-	// Conversation page keys have no anchor until the member rollup selects one.
-	for i, item := range pageKeys {
-		if st, ok := stats[item.entryKey]; ok {
-			memberArgs[i*5+2] = st.anchorID
-		}
-	}
 	participants, err := e.loadLiveExploreParticipants(ctx, core, conditions, chat, values, memberArgs)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate live entries: %w", err)
@@ -291,7 +285,6 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		if p, ok := participants[row.Key]; ok {
 			row.ParticipantIDs = p.ids
 			row.ParticipantLabels = p.labels
-			row.CounterpartParticipantID = p.counterpartID
 			row.CounterpartLabel = p.counterpartLabel
 		}
 	}
@@ -318,7 +311,7 @@ type liveExploreEntryStats struct {
 type liveExploreEntryParticipants struct {
 	ids              []int64
 	labels           []string
-	counterpartID    *int64
+	counterpartFound bool
 	counterpartLabel string
 }
 
@@ -407,10 +400,7 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
     OR (pi.identifier_type <> 'email' AND pi.identifier_value = ai.address)
  ), entry_owners(entry_key, id) AS (
   SELECT p.entry_key, owners.id FROM page_keys p CROSS JOIN owners
-  UNION
-  SELECT p.entry_key, m.sender_id
-  FROM page_keys p JOIN messages m ON m.id = p.anchor_id
-  WHERE p.entry_kind <> 'conversation' AND m.is_from_me AND m.sender_id IS NOT NULL
+  WHERE p.entry_kind = 'conversation'
   UNION
   SELECT p.entry_key, m.sender_id
   FROM page_keys p JOIN messages m ON m.conversation_id = p.page_conversation_id
@@ -455,8 +445,8 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 				label = string([]rune(label))
 			}
 			entry.labels = append(entry.labels, label)
-			if entry.counterpartID == nil && ownerKnown && !isOwner {
-				entry.counterpartID = new(participantID)
+			if !entry.counterpartFound && ownerKnown && !isOwner {
+				entry.counterpartFound = true
 				entry.counterpartLabel = label
 			}
 		}
