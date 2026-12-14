@@ -6898,24 +6898,8 @@ func (c *Client) ExecuteCLIDeletionPurgeWithResponse(ctx context.Context, option
 			}
 		}
 		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
-	case 404:
-		out.JSON404 = new(ExecuteCLIDeletionPurgeErrorResponseJSON)
-		bodyBytes := resp.Content
-		if len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, out.JSON404); err != nil {
-				return out, &runtime.ResponseDecodeError{
-					StatusCode:    resp.StatusCode,
-					ContentType:   resp.Headers.Get("Content-Type"),
-					ContentLength: len(bodyBytes),
-					TargetType:    "ExecuteCLIDeletionPurgeErrorResponseJSON",
-					Body:          bodyBytes,
-					Err:           err,
-				}
-			}
-		}
-		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	case 409:
-		out.JSON409 = new(ExecuteCLIDeletionPurgeErrorResponseJSON409)
+		out.JSON409 = new(ExecuteCLIDeletionPurgeErrorResponseJSON)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSON409); err != nil {
@@ -6923,7 +6907,7 @@ func (c *Client) ExecuteCLIDeletionPurgeWithResponse(ctx context.Context, option
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "ExecuteCLIDeletionPurgeErrorResponseJSON409",
+					TargetType:    "ExecuteCLIDeletionPurgeErrorResponseJSON",
 					Body:          bodyBytes,
 					Err:           err,
 				}
@@ -7042,24 +7026,8 @@ func (c *Client) PlanCLIDeletionPurgeWithResponse(ctx context.Context, options *
 			}
 		}
 		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
-	case 404:
-		out.JSON404 = new(PlanCLIDeletionPurgeErrorResponseJSON)
-		bodyBytes := resp.Content
-		if len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, out.JSON404); err != nil {
-				return out, &runtime.ResponseDecodeError{
-					StatusCode:    resp.StatusCode,
-					ContentType:   resp.Headers.Get("Content-Type"),
-					ContentLength: len(bodyBytes),
-					TargetType:    "PlanCLIDeletionPurgeErrorResponseJSON",
-					Body:          bodyBytes,
-					Err:           err,
-				}
-			}
-		}
-		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	case 409:
-		out.JSON409 = new(PlanCLIDeletionPurgeErrorResponseJSON409)
+		out.JSON409 = new(PlanCLIDeletionPurgeErrorResponseJSON)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSON409); err != nil {
@@ -7067,7 +7035,7 @@ func (c *Client) PlanCLIDeletionPurgeWithResponse(ctx context.Context, options *
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "PlanCLIDeletionPurgeErrorResponseJSON409",
+					TargetType:    "PlanCLIDeletionPurgeErrorResponseJSON",
 					Body:          bodyBytes,
 					Err:           err,
 				}

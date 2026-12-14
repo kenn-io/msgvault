@@ -14,7 +14,6 @@ import (
 
 type deletionPurgeOptions struct {
 	sourceID      int64
-	account       string
 	labels        []string
 	ids           string
 	includeSynced bool
@@ -25,10 +24,9 @@ type deletionPurgeOptions struct {
 }
 
 type deletionPurgeJSONOutput struct {
-	DryRun                bool                                  `json:"dry_run"`
-	RequiresIncludeSynced bool                                  `json:"requires_include_synced,omitempty"`
-	Plan                  *daemonclient.CLIDeletionPurgePlan    `json:"plan"`
-	Result                *daemonclient.CLIDeletionPurgeExecute `json:"result,omitempty"`
+	DryRun bool                                  `json:"dry_run"`
+	Plan   *daemonclient.CLIDeletionPurgePlan    `json:"plan"`
+	Result *daemonclient.CLIDeletionPurgeExecute `json:"result,omitempty"`
 }
 
 func newDeletionPurgeCommand() *cobra.Command {
@@ -41,9 +39,9 @@ database, and remove unreferenced loose attachment blobs. This command never
 contacts mail servers or deletes remote messages.
 
 Select messages with one or more --label flags (case-insensitive exact name
-match; optionally narrowed by --source-id or --account) or with --ids for
-explicit internal message IDs. Every matching local row state (active,
-source-deleted, and dedup-hidden) is purged; managed draft rows are retained.
+match; optionally narrowed by --source-id) or with --ids for explicit internal
+message IDs. Every matching local row state (active, source-deleted, and
+dedup-hidden) is purged; managed draft rows are retained.
 
 Offline imports (such as MBOX, PST, EML, and Maildir) and retired/history-only
 sources can be purged directly. Active messages on synced sources (such as
@@ -66,7 +64,7 @@ confirmation prompt, or --no-backup to skip the SQLite backup.`,
   msgvault deletion purge --ids 101,102,103 --dry-run
 
   # Purge active Spam from a synced Gmail source
-  msgvault deletion purge --account you@gmail.com --label SPAM --include-synced`,
+  msgvault deletion purge --source-id 3 --label SPAM --include-synced`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runDeletionPurge(cmd, opts)
@@ -75,15 +73,11 @@ confirmation prompt, or --no-backup to skip the SQLite backup.`,
 	cmd.Flags().StringArrayVar(&opts.labels, "label", nil, "exact label name to match (case-insensitive, repeatable; matches any)")
 	cmd.Flags().StringVar(&opts.ids, "ids", "", "comma-separated internal message IDs to purge")
 	cmd.Flags().Int64Var(&opts.sourceID, "source-id", 0, "restrict --label purge to one exact source ID")
-	cmd.Flags().StringVar(&opts.account, "account", "", "restrict --label purge to one account or display name")
 	cmd.Flags().BoolVar(&opts.includeSynced, "include-synced", false, "allow purging active messages from synced sources")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "preview matching counts and sources without deleting")
 	cmd.Flags().BoolVarP(&opts.yes, "yes", "y", false, "skip confirmation prompt")
 	cmd.Flags().BoolVar(&opts.noBackup, "no-backup", false, "skip the pre-delete SQLite backup")
 	cmd.Flags().BoolVar(&opts.asJSON, flagJSON, false, "output structured JSON")
-	cmd.MarkFlagsMutuallyExclusive("source-id", "account")
-	cmd.MarkFlagsMutuallyExclusive("ids", "source-id")
-	cmd.MarkFlagsMutuallyExclusive("ids", "account")
 	return cmd
 }
 
@@ -105,15 +99,10 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 	}
 
 	out := cmd.OutOrStdout()
-	requiresIncludeSynced := plan.SyncedActiveCount > 0 && !opts.includeSynced
 
 	if opts.dryRun {
 		if opts.asJSON {
-			return printJSONTo(out, deletionPurgeJSONOutput{
-				DryRun:                true,
-				RequiresIncludeSynced: requiresIncludeSynced,
-				Plan:                  plan,
-			})
+			return printJSONTo(out, deletionPurgeJSONOutput{DryRun: true, Plan: plan})
 		}
 		if err := printDeletionPurgePlan(out, plan, opts.includeSynced); err != nil {
 			return err
@@ -141,17 +130,20 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 		return nil
 	}
 
-	if requiresIncludeSynced {
+	if plan.SyncedActiveCount > 0 && !opts.includeSynced {
 		if !opts.asJSON {
 			if err := printDeletionPurgePlan(out, plan, opts.includeSynced); err != nil {
 				return err
 			}
 		}
 		return &cliError{
-			Kind:     "conflict",
-			Code:     "synced_source_requires_opt_in",
-			Message:  formatSyncedPurgeRefusal(plan),
-			Hint:     "pass --include-synced to purge active messages from synced sources, or narrow with --source-id <id>",
+			Kind: "conflict",
+			Code: "synced_source_requires_opt_in",
+			Message: fmt.Sprintf(
+				"selection includes %d active message(s) in synced source(s) that a future sync may re-archive",
+				plan.SyncedActiveCount,
+			),
+			Hint:     "pass --include-synced to include them, or narrow with --source-id <id>",
 			ExitCode: 6,
 		}
 	}
@@ -174,7 +166,6 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 
 	expectedTotal := plan.Total
 	req.ExpectedTotal = &expectedTotal
-	req.ExpectedDigest = plan.Digest
 	executed, err := st.ExecuteCLIDeletionPurge(cmd.Context(), req)
 	if err != nil {
 		return err
@@ -206,16 +197,11 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 	if _, err := fmt.Fprintf(out, "Deleted %d message(s) from the local archive.\n", executed.Deleted); err != nil {
 		return fmt.Errorf("write purge deletion summary: %w", err)
 	}
-	if executed.Vacuumed {
-		if _, err := fmt.Fprintln(out, "SQLite archive compacted."); err != nil {
-			return fmt.Errorf("write purge compaction summary: %w", err)
-		}
+	if _, err := fmt.Fprintln(out, "SQLite archive compacted."); err != nil {
+		return fmt.Errorf("write purge compaction summary: %w", err)
 	}
 	if _, err := fmt.Fprintf(out, "Removed %d unreferenced loose attachment blob(s).\n", executed.RemovedLooseBlobs); err != nil {
 		return fmt.Errorf("write purge blob sweep summary: %w", err)
-	}
-	if executed.RepackWarning != "" {
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), executed.RepackWarning)
 	}
 	if executed.Deleted > 0 {
 		if _, err := fmt.Fprint(out,
@@ -242,7 +228,6 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 func buildDeletionPurgeRequest(cmd *cobra.Command, opts deletionPurgeOptions) (daemonclient.CLIDeletionPurgeRequest, error) {
 	idsChanged := cmd.Flags().Changed("ids")
 	sourceIDChanged := cmd.Flags().Changed("source-id")
-	account := strings.TrimSpace(opts.account)
 
 	if opts.asJSON && !opts.dryRun && !opts.yes {
 		return daemonclient.CLIDeletionPurgeRequest{}, usageErr(cmd, errors.New("--json requires --dry-run or --yes"))
@@ -250,13 +235,13 @@ func buildDeletionPurgeRequest(cmd *cobra.Command, opts deletionPurgeOptions) (d
 	if sourceIDChanged && opts.sourceID <= 0 {
 		return daemonclient.CLIDeletionPurgeRequest{}, validationErr(cmd, errors.New("--source-id must be positive"))
 	}
-	if idsChanged && (len(opts.labels) > 0 || sourceIDChanged || account != "") {
-		return daemonclient.CLIDeletionPurgeRequest{}, usageErr(cmd, errors.New("--ids cannot be combined with --label, --source-id, or --account"))
+	if idsChanged && (len(opts.labels) > 0 || sourceIDChanged) {
+		return daemonclient.CLIDeletionPurgeRequest{}, usageErr(cmd, errors.New("--ids cannot be combined with --label or --source-id"))
 	}
 	if len(opts.labels) == 0 && !idsChanged {
-		if sourceIDChanged || account != "" {
+		if sourceIDChanged {
 			return daemonclient.CLIDeletionPurgeRequest{}, withHint(
-				usageErr(cmd, errors.New("specify --label with --source-id or --account")),
+				usageErr(cmd, errors.New("specify --label with --source-id")),
 				"to remove an entire source, run 'msgvault account remove <account>' or add --label <name>",
 			)
 		}
@@ -265,7 +250,6 @@ func buildDeletionPurgeRequest(cmd *cobra.Command, opts deletionPurgeOptions) (d
 
 	req := daemonclient.CLIDeletionPurgeRequest{
 		SourceID:      opts.sourceID,
-		Account:       account,
 		IncludeSynced: opts.includeSynced,
 		NoBackup:      opts.noBackup,
 	}
@@ -295,13 +279,8 @@ func printDeletionPurgePlan(out io.Writer, plan *daemonclient.CLIDeletionPurgePl
 	if _, err := fmt.Fprintf(out, "Messages to purge locally: %d (%s)\n", plan.Total, formatSize(plan.EstimatedBytes)); err != nil {
 		return fmt.Errorf("write purge plan: %w", err)
 	}
-	if plan.ManagedDraftsRetained > 0 {
-		if _, err := fmt.Fprintf(out, "Managed draft messages retained: %d\n", plan.ManagedDraftsRetained); err != nil {
-			return fmt.Errorf("write purge plan: %w", err)
-		}
-	}
 	if plan.MissingIDs > 0 {
-		if _, err := fmt.Fprintf(out, "Message IDs not found: %d\n", plan.MissingIDs); err != nil {
+		if _, err := fmt.Fprintf(out, "Message IDs not found or retained: %d\n", plan.MissingIDs); err != nil {
 			return fmt.Errorf("write purge plan: %w", err)
 		}
 	}
@@ -358,19 +337,4 @@ func printDeletionPurgePlan(out io.Writer, plan *daemonclient.CLIDeletionPurgePl
 		}
 	}
 	return nil
-}
-
-func formatSyncedPurgeRefusal(plan *daemonclient.CLIDeletionPurgePlan) string {
-	var names []string
-	for _, src := range plan.Sources {
-		if !src.Synced || src.ActiveCount == 0 {
-			continue
-		}
-		names = append(names, fmt.Sprintf("%s:%s (id=%d)", src.SourceType, src.Identifier, src.SourceID))
-	}
-	return fmt.Sprintf(
-		"selection includes %d active message(s) in synced source(s) (%s) that a future sync may re-archive",
-		plan.SyncedActiveCount,
-		strings.Join(names, ", "),
-	)
 }

@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
-	"go.kenn.io/msgvault/internal/opserr"
-	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -19,9 +17,7 @@ type CLIDeletionPurgeResult struct {
 	Deleted           int64
 	BackupPath        string
 	RemovedLooseBlobs int
-	Vacuumed          bool
 	LooseSweepError   string
-	RepackWarning     string
 }
 
 // CLIDeletionPurgeStore exposes SQLite local message purge planning and
@@ -32,55 +28,29 @@ type CLIDeletionPurgeStore interface {
 		ctx context.Context,
 		filter store.PurgeFilter,
 		expectedTotal int64,
-		expectedDigest string,
 		noBackup bool,
 	) (CLIDeletionPurgeResult, error)
-	ResolveCLIDeletionPurgeSource(ctx context.Context, selector sourceops.Selector) (*store.Source, error)
-}
-
-type cliDeletionPurgeScope struct {
-	SourceID   int64
-	Account    string
-	Labels     []string
-	MessageIDs []int64
 }
 
 type cliDeletionPurgePlanRequest struct {
 	SourceID   int64    `json:"source_id,omitempty"`
-	Account    string   `json:"account,omitempty"`
 	Labels     []string `json:"labels,omitempty"`
 	MessageIDs []int64  `json:"message_ids,omitempty"`
 }
 
-func (r cliDeletionPurgePlanRequest) scope() cliDeletionPurgeScope {
-	return cliDeletionPurgeScope(r)
-}
-
 type cliDeletionPurgeExecuteRequest struct {
-	SourceID       int64    `json:"source_id,omitempty"`
-	Account        string   `json:"account,omitempty"`
-	Labels         []string `json:"labels,omitempty"`
-	MessageIDs     []int64  `json:"message_ids,omitempty"`
-	IncludeSynced  bool     `json:"include_synced,omitempty"`
-	NoBackup       bool     `json:"no_backup,omitempty"`
-	ExpectedTotal  *int64   `json:"expected_total,omitempty"`
-	ExpectedDigest string   `json:"expected_digest,omitempty"`
-}
-
-func (r cliDeletionPurgeExecuteRequest) scope() cliDeletionPurgeScope {
-	return cliDeletionPurgeScope{
-		SourceID:   r.SourceID,
-		Account:    r.Account,
-		Labels:     r.Labels,
-		MessageIDs: r.MessageIDs,
-	}
+	SourceID      int64    `json:"source_id,omitempty"`
+	Labels        []string `json:"labels,omitempty"`
+	MessageIDs    []int64  `json:"message_ids,omitempty"`
+	IncludeSynced bool     `json:"include_synced,omitempty"`
+	NoBackup      bool     `json:"no_backup,omitempty"`
+	ExpectedTotal *int64   `json:"expected_total,omitempty"`
 }
 
 type cliDeletionPurgeSourceResponse struct {
 	SourceID           int64  `json:"source_id"`
 	SourceType         string `json:"source_type"`
 	Identifier         string `json:"identifier"`
-	DisplayName        string `json:"display_name,omitempty"`
 	Synced             bool   `json:"synced"`
 	ActiveCount        int64  `json:"active_count"`
 	SourceDeletedCount int64  `json:"source_deleted_count"`
@@ -89,23 +59,19 @@ type cliDeletionPurgeSourceResponse struct {
 }
 
 type cliDeletionPurgePlanResponse struct {
-	Labels                []string                         `json:"labels,omitempty"`
-	Total                 int64                            `json:"total"`
-	EstimatedBytes        int64                            `json:"estimated_bytes"`
-	ManagedDraftsRetained int64                            `json:"managed_drafts_retained,omitempty"`
-	MissingIDs            int64                            `json:"missing_ids,omitempty"`
-	SyncedActiveCount     int64                            `json:"synced_active_count,omitempty"`
-	Sources               []cliDeletionPurgeSourceResponse `json:"sources"`
-	Digest                string                           `json:"digest,omitempty"`
+	Labels            []string                         `json:"labels,omitempty"`
+	Total             int64                            `json:"total"`
+	EstimatedBytes    int64                            `json:"estimated_bytes"`
+	MissingIDs        int64                            `json:"missing_ids,omitempty"`
+	SyncedActiveCount int64                            `json:"synced_active_count,omitempty"`
+	Sources           []cliDeletionPurgeSourceResponse `json:"sources"`
 }
 
 type cliDeletionPurgeExecuteResponse struct {
 	Deleted           int64  `json:"deleted"`
 	BackupPath        string `json:"backup_path,omitempty"`
 	RemovedLooseBlobs int    `json:"removed_loose_blobs"`
-	Vacuumed          bool   `json:"vacuumed"`
 	LooseSweepError   string `json:"loose_sweep_error,omitempty"`
-	RepackWarning     string `json:"repack_warning,omitempty"`
 }
 
 type cliDeletionPurgePlanInput struct {
@@ -124,13 +90,6 @@ type cliDeletionPurgeExecuteOutput struct {
 	Body cliDeletionPurgeExecuteResponse
 }
 
-var deletionPurgeOperationErrorPolicy = operationErrorPolicy{
-	InvalidCode:    "invalid_purge_filter",
-	NotFoundCode:   "source_not_found",
-	NotFoundStatus: http.StatusNotFound,
-	InternalLog:    "failed CLI deletion purge operation",
-}
-
 func (s *Server) registerCLIDeletionPurgeHumaRoutes(api huma.API) {
 	huma.Register(api, withAPIKeySecurity(huma.Operation{
 		OperationID:      "planCLIDeletionPurge",
@@ -141,7 +100,6 @@ func (s *Server) registerCLIDeletionPurgeHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors: []int{
 			http.StatusBadRequest,
-			http.StatusNotFound,
 			http.StatusConflict,
 			http.StatusInternalServerError,
 			http.StatusServiceUnavailable,
@@ -163,7 +121,6 @@ func (s *Server) registerCLIDeletionPurgeHumaRoutes(api huma.API) {
 		SkipValidateBody: true,
 		Errors: []int{
 			http.StatusBadRequest,
-			http.StatusNotFound,
 			http.StatusConflict,
 			http.StatusInternalServerError,
 			http.StatusServiceUnavailable,
@@ -188,46 +145,6 @@ func (s *Server) cliDeletionPurgeStore() (CLIDeletionPurgeStore, *apiHTTPError) 
 	return purgeStore, nil
 }
 
-func (s *Server) resolveCLIDeletionPurgeFilter(
-	ctx context.Context,
-	purgeStore CLIDeletionPurgeStore,
-	scope cliDeletionPurgeScope,
-) (store.PurgeFilter, *apiHTTPError) {
-	account := strings.TrimSpace(scope.Account)
-	if scope.SourceID < 0 {
-		return store.PurgeFilter{}, newAPIHTTPError(http.StatusBadRequest, "invalid_purge_filter", "source_id must be positive")
-	}
-	if scope.SourceID > 0 && account != "" {
-		return store.PurgeFilter{}, newAPIHTTPError(http.StatusBadRequest, "invalid_purge_filter", "--source-id and --account are mutually exclusive")
-	}
-	if len(scope.MessageIDs) > 0 && (len(scope.Labels) > 0 || scope.SourceID > 0 || account != "") {
-		return store.PurgeFilter{}, newAPIHTTPError(http.StatusBadRequest, "invalid_purge_filter", "--ids cannot be combined with --label, --source-id, or --account")
-	}
-
-	var sourceID int64
-	if scope.SourceID > 0 || account != "" {
-		source, err := purgeStore.ResolveCLIDeletionPurgeSource(ctx, sourceops.Selector{
-			Account:     account,
-			SourceID:    scope.SourceID,
-			SourceIDSet: scope.SourceID > 0,
-		})
-		if err != nil {
-			return store.PurgeFilter{}, s.cliDeletionPurgeError(err)
-		}
-		sourceID = source.ID
-	}
-
-	filter, err := store.NormalizePurgeFilter(store.PurgeFilter{
-		SourceID:   sourceID,
-		Labels:     scope.Labels,
-		MessageIDs: scope.MessageIDs,
-	})
-	if err != nil {
-		return store.PurgeFilter{}, s.cliDeletionPurgeError(err)
-	}
-	return filter, nil
-}
-
 func (s *Server) planCLIDeletionPurge(
 	ctx context.Context,
 	req cliDeletionPurgePlanRequest,
@@ -236,9 +153,13 @@ func (s *Server) planCLIDeletionPurge(
 	if apiErr != nil {
 		return cliDeletionPurgePlanResponse{}, apiErr
 	}
-	filter, apiErr := s.resolveCLIDeletionPurgeFilter(ctx, purgeStore, req.scope())
-	if apiErr != nil {
-		return cliDeletionPurgePlanResponse{}, apiErr
+	filter, err := store.NormalizePurgeFilter(store.PurgeFilter{
+		SourceID:   req.SourceID,
+		Labels:     req.Labels,
+		MessageIDs: req.MessageIDs,
+	})
+	if err != nil {
+		return cliDeletionPurgePlanResponse{}, s.cliDeletionPurgeError(err)
 	}
 	plan, err := purgeStore.PlanCLIDeletionPurge(ctx, filter)
 	if err != nil {
@@ -255,9 +176,13 @@ func (s *Server) executeCLIDeletionPurge(
 	if apiErr != nil {
 		return cliDeletionPurgeExecuteResponse{}, apiErr
 	}
-	filter, apiErr := s.resolveCLIDeletionPurgeFilter(ctx, purgeStore, req.scope())
-	if apiErr != nil {
-		return cliDeletionPurgeExecuteResponse{}, apiErr
+	filter, err := store.NormalizePurgeFilter(store.PurgeFilter{
+		SourceID:   req.SourceID,
+		Labels:     req.Labels,
+		MessageIDs: req.MessageIDs,
+	})
+	if err != nil {
+		return cliDeletionPurgeExecuteResponse{}, s.cliDeletionPurgeError(err)
 	}
 	if req.ExpectedTotal == nil || *req.ExpectedTotal < 0 {
 		return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
@@ -266,22 +191,15 @@ func (s *Server) executeCLIDeletionPurge(
 			"expected_total is required for purge execution",
 		)
 	}
-	if *req.ExpectedTotal > 0 && strings.TrimSpace(req.ExpectedDigest) == "" {
-		return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
-			http.StatusBadRequest,
-			"invalid_purge_request",
-			"expected_digest is required for purge execution",
-		)
-	}
 
 	// Pre-check drift and synced-source opt-in before acquiring the attachment
 	// lease or writing a pre-delete backup. ExecutePurgeContext re-verifies the
-	// exact total and digest inside the write transaction.
+	// matching count inside the write transaction.
 	current, err := purgeStore.PlanCLIDeletionPurge(ctx, filter)
 	if err != nil {
 		return cliDeletionPurgeExecuteResponse{}, s.cliDeletionPurgeError(err)
 	}
-	if current.Total != *req.ExpectedTotal || current.Digest != req.ExpectedDigest {
+	if current.Total != *req.ExpectedTotal {
 		return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
 			http.StatusConflict,
 			"purge_plan_changed",
@@ -301,7 +219,7 @@ func (s *Server) executeCLIDeletionPurge(
 		return cliDeletionPurgeExecuteResponse{}, nil
 	}
 
-	result, err := purgeStore.ExecuteCLIDeletionPurge(ctx, filter, *req.ExpectedTotal, req.ExpectedDigest, req.NoBackup)
+	result, err := purgeStore.ExecuteCLIDeletionPurge(ctx, filter, *req.ExpectedTotal, req.NoBackup)
 	if err != nil {
 		return cliDeletionPurgeExecuteResponse{}, s.cliDeletionPurgeError(err)
 	}
@@ -327,7 +245,6 @@ func cliDeletionPurgePlanFromStore(plan store.PurgePlan) cliDeletionPurgePlanRes
 			SourceID:           src.SourceID,
 			SourceType:         src.SourceType,
 			Identifier:         src.Identifier,
-			DisplayName:        src.DisplayName,
 			Synced:             synced,
 			ActiveCount:        src.ActiveCount,
 			SourceDeletedCount: src.SourceDeletedCount,
@@ -336,14 +253,12 @@ func cliDeletionPurgePlanFromStore(plan store.PurgePlan) cliDeletionPurgePlanRes
 		})
 	}
 	return cliDeletionPurgePlanResponse{
-		Labels:                plan.Labels,
-		Total:                 plan.Total,
-		EstimatedBytes:        plan.EstimatedBytes,
-		ManagedDraftsRetained: plan.ManagedDraftsRetained,
-		MissingIDs:            plan.MissingIDs,
-		SyncedActiveCount:     syncedActive,
-		Sources:               sources,
-		Digest:                plan.Digest,
+		Labels:            plan.Labels,
+		Total:             plan.Total,
+		EstimatedBytes:    plan.EstimatedBytes,
+		MissingIDs:        plan.MissingIDs,
+		SyncedActiveCount: syncedActive,
+		Sources:           sources,
 	}
 }
 
@@ -378,9 +293,6 @@ func (s *Server) cliDeletionPurgeError(err error) *apiHTTPError {
 	case errors.Is(err, store.ErrPurgePlanChanged):
 		return newAPIHTTPError(http.StatusConflict, "purge_plan_changed", "Purge plan changed after preview; rerun 'msgvault deletion purge'")
 	default:
-		if _, ok := errors.AsType[*opserr.Error](err); ok {
-			return s.operationError(err, deletionPurgeOperationErrorPolicy, "Deletion purge failed")
-		}
 		s.logger.Error("failed CLI deletion purge operation", "error", err)
 		return newAPIHTTPError(http.StatusInternalServerError, "purge_failed", fmt.Sprintf("Local purge failed: %v", err))
 	}

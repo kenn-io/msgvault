@@ -2780,14 +2780,12 @@ func (c CliDeleteDedupedPlanResponse) Validate() error {
 }
 
 type CliDeletionPurgeExecuteRequest struct {
-	Account        *string  `json:"account,omitzero"`
-	ExpectedDigest *string  `json:"expected_digest,omitzero"`
-	ExpectedTotal  *int64   `json:"expected_total,omitempty"`
-	IncludeSynced  *bool    `json:"include_synced,omitempty"`
-	Labels         []string `json:"labels,omitempty"`
-	MessageIds     []int64  `json:"message_ids,omitempty"`
-	NoBackup       *bool    `json:"no_backup,omitempty"`
-	SourceID       *int64   `json:"source_id,omitempty"`
+	ExpectedTotal *int64   `json:"expected_total,omitempty"`
+	IncludeSynced *bool    `json:"include_synced,omitempty"`
+	Labels        []string `json:"labels,omitempty"`
+	MessageIds    []int64  `json:"message_ids,omitempty"`
+	NoBackup      *bool    `json:"no_backup,omitempty"`
+	SourceID      *int64   `json:"source_id,omitempty"`
 }
 
 type CliDeletionPurgeExecuteResponse struct {
@@ -2795,26 +2793,21 @@ type CliDeletionPurgeExecuteResponse struct {
 	Deleted           int64   `json:"deleted"`
 	LooseSweepError   *string `json:"loose_sweep_error,omitzero"`
 	RemovedLooseBlobs int64   `json:"removed_loose_blobs"`
-	RepackWarning     *string `json:"repack_warning,omitzero"`
-	Vacuumed          bool    `json:"vacuumed"`
 }
 
 type CliDeletionPurgePlanRequest struct {
-	Account    *string  `json:"account,omitzero"`
 	Labels     []string `json:"labels,omitempty"`
 	MessageIds []int64  `json:"message_ids,omitempty"`
 	SourceID   *int64   `json:"source_id,omitempty"`
 }
 
 type CliDeletionPurgePlanResponse struct {
-	Digest                *string                          `json:"digest,omitzero"`
-	EstimatedBytes        int64                            `json:"estimated_bytes"`
-	Labels                []string                         `json:"labels,omitempty"`
-	ManagedDraftsRetained *int64                           `json:"managed_drafts_retained,omitempty"`
-	MissingIds            *int64                           `json:"missing_ids,omitempty"`
-	Sources               []CliDeletionPurgeSourceResponse `json:"sources" validate:"required"`
-	SyncedActiveCount     *int64                           `json:"synced_active_count,omitempty"`
-	Total                 int64                            `json:"total"`
+	EstimatedBytes    int64                            `json:"estimated_bytes"`
+	Labels            []string                         `json:"labels,omitempty"`
+	MissingIds        *int64                           `json:"missing_ids,omitempty"`
+	Sources           []CliDeletionPurgeSourceResponse `json:"sources" validate:"required"`
+	SyncedActiveCount *int64                           `json:"synced_active_count,omitempty"`
+	Total             int64                            `json:"total"`
 }
 
 func (c CliDeletionPurgePlanResponse) Validate() error {
@@ -2836,15 +2829,14 @@ func (c CliDeletionPurgePlanResponse) Validate() error {
 }
 
 type CliDeletionPurgeSourceResponse struct {
-	ActiveCount        int64   `json:"active_count"`
-	DedupHiddenCount   int64   `json:"dedup_hidden_count"`
-	DisplayName        *string `json:"display_name,omitzero"`
-	EstimatedBytes     int64   `json:"estimated_bytes"`
-	Identifier         string  `json:"identifier" validate:"required"`
-	SourceDeletedCount int64   `json:"source_deleted_count"`
-	SourceID           int64   `json:"source_id"`
-	SourceType         string  `json:"source_type" validate:"required"`
-	Synced             bool    `json:"synced"`
+	ActiveCount        int64  `json:"active_count"`
+	DedupHiddenCount   int64  `json:"dedup_hidden_count"`
+	EstimatedBytes     int64  `json:"estimated_bytes"`
+	Identifier         string `json:"identifier" validate:"required"`
+	SourceDeletedCount int64  `json:"source_deleted_count"`
+	SourceID           int64  `json:"source_id"`
+	SourceType         string `json:"source_type" validate:"required"`
+	Synced             bool   `json:"synced"`
 }
 
 func (c CliDeletionPurgeSourceResponse) Validate() error {

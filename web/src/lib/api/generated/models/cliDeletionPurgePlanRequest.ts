@@ -3,7 +3,6 @@
  */
 
 export interface CliDeletionPurgePlanRequest {
-  account?: string;
   labels?: string[];
   message_ids?: number[];
   source_id?: number;

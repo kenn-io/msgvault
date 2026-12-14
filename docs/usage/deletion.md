@@ -230,9 +230,9 @@ or automated alerts.
    msgvault deletion purge --label IPCamera --dry-run
    ```
 
-   Pass `--source-id` or `--account` to narrow a `--label` purge to one source,
-   or pass `--ids 101,102,103` to target specific internal message IDs returned
-   by `msgvault search <query> --json`.
+   Pass `--source-id` to narrow a `--label` purge to one source, or pass
+   `--ids 101,102,103` to target specific internal message IDs returned by
+   `msgvault search <query> --json`.
 
 2. Run the purge and confirm when prompted (or pass `--yes` for non-interactive runs):
 

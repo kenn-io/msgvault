@@ -19,12 +19,12 @@ func TestNormalizePurgeFilterRejectsInvalidCombinations(t *testing.T) {
 		{
 			name:    "empty filter",
 			filter:  store.PurgeFilter{},
-			wantErr: "specify at least one --label or --ids",
+			wantErr: "at least one label or message ID",
 		},
 		{
 			name:    "bare source id without label",
 			filter:  store.PurgeFilter{SourceID: 1},
-			wantErr: "account remove",
+			wantErr: "source ID requires at least one label",
 		},
 		{
 			name:    "negative source id",
@@ -34,12 +34,12 @@ func TestNormalizePurgeFilterRejectsInvalidCombinations(t *testing.T) {
 		{
 			name:    "ids combined with label",
 			filter:  store.PurgeFilter{Labels: []string{"IPCamera"}, MessageIDs: []int64{1}},
-			wantErr: "--ids cannot be combined",
+			wantErr: "message IDs cannot be combined",
 		},
 		{
 			name:    "ids combined with source id",
 			filter:  store.PurgeFilter{SourceID: 1, MessageIDs: []int64{1}},
-			wantErr: "--ids cannot be combined",
+			wantErr: "message IDs cannot be combined",
 		},
 		{
 			name:    "blank label",
@@ -68,13 +68,11 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 	require := require.New(t)
 	f := newSQLiteGCFixture(t)
 
-	// Create a second source (mbox) alongside the default gmail source.
 	mboxSrc, err := f.Store.GetOrCreateSource("mbox", "old@example.com")
 	require.NoError(err)
 	mboxConv, err := f.Store.EnsureConversation(t.Context(), mboxSrc.ID, "mbox-conv-1", "Camera Alerts")
 	require.NoError(err)
 
-	// Seed messages in the mbox source: active, source-deleted, dedup-hidden, and retained.
 	sentAt := time.Date(2026, time.January, 10, 12, 0, 0, 0, time.UTC)
 	mboxActive, err := f.Store.UpsertMessage(&store.Message{
 		SourceID:        mboxSrc.ID,
@@ -113,7 +111,6 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 		SentAt:          sql.NullTime{Time: sentAt, Valid: true},
 	})
 	require.NoError(err)
-	// Same label in the gmail source should be untouched when scoped to mboxSrc.ID.
 	gmailSameLabel, err := f.Store.UpsertMessage(&store.Message{
 		SourceID:        f.Source.ID,
 		ConversationID:  f.ConvID,
@@ -124,11 +121,9 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 	})
 	require.NoError(err)
 
-	// Link surviving reply to purged parent to verify reply_to_message_id clearing.
 	require.NoError(f.Store.SetReplyTo(mboxSrc.ID, "mbox-keep", "mbox-active"))
 	require.NoError(f.Store.RecomputeConversationStats(mboxSrc.ID))
 
-	// Apply states and labels.
 	require.NoError(f.Store.MarkMessageDeleted(mboxSrc.ID, "mbox-deleted"))
 	_, err = f.Store.DB().ExecContext(t.Context(), `
 		UPDATE messages SET deleted_at = CURRENT_TIMESTAMP, delete_batch_id = 'dedup-1' WHERE id = ?
@@ -144,14 +139,12 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 	require.NoError(err)
 	require.NoError(f.Store.ReplaceMessageLabels(gmailSameLabel, []int64{gmailLabelID}))
 
-	// Index a purged message in FTS5 to verify cleanup.
 	_, err = f.Store.DB().ExecContext(t.Context(), `
 		INSERT INTO messages_fts (rowid, message_id, subject, body, from_addr, to_addr, cc_addr)
 		VALUES (?, ?, 'camera motion', 'motion detected', '', '', '')
 	`, mboxActive, mboxActive)
 	require.NoError(err)
 
-	// Plan without source scope sees both sources.
 	unscopedPlan, err := f.Store.PlanPurgeContext(t.Context(), store.PurgeFilter{
 		Labels: []string{"ipcamera"},
 	})
@@ -160,7 +153,6 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 	assert.Equal(int64(1024+2048+512+4096), unscopedPlan.EstimatedBytes)
 	require.Len(unscopedPlan.Sources, 2)
 
-	// Plan scoped to mboxSrc sees only the 3 mbox messages with exact row-state counts.
 	scopedFilter := store.PurgeFilter{
 		SourceID: mboxSrc.ID,
 		Labels:   []string{"ipcamera"},
@@ -170,7 +162,6 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 	assert.Equal([]string{"ipcamera"}, plan.Labels)
 	assert.Equal(int64(3), plan.Total)
 	assert.Equal(int64(1024+2048+512), plan.EstimatedBytes)
-	assert.NotEmpty(plan.Digest)
 	require.Len(plan.Sources, 1)
 	assert.Equal(store.PurgeSourceSummary{
 		SourceID:           mboxSrc.ID,
@@ -185,7 +176,7 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 	revBefore, err := f.Store.DerivedDataRevision()
 	require.NoError(err)
 
-	deleted, err := f.Store.ExecutePurgeContext(t.Context(), scopedFilter, plan.Total, plan.Digest)
+	deleted, err := f.Store.ExecutePurgeContext(t.Context(), scopedFilter, plan.Total)
 	require.NoError(err)
 	assert.Equal(int64(3), deleted)
 
@@ -195,19 +186,16 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 
 	assert.ElementsMatch([]int64{mboxRetained, gmailSameLabel}, remainingGCMessageIDs(t, f.Store))
 
-	// FTS row for purged message is gone.
 	var ftsCount int64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
 		`SELECT COUNT(*) FROM messages_fts WHERE rowid = ?`, mboxActive).Scan(&ftsCount))
 	assert.Zero(ftsCount)
 
-	// Surviving reply pointer was cleared.
 	var replyTo sql.NullInt64
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
 		`SELECT reply_to_message_id FROM messages WHERE id = ?`, mboxRetained).Scan(&replyTo))
 	assert.False(replyTo.Valid)
 
-	// Conversation stats reflect only the retained message.
 	var msgCount int
 	var preview sql.NullString
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
@@ -216,7 +204,7 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 	assert.Equal("keep me", preview.String)
 }
 
-func TestPurgeByIDsRetainsManagedDraftAndReportsMissingIDs(t *testing.T) {
+func TestPurgeByIDsRetainsManagedDraftAndReportsUnmatchedIDs(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newSQLiteGCFixture(t)
@@ -237,16 +225,15 @@ func TestPurgeByIDsRetainsManagedDraftAndReportsMissingIDs(t *testing.T) {
 	plan, err := f.Store.PlanPurgeContext(t.Context(), filter)
 	require.NoError(err)
 	assert.Equal(int64(1), plan.Total)
-	assert.Equal(int64(1), plan.ManagedDraftsRetained)
-	assert.Equal(int64(1), plan.MissingIDs)
+	assert.Equal(int64(2), plan.MissingIDs, "missing ID and retained managed draft are both excluded from the purge count")
 
-	deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
+	deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total)
 	require.NoError(err)
 	assert.Equal(int64(1), deleted)
 	assert.ElementsMatch([]int64{draftID, keptID}, remainingGCMessageIDs(t, f.Store))
 }
 
-func TestExecutePurgeRejectsDriftWithoutDeleting(t *testing.T) {
+func TestExecutePurgeRejectsCountDriftWithoutDeleting(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	f := newSQLiteGCFixture(t)
@@ -262,11 +249,10 @@ func TestExecutePurgeRejectsDriftWithoutDeleting(t *testing.T) {
 	require.NoError(err)
 	require.Equal(int64(1), plan.Total)
 
-	// Swap which message carries the label (same count, different population).
-	require.NoError(f.Store.ReplaceMessageLabels(first, nil))
+	// Add a second matching message after preview.
 	require.NoError(f.Store.ReplaceMessageLabels(second, []int64{labelID}))
 
-	deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
+	deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total)
 	require.ErrorIs(err, store.ErrPurgePlanChanged)
 	assert.Zero(deleted)
 	assert.ElementsMatch([]int64{first, second}, remainingGCMessageIDs(t, f.Store))

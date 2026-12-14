@@ -53,13 +53,7 @@ func TestDeletionPurgeValidationErrors(t *testing.T) {
 			name:     "bare source-id points to account remove",
 			args:     []string{"--source-id", "2"},
 			wantExit: 2,
-			wantErr:  "specify --label with --source-id or --account",
-		},
-		{
-			name:     "bare account points to account remove",
-			args:     []string{"--account", "old@example.com"},
-			wantExit: 2,
-			wantErr:  "specify --label with --source-id or --account",
+			wantErr:  "specify --label with --source-id",
 		},
 		{
 			name:     "ids with label rejected",
@@ -217,7 +211,6 @@ func TestDeletionPurgeEndToEndOverDaemonHTTP(t *testing.T) {
 	var dryOut deletionPurgeJSONOutput
 	require.NoError(json.Unmarshal([]byte(stdout), &dryOut))
 	assert.True(dryOut.DryRun)
-	assert.True(dryOut.RequiresIncludeSynced)
 	require.NotNil(dryOut.Plan)
 	assert.Equal(int64(3), dryOut.Plan.Total)
 	assert.Equal(int64(1), dryOut.Plan.SyncedActiveCount)
@@ -263,14 +256,13 @@ func TestDeletionPurgeEndToEndOverDaemonHTTP(t *testing.T) {
 	assert.True(gcMessageExists(t, backups[0], mboxCam1), "backup must contain purged message")
 
 	// 5. Purging the live gmail source with --include-synced --yes --no-backup --json succeeds.
-	stdout, err = runCmd("", "--account", "live@example.com", "--label", "IPCamera", "--include-synced", "--yes", "--no-backup", "--json")
+	stdout, err = runCmd("", "--source-id", strconv.FormatInt(gmailSrc.ID, 10), "--label", "IPCamera", "--include-synced", "--yes", "--no-backup", "--json")
 	require.NoError(err)
 	var execOut deletionPurgeJSONOutput
 	require.NoError(json.Unmarshal([]byte(stdout), &execOut))
 	assert.False(execOut.DryRun)
 	require.NotNil(execOut.Result)
 	assert.Equal(int64(1), execOut.Result.Deleted)
-	assert.True(execOut.Result.Vacuumed)
 	assert.Empty(execOut.Result.BackupPath)
 	assert.False(gcMessageExists(t, cfg.DatabaseDSN(), gmailCam))
 

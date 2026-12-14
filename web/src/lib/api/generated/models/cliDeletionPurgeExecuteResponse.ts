@@ -7,7 +7,5 @@ export interface CliDeletionPurgeExecuteResponse {
   deleted: number;
   loose_sweep_error?: string;
   removed_loose_blobs: number;
-  repack_warning?: string;
-  vacuumed: boolean;
   [key: string]: unknown;
 }

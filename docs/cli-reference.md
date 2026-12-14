@@ -7239,10 +7239,10 @@ references. This command never contacts mail servers or deletes remote
 messages, and it does not run on PostgreSQL.
 
 Select messages with one or more `--label` flags (exact case-insensitive name
-match, repeatable; optionally narrowed with `--source-id` or `--account`) or
-with `--ids` for explicit internal message IDs. Every matching local row state
-(active, source-deleted, and dedup-hidden) is purged; managed draft rows stay
-in the archive.
+match, repeatable; optionally narrowed with `--source-id`) or with `--ids` for
+explicit internal message IDs. Every matching local row state (active,
+source-deleted, and dedup-hidden) is purged; managed draft rows stay in the
+archive.
 
 Offline imports (such as MBOX, PST, EML, and Maildir) and retired or
 history-only sources purge directly. Active messages on synced sources (such as
@@ -7261,15 +7261,14 @@ msgvault deletion purge --source-id 2 --label IPCamera
 msgvault deletion purge --ids 101,102,103 --dry-run
 
 # Purge active Spam from a synced Gmail source
-msgvault deletion purge --account you@gmail.com --label SPAM --include-synced
+msgvault deletion purge --source-id 3 --label SPAM --include-synced
 ```
 
 | Flag | Default | Description |
 |---|---|---|
 | `--label` | (none) | Exact label name to match (case-insensitive, repeatable; matches any) |
-| `--ids` | (none) | Comma-separated internal message IDs to purge (mutually exclusive with `--label`, `--source-id`, and `--account`) |
-| `--source-id` | `0` | Restrict `--label` purge to one exact source ID (mutually exclusive with `--account` and `--ids`) |
-| `--account` | (none) | Restrict `--label` purge to one account or display name (mutually exclusive with `--source-id` and `--ids`) |
+| `--ids` | (none) | Comma-separated internal message IDs to purge (mutually exclusive with `--label` and `--source-id`) |
+| `--source-id` | `0` | Restrict `--label` purge to one exact source ID (mutually exclusive with `--ids`) |
 | `--include-synced` | `false` | Allow purging active messages from synced sources |
 | `--dry-run` | `false` | Preview counts, byte estimates, and affected sources without changing the archive |
 | `--yes`, `-y` | `false` | Skip interactive confirmation |

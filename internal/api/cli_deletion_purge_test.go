@@ -12,16 +12,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/opserr"
-	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 )
 
 type fakeCLIDeletionPurgeStore struct {
 	*mockStore
 
-	sources      map[int64]*store.Source
-	accounts     map[string]*store.Source
 	plan         store.PurgePlan
 	planErr      error
 	executeRes   CLIDeletionPurgeResult
@@ -29,19 +25,6 @@ type fakeCLIDeletionPurgeStore struct {
 	lastFilter   store.PurgeFilter
 	executeCalls int
 	lastNoBackup bool
-}
-
-func (f *fakeCLIDeletionPurgeStore) ResolveCLIDeletionPurgeSource(_ context.Context, selector sourceops.Selector) (*store.Source, error) {
-	if selector.SourceIDSet {
-		if src, ok := f.sources[selector.SourceID]; ok {
-			return src, nil
-		}
-		return nil, opserr.NotFound(store.ErrSourceNotFound)
-	}
-	if src, ok := f.accounts[selector.Account]; ok {
-		return src, nil
-	}
-	return nil, opserr.NotFound(store.ErrSourceNotFound)
 }
 
 func (f *fakeCLIDeletionPurgeStore) PlanCLIDeletionPurge(_ context.Context, filter store.PurgeFilter) (store.PurgePlan, error) {
@@ -56,7 +39,6 @@ func (f *fakeCLIDeletionPurgeStore) ExecuteCLIDeletionPurge(
 	_ context.Context,
 	filter store.PurgeFilter,
 	_ int64,
-	_ string,
 	noBackup bool,
 ) (CLIDeletionPurgeResult, error) {
 	f.lastFilter = filter
@@ -79,7 +61,6 @@ func TestCLIDeletionPurgePlanAnnotatesSyncedSources(t *testing.T) {
 			Labels:         []string{"IPCamera"},
 			Total:          15,
 			EstimatedBytes: 15000,
-			Digest:         "deadbeef",
 			Sources: []store.PurgeSourceSummary{
 				{SourceID: 1, SourceType: "mbox", Identifier: "old@example.com", ActiveCount: 10, EstimatedBytes: 10000},
 				{SourceID: 2, SourceType: "gmail", Identifier: "live@example.com", ActiveCount: 2, SourceDeletedCount: 1, EstimatedBytes: 3000},
@@ -114,7 +95,7 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 		fake := &fakeCLIDeletionPurgeStore{
 			mockStore:  &mockStore{},
 			plan:       plan,
-			executeRes: CLIDeletionPurgeResult{Deleted: plan.Total, Vacuumed: true, RemovedLooseBlobs: 2},
+			executeRes: CLIDeletionPurgeResult{Deleted: plan.Total, RemovedLooseBlobs: 2},
 		}
 		return NewServerWithOptions(ServerOptions{
 			Config: &config.Config{},
@@ -125,17 +106,15 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 
 	t.Run("rejects active messages on synced source without include_synced", func(t *testing.T) {
 		srv, fake := newServer(store.PurgePlan{
-			Total:  2,
-			Digest: "abc",
+			Total: 2,
 			Sources: []store.PurgeSourceSummary{
 				{SourceID: 2, SourceType: "gmail", Identifier: "live@example.com", ActiveCount: 2},
 			},
 		})
 		expected := int64(2)
 		_, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
-			Labels:         []string{"SPAM"},
-			ExpectedTotal:  &expected,
-			ExpectedDigest: "abc",
+			Labels:        []string{"SPAM"},
+			ExpectedTotal: &expected,
 		})
 		var httpErr *apiHTTPError
 		require.ErrorAs(err, &httpErr)
@@ -146,17 +125,15 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 
 	t.Run("allows source-deleted messages on synced source without include_synced", func(t *testing.T) {
 		srv, fake := newServer(store.PurgePlan{
-			Total:  3,
-			Digest: "def",
+			Total: 3,
 			Sources: []store.PurgeSourceSummary{
 				{SourceID: 2, SourceType: "gmail", Identifier: "live@example.com", SourceDeletedCount: 3},
 			},
 		})
 		expected := int64(3)
 		res, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
-			Labels:         []string{"SPAM"},
-			ExpectedTotal:  &expected,
-			ExpectedDigest: "def",
+			Labels:        []string{"SPAM"},
+			ExpectedTotal: &expected,
 		})
 		require.NoError(err)
 		assert.Equal(int64(3), res.Deleted)
@@ -165,19 +142,17 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 
 	t.Run("allows active messages on synced source when include_synced is true", func(t *testing.T) {
 		srv, fake := newServer(store.PurgePlan{
-			Total:  2,
-			Digest: "abc",
+			Total: 2,
 			Sources: []store.PurgeSourceSummary{
 				{SourceID: 2, SourceType: "gmail", Identifier: "live@example.com", ActiveCount: 2},
 			},
 		})
 		expected := int64(2)
 		res, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
-			Labels:         []string{"SPAM"},
-			IncludeSynced:  true,
-			NoBackup:       true,
-			ExpectedTotal:  &expected,
-			ExpectedDigest: "abc",
+			Labels:        []string{"SPAM"},
+			IncludeSynced: true,
+			NoBackup:      true,
+			ExpectedTotal: &expected,
 		})
 		require.NoError(err)
 		assert.Equal(int64(2), res.Deleted)
@@ -187,17 +162,15 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 
 	t.Run("rejects plan drift before executing", func(t *testing.T) {
 		srv, fake := newServer(store.PurgePlan{
-			Total:  4,
-			Digest: "new-digest",
+			Total: 5,
 			Sources: []store.PurgeSourceSummary{
-				{SourceID: 1, SourceType: "mbox", Identifier: "old@example.com", ActiveCount: 4},
+				{SourceID: 1, SourceType: "mbox", Identifier: "old@example.com", ActiveCount: 5},
 			},
 		})
 		expected := int64(4)
 		_, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
-			Labels:         []string{"IPCamera"},
-			ExpectedTotal:  &expected,
-			ExpectedDigest: "old-digest",
+			Labels:        []string{"IPCamera"},
+			ExpectedTotal: &expected,
 		})
 		var httpErr *apiHTTPError
 		require.ErrorAs(err, &httpErr)

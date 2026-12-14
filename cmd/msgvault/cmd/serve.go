@@ -67,7 +67,6 @@ import (
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
-	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
@@ -3508,13 +3507,6 @@ func (a *storeAPIAdapter) BackupDatabaseContext(ctx context.Context, dst string)
 	return a.store.BackupDatabaseContext(ctx, dst)
 }
 
-func (a *storeAPIAdapter) ResolveCLIDeletionPurgeSource(
-	ctx context.Context,
-	selector sourceops.Selector,
-) (*store.Source, error) {
-	return sourceops.ResolveExactOneContext(ctx, a.store, selector)
-}
-
 func (a *storeAPIAdapter) PlanCLIDeletionPurge(
 	ctx context.Context,
 	filter store.PurgeFilter,
@@ -3526,15 +3518,12 @@ func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
 	ctx context.Context,
 	filter store.PurgeFilter,
 	expectedTotal int64,
-	expectedDigest string,
 	noBackup bool,
 ) (api.CLIDeletionPurgeResult, error) {
 	var result api.CLIDeletionPurgeResult
-	var warnings []string
 	emitWarning := func(message string) error {
-		trimmed := strings.TrimSpace(message)
-		if trimmed != "" {
-			warnings = append(warnings, trimmed)
+		if trimmed := strings.TrimSpace(message); trimmed != "" && a.logger != nil {
+			a.logger.Warn("attachment repack warning after local purge", "warning", trimmed)
 		}
 		return nil
 	}
@@ -3558,7 +3547,7 @@ func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
 			result.BackupPath = backupPath
 		}
 
-		deleted, err := a.store.ExecutePurgeContext(ctx, filter, expectedTotal, expectedDigest)
+		deleted, err := a.store.ExecutePurgeContext(ctx, filter, expectedTotal)
 		if err != nil {
 			return err
 		}
@@ -3567,7 +3556,6 @@ func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
 		if err := a.store.VacuumContext(ctx); err != nil {
 			return fmt.Errorf("deleted %d message(s), but SQLite compaction failed: %w", deleted, err)
 		}
-		result.Vacuumed = true
 
 		if a.config != nil {
 			removedBlobs, sweepErr := sweepUnreferencedLooseMedia(
@@ -3582,9 +3570,6 @@ func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
 	}, emitWarning)
 	if err != nil {
 		return api.CLIDeletionPurgeResult{}, err
-	}
-	if len(warnings) > 0 {
-		result.RepackWarning = strings.Join(warnings, "\n")
 	}
 	return result, nil
 }

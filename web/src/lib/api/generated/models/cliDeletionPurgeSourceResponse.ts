@@ -5,7 +5,6 @@
 export interface CliDeletionPurgeSourceResponse {
   active_count: number;
   dedup_hidden_count: number;
-  display_name?: string;
   estimated_bytes: number;
   identifier: string;
   source_deleted_count: number;

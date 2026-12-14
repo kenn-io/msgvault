@@ -2,9 +2,6 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,17 +11,12 @@ import (
 // requested against PostgreSQL.
 var ErrPurgeUnsupported = errors.New("msgvault deletion purge is SQLite-only")
 
-// ErrPurgePlanChanged is returned when the set of messages matching a purge
+// ErrPurgePlanChanged is returned when the count of messages matching a purge
 // filter changes between planning and execution.
 var ErrPurgePlanChanged = errors.New("purge plan changed after confirmation")
 
 // ErrPurgeFilterInvalid is returned when a PurgeFilter is empty or inconsistent.
 var ErrPurgeFilterInvalid = errors.New("invalid purge filter")
-
-// purgeIDJSONThreshold is the ID count above which purge predicates switch from
-// an inline IN (...) list to json_each(?). Variable only so unit tests can
-// exercise both branches with a handful of rows.
-var purgeIDJSONThreshold = 500
 
 // PurgeFilter selects messages to permanently remove from the local archive.
 // Callers must supply either Labels (optionally narrowed by SourceID) or
@@ -42,7 +34,6 @@ type PurgeSourceSummary struct {
 	SourceID           int64  `json:"source_id"`
 	SourceType         string `json:"source_type"`
 	Identifier         string `json:"identifier"`
-	DisplayName        string `json:"display_name,omitempty"`
 	HistoryOnly        bool   `json:"history_only,omitempty"`
 	MergedIntoSourceID int64  `json:"merged_into_source_id,omitempty"`
 	ActiveCount        int64  `json:"active_count"`
@@ -56,16 +47,13 @@ func (s PurgeSourceSummary) Total() int64 {
 	return s.ActiveCount + s.SourceDeletedCount + s.DedupHiddenCount
 }
 
-// PurgePlan captures the exact message population a purge will remove and the
-// adjacent rows it will keep untouched.
+// PurgePlan captures the purgeable message counts and per-source breakdown.
 type PurgePlan struct {
-	Labels                []string             `json:"labels,omitempty"`
-	Total                 int64                `json:"total"`
-	EstimatedBytes        int64                `json:"estimated_bytes"`
-	ManagedDraftsRetained int64                `json:"managed_drafts_retained,omitempty"`
-	MissingIDs            int64                `json:"missing_ids,omitempty"`
-	Sources               []PurgeSourceSummary `json:"sources"`
-	Digest                string               `json:"digest,omitempty"`
+	Labels         []string             `json:"labels,omitempty"`
+	Total          int64                `json:"total"`
+	EstimatedBytes int64                `json:"estimated_bytes"`
+	MissingIDs     int64                `json:"missing_ids,omitempty"`
+	Sources        []PurgeSourceSummary `json:"sources"`
 }
 
 // NormalizePurgeFilter validates and canonicalizes a PurgeFilter.
@@ -76,13 +64,13 @@ func NormalizePurgeFilter(filter PurgeFilter) (PurgeFilter, error) {
 	hasLabels := len(filter.Labels) > 0
 	hasIDs := len(filter.MessageIDs) > 0
 	if hasIDs && (hasLabels || filter.SourceID > 0) {
-		return PurgeFilter{}, fmt.Errorf("%w: --ids cannot be combined with --label, --source-id, or --account", ErrPurgeFilterInvalid)
+		return PurgeFilter{}, fmt.Errorf("%w: message IDs cannot be combined with labels or source ID", ErrPurgeFilterInvalid)
 	}
 	if !hasLabels && !hasIDs {
 		if filter.SourceID > 0 {
-			return PurgeFilter{}, fmt.Errorf("%w: specify --label with --source-id/--account, or use 'msgvault account remove' to remove an entire source", ErrPurgeFilterInvalid)
+			return PurgeFilter{}, fmt.Errorf("%w: source ID requires at least one label selector", ErrPurgeFilterInvalid)
 		}
-		return PurgeFilter{}, fmt.Errorf("%w: specify at least one --label or --ids selector", ErrPurgeFilterInvalid)
+		return PurgeFilter{}, fmt.Errorf("%w: at least one label or message ID is required", ErrPurgeFilterInvalid)
 	}
 	normalized := PurgeFilter{SourceID: filter.SourceID}
 	if hasLabels {
@@ -117,7 +105,7 @@ func (s *Store) purgeRawPredicate(filter PurgeFilter) (rawSQL string, args []any
 		return "", nil, PurgeFilter{}, err
 	}
 	if len(normalized.MessageIDs) > 0 {
-		clause, idArgs, err := s.purgeIDsMembership("messages.id", normalized.MessageIDs)
+		clause, idArgs, err := s.meetingIDsMembership("messages.id", normalized.MessageIDs)
 		if err != nil {
 			return "", nil, PurgeFilter{}, err
 		}
@@ -134,23 +122,6 @@ func (s *Store) purgeRawPredicate(filter PurgeFilter) (rawSQL string, args []any
 		return "messages.source_id = ? AND " + labelSQL, combined, normalized, nil
 	}
 	return labelSQL, labelArgs, normalized, nil
-}
-
-func (s *Store) purgeIDsMembership(column string, ids []int64) (string, []any, error) {
-	if len(ids) <= purgeIDJSONThreshold {
-		return column + ` IN (` + meetingPlaceholders(len(ids)) + `)`, appendInt64Args(nil, ids), nil
-	}
-	encoded, err := json.Marshal(ids)
-	if err != nil {
-		return "", nil, fmt.Errorf("encode purge message IDs: %w", err)
-	}
-	if s.IsPostgreSQL() {
-		return column + ` IN (
-			SELECT CAST(value AS BIGINT)
-			FROM jsonb_array_elements_text(CAST(? AS jsonb)) AS purge_id(value)
-		)`, []any{string(encoded)}, nil
-	}
-	return column + ` IN (SELECT CAST(value AS INTEGER) FROM json_each(?))`, []any{string(encoded)}, nil
 }
 
 // PlanPurgeContext plans a local message purge against the authoritative SQLite
@@ -174,20 +145,11 @@ func (s *Store) planPurgeWith(ctx context.Context, q identityMatchReviewQuerier,
 		Sources: []PurgeSourceSummary{},
 	}
 
-	if err := q.QueryRowContext(ctx, `
-		SELECT COUNT(*)
-		FROM messages
-		WHERE (`+rawSQL+`) AND (`+managedDraftRetainedMessageSQL+`)
-	`, rawArgs...).Scan(&plan.ManagedDraftsRetained); err != nil {
-		return PurgePlan{}, fmt.Errorf("plan purge managed drafts: %w", err)
-	}
-
 	rows, err := q.QueryContext(ctx, `
 		SELECT
 			messages.source_id,
 			sources.source_type,
 			sources.identifier,
-			COALESCE(sources.display_name, ''),
 			COALESCE(ss.history_only, FALSE),
 			COALESCE(ss.merged_into_source_id, 0),
 			COUNT(*) FILTER (WHERE messages.deleted_at IS NULL AND messages.deleted_from_source_at IS NULL),
@@ -198,7 +160,7 @@ func (s *Store) planPurgeWith(ctx context.Context, q identityMatchReviewQuerier,
 		JOIN sources ON sources.id = messages.source_id
 		LEFT JOIN source_settings ss ON ss.source_id = sources.id
 		WHERE `+targetSQL+`
-		GROUP BY messages.source_id, sources.source_type, sources.identifier, sources.display_name, ss.history_only, ss.merged_into_source_id
+		GROUP BY messages.source_id, sources.source_type, sources.identifier, ss.history_only, ss.merged_into_source_id
 		ORDER BY messages.source_id
 	`, rawArgs...)
 	if err != nil {
@@ -211,7 +173,6 @@ func (s *Store) planPurgeWith(ctx context.Context, q identityMatchReviewQuerier,
 			&entry.SourceID,
 			&entry.SourceType,
 			&entry.Identifier,
-			&entry.DisplayName,
 			&entry.HistoryOnly,
 			&entry.MergedIntoSourceID,
 			&entry.ActiveCount,
@@ -229,65 +190,19 @@ func (s *Store) planPurgeWith(ctx context.Context, q identityMatchReviewQuerier,
 		return PurgePlan{}, fmt.Errorf("iterate purge source summaries: %w", err)
 	}
 
-	if len(normalized.MessageIDs) > 0 {
-		matched := plan.Total + plan.ManagedDraftsRetained
-		if int64(len(normalized.MessageIDs)) > matched {
-			plan.MissingIDs = int64(len(normalized.MessageIDs)) - matched
-		}
-	}
-
-	if plan.Total > 0 {
-		digest, count, err := hashMatchingMessageIDs(ctx, q, targetSQL, rawArgs...)
-		if err != nil {
-			return PurgePlan{}, fmt.Errorf("digest purge message IDs: %w", err)
-		}
-		if count != plan.Total {
-			return PurgePlan{}, fmt.Errorf("purge plan count mismatch: source sum %d vs id scan %d", plan.Total, count)
-		}
-		plan.Digest = digest
+	if len(normalized.MessageIDs) > 0 && int64(len(normalized.MessageIDs)) > plan.Total {
+		plan.MissingIDs = int64(len(normalized.MessageIDs)) - plan.Total
 	}
 	return plan, nil
 }
 
-func hashMatchingMessageIDs(ctx context.Context, q identityMatchReviewQuerier, targetSQL string, args ...any) (string, int64, error) {
-	rows, err := q.QueryContext(ctx, `
-		SELECT id
-		FROM messages
-		WHERE `+targetSQL+`
-		ORDER BY id
-	`, args...)
-	if err != nil {
-		return "", 0, err
-	}
-	defer func() { _ = rows.Close() }()
-
-	hasher := sha256.New()
-	var count int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return "", 0, err
-		}
-		_, _ = fmt.Fprintf(hasher, "%d\n", id)
-		count++
-	}
-	if err := rows.Err(); err != nil {
-		return "", 0, err
-	}
-	if count == 0 {
-		return "", 0, nil
-	}
-	return hex.EncodeToString(hasher.Sum(nil)), count, nil
-}
-
 // ExecutePurgeContext permanently deletes messages matching filter after
-// verifying inside the write transaction that the matching population still
-// matches expectedTotal and expectedDigest.
+// verifying inside the write transaction that the matching count still equals
+// expectedTotal.
 func (s *Store) ExecutePurgeContext(
 	ctx context.Context,
 	filter PurgeFilter,
 	expectedTotal int64,
-	expectedDigest string,
 ) (int64, error) {
 	if s.IsPostgreSQL() {
 		return 0, ErrPurgeUnsupported
@@ -303,14 +218,12 @@ func (s *Store) ExecutePurgeContext(
 		if err != nil {
 			return err
 		}
-		if actual.Total != expectedTotal || actual.Digest != expectedDigest {
+		if actual.Total != expectedTotal {
 			return fmt.Errorf(
-				"%w: expected %d message(s) (digest %s), found %d (digest %s)",
+				"%w: expected %d message(s), found %d",
 				ErrPurgePlanChanged,
 				expectedTotal,
-				expectedDigest,
 				actual.Total,
-				actual.Digest,
 			)
 		}
 		if actual.Total == 0 {
@@ -326,9 +239,9 @@ func (s *Store) ExecutePurgeContext(
 }
 
 // purgeMessagesTx permanently deletes every message matching rawTargetSQL that
-// is not retained by a managed draft. Callers must already hold a maintenance
-// transaction (runMaintenance) and have verified expectedCount against the same
-// predicate inside tx.
+// is not retained by a managed draft. Callers must already hold a SQLite
+// maintenance transaction (runMaintenance) and have verified expectedCount
+// against the same predicate inside tx.
 func (s *Store) purgeMessagesTx(
 	ctx context.Context,
 	tx *loggedTx,
@@ -336,9 +249,6 @@ func (s *Store) purgeMessagesTx(
 	targetArgs []any,
 	expectedCount int64,
 ) (int64, error) {
-	if err := s.fenceMessageDeleteTx(ctx, tx); err != nil {
-		return 0, err
-	}
 	targetSQL := `(` + rawTargetSQL + `) AND NOT (` + managedDraftRetainedMessageSQL + `)`
 	q := boundQuerier{ctx: ctx, q: tx}
 

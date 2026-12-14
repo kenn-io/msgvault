@@ -2963,10 +2963,6 @@ components:
     CliDeletionPurgeExecuteRequest:
       additionalProperties: false
       properties:
-        account:
-          type: string
-        expected_digest:
-          type: string
         expected_total:
           format: int64
           type: integer
@@ -2999,20 +2995,13 @@ components:
         removed_loose_blobs:
           format: int64
           type: integer
-        repack_warning:
-          type: string
-        vacuumed:
-          type: boolean
       required:
         - deleted
         - removed_loose_blobs
-        - vacuumed
       type: object
     CliDeletionPurgePlanRequest:
       additionalProperties: false
       properties:
-        account:
-          type: string
         labels:
           items:
             type: string
@@ -3028,8 +3017,6 @@ components:
       type: object
     CliDeletionPurgePlanResponse:
       properties:
-        digest:
-          type: string
         estimated_bytes:
           format: int64
           type: integer
@@ -3037,9 +3024,6 @@ components:
           items:
             type: string
           type: array
-        managed_drafts_retained:
-          format: int64
-          type: integer
         missing_ids:
           format: int64
           type: integer
@@ -3066,8 +3050,6 @@ components:
         dedup_hidden_count:
           format: int64
           type: integer
-        display_name:
-          type: string
         estimated_bytes:
           format: int64
           type: integer
@@ -22627,12 +22609,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiHTTPError"
           description: Bad Request
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApiHTTPError"
-          description: Not Found
         "409":
           content:
             application/json:
@@ -22684,12 +22660,6 @@ paths:
               schema:
                 $ref: "#/components/schemas/ApiHTTPError"
           description: Bad Request
-        "404":
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ApiHTTPError"
-          description: Not Found
         "409":
           content:
             application/json:

@@ -850,7 +850,6 @@ func cliDeleteDedupedExecuteFromGenerated(
 
 func cliDeletionPurgePlanBodyFromRequest(req CLIDeletionPurgeRequest) *generated.PlanCLIDeletionPurgeBody {
 	body := &generated.PlanCLIDeletionPurgeBody{
-		Account:    optionalString(req.Account),
 		Labels:     append([]string(nil), req.Labels...),
 		MessageIds: append([]int64(nil), req.MessageIDs...),
 	}
@@ -865,12 +864,10 @@ func cliDeletionPurgeExecuteBodyFromRequest(req CLIDeletionPurgeRequest) *genera
 	includeSynced := req.IncludeSynced
 	noBackup := req.NoBackup
 	body := &generated.ExecuteCLIDeletionPurgeBody{
-		Account:        optionalString(req.Account),
-		Labels:         append([]string(nil), req.Labels...),
-		MessageIds:     append([]int64(nil), req.MessageIDs...),
-		IncludeSynced:  &includeSynced,
-		NoBackup:       &noBackup,
-		ExpectedDigest: optionalString(req.ExpectedDigest),
+		Labels:        append([]string(nil), req.Labels...),
+		MessageIds:    append([]int64(nil), req.MessageIDs...),
+		IncludeSynced: &includeSynced,
+		NoBackup:      &noBackup,
 	}
 	if req.SourceID > 0 {
 		sourceID := req.SourceID
@@ -887,29 +884,13 @@ func cliDeletionPurgePlanFromGenerated(resp *generated.PlanCLIDeletionPurgeRespo
 	if resp == nil {
 		return &CLIDeletionPurgePlan{Sources: []CLIDeletionPurgeSource{}}
 	}
-	sources := make([]CLIDeletionPurgeSource, 0, len(resp.Sources))
-	for _, src := range resp.Sources {
-		sources = append(sources, CLIDeletionPurgeSource{
-			SourceID:           src.SourceID,
-			SourceType:         src.SourceType,
-			Identifier:         src.Identifier,
-			DisplayName:        stringValue(src.DisplayName),
-			Synced:             src.Synced,
-			ActiveCount:        src.ActiveCount,
-			SourceDeletedCount: src.SourceDeletedCount,
-			DedupHiddenCount:   src.DedupHiddenCount,
-			EstimatedBytes:     src.EstimatedBytes,
-		})
-	}
 	return &CLIDeletionPurgePlan{
-		Labels:                append([]string(nil), resp.Labels...),
-		Total:                 resp.Total,
-		EstimatedBytes:        resp.EstimatedBytes,
-		ManagedDraftsRetained: int64Value(resp.ManagedDraftsRetained),
-		MissingIDs:            int64Value(resp.MissingIds),
-		SyncedActiveCount:     int64Value(resp.SyncedActiveCount),
-		Sources:               sources,
-		Digest:                stringValue(resp.Digest),
+		Labels:            append([]string(nil), resp.Labels...),
+		Total:             resp.Total,
+		EstimatedBytes:    resp.EstimatedBytes,
+		MissingIDs:        int64Value(resp.MissingIds),
+		SyncedActiveCount: int64Value(resp.SyncedActiveCount),
+		Sources:           append([]CLIDeletionPurgeSource{}, resp.Sources...),
 	}
 }
 
@@ -921,9 +902,7 @@ func cliDeletionPurgeExecuteFromGenerated(resp *generated.ExecuteCLIDeletionPurg
 		Deleted:           resp.Deleted,
 		BackupPath:        stringValue(resp.BackupPath),
 		RemovedLooseBlobs: int(resp.RemovedLooseBlobs),
-		Vacuumed:          resp.Vacuumed,
 		LooseSweepError:   stringValue(resp.LooseSweepError),
-		RepackWarning:     stringValue(resp.RepackWarning),
 	}
 }
 
