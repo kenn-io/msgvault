@@ -572,6 +572,7 @@ test.describe('touch reading', () => {
     await expect(bubble.locator('.text')).toHaveText('A synthetic voice note body.');
     const transcript = page.locator('.transcript');
     await expect(transcript).toContainText('A synthetic voice note transcript.');
+    await expect(bubble.locator('.text')).toHaveCSS('font-size', '14px');
     const transcriptSize = await transcript.evaluate(element => getComputedStyle(element).fontSize);
     await expect(bubble.locator('.text')).toHaveCSS('font-size', transcriptSize);
   });

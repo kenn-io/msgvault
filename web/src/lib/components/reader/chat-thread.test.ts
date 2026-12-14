@@ -45,13 +45,11 @@ describe('chat-thread', () => {
 
   it('labels each day with its date', () => {
     const label = dayLabel(new Date(2025, 0, 3));
-    expect(label).toContain('2025');
-    expect(label).toContain('3');
+    expect(label).toBe(new Date(2025, 0, 3).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' }));
   });
 
   it('separates a sender name from its address', () => {
     expect(splitSender('Claire <+33600000000>')).toEqual({ name: 'Claire', address: '+33600000000' });
     expect(splitSender('Chat sender')).toEqual({ name: 'Chat sender', address: '' });
   });
-
 });

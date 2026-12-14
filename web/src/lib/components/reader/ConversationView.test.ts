@@ -243,18 +243,14 @@ describe('ConversationView', () => {
       const id = Number(this.getAttribute('data-message-id') ?? 0);
       return id * 100 + (id === 2 && document.querySelector('[data-message-id="1"]') ? 50 : 0);
     });
-    try {
-      render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
-      await screen.findByRole('article', { name: 'Message 2' });
-      const scroller = screen.getByRole('region', { name: 'Conversation thread' });
-      await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
-      scroller.scrollTop = 70;
-      await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
-      await screen.findByRole('article', { name: 'Message 1' });
-      await waitFor(() => expect(scroller.scrollTop).toBe(120));
-    } finally {
-      vi.restoreAllMocks();
-    }
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    await screen.findByRole('article', { name: 'Message 2' });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+    scroller.scrollTop = 70;
+    await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    await screen.findByRole('article', { name: 'Message 1' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(120));
   });
 
   it('sends optional start/end bounds when scoping to a chat burst day', async () => {
@@ -401,34 +397,30 @@ describe('ConversationView', () => {
     // jsdom reports offsetTop as 0 everywhere; derive it from the message id
     // so revealAnchor's scroll target is observable per card.
     mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
-    try {
-      const fetchFn = vi.fn<typeof fetch>(async input => {
-        if (new URL((input as Request).url).pathname === '/api/v1/messages/3') return Response.json(message(3));
-        return Response.json({
-          id: 7, anchor_id: 2, messages: [message(1), message(2), message(3)],
-          has_before: false, has_after: false, total: 3
-        });
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      if (new URL((input as Request).url).pathname === '/api/v1/messages/3') return Response.json(message(3));
+      return Response.json({
+        id: 7, anchor_id: 2, messages: [message(1), message(2), message(3)],
+        has_before: false, has_after: false, total: 3
       });
-      const client = createAPIClient(fetchFn);
-      const rendered = render(ConversationView, {
-        props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 }
-      });
-      await screen.findByRole('article', { name: 'Message 2' });
-      const scroller = screen.getByRole('region', { name: 'Conversation thread' });
-      await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+    });
+    const client = createAPIClient(fetchFn);
+    const rendered = render(ConversationView, {
+      props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 }
+    });
+    await screen.findByRole('article', { name: 'Message 2' });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
 
-      scroller.scrollTop = 0;
-      await rendered.rerender({ client, conversationId: 7, anchorId: 3, titleAnchorId: 3 });
+    scroller.scrollTop = 0;
+    await rendered.rerender({ client, conversationId: 7, anchorId: 3, titleAnchorId: 3 });
 
-      expect(await screen.findByRole('article', { name: 'Message 3' })).toBeTruthy();
-      await waitFor(() => expect(scroller.scrollTop).toBe(3 * 100 - 8));
-      await waitFor(() => expect(fetchFn.mock.calls.map(([input]) => new URL((input as Request).url).pathname)).toEqual([
-        '/api/v1/conversations/7',
-        '/api/v1/messages/3'
-      ]));
-    } finally {
-      vi.restoreAllMocks();
-    }
+    expect(await screen.findByRole('article', { name: 'Message 3' })).toBeTruthy();
+    await waitFor(() => expect(scroller.scrollTop).toBe(3 * 100 - 8));
+    await waitFor(() => expect(fetchFn.mock.calls.map(([input]) => new URL((input as Request).url).pathname)).toEqual([
+      '/api/v1/conversations/7',
+      '/api/v1/messages/3'
+    ]));
   });
 
   it('refetches only when the requested anchor falls outside the loaded window', async () => {
