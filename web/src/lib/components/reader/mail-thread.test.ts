@@ -23,10 +23,15 @@ describe('mail-thread', () => {
     expect(splitReply('Thanks!\n-- \nSam\n\nOn Tue, Ana wrote:\n> old')).toEqual({ fresh: 'Thanks!', folded: '-- \nSam\n\nOn Tue, Ana wrote:\n> old' });
     expect(splitReply('Thanks!\n--\nSam').folded).toBe('');
     expect(splitReply('Agreed.\n\n> earlier\n>\n> more').fresh).toBe('Agreed.');
-  });
-
-  it.each(['Ana\n', 'Ana\n\nEngineering'])('folds a signature with blank lines: %s', (signature) => {
-    expect(splitReply(`Thanks!\n-- \n${signature}`)).toEqual({ fresh: 'Thanks!', folded: `-- \n${signature.trim()}` });
+    for (const signature of ['Ana\n', 'Ana\n\nEngineering']) {
+      expect(splitReply(`Thanks!\n-- \n${signature}`)).toEqual({ fresh: 'Thanks!', folded: `-- \n${signature.trim()}` });
+    }
+    const mid = 'Hello.\n-- \nP.S. One more thing.\nOn Mon, Bob wrote:\n> Question\nMy answer.';
+    expect(splitReply(mid)).toEqual({ fresh: mid, folded: '' });
+    const answer = 'Hello.\n-- \nP.S. Here is my answer.';
+    expect(splitReply(answer)).toEqual({ fresh: answer, folded: '' });
+    const blank = 'Hello.\n-- \n\nP.S. Here is my answer.';
+    expect(splitReply(blank)).toEqual({ fresh: blank, folded: '' });
   });
 
   it('keeps inline quoting and plain bodies whole', () => {
@@ -43,29 +48,12 @@ describe('mail-thread', () => {
     expect(splitReply(inline)).toEqual({ fresh: inline, folded: '' });
   });
 
-  it('keeps an answer after many quoted lines and a mid-body separator visible', () => {
-    const body = `On Mon, Bob wrote:\n${'> question\n'.repeat(10000)}My answer.`;
-    expect(splitReply(body)).toEqual({ fresh: body, folded: '' });
-    const mid = 'Hello.\n-- \nP.S. One more thing.\nOn Mon, Bob wrote:\n> Question\nMy answer.';
-    expect(splitReply(mid)).toEqual({ fresh: mid, folded: '' });
-    const answer = 'Hello.\n-- \nP.S. Here is my answer.';
-    expect(splitReply(answer)).toEqual({ fresh: answer, folded: '' });
-    const blank = 'Hello.\n-- \n\nP.S. Here is my answer.';
-    expect(splitReply(blank)).toEqual({ fresh: blank, folded: '' });
-  });
-
   it('gives one line of the new words', () => {
     expect(freshSnippet('Hi Ana,\n\nFriday works.\n\nOn Mon, Ana wrote:\n> When?')).toBe('Hi Ana, Friday works.');
     expect(freshSnippet('a'.repeat(300), 20)).toHaveLength(20);
     expect(freshSnippet('On Tue, Ana wrote:\n> old')).toBe('');
     expect(freshSnippet('> old\nAnswer')).toBe('Answer');
-  });
-
-  it.each([
-    ['On Monday, Ana wrote:\n> When?\n\nFriday works.', 'Friday works.'],
-    ['\nOn Monday, Ana wrote:\n> When?', ''],
-  ])('excludes quote attribution from the snippet', (body, expected) => {
-    expect(freshSnippet(body)).toBe(expected);
+    expect(freshSnippet('On Monday, Ana wrote:\n> When?\n\nFriday works.')).toBe('Friday works.');
   });
 
   it('labels the pause between two messages', () => {

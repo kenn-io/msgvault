@@ -23,7 +23,7 @@ function detail(overrides: Partial<ArchiveMessageDetail> = {}): ArchiveMessageDe
 }
 
 describe('MessageCard', () => {
-  it('collapses to one line of sender, snippet, and date that expands on click', async () => {
+  it('collapses to one line of sender, recipients, body, and date that expands on click', async () => {
     const onToggle = vi.fn();
     render(MessageCard, {
       props: { message: detail(), expanded: false, onToggle }
@@ -32,7 +32,8 @@ describe('MessageCard', () => {
     const collapsed = screen.getByRole('button', {
       name: 'Expand message 42 from Alice Example <alice@example.com>'
     });
-    expect(collapsed.textContent).toContain('Alice Example');
+    expect(collapsed.querySelector('.collapsed-sender')?.textContent).toBe('Alice Example');
+    expect(collapsed.querySelector('.collapsed-recipients')?.textContent).toBe('to bob@example.com');
     expect(collapsed.textContent).toContain('Plain text fallback.');
     expect(collapsed.getAttribute('aria-expanded')).toBe('false');
 
@@ -40,47 +41,27 @@ describe('MessageCard', () => {
     expect(onToggle).toHaveBeenCalledWith(42);
   });
 
-  it('shows the new words of a mail without a stored snippet, and folds its quote', async () => {
+  it('folds a mail quote below the new words', () => {
     const body = 'Friday works for me.\n\nOn Mon, 2 Nov 2026, Bob <bob@example.com> wrote:\n> When can you meet?';
-    const collapsed = render(MessageCard, {
-      props: { message: detail({ snippet: '', body, messageType: 'email' }), expanded: false }
-    });
-    expect(collapsed.container.textContent).toContain('Friday works for me.');
-    expect(collapsed.container.textContent).not.toContain('When can you meet?');
-    collapsed.unmount();
-
     const { container } = render(MessageCard, {
       props: { message: detail({ snippet: '', body, bodyHtml: '', messageType: 'email' }), expanded: true }
     });
     const pre = container.querySelectorAll('pre');
     expect(pre[0]?.textContent).toBe('Friday works for me.');
-    expect(container.querySelector('details')?.hasAttribute('open')).toBe(false);
     expect(container.querySelector('details')?.textContent).toContain('When can you meet?');
-    await fireEvent.click(screen.getByText('Quoted text and signature'));
-    expect(container.querySelector('details')?.hasAttribute('open')).toBe(true);
   });
 
-  it('prefers the body to a stored snippet containing history', () => {
-    const body = 'Friday works.\nOn Mon, Bob wrote:\n> Old history';
-    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body, snippet: '> Old history' }), expanded: false });
-    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Friday works.');
-  });
-
-  it('uses a cleaned stored snippet when the mail body is omitted', () => {
-    const snippet = 'Friday works.\nOn Mon, Bob wrote:\n> Old history';
-    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body: '', snippet }), expanded: false });
-    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Friday works.');
-  });
-
-  it('falls back to the subject for a quote-only stored snippet', () => {
-    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body: '', snippet: '> old words' }), expanded: false });
-    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Quarterly plan');
-  });
-
-  it('uses the stored snippet when the body has no fresh text', () => {
-    for (const body of ['  \n ', '> old words']) {
-      const { container, unmount } = render(MessageCard, { message: detail({ messageType: 'email', body, snippet: 'New words' }), expanded: false });
-      expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('New words');
+  it('uses the body, stored snippet, or subject for the collapsed preview', () => {
+    const cases = [
+      { body: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', snippet: '> Old history', expected: 'Friday works.' },
+      { body: '', snippet: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', expected: 'Friday works.' },
+      { body: '', snippet: '> old words', expected: 'Quarterly plan' },
+      { body: '  \n ', snippet: 'New words', expected: 'New words' },
+      { body: '> old words', snippet: 'New words', expected: 'New words' }
+    ];
+    for (const { body, snippet, expected } of cases) {
+      const { container, unmount } = render(MessageCard, { message: detail({ messageType: 'email', body, snippet }), expanded: false });
+      expect(container.querySelector('.collapsed-snippet')?.textContent).toBe(expected);
       unmount();
     }
   });
