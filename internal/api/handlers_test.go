@@ -9633,6 +9633,41 @@ func TestCLISearchIncludeSnippetBoolean(t *testing.T) {
 	}
 }
 
+func TestCLISearchSnippetPrefersProse(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	if st.IsPostgreSQL() {
+		t.Skip("match excerpts use SQLite FTS5")
+	}
+	req := require.New(t)
+	link := "<HTTPS://hello.needle.example.org/unsubscribe?token=" + strings.Repeat("x", 200) + ">"
+	body := link + "\n" + strings.Repeat("padding ", 25) + "The needle arrives tomorrow."
+	_, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "archive@example.org", "message-1", "Plan", body)
+	req.NoError(err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+
+	for _, tc := range []struct{ query, want string }{
+		{"needle", "needle arrives tomorrow"},
+		{"hello", "hello.needle.example.org"}, // Only the URL matches.
+		{"unsubscribe", "unsubscribe"},        // Path hits remain searchable.
+	} {
+		w := doGet(t.Context(), srv, "/api/v1/cli/search?q="+tc.query+"&include_snippet=true")
+		req.Equal(http.StatusOK, w.Code, w.Body.String())
+		var response struct {
+			Results []struct {
+				MatchSnippet string `json:"match_snippet"`
+			} `json:"results"`
+		}
+		req.NoError(json.Unmarshal(w.Body.Bytes(), &response))
+		req.Len(response.Results, 1)
+		snippet := response.Results[0].MatchSnippet
+		assert.Contains(t, snippet, tc.want)
+		assert.NotContains(t, snippet, "token=")
+		assert.NotContains(t, snippet, "\x01")
+		assert.NotContains(t, snippet, "\x02")
+	}
+}
+
 func TestCLISearchHybridHintAvailability(t *testing.T) {
 	for _, tc := range []struct {
 		name, q, scope string
