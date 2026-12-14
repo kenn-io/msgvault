@@ -1,13 +1,12 @@
 <script lang="ts">
   import { Button } from '@kenn-io/kit-ui';
   import FileText from '@lucide/svelte/icons/file-text';
-  import Film from '@lucide/svelte/icons/film';
   import ImageIcon from '@lucide/svelte/icons/image';
-  import Lock from '@lucide/svelte/icons/lock';
   import Music from '@lucide/svelte/icons/music';
   import Video from '@lucide/svelte/icons/video';
 
   import type { APIClient } from '../../api/client';
+  import { fileTypeLabel } from '../../explore/labels';
   import type { ArchiveAttachment, ArchiveMessageDetail, MessageViewMode } from '../../archive/types';
   import { formatBytes } from '../../util/format';
   import IdentityAvatar from '../common/IdentityAvatar.svelte';
@@ -18,7 +17,7 @@
   import MessageMenu from './MessageMenu.svelte';
   import MessageRecordings from './MessageRecordings.svelte';
   import PersonLink from './PersonLink.svelte';
-  import { bubbleText, chatRuns, isEmojiOnly, linkify, senderKey, splitSender } from './chat-thread';
+  import { bubbleText, chatRuns, linkify, senderKey, splitSender } from './chat-thread';
 
   let {
     messages,
@@ -109,12 +108,10 @@
     return all.length > 1 ? all.filter((recipient) => !ownerIDs.has(recipient.participantID)) : [];
   }
 
-  const labels: Record<string, string> = { image: 'Photo', video: 'Video', gif: 'GIF', audio: 'Audio' };
-  function iconFor(mediaType: string | undefined) {
-    switch (mediaType) {
+  function iconFor(mimeType: string) {
+    switch (mimeType.toLowerCase().split('/')[0]) {
       case 'image': return ImageIcon;
       case 'video': return Video;
-      case 'gif': return Film;
       case 'audio': return Music;
       default: return FileText;
     }
@@ -190,7 +187,6 @@
               {@const showSubject = subject !== '' && subject !== body.trim()}
               {@const photos = message.attachments.filter(previewable)}
               {@const files = message.attachments.filter((a) => !previewable(a))}
-              {@const emoji = isEmojiOnly(body) && message.attachments.length === 0}
               {@const last = index === run.messages.length - 1}
               {@const active = message.id === activeId}
               {@const formatted = active && showFormatted(message)}
@@ -201,7 +197,6 @@
               <article
                 class="bubble"
                 class:tail={last}
-                class:emoji
                 class:has-media={photos.length > 0}
                 class:active
                 class:has-html={formatted}
@@ -224,8 +219,8 @@
                 {/each}
                 {#if showSubject}<strong class="subject">{subject}</strong>{/if}
                 {#each files.filter((a) => !recordedHere.includes(a.id)) as attachment (attachment.id)}
-                  {@const Icon = iconFor(attachment.mediaType)}
-                  {@const label = labels[attachment.mediaType ?? ''] ?? 'File'}
+                  {@const Icon = iconFor(attachment.mimeType)}
+                  {@const label = fileTypeLabel(attachment.mimeType, undefined, attachment.filename)}
                   <svelte:element
                     this={attachment.stored ? 'a' : 'span'}
                     class="file"
@@ -287,7 +282,6 @@
       {/each}
     {/each}
   </div>
-  <p class="chat-foot"><span><Lock size={12} aria-hidden="true" />Read-only archive · {messages.length} messages in view</span></p>
 </div>
 
 <style>
@@ -428,18 +422,6 @@
     outline-offset: 2px;
   }
 
-  .bubble.emoji {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    padding: 0 2px 4px;
-    border: 0;
-    background: none;
-    box-shadow: none;
-    font-size: 36px;
-    line-height: 1.15;
-  }
-
   .bubble.has-media { width: min(300px, 100%); padding: 3px; }
   .bubble.has-html { width: 100%; }
   .col:has(.has-html) { width: min(72%, 520px); }
@@ -478,9 +460,6 @@
   }
   .text { display: inline; }
   .bubble::after { display: table; clear: both; content: ''; }
-
-  .bubble.emoji::after { display: none; }
-  .bubble.emoji time { float: none; margin: 0 0 6px; }
 
   .bubble.has-media:not(:has(.text)) time {
     position: absolute;
@@ -556,28 +535,6 @@
     align-items: center;
     gap: var(--space-2);
     color: var(--text-danger);
-    font-size: var(--font-size-xs);
-  }
-
-  .chat-foot {
-    position: sticky;
-    bottom: 0;
-    display: flex;
-    justify-content: center;
-    margin: 0;
-    padding: var(--space-2) var(--space-4) var(--space-3);
-    background: linear-gradient(transparent, var(--bg-canvas) 45%);
-  }
-
-  .chat-foot span {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding: 6px 13px;
-    border-radius: 999px;
-    background: var(--bg-surface);
-    box-shadow: var(--shadow-sm);
-    color: var(--text-muted);
     font-size: var(--font-size-xs);
   }
 </style>

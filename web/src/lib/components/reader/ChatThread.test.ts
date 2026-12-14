@@ -32,7 +32,7 @@ const paths = (fetchFn: ReturnType<typeof vi.fn<typeof fetch>>) => fetchFn.mock.
 describe('ChatThread', () => {
   it('shows bracketed text as written and keeps every attachment', () => {
     const attachments: ArchiveAttachment[] = [
-      { id: 3, stored: true, filename: 'AB12.pluginPayloadAttachment', mimeType: 'application/octet-stream', sizeBytes: 12, mediaType: 'document' },
+      { id: 3, stored: true, filename: 'AB12.pluginPayloadAttachment', mimeType: 'application/octet-stream', sizeBytes: 12 },
     ];
     render(ChatThread, { messages: [bubble(1, { body: '[video] is the tag I use', attachments })], activeId: 1 });
     expect(screen.getByText('[video] is the tag I use')).toBeTruthy();
@@ -157,7 +157,7 @@ describe('ChatThread', () => {
       message_id: 1,
       recordings: [{ attachment_id: 5, filename: 'voice.ogg', size_bytes: 44, state: 'processing' }],
     }));
-    const attachments: ArchiveAttachment[] = [{ id: 5, stored: true, filename: 'voice.ogg', mimeType: 'audio/ogg', sizeBytes: 44, mediaType: 'audio' }];
+    const attachments: ArchiveAttachment[] = [{ id: 5, stored: true, filename: 'voice.ogg', mimeType: 'audio/ogg', sizeBytes: 44 }];
     render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(fetchFn) });
     const article = screen.getByRole('article', { name: 'Message 1' });
     await waitFor(() => expect(article.querySelector('.recordings')).not.toBeNull());
@@ -205,7 +205,7 @@ describe('ChatThread', () => {
 
   it('loads recordings for the selected bubble with attachments', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ message_id: 2, recordings: [] }));
-    const attachments: ArchiveAttachment[] = [{ id: 5, stored: true, filename: 'voice.ogg', mimeType: 'audio/ogg', sizeBytes: 44, mediaType: 'audio' }];
+    const attachments: ArchiveAttachment[] = [{ id: 5, stored: true, filename: 'voice.ogg', mimeType: 'audio/ogg', sizeBytes: 44 }];
     render(ChatThread, { messages: [bubble(1, { attachments }), bubble(2, { attachments })], activeId: 2, client: createAPIClient(fetchFn) });
     await waitFor(() => expect(paths(fetchFn)).toContain('/api/v1/messages/2/recordings'));
     expect(paths(fetchFn)).not.toContain('/api/v1/messages/1/recordings');
@@ -231,9 +231,9 @@ describe('ChatThread', () => {
   it('previews photos through the bounded thumbnail and falls back to a download tile', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ message_id: 1, recordings: [] }));
     const attachments: ArchiveAttachment[] = [
-      { id: 5, stored: true, filename: 'big.jpg', mimeType: 'image/jpeg', sizeBytes: 50_000_000, mediaType: 'image' },
-      { id: 6, stored: true, filename: 'IMG_1.heic', mimeType: 'image/heic', sizeBytes: 2_000, mediaType: 'image' },
-      { id: 7, stored: false, filename: 'gone.jpg', mimeType: 'image/jpeg', sizeBytes: 2_000, mediaType: 'image' },
+      { id: 5, stored: true, filename: 'big.jpg', mimeType: 'image/jpeg', sizeBytes: 50_000_000 },
+      { id: 6, stored: true, filename: 'IMG_1.heic', mimeType: 'image/heic', sizeBytes: 2_000 },
+      { id: 7, stored: false, filename: 'gone.jpg', mimeType: 'image/jpeg', sizeBytes: 2_000 },
     ];
     render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(fetchFn) });
     const article = screen.getByRole('article', { name: 'Message 1' });

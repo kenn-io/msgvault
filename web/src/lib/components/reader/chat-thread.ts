@@ -18,9 +18,6 @@ export interface ChatDay<T> {
   runs: ChatRun<T>[];
 }
 
-/** A new run starts when the sender changes or after this long a pause. */
-const runGapMs = 60 * 60 * 1000;
-
 function dayKey(date: Date): string {
   return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
@@ -58,22 +55,12 @@ export function chatRuns<T extends Pick<ArchiveMessageDetail, 'sentAt' | 'sender
     }
     const fromMe = Boolean(message.fromMe);
     const run = day.runs[day.runs.length - 1];
-    const sameRun = run && previous && Boolean(previous.fromMe) === fromMe && senderKey(previous) === senderKey(message) &&
-      at.getTime() - new Date(previous.sentAt).getTime() < runGapMs;
+    const sameRun = run && previous && Boolean(previous.fromMe) === fromMe && senderKey(previous) === senderKey(message);
     if (sameRun) run.messages.push(message);
     else day.runs.push({ fromMe, messages: [message] });
     previous = message;
   }
   return days;
-}
-
-const emojiOnly = /^(?:\p{Extended_Pictographic}|\p{Emoji_Component}|‍|️|\s){1,24}$/u;
-
-/** One to three emoji with no other text show large, without a bubble. */
-export function isEmojiOnly(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed || /^[\d#*\s]+$/.test(trimmed) || !emojiOnly.test(trimmed)) return false;
-  return [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(trimmed)].filter((s) => s.segment.trim()).length <= 3;
 }
 
 export interface TextPart {
@@ -107,14 +94,4 @@ export function splitSender(sender: string): { name: string; address: string } {
   const match = /^\s*(.*?)\s*<([^<>]+)>\s*$/.exec(sender);
   if (!match || !match[1]) return { name: sender.trim(), address: match?.[2] ?? '' };
   return { name: match[1], address: match[2] };
-}
-
-/** The chat media kind for a MIME type, so attachments get the right tile and icon. */
-export function mediaKind(mimeType: string): string | undefined {
-  const type = mimeType.toLowerCase();
-  if (type === 'image/gif') return 'gif';
-  if (type.startsWith('image/')) return 'image';
-  if (type.startsWith('video/')) return 'video';
-  if (type.startsWith('audio/')) return 'audio';
-  return type ? 'document' : undefined;
 }

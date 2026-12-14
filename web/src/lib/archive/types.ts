@@ -53,8 +53,6 @@ export interface ArchiveAttachment {
   filename: string;
   mimeType: string;
   sizeBytes: number;
-  /** Media kind such as image, video, voice_note or document; derived from the MIME type when the importer gives none. */
-  mediaType?: string;
 }
 
 export interface ArchiveMessageDetail extends ArchiveMessageSummary {

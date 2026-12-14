@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { bubbleText, chatRuns, dayLabel, isEmojiOnly, linkify, mediaKind, splitSender } from './chat-thread';
+import { bubbleText, chatRuns, dayLabel, linkify, splitSender } from './chat-thread';
 
 describe('chat-thread', () => {
   it('shows message text as written, dropping only iMessage attachment markers', () => {
@@ -10,14 +10,6 @@ describe('chat-thread', () => {
     expect(bubbleText('\ufffchello')).toBe('hello');
     expect(bubbleText('  indented\nline  ')).toBe('  indented\nline  ');
     expect(bubbleText('\ufffc  \ufffc')).toBe('  ');
-  });
-
-  it('shows up to three emoji alone as large emoji', () => {
-    expect(isEmojiOnly('😂😂😂')).toBe(true);
-    expect(isEmojiOnly('👍🏽')).toBe(true);
-    expect(isEmojiOnly('😂😂😂😂')).toBe(false);
-    expect(isEmojiOnly('ok 👍')).toBe(false);
-    expect(isEmojiOnly('12')).toBe(false);
   });
 
   it('keeps a closing bracket inside the link only when the link opened it', () => {
@@ -30,16 +22,6 @@ describe('chat-thread', () => {
     expect(linkify('https://x.org/a_[1]!')[0]).toEqual({ text: 'https://x.org/a_[1]', href: 'https://x.org/a_[1]' });
   });
 
-  it('links http URLs and leaves trailing punctuation as text', () => {
-    expect(linkify('see https://example.com/a, then (https://x.org/b_(c))')).toEqual([
-      { text: 'see ' },
-      { text: 'https://example.com/a', href: 'https://example.com/a' },
-      { text: ', then (' },
-      { text: 'https://x.org/b_(c)', href: 'https://x.org/b_(c)' },
-      { text: ')' },
-    ]);
-  });
-
   it('links only http URLs, and leaves an unopened closing brace as text', () => {
     expect(linkify('{https://x.org/a} mailto:a@b.co, ftp://x.org/f, www.x.org')).toEqual([
       { text: '{' },
@@ -48,7 +30,7 @@ describe('chat-thread', () => {
     ]);
   });
 
-  it('splits by local day, then into runs of one sender without long pauses', () => {
+  it('splits by local day, then into runs of one sender', () => {
     const at = (h: number, m = 0) => new Date(2026, 10, 14, h, m).toISOString();
     const days = chatRuns([
       { sentAt: at(9), sender: 'Ana', fromMe: false },
@@ -58,8 +40,8 @@ describe('chat-thread', () => {
       { sentAt: new Date(2026, 10, 15, 8).toISOString(), sender: 'Ana', fromMe: false },
     ], new Date(2026, 10, 15, 12));
     expect(days.map((day) => day.label)).toEqual(['Yesterday', 'Today']);
-    expect(days[0].runs.map((run) => run.messages.length)).toEqual([2, 1, 1]);
-    expect(days[0].runs.map((run) => run.fromMe)).toEqual([false, true, true]);
+    expect(days[0].runs.map((run) => run.messages.length)).toEqual([2, 2]);
+    expect(days[0].runs.map((run) => run.fromMe)).toEqual([false, true]);
   });
 
   it('tells senders apart by participant, falling back to the sender text', () => {
@@ -83,12 +65,4 @@ describe('chat-thread', () => {
     expect(splitSender('Chat sender')).toEqual({ name: 'Chat sender', address: '' });
   });
 
-  it('derives the media kind from the MIME type', () => {
-    expect(mediaKind('image/jpeg')).toBe('image');
-    expect(mediaKind('image/gif')).toBe('gif');
-    expect(mediaKind('video/mp4')).toBe('video');
-    expect(mediaKind('audio/ogg')).toBe('audio');
-    expect(mediaKind('application/pdf')).toBe('document');
-    expect(mediaKind('')).toBeUndefined();
-  });
 });

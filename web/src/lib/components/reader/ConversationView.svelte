@@ -20,7 +20,6 @@
   import { gapLabel } from './mail-thread';
   import ChatThread from './ChatThread.svelte';
   import { CHAT_MESSAGE_TYPES } from '../../explore/labels';
-  import { mediaKind } from './chat-thread';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
   import { reportError, reportAction, reportWhenVisible } from '../../telemetry/actions';
 
@@ -436,7 +435,6 @@
         filename: attachment.filename,
         mimeType: attachment.mime_type,
         sizeBytes: attachment.size_bytes,
-        mediaType: mediaKind(attachment.mime_type),
       })),
     };
   }
