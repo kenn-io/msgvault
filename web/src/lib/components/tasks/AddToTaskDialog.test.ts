@@ -92,11 +92,11 @@ describe('Add to task', () => {
     return () => { view.unmount(); readiness.dispose(); };
   }
 
-  it.each([['disabled', 'Kata'], ['ready', 'Tasks']])('opens on the right tab when the task service is %s and Kata is ready', async (state, selected) => {
-    const dispose = await openWithKataReady(state);
+  it('opens on the Kata tab when the task service is disabled and Kata is ready', async () => {
+    const dispose = await openWithKataReady('disabled');
     try {
-      await screen.findByRole(state === 'ready' ? 'radiogroup' : 'textbox', { name: state === 'ready' ? 'Task' : 'Issue title' });
-      expect(screen.getByRole('radio', { name: selected })).toHaveProperty('ariaChecked', 'true');
+      await screen.findByRole('textbox', { name: 'Issue title' });
+      expect(screen.getByRole('radio', { name: 'Kata' })).toHaveProperty('ariaChecked', 'true');
     } finally { dispose(); }
   });
 

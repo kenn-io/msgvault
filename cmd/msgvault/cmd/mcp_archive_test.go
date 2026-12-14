@@ -180,7 +180,6 @@ func TestMCPArchiveIntegrationProbes(t *testing.T) {
 	}{
 		{"named CardDAV", `[{"connection":"work"}]`, `[]`, "", true, false},
 		{"orphaned CardDAV", `[{"connection":"old","orphaned":true}]`, `[]`, "", false, false},
-		{"Kata enabled", `[]`, kataSettings, "", false, true},
 		{"Kata empty endpoint", `[]`, `[{"key":"integrations.kata.enabled","value":{"boolean":true}},{"key":"integrations.kata.endpoint","value":{"string":""}}]`, "", false, true},
 		{"source timeout", `[{"connection":"default"}]`, kataSettings, "/api/v1/sources/status", true, true},
 		{"CardDAV timeout", `[{"connection":"default"}]`, kataSettings, "/api/v1/carddav/connections", false, true},

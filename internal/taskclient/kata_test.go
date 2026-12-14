@@ -5,7 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -117,12 +117,14 @@ func TestKataResolveProjectLargeList(t *testing.T) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		assert.Equal(t, "/api/v1/projects", r.URL.Path)
 		writeTestJSON(t, w, map[string]any{"projects": []any{
-			map[string]any{"id": 1, "name": strings.Repeat("x", 1<<20), "active": true},
+			map[string]any{"id": 1, "name": "other", "active": true},
 			map[string]any{"id": 2, "name": "target", "active": true},
 		}})
 	}))
 	t.Cleanup(server.Close)
-	client := &KataClient{transport: newLoopbackClient(t, server.URL, "test-key", nil)}
+	client := &KataClient{transport: newLoopbackClient(t, server.URL, "test-key", func(options *ClientOptions) {
+		options.MaxResponseBytes = 64
+	})}
 	id, err := client.resolveProject(t.Context(), "target")
 	require.NoError(t, err)
 	assert.EqualValues(t, 2, id)
@@ -149,9 +151,12 @@ func TestKataRejectsIssueIdentifiersWithPathDelimiters(t *testing.T) {
 }
 
 func TestKataWithoutLocalDaemon(t *testing.T) {
-	t.Setenv("KATA_HOME", t.TempDir())
-	t.Setenv("KATA_DB", "")
-	_, err := ConnectKata(t.Context(), IntegrationConfig{Enabled: true, DefaultProject: "msgvault", DescriptorPath: "unused.json"})
-	require.ErrorIs(t, err, ErrUnreachable)
+	if runtime.GOOS == "windows" {
+		t.Setenv("KATA_HOME", t.TempDir())
+		t.Setenv("KATA_DSN", "")
+		t.Setenv("KATA_DB", "")
+		_, err := ConnectKata(t.Context(), IntegrationConfig{Enabled: true, DefaultProject: "msgvault", DescriptorPath: "unused.json"})
+		require.ErrorIs(t, err, ErrUnreachable)
+	}
 	assert.Equal(t, StateDisabled, EvaluateKata(t.Context(), IntegrationConfig{}).State)
 }

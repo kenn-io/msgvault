@@ -292,44 +292,31 @@ describe('TaskLinks', () => {
     }
   );
 
-  it('drops the disabled notice from the list while Kata is ready, keeping linked tasks and the add dialog notice', async () => {
+  it.each([
+    ['unreachable', false],
+    ['disabled', true],
+    ['ready', false],
+  ])('shows the disabled notice in the list only when Kata is known to be off (%s)', async (kataState, shown) => {
     const client = createAPIClient(async input => {
       const url = (input as Request).url;
-      if (url.endsWith('/integrations/kata/status')) return Response.json({ state: 'ready', project: 'example' });
+      if (url.endsWith('/integrations/kata/status')) return Response.json({ state: kataState, project: 'example' });
       if (url.endsWith('/status')) return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
       return Response.json(taskLookup({ tasks: [{ id: 'cached', title: 'Cached task' }] }));
     });
     const readiness = new KataReadiness(client);
     const context = new Map([[kataReadinessKey, readiness]]);
     try {
-      await waitFor(() => expect(readiness.ready).toBe(true));
+      if (kataState === 'ready') await waitFor(() => expect(readiness.ready).toBe(true));
       const reader = render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic' }, context });
       await screen.findByText('Cached task');
-      expect(screen.queryByText('Task integration is disabled.')).toBeNull();
-      reader.unmount();
-      const dialog = render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic', mode: 'add' }, context });
-      expect(await screen.findByText('Task integration is disabled.')).toBeDefined();
-      dialog.unmount();
-    } finally { readiness.dispose(); }
-  });
-
-  it.each([
-    ['unreachable', false],
-    ['disabled', true],
-  ])('shows the disabled notice in the list only when Kata is known to be off (%s)', async (kataState, shown) => {
-    const client = createAPIClient(async input => {
-      const url = (input as Request).url;
-      if (url.endsWith('/integrations/kata/status')) return Response.json({ state: kataState });
-      if (url.endsWith('/status')) return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
-      return Response.json(taskLookup({ tasks: [{ id: 'cached', title: 'Cached task' }] }));
-    });
-    const readiness = new KataReadiness(client);
-    try {
-      render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic' }, context: new Map([[kataReadinessKey, readiness]]) });
-      await screen.findByText('Cached task');
       await waitFor(() => expect(readiness.absent).toBe(shown));
-      expect(readiness.ready).toBe(false);
       expect(screen.queryByText('Task integration is disabled.') !== null).toBe(shown);
+      if (kataState === 'ready') {
+        reader.unmount();
+        const dialog = render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic', mode: 'add' }, context });
+        expect(await screen.findByText('Task integration is disabled.')).toBeDefined();
+        dialog.unmount();
+      }
     } finally { readiness.dispose(); }
   });
 

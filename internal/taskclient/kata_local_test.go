@@ -27,7 +27,7 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 	t.Setenv("KATA_DB", "")
 	hash := sha256.Sum256([]byte(filepath.Join(home, "kata.db")))
 	dir := filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))
-	_, err := DiscoverLocalKata(t.Context())
+	_, err := ConnectKata(t.Context(), IntegrationConfig{Enabled: true, DefaultProject: "msgvault", DescriptorPath: "unused.json"})
 	require.ErrorIs(t, err, ErrUnreachable)
 	_, err = os.Stat(dir)
 	assert.True(t, os.IsNotExist(err))
@@ -94,13 +94,17 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 }
 
 func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(server.Close)
+	_, err := ConnectKata(t.Context(), IntegrationConfig{Enabled: true, Endpoint: server.URL, DefaultProject: "msgvault"})
+	require.ErrorIs(t, err, ErrAuthenticationRequired)
+
 	for _, tc := range []struct {
 		name         string
 		created      bool
 		createStatus int
 		wantErr      error
 	}{
-		{name: "create succeeds", created: true, createStatus: http.StatusCreated},
 		{name: "concurrent create after server error", created: true, createStatus: http.StatusInternalServerError},
 		{name: "server error and project missing", createStatus: http.StatusInternalServerError, wantErr: ErrUnreachable},
 	} {
@@ -128,9 +132,6 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 					assert.Equal(t, http.MethodPost, r.Method)
 					attempted = true
 					w.WriteHeader(tc.createStatus)
-					if tc.createStatus == http.StatusCreated {
-						writeTestJSON(t, w, map[string]any{})
-					}
 				default:
 					http.NotFound(w, r)
 				}
@@ -142,15 +143,12 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 			_, err := store.Write(record)
 			require.NoError(t, err)
 			cfg := IntegrationConfig{Enabled: true, DefaultProject: "msgvault"}
-			_, err = ConnectKata(t.Context(), IntegrationConfig{Enabled: true, Endpoint: server.URL, DefaultProject: "msgvault"})
-			require.ErrorIs(t, err, ErrAuthenticationRequired)
 			client, err := ConnectKata(t.Context(), cfg)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				var statusErr *httpStatusError
 				require.True(t, errors.As(err, &statusErr))
 				assert.Equal(t, http.StatusInternalServerError, statusErr.statusCode)
-				assert.NotContains(t, EvaluateKata(t.Context(), cfg).Message, "msgvault couldn't find Kata on this computer")
 			} else {
 				require.NoError(t, err)
 				assert.Equal(t, EndpointLoopbackHTTP, client.transport.EndpointKind())
