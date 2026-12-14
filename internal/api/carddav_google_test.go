@@ -660,7 +660,7 @@ func TestGoogleCardDAVInvalidClientWithoutResponseRequiresRepair(t *testing.T) {
 	assert.NotErrorIs(t, err, carddav.ErrGoogleTokenUnavailable)
 }
 
-func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // binds the fixed loopback callback port and swaps operationGateWaitLimit
+func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // swaps operationGateWaitLimit
 	oldLimit := operationGateWaitLimit
 	operationGateWaitLimit = 20 * time.Millisecond
 	t.Cleanup(func() { operationGateWaitLimit = oldLimit })
@@ -678,6 +678,9 @@ func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // binds the 
 		t.Run(tc.name, func(t *testing.T) {
 			assertions := assert.New(t)
 			required := require.New(t)
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			required.NoError(err)
+			t.Cleanup(func() { _ = listener.Close() })
 			gate := NewSerialOperationGate()
 			release, ok := gate.BeginLabeledWorkContext(t.Context(), "archive operation")
 			required.True(ok)
@@ -714,7 +717,11 @@ func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // binds the 
 				return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 			})}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				srv.Router().ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oauth2.HTTPClient, provider)))
+				ctx := context.WithValue(r.Context(), oauth2.HTTPClient, provider)
+				if !tc.webClient {
+					ctx = oauth.WithCallbackListener(ctx, listener)
+				}
+				srv.Router().ServeHTTP(w, r.WithContext(ctx))
 			}))
 			t.Cleanup(server.Close)
 
@@ -738,11 +745,11 @@ func TestGoogleCardDAVSignIn(t *testing.T) { //nolint:paralleltest // binds the 
 			required.Equal("url", event.Type, event.Error)
 			authURL, err := url.Parse(event.URL)
 			required.NoError(err)
-			assertions.Equal("http://localhost:8089/callback", authURL.Query().Get("redirect_uri"))
+			assertions.Equal("http://"+listener.Addr().String()+"/callback", authURL.Query().Get("redirect_uri"))
 			if tc.cancel {
 				cancel()
 				required.Eventually(func() bool {
-					listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:8089")
+					listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", listener.Addr().String())
 					if err != nil {
 						return false
 					}

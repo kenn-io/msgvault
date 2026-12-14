@@ -708,6 +708,13 @@ const (
 	terminalCallbackAddress = "localhost:8089"
 )
 
+type callbackListenerKey struct{}
+
+// WithCallbackListener supplies an already-bound loopback listener for authorization.
+func WithCallbackListener(ctx context.Context, listener net.Listener) context.Context {
+	return context.WithValue(ctx, callbackListenerKey{}, listener)
+}
+
 // terminalCallback returns the loopback address the terminal flow listens on
 // and the redirect URL derived from it.
 func (m *Manager) terminalCallback() (address, redirectURL string) {
@@ -750,11 +757,16 @@ func (m *Manager) browserFlow(
 	}
 
 	callbackAddress, redirectURL := m.terminalCallback()
+	listener := m.callbackListener
+	if supplied, ok := ctx.Value(callbackListenerKey{}).(net.Listener); ok {
+		listener = supplied
+		callbackAddress = supplied.Addr().String()
+		redirectURL = "http://" + callbackAddress + callbackPath
+	}
 	if m.webRedirectURIs != nil && !slices.Contains(m.webRedirectURIs, redirectURL) {
 		return nil, fmt.Errorf("to authorize from the terminal, register %s in this Web application OAuth client, or use a Desktop application client", redirectURL)
 	}
 
-	listener := m.callbackListener
 	if listener == nil {
 		var err error
 		listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", callbackAddress)

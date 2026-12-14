@@ -87,6 +87,9 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 		{name: "referenced file kept", actualEmail: "reader@example.com", changed: true, referenced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = listener.Close() })
 			scopes := strings.Join(oauth.Scopes, " ")
 			if tc.calendar {
 				scopes += " " + oauth.ScopeCalendarReadonly
@@ -133,7 +136,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			require.NoError(t, err)
 			providerClient := &http.Client{Transport: mailProfileTransport{providerURL: providerURL}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				ctx := context.WithValue(r.Context(), oauth2.HTTPClient, providerClient)
+				ctx := oauth.WithCallbackListener(context.WithValue(r.Context(), oauth2.HTTPClient, providerClient), listener)
 				srv.Router().ServeHTTP(w, r.WithContext(ctx))
 			}))
 			t.Cleanup(server.Close)
@@ -152,7 +155,7 @@ func TestMailSignInProviderCompletion(t *testing.T) {
 			if tc.cancel {
 				cancel()
 				require.Eventually(t, func() bool {
-					listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:8089")
+					listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", listener.Addr().String())
 					if err != nil {
 						return false
 					}
