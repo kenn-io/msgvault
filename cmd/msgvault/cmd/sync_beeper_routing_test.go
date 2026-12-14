@@ -29,23 +29,23 @@ func TestScheduledBeeperAccountsKeepIndependentFailuresAcrossPartialPass(t *test
 		return nil
 	}}
 	ctx := withInvocation(t.Context(), state)
-	rotation := &beeperAccountRotation{}
+	rotation := &scheduledAccountRotation{}
 	accounts := []string{"signal", "telegram"}
 	rebuild := func() error { return nil }
 	fail := func(string) (bool, error) { return false, errors.New("synthetic outage") }
-	require.Error(runScheduledBeeperAttempts(ctx, accounts, rotation, nil, fail, rebuild))
+	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, accounts, rotation, nil, fail, rebuild))
 	assert.Equal(2, events, "each account starts its own outage")
 	var visited []string
-	require.NoError(runScheduledBeeperAttempts(ctx, accounts, rotation, nil, func(account string) (bool, error) {
+	require.NoError(runScheduledAccountAttempts(ctx, sourceTypeBeeper, accounts, rotation, nil, func(account string) (bool, error) {
 		visited = append(visited, account)
 		return true, nil // Budget exhausted before completing this account.
 	}, rebuild))
 	assert.Equal([]string{"signal"}, visited)
-	require.Error(runScheduledBeeperAttempts(ctx, accounts, rotation, nil, fail, rebuild))
+	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, accounts, rotation, nil, fail, rebuild))
 	assert.Equal(2, events, "a budget stop leaves both outages unresolved")
-	require.NoError(runScheduledBeeperAttempts(ctx, accounts, rotation, nil,
+	require.NoError(runScheduledAccountAttempts(ctx, sourceTypeBeeper, accounts, rotation, nil,
 		func(string) (bool, error) { return false, nil }, rebuild))
-	require.Error(runScheduledBeeperAttempts(ctx, accounts, rotation, nil,
+	require.Error(runScheduledAccountAttempts(ctx, sourceTypeBeeper, accounts, rotation, nil,
 		func(string) (bool, error) { return true, errors.New("synthetic outage") }, rebuild))
 	assert.Equal(3, events, "a stopped attempt still records a real error after recovery")
 }
@@ -171,10 +171,10 @@ func TestScheduledBeeperAttemptsRebuildAfterPartialFailure(t *testing.T) {
 
 	var attempted []string
 	rebuilds := 0
-	err := runScheduledBeeperAttempts(
-		t.Context(),
+	err := runScheduledAccountAttempts(
+		t.Context(), sourceTypeBeeper,
 		[]string{"signal", "telegram"},
-		&beeperAccountRotation{},
+		&scheduledAccountRotation{},
 		nil,
 		func(accountID string) (bool, error) {
 			attempted = append(attempted, accountID)
@@ -198,10 +198,10 @@ func TestScheduledBeeperAttemptsReturnsRefreshError(t *testing.T) {
 	importErr := errors.New("partial sync")
 	refreshErr := errors.New("refresh failed")
 
-	err := runScheduledBeeperAttempts(
-		t.Context(),
+	err := runScheduledAccountAttempts(
+		t.Context(), sourceTypeBeeper,
 		[]string{"signal"},
-		&beeperAccountRotation{},
+		&scheduledAccountRotation{},
 		nil,
 		func(string) (bool, error) { return false, importErr },
 		func() error { return refreshErr },
@@ -213,12 +213,12 @@ func TestScheduledBeeperAttemptsReturnsRefreshError(t *testing.T) {
 
 func TestScheduledBeeperAttemptsRotatesAfterStop(t *testing.T) {
 	assert := assert.New(t)
-	rotation := &beeperAccountRotation{}
+	rotation := &scheduledAccountRotation{}
 	accounts := []string{"a", "b", "c"}
 	noRebuild := func() error { return nil }
 
 	var first []string
-	require.NoError(t, runScheduledBeeperAttempts(t.Context(), accounts, rotation, nil,
+	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, accounts, rotation, nil,
 		func(id string) (bool, error) {
 			first = append(first, id)
 			return id == "b", nil
@@ -226,7 +226,7 @@ func TestScheduledBeeperAttemptsRotatesAfterStop(t *testing.T) {
 	assert.Equal([]string{"a", "b"}, first, "a stopped account ends the job")
 
 	var second []string
-	require.NoError(t, runScheduledBeeperAttempts(t.Context(), accounts, rotation, nil,
+	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, accounts, rotation, nil,
 		func(id string) (bool, error) {
 			second = append(second, id)
 			return false, nil
@@ -234,7 +234,7 @@ func TestScheduledBeeperAttemptsRotatesAfterStop(t *testing.T) {
 	assert.Equal([]string{"c", "a", "b"}, second, "the next run reaches accounts after the stopped account")
 
 	var third []string
-	require.NoError(t, runScheduledBeeperAttempts(t.Context(), accounts, rotation, nil,
+	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, accounts, rotation, nil,
 		func(id string) (bool, error) {
 			third = append(third, id)
 			return false, nil
@@ -244,10 +244,10 @@ func TestScheduledBeeperAttemptsRotatesAfterStop(t *testing.T) {
 
 func TestScheduledBeeperAttemptsStopBetweenAccounts(t *testing.T) {
 	assert := assert.New(t)
-	rotation := &beeperAccountRotation{}
+	rotation := &scheduledAccountRotation{}
 	var attempted []string
 	stopped := false
-	require.NoError(t, runScheduledBeeperAttempts(t.Context(), []string{"a", "b", "c"}, rotation,
+	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, []string{"a", "b", "c"}, rotation,
 		func() bool { return stopped },
 		func(id string) (bool, error) {
 			attempted = append(attempted, id)
@@ -262,10 +262,10 @@ func TestScheduledBeeperAttemptsStopBetweenAccounts(t *testing.T) {
 func TestScheduledBeeperAttemptsResumeAtAccountInterruptedByYield(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	rotation := &beeperAccountRotation{}
+	rotation := &scheduledAccountRotation{}
 	ctx, cancel := context.WithCancel(t.Context())
 	var attempted []string
-	err := runScheduledBeeperAttempts(ctx, []string{"a", "b", "c"}, rotation, nil,
+	err := runScheduledAccountAttempts(ctx, sourceTypeBeeper, []string{"a", "b", "c"}, rotation, nil,
 		func(id string) (bool, error) {
 			attempted = append(attempted, id)
 			if id == "b" {
@@ -370,10 +370,10 @@ func TestAddBeeperCommandForwardsTokenEnv(t *testing.T) {
 }
 
 func TestScheduledBeeperAttemptsRotateWhenEveryAccountStops(t *testing.T) {
-	rotation := &beeperAccountRotation{}
+	rotation := &scheduledAccountRotation{}
 	var attempted []string
 	for range 3 {
-		require.NoError(t, runScheduledBeeperAttempts(t.Context(), []string{"a", "b", "c"}, rotation, nil,
+		require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, []string{"a", "b", "c"}, rotation, nil,
 			func(id string) (bool, error) {
 				attempted = append(attempted, id)
 				return true, nil

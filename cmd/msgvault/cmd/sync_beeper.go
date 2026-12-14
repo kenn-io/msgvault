@@ -521,7 +521,7 @@ func runConfiguredBeeperSync(ctx context.Context, s *store.Store) error {
 	shouldStop := func() bool {
 		return time.Now().After(deadline) || jobctx.PreemptionRequested(ctx)
 	}
-	return runScheduledBeeperAttempts(ctx, accountIDs, scheduledBeeperRotation, shouldStop,
+	return runScheduledAccountAttempts(ctx, sourceTypeBeeper, accountIDs, scheduledBeeperRotation, shouldStop,
 		func(accountID string) (bool, error) {
 			opts := beeperImportOptions(accountID, cfg)
 			opts.Scheduled = true
@@ -544,14 +544,14 @@ const scheduledBeeperBudget = 3 * time.Minute
 // which accounts a yielding pass has already visited, so accounts late in store
 // order are not starved and yield follow-ups resume the pass instead of
 // restarting it.
-var scheduledBeeperRotation = &beeperAccountRotation{}
+var scheduledBeeperRotation = &scheduledAccountRotation{}
 
-// beeperAccountRotation orders scheduled Beeper accounts starting from the
+// scheduledAccountRotation orders scheduled accounts starting from the
 // account after the previous run's last attempt. While follow-ups resume runs
 // that yielded to queued work, it also holds the accounts the current pass has
 // visited. Like the rotation, this lives only in the daemon; a restart begins
 // a new pass.
-type beeperAccountRotation struct {
+type scheduledAccountRotation struct {
 	mu      sync.Mutex
 	next    string
 	visited map[string]bool
@@ -559,7 +559,7 @@ type beeperAccountRotation struct {
 	passOpen bool
 }
 
-func (r *beeperAccountRotation) order(accountIDs []string) []string {
+func (r *scheduledAccountRotation) order(accountIDs []string) []string {
 	r.mu.Lock()
 	next := r.next
 	r.mu.Unlock()
@@ -570,7 +570,7 @@ func (r *beeperAccountRotation) order(accountIDs []string) []string {
 	return append(slices.Clone(accountIDs[start:]), accountIDs[:start]...)
 }
 
-func (r *beeperAccountRotation) resumeAt(accountID string) {
+func (r *scheduledAccountRotation) resumeAt(accountID string) {
 	r.mu.Lock()
 	r.next = accountID
 	r.mu.Unlock()
@@ -581,7 +581,7 @@ func (r *beeperAccountRotation) resumeAt(accountID string) {
 // manual sync, starts a new pass over every account, as does a pass with none
 // left. A continuation gets no accounts once its pass has completed: the run
 // it resumes may finish the pass just as the scheduler asks it to yield.
-func (r *beeperAccountRotation) remaining(accountIDs []string, continuation bool) []string {
+func (r *scheduledAccountRotation) remaining(accountIDs []string, continuation bool) []string {
 	ordered := r.order(accountIDs)
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -600,7 +600,7 @@ func (r *beeperAccountRotation) remaining(accountIDs []string, continuation bool
 	return left
 }
 
-func (r *beeperAccountRotation) visit(accountID string) {
+func (r *scheduledAccountRotation) visit(accountID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.visited == nil {
@@ -611,7 +611,7 @@ func (r *beeperAccountRotation) visit(accountID string) {
 
 // completePass reports whether every account has had its turn in the current
 // pass, and if so clears the progress so the next run starts a new pass.
-func (r *beeperAccountRotation) completePass(accountIDs []string) bool {
+func (r *scheduledAccountRotation) completePass(accountIDs []string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if slices.ContainsFunc(accountIDs, func(id string) bool { return !r.visited[id] }) {
@@ -622,7 +622,7 @@ func (r *beeperAccountRotation) completePass(accountIDs []string) bool {
 	return true
 }
 
-// runScheduledBeeperAttempts keeps per-account failures isolated while
+// runScheduledAccountAttempts keeps per-account failures isolated while
 // rebuilding analytics after any import attempt, since even a failed or
 // canceled attempt may have committed messages from healthy chats. An
 // attempt that reports it stopped early, or a spent budget (shouldStop)
@@ -636,10 +636,11 @@ func (r *beeperAccountRotation) completePass(accountIDs []string) bool {
 // sync merged into that follow-up starts a new pass instead. Once a yielded run
 // completes the pass, it defers until the next trigger, so queued work cannot
 // chain follow-ups indefinitely.
-func runScheduledBeeperAttempts(
+func runScheduledAccountAttempts(
 	ctx context.Context,
+	sourceType string,
 	accountIDs []string,
-	rotation *beeperAccountRotation,
+	rotation *scheduledAccountRotation,
 	shouldStop func() bool,
 	attempt func(string) (bool, error),
 	rebuild func() error,
@@ -664,12 +665,12 @@ func runScheduledBeeperAttempts(
 		attempted++
 		stopped, err := attempt(accountID)
 		if err != nil || !stopped {
-			_ = recordSyncAttempt(ctx, sourceTypeBeeper, accountID, err)
+			_ = recordSyncAttempt(ctx, sourceType, accountID, err)
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("beeper %s: %w", accountID, err))
+			errs = append(errs, fmt.Errorf("%s %s: %w", sourceType, accountID, err))
 		}
-		if ctx.Err() == nil {
+		if err == nil || ctx.Err() == nil {
 			rotation.visit(accountID)
 		}
 		if stopped || ctx.Err() != nil {
@@ -685,14 +686,14 @@ func runScheduledBeeperAttempts(
 			errs = append(errs, err)
 		}
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && !jobctx.YieldedToWaiter(ctx) {
 		errs = append(errs, ctx.Err())
 		return errors.Join(errs...)
 	}
-	if rotation.completePass(accountIDs) && jobctx.PreemptionRequested(ctx) {
+	if rotation.completePass(accountIDs) && (jobctx.YieldedToWaiter(ctx) || jobctx.PreemptionRequested(ctx)) {
 		return errors.Join(append([]error{scheduler.ErrDeferUntilNextTrigger}, errs...)...)
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, ctx.Err())...)
 }
 
 func init() {
