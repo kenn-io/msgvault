@@ -349,7 +349,7 @@ func TestExploreConversationLastSenderAcrossEngines(t *testing.T) {
 	}
 }
 
-func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest bool) (sqliteExploreFixture, int64) {
+func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest, secondOwner bool) (sqliteExploreFixture, int64) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "archive.db")
 	st, err := store.OpenForTest(t.Context(), path)
@@ -363,6 +363,11 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest
 	}
 	source := b.AddSourceWithType(identifier, "whatsapp")
 	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	var ownerTwo int64
+	if secondOwner {
+		ownerTwo = b.AddParticipant("owner2@example.test", "example.test", "Owner Two")
+		b.AddConversationParticipant(900, ownerTwo)
+	}
 	bob := b.AddParticipant("bob@example.test", "example.test", "Bob")
 	b.AddConversationParticipant(900, owner)
 	b.AddConversationParticipant(900, bob)
@@ -370,8 +375,16 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, 'owner@example.test', 'example.test', 'Owner'), (?, 'bob@example.test', 'example.test', 'Bob')`, owner, bob)
 	require.NoError(t, err)
+	if secondOwner {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, 'owner2@example.test', 'example.test', 'Owner Two')`, ownerTwo)
+		require.NoError(t, err)
+	}
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES (900,?, 'direct', 'direct_chat')`, source)
 	require.NoError(t, err)
+	if secondOwner {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (900,?)`, ownerTwo)
+		require.NoError(t, err)
+	}
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (900,?),(900,?)`, owner, bob)
 	require.NoError(t, err)
 	sender := owner
@@ -394,6 +407,12 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest
 	message := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &sender, IsFromMe: !accountIdentity, SentAt: at})
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,'first',900,'whatsapp',?,?,?,?)`, message, source, sender, !accountIdentity, !accountIdentity, at)
 	require.NoError(t, err)
+	if secondOwner {
+		at = at.Add(time.Minute)
+		message = b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &ownerTwo, IsFromMe: true, SentAt: at})
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,'owner-two',900,'whatsapp',?,true,true,?)`, message, source, ownerTwo, at)
+		require.NoError(t, err)
+	}
 	if inboundLatest {
 		at = at.Add(time.Hour)
 		message = b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &bob, SentAt: at})
@@ -411,18 +430,31 @@ func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {
 		name            string
 		accountIdentity bool
 		inboundLatest   bool
+		secondOwner     bool
 	}{
 		{name: "inbound with owner alias", accountIdentity: true},
 		{name: "outgoing without account identity"},
 		{name: "inbound after outgoing without account identity", inboundLatest: true},
+		{name: "two unlinked outgoing owners", secondOwner: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture, bob := conversationCounterpartFixture(t, tc.accountIdentity, tc.inboundLatest)
+			fixture, bob := conversationCounterpartFixture(t, tc.accountIdentity, tc.inboundLatest, tc.secondOwner)
 			for name, engine := range map[string]interface {
 				Explore(ctx context.Context, req ExploreRequest) (*ExploreResponse, error)
 			}{"sqlite": fixture.live, "duckdb": fixture.cache} {
 				t.Run(name, func(t *testing.T) {
 					page, err := engine.Explore(t.Context(), ExploreRequest{})
+					require.NoError(t, err)
+					require.Len(t, page.Rows, 1)
+					require.NotNil(t, page.Rows[0].CounterpartParticipantID)
+					assert.Equal(t, bob, *page.Rows[0].CounterpartParticipantID)
+					assert.Equal(t, "Bob", page.Rows[0].CounterpartLabel)
+				})
+			}
+			if tc.secondOwner {
+				t.Run("duckdb logical listing", func(t *testing.T) {
+					fixture.cache.exploreFastPathDisabled = true
+					page, err := fixture.cache.Explore(t.Context(), ExploreRequest{})
 					require.NoError(t, err)
 					require.Len(t, page.Rows, 1)
 					require.NotNil(t, page.Rows[0].CounterpartParticipantID)

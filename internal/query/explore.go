@@ -599,11 +599,10 @@ func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGl
     SELECT DISTINCT cn.participant_id FROM canon cn
     WHERE cn.canonical_id IN (SELECT canonical_id FROM owner_canon)
 ), message_owner_canon AS (
-    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, MIN(cn.canonical_id) AS canonical_id
+    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
     FROM messages m
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
     WHERE m.is_from_me AND m.conversation_id IS NOT NULL
-    GROUP BY m.conversation_id
     UNION ALL
     SELECT NULL AS owner_conversation_id, m.id AS message_id, cn.canonical_id
     FROM messages m
@@ -635,23 +634,25 @@ SELECT
     deleted_from_source,
     total_count,
     CASE WHEN NOT EXISTS (SELECT 1 FROM owners)
-                  AND message_owner.canonical_id IS NULL THEN NULL
+                  AND NOT EXISTS (SELECT 1 FROM message_owner_canon message_owner
+                      WHERE (page.entry_kind = 'conversation' AND message_owner.owner_conversation_id = page.conversation_id)
+                         OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id)) THEN NULL
         ELSE (SELECT MIN(pid) FROM UNNEST(participant_ids) AS u(pid)
               WHERE pid IN (SELECT participant_id FROM canon)
                 AND pid NOT IN (SELECT participant_id FROM owner_participant_ids)
-                AND NOT (message_owner.canonical_id IS NOT NULL AND EXISTS (
+                AND NOT EXISTS (
                     SELECT 1 FROM canon participant_canon
+                    JOIN message_owner_canon message_owner ON message_owner.canonical_id = participant_canon.canonical_id
                     WHERE participant_canon.participant_id = pid
-                      AND participant_canon.canonical_id = message_owner.canonical_id
-                )))
+                      AND ((page.entry_kind = 'conversation' AND message_owner.owner_conversation_id = page.conversation_id)
+                        OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id))
+                ))
     END AS counterpart_participant_id,
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page
 LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
-LEFT JOIN message_owner_canon message_owner
-  ON (page.entry_kind = 'conversation' AND message_owner.owner_conversation_id = page.conversation_id)
-  OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id)`,
+`,
 		sqlPageSenderLabels("SELECT anchor_message_id FROM page"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
 }
 
@@ -796,11 +797,10 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     SELECT DISTINCT cn.participant_id FROM canon cn
     WHERE cn.canonical_id IN (SELECT canonical_id FROM owner_canon)
 ), message_owner_canon AS (
-    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, MIN(cn.canonical_id) AS canonical_id
+    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
     FROM messages m
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
     WHERE m.is_from_me AND m.conversation_id IS NOT NULL
-    GROUP BY m.conversation_id
     UNION ALL
     SELECT NULL AS owner_conversation_id, m.id AS message_id, cn.canonical_id
     FROM messages m
@@ -832,24 +832,26 @@ SELECT
     p.deleted_from_source,
     (SELECT total_count FROM total) AS total_count,
     CASE WHEN NOT EXISTS (SELECT 1 FROM owners)
-                  AND message_owner.canonical_id IS NULL THEN NULL
+                  AND NOT EXISTS (SELECT 1 FROM message_owner_canon message_owner
+                      WHERE (p.entry_kind = 'conversation' AND message_owner.owner_conversation_id = p.conversation_id)
+                         OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id)) THEN NULL
         ELSE (SELECT MIN(pid) FROM UNNEST(COALESCE(f.participant_ids, []::BIGINT[])) AS u(pid)
               WHERE pid IN (SELECT participant_id FROM canon)
                 AND pid NOT IN (SELECT participant_id FROM owner_participant_ids)
-                AND NOT (message_owner.canonical_id IS NOT NULL AND EXISTS (
+                AND NOT EXISTS (
                     SELECT 1 FROM canon participant_canon
+                    JOIN message_owner_canon message_owner ON message_owner.canonical_id = participant_canon.canonical_id
                     WHERE participant_canon.participant_id = pid
-                      AND participant_canon.canonical_id = message_owner.canonical_id
-                )))
+                      AND ((p.entry_kind = 'conversation' AND message_owner.owner_conversation_id = p.conversation_id)
+                        OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id))
+                ))
     END AS counterpart_participant_id,
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page p
 LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
-LEFT JOIN message_owner_canon message_owner
-  ON (p.entry_kind = 'conversation' AND message_owner.owner_conversation_id = p.conversation_id)
-  OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id)`,
+`,
 		population, populationConditions, sqlIsChatPredicate("message_type", "conversation_type"),
 		sqlPageSenderLabels("SELECT anchor_message_id FROM page"),
 		sqlAnalyticalEntriesParticipantLabel("pt"),
