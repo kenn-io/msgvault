@@ -2,6 +2,7 @@ package loops
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"cloud.google.com/go/civil"
@@ -14,7 +15,7 @@ var errSnoozeDateSkipped = errors.New("snooze date does not exist in this time z
 func ParseSnoozeDate(value string, loc *time.Location) (time.Time, error) {
 	date, err := civil.ParseDate(value)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, fmt.Errorf("parse snooze date: %w", err)
 	}
 	start, _, ok := civiltime.DayBounds(date, loc)
 	if !ok {
