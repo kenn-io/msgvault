@@ -8,6 +8,8 @@ import (
 	"go.kenn.io/kit/civiltime"
 )
 
+var errSnoozeDateSkipped = errors.New("snooze date does not exist in this time zone")
+
 // ParseSnoozeDate returns the first instant of a date in the given location.
 func ParseSnoozeDate(value string, loc *time.Location) (time.Time, error) {
 	date, err := civil.ParseDate(value)
@@ -16,7 +18,7 @@ func ParseSnoozeDate(value string, loc *time.Location) (time.Time, error) {
 	}
 	start, _, ok := civiltime.DayBounds(date, loc)
 	if !ok {
-		return time.Time{}, errors.New("snooze date does not exist in this time zone")
+		return time.Time{}, errSnoozeDateSkipped
 	}
 	return start, nil
 }
@@ -27,6 +29,9 @@ func ParseSnoozeUntil(value string, now time.Time) (time.Time, error) {
 	until, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
 		until, err = ParseSnoozeDate(value, now.Location())
+	}
+	if errors.Is(err, errSnoozeDateSkipped) {
+		return time.Time{}, err
 	}
 	if err != nil {
 		var duration time.Duration

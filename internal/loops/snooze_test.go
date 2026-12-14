@@ -38,10 +38,12 @@ func TestParseSnoozeUntilCivilDate(t *testing.T) {
 	for _, tc := range []struct {
 		zone, date, now, want string
 	}{
-		// In both gaps, nominal midnight used to resolve before now.
+		// These midnight gaps made nominal midnight resolve before now.
 		{"America/Santiago", "2026-09-06", "2026-09-06T03:30:00Z", "2026-09-06T04:00:00Z"},
 		{"America/Havana", "2026-03-08", "2026-03-08T04:30:00Z", "2026-03-08T05:00:00Z"},
+		// Midnight repeats, and the first occurrence starts the date.
 		{"Asia/Jerusalem", "2000-10-06", "2000-10-05T20:30:00Z", "2000-10-05T21:00:00Z"},
+		// This entire date was skipped.
 		{"Pacific/Apia", "2011-12-30", "2011-12-29T00:00:00Z", ""},
 	} {
 		t.Run(tc.zone, func(t *testing.T) {
@@ -52,7 +54,8 @@ func TestParseSnoozeUntilCivilDate(t *testing.T) {
 
 			got, err := ParseSnoozeUntil(tc.date, now.In(loc))
 			if tc.want == "" {
-				require.Error(t, err)
+				require.ErrorIs(t, err, errSnoozeDateSkipped)
+				assert.EqualError(t, err, "snooze date does not exist in this time zone")
 				return
 			}
 			require.NoError(t, err)
