@@ -5100,25 +5100,26 @@ path; if it fails, the new person stays saved and the output prints its ID so
 you can retry or review. See [Create a person](usage/people.md#create-a-person).
 
 `create --github <login>` makes a person from a public GitHub profile. It
-binds the person to the lowercase `github` participant for that login, the same
-identity the [GitHub source](usage/github.md) and GitHub notification mail use,
-so later messages land on that person. GitHub's name, company, blog, and public
-email become unapproved GitHub-sourced card values that cite
-`https://github.com/<login>`; publish them later with `person publish`. The
+binds the person to the lowercase `github` participant for that login. The
+[GitHub source](usage/github.md) and GitHub notification mail use the same
+identity, so later messages land on that person. GitHub's name, company, blog,
+and public email become unapproved GitHub-sourced card values that cite
+`https://github.com/<login>`. Publish them later with `person publish`. The
 daemon asks GitHub with its configured token (`[github] token_file` or
-`token_env`, else `MSGVAULT_GITHUB_TOKEN` in its environment); this does not
-enable scheduled GitHub sync. GitHub shows the public email only to an
-authenticated request. `--github` accepts only `--json` and `--if-exists`. A login that
-already has a person is refused, or returned unchanged with
-`--if-exists return`. Organization accounts are refused. A value that does not
-validate is left out. An email another person's card or an unlinked participant
-holds is left out and reported; an email already linked to the new person's own
-participants is kept. A company that matches several organizations is left out;
-add it with `msgvault employment add --person <id> --organization <id>`. A
-blog that is not an http(s) address is left out. A profile with no name uses an
-observed name from the login's linked participants, else the login. The company
-appears on the proposed card for approval; like `--org`, it reuses a matching
-organization or creates one when none matches.
+`token_env`, else `MSGVAULT_GITHUB_TOKEN` in its environment). The lookup works
+with scheduled GitHub sync disabled and leaves the sync setting unchanged.
+GitHub shows the public email only to an authenticated request. `--github`
+accepts only `--json` and `--if-exists`. A login that already has a person is
+refused, or returned unchanged with `--if-exists return`. Organization accounts
+are refused. A value that does not validate is left out. An email another
+person's card or an unlinked participant holds is left out and reported. An
+email already linked to the new person's own participants is kept. A company
+that matches several organizations is left out. Add it with
+`msgvault employment add --person <id> --organization <id>`. A blog that is not
+an http(s) address is left out. A profile with no name uses an observed name
+from the login's linked participants, else the login. The company appears on
+the proposed card for approval. Like `--org`, it reuses a matching organization
+or creates one when none matches.
 
 `promote` seeds a new profile with the first nonblank observed name in its
 linked cluster, ordered by participant ID, and leaves the name empty if no
