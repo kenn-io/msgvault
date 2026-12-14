@@ -342,17 +342,24 @@ func writeSearchResultsTable(out io.Writer, results []query.MessageSummary) erro
 
 func writeSearchResultsTableWidth(out io.Writer, results []query.MessageSummary, width int) error {
 	headers := []string{"ID", "DATE", "FROM", "SUBJECT", "SIZE"}
+	states := searchTableStates(len(results), func(i int) []string { return results[i].Labels })
+	if states != nil {
+		headers = append(headers, "STATE")
+	}
 	if searchShowSnippet {
 		headers = append(headers, "SNIPPET")
 	}
 	rows := make([][]searchTableCell, 0, len(results))
-	for _, msg := range results {
+	for i, msg := range results {
 		row := []searchTableCell{
 			{text: strconv.FormatInt(msg.ID, 10)},
 			{text: msg.SentAt.Format("2006-01-02")},
 			{text: normalizeSearchTableText(summaryFromDisplay(msg))},
 			{text: summaryTableText(msg.Subject, msg.Snippet)},
 			{text: formatSummarySize(msg.SizeEstimate)},
+		}
+		if states != nil {
+			row = append(row, searchTableCell{text: states[i]})
 		}
 		if searchShowSnippet {
 			snippet := msg.MatchSnippet
