@@ -383,8 +383,7 @@ func stripServerOwnedProperties(body []byte, version vcard.Version) ([]byte, err
 
 func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPublication) (err error) {
 	defer func() {
-		// A conditional write can collide with an existing group. Do not
-		// adopt its ETag for a future update/delete or strand a pending write.
+		// Clear the intent when a stored or fetched card is a group.
 		if errors.Is(err, ErrGroupCard) {
 			err = errors.Join(err, s.rollbackDefinitiveMutation(ctx, pending))
 		}
@@ -436,6 +435,18 @@ func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPub
 			return s.captureCardDAVMutationConflict(ctx, pending, remote, tombstone, true)
 		}
 		return err
+	}
+	if pending.PendingOperation == store.CardDAVMutationUpdate || pending.PendingOperation == store.CardDAVMutationDelete {
+		resource, err := s.store.GetCardDAVResourceContext(ctx, pending.AddressBookID, pending.Href)
+		if err != nil && !errors.Is(err, store.ErrCardDAVResourceNotFound) {
+			return err
+		}
+		if err == nil && len(resource.RemoteBody) > 0 {
+			_, parseErr := parseRemoteResource(resource.Href, resource.RemoteETag, resource.RemoteBody)
+			if errors.Is(parseErr, ErrGroupCard) {
+				return ErrGroupCard
+			}
+		}
 	}
 
 	var write func(context.Context) error

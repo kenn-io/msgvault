@@ -1424,8 +1424,6 @@ func (s *Server) writeCardDAVOperationError(
 		errors.Is(err, store.ErrCardDAVConflictNotFound),
 		errors.Is(err, store.ErrPersonNotFound):
 		writeError(w, http.StatusNotFound, "not_found", message)
-	case errors.Is(err, carddav.ErrGroupCard):
-		writeError(w, http.StatusConflict, "carddav_group_card", "A group occupies this contact’s address. Move or remove the group before publishing. If the contact was deleted, accepting the deletion stops syncing it and keeps your local edits.")
 	case errors.Is(err, store.ErrCardDAVRemoteProtected):
 		writeError(w, http.StatusConflict, "carddav_remote_protected", "The remote card would overwrite a value added in msgvault or another address book. Keep local, or restore that value in the address book and sync again.")
 	case errors.Is(err, store.ErrCardDAVRemoteInvalid):
