@@ -1385,3 +1385,51 @@ func TestResolverV2ShuffledEquivalentText(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, a, b)
 }
+
+func TestResolverV2UnicodeAndSentencePunctuation(t *testing.T) {
+	target := resolverTestSingleTarget()
+	key := func(s string) string {
+		return DirectionKey(ResolverVersionV2, target, NormalizedValue{
+			JSON: json.RawMessage(strconv.Quote(s)), Fingerprint: s,
+		})
+	}
+	for _, pair := range [][2]string{
+		{"Café", "CAFE\u0301"},
+		{"東京", "東京 。 ！ …"},
+		{"Lisbon", "lisbon .,;:!?"},
+		{"東京", "東京 ，、；：！？．"},
+	} {
+		assert.Equal(t, key(pair[0]), key(pair[1]), "%q and %q", pair[0], pair[1])
+	}
+	for _, pair := range [][2]string{{"C", "C#"}, {"100", "100%"}, {"A", "A+"}, {"A", "A-"}} {
+		assert.NotEqual(t, key(pair[0]), key(pair[1]), "%q and %q", pair[0], pair[1])
+	}
+	input := resolverTestInput(target)
+	input.Claims = []ResolvedClaim{
+		resolverTestClaim("plain", "C", 800, resolverTestEvidence("plain", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+		resolverTestClaim("sharp", "C#", 800, resolverTestEvidence("sharp", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+	}
+	resolver, err := NewResolver(DefaultPolicyV2())
+	require.NoError(t, err)
+	result, err := resolver.Resolve(input)
+	require.NoError(t, err)
+	resolverTestDecision(t, result, "plain", DecisionAmbiguousRetained)
+	resolverTestDecision(t, result, "sharp", DecisionAmbiguousRetained)
+	assert.Empty(t, result.Projections)
+}
+
+func TestResolverV2CorroboratesCanonicallyEquivalentText(t *testing.T) {
+	input := resolverTestInput(resolverTestSingleTarget())
+	input.Claims = []ResolvedClaim{
+		resolverTestClaim("first", "Café", 800, resolverTestEvidence("first", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+		resolverTestClaim("second", "CAFE\u0301", 800, resolverTestEvidence("second", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
+	}
+	resolver, err := NewResolver(DefaultPolicyV2())
+	require.NoError(t, err)
+	result, err := resolver.Resolve(input)
+	require.NoError(t, err)
+	decision := resolverTestDecision(t, result, "second", DecisionApplied)
+	assert.Equal(t, 50, decision.Score.Corroboration)
+	require.Len(t, result.Projections, 1)
+	assert.Equal(t, "second", result.Projections[0].ClaimKey)
+}

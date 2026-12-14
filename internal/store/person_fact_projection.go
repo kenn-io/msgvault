@@ -690,7 +690,11 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 			return false, err
 		}
 	}
-	resolver, err := personfacts.NewResolver(personfacts.DefaultPolicyV2())
+	policy := personfacts.DefaultPolicyV1()
+	if personfacts.EligibleForTextGrouping(descriptor) {
+		policy = personfacts.DefaultPolicyV2()
+	}
+	resolver, err := personfacts.NewResolver(policy)
 	if err != nil {
 		return false, err
 	}
@@ -824,6 +828,10 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 			pinnedEmployment = append(pinnedEmployment, personfacts.CurrentProjection{Normalized: *normalized})
 		}
 	}
+	sameDirection := func(a, b *personfacts.NormalizedValue) bool {
+		return a != nil && b != nil && personfacts.DirectionKey(resolver.Policy.Version, descriptor, *a) ==
+			personfacts.DirectionKey(resolver.Policy.Version, descriptor, *b)
+	}
 	for _, decision := range resolution.Decisions {
 		claim := claimByKey[decision.ClaimKey]
 		hasCurrent, matchesCurrent := false, false
@@ -858,10 +866,10 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 				}
 			}
 			hasCurrent = true
-			matchesCurrent = matchesCurrent || (claim.Normalized != nil && personfacts.DirectionKey(resolver.Policy.Version, descriptor, *claim.Normalized) == personfacts.DirectionKey(resolver.Policy.Version, descriptor, value.Normalized))
+			matchesCurrent = matchesCurrent || sameDirection(claim.Normalized, &value.Normalized)
 		}
 		competitor := claimByKey[decision.CompetingClaimKey]
-		duplicate := claim.Normalized != nil && competitor.Normalized != nil && personfacts.DirectionKey(resolver.Policy.Version, descriptor, *claim.Normalized) == personfacts.DirectionKey(resolver.Policy.Version, descriptor, *competitor.Normalized) && claim.Claim.Relation == competitor.Claim.Relation
+		duplicate := sameDirection(claim.Normalized, competitor.Normalized) && claim.Claim.Relation == competitor.Claim.Relation
 		closeCompetition := decision.Action == personfacts.DecisionAmbiguousRetained
 		if competingIndex, ok := decisionIndex[decision.CompetingClaimKey]; ok && !duplicate && (decision.Action == personfacts.DecisionRetained || decision.Action == personfacts.DecisionConflictRejected) {
 			difference := decision.Score.Total - resolution.Decisions[competingIndex].Score.Total
@@ -2526,7 +2534,8 @@ func (p *personFactAttributeProjector) retireUnsupported(
 		if _, exists := planned[item.Ref]; exists {
 			continue
 		}
-		if _, exists := live[personfacts.DirectionKey(version, descriptor, item.Normalized)]; exists {
+		currentKey := personfacts.DirectionKey(version, descriptor, item.Normalized)
+		if _, exists := live[currentKey]; exists {
 			continue
 		}
 		currentValue, err := p.loadCurrentValue(ctx, item.Ref.RowID)
@@ -2538,7 +2547,7 @@ func (p *personFactAttributeProjector) retireUnsupported(
 		var expiredAt *time.Time
 		for _, decision := range decisions {
 			claim := claimByKey[decision.ClaimKey]
-			if claim.Normalized == nil || personfacts.DirectionKey(version, descriptor, *claim.Normalized) != personfacts.DirectionKey(version, descriptor, item.Normalized) {
+			if claim.Normalized == nil || personfacts.DirectionKey(version, descriptor, *claim.Normalized) != currentKey {
 				continue
 			}
 			if decision.Reason == personfacts.ReasonEvidenceUnsupported {

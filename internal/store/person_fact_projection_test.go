@@ -2052,3 +2052,24 @@ func TestPersonFactEquivalentTextContradictionRetiresCurrent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, values)
 }
+
+func TestPersonFactResolverVersionMatchesTargetScope(t *testing.T) {
+	for _, tc := range []struct {
+		slug, value, version string
+	}{
+		{AttributeSlugPrimaryChannel, `"chat"`, personfacts.ResolverVersionV1},
+		{AttributeSlugContactFrequency, `30`, personfacts.ResolverVersionV1},
+		{AttributeSlugAskMeAbout, `"hiking"`, personfacts.ResolverVersionV1},
+		{AttributeSlugLocation, `"Lisbon"`, personfacts.ResolverVersionV2},
+	} {
+		t.Run(tc.slug, func(t *testing.T) {
+			st, personID, _ := newPersonFactProjectionStore(t)
+			target := projectionTargetBySlug(t, st, tc.slug)
+			claim := personFactProjectionClaim(personID, target, tc.value, "scope-"+tc.slug)
+			result, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(personID, "scope-"+tc.slug, []personfacts.ProposedClaim{claim}, nil), nil)
+			require.NoError(t, err)
+			require.Len(t, result.Resolutions, 1)
+			assert.Equal(t, tc.version, result.Resolutions[0].ResolverVersion)
+		})
+	}
+}

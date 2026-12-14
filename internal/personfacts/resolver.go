@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
 )
 
 const ResolverVersionV1 = "person-fact-resolver-v1"
@@ -75,17 +76,26 @@ func DefaultPolicyV2() Policy {
 	return policy
 }
 
+// EligibleForTextGrouping identifies targets using the V2 text policy.
+func EligibleForTextGrouping(target TargetDescriptor) bool {
+	return target.Kind == TargetAttribute && target.Cardinality == CardinalitySingle &&
+		target.ValueType == ValueText && len(target.Choices) == 0
+}
+
 // DirectionKey identifies equivalent values for a frozen resolver policy.
 func DirectionKey(version string, target TargetDescriptor, value NormalizedValue) string {
-	if version != ResolverVersionV2 || target.Kind != TargetAttribute || target.Cardinality != CardinalitySingle || target.ValueType != ValueText || len(target.Choices) != 0 {
+	if version != ResolverVersionV2 || !EligibleForTextGrouping(target) {
 		return value.Fingerprint
 	}
 	text, err := canonicalScalarString(value.JSON)
 	if err != nil {
 		return value.Fingerprint
 	}
-	text = strings.Join(strings.Fields(cases.Fold().String(text)), " ")
-	text = strings.TrimRightFunc(text, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSpace(r) })
+	text = norm.NFC.String(cases.Fold().String(norm.NFC.String(text)))
+	text = strings.Join(strings.Fields(text), " ")
+	text = strings.TrimRightFunc(text, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune(".,;:!?…。，、；：！？．", r)
+	})
 	if text == "" {
 		return value.Fingerprint
 	}
@@ -688,9 +698,10 @@ func (c resolverCandidate) projectionPlans(input ResolutionInput, version string
 		activeFrom = *c.claim.Claim.ValidFrom
 	}
 	current := activeResolverCurrent(input)
+	claimKey := DirectionKey(version, input.Target, *c.claim.Normalized)
 	if c.claim.Claim.Relation == RelationSupport {
 		for _, item := range current {
-			if DirectionKey(version, input.Target, item.Normalized) == DirectionKey(version, input.Target, *c.claim.Normalized) {
+			if DirectionKey(version, input.Target, item.Normalized) == claimKey {
 				return nil
 			}
 		}
@@ -705,7 +716,7 @@ func (c resolverCandidate) projectionPlans(input ResolutionInput, version string
 		return []ProjectionPlan{plan}
 	}
 	for _, item := range current {
-		if DirectionKey(version, input.Target, item.Normalized) == DirectionKey(version, input.Target, *c.claim.Normalized) {
+		if DirectionKey(version, input.Target, item.Normalized) == claimKey {
 			ref := item.Ref
 			return []ProjectionPlan{{
 				Operation: ProjectionRetire, Target: resolverTargetRef(input.Target),
