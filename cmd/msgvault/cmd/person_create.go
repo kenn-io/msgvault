@@ -193,6 +193,11 @@ func runPersonCreateGitHub(
 		if err != nil {
 			return err
 		}
+		if person.Ensure.Status == store.PersonEnsureCreated {
+			if err := reportLeftOutGitHubCompany(cmd, st, person.ID, profile.Company); err != nil {
+				return err
+			}
+		}
 	}
 	matched := person.Ensure != nil && person.Ensure.Status == store.PersonEnsureMatchedExisting
 	if matched && ifExists != store.PersonIfExistsReturn {
@@ -204,6 +209,23 @@ func runPersonCreateGitHub(
 	}
 	return writePersonCreateResult(cmd, person, person.ID, person.DisplayName, name, matched,
 		person.Ensure.MatchBasis, person.Ensure.UnappliedContacts, jsonOutput)
+}
+
+func reportLeftOutGitHubCompany(cmd *cobra.Command, st *store.Store, personID int64, company string) error {
+	company = strings.TrimSpace(company)
+	if company == "" {
+		return nil
+	}
+	employments, err := st.ListEmploymentsContext(cmd.Context(), store.EmploymentFilter{PersonID: personID})
+	if err != nil {
+		return err
+	}
+	if len(employments) == 0 {
+		if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "Left out company %s: could not add it to the person\n", textutil.SanitizeTerminal(company)); err != nil {
+			return fmt.Errorf("report left out company: %w", err)
+		}
+	}
+	return nil
 }
 
 type githubPersonExistsError struct {

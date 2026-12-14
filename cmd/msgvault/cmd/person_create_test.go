@@ -435,3 +435,13 @@ func TestPersonCreateGitHubReportsLeftOutEmail(t *testing.T) {
 	assert.Equal(t, "Created person 2: octo-dog\n"+
 		"Left out email shared@example.test: another person or participant already holds it\n", out)
 }
+
+func TestPersonCreateGitHubReportsLeftOutCompany(t *testing.T) {
+	company := strings.Repeat("x", store.MaxPersonCreateOrgLength+1)
+	fakeGitHubProfiles(t, map[string]string{
+		"octo-cat": fmt.Sprintf(`{"login":"octo-cat","type":"User","company":%q}`, company),
+	})
+	out, err := githubPersonCreate(t, githubPersonConfig(t), "--github", "octo-cat")
+	require.NoError(t, err)
+	assert.Contains(t, out, "Left out company "+company)
+}
