@@ -70,7 +70,7 @@ func (r *davRemote) Pull(
 	resources := make([]store.CardDAVRemoteResource, 0, len(plan.Members))
 	for _, member := range plan.Members {
 		resource, err := parseRemoteResource(member.Href, member.ETag, member.Body)
-		if errors.Is(err, errGroupCard) {
+		if errors.Is(err, ErrGroupCard) {
 			// A group is outside the people snapshot. If it replaced a
 			// contact, retire the old local mapping on incremental pulls too.
 			if !plan.ReplaceAll {

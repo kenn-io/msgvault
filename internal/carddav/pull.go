@@ -19,7 +19,7 @@ var (
 	ErrTruncatedSnapshot  = errors.New("CardDAV snapshot was truncated")
 	ErrSyncTokenCycle     = errors.New("CardDAV sync token continuation cycle")
 	ErrIncompleteMultiget = errors.New("CardDAV multiget response was incomplete")
-	errGroupCard          = errors.New("CardDAV resource is a contact group, not a person")
+	ErrGroupCard          = errors.New("CardDAV resource is a contact group, not a person")
 )
 
 const (
@@ -385,7 +385,7 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 		switch strings.ToUpper(property.Name) {
 		case "KIND", "X-ADDRESSBOOKSERVER-KIND":
 			if strings.EqualFold(strings.TrimSpace(property.RawValue), "group") {
-				return store.CardDAVRemoteResource{}, errGroupCard
+				return store.CardDAVRemoteResource{}, ErrGroupCard
 			}
 		}
 	}

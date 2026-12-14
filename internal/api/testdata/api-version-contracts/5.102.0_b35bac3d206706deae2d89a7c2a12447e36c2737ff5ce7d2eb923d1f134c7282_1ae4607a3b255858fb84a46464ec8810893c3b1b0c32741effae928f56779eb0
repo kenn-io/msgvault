@@ -1,0 +1,1 @@
+5.102.0 returns HTTP 409 carddav_group_card when a group occupies a contact URL.

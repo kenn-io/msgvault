@@ -385,7 +385,7 @@ func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPub
 	defer func() {
 		// A conditional write can collide with an existing group. Do not
 		// adopt its ETag for a future update/delete or strand a pending write.
-		if errors.Is(err, errGroupCard) {
+		if errors.Is(err, ErrGroupCard) {
 			err = errors.Join(err, s.rollbackDefinitiveMutation(ctx, pending))
 		}
 		if pending.PersonID > 0 && errors.Is(err, ErrMicrosoftContactTooLarge) {

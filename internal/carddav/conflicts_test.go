@@ -209,7 +209,7 @@ func TestResolveEditedContactReplacedByGroup(t *testing.T) {
 
 	// Keeping the local version must not overwrite the group. The same
 	// reviewed conflict can still be resolved by accepting contact absence.
-	require.ErrorIs(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal), errGroupCard)
+	require.ErrorIs(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal), ErrGroupCard)
 	mapping, err := st.GetCardDAVResourceContext(t.Context(), conflict.AddressBookID, conflict.Href)
 	require.NoError(err)
 	assert.Equal(conflict.BaseRemoteETag, mapping.RemoteETag)

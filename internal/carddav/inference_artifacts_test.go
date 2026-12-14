@@ -188,6 +188,45 @@ func TestUnpublishCancelsAbsentPendingCreate(t *testing.T) {
 	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
 }
 
+func TestPendingCreateGroupCollision(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"preview", "cancel", "republish"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			require := require.New(t)
+			fixture := &mutationFixture{putStatus: http.StatusPreconditionFailed, missingStatus: http.StatusGatewayTimeout}
+			service, st, personID, book := seededMutationService(t, fixture)
+			require.Error(service.PublishPerson(t.Context(), personID))
+			pending, err := st.GetCardDAVPublicationContext(t.Context(), personID)
+			require.NoError(err)
+			require.Equal(store.CardDAVMutationCreate, pending.PendingOperation)
+			require.Equal(1, fixture.gets)
+
+			group := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:person\r\nFN:Family\r\nKIND:group\r\nEND:VCARD\r\n")
+			fixture.setRemote(group, `"group"`)
+			switch action {
+			case "cancel":
+				require.ErrorIs(service.UnpublishPersonFromBook(t.Context(), personID, book.ID+1), store.ErrCardDAVPublicationChanged)
+				require.NoError(service.UnpublishPersonFromBook(t.Context(), personID, book.ID))
+			case "preview":
+				_, err = service.PreviewPublication(t.Context(), personID)
+				require.ErrorIs(err, ErrGroupCard)
+			case "republish":
+				require.ErrorIs(service.PublishPerson(t.Context(), personID), ErrGroupCard)
+			}
+			_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, pending.Href)
+			require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+			_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
+			require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+			require.NoError(service.UnpublishPerson(t.Context(), personID))
+			assert.Equal(t, 2, fixture.gets)
+			assert.Equal(t, 1, fixture.puts)
+			assert.Zero(t, fixture.deletes)
+			assert.Equal(t, group, fixture.body)
+		})
+	}
+}
+
 func TestPendingPreviewApprovesImmutableBytesLeavingNewInference(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"captured", "legacy"} {

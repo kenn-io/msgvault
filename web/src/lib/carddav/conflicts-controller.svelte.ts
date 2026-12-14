@@ -185,6 +185,12 @@ export class CardDAVConflictsController {
       if (result.data || isAmbiguousResolution(result.response.status, result.error?.error)) {
         return await this.reconcileResolution(id, context, mutation);
       }
+      if (result.error?.error === 'carddav_group_card') {
+        this.resolutionError = this.selectedDetail?.remote.state === 'deleted'
+          ? 'A group occupies this contact’s address. Choose “Keep contact deleted” to stop syncing and keep your local edits. To restore the contact, first move or remove the group in the address book.'
+          : 'A group occupies this contact’s address. Move or remove the group in the address book and sync again.';
+        return { kind: 'error' };
+      }
       this.resolutionError =
         isCardDAVPausedForUpgrade(result.response.status, result.error?.error)
           ? CARDDAV_PAUSED_FOR_UPGRADE_MESSAGE

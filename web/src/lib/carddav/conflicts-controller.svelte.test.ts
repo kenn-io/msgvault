@@ -362,6 +362,7 @@ describe('CardDAVConflictsController', () => {
 
   it.each([
     { choice: 'keep_local' as const, status: 413, code: 'microsoft_contact_too_large', message: 'This contact is too large for Outlook, which accepts up to 4 MB. Remove a photo or other large data, then publish again.' },
+    { choice: 'keep_local' as const, status: 409, code: 'carddav_group_card', message: 'A group occupies this contact’s address. Choose “Keep contact deleted” to stop syncing and keep your local edits. To restore the contact, first move or remove the group in the address book.' },
     { choice: 'keep_remote' as const, status: 409, code: 'carddav_remote_protected', message: 'The address-book version would replace details added in msgvault or another address book. Use the msgvault version, or correct those details in the address book and sync again.' },
     { choice: 'keep_remote' as const, status: 409, code: 'carddav_remote_invalid', message: 'This address-book contact has invalid details. Correct them in the address book and sync again, or use the msgvault version.' }
   ])('shows $code without retrying or losing the conflict', async ({ choice, status, code, message }) => {
@@ -371,7 +372,7 @@ describe('CardDAVConflictsController', () => {
       const path = new URL(request.url).pathname;
       if (request.method === 'POST') {
         posts += 1;
-        return Response.json({ error: code, message }, { status });
+        return Response.json({ error: code, message: code === 'carddav_group_card' ? forbiddenMarkers.href : message }, { status });
       }
       if (path.endsWith('/41')) return Response.json(detail(41));
       return Response.json({ conflicts: [listItem(41)] });
