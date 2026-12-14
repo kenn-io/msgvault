@@ -8,8 +8,52 @@ import (
 	"strings"
 	"time"
 
+	"cloud.google.com/go/civil"
+	"go.kenn.io/kit/civiltime"
 	"go.kenn.io/msgvault/internal/identityindex"
 )
+
+type civilDayCorrection struct {
+	start, end time.Time
+	date       string
+}
+
+// exploreCivilDayCorrections identifies the portions of repeated local dates
+// that belong to the following civil day under Kit's half-open boundaries.
+func exploreCivilDayCorrections(loc *time.Location, first, last time.Time) []civilDayCorrection {
+	var result []civilDayCorrection
+	cursor := first
+	if start, _ := cursor.In(loc).ZoneBounds(); !start.IsZero() {
+		cursor = start.Add(-time.Nanosecond)
+	}
+	for !cursor.After(last) {
+		_, transition := cursor.In(loc).ZoneBounds()
+		if transition.IsZero() || !transition.After(cursor) || transition.After(last) {
+			break
+		}
+		before := civil.DateOf(transition.Add(-time.Nanosecond).In(loc))
+		after := civil.DateOf(transition.In(loc))
+		if after.Before(before) {
+			start, end, ok := civiltime.DayBounds(before, loc)
+			if ok {
+				result = append(result, civilDayCorrection{start.UTC(), end.UTC(), before.String()})
+			}
+		}
+		cursor = transition
+	}
+	return result
+}
+
+func civilDaySQL(rendered string, corrections []civilDayCorrection) string {
+	if len(corrections) == 0 {
+		return rendered
+	}
+	var cases strings.Builder
+	for _, c := range corrections {
+		fmt.Fprintf(&cases, " WHEN occurred_at >= TIMESTAMP '%s' AND occurred_at < TIMESTAMP '%s' THEN '%s'", c.start.Format("2006-01-02 15:04:05"), c.end.Format("2006-01-02 15:04:05"), c.date)
+	}
+	return "CASE" + cases.String() + " ELSE " + rendered + " END"
+}
 
 // analyticalGroupPageSQL resolves optional labels after grouping and pagination.
 func analyticalGroupPageSQL(pageLabel, order, extra string) string {
@@ -44,14 +88,15 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 	}
 	spec, err := exploreGroupExpressions(request.Dimension,
 		e.parquetPath(identityindex.DatasetPeople), e.parquetPath(identityindex.DatasetActivity),
-		e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetParticipants), e.parquetPath(datasetPersonDisplayNames))
+		e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetParticipants), e.parquetPath(datasetPersonDisplayNames), "")
 	if err != nil {
 		return nil, err
 	}
 	timeGroup := request.Dimension == timeGranularityDay || request.Dimension == "year" || request.Dimension == timeGranularityMonth
 	var zone string
+	var location *time.Location
 	if timeGroup || request.GroupKey != "" {
-		if _, zone, err = validateRelationshipTimezone(request.Timezone); err != nil {
+		if location, zone, err = validateRelationshipTimezone(request.Timezone); err != nil {
 			return nil, err
 		}
 	}
@@ -121,6 +166,25 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 		}
 		queryText = buildPopulation(conditions, "NULL::BIGINT") +
 			exploreLogicalEntriesCTE(!spec.noLists)
+		var corrections []civilDayCorrection
+		if timeGroup && location != time.UTC {
+			// Limit transition inspection to the dates represented by this filtered
+			// population; unrelated archive history cannot affect its buckets.
+			var first, last *time.Time
+			if err := e.db.QueryRowContext(ctx, queryText+") SELECT MIN(occurred_at), MAX(occurred_at) FROM classified", legacyArgs...).Scan(&first, &last); err != nil {
+				return nil, fmt.Errorf("resolve explore time range: %w", err)
+			}
+			if first != nil && last != nil {
+				corrections = exploreCivilDayCorrections(location, *first, *last)
+			}
+			day := civilDaySQL("strftime(timezone(?, timezone('UTC', occurred_at)), '%Y-%m-%d')", corrections)
+			spec, err = exploreGroupExpressions(request.Dimension,
+				e.parquetPath(identityindex.DatasetPeople), e.parquetPath(identityindex.DatasetActivity),
+				e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetParticipants), e.parquetPath(datasetPersonDisplayNames), day)
+			if err != nil {
+				return nil, err
+			}
+		}
 		byteExpression := "estimated_bytes"
 		if request.Dimension == timeGranularityDay {
 			byteExpression = exploreEstimatedBytesSQL
@@ -131,10 +195,18 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 			if request.Dimension == timeGranularityMonth {
 				bucketFormat = "%Y-%m-%d"
 			}
-			aggregateExtra = ", MIN(occurred_at) AS first_at, " + spec.groupBy + " AS selected_group_value, CAST(to_json(list_sort(list_transform(map_entries(histogram(strftime(timezone(?, timezone('UTC', occurred_at)), '" + bucketFormat + "'))), lambda e: struct_pack(bucket := e.key, count := e.value)))) AS VARCHAR) AS activity"
+			bucket := "strftime(timezone(?, timezone('UTC', occurred_at)), '" + bucketFormat + "')"
+			if request.Dimension == timeGranularityMonth || request.Dimension == "year" {
+				bucket = civilDaySQL("strftime(timezone(?, timezone('UTC', occurred_at)), '%Y-%m-%d')", corrections)
+				if request.Dimension == "year" {
+					bucket = "substr(" + bucket + ", 1, 7)"
+				}
+			}
+			aggregateExtra = ", MIN(occurred_at) AS first_at, " + spec.groupBy + " AS selected_group_value, CAST(to_json(list_sort(list_transform(map_entries(histogram(" + bucket + ")), lambda e: struct_pack(bucket := e.key, count := e.value)))) AS VARCHAR) AS activity"
 			args = append(args, zone)
 			pageExtra += ", first_at, activity, (" + e.exploreGroupPeopleSQL(spec, request.Dimension) + ") AS people"
 		}
+
 		queryText += spec.cte + `
 	), grouped AS (
 		SELECT ` + spec.key + ` AS group_key, ` + spec.label + ` AS group_label,
@@ -338,15 +410,18 @@ func sqlMessageTypeGroupExpr() string {
 // dimension groups by canonical identity-cluster IDs. Membership is deduplicated
 // before aggregation so entries listing several aliases of one person count once.
 func exploreGroupExpressions(
-	dimension, peopleGlob, activityGlob, clustersGlob, participantsGlob, personDisplayNamesGlob string,
+	dimension, peopleGlob, activityGlob, clustersGlob, participantsGlob, personDisplayNamesGlob, civilDay string,
 ) (groupExpressions, error) {
 	simple := func(key string) groupExpressions {
 		return groupExpressions{key: key, label: key, groupBy: key, source: "logical_entries"}
 	}
 	timeGroup := func(format string) groupExpressions {
 		expr := "strftime(local_at, '" + format + "')"
+		if civilDay == "" {
+			civilDay = "strftime(timezone(?, timezone('UTC', occurred_at)), '%Y-%m-%d')"
+		}
 		return groupExpressions{key: expr, label: expr, groupBy: expr, source: "time_bucketed",
-			cte: `), time_bucketed AS (SELECT *, timezone(?, timezone('UTC', occurred_at)) AS local_at FROM logical_entries`}
+			cte: `), time_bucketed AS (SELECT *, CAST(` + civilDay + ` AS DATE) AS local_at FROM logical_entries`}
 	}
 	switch dimension {
 	case "source":
@@ -391,10 +466,13 @@ func exploreGroupExpressions(
 	case timeGranularityMonth:
 		return timeGroup("%Y-%m"), nil
 	case timeGranularityDay:
+		if civilDay == "" {
+			civilDay = "strftime(timezone(?, timezone('UTC', occurred_at)), '%Y-%m-%d')"
+		}
 		return groupExpressions{
 			key: "local_day", label: "local_day", groupBy: "local_day", source: "day_bucketed", noLists: true,
 			cte: `), day_bucketed AS (
-	SELECT *, strftime(timezone(?, timezone('UTC', occurred_at)), '%Y-%m-%d') AS local_day FROM classified`,
+	SELECT *, ` + civilDay + ` AS local_day FROM classified`,
 		}, nil
 	default:
 		return groupExpressions{}, fmt.Errorf("%w: unknown group dimension %q", ErrInvalidExploreRequest, dimension)

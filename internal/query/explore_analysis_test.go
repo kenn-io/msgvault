@@ -1007,3 +1007,43 @@ func TestExploreDomainOverviewMatchesUnrestrictedPopulation(t *testing.T) {
 		}
 	}
 }
+
+func TestExploreCivilDayMidnightRollback(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("archive@example.test", "gmail")
+	for _, instant := range []string{"2010-11-07T02:29:59Z", "2010-11-07T02:30:00Z", "2010-11-07T03:00:00Z", "2010-11-08T03:29:59Z", "2010-11-08T03:30:00Z"} {
+		at, err := time.Parse(time.RFC3339, instant)
+		require.NoError(t, err)
+		b.AddMessage(MessageOpt{SourceID: source, SentAt: at})
+	}
+	engine := b.BuildEngine()
+	days, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "day", Timezone: "America/St_Johns", Sort: SortSpec{Field: "key", Direction: "asc"}})
+	require.NoError(t, err)
+	require.Len(t, days.Rows, 3)
+	assert.Equal(t, []string{"2010-11-06", "2010-11-07", "2010-11-08"}, []string{days.Rows[0].Key, days.Rows[1].Key, days.Rows[2].Key})
+	assert.Equal(t, []int64{1, 3, 1}, []int64{days.Rows[0].Count, days.Rows[1].Count, days.Rows[2].Count})
+	month, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "month", Timezone: "America/St_Johns", GroupKey: "2010-11"})
+	require.NoError(t, err)
+	require.NotNil(t, month.Overview)
+	assert.Equal(t, []ExploreGroupActivity{{Bucket: "2010-11-06", Count: 1}, {Bucket: "2010-11-07", Count: 3}, {Bucket: "2010-11-08", Count: 1}}, month.Overview.Activity)
+}
+
+func TestExploreCivilDayRollbackAcrossMonth(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("archive@example.test", "gmail")
+	for _, instant := range []string{"2009-11-01T02:29:59Z", "2009-11-01T02:30:00Z", "2009-11-01T03:00:00Z"} {
+		at, err := time.Parse(time.RFC3339, instant)
+		require.NoError(t, err)
+		b.AddMessage(MessageOpt{SourceID: source, SentAt: at})
+	}
+	engine := b.BuildEngine()
+	months, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "month", Timezone: "America/St_Johns", Sort: SortSpec{Field: "key", Direction: "asc"}})
+	require.NoError(t, err)
+	require.Len(t, months.Rows, 2)
+	assert.Equal(t, []string{"2009-10", "2009-11"}, []string{months.Rows[0].Key, months.Rows[1].Key})
+	assert.Equal(t, []int64{1, 2}, []int64{months.Rows[0].Count, months.Rows[1].Count})
+	month, err := engine.ExploreGroups(t.Context(), ExploreGroupRequest{Dimension: "month", Timezone: "America/St_Johns", GroupKey: "2009-11"})
+	require.NoError(t, err)
+	require.NotNil(t, month.Overview)
+	assert.Equal(t, []ExploreGroupActivity{{Bucket: "2009-11-01", Count: 2}}, month.Overview.Activity)
+}
