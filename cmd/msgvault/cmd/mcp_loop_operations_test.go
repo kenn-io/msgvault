@@ -215,6 +215,67 @@ func TestMCPLoopArgumentValidationAndDateResolution(t *testing.T) {
 	assertions.Equal("2027-01-02T03:04:05.123456789+05:30", instant.Format(time.RFC3339Nano))
 }
 
+func TestMCPLoopCivilDateApprovalAndWrite(t *testing.T) {
+	originalLocal := time.Local
+	t.Cleanup(func() { time.Local = originalLocal })
+
+	for _, tc := range []struct {
+		zone, date, now, want string
+	}{
+		{"America/Santiago", "2026-09-06", "2026-09-06T03:30:00Z", "2026-09-06T04:00:00Z"},
+		{"America/Havana", "2026-03-08", "2026-03-08T04:30:00Z", "2026-03-08T05:00:00Z"},
+		{"Asia/Jerusalem", "2000-10-06", "2000-10-05T20:30:00Z", "2000-10-05T21:00:00Z"},
+		{"Pacific/Apia", "2011-12-30", "2011-12-29T00:00:00Z", ""},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.zone)
+			require.NoError(t, err)
+			time.Local = loc
+			now, err := time.Parse(time.RFC3339, tc.now)
+			require.NoError(t, err)
+
+			requests := make(chan time.Time, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, http.MethodPost, r.Method)
+				assert.Equal(t, "/api/v1/loops/1/snooze", r.URL.Path)
+				var body struct {
+					Until time.Time `json:"until"`
+				}
+				if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
+					return
+				}
+				requests <- body.Until
+				w.Header().Set("Content-Type", "application/json")
+				_, err := fmt.Fprintf(w, `{"anchor_message_id":1,"state":"snoozed","snoozed_until":%q}`, body.Until.Format(time.RFC3339Nano))
+				assert.NoError(t, err)
+			}))
+			t.Cleanup(server.Close)
+			client, err := daemonclient.New(daemonclient.Config{URL: server.URL, AllowInsecure: true})
+			require.NoError(t, err)
+			backend := &daemonMCPOperations{client: client, now: func() time.Time { return now }, supported: []string{"snooze_open_loop"}}
+			args := map[string]any{"message_id": int64(1), "question_message_ids": []int64{1}, "until": tc.date}
+			disclosure, err := backend.OperationDisclosure(t.Context(), "snooze_open_loop", args)
+			if tc.want == "" {
+				require.Error(t, err)
+				result, err := backend.ExecuteOperation(t.Context(), "snooze_open_loop", args)
+				require.NoError(t, err)
+				assertLoopRefusal(t, result, "invalid_arguments", false)
+				assert.Empty(t, requests)
+				return
+			}
+			require.NoError(t, err)
+			want, err := time.Parse(time.RFC3339, tc.want)
+			require.NoError(t, err)
+			assert.Contains(t, disclosure, want.In(loc).Format(time.RFC3339Nano))
+			result, err := backend.ExecuteOperation(t.Context(), "snooze_open_loop", args)
+			require.NoError(t, err)
+			require.False(t, result.IsError)
+			require.Len(t, requests, 1)
+			assert.True(t, want.Equal(<-requests))
+		})
+	}
+}
+
 func TestMCPLoopDeadlineCrossesApproval(t *testing.T) {
 	for _, resumed := range []bool{false, true} {
 		t.Run(strconv.FormatBool(resumed), func(t *testing.T) {

@@ -3,6 +3,7 @@ package loops
 import (
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,6 +30,34 @@ func TestParseSnoozeUntil(t *testing.T) {
 		t.Run("invalid "+input, func(t *testing.T) {
 			_, err := ParseSnoozeUntil(input, now)
 			require.Error(t, err)
+		})
+	}
+}
+
+func TestParseSnoozeUntilCivilDate(t *testing.T) {
+	for _, tc := range []struct {
+		zone, date, now, want string
+	}{
+		// In both gaps, nominal midnight used to resolve before now.
+		{"America/Santiago", "2026-09-06", "2026-09-06T03:30:00Z", "2026-09-06T04:00:00Z"},
+		{"America/Havana", "2026-03-08", "2026-03-08T04:30:00Z", "2026-03-08T05:00:00Z"},
+		{"Asia/Jerusalem", "2000-10-06", "2000-10-05T20:30:00Z", "2000-10-05T21:00:00Z"},
+		{"Pacific/Apia", "2011-12-30", "2011-12-29T00:00:00Z", ""},
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			loc, err := time.LoadLocation(tc.zone)
+			require.NoError(t, err)
+			now, err := time.Parse(time.RFC3339, tc.now)
+			require.NoError(t, err)
+
+			got, err := ParseSnoozeUntil(tc.date, now.In(loc))
+			if tc.want == "" {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.UTC().Format(time.RFC3339))
+			assert.Equal(t, tc.date, got.Format(time.DateOnly))
 		})
 	}
 }

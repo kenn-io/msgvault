@@ -1260,7 +1260,7 @@ To act on a loop:
    listed questions are marked; any question that arrived after the list stays
    open.
 3. For `snooze_open_loop`, pass `until` as an RFC3339 timestamp or a
-   `YYYY-MM-DD` date (midnight in the MCP server's time zone). Relative
+   `YYYY-MM-DD` date (the start of the date in the MCP server's time zone). Relative
    durations such as `24h` are rejected so the deadline cannot shift between
    approval and saving.
 4. To undo a decision, call `reopen_open_loop` with the question's

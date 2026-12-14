@@ -100,7 +100,7 @@ msgvault loops reopen 4521
 
 - `done` hides the loop's questions for good.
 - `snooze` hides them until `--until` passes. Pass a duration such as `48h`, a
-  date (midnight local time), or an RFC3339 time.
+  date (the start of the local date), or an RFC3339 time.
 - `reopen` removes the done or snooze decision from one question.
 
 Decisions belong to questions rather than to the conversation. A new question
