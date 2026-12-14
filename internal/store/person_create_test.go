@@ -1204,7 +1204,8 @@ func TestSeedPersonRefusesClusterSplitAcrossPeople(t *testing.T) {
 	// predates that guard or that arrives through a source merge or subset
 	// import, which insert links without LinkParticipants.
 	_, err = f.Store.DB().ExecContext(t.Context(),
-		`INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`, min(other, github), max(other, github))
+		f.Store.Rebind(`INSERT INTO participant_links (participant_a, participant_b) VALUES (?, ?)`),
+		min(other, github), max(other, github))
 	require.NoError(err)
 	before := archiveSnapshot(t, f.Store)
 	_, err = f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
