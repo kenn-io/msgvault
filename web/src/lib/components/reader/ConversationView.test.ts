@@ -42,6 +42,16 @@ function omittedMessage(id: number) {
 }
 
 describe('ConversationView', () => {
+  it('shows a gap between mail cards', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [message(1), message(2)],
+      has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    await screen.findByRole('article', { name: 'Message 1' });
+    expect(screen.getByText('1 day later')).toBeTruthy();
+  });
+
   it('loads the selected omitted message while it stays collapsed', async () => {
     const fetchFn = vi.fn<typeof fetch>(async input => {
       const path = new URL((input as Request).url).pathname;

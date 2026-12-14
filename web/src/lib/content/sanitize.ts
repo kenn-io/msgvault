@@ -344,23 +344,26 @@ export function sanitizeArchivedHTML(
  */
 function wrapOutlookHistory(content: DocumentFragment): void {
   // DOMPurify prefixes ids (SANITIZE_NAMED_PROPS), so match on the end.
-  const marker = content.querySelector<HTMLElement>('[id$="appendonsend"]') ??
-    content.querySelector<HTMLElement>('[id*="divRplyFwdMsg"]');
+  const marker = Array.from(content.querySelectorAll<HTMLElement>('[id$="appendonsend"], [id*="divRplyFwdMsg"]'))
+    .find((element) => !element.closest(QUOTE_ROOT_SELECTOR));
   const parent = marker?.parentNode;
-  if (!marker || !parent || marker.closest(QUOTE_ROOT_SELECTOR)) return;
+  if (!marker || !parent) return;
   let start: ChildNode = marker;
   const previous = marker.previousElementSibling;
   if (!marker.id.endsWith('appendonsend') && previous?.tagName === 'HR') start = previous;
+  const before = document.createRange();
+  before.selectNodeContents(content);
+  before.setEndBefore(start);
+  const fresh = before.cloneContents();
+  if (!(fresh.textContent ?? '').trim() && !fresh.querySelector('img, video, audio')) return;
+  const range = document.createRange();
+  range.selectNodeContents(content);
+  range.setStartBefore(start);
   const history = document.createElement('div');
   history.className = 'gmail_quote';
   history.setAttribute('data-archived-outlook-history', '');
-  parent.insertBefore(history, start);
-  let node: ChildNode | null = start;
-  while (node) {
-    const next: ChildNode | null = node.nextSibling;
-    history.append(node);
-    node = next;
-  }
+  history.append(range.extractContents());
+  range.insertNode(history);
 }
 
 /**

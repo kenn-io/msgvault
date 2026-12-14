@@ -29,6 +29,22 @@ describe('mail-thread', () => {
     expect(splitReply('> only a quote').folded).toBe('');
   });
 
+  it('keeps bottom-posted and interleaved answers visible', () => {
+    const bottom = 'Hi Bob,\n\nOn Mon, Bob wrote:\n> When?\n\nFriday works.';
+    const inline = 'Thanks.\n\nOn Mon, Bob wrote:\n> Q1?\nYes.\n> Q2?\nNo.';
+    expect(splitReply(bottom)).toEqual({ fresh: bottom, folded: '' });
+    expect(splitReply(inline)).toEqual({ fresh: inline, folded: '' });
+  });
+
+  it('keeps an answer after many quoted lines and a mid-body separator visible', () => {
+    const body = `On Mon, Bob wrote:\n${'> question\n'.repeat(10000)}My answer.`;
+    expect(splitReply(body)).toEqual({ fresh: body, folded: '' });
+    const mid = 'Hello.\n-- \nP.S. One more thing.\nOn Mon, Bob wrote:\n> Question\nMy answer.';
+    expect(splitReply(mid)).toEqual({ fresh: mid, folded: '' });
+    const answer = 'Hello.\n-- \nHere is my answer.';
+    expect(splitReply(answer)).toEqual({ fresh: answer, folded: '' });
+  });
+
   it('gives one line of the new words', () => {
     expect(freshSnippet('Hi Ana,\n\nFriday works.\n\nOn Mon, Ana wrote:\n> When?')).toBe('Hi Ana, Friday works.');
     expect(freshSnippet('a'.repeat(300), 20)).toHaveLength(20);

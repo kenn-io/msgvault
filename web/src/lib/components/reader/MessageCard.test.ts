@@ -33,14 +33,14 @@ describe('MessageCard', () => {
       name: 'Expand message 42 from Alice Example <alice@example.com>'
     });
     expect(collapsed.textContent).toContain('Alice Example');
-    expect(collapsed.textContent).toContain('Plan preview');
+    expect(collapsed.textContent).toContain('Plain text fallback.');
     expect(collapsed.getAttribute('aria-expanded')).toBe('false');
 
     await fireEvent.click(collapsed);
     expect(onToggle).toHaveBeenCalledWith(42);
   });
 
-  it('shows the new words of a mail without a stored snippet, and folds its quote', () => {
+  it('shows the new words of a mail without a stored snippet, and folds its quote', async () => {
     const body = 'Friday works for me.\n\nOn Mon, 2 Nov 2026, Bob <bob@example.com> wrote:\n> When can you meet?';
     const collapsed = render(MessageCard, {
       props: { message: detail({ snippet: '', body, messageType: 'email' }), expanded: false }
@@ -56,6 +56,25 @@ describe('MessageCard', () => {
     expect(pre[0]?.textContent).toBe('Friday works for me.');
     expect(container.querySelector('details')?.hasAttribute('open')).toBe(false);
     expect(container.querySelector('details')?.textContent).toContain('When can you meet?');
+    await fireEvent.click(screen.getByText('Quoted text and signature'));
+    expect(container.querySelector('details')?.hasAttribute('open')).toBe(true);
+  });
+
+  it('prefers the body to a stored snippet containing history', () => {
+    const body = 'Friday works.\nOn Mon, Bob wrote:\n> Old history';
+    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body, snippet: '> Old history' }), expanded: false });
+    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Friday works.');
+  });
+
+  it('uses a cleaned stored snippet when the mail body is omitted', () => {
+    const snippet = 'Friday works.\nOn Mon, Bob wrote:\n> Old history';
+    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body: '', snippet }), expanded: false });
+    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Friday works.');
+  });
+
+  it('preserves angle brackets in chat sender names', () => {
+    const { container } = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <Support>' }), expanded: false });
+    expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <Support>');
   });
 
   it('renders the expanded header directly: sender, recipients, date, subject, then the body', async () => {

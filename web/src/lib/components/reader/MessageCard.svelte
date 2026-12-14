@@ -70,9 +70,8 @@
   const isMail = $derived(isEmailMessageType(message.messageType ?? ''));
   // A reply's quoted history and signature fold away, so the card shows what was new.
   const reply = $derived(isMail ? splitReply(message.body ?? '') : { fresh: message.body ?? '', folded: '' });
-  // Some sources store no snippet; their mail then shows its own new words, not the subject.
   const collapsedText = $derived(
-    message.snippet || (isMail ? freshSnippet(message.body ?? '') : '') || message.subject
+    isMail ? freshSnippet(message.body || message.snippet || '') || message.subject : message.snippet || message.subject
   );
   const firstRecipient = $derived(
     (message.recipientParticipants?.[0]?.display ?? message.recipients[0] ?? '').replace(/\s*<[^>]*>\s*$/, '').trim()
@@ -177,7 +176,7 @@
     onclick={() => onToggle?.(message.id)}
   >
     <IdentityAvatar label={message.sender || '?'} size={24} />
-    <span class="collapsed-sender">{message.sender.replace(/\s*<[^>]*>\s*$/, '').trim() || message.sender || 'Unknown sender'}</span>
+    <span class="collapsed-sender">{(isMail ? message.sender.replace(/\s*<[^>]*>\s*$/, '').trim() : message.sender) || message.sender || 'Unknown sender'}</span>
     {#if isMail && firstRecipient}
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}

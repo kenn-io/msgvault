@@ -28,19 +28,33 @@ function isHeaderBlock(lines: string[], index: number): boolean {
 
 /** The first line where the quoted part of a reply starts, or -1. */
 function quoteStart(lines: string[]): number {
+  let trailingQuote = lines.length;
+  while (trailingQuote > 0 && (lines[trailingQuote - 1]!.trim() === '' || lines[trailingQuote - 1]!.trim().startsWith('>'))) trailingQuote--;
+  const quoteBoundary = trailingQuote;
+  while (trailingQuote < lines.length && lines[trailingQuote]!.trim() === '') trailingQuote++;
+  let lastUnsafeSignatureLine = -1;
+  let lastSignatureContact = -1;
+  for (let index = 0; index < trailingQuote; index++) {
+    const text = lines[index]!.trim();
+    if (!text || text.startsWith('>') || ATTRIBUTION.test(text) || /^(?:p\.?s\.?\b)/i.test(text)) lastUnsafeSignatureLine = index;
+    if (/\S+@\S+|(?:\+?\d[\d ()-]{6,}\d)/.test(text)) lastSignatureContact = index;
+  }
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!.trim();
-    if (SIGNATURE.test(lines[index]!.replace(/\r$/, ''))) return index;
+    if (SIGNATURE.test(lines[index]!.replace(/\r$/, ''))) {
+      // Don't hide a reply or a new paragraph after a signature-like separator.
+      if (lastUnsafeSignatureLine <= index && lastSignatureContact > index) return index;
+    }
     if (ORIGINAL_MESSAGE.test(line)) return index;
     if (RULE.test(line) && lines.slice(index + 1, index + 3).some((next) => HEADER_FROM.test(next.trim()))) return index;
     if (isHeaderBlock(lines, index)) return index;
-    if (ATTRIBUTION.test(line)) return index;
+    if (trailingQuote < lines.length && ATTRIBUTION.test(line) && index + 1 >= quoteBoundary) return index;
     // Gmail wraps a long attribution: "On Tue, 3 Nov 2026 at 09:12, Ana" / "<ana@x> wrote:".
-    if (index + 1 < lines.length && /^(?:on|le|am)\b/i.test(line) && ATTRIBUTION.test(`${line} ${lines[index + 1]!.trim()}`)) {
+    if (trailingQuote < lines.length && index + 2 >= quoteBoundary && index + 1 < lines.length && /^(?:on|le|am)\b/i.test(line) && ATTRIBUTION.test(`${line} ${lines[index + 1]!.trim()}`)) {
       return index;
     }
     // A block of "> " lines that runs to the end is quoted history.
-    if (line.startsWith('>') && lines.slice(index).every((rest) => rest.trim() === '' || rest.trim().startsWith('>'))) {
+    if (line.startsWith('>') && index === trailingQuote) {
       return index;
     }
   }
