@@ -18,7 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
-	"go.kenn.io/msgvault/internal/githubsync"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -312,25 +311,35 @@ func githubPersonCreate(t *testing.T, cfg *config.Config, args ...string) (strin
 	return out.String(), err
 }
 
+// fakeGitHubProfiles answers GET /users/<login> in process by replacing
+// http.DefaultTransport, which go-github uses when it is given no client. It
+// never dials: a request to any other host fails the test, so nothing can fall
+// through to a live provider. Callers must not run in parallel.
 func fakeGitHubProfiles(t *testing.T, users map[string]string) (requests *int) {
 	t.Helper()
 	requests = new(int)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		*requests++
-		body, ok := users[strings.TrimPrefix(r.URL.Path, "/users/")]
-		if !ok {
-			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-			return
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "api.github.com" {
+			t.Errorf("unexpected request to %s", req.URL)
+			return nil, fmt.Errorf("blocked request to %s", req.URL.Host)
 		}
-		_, _ = w.Write([]byte(body))
-	}))
-	t.Cleanup(server.Close)
-	t.Setenv("MSGVAULT_GITHUB_TOKEN", "synthetic")
-	prior := newGitHubProfileClient
-	newGitHubProfileClient = func() (*githubsync.Client, error) {
-		return githubsync.NewClientWithBaseURL("synthetic", server.URL+"/")
-	}
-	t.Cleanup(func() { newGitHubProfileClient = prior })
+		*requests++
+		status, body := http.StatusOK, ""
+		if user, ok := users[strings.TrimPrefix(req.URL.Path, "/users/")]; ok {
+			body = user
+		} else {
+			status, body = http.StatusNotFound, `{"message":"Not Found"}`
+		}
+		return &http.Response{
+			StatusCode: status, Status: http.StatusText(status), Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
+			Header:  http.Header{"Content-Type": {"application/json"}},
+			Body:    io.NopCloser(strings.NewReader(body)),
+			Request: req,
+		}, nil
+	})
+	t.Setenv(config.DefaultGitHubTokenEnv, "synthetic")
 	return requests
 }
 
@@ -348,7 +357,7 @@ func TestPersonCreateGitHubRequiresToken(t *testing.T) {
 	cfg := githubPersonConfig(t)
 	_, err := githubPersonCreate(t, cfg, "--github", "octo-cat")
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "MSGVAULT_GITHUB_TOKEN")
+	assert.Contains(t, err.Error(), "GitHub token")
 }
 
 func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
@@ -377,11 +386,13 @@ func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
 
 	_, err = githubPersonCreate(t, cfg, "--github", "octo-org")
 	require.ErrorContains(t, err, "not a person")
+	_, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "")
+	require.ErrorContains(t, err, "already belongs to person 1")
 	_, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "bogus")
 	require.ErrorContains(t, err, "if_exists must be error or return")
 	_, err = githubPersonCreate(t, cfg, "--github", "octo/cat")
 	require.ErrorContains(t, err, "invalid GitHub login")
-	assert.Equal(t, 5, *requests, "invalid input is never requested")
+	assert.Equal(t, 6, *requests, "invalid input is never requested")
 }
 
 func TestPersonCreateGitHubReportsLeftOutEmail(t *testing.T) {

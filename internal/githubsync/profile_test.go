@@ -75,3 +75,25 @@ func TestProfileAcceptsUserAccounts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "octo_corp", profile.Login)
 }
+
+func TestPublicBlogURL(t *testing.T) {
+	for blog, want := range map[string]string{
+		"cat.example.test":              "https://cat.example.test",
+		" cat.example.test ":            "https://cat.example.test",
+		"http://cat.example.test/x":     "http://cat.example.test/x",
+		"https://cat.example.test:8443": "https://cat.example.test:8443",
+		"":                              "",
+		"file:///x":                     "",
+		"javascript:alert(1)":           "",
+		"mailto:a@b.test":               "",
+		"mailto:alice@example.test":     "",
+		"https://" + "user" + ":" + "pw" + "@x.test": "",
+		"https://user@x.test":                        "",
+		"ftp://x.test":                               "",
+		"https://":                                   "",
+		"http://:8080":                               "",
+		"cat example.test":                           "",
+	} {
+		assert.Equal(t, want, publicBlogURL(blog), blog)
+	}
+}

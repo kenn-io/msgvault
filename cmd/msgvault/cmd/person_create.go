@@ -143,10 +143,6 @@ var personCreateGitHubExclusive = []string{
 	"name", "email", "phone", "org", "title", "address", "note", "publish",
 }
 
-// newGitHubProfileClient builds the client that fetches the profile; tests
-// point it at a fake GitHub API.
-var newGitHubProfileClient = newConfiguredGitHubClient
-
 // runPersonCreateGitHub seeds a person from a public GitHub profile. The
 // daemon runs it so it holds the token and a caller cannot supply the profile.
 func runPersonCreateGitHub(
@@ -170,7 +166,7 @@ func runPersonCreateGitHub(
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
 	}
-	client, err := newGitHubProfileClient()
+	client, err := newConfiguredGitHubClient(state.cfg)
 	if err != nil {
 		return err
 	}

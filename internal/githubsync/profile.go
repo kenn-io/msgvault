@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"github.com/google/go-github/v88/github"
 )
@@ -51,14 +53,31 @@ func (c *Client) Profile(ctx context.Context, login string) (Profile, error) {
 		Login:   user.GetLogin(),
 		Name:    strings.TrimSpace(user.GetName()),
 		Company: strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(user.GetCompany()), "@")),
-		Blog:    strings.TrimSpace(user.GetBlog()),
+		Blog:    publicBlogURL(user.GetBlog()),
 		Email:   strings.TrimSpace(user.GetEmail()),
 	}
 	if !ValidLogin(profile.Login) {
 		profile.Login = login
 	}
-	if profile.Blog != "" && !strings.Contains(profile.Blog, "://") {
-		profile.Blog = "https://" + profile.Blog
-	}
 	return profile, nil
+}
+
+// publicBlogURL returns blog as an http(s) address, or "" when it is not one.
+// The blog is free text: a bare domain gets https://, and anything with a
+// whitespace, another scheme, no hostname, or user information is dropped.
+// Without the user-information check "mailto:a@b.test" would become
+// "https://mailto:a@b.test", which parses as host b.test.
+func publicBlogURL(blog string) string {
+	blog = strings.TrimSpace(blog)
+	if blog == "" || strings.ContainsFunc(blog, unicode.IsSpace) {
+		return ""
+	}
+	if !strings.Contains(blog, "://") {
+		blog = "https://" + blog
+	}
+	u, err := url.Parse(blog)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	return blog
 }

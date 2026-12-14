@@ -25,6 +25,7 @@ func TestCLIRunCommandAllowedPersonCreateGitHubOnly(t *testing.T) {
 		{"github with publish", []string{"person", "create", "--github", "octo-cat", "--publish"}, false},
 		{"invalid login", []string{"person", "create", "--github", "../octo"}, false},
 		{"empty login", []string{"person", "create", "--github="}, false},
+		{"empty if-exists", []string{"person", "create", "--github", "octo-cat", "--if-exists", ""}, true},
 		{"bad if-exists", []string{"person", "create", "--github", "octo-cat", "--if-exists", "merge"}, false},
 		{"positional", []string{"person", "create", "--github", "octo-cat", "extra"}, false},
 	} {

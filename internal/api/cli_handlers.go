@@ -1910,7 +1910,7 @@ func cliRunPersonCreateAllowed(args []string) bool {
 	if clirun.Parse(flags, args) != nil || flags.NArg() != 0 || !githubsync.ValidLogin(*login) {
 		return false
 	}
-	return !flags.Changed("if-exists") || *ifExists == "error" || *ifExists == "return"
+	return *ifExists == "" || *ifExists == "error" || *ifExists == "return"
 }
 
 func cliRunPersonProviderArgsAllowed(operation string, args []string) bool {

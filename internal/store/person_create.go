@@ -254,10 +254,6 @@ func (s *Store) CreateStandalonePersonContext(
 type standaloneValueOptions struct {
 	sourceRef        *string
 	skipAmbiguousOrg bool
-	// profileEvidence stores the organization as evidence, not as the
-	// person's primary employment. The writer still treats an employment
-	// without an end date as current.
-	profileEvidence bool
 	// skipName leaves out the inferred formatted-name row, for a display
 	// name the source did not supply.
 	skipName bool
@@ -379,9 +375,6 @@ func (s *Store) createPersonEmploymentTx(
 	input := EmploymentInput{
 		PersonID: personID, OrganizationID: organization.ID, Title: trimmedOrNil(&title),
 		IsCurrent: new(true), IsPrimary: new(true), Source: source, SourceRef: opts.sourceRef,
-	}
-	if opts.profileEvidence {
-		input.IsCurrent, input.IsPrimary = nil, new(false)
 	}
 	if _, err := s.addEmploymentTx(ctx, tx, input); err != nil {
 		return err
@@ -598,10 +591,6 @@ func (s *Store) CreatePersonFromParticipantSeedContext(
 		utf8.RuneCountInString(profileName) > MaxPersonCreateNameLength {
 		profileName = ""
 	}
-	personName := profileName
-	if personName == "" {
-		personName = identifierValue
-	}
 	var person *Person
 	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
 		participantID, found, err := participantIdentifierTargetTx(ctx, tx, identifierType, identifierValue)
@@ -642,6 +631,18 @@ func (s *Store) CreatePersonFromParticipantSeedContext(
 		}
 		if !found {
 			members = []int64{participantID}
+		}
+		personName := profileName
+		if personName == "" {
+			observed, err := observedPersonDisplayNameTx(ctx, tx, members)
+			if err != nil {
+				return err
+			}
+			if observed != nil {
+				personName = *observed
+			} else {
+				personName = identifierValue
+			}
 		}
 		promoted, _, err := s.createPersonFromComponentTx(ctx, tx, members, nil, &personName)
 		if err != nil {
@@ -687,36 +688,35 @@ func (s *Store) seedPersonProfileTx(
 		kind  ContactAddressKind
 		value string
 	}{{ContactAddressEmail, seed.Email}, {ContactAddressURL, seed.Blog}} {
-		if utf8.RuneCountInString(strings.TrimSpace(field.value)) > MaxPersonCreateNameLength {
-			continue
-		}
 		point, err := newPersonCreateContactPoint(field.kind, PersonCreateContact{Value: field.value})
 		if err != nil {
 			continue
 		}
 		if field.kind == ContactAddressEmail {
-			formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, []personCreateContactPoint{point})
+			// The seed's own participants are already bound, so its own cluster
+			// resolves to personID. Any other holder, curated or observed,
+			// leaves the email out and reports it.
+			single := []personCreateContactPoint{point}
+			formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, single)
 			if err != nil {
 				return nil, err
 			}
-			err = s.refusePersonContactDuplicateTx(ctx, tx, point.kind, point.normalized, formatted)
-			var held *PersonContactExistsError
-			if errors.As(err, &held) {
-				// An email already linked to this person's own cluster is
-				// the person's to keep. Another person's card or an
-				// unlinked participant holding it follows ordinary create's
-				// duplicate policy: report it and leave it out.
-				if held.PersonID != personID {
-					unapplied = append(unapplied, PersonUnappliedContact{Kind: point.kind, Value: point.value})
-					continue
-				}
-			} else if err != nil {
+			matches, err := s.collectPersonContactMatchesTx(ctx, tx, single, formatted)
+			if err != nil {
 				return nil, err
+			}
+			held := len(matches.participants) > 0
+			for id := range matches.people {
+				held = held || id != personID
+			}
+			if held {
+				unapplied = append(unapplied, PersonUnappliedContact{Kind: point.kind, Value: point.value})
+				continue
 			}
 		}
 		points = append(points, point)
 	}
-	opts := standaloneValueOptions{skipAmbiguousOrg: true, profileEvidence: true, skipName: !nameFromProfile}
+	opts := standaloneValueOptions{skipAmbiguousOrg: true, skipName: !nameFromProfile}
 	if ref := strings.TrimSpace(seed.SourceRef); ref != "" {
 		opts.sourceRef = &ref
 	}
