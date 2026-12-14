@@ -39,16 +39,20 @@ func TestGitHubPersonCreateRefreshesDaemonViews(t *testing.T) {
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.Data.DatabaseURL = fixture.dbPath
 	oldRefresh := runDerivedCacheSubprocess
+	refreshDone := make(chan error, 1)
 	runDerivedCacheSubprocess = func(ctx context.Context, dir string) error {
 		_, err := buildCacheDerivedOnly(ctx, fixture.dbPath, dir)
+		refreshDone <- err
 		return err
 	}
 	t.Cleanup(func() { runDerivedCacheSubprocess = oldRefresh })
 	adapter := &storeAPIAdapter{store: fixture.store, analyticsDir: fixture.analyticsDir}
 	srv := api.NewServerWithOptions(api.ServerOptions{Config: cfg, Store: &githubPersonCacheRunner{storeAPIAdapter: adapter, t: t, cfg: cfg}, Logger: slog.New(slog.DiscardHandler)})
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	response := relationshipIndexHTTPJSON(t, srv.Router(), http.MethodPost, "/api/v1/cli/run", map[string]any{"args": []string{"person", "create", "--github", "octo-cat"}})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.Contains(t, response.Body.String(), `"type":"complete"`)
+	require.NoError(t, <-refreshDone)
 	var createdPersonID int64
 	require.NoError(t, fixture.store.DB().QueryRowContext(t.Context(), `SELECT person_id FROM person_participants WHERE participant_id = ?`, fixture.personID).Scan(&createdPersonID))
 
