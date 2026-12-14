@@ -864,7 +864,8 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 		} else if inQuotes && char == '\\' {
 			current.WriteRune(char)
 			escaped = true
-		} else if (char == '"' || char == '\'') && !inQuotes {
+		} else if (char == '"' || (char == '\'' &&
+			(afterColon || current.Len() == 0 || current.String() == "-"))) && !inQuotes {
 			// Start of quoted section
 			inQuotes = true
 			quoteChar = char

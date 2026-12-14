@@ -269,6 +269,42 @@ func TestSearch_MessageTypeFilter(t *testing.T) {
 	assert.Equal("sms", results[0].MessageType)
 }
 
+func TestSearch_FromNameWithApostrophe(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	dana := env.AddParticipant(dbtest.ParticipantOpts{
+		Email:       new("dana@example.test"),
+		DisplayName: new("Dana O'Neil"),
+	})
+	otto := env.AddParticipant(dbtest.ParticipantOpts{
+		Email:       new("otto@example.test"),
+		DisplayName: new("Otto Bay"),
+	})
+	danaMessage := env.AddMessage(dbtest.MessageOpts{Subject: "Minutes", FromID: dana})
+	ottoMessage := env.AddMessage(dbtest.MessageOpts{Subject: "Lunch", FromID: otto})
+	env.SetFromName(danaMessage, "Dana O'Neil")
+	env.SetFromName(ottoMessage, "Otto Bay")
+	_, err := env.DB.ExecContext(t.Context(), `
+		INSERT INTO message_bodies (message_id, body_text) VALUES (?, ?), (?, ?)`,
+		danaMessage, "Blue folder.", ottoMessage, "Neil booked a table.")
+	require.NoError(t, err)
+	env.EnableFTS()
+
+	ids := func(query string) []int64 {
+		t.Helper()
+		rows := env.MustSearch(search.Parse(query), 100, 0)
+		ids := make([]int64, len(rows))
+		for i, row := range rows {
+			ids[i] = row.ID
+		}
+		return ids
+	}
+
+	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:O'Neil`))
+	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:"O'Neil"`))
+	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:O'Neil subject:Minutes`))
+}
+
 // TestSearch_ListIDFilters catches Search dropping list: predicates after FTS
 // candidate selection. It exercises case folding, literal LIKE escaping, and
 // repeated-operator AND semantics against real message rows.

@@ -187,6 +187,16 @@ func TestParse(t *testing.T) {
 					want:  Query{FromAddrs: []string{"alice@example.com"}},
 				},
 				{
+					name:  "from display name with apostrophe",
+					query: "from:O'Neil",
+					want:  Query{FromAddrs: []string{"o'neil"}},
+				},
+				{
+					name:  "quoted from display name with apostrophe",
+					query: `from:"O'Neil"`,
+					want:  Query{FromAddrs: []string{"o'neil"}},
+				},
+				{
 					name:  "empty subject value is dropped",
 					query: `subject:""`,
 					want:  Query{},
