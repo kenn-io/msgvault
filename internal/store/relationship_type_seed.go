@@ -121,27 +121,29 @@ func (s *Store) EnsureSeededRelationshipTypes() error {
 }
 
 func (s *Store) EnsureSeededRelationshipTypesContext(ctx context.Context) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		inserted := make(map[string]bool, len(systemRelationshipTypes))
-		for _, seed := range systemRelationshipTypes {
-			didInsert, err := s.reconcileSeededRelationshipTypeTx(ctx, tx, seed)
-			if err != nil {
-				return err
+	return retryContendedWriteErr(ctx, s, "ensure seeded relationship types", func() error {
+		return s.withTxContext(ctx, func(tx *loggedTx) error {
+			inserted := make(map[string]bool, len(systemRelationshipTypes))
+			for _, seed := range systemRelationshipTypes {
+				didInsert, err := s.reconcileSeededRelationshipTypeTx(ctx, tx, seed)
+				if err != nil {
+					return err
+				}
+				inserted[seed.UniversalID] = didInsert
 			}
-			inserted[seed.UniversalID] = didInsert
-		}
-		// Second pass: link inverse pairs now that both rows exist. Keyed on
-		// universal_id like the first pass, and idempotent because it only
-		// writes when the stored value differs.
-		for _, seed := range systemRelationshipTypes {
-			if seed.InverseSlug == "" {
-				continue
+			// Second pass: link inverse pairs now that both rows exist. Keyed on
+			// universal_id like the first pass, and idempotent because it only
+			// writes when the stored value differs.
+			for _, seed := range systemRelationshipTypes {
+				if seed.InverseSlug == "" {
+					continue
+				}
+				if err := s.reconcileSeededInverseTypeTx(ctx, tx, seed, inserted[seed.UniversalID]); err != nil {
+					return fmt.Errorf("link relationship type %q inverse: %w", seed.Slug, err)
+				}
 			}
-			if err := s.reconcileSeededInverseTypeTx(ctx, tx, seed, inserted[seed.UniversalID]); err != nil {
-				return fmt.Errorf("link relationship type %q inverse: %w", seed.Slug, err)
-			}
-		}
-		return nil
+			return nil
+		})
 	})
 }
 
@@ -159,6 +161,9 @@ func (s *Store) reconcileSeededRelationshipTypeTx(
 	current, err := scanRelationshipType(tx.QueryRowContext(ctx,
 		`SELECT `+relationshipTypeColumns+` FROM relationship_types WHERE universal_id = ?`,
 		seed.UniversalID))
+	if (err == nil || errors.Is(err, sql.ErrNoRows)) && s.relationshipSeedReadHook != nil {
+		s.relationshipSeedReadHook(seed.Slug)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		var description any
 		if seed.Description != "" {

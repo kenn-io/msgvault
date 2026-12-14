@@ -109,6 +109,7 @@ type Store struct {
 	initSchemaWindowHook                  func()
 	beforeLargeIndexBuildHook             func()
 	attributeSeedReadHook                 func(slug string)
+	relationshipSeedReadHook              func(slug string)
 	organizationProfileRootReadHook       func()
 	contentChangedBackfillBatchHook       func(fromID, toID int64) error
 	gmailSnippetUnescapeBatchHook         func(fromID, toID int64) error
