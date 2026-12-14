@@ -450,7 +450,7 @@
     {#if hasBefore}{@render pageControl('before')}{/if}
     <div class="message-thread">
       {#each messages as message, index (message.id)}
-        {@const pause = index > 0 && isEmailMessageType(message.message_type ?? '')
+        {@const pause = index > 0 && isEmailMessageType(message.message_type ?? '') && isEmailMessageType(messages[index - 1]!.message_type ?? '')
           ? gapLabel(
             { sentAt: messages[index - 1]!.sent_at, fromMe: messages[index - 1]!.is_from_me },
             { sentAt: message.sent_at, fromMe: message.is_from_me })

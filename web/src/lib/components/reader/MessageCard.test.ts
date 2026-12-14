@@ -87,6 +87,20 @@ describe('MessageCard', () => {
     expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <Support>');
   });
 
+  it('keeps non-address angle brackets in mail sender and recipient names', () => {
+    const { container } = render(MessageCard, { message: detail({ messageType: 'email', sender: 'Sales <Europe>', recipients: ['Ana <ana@example.com>'] }), expanded: false });
+    expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Sales <Europe>');
+    expect(container.querySelector('.collapsed-recipients')?.textContent).toBe('to Ana');
+  });
+
+  it('names a collapsed chat card but lets a collapsed mail card take its name from content', () => {
+    const chat = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice' }), expanded: false });
+    expect(chat.getByRole('button', { expanded: false }).getAttribute('aria-label')).toBe('Expand message 42 from Alice');
+    chat.unmount();
+    render(MessageCard, { message: detail({ messageType: 'email' }), expanded: false });
+    expect(screen.getByRole('button', { expanded: false }).hasAttribute('aria-label')).toBe(false);
+  });
+
   it('renders the expanded header directly: sender, recipients, date, subject, then the body', async () => {
     const { container } = render(MessageCard, {
       props: { message: detail({ bodyHtml: '<p>Formatted body</p>' }), expanded: true, anchor: true }

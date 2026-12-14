@@ -52,6 +52,16 @@ describe('ConversationView', () => {
     expect(screen.getByText('1 day later')).toBeTruthy();
   });
 
+  it('shows no gap between a chat message and a following mail message', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 1, messages: [message(1, 'slack'), message(2)],
+      has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 1, titleAnchorId: 1 });
+    await screen.findByRole('article', { name: 'Message 1' });
+    expect(screen.queryByText('1 day later')).toBeNull();
+  });
+
   it('loads the selected omitted message while it stays collapsed', async () => {
     const fetchFn = vi.fn<typeof fetch>(async input => {
       const path = new URL((input as Request).url).pathname;
@@ -145,7 +155,7 @@ describe('ConversationView', () => {
     expect(anchorCard.textContent).toContain('You');
     expect(within(anchorCard).queryByRole('button', { name: 'You' })).toBeNull();
     expect(anchorCard.textContent).not.toContain('Unknown sender');
-    await fireEvent.click(screen.getByRole('button', { name: /Preview 3/ }));
+    await fireEvent.click(screen.getByRole('button', { name: /Expand message 3/ }));
     const incomingCard = screen.getByRole('article', { name: 'Message 3' });
     await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Chat sender' }));
     expect(onOpenPerson).toHaveBeenNthCalledWith(1, 22);

@@ -74,12 +74,10 @@
   const collapsedText = $derived(
     isMail ? freshSnippet(message.bodyHtml ? '' : message.body ?? '') || freshSnippet(message.snippet ?? '') || message.subject : message.snippet || message.subject
   );
-  const senderName = $derived(
-    (isMail ? message.sender.replace(/\s*<[^>]*>\s*$/, '').trim() : message.sender) || message.sender
-  );
-  const firstRecipient = $derived(
-    (message.recipientParticipants?.[0]?.display ?? message.recipients[0] ?? '').replace(/\s*<[^>]*>\s*$/, '').trim()
-  );
+  // Only an address like <ana@x.com> is dropped; <Europe> is part of the name.
+  const stripAddress = (name: string) => name.replace(/\s*<[^<>@\s]+@[^<>\s]+>\s*$/, '').trim();
+  const senderName = $derived((isMail ? stripAddress(message.sender) : message.sender) || message.sender);
+  const firstRecipient = $derived(stripAddress(message.recipientParticipants?.[0]?.display ?? message.recipients[0] ?? ''));
   const otherRecipients = $derived(Math.max(0, (message.recipientParticipants?.length ?? message.recipients.length) - 1));
 </script>
 
@@ -175,6 +173,7 @@
   <button
     type="button"
     class="message-card message-card--collapsed"
+    aria-label={isMail ? undefined : `Expand message ${message.id} from ${message.sender || 'unknown sender'}`}
     aria-expanded="false"
     data-message-id={message.id}
     onclick={() => onToggle?.(message.id)}
