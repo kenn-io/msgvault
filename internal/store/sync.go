@@ -82,7 +82,6 @@ func (s *Store) ScopedToSync(sourceID, syncRunID int64) *Store {
 
 		initSchemaWindowHook:                  base.initSchemaWindowHook,
 		attributeSeedReadHook:                 base.attributeSeedReadHook,
-		relationshipSeedReadHook:              base.relationshipSeedReadHook,
 		organizationProfileRootReadHook:       base.organizationProfileRootReadHook,
 		contentChangedBackfillBatchHook:       base.contentChangedBackfillBatchHook,
 		backfillFTSBatchErrHook:               base.backfillFTSBatchErrHook,

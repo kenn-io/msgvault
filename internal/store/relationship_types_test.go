@@ -1,6 +1,8 @@
 package store_test
 
 import (
+	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -159,7 +161,9 @@ func TestEnsureSeededRelationshipTypesIsIdempotentAndPreservesLabelEdits(t *test
 
 func TestEnsureSeededRelationshipTypesRetriesConcurrentMissingSeed(t *testing.T) {
 	require := require.New(t)
+	assert := assert.New(t)
 	f := storetest.New(t)
+	f.Store.DB().SetMaxOpenConns(2)
 
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
 		`DELETE FROM relationship_types WHERE universal_id = ?`),
@@ -169,6 +173,7 @@ func TestEnsureSeededRelationshipTypesRetriesConcurrentMissingSeed(t *testing.T)
 	var calls atomic.Int32
 	ready := make(chan struct{}, 2)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
 	hook := func(slug string) {
 		if slug != "parent" || calls.Add(1) > 2 {
 			return
@@ -176,27 +181,40 @@ func TestEnsureSeededRelationshipTypesRetriesConcurrentMissingSeed(t *testing.T)
 		ready <- struct{}{}
 		<-release
 	}
-	defer f.Store.SetRelationshipSeedReadHookForTest(hook)()
+	t.Cleanup(f.Store.SetRelationshipSeedReadHookForTest(hook))
 
 	errs := make(chan error, 2)
-	go func() { errs <- f.Store.EnsureSeededRelationshipTypesContext(t.Context()) }()
-	go func() { errs <- f.Store.EnsureSeededRelationshipTypesContext(t.Context()) }()
+	ctx, cancel := context.WithCancel(t.Context())
+	remaining := 2
+	t.Cleanup(func() {
+		cancel()
+		releaseOnce.Do(func() { close(release) })
+		for range remaining {
+			<-errs
+		}
+	})
+	go func() { errs <- f.Store.EnsureSeededRelationshipTypesContext(ctx) }()
+	go func() { errs <- f.Store.EnsureSeededRelationshipTypesContext(ctx) }()
 	for range 2 {
 		select {
 		case <-ready:
 		case <-time.After(5 * time.Second):
-			close(release)
+			releaseOnce.Do(func() { close(release) })
 			require.FailNow("both seeders did not reach the missing-seed window")
 		}
 	}
-	close(release)
+	releaseOnce.Do(func() { close(release) })
 
-	require.NoError(<-errs)
-	require.NoError(<-errs)
+	err1 := <-errs
+	remaining--
+	err2 := <-errs
+	remaining--
+	require.NoError(err1)
+	require.NoError(err2)
 	parent, err := f.Store.GetRelationshipTypeBySlugContext(t.Context(), "parent")
 	require.NoError(err)
 	require.NotNil(parent.InverseTypeID)
-	assert.Equal(t, int64(1), parent.Revision)
+	assert.Equal(int64(1), parent.Revision)
 }
 
 func TestInitSchemaPreservesUserRemappedSeededVCardType(t *testing.T) {

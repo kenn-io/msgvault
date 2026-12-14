@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,23 +77,45 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	cfg.Server.APIPort = freeTCPPort(t)
 	cfg.Vector.Enabled = false
 	buildStarted := make(chan struct{})
+	startBuild := make(chan struct{})
+	buildRunning := make(chan struct{})
+	var started, running sync.Once
 	stubStartupCacheBuild(t, func(ctx context.Context, _ startupCacheBuildIntent) error {
-		close(buildStarted)
-		<-ctx.Done()
-		return ctx.Err()
+		started.Do(func() { close(buildStarted) })
+		select {
+		case <-startBuild:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		running.Do(func() { close(buildRunning) })
+		_, err := buildCacheAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		return err
 	})
 
 	serveCtx, cancelServe := context.WithCancel(t.Context())
-	defer cancelServe()
 	serveCommand := &cobra.Command{Use: serveCmd.Use}
 	serveCommand.SetContext(testInvocationContext(serveCtx, cfg, invocationOptions{}))
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- runServe(serveCommand, nil) }()
+	serveDone := make(chan error, 1)
+	go func() {
+		err := runServe(serveCommand, nil)
+		serveErr <- err
+		serveDone <- err
+	}()
+	t.Cleanup(func() {
+		cancelServe()
+		select {
+		case err := <-serveDone:
+			assert.NoError(err, "runServe")
+		case <-time.After(10 * time.Second):
+			assert.Fail("runServe did not stop after context cancellation")
+		}
+	})
 
 	select {
 	case <-buildStarted:
 	case err := <-serveErr:
-		require.NoError(err, "runServe exited before analytics cache build started")
+		require.FailNow("runServe exited before analytics cache build started", "%v", err)
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("analytics cache build did not start")
 	}
@@ -113,17 +136,15 @@ func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T
 	cmd.SetOut(&out)
 	cmd.SetErr(&out)
 	cmd.SetArgs([]string{path})
+	close(startBuild)
+	select {
+	case <-buildRunning:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("analytics cache build did not resume")
+	}
 	require.NoError(cmd.Execute())
 	assert.Equal("north: 1 created, 0 updated, 0 unchanged\n"+
 		"Messages: 1 created, 0 updated, 0 unchanged, 0 lines skipped\n", out.String())
-
-	cancelServe()
-	select {
-	case err := <-serveErr:
-		require.NoError(err, "runServe")
-	case <-time.After(10 * time.Second):
-		require.FailNow("runServe did not stop after context cancellation")
-	}
 
 	st, err := store.Open(cfg.DatabaseDSN())
 	require.NoError(err)
