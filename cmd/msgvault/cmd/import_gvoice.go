@@ -135,7 +135,7 @@ func buildGvoiceOpts(logger *slog.Logger) ([]gvoice.ClientOption, error) {
 		t, err := parseChatImportDate(importGvoiceAfter)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"invalid --after date: %w (use YYYY-MM-DD format)",
+				"invalid --after date: %w",
 				err,
 			)
 		}
@@ -146,7 +146,7 @@ func buildGvoiceOpts(logger *slog.Logger) ([]gvoice.ClientOption, error) {
 		t, err := parseChatImportDate(importGvoiceBefore)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"invalid --before date: %w (use YYYY-MM-DD format)",
+				"invalid --before date: %w",
 				err,
 			)
 		}

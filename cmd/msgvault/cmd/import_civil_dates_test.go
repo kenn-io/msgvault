@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+// This test changes time.Local and command flag globals, so its subtests must remain serial.
 func TestChatImportCivilDateFlags(t *testing.T) {
 	for _, tc := range []struct{ zone, day, start string }{
 		{"America/Santiago", "2026-09-06", "2026-09-06T04:00:00Z"},
@@ -40,7 +42,9 @@ func TestChatImportCivilDateFlags(t *testing.T) {
 				gvOpts, gvErr := buildGvoiceOpts(slog.Default())
 				if tc.start == "" {
 					for _, err := range []error{whatsAppErr, imErr, gvErr} {
-						assert.ErrorContains(t, err, "invalid --"+flag+" date")
+						require.ErrorContains(t, err, "invalid --"+flag+" date")
+						assert.ErrorContains(t, err, "does not exist in the local time zone")
+						assert.NotContains(t, err.Error(), "use YYYY-MM-DD format")
 					}
 					return
 				}
@@ -56,6 +60,10 @@ func TestChatImportCivilDateFlags(t *testing.T) {
 				assert.Equal(t, start, bound.UTC(), "WhatsApp date bound")
 
 				times := []time.Time{start.Add(-time.Second), start, start.Add(time.Second)}
+				fixture := createWhatsAppIdentityFixture(t, false, false, times...)
+				output, err := runWhatsAppIdentityCommand(t, t.TempDir(), fixture, false)
+				require.NoError(t, err)
+				assert.Contains(t, output, fmt.Sprintf("%d added", wantCount))
 				assert.EqualValues(t, wantCount, countIMessageCivilDateFixture(t, times, imOpts))
 				assert.Equal(t, wantCount, importGvoiceCivilDateFixture(t, times, gvOpts))
 			})
@@ -93,15 +101,11 @@ func countIMessageCivilDateFixture(t *testing.T, times []time.Time, opts []imess
 
 func importGvoiceCivilDateFixture(t *testing.T, times []time.Time, opts []gvoice.ClientOption) int {
 	t.Helper()
-	voice := t.TempDir()
+	voice := writeGvoiceCLIExportBase(t)
 	calls := filepath.Join(voice, "Calls")
-	require.NoError(t, os.MkdirAll(calls, 0o700))
 	fixtureDir := "../../../internal/gvoice/testdata/voicemail"
 	fixture, err := os.ReadFile(filepath.Join(fixtureDir, "no-audio.html"))
 	require.NoError(t, err)
-	phones, err := os.ReadFile(filepath.Join(fixtureDir, "phones.vcf"))
-	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(filepath.Join(voice, "Phones.vcf"), phones, 0o600))
 	for _, at := range times {
 		body := strings.ReplaceAll(string(fixture), "2024-01-04T03:04:05.000-05:00", at.Format("2006-01-02T15:04:05.000-07:00"))
 		name := "Test User - Voicemail - " + at.UTC().Format("2006-01-02T15_04_05Z") + ".html"

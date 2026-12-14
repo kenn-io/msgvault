@@ -453,7 +453,7 @@ func buildImessageOpts(logger *slog.Logger, attachmentsDir, messagesRoot string,
 		t, err := parseChatImportDate(importImessageAfter)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"invalid --after date: %w (use YYYY-MM-DD format)", err,
+				"invalid --after date: %w", err,
 			)
 		}
 		opts = append(opts, imessage.WithAfterDate(t))
@@ -463,7 +463,7 @@ func buildImessageOpts(logger *slog.Logger, attachmentsDir, messagesRoot string,
 		t, err := parseChatImportDate(importImessageBefore)
 		if err != nil {
 			return nil, fmt.Errorf(
-				"invalid --before date: %w (use YYYY-MM-DD format)", err,
+				"invalid --before date: %w", err,
 			)
 		}
 		opts = append(opts, imessage.WithBeforeDate(t))

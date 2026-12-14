@@ -266,13 +266,13 @@ func parseWhatsAppDateWindow(afterFlag, beforeFlag string) (after, before time.T
 	if afterFlag != "" {
 		after, err = parseChatImportDate(afterFlag)
 		if err != nil {
-			return after, before, fmt.Errorf("invalid --after date: %w (use YYYY-MM-DD format)", err)
+			return after, before, fmt.Errorf("invalid --after date: %w", err)
 		}
 	}
 	if beforeFlag != "" {
 		before, err = parseChatImportDate(beforeFlag)
 		if err != nil {
-			return after, before, fmt.Errorf("invalid --before date: %w (use YYYY-MM-DD format)", err)
+			return after, before, fmt.Errorf("invalid --before date: %w", err)
 		}
 	}
 	if !after.IsZero() && !before.IsZero() && !after.Before(before) {

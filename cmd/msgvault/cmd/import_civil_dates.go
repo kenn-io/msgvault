@@ -4,20 +4,17 @@ import (
 	"fmt"
 	"time"
 
-	"cloud.google.com/go/civil"
-	"go.kenn.io/kit/civiltime"
+	"go.kenn.io/msgvault/internal/calrecur"
 )
 
-// Both --after (inclusive) and --before (exclusive) use the start of the named day.
+// parseChatImportDate resolves both inclusive after and exclusive before to the start of the named day.
 func parseChatImportDate(value string) (time.Time, error) {
-	date, err := civil.ParseDate(value)
+	start, exists, err := calrecur.CivilDateBoundary(value, time.Local)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, fmt.Errorf("%w (use YYYY-MM-DD format)", err)
 	}
-
-	start, _, ok := civiltime.DayBounds(date, time.Local)
-	if !ok {
-		return time.Time{}, fmt.Errorf("date %s does not exist in %s", date, time.Local)
+	if !exists {
+		return time.Time{}, fmt.Errorf("date %s does not exist in the local time zone", value)
 	}
 	return start, nil
 }
