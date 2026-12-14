@@ -73,19 +73,17 @@ func TestExportEMLUsesLocalDaemonHTTPAndPreservesFileOutput(t *testing.T) {
 	assert.Contains(out.String(), "("+strconv.Itoa(len(raw))+" bytes)", "stdout size")
 }
 
-func TestExportEMLHTTPRawDataHintOnlyWhenRawIsMissing(t *testing.T) {
+func TestExportEMLHTTPErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
 		status         int
 		body           string
-		wantHint       bool
 		ref, wantError string
 		wantCode       string
 		wantExit       int
 	}{
-		{"raw missing", http.StatusNotFound, `{"error":"original_mime_unavailable","message":"Original MIME unavailable"}`, true, "gmail-raw", "original MIME unavailable for message gmail-raw", "raw_message_not_found", 4},
-		{"too large", http.StatusRequestEntityTooLarge, `{"error":"original_message_too_large","message":"Message content exceeds the remote client byte limit"}`, false, "gmail-raw", "", "original_message_too_large", 1},
-		{"message missing", http.StatusNotFound, `{"error":"message_not_found","message":"Message not found"}`, false, "missing", "message not found: missing", "message_not_found", 4},
+		{"too large", http.StatusRequestEntityTooLarge, `{"error":"original_message_too_large","message":"Original MIME exceeds the requested byte limit"}`, "gmail-raw", "", "original_message_too_large", 1},
+		{"message missing", http.StatusNotFound, `{"error":"message_not_found","message":"Message not found"}`, "missing", "message not found: missing", "message_not_found", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			must := require.New(t)
@@ -108,7 +106,6 @@ func TestExportEMLHTTPRawDataHintOnlyWhenRawIsMissing(t *testing.T) {
 				must.ErrorContains(err, tc.wantError)
 				assert.NotContains(t, err.Error(), "API error")
 			}
-			assert.Equal(t, tc.wantHint, strings.Contains(err.Error(), "original MIME unavailable"), err.Error())
 		})
 	}
 }
@@ -145,7 +142,11 @@ func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
 			out.Reset()
 			err := runExportEML(cmd, "post-8", tc.output)
 			must.Error(err)
-			checks.Contains(err.Error(), "original MIME unavailable")
+			checks.Contains(err.Error(), "original MIME unavailable for message post-8")
+			checks.NotContains(err.Error(), "API error")
+			classified := classifyCLIError(cmd, err)
+			checks.Equal("raw_message_not_found", classified.Code)
+			checks.Equal(4, classified.ExitCode)
 			checks.Empty(out.Bytes(), "stdout")
 			if tc.output != stdoutSentinel {
 				_, statErr := os.Stat(tc.output)
@@ -153,37 +154,6 @@ func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestExportEMLNumericProviderIDAndAmbiguousReference(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	raw := []byte("From: alice@example.com\r\n\r\nbody\x00\xff")
-	persist := func(account string) {
-		src, err := st.GetOrCreateSource("gmail", account)
-		require.NoError(t, err)
-		conv, err := st.EnsureConversation(t.Context(), src.ID, "thread", "Thread")
-		require.NoError(t, err)
-		_, err = st.PersistMessage(&store.MessagePersistData{Message: &store.Message{
-			SourceID: src.ID, ConversationID: conv, SourceMessageID: "999999", MessageType: "email",
-		}, RawMIME: raw})
-		require.NoError(t, err)
-	}
-	persist("first@example.com")
-	cmd, out, dataDir := emlArchiveCommand(t, st, nil)
-	path := filepath.Join(dataDir, "numeric.eml")
-	require.NoError(t, runExportEML(cmd, "999999", path))
-	got, err := os.ReadFile(path)
-	require.NoError(t, err)
-	assert.Equal(t, raw, got)
-
-	persist("second@example.com")
-	out.Reset()
-	err = runExportEML(cmd, "999999", stdoutSentinel)
-	require.Error(t, err)
-	classified := classifyCLIError(cmd, err)
-	assert.Equal(t, 6, classified.ExitCode)
-	assert.Equal(t, "message_ambiguous", classified.Code)
-	assert.Empty(t, out.Bytes())
 }
 
 func TestWriteExportedEMLDefaultsToSourceMessageIDFilename(t *testing.T) {
@@ -358,21 +328,33 @@ func TestExportEMLThreadResolvesNumericReferencesAndAccount(t *testing.T) {
 		require.NoError(err)
 		return id
 	}
-	wantedID := persist(src.ID, conv, "999999", "wanted MIME")
+	wantedID := persist(src.ID, conv, "999999", "wanted MIME\x00\xff")
 	other, err := st.GetOrCreateSource("gmail", "other@example.com")
 	require.NoError(err)
 	otherConv, err := st.EnsureConversation(t.Context(), other.ID, "other-thread", "Other")
 	require.NoError(err)
 	persist(other.ID, otherConv, strconv.FormatInt(wantedID, 10), "unrelated MIME")
 	cmd, out, dataDir := emlArchiveCommand(t, st, nil)
+	path := filepath.Join(dataDir, "numeric.eml")
+	require.NoError(runExportEML(cmd, "999999", path))
+	got, err := os.ReadFile(path)
+	require.NoError(err)
+	assert.Equal("wanted MIME\x00\xff", string(got))
 	for _, ref := range []string{"999999", strconv.FormatInt(wantedID, 10)} {
 		outDir := filepath.Join(dataDir, ref)
 		require.NoError(runExportEMLThread(cmd, ref, "", outDir))
 		got, err := os.ReadFile(filepath.Join(outDir, "1-999999.eml"))
 		require.NoError(err)
-		assert.Equal("wanted MIME", string(got))
+		assert.Equal("wanted MIME\x00\xff", string(got))
 	}
 	persist(other.ID, otherConv, "999999", "other MIME")
+	out.Reset()
+	err = runExportEML(cmd, "999999", stdoutSentinel)
+	require.Error(err)
+	classified := classifyCLIError(cmd, err)
+	assert.Equal(6, classified.ExitCode)
+	assert.Equal("message_ambiguous", classified.Code)
+	assert.Empty(out.Bytes())
 	err = runExportEMLThread(cmd, "999999", "", filepath.Join(dataDir, "ambiguous"))
 	require.ErrorIs(err, query.ErrAmbiguousReference)
 	assert.Equal(1, strings.Count(err.Error(), "--account"))

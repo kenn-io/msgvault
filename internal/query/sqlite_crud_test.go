@@ -2427,22 +2427,18 @@ func TestGetMessageRaw(t *testing.T) {
 	got, err := env.Engine.GetMessageRaw(env.Ctx, msgID)
 	require.NoError(t, err, "GetMessageRaw")
 	assert.Equal(t, rawMIME, got)
-}
 
-func TestGetMessageRaw_NonMIME(t *testing.T) {
-	t.Parallel()
-	env := newTestEnv(t)
 	rawJSON := []byte(`{"external_id":"chat-1","message_type":"chat_line"}`)
 
-	msgID := env.AddMessage(dbtest.MessageOpts{Subject: "Chat raw", SentAt: "2024-06-01 12:00:00"})
-	_, err := env.DB.ExecContext(
+	msgID = env.AddMessage(dbtest.MessageOpts{Subject: "Chat raw", SentAt: "2024-06-01 12:00:00"})
+	_, err = env.DB.ExecContext(
 		t.Context(),
 		`INSERT INTO message_raw (message_id, raw_data, raw_format, compression) VALUES (?, ?, 'message_json', 'none')`,
 		msgID, rawJSON,
 	)
 	require.NoError(t, err, "insert message_raw")
 
-	got, err := env.Engine.GetMessageRaw(env.Ctx, msgID)
+	got, err = env.Engine.GetMessageRaw(env.Ctx, msgID)
 	require.NoError(t, err, "GetMessageRaw")
 	assert.Nil(t, got, "non-MIME raw data")
 }
