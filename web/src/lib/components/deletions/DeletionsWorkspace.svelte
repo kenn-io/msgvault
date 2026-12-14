@@ -19,7 +19,7 @@
 
 <script lang="ts">
   import { messageCount } from '../../util/format';
-  import { Button, Checkbox, Chip, CopyCommand, CopyValue, PageHeader, Table, TableHeaderCell } from '@kenn-io/kit-ui';
+  import { Button, Checkbox, Chip, CopyCommand, CopyValue, LoadError, PageHeader, Table, TableHeaderCell } from '@kenn-io/kit-ui';
   import { onDestroy, onMount } from 'svelte';
   import { getDeletion } from '../../api/generated/api/api';
   import type { APIClient } from '../../api/client';
@@ -32,6 +32,7 @@
   import { EmptyState } from '@kenn-io/kit-ui';
   import SidePanel from '../common/SidePanel.svelte';
   import Dialog from '../common/Dialog.svelte';
+  import InlineNotice from '../common/InlineNotice.svelte';
 
   type Batch = GeneratedDeletionManifestSummary;
   const DELETE_COMMAND = 'msgvault delete-staged';
@@ -42,7 +43,7 @@
   let panelDetail = $state<DeletionManifestDetail>();
   let detailError = $state('');
   let showCancelled = $state(false);
-  let error = $state('');
+  let cancelError = $state('');
   let confirmCancel = $state<Batch>();
   let cancelling = $state(false);
   let detailGeneration = 0;
@@ -90,13 +91,13 @@
     if (!confirmCancel || cancelling) return;
     const batch = confirmCancel;
     cancelling = true;
-    error = '';
+    cancelError = '';
     try {
       await controller.cancel(batch.id);
       confirmCancel = undefined;
       onChanged();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : "Can't cancel the batch.";
+      cancelError = cause instanceof Error ? cause.message : "Can't cancel the batch.";
     } finally { cancelling = false; }
   }
 
@@ -111,12 +112,18 @@
       {/if}
     {/snippet}
   </PageHeader>
-  {#if error || controller.error}<div class="notice" role="alert"><span>{error || controller.error}</span><Button label="Retry" onclick={() => { error = ''; void load(); }} /></div>{/if}
+  {#if controller.error && batches.length > 0}
+    <InlineNotice message={controller.error} actionLabel="Retry" onaction={() => void load()} />
+  {/if}
 
   {#if loading}
     <p class="muted" role="status">Loading…</p>
+  {:else if controller.error && batches.length === 0}
+    {@const failure = controller.loadFailure}
+    <LoadError title={failure?.explained && failure.message ? failure.message : "Can't load staged deletions"} message={failure?.message} code={failure?.code}
+      unreachable={failure?.unreachable} onretry={() => void load()} align="top" />
   {:else if rows.length === 0}
-    {#if !controller.error}<EmptyState title="Nothing staged" />{/if}
+    <EmptyState title="Nothing staged" />
   {:else}
     <Table ariaLabel="Staged deletions" zebra={false} class="batch-table" unsorted>
       {#snippet header()}
@@ -157,7 +164,7 @@
     tone="danger"
     surface="soft"
     label="Cancel batch"
-    onclick={() => confirmCancel = batches.find((batch) => batch.id === selectedID)}
+    onclick={() => { cancelError = ''; confirmCancel = batches.find((batch) => batch.id === selectedID); }}
   />
 {/snippet}
 
@@ -170,7 +177,7 @@
     footer={cancellable(status) ? cancelAction : undefined}
   >
     <div class="panel">
-      {#if detailError}<div class="notice" role="alert"><span>{detailError}</span><Button label="Retry" onclick={() => void readDetail(selectedID!)} /></div>{/if}
+      {#if detailError}<InlineNotice message={detailError} actionLabel="Retry" onaction={() => void readDetail(selectedID!)} />{/if}
       <div class="line">
         <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
         {#if panelDetail}<span class="muted">{panelDetail.account || 'Account unavailable'}</span>
@@ -214,7 +221,7 @@
 {#if confirmCancel}
   <Dialog title="Cancel deletion batch?" onclose={() => { if (!cancelling) confirmCancel = undefined; }} cancelLabel="Keep staged" cancelDisabled={cancelling} primaryLabel={cancelling ? 'Cancelling…' : 'Cancel batch'} primaryDisabled={cancelling} onprimary={() => void cancelManifest()}>
     <p>Cancel deletion of {messageCount(confirmCancel.message_count)} from the source?</p>
-    {#if error}<p role="alert">{error}</p>{/if}
+    {#if cancelError}<p role="alert">{cancelError}</p>{/if}
   </Dialog>
 {/if}
 
@@ -235,14 +242,6 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--font-size-sm);
-  }
-  .notice {
-    margin: 0;
-    padding: var(--pane-pad-y) var(--pane-pad-x);
-    border: 1px solid var(--accent-red);
-    border-radius: var(--radius-md);
-    background: var(--bg-subtle);
-    color: var(--text-danger);
   }
   :global(.kit-table-wrapper.batch-table) {
     min-height: 0;

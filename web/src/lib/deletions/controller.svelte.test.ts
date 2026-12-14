@@ -71,3 +71,17 @@ it('keeps cancellation when a stale list arrives and the follow-up refresh fails
     expect(controller.visible).toBe(false);
   } finally { controller.destroy(); }
 });
+
+it('records the failure status and clears it on the next successful refresh', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ error: 'x', message: 'Down' }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ manifests: [] }));
+  const controller = new DeletionsController(createAPIClient(fetch));
+  try {
+    await controller.refresh();
+    expect(controller.loadFailure?.code).toBe(503);
+    await controller.refresh();
+    expect(controller.loadFailure).toBeUndefined();
+    expect(controller.error).toBe('');
+  } finally { controller.destroy(); }
+});
