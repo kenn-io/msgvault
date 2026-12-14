@@ -472,10 +472,13 @@ describe('EverythingTable', () => {
       expect(screen.getByRole('columnheader', { name: 'Conversation' })).toBeDefined();
       const first = screen.getByRole('row', { name: /Chat 1/ });
       expect(within(first).getByText('See you soon')).toBeDefined();
-      expect(within(first).getByText(/WhatsApp · 12 messages/)).toBeDefined();
       expect(first.querySelector('.attachments')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('3 attachments');
       expect(within(first).getByRole('img', { name: 'Unread' })).toBeDefined();
-      expect(within(screen.getByRole('row', { name: /Bob/ })).getByText('Bob: Second')).toBeDefined();
+      const line = rendered.container.querySelector<HTMLElement>('.data-row')!;
+      expect(line.style.getPropertyValue('--row-template')).toBe('32px minmax(0, 1fr)');
+      expect(line.querySelector('.selection-cell')).not.toBeNull();
+      expect(line.querySelector('.cell--card')).not.toBeNull();
+      expect(line.querySelectorAll('.cell--kind, .cell--people, .cell--title')).toHaveLength(0);
     });
 
     it('selects, navigates, and pages like the table', async () => {

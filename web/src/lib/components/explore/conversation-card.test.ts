@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { sourceTypeLabel } from '../../sources/labels';
-import { cardMeta, cardPreview, cardTime, cardTitle, channelLabel, isGroupConversation, isOpaqueLabel, namedPeople } from './conversation-card';
+import { formatShortDate } from '../../util/format';
+import { cardMeta, cardPreview, cardTime, cardTitle, channelLabel, isOpaqueLabel, namedPeople } from './conversation-card';
 
 const match = { strongest_excerpt: '' } as never;
 
@@ -51,7 +51,7 @@ describe('conversation-card', () => {
     expect(channelLabel({ kind: 'conversation', message_type: 'imessage', source_type: 'apple_messages' })).toBe('iMessage');
     expect(channelLabel({ kind: 'conversation', message_type: 'meeting_transcript', source_type: 'granola' })).toBe('Meeting');
     // Names that sourceTypeLabel already holds come from it, even through a bridge.
-    expect(channelLabel({ kind: 'conversation', message_type: 'signal', source_type: 'beeper' })).toBe(sourceTypeLabel('signal'));
+    expect(channelLabel({ kind: 'conversation', message_type: 'signal', source_type: 'beeper' })).toBe('Signal');
     expect(channelLabel({ kind: 'conversation', message_type: 'matrix', source_type: 'beeper' })).toBe('Matrix');
     expect(channelLabel({ kind: 'conversation', message_type: 'discord', source_type: 'beeper' })).toBe('Discord');
   });
@@ -74,24 +74,18 @@ describe('conversation-card', () => {
     expect(cardMeta({ ...base, conversation_type: 'direct_chat', message_count: 1, participant_labels: ['a', 'b'] })).toBe('WhatsApp');
   });
 
-  it('treats group chats and channels as groups', () => {
-    expect(isGroupConversation('group_chat')).toBe(true);
-    expect(isGroupConversation('channel')).toBe(true);
-    expect(isGroupConversation('direct_chat')).toBe(false);
-    expect(isGroupConversation(undefined)).toBe(false);
-  });
-
-  it('shortens the time as it gets older', () => {
+  it('formats times and dates relative to today', () => {
     const now = new Date(2026, 11, 12, 18, 0);
-    expect(cardTime(new Date(2026, 11, 12, 9, 5).toISOString(), now)).toMatch(/9|09/);
-    expect(cardTime(new Date(2026, 11, 9, 9, 5).toISOString(), now)).not.toMatch(/2026/);
-    expect(cardTime(new Date(2025, 2, 1).toISOString(), now)).toMatch(/2025/);
-  });
-
-  it('gives a future date its date, not the time of day', () => {
-    const now = new Date(2026, 11, 12, 18, 0);
-    expect(cardTime(new Date(2099, 3, 1, 12, 0).toISOString(), now)).toMatch(/2099/);
-    expect(cardTime(new Date(2026, 11, 13, 9, 0).toISOString(), now)).toMatch(/Dec/);
-    expect(cardTime(new Date(2026, 11, 12, 23, 0).toISOString(), now)).toMatch(/11/);
+    const today = new Date(2026, 11, 12, 9, 5);
+    const recent = new Date(2026, 11, 9, 9, 5);
+    const lastYear = new Date(2025, 2, 1);
+    const tomorrow = new Date(2026, 11, 13, 9, 0);
+    const laterToday = new Date(2026, 11, 12, 23, 0);
+    const time = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+    expect(cardTime(today.toISOString(), now)).toBe(time.format(today));
+    expect(cardTime(recent.toISOString(), now)).toBe(new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(recent));
+    expect(cardTime(lastYear.toISOString(), now)).toBe(formatShortDate(lastYear.toISOString()));
+    expect(cardTime(tomorrow.toISOString(), now)).toBe(formatShortDate(tomorrow.toISOString()));
+    expect(cardTime(laterToday.toISOString(), now)).toBe(time.format(laterToday));
   });
 });

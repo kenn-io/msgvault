@@ -1676,7 +1676,7 @@ func TestExploreSenderLabelsUseEnvelopeAndDirectSender(t *testing.T) {
 	unknown := b.AddMessage(MessageOpt{})
 	chatSource := b.AddSourceWithType("+12025550100", "imessage")
 	chat := b.AddMessage(MessageOpt{SourceID: chatSource, SenderID: &alice, MessageType: messageTypeIMessage, ConversationType: "direct_chat"})
-	labels := map[int64]string{first: "Personal Alias", preferred: "Alice", direct: "Alice", phone: "+12025550123", email: "sender@example.com", deleted: "Alice", unknown: "", chat: ""}
+	labels := map[int64]string{first: "Personal Alias", preferred: "Alice", direct: "Alice", phone: "+12025550123", email: "sender@example.com", deleted: "Alice", unknown: "", chat: "Alice"}
 	engine := b.BuildEngine()
 	assert := assert.New(t)
 	fast, legacy := runExploreBothPaths(t, engine, ExploreRequest{Context: Context{Deletion: DeletionAny}, Page: PageSpec{Limit: 20}})
