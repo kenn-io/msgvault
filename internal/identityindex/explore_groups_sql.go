@@ -76,7 +76,7 @@ conversation_participants AS (SELECT * FROM ` + base("conversation_participants"
 attachment_totals AS (SELECT message_id, COALESCE(SUM(TRY_CAST(size AS BIGINT)), 0) AS attachment_size FROM ` + stats.attachments + ` GROUP BY message_id),
 classified AS (
  SELECT m.id AS message_id, m.source_id, TRY_CAST(m.conversation_id AS BIGINT) AS conversation_id, m.sent_at AS occurred_at,
- COALESCE(s.source_type, '') AS source_type, COALESCE(TRY_CAST(m.size_estimate AS BIGINT), 0) AS size_estimate, COALESCE(a.attachment_size, 0) AS attachment_size,
+ COALESCE(s.source_type, '') AS source_type, TRY_CAST(m.size_estimate AS BIGINT) AS size_estimate, COALESCE(a.attachment_size, 0) AS attachment_size,
  ` + IsChatSQL("COALESCE(m.message_type, '')", "COALESCE(CAST(c.conversation_type AS VARCHAR), '')") + ` AS is_chat,
  ` + EntryKindSQL("COALESCE(m.message_type, '')") + ` AS entry_kind
  FROM ` + stats.messages + ` m JOIN ` + base("sources") + ` s ON s.id = m.source_id

@@ -57,3 +57,38 @@ func TestExploreGroupTotalsMatchLiveGroups(t *testing.T) {
 		assert.EqualValues(t, 1, filtered.Rows[0].Count)
 	}
 }
+
+func TestExploreGroupTotalsNullMessageSize(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("owner@example.test", "gmail")
+	person := b.AddParticipant("alice@example.test", "example.test", "Alice")
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	message := b.AddMessage(MessageOpt{SourceID: source, SenderID: &person, SentAt: at})
+	b.AddAttachment(message, 100, "attachment.txt")
+
+	pb := newParquetBuilder(t)
+	b.addMessageTables(pb)
+	values := b.messages[0].sqlValues()
+	values[7] = "NULL::BIGINT"
+	pb.tables[0].values = formatMessageFixture(t, messagesColumns, values)
+	b.addAuxiliaryTables(pb)
+	b.addAttachmentsTable(pb)
+	dir, cleanup := pb.build()
+	t.Cleanup(cleanup)
+	engine, err := NewDuckDBEngine(t.Context(), dir, "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = engine.Close() })
+
+	before := at.Add(-time.Hour)
+	for _, dimension := range []string{"participant", "domain"} {
+		request := ExploreGroupRequest{Dimension: dimension}
+		cached, err := engine.ExploreGroups(t.Context(), request)
+		require.NoError(t, err)
+		request.Explore.Context.After = &before
+		live, err := engine.ExploreGroups(t.Context(), request)
+		require.NoError(t, err)
+		require.Len(t, live.Rows, 1)
+		assert.Zero(t, live.Rows[0].EstimatedBytes)
+		assert.Equal(t, live, cached)
+	}
+}
