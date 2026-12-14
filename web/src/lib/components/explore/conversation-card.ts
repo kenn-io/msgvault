@@ -1,6 +1,4 @@
 import type { EntryRow } from '../../explore/models';
-import { sourceTypeLabel } from '../../sources/labels';
-import { formatShortDate } from '../../util/format';
 
 /** Titles that importers give a chat with no name of its own. */
 const GENERIC_TITLES = new Set(['', 'conversation', '(untitled)', 'untitled', 'chat']);
@@ -54,31 +52,6 @@ export function cardTitle(row: Pick<EntryRow, 'title' | 'participant_labels' | '
   return title || row.source_identifier || '(untitled)';
 }
 
-/** Kinds of message and item that `sourceTypeLabel` does not name. */
-const MESSAGE_KINDS: Record<string, string> = {
-  email: 'Mail',
-  sms: 'SMS',
-  mms: 'SMS',
-  imessage: 'iMessage',
-  calendar_event: 'Calendar',
-  calendar: 'Calendar',
-  meeting: 'Meeting',
-  meeting_transcript: 'Meeting',
-};
-
-/** The channel the row came through, in words a reader knows. */
-export function channelLabel(row: Pick<EntryRow, 'kind' | 'message_type' | 'source_type'>): string {
-  const type = row.message_type.toLowerCase();
-  if (MESSAGE_KINDS[type]) return MESSAGE_KINDS[type];
-  const kind = row.kind.toLowerCase();
-  if (kind === 'event') return 'Calendar';
-  if (kind === 'meeting') return 'Meeting';
-  if (kind === 'email') return 'Mail';
-  if (kind === 'file') return 'File';
-  if (type !== '' && type !== 'other') return sourceTypeLabel(type);
-  return sourceTypeLabel(row.source_type) || 'Message';
-}
-
 /** The second line of a card: who wrote last, when a group makes it unclear, then what they said. */
 export function cardPreview(row: Pick<EntryRow, 'preview' | 'sender_label' | 'conversation_type' | 'match'>): string {
   const excerpt = row.match?.strongest_excerpt;
@@ -86,28 +59,4 @@ export function cardPreview(row: Pick<EntryRow, 'preview' | 'sender_label' | 'co
   const sender = row.sender_label?.trim();
   // The sender wrote the latest message, which a search excerpt may not come from.
   return !excerpt && isGroupConversation(row.conversation_type) && sender && !isOpaqueLabel(sender) ? `${sender}: ${text}` : text;
-}
-
-/** The third line: channel, then group size or message count. */
-export function cardMeta(row: Pick<EntryRow, 'kind' | 'message_type' | 'source_type' | 'conversation_type' | 'message_count' | 'participant_labels'>): string {
-  const parts = [channelLabel(row)];
-  const members = (row.participant_labels ?? []).filter((label) => label.trim() !== '').length;
-  if (isGroupConversation(row.conversation_type) && members > 2) parts.push(`${members} members`);
-  if (row.message_count > 1) parts.push(`${row.message_count.toLocaleString()} messages`);
-  return parts.join(' · ');
-}
-
-/** "14:05" today, "Tue" this week, then the short date ("Nov 3", "Nov 3, 2024"), which a future date also gets. */
-export function cardTime(value: string, now: Date = new Date()): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return value;
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfTomorrow = new Date(startOfToday);
-  startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
-  if (date >= startOfTomorrow) return formatShortDate(value);
-  if (date >= startOfToday) return new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(date);
-  const sixDaysAgo = new Date(startOfToday);
-  sixDaysAgo.setDate(sixDaysAgo.getDate() - 6);
-  if (date >= sixDaysAgo) return new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(date);
-  return formatShortDate(value);
 }

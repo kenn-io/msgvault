@@ -1,50 +1,32 @@
 <script lang="ts">
-  import Calendar from '@lucide/svelte/icons/calendar';
-  import FileIcon from '@lucide/svelte/icons/file';
-  import Hash from '@lucide/svelte/icons/hash';
-  import Mail from '@lucide/svelte/icons/mail';
-  import MessageCircle from '@lucide/svelte/icons/message-circle';
   import Paperclip from '@lucide/svelte/icons/paperclip';
-  import Users from '@lucide/svelte/icons/users';
-  import Video from '@lucide/svelte/icons/video';
   import type { EntryRow } from '../../explore/models';
   import IdentityAvatar from '../common/IdentityAvatar.svelte';
-  import { cardMeta, cardPreview, cardTime, cardTitle, channelLabel, isGroupConversation } from './conversation-card';
+  import { sourceTypeLabel } from '../../sources/labels';
+  import { formatShortDate } from '../../util/format';
+  import { cardPreview, cardTitle } from './conversation-card';
 
   let { row }: { row: EntryRow } = $props();
 
   const title = $derived(cardTitle(row));
-  const channel = $derived(channelLabel(row));
-  const group = $derived(isGroupConversation(row.conversation_type));
   const unread = $derived(row.read_state === 'unread');
-  const Icon = $derived.by(() => {
-    if (channel === 'Mail') return Mail;
-    if (channel === 'Calendar') return Calendar;
-    if (channel === 'Meeting') return Video;
-    if (channel === 'File') return FileIcon;
-    if (row.conversation_type === 'channel') return Hash;
-    if (group) return Users;
-    return MessageCircle;
-  });
 </script>
 
 <span class="card" class:card--unread={unread}>
   <span class="face"><IdentityAvatar
     label={title}
     seed={row.conversation_id !== undefined ? `conversation:${row.conversation_id}` : row.key}
-    shape={row.conversation_type === 'channel' ? 'domain' : 'person'}
     size={36}
   /></span>
   <span class="body">
     <span class="line">
       <strong class="title" title={title}>{title}</strong>
       {#if unread}<span class="unread-dot" role="img" aria-label="Unread"></span>{/if}
-      <time datetime={row.occurred_at}>{cardTime(row.occurred_at)}</time>
+      <time datetime={row.occurred_at}>{formatShortDate(row.occurred_at)}</time>
     </span>
     <span class="preview">{cardPreview(row) || ' '}</span>
     <span class="meta">
-      <Icon size={12} aria-hidden="true" />
-      <span class="meta-text">{cardMeta(row)}</span>
+      <span class="meta-text">{sourceTypeLabel(row.source_type)}</span>
       {#if row.has_attachments}
         <span class="attachments">
           <Paperclip size={12} aria-hidden="true" />{row.attachment_count}<span class="kit-sr-only">{row.attachment_count === 1 ? ' attachment' : ' attachments'}</span>

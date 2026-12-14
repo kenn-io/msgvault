@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ExploreSelectionState } from '../../explore/state.svelte';
 import type { EntryRow } from '../../explore/models';
 import EverythingTable from './EverythingTable.svelte';
+import { formatShortDate } from '../../util/format';
 import { ExploreAPIError } from '../../explore/api';
 import { loadFailureFrom } from '../../explore/loader.svelte';
 
@@ -479,6 +480,22 @@ describe('EverythingTable', () => {
       expect(line.querySelector('.selection-cell')).not.toBeNull();
       expect(line.querySelector('.cell--card')).not.toBeNull();
       expect(line.querySelectorAll('.cell--kind, .cell--people, .cell--title')).toHaveLength(0);
+    });
+
+    it('dates a card with the short date, even when the date is in the future', () => {
+      const future = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString();
+      const rendered = render(EverythingTable, { layout: 'cards', rows: [chat(1, { occurred_at: future })], selection: new ExploreSelectionState() });
+      expect(rendered.container.querySelector('.card time')?.textContent).toBe(formatShortDate(future));
+    });
+
+    it('labels the checkbox of an unnamed chat by the person it is with', () => {
+      render(EverythingTable, {
+        layout: 'cards',
+        rows: [chat(1, { title: 'Conversation', counterpart_label: 'Alice Martin' }), chat(2, { title: '+EAA=', counterpart_label: '+EAA=', participant_labels: ['+EAA='] })],
+        selection: new ExploreSelectionState()
+      });
+      expect(screen.getByRole('checkbox', { name: 'Select Alice Martin' })).toBeDefined();
+      expect(screen.getByRole('checkbox', { name: 'Select +EAA=' })).toBeDefined();
     });
 
     it('selects, navigates, and pages like the table', async () => {

@@ -18,6 +18,7 @@
   import { rebaseVirtualScroll, RowGeometry, scrollPositionAnchor, tableViewportHeight } from '../../theme/preferences.svelte';
   import { formatBytes, formatShortDate as formatTime } from '../../util/format';
   import SelectionCheckbox from '../common/SelectionCheckbox.svelte';
+  import { cardTitle } from './conversation-card';
   import ConversationCard from './ConversationCard.svelte';
   import IdentityBadge from './IdentityBadge.svelte';
   import RowKind from './RowKind.svelte';
@@ -542,7 +543,7 @@
                 {#if selection}<span class="selection-cell" role="gridcell">
                   <SelectionCheckbox
                     checked={selection.isSelected(row.key)}
-                    label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${row.title || 'item'}`}
+                    label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${cards ? cardTitle(row) : row.title || 'item'}`}
                     inGrid
                     onToggle={(range) => {
                       activeKey = row.key;
