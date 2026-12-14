@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/whatsapp"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
@@ -97,7 +98,7 @@ func (b *WhatsAppBridge) PortalRooms(ctx context.Context, userID string) ([]stri
 		if err := rows.Scan(&room, &chat, &login); err != nil {
 			return nil, fmt.Errorf("list WhatsApp portal rooms: %w", err)
 		}
-		if importableWhatsAppChat(chat) && whatsAppPhone(login) != "" && !seen[room] {
+		if importableWhatsAppChat(chat) && whatsapp.NormalizePhone(login, "") != "" && !seen[room] {
 			rooms = append(rooms, room)
 			seen[room] = true
 		}
@@ -152,7 +153,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 		if err := rows.Scan(&lid, &pn); err != nil {
 			return err
 		}
-		if phone := whatsAppPhone(pn); phone != "" {
+		if phone := whatsapp.NormalizePhone(pn, ""); phone != "" {
 			snap.lidPhones[jidUser(lid)] = phone
 		}
 		return nil
@@ -258,7 +259,7 @@ func (b *WhatsAppBridge) logins(ctx context.Context, userID string) ([]bridgeLog
 		if err := rows.Scan(&loginID); err != nil {
 			return err
 		}
-		if phone := whatsAppPhone(loginID); phone != "" {
+		if phone := whatsapp.NormalizePhone(loginID, ""); phone != "" {
 			logins = append(logins, bridgeLogin{ID: loginID, Phone: phone})
 		}
 		return nil
@@ -313,7 +314,7 @@ func (snap *bridgeSnapshot) jidPhone(jid string) string {
 	case "lid":
 		return snap.lidPhones[user]
 	case "s.whatsapp.net", "":
-		return whatsAppPhone(user)
+		return whatsapp.NormalizePhone(user, server)
 	}
 	return ""
 }
@@ -355,21 +356,6 @@ func splitJID(jid string) (user, server string) {
 func jidUser(jid string) string {
 	user, _ := splitJID(jid)
 	return user
-}
-
-// whatsAppPhone turns a WhatsApp phone user part into E.164, applying the same
-// rule as the native importers: 4 to 15 digits.
-func whatsAppPhone(user string) string {
-	user = strings.TrimPrefix(strings.TrimSpace(user), "+")
-	if len(user) < 4 || len(user) > 15 {
-		return ""
-	}
-	for _, c := range user {
-		if c < '0' || c > '9' {
-			return ""
-		}
-	}
-	return "+" + user
 }
 
 func importableWhatsAppChat(jid string) bool {

@@ -131,11 +131,11 @@ func isSkippedType(waMessageType int) bool {
 	}
 }
 
-// normalizePhone normalizes a WhatsApp JID user+server to an E.164 phone number.
+// NormalizePhone normalizes a WhatsApp JID user+server to an E.164 phone number.
 // Input: user="447700900000", server="s.whatsapp.net"
 // Output: "+447700900000"
 // Returns empty string for non-phone JIDs (e.g., lid:..., status@broadcast).
-func normalizePhone(user, server string) string {
+func NormalizePhone(user, server string) string {
 	if user == "" {
 		return ""
 	}
@@ -177,7 +177,7 @@ func resolveLidSender(jidRowID sql.NullInt64, server string, lidMap map[int64]wa
 	if !ok {
 		return ""
 	}
-	return normalizePhone(mapping.PhoneUser, mapping.PhoneServer)
+	return NormalizePhone(mapping.PhoneUser, mapping.PhoneServer)
 }
 
 // reactionTypeEmoji is the only reaction_type WhatsApp exports; every
@@ -211,7 +211,7 @@ func chatTitle(chat waChat) string {
 		return chat.Subject.String
 	}
 	if chat.User != "" {
-		return normalizePhone(chat.User, chat.Server)
+		return NormalizePhone(chat.User, chat.Server)
 	}
 	return chat.RawString
 }

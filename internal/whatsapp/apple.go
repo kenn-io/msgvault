@@ -705,7 +705,7 @@ func loadAppleLIDMap(ctx context.Context, chatDBPath string) (map[string]string,
 			return nil, err
 		}
 		phoneValue = strings.TrimSpace(phoneValue)
-		phone := normalizePhone(strings.TrimPrefix(phoneValue, "+"), "s.whatsapp.net")
+		phone := NormalizePhone(strings.TrimPrefix(phoneValue, "+"), "s.whatsapp.net")
 		if phone == "" {
 			continue
 		}
@@ -939,7 +939,7 @@ func applePhoneForJID(jid string, lidMap map[string]string) string {
 	if !strings.HasSuffix(jid, "@s.whatsapp.net") {
 		return ""
 	}
-	return normalizePhone(strings.TrimSuffix(jid, "@s.whatsapp.net"), "s.whatsapp.net")
+	return NormalizePhone(strings.TrimSuffix(jid, "@s.whatsapp.net"), "s.whatsapp.net")
 }
 
 func canonicalAppleJID(jid string, lidMap map[string]string) string {
