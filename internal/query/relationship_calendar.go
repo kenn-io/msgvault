@@ -300,6 +300,7 @@ func (e *DuckDBEngine) relationshipCalendarDays(
 	}
 	defer func() { _ = rows.Close() }()
 	active := make(map[string]identityindex.DailyTemperatureSignals)
+	latestActive := ""
 	for rows.Next() {
 		var date string
 		var day identityindex.DailyTemperatureSignals
@@ -310,6 +311,9 @@ func (e *DuckDBEngine) relationshipCalendarDays(
 			return nil, fmt.Errorf("scan relationship calendar day: %w", err)
 		}
 		active[date] = day
+		if date > latestActive {
+			latestActive = date
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate relationship calendar days: %w", err)
@@ -319,10 +323,10 @@ func (e *DuckDBEngine) relationshipCalendarDays(
 	signals := make([]identityindex.DailyTemperatureSignals, 0, cap(days))
 	effectiveDate := civil.DateOf(effectiveAt.In(location))
 	for date := firstDate; date.Before(lastDate); date = date.AddDays(1) {
-		if date.After(effectiveDate) {
+		key := date.String()
+		if date.After(effectiveDate) && key > latestActive {
 			break
 		}
-		key := date.String()
 		day := active[key]
 		days = append(days, RelationshipCalendarDay{
 			Date: key, Sent: day.Sent, Received: day.Received,

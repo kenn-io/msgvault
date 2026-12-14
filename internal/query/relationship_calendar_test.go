@@ -556,3 +556,27 @@ func TestRelationshipCalendarStopsAtLocalDateDuringMidnightRollback(t *testing.T
 	require.NotEmpty(t, response.Days)
 	assert.Equal(t, "2010-11-06", response.Days[len(response.Days)-1].Date)
 }
+
+func TestRelationshipCalendarIncludesActivityBeforeMidnightRollback(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("owner@example.test", "imessage")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	person := b.AddParticipant("person@example.test", "example.test", "Person")
+	b.AddOwnerParticipant(source, owner)
+	for _, when := range []time.Time{
+		time.Date(2010, time.November, 7, 2, 30, 30, 0, time.UTC),
+		time.Date(2010, time.November, 7, 2, 31, 0, 0, time.UTC),
+	} {
+		id := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, MessageType: "imessage", ConversationType: "direct_chat", SentAt: when})
+		b.AddFrom(id, person, "Person")
+		b.AddTo(id, owner, "Owner")
+	}
+	b.AddConversationParticipant(900, person)
+	b.AddConversationParticipant(900, owner)
+	response, err := b.BuildEngine().RelationshipCalendar(t.Context(), RelationshipCalendarRequest{CanonicalID: person, Year: 2010, Timezone: "America/St_Johns"})
+	require.NoError(t, err)
+	require.NotEmpty(t, response.Days)
+	last := response.Days[len(response.Days)-1]
+	assert.Equal(t, "2010-11-07", last.Date)
+	assert.Equal(t, int64(1), last.Total)
+}
