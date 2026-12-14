@@ -185,3 +185,33 @@ func TestRemoveCLIIdentity_SchedulesCacheRebuild(t *testing.T) {
 	assert.False(requireCacheBuild(t, wrapped),
 		"the build's own staleness recheck upgrades to a full rebuild via account-identity drift")
 }
+
+type personCreateCLICacheStore struct {
+	*mockStore
+	refreshCh chan struct{}
+}
+
+func (s *personCreateCLICacheStore) RefreshIdentityDatasets(context.Context) (int64, error) {
+	s.refreshCh <- struct{}{}
+	return 1, nil
+}
+
+func TestCLIGitHubPersonCreateRefreshesIdentityCache(t *testing.T) {
+	st := &personCreateCLICacheStore{
+		mockStore: &mockStore{runFunc: func(_ context.Context, _ CLIRunRequest, _ func(CLIRunEvent) error) error { return nil }},
+		refreshCh: make(chan struct{}, 1),
+	}
+	srv := NewServer(&config.Config{Server: config.ServerConfig{APIPort: 8080}}, st, nil, testLogger())
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/cli/run", strings.NewReader(`{"args":["person","create","--github=octo-cat"]}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	refreshed := false
+	select {
+	case <-st.refreshCh:
+		refreshed = true
+	default:
+	}
+	assert.True(t, refreshed, "person creation did not refresh identity cache")
+}

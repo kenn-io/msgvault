@@ -35,9 +35,6 @@ type Profile struct {
 // Profile fetches the public profile of login. GitHub returns the public
 // email only to an authenticated request.
 func (c *Client) Profile(ctx context.Context, login string) (Profile, error) {
-	if !ValidLogin(login) {
-		return Profile{}, fmt.Errorf("invalid GitHub login %q", login)
-	}
 	user, _, err := c.api.Users.Get(ctx, login)
 	if err != nil {
 		var apiErr *github.ErrorResponse
@@ -56,7 +53,7 @@ func (c *Client) Profile(ctx context.Context, login string) (Profile, error) {
 		Blog:    publicBlogURL(user.GetBlog()),
 		Email:   strings.TrimSpace(user.GetEmail()),
 	}
-	if !ValidLogin(profile.Login) {
+	if profile.Login == "" {
 		profile.Login = login
 	}
 	return profile, nil

@@ -85,28 +85,16 @@ func newPersonCreateCommand() *cobra.Command {
 		if person == nil {
 			return errors.New("person creation response was empty")
 		}
+		var basis []store.PersonMatchBasis
+		matched := person.Ensure != nil && store.PersonEnsureStatus(person.Ensure.Status) == store.PersonEnsureMatchedExisting
+		if matched && len(person.Ensure.MatchBasis) > 0 {
+			match := person.Ensure.MatchBasis[0]
+			basis = append(basis, store.PersonMatchBasis{Kind: store.ContactAddressKind(match.Kind), Value: match.Value})
+		}
+		if err := writePersonCreateResult(cmd, person, person.ID, person.DisplayName, strings.TrimSpace(input.Name), matched, basis, nil, jsonOutput); err != nil {
+			return err
+		}
 		out := cmd.OutOrStdout()
-		if jsonOutput {
-			err = json.MarshalEncode(jsontext.NewEncoder(out), person, json.Deterministic(true))
-		} else if person.Ensure != nil && store.PersonEnsureStatus(person.Ensure.Status) == store.PersonEnsureMatchedExisting {
-			name := ""
-			if person.DisplayName != nil {
-				name = *person.DisplayName
-			}
-			if len(person.Ensure.MatchBasis) > 0 {
-				match := person.Ensure.MatchBasis[0]
-				_, err = fmt.Fprintf(out, "Matched person %d (%s) by %s %s\n", person.ID,
-					textutil.SanitizeTerminal(name), match.Kind, textutil.SanitizeTerminal(match.Value))
-			} else {
-				_, err = fmt.Fprintf(out, "Matched person %d (%s)\n", person.ID, textutil.SanitizeTerminal(name))
-			}
-		} else {
-			_, err = fmt.Fprintf(out, "Created person %d: %s\n",
-				person.ID, textutil.SanitizeTerminal(strings.TrimSpace(input.Name)))
-		}
-		if err != nil {
-			return fmt.Errorf("write created person: %w", err)
-		}
 		if !publish || (input.IfExists == store.PersonIfExistsReturn && (person.Ensure == nil || store.PersonEnsureStatus(person.Ensure.Status) != store.PersonEnsureCreated)) {
 			return nil
 		}
@@ -136,7 +124,7 @@ func newPersonCreateCommand() *cobra.Command {
 // daemon runs it so it holds the token and a caller cannot supply the profile.
 func runPersonCreateGitHub(
 	cmd *cobra.Command, args []string, login string, ifExists store.PersonIfExists, jsonOutput bool,
-) error {
+) (runErr error) {
 	if ifExists != "" && ifExists != store.PersonIfExistsError && ifExists != store.PersonIfExistsReturn {
 		return usageErr(cmd, fmt.Errorf("%w: if_exists must be error or return", store.ErrPersonCreateInvalid))
 	}
@@ -146,56 +134,116 @@ func runPersonCreateGitHub(
 	if !isDaemonCLISubprocess() {
 		return runDaemonCLICommandHTTPFromCobra(cmd, args)
 	}
+	if jsonOutput {
+		defer func() {
+			if runErr == nil {
+				return
+			}
+			code := "person_create_failed"
+			if errors.Is(runErr, store.ErrPersonBindingConflict) {
+				code = "person_binding_conflict"
+			}
+			var match *githubPersonExistsError
+			if errors.As(runErr, &match) {
+				code = "person_contact_exists"
+			}
+			if err := json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), struct {
+				Error   string `json:"error"`
+				Message string `json:"message"`
+			}{code, runErr.Error()}); err != nil {
+				runErr = errors.Join(runErr, err)
+			}
+		}()
+	}
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
-	}
-	client, err := newConfiguredGitHubClient(state.cfg)
-	if err != nil {
-		return err
-	}
-	profile, err := client.Profile(cmd.Context(), login)
-	if err != nil {
-		return err
 	}
 	st, cleanup, err := openWritableStoreAndInitForInvocation(cmd.Context(), state)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	person, err := st.CreatePersonFromParticipantSeedContext(cmd.Context(), githubsync.SourceType,
-		strings.ToLower(profile.Login), profile.Name, store.PersonProfileSeed{
-			Company: profile.Company, Blog: profile.Blog, Email: profile.Email,
-			SourceRef: "https://github.com/" + profile.Login,
-		})
+	id, _, err := st.ParticipantByIdentifierContext(cmd.Context(), githubsync.SourceType, strings.ToLower(login))
 	if err != nil {
 		return err
 	}
+	var person *store.Person
+	if id != 0 {
+		person, err = st.PersonForParticipantsContext(cmd.Context(), []int64{id})
+		if err != nil {
+			return err
+		}
+	}
+	if person != nil {
+		person.Ensure = &store.PersonEnsureInfo{Status: store.PersonEnsureMatchedExisting, MatchBasis: []store.PersonMatchBasis{}, UnappliedContacts: []store.PersonUnappliedContact{}}
+	} else {
+		client, err := newConfiguredGitHubClient(state.cfg)
+		if err != nil {
+			return err
+		}
+		profile, err := client.Profile(cmd.Context(), login)
+		if err != nil {
+			return err
+		}
+		person, err = st.CreatePersonFromParticipantSeedContext(cmd.Context(), githubsync.SourceType,
+			strings.ToLower(profile.Login), profile.Name, store.PersonProfileSeed{
+				Company: profile.Company, Blog: profile.Blog, Email: profile.Email,
+				SourceRef: "https://github.com/" + profile.Login,
+			})
+		if err != nil {
+			return err
+		}
+	}
 	matched := person.Ensure != nil && person.Ensure.Status == store.PersonEnsureMatchedExisting
 	if matched && ifExists != store.PersonIfExistsReturn {
-		return fmt.Errorf("GitHub user %s already belongs to person %d; use msgvault person get %d "+
-			"or --if-exists return", profile.Login, person.ID, person.ID)
+		return &githubPersonExistsError{login: login, personID: person.ID}
 	}
-	// The store person is the daemon's REST person shape; the seed never has
-	// a match basis, so the plain lines below match the REST output block.
+	name := ""
+	if person.DisplayName != nil {
+		name = *person.DisplayName
+	}
+	return writePersonCreateResult(cmd, person, person.ID, person.DisplayName, name, matched,
+		person.Ensure.MatchBasis, person.Ensure.UnappliedContacts, jsonOutput)
+
+}
+
+type githubPersonExistsError struct {
+	login    string
+	personID int64
+}
+
+func (e *githubPersonExistsError) Error() string {
+	return fmt.Sprintf("GitHub user %s already belongs to person %d; use msgvault person get %d or --if-exists return", e.login, e.personID, e.personID)
+}
+
+func writePersonCreateResult(cmd *cobra.Command, person any, id int64, displayName *string, createdName string,
+	matched bool, basis []store.PersonMatchBasis, unapplied []store.PersonUnappliedContact, jsonOutput bool,
+) error {
 	out := cmd.OutOrStdout()
 	if jsonOutput {
-		err = json.MarshalEncode(jsontext.NewEncoder(out), person, json.Deterministic(true))
-	} else {
+		if err := json.MarshalEncode(jsontext.NewEncoder(out), person, json.Deterministic(true)); err != nil {
+			return fmt.Errorf("write created person: %w", err)
+		}
+		return nil
+	}
+	var err error
+	if matched {
 		name := ""
-		if person.DisplayName != nil {
-			name = textutil.SanitizeTerminal(*person.DisplayName)
+		if displayName != nil {
+			name = textutil.SanitizeTerminal(*displayName)
 		}
-		if matched {
-			_, err = fmt.Fprintf(out, "Matched person %d (%s)\n", person.ID, name)
+		if len(basis) > 0 {
+			_, err = fmt.Fprintf(out, "Matched person %d (%s) by %s %s\n", id, name, basis[0].Kind, textutil.SanitizeTerminal(basis[0].Value))
 		} else {
-			_, err = fmt.Fprintf(out, "Created person %d: %s\n", person.ID, name)
+			_, err = fmt.Fprintf(out, "Matched person %d (%s)\n", id, name)
 		}
-		for _, left := range person.Ensure.UnappliedContacts {
-			if err == nil {
-				_, err = fmt.Fprintf(out, "Left out %s %s: another person or participant already holds it\n",
-					left.Kind, textutil.SanitizeTerminal(left.Value))
-			}
+	} else {
+		_, err = fmt.Fprintf(out, "Created person %d: %s\n", id, textutil.SanitizeTerminal(createdName))
+	}
+	for _, left := range unapplied {
+		if err == nil {
+			_, err = fmt.Fprintf(out, "Left out %s %s: another person or participant already holds it\n", left.Kind, textutil.SanitizeTerminal(left.Value))
 		}
 	}
 	if err != nil {

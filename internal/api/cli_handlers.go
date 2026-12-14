@@ -1466,6 +1466,9 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if len(req.Args) >= 2 && req.Args[0] == "person" && req.Args[1] == "create" {
+		s.refreshIdentityCacheState(r.Context())
+	}
 	if err := writeEvent(CLIRunEvent{Type: cliStreamEventTypeComplete}); err != nil {
 		s.logger.Error("failed to stream CLI run completion event", "error", err)
 	}

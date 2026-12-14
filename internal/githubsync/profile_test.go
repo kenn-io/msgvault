@@ -3,7 +3,6 @@ package githubsync
 import (
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,15 +55,10 @@ func TestProfileNotFound(t *testing.T) {
 	assert.Contains(t, err.Error(), "GitHub user octo-cat not found")
 }
 
-func TestProfileInvalidLoginIsNeverRequested(t *testing.T) {
-	var requests atomic.Int32
-	client := testClient(t, func(http.ResponseWriter, *http.Request) { requests.Add(1) })
+func TestValidLogin(t *testing.T) {
 	for _, login := range []string{"", "-octo", "octo-", "octo--cat", "octo/cat", "octo cat", "a%2Fb", strings.Repeat("a", 40), "octo\u00e9"} {
-		_, err := client.Profile(t.Context(), login)
-		require.Error(t, err, login)
-		assert.Contains(t, err.Error(), "invalid GitHub login")
+		assert.False(t, ValidLogin(login), login)
 	}
-	assert.Zero(t, requests.Load())
 	assert.True(t, ValidLogin("a"))
 	assert.True(t, ValidLogin("Octo-Cat-1"))
 	assert.True(t, ValidLogin("octo_corp"), "Enterprise Managed User login")

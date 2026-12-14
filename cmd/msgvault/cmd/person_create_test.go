@@ -394,10 +394,15 @@ func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
 	assert.Equal(t, "https://cat.example.test", points[0].OriginalValue)
 
 	// A second run finds the same person, whatever the login's case.
+	beforeLookup := *requests
+	t.Setenv(config.DefaultGitHubTokenEnv, "")
 	_, err = githubPersonCreate(t, cfg, "--github", "octo-cat")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already belongs to person 1")
 	assert.Contains(t, err.Error(), "--if-exists return")
+	out, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--json")
+	require.Error(t, err)
+	assert.Contains(t, out, `"error":"person_contact_exists"`)
 
 	out, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "return")
 	require.NoError(t, err)
@@ -406,7 +411,9 @@ func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
 	out, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "return", "--json")
 	require.NoError(t, err)
 	assert.Contains(t, out, `"matched_existing"`)
+	assert.Equal(t, beforeLookup, *requests, "existing logins do not require GitHub")
 
+	t.Setenv(config.DefaultGitHubTokenEnv, "synthetic")
 	_, err = githubPersonCreate(t, cfg, "--github", "octo-org")
 	require.ErrorContains(t, err, "not a person")
 	before := *requests
