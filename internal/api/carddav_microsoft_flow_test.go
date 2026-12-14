@@ -65,6 +65,10 @@ func TestMicrosoftCardDAVDeviceSignInAndSave(t *testing.T) {
 	require.NoError(t, cfg.Save())
 	controller := &CardDAVController{cfg: cfg, store: testutil.NewTestStore(t), microsoftGraphBaseURL: server.URL + "/v1.0"}
 	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: &mockStore{}, Logger: testLogger(), CardDAV: controller})
+	t.Cleanup(func() {
+		// Cleanup runs after the test context is canceled.
+		assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context())))
+	})
 	snapshot, err := config.ReadConfigFile(cfg.ConfigFilePath())
 	require.NoError(t, err)
 	require.NoError(t, srv.saveMailClient(mailSignInRequest{Provider: "microsoft", ClientID: "00000000-0000-0000-0000-000000000001"}, cfg, snapshot.ETag))
