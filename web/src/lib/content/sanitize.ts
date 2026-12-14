@@ -348,12 +348,9 @@ function wrapOutlookHistory(content: DocumentFragment): void {
     .find((element) => !element.closest(QUOTE_ROOT_SELECTOR));
   const parent = marker?.parentNode;
   if (!marker || !parent) return;
-  let start: ChildNode = marker;
-  const previous = marker.previousElementSibling;
-  if (!marker.id.endsWith('appendonsend') && previous?.tagName === 'HR') start = previous;
   const before = document.createRange();
   before.selectNodeContents(content);
-  before.setEndBefore(start);
+  before.setEndBefore(marker);
   const fresh = before.cloneContents();
   for (const element of fresh.querySelectorAll<HTMLElement>(`${QUOTE_ROOT_SELECTOR}, [hidden], [style]`)) {
     if (element.matches(QUOTE_ROOT_SELECTOR) || element.hasAttribute('hidden') || element.style.display === 'none' || element.style.visibility === 'hidden') element.remove();
@@ -361,7 +358,7 @@ function wrapOutlookHistory(content: DocumentFragment): void {
   if (!(fresh.textContent ?? '').trim() && !fresh.querySelector('img, video, audio')) return;
   const range = document.createRange();
   range.selectNodeContents(content);
-  range.setStartBefore(start);
+  range.setStartBefore(marker);
   const history = document.createElement('div');
   history.className = 'gmail_quote';
   history.setAttribute('data-archived-outlook-history', '');

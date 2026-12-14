@@ -18,6 +18,13 @@ const HEADER_FOLLOW = /^\*?(?:sent|date|envoyé|gesendet|inviato|enviado|to|à|a
 const RULE = /^_{8,}\s*$/;
 const SIGNATURE = /^-- $/;
 
+function attributionAt(lines: string[], index: number): number {
+  const line = lines[index]?.trim() ?? '';
+  if (ATTRIBUTION.test(line)) return 1;
+  const next = lines[index + 1]?.trim();
+  return next !== undefined && ATTRIBUTION.test(`${line} ${next}`) ? 2 : 0;
+}
+
 function isHeaderBlock(lines: string[], index: number): boolean {
   if (!HEADER_FROM.test(lines[index]!.trim())) return false;
   for (let next = index + 1; next < Math.min(lines.length, index + 5); next++) {
@@ -34,10 +41,10 @@ function quoteStart(lines: string[]): number {
   while (trailingQuote < lines.length && lines[trailingQuote]!.trim() === '') trailingQuote++;
   let signatureEnd = trailingQuote;
   if (trailingQuote < lines.length) {
-    const attribution = lines.findIndex((line, index) =>
-      (index + 1 >= quoteBoundary && ATTRIBUTION.test(line.trim())) ||
-      (index + 2 >= quoteBoundary && index + 1 < lines.length && /^(?:on|le|am)\b/i.test(line.trim()) && ATTRIBUTION.test(`${line.trim()} ${lines[index + 1]!.trim()}`))
-    );
+    const attribution = lines.findIndex((_, index) => {
+      const length = attributionAt(lines, index);
+      return length > 0 && index + length >= quoteBoundary;
+    });
     if (attribution >= 0) {
       signatureEnd = attribution;
       while (signatureEnd > 0 && lines[signatureEnd - 1]!.trim() === '') signatureEnd--;
@@ -46,7 +53,7 @@ function quoteStart(lines: string[]): number {
   let lastUnsafeSignatureLine = -1;
   for (let index = 0; index < signatureEnd; index++) {
     const text = lines[index]!.trim();
-    if (text.startsWith('>') || ATTRIBUTION.test(text) || /^(?:p\.?s\.?\b)/i.test(text)) lastUnsafeSignatureLine = index;
+    if (text.startsWith('>') || attributionAt(lines, index) || /^(?:p\.?s\.?\b)/i.test(text)) lastUnsafeSignatureLine = index;
   }
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!.trim();
@@ -57,11 +64,8 @@ function quoteStart(lines: string[]): number {
     if (ORIGINAL_MESSAGE.test(line)) return index;
     if (RULE.test(line) && lines.slice(index + 1, index + 3).some((next) => HEADER_FROM.test(next.trim()))) return index;
     if (isHeaderBlock(lines, index)) return index;
-    if (trailingQuote < lines.length && ATTRIBUTION.test(line) && index + 1 >= quoteBoundary) return index;
-    // Gmail wraps a long attribution: "On Tue, 3 Nov 2026 at 09:12, Ana" / "<ana@x> wrote:".
-    if (trailingQuote < lines.length && index + 2 >= quoteBoundary && index + 1 < lines.length && /^(?:on|le|am)\b/i.test(line) && ATTRIBUTION.test(`${line} ${lines[index + 1]!.trim()}`)) {
-      return index;
-    }
+    const attribution = attributionAt(lines, index);
+    if (trailingQuote < lines.length && attribution > 0 && index + attribution >= quoteBoundary) return index;
     // A block of "> " lines that runs to the end is quoted history.
     if (line.startsWith('>') && index === trailingQuote) {
       return index;
@@ -89,11 +93,9 @@ export function splitReply(body: string): ReplyParts {
 }
 
 function isQuoteAttribution(lines: string[], index: number): boolean {
-  const line = lines[index]!.trim();
-  const next = lines[index + 1]?.trim() ?? '';
-  return (ATTRIBUTION.test(line) && next.startsWith('>')) ||
-    (/^(?:on|le|am)\b/i.test(line) && ATTRIBUTION.test(`${line} ${next}`) && (lines[index + 2]?.trim().startsWith('>') ?? false)) ||
-    (index > 0 && /^(?:on|le|am)\b/i.test(lines[index - 1]!.trim()) && ATTRIBUTION.test(`${lines[index - 1]!.trim()} ${line}`) && next.startsWith('>'));
+  const length = attributionAt(lines, index);
+  if (length > 0 && lines[index + length]?.trim().startsWith('>')) return true;
+  return index > 0 && attributionAt(lines, index - 1) === 2 && (lines[index + 1]?.trim().startsWith('>') ?? false);
 }
 
 /** One line of the new words, for a folded card. */

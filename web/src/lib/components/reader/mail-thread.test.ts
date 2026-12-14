@@ -54,6 +54,8 @@ describe('mail-thread', () => {
     expect(freshSnippet('On Tue, Ana wrote:\n> old')).toBe('');
     expect(freshSnippet('> old\nAnswer')).toBe('Answer');
     expect(freshSnippet('On Monday, Ana wrote:\n> When?\n\nFriday works.')).toBe('Friday works.');
+    expect(freshSnippet('El lunes, Ana\nescribió:\n> ¿Cuándo?\n\nEl viernes.')).toBe('El viernes.');
+    expect(splitReply('Sí.\n\nEl lunes, Ana\nescribió:\n> ¿Cuándo?').fresh).toBe('Sí.');
   });
 
   it('labels the pause between two messages', () => {

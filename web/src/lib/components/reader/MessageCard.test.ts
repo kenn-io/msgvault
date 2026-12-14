@@ -66,6 +66,12 @@ describe('MessageCard', () => {
     }
   });
 
+  it('uses the snippet when the body contains only HTML', () => {
+    const html = '<p>Newsletter content</p>';
+    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body: html, bodyHtml: html, snippet: 'Newsletter content' }), expanded: false });
+    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Newsletter content');
+  });
+
   it('preserves angle brackets in chat sender names', () => {
     const { container } = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <Support>' }), expanded: false });
     expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <Support>');

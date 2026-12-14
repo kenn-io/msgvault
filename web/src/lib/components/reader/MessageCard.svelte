@@ -71,7 +71,7 @@
   // A reply's quoted history and signature fold away, so the card shows what was new.
   const reply = $derived(isMail ? splitReply(message.body ?? '') : { fresh: message.body ?? '', folded: '' });
   const collapsedText = $derived(
-    isMail ? freshSnippet(message.body ?? '') || freshSnippet(message.snippet ?? '') || message.subject : message.snippet || message.subject
+    isMail ? freshSnippet(message.body === message.bodyHtml ? '' : message.body ?? '') || freshSnippet(message.snippet ?? '') || message.subject : message.snippet || message.subject
   );
   const firstRecipient = $derived(
     (message.recipientParticipants?.[0]?.display ?? message.recipients[0] ?? '').replace(/\s*<[^>]*>\s*$/, '').trim()
@@ -262,11 +262,6 @@
 
   .card-body :global(.folded-text) {
     margin-top: var(--space-3);
-    color: var(--text-muted);
-  }
-
-  .card-body :global(.folded-text pre) {
-    color: var(--text-secondary);
   }
 
   .collapsed-snippet {
