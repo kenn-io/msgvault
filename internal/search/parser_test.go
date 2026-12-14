@@ -202,6 +202,11 @@ func TestParse(t *testing.T) {
 					want:  Query{FromAddrs: []string{"o'neil"}},
 				},
 				{
+					name:  "from with leading apostrophe and following filter",
+					query: "from:'tHooft subject:Minutes",
+					want:  Query{FromAddrs: []string{"'thooft"}, SubjectTerms: []string{"Minutes"}},
+				},
+				{
 					name:  "negated uppercase from display name with apostrophe",
 					query: "-FROM:O'Neil",
 					want:  Query{Exclude: Exclusions{FromAddrs: []string{"o'neil"}}},

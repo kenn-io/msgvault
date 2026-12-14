@@ -867,8 +867,8 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 		} else if !inQuotes && (char == '"' || char == '\'') {
 			currentToken := current.String()
 			operatorValue := strings.ToLower(strings.TrimPrefix(currentToken, "-"))
-			midOperatorValue := !afterColon && (strings.HasPrefix(operatorValue, "from:") || strings.HasPrefix(operatorValue, "to:") || strings.HasPrefix(operatorValue, "cc:") || strings.HasPrefix(operatorValue, "bcc:"))
-			if char == '\'' && midOperatorValue {
+			addressOperatorValue := strings.HasPrefix(operatorValue, "from:") || strings.HasPrefix(operatorValue, "to:") || strings.HasPrefix(operatorValue, "cc:") || strings.HasPrefix(operatorValue, "bcc:")
+			if char == '\'' && addressOperatorValue {
 				current.WriteRune(char)
 				afterColon = false
 				continue
