@@ -586,11 +586,10 @@ func buildSourceMergePlan(ctx context.Context, tx *loggedTx, from, into int64, r
 
 // Provider-recorded families are stronger evidence than mutable display names.
 func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into int64) error {
-	// Every key can match literally. Only observation slugs consistent with
-	// all conversation evidence can also match a bridge alias.
-	type family struct{ aliasEligible bool }
-	read := func(sourceID int64) (map[string]family, error) {
-		families := map[string]family{}
+	// Every key can match literally. A true value marks an observation
+	// consistent with all conversation metadata on this source.
+	read := func(sourceID int64) (map[string]bool, error) {
+		families := map[string]bool{}
 		rows, err := tx.QueryContext(ctx, `SELECT CAST(metadata AS TEXT) FROM conversations WHERE source_id = ? AND metadata IS NOT NULL`, sourceID)
 		if err != nil {
 			return nil, err
@@ -605,7 +604,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			if json.Unmarshal([]byte(raw), &metadata) == nil {
 				for _, key := range []string{"network", "service"} {
 					if value, ok := metadata[key].(string); ok && strings.TrimSpace(value) != "" {
-						families[strings.ToLower(strings.TrimSpace(value))] = family{}
+						families[strings.ToLower(strings.TrimSpace(value))] = false
 					}
 				}
 			}
@@ -625,7 +624,7 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 				return nil, err
 			}
 			_, matches := metadata[slug]
-			families[slug] = family{aliasEligible: len(metadata) == 0 || (len(metadata) == 1 && matches)}
+			families[slug] = len(metadata) == 0 || (len(metadata) == 1 && matches)
 		}
 		return families, errors.Join(rows.Err(), rows.Close())
 	}
@@ -652,31 +651,35 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 		"sh-line":    "line",
 		"sh-twitter": "x",
 	}
-	for bridge, native := range bridges {
-		if (left[bridge].aliasEligible && right[native].aliasEligible) ||
-			(left[native].aliasEligible && right[bridge].aliasEligible) {
-			return nil
-		}
-	}
 	// Dynamic slugs and metadata can contain account handles. Report only
 	// recognized names, keeping the output bounded by the service catalog.
 	known := map[string]bool{"facebookgo": true, "sh-meta": true}
 	for _, service := range seededCommunicationServices {
 		known[service.Slug] = true
 	}
-	describe := func(families map[string]family) []string {
+	describe := func(families map[string]bool) ([]string, string) {
 		var names []string
 		for name := range families {
 			if known[name] || bridges[name] != "" {
 				names = append(names, name)
 			}
 		}
+		// An alias cannot settle a conflict between recognized networks.
+		var candidate string
+		if len(names) == 1 && families[names[0]] {
+			candidate = names[0]
+		}
 		sort.Strings(names)
 		if len(names) < len(families) {
 			names = append(names, "unknown")
 		}
-		return names
+		return names, candidate
+	}
+	fromNames, a := describe(left)
+	intoNames, b := describe(right)
+	if a != "" && b != "" && (bridges[a] == b || bridges[b] == a) {
+		return nil
 	}
 	return invalidSourceMerge(fmt.Sprintf("sources have incompatible recorded Beeper networks (from %v, into %v)",
-		describe(left), describe(right)))
+		fromNames, intoNames))
 }

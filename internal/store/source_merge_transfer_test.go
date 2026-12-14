@@ -795,6 +795,7 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 		{"Instagram on Meta", "facebookgo", "sh-meta", "", "instagram", "instagram"},
 		{"ambiguous Meta", "instagram", "sh-meta", "", "", "sh-meta"},
 		{"different networks", "signal", "whatsapp", "", "", "from [signal], into [whatsapp]"},
+		{"mixed families", "signal line", "whatsapp sh-line", "", "", "from [line signal], into [sh-line whatsapp]"},
 		{"multiple networks", "whatsapp signal", "sh-line sh-line-example", "", "", "from [signal whatsapp], into [sh-line unknown]"},
 		{"unknown bridge", "opaque", "sh-opaque", "", "", "unknown"},
 		{"qualified only", "line", "sh-line-example", "", "", "unknown"},
