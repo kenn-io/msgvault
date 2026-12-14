@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+
 import { MEDIA } from '@kenn-io/kit-ui';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { compile } from 'svelte/compiler';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ExploreSelectionState } from '../../explore/state.svelte';
@@ -7,6 +10,35 @@ import type { EntryRow } from '../../explore/models';
 import EverythingTable from './EverythingTable.svelte';
 import { ExploreAPIError } from '../../explore/api';
 import { loadFailureFrom } from '../../explore/loader.svelte';
+
+/** [ids, classes, elements] of a selector, with `:where()` weightless. */
+function specificity(selector: string): number {
+  const flat = selector.replace(/:where\([^)]*\)/g, '').replace(/:not\(/g, '(');
+  const ids = (flat.match(/#[\w-]+/g) ?? []).length;
+  const classes = (flat.match(/\.[\w-]+|\[[^\]]*\]|(?<!:):[\w-]+/g) ?? []).length;
+  return ids * 10000 + classes * 100 + (flat.match(/(?:^|[\s>+~])[a-z][\w-]*/gi) ?? []).length;
+}
+
+/** The selector of the rule that sets `background` on `el`, as a hovered row would match. */
+function winningBackgroundSelector(el: Element): string {
+  const source = readFileSync('src/lib/components/explore/EverythingTable.svelte', 'utf8');
+  const scope = [...el.classList].find((name) => name.startsWith('svelte-')) ?? '';
+  const css = (compile(source, { filename: 'EverythingTable.svelte', css: 'external' }).css?.code ?? '').replace(/svelte-[a-z0-9]+/g, scope);
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /(^|[;\s])background\s*:/.test(body));
+  let best = { selector: '', weight: -1 };
+  for (const [, list] of rules) {
+    for (const selector of list.split(',').map((part) => part.trim())) {
+      try {
+        if (!el.matches(selector.replace(/:hover/g, ''))) continue;
+      } catch {
+        continue;
+      }
+      const weight = specificity(selector);
+      if (weight >= best.weight) best = { selector, weight };
+    }
+  }
+  return best.selector;
+}
 
 function row(index: number, overrides: Partial<EntryRow> = {}): EntryRow {
   return {
@@ -461,6 +493,14 @@ describe('EverythingTable', () => {
       await fireEvent.keyDown(grid, { key: 'j' });
       await fireEvent.keyDown(grid, { key: 'j' });
       expect(onLoadMore).toHaveBeenCalled();
+    });
+
+    it('keeps the selected fill on every card, even or hovered', async () => {
+      const rendered = render(EverythingTable, { layout: 'cards', rows: [chat(1), chat(2), chat(3), chat(4)], selection: new ExploreSelectionState() });
+      for (const box of screen.getAllByRole('checkbox', { name: /^Select Chat/ })) await fireEvent.click(box);
+      const rows = [...rendered.container.querySelectorAll('.data-row--selected')];
+      expect(rows).toHaveLength(4);
+      for (const el of rows) expect(winningBackgroundSelector(el)).toContain('data-row--selected');
     });
 
     it('keeps the checkbox and the card in their own columns on a phone', async () => {

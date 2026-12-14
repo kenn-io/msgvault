@@ -778,7 +778,8 @@
 
   /* Selected rows read as one block: the fill and the 3px accent run under each
    * row's divider, so neither a stripe nor a rule breaks them. */
-  .data-row.data-row--selected {
+  .data-row.data-row--selected,
+  .table-grid--cards .data-row.data-row--selected {
     border-start-start-radius: 0;
     border-end-start-radius: 0;
     border-bottom-color: transparent;

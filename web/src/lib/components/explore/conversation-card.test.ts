@@ -22,7 +22,12 @@ describe('conversation-card', () => {
     expect(cardTitle({ ...row, title: '+CgAQ9Y/e0gY=', participant_labels: ['+CgAQ9Y/e0gY='] })).toBe('+CgAQ9Y/e0gY=');
     expect(cardTitle({ ...row, participant_labels: ['Alice Martin', 'Sam Rivera'], counterpart_label: 'Alice Martin' }))
       .toBe('Alice Martin');
-    expect(cardTitle({ ...row, counterpart_label: '+EAA=' })).toBe('Alice Martin');
+    expect(cardTitle({ ...row, counterpart_label: '' })).toBe('Alice Martin');
+  });
+
+  it('does not borrow the owner for a direct chat whose counterpart is only opaque', () => {
+    const row = { title: 'Conversation', participant_labels: ['Owner Name', '+EAA='], source_identifier: '+33', conversation_type: 'direct_chat' };
+    expect(cardTitle({ ...row, counterpart_label: '+EAA=' })).toBe('Conversation');
   });
 
   it('titles unnamed groups by their people, so groups sharing a member stay apart', () => {
