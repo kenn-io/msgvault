@@ -240,6 +240,12 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate live entries: %w", err)
 	}
+	// Conversation page keys have no anchor until the member rollup selects one.
+	for i, item := range pageKeys {
+		if st, ok := stats[item.entryKey]; ok {
+			memberArgs[i*5+2] = st.anchorID
+		}
+	}
 	participants, err := e.loadLiveExploreParticipants(ctx, core, conditions, chat, values, memberArgs)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate live entries: %w", err)

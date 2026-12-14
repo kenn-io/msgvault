@@ -397,3 +397,44 @@ func TestExploreDirectConversationCounterpartAcrossEngines(t *testing.T) {
 		})
 	}
 }
+
+func TestExploreOutgoingConversationWithoutAccountIdentity(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st, err := store.OpenForTest(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("chat", "whatsapp")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	bob := b.AddParticipant("bob@example.test", "example.test", "Bob")
+	b.AddConversationParticipant(900, owner)
+	b.AddConversationParticipant(900, bob)
+	at := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	message := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &owner, IsFromMe: true, SentAt: at})
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO sources(id, source_type, identifier) VALUES (?, 'whatsapp', 'chat')`, source)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, 'owner@example.test', 'example.test', 'Owner'), (?, 'bob@example.test', 'example.test', 'Bob')`, owner, bob)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES (900,?, 'direct', 'direct_chat')`, source)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (900,?),(900,?)`, owner, bob)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,'first',900,'whatsapp',?,1,1,?)`, message, source, owner, at)
+	require.NoError(t, err)
+	live := NewLiveExploreEngine(st.DB(), path)
+	t.Cleanup(func() { require.NoError(t, live.Close()) })
+	for name, engine := range map[string]interface {
+		Explore(context.Context, ExploreRequest) (*ExploreResponse, error)
+	}{"sqlite": live, "duckdb": b.BuildEngine()} {
+		t.Run(name, func(t *testing.T) {
+			page, err := engine.Explore(t.Context(), ExploreRequest{})
+			require.NoError(t, err)
+			require.Len(t, page.Rows, 1)
+			require.NotNil(t, page.Rows[0].CounterpartParticipantID)
+			assert.Equal(t, bob, *page.Rows[0].CounterpartParticipantID)
+			assert.Equal(t, "Bob", page.Rows[0].CounterpartLabel)
+		})
+	}
+}
