@@ -6,7 +6,17 @@
   import TrackedFieldsList from './TrackedFieldsList.svelte';
   import { trackUnsavedForm } from '../../settings/unsaved-forms.svelte';
 
-  let { client, controller }: { client: APIClient; controller: PeopleInferenceController } = $props();
+  let { client, controller, configSaving = false }: {
+    client: APIClient;
+    controller: PeopleInferenceController;
+    configSaving?: boolean;
+  } = $props();
+  const busy = $derived(controller.busy || configSaving);
+  // A submit or dispatched click can reach the handler before the DOM has
+  // reflected disabled. Check the workspace lock at the point of dispatch.
+  function whenIdle(action: () => void): () => void {
+    return () => { if (!busy) action(); };
+  }
   let trackedFields = $state<TrackedFieldsList>();
   export function refreshFields(saved?: { slug: string; sensitive: boolean }): void { trackedFields?.refresh(saved); }
   let provider = $state<PeopleInferencePresetCreateRequest['preset_id']>('openai');
@@ -32,6 +42,7 @@
   });
 
   async function createProfile(): Promise<void> {
+    if (busy) return;
     const stableName = name.trim();
     if (!/^[A-Za-z0-9._:-]+$/.test(stableName)) {
       controller.error = 'Enter a valid profile name using letters, digits, dots, underscores, colons, or hyphens.';
@@ -62,6 +73,7 @@
   }
 
   async function saveReplacementKey(): Promise<void> {
+    if (busy) return;
     await controller.saveKey(replacementKey);
     replacementKey = '';
   }
@@ -75,7 +87,7 @@
   <header>
     <h2>People sweep</h2>
     <p>A synthetic check and your consent are required before use.</p>
-    <Button disabled={controller.loading || controller.busy} onclick={() => void controller.load()} label="Reload people sweep settings" />
+    <Button disabled={controller.loading || busy} onclick={whenIdle(() => void controller.load())} label="Reload people sweep settings" />
   </header>
 
   {#if controller.loading}
@@ -91,16 +103,16 @@
       <p><strong>Configured:</strong> {controller.status.configured_name || 'None'} ({controller.status.configured_enabled ? 'enabled' : 'disabled'})</p>
       <p><strong>Running:</strong> {controller.status.running_name || 'None'} ({controller.status.running_enabled ? 'enabled' : 'disabled'})</p>
       {#if controller.status.configured_enabled}
-        <Button disabled={controller.busy} onclick={() => void controller.disable()} label="Disable people sweep" />
+        <Button disabled={busy} onclick={whenIdle(() => void controller.disable())} label="Disable people sweep" />
       {/if}
     </div>
 
     <form class="form" onsubmit={(event) => { event.preventDefault(); void createProfile(); }}>
       <h3>Add a profile</h3>
-      <SelectDropdown title="Provider" value={provider} disabled={controller.busy}
+      <SelectDropdown title="Provider" value={provider} disabled={busy}
         options={[{ value: 'openai', label: 'OpenAI Platform' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'venice', label: 'Venice' }]}
         onchange={(value) => { provider = value as typeof provider; key = ''; }} />
-      <label>Profile name<TextInput bind:value={name} required autocomplete="off" disabled={controller.busy} block /></label>
+      <label>Profile name<TextInput bind:value={name} required autocomplete="off" disabled={busy} block /></label>
       <label>Model ID<TextInput bind:value={model} required autocomplete="off" block /></label>
       <label>API key<TextInput type="password" bind:value={key} autocomplete="new-password" required block /></label>
       <fieldset>
@@ -118,13 +130,13 @@
       </div>
       <label>Retention statement<TextInput bind:value={retentionPosture} required autocomplete="off" block /></label>
       <label>Training statement<TextInput bind:value={trainingPosture} required autocomplete="off" block /></label>
-      <Button type="submit" disabled={controller.busy} label="Create profile" />
+      <Button type="submit" disabled={busy} label="Create profile" />
     </form>
 
     {#if controller.status.profiles.length}
       <div class="profile">
         <h3>Profile setup</h3>
-        <SelectDropdown title="Profile" value={controller.selectedName} disabled={controller.busy}
+        <SelectDropdown title="Profile" value={controller.selectedName} disabled={busy}
           options={controller.status.profiles.map((profile) => ({ value: profile.name, label: profile.name }))}
           onchange={(value) => { removeConfirmationName = ''; replacementKey = ''; controller.choose(value); }} />
         {#if controller.selectedProfile}
@@ -139,17 +151,17 @@
           {#if profile.protocol !== 'codex_app_server' && profile.credential_source !== 'env'}
             <form class="replacement-key" onsubmit={(event) => { event.preventDefault(); void saveReplacementKey(); }}>
               <label>Replacement API key<TextInput type="password" bind:value={replacementKey} autocomplete="new-password" required block /></label>
-              <Button type="submit" disabled={controller.busy} label="Save API key" />
+              <Button type="submit" disabled={busy} label="Save API key" />
             </form>
           {/if}
           <div class="actions">
-            <Button disabled={controller.busy || !profile.credential_configured || profile.protocol === 'codex_app_server'} onclick={() => void controller.check()} label="Check provider" />
-            <Button disabled={controller.busy || !controller.canSelect} onclick={() => void controller.select()} label="Select and enable" />
+            <Button disabled={busy || !profile.credential_configured || profile.protocol === 'codex_app_server'} onclick={whenIdle(() => void controller.check())} label="Check provider" />
+            <Button disabled={busy || !controller.canSelect} onclick={whenIdle(() => void controller.select())} label="Select and enable" />
             {#if profile.consent_active}
-              <Button disabled={controller.busy} onclick={() => void controller.revoke()} label="Revoke consent" />
+              <Button disabled={busy} onclick={whenIdle(() => void controller.revoke())} label="Revoke consent" />
             {/if}
             {#if removeConfirmationName !== controller.selectedName}
-              <Button disabled={controller.busy || controller.status.profiles.length < 2 || (controller.status.configured_enabled && controller.status.configured_name === controller.selectedName)} onclick={() => removeConfirmationName = controller.selectedName} label="Remove profile" />
+              <Button disabled={busy || controller.status.profiles.length < 2 || (controller.status.configured_enabled && controller.status.configured_name === controller.selectedName)} onclick={() => removeConfirmationName = controller.selectedName} label="Remove profile" />
             {/if}
           </div>
           {#if controller.status.profiles.length < 2}
@@ -158,12 +170,12 @@
           {#if removeConfirmationName === controller.selectedName}
             <div>
               <p>Removing {removeConfirmationName} removes its stored credential and saved policy. This cannot be undone.</p>
-              <Button disabled={controller.busy || controller.status.profiles.length < 2} onclick={() => {
+              <Button disabled={busy || controller.status.profiles.length < 2} onclick={whenIdle(() => {
                 const target = removeConfirmationName;
                 removeConfirmationName = '';
                 void controller.remove(target);
-              }} label="Confirm removal" />
-              <Button disabled={controller.busy} onclick={() => removeConfirmationName = ''} label="Cancel removal" />
+              })} label="Confirm removal" />
+              <Button disabled={busy} onclick={() => removeConfirmationName = ''} label="Cancel removal" />
             </div>
           {/if}
           {#if controller.checkedProfile}
@@ -177,7 +189,7 @@
               <p>Retention: {disclosure.retention_posture}</p>
               <p>Training: {disclosure.training_posture}</p>
               <Checkbox bind:checked={controller.disclosureConfirmed} label="I confirm this exact disclosure" />
-              <Button disabled={controller.busy || !controller.canConsent} onclick={() => void controller.consent()} label="Grant consent" />
+              <Button disabled={busy || !controller.canConsent} onclick={whenIdle(() => void controller.consent())} label="Grant consent" />
             </section>
           {/if}
         {/if}

@@ -928,6 +928,93 @@ it.each(['create', 'update'])('waits for a provider %s before saving workspace d
   await waitFor(() => expect(writes()).toEqual([['PUT', '"s1"'], ['PATCH', '"s2"']]));
 });
 
+it.each([
+  ['update', 'disable', 'provider'],
+  ['create', 'enable', 'provider'],
+  ['update', 'enable', 'sweep'],
+  ['create', 'disable', 'sweep'],
+] as const)('serializes provider %s and sweep %s through refresh (%s first)', async (action, change, first) => {
+  let finishWrite!: () => void;
+  let finishRefresh!: () => void;
+  const pending = new Promise<void>(resolve => { finishWrite = resolve; });
+  const refresh = new Promise<void>(resolve => { finishRefresh = resolve; });
+  let refreshing = false;
+  let revision = 1;
+  let enabled = change === 'disable';
+  let checked = false;
+  let consented = false;
+  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const doc = settingsDoc({ person_enrichment_providers: [provider] });
+  const { client, operationsController, onStatusChange, seen } = fixture(doc, async request => {
+    const path = new URL(request.url).pathname;
+    const sweep = path.includes('/settings/people-inference');
+    const put = path.includes('/person-enrichment/providers/');
+    if (!sweep && !put && path !== '/api/v1/settings') return;
+    if (path.endsWith('/check')) {
+      checked = true;
+      return Response.json({ ok: true, fingerprint: inferenceProfile.fingerprint });
+    }
+    if (path.endsWith('/consent')) consented = true;
+    if (put || path.endsWith('/disable') || path.endsWith('/select')) {
+      if (revision === 1) await pending;
+      if (request.headers.get('If-Match') !== `"s${revision}"`) return Response.json({ message: 'Config changed' }, { status: 412 });
+      revision++;
+      if (sweep) enabled = change === 'enable';
+    } else if (revision === 2 && request.method === 'GET') {
+      refreshing = true;
+      await refresh;
+    }
+    return Response.json(sweep ? {
+      profiles: [{ ...inferenceProfile, checked, consent_active: consented }],
+      configured_name: 'primary', configured_enabled: enabled, running_enabled: false, pending_restart: enabled,
+    } : doc, { headers: { ETag: `"s${revision}"` } });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('model-one');
+  const button = (name: string) => screen.getByRole('button', { name });
+  const sweepButton = () => button(change === 'disable' ? 'Disable people sweep' : 'Select and enable');
+  if (change === 'enable') {
+    await fireEvent.click(button('Check provider'));
+    await fireEvent.click(await screen.findByLabelText('I confirm this exact disclosure'));
+    await fireEvent.click(button('Grant consent'));
+    await waitFor(() => expect(sweepButton()).toHaveProperty('disabled', false));
+  }
+  if (action === 'create') {
+    await fireEvent.click(button('Add Exa'));
+    await fireEvent.input(screen.getByLabelText('Exa name'), { target: { value: 'secondary' } });
+  }
+  const form = () => screen.getByRole('form', { name: 'Add Exa' });
+  const providerButton = () => action === 'update' ? button('Save primary provider') : within(form()).getByRole('button', { name: 'Add Exa' });
+  const saveProvider = () => action === 'create' ? fireEvent.submit(form()) : fireEvent.click(providerButton());
+  const second = first === 'provider' ? sweepButton : providerButton;
+  const saveSecond = first === 'provider' ? () => fireEvent.click(sweepButton()) : saveProvider;
+  const writes = () => seen.filter(r => r.method === 'PUT' || r.path.endsWith('/disable') || r.path.endsWith('/select')).map(r => r.ifMatch);
+  try {
+    if (first === 'provider') await saveProvider();
+    else await fireEvent.click(sweepButton());
+    await waitFor(() => expect(writes()).toEqual(['"s1"']));
+    await saveSecond();
+    expect(writes()).toEqual(['"s1"']);
+    expect(second()).toHaveProperty('disabled', true);
+    finishWrite();
+    await waitFor(() => expect(refreshing).toBe(true));
+    if (action === 'update') {
+      await fireEvent.click(button('Contacts'));
+      await fireEvent.click(button('People'));
+    }
+    expect(second()).toHaveProperty('disabled', true);
+    expect(writes()).toEqual(['"s1"']);
+  } finally {
+    finishWrite();
+    finishRefresh();
+  }
+  await waitFor(() => expect(second()).toHaveProperty('disabled', false));
+  await saveSecond();
+  await waitFor(() => expect(writes()).toEqual(['"s1"', '"s2"']));
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Disable people sweep' }) !== null).toBe(change === 'enable'));
+  expect(screen.queryByText(/settings changed on disk/i)).toBeNull();
+});
+
 it('keeps credential and provider saves immediate while workspace drafts remain pending', async () => {
   const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
   const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }));

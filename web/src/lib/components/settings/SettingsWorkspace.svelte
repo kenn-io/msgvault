@@ -135,10 +135,11 @@
   let loading = $state(true);
   let loaded = $state(false);
   let saving = $state(false);
-  // Provider PUTs and workspace PATCHes share one config ETag. Keep the
-  // pending write here so switching categories cannot release it early.
+  // The sweep controller stays busy through its settings refresh, and
+  // provider writes start a sweep refresh before releasing their lock.
+  // Keep both guards here so category changes cannot break the ETag handoff.
   let providerSaving = $state(false);
-  const configSaving = $derived(saving || providerSaving);
+  const configSaving = $derived(saving || providerSaving || inference.busy);
   function beginProviderSave(): (() => void) | undefined {
     if (configSaving) return;
     providerSaving = true;
@@ -507,7 +508,7 @@
   }
 
   async function saveSettings() {
-    if (configSaving || inference.busy || dirtyCount === 0) return;
+    if (configSaving || dirtyCount === 0) return;
     const updates: SettingUpdate[] = [
       ...Object.entries(drafts)
         .filter(([key]) => !find(key)?.read_only)
@@ -620,7 +621,7 @@
     </span>
     <Button label="Discard" disabled={saving} onclick={discard} />
     <Button
-      disabled={configSaving || inference.busy || incompleteDrafts > 0 || saveBlock !== undefined}
+      disabled={configSaving || incompleteDrafts > 0 || saveBlock !== undefined}
       tone="info"
       surface="solid"
       label={saving ? 'Saving…' : 'Save changes'}
@@ -844,7 +845,7 @@
                   </div>
                 </div>
               </section>
-              <PeopleInferenceSettings {client} controller={inference} bind:this={peopleInference} />
+              <PeopleInferenceSettings {client} controller={inference} {configSaving} bind:this={peopleInference} />
               <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
             {/if}
 
