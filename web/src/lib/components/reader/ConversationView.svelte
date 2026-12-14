@@ -19,7 +19,8 @@
   import MessageCard from './MessageCard.svelte';
   import { gapLabel } from './mail-thread';
   import ChatThread from './ChatThread.svelte';
-  import { isChatMessageType, mediaKind } from './chat-thread';
+  import { CHAT_MESSAGE_TYPES } from '../../explore/labels';
+  import { mediaKind } from './chat-thread';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
   import { reportError, reportAction, reportWhenVisible } from '../../telemetry/actions';
 
@@ -171,8 +172,9 @@
   const anchorLoaded = $derived(messages.some((message) => message.id === activeAnchor));
   const loadedIDs = $derived(messages.map((message) => message.id));
   // A chat (WhatsApp, iMessage, SMS…) reads as bubbles; mail and meetings keep the cards.
-  const isChat = $derived(messages.length > 0 && messages.every((message) => isChatMessageType(message.message_type)));
+  const isChat = $derived(messages.length > 0 && messages.every((message) => CHAT_MESSAGE_TYPES.has(message.message_type ?? '')));
   function selectChatMessage(id: number): void {
+    expanded.add(id);
     ensureBody(id);
     if (id === activeAnchor) return;
     activeAnchor = id;
@@ -326,7 +328,9 @@
       total = data.total;
       await tick();
       if (requestGeneration !== generation || !scroller) return;
-      if (firstCard && offset !== undefined) scroller.scrollTop = firstCard.offsetTop - offset;
+      // Rendering can replace the edge element (a chat bubble moves into an earlier run), so measure it again.
+      const edgeCard = direction === 'before' ? cardFor(edge.id) : undefined;
+      if (edgeCard && offset !== undefined) scroller.scrollTop = edgeCard.offsetTop - offset;
       // The clicked button is gone once its end is reached; keep focus in the thread.
       if (focusedEdge && !focusedEdge.isConnected) scroller.focus({ preventScroll: true });
     } catch (requestError) {
@@ -346,7 +350,9 @@
     await tick();
     const card = cardFor(id);
     if (!card || !scroller) return;
-    scroller.scrollTop = Math.max(0, card.offsetTop - 8);
+    // A chat's sticky header covers the top of the scroller; leave the bubble clear of it.
+    const header = scroller.querySelector<HTMLElement>('.chat-head')?.offsetHeight ?? 0;
+    scroller.scrollTop = Math.max(0, card.offsetTop - header - 8);
   }
 
   function toggleMessage(id: number): void {
@@ -411,6 +417,7 @@
       subject: message.subject,
       sender: message.is_from_me ? 'You' : message.from,
       senderParticipantID: message.is_from_me ? undefined : message.from_participant_id,
+      ownerParticipantID: message.is_from_me ? message.from_participant_id : undefined,
       recipientParticipants: message.to_participants?.map((recipient) => ({ display: recipient.display, participantID: recipient.participant_id })),
       recipients: message.to ?? [],
       sentAt: message.sent_at,
@@ -468,6 +475,7 @@
         title={messages.find((message) => message.conversation_title)?.conversation_title ?? ''}
         activeId={activeAnchor}
         bodyPending={(id) => loadingBodies.has(id)}
+        {bodyErrors}
         onSelect={selectChatMessage}
         onLoadBody={ensureBody}
         onOpenPerson={onOpenPerson ? (participantID, messageID) => {

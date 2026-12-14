@@ -148,9 +148,106 @@ describe('ConversationView', () => {
     expect(anchorBubble.textContent).not.toContain('Unknown sender');
     expect(screen.getByRole('article', { name: 'Message 3' }).textContent).toContain('Body 3');
     const header = screen.getByRole('banner');
-    expect(header.textContent).toContain('WhatsApp');
     await fireEvent.click(within(header).getByRole('button', { name: 'Chat sender' }));
     expect(onOpenPerson).toHaveBeenCalledWith(22);
+  });
+
+  it.each([['sms', 'mms'], ['slack', 'discord'], ['rcs', 'whatsapp']])('reads a %s and %s conversation as chat bubbles', async (first, second) => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, first), message(2, second)], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    expect(await screen.findByRole('banner')).toBeTruthy();
+    expect(screen.getByRole('article', { name: 'Message 1' }).textContent).toContain('Body 1');
+    expect(screen.queryByRole('button', { name: /Expand message/ })).toBeNull();
+  });
+
+  it('keeps mail cards when a conversation mixes in email', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'sms'), message(2, 'email')], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    expect(await screen.findByRole('button', { name: /Expand message 1/ })).toBeTruthy();
+    expect(screen.queryByRole('banner')).toBeNull();
+  });
+
+  it('shows a chat bubble body failure with Retry while keeping the snippet', async () => {
+    let bodyRequests = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.pathname === '/api/v1/messages/2') {
+        bodyRequests += 1;
+        if (bodyRequests === 1) return Response.json({ error: 'internal_error', message: 'Failed to retrieve message' }, { status: 500 });
+        return Response.json({ ...message(2, 'whatsapp'), body: 'Recovered body 2' });
+      }
+      return Response.json({ id: 7, anchor_id: 2, messages: [{ ...omittedMessage(2), message_type: 'whatsapp' }], has_before: false, has_after: false, total: 1 });
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Failed to retrieve message');
+    expect(screen.getByRole('article', { name: 'Message 2' }).textContent).toContain('Preview 2');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Recovered body 2');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('scrolls an opened chat bubble clear of the sticky header', async () => {
+    const offsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
+    const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+      configurable: true,
+      get(this: HTMLElement) { return Number(this.getAttribute('data-message-id') ?? 0) * 100; }
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) { return this.classList.contains('chat-head') ? 48 : 0; }
+    });
+    try {
+      const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+        id: 7, anchor_id: 2, messages: [message(1, 'whatsapp'), message(2, 'whatsapp')], has_before: false, has_after: false, total: 2
+      }));
+      render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+      await screen.findByRole('article', { name: 'Message 2' });
+      const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+      await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 48 - 8));
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'offsetTop', offsetTop);
+      if (offsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', offsetHeight);
+      else delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+    }
+  });
+
+  it('keeps the reading position when earlier messages join the first bubble run', async () => {
+    const chat = (id: number) => ({ ...message(id, 'whatsapp'), sent_at: `2026-01-05T12:0${id}:00Z` });
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.searchParams.get('before') === '25' && url.searchParams.get('after') === '0') {
+        return Response.json({ id: 7, anchor_id: 2, messages: [chat(1), chat(2)], has_before: false, has_after: false, total: 2 });
+      }
+      return Response.json({ id: 7, anchor_id: 2, messages: [chat(2)], has_before: true, has_after: false, total: 2 });
+    });
+    const offsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
+    // Message 2 sits 50px lower once message 1 is above it; a detached element reports 0, as in a browser.
+    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (!this.isConnected) return 0;
+        const id = Number(this.getAttribute('data-message-id') ?? 0);
+        return id * 100 + (id === 2 && document.querySelector('[data-message-id="1"]') ? 50 : 0);
+      }
+    });
+    try {
+      render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+      await screen.findByRole('article', { name: 'Message 2' });
+      const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+      await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+      scroller.scrollTop = 70;
+      await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+      await screen.findByRole('article', { name: 'Message 1' });
+      await waitFor(() => expect(scroller.scrollTop).toBe(120));
+    } finally {
+      Object.defineProperty(HTMLElement.prototype, 'offsetTop', offsetTop);
+    }
   });
 
   it('sends optional start/end bounds when scoping to a chat burst day', async () => {

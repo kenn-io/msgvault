@@ -1,25 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
-import { chatBody, chatRuns, chatStyle, dayLabel, isChatMessageType, isEmojiOnly, linkify, mediaKind, splitSender } from './chat-thread';
+import { bubbleText, chatRuns, dayLabel, isEmojiOnly, linkify, mediaKind, splitSender } from './chat-thread';
 
 describe('chat-thread', () => {
-  it('reads WhatsApp, iMessage and SMS as chats, and mail as mail', () => {
-    expect(isChatMessageType('whatsapp')).toBe(true);
-    expect(isChatMessageType('sms')).toBe(true);
-    expect(isChatMessageType('email')).toBe(false);
-    expect(isChatMessageType(undefined)).toBe(false);
-    expect(chatStyle([{ messageType: 'imessage' }, { messageType: 'imessage' }, { messageType: 'sms' }])).toBe('imessage');
-    expect(chatStyle([{ messageType: 'matrix' }])).toBe('chat');
-  });
-
-  it('turns bridge placeholders into a caption, a forwarded flag and a missing tile', () => {
-    expect(chatBody('[video] ↷ Forwarded\n\n', true)).toEqual({ text: '', forwarded: true, placeholder: undefined });
-    expect(chatBody('[video] Vue depuis le pont !', false)).toEqual({
-      text: 'Vue depuis le pont !', forwarded: false, placeholder: { mediaType: 'video', filename: '' },
-    });
-    expect(chatBody('[file: agenda.pdf]', false).placeholder).toEqual({ mediaType: 'document', filename: 'agenda.pdf' });
-    expect(chatBody('￼', true).text).toBe('');
-    expect(chatBody('[🤣] not a placeholder', false)).toEqual({ text: '[🤣] not a placeholder', forwarded: false, placeholder: undefined });
+  it('shows message text as written, dropping only iMessage attachment markers', () => {
+    expect(bubbleText('[video] is the tag I use')).toBe('[video] is the tag I use');
+    expect(bubbleText('[file: agenda.pdf] ↷ Forwarded')).toBe('[file: agenda.pdf] ↷ Forwarded');
+    expect(bubbleText('\ufffc')).toBe('');
+    expect(bubbleText('\ufffchello')).toBe('hello');
   });
 
   it('shows up to three emoji alone as large emoji', () => {
@@ -30,12 +18,23 @@ describe('chat-thread', () => {
     expect(isEmojiOnly('12')).toBe(false);
   });
 
+  it('keeps a closing bracket inside the link only when the link opened it', () => {
+    expect(linkify('(see https://x.org/b_(c))')).toEqual([
+      { text: '(see ' },
+      { text: 'https://x.org/b_(c)', href: 'https://x.org/b_(c)' },
+      { text: ')' },
+    ]);
+    expect(linkify('[https://x.org/a]')[1]).toEqual({ text: 'https://x.org/a', href: 'https://x.org/a' });
+    expect(linkify('https://x.org/a_[1]!')[0]).toEqual({ text: 'https://x.org/a_[1]', href: 'https://x.org/a_[1]' });
+  });
+
   it('links http URLs and leaves trailing punctuation as text', () => {
     expect(linkify('see https://example.com/a, then (https://x.org/b_(c))')).toEqual([
       { text: 'see ' },
       { text: 'https://example.com/a', href: 'https://example.com/a' },
       { text: ', then (' },
-      { text: 'https://x.org/b_(c))', href: 'https://x.org/b_(c))' },
+      { text: 'https://x.org/b_(c)', href: 'https://x.org/b_(c)' },
+      { text: ')' },
     ]);
   });
 
@@ -51,6 +50,18 @@ describe('chat-thread', () => {
     expect(days.map((day) => day.label)).toEqual(['Yesterday', 'Today']);
     expect(days[0].runs.map((run) => run.messages.length)).toEqual([2, 1, 1]);
     expect(days[0].runs.map((run) => run.fromMe)).toEqual([false, true, true]);
+  });
+
+  it('tells senders apart by participant, falling back to the sender text', () => {
+    const at = (m: number) => new Date(2026, 10, 14, 9, m).toISOString();
+    const days = chatRuns([
+      { sentAt: at(0), sender: 'Sam', senderParticipantID: 1, fromMe: false },
+      { sentAt: at(1), sender: 'Sam', senderParticipantID: 2, fromMe: false },
+      { sentAt: at(2), sender: 'Sam', senderParticipantID: 2, fromMe: false },
+      { sentAt: at(3), sender: 'Sam', fromMe: false },
+      { sentAt: at(4), sender: 'Sam', fromMe: false },
+    ]);
+    expect(days[0].runs.map((run) => run.messages.length)).toEqual([1, 2, 2]);
   });
 
   it('names older days with their date', () => {

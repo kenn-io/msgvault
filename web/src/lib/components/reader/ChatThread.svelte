@@ -1,21 +1,23 @@
 <script lang="ts">
+  import { Button } from '@kenn-io/kit-ui';
   import FileText from '@lucide/svelte/icons/file-text';
   import Film from '@lucide/svelte/icons/film';
   import ImageIcon from '@lucide/svelte/icons/image';
   import Lock from '@lucide/svelte/icons/lock';
-  import Mic from '@lucide/svelte/icons/mic';
   import Music from '@lucide/svelte/icons/music';
-  import Sticker from '@lucide/svelte/icons/sticker';
   import Video from '@lucide/svelte/icons/video';
 
   import type { APIClient } from '../../api/client';
   import type { ArchiveAttachment, ArchiveMessageDetail, MessageViewMode } from '../../archive/types';
   import { formatBytes } from '../../util/format';
   import IdentityAvatar from '../common/IdentityAvatar.svelte';
+  import MediaThumbnail from '../files/MediaThumbnail.svelte';
+  import { isSupportedThumbnailMIME } from '../files/preview-bytes';
+  import MessageTasks from '../tasks/MessageTasks.svelte';
   import MessageMenu from './MessageMenu.svelte';
+  import MessageRecordings from './MessageRecordings.svelte';
   import PersonLink from './PersonLink.svelte';
-  import { chatBody, chatRuns, chatStyle, isEmojiOnly, linkify, senderHue, splitSender } from './chat-thread';
-  import Forward from '@lucide/svelte/icons/forward';
+  import { bubbleText, chatRuns, isEmojiOnly, linkify, senderKey, splitSender } from './chat-thread';
 
   let {
     messages,
@@ -23,6 +25,7 @@
     activeId,
     client = undefined,
     bodyPending = () => false,
+    bodyErrors = {},
     onSelect = undefined,
     onLoadBody = undefined,
     onOpenPerson = undefined,
@@ -31,81 +34,103 @@
     messages: ArchiveMessageDetail[];
     /** The conversation's own name, such as a WhatsApp group's subject. */
     title?: string;
-    /** The message the thread opened at, or the one last clicked. */
+    /** The message the thread opened at, or the one last selected. */
     activeId: number;
     client?: APIClient;
     bodyPending?: (id: number) => boolean;
+    /** Failed full-message loads, by message ID. */
+    bodyErrors?: Record<number, string>;
     onSelect?: (id: number) => void;
-    /** Loads a body that the conversation window sent as a snippet only. */
+    /** Loads, or retries loading, a body that the conversation window sent as a snippet only. */
     onLoadBody?: (id: number) => void;
     onOpenPerson?: (participantID: number, messageID: number) => void;
     onOpenSettings?: () => void;
   } = $props();
 
-  let menuError = $state('');
-  const style = $derived(chatStyle(messages));
-  const days = $derived(chatRuns(messages));
-  // A group shows each sender's name and avatar; a one-to-one chat does not.
-  const isGroup = $derived(new Set(messages.filter((m) => !m.fromMe).map((m) => m.sender)).size > 1);
-  // The people heard from in this window, most active first.
-  const people = $derived.by(() => {
-    const byName = new Map<string, { name: string; address: string; participantID?: number; count: number }>();
-    for (const message of messages) {
-      if (message.fromMe || !message.sender) continue;
-      const entry = byName.get(message.sender) ?? { ...splitSender(message.sender), participantID: message.senderParticipantID, count: 0 };
-      entry.count += 1;
-      entry.participantID ??= message.senderParticipantID;
-      byName.set(message.sender, entry);
-    }
-    return [...byName.values()].sort((a, b) => b.count - a.count);
-  });
-  const network = $derived(({ whatsapp: 'WhatsApp', imessage: 'iMessage', sms: 'SMS', chat: 'Chat' } as const)[style]);
+  interface Person {
+    key: string;
+    name: string;
+    address: string;
+    participantID?: number;
+    count: number;
+  }
 
-  const labels: Record<string, string> = {
-    image: 'Photo', video: 'Video', gif: 'GIF', audio: 'Audio',
-    voice_note: 'Voice note', sticker: 'Sticker', document: 'Document',
-  };
+  let menuError = $state('');
+  let tasksRefresh = $state(0);
+  const days = $derived(chatRuns(messages));
+  // The people in this window, most active first: the senders heard from, or
+  // the recipients when only the owner's messages are loaded.
+  const people = $derived.by(() => {
+    const byKey = new Map<string, Person>();
+    const add = (key: string, display: string, participantID: number | undefined) => {
+      const entry = byKey.get(key) ?? { key, ...splitSender(display), participantID, count: 0 };
+      entry.count += 1;
+      byKey.set(key, entry);
+    };
+    for (const message of messages) {
+      if (!message.fromMe && message.sender) add(senderKey(message), message.sender, message.senderParticipantID);
+    }
+    if (byKey.size === 0) {
+      for (const message of messages) {
+        for (const recipient of message.recipientParticipants ?? []) {
+          if (message.fromMe && recipient.participantID !== message.ownerParticipantID) {
+            add(`participant:${recipient.participantID}`, recipient.display, recipient.participantID);
+          }
+        }
+      }
+    }
+    return [...byKey.values()].sort((a, b) => b.count - a.count);
+  });
+  // A group shows each sender's name and avatar; a one-to-one chat does not.
+  const isGroup = $derived(people.length > 1);
+
+  const labels: Record<string, string> = { image: 'Photo', video: 'Video', gif: 'GIF', audio: 'Audio' };
   function iconFor(mediaType: string | undefined) {
     switch (mediaType) {
       case 'image': return ImageIcon;
       case 'video': return Video;
       case 'gif': return Film;
       case 'audio': return Music;
-      case 'voice_note': return Mic;
-      case 'sticker': return Sticker;
       default: return FileText;
     }
   }
-  function visual(attachment: ArchiveAttachment): boolean {
-    return ['image', 'video', 'gif', 'sticker'].includes(attachment.mediaType ?? '') ||
-      (!attachment.mediaType && attachment.mimeType.startsWith('image/'));
+  /** Photos the bounded preview can decode; everything else is a download tile. */
+  function previewable(attachment: ArchiveAttachment): boolean {
+    return Boolean(client && attachment.stored && isSupportedThumbnailMIME(attachment.mimeType));
   }
-  /** HEIC and TIFF photos download instead: most browsers cannot draw them. */
-  function browserImage(mimeType: string): boolean {
-    return /^image\/(jpeg|png|gif|webp|avif|svg\+xml)$/.test(mimeType);
+  function thumbnailFile(attachment: ArchiveAttachment) {
+    return {
+      id: attachment.id,
+      filename: attachment.filename,
+      mime_type: attachment.mimeType,
+      mime_family: 'image',
+      size_bytes: attachment.sizeBytes,
+      content_state: 'unverified' as const,
+      content_available: null,
+    };
   }
   function time(value: string): string {
     return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
-  function parse(message: ArchiveMessageDetail) {
-    const parsed = chatBody(message.body || message.snippet || '', message.attachments.length > 0);
-    const placeholder: ArchiveAttachment[] = parsed.placeholder
-      ? [{ id: -message.id, filename: parsed.placeholder.filename, mimeType: '', sizeBytes: 0, mediaType: parsed.placeholder.mediaType }]
-      : [];
-    // iMessage stores each link preview as .pluginPayloadAttachment files; the link itself is in the text.
-    const real = message.attachments.filter((a) => !a.filename.endsWith('.pluginPayloadAttachment'));
-    return { ...parsed, attachments: [...real, ...placeholder] };
+  function senderName(message: ArchiveMessageDetail): string {
+    return message.fromMe ? 'You' : splitSender(message.sender).name || 'Unknown sender';
+  }
+  function selectFromKeyboard(event: KeyboardEvent, id: number): void {
+    // Enter and Space on a link or button inside the bubble belong to that control.
+    if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+    event.preventDefault();
+    onSelect?.(id);
   }
 </script>
 
-<div class={`chat chat--${style}`}>
+<div class="chat">
   <header class="chat-head">
     <IdentityAvatar label={(isGroup ? title : people[0]?.name) || '?'} size={32} />
     <div class="chat-head-text">
       {#if isGroup || people.length === 0}
         <strong>{title || people.map((p) => p.name).join(', ') || 'Chat'}</strong>
         {#if isGroup}
-          <span class="chat-head-sub">{#each people.slice(0, 6) as person, index (person.name)}{#if index > 0}, {/if}<PersonLink name={person.name} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}{#if people.length > 6} and {people.length - 6} more{/if}</span>
+          <span class="chat-head-sub">{#each people.slice(0, 6) as person, index (person.key)}{#if index > 0}, {/if}<PersonLink name={person.name} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}{#if people.length > 6} and {people.length - 6} more{/if}</span>
         {/if}
       {:else}
         <strong><PersonLink name={people[0].name} participantID={people[0].participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} /></strong>
@@ -113,7 +138,6 @@
         {#if sub}<span class="chat-head-sub">{sub}</span>{/if}
       {/if}
     </div>
-    <span class="chat-network">{network}</span>
   </header>
   <div class="chat-body">
     {#each days as day (day.key)}
@@ -121,51 +145,43 @@
       {#each day.runs as run (run.messages[0].id)}
         {@const out = run.fromMe}
         {@const head = run.messages[0]}
-        <div class="run" class:out class:in={!out} style={`--sender-hue: ${senderHue(head.sender)}`}>
+        <div class="run" class:out class:in={!out}>
           {#if isGroup && !out}
             <span class="run-face"><IdentityAvatar label={splitSender(head.sender).name || '?'} size={28} /></span>
           {/if}
           <div class="col">
             {#each run.messages as message, index (message.id)}
-              {@const parsed = parse(message)}
-              {@const body = parsed.text}
-              {@const visuals = parsed.attachments.filter(visual)}
-              {@const files = parsed.attachments.filter((a) => !visual(a))}
-              {@const emoji = isEmojiOnly(body) && parsed.attachments.length === 0 && !parsed.forwarded}
+              {@const body = bubbleText(message.body || message.snippet || '')}
+              {@const photos = message.attachments.filter(previewable)}
+              {@const files = message.attachments.filter((a) => !previewable(a))}
+              {@const emoji = isEmojiOnly(body) && message.attachments.length === 0}
               {@const last = index === run.messages.length - 1}
-              <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -- the
-                   bubble is a reading surface; the message menu and links inside it are the keyboard targets. -->
+              {@const active = message.id === activeId}
+              {@const named = isGroup && !out && index === 0}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the
+                   bubble is selectable by click or Enter; links and buttons inside it stay their own targets. -->
               <article
                 class="bubble"
                 class:tail={last}
                 class:emoji
-                class:has-media={visuals.length > 0}
-                class:active={message.id === activeId}
+                class:has-media={photos.length > 0}
+                class:active
                 data-message-id={message.id}
                 aria-label={`Message ${message.id}`}
-                aria-current={message.id === activeId ? 'true' : undefined}
+                aria-current={active ? 'true' : undefined}
+                tabindex="0"
                 onclick={() => onSelect?.(message.id)}
+                onkeydown={(event) => selectFromKeyboard(event, message.id)}
               >
-                {#if isGroup && !out && index === 0}
+                {#if named}
                   <span class="sender"><PersonLink name={splitSender(message.sender).name || 'Unknown sender'} participantID={message.senderParticipantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} /></span>
+                {:else}
+                  <span class="kit-sr-only">{senderName(message)}: </span>
                 {/if}
-                {#if parsed.forwarded}<span class="forwarded"><Forward size={12} aria-hidden="true" />Forwarded</span>{/if}
-                {#each visuals as attachment (attachment.id)}
-                  {@const Icon = iconFor(attachment.mediaType)}
-                  {@const label = labels[attachment.mediaType ?? ''] ?? 'Image'}
-                  {#if attachment.stored && browserImage(attachment.mimeType)}
-                    <a class="media" href={`/api/v1/files/${attachment.id}/content`} target="_blank" rel="noopener noreferrer">
-                      <img src={`/api/v1/files/${attachment.id}/content`} alt={attachment.filename || label} loading="lazy" />
-                    </a>
-                  {:else}
-                    {@const href = attachment.stored ? `/api/v1/files/${attachment.id}/content` : undefined}
-                    <svelte:element this={href ? 'a' : 'span'} class="media media--missing" {href}
-                      download={attachment.stored ? attachment.filename : undefined}>
-                      <Icon size={22} aria-hidden="true" />
-                      <span>{label}</span>
-                      <small>{attachment.stored ? `Download ${(attachment.filename.split('.').pop() ?? '').toUpperCase()}` : 'Not archived'}</small>
-                    </svelte:element>
-                  {/if}
+                {#each photos as attachment (attachment.id)}
+                  <a class="media" href={`/api/v1/files/${attachment.id}/content`} target="_blank" rel="noopener noreferrer">
+                    {#if client}<MediaThumbnail {client} file={thumbnailFile(attachment)} />{/if}
+                  </a>
                 {/each}
                 {#each files as attachment (attachment.id)}
                   {@const Icon = iconFor(attachment.mediaType)}
@@ -187,17 +203,35 @@
                   <p class="text">{#each linkify(body) as part, partIndex (partIndex)}{#if part.href}<a href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}</p>
                 {/if}
                 {#if message.bodyOmitted}
-                  <button type="button" class="more" disabled={bodyPending(message.id)} onclick={(event) => { event.stopPropagation(); onLoadBody?.(message.id); }}>
-                    {bodyPending(message.id) ? 'Loading…' : 'Show the whole message'}
-                  </button>
+                  {#if bodyErrors[message.id]}
+                    <span class="body-error">
+                      <span role="alert">{bodyErrors[message.id]}</span>
+                      <Button label="Retry" size="sm" surface="soft" onclick={() => onLoadBody?.(message.id)} />
+                    </span>
+                  {:else}
+                    <button type="button" class="more" disabled={bodyPending(message.id)} onclick={(event) => { event.stopPropagation(); onLoadBody?.(message.id); }}>
+                      {bodyPending(message.id) ? 'Loading…' : 'Show the whole message'}
+                    </button>
+                  {/if}
                 {/if}
                 <time datetime={message.sentAt} data-mono>{time(message.sentAt)}</time>
               </article>
-              {#if message.id === activeId && client}
-                <div class="tools">
-                  <MessageMenu {client} {message} hasRenderableHTML={false} viewMode={'text' as MessageViewMode} {onOpenSettings} onError={(error) => menuError = error} />
-                  {#if menuError}<span role="alert">{menuError}</span>{/if}
-                </div>
+              {#if active}
+                {#if message.relatedMessageId}
+                  <a class="related" href={`/messages/${message.relatedMessageId}`}>
+                    {message.messageType === 'meeting_transcript' ? 'Open conversation' : 'Open meeting'}
+                  </a>
+                {/if}
+                {#if client}
+                  <div class="tools">
+                    <MessageMenu {client} {message} hasRenderableHTML={false} viewMode={'text' as MessageViewMode} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} onError={(error) => menuError = error} />
+                    {#if menuError}<span role="alert">{menuError}</span>{/if}
+                  </div>
+                  <div class="extras">
+                    <MessageTasks {client} messageId={message.id} title={message.subject} refresh={tasksRefresh} showSetup={false} onsettings={onOpenSettings} />
+                    {#if message.attachments.length > 0}<MessageRecordings {client} {message} messageId={message.id} />{/if}
+                  </div>
+                {/if}
               {/if}
             {/each}
           </div>
@@ -210,11 +244,8 @@
 
 <style>
   .chat {
-    --chat-in: var(--bg-surface);
-    --chat-out: color-mix(in srgb, var(--accent-green) 22%, var(--bg-surface));
-    --chat-out-ink: var(--text-primary);
-    --chat-bg: color-mix(in srgb, var(--accent-amber) 5%, var(--bg-canvas));
-    --chat-dot: color-mix(in srgb, var(--text-muted) 14%, transparent);
+    --chat-in: color-mix(in srgb, var(--text-muted) 14%, var(--bg-surface));
+    --chat-out: color-mix(in srgb, var(--accent-blue) 26%, var(--bg-surface));
     /* kit-ui-check-ignore: the time and badge sit on a photo, so they need fixed white on a dark scrim. */
     --chat-on-photo: #fff;
     /* kit-ui-check-ignore: see --chat-on-photo. */
@@ -223,23 +254,8 @@
     min-height: 100%;
     flex: none;
     flex-direction: column;
-    background-color: var(--chat-bg);
-    background-image: radial-gradient(var(--chat-dot) 1px, transparent 1.3px);
-    background-size: 22px 22px;
+    background: var(--bg-canvas);
   }
-
-  /* iMessage: blue bubbles out, grey in, plain background. SMS: green out. */
-  .chat--imessage,
-  .chat--sms {
-    --chat-in: color-mix(in srgb, var(--text-muted) 16%, var(--bg-surface));
-    --chat-out: var(--accent-blue);
-    /* kit-ui-check-ignore: text on a solid accent bubble stays white in both themes, as on a phone. */
-    --chat-out-ink: #fff;
-    --chat-bg: var(--bg-canvas);
-    background-image: none;
-  }
-
-  .chat--sms { --chat-out: var(--accent-green); }
 
   .chat-head {
     position: sticky;
@@ -250,8 +266,7 @@
     gap: var(--space-3);
     padding: var(--space-2) var(--pane-pad-x);
     border-bottom: 1px solid var(--border-muted);
-    background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
-    backdrop-filter: saturate(1.4) blur(12px);
+    background: var(--bg-surface);
   }
 
   .chat-head-text {
@@ -274,12 +289,6 @@
     font-size: var(--font-size-xs);
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .chat-network {
-    flex: none;
-    color: var(--text-muted);
-    font-size: var(--font-size-xs);
   }
 
   .chat-body {
@@ -331,8 +340,9 @@
   .bubble {
     position: relative;
     max-width: 100%;
-    padding: 6px 9px 7px 10px;
+    padding: 5px 8px 6px 9px;
     border-radius: 12px;
+    border: 1px solid var(--border-default);
     background: var(--chat-in);
     box-shadow: var(--shadow-sm);
     color: var(--text-primary);
@@ -342,10 +352,7 @@
     cursor: default;
   }
 
-  .out .bubble {
-    background: var(--chat-out);
-    color: var(--chat-out-ink);
-  }
+  .out .bubble { background: var(--chat-out); }
 
   .in .bubble:not(:first-child) { border-top-left-radius: 5px; }
   .in .bubble:not(.tail) { border-bottom-left-radius: 5px; }
@@ -357,8 +364,14 @@
     outline-offset: 2px;
   }
 
+  .bubble:focus-visible {
+    outline: var(--focus-ring);
+    outline-offset: 2px;
+  }
+
   .bubble.emoji {
-    padding: 0 2px 14px;
+    padding: 0 2px 4px;
+    border: 0;
     background: none;
     box-shadow: none;
     font-size: 36px;
@@ -372,22 +385,10 @@
   .sender {
     display: block;
     margin-bottom: 2px;
-    color: oklch(0.55 0.14 var(--sender-hue));
+    color: var(--text-secondary);
     font-size: 12.5px;
     font-weight: 600;
   }
-
-  .forwarded {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    margin: 0 0 3px 2px;
-    color: color-mix(in srgb, currentColor 60%, transparent);
-    font-size: 12px;
-    font-style: italic;
-  }
-
-  .has-media .forwarded { margin: 3px 6px 2px; }
 
   .text {
     margin: 0;
@@ -408,7 +409,6 @@
     line-height: 1;
     white-space: nowrap;
   }
-
   .text { display: inline; }
   .bubble::after { display: table; clear: both; content: ''; }
 
@@ -425,35 +425,12 @@
   .bubble.has-media time { margin-right: 6px; margin-bottom: 2px; }
 
   .media {
-    position: relative;
     display: block;
+    width: min(260px, 100%);
     overflow: hidden;
     border-radius: 9px;
     margin-bottom: 2px;
   }
-
-  .media img {
-    display: block;
-    max-width: min(300px, 100%);
-    max-height: 320px;
-    object-fit: cover;
-  }
-
-
-  .media--missing {
-    display: grid;
-    width: 220px;
-    height: 140px;
-    place-content: center;
-    justify-items: center;
-    gap: 2px;
-    background: color-mix(in srgb, var(--text-muted) 14%, transparent);
-    color: var(--text-secondary);
-    font-size: var(--font-size-sm);
-    text-decoration: none;
-  }
-
-  .media--missing small { color: var(--text-muted); font-size: var(--font-size-xs); }
 
   .file {
     display: flex;
@@ -488,6 +465,21 @@
 
   .out .more { color: inherit; text-decoration: underline; }
 
+  .body-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: 4px;
+    color: var(--text-danger);
+    font-size: var(--font-size-xs);
+  }
+
+  .col:has(.extras) { width: min(72%, 520px); }
+  .extras { align-self: stretch; }
+
+  .related { font-size: var(--font-size-xs); }
+
   .tools {
     display: flex;
     align-items: center;
@@ -503,7 +495,7 @@
     justify-content: center;
     margin: 0;
     padding: var(--space-2) var(--space-4) var(--space-3);
-    background: linear-gradient(transparent, var(--chat-bg) 45%);
+    background: linear-gradient(transparent, var(--bg-canvas) 45%);
   }
 
   .chat-foot span {
