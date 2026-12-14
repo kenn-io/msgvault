@@ -1,7 +1,7 @@
 import LinkifyIt from 'linkify-it';
 
 import type { ArchiveMessageDetail } from '../../archive/types';
-import { browserTimeZone, localDate } from '../../timeline/format';
+import { browserTimeZone, dayHeading, localDate } from '../../timeline/format';
 
 /** The identity a sender is grouped by: the participant when known, else the sender text. */
 export function senderKey(message: Pick<ArchiveMessageDetail, 'sender' | 'senderParticipantID'>): string {
@@ -23,10 +23,6 @@ export interface ChatDay<T> {
   runs: ChatRun<T>[];
 }
 
-function dayLabel(date: Date): string {
-  return date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
-}
-
 /** Splits a chat into local days, and each day into runs of one sender. */
 export function chatRuns<T extends Pick<ArchiveMessageDetail, 'sentAt' | 'sender' | 'senderParticipantID' | 'fromMe'>>(
   messages: T[],
@@ -38,7 +34,7 @@ export function chatRuns<T extends Pick<ArchiveMessageDetail, 'sentAt' | 'sender
     const key = localDate(message.sentAt, timezone);
     let day = days[days.length - 1];
     if (!day || day.key !== key) {
-      day = { key, label: dayLabel(new Date(message.sentAt)), runs: [] };
+      day = { key, label: dayHeading(key), runs: [] };
       days.push(day);
       previous = undefined;
     }

@@ -42,6 +42,13 @@ describe('PersonMediaGallery', () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ key: 'file:7' }), expect.any(HTMLElement));
   });
 
+  it('names an item without a preview once', () => {
+    render(PersonMediaGallery, { client: createAPIClient(vi.fn<typeof fetch>()), rows: [media()] });
+
+    expect(screen.getByText('No preview')).toBeDefined();
+    expect(screen.getAllByText('photo.png')).toHaveLength(1);
+  });
+
   it('offers explicit bounded pagination instead of eager loading every page', async () => {
     const onLoadMore = vi.fn();
     render(PersonMediaGallery, {

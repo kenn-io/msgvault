@@ -190,12 +190,12 @@
     const requestedStart = start;
     const requestedEnd = end;
     if (loadedWindow?.conversation === requestedConversation && loadedWindow.start === requestedStart && loadedWindow.end === requestedEnd && untrack(() => messages.some((message) => message.id === requestedAnchor))) {
+      if (untrack(() => activeAnchor) !== requestedAnchor) void revealAnchor(requestedAnchor);
       activeAnchor = requestedAnchor;
       untrack(() => {
         expanded.add(requestedAnchor);
         ensureBody(requestedAnchor);
       });
-      void revealAnchor(requestedAnchor);
       return;
     }
     activeAnchor = requestedAnchor;

@@ -221,6 +221,12 @@ describe('ChatThread', () => {
     expect(link.getAttribute('href')).toBe('/messages/90');
   });
 
+  it('names an unnamed photo link', () => {
+    const attachments: ArchiveAttachment[] = [{ id: 8, stored: true, filename: '', mimeType: 'image/jpeg', sizeBytes: 2_000 }];
+    render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 2, client: createAPIClient(vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }))) });
+    expect(screen.getByRole('link', { name: 'Attachment' }).getAttribute('title')).toBe('Attachment');
+  });
+
   it('previews photos through the bounded thumbnail and falls back to a download tile', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       if (new URL((input as Request).url).pathname === '/api/v1/files/8/content') {
@@ -243,6 +249,8 @@ describe('ChatThread', () => {
     expect(within(article).getByRole('link', { name: /huge\.jpg/ }).getAttribute('download')).toBe('huge.jpg');
     const atLimit = await within(article).findByRole('img', { name: 'Thumbnail limit.jpg' });
     expect(atLimit.closest('a')?.getAttribute('href')).toBe('/api/v1/files/8/content');
+    expect(atLimit.closest('a')?.getAttribute('aria-label')).toBe('limit.jpg');
+    expect(atLimit.closest('a')?.getAttribute('title')).toBe('limit.jpg');
     expect(within(article).getByRole('link', { name: /IMG_1\.heic/ }).getAttribute('download')).toBe('IMG_1.heic');
     expect(within(article).getByText('Not archived')).toBeTruthy();
   });

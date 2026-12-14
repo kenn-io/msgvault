@@ -50,7 +50,6 @@
     participantID?: number;
   }
 
-  let menuError = $state('');
   let tasksRefresh = $state(0);
   const days = $derived(chatRuns(messages));
   // The owner's own participant IDs, known from the messages they sent.
@@ -156,7 +155,8 @@
                   <span class="kit-sr-only">{senderName(message)}: </span>
                 {/if}
                 {#each photos as attachment (attachment.id)}
-                  <a class="media" href={`/api/v1/files/${attachment.id}/content`} target="_blank" rel="noopener noreferrer">
+                  {@const name = attachment.filename || 'Attachment'}
+                  <a class="media" href={`/api/v1/files/${attachment.id}/content`} title={name} aria-label={name} target="_blank" rel="noopener noreferrer">
                     {#if client}<MediaThumbnail {client} file={thumbnailFile(attachment)} />{/if}
                   </a>
                 {/each}
@@ -206,8 +206,7 @@
                 {/if}
                 {#if client}
                   <div class="tools">
-                    <MessageMenu {client} {message} hasRenderableHTML={hasHTMLBody(message)} viewMode={viewModes[message.id] ?? 'html'} {onViewModeChange} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} onError={(error) => menuError = error} />
-                    {#if menuError}<span role="alert">{menuError}</span>{/if}
+                    <MessageMenu {client} {message} hasRenderableHTML={hasHTMLBody(message)} viewMode={viewModes[message.id] ?? 'html'} {onViewModeChange} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} />
                   </div>
                   <div class="extras">
                     {#if message.attachments.length > 0}<MessageRecordings {client} {message} messageId={message.id} />{/if}
@@ -418,8 +417,5 @@
   .tools {
     display: flex;
     align-items: center;
-    gap: var(--space-2);
-    color: var(--text-danger);
-    font-size: var(--font-size-xs);
   }
 </style>

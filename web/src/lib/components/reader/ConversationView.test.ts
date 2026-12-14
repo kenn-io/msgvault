@@ -236,6 +236,27 @@ describe('ConversationView', () => {
     await waitFor(() => expect(scroller.scrollTop).toBe(120));
   });
 
+  it('leaves the thread where it is when a clicked bubble becomes the anchor', async () => {
+    mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'whatsapp'), message(2, 'whatsapp'), message(3, 'whatsapp')],
+      has_before: false, has_after: false, total: 3
+    }));
+    const props = { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 };
+    const onAnchorChange = vi.fn();
+    const rendered = render(ConversationView, { ...props, onAnchorChange });
+    const bubble = await screen.findByRole('article', { name: /^Message 3 from / });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+
+    scroller.scrollTop = 70;
+    await fireEvent.click(bubble);
+    expect(onAnchorChange).toHaveBeenCalledWith(3);
+    await rendered.rerender({ ...props, anchorId: 3, onAnchorChange });
+    await tick();
+    expect(scroller.scrollTop).toBe(70);
+  });
+
   it('sends optional start/end bounds when scoping to a chat burst day', async () => {
     const requests: Request[] = [];
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
