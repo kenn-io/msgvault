@@ -390,8 +390,8 @@ func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
 	assert.Equal(t, "Example Org", org.Name)
 	points, err := st.ListPersonContactPointsContext(t.Context(), 1, true)
 	require.NoError(t, err)
-	require.Len(t, points, 1)
-	assert.Equal(t, "https://cat.example.test", points[0].OriginalValue)
+	require.Len(t, points, 2)
+	assert.ElementsMatch(t, []string{"https://github.com/Octo-Cat", "https://cat.example.test"}, []string{points[0].OriginalValue, points[1].OriginalValue})
 
 	// A second run finds the same person, whatever the login's case.
 	beforeLookup := *requests

@@ -80,3 +80,6 @@ company that matches several organizations is left out. Add it with
 name uses an observed name from the login's linked participants, else the
 login. See the
 [CLI reference](../cli-reference.md#person).
+
+After an account is renamed, `--github <new login>` creates a second person;
+join the two with `msgvault person merge`.

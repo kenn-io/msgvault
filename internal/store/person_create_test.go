@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/personenrichment"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -925,17 +926,16 @@ func TestSeedPersonFromNewParticipant(t *testing.T) {
 	assert.Empty(names, "a login fallback is not a name GitHub supplied")
 	points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
 	require.NoError(err)
-	require.Len(points, 2)
-	kinds := map[store.ContactAddressKind]string{}
+	require.Len(points, 3)
+	kinds := map[store.ContactAddressKind][]string{}
 	for _, point := range points {
 		assert.Equal(store.ProvenanceEnrichment, point.Envelope.Source)
 		require.NotNil(point.Envelope.SourceRef)
 		assert.Equal(seedRef, *point.Envelope.SourceRef)
-		kinds[point.AddressKind] = point.OriginalValue
+		kinds[point.AddressKind] = append(kinds[point.AddressKind], point.OriginalValue)
 	}
-	assert.Equal(map[store.ContactAddressKind]string{
-		store.ContactAddressEmail: "octo@example.test", store.ContactAddressURL: "https://cat.example.test",
-	}, kinds)
+	assert.Equal([]string{"octo@example.test"}, kinds[store.ContactAddressEmail])
+	assert.ElementsMatch([]string{seedRef, "https://cat.example.test"}, kinds[store.ContactAddressURL])
 	employments, err := f.Store.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: person.ID})
 	require.NoError(err)
 	require.Len(employments, 1)
@@ -945,6 +945,25 @@ func TestSeedPersonFromNewParticipant(t *testing.T) {
 	assert.True(employments[0].IsPrimary, "the new person's company is its primary employment")
 	assert.True(employments[0].IsCurrent)
 	assert.Equal(int64(1), inferenceRevision(t, f.Store, person.ID))
+}
+
+func TestSeedPersonProfileURLFeedsEnrichment(t *testing.T) {
+	for _, blog := range []string{"", seedRef} {
+		t.Run("blog="+blog, func(t *testing.T) {
+			f := storetest.New(t)
+			person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "", store.PersonProfileSeed{SourceRef: seedRef, Blog: blog})
+			require.NoError(t, err)
+			points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
+			require.NoError(t, err)
+			require.Len(t, points, 1)
+			assert.Equal(t, store.ContactAddressURL, points[0].AddressKind)
+			assert.Equal(t, seedRef, points[0].OriginalValue)
+			input, err := f.Store.LoadRequestInput(t.Context(), personenrichment.WorkLease{PersonID: person.ID})
+			require.NoError(t, err)
+			require.Len(t, input.PublicProfileURLs, 1)
+			assert.Equal(t, points[0].NormalizedValue, input.PublicProfileURLs[0].Value)
+		})
+	}
 }
 
 func TestSeedPersonUsesProfileNameForNewParticipant(t *testing.T) {
@@ -1089,9 +1108,9 @@ func TestSeedPersonEmailOwnership(t *testing.T) {
 				kinds = append(kinds, point.AddressKind)
 			}
 			if tc.want == nil {
-				assert.ElementsMatch(t, []store.ContactAddressKind{store.ContactAddressEmail, store.ContactAddressURL}, kinds)
+				assert.ElementsMatch(t, []store.ContactAddressKind{store.ContactAddressEmail, store.ContactAddressURL, store.ContactAddressURL}, kinds)
 			} else {
-				assert.Equal(t, []store.ContactAddressKind{store.ContactAddressURL}, kinds)
+				assert.Equal(t, []store.ContactAddressKind{store.ContactAddressURL, store.ContactAddressURL}, kinds)
 			}
 			github, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
 			require.NoError(t, err)
@@ -1163,7 +1182,7 @@ func TestSeedPersonDropsInvalidFields(t *testing.T) {
 	assert.Empty(droppedNames)
 	points, err := f.Store.ListPersonContactPointsContext(t.Context(), dropped.ID, true)
 	require.NoError(err)
-	assert.Len(points, 1, "only the URL that parses is kept")
+	assert.Len(points, 2, "both the profile URL and the accepted blog are kept")
 	employments, err := f.Store.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: dropped.ID})
 	require.NoError(err)
 	assert.Empty(employments)

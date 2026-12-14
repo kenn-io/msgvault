@@ -688,9 +688,14 @@ func (s *Store) seedPersonProfileTx(
 	for _, field := range []struct {
 		kind  ContactAddressKind
 		value string
-	}{{ContactAddressEmail, seed.Email}, {ContactAddressURL, seed.Blog}} {
+	}{{ContactAddressEmail, seed.Email}, {ContactAddressURL, seed.SourceRef}, {ContactAddressURL, seed.Blog}} {
 		point, err := newPersonCreateContactPoint(field.kind, PersonCreateContact{Value: field.value})
 		if err != nil {
+			continue
+		}
+		if slices.ContainsFunc(points, func(existing personCreateContactPoint) bool {
+			return existing.kind == point.kind && existing.normalized == point.normalized
+		}) {
 			continue
 		}
 		if field.kind == ContactAddressEmail {
