@@ -380,7 +380,6 @@ type WhatsAppBridgeOptions struct {
 	Full                bool
 	Rooms, ExcludeRooms []string
 	Progress            func(string)
-	now                 func() time.Time
 }
 
 // WhatsAppBridgeSummary counts one bridge import across its logins.
@@ -416,14 +415,10 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 	if opts.UserID == "" {
 		return nil, errors.New("matrix user ID required")
 	}
-	now := time.Now
-	if opts.now != nil {
-		now = opts.now
-	}
 	// A login whose source has no finished bridge run yet needs its whole
 	// history; the others only need the recent window.
 	full := opts.Full
-	since := now().Add(-whatsAppBridgeWindow)
+	since := time.Now().Add(-whatsAppBridgeWindow)
 	sources := map[string]*store.Source{}
 	logins, err := bridge.logins(ctx, opts.UserID)
 	if err != nil {
