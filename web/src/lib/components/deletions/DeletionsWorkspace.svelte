@@ -104,7 +104,7 @@
   const cancellable = (status: string): boolean => status === 'pending' || status === 'in_progress';
 </script>
 
-<main class="deletions" aria-label="Staged deletions">
+<main class="deletions touch-controls" aria-label="Staged deletions">
   <PageHeader title="Staged deletions">
     {#snippet actions()}
       {#if cancelledCount > 0}
@@ -112,13 +112,13 @@
       {/if}
     {/snippet}
   </PageHeader>
-  {#if controller.error && batches.length > 0}
-    <InlineNotice message={controller.error} actionLabel="Retry" onaction={() => void load()} />
+  {#if controller.loadFailure && batches.length > 0}
+    <InlineNotice message="Can't load staged deletions." actionLabel="Retry" onaction={() => void load()} />
   {/if}
 
   {#if loading}
     <p class="muted" role="status">Loading…</p>
-  {:else if controller.error && batches.length === 0}
+  {:else if controller.loadFailure && batches.length === 0}
     {@const failure = controller.loadFailure}
     <LoadError title={failure?.explained && failure.message ? failure.message : "Can't load staged deletions"} message={failure?.message} code={failure?.code}
       unreachable={failure?.unreachable} onretry={() => void load()} align="top" />
@@ -176,7 +176,7 @@
     onclose={close}
     footer={cancellable(status) ? cancelAction : undefined}
   >
-    <div class="panel">
+    <div class="panel touch-controls">
       {#if detailError}<InlineNotice message={detailError} actionLabel="Retry" onaction={() => void readDetail(selectedID!)} />{/if}
       <div class="line">
         <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>

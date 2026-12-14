@@ -7,10 +7,10 @@ import { loadFailureFrom, type LoadFailure } from '../explore/loader.svelte';
 /** Shared staged deletion list and cancellation. */
 export class DeletionsController {
   batches = $state<DeletionManifestSummary[]>([]);
-  visible = $derived(this.batches.some(batch => ['pending', 'in_progress', 'failed'].includes(batch.status)));
   loading = $state(false);
   loadFailure = $state<LoadFailure>();
-  error = $derived(this.loadFailure ? "Can't load staged deletions." : '');
+  /** Also true while the list can't load, so the sidebar entry opens the retry screen. */
+  visible = $derived(Boolean(this.loadFailure) || this.batches.some(batch => ['pending', 'in_progress', 'failed'].includes(batch.status)));
   #client: APIClient;
   #disposed = false;
   #loaded = false;

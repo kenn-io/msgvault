@@ -66,9 +66,8 @@ it('keeps cancellation when a stale list arrives and the follow-up refresh fails
     const afterCancel = controller.refresh();
     finish!(Response.json({ manifests: [batch('staged', 'pending')] }));
     await Promise.all([poll, afterCancel]);
-    expect(controller.error).toBe("Can't load staged deletions.");
+    expect(controller.loadFailure).toBeDefined();
     expect(controller.batches[0]?.status).toBe('cancelled');
-    expect(controller.visible).toBe(false);
   } finally { controller.destroy(); }
 });
 
@@ -82,6 +81,19 @@ it('records the failure status and clears it on the next successful refresh', as
     expect(controller.loadFailure?.code).toBe(503);
     await controller.refresh();
     expect(controller.loadFailure).toBeUndefined();
-    expect(controller.error).toBe('');
+  } finally { controller.destroy(); }
+});
+
+it('shows the sidebar while the first list read fails and hides it after an empty refresh', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ error: 'x', message: 'Down' }, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ manifests: [] }));
+  const controller = new DeletionsController(createAPIClient(fetch));
+  try {
+    await controller.refresh();
+    expect(controller.batches).toEqual([]);
+    expect(controller.visible).toBe(true);
+    await controller.refresh();
+    expect(controller.visible).toBe(false);
   } finally { controller.destroy(); }
 });
