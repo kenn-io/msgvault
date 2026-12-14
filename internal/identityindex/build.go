@@ -669,3 +669,8 @@ func quoteSQLString(value string) string {
 func SenderEnvelopeDomainExpr(address string) string {
 	return "CASE WHEN " + address + " LIKE '%@%' THEN LOWER(SUBSTR(" + address + ", LENGTH(RTRIM(" + address + ", REPLACE(" + address + ", '@', ''))) + 1)) END"
 }
+
+// RelaySenderDomainExpr resolves the sender domain using a relay address when present.
+func RelaySenderDomainExpr(relay, senderDomain string) string {
+	return "COALESCE(NULLIF(" + SenderEnvelopeDomainExpr(relay) + ", ''), " + senderDomain + ", '')"
+}
