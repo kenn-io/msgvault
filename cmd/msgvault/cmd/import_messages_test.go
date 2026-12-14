@@ -2,11 +2,14 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
@@ -62,5 +65,70 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(),
 		`SELECT COUNT(*), COUNT(DISTINCT message_id) FROM attachments`).Scan(&attachments, &messages))
 	assert.Equal(1, attachments)
+	assert.Equal(1, messages)
+}
+
+func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Vector.Enabled = false
+	buildStarted := make(chan struct{})
+	stubStartupCacheBuild(t, func(ctx context.Context, _ startupCacheBuildIntent) error {
+		close(buildStarted)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	serveCtx, cancelServe := context.WithCancel(t.Context())
+	defer cancelServe()
+	serveCommand := &cobra.Command{Use: serveCmd.Use}
+	serveCommand.SetContext(testInvocationContext(serveCtx, cfg, invocationOptions{}))
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- runServe(serveCommand, nil) }()
+
+	select {
+	case <-buildStarted:
+	case err := <-serveErr:
+		require.NoError(err, "runServe exited before analytics cache build started")
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("analytics cache build did not start")
+	}
+	waitForServeHealthBounded(t, cfg.Server.APIPort, serveErr)
+
+	path := filepath.Join(t.TempDir(), "one.jsonl")
+	require.NoError(os.WriteFile(path, []byte(
+		`{"source":{"identifier":"north","account_email":"north@example.test"},`+
+			`"message":{"external_id":"m-1","message_type":"chat_line",`+
+			`"conversation":{"external_id":"room"},"sender":{"name":"Mira Vale"},`+
+			`"sent_at":"2026-03-01T10:00:00Z","title":"North",`+
+			`"body_text":"north marigold"}}`+"\n"), 0o600))
+
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cmd := newImportMessagesCmd()
+	var out bytes.Buffer
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{path})
+	require.NoError(cmd.Execute())
+	assert.Equal("north: 1 created, 0 updated, 0 unchanged\n"+
+		"Messages: 1 created, 0 updated, 0 unchanged, 0 lines skipped\n", out.String())
+
+	cancelServe()
+	select {
+	case err := <-serveErr:
+		require.NoError(err, "runServe")
+	case <-time.After(10 * time.Second):
+		require.FailNow("runServe did not stop after context cancellation")
+	}
+
+	st, err := store.Open(cfg.DatabaseDSN())
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	var messages int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
 	assert.Equal(1, messages)
 }

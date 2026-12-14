@@ -187,6 +187,15 @@ func (s *Store) SetAttributeSeedReadHookForTest(fn func(slug string)) func() {
 	return func() { s.attributeSeedReadHook = nil }
 }
 
+// SetRelationshipSeedReadHookForTest installs a hook after a seeded
+// relationship type has been read but before reconciliation starts. Tests use
+// it to make two real callers enter the same missing-seed race. Returns a
+// restore func that clears the hook.
+func (s *Store) SetRelationshipSeedReadHookForTest(fn func(slug string)) func() {
+	s.relationshipSeedReadHook = fn
+	return func() { s.relationshipSeedReadHook = nil }
+}
+
 // SetOrganizationProfileRootReadHookForTest installs a hook between the profile
 // root read and its child reads. Returns a restore func that clears the hook.
 func (s *Store) SetOrganizationProfileRootReadHookForTest(fn func()) func() {

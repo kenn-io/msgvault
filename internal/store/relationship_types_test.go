@@ -1,7 +1,9 @@
 package store_test
 
 import (
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -153,6 +155,48 @@ func TestEnsureSeededRelationshipTypesIsIdempotentAndPreservesLabelEdits(t *test
 	types, err := f.Store.ListRelationshipTypesContext(ctx)
 	require.NoError(err)
 	assert.Len(types, 19, "re-seeding must not duplicate rows")
+}
+
+func TestEnsureSeededRelationshipTypesRetriesConcurrentMissingSeed(t *testing.T) {
+	require := require.New(t)
+	f := storetest.New(t)
+
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(
+		`DELETE FROM relationship_types WHERE universal_id = ?`),
+		"cb3869d4-683b-48e3-a30a-4e8f7e7dc7fb")
+	require.NoError(err)
+
+	var calls atomic.Int32
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	hook := func(slug string) {
+		if slug != "parent" || calls.Add(1) > 2 {
+			return
+		}
+		ready <- struct{}{}
+		<-release
+	}
+	defer f.Store.SetRelationshipSeedReadHookForTest(hook)()
+
+	errs := make(chan error, 2)
+	go func() { errs <- f.Store.EnsureSeededRelationshipTypesContext(t.Context()) }()
+	go func() { errs <- f.Store.EnsureSeededRelationshipTypesContext(t.Context()) }()
+	for range 2 {
+		select {
+		case <-ready:
+		case <-time.After(5 * time.Second):
+			close(release)
+			require.FailNow("both seeders did not reach the missing-seed window")
+		}
+	}
+	close(release)
+
+	require.NoError(<-errs)
+	require.NoError(<-errs)
+	parent, err := f.Store.GetRelationshipTypeBySlugContext(t.Context(), "parent")
+	require.NoError(err)
+	require.NotNil(parent.InverseTypeID)
+	assert.Equal(t, int64(1), parent.Revision)
 }
 
 func TestInitSchemaPreservesUserRemappedSeededVCardType(t *testing.T) {
