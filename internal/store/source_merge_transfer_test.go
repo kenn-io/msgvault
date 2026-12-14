@@ -779,28 +779,66 @@ func TestMergeSourcesAllowsOverlappingBeeperNetworkFamilies(t *testing.T) {
 	}
 }
 
-func TestMergeSourcesRejectsKnownDifferentBeeperObservationServices(t *testing.T) {
-	require := require.New(t)
-	st := testutil.NewTestStore(t)
-	from, err := st.GetOrCreateSource("beeper", "history-example")
-	require.NoError(err)
-	into, err := st.GetOrCreateSource("beeper", "live-example")
-	require.NoError(err)
-	participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
-	require.NoError(err)
-	for _, item := range []struct {
-		sourceID int64
-		service  string
-	}{{from.ID, "signal"}, {into.ID, "whatsapp"}} {
-		ref := fmt.Sprintf("beeper:example:%d", item.sourceID)
-		_, err = st.RecordContactObservationContext(t.Context(), participant, store.ParticipantContactObservationInput{
-			SourceID: &item.sourceID, AddressKind: store.ContactAddressPhone, ServiceSlug: &item.service, OriginalValue: "+12025550123",
-			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: &ref},
+func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
+	for _, tt := range []struct {
+		name, from, into string
+		compatible       bool
+	}{
+		{"WeChat", "sh-wechat sh-wechat-example-123", "wechat", true},
+		{"LINE", "line", "sh-line sh-line-example", true},
+		{"X", "x", "sh-twitter", true},
+		{"Messenger", "facebookgo local-facebook-example opaque", "sh-meta", true},
+		{"different networks", "signal", "whatsapp", false},
+		{"reverse LINE", "sh-line", "line", true},
+		{"ambiguous Meta", "instagram", "sh-meta", false},
+		{"unknown bridge", "opaque", "sh-opaque", false},
+		{"qualified only", "line", "sh-line-example", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			st := testutil.NewTestStore(t)
+			from, err := st.GetOrCreateSource("beeper", "history-example")
+			require.NoError(err)
+			into, err := st.GetOrCreateSource("beeper", "live-example")
+			require.NoError(err)
+			participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
+			require.NoError(err)
+			for id, services := range map[int64]string{from.ID: tt.from, into.ID: tt.into} {
+				for _, slug := range strings.Fields(services) {
+					_, _, err := st.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
+						Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone,
+						Normalization: store.NormalizationLower, NormalizationVersion: 1,
+					})
+					require.NoError(err)
+					ref := fmt.Sprintf("beeper:example:%d:%s", id, slug)
+					_, err = st.RecordContactObservationContext(t.Context(), participant, store.ParticipantContactObservationInput{
+						SourceID: &id, AddressKind: store.ContactAddressPhone, ServiceSlug: &slug, OriginalValue: "+12025550123",
+						Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: &ref},
+					})
+					require.NoError(err)
+				}
+			}
+			req := store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: true}
+			_, err = st.MergeSourcesContext(t.Context(), req)
+			if !tt.compatible {
+				require.ErrorIs(err, store.ErrSourceMergeInvalid)
+				require.ErrorContains(err, fmt.Sprintf("from [%q], into [%q]", tt.from, tt.into))
+				return
+			}
+			require.NoError(err)
+			req.DryRun = false
+			_, err = st.MergeSourcesContext(t.Context(), req)
+			require.NoError(err)
+			observations, err := st.ListParticipantObservationsContext(t.Context(), participant, false)
+			require.NoError(err)
+			var got []string
+			for _, obs := range observations {
+				require.NotNil(obs.ServiceSlug)
+				got = append(got, *obs.ServiceSlug)
+			}
+			assert.ElementsMatch(t, strings.Fields(tt.from+" "+tt.into), got)
 		})
-		require.NoError(err)
 	}
-	_, err = st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: from.ID, IntoSourceID: into.ID, DryRun: true})
-	require.ErrorIs(err, store.ErrSourceMergeInvalid)
 }
 
 func TestMergeSourcesCanConsolidatePreviouslyMergedHistory(t *testing.T) {

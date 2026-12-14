@@ -8,6 +8,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -639,5 +641,19 @@ func validateMergeBeeperFamilies(ctx context.Context, tx *loggedTx, from, into i
 			return nil
 		}
 	}
-	return invalidSourceMerge("sources have incompatible recorded Beeper networks")
+	// Only these recorded bridge names establish cross-generation compatibility.
+	// Account-qualified slugs and opaque IDs cannot be reduced by prefix.
+	for _, pair := range [][2]string{
+		{"wechat", "sh-wechat"},
+		{"line", "sh-line"},
+		{"x", "sh-twitter"},
+		{"facebookgo", "sh-meta"},
+	} {
+		a, b := pair[0], pair[1]
+		if (left[a] && right[b]) || (left[b] && right[a]) {
+			return nil
+		}
+	}
+	return invalidSourceMerge(fmt.Sprintf("sources have incompatible recorded Beeper networks (from %q, into %q)",
+		slices.Sorted(maps.Keys(left)), slices.Sorted(maps.Keys(right))))
 }
