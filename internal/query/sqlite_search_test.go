@@ -273,13 +273,13 @@ func TestSearch_FromNameWithApostrophe(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	dana := env.AddParticipant(dbtest.ParticipantOpts{
-		Email: new("dana@example.test"),
+		Email: new("dana.o'neil@example.test"),
 	})
 	otto := env.AddParticipant(dbtest.ParticipantOpts{
 		Email: new("otto@example.test"),
 	})
 	danaMessage := env.AddMessage(dbtest.MessageOpts{Subject: "Minutes", FromID: dana})
-	ottoMessage := env.AddMessage(dbtest.MessageOpts{Subject: "Lunch", FromID: otto})
+	ottoMessage := env.AddMessage(dbtest.MessageOpts{Subject: "Lunch", FromID: otto, ToIDs: []int64{dana}})
 	env.SetFromName(danaMessage, "Dana O'Neil")
 	env.SetFromName(ottoMessage, "Otto Bay")
 	_, err := env.DB.ExecContext(t.Context(), `
@@ -301,6 +301,7 @@ func TestSearch_FromNameWithApostrophe(t *testing.T) {
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:O'Neil`))
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:"O'Neil"`))
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:O'Neil subject:Minutes`))
+	assert.ElementsMatch(t, []int64{ottoMessage}, ids(`to:dana.o'neil@example.test`))
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`"don't"`))
 }
 

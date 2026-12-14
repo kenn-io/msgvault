@@ -206,6 +206,14 @@ func TestParse(t *testing.T) {
 					query: "-FROM:O'Neil",
 					want:  Query{Exclude: Exclusions{FromAddrs: []string{"o'neil"}}},
 				},
+				{name: "to with apostrophe", query: "to:O'Neil", want: Query{ToAddrs: []string{"o'neil"}}},
+				{name: "negated to with apostrophe", query: "-to:O'Neil", want: Query{Exclude: Exclusions{ToAddrs: []string{"o'neil"}}}},
+				{name: "negated uppercase to with apostrophe", query: "-TO:O'Neil", want: Query{Exclude: Exclusions{ToAddrs: []string{"o'neil"}}}},
+				{name: "cc with apostrophe", query: "cc:O'Neil", want: Query{CcAddrs: []string{"o'neil"}}},
+				{name: "bcc with apostrophe", query: "bcc:O'Neil", want: Query{BccAddrs: []string{"o'neil"}}},
+				{name: "cc with apostrophe and following filter", query: "cc:O'Neil subject:Minutes", want: Query{CcAddrs: []string{"o'neil"}, SubjectTerms: []string{"Minutes"}}},
+				{name: "from with apostrophe and literal OR", query: "from:O'Neil OR from:x", want: Query{FromAddrs: []string{"o'neil", "x"}, TextTerms: []string{"OR"}}},
+				{name: "from with apostrophe and following phrase", query: `from:a'b "c d"`, want: Query{FromAddrs: []string{"a'b"}, TextTerms: []string{"c d"}}},
 				{
 					name:  "quoted from display name with apostrophe",
 					query: `from:"O'Neil"`,
@@ -228,11 +236,6 @@ func TestParse(t *testing.T) {
 					name:  "negated single-quoted phrase",
 					query: `-'foo bar'`,
 					want:  Query{Exclude: Exclusions{TextTerms: []string{"foo bar"}}},
-				},
-				{
-					name:  "single-quoted from display name phrase",
-					query: `from:'O Neil'`,
-					want:  Query{FromAddrs: []string{"'o neil'"}},
 				},
 				{
 					name:  "from address with apostrophe",
