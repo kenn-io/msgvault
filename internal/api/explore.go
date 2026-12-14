@@ -539,12 +539,7 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_search", err.Error())
 		return
 	}
-	if request.Presentation == "" {
-		request.Presentation = "table"
-	}
-	if request.Presentation == "conversations" {
-		request.Presentation = "table"
-	}
+	request.Presentation = exploreQueryPresentation(request.Presentation)
 	if request.Presentation != "table" {
 		writeError(w, http.StatusBadRequest, "invalid_presentation", "Grouped exploration supports presentation=table or conversations")
 		return
@@ -851,6 +846,13 @@ func exploreCanonicalQueryHash(queryText, mode string) string {
 	return hashCanonicalValue(canonicalParsedExploreQuery(parsed), false)
 }
 
+func exploreQueryPresentation(presentation string) string {
+	if presentation == "" || presentation == "conversations" {
+		return "table"
+	}
+	return presentation
+}
+
 func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, request ExploreHTTPRequest, scope *ExploreFilter) (explorePrepared, bool) {
 	if request.Limit == 0 {
 		request.Limit = exploreDefaultLimit
@@ -867,12 +869,7 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 		writeError(w, http.StatusBadRequest, "invalid_grouping", "Grouping is available through /api/v1/explore/groups")
 		return explorePrepared{}, false
 	}
-	if request.Presentation == "" {
-		request.Presentation = "table"
-	}
-	if request.Presentation == "conversations" {
-		request.Presentation = "table"
-	}
+	request.Presentation = exploreQueryPresentation(request.Presentation)
 	if request.Presentation != "table" {
 		writeError(w, http.StatusBadRequest, "invalid_presentation", "Entry exploration supports presentation=table or conversations")
 		return explorePrepared{}, false

@@ -142,8 +142,6 @@ const (
 	PresentationTable    Presentation = "table"
 	PresentationTimeline Presentation = "timeline"
 	PresentationFiles    Presentation = "files"
-	// PresentationConversations is a web list layout; queries run as table.
-	PresentationConversations Presentation = "conversations"
 )
 
 type SortSpec struct {

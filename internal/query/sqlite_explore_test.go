@@ -333,7 +333,7 @@ func TestExploreConversationLastSenderAcrossEngines(t *testing.T) {
 	t.Parallel()
 	fixture := liveExploreFixture(t)
 	for name, engine := range map[string]interface {
-		Explore(context.Context, ExploreRequest) (*ExploreResponse, error)
+		Explore(ctx context.Context, req ExploreRequest) (*ExploreResponse, error)
 	}{"sqlite": fixture.live, "duckdb": fixture.cache} {
 		t.Run(name, func(t *testing.T) {
 			page, err := engine.Explore(t.Context(), ExploreRequest{Context: Context{SourceIDs: []int64{2}}})
@@ -411,7 +411,7 @@ func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture, bob := conversationCounterpartFixture(t, tc.accountIdentity)
 			for name, engine := range map[string]interface {
-				Explore(context.Context, ExploreRequest) (*ExploreResponse, error)
+				Explore(ctx context.Context, req ExploreRequest) (*ExploreResponse, error)
 			}{"sqlite": fixture.live, "duckdb": fixture.cache} {
 				t.Run(name, func(t *testing.T) {
 					page, err := engine.Explore(t.Context(), ExploreRequest{})
