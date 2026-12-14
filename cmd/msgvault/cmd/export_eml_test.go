@@ -107,6 +107,47 @@ func TestExportEMLHTTPRawDataHintOnlyWhenRawIsMissing(t *testing.T) {
 	}
 }
 
+func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("message_import", "north@example.test")
+	require.NoError(err)
+	convID, err := st.EnsureConversation(t.Context(), src.ID, "room", "Room")
+	require.NoError(err)
+	_, err = st.PersistMessage(&store.MessagePersistData{
+		Message: &store.Message{
+			SourceID:        src.ID,
+			ConversationID:  convID,
+			SourceMessageID: "post-8",
+			MessageType:     "chat_line",
+		},
+		RawMIME:   []byte(`{"external_id":"post-8","message_type":"chat_line"}`),
+		RawFormat: "message_json",
+	})
+	require.NoError(err)
+
+	cmd, out, dataDir := emlArchiveCommand(t, st, nil)
+	for _, tc := range []struct {
+		name   string
+		output string
+	}{
+		{name: "file", output: filepath.Join(dataDir, "post.eml")},
+		{name: "stdout", output: stdoutSentinel},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out.Reset()
+			err := runExportEML(cmd, "post-8", tc.output)
+			require.Error(err)
+			assert.Contains(err.Error(), "may not have raw data stored")
+			assert.Empty(out.Bytes(), "stdout")
+			if tc.output != stdoutSentinel {
+				assert.ErrorIs(os.Stat(tc.output), os.ErrNotExist, "output file")
+			}
+		})
+	}
+}
+
 func TestWriteExportedEMLDefaultsToSourceMessageIDFilename(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
