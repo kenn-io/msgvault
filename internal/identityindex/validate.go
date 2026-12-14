@@ -81,7 +81,7 @@ func Validate(
 		{
 			DatasetDomainMembers,
 			"invalid membership rows",
-			`SELECT count(*) FROM ` + relations[DatasetDomainMembers] + ` WHERE domain IS NULL OR domain = '' OR kind IS NULL OR kind > 3 OR id IS NULL`,
+			`SELECT count(*) FROM ` + relations[DatasetDomainMembers] + ` WHERE domain IS NULL OR domain = '' OR kind IS NULL OR kind > 1 OR id IS NULL`,
 		},
 		{
 			DatasetLogicalContributions,

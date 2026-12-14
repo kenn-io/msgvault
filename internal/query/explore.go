@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -253,7 +254,7 @@ type exploreConditionDialect struct {
 	dateComparison func(string, string) string
 	dateParam      func(time.Time) any
 	messageTypes   func(string, []string) (string, []any)
-	candidates     func([]int64) (string, any)
+	candidates     func([]int64) (string, []any)
 	domainMembers  func(string) (string, []any)
 }
 
@@ -268,7 +269,20 @@ func duckDBExploreDialect() exploreConditionDialect {
 		dateComparison: func(column, operator string) string { return column + " " + operator + " CAST(? AS TIMESTAMP)" },
 		dateParam:      func(value time.Time) any { return value.UTC() },
 		messageTypes:   duckDBMessageTypeCondition,
-		candidates:     func(ids []int64) (string, any) { return "message_id IN (SELECT UNNEST(?::BIGINT[]))", ids },
+		candidates: func(ids []int64) (string, []any) {
+			// Large literal lists cost more to parse than the bound array.
+			if len(ids) > 4096 {
+				return "message_id IN (SELECT UNNEST(?::BIGINT[]))", []any{ids}
+			}
+			buf := []byte("message_id IN (")
+			for i, id := range ids {
+				if i > 0 {
+					buf = append(buf, ',')
+				}
+				buf = strconv.AppendInt(buf, id, 10)
+			}
+			return string(append(buf, ')')), nil
+		},
 	}
 }
 
@@ -276,7 +290,7 @@ func (e *DuckDBEngine) exploreConditions(request ExploreRequest) (string, []any)
 	dialect := duckDBExploreDialect()
 	dialect.domainMembers = func(value string) (string, []any) {
 		path := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers))
-		return `(message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 0 AND domain = lower(?)) OR conversation_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 1 AND domain = lower(?)))`, []any{value, value}
+		return `message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 0 AND domain = lower(?))`, []any{value}
 	}
 	return buildExploreConditionsWithDialect(request, dialect)
 }
@@ -429,9 +443,9 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 		if len(request.Search.CandidateMessageIDs) == 0 {
 			conditions = append(conditions, "false")
 		} else {
-			condition, arg := dialect.candidates(request.Search.CandidateMessageIDs)
+			condition, candidateArgs := dialect.candidates(request.Search.CandidateMessageIDs)
 			conditions = append(conditions, condition)
-			args = append(args, arg)
+			args = append(args, candidateArgs...)
 		}
 	}
 	if len(conditions) == 0 {

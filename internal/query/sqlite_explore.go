@@ -154,9 +154,9 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		},
 		dateParam:    func(value time.Time) any { return sqliteutil.TimestampKey(value) },
 		messageTypes: sqliteMessageTypeCondition,
-		candidates: func(ids []int64) (string, any) {
+		candidates: func(ids []int64) (string, []any) {
 			encoded, _ := json.Marshal(ids)
-			return "message_id IN (SELECT value FROM json_each(?))", string(encoded)
+			return "message_id IN (SELECT value FROM json_each(?))", []any{string(encoded)}
 		},
 	})
 	conditions = "NOT internally_deleted AND occurred_at IS NOT NULL AND (" + conditions + ")"

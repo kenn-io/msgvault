@@ -121,15 +121,17 @@ func (b builder) buildDomainMembersSQL() string {
  SELECT COALESCE(` + SenderDomainExpr("r", "p") + `, ''), 0::UTINYINT, r.message_id::BIGINT
  FROM ` + stats.recipients + ` r JOIN ` + stats.participants + ` p ON p.id = r.participant_id
  UNION ALL
- SELECT COALESCE(p.domain, ''), 1::UTINYINT, cp.conversation_id::BIGINT
+ SELECT COALESCE(p.domain, ''), 0::UTINYINT, m.id::BIGINT
  FROM ` + base("conversation_participants") + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
+ JOIN ` + stats.messages + ` m ON m.conversation_id = cp.conversation_id
  UNION ALL
- SELECT participant_domain, 2::UTINYINT, message_id::BIGINT FROM ` + activity + ` WHERE is_direct
+ SELECT participant_domain, 1::UTINYINT, message_id::BIGINT FROM ` + activity + ` WHERE is_direct
  UNION ALL
- SELECT participant_domain, 3::UTINYINT, conversation_id::BIGINT FROM ` + activity + ` WHERE is_direct
+ SELECT a.participant_domain, 1::UTINYINT, m.id::BIGINT FROM ` + activity + ` a JOIN ` + stats.messages + ` m ON m.conversation_id = a.conversation_id WHERE a.is_direct
  UNION ALL
- SELECT lower(p.domain), 3::UTINYINT, cp.conversation_id::BIGINT
+ SELECT lower(p.domain), 1::UTINYINT, m.id::BIGINT
  FROM ` + base("conversation_participants") + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
+ JOIN ` + stats.messages + ` m ON m.conversation_id = cp.conversation_id
  ) SELECT domain::VARCHAR AS domain, kind::UTINYINT AS kind, id::BIGINT AS id
  FROM members WHERE domain <> '' AND id IS NOT NULL GROUP BY domain, kind, id ORDER BY domain, kind, id`
 }

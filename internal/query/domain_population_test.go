@@ -13,6 +13,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/identityindex"
 )
 
 type domainPopulationProfile struct {
@@ -147,6 +149,7 @@ func TestExploreDomainPopulationKeepsMembershipAndPages(t *testing.T) {
 		keys    []string
 		count   int64
 	}{
+		{"roster only", Context{Before: &before, Domains: []string{"roster.example"}}, PageSpec{Limit: 50}, []string{rosterKey}, 1},
 		{"intersection", intersection, PageSpec{Limit: 50}, []string{rosterKey, messageKey(recipientMatch), messageKey(senderMatch)}, 3},
 		{"middle page", intersection, PageSpec{Limit: 1, Offset: 1}, []string{messageKey(recipientMatch)}, 3},
 		{"at end", intersection, PageSpec{Limit: 1, Offset: 3}, []string{}, 3},
@@ -284,15 +287,38 @@ func TestDomainMembersMatchLivePredicate(t *testing.T) {
 	b.AddRecipientWithEnvelope(relay, sender, "from", "Sender", "via@relay.test")
 	b.recipients[len(b.recipients)-1].IsRelayed = true
 	b.AddTo(relay, recipient, "Recipient")
+	b.AddCc(relay, mixed, "Member")
 	const conversation = int64(900)
-	b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
+	firstFragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
+	fragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
+	roster := b.AddParticipant("roster@roster.test", "roster.test", "Roster")
 	b.AddConversationParticipant(conversation, mixed)
+	b.AddConversationParticipant(conversation, roster)
 	engine := b.BuildEngine()
+	rows, err := engine.db.QueryContext(t.Context(), "SELECT id FROM read_parquet(?) WHERE domain = 'roster.test' AND kind = 0 ORDER BY id", engine.parquetPath(identityindex.DatasetDomainMembers))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	var rosterIDs []int64
+	for rows.Next() {
+		var id int64
+		require.NoError(t, rows.Scan(&id))
+		rosterIDs = append(rosterIDs, id)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []int64{firstFragment, fragment}, rosterIDs)
+	largeCandidates := make([]int64, MaxExploreCandidateMessageIDs)
+	for i := range largeCandidates {
+		largeCandidates[i] = int64(i) + fragment
+	}
 	requests := []ExploreRequest{
 		{Context: Context{Domains: []string{"relay.test"}}},
 		{Context: Context{Domains: []string{"sender.test"}}},
 		{Context: Context{Domains: []string{"recipient.test"}}},
 		{Context: Context{Domains: []string{"mixed.test"}}},
+		{Context: Context{Domains: []string{"missing.test"}}},
+		{Context: Context{Domains: []string{"roster.test"}}, Search: SearchSpec{CandidateMessageIDs: []int64{fragment}}},
+		{Context: Context{Domains: []string{"roster.test"}}, Search: SearchSpec{CandidateMessageIDs: largeCandidates}},
+		{Context: Context{Domains: []string{"roster.test"}}, Search: SearchSpec{CandidateMessageIDs: []int64{}}},
 		{Context: Context{Domains: []string{""}}},
 		{Context: Context{Domains: []string{"relay.test", "sender.test"}, AdditionalDomainGroups: [][]string{{"recipient.test", "mixed.test"}}}},
 	}

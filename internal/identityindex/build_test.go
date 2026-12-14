@@ -1142,6 +1142,32 @@ func TestValidateRejectsDomainMembersMissingColumn(t *testing.T) {
 	require.ErrorContains(t, err, "id")
 }
 
+func TestBuildDomainMembersDistinctRows(t *testing.T) {
+	root, db := writeRelationshipBaseFixture(t, false)
+	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root})
+	require.NoError(t, err)
+	rows, err := db.QueryContext(t.Context(), "SELECT domain, kind, id FROM read_parquet(?) ORDER BY domain, kind, id", relationshipParquetGlob(root, DatasetDomainMembers))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, rows.Close()) }()
+	type member struct {
+		domain string
+		kind   int
+		id     int64
+	}
+	var got []member
+	for rows.Next() {
+		var row member
+		require.NoError(t, rows.Scan(&row.domain, &row.kind, &row.id))
+		got = append(got, row)
+	}
+	require.NoError(t, rows.Err())
+	assert.Equal(t, []member{
+		{"community.test", 0, 100}, {"community.test", 1, 100},
+		{"example.com", 0, 100}, {"example.com", 1, 100},
+		{"example.net", 0, 100}, {"example.net", 1, 100},
+	}, got)
+}
+
 func TestBuildAppendRepairDomainMembersMatchFullBuild(t *testing.T) {
 	committedRoot, db := writeRelationshipBaseFixture(t, false)
 	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot})

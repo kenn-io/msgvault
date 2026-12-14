@@ -101,9 +101,8 @@ func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRe
 			// Keep every selected fragment of a matching chat: its domain can
 			// come from a different speaker than the fragment being scanned.
 			path := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers))
-			conditions += ` AND (message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 2 AND domain = ?)
-				OR conversation_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 3 AND domain = ?))`
-			args = append(args, request.GroupKey, request.GroupKey)
+			conditions += ` AND message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 1 AND domain = ?)`
+			args = append(args, request.GroupKey)
 		}
 		if timeGroup {
 			args = append(args, zone)
