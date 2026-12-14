@@ -148,30 +148,58 @@ func (s *Store) ListMessages(offset, limit int) ([]APIMessage, int64, error) {
 	return s.ListMessagesContext(context.Background(), offset, limit, nil)
 }
 
+func listMessagesSourceFilter(ctx context.Context, sourceIDs []int64, column string) (string, []any) {
+	var clause string
+	var args []any
+	if sourceIDs != nil {
+		predicate := "0 = 1"
+		if len(sourceIDs) > 0 {
+			predicate, args = messageExportInClause(column, sourceIDs)
+		}
+		clause = " AND " + predicate
+	}
+	authorized, authorizedArgs := sourceScopeClause(ctx, column)
+	return clause + authorized, append(args, authorizedArgs...)
+}
+
+// Production writers keep each message's source_id equal to its conversation's source_id.
+func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any) {
+	scope, args := listMessagesSourceFilter(ctx, sourceIDs, "s.id")
+	query := `WITH scoped AS (SELECT s.id, s.source_type FROM sources s WHERE 1=1` + scope + `)
+		SELECT (SELECT COALESCE(SUM(smc.live_count), 0) FROM source_message_counts smc
+		JOIN scoped s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + chatSourceTypes + `))
+		- (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
+		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
+		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
+		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + chatSourceTypes + `)))
+		+ (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
+		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
+		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
+		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + chatSourceTypes + `)))`
+	return query, args
+}
+
 // ListMessagesContext is the context-aware form of ListMessages. Request
 // paths pass the request context so the count, list, and hydration queries
 // carry the request_id for SQL logging and are cancelled together when the
 // request is abandoned or times out.
 func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sourceIDs []int64) ([]APIMessage, int64, error) {
-	scope := ""
-	var args []any
-	if sourceIDs != nil {
-		predicate := "0 = 1"
-		if len(sourceIDs) > 0 {
-			predicate, args = messageExportInClause("m.source_id", sourceIDs)
-		}
-		scope = " AND " + predicate
-	}
-	authorizedScope, authorizedArgs := sourceScopeClause(ctx, "m.source_id")
+	scope, args := listMessagesSourceFilter(ctx, sourceIDs, "m.source_id")
 	scope += " AND " + FullMessageWhere("m")
-	scope += authorizedScope
-	args = append(args, authorizedArgs...)
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
 	args = append(args, incomingArgs...)
-	// Get total count. Use the canonical live-messages predicate so
-	// dedup-hidden rows (deleted_at) are excluded alongside source-
-	// deleted rows.
+	countQuery := "SELECT COUNT(*) FROM messages m WHERE " + LiveMessagesWhere("m", true) + scope
+	countArgs := args
+	if !sourcescope.IncomingRestricted(ctx) {
+		applied, err := s.IsMigrationAppliedContext(ctx, migrationSourceMessageCounts, 1)
+		if err != nil {
+			return nil, 0, err
+		}
+		if applied {
+			countQuery, countArgs = listMessagesCountSQL(ctx, sourceIDs)
+		}
+	}
 	// Query messages with sender info
 	query := fmt.Sprintf(`
 		SELECT
@@ -209,7 +237,7 @@ func (s *Store) ListMessagesContext(ctx context.Context, offset, limit int, sour
 	err := RunIndependentReads(ctx, s.db.DB,
 		func(ctx context.Context) error {
 			return s.db.QueryRowContext(ctx,
-				"SELECT COUNT(*) FROM messages m WHERE "+LiveMessagesWhere("m", true)+scope, args...,
+				countQuery, countArgs...,
 			).Scan(&total)
 		},
 		func(ctx context.Context) error {
