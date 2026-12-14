@@ -1,8 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { bubbleText, chatRuns, linkify } from './chat-thread';
 
 describe('chat-thread', () => {
+  afterEach(() => vi.unstubAllEnvs());
   it('shows message text as written, dropping only the markers of iMessage attachments', () => {
     const attachments = [{ id: 1, stored: true, filename: 'a.jpg', mimeType: 'image/jpeg', sizeBytes: 1 }];
     const marked = { messageType: 'imessage', attachments };
@@ -24,7 +25,10 @@ describe('chat-thread', () => {
   });
 
   it('splits by local day and sender identity', () => {
-    const at = (day: number, minute: number) => new Date(2026, 10, day, 9, minute).toISOString();
+    vi.stubEnv('TZ', 'America/New_York');
+    const at = (day: number, minute: number) => day === 14
+      ? `2026-11-15T04:${56 + minute}:00Z`
+      : `2026-11-15T05:0${minute}:00Z`;
     const days = chatRuns([
       { sentAt: at(14, 0), sender: 'Ana', fromMe: false },
       { sentAt: at(14, 1), sender: 'Ana', fromMe: false },

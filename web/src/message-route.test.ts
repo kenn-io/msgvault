@@ -52,7 +52,7 @@ it('opens a message link a host app pushes into the open shell', async () => {
   history.pushState(null, '', '/messages/42001');
   dispatchEvent(new PopStateEvent('popstate'));
   const reader = await screen.findByRole('complementary', { name: 'Reading pane: Linked message' });
-  expect((await within(reader).findByRole('article', { name: /^Message 42001( from |$)/ })).textContent).toContain('The requested old message');
+  expect((await within(reader).findByRole('article', { name: 'Message 42001' })).textContent).toContain('The requested old message');
   expect(location.pathname).toBe('/');
   expect(parseExploreURLState(location.search).selectedRow).toBe('recording:42001');
 });
@@ -64,6 +64,6 @@ it('opens a message link a host app pushes while the page is starting', async ()
   dispatchEvent(new PopStateEvent('popstate'));
   start();
   const reader = await screen.findByRole('complementary', { name: 'Reading pane: Linked message' });
-  expect((await within(reader).findByRole('article', { name: /^Message 42001( from |$)/ })).textContent).toContain('The requested old message');
+  expect((await within(reader).findByRole('article', { name: 'Message 42001' })).textContent).toContain('The requested old message');
   expect(location.pathname).toBe('/');
 });

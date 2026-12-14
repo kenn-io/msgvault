@@ -66,11 +66,12 @@ describe('MediaThumbnail', () => {
   it.each([
     ['oversized metadata', { size_bytes: MAX_THUMBNAIL_BYTES + 1 }],
     ['GIF images', { filename: 'animation.gif', mime_type: 'image/gif' }],
+    ['unnamed oversized images', { filename: '', size_bytes: MAX_THUMBNAIL_BYTES + 1 }],
   ])('refuses %s without fetching', async (_label, overrides) => {
     const fetchFn = vi.fn<typeof fetch>();
     render(MediaThumbnail, { client: createAPIClient(fetchFn), file: media(overrides) });
     expect(await screen.findByText('No preview')).toBeDefined();
-    expect(screen.getByText(media(overrides).filename)).toBeDefined();
+    expect(screen.getByText(media(overrides).filename || `attachment ${media(overrides).id}`)).toBeDefined();
     expect(fetchFn).not.toHaveBeenCalled();
     expect(screen.queryByRole('img')).toBeNull();
   });
