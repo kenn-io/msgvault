@@ -2819,7 +2819,10 @@ func (s *Store) PersistRepairMessageWithParticipantsContext(
 			data.Message.RFC822MessageID, messageID); err != nil {
 			return fmt.Errorf("replace repair message RFC Message-ID: %w", err)
 		}
-		return s.persistAttachmentSnapshotWith(q, messageID, data.MIMEAttachmentReplacement)
+		if err := s.persistAttachmentSnapshotWith(q, messageID, data.MIMEAttachmentReplacement); err != nil {
+			return err
+		}
+		return clearAttachmentRepairDeferrals(q, messageID)
 	}
 	messageID, err := s.persistMessageWithParticipantsTransaction(
 		ctx, attributionLock{Sources: []int64{expected.SourceID}},

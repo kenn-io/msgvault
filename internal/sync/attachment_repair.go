@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"strconv"
 	"strings"
 
 	"go.kenn.io/kit/packstore"
@@ -16,10 +17,134 @@ import (
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
+var errAttachmentRepairInconclusive = errors.New("attachment repair is inconclusive")
+
+const (
+	syncItemKindAttachmentInconclusive = "attachment_inconclusive"
+	syncItemKindAttachmentRepaired     = "attachment_repaired"
+)
+
+func attachmentDecoderVersion(detail string) int {
+	version, ok := strings.CutPrefix(detail, "MIME decoder v")
+	if !ok {
+		return 0
+	}
+	n, err := strconv.Atoi(version)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func (s *Syncer) queueChangedAttachmentRepairs(ctx context.Context, sourceID int64, ids []string) ([]string, error) {
+	deferred, err := s.store.ListDeferredAttachmentRepairsContext(ctx, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	s.deferredAttachmentRepairs = make(map[string]int, len(deferred))
+	queued := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		queued[id] = true
+	}
+
+	for _, repair := range deferred {
+		id := repair.SourceMessageID
+		version := attachmentDecoderVersion(repair.Detail)
+		s.deferredAttachmentRepairs[id] = version
+		if version >= mime.DecoderVersion || s.opts.AttachmentsDir == "" || s.pendingAttachmentRepairs[id]&materializeMIME != 0 {
+			continue
+		}
+		s.pendingAttachmentRepairs[id] |= materializeMIME
+		if !queued[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+func (s *Syncer) recordAttachmentRepairOutcome(ctx context.Context, messageID, status, kind, detail string) error {
+	if err := s.store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID:       s.acquisitionSyncID,
+		SourceMessageID: messageID,
+		Phase:           store.SyncRunItemPhaseAttachmentRepair,
+		Status:          status,
+		ErrorKind:       kind,
+		ErrorMessage:    detail,
+	}); err != nil {
+		return fmt.Errorf("%w: record attachment repair outcome: %w", errAcquisitionFailureRecord, err)
+	}
+	return nil
+}
+
+func (s *Syncer) deferAttachmentRepair(ctx context.Context, messageID string) error {
+	if version, ok := s.deferredAttachmentRepairs[messageID]; ok && version >= mime.DecoderVersion {
+		return nil
+	}
+	detail := fmt.Sprintf("MIME decoder v%d", mime.DecoderVersion)
+	if err := s.recordAttachmentRepairOutcome(ctx, messageID, store.SyncRunItemStatusSkipped, syncItemKindAttachmentInconclusive, detail); err != nil {
+		return err
+	}
+	if s.deferredAttachmentRepairs == nil {
+		s.deferredAttachmentRepairs = make(map[string]int)
+	}
+	s.deferredAttachmentRepairs[messageID] = mime.DecoderVersion
+	return nil
+}
+
+func (s *Syncer) resolveAttachmentRepair(ctx context.Context, messageID string) error {
+	if _, ok := s.deferredAttachmentRepairs[messageID]; !ok {
+		return nil
+	}
+	if err := s.recordAttachmentRepairOutcome(ctx, messageID, store.SyncRunItemStatusResolved, syncItemKindAttachmentRepaired, "attachment repair completed"); err != nil {
+		return err
+	}
+	delete(s.deferredAttachmentRepairs, messageID)
+	return nil
+}
+
+func (s *Syncer) repairPendingMIME(ctx context.Context, sourceID int64, messageID string) (inconclusive bool, err error) {
+	ids, err := s.store.MessageExistsBatchContext(ctx, sourceID, []string{messageID})
+	if err != nil {
+		return false, err
+	}
+	id, ok := ids[messageID]
+	if !ok {
+		return false, errors.New("attachment repair requires an archived message")
+	}
+	raw, err := s.store.GetMessageRawContext(ctx, id)
+	if err != nil {
+		return false, fmt.Errorf("read saved message: %w", err)
+	}
+	if s.opts.AttachmentsDir == "" {
+		return false, errors.New("attachment repair requires an attachments directory")
+	}
+	if len(raw) == 0 {
+		return false, errors.New("saved message is empty")
+	}
+	parsed, err := mime.ParseWithRecovery(raw, "")
+	if err != nil {
+		// When recovery fails, the parser returns only salvaged headers.
+		return true, s.deferAttachmentRepair(ctx, messageID)
+	}
+	if s.deferredAttachmentRepairs[messageID] > mime.DecoderVersion {
+		parsed.Incomplete = true
+	}
+	err = s.restoreMIMEAttachments(ctx, store.MessageIdentityGuard{
+		ID: id, SourceID: sourceID, SourceMessageID: messageID,
+	}, parsed)
+	if err != nil {
+		return parsed.Incomplete, err
+	}
+	if parsed.Incomplete {
+		return true, s.deferAttachmentRepair(ctx, messageID)
+	}
+	return false, s.resolveAttachmentRepair(ctx, messageID)
+}
+
 // RepairMessageAttachments restores nonempty MIME attachments from one retained
 // Gmail RAW. It never contacts Gmail or rewrites RAW, bodies, labels or existing
 // attachment metadata. Corruption and conflicting metadata require inspection.
-func (s *Syncer) RepairMessageAttachments(ctx context.Context, request RepairRequest) (repairErr error) {
+func (s *Syncer) RepairMessageAttachments(ctx context.Context, request RepairRequest) error {
 	if strings.TrimSpace(request.Reference) == "" || request.SourceID < 0 {
 		return errors.New("attachment repair requires a message reference and a nonnegative source ID")
 	}
@@ -44,17 +169,29 @@ func (s *Syncer) RepairMessageAttachments(ctx context.Context, request RepairReq
 	if err != nil {
 		return fmt.Errorf("read saved message: %w", err)
 	}
-	if len(raw) == 0 {
-		return errors.New("saved message is empty")
-	}
-	parsed, err := mime.Parse(raw)
+	parsed, err := parseAttachmentRepairMIME(raw)
 	if err != nil {
-		return fmt.Errorf("decode saved message: %w", err)
+		return err
 	}
 	// Partial parses cannot certify that every expected occurrence was restored.
 	if parsed.Incomplete {
-		return errors.New("saved message is incomplete; attachment repair is inconclusive")
+		return fmt.Errorf("saved message is incomplete: %w", errAttachmentRepairInconclusive)
 	}
+	return s.restoreMIMEAttachments(ctx, target.MessageIdentityGuard, parsed)
+}
+
+func parseAttachmentRepairMIME(raw []byte) (*mime.Message, error) {
+	if len(raw) == 0 {
+		return nil, errors.New("saved message is empty")
+	}
+	parsed, err := mime.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode saved message: %w: %w", err, errAttachmentRepairInconclusive)
+	}
+	return parsed, nil
+}
+
+func (s *Syncer) restoreMIMEAttachments(ctx context.Context, target store.MessageIdentityGuard, parsed *mime.Message) (repairErr error) {
 	parsed.OmitNULIdentities()
 	existing, err := s.store.MessageMIMEAttachmentsContext(ctx, target.ID)
 	if err != nil {
@@ -64,15 +201,23 @@ func (s *Syncer) RepairMessageAttachments(ctx context.Context, request RepairReq
 		if ref.Size == 0 {
 			continue
 		}
-		matched := false
+		matched, decodedAtKey := false, false
 		for _, att := range parsed.Attachments {
-			if (ref.SourcePartKey == "" || ref.SourcePartKey == att.PartKey) &&
-				store.AttachmentContentHashesEqual(ref.ContentHash, att.ContentHash) && ref.Size == len(att.Content) {
+			if len(att.Content) == 0 || (ref.SourcePartKey != "" && ref.SourcePartKey != att.PartKey) {
+				continue
+			}
+			decodedAtKey = ref.SourcePartKey != ""
+			if store.AttachmentContentHashesEqual(ref.ContentHash, att.ContentHash) && ref.Size == len(att.Content) {
 				matched = true
 				break
 			}
 		}
 		if !matched {
+			// A partial parse may omit archived parts or lose their content.
+			// Without decoded bytes at the same key, keep the existing evidence.
+			if parsed.Incomplete && !decodedAtKey {
+				continue
+			}
 			return fmt.Errorf("saved message conflicts with attachment %q", ref.Filename)
 		}
 		if ref.State == "skipped" || ref.State == "unavailable" {
@@ -139,5 +284,5 @@ func (s *Syncer) RepairMessageAttachments(ctx context.Context, request RepairReq
 		write.Filename, write.MIMEType = textutil.EnsureUTF8(write.Filename), textutil.EnsureUTF8(write.MIMEType)
 		writes = append(writes, write)
 	}
-	return s.store.RestoreMIMEAttachmentRecordsContext(ctx, target.MessageIdentityGuard, writes)
+	return s.store.RestoreMIMEAttachmentRecordsContext(ctx, target, writes, parsed.Incomplete)
 }
