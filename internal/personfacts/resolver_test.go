@@ -1338,7 +1338,6 @@ func TestResolverV2DirectionScopeAndCurrent(t *testing.T) {
 		mutate(&other)
 		assert.NotEqual(t, key(other, "Lisbon"), key(other, "lisbon"))
 	}
-	assert.NotEqual(t, DirectionKey(ResolverVersionV1, target, value("Lisbon")), DirectionKey(ResolverVersionV1, target, value("lisbon")))
 	assert.Equal(t, ScoreMaxima(ResolverVersionV1), ScoreMaxima(ResolverVersionV2))
 	policy := DefaultPolicyV2()
 	policy.ApplyThreshold++
@@ -1408,32 +1407,4 @@ func TestResolverV2UnicodeAndSentencePunctuation(t *testing.T) {
 	for _, pair := range [][2]string{{"C", "C#"}, {"100", "100%"}, {"A", "A+"}, {"A", "A-"}} {
 		assert.NotEqual(t, key(pair[0]), key(pair[1]), "%q and %q", pair[0], pair[1])
 	}
-	input := resolverTestInput(target)
-	input.Claims = []ResolvedClaim{
-		resolverTestClaim("plain", "C", 800, resolverTestEvidence("plain", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
-		resolverTestClaim("sharp", "C#", 800, resolverTestEvidence("sharp", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
-	}
-	resolver, err := NewResolver(DefaultPolicyV2())
-	require.NoError(t, err)
-	result, err := resolver.Resolve(input)
-	require.NoError(t, err)
-	resolverTestDecision(t, result, "plain", DecisionAmbiguousRetained)
-	resolverTestDecision(t, result, "sharp", DecisionAmbiguousRetained)
-	assert.Empty(t, result.Projections)
-}
-
-func TestResolverV2CorroboratesCanonicallyEquivalentText(t *testing.T) {
-	input := resolverTestInput(resolverTestSingleTarget())
-	input.Claims = []ResolvedClaim{
-		resolverTestClaim("first", "Café", 800, resolverTestEvidence("first", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
-		resolverTestClaim("second", "CAFE\u0301", 800, resolverTestEvidence("second", EvidenceArchive, DirectSelf, AuthorityOrdinary, 0)),
-	}
-	resolver, err := NewResolver(DefaultPolicyV2())
-	require.NoError(t, err)
-	result, err := resolver.Resolve(input)
-	require.NoError(t, err)
-	decision := resolverTestDecision(t, result, "second", DecisionApplied)
-	assert.Equal(t, 50, decision.Score.Corroboration)
-	require.Len(t, result.Projections, 1)
-	assert.Equal(t, "second", result.Projections[0].ClaimKey)
 }

@@ -60,6 +60,7 @@ type personFactTouchedTarget struct {
 type personFactTargetEligibility struct {
 	Supported              bool
 	SensitivePolicyBlocked bool
+	FreeTextField          bool
 }
 
 type personFactClaimChronology struct {
@@ -691,7 +692,7 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 		}
 	}
 	policy := personfacts.DefaultPolicyV1()
-	if projectable && personfacts.EligibleForTextGrouping(descriptor) {
+	if projectable && eligibility.FreeTextField && personfacts.EligibleForTextGrouping(descriptor) {
 		policy = personfacts.DefaultPolicyV2()
 	}
 	resolver, err := personfacts.NewResolver(policy)
@@ -2659,7 +2660,8 @@ func (s *Store) loadPersonFactTargetDescriptor(
 		}
 		eligibleWithSensitive := personFactAttributeEligible(*definition, true)
 		return descriptor, personFactTargetEligibility{
-			Supported: personFactAttributeEligible(*definition, allowSensitive),
+			Supported:     personFactAttributeEligible(*definition, allowSensitive),
+			FreeTextField: definition.FieldType == AttributeFieldText || definition.FieldType == AttributeFieldTextarea,
 			SensitivePolicyBlocked: eligibleWithSensitive && definition.IsSensitive &&
 				!allowSensitive,
 		}, nil

@@ -92,7 +92,7 @@ func DirectionKey(version string, target TargetDescriptor, value NormalizedValue
 		return value.Fingerprint
 	}
 	text = norm.NFC.String(cases.Fold().String(norm.NFC.String(text)))
-	text = strings.Join(strings.Fields(text), " ")
+	text = normalizeHumanText(text)
 	text = strings.TrimRightFunc(text, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.Is(unicode.Terminal_Punctuation, r) || r == '…'
 	})

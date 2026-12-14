@@ -2059,16 +2059,46 @@ func TestPersonFactResolverVersionMatchesTargetScope(t *testing.T) {
 	for _, tc := range []struct {
 		slug, value, version string
 	}{
-		{AttributeSlugPrimaryChannel, `"chat"`, personfacts.ResolverVersionV1},
 		{AttributeSlugContactFrequency, `30`, personfacts.ResolverVersionV1},
 		{AttributeSlugAskMeAbout, `"hiking"`, personfacts.ResolverVersionV1},
-		{AttributeSlugLocation, `"Lisbon"`, personfacts.ResolverVersionV2},
 	} {
 		t.Run(tc.slug, func(t *testing.T) {
 			st, personID, _ := newPersonFactProjectionStore(t)
 			target := projectionTargetBySlug(t, st, tc.slug)
 			claim := personFactProjectionClaim(personID, target, tc.value, "scope-"+tc.slug)
 			result, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(personID, "scope-"+tc.slug, []personfacts.ProposedClaim{claim}, nil), nil)
+			require.NoError(t, err)
+			require.Len(t, result.Resolutions, 1)
+			assert.Equal(t, tc.version, result.Resolutions[0].ResolverVersion)
+		})
+	}
+}
+
+func TestPersonFactTextFieldTypeSelectsResolverVersion(t *testing.T) {
+	for _, tc := range []struct {
+		field   AttributeFieldType
+		value   string
+		version string
+	}{
+		{AttributeFieldURL, `"https://example.com/A"`, personfacts.ResolverVersionV1},
+		{AttributeFieldEmail, `"person@example.com"`, personfacts.ResolverVersionV1},
+		{AttributeFieldPhone, `"+12025550123"`, personfacts.ResolverVersionV1},
+		{AttributeFieldTextarea, `"Lisbon"`, personfacts.ResolverVersionV2},
+	} {
+		t.Run(string(tc.field), func(t *testing.T) {
+			st, personID, _ := newPersonFactProjectionStore(t)
+			slug := "synthetic_" + string(tc.field)
+			description := "Synthetic typed attribute"
+			_, err := st.CreateAttributeDefinitionContext(t.Context(), AttributeDefinitionInput{
+				UniversalID: "test-" + slug, ObjectType: AttributeObjectPerson,
+				Slug: slug, Label: "Synthetic field", Description: &description,
+				ValueType: AttributeValueText, FieldType: tc.field, Cardinality: AttributeCardinalitySingle,
+				Ownership: AttributeOwnershipUser, APIMutable: true, IsDeletable: true,
+			})
+			require.NoError(t, err)
+			target := projectionTargetBySlug(t, st, slug)
+			claim := personFactProjectionClaim(personID, target, tc.value, "typed-"+slug)
+			result, err := st.ApplyPersonFactGenerationContext(t.Context(), personFactProjectionInput(personID, "typed-"+slug, []personfacts.ProposedClaim{claim}, nil), nil)
 			require.NoError(t, err)
 			require.Len(t, result.Resolutions, 1)
 			assert.Equal(t, tc.version, result.Resolutions[0].ResolverVersion)
