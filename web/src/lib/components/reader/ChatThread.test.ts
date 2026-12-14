@@ -204,17 +204,22 @@ describe('ChatThread', () => {
   });
 
   it('keeps the snippet and offers Retry when the full message fails to load', async () => {
-    const onLoadBody = vi.fn();
+    const onSelect = vi.fn();
     const messages = [bubble(1, { body: '', snippet: 'Only a snippet', bodyOmitted: true })];
-    const { rerender } = render(ChatThread, { messages, activeId: 1, bodyErrors: {}, onLoadBody, bodyPending: () => true });
+    const { rerender } = render(ChatThread, { messages, activeId: 1, bodyErrors: {}, onSelect, bodyPending: () => true });
     expect((screen.getByRole('button', { name: 'Loading…' }) as HTMLButtonElement).disabled).toBe(true);
 
-    await rerender({ bodyPending: () => false, bodyErrors: { 1: 'Failed to retrieve message' } });
+    await rerender({ bodyPending: () => false });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show the whole message' }));
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(1);
+    onSelect.mockClear();
+
+    await rerender({ bodyErrors: { 1: 'Failed to retrieve message' } });
     expect(screen.getByRole('alert').textContent).toBe('Failed to retrieve message');
     expect(screen.getByText('Only a snippet')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Show the whole message' })).toBeNull();
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
-    expect(onLoadBody).toHaveBeenCalledWith(1);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(1);
   });
 
   it('links the related message inside the selected bubble', () => {

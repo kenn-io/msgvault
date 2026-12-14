@@ -23,7 +23,6 @@
     viewModes = {},
     onViewModeChange = () => {},
     onSelect = undefined,
-    onLoadBody = undefined,
     onOpenPerson = undefined,
     onOpenSettings = undefined,
   }: {
@@ -37,9 +36,8 @@
     /** The chosen view of each message, by message ID; unset means formatted. */
     viewModes?: Record<number, MessageViewMode>;
     onViewModeChange?: (id: number, mode: MessageViewMode) => void;
+    /** Selects a message, and loads or retries its body if the window sent only a snippet. */
     onSelect?: (id: number) => void;
-    /** Loads, or retries loading, a body that the conversation window sent as a snippet only. */
-    onLoadBody?: (id: number) => void;
     onOpenPerson?: (participantID: number, messageID: number) => void;
     onOpenSettings?: () => void;
   } = $props();
@@ -49,7 +47,6 @@
     /** The sender or recipient as archived, such as "Sam <sam@example.com>", so shared names stay distinct. */
     identity: string;
     participantID?: number;
-    count: number;
   }
 
   let menuError = $state('');
@@ -57,25 +54,23 @@
   const days = $derived(chatRuns(messages));
   // The owner's own participant IDs, known from the messages they sent.
   const ownerIDs = $derived(new Set(messages.flatMap((message) => (message.ownerParticipantID === undefined ? [] : [message.ownerParticipantID]))));
-  // The people in this window, most active first: the senders heard from and
-  // the recipients of the owner's messages.
+  // The people in this window: the senders heard from and the recipients of
+  // the owner's messages.
   const people = $derived.by(() => {
     const byKey = new Map<string, Person>();
-    const add = (key: string, display: string, participantID: number | undefined, weight: number) => {
-      const entry = byKey.get(key) ?? { key, identity: display.trim(), participantID, count: 0 };
-      entry.count += weight;
-      byKey.set(key, entry);
+    const add = (key: string, display: string, participantID: number | undefined) => {
+      if (!byKey.has(key)) byKey.set(key, { key, identity: display.trim(), participantID });
     };
     for (const message of messages) {
-      if (!message.fromMe && message.sender) add(senderKey(message), message.sender, message.senderParticipantID, 1);
+      if (!message.fromMe && message.sender) add(senderKey(message), message.sender, message.senderParticipantID);
     }
     for (const message of messages) {
       if (!message.fromMe) continue;
       for (const recipient of messageRecipients(message)) {
-        add(`participant:${recipient.participantID}`, recipient.display, recipient.participantID, 1);
+        add(`participant:${recipient.participantID}`, recipient.display, recipient.participantID);
       }
     }
-    return [...byKey.values()].sort((a, b) => b.count - a.count);
+    return [...byKey.values()];
   });
   // A group shows each sender's name; a one-to-one chat does not.
   const isGroup = $derived(people.length > 1);
@@ -191,10 +186,10 @@
                   {#if bodyErrors[message.id]}
                     <span class="body-error">
                       <span role="alert">{bodyErrors[message.id]}</span>
-                      <Button label="Retry" size="sm" surface="soft" onclick={() => onLoadBody?.(message.id)} />
+                      <Button label="Retry" size="sm" surface="soft" onclick={() => onSelect?.(message.id)} />
                     </span>
                   {:else}
-                    <button type="button" class="more" disabled={bodyPending(message.id)} onclick={(event) => { event.stopPropagation(); onLoadBody?.(message.id); }}>
+                    <button type="button" class="more" disabled={bodyPending(message.id)} onclick={() => onSelect?.(message.id)}>
                       {bodyPending(message.id) ? 'Loading…' : 'Show the whole message'}
                     </button>
                   {/if}

@@ -474,7 +474,6 @@
         {viewModes}
         onViewModeChange={changeViewMode}
         onSelect={selectChatMessage}
-        onLoadBody={ensureBody}
         onOpenPerson={onOpenPerson ? (participantID, messageID) => {
           onAnchorChange?.(messageID);
           onOpenPerson?.(participantID);
