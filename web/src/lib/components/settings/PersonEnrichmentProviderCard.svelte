@@ -15,6 +15,8 @@
     client,
     provider,
     configETag,
+    configSaving,
+    beginProviderSave,
     credentialETag,
     onSaved,
     onConfigConflict,
@@ -24,6 +26,8 @@
     client: APIClient;
     provider: ProviderSetting;
     configETag: string;
+    configSaving: boolean;
+    beginProviderSave: () => (() => void) | undefined;
     credentialETag: string;
     onSaved: (document: SettingsDocument, etag: string) => void;
     onConfigConflict: () => void | Promise<void>;
@@ -53,6 +57,8 @@
   });
   async function saveProvider() {
     if (saving) return;
+    const release = beginProviderSave();
+    if (!release) return;
     saving = true;
     error = '';
     try {
@@ -84,6 +90,7 @@
       error = cause instanceof Error ? cause.message : "Can't save this provider.";
     } finally {
       saving = false;
+      release();
     }
   }
   function edit(next: ProviderSetting) {
@@ -290,7 +297,7 @@
   {#if error}<p class="provider-error" role="alert">{error}</p>{/if}
   <footer>
     <Button
-      disabled={saving}
+      disabled={configSaving}
       label={saving ? 'Saving…' : `Save ${provider.name} provider`}
       onclick={() => void saveProvider()}
     />

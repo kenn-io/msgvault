@@ -893,6 +893,41 @@ it('holds leave for a self-saving form while an ordinary save waits', async () =
   }
 });
 
+it.each(['create', 'update'])('waits for a provider %s before saving workspace drafts across categories', async action => {
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }), async request => {
+    if (request.method === 'PUT') await pending;
+    return undefined;
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await fireEvent.click(await screen.findByRole('switch', { name: 'Look people up' }));
+  await fireEvent.click(screen.getByRole('button', { name: 'Add Exa' }));
+  await fireEvent.input(screen.getByLabelText('Exa name'), { target: { value: 'secondary' } });
+  const form = screen.getByRole('form', { name: 'Add Exa' });
+  const update = screen.getByRole('button', { name: 'Save primary provider' });
+  const create = within(form).getByRole('button', { name: 'Add Exa' });
+  const save = () => screen.getByRole('button', { name: 'Save changes' });
+  const writes = () => seen.filter(request => request.method !== 'GET').map(({ method, ifMatch }) => [method, ifMatch]);
+  try {
+    if (action === 'create') await fireEvent.submit(form);
+    else await fireEvent.click(update);
+    await waitFor(() => expect(writes()).toEqual([['PUT', '"s1"']]));
+    expect(action === 'create' ? update : create).toHaveProperty('disabled', true);
+    expect(save()).toHaveProperty('disabled', true);
+    if (action === 'update') await fireEvent.submit(form);
+    await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
+    expect(save()).toHaveProperty('disabled', true);
+    expect(writes()).toEqual([['PUT', '"s1"']]);
+  } finally {
+    release();
+  }
+  await waitFor(() => expect(save()).toHaveProperty('disabled', false));
+  await fireEvent.click(save());
+  await waitFor(() => expect(writes()).toEqual([['PUT', '"s1"'], ['PATCH', '"s2"']]));
+});
+
 it('keeps credential and provider saves immediate while workspace drafts remain pending', async () => {
   const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
   const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }));
@@ -918,7 +953,7 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(screen.getByText('1 unsaved change.')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
   expect(screen.getByText('1 unsaved change.')).toBeDefined();
-  expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', false));
   expect(writes()).toEqual([
     ['PUT', '/api/v1/settings/provider-credentials/vector.embeddings', '"credential-a"'],
     ['PUT', '/api/v1/settings/person-enrichment/providers/primary', '"s1"']

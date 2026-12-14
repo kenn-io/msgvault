@@ -135,6 +135,15 @@
   let loading = $state(true);
   let loaded = $state(false);
   let saving = $state(false);
+  // Provider PUTs and workspace PATCHes share one config ETag. Keep the
+  // pending write here so switching categories cannot release it early.
+  let providerSaving = $state(false);
+  const configSaving = $derived(saving || providerSaving);
+  function beginProviderSave(): (() => void) | undefined {
+    if (configSaving) return;
+    providerSaving = true;
+    return () => { providerSaving = false; };
+  }
   let error = $state('');
   let buildError = $state('');
   // The start action whose build failed, so its button offers Retry while the error shows.
@@ -498,7 +507,7 @@
   }
 
   async function saveSettings() {
-    if (saving || inference.busy || dirtyCount === 0) return;
+    if (configSaving || inference.busy || dirtyCount === 0) return;
     const updates: SettingUpdate[] = [
       ...Object.entries(drafts)
         .filter(([key]) => !find(key)?.read_only)
@@ -611,7 +620,7 @@
     </span>
     <Button label="Discard" disabled={saving} onclick={discard} />
     <Button
-      disabled={saving || inference.busy || incompleteDrafts > 0 || saveBlock !== undefined}
+      disabled={configSaving || inference.busy || incompleteDrafts > 0 || saveBlock !== undefined}
       tone="info"
       surface="solid"
       label={saving ? 'Saving…' : 'Save changes'}
@@ -810,6 +819,8 @@
                       {client}
                       {provider}
                       configETag={etag}
+                      {configSaving}
+                      {beginProviderSave}
                       {credentialETag}
                       onSaved={providerSaved}
                       onConfigConflict={() => loadSettings(true)}
@@ -824,6 +835,8 @@
                         kind={kind as ProviderSetting['kind']}
                         existingNames={providers.map((provider) => provider.name)}
                         configETag={etag}
+                        {configSaving}
+                        {beginProviderSave}
                         onSaved={providerSaved}
                         onConflict={() => loadSettings(true)}
                       />
