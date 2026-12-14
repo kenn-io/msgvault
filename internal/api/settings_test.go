@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -2483,7 +2484,7 @@ func TestPatchSettingsLocalKata(t *testing.T) {
 				fake := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: "kata"}))
 				t.Cleanup(fake.Close)
 				hash := sha256.Sum256([]byte(filepath.Join(home, "kata.db")))
-				dir := filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))
+				dir := filepath.Join(home, "runtime", hex.EncodeToString(hash[:6]))
 				record := daemon.NewRuntimeRecord("kata", "", daemon.Endpoint{Network: "tcp", Address: strings.TrimPrefix(fake.URL, "http://")})
 				_, err := (daemon.RuntimeStore{Dir: dir}).Write(record)
 				require.NoError(t, err)

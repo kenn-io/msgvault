@@ -643,9 +643,21 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	for _, edit := range edits {
 		switch edit.Key {
 		case "integrations.kata.enabled":
-			enabled, touched = edit.Value.(bool), true
+			value, ok := edit.Value.(bool)
+			if !ok {
+				writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
+				return
+			}
+			enabled = value
+			touched = true
 		case "integrations.kata.endpoint":
-			endpoint, touched = edit.Value.(string), true
+			value, ok := edit.Value.(string)
+			if !ok {
+				writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
+				return
+			}
+			endpoint = value
+			touched = true
 		}
 	}
 	if touched && enabled && strings.TrimSpace(endpoint) == "" {

@@ -4,8 +4,8 @@ package taskclient
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -26,13 +26,13 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 	t.Setenv("KATA_DSN", "")
 	t.Setenv("KATA_DB", "")
 	hash := sha256.Sum256([]byte(filepath.Join(home, "kata.db")))
-	dir := filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))
+	dir := filepath.Join(home, "runtime", hex.EncodeToString(hash[:6]))
 	_, err := ConnectKata(t.Context(), IntegrationConfig{Enabled: true, DefaultProject: "msgvault", DescriptorPath: "unused.json"})
 	require.ErrorIs(t, err, ErrUnreachable)
 	_, err = os.Stat(dir)
 	assert.True(t, os.IsNotExist(err))
 
-	listener, err := net.Listen("unix", filepath.Join(home, "kata.sock"))
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(home, "kata.sock"))
 	require.NoError(t, err)
 	require.NoError(t, os.Chmod(listener.Addr().String(), 0600))
 	created := false
@@ -50,7 +50,10 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 					Name  string `json:"name"`
 					Actor string `json:"actor"`
 				}
-				require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
 				assert.Equal(t, "msgvault", body.Name)
 				assert.Equal(t, "msgvault", body.Actor)
 				created = true
@@ -138,7 +141,7 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 			}))
 			t.Cleanup(server.Close)
 			hash := sha256.Sum256([]byte(filepath.Join(home, "kata.db")))
-			store := daemon.RuntimeStore{Dir: filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))}
+			store := daemon.RuntimeStore{Dir: filepath.Join(home, "runtime", hex.EncodeToString(hash[:6]))}
 			record := daemon.NewRuntimeRecord("kata", "", daemon.Endpoint{Network: "tcp", Address: server.Listener.Addr().String()})
 			_, err := store.Write(record)
 			require.NoError(t, err)
@@ -147,7 +150,7 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
 				var statusErr *httpStatusError
-				require.True(t, errors.As(err, &statusErr))
+				require.ErrorAs(t, err, &statusErr)
 				assert.Equal(t, http.StatusInternalServerError, statusErr.statusCode)
 			} else {
 				require.NoError(t, err)
@@ -172,7 +175,7 @@ func TestLocalKataDatabaseSelection(t *testing.T) {
 		}))
 		t.Cleanup(server.Close)
 		hash := sha256.Sum256([]byte(db))
-		store := daemon.RuntimeStore{Dir: filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))}
+		store := daemon.RuntimeStore{Dir: filepath.Join(home, "runtime", hex.EncodeToString(hash[:6]))}
 		_, err := store.Write(daemon.NewRuntimeRecord("kata", "", daemon.Endpoint{Network: "tcp", Address: server.Listener.Addr().String()}))
 		require.NoError(t, err)
 		servers[db] = server.URL

@@ -3,7 +3,7 @@ package taskclient
 import (
 	"context"
 	"crypto/sha256"
-	"fmt"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -57,8 +57,8 @@ func DiscoverLocalKata(ctx context.Context) (string, error) {
 		return "", ErrUnreachable
 	}
 	hash := sha256.Sum256([]byte(abs))
-	dir := filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))
-	if _, err := os.Stat(dir); err != nil {
+	dir := filepath.Join(home, "runtime", hex.EncodeToString(hash[:6]))
+	if _, err := os.Stat(dir); err != nil { // #nosec G703 -- KATA_HOME intentionally selects the local runtime directory.
 		return "", ErrUnreachable
 	}
 	record, _, found, err := daemon.Discover(ctx, daemon.RuntimeStore{Dir: dir}, daemon.DiscoverOptions{
