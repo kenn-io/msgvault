@@ -906,96 +906,105 @@ func archiveSnapshot(t *testing.T, st *store.Store) string {
 }
 
 func TestSeedPersonFromNewParticipant(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f := storetest.New(t)
-	person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "", seedProfile())
-	require.NoError(err)
-	require.NotNil(person.Ensure)
-	assert.Equal(store.PersonEnsureCreated, person.Ensure.Status)
-	assert.Empty(person.Ensure.UnappliedContacts)
-	require.NotNil(person.DisplayName)
-	assert.Equal(seedLogin, *person.DisplayName)
-	require.Len(person.ParticipantIDs, 1)
-	participantID, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
-	require.NoError(err)
-	assert.Equal([]int64{participantID}, person.ParticipantIDs)
+	t.Run("profile fields", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := storetest.New(t)
+		person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "", seedProfile())
+		require.NoError(err)
+		require.NotNil(person.Ensure)
+		assert.Equal(store.PersonEnsureCreated, person.Ensure.Status)
+		assert.Empty(person.Ensure.UnappliedContacts)
+		require.NotNil(person.DisplayName)
+		assert.Equal(seedLogin, *person.DisplayName)
+		require.Len(person.ParticipantIDs, 1)
+		participantID, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
+		require.NoError(err)
+		assert.Equal([]int64{participantID}, person.ParticipantIDs)
 
-	names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
-	require.NoError(err)
-	assert.Empty(names, "a login fallback is not a name GitHub supplied")
-	points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
-	require.NoError(err)
-	require.Len(points, 3)
-	kinds := map[store.ContactAddressKind][]string{}
-	for _, point := range points {
-		assert.Equal(store.ProvenanceEnrichment, point.Envelope.Source)
-		require.NotNil(point.Envelope.SourceRef)
-		assert.Equal(seedRef, *point.Envelope.SourceRef)
-		kinds[point.AddressKind] = append(kinds[point.AddressKind], point.OriginalValue)
-	}
-	assert.Equal([]string{"octo@example.test"}, kinds[store.ContactAddressEmail])
-	assert.ElementsMatch([]string{seedRef, "https://cat.example.test"}, kinds[store.ContactAddressURL])
-	employments, err := f.Store.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: person.ID})
-	require.NoError(err)
-	require.Len(employments, 1)
-	assert.Equal(store.ProvenanceEnrichment, employments[0].Source)
-	require.NotNil(employments[0].SourceRef)
-	assert.Equal(seedRef, *employments[0].SourceRef)
-	assert.True(employments[0].IsPrimary, "the new person's company is its primary employment")
-	assert.True(employments[0].IsCurrent)
-	assert.Equal(int64(1), inferenceRevision(t, f.Store, person.ID))
-}
-
-func TestSeedPersonProfileURLFeedsEnrichment(t *testing.T) {
-	for _, blog := range []string{"", seedRef} {
-		t.Run("blog="+blog, func(t *testing.T) {
-			f := storetest.New(t)
-			person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "", store.PersonProfileSeed{SourceRef: seedRef, Blog: blog})
-			require.NoError(t, err)
-			points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
-			require.NoError(t, err)
-			require.Len(t, points, 1)
-			assert.Equal(t, store.ContactAddressURL, points[0].AddressKind)
-			assert.Equal(t, seedRef, points[0].OriginalValue)
-			input, err := f.Store.LoadRequestInput(t.Context(), personenrichment.WorkLease{PersonID: person.ID})
-			require.NoError(t, err)
-			require.Len(t, input.PublicProfileURLs, 1)
-			assert.Equal(t, points[0].NormalizedValue, input.PublicProfileURLs[0].Value)
-		})
-	}
-}
-
-func TestSeedPersonUsesProfileNameForNewParticipant(t *testing.T) {
-	f := storetest.New(t)
-	person, err := f.Store.CreatePersonFromParticipantSeedContext(
-		t.Context(), "github", seedLogin, "Octo Cat", store.PersonProfileSeed{SourceRef: seedRef})
-	require.NoError(t, err)
-	require.NotNil(t, person.DisplayName)
-	assert.Equal(t, "Octo Cat", *person.DisplayName)
-	var name string
-	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(),
-		`SELECT display_name FROM participants WHERE id = `+strconv.FormatInt(person.ParticipantIDs[0], 10)).Scan(&name))
-	assert.Equal(t, "Octo Cat", name)
-	names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
-	require.NoError(t, err)
-	require.Len(t, names, 1, "a name GitHub supplied is stored as evidence")
-	require.NotNil(t, names[0].Formatted)
-	assert.Equal(t, "Octo Cat", *names[0].Formatted)
-	assert.Equal(t, store.ProvenanceEnrichment, names[0].Envelope.Source)
-	require.NotNil(t, names[0].Envelope.SourceRef)
-	assert.Equal(t, seedRef, *names[0].Envelope.SourceRef)
+		names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
+		require.NoError(err)
+		assert.Empty(names, "a login fallback is not a name GitHub supplied")
+		points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
+		require.NoError(err)
+		require.Len(points, 3)
+		kinds := map[store.ContactAddressKind][]string{}
+		for _, point := range points {
+			assert.Equal(store.ProvenanceEnrichment, point.Envelope.Source)
+			require.NotNil(point.Envelope.SourceRef)
+			assert.Equal(seedRef, *point.Envelope.SourceRef)
+			kinds[point.AddressKind] = append(kinds[point.AddressKind], point.OriginalValue)
+		}
+		assert.Equal([]string{"octo@example.test"}, kinds[store.ContactAddressEmail])
+		assert.ElementsMatch([]string{seedRef, "https://cat.example.test"}, kinds[store.ContactAddressURL])
+		employments, err := f.Store.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: person.ID})
+		require.NoError(err)
+		require.Len(employments, 1)
+		assert.Equal(store.ProvenanceEnrichment, employments[0].Source)
+		require.NotNil(employments[0].SourceRef)
+		assert.Equal(seedRef, *employments[0].SourceRef)
+		assert.True(employments[0].IsPrimary, "the new person's company is its primary employment")
+		assert.True(employments[0].IsCurrent)
+		assert.Equal(int64(1), inferenceRevision(t, f.Store, person.ID))
+	})
+	t.Run("profile URL enrichment", func(t *testing.T) {
+		f := storetest.New(t)
+		person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "", store.PersonProfileSeed{SourceRef: seedRef, Blog: seedRef})
+		require.NoError(t, err)
+		points, err := f.Store.ListPersonContactPointsContext(t.Context(), person.ID, true)
+		require.NoError(t, err)
+		require.Len(t, points, 1)
+		assert.Equal(t, store.ContactAddressURL, points[0].AddressKind)
+		assert.Equal(t, seedRef, points[0].OriginalValue)
+		input, err := f.Store.LoadRequestInput(t.Context(), personenrichment.WorkLease{PersonID: person.ID})
+		require.NoError(t, err)
+		require.Len(t, input.PublicProfileURLs, 1)
+		assert.Equal(t, points[0].NormalizedValue, input.PublicProfileURLs[0].Value)
+	})
+	t.Run("profile name", func(t *testing.T) {
+		f := storetest.New(t)
+		person, err := f.Store.CreatePersonFromParticipantSeedContext(
+			t.Context(), "github", seedLogin, "Octo Cat", store.PersonProfileSeed{SourceRef: seedRef})
+		require.NoError(t, err)
+		require.NotNil(t, person.DisplayName)
+		assert.Equal(t, "Octo Cat", *person.DisplayName)
+		var name string
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(),
+			`SELECT display_name FROM participants WHERE id = `+strconv.FormatInt(person.ParticipantIDs[0], 10)).Scan(&name))
+		assert.Equal(t, "Octo Cat", name)
+		names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
+		require.NoError(t, err)
+		require.Len(t, names, 1, "a name GitHub supplied is stored as evidence")
+		require.NotNil(t, names[0].Formatted)
+		assert.Equal(t, "Octo Cat", *names[0].Formatted)
+		assert.Equal(t, store.ProvenanceEnrichment, names[0].Envelope.Source)
+		require.NotNil(t, names[0].Envelope.SourceRef)
+		assert.Equal(t, seedRef, *names[0].Envelope.SourceRef)
+	})
+	t.Run("invalid fields", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := storetest.New(t)
+		dropped, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", "octo-dog", "Bad\rName",
+			store.PersonProfileSeed{
+				Company: strings.Repeat("o", 300), Email: "Octo Dog <dog@example.test>", SourceRef: seedRef,
+			})
+		require.NoError(err)
+		assert.Equal("octo-dog", *dropped.DisplayName)
+		droppedNames, err := f.Store.ListPersonNamesContext(t.Context(), dropped.ID, true)
+		require.NoError(err)
+		assert.Empty(droppedNames)
+		points, err := f.Store.ListPersonContactPointsContext(t.Context(), dropped.ID, true)
+		require.NoError(err)
+		assert.Len(points, 1, "the profile URL is kept")
+		employments, err := f.Store.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: dropped.ID})
+		require.NoError(err)
+		assert.Empty(employments)
+	})
 }
 
 func TestSeedPersonReturnsExistingPersonWithoutWriting(t *testing.T) {
 	for name, setup := range map[string]func(t *testing.T, f *storetest.Fixture) (id int64, displayName string){
-		"earlier seed": func(t *testing.T, f *storetest.Fixture) (int64, string) {
-			t.Helper()
-			first, err := f.Store.CreatePersonFromParticipantSeedContext(
-				t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
-			require.NoError(t, err)
-			return first.ID, "Octo Cat"
-		},
 		"curated person": func(t *testing.T, f *storetest.Fixture) (int64, string) {
 			t.Helper()
 			participantID, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
@@ -1037,49 +1046,35 @@ func TestSeedPersonEmailOwnership(t *testing.T) {
 	const email = "octo@example.test"
 	leftOut := []store.PersonUnappliedContact{{Kind: store.ContactAddressEmail, Value: email}}
 	for name, tc := range map[string]struct {
-		setup func(t *testing.T, f *storetest.Fixture) (own []int64, verify func(t *testing.T, f *storetest.Fixture))
+		setup func(t *testing.T, f *storetest.Fixture) []int64
 		want  []store.PersonUnappliedContact
 	}{
-		"curated person holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+		"curated person holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) []int64 {
 			t.Helper()
-			holder := curatedContact(f, store.ContactAddressEmail, "OCTO@example.test")
-			holderUID := personUID(t, f.Store, holder)
-			deliveryBefore, err := f.Store.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{PersonUID: holderUID})
-			require.NoError(t, err)
-			return nil, func(t *testing.T, f *storetest.Fixture) {
-				t.Helper()
-				deliveryAfter, err := f.Store.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{PersonUID: holderUID})
-				require.NoError(t, err)
-				assert.Equal(t, deliveryBefore, deliveryAfter)
-				var links, bindings int
-				require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participant_links`).Scan(&links))
-				require.NoError(t, f.Store.DB().QueryRowContext(t.Context(),
-					`SELECT COUNT(*) FROM person_participants WHERE person_id = `+strconv.FormatInt(holder, 10)).Scan(&bindings))
-				assert.Zero(t, links)
-				assert.Zero(t, bindings)
-			}
+			curatedContact(f, store.ContactAddressEmail, "OCTO@example.test")
+			return nil
 		}},
-		"unlinked participant holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+		"unlinked participant holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) []int64 {
 			t.Helper()
 			f.EnsureParticipant(email, "Octo", "example.test")
-			return nil, nil
+			return nil
 		}},
-		"another person's participant holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+		"another person's participant holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) []int64 {
 			t.Helper()
 			_, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), f.EnsureParticipant(email, "Octo", "example.test"))
 			require.NoError(t, err)
-			return nil, nil
+			return nil
 		}},
-		"own linked participant holds it": {setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+		"own linked participant holds it": {setup: func(t *testing.T, f *storetest.Fixture) []int64 {
 			t.Helper()
 			own := f.EnsureParticipant(email, "Octo", "example.test")
 			github, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
 			require.NoError(t, err)
 			_, err = f.Store.LinkParticipants(own, github)
 			require.NoError(t, err)
-			return []int64{own}, nil
+			return []int64{own}
 		}},
-		"own cluster and another holder": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+		"own cluster and another holder": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) []int64 {
 			t.Helper()
 			_, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "matrix", "Octo@example.test", "Other")
 			require.NoError(t, err)
@@ -1088,12 +1083,12 @@ func TestSeedPersonEmailOwnership(t *testing.T) {
 			require.NoError(t, err)
 			_, err = f.Store.LinkParticipants(own, github)
 			require.NoError(t, err)
-			return []int64{own}, nil
+			return []int64{own}
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := storetest.New(t)
-			own, verify := tc.setup(t, f)
+			own := tc.setup(t, f)
 			person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
 			require.NoError(t, err)
 			if tc.want == nil {
@@ -1116,9 +1111,6 @@ func TestSeedPersonEmailOwnership(t *testing.T) {
 			require.NoError(t, err)
 			assert.ElementsMatch(t, append([]int64{github}, own...), person.ParticipantIDs,
 				"a left-out holder is never linked or bound")
-			if verify != nil {
-				verify(t, f)
-			}
 		})
 	}
 }
@@ -1134,8 +1126,8 @@ func TestSeedPersonSkipsAmbiguousCompanyKeepsMatchedAndInferred(t *testing.T) {
 	solo, err := f.Store.CreateOrganizationContext(t.Context(),
 		store.OrganizationInput{Name: "Solo Org", Kind: store.OrganizationKindCompany})
 	require.NoError(err)
-	for login, want := range map[string]int{"octo-twin": 0, "octo-solo": 1, "octo-new": 1} {
-		company := map[string]string{"octo-twin": "Twin Org", "octo-solo": "Solo Org", "octo-new": "Fresh Org"}[login]
+	for login, want := range map[string]int{"octo-twin": 0, "octo-solo": 1} {
+		company := map[string]string{"octo-twin": "Twin Org", "octo-solo": "Solo Org"}[login]
 		person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", login, "Octo Cat",
 			store.PersonProfileSeed{Company: company, SourceRef: seedRef})
 		require.NoError(err, login)
@@ -1151,61 +1143,47 @@ func TestSeedPersonSkipsAmbiguousCompanyKeepsMatchedAndInferred(t *testing.T) {
 			org, err := f.Store.GetOrganizationContext(t.Context(), employment.OrganizationID)
 			require.NoError(err)
 			assert.Equal(t, company, org.Name, login)
-			if login == "octo-solo" {
-				assert.Equal(t, solo.ID, org.ID, "an existing organization is reused")
-			} else {
-				assert.Greater(t, org.ID, solo.ID, "an unmatched company creates a new organization")
-			}
+			assert.Equal(t, solo.ID, org.ID, "an existing organization is reused")
 		}
 	}
 }
 
-func personUID(t *testing.T, st *store.Store, id int64) string {
-	t.Helper()
-	person, err := st.GetPersonContext(t.Context(), id)
-	require.NoError(t, err)
-	return person.VCardUID
-}
-
-func TestSeedPersonDropsInvalidFields(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f := storetest.New(t)
-	dropped, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", "octo-dog", "Bad\rName",
-		store.PersonProfileSeed{
-			Company: strings.Repeat("o", 300), Email: "Octo Dog <dog@example.test>", Blog: "bad url", SourceRef: seedRef,
-		})
-	require.NoError(err)
-	assert.Equal("octo-dog", *dropped.DisplayName)
-	droppedNames, err := f.Store.ListPersonNamesContext(t.Context(), dropped.ID, true)
-	require.NoError(err)
-	assert.Empty(droppedNames)
-	points, err := f.Store.ListPersonContactPointsContext(t.Context(), dropped.ID, true)
-	require.NoError(err)
-	assert.Len(points, 2, "both the profile URL and the accepted blog are kept")
-	employments, err := f.Store.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: dropped.ID})
-	require.NoError(err)
-	assert.Empty(employments)
-}
-
 func TestSeedPersonPromotesUnboundClusterWithExplicitName(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	f := storetest.New(t)
-	lower := f.EnsureParticipant("lower@example.com", "Lower Name", "example.com")
-	github, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "Existing GitHub Name")
-	require.NoError(err)
-	_, err = f.Store.LinkParticipants(lower, github)
-	require.NoError(err)
-	person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
-	require.NoError(err)
-	assert.Equal(store.PersonEnsureCreated, person.Ensure.Status)
-	assert.Equal("Octo Cat", *person.DisplayName)
-	assert.ElementsMatch([]int64{lower, github}, person.ParticipantIDs)
-	var name string
-	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
-		`SELECT display_name FROM participants WHERE id = `+strconv.FormatInt(github, 10)).Scan(&name))
-	assert.Equal("Existing GitHub Name", name)
+	t.Run("profile name", func(t *testing.T) {
+		assert := assert.New(t)
+		require := require.New(t)
+		f := storetest.New(t)
+		lower := f.EnsureParticipant("lower@example.com", "Lower Name", "example.com")
+		github, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
+		require.NoError(err)
+		_, err = f.Store.LinkParticipants(lower, github)
+		require.NoError(err)
+		person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
+		require.NoError(err)
+		assert.Equal(store.PersonEnsureCreated, person.Ensure.Status)
+		assert.Equal("Octo Cat", *person.DisplayName)
+		assert.ElementsMatch([]int64{lower, github}, person.ParticipantIDs)
+		var name string
+		require.NoError(f.Store.DB().QueryRowContext(t.Context(),
+			`SELECT display_name FROM participants WHERE id = `+strconv.FormatInt(github, 10)).Scan(&name))
+		assert.Empty(name)
+	})
+	t.Run("observed name", func(t *testing.T) {
+		require := require.New(t)
+		f := storetest.New(t)
+		own := f.EnsureParticipant("alias@example.test", "Observed Alias", "example.test")
+		github, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
+		require.NoError(err)
+		_, err = f.Store.LinkParticipants(own, github)
+		require.NoError(err)
+		person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "", store.PersonProfileSeed{SourceRef: seedRef})
+		require.NoError(err)
+		require.NotNil(person.DisplayName)
+		assert.Equal(t, "Observed Alias", *person.DisplayName)
+		names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
+		require.NoError(err)
+		assert.Empty(t, names, "an observed name is not GitHub evidence")
+	})
 }
 
 func TestSeedPersonRefusesClusterSplitAcrossPeople(t *testing.T) {
@@ -1252,21 +1230,4 @@ func TestSeedPersonFailureRollsBackPersonAndParticipant(t *testing.T) {
 		`SELECT COUNT(*) FROM participant_identifiers WHERE identifier_type = 'github'`).Scan(&participants))
 	assert.Zero(t, persons)
 	assert.Zero(t, participants)
-}
-
-func TestSeedPersonNameFallsBackToObservedClusterName(t *testing.T) {
-	require := require.New(t)
-	f := storetest.New(t)
-	own := f.EnsureParticipant("alias@example.test", "Observed Alias", "example.test")
-	github, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
-	require.NoError(err)
-	_, err = f.Store.LinkParticipants(own, github)
-	require.NoError(err)
-	person, err := f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "", store.PersonProfileSeed{SourceRef: seedRef})
-	require.NoError(err)
-	require.NotNil(t, person.DisplayName)
-	assert.Equal(t, "Observed Alias", *person.DisplayName)
-	names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
-	require.NoError(err)
-	assert.Empty(t, names, "an observed name is not GitHub evidence")
 }

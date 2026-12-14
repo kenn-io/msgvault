@@ -16,7 +16,7 @@ func TestProfileMapsPublicFields(t *testing.T) {
 	}{
 		"public fields only": {
 			login: "Octo-Cat",
-			body: `{"login":"Octo-Cat","name":"Octo Cat","company":"@Example-Org","blog":"cat.example.test",
+			body: `{"type":"User","login":"Octo-Cat","name":"Octo Cat","company":"@Example-Org","blog":"cat.example.test",
 				"email":"octo@example.test","bio":"ignored","location":"ignored","followers":3}`,
 			want: Profile{
 				Login: "Octo-Cat", Name: "Octo Cat", Company: "Example-Org",
@@ -25,7 +25,7 @@ func TestProfileMapsPublicFields(t *testing.T) {
 		},
 		"explicit scheme and blank fields": {
 			login: "octo-cat",
-			body:  `{"login":"octo-cat","name":null,"company":" ","blog":"http://cat.example.test/x"}`,
+			body:  `{"type":"User","login":"octo-cat","name":null,"company":" ","blog":"http://cat.example.test/x"}`,
 			want:  Profile{Login: "octo-cat", Blog: "http://cat.example.test/x"},
 		},
 		"user account": {
@@ -46,13 +46,24 @@ func TestProfileMapsPublicFields(t *testing.T) {
 	}
 }
 
-func TestProfileNotFound(t *testing.T) {
-	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-	})
-	_, err := client.Profile(t.Context(), "octo-cat")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "GitHub user octo-cat not found")
+func TestProfileRejectsInvalidAccounts(t *testing.T) {
+	for _, tc := range []struct {
+		name, login, body, want string
+		status                  int
+	}{
+		{"not found", "octo-cat", `{"message":"Not Found"}`, "GitHub user octo-cat not found", http.StatusNotFound},
+		{"organization", "octo-org", `{"login":"octo-org","type":"Organization","name":"Octo Org"}`, "octo-org has type organization, not a person", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			_, err := client.Profile(t.Context(), tc.login)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.want)
+		})
+	}
 }
 
 func TestValidLogin(t *testing.T) {
@@ -63,15 +74,6 @@ func TestValidLogin(t *testing.T) {
 	assert.True(t, ValidLogin("Octo-Cat-1"))
 	assert.True(t, ValidLogin("octo_corp"), "Enterprise Managed User login")
 	assert.True(t, ValidLogin(strings.Repeat("a", 39)))
-}
-
-func TestProfileRejectsOrganizationAccounts(t *testing.T) {
-	client := testClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"login":"octo-org","type":"Organization","name":"Octo Org"}`))
-	})
-	_, err := client.Profile(t.Context(), "octo-org")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "octo-org has type organization, not a person")
 }
 
 func TestPublicBlogURL(t *testing.T) {
