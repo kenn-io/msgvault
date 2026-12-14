@@ -111,6 +111,12 @@ describe('ChatThread', () => {
     expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe('Lunch at noon');
   });
 
+  it('shows tagless prose in full when its plain and HTML bodies are identical', () => {
+    const prose = 'The meeting moved to the small room on the second floor, so bring your own chair. '.repeat(2).trim();
+    render(ChatThread, { messages: [bubble(1, { body: prose, bodyHtml: prose, snippet: prose.slice(0, 100) }), bubble(2)], activeId: 2 });
+    expect(screen.getByText(prose)).toBeTruthy();
+  });
+
   it('separates the recipients of the selected message with a comma and a space', () => {
     const to = [{ display: 'Bea', participantID: 21 }, { display: 'Cy', participantID: 22 }];
     const { container } = render(ChatThread, { messages: [mine(1, { recipientParticipants: to })], activeId: 1 });

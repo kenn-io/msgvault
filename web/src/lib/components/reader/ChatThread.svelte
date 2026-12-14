@@ -137,7 +137,7 @@
         <div class="run" class:out class:in={!out}>
           <div class="col">
             {#each run.messages as message, index (message.id)}
-              {@const body = bubbleText(message.body === message.bodyHtml ? message.snippet : message.body || message.snippet || '', message.messageType)}
+              {@const body = bubbleText(message.body === message.bodyHtml && message.body.includes('<') ? message.snippet : message.body || message.snippet || '', message.messageType)}
               {@const subject = message.subject?.trim() ?? ''}
               {@const showSubject = subject !== '' && subject !== body.trim()}
               {@const photos = message.attachments.filter(previewable)}
@@ -203,7 +203,7 @@
                 {/if}
                 {#if active && message.relatedMessageId}
                   <a class="related" href={`/messages/${message.relatedMessageId}`}>
-                    {message.messageType === 'meeting_transcript' ? 'Open conversation' : 'Open meeting'}
+                    Open meeting
                   </a>
                 {/if}
                 <time datetime={message.sentAt} data-mono>{time(message.sentAt)}</time>
