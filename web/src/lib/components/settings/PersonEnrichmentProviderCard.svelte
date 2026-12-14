@@ -56,7 +56,6 @@
     if (!dirty) draft = cloneProvider(next);
   });
   async function saveProvider() {
-    if (saving) return;
     const release = beginProviderSave();
     if (!release) return;
     saving = true;
