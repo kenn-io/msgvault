@@ -178,7 +178,7 @@ describe('ConversationView', () => {
       if (url.pathname === '/api/v1/messages/2') {
         bodyRequests += 1;
         if (bodyRequests === 1) return Response.json({ error: 'internal_error', message: 'Failed to retrieve message' }, { status: 500 });
-        return Response.json({ ...message(2, 'whatsapp'), body: 'Recovered body 2' });
+        return Response.json({ ...message(2, 'whatsapp'), body: 'Recovered body 2', body_html: '' });
       }
       return Response.json({ id: 7, anchor_id: 2, messages: [{ ...omittedMessage(2), message_type: 'whatsapp' }], has_before: false, has_after: false, total: 1 });
     });

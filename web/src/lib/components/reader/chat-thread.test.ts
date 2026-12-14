@@ -8,6 +8,8 @@ describe('chat-thread', () => {
     expect(bubbleText('[file: agenda.pdf] ↷ Forwarded')).toBe('[file: agenda.pdf] ↷ Forwarded');
     expect(bubbleText('\ufffc')).toBe('');
     expect(bubbleText('\ufffchello')).toBe('hello');
+    expect(bubbleText('  indented\nline  ')).toBe('  indented\nline  ');
+    expect(bubbleText('\ufffc  \ufffc')).toBe('  ');
   });
 
   it('shows up to three emoji alone as large emoji', () => {

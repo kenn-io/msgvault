@@ -73,6 +73,76 @@ describe('ChatThread', () => {
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
   });
 
+  it('keeps a group recipient who has not written reachable in the header', async () => {
+    const onOpenPerson = vi.fn();
+    const recipients = [
+      { display: 'Bea <+15550111>', participantID: 21 },
+      { display: 'You', participantID: 99 },
+    ];
+    render(ChatThread, {
+      messages: [bubble(1, { recipientParticipants: recipients }), mine(2, { recipientParticipants: recipients })],
+      title: 'Trail crew',
+      activeId: 1,
+      onOpenPerson,
+    });
+    const header = screen.getByRole('banner');
+    expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
+    await fireEvent.click(within(header).getByRole('button', { name: 'Bea' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
+    expect(within(header).getAllByRole('button', { name: 'Alice' })).toHaveLength(1);
+  });
+
+  it('renders the selected message through the archived content frame and offers its plain text', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ message_id: 1, recordings: [] }));
+    const html = '<p>See <a href="https://example.org/guide">the guide</a></p>';
+    const { container } = render(ChatThread, {
+      messages: [bubble(1, { body: 'See the guide', bodyHtml: html }), bubble(2, { body: 'Second', bodyHtml: html })],
+      activeId: 1,
+      client: createAPIClient(fetchFn),
+    });
+    await waitFor(() => expect(container.querySelector('iframe')?.getAttribute('srcdoc')).toContain('the guide'));
+    // Only the selected bubble loads a frame; the other keeps its plain text.
+    expect(container.querySelectorAll('iframe')).toHaveLength(1);
+    expect(screen.getByText('Second')).toBeTruthy();
+    await fireEvent.click(await screen.findByRole('button', { name: /^More actions for .+ on / }));
+    await fireEvent.click(await screen.findByRole('menuitem', { name: /plain text/i }));
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(screen.getByText('See the guide')).toBeTruthy();
+  });
+
+  it('shows the subject above text that differs from it, and in place of an empty body', () => {
+    render(ChatThread, {
+      messages: [
+        bubble(1, { subject: 'Order #4', body: 'Where is my parcel?' }),
+        bubble(2, { subject: 'Ticket closed', body: '', snippet: '' }),
+        bubble(3, { subject: 'Same line', body: 'Same line' }),
+      ],
+      activeId: 1,
+    });
+    expect(within(screen.getByRole('article', { name: 'Message 1' })).getByText('Order #4')).toBeTruthy();
+    expect(within(screen.getByRole('article', { name: 'Message 2' })).getByText('Ticket closed')).toBeTruthy();
+    expect(within(screen.getByRole('article', { name: 'Message 3' })).getAllByText('Same line')).toHaveLength(1);
+  });
+
+  it('keeps leading and trailing whitespace of the text as written', () => {
+    render(ChatThread, { messages: [bubble(1, { body: '  indented\nline  ' })], activeId: 1 });
+    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe('  indented\nline  ');
+  });
+
+  it('shows a voice note once, as its recording, when the selected bubble has one', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      message_id: 1,
+      recordings: [{ attachment_id: 5, filename: 'voice.ogg', size_bytes: 44, state: 'processing' }],
+    }));
+    const attachments: ArchiveAttachment[] = [{ id: 5, stored: true, filename: 'voice.ogg', mimeType: 'audio/ogg', sizeBytes: 44, mediaType: 'audio' }];
+    render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(fetchFn) });
+    const article = screen.getByRole('article', { name: 'Message 1' });
+    await waitFor(() => expect(article.querySelector('.recordings')).not.toBeNull());
+    await waitFor(() => expect(article.querySelectorAll('.file')).toHaveLength(0));
+    expect(within(article).getAllByText('voice.ogg')).toHaveLength(1);
+    expect(within(article).getByRole('link', { name: 'voice.ogg' }).getAttribute('href')).toBe('/api/v1/files/5/content');
+  });
+
   it('tells people with the same display name apart by participant', async () => {
     const onOpenPerson = vi.fn();
     render(ChatThread, {

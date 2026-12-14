@@ -109,9 +109,9 @@ export function linkify(text: string): TextPart[] {
   return parts;
 }
 
-/** iMessage marks each attachment's place in the text with U+FFFC; the rest of the text is shown as written. */
+/** iMessage marks each attachment's place in the text with U+FFFC; the rest of the text, spaces included, is shown as written. */
 export function bubbleText(raw: string): string {
-  return raw.replace(/\ufffc/g, '').trim();
+  return raw.replace(/\ufffc/g, '');
 }
 
 /** Splits "Name <+33…>" or "Name <a@b>" into the name and the address. */

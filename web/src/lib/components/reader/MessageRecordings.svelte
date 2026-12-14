@@ -1,6 +1,8 @@
 <script lang="ts">
   import { Chip } from '@kenn-io/kit-ui';
+  import { untrack } from 'svelte';
   import FileVolume from '@lucide/svelte/icons/file-volume';
+  import Music from '@lucide/svelte/icons/music';
   import Hourglass from '@lucide/svelte/icons/hourglass';
   import CircleAlert from '@lucide/svelte/icons/circle-alert';
   import Info from '@lucide/svelte/icons/info';
@@ -10,7 +12,21 @@
   import { createStaleRequestGuard } from '../../archive/stale-request';
   import { formatBytes, formatOffset, formatTranscriptOrigin } from '../../util/format';
 
-  let { client, messageId, message }: { client: APIClient; messageId: number; message?: object } = $props();
+  let {
+    client,
+    messageId,
+    message,
+    embedded = false,
+    onRecordings = undefined,
+  }: {
+    client: APIClient;
+    messageId: number;
+    message?: object;
+    /** Sits inside a chat bubble: each recording is a file tile that links to its audio. */
+    embedded?: boolean;
+    /** Reports the attachments the list shows, so the host can drop its own tile for them. */
+    onRecordings?: (attachmentIDs: number[]) => void;
+  } = $props();
 
   let recordings = $state<MessageRecording[]>([]);
   let error = $state('');
@@ -23,6 +39,11 @@
     media_missing: "The recording's audio is missing from the archive.",
     unavailable: 'Transcript unavailable.',
   };
+
+  $effect(() => {
+    const ids = recordings.map((recording) => recording.attachment_id);
+    untrack(() => onRecordings?.(ids));
+  });
 
   $effect(() => {
     const requestedMessage = messageId;
@@ -106,14 +127,14 @@
 {#if error}
   <p class="recordings-error" role="alert">{error}</p>
 {:else if recordings.length > 0}
-  <section class="recordings" aria-label="Recordings">
+  <section class="recordings" class:embedded aria-label="Recordings">
     <ol>
       <!-- An attachment can briefly have two live revisions, so the row index is the key. -->
       {#each recordings as recording, row (row)}
         <li>
-          <span class="recording-icon" aria-hidden="true"><FileVolume size={16} /></span>
+          <span class="recording-icon" aria-hidden="true">{#if embedded}<Music size={20} />{:else}<FileVolume size={16} />{/if}</span>
           <div class="recording-file">
-            <strong title={recording.filename}>{recording.filename || '(unnamed recording)'}</strong>
+            <strong title={recording.filename}>{#if embedded && recording.state !== 'media_missing'}<a href={`/api/v1/files/${recording.attachment_id}/content`} download={recording.filename}>{recording.filename || '(unnamed recording)'}</a>{:else}{recording.filename || '(unnamed recording)'}{/if}</strong>
             <span>{formatBytes(recording.size_bytes)}</span>
           </div>
           {#if recording.state === 'ready'}
@@ -294,6 +315,40 @@
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
   }
+
+  /* Inside a chat bubble: one tile per recording, in the bubble's own colors. */
+  .recordings.embedded {
+    min-width: 240px;
+    padding: 0;
+    margin-bottom: 4px;
+  }
+
+  .embedded ol { gap: 4px; }
+
+  .embedded li {
+    padding: 9px 11px;
+    border-top: 0;
+    border-radius: 9px;
+    background: color-mix(in srgb, currentColor 7%, transparent);
+  }
+
+  .embedded .recording-icon {
+    width: 24px;
+    height: 24px;
+    background: none;
+    color: inherit;
+  }
+
+  .embedded .recording-file strong,
+  .embedded .recording-file strong a { color: inherit; font-size: 13.5px; font-weight: 500; text-decoration: none; }
+
+  .embedded .recording-file span,
+  .embedded .recording-state,
+  .embedded .transcript time,
+  .embedded .unit-body strong { color: color-mix(in srgb, currentColor 62%, transparent); }
+
+  .embedded .transcript { padding-left: var(--space-3); border-left-color: color-mix(in srgb, currentColor 25%, transparent); color: inherit; font-size: 14px; }
+  .embedded .recording-status { background: color-mix(in srgb, currentColor 8%, transparent); color: inherit; }
 
   @media (max-width: 640px) {
     li {

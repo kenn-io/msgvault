@@ -473,6 +473,7 @@
         client={apiClient}
         messages={messages.map(archiveDetail)}
         title={messages.find((message) => message.conversation_title)?.conversation_title ?? ''}
+        pageTitle={anchorTitle}
         activeId={activeAnchor}
         bodyPending={(id) => loadingBodies.has(id)}
         {bodyErrors}
