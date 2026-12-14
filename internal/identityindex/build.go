@@ -196,6 +196,9 @@ func Build(
 	if err := b.copyDataset(ctx, DatasetExploreGroupTotals, b.buildExploreGroupTotalsSQL()); err != nil {
 		return BuildResult{}, err
 	}
+	if err := b.copyDataset(ctx, DatasetDomainMembers, b.buildDomainMembersSQL()); err != nil {
+		return BuildResult{}, err
+	}
 	if err := b.copyDataset(ctx, DatasetRelationshipDaily, buildRelationshipDailySQL(groups)); err != nil {
 		return BuildResult{}, err
 	}
@@ -345,6 +348,9 @@ func (b builder) copyDataset(ctx context.Context, dataset, query string) error {
 	start := time.Now()
 	output := filepath.Join(b.opts.OutputRoot, dataset, "data.parquet")
 	options := "FORMAT PARQUET, COMPRESSION 'zstd'"
+	if dataset == DatasetDomainMembers {
+		options += ", ROW_GROUP_SIZE 16384"
+	}
 	statement := "COPY (" + query + ") TO '" + quoteSQLString(output) +
 		"' (" + options + ")"
 	if _, err := b.db.ExecContext(ctx, statement); err != nil {

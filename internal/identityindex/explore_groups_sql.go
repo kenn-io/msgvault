@@ -101,3 +101,35 @@ classified AS (
 	}
 	return "(" + group("participant", "person_id") + ") UNION ALL (" + group("domain", "group_value") + ")"
 }
+
+// buildDomainMembersSQL indexes the values compared by domain filters and
+// overview narrowing, retaining their different case handling.
+func (b builder) buildDomainMembersSQL() string {
+	stats := b.statsRelations()
+	base := func(name string) string { return readParquetRelation([]string{b.base(name)}, false) }
+	activityPaths := []string{b.outputActivity()}
+	if b.opts.Mode == ModeIncremental {
+		activityPaths = append([]string{b.committed(DatasetActivity)}, activityPaths...)
+	}
+	activity := readParquetRelation(activityPaths, true)
+	relay := RelayAddressSubquery("m.id", stats.recipients)
+	senderDomain := "lower(COALESCE(NULLIF(" + SenderEnvelopeDomainExpr(relay) + ", ''), p.domain, ''))"
+	return `WITH members AS (
+ SELECT ` + senderDomain + ` AS domain, 0::UTINYINT AS kind, m.id::BIGINT AS id
+ FROM ` + stats.messages + ` m LEFT JOIN ` + stats.participants + ` p ON p.id = m.sender_id
+ UNION ALL
+ SELECT COALESCE(` + SenderDomainExpr("r", "p") + `, ''), 0::UTINYINT, r.message_id::BIGINT
+ FROM ` + stats.recipients + ` r JOIN ` + stats.participants + ` p ON p.id = r.participant_id
+ UNION ALL
+ SELECT COALESCE(p.domain, ''), 1::UTINYINT, cp.conversation_id::BIGINT
+ FROM ` + base("conversation_participants") + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
+ UNION ALL
+ SELECT participant_domain, 2::UTINYINT, message_id::BIGINT FROM ` + activity + ` WHERE is_direct
+ UNION ALL
+ SELECT participant_domain, 3::UTINYINT, conversation_id::BIGINT FROM ` + activity + ` WHERE is_direct
+ UNION ALL
+ SELECT lower(p.domain), 3::UTINYINT, cp.conversation_id::BIGINT
+ FROM ` + base("conversation_participants") + ` cp JOIN ` + stats.participants + ` p ON p.id = cp.participant_id
+ ) SELECT domain::VARCHAR AS domain, kind::UTINYINT AS kind, id::BIGINT AS id
+ FROM members WHERE domain <> '' AND id IS NOT NULL GROUP BY domain, kind, id ORDER BY domain, kind, id`
+}

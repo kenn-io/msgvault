@@ -12,6 +12,7 @@ const (
 	DatasetActivity                 = "relationship_activity"
 	DatasetPeople                   = "relationship_people"
 	DatasetDomains                  = "relationship_domains"
+	DatasetDomainMembers            = "explore_domain_members"
 	DatasetExploreGroupTotals       = "explore_group_totals"
 	DatasetRelationshipDaily        = "relationship_daily"
 	DatasetLogicalContributions     = "relationship_logical_contributions"
@@ -43,6 +44,7 @@ var (
 		DatasetPeople,
 		DatasetDomains,
 		DatasetExploreGroupTotals,
+		DatasetDomainMembers,
 		DatasetRelationshipDaily,
 		DatasetLogicalContributions,
 		DatasetTemperatureContributions,

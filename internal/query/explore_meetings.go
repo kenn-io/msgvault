@@ -59,7 +59,7 @@ func (e *DuckDBEngine) ResolveExploreMeetings(
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	selection, selectionArgs := exploreSelectionWhere(request)
 	args = append(args, selectionArgs...)
 	args = append(args, limit+1)

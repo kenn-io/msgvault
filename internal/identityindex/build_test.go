@@ -363,7 +363,7 @@ func assertIncrementalDatasetsMatchFullBuild(
 	})
 	require.NoError(t, err)
 	for _, dataset := range []string{
-		DatasetPeople, DatasetDomains, DatasetExploreGroupTotals, DatasetRelationshipDaily,
+		DatasetPeople, DatasetDomains, DatasetExploreGroupTotals, DatasetDomainMembers, DatasetRelationshipDaily,
 		DatasetLogicalContributions, DatasetTemperatureContributions,
 	} {
 		t.Run(dataset+" matches full build", func(t *testing.T) {
@@ -1129,4 +1129,29 @@ func TestCollectCacheStatsRelayedSenderEnvelope(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 3, stats.UniqueSenders)
 	assert.EqualValues(t, 3, stats.UniqueDomains)
+}
+
+func TestValidateRejectsDomainMembersMissingColumn(t *testing.T) {
+	root, db := writeRelationshipBaseFixture(t, false)
+	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: root, OutputRoot: root})
+	require.NoError(t, err)
+	oldRoot := moveRelationshipDatasetAside(t, root, DatasetDomainMembers)
+	source := quoteSQLString(relationshipParquetGlob(oldRoot, DatasetDomainMembers))
+	writeRelationshipParquet(t, db, root, DatasetDomainMembers, "SELECT domain, kind FROM read_parquet('"+source+"')")
+	err = Validate(t.Context(), db, ValidationOptions{OutputRoot: root, RequiredOutputDatasets: RequiredDatasets})
+	require.ErrorContains(t, err, "id")
+}
+
+func TestBuildAppendRepairDomainMembersMatchFullBuild(t *testing.T) {
+	committedRoot, db := writeRelationshipBaseFixture(t, false)
+	_, err := Build(t.Context(), db, BuildOptions{Mode: ModeFull, StagedBaseRoot: committedRoot, OutputRoot: committedRoot})
+	require.NoError(t, err)
+	stagedRoot, stagedDB := writeRelationshipBaseFixture(t, false)
+	rewriteRelationshipFixtureIDs(t, stagedDB, stagedRoot, 200, 20)
+	_, err = db.ExecContext(t.Context(), `CREATE TEMP TABLE repair_roster AS SELECT * FROM read_parquet(?) UNION SELECT * FROM read_parquet(?)`, relationshipParquetGlob(committedRoot, "conversation_participants"), relationshipParquetGlob(stagedRoot, "conversation_participants"))
+	require.NoError(t, err)
+	replaceRelationshipParquet(t, db, stagedRoot, "conversation_participants", "SELECT * FROM repair_roster")
+	_, err = Build(t.Context(), db, BuildOptions{Mode: ModeAppendRepair, CommittedRoot: committedRoot, StagedBaseRoot: stagedRoot, OutputRoot: stagedRoot})
+	require.NoError(t, err)
+	assertIncrementalDatasetsMatchFullBuild(t, db, committedRoot, stagedRoot, time.Date(2027, 7, 21, 10, 30, 0, 0, time.UTC))
 }
