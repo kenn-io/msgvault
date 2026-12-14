@@ -44,16 +44,21 @@ type downloadSnapshot struct {
 // downloadCache retains at most 256 MiB across eight downloads. A digest pins
 // continuations to their initial bytes until a fresh read replaces the snapshot.
 type downloadCache struct {
-	mu      sync.Mutex
-	entries map[downloadKey]*downloadSnapshot
-	loading map[downloadKey]chan struct{}
-	bytes   int
-	closed  bool
+	mu       sync.Mutex
+	entries  map[downloadKey]*downloadSnapshot
+	loading  map[downloadKey]chan struct{}
+	bytes    int
+	closed   bool
+	maxBytes int // Zero uses MaxDownloadBytes.
 }
 
 func (c *downloadCache) get(ctx context.Context, key downloadKey, req chunkRequest, load func() (*downloadSnapshot, error)) (*downloadSnapshot, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	maxBytes := c.maxBytes
+	if maxBytes == 0 {
+		maxBytes = MaxDownloadBytes
+	}
 retry:
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -119,7 +124,7 @@ retry:
 		if err != nil {
 			return nil, err
 		}
-		if len(entry.data) > MaxDownloadBytes {
+		if len(entry.data) > maxBytes {
 			return nil, errDownloadTooLarge
 		}
 		sum := sha256.Sum256(entry.data)
@@ -149,7 +154,7 @@ retry:
 			return entry, nil
 		}
 	}
-	for len(c.entries) >= maxDownloads || c.bytes+len(entry.data) > MaxDownloadBytes {
+	for len(c.entries) >= maxDownloads || c.bytes+len(entry.data) > maxBytes {
 		var oldest downloadKey
 		var expires time.Time
 		for key, cached := range c.entries {

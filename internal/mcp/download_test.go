@@ -227,9 +227,9 @@ func TestDownloadSnapshotEviction(t *testing.T) {
 func TestDownloadSnapshotByteBudget(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)
-	var cache downloadCache
+	cache := downloadCache{maxBytes: 10}
 	defer cache.close()
-	data := make([]byte, MaxDownloadBytes/2+1)
+	data := []byte("123456")
 	load := func() (*downloadSnapshot, error) {
 		return &downloadSnapshot{data: data}, nil
 	}
@@ -241,6 +241,10 @@ func TestDownloadSnapshotByteBudget(t *testing.T) {
 	must.ErrorIs(err, errDownloadExpired, "byte budget evicts before the entry limit")
 	_, size := downloadCacheState(&cache, downloadKey{})
 	checks.Equal(len(data), size)
+	_, err = cache.get(t.Context(), downloadKey{attachment: 3}, chunkRequest{}, func() (*downloadSnapshot, error) {
+		return &downloadSnapshot{data: []byte("12345678901")}, nil
+	})
+	must.ErrorIs(err, errDownloadTooLarge)
 }
 
 func TestDownloadSnapshotLoadCoordination(t *testing.T) {
