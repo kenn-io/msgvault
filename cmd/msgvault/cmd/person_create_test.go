@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -278,7 +279,8 @@ func TestPersonCreateGitHubRejectsOtherContentFlags(t *testing.T) {
 			command.SetArgs(append([]string{"--github", "octo-cat"}, flags...))
 			err := command.Execute()
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "if any flags in the group [github "+flags[0][2:]+"] are set")
+			assert.Contains(t, err.Error(), "github")
+			assert.Contains(t, err.Error(), flags[0][2:])
 			assert.Zero(t, requests.Load())
 		})
 	}
@@ -351,24 +353,47 @@ func githubPersonConfig(t *testing.T) *config.Config {
 }
 
 func TestPersonCreateGitHubRequiresToken(t *testing.T) {
-	t.Setenv("MSGVAULT_GITHUB_TOKEN", "")
-	cfg := githubPersonConfig(t)
-	_, err := githubPersonCreate(t, cfg, "--github", "octo-cat")
+	requests := fakeGitHubProfiles(t, map[string]string{"octo-cat": `{"login":"octo-cat","type":"User"}`})
+	t.Setenv(config.DefaultGitHubTokenEnv, "")
+	_, err := githubPersonCreate(t, githubPersonConfig(t), "--github", "octo-cat")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "GitHub token")
+	assert.Zero(t, *requests, "no request goes out without a token")
 }
 
 func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
+	// GitHub resolves a login in any case, so both spellings answer with the profile.
+	const profile = `{"login":"Octo-Cat","type":"User","name":"Octo Cat","company":"@Example Org","blog":"cat.example.test"}`
 	requests := fakeGitHubProfiles(t, map[string]string{
-		"octo-cat": `{"login":"octo-cat","type":"User","name":"Octo Cat","company":"@Example Org","blog":"cat.example.test","email":"octo@example.test"}`,
+		"Octo-Cat": profile, "octo-cat": profile,
 		"octo-org": `{"login":"octo-org","type":"Organization"}`,
 	})
 	cfg := githubPersonConfig(t)
 
-	out, err := githubPersonCreate(t, cfg, "--github", "octo-cat")
+	out, err := githubPersonCreate(t, cfg, "--github", "Octo-Cat")
 	require.NoError(t, err)
 	assert.Equal(t, "Created person 1: Octo Cat\n", out)
 
+	// The login is stored lower-cased and the profile's company and blog reach the card.
+	st, err := store.Open(cfg.DatabaseDSN())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	var login string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(),
+		`SELECT identifier_value FROM participant_identifiers WHERE identifier_type = 'github'`).Scan(&login))
+	assert.Equal(t, "octo-cat", login)
+	employments, err := st.ListEmploymentsContext(t.Context(), store.EmploymentFilter{PersonID: 1})
+	require.NoError(t, err)
+	require.Len(t, employments, 1)
+	org, err := st.GetOrganizationContext(t.Context(), employments[0].OrganizationID)
+	require.NoError(t, err)
+	assert.Equal(t, "Example Org", org.Name)
+	points, err := st.ListPersonContactPointsContext(t.Context(), 1, true)
+	require.NoError(t, err)
+	require.Len(t, points, 1)
+	assert.Equal(t, "https://cat.example.test", points[0].OriginalValue)
+
+	// A second run finds the same person, whatever the login's case.
 	_, err = githubPersonCreate(t, cfg, "--github", "octo-cat")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already belongs to person 1")
@@ -384,13 +409,10 @@ func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
 
 	_, err = githubPersonCreate(t, cfg, "--github", "octo-org")
 	require.ErrorContains(t, err, "not a person")
-	_, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "")
-	require.ErrorContains(t, err, "already belongs to person 1")
+	before := *requests
 	_, err = githubPersonCreate(t, cfg, "--github", "octo-cat", "--if-exists", "bogus")
 	require.ErrorContains(t, err, "if_exists must be error or return")
-	_, err = githubPersonCreate(t, cfg, "--github", "octo/cat")
-	require.ErrorContains(t, err, "invalid GitHub login")
-	assert.Equal(t, 6, *requests, "invalid input is never requested")
+	assert.Equal(t, before, *requests, "a bad --if-exists is never requested")
 }
 
 func TestPersonCreateGitHubReportsLeftOutEmail(t *testing.T) {

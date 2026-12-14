@@ -82,14 +82,3 @@ func TestNoPrimaryCurrentEmploymentYieldsNoOrgValue(t *testing.T) {
 	assert.Empty(vcardmap.Title(employment))
 	assert.Empty(vcardmap.Role(employment))
 }
-
-func TestGitHubSeededCompanyProjectsOrg(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	person, err := st.CreatePersonFromParticipantSeedContext(t.Context(), "github", "octo-cat", "Octo Cat",
-		store.PersonProfileSeed{Company: "Example Org", SourceRef: "https://github.com/octo-cat"})
-	require.NoError(t, err)
-	projection, found, err := st.PrimaryCurrentEmploymentContext(t.Context(), person.ID)
-	require.NoError(t, err)
-	require.True(t, found)
-	assert.Equal(t, []string{"Example Org"}, vcardmap.OrgComponents(vcardmap.FromProjection(projection)))
-}
