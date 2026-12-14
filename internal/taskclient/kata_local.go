@@ -9,13 +9,14 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"go.kenn.io/kit/daemon"
 )
 
 const NoLocalKataMessage = "No Kata is running on this computer. Start Kata, or enter its address."
 const WindowsLocalKataMessage = "msgvault doesn't look for Kata on Windows yet. To connect, enter Kata's address and API key."
 
-// DiscoverLocalKata finds the Kata for the default database or KATA_DB.
+// DiscoverLocalKata finds the Kata for the configured local SQLite database.
 func DiscoverLocalKata(ctx context.Context) (string, error) {
 	if runtime.GOOS == "windows" {
 		return "", ErrUnreachable
@@ -28,10 +29,29 @@ func DiscoverLocalKata(ctx context.Context) (string, error) {
 		}
 		home = filepath.Join(userHome, ".kata")
 	}
-	db := strings.TrimPrefix(os.Getenv("KATA_DB"), "sqlite://")
+	db := strings.TrimSpace(os.Getenv("KATA_DSN"))
+	if db == "" {
+		db = strings.TrimSpace(os.Getenv("KATA_DB"))
+	}
+	if db == "" {
+		var config struct {
+			Storage struct {
+				DSN string `toml:"dsn"`
+			} `toml:"storage"`
+		}
+		_, err := toml.DecodeFile(filepath.Join(home, "config.toml"), &config)
+		if err != nil && !os.IsNotExist(err) {
+			return "", ErrUnreachable
+		}
+		db = strings.TrimSpace(config.Storage.DSN)
+	}
 	if db == "" {
 		db = filepath.Join(home, "kata.db")
 	}
+	if strings.Contains(db, "://") && !strings.HasPrefix(db, "sqlite://") {
+		return "", ErrUnreachable
+	}
+	db = strings.TrimPrefix(db, "sqlite://")
 	abs, err := filepath.Abs(db)
 	if err != nil {
 		return "", ErrUnreachable

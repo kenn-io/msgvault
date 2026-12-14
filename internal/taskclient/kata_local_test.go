@@ -23,6 +23,7 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 	home := t.TempDir()
 	require.NoError(t, os.Chmod(home, 0700))
 	t.Setenv("KATA_HOME", home)
+	t.Setenv("KATA_DSN", "")
 	t.Setenv("KATA_DB", "")
 	hash := sha256.Sum256([]byte(filepath.Join(home, "kata.db")))
 	dir := filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))
@@ -114,6 +115,7 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("KATA_HOME", home)
+			t.Setenv("KATA_DSN", "")
 			t.Setenv("KATA_DB", "")
 			attempted := false
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -149,6 +151,8 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 			_, err := store.Write(record)
 			require.NoError(t, err)
 			cfg := IntegrationConfig{Enabled: true, DefaultProject: "msgvault"}
+			_, err = ConnectKata(t.Context(), IntegrationConfig{Enabled: true, Endpoint: server.URL, DefaultProject: "msgvault"})
+			require.ErrorIs(t, err, ErrAuthenticationRequired)
 			client, err := ConnectKata(t.Context(), cfg)
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
@@ -161,6 +165,49 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 				assert.Equal(t, EndpointLoopbackHTTP, client.transport.EndpointKind())
 				assert.False(t, client.transport.HasAuthentication())
 			}
+		})
+	}
+}
+
+func TestLocalKataDatabaseSelection(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("KATA_HOME", home)
+	defaultDB := filepath.Join(home, "kata.db")
+	configuredDB := filepath.Join(home, "configured.db")
+	legacyDB := filepath.Join(home, "legacy.db")
+	envDB := filepath.Join(home, "env.db")
+	servers := make(map[string]string)
+	for _, db := range []string{defaultDB, configuredDB, legacyDB, envDB} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeTestJSON(t, w, map[string]any{"ok": true, "service": "kata", "pid": os.Getpid()})
+		}))
+		t.Cleanup(server.Close)
+		hash := sha256.Sum256([]byte(db))
+		store := daemon.RuntimeStore{Dir: filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))}
+		_, err := store.Write(daemon.NewRuntimeRecord("kata", "", daemon.Endpoint{Network: "tcp", Address: server.Listener.Addr().String()}))
+		require.NoError(t, err)
+		servers[db] = server.URL
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(fmt.Sprintf("[storage]\ndsn = %q\n", " sqlite://"+configuredDB+" ")), 0600))
+	for _, tc := range []struct {
+		name, dsn, legacy, want string
+	}{
+		{"config overrides default", "", "", configuredDB},
+		{"legacy overrides config", "", " sqlite://" + legacyDB + " ", legacyDB},
+		{"dsn overrides legacy and config", " sqlite://" + envDB + " ", legacyDB, envDB},
+		{"postgres does not fall back", "postgres://localhost/kata", "", ""},
+		{"unknown scheme does not fall back", "mysql://localhost/kata", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("KATA_DSN", tc.dsn)
+			t.Setenv("KATA_DB", tc.legacy)
+			endpoint, err := DiscoverLocalKata(t.Context())
+			if tc.want == "" {
+				require.ErrorIs(t, err, ErrUnreachable)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, servers[tc.want], endpoint)
 		})
 	}
 }

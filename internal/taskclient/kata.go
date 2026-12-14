@@ -54,7 +54,7 @@ type KataCreate struct {
 }
 
 func NewKata(options ClientOptions) (*KataClient, error) {
-	transport, err := New(options)
+	transport, err := newClient(options, false)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +79,9 @@ func ConnectKata(ctx context.Context, cfg IntegrationConfig) (*KataClient, error
 		Timeout:             cfg.Timeout, MaxResponseBytes: cfg.MaxResponseBytes, HTTPClient: cfg.HTTPClient})
 	if err != nil {
 		return nil, err
+	}
+	if !local && client.transport.EndpointKind() == EndpointLoopbackHTTP && !client.transport.HasAuthentication() {
+		return nil, ErrAuthenticationRequired
 	}
 	if err := client.checkSchema(ctx); err != nil {
 		return nil, err
