@@ -72,17 +72,26 @@ func TestBackupRestoreTargetCoordinatorMatchesConfiguredDatabasePath(t *testing.
 	require.NoError(err, "acquire configured database restore coordination")
 	t.Cleanup(func() { require.NoError(lease.Release(), "release restore coordination") })
 
-	writer, writeErr := tryAcquireWriteOwnerLock(lockDir)
-	if writer != nil {
-		require.NoError(writer.Close(), "release unexpected configured archive writer")
+	for _, dir := range []string{lockDir, target} {
+		held, err := daemonOwnerLockHeld(dir)
+		require.NoError(err, "probe daemon ownership")
+		assert.True(held, "daemon ownership must be held in %s", dir)
+		writer, writeErr := tryAcquireWriteOwnerLock(dir)
+		if writer != nil {
+			require.NoError(writer.Close(), "release unexpected writer")
+		}
+		var heldErr writeOwnerLockHeldError
+		require.ErrorAs(writeErr, &heldErr, "writer must be excluded in %s", dir)
 	}
-	assert.Nil(writer, "configured archive writer must remain excluded")
-	var heldErr writeOwnerLockHeldError
-	require.ErrorAs(writeErr, &heldErr, "configured data-directory write lock is held")
-	assert.NoFileExists(daemonOwnerLockPath(target),
-		"separate database target must not receive the data-directory lock artifacts")
-	assert.NoFileExists(writeOwnerLockPath(target),
-		"separate database target must not receive the write lock artifact")
+	require.NoError(lease.Release(), "release restore coordination")
+	for _, dir := range []string{lockDir, target} {
+		held, err := daemonOwnerLockHeld(dir)
+		require.NoError(err)
+		assert.False(held, "daemon ownership must be released in %s", dir)
+		writer, err := tryAcquireWriteOwnerLock(dir)
+		require.NoError(err, "writer ownership must be released in %s", dir)
+		require.NoError(writer.Close())
+	}
 }
 
 func TestBackupRestoreTargetCoordinatorRejectsPrimaryDatabaseAsVectorBackend(t *testing.T) {
@@ -594,7 +603,10 @@ func TestRunBackupRestoreRejectsDaemonClaimAfterPreflight(t *testing.T) {
 	liveDatabase := []byte("live database must remain untouched")
 	require.NoError(os.WriteFile(filepath.Join(target, "msgvault.db"), liveDatabase, 0o600),
 		"seed live target database")
-	cfg = &config.Config{Data: config.DataConfig{DataDir: target}}
+	configuredDir := t.TempDir()
+	cfg = &config.Config{Data: config.DataConfig{
+		DataDir: configuredDir, DatabaseURL: "file:" + filepath.Join(target, "msgvault.db"),
+	}}
 	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	_ = testCtx
 	backupRestoreRepo = repoPath
@@ -624,6 +636,29 @@ func TestRunBackupRestoreRejectsDaemonClaimAfterPreflight(t *testing.T) {
 	got, readErr := os.ReadFile(filepath.Join(target, "msgvault.db"))
 	require.NoError(readErr, "read target database after rejected restore")
 	assert.Equal(liveDatabase, got, "rejected restore preserves the live target database")
+	for _, dir := range []string{configuredDir, target} {
+		writer, err := tryAcquireWriteOwnerLock(dir)
+		require.NoError(err, "failed restore releases writer ownership in %s", dir)
+		require.NoError(writer.Close())
+	}
+	held, err := daemonOwnerLockHeld(configuredDir)
+	require.NoError(err)
+	assert.False(held, "failed restore releases configured daemon ownership")
+	require.NoError(owner.Close(), "release raced daemon ownership")
+	owner = nil
+	backupRestoreAfterDaemonPreflight = nil
+	require.NoError(runBackupRestore(cmd, nil), "retry after daemon releases ownership")
+	got, err = os.ReadFile(filepath.Join(target, "msgvault.db"))
+	require.NoError(err)
+	assert.NotEqual(liveDatabase, got, "successful retry replaces target database")
+	for _, dir := range []string{configuredDir, target} {
+		held, err := daemonOwnerLockHeld(dir)
+		require.NoError(err)
+		assert.False(held, "successful restore releases daemon ownership in %s", dir)
+		writer, err := tryAcquireWriteOwnerLock(dir)
+		require.NoError(err, "successful restore releases writer ownership in %s", dir)
+		require.NoError(writer.Close())
+	}
 }
 
 func TestDaemonRestoreTargetCoordinatorHoldsDaemonAndWriteLeasesThroughoutRestore(t *testing.T) {

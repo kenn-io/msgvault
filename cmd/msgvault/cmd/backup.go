@@ -457,93 +457,87 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 		return nil, err
 	}
 
-	lockDataDir := c.dataDir
-	lockRoot := root
-	closeLockRoot := false
-	if targetKind == pinnedRestoreTargetUnrelated {
-		// An unrelated target can still be another msgvault home. The caller's
-		// configured data directory is not the owner of that destination, so
-		// take both exclusion locks in the pinned target itself.
-		lockDataDir = c.target
-	} else if targetKind != pinnedRestoreTargetDataDir {
-		if err := os.MkdirAll(c.dataDir, 0o700); err != nil {
-			return nil, fmt.Errorf("create configured data directory for restore exclusion: %w", err)
-		}
-		lockRoot, err = os.OpenRoot(c.dataDir)
-		if err != nil {
-			return nil, fmt.Errorf("pin configured data directory for restore exclusion: %w", err)
-		}
-		closeLockRoot = true
-		defer func() {
-			if closeLockRoot {
-				_ = lockRoot.Close()
-			}
-		}()
-	}
-	for _, name := range []string{daemonOwnerLockFile, writeOwnerLockFile} {
-		lockFile, err := lockRoot.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
-		if err != nil {
-			return nil, fmt.Errorf("create restore exclusion lock %s: %w", name, err)
-		}
-		if err := lockFile.Close(); err != nil {
-			return nil, fmt.Errorf("close restore exclusion lock file %s: %w", name, err)
-		}
-	}
-	// Match daemon startup's global lock order so restore cannot deadlock
-	// against another process that needs both ownership protocols.
-	lease.daemonOwner, err = tryAcquireDaemonOwnerLock(lockDataDir)
-	if err != nil {
-		return nil, fmt.Errorf("acquire daemon exclusion for restore: %w", err)
-	}
 	success := false
 	defer func() {
 		if !success {
+			lease.targetRoot = nil // No restore was published by this lease.
 			_ = lease.Release()
 		}
 	}()
-	lease.writeOwner, err = tryAcquireWriteOwnerLock(lockDataDir)
+
+	if targetKind != pinnedRestoreTargetUnrelated && targetKind != pinnedRestoreTargetDataDir {
+		if err := os.MkdirAll(c.dataDir, 0o700); err != nil {
+			return nil, fmt.Errorf("create configured data directory for restore exclusion: %w", err)
+		}
+		lockRoot, err := os.OpenRoot(c.dataDir)
+		if err != nil {
+			return nil, fmt.Errorf("pin configured data directory for restore exclusion: %w", err)
+		}
+		lease.daemonOwner, lease.writeOwner, err = acquireRestoreExclusionLocks(lockRoot, c.dataDir)
+		closeErr := lockRoot.Close()
+		if err != nil || closeErr != nil {
+			return nil, errors.Join(err, closeErr)
+		}
+	}
+	lockDir := c.target
+	if targetKind == pinnedRestoreTargetDataDir {
+		lockDir = c.dataDir
+	}
+	lease.targetDaemonOwner, lease.targetWriteOwner, err = acquireRestoreExclusionLocks(root, lockDir)
 	if err != nil {
-		return nil, fmt.Errorf("acquire direct-writer exclusion for restore: %w", err)
+		return nil, err
 	}
-	locks := []struct {
-		name string
-		path string
-	}{
-		{name: daemonOwnerLockFile, path: daemonOwnerLockPath(lockDataDir)},
-		{name: writeOwnerLockFile, path: writeOwnerLockPath(lockDataDir)},
-	}
-	for _, lock := range locks {
-		rootLockInfo, statErr := lockRoot.Stat(lock.name)
-		if statErr != nil {
-			return nil, fmt.Errorf("inspect pinned restore exclusion lock %s: %w", lock.name, statErr)
-		}
-		pathLockInfo, statErr := os.Stat(lock.path)
-		if statErr != nil {
-			return nil, fmt.Errorf("inspect configured restore exclusion lock %s: %w", lock.path, statErr)
-		}
-		if !os.SameFile(rootLockInfo, pathLockInfo) {
-			location := "configured archive home"
-			if targetKind == pinnedRestoreTargetUnrelated {
-				location = "restore target"
-			}
-			return nil, fmt.Errorf(
-				"%s changed while acquiring restore exclusion lock %s",
-				location,
-				lock.name,
-			)
-		}
-	}
-	if closeLockRoot {
-		if err := lockRoot.Close(); err != nil {
-			return nil, fmt.Errorf("close configured data-directory root after lock verification: %w", err)
-		}
-		closeLockRoot = false
-	}
-	if err := c.validateRestoreTargetContents(root, targetKind != pinnedRestoreTargetDatabaseDir); err != nil {
+	if err := c.validateRestoreTargetContents(root, true); err != nil {
 		return nil, err
 	}
 	success = true
 	return lease, nil
+}
+
+// acquireRestoreExclusionLocks follows daemon startup's lock order and verifies
+// that pathname-based locks refer to the files in the pinned directory.
+func acquireRestoreExclusionLocks(root *os.Root, dir string) (daemonLock *daemonOwnerLock, writeLock *writeOwnerLock, err error) {
+	defer func() {
+		if err != nil {
+			_ = writeLock.Close()
+			_ = daemonLock.Close()
+			daemonLock, writeLock = nil, nil
+		}
+	}()
+	for _, name := range []string{daemonOwnerLockFile, writeOwnerLockFile} {
+		file, openErr := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0o600)
+		if openErr != nil {
+			return nil, nil, fmt.Errorf("create restore exclusion lock %s: %w", name, openErr)
+		}
+		if closeErr := file.Close(); closeErr != nil {
+			return nil, nil, fmt.Errorf("close restore exclusion lock file %s: %w", name, closeErr)
+		}
+	}
+	daemonLock, err = tryAcquireDaemonOwnerLock(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("acquire daemon exclusion for restore: %w", err)
+	}
+	writeLock, err = tryAcquireWriteOwnerLock(dir)
+	if err != nil {
+		return daemonLock, nil, fmt.Errorf("acquire direct-writer exclusion for restore: %w", err)
+	}
+	for _, lock := range []struct{ name, path string }{
+		{daemonOwnerLockFile, daemonOwnerLockPath(dir)},
+		{writeOwnerLockFile, writeOwnerLockPath(dir)},
+	} {
+		rootInfo, statErr := root.Stat(lock.name)
+		if statErr != nil {
+			return daemonLock, writeLock, fmt.Errorf("inspect pinned restore exclusion lock %s: %w", lock.name, statErr)
+		}
+		pathInfo, statErr := os.Stat(lock.path)
+		if statErr != nil {
+			return daemonLock, writeLock, fmt.Errorf("inspect restore exclusion lock %s: %w", lock.path, statErr)
+		}
+		if !os.SameFile(rootInfo, pathInfo) {
+			return daemonLock, writeLock, fmt.Errorf("restore lock directory changed while acquiring exclusion lock %s", lock.name)
+		}
+	}
+	return daemonLock, writeLock, nil
 }
 
 func (c *daemonRestoreTargetCoordinator) newRestoreTargetLease(
@@ -661,6 +655,8 @@ func (c *daemonRestoreTargetCoordinator) validateRestoreTargetContents(
 type daemonRestoreTargetLease struct {
 	daemonOwner          *daemonOwnerLock
 	writeOwner           *writeOwnerLock
+	targetDaemonOwner    *daemonOwnerLock
+	targetWriteOwner     *writeOwnerLock
 	targetRoot           *os.Root
 	databaseFileName     string
 	databaseInfo         fs.FileInfo
@@ -676,13 +672,16 @@ func (l *daemonRestoreTargetLease) Release() error {
 	writeOwner := l.writeOwner
 	daemonOwner := l.daemonOwner
 	targetRoot := l.targetRoot
+	targetWriteOwner := l.targetWriteOwner
+	targetDaemonOwner := l.targetDaemonOwner
+	l.targetWriteOwner = nil
+	l.targetDaemonOwner = nil
 	l.writeOwner = nil
 	l.daemonOwner = nil
 	l.targetRoot = nil
 	cleanupErr := l.removePublishedVectorBackends(targetRoot)
-	writeErr := writeOwner.Close()
-	daemonErr := daemonOwner.Close()
-	return errors.Join(cleanupErr, writeErr, daemonErr)
+	return errors.Join(cleanupErr, targetWriteOwner.Close(), targetDaemonOwner.Close(),
+		writeOwner.Close(), daemonOwner.Close())
 }
 
 func (l *daemonRestoreTargetLease) removePublishedVectorBackends(root *os.Root) error {
