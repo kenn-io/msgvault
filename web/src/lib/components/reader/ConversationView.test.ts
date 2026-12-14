@@ -203,25 +203,15 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('scrolls an opened chat bubble clear of the sticky header', async () => {
-    const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
+  it('scrolls an opened chat bubble to the top of the thread', async () => {
     mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
-    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
-      configurable: true,
-      get(this: HTMLElement) { return this.classList.contains('chat-head') ? 48 : 0; }
-    });
-    try {
-      const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-        id: 7, anchor_id: 2, messages: [message(1, 'whatsapp'), message(2, 'whatsapp')], has_before: false, has_after: false, total: 2
-      }));
-      render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
-      await screen.findByRole('article', { name: 'Message 2' });
-      const scroller = screen.getByRole('region', { name: 'Conversation thread' });
-      await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 48 - 8));
-    } finally {
-      if (offsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', offsetHeight);
-      else delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
-    }
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'whatsapp'), message(2, 'whatsapp')], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    await screen.findByRole('article', { name: 'Message 2' });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
   });
 
   it('keeps the reading position when earlier messages join the first bubble run', async () => {

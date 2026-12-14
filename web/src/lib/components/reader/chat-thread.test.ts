@@ -32,18 +32,17 @@ describe('chat-thread', () => {
       { sentAt: at(15, 2), sender: 'Sam', senderParticipantID: 2, fromMe: false },
       { sentAt: at(15, 3), sender: 'Sam', fromMe: false },
       { sentAt: at(15, 4), sender: 'Sam', fromMe: false },
-    ], new Date(2026, 10, 15, 12));
+    ]);
     expect(days).toHaveLength(2);
     expect(days[0].runs.map((run) => run.messages.length)).toEqual([2, 2]);
     expect(days[0].runs.map((run) => run.fromMe)).toEqual([false, true]);
     expect(days[1].runs.map((run) => run.messages.length)).toEqual([1, 2, 2]);
   });
 
-  it('names days relative to today or by date', () => {
-    const now = new Date(2026, 10, 15, 12);
-    expect(dayLabel(new Date(2026, 10, 14), now)).toBe('Yesterday');
-    expect(dayLabel(new Date(2026, 10, 15), now)).toBe('Today');
-    expect(dayLabel(new Date(2025, 0, 3), now)).toContain('2025');
+  it('labels each day with its date', () => {
+    const label = dayLabel(new Date(2025, 0, 3));
+    expect(label).toContain('2025');
+    expect(label).toContain('3');
   });
 
   it('separates a sender name from its address', () => {

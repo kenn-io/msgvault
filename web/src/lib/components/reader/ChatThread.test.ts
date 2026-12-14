@@ -75,15 +75,14 @@ describe('ChatThread', () => {
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
   });
 
-  it('expands the header list to reach participants beyond the sixth', async () => {
+  it('lists every participant in the header, however many', async () => {
     const onOpenPerson = vi.fn();
-    const senders = Array.from({ length: 7 }, (_, index) => bubble(index + 1, { sender: `Person ${index + 1}`, senderParticipantID: 100 + index }));
+    const senders = Array.from({ length: 8 }, (_, index) => bubble(index + 1, { sender: `Person ${index + 1}`, senderParticipantID: 100 + index }));
     render(ChatThread, { messages: senders, title: 'Big group', activeId: 1, onOpenPerson });
     const header = screen.getByRole('banner');
-    expect(within(header).queryByRole('button', { name: 'Person 7' })).toBeNull();
-    await fireEvent.click(within(header).getByRole('button', { name: 'and 1 more' }));
-    await fireEvent.click(within(header).getByRole('button', { name: 'Person 7' }));
-    expect(onOpenPerson).toHaveBeenCalledWith(106, 1);
+    expect(within(header).getAllByRole('button')).toHaveLength(8);
+    await fireEvent.click(within(header).getByRole('button', { name: 'Person 8' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(107, 1);
   });
 
   it('renders the selected message through the archived content frame and offers its plain text', async () => {
@@ -123,20 +122,18 @@ describe('ChatThread', () => {
     expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe('  indented\nline  ');
   });
 
-  it('shows a voice note once, as its recording, when the selected bubble has one', async () => {
+  it('loads recordings for the selected bubble only, beside its audio tile', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       message_id: 2,
       recordings: [{ attachment_id: 5, filename: 'voice.ogg', size_bytes: 44, state: 'processing' }],
     }));
     const attachments: ArchiveAttachment[] = [{ id: 5, stored: true, filename: 'voice.ogg', mimeType: 'audio/ogg', sizeBytes: 44 }];
-    render(ChatThread, { messages: [bubble(1, { attachments }), bubble(2, { attachments })], activeId: 2, client: createAPIClient(fetchFn) });
-    const article = screen.getByRole('article', { name: 'Message 2' });
+    const { container } = render(ChatThread, { messages: [bubble(1, { attachments }), bubble(2, { attachments })], activeId: 2, client: createAPIClient(fetchFn) });
     await waitFor(() => expect(paths(fetchFn)).toContain('/api/v1/messages/2/recordings'));
     expect(paths(fetchFn)).not.toContain('/api/v1/messages/1/recordings');
-    await waitFor(() => expect(article.querySelector('.recordings')).not.toBeNull());
-    await waitFor(() => expect(article.querySelectorAll('.file')).toHaveLength(0));
-    expect(within(article).getAllByText('voice.ogg')).toHaveLength(1);
-    expect(within(article).getByRole('link', { name: 'voice.ogg' }).getAttribute('href')).toBe('/api/v1/files/5/content');
+    await waitFor(() => expect(container.querySelector('.recordings')).not.toBeNull());
+    const article = screen.getByRole('article', { name: 'Message 2' });
+    expect(within(article).getByRole('link', { name: /voice\.ogg/ }).getAttribute('href')).toBe('/api/v1/files/5/content');
   });
 
   it('tells people with the same display name apart by participant', async () => {
@@ -168,9 +165,10 @@ describe('ChatThread', () => {
     expect(onLoadBody).toHaveBeenCalledWith(1);
   });
 
-  it('links the related message of the selected bubble', () => {
+  it('links the related message inside the selected bubble', () => {
     render(ChatThread, { messages: [bubble(1, { relatedMessageId: 90 })], activeId: 1 });
-    expect(screen.getByRole('link', { name: 'Open meeting' }).getAttribute('href')).toBe('/messages/90');
+    const link = within(screen.getByRole('article', { name: 'Message 1' })).getByRole('link', { name: 'Open meeting' });
+    expect(link.getAttribute('href')).toBe('/messages/90');
   });
 
   it('offers the message menu and linked Kata issues on the selected bubble only', async () => {

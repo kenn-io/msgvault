@@ -22,25 +22,13 @@ function dayKey(date: Date): string {
   return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
 }
 
-export function dayLabel(date: Date, now: Date = new Date()): string {
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const day = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  const diff = Math.round((today.getTime() - day.getTime()) / 86_400_000);
-  if (diff === 0) return 'Today';
-  if (diff === 1) return 'Yesterday';
-  if (diff > 1 && diff < 7) return date.toLocaleDateString([], { weekday: 'long' });
-  return date.toLocaleDateString([], {
-    weekday: 'short',
-    day: 'numeric',
-    month: 'long',
-    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
-  });
+export function dayLabel(date: Date): string {
+  return date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
 }
 
 /** Splits a chat into local days, and each day into runs of one sender. */
 export function chatRuns<T extends Pick<ArchiveMessageDetail, 'sentAt' | 'sender' | 'senderParticipantID' | 'fromMe'>>(
   messages: T[],
-  now: Date = new Date(),
 ): ChatDay<T>[] {
   const days: ChatDay<T>[] = [];
   let previous: T | undefined;
@@ -49,7 +37,7 @@ export function chatRuns<T extends Pick<ArchiveMessageDetail, 'sentAt' | 'sender
     const key = dayKey(at);
     let day = days[days.length - 1];
     if (!day || day.key !== key) {
-      day = { key, label: dayLabel(at, now), runs: [] };
+      day = { key, label: dayLabel(at), runs: [] };
       days.push(day);
       previous = undefined;
     }

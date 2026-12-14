@@ -551,7 +551,7 @@ test('Settings uses overlay scrollbars and integer field sizes', async ({ page }
 test.describe('touch reading', () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 620, height: 900 } });
 
-  test('body and recording transcript share the reading size in one card', async ({ page }) => {
+  test('body and recording transcript share the reading size in one bubble', async ({ page }) => {
     await page.route('**/api/v1/explore', (route) => route.fulfill({ json: {
       rows: [{ ...row, message_type: 'beeper', conversation_type: 'direct_chat', conversation_id: 11, anchor_message_id: 1 }],
       total_count: 1, cache_revision: 'reading-size', search_provenance: {}
@@ -568,11 +568,12 @@ test.describe('touch reading', () => {
     } }));
     await selectWorkspace(page, 'Messages');
     await page.getByText(row.title, { exact: true }).click();
-    const card = page.locator('.message-card');
-    await expect(card.locator('.card-body pre')).toHaveText('A synthetic voice note body.');
-    await expect(card.locator('.transcript')).toContainText('A synthetic voice note transcript.');
-    await expect(card.locator('.card-body pre')).toHaveCSS('font-size', '14px');
-    await expect(card.locator('.transcript')).toHaveCSS('font-size', '14px');
+    const bubble = page.getByRole('article', { name: 'Message 1' });
+    await expect(bubble.locator('.text')).toHaveText('A synthetic voice note body.');
+    const transcript = page.locator('.transcript');
+    await expect(transcript).toContainText('A synthetic voice note transcript.');
+    const transcriptSize = await transcript.evaluate(element => getComputedStyle(element).fontSize);
+    await expect(bubble.locator('.text')).toHaveCSS('font-size', transcriptSize);
   });
 });
 

@@ -1,15 +1,10 @@
 <script lang="ts">
   import { Button } from '@kenn-io/kit-ui';
   import FileText from '@lucide/svelte/icons/file-text';
-  import ImageIcon from '@lucide/svelte/icons/image';
-  import Music from '@lucide/svelte/icons/music';
-  import Video from '@lucide/svelte/icons/video';
 
   import type { APIClient } from '../../api/client';
-  import { fileTypeLabel } from '../../explore/labels';
   import type { ArchiveAttachment, ArchiveMessageDetail, MessageViewMode } from '../../archive/types';
   import { formatBytes } from '../../util/format';
-  import IdentityAvatar from '../common/IdentityAvatar.svelte';
   import MediaThumbnail from '../files/MediaThumbnail.svelte';
   import { isSupportedThumbnailMIME } from '../files/preview-bytes';
   import MessageTasks from '../tasks/MessageTasks.svelte';
@@ -22,7 +17,6 @@
   let {
     messages,
     title = '',
-    pageTitle = '',
     activeId,
     client = undefined,
     bodyPending = () => false,
@@ -35,8 +29,6 @@
     messages: ArchiveMessageDetail[];
     /** The conversation's own name, such as a WhatsApp group's subject. */
     title?: string;
-    /** The title the surrounding page already shows, so the header doesn't repeat it on a phone. */
-    pageTitle?: string;
     /** The message the thread opened at, or the one last selected. */
     activeId: number;
     client?: APIClient;
@@ -58,19 +50,8 @@
     count: number;
   }
 
-  // On a phone the page's top bar already names the person, so the header keeps the name for screen readers only.
-  let narrow = $state(false);
-  $effect(() => {
-    const query = window.matchMedia('(max-width: 640px)');
-    const update = () => narrow = query.matches;
-    update();
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  });
   let menuError = $state('');
   let viewModes = $state<Record<number, MessageViewMode>>({});
-  // Audio attachments the selected bubble shows as recordings instead of a file tile.
-  let recorded = $state<{ messageID: number; ids: number[] }>({ messageID: 0, ids: [] });
   let tasksRefresh = $state(0);
   const days = $derived(chatRuns(messages));
   // The owner's own participant IDs, known from the messages they sent.
@@ -97,25 +78,14 @@
     }
     return [...byKey.values()].sort((a, b) => b.count - a.count);
   });
-  // A group shows each sender's name and avatar; a one-to-one chat does not.
+  // A group shows each sender's name; a one-to-one chat does not.
   const isGroup = $derived(people.length > 1);
-  const headLimit = 6;
-  let allPeople = $state(false);
-  const headPeople = $derived(allPeople ? people : people.slice(0, headLimit));
   /** A group message's recipients, so a silent one stays reachable even when no sent message names the owner. */
   function groupRecipients(message: ArchiveMessageDetail) {
     const all = message.recipientParticipants ?? [];
     return all.length > 1 ? all.filter((recipient) => !ownerIDs.has(recipient.participantID)) : [];
   }
 
-  function iconFor(mimeType: string) {
-    switch (mimeType.toLowerCase().split('/')[0]) {
-      case 'image': return ImageIcon;
-      case 'video': return Video;
-      case 'audio': return Music;
-      default: return FileText;
-    }
-  }
   /** Photos the bounded preview can decode; everything else is a download tile. */
   function previewable(attachment: ArchiveAttachment): boolean {
     return Boolean(client && attachment.stored && isSupportedThumbnailMIME(attachment.mimeType));
@@ -156,15 +126,14 @@
 
 <div class="chat">
   <header class="chat-head">
-    <IdentityAvatar label={(isGroup ? title : people[0]?.name) || '?'} size={32} />
     <div class="chat-head-text">
       {#if isGroup || people.length === 0}
         <strong>{title || people.map((p) => p.name).join(', ') || 'Chat'}</strong>
         {#if isGroup}
-          <span class="chat-head-sub" class:wrap={allPeople}>{#each headPeople as person, index (person.key)}{#if index > 0}, {/if}<PersonLink name={person.name} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}{#if !allPeople && people.length > headLimit} <button type="button" class="more-people" onclick={() => allPeople = true}>and {people.length - headLimit} more</button>{/if}</span>
+          <span class="chat-head-sub">{#each people as person, index (person.key)}{#if index > 0}, {/if}<PersonLink name={person.name} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}</span>
         {/if}
       {:else}
-        <strong class:kit-sr-only={narrow && people[0].name === pageTitle}><PersonLink name={people[0].name} participantID={people[0].participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} /></strong>
+        <strong><PersonLink name={people[0].name} participantID={people[0].participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} /></strong>
         {@const sub = [title !== people[0].name ? title : '', people[0].address].filter(Boolean).join(' · ')}
         {#if sub}<span class="chat-head-sub">{sub}</span>{/if}
       {/if}
@@ -175,11 +144,7 @@
       <div class="day" role="separator"><span>{day.label}</span></div>
       {#each day.runs as run (run.messages[0].id)}
         {@const out = run.fromMe}
-        {@const head = run.messages[0]}
         <div class="run" class:out class:in={!out}>
-          {#if isGroup && !out}
-            <span class="run-face"><IdentityAvatar label={splitSender(head.sender).name || '?'} size={28} /></span>
-          {/if}
           <div class="col">
             {#each run.messages as message, index (message.id)}
               {@const body = bubbleText(message.body || message.snippet || '')}
@@ -187,16 +152,13 @@
               {@const showSubject = subject !== '' && subject !== body.trim()}
               {@const photos = message.attachments.filter(previewable)}
               {@const files = message.attachments.filter((a) => !previewable(a))}
-              {@const last = index === run.messages.length - 1}
               {@const active = message.id === activeId}
               {@const formatted = active && showFormatted(message)}
-              {@const recordedHere = active && recorded.messageID === message.id ? recorded.ids : []}
               {@const named = isGroup && !out && index === 0}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the
                    bubble is selectable by click or Enter; links and buttons inside it stay their own targets. -->
               <article
                 class="bubble"
-                class:tail={last}
                 class:has-media={photos.length > 0}
                 class:active
                 class:has-html={formatted}
@@ -218,25 +180,20 @@
                   </a>
                 {/each}
                 {#if showSubject}<strong class="subject">{subject}</strong>{/if}
-                {#each files.filter((a) => !recordedHere.includes(a.id)) as attachment (attachment.id)}
-                  {@const Icon = iconFor(attachment.mimeType)}
-                  {@const label = fileTypeLabel(attachment.mimeType, undefined, attachment.filename)}
+                {#each files as attachment (attachment.id)}
                   <svelte:element
                     this={attachment.stored ? 'a' : 'span'}
                     class="file"
                     href={attachment.stored ? `/api/v1/files/${attachment.id}/content` : undefined}
                     download={attachment.stored ? attachment.filename : undefined}
                   >
-                    <Icon size={20} aria-hidden="true" />
+                    <FileText size={20} aria-hidden="true" />
                     <span class="file-text">
-                      <span class="file-name">{attachment.filename || label}</span>
-                      <small>{attachment.stored ? (attachment.sizeBytes > 0 ? formatBytes(attachment.sizeBytes) : label) : 'Not archived'}</small>
+                      <span class="file-name">{attachment.filename || 'Attachment'}</span>
+                      <small>{attachment.stored ? (attachment.sizeBytes > 0 ? formatBytes(attachment.sizeBytes) : '') : 'Not archived'}</small>
                     </span>
                   </svelte:element>
                 {/each}
-                {#if active && client && message.attachments.length > 0}
-                  <MessageRecordings {client} {message} messageId={message.id} embedded onRecordings={(ids) => recorded = { messageID: message.id, ids }} />
-                {/if}
                 {#if formatted}
                   <div class="html"><ContentFrame {client} messageId={message.id} html={message.bodyHtml ?? ''} title="Message body" onShowPlainText={() => setViewMode(message.id, 'text')} /></div>
                 {:else if body.trim()}
@@ -254,6 +211,11 @@
                     </button>
                   {/if}
                 {/if}
+                {#if active && message.relatedMessageId}
+                  <a class="related" href={`/messages/${message.relatedMessageId}`}>
+                    {message.messageType === 'meeting_transcript' ? 'Open conversation' : 'Open meeting'}
+                  </a>
+                {/if}
                 <time datetime={message.sentAt} data-mono>{time(message.sentAt)}</time>
               </article>
               {#if active}
@@ -261,17 +223,13 @@
                 {#if recipients.length > 0}
                   <span class="recipients">to {#each recipients as recipient, recipientIndex (recipient.participantID)}{#if recipientIndex > 0}, {/if}<PersonLink name={splitSender(recipient.display).name} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
                 {/if}
-                {#if message.relatedMessageId}
-                  <a class="related" href={`/messages/${message.relatedMessageId}`}>
-                    {message.messageType === 'meeting_transcript' ? 'Open conversation' : 'Open meeting'}
-                  </a>
-                {/if}
                 {#if client}
                   <div class="tools">
                     <MessageMenu {client} {message} hasRenderableHTML={hasRenderableHTML(message)} viewMode={viewModes[message.id] ?? 'html'} onViewModeChange={setViewMode} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} onError={(error) => menuError = error} />
                     {#if menuError}<span role="alert">{menuError}</span>{/if}
                   </div>
                   <div class="extras">
+                    <MessageRecordings {client} {message} messageId={message.id} />
                     <MessageTasks {client} messageId={message.id} title={message.subject} refresh={tasksRefresh} showSetup={false} onsettings={onOpenSettings} />
                   </div>
                 {/if}
@@ -288,10 +246,6 @@
   .chat {
     --chat-in: color-mix(in srgb, var(--text-muted) 14%, var(--bg-surface));
     --chat-out: color-mix(in srgb, var(--accent-blue) 26%, var(--bg-surface));
-    /* kit-ui-check-ignore: the time and badge sit on a photo, so they need fixed white on a dark scrim. */
-    --chat-on-photo: #fff;
-    /* kit-ui-check-ignore: see --chat-on-photo. */
-    --chat-scrim: rgb(0 0 0 / 40%);
     display: flex;
     min-height: 100%;
     flex: none;
@@ -300,9 +254,6 @@
   }
 
   .chat-head {
-    position: sticky;
-    z-index: 2;
-    top: 0;
     display: flex;
     align-items: center;
     gap: var(--space-3);
@@ -326,22 +277,10 @@
   }
 
   .chat-head-sub {
-    overflow: hidden;
+    max-height: 5em;
+    overflow-y: auto;
     color: var(--text-muted);
     font-size: var(--font-size-xs);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .chat-head-sub.wrap { white-space: normal; }
-
-  .more-people {
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--link-ink);
-    cursor: pointer;
-    font: inherit;
   }
 
   .recipients { color: var(--text-muted); font-size: var(--font-size-xs); }
@@ -379,8 +318,6 @@
 
   .run.out { justify-content: flex-end; }
 
-  .run-face { flex: none; }
-
   .col {
     display: flex;
     min-width: 0;
@@ -401,18 +338,13 @@
     background: var(--chat-in);
     box-shadow: var(--shadow-sm);
     color: var(--text-primary);
-    font-size: 14.5px;
+    font-size: 14px;
     line-height: 1.4;
     overflow-wrap: anywhere;
     cursor: default;
   }
 
   .out .bubble { background: var(--chat-out); }
-
-  .in .bubble:not(:first-child) { border-top-left-radius: 5px; }
-  .in .bubble:not(.tail) { border-bottom-left-radius: 5px; }
-  .out .bubble:not(:first-child) { border-top-right-radius: 5px; }
-  .out .bubble:not(.tail) { border-bottom-right-radius: 5px; }
 
   /* The selected bubble is marked by its border, so the keyboard focus ring stays the only outline. */
   .bubble.active { border-color: color-mix(in srgb, var(--focus-color) 70%, var(--border-default)); }
@@ -422,14 +354,11 @@
     outline-offset: 2px;
   }
 
-  .bubble.has-media { width: min(300px, 100%); padding: 3px; }
+  .bubble.has-media { width: min(300px, 100%); }
   .bubble.has-html { width: 100%; }
   .col:has(.has-html) { width: min(72%, 520px); }
   .html { min-width: 0; padding: 2px 4px; }
-  .subject { display: block; margin-bottom: 2px; font-size: 14.5px; font-weight: 600; }
-  .bubble.has-media .subject { margin-inline: 6px; }
-  .bubble.has-media .sender,
-  .bubble.has-media .file { margin-inline: 6px; }
+  .subject { display: block; margin-bottom: 2px; font-size: 14px; font-weight: 600; }
 
   .sender {
     display: block;
@@ -444,34 +373,16 @@
     white-space: pre-wrap;
   }
 
-
   .text a { color: var(--link-ink); }
   .out .text a { color: inherit; text-decoration: underline; }
 
-  /* The time floats after the last line of text, as on a phone. */
   time {
-    float: right;
-    margin: 6px 0 -4px 10px;
-    color: color-mix(in srgb, currentColor 55%, transparent);
+    display: block;
+    margin-top: 2px;
+    color: var(--text-muted);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
-    line-height: 1;
-    white-space: nowrap;
   }
-  .text { display: inline; }
-  .bubble::after { display: table; clear: both; content: ''; }
-
-  .bubble.has-media:not(:has(.text)) time {
-    position: absolute;
-    right: 10px;
-    bottom: 10px;
-    margin: 0;
-    color: var(--chat-on-photo);
-    text-shadow: 0 1px 2px var(--chat-scrim);
-  }
-
-  .bubble.has-media .text { display: block; padding: 4px 6px 2px; }
-  .bubble.has-media time { margin-right: 6px; margin-bottom: 2px; }
 
   .media {
     display: block;
@@ -526,7 +437,6 @@
 
   .col:has(.extras) { width: min(72%, 520px); }
   .extras { align-self: stretch; }
-  .bubble.has-media :global(.recordings) { margin-inline: 6px; }
 
   .related { font-size: var(--font-size-xs); }
 

@@ -351,9 +351,7 @@
     await tick();
     const card = cardFor(id);
     if (!card || !scroller) return;
-    // A chat's sticky header covers the top of the scroller; leave the bubble clear of it.
-    const header = scroller.querySelector<HTMLElement>('.chat-head')?.offsetHeight ?? 0;
-    scroller.scrollTop = Math.max(0, card.offsetTop - header - 8);
+    scroller.scrollTop = Math.max(0, card.offsetTop - 8);
   }
 
   function toggleMessage(id: number): void {
@@ -473,7 +471,6 @@
         client={apiClient}
         messages={messages.map(archiveDetail)}
         title={groupTitle}
-        pageTitle={anchorTitle}
         activeId={activeAnchor}
         bodyPending={(id) => loadingBodies.has(id)}
         {bodyErrors}

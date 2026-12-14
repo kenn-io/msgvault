@@ -174,8 +174,8 @@ test('pointer-free archive journey leaves an overflowing Display menu and preser
   const everythingReading = page.getByRole('complementary', { name: /Reading pane/ });
   await expect(everythingReading).toBeVisible();
   // The conversation thread renders directly in the pane: the anchor
-  // message arrives expanded, with no intermediate metadata step.
-  await expect(everythingReading.getByRole('button', { name: /Collapse message/ })).toBeVisible();
+  // message arrives as a selected bubble, with no intermediate metadata step.
+  await expect(everythingReading.locator('article[aria-current="true"]')).toBeVisible();
   await expect(grid).toHaveAttribute('aria-busy', 'false');
   await page.keyboard.press('Escape');
   await expect(everythingReading).toBeHidden();
