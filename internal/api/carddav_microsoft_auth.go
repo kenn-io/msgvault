@@ -88,7 +88,7 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		ready <- CardDAVMicrosoftAuthorizeResponse{State: state, VerificationURI: uri, UserCode: code, ExpiresAt: expiry}
 	}
 	mgr.UseDeviceCodePresenter(present)
-	go func() {
+	if !s.startImportTask(func() {
 		authorize := mgr.Authorize
 		if c.microsoftAuthorize != nil {
 			authorize = func(ctx context.Context, email string) error { return c.microsoftAuthorize(ctx, email, present) }
@@ -109,7 +109,14 @@ func (s *Server) handleMicrosoftCardDAVAuthorize(w http.ResponseWriter, r *http.
 		c.microsoftAuthMu.Unlock()
 		done <- err
 		cancel()
-	}()
+	}) {
+		cancel()
+		c.microsoftAuthMu.Lock()
+		delete(c.microsoftAuthorizations, state)
+		c.microsoftAuthMu.Unlock()
+		writeError(w, http.StatusServiceUnavailable, "oauth_unavailable", "Unable to start Microsoft sign-in")
+		return
+	}
 	select {
 	case response := <-ready:
 		writeJSON(w, http.StatusOK, response)
