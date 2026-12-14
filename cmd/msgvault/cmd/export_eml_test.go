@@ -102,7 +102,7 @@ func TestExportEMLHTTPRawDataHintOnlyWhenRawIsMissing(t *testing.T) {
 				must.ErrorContains(err, tc.wantError)
 				assert.NotContains(t, err.Error(), "API error")
 			}
-			assert.Equal(t, tc.wantHint, strings.Contains(err.Error(), "may not have raw data stored"), err.Error())
+			assert.Equal(t, tc.wantHint, strings.Contains(err.Error(), "original MIME unavailable"), err.Error())
 		})
 	}
 }
@@ -136,13 +136,15 @@ func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
 		{name: "stdout", output: stdoutSentinel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			must := require.New(t)
+			checks := assert.New(t)
 			out.Reset()
 			err := runExportEML(cmd, "post-8", tc.output)
-			require.Error(err)
-			assert.Contains(err.Error(), "may not have raw data stored")
-			assert.Empty(out.Bytes(), "stdout")
+			must.Error(err)
+			checks.Contains(err.Error(), "original MIME unavailable")
+			checks.Empty(out.Bytes(), "stdout")
 			if tc.output != stdoutSentinel {
-				assert.ErrorIs(os.Stat(tc.output), os.ErrNotExist, "output file")
+				checks.ErrorIs(os.Stat(tc.output), os.ErrNotExist, "output file")
 			}
 		})
 	}

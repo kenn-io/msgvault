@@ -87,7 +87,7 @@ func runExportEMLHTTP(cmd *cobra.Command, messageRef, outputPath string) error {
 		return &cliError{
 			Kind:     cliNotFoundKind,
 			Code:     "raw_message_not_found",
-			Message:  fmt.Sprintf("get raw message data: %v (message may not have raw data stored)", err),
+			Message:  fmt.Sprintf("get original MIME: %v (original MIME unavailable)", err),
 			Hint:     hintForAPICode("raw_message_not_found"),
 			ExitCode: 4,
 			Err:      err,
