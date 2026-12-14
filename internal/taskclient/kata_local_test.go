@@ -5,6 +5,7 @@ package taskclient
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -55,11 +56,18 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 				writeTestJSON(t, w, map[string]any{})
 				return
 			}
-			projects := []any{}
-			if created {
-				projects = append(projects, map[string]any{"id": 1, "uid": "p", "name": "msgvault", "active": true})
+			http.NotFound(w, r)
+		case "/api/v1/projects/resolve":
+			assert.Equal(t, http.MethodPost, r.Method)
+			var body struct {
+				Name string `json:"name"`
 			}
-			writeTestJSON(t, w, map[string]any{"projects": projects})
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+			if !created || body.Name != "msgvault" {
+				http.NotFound(w, r)
+				return
+			}
+			writeTestJSON(t, w, map[string]any{"project": map[string]any{"id": 1, "uid": "p", "name": "msgvault", "active": true}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -88,4 +96,71 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 	require.NoError(t, err)
 	_, err = DiscoverLocalKata(t.Context())
 	require.ErrorIs(t, err, ErrUnreachable)
+}
+
+func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		created      bool
+		createStatus int
+		healthStatus int
+		wantErr      error
+	}{
+		{name: "create succeeds", created: true, createStatus: http.StatusCreated},
+		{name: "concurrent create after server error", created: true, createStatus: http.StatusInternalServerError},
+		{name: "server error and project missing", createStatus: http.StatusInternalServerError, wantErr: ErrUnreachable},
+		{name: "health server error", healthStatus: http.StatusInternalServerError, wantErr: ErrUnreachable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("KATA_HOME", home)
+			t.Setenv("KATA_DB", "")
+			attempted := false
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v1/ping":
+					writeTestJSON(t, w, map[string]any{"ok": true, "service": "kata", "pid": os.Getpid()})
+				case "/api/v1/health":
+					if tc.healthStatus != 0 {
+						w.WriteHeader(tc.healthStatus)
+						return
+					}
+					writeTestJSON(t, w, map[string]any{"api_schema_version": "0.21.0"})
+				case "/api/v1/projects/resolve":
+					if !attempted || !tc.created {
+						http.NotFound(w, r)
+						return
+					}
+					writeTestJSON(t, w, map[string]any{"project": map[string]any{"id": 1, "name": "msgvault", "active": true}})
+				case "/api/v1/projects":
+					attempted = true
+					w.WriteHeader(tc.createStatus)
+					if tc.createStatus == http.StatusCreated {
+						writeTestJSON(t, w, map[string]any{})
+					}
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			t.Cleanup(server.Close)
+			hash := sha256.Sum256([]byte(filepath.Join(home, "kata.db")))
+			store := daemon.RuntimeStore{Dir: filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))}
+			record := daemon.NewRuntimeRecord("kata", "", daemon.Endpoint{Network: "tcp", Address: server.Listener.Addr().String()})
+			_, err := store.Write(record)
+			require.NoError(t, err)
+			cfg := IntegrationConfig{Enabled: true, DefaultProject: "msgvault"}
+			client, err := ConnectKata(t.Context(), cfg)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				var statusErr *httpStatusError
+				require.True(t, errors.As(err, &statusErr))
+				assert.Equal(t, http.StatusInternalServerError, statusErr.statusCode)
+				assert.NotContains(t, EvaluateKata(t.Context(), cfg).Message, "No Kata is running on this computer")
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, EndpointLoopbackHTTP, client.transport.EndpointKind())
+				assert.False(t, client.transport.HasAuthentication())
+			}
+		})
+	}
 }

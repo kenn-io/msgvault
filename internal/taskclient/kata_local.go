@@ -18,13 +18,13 @@ const WindowsLocalKataMessage = "msgvault doesn't look for Kata on Windows yet. 
 // DiscoverLocalKata finds the Kata for the default database or KATA_DB.
 func DiscoverLocalKata(ctx context.Context) (string, error) {
 	if runtime.GOOS == "windows" {
-		return "", fmt.Errorf("%w: %s", ErrUnreachable, WindowsLocalKataMessage)
+		return "", ErrUnreachable
 	}
 	home := os.Getenv("KATA_HOME")
 	if home == "" {
 		userHome, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("%w: %s", ErrUnreachable, NoLocalKataMessage)
+			return "", ErrUnreachable
 		}
 		home = filepath.Join(userHome, ".kata")
 	}
@@ -34,19 +34,19 @@ func DiscoverLocalKata(ctx context.Context) (string, error) {
 	}
 	abs, err := filepath.Abs(db)
 	if err != nil {
-		return "", fmt.Errorf("%w: %s", ErrUnreachable, NoLocalKataMessage)
+		return "", ErrUnreachable
 	}
 	hash := sha256.Sum256([]byte(abs))
 	dir := filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))
 	if _, err := os.Stat(dir); err != nil {
-		return "", fmt.Errorf("%w: %s", ErrUnreachable, NoLocalKataMessage)
+		return "", ErrUnreachable
 	}
 	record, _, found, err := daemon.Discover(ctx, daemon.RuntimeStore{Dir: dir}, daemon.DiscoverOptions{
 		RequirePIDAlive: true,
 		Probe:           daemon.ProbeOptions{Path: "/api/v1/ping", ExpectedService: "kata"},
 	})
 	if err != nil || !found {
-		return "", fmt.Errorf("%w: %s", ErrUnreachable, NoLocalKataMessage)
+		return "", ErrUnreachable
 	}
 	endpoint := record.Endpoint()
 	if endpoint.IsUnix() {

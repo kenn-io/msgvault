@@ -2,6 +2,7 @@ package taskclient
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,8 +23,9 @@ func TestPrivateNetworkKataConnection(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/health":
 			writeTestJSON(t, w, map[string]any{"api_schema_version": "0.21.0"})
-		case "/api/v1/projects":
-			writeTestJSON(t, w, map[string]any{"projects": []any{map[string]any{"id": 1, "uid": "project-uid", "name": "msgvault", "active": true}}})
+		case "/api/v1/projects/resolve":
+			assertions.Equal(http.MethodPost, r.Method)
+			writeTestJSON(t, w, map[string]any{"project": map[string]any{"id": 1, "uid": "project-uid", "name": "msgvault", "active": true}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -81,8 +83,20 @@ func TestConnectKataChecksNativeSchemaAndProject(t *testing.T) {
 					if tt.healthStatus == 200 {
 						writeTestJSON(t, w, map[string]any{"api_schema_version": tt.schema})
 					}
-				case "/api/v1/projects":
-					writeTestJSON(t, w, map[string]any{"projects": []any{map[string]any{"id": 1, "uid": "project-uid", "name": "msgvault", "active": true}, map[string]any{"id": 2, "uid": "docs-project-uid", "name": "team/docs", "active": true}}})
+				case "/api/v1/projects/resolve":
+					assert.Equal(http.MethodPost, r.Method)
+					var body struct {
+						Name string `json:"name"`
+					}
+					require.NoError(json.NewDecoder(r.Body).Decode(&body))
+					id := 1
+					if body.Name == "team/docs" {
+						id = 2
+					} else if body.Name != "msgvault" {
+						http.NotFound(w, r)
+						return
+					}
+					writeTestJSON(t, w, map[string]any{"project": map[string]any{"id": id, "uid": "project-uid", "name": body.Name, "active": true}})
 				case "/api/v1/projects/2/issues/abcd":
 					http.NotFound(w, r)
 				default:

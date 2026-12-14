@@ -146,7 +146,7 @@ func New(options ClientOptions) (*Client, error) {
 	}
 	u, kind, socketPath := parsed.url, parsed.kind, parsed.socketPath
 	key := strings.TrimSpace(options.APIKey)
-	if (kind == EndpointLoopbackHTTP || kind == EndpointPrivateHTTP) && key == "" {
+	if kind == EndpointPrivateHTTP && key == "" {
 		return nil, ErrAuthenticationRequired
 	}
 

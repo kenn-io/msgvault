@@ -88,9 +88,10 @@ func ConnectKata(ctx context.Context, cfg IntegrationConfig) (*KataClient, error
 	if local && project == "msgvault" && errors.Is(err, ErrWrongProject) {
 		request := kata.InitProjectRequestBody{Name: &project, Actor: new(writeActor)}
 		var response kata.InitProjectResponseBody
-		err = client.transport.doJSON(ctx, http.MethodPost, "/api/v1/projects", request, nil, &response, http.StatusOK, http.StatusCreated)
-		if err == nil || errors.Is(err, ErrConflict) {
-			id, err = client.resolveProject(ctx, project)
+		createErr := client.transport.doJSON(ctx, http.MethodPost, "/api/v1/projects", request, nil, &response, http.StatusOK, http.StatusCreated)
+		id, err = client.resolveProject(ctx, project)
+		if errors.Is(err, ErrWrongProject) && createErr != nil && !errors.Is(createErr, ErrConflict) {
+			return nil, createErr
 		}
 	}
 	if err != nil {
@@ -107,9 +108,6 @@ func EvaluateKata(ctx context.Context, cfg IntegrationConfig) Status {
 	}
 	client, err := ConnectKata(ctx, cfg)
 	if err != nil {
-		if strings.TrimSpace(cfg.Endpoint) == "" && errors.Is(err, ErrUnreachable) {
-			return status(StateUnreachable, project, LocalKataMessage())
-		}
 		if errors.Is(err, ErrWrongProject) {
 			return status(StateWrongProject, project, "The configured Kata project is empty or unavailable.")
 		}
@@ -144,16 +142,18 @@ func (c *KataClient) resolveProject(ctx context.Context, name string) (int64, er
 	if name == c.project {
 		return c.projectID, nil
 	}
-	var response kata.ListProjectsResponseBody
-	if err := c.transport.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, nil, &response, http.StatusOK); err != nil {
+	var response kata.ResolveProjectResponse
+	request := kata.ResolveProjectRequestBody{Name: &name}
+	if err := c.transport.doJSON(ctx, http.MethodPost, "/api/v1/projects/resolve", request, nil, &response, http.StatusOK); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return 0, ErrWrongProject
+		}
 		return 0, err
 	}
-	for _, project := range response.Projects {
-		if project.Name == name && project.Active && project.DeletedAt == nil {
-			return project.ID, nil
-		}
+	if !response.Project.Active || response.Project.DeletedAt != nil {
+		return 0, ErrWrongProject
 	}
-	return 0, ErrWrongProject
+	return response.Project.ID, nil
 }
 
 func (c *KataClient) issuePath(ctx context.Context, project, suffix string) (string, error) {

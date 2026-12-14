@@ -1315,7 +1315,8 @@ mind that this sends traffic, including your API key, in plaintext over that
 network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
 Local discovery uses `KATA_HOME` and `KATA_DB`; enter an address if Kata uses a
 different database configured elsewhere. `[integrations.tasks]` does not configure
-person agendas.
+person agendas. Kata's `KATA_DSN` and `[storage].dsn` require an entered address;
+Kata auth tokens require an API key.
 
 Each Kata task can belong to one person. The scalar metadata value
 `msgvault.person` stores the person's canonical vCard UID rather than their
