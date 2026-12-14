@@ -46,7 +46,7 @@ function quoteStart(lines: string[]): number {
   let lastUnsafeSignatureLine = -1;
   for (let index = 0; index < signatureEnd; index++) {
     const text = lines[index]!.trim();
-    if (!text || text.startsWith('>') || ATTRIBUTION.test(text) || /^(?:p\.?s\.?\b)/i.test(text)) lastUnsafeSignatureLine = index;
+    if (text.startsWith('>') || ATTRIBUTION.test(text) || /^(?:p\.?s\.?\b)/i.test(text)) lastUnsafeSignatureLine = index;
   }
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!.trim();
@@ -70,26 +70,36 @@ function quoteStart(lines: string[]): number {
   return -1;
 }
 
-/** Splits a plain-text mail body into the new words and what can fold away. */
-export function splitReply(body: string): ReplyParts {
+function replyParts(body: string, snippet = false): ReplyParts {
   const text = body.replace(/\r\n?/g, '\n');
   const lines = text.split('\n');
   const start = quoteStart(lines);
   if (start <= 0) {
     // A body that is nothing but a quote (or has no quote) keeps everything visible.
-    return { fresh: text.trim(), folded: '' };
+    return { fresh: snippet && start === 0 ? '' : text.trim(), folded: '' };
   }
   const fresh = lines.slice(0, start).join('\n').trim();
   const folded = lines.slice(start).join('\n').trim();
   return fresh === '' ? { fresh: text.trim(), folded: '' } : { fresh, folded };
 }
 
+/** Splits a plain-text mail body into the new words and what can fold away. */
+export function splitReply(body: string): ReplyParts {
+  return replyParts(body);
+}
+
+function isQuoteAttribution(lines: string[], index: number): boolean {
+  const line = lines[index]!.trim();
+  const next = lines[index + 1]?.trim() ?? '';
+  return (ATTRIBUTION.test(line) && next.startsWith('>')) ||
+    (/^(?:on|le|am)\b/i.test(line) && ATTRIBUTION.test(`${line} ${next}`) && (lines[index + 2]?.trim().startsWith('>') ?? false)) ||
+    (index > 0 && /^(?:on|le|am)\b/i.test(lines[index - 1]!.trim()) && ATTRIBUTION.test(`${lines[index - 1]!.trim()} ${line}`) && next.startsWith('>'));
+}
+
 /** One line of the new words, for a folded card. */
 export function freshSnippet(body: string, max = 200): string {
-  const text = body.replace(/\r\n?/g, '\n');
-  const lines = text.split('\n');
-  if (quoteStart(lines) === 0) return '';
-  const line = splitReply(text).fresh.split('\n').filter((part) => !part.trimStart().startsWith('>')).join(' ').replace(/\s+/g, ' ').trim();
+  const fresh = replyParts(body, true).fresh.split('\n');
+  const line = fresh.filter((part, index) => !part.trimStart().startsWith('>') && !isQuoteAttribution(fresh, index)).join(' ').replace(/\s+/g, ' ').trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
