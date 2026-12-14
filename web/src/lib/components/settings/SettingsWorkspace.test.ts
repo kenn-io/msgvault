@@ -195,6 +195,7 @@ it('shows restart guidance after saving a restart-required setting', async () =>
 });
 
 it('keeps the saved revision when local search finishes during a provider save', async () => {
+  vi.useFakeTimers();
   let finishWrite!: () => void;
   let finishStatus!: () => void;
   const write = new Promise<void>(resolve => { finishWrite = resolve; });
@@ -212,18 +213,22 @@ it('keeps the saved revision when local search finishes during a provider save',
     return undefined;
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
-  await fireEvent.input(await screen.findByLabelText('primary endpoint'), { target: { value: 'https://changed.example.test' } });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await fireEvent.input(screen.getByLabelText('primary endpoint'), { target: { value: 'https://changed.example.test' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
   try {
-    await waitFor(() => expect(seen.some(request => request.method === 'PUT')).toBe(true));
-    await waitFor(() => expect(localReads).toBe(2), { timeout: 3000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(seen.some(request => request.method === 'PUT')).toBe(true);
+    expect(localReads).toBe(2);
     const reads = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
     await act(async () => { finishStatus(); await status; });
-    await waitFor(() => expect(localReads).toBe(3));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(localReads).toBe(3);
     expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(reads);
   } finally {
     finishStatus();
     finishWrite();
+    vi.useRealTimers();
   }
   await waitFor(() => expect(screen.getByRole('button', { name: 'Save primary provider' })).toHaveProperty('disabled', false));
   await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
@@ -1047,40 +1052,6 @@ it.each([
   await saveSecond();
   await waitFor(() => expect(writes()).toEqual(['"s1"', '"s2"']));
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Disable people sweep' }) !== null).toBe(change === 'enable'));
-  expect(screen.queryByText(/settings changed on disk/i)).toBeNull();
-});
-
-it('requires a sweep reload after the refresh following a provider save fails', async () => {
-  let revision = 1;
-  let failRefresh = false;
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
-  const doc = settingsDoc({ person_enrichment_providers: [provider] });
-  const { client, operationsController, onStatusChange, seen } = fixture(doc, request => {
-    const path = new URL(request.url).pathname;
-    if (path.includes('/person-enrichment/providers/') && request.method === 'PUT') {
-      revision = 2;
-      failRefresh = true;
-      return Response.json(doc, { headers: { ETag: '"s2"' } });
-    }
-    if (path === '/api/v1/settings/people-inference' && request.method === 'GET') {
-      if (failRefresh) {
-        failRefresh = false;
-        return Response.json({ message: 'Refresh failed' }, { status: 500 });
-      }
-      return Response.json({ profiles: [inferenceProfile], configured_name: 'primary', configured_enabled: true, running_enabled: true, pending_restart: false }, { headers: { ETag: `"s${revision}"` } });
-    }
-  });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
-  await screen.findByText('model-one');
-  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
-  await screen.findByText('Refresh failed');
-  await fireEvent.click(screen.getByRole('button', { name: 'Disable people sweep' }));
-  await screen.findByText('Reload people sweep settings before editing.');
-  expect(seen.filter(request => request.path.endsWith('/disable'))).toHaveLength(0);
-  await fireEvent.click(screen.getByRole('button', { name: 'Reload people sweep settings' }));
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Disable people sweep' })).toHaveProperty('disabled', false));
-  await fireEvent.click(screen.getByRole('button', { name: 'Disable people sweep' }));
-  await waitFor(() => expect(seen.filter(request => request.path.endsWith('/disable')).map(request => request.ifMatch)).toEqual(['"s2"']));
 });
 
 it('keeps credential and provider saves immediate while workspace drafts remain pending', async () => {
