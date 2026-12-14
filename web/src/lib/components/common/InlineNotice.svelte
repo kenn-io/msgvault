@@ -51,6 +51,9 @@
   .inline-notice__lead button:hover:not(:disabled) { text-decoration: underline; }
   .inline-notice__lead button:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
   .inline-notice :global(.kit-disclosure .kit-disclosure__summary.kit-disclosure__summary) { font-size: var(--type-meta-size); line-height: var(--type-meta-line); }
+  @media (hover: none), (pointer: coarse) {
+    :global(.touch-controls) .inline-notice { --control-h: 44px; }
+  }
   p { margin: 0; }
   pre { max-height: 16rem; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--type-small-size); line-height: var(--type-small-line); }
 </style>
