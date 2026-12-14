@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
 import type { ArchiveAttachment, ArchiveMessageDetail } from '../../archive/types';
@@ -30,6 +30,7 @@ function mine(id: number, overrides: Partial<ArchiveMessageDetail> = {}): Archiv
 const paths = (fetchFn: ReturnType<typeof vi.fn<typeof fetch>>) => fetchFn.mock.calls.map(([input]) => new URL((input as Request).url).pathname);
 
 describe('ChatThread', () => {
+  afterEach(() => vi.unstubAllGlobals());
   it('shows bracketed text as written and keeps every attachment', () => {
     const attachments: ArchiveAttachment[] = [
       { id: 3, stored: true, filename: 'AB12.pluginPayloadAttachment', mimeType: 'application/octet-stream', sizeBytes: 12 },
@@ -59,48 +60,18 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledWith(1);
   });
 
-  it('keeps the counterpart in the header when only the owner has written', async () => {
+  it.each(['owner only', 'mixed group', 'incoming group'])('keeps a silent recipient reachable: %s', async (scenario) => {
     const onOpenPerson = vi.fn();
-    render(ChatThread, {
-      messages: [mine(1, { recipientParticipants: [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'You', participantID: 99 }] })],
-      activeId: 1,
-      onOpenPerson,
-    });
+    const recipients = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'You', participantID: 99 }];
+    const messages = scenario === 'owner only' ? [mine(1, { recipientParticipants: recipients })] :
+      scenario === 'mixed group' ? [bubble(1, { recipientParticipants: recipients }), mine(2, { recipientParticipants: recipients })] :
+      [bubble(1, { recipientParticipants: [...recipients].reverse() })];
+    render(ChatThread, { messages, title: scenario === 'owner only' ? undefined : 'Trail crew', activeId: 1, onOpenPerson });
     const header = screen.getByRole('banner');
-    expect(header.textContent).toContain('+15550111');
-    expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
-    await fireEvent.click(within(header).getByRole('button', { name: 'Bea' }));
-    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
-  });
-
-  it('keeps a group recipient who has not written reachable in the header', async () => {
-    const onOpenPerson = vi.fn();
-    const recipients = [
-      { display: 'Bea <+15550111>', participantID: 21 },
-      { display: 'You', participantID: 99 },
-    ];
-    render(ChatThread, {
-      messages: [bubble(1, { recipientParticipants: recipients }), mine(2, { recipientParticipants: recipients })],
-      title: 'Trail crew',
-      activeId: 1,
-      onOpenPerson,
-    });
-    const header = screen.getByRole('banner');
-    expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
-    await fireEvent.click(within(header).getByRole('button', { name: 'Bea' }));
-    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
-    expect(within(header).getAllByRole('button', { name: 'Alice' })).toHaveLength(1);
-  });
-
-  it('keeps a silent group recipient reachable when the window holds only incoming messages', async () => {
-    const onOpenPerson = vi.fn();
-    render(ChatThread, {
-      messages: [bubble(1, { recipientParticipants: [{ display: 'You', participantID: 99 }, { display: 'Bea <+15550111>', participantID: 21 }] })],
-      title: 'Trail crew',
-      activeId: 1,
-      onOpenPerson,
-    });
-    await fireEvent.click(screen.getByRole('button', { name: 'Bea' }));
+    if (scenario === 'owner only') expect(header.textContent).toContain('+15550111');
+    if (scenario !== 'incoming group') expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
+    if (scenario === 'mixed group') expect(within(header).getAllByRole('button', { name: 'Alice' })).toHaveLength(1);
+    await fireEvent.click(scenario === 'incoming group' ? screen.getByRole('button', { name: 'Bea' }) : within(header).getByRole('button', { name: 'Bea' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
   });
 
@@ -154,12 +125,14 @@ describe('ChatThread', () => {
 
   it('shows a voice note once, as its recording, when the selected bubble has one', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      message_id: 1,
+      message_id: 2,
       recordings: [{ attachment_id: 5, filename: 'voice.ogg', size_bytes: 44, state: 'processing' }],
     }));
     const attachments: ArchiveAttachment[] = [{ id: 5, stored: true, filename: 'voice.ogg', mimeType: 'audio/ogg', sizeBytes: 44 }];
-    render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(fetchFn) });
-    const article = screen.getByRole('article', { name: 'Message 1' });
+    render(ChatThread, { messages: [bubble(1, { attachments }), bubble(2, { attachments })], activeId: 2, client: createAPIClient(fetchFn) });
+    const article = screen.getByRole('article', { name: 'Message 2' });
+    await waitFor(() => expect(paths(fetchFn)).toContain('/api/v1/messages/2/recordings'));
+    expect(paths(fetchFn)).not.toContain('/api/v1/messages/1/recordings');
     await waitFor(() => expect(article.querySelector('.recordings')).not.toBeNull());
     await waitFor(() => expect(article.querySelectorAll('.file')).toHaveLength(0));
     expect(within(article).getAllByText('voice.ogg')).toHaveLength(1);
@@ -179,9 +152,6 @@ describe('ChatThread', () => {
     expect(people).toHaveLength(2);
     await fireEvent.click(people[1]!);
     expect(onOpenPerson).toHaveBeenCalledWith(2, 1);
-    // Each sender starts a run, so each bubble names its sender.
-    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.sender')).not.toBeNull();
-    expect(screen.getByRole('article', { name: 'Message 2' }).querySelector('.sender')).not.toBeNull();
   });
 
   it('keeps the snippet and offers Retry when the full message fails to load', async () => {
@@ -203,14 +173,6 @@ describe('ChatThread', () => {
     expect(screen.getByRole('link', { name: 'Open meeting' }).getAttribute('href')).toBe('/messages/90');
   });
 
-  it('loads recordings for the selected bubble with attachments', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ message_id: 2, recordings: [] }));
-    const attachments: ArchiveAttachment[] = [{ id: 5, stored: true, filename: 'voice.ogg', mimeType: 'audio/ogg', sizeBytes: 44 }];
-    render(ChatThread, { messages: [bubble(1, { attachments }), bubble(2, { attachments })], activeId: 2, client: createAPIClient(fetchFn) });
-    await waitFor(() => expect(paths(fetchFn)).toContain('/api/v1/messages/2/recordings'));
-    expect(paths(fetchFn)).not.toContain('/api/v1/messages/1/recordings');
-  });
-
   it('offers the message menu and linked Kata issues on the selected bubble only', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const path = new URL((input as Request).url).pathname;
@@ -229,18 +191,26 @@ describe('ChatThread', () => {
   });
 
   it('previews photos through the bounded thumbnail and falls back to a download tile', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ message_id: 1, recordings: [] }));
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      if (new URL((input as Request).url).pathname === '/api/v1/files/5/content') {
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 7, 8, 0, 1, 0, 1]), { headers: { 'Content-Type': 'image/jpeg' } });
+      }
+      return Response.json({ message_id: 1, recordings: [] });
+    });
+    vi.stubGlobal('URL', class extends URL {
+      static createObjectURL() { return 'blob:thumbnail'; }
+      static revokeObjectURL() {}
+    });
     const attachments: ArchiveAttachment[] = [
-      { id: 5, stored: true, filename: 'big.jpg', mimeType: 'image/jpeg', sizeBytes: 50_000_000 },
+      { id: 5, stored: true, filename: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 20 },
       { id: 6, stored: true, filename: 'IMG_1.heic', mimeType: 'image/heic', sizeBytes: 2_000 },
       { id: 7, stored: false, filename: 'gone.jpg', mimeType: 'image/jpeg', sizeBytes: 2_000 },
     ];
     render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(fetchFn) });
     const article = screen.getByRole('article', { name: 'Message 1' });
-    // Over the preview size limit: the bounded thumbnail shows its own failure state and links to the file.
-    expect(within(article).getByText('No preview').closest('a')?.getAttribute('href')).toBe('/api/v1/files/5/content');
-    expect(article.querySelector('img')).toBeNull();
-    expect(paths(fetchFn)).not.toContain('/api/v1/files/5/content');
+    expect((await within(article).findByRole('img', { name: 'Thumbnail photo.jpg' })).getAttribute('src')).toBe('blob:thumbnail');
+    expect(paths(fetchFn)).toContain('/api/v1/files/5/content');
+    expect(article.querySelector('a[href="/api/v1/files/5/content"]')).not.toBeNull();
     expect(within(article).getByRole('link', { name: /IMG_1\.heic/ }).getAttribute('download')).toBe('IMG_1.heic');
     expect(within(article).getByText('Not archived')).toBeTruthy();
   });

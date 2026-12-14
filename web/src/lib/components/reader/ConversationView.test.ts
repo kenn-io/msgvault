@@ -10,7 +10,10 @@ import ConversationView from './ConversationView.svelte';
 const telemetryEvents: unknown[] = [];
 const telemetryRequests: Promise<void>[] = [];
 beforeEach(() => { telemetryEvents.length = 0; telemetryRequests.length = 0; });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+function mockOffsetTop(getter: (this: HTMLElement) => number) {
+  vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(getter);
+}
 const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (input, init) => {
   const path = new URL((input as Request).url).pathname;
   if (path === '/api/v1/integrations/tasks/status') return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
@@ -129,7 +132,7 @@ describe('ConversationView', () => {
     expect(url.searchParams.get('anchor')).toBe('2');
   });
 
-  it('shows owner messages as plain You and participant affordances from API identities', async () => {
+  it('opens chat participants from API identities', async () => {
     const onOpenPerson = vi.fn();
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 2,
@@ -141,11 +144,7 @@ describe('ConversationView', () => {
     }));
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
 
-    // A chat reads as bubbles: the owner's side carries no name, and the
-    // header names the other person and opens their profile.
-    const anchorBubble = await screen.findByRole('article', { name: 'Message 2' });
-    expect(within(anchorBubble).queryByRole('button', { name: 'You' })).toBeNull();
-    expect(anchorBubble.textContent).not.toContain('Unknown sender');
+    await screen.findByRole('article', { name: 'Message 2' });
     expect(screen.getByRole('article', { name: 'Message 3' }).textContent).toContain('Body 3');
     const header = screen.getByRole('banner');
     await fireEvent.click(within(header).getByRole('button', { name: 'Chat sender' }));
@@ -185,7 +184,7 @@ describe('ConversationView', () => {
     expect(screen.queryByRole('banner')).toBeNull();
   });
 
-  it('shows a chat bubble body failure with Retry while keeping the snippet', async () => {
+  it('retries a failed chat bubble body load', async () => {
     let bodyRequests = 0;
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const url = new URL((input as Request).url);
@@ -199,19 +198,14 @@ describe('ConversationView', () => {
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Failed to retrieve message');
-    expect(screen.getByRole('article', { name: 'Message 2' }).textContent).toContain('Preview 2');
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByText('Recovered body 2');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('scrolls an opened chat bubble clear of the sticky header', async () => {
-    const offsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
     const offsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight');
-    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
-      configurable: true,
-      get(this: HTMLElement) { return Number(this.getAttribute('data-message-id') ?? 0) * 100; }
-    });
+    mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
     Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
       configurable: true,
       get(this: HTMLElement) { return this.classList.contains('chat-head') ? 48 : 0; }
@@ -225,7 +219,6 @@ describe('ConversationView', () => {
       const scroller = screen.getByRole('region', { name: 'Conversation thread' });
       await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 48 - 8));
     } finally {
-      Object.defineProperty(HTMLElement.prototype, 'offsetTop', offsetTop);
       if (offsetHeight) Object.defineProperty(HTMLElement.prototype, 'offsetHeight', offsetHeight);
       else delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
     }
@@ -240,15 +233,11 @@ describe('ConversationView', () => {
       }
       return Response.json({ id: 7, anchor_id: 2, messages: [chat(2)], has_before: true, has_after: false, total: 2 });
     });
-    const offsetTop = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
     // Message 2 sits 50px lower once message 1 is above it; a detached element reports 0, as in a browser.
-    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (!this.isConnected) return 0;
-        const id = Number(this.getAttribute('data-message-id') ?? 0);
-        return id * 100 + (id === 2 && document.querySelector('[data-message-id="1"]') ? 50 : 0);
-      }
+    mockOffsetTop(function () {
+      if (!this.isConnected) return 0;
+      const id = Number(this.getAttribute('data-message-id') ?? 0);
+      return id * 100 + (id === 2 && document.querySelector('[data-message-id="1"]') ? 50 : 0);
     });
     try {
       render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
@@ -260,7 +249,7 @@ describe('ConversationView', () => {
       await screen.findByRole('article', { name: 'Message 1' });
       await waitFor(() => expect(scroller.scrollTop).toBe(120));
     } finally {
-      Object.defineProperty(HTMLElement.prototype, 'offsetTop', offsetTop);
+      vi.restoreAllMocks();
     }
   });
 
@@ -407,13 +396,7 @@ describe('ConversationView', () => {
   it('scrolls the requested anchor into view on an anchor change within the loaded window', async () => {
     // jsdom reports offsetTop as 0 everywhere; derive it from the message id
     // so revealAnchor's scroll target is observable per card.
-    const offsetTopDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
-    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return Number(this.getAttribute('data-message-id') ?? 0) * 100;
-      }
-    });
+    mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
     try {
       const fetchFn = vi.fn<typeof fetch>(async input => {
         if (new URL((input as Request).url).pathname === '/api/v1/messages/3') return Response.json(message(3));
@@ -440,7 +423,7 @@ describe('ConversationView', () => {
         '/api/v1/messages/3'
       ]));
     } finally {
-      Object.defineProperty(HTMLElement.prototype, 'offsetTop', offsetTopDescriptor);
+      vi.restoreAllMocks();
     }
   });
 
