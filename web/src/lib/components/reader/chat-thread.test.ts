@@ -4,12 +4,16 @@ import { bubbleText, chatRuns, dayLabel, linkify, splitSender } from './chat-thr
 
 describe('chat-thread', () => {
   it('shows message text as written, dropping only iMessage attachment markers', () => {
-    expect(bubbleText('[video] is the tag I use')).toBe('[video] is the tag I use');
-    expect(bubbleText('[file: agenda.pdf] ↷ Forwarded')).toBe('[file: agenda.pdf] ↷ Forwarded');
-    expect(bubbleText('\ufffc')).toBe('');
-    expect(bubbleText('\ufffchello')).toBe('hello');
-    expect(bubbleText('  indented\nline  ')).toBe('  indented\nline  ');
-    expect(bubbleText('\ufffc  \ufffc')).toBe('  ');
+    expect(bubbleText('[video] is the tag I use', 'imessage')).toBe('[video] is the tag I use');
+    expect(bubbleText('[file: agenda.pdf] ↷ Forwarded', 'imessage')).toBe('[file: agenda.pdf] ↷ Forwarded');
+    expect(bubbleText('\ufffc', 'imessage')).toBe('');
+    expect(bubbleText('\ufffchello', 'imessage')).toBe('hello');
+    expect(bubbleText('  indented\nline  ', 'imessage')).toBe('  indented\nline  ');
+    expect(bubbleText('\ufffc  \ufffc', 'imessage')).toBe('  ');
+  });
+
+  it.each(['whatsapp', 'sms', undefined])('keeps U+FFFC in %s text', (type) => {
+    expect(bubbleText('a\ufffcb', type)).toBe('a\ufffcb');
   });
 
   it('links http URLs and leaves unsupported addresses as text', () => {

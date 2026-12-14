@@ -5,7 +5,7 @@
   import type { APIClient } from '../../api/client';
   import type { ArchiveAttachment, ArchiveMessageDetail, MessageViewMode } from '../../archive/types';
   import { formatBytes } from '../../util/format';
-  import MediaThumbnail from '../files/MediaThumbnail.svelte';
+  import MediaThumbnail, { MAX_THUMBNAIL_BYTES } from '../files/MediaThumbnail.svelte';
   import { isSupportedThumbnailMIME } from '../files/preview-bytes';
   import MessageTasks from '../tasks/MessageTasks.svelte';
   import ContentFrame from './ContentFrame.svelte';
@@ -72,7 +72,8 @@
     for (const message of messages) {
       for (const recipient of message.recipientParticipants ?? []) {
         if (ownerIDs.has(recipient.participantID)) continue;
-        if (!message.fromMe && ownerIDs.size === 0) continue;
+        // Without a sent message the owner is unknown: a lone recipient of an incoming message is the owner, several are a group.
+        if (!message.fromMe && ownerIDs.size === 0 && (message.recipientParticipants?.length ?? 0) < 2) continue;
         add(`participant:${recipient.participantID}`, recipient.display, recipient.participantID, message.fromMe ? 1 : 0);
       }
     }
@@ -85,9 +86,9 @@
     return (message.recipientParticipants ?? []).filter((recipient) => !ownerIDs.has(recipient.participantID));
   }
 
-  /** Photos the bounded preview can decode; everything else is a download tile. */
+  /** Photos the bounded preview can decode, within its size limit; everything else is a download tile. */
   function previewable(attachment: ArchiveAttachment): boolean {
-    return Boolean(client && attachment.stored && isSupportedThumbnailMIME(attachment.mimeType));
+    return Boolean(client && attachment.stored && isSupportedThumbnailMIME(attachment.mimeType) && attachment.sizeBytes <= MAX_THUMBNAIL_BYTES);
   }
   function thumbnailFile(attachment: ArchiveAttachment) {
     return {
@@ -114,6 +115,11 @@
   }
   function senderName(message: ArchiveMessageDetail): string {
     return message.fromMe ? 'You' : splitSender(message.sender).name || 'Unknown sender';
+  }
+  function selectFromClick(event: MouseEvent, id: number): void {
+    // A click on a link or button inside the bubble belongs to that control.
+    if ((event.target as Element).closest('a, button, input, select, textarea, summary')) return;
+    onSelect?.(id);
   }
   function selectFromKeyboard(event: KeyboardEvent, id: number): void {
     // Enter and Space on a link or button inside the bubble belong to that control.
@@ -146,7 +152,7 @@
         <div class="run" class:out class:in={!out}>
           <div class="col">
             {#each run.messages as message, index (message.id)}
-              {@const body = bubbleText(message.body || message.snippet || '')}
+              {@const body = bubbleText(message.body || message.snippet || '', message.messageType)}
               {@const subject = message.subject?.trim() ?? ''}
               {@const showSubject = subject !== '' && subject !== body.trim()}
               {@const photos = message.attachments.filter(previewable)}
@@ -165,7 +171,7 @@
                 aria-label={`Message ${message.id}`}
                 aria-current={active ? 'true' : undefined}
                 tabindex="0"
-                onclick={() => onSelect?.(message.id)}
+                onclick={(event) => selectFromClick(event, message.id)}
                 onkeydown={(event) => selectFromKeyboard(event, message.id)}
               >
                 {#if named}

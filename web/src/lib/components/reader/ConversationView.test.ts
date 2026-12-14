@@ -156,13 +156,27 @@ describe('ConversationView', () => {
       id: 7, anchor_id: 2,
       messages: [
         { ...message(1, 'whatsapp'), from: 'Alice', from_participant_id: 11 },
-        { ...message(2, 'whatsapp'), from: 'Carol', from_participant_id: 22, tab_title: 'Trail crew' },
+        { ...message(2, 'whatsapp'), subject: '', from: 'Carol', from_participant_id: 22, tab_title: 'Trail crew' },
       ],
       has_before: false, has_after: false, total: 2
     }));
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
     const header = await screen.findByRole('banner');
     expect(within(header).getByText('Trail crew')).toBeTruthy();
+  });
+
+  it('names a group by its participants when the anchor tab title is only the message subject', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2,
+      messages: [
+        { ...message(1, 'whatsapp'), subject: '', from: 'Alice', from_participant_id: 11 },
+        { ...message(2, 'whatsapp'), subject: 'Order #4', from: 'Carol', from_participant_id: 22, tab_title: 'Order #4' },
+      ],
+      has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    const header = await screen.findByRole('banner');
+    expect(header.querySelector('strong')?.textContent).toBe('Alice, Carol');
   });
 
   it.each([['sms', 'mms'], ['slack', 'discord'], ['rcs', 'whatsapp']])('reads a %s and %s conversation as chat bubbles', async (first, second) => {

@@ -72,9 +72,9 @@ export function linkify(text: string): TextPart[] {
   return parts;
 }
 
-/** iMessage marks each attachment's place in the text with U+FFFC; the rest of the text, spaces included, is shown as written. */
-export function bubbleText(raw: string): string {
-  return raw.replace(/\ufffc/g, '');
+/** iMessage marks each attachment's place in the text with U+FFFC; other chats keep it, and all text is otherwise shown as written. */
+export function bubbleText(raw: string, messageType?: string): string {
+  return messageType === 'imessage' ? raw.replace(/\ufffc/g, '') : raw;
 }
 
 /** Splits "Name <+33…>" or "Name <a@b>" into the name and the address. */

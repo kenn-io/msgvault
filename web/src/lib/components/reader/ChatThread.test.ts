@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
 import type { ArchiveAttachment, ArchiveMessageDetail } from '../../archive/types';
+import { MAX_THUMBNAIL_BYTES } from '../files/MediaThumbnail.svelte';
 import { KataReadiness, kataReadinessKey } from '../../kata/kata-ready.svelte';
 import ChatThread from './ChatThread.svelte';
 
@@ -71,7 +72,7 @@ describe('ChatThread', () => {
     if (scenario === 'owner only') expect(header.textContent).toContain('+15550111');
     if (scenario !== 'incoming group') expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
     if (scenario === 'mixed group') expect(within(header).getAllByRole('button', { name: 'Alice' })).toHaveLength(1);
-    await fireEvent.click(scenario === 'incoming group' ? screen.getByRole('button', { name: 'Bea' }) : within(header).getByRole('button', { name: 'Bea' }));
+    await fireEvent.click(within(header).getByRole('button', { name: 'Bea' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
   });
 
@@ -84,6 +85,42 @@ describe('ChatThread', () => {
     const { container } = render(ChatThread, { messages, title: 'Trail crew', activeId: 1, onOpenPerson });
     await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: 'Bea' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
+  });
+
+  it('keeps a click on a link inside an unselected bubble from selecting it', async () => {
+    const onSelect = vi.fn();
+    render(ChatThread, { messages: [bubble(1, { body: 'see https://example.org/a' }), bubble(2)], activeId: 2, onSelect });
+    const first = screen.getByRole('article', { name: 'Message 1' });
+    const link = within(first).getByRole('link');
+    link.addEventListener('click', (event) => event.preventDefault());
+    await fireEvent.click(link);
+    expect(onSelect).not.toHaveBeenCalled();
+    await fireEvent.click(first);
+    expect(onSelect).toHaveBeenCalledWith(1);
+  });
+
+  it('keeps silent group recipients in the header of an incoming-only window', async () => {
+    const onOpenPerson = vi.fn();
+    const to = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'Cy <+15550122>', participantID: 22 }];
+    render(ChatThread, { messages: [bubble(1, { recipientParticipants: to })], title: 'Trail crew', activeId: 1, onOpenPerson });
+    const header = screen.getByRole('banner');
+    await fireEvent.click(within(header).getByRole('button', { name: 'Cy' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(22, 1);
+  });
+
+  it('keeps the owner out of the header of a one-to-one incoming-only chat', () => {
+    render(ChatThread, { messages: [bubble(1, { recipientParticipants: [{ display: 'You', participantID: 99 }] })], activeId: 1 });
+    expect(within(screen.getByRole('banner')).queryByRole('button', { name: 'You' })).toBeNull();
+  });
+
+  it('renders a stored image above the preview limit as a named download tile', () => {
+    const attachments: ArchiveAttachment[] = [
+      { id: 4, stored: true, filename: 'huge.jpg', mimeType: 'image/jpeg', sizeBytes: MAX_THUMBNAIL_BYTES + 1 },
+      { id: 5, stored: true, filename: 'small.jpg', mimeType: 'image/jpeg', sizeBytes: MAX_THUMBNAIL_BYTES },
+    ];
+    const { container } = render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(vi.fn<typeof fetch>(async () => new Response('', { status: 404 }))) });
+    expect(screen.getByRole('link', { name: /huge\.jpg/ }).getAttribute('download')).toBe('huge.jpg');
+    expect(container.querySelectorAll('a.media')).toHaveLength(1);
   });
 
   it('lists every participant in the header, however many', async () => {
