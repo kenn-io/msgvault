@@ -39,6 +39,7 @@ func (f *fakeCLIDeletionPurgeStore) ExecuteCLIDeletionPurge(
 	_ context.Context,
 	filter store.PurgeFilter,
 	_ int64,
+	_ string,
 	noBackup bool,
 ) (CLIDeletionPurgeResult, error) {
 	f.lastFilter = filter
@@ -106,15 +107,17 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 
 	t.Run("rejects active messages on synced source without include_synced", func(t *testing.T) {
 		srv, fake := newServer(store.PurgePlan{
-			Total: 2,
+			Total:  2,
+			Digest: "digest-2",
 			Sources: []store.PurgeSourceSummary{
 				{SourceID: 2, SourceType: "gmail", Identifier: "live@example.com", ActiveCount: 2},
 			},
 		})
 		expected := int64(2)
 		_, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
-			Labels:        []string{"SPAM"},
-			ExpectedTotal: &expected,
+			Labels:         []string{"SPAM"},
+			ExpectedTotal:  &expected,
+			ExpectedDigest: "digest-2",
 		})
 		var httpErr *apiHTTPError
 		require.ErrorAs(err, &httpErr)
@@ -125,15 +128,17 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 
 	t.Run("allows source-deleted messages on synced source without include_synced", func(t *testing.T) {
 		srv, fake := newServer(store.PurgePlan{
-			Total: 3,
+			Total:  3,
+			Digest: "digest-3",
 			Sources: []store.PurgeSourceSummary{
 				{SourceID: 2, SourceType: "gmail", Identifier: "live@example.com", SourceDeletedCount: 3},
 			},
 		})
 		expected := int64(3)
 		res, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
-			Labels:        []string{"SPAM"},
-			ExpectedTotal: &expected,
+			Labels:         []string{"SPAM"},
+			ExpectedTotal:  &expected,
+			ExpectedDigest: "digest-3",
 		})
 		require.NoError(err)
 		assert.Equal(int64(3), res.Deleted)
@@ -142,17 +147,19 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 
 	t.Run("allows active messages on synced source when include_synced is true", func(t *testing.T) {
 		srv, fake := newServer(store.PurgePlan{
-			Total: 2,
+			Total:  2,
+			Digest: "digest-2",
 			Sources: []store.PurgeSourceSummary{
 				{SourceID: 2, SourceType: "gmail", Identifier: "live@example.com", ActiveCount: 2},
 			},
 		})
 		expected := int64(2)
 		res, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
-			Labels:        []string{"SPAM"},
-			IncludeSynced: true,
-			NoBackup:      true,
-			ExpectedTotal: &expected,
+			Labels:         []string{"SPAM"},
+			IncludeSynced:  true,
+			NoBackup:       true,
+			ExpectedTotal:  &expected,
+			ExpectedDigest: "digest-2",
 		})
 		require.NoError(err)
 		assert.Equal(int64(2), res.Deleted)
@@ -160,22 +167,38 @@ func TestCLIDeletionPurgeExecuteEnforcesDriftAndSyncedOptIn(t *testing.T) {
 		assert.Equal(1, fake.executeCalls)
 	})
 
-	t.Run("rejects plan drift before executing", func(t *testing.T) {
+	t.Run("rejects same-count identity drift before executing", func(t *testing.T) {
 		srv, fake := newServer(store.PurgePlan{
-			Total: 5,
+			Total:  4,
+			Digest: "new-digest",
 			Sources: []store.PurgeSourceSummary{
-				{SourceID: 1, SourceType: "mbox", Identifier: "old@example.com", ActiveCount: 5},
+				{SourceID: 1, SourceType: "mbox", Identifier: "old@example.com", ActiveCount: 4},
 			},
 		})
 		expected := int64(4)
+		_, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
+			Labels:         []string{"IPCamera"},
+			ExpectedTotal:  &expected,
+			ExpectedDigest: "old-digest",
+		})
+		var httpErr *apiHTTPError
+		require.ErrorAs(err, &httpErr)
+		assert.Equal(http.StatusConflict, httpErr.status)
+		assert.Equal("purge_plan_changed", httpErr.ErrorResponse.Error)
+		assert.Zero(fake.executeCalls)
+	})
+
+	t.Run("rejects missing expected_digest", func(t *testing.T) {
+		srv, fake := newServer(store.PurgePlan{Total: 1, Digest: "digest-1"})
+		expected := int64(1)
 		_, err := srv.executeCLIDeletionPurge(t.Context(), cliDeletionPurgeExecuteRequest{
 			Labels:        []string{"IPCamera"},
 			ExpectedTotal: &expected,
 		})
 		var httpErr *apiHTTPError
 		require.ErrorAs(err, &httpErr)
-		assert.Equal(http.StatusConflict, httpErr.status)
-		assert.Equal("purge_plan_changed", httpErr.ErrorResponse.Error)
+		assert.Equal(http.StatusBadRequest, httpErr.status)
+		assert.Equal("invalid_purge_request", httpErr.ErrorResponse.Error)
 		assert.Zero(fake.executeCalls)
 	})
 

@@ -166,6 +166,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 
 	expectedTotal := plan.Total
 	req.ExpectedTotal = &expectedTotal
+	req.ExpectedDigest = plan.Digest
 	executed, err := st.ExecuteCLIDeletionPurge(cmd.Context(), req)
 	if err != nil {
 		return err
@@ -219,7 +220,7 @@ func runDeletionPurge(cmd *cobra.Command, opts deletionPurgeOptions) error {
 				executed.Deleted,
 				executed.LooseSweepError,
 			),
-			"run 'msgvault gc' to retry removing unreferenced loose attachment blobs",
+			"fix the attachment storage error; 'msgvault gc' can retry loose blob cleanup, but it also permanently purges all source-deleted messages across the archive (confirm it only if you intend that broader deletion)",
 		)
 	}
 	return nil

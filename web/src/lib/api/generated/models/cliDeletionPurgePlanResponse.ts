@@ -4,6 +4,7 @@
 import type { CliDeletionPurgeSourceResponse } from "./cliDeletionPurgeSourceResponse";
 
 export interface CliDeletionPurgePlanResponse {
+  digest: string;
   estimated_bytes: number;
   labels?: string[];
   missing_ids?: number;

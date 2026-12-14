@@ -28,6 +28,7 @@ type CLIDeletionPurgeStore interface {
 		ctx context.Context,
 		filter store.PurgeFilter,
 		expectedTotal int64,
+		expectedDigest string,
 		noBackup bool,
 	) (CLIDeletionPurgeResult, error)
 }
@@ -39,12 +40,13 @@ type cliDeletionPurgePlanRequest struct {
 }
 
 type cliDeletionPurgeExecuteRequest struct {
-	SourceID      int64    `json:"source_id,omitempty"`
-	Labels        []string `json:"labels,omitempty"`
-	MessageIDs    []int64  `json:"message_ids,omitempty"`
-	IncludeSynced bool     `json:"include_synced,omitempty"`
-	NoBackup      bool     `json:"no_backup,omitempty"`
-	ExpectedTotal *int64   `json:"expected_total,omitempty"`
+	SourceID       int64    `json:"source_id,omitempty"`
+	Labels         []string `json:"labels,omitempty"`
+	MessageIDs     []int64  `json:"message_ids,omitempty"`
+	IncludeSynced  bool     `json:"include_synced,omitempty"`
+	NoBackup       bool     `json:"no_backup,omitempty"`
+	ExpectedTotal  *int64   `json:"expected_total,omitempty"`
+	ExpectedDigest string   `json:"expected_digest,omitempty"`
 }
 
 type cliDeletionPurgeSourceResponse struct {
@@ -65,6 +67,7 @@ type cliDeletionPurgePlanResponse struct {
 	MissingIDs        int64                            `json:"missing_ids,omitempty"`
 	SyncedActiveCount int64                            `json:"synced_active_count,omitempty"`
 	Sources           []cliDeletionPurgeSourceResponse `json:"sources"`
+	Digest            string                           `json:"digest"`
 }
 
 type cliDeletionPurgeExecuteResponse struct {
@@ -191,15 +194,22 @@ func (s *Server) executeCLIDeletionPurge(
 			"expected_total is required for purge execution",
 		)
 	}
+	if strings.TrimSpace(req.ExpectedDigest) == "" {
+		return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
+			http.StatusBadRequest,
+			"invalid_purge_request",
+			"expected_digest is required for purge execution",
+		)
+	}
 
 	// Pre-check drift and synced-source opt-in before acquiring the attachment
 	// lease or writing a pre-delete backup. ExecutePurgeContext re-verifies the
-	// matching count inside the write transaction.
+	// matching count and identity digest inside the write transaction.
 	current, err := purgeStore.PlanCLIDeletionPurge(ctx, filter)
 	if err != nil {
 		return cliDeletionPurgeExecuteResponse{}, s.cliDeletionPurgeError(err)
 	}
-	if current.Total != *req.ExpectedTotal {
+	if current.Total != *req.ExpectedTotal || current.Digest != req.ExpectedDigest {
 		return cliDeletionPurgeExecuteResponse{}, newAPIHTTPError(
 			http.StatusConflict,
 			"purge_plan_changed",
@@ -219,7 +229,7 @@ func (s *Server) executeCLIDeletionPurge(
 		return cliDeletionPurgeExecuteResponse{}, nil
 	}
 
-	result, err := purgeStore.ExecuteCLIDeletionPurge(ctx, filter, *req.ExpectedTotal, req.NoBackup)
+	result, err := purgeStore.ExecuteCLIDeletionPurge(ctx, filter, *req.ExpectedTotal, req.ExpectedDigest, req.NoBackup)
 	if err != nil {
 		return cliDeletionPurgeExecuteResponse{}, s.cliDeletionPurgeError(err)
 	}
@@ -259,6 +269,7 @@ func cliDeletionPurgePlanFromStore(plan store.PurgePlan) cliDeletionPurgePlanRes
 		MissingIDs:        plan.MissingIDs,
 		SyncedActiveCount: syncedActive,
 		Sources:           sources,
+		Digest:            plan.Digest,
 	}
 }
 

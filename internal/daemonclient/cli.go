@@ -395,12 +395,13 @@ type CLIDeleteDedupedExecute struct {
 }
 
 type CLIDeletionPurgeRequest struct {
-	SourceID      int64
-	Labels        []string
-	MessageIDs    []int64
-	IncludeSynced bool
-	NoBackup      bool
-	ExpectedTotal *int64
+	SourceID       int64
+	Labels         []string
+	MessageIDs     []int64
+	IncludeSynced  bool
+	NoBackup       bool
+	ExpectedTotal  *int64
+	ExpectedDigest string
 }
 
 type CLIDeletionPurgeSource = generated.CliDeletionPurgeSourceResponse
@@ -412,6 +413,7 @@ type CLIDeletionPurgePlan struct {
 	MissingIDs        int64                    `json:"missing_ids,omitempty"`
 	SyncedActiveCount int64                    `json:"synced_active_count,omitempty"`
 	Sources           []CLIDeletionPurgeSource `json:"sources"`
+	Digest            string                   `json:"digest"`
 }
 
 type CLIDeletionPurgeExecute struct {

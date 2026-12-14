@@ -1,7 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,8 +15,8 @@ import (
 // requested against PostgreSQL.
 var ErrPurgeUnsupported = errors.New("msgvault deletion purge is SQLite-only")
 
-// ErrPurgePlanChanged is returned when the count of messages matching a purge
-// filter changes between planning and execution.
+// ErrPurgePlanChanged is returned when the messages matching a purge filter
+// change between planning and execution.
 var ErrPurgePlanChanged = errors.New("purge plan changed after confirmation")
 
 // ErrPurgeFilterInvalid is returned when a PurgeFilter is empty or inconsistent.
@@ -47,13 +51,15 @@ func (s PurgeSourceSummary) Total() int64 {
 	return s.ActiveCount + s.SourceDeletedCount + s.DedupHiddenCount
 }
 
-// PurgePlan captures the purgeable message counts and per-source breakdown.
+// PurgePlan captures the purgeable message counts, per-source breakdown, and
+// a SHA-256 digest of the matched message, source, and provider identities.
 type PurgePlan struct {
 	Labels         []string             `json:"labels,omitempty"`
 	Total          int64                `json:"total"`
 	EstimatedBytes int64                `json:"estimated_bytes"`
 	MissingIDs     int64                `json:"missing_ids,omitempty"`
 	Sources        []PurgeSourceSummary `json:"sources"`
+	Digest         string               `json:"digest"`
 }
 
 // NormalizePurgeFilter validates and canonicalizes a PurgeFilter.
@@ -147,48 +153,104 @@ func (s *Store) planPurgeWith(ctx context.Context, q identityMatchReviewQuerier,
 
 	rows, err := q.QueryContext(ctx, `
 		SELECT
+			messages.id,
 			messages.source_id,
+			messages.source_message_id,
 			sources.source_type,
 			sources.identifier,
 			COALESCE(ss.history_only, FALSE),
 			COALESCE(ss.merged_into_source_id, 0),
-			COUNT(*) FILTER (WHERE messages.deleted_at IS NULL AND messages.deleted_from_source_at IS NULL),
-			COUNT(*) FILTER (WHERE messages.deleted_from_source_at IS NOT NULL),
-			COUNT(*) FILTER (WHERE messages.deleted_at IS NOT NULL AND messages.deleted_from_source_at IS NULL),
-			COALESCE(SUM(COALESCE(messages.size_estimate, 0)), 0)
+			messages.deleted_at IS NOT NULL,
+			messages.deleted_from_source_at IS NOT NULL,
+			COALESCE(messages.size_estimate, 0)
 		FROM messages
 		JOIN sources ON sources.id = messages.source_id
 		LEFT JOIN source_settings ss ON ss.source_id = sources.id
 		WHERE `+targetSQL+`
-		GROUP BY messages.source_id, sources.source_type, sources.identifier, ss.history_only, ss.merged_into_source_id
-		ORDER BY messages.source_id
+		ORDER BY messages.id
 	`, rawArgs...)
 	if err != nil {
-		return PurgePlan{}, fmt.Errorf("plan purge by source: %w", err)
+		return PurgePlan{}, fmt.Errorf("plan purge targets: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
+
+	h := sha256.New()
+	bySource := make(map[int64]*PurgeSourceSummary)
 	for rows.Next() {
-		var entry PurgeSourceSummary
+		var (
+			msgID        int64
+			sourceID     int64
+			sourceMsgID  sql.NullString
+			sourceType   string
+			identifier   string
+			historyOnly  bool
+			mergedIntoID int64
+			isDeleted    bool
+			isSrcDeleted bool
+			sizeEstimate int64
+		)
 		if err := rows.Scan(
-			&entry.SourceID,
-			&entry.SourceType,
-			&entry.Identifier,
-			&entry.HistoryOnly,
-			&entry.MergedIntoSourceID,
-			&entry.ActiveCount,
-			&entry.SourceDeletedCount,
-			&entry.DedupHiddenCount,
-			&entry.EstimatedBytes,
+			&msgID,
+			&sourceID,
+			&sourceMsgID,
+			&sourceType,
+			&identifier,
+			&historyOnly,
+			&mergedIntoID,
+			&isDeleted,
+			&isSrcDeleted,
+			&sizeEstimate,
 		); err != nil {
-			return PurgePlan{}, fmt.Errorf("scan purge source summary: %w", err)
+			return PurgePlan{}, fmt.Errorf("scan purge target: %w", err)
 		}
-		plan.Total += entry.Total()
-		plan.EstimatedBytes += entry.EstimatedBytes
-		plan.Sources = append(plan.Sources, entry)
+		_, _ = fmt.Fprintf(
+			h,
+			"%d\x00%d\x00%d:%s\x00%d:%s\x00%t:%d:%s\n",
+			msgID,
+			sourceID,
+			len(sourceType),
+			sourceType,
+			len(identifier),
+			identifier,
+			sourceMsgID.Valid,
+			len(sourceMsgID.String),
+			sourceMsgID.String,
+		)
+		entry := bySource[sourceID]
+		if entry == nil {
+			entry = &PurgeSourceSummary{
+				SourceID:           sourceID,
+				SourceType:         sourceType,
+				Identifier:         identifier,
+				HistoryOnly:        historyOnly,
+				MergedIntoSourceID: mergedIntoID,
+			}
+			bySource[sourceID] = entry
+		}
+		switch {
+		case isSrcDeleted:
+			entry.SourceDeletedCount++
+		case isDeleted:
+			entry.DedupHiddenCount++
+		default:
+			entry.ActiveCount++
+		}
+		entry.EstimatedBytes += sizeEstimate
+		plan.Total++
+		plan.EstimatedBytes += sizeEstimate
 	}
 	if err := rows.Err(); err != nil {
-		return PurgePlan{}, fmt.Errorf("iterate purge source summaries: %w", err)
+		return PurgePlan{}, fmt.Errorf("iterate purge targets: %w", err)
 	}
+
+	plan.Sources = make([]PurgeSourceSummary, 0, len(bySource))
+	for _, entry := range bySource {
+		plan.Sources = append(plan.Sources, *entry)
+	}
+	slices.SortFunc(plan.Sources, func(a, b PurgeSourceSummary) int {
+		return cmp.Compare(a.SourceID, b.SourceID)
+	})
+	plan.Digest = hex.EncodeToString(h.Sum(nil))
 
 	if len(normalized.MessageIDs) > 0 && int64(len(normalized.MessageIDs)) > plan.Total {
 		plan.MissingIDs = int64(len(normalized.MessageIDs)) - plan.Total
@@ -197,12 +259,13 @@ func (s *Store) planPurgeWith(ctx context.Context, q identityMatchReviewQuerier,
 }
 
 // ExecutePurgeContext permanently deletes messages matching filter after
-// verifying inside the write transaction that the matching count still equals
-// expectedTotal.
+// verifying inside the write transaction that the matching count and identity
+// digest still match expectedTotal and expectedDigest.
 func (s *Store) ExecutePurgeContext(
 	ctx context.Context,
 	filter PurgeFilter,
 	expectedTotal int64,
+	expectedDigest string,
 ) (int64, error) {
 	if s.IsPostgreSQL() {
 		return 0, ErrPurgeUnsupported
@@ -218,12 +281,14 @@ func (s *Store) ExecutePurgeContext(
 		if err != nil {
 			return err
 		}
-		if actual.Total != expectedTotal {
+		if actual.Total != expectedTotal || actual.Digest != expectedDigest {
 			return fmt.Errorf(
-				"%w: expected %d message(s), found %d",
+				"%w: expected %d message(s) (digest %s), found %d (digest %s)",
 				ErrPurgePlanChanged,
 				expectedTotal,
+				expectedDigest,
 				actual.Total,
+				actual.Digest,
 			)
 		}
 		if actual.Total == 0 {

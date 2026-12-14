@@ -3518,6 +3518,7 @@ func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
 	ctx context.Context,
 	filter store.PurgeFilter,
 	expectedTotal int64,
+	expectedDigest string,
 	noBackup bool,
 ) (api.CLIDeletionPurgeResult, error) {
 	var result api.CLIDeletionPurgeResult
@@ -3547,7 +3548,7 @@ func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
 			result.BackupPath = backupPath
 		}
 
-		deleted, err := a.store.ExecutePurgeContext(ctx, filter, expectedTotal)
+		deleted, err := a.store.ExecutePurgeContext(ctx, filter, expectedTotal, expectedDigest)
 		if err != nil {
 			return err
 		}

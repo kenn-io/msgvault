@@ -2963,6 +2963,8 @@ components:
     CliDeletionPurgeExecuteRequest:
       additionalProperties: false
       properties:
+        expected_digest:
+          type: string
         expected_total:
           format: int64
           type: integer
@@ -3017,6 +3019,8 @@ components:
       type: object
     CliDeletionPurgePlanResponse:
       properties:
+        digest:
+          type: string
         estimated_bytes:
           format: int64
           type: integer
@@ -3041,6 +3045,7 @@ components:
         - total
         - estimated_bytes
         - sources
+        - digest
       type: object
     CliDeletionPurgeSourceResponse:
       properties:

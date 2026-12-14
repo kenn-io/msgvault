@@ -176,7 +176,7 @@ func TestPurgeByLabelAndSourceDeletesAllRowStatesAndCleansDerivedState(t *testin
 	revBefore, err := f.Store.DerivedDataRevision()
 	require.NoError(err)
 
-	deleted, err := f.Store.ExecutePurgeContext(t.Context(), scopedFilter, plan.Total)
+	deleted, err := f.Store.ExecutePurgeContext(t.Context(), scopedFilter, plan.Total, plan.Digest)
 	require.NoError(err)
 	assert.Equal(int64(3), deleted)
 
@@ -227,33 +227,59 @@ func TestPurgeByIDsRetainsManagedDraftAndReportsUnmatchedIDs(t *testing.T) {
 	assert.Equal(int64(1), plan.Total)
 	assert.Equal(int64(2), plan.MissingIDs, "missing ID and retained managed draft are both excluded from the purge count")
 
-	deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total)
+	deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
 	require.NoError(err)
 	assert.Equal(int64(1), deleted)
 	assert.ElementsMatch([]int64{draftID, keptID}, remainingGCMessageIDs(t, f.Store))
 }
 
-func TestExecutePurgeRejectsCountDriftWithoutDeleting(t *testing.T) {
+func TestExecutePurgeRejectsSubstitutionsWithoutDeleting(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	f := newSQLiteGCFixture(t)
 
-	first := f.NewMessage().WithSourceMessageID("drift-1").Create(t, f.Store)
-	second := f.NewMessage().WithSourceMessageID("drift-2").Create(t, f.Store)
-	labelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "Noise", "Noise", "user")
-	require.NoError(err)
-	require.NoError(f.Store.ReplaceMessageLabels(first, []int64{labelID}))
+	t.Run("same-count label reassignment", func(t *testing.T) {
+		f := newSQLiteGCFixture(t)
+		first := f.NewMessage().WithSourceMessageID("drift-1").Create(t, f.Store)
+		second := f.NewMessage().WithSourceMessageID("drift-2").Create(t, f.Store)
+		labelID, err := f.Store.EnsureLabel(t.Context(), f.Source.ID, "Noise", "Noise", "user")
+		require.NoError(err)
+		require.NoError(f.Store.ReplaceMessageLabels(first, []int64{labelID}))
 
-	filter := store.PurgeFilter{Labels: []string{"Noise"}}
-	plan, err := f.Store.PlanPurgeContext(t.Context(), filter)
-	require.NoError(err)
-	require.Equal(int64(1), plan.Total)
+		filter := store.PurgeFilter{Labels: []string{"Noise"}}
+		plan, err := f.Store.PlanPurgeContext(t.Context(), filter)
+		require.NoError(err)
+		require.Equal(int64(1), plan.Total)
+		require.NotEmpty(plan.Digest)
 
-	// Add a second matching message after preview.
-	require.NoError(f.Store.ReplaceMessageLabels(second, []int64{labelID}))
+		// Reassign the label from first to second so the count stays 1.
+		require.NoError(f.Store.ReplaceMessageLabels(first, nil))
+		require.NoError(f.Store.ReplaceMessageLabels(second, []int64{labelID}))
 
-	deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total)
-	require.ErrorIs(err, store.ErrPurgePlanChanged)
-	assert.Zero(deleted)
-	assert.ElementsMatch([]int64{first, second}, remainingGCMessageIDs(t, f.Store))
+		deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
+		require.ErrorIs(err, store.ErrPurgePlanChanged)
+		assert.Zero(deleted)
+		assert.ElementsMatch([]int64{first, second}, remainingGCMessageIDs(t, f.Store))
+	})
+
+	t.Run("reused highest database ID with different provider identity", func(t *testing.T) {
+		f := newSQLiteGCFixture(t)
+		kept := f.NewMessage().WithSourceMessageID("keep-1").Create(t, f.Store)
+		highest := f.NewMessage().WithSourceMessageID("orig-highest").Create(t, f.Store)
+
+		filter := store.PurgeFilter{MessageIDs: []int64{highest}}
+		plan, err := f.Store.PlanPurgeContext(t.Context(), filter)
+		require.NoError(err)
+		require.Equal(int64(1), plan.Total)
+
+		// Remove the highest row and insert a new message that reuses its ID.
+		_, err = f.Store.DB().ExecContext(t.Context(), `DELETE FROM messages WHERE id = ?`, highest)
+		require.NoError(err)
+		reused := f.NewMessage().WithSourceMessageID("replacement-highest").Create(t, f.Store)
+		require.Equal(highest, reused, "SQLite should reuse the freed highest rowid")
+
+		deleted, err := f.Store.ExecutePurgeContext(t.Context(), filter, plan.Total, plan.Digest)
+		require.ErrorIs(err, store.ErrPurgePlanChanged)
+		assert.Zero(deleted)
+		assert.ElementsMatch([]int64{kept, reused}, remainingGCMessageIDs(t, f.Store))
+	})
 }

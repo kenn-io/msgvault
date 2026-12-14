@@ -3,6 +3,7 @@
  */
 
 export interface CliDeletionPurgeExecuteRequest {
+  expected_digest?: string;
   expected_total?: number;
   include_synced?: boolean;
   labels?: string[];

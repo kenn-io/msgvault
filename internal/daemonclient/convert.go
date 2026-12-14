@@ -864,10 +864,11 @@ func cliDeletionPurgeExecuteBodyFromRequest(req CLIDeletionPurgeRequest) *genera
 	includeSynced := req.IncludeSynced
 	noBackup := req.NoBackup
 	body := &generated.ExecuteCLIDeletionPurgeBody{
-		Labels:        append([]string(nil), req.Labels...),
-		MessageIds:    append([]int64(nil), req.MessageIDs...),
-		IncludeSynced: &includeSynced,
-		NoBackup:      &noBackup,
+		Labels:         append([]string(nil), req.Labels...),
+		MessageIds:     append([]int64(nil), req.MessageIDs...),
+		IncludeSynced:  &includeSynced,
+		NoBackup:       &noBackup,
+		ExpectedDigest: optionalString(req.ExpectedDigest),
 	}
 	if req.SourceID > 0 {
 		sourceID := req.SourceID
@@ -891,6 +892,7 @@ func cliDeletionPurgePlanFromGenerated(resp *generated.PlanCLIDeletionPurgeRespo
 		MissingIDs:        int64Value(resp.MissingIds),
 		SyncedActiveCount: int64Value(resp.SyncedActiveCount),
 		Sources:           append([]CLIDeletionPurgeSource{}, resp.Sources...),
+		Digest:            resp.Digest,
 	}
 }
 

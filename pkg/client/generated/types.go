@@ -2780,12 +2780,13 @@ func (c CliDeleteDedupedPlanResponse) Validate() error {
 }
 
 type CliDeletionPurgeExecuteRequest struct {
-	ExpectedTotal *int64   `json:"expected_total,omitempty"`
-	IncludeSynced *bool    `json:"include_synced,omitempty"`
-	Labels        []string `json:"labels,omitempty"`
-	MessageIds    []int64  `json:"message_ids,omitempty"`
-	NoBackup      *bool    `json:"no_backup,omitempty"`
-	SourceID      *int64   `json:"source_id,omitempty"`
+	ExpectedDigest *string  `json:"expected_digest,omitzero"`
+	ExpectedTotal  *int64   `json:"expected_total,omitempty"`
+	IncludeSynced  *bool    `json:"include_synced,omitempty"`
+	Labels         []string `json:"labels,omitempty"`
+	MessageIds     []int64  `json:"message_ids,omitempty"`
+	NoBackup       *bool    `json:"no_backup,omitempty"`
+	SourceID       *int64   `json:"source_id,omitempty"`
 }
 
 type CliDeletionPurgeExecuteResponse struct {
@@ -2802,6 +2803,7 @@ type CliDeletionPurgePlanRequest struct {
 }
 
 type CliDeletionPurgePlanResponse struct {
+	Digest            string                           `json:"digest" validate:"required"`
 	EstimatedBytes    int64                            `json:"estimated_bytes"`
 	Labels            []string                         `json:"labels,omitempty"`
 	MissingIds        *int64                           `json:"missing_ids,omitempty"`
@@ -2812,6 +2814,9 @@ type CliDeletionPurgePlanResponse struct {
 
 func (c CliDeletionPurgePlanResponse) Validate() error {
 	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.Digest, "required"); err != nil {
+		errors = errors.Append("Digest", err)
+	}
 	if err := typesValidator.Var(c.Sources, "required"); err != nil {
 		errors = errors.Append("Sources", err)
 	}
