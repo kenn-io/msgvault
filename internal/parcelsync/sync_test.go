@@ -3,6 +3,7 @@ package parcelsync
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -637,4 +638,31 @@ func TestSyncPreemptionPausesWithoutFailure(t *testing.T) {
 	latest, err := st.GetLatestSyncContext(t.Context(), summary.SourceID, 0)
 	require.NoError(t, err)
 	assert.Equal(t, store.SyncStatusPaused, latest.Status)
+}
+
+func TestClientReadsFromAServerThatOffersHTTP2(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 1 {
+			t.Errorf("request used %s, want HTTP/1.1", r.Proto)
+		}
+		_, _ = w.Write([]byte(`{"success":true,"deliveries":[]}`))
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	defer server.Close()
+	client, err := NewClient("synthetic-parcel-test-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.base = server.URL
+	transport, ok := client.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("client transport is not *http.Transport")
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(server.Certificate())
+	transport.TLSClientConfig.RootCAs = pool
+	if _, err := client.recent(t.Context()); err != nil {
+		t.Fatalf("recent: %v", err)
+	}
 }

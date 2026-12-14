@@ -4,6 +4,7 @@ package parcelsync
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -43,6 +44,11 @@ func NewClient(key string) (*Client, error) {
 	transport.DisableKeepAlives = true
 	transport.Protocols = new(http.Protocols)
 	transport.Protocols.SetHTTP1(true)
+	// The cloned default transport still offers h2 during the TLS handshake.
+	// Parcel accepts it, and its HTTP/2 frames then fail HTTP/1 parsing.
+	transport.ForceAttemptHTTP2 = false
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}
+	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	return &Client{key: key, base: apiBase, http: &http.Client{
 		Transport: transport,
 		Timeout:   30 * time.Second,
