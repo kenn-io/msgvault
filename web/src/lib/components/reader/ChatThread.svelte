@@ -7,6 +7,7 @@
   import { formatBytes } from '../../util/format';
   import MediaThumbnail, { MAX_THUMBNAIL_BYTES } from '../files/MediaThumbnail.svelte';
   import { isSupportedThumbnailMIME } from '../files/preview-bytes';
+  import { browserTimeZone, clock } from '../../timeline/format';
   import MessageTasks from '../tasks/MessageTasks.svelte';
   import ContentFrame from './ContentFrame.svelte';
   import MessageMenu from './MessageMenu.svelte';
@@ -93,9 +94,6 @@
       content_state: 'unverified' as const,
       content_available: null,
     };
-  }
-  function time(value: string): string {
-    return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
   function showFormatted(message: ArchiveMessageDetail): boolean {
     return hasHTMLBody(message) && (viewModes[message.id] ?? 'html') === 'html';
@@ -199,7 +197,7 @@
                     Open meeting
                   </a>
                 {/if}
-                <time datetime={message.sentAt} data-mono>{time(message.sentAt)}</time>
+                <time datetime={message.sentAt} data-mono>{clock(message.sentAt, browserTimeZone())}</time>
               </article>
               {#if active}
                 {@const recipients = messageRecipients(message)}
