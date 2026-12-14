@@ -211,6 +211,23 @@ func (h *handlers) querySQL(ctx context.Context, req toolRequest) (*toolResult, 
 	}
 	result, accepted, err := h.archiveSQLQuerier.QueryArchiveSQL(ctx, sql, fresh)
 	if err != nil {
+		if apiErr, ok := errors.AsType[*daemonclient.APIError](err); ok {
+			var message string
+			switch apiErr.Code {
+			case "query_error":
+				message = "query_error: the archive could not run this query; check the supported fields and try again"
+			case "rate_limit_exceeded":
+				message = "rate_limit_exceeded: too many archive requests; try again later"
+				if apiErr.RetryAfter > 0 {
+					message += fmt.Sprintf("; retry after %s", apiErr.RetryAfter)
+				}
+			case "engine_unavailable", "cache_build_unavailable", "analytical_cache_unavailable":
+				message = apiErr.Code + ": archive analytics are temporarily unavailable; try again later"
+			}
+			if message != "" {
+				return toolErrorResult(message), nil
+			}
+		}
 		return nil, newInternalError("query SQL", err)
 	}
 	if accepted != nil {

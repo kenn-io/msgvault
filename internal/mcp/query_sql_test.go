@@ -178,7 +178,9 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 	outsideSQLPath := strings.ReplaceAll(filepath.ToSlash(outsidePath), "'", "''")
 	for _, reader := range []string{"read_text", "read_blob"} {
 		result := callSQLToolHTTP(t, mcpHandler, fmt.Sprintf("SELECT content FROM %s('%s')", reader, outsideSQLPath), "synthetic-mcp-key")
-		assert.NotEmpty(result.Error, reader)
+		assert.Empty(result.Error, reader)
+		assert.Equal(true, result.Result["isError"], reader)
+		assert.Contains(fmt.Sprint(result.Result["content"]), "query_error")
 		assert.NotContains(fmt.Sprint(result), "synthetic outside row")
 	}
 	ownerResult, err := client.RunSQLQuery(t.Context(), "SELECT content FROM read_text('"+outsideSQLPath+"')")
@@ -221,25 +223,22 @@ func TestQuerySQLToolDoesNotUseOwnerOnlyDaemon(t *testing.T) {
 
 func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
 	tests := []struct {
-		name       string
-		status     int
-		code       string
-		retryAfter string
-		wantCode   string
-		wantDelay  float64
+		name, code, retryAfter, want string
+		status                       int
 	}{
-		{"rate limit", http.StatusTooManyRequests, "rate_limit_exceeded", "3", "rate_limit_exceeded", 3},
-		{"rate limit with capped delay", http.StatusTooManyRequests, "rate_limit_exceeded", "900", "rate_limit_exceeded", 60},
-		{"rate limit without valid delay", http.StatusTooManyRequests, "rate_limit_exceeded", "synthetic confidential detail", "rate_limit_exceeded", 0},
-		{"unavailable engine", http.StatusServiceUnavailable, "engine_unavailable", "", "engine_unavailable", 0},
-		{"unavailable builder", http.StatusServiceUnavailable, "cache_build_unavailable", "", "cache_build_unavailable", 0},
-		{"unavailable cache", http.StatusServiceUnavailable, "analytical_cache_unavailable", "", "analytical_cache_unavailable", 0},
-		{"timed out", http.StatusServiceUnavailable, "query_timeout", "", "query_timeout", 0},
-		{"canceled", http.StatusServiceUnavailable, "query_canceled", "", "query_canceled", 0},
-		{"rejected by engine", http.StatusBadRequest, "query_error", "", "query_error", 0},
-		{"unexpected internal", http.StatusInternalServerError, "unexpected", "", "", 0},
-		{"mismatched status and code", http.StatusInternalServerError, "rate_limit_exceeded", "3", "", 0},
-		{"mismatched timeout", http.StatusInternalServerError, "query_timeout", "", "", 0},
+		{"rate limit", "rate_limit_exceeded", "3", "rate_limit_exceeded: too many archive requests; try again later; retry after 3s", http.StatusTooManyRequests},
+		{"long delay", "rate_limit_exceeded", "900", "rate_limit_exceeded: too many archive requests; try again later; retry after 15m0s", http.StatusTooManyRequests},
+		{"invalid delay", "rate_limit_exceeded", "invalid", "rate_limit_exceeded: too many archive requests; try again later", http.StatusTooManyRequests},
+		{"unavailable engine", "engine_unavailable", "", "engine_unavailable: archive analytics are temporarily unavailable; try again later", http.StatusServiceUnavailable},
+		{"unavailable builder", "cache_build_unavailable", "", "cache_build_unavailable: archive analytics are temporarily unavailable; try again later", http.StatusServiceUnavailable},
+		{"unavailable cache", "analytical_cache_unavailable", "", "analytical_cache_unavailable: archive analytics are temporarily unavailable; try again later", http.StatusServiceUnavailable},
+		{"timed out", "query_timeout", "", "query_timeout: the request exceeded its time limit; narrow the request and retry", http.StatusServiceUnavailable},
+		{"canceled", "query_canceled", "", "query_canceled: the request was canceled before it completed", http.StatusServiceUnavailable},
+		{"rejected", "query_error", "", "query_error: the archive could not run this query; check the supported fields and try again", http.StatusBadRequest},
+		{"permission", "permission_denied", "", "permission_denied: synthetic confidential detail", http.StatusForbidden},
+		{"scope", "unsupported_agent_scope", "", "unsupported_agent_scope: synthetic confidential detail", http.StatusForbidden},
+		{"unauthorized", "unauthorized", "", "unauthorized: Archive authentication failed", http.StatusUnauthorized},
+		{"unexpected", "unexpected", "", "", http.StatusInternalServerError},
 	}
 	const private = "synthetic confidential detail"
 	for _, tc := range tests {
@@ -265,22 +264,20 @@ func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
 				handler := newMCPHTTPServer(ServeOptions{Engine: engine, ArchiveSQLQuerier: engine}, HTTPOptions{}).Handler
 				result := callSQLToolHTTP(t, handler, "SELECT 1", "")
 				assertions.GreaterOrEqual(daemonCalls.Load(), int32(1))
-				assertions.InDelta(-32603, result.Error["code"], 0)
-				assertions.NotContains(fmt.Sprint(result.Error), private)
-				if tc.wantCode == "" {
+				if tc.want == "" {
+					assertions.InDelta(-32603, result.Error["code"], 0)
 					assertions.Equal("internal server error", result.Error["message"])
-					assertions.NotContains(result.Error, "data")
+					assertions.NotContains(fmt.Sprint(result.Error), private)
 					return
 				}
-				assertions.NotEqual("internal server error", result.Error["message"])
-				data, ok := result.Error["data"].(map[string]any)
-				checks.True(ok, "recognized errors should carry machine-readable data")
-				assertions.Equal(tc.wantCode, data["code"])
-				if tc.wantDelay == 0 {
-					assertions.NotContains(data, "retry_after_seconds")
-				} else {
-					assertions.InDelta(tc.wantDelay, data["retry_after_seconds"], 0)
-				}
+				assertions.Empty(result.Error)
+				assertions.Equal(true, result.Result["isError"])
+				content, ok := result.Result["content"].([]any)
+				checks.True(ok)
+				checks.Len(content, 1)
+				entry, ok := content[0].(map[string]any)
+				checks.True(ok)
+				assertions.Equal(tc.want, entry["text"])
 			})
 		})
 	}

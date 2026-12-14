@@ -1608,7 +1608,7 @@ func archiveSQLResponseError(response any, requestErr error) error {
 	apiErr, ok := errors.AsType[*APIError](err)
 	if ok && apiErr.Status == http.StatusTooManyRequests && apiErr.Code == "rate_limit_exceeded" {
 		if resp, ok := response.(*generated.RunArchiveQueryResp); ok && resp.HTTPResponse != nil {
-			apiErr.RetryAfter, _ = httpretry.ParseRetryAfter(resp.HTTPResponse.Header.Get("Retry-After"), httpretry.DefaultMaxRetryAfter, time.Now())
+			apiErr.RetryAfter, _ = httpretry.ParseRetryAfter(resp.HTTPResponse.Header.Get("Retry-After"), 0, time.Now())
 		}
 	}
 	return err
