@@ -194,7 +194,7 @@ it('shows restart guidance after saving a restart-required setting', async () =>
   await screen.findByText(/Restart pending/);
 });
 
-it('keeps the saved revision when local search finishes during a provider save', async () => {
+it.each(['indexing', 'idle'])('defers local search transition to %s during a provider save', async phase => {
   vi.useFakeTimers();
   let finishWrite!: () => void;
   let finishStatus!: () => void;
@@ -207,7 +207,7 @@ it('keeps the saved revision when local search finishes during a provider save',
     if (path === '/api/v1/embeddings/local') {
       if (++localReads === 1) return Response.json(localStatus({ phase: 'downloading', running: true }));
       await status;
-      return Response.json(localStatus({ enabled: true, provider: 'builtin' }));
+      return Response.json(localStatus({ enabled: true, provider: 'builtin', phase, running: phase === 'indexing' }));
     }
     if (path.endsWith('/providers/primary') && request.method === 'PUT') await write;
     return undefined;
@@ -223,8 +223,13 @@ it('keeps the saved revision when local search finishes during a provider save',
     const reads = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
     await act(async () => { finishStatus(); await status; });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(localReads).toBe(3);
+    expect(localReads).toBe(2);
     expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(reads);
+    await act(async () => { finishWrite(); await write; await vi.advanceTimersByTimeAsync(0); });
+    const afterSave = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(localReads).toBe(phase === 'idle' ? 4 : 3);
+    expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(afterSave + 1);
   } finally {
     finishStatus();
     finishWrite();

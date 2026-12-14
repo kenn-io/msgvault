@@ -173,10 +173,11 @@
       const active = data.running || data.phase !== 'idle';
       const indexing = localStatus && localStatus.phase !== 'indexing' && data.phase === 'indexing';
       const ended = !active && localStatus && (localStatus.running || localStatus.phase !== 'idle');
+      if ((indexing || ended) && configSaving) return;
       localStatus = data;
       localError = data.error ?? '';
       if (active) statusRevision += 1;
-      if ((indexing || ended) && !configSaving) await loadSettings(true);
+      if (indexing || ended) await loadSettings(true);
       if (ended) refreshFeatureStatus();
     } catch { /* Keep observing an active setup after a temporary request failure. */ }
     finally {
