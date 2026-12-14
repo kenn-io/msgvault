@@ -75,6 +75,17 @@ describe('ChatThread', () => {
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
   });
 
+  it('keeps the sole recipient of an incoming message reachable in a group window', async () => {
+    const onOpenPerson = vi.fn();
+    const messages = [
+      bubble(1, { recipientParticipants: [{ display: 'Bea <+15550111>', participantID: 21 }] }),
+      bubble(2, { sender: 'Cy <+15550122>', senderParticipantID: 12 }),
+    ];
+    const { container } = render(ChatThread, { messages, title: 'Trail crew', activeId: 1, onOpenPerson });
+    await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: 'Bea' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
+  });
+
   it('lists every participant in the header, however many', async () => {
     const onOpenPerson = vi.fn();
     const senders = Array.from({ length: 8 }, (_, index) => bubble(index + 1, { sender: `Person ${index + 1}`, senderParticipantID: 100 + index }));
@@ -134,6 +145,15 @@ describe('ChatThread', () => {
     await waitFor(() => expect(container.querySelector('.recordings')).not.toBeNull());
     const article = screen.getByRole('article', { name: 'Message 2' });
     expect(within(article).getByRole('link', { name: /voice\.ogg/ }).getAttribute('href')).toBe('/api/v1/files/5/content');
+  });
+
+  it('asks for no recordings when the selected message has no attachments', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => new Response('nope', { status: 500 }));
+    const { container } = render(ChatThread, { messages: [bubble(1)], activeId: 1, client: createAPIClient(fetchFn) });
+    expect(container.querySelector('.extras')).not.toBeNull();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(paths(fetchFn).filter((path) => path.endsWith('/recordings'))).toHaveLength(0);
+    expect(screen.queryByText(/Could not load recordings/)).toBeNull();
   });
 
   it('tells people with the same display name apart by participant', async () => {

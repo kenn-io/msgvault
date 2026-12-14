@@ -80,10 +80,9 @@
   });
   // A group shows each sender's name; a one-to-one chat does not.
   const isGroup = $derived(people.length > 1);
-  /** A group message's recipients, so a silent one stays reachable even when no sent message names the owner. */
-  function groupRecipients(message: ArchiveMessageDetail) {
-    const all = message.recipientParticipants ?? [];
-    return all.length > 1 ? all.filter((recipient) => !ownerIDs.has(recipient.participantID)) : [];
+  /** A message's recipients other than the owner, so a silent one stays reachable. */
+  function messageRecipients(message: ArchiveMessageDetail) {
+    return (message.recipientParticipants ?? []).filter((recipient) => !ownerIDs.has(recipient.participantID));
   }
 
   /** Photos the bounded preview can decode; everything else is a download tile. */
@@ -219,7 +218,7 @@
                 <time datetime={message.sentAt} data-mono>{time(message.sentAt)}</time>
               </article>
               {#if active}
-                {@const recipients = groupRecipients(message)}
+                {@const recipients = messageRecipients(message)}
                 {#if recipients.length > 0}
                   <span class="recipients">to {#each recipients as recipient, recipientIndex (recipient.participantID)}{#if recipientIndex > 0}, {/if}<PersonLink name={splitSender(recipient.display).name} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
                 {/if}
@@ -229,7 +228,7 @@
                     {#if menuError}<span role="alert">{menuError}</span>{/if}
                   </div>
                   <div class="extras">
-                    <MessageRecordings {client} {message} messageId={message.id} />
+                    {#if message.attachments.length > 0}<MessageRecordings {client} {message} messageId={message.id} />{/if}
                     <MessageTasks {client} messageId={message.id} title={message.subject} refresh={tasksRefresh} showSetup={false} onsettings={onOpenSettings} />
                   </div>
                 {/if}
@@ -437,6 +436,10 @@
 
   .col:has(.extras) { width: min(72%, 520px); }
   .extras { align-self: stretch; }
+  /* These carry the pane's side padding; in the thread they line up with the bubble edge instead. */
+  .extras :global(.recordings),
+  .extras :global(.recordings-error),
+  .extras :global(.task-group) { padding-inline: 0; }
 
   .related { font-size: var(--font-size-xs); }
 
