@@ -383,6 +383,11 @@ func stripServerOwnedProperties(body []byte, version vcard.Version) ([]byte, err
 
 func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPublication) (err error) {
 	defer func() {
+		// A conditional write can collide with an existing group. Do not
+		// adopt its ETag for a future update/delete or strand a pending write.
+		if errors.Is(err, errGroupCard) {
+			err = errors.Join(err, s.rollbackDefinitiveMutation(ctx, pending))
+		}
 		if pending.PersonID > 0 && errors.Is(err, ErrMicrosoftContactTooLarge) {
 			slog.WarnContext(ctx, "CardDAV contact is over Outlook's 4 MB limit", "person_id", pending.PersonID)
 			err = &ContactTooLargeError{PersonID: pending.PersonID, Err: err}

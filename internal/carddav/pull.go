@@ -19,6 +19,7 @@ var (
 	ErrTruncatedSnapshot  = errors.New("CardDAV snapshot was truncated")
 	ErrSyncTokenCycle     = errors.New("CardDAV sync token continuation cycle")
 	ErrIncompleteMultiget = errors.New("CardDAV multiget response was incomplete")
+	errGroupCard          = errors.New("CardDAV resource is a contact group, not a person")
 )
 
 const (
@@ -376,6 +377,17 @@ func parseRemoteResource(href, etag string, body []byte) (store.CardDAVRemoteRes
 	envelope, err := vcard.ParseResourceEnvelope(body)
 	if err != nil {
 		return store.CardDAVRemoteResource{}, fmt.Errorf("parse remote CardDAV vCard: %w", err)
+	}
+	// Check the parsed properties before projecting any contact fields. A
+	// group can have a display name and even share an email with a member.
+	for _, occurrence := range envelope.PropertyTree {
+		property := occurrence.Property
+		switch strings.ToUpper(property.Name) {
+		case "KIND", "X-ADDRESSBOOKSERVER-KIND":
+			if strings.EqualFold(strings.TrimSpace(property.RawValue), "group") {
+				return store.CardDAVRemoteResource{}, errGroupCard
+			}
+		}
 	}
 	semanticHash, err := SemanticHash(body)
 	if err != nil {
