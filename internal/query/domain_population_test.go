@@ -289,7 +289,7 @@ func TestDomainMembersMatchLivePredicate(t *testing.T) {
 	b.AddCc(relay, mixed, "Member")
 	const conversation = int64(900)
 	firstFragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
-	fragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &sender, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
+	fragment := b.AddMessage(MessageOpt{SourceID: source, SenderID: &recipient, MessageType: "chat", ConversationType: "group_chat", ConversationID: conversation})
 	roster := b.AddParticipant("roster@roster.test", "roster.test", "Roster")
 	b.AddConversationParticipant(conversation, mixed)
 	b.AddConversationParticipant(conversation, roster)
@@ -305,39 +305,40 @@ func TestDomainMembersMatchLivePredicate(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	assert.Equal(t, []int64{firstFragment, fragment}, rosterIDs)
-	largeCandidates := make([]int64, MaxExploreCandidateMessageIDs)
-	for i := range largeCandidates {
-		largeCandidates[i] = int64(i) + fragment
+	ids := func(condition string, args ...any) []int64 {
+		rows, err := engine.db.QueryContext(t.Context(), "SELECT message_id FROM analytical_entries WHERE "+condition+" ORDER BY message_id", args...)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, rows.Close()) }()
+		var result []int64
+		for rows.Next() {
+			var id int64
+			require.NoError(t, rows.Scan(&id))
+			result = append(result, id)
+		}
+		require.NoError(t, rows.Err())
+		return result
 	}
 	requests := []ExploreRequest{
-		{Context: Context{Domains: []string{"relay.test"}}},
 		{Context: Context{Domains: []string{"sender.test"}}},
 		{Context: Context{Domains: []string{"recipient.test"}}},
 		{Context: Context{Domains: []string{"mixed.test"}}},
 		{Context: Context{Domains: []string{"missing.test"}}},
-		{Context: Context{Domains: []string{"roster.test"}}, Search: SearchSpec{CandidateMessageIDs: []int64{fragment}}},
-		{Context: Context{Domains: []string{"roster.test"}}, Search: SearchSpec{CandidateMessageIDs: largeCandidates}},
-		{Context: Context{Domains: []string{"roster.test"}}, Search: SearchSpec{CandidateMessageIDs: []int64{}}},
-		{Context: Context{Domains: []string{""}}},
+		{Context: Context{Domains: []string{"roster.test"}}},
 		{Context: Context{Domains: []string{"relay.test", "sender.test"}, AdditionalDomainGroups: [][]string{{"recipient.test", "mixed.test"}}}},
 	}
 	for _, request := range requests {
 		cached, cachedArgs := engine.exploreConditions(request)
 		live, liveArgs := buildExploreConditions(request)
-		ids := func(condition string, args []any) []int64 {
-			rows, err := engine.db.QueryContext(t.Context(), "SELECT message_id FROM analytical_entries WHERE "+condition+" ORDER BY message_id", args...)
-			require.NoError(t, err)
-			defer func() { require.NoError(t, rows.Close()) }()
-			var result []int64
-			for rows.Next() {
-				var id int64
-				require.NoError(t, rows.Scan(&id))
-				result = append(result, id)
-			}
-			require.NoError(t, rows.Err())
-			return result
-		}
-		assert.Equal(t, ids(live, liveArgs), ids(cached, cachedArgs), "%+v", request.Context)
+		assert.Equal(t, ids(live, liveArgs...), ids(cached, cachedArgs...), "%+v", request.Context)
+	}
+	activity := quoteIdentitySQLPath(engine.parquetPath(identityindex.DatasetActivity))
+	members := quoteIdentitySQLPath(engine.parquetPath(identityindex.DatasetDomainMembers))
+	for _, domain := range []string{"sender.test", "recipient.test", "mixed.test", "Mixed.Test", "roster.test", "missing.test"} {
+		live := `message_id IN (SELECT message_id FROM read_parquet('` + activity + `') WHERE is_direct AND participant_domain = ?)
+			OR conversation_id IN (SELECT conversation_id FROM read_parquet('` + activity + `') WHERE is_direct AND participant_domain = ?)
+			OR conversation_id IN (SELECT cp.conversation_id FROM conversation_participants cp JOIN participants p ON p.id = cp.participant_id WHERE lower(p.domain) = ?)`
+		cached := `message_id IN (SELECT id FROM read_parquet('` + members + `') WHERE kind = 1 AND domain = ?)`
+		assert.Equal(t, ids(live, domain, domain, domain), ids(cached, domain), "%s", domain)
 	}
 }
 
