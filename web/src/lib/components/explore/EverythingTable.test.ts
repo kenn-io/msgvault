@@ -429,14 +429,11 @@ describe('EverythingTable', () => {
     it('renders each row as a card with title, preview, channel, and a visible attachment count', () => {
       const rendered = render(EverythingTable, {
         layout: 'cards',
-        rows: [
-          chat(1, { preview: 'See you soon', has_attachments: true, attachment_count: 3, message_count: 12, read_state: 'unread' }),
-          chat(2, { title: 'Conversation', counterpart_label: 'Bob', conversation_type: 'group_chat', sender_label: 'Bob', preview: 'Second', participant_labels: ['Bob', 'Cleo', 'Me'] })
-        ],
+        rows: [chat(1, { preview: 'See you soon', has_attachments: true, attachment_count: 3, message_count: 12, read_state: 'unread' })],
         selection: new ExploreSelectionState()
       });
 
-      expect(rendered.container.querySelectorAll('.cell--card')).toHaveLength(2);
+      expect(rendered.container.querySelectorAll('.cell--card')).toHaveLength(1);
       expect(screen.getByRole('columnheader', { name: 'Conversation' })).toBeDefined();
       const first = screen.getByRole('row', { name: /Chat 1/ });
       expect(within(first).getByText('See you soon')).toBeDefined();

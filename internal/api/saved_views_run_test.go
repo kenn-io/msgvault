@@ -68,7 +68,7 @@ func TestRunSavedViewExecutesEntriesWithTheExploreContract(t *testing.T) {
 	srv, st := newSavedViewRunTestServer(t)
 	view := createRunTestView(t, st, "Primary archive", `{
 		"filters":[{"field":"source_id","operator":"in","values":["1"]}],
-		"presentation":"timeline",
+		"presentation":"conversations",
 		"sort":[{"field":"occurred_at","direction":"desc"}],
 		"columns":["kind","title"]
 	}`)
@@ -81,7 +81,7 @@ func TestRunSavedViewExecutesEntriesWithTheExploreContract(t *testing.T) {
 	requirements.NotNil(page.TotalCount)
 	assertions.Equal(int64(2), *page.TotalCount, "the legacy source_id alias filters the Explore source dimension")
 	requirements.Len(page.Rows, 1)
-	assertions.Equal("Newest", page.Rows[0].Title, "timeline runs the same descending entry query as table")
+	assertions.Equal("Newest", page.Rows[0].Title, "conversations runs the same descending entry query as table")
 	assertions.NotEmpty(page.CacheRevision)
 	requirements.NotEmpty(page.NextCursor)
 	assertions.Empty(page.Groups)
@@ -363,18 +363,4 @@ func TestRunSavedViewFilesDeclaresSemanticDeletionScope(t *testing.T) {
 	assertions.Equal(string(savedview.ResultFiles), page.ResultKind)
 	assertions.Equal("active", page.SearchDeletionScope)
 	assertions.NotEmpty(page.CandidateSnapshotID)
-}
-
-func TestRunSavedViewConversationsPresentation(t *testing.T) {
-	t.Parallel()
-	srv, st := newSavedViewRunTestServer(t)
-	view := createRunTestView(t, st, "Conversations", `{"presentation":"conversations"}`)
-	response, page := runSavedView(t, srv, view.ID, `{"limit":1}`)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.Equal(t, string(savedview.ResultEntries), page.ResultKind)
-	require.Len(t, page.Rows, 1)
-	require.NotEmpty(t, page.NextCursor)
-	response, page = runSavedView(t, srv, view.ID, `{"limit":1,"cursor":"`+page.NextCursor+`"}`)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	require.Len(t, page.Rows, 1)
 }

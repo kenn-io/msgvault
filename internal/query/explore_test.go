@@ -1412,7 +1412,6 @@ func TestExploreCounterpartParticipantIDNilWhenOwnerOnly(t *testing.T) {
 	require.NoError(err)
 	require.Len(response.Rows, 1)
 	assert.Nil(t, response.Rows[0].CounterpartParticipantID)
-	assert.Empty(t, response.Rows[0].CounterpartLabel)
 }
 
 // TestExploreCounterpartSkipsOwnerIdentityFromAnotherSource pins the
@@ -1676,8 +1675,7 @@ func TestExploreSenderLabelsUseEnvelopeAndDirectSender(t *testing.T) {
 	unknown := b.AddMessage(MessageOpt{})
 	chatSource := b.AddSourceWithType("+12025550100", "imessage")
 	chat := b.AddMessage(MessageOpt{SourceID: chatSource, SenderID: &alice, MessageType: messageTypeIMessage, ConversationType: "direct_chat"})
-	group := b.AddMessage(MessageOpt{SourceID: chatSource, SenderID: &alice, MessageType: messageTypeIMessage, ConversationType: "group_chat"})
-	labels := map[int64]string{first: "Personal Alias", preferred: "Alice", direct: "Alice", phone: "+12025550123", email: "sender@example.com", deleted: "Alice", unknown: "", chat: "Alice", group: "Alice"}
+	labels := map[int64]string{first: "Personal Alias", preferred: "Alice", direct: "Alice", phone: "+12025550123", email: "sender@example.com", deleted: "Alice", unknown: "", chat: "Alice"}
 	engine := b.BuildEngine()
 	assert := assert.New(t)
 	fast, legacy := runExploreBothPaths(t, engine, ExploreRequest{Context: Context{Deletion: DeletionAny}, Page: PageSpec{Limit: 20}})

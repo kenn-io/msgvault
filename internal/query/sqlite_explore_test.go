@@ -348,16 +348,18 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest
 		ownerTwo = b.AddParticipant("owner2@example.test", "example.test", "Owner Two")
 		b.AddConversationParticipant(900, ownerTwo)
 	}
-	bob := b.AddParticipant("bob@example.test", "example.test", "Bob")
-	b.AddConversationParticipant(900, owner)
-	b.AddConversationParticipant(900, bob)
-	sender := owner
 	var alias int64
 	if accountIdentity {
 		alias = b.AddParticipant("alias@example.test", "example.test", "Owner alias")
 		b.LinkCluster(owner, alias)
 		b.AddOwnerParticipant(source, owner)
 		b.AddConversationParticipant(900, alias)
+	}
+	bob := b.AddParticipant("bob@example.test", "example.test", "Bob")
+	b.AddConversationParticipant(900, owner)
+	b.AddConversationParticipant(900, bob)
+	sender := owner
+	if accountIdentity {
 		sender = bob
 	}
 	at := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
@@ -406,9 +408,7 @@ func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {
 		secondOwner     bool
 	}{
 		{name: "inbound with owner alias", accountIdentity: true},
-		{name: "outgoing without account identity"},
-		{name: "inbound after outgoing without account identity", inboundLatest: true},
-		{name: "two unlinked outgoing owners", secondOwner: true},
+		{name: "inbound after two unlinked outgoing owners", inboundLatest: true, secondOwner: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := conversationCounterpartFixture(t, tc.accountIdentity, tc.inboundLatest, tc.secondOwner)

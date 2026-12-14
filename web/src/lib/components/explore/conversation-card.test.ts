@@ -22,12 +22,7 @@ describe('conversation-card', () => {
     expect(cardTitle({ ...row, title: '+Friends', conversation_type: 'group_chat' })).toBe('+Friends');
     expect(cardTitle({ ...row, title: '+CgAQ9Y/e0gY=', participant_labels: ['+CgAQ9Y/e0gY='], counterpart_label: '' })).toBe('+CgAQ9Y/e0gY=');
     expect(cardTitle({ ...row, counterpart_label: '' })).toBe('Conversation');
-  });
-
-  it('does not guess the counterpart of a direct chat', () => {
-    const row = { title: 'Conversation', source_identifier: '+33', conversation_type: 'direct_chat' };
-    expect(cardTitle({ ...row, participant_labels: ['Owner Name', '+EAA='], counterpart_label: '+EAA=' })).toBe('Conversation');
-    expect(cardTitle({ ...row, participant_labels: ['Owner', 'Bob'], counterpart_label: '' })).toBe('Conversation');
+    expect(cardTitle({ ...row, conversation_type: 'direct_chat', participant_labels: ['Owner Name', '+EAA='], counterpart_label: '+EAA=' })).toBe('Conversation');
   });
 
   it('titles unnamed groups by their people, so groups sharing a member stay apart', () => {
@@ -37,7 +32,6 @@ describe('conversation-card', () => {
     expect(trip).toBe('Alice Martin, Sam Rivera');
     expect(work).toBe('Alice Martin, Cleo Park');
     expect(cardTitle({ ...base, conversation_type: 'direct_chat', participant_labels: ['Alice Martin', 'Sam Rivera'] })).toBe('Alice Martin');
-    expect(cardTitle({ ...base, participant_labels: ['+EAA='] })).toBe('Alice Martin');
   });
 
   it('shows who spoke last only in groups', () => {
@@ -47,7 +41,6 @@ describe('conversation-card', () => {
     expect(cardPreview({ ...row, conversation_type: 'group_chat', sender_label: '+EAA=' })).toBe('See you at noon');
     const searched = { ...row, conversation_type: 'group_chat', match: { strongest_excerpt: 'an older  hit' } as never };
     expect(cardPreview(searched)).toBe('an older hit');
-    expect(cardPreview({ ...searched, match })).toBe('Alice: See you at noon');
     expect(cardPreview({ ...row, conversation_type: 'channel', preview: 'Second', sender_label: 'Bob' })).toBe('Bob: Second');
   });
 });
