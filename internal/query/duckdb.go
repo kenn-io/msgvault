@@ -3051,6 +3051,7 @@ var RequiredParquetDirs = []string{
 	identityindex.DatasetActivity,
 	identityindex.DatasetPeople,
 	identityindex.DatasetDomains,
+	identityindex.DatasetExploreGroupTotals,
 	identityindex.DatasetRelationshipDaily,
 	identityindex.DatasetLogicalContributions,
 	identityindex.DatasetTemperatureContributions,

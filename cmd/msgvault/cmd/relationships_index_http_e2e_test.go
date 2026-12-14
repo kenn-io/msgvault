@@ -243,6 +243,14 @@ func TestRelationshipIndexUnfilteredRoutesNeedNoAnalyticalViews(t *testing.T) {
 	assertionsForTest.Equal(int64(2), personDetail.ActivityCount)
 	assertionsForTest.Equal("Alex Example", personDetail.DisplayLabel)
 
+	domainDetail := decodeRelationshipIndexHTTP[query.DomainSummary](
+		t,
+		relationshipIndexHTTPJSON(t, handler, http.MethodGet, "/api/v1/domains/people.test", nil),
+	)
+	assertionsForTest.Equal("people.test", domainDetail.Domain)
+	assertionsForTest.Equal(int64(2), domainDetail.ActivityCount)
+	assertionsForTest.Equal(int64(1), domainDetail.PersonCount)
+
 	timeline := decodeRelationshipIndexHTTP[api.RelationshipTimelineHTTPResponse](
 		t,
 		relationshipIndexHTTPJSON(t, handler, http.MethodPost,
@@ -345,7 +353,6 @@ func TestRelationshipIndexLeavesLegacyRoutesOutsideMigrationBoundary(t *testing.
 		{name: "filtered domain search", method: http.MethodPost, path: "/api/v1/domains/search", body: map[string]any{"predicate": filteredPredicate, "identity_query": "people.test"}},
 		{name: "filtered relationships", method: http.MethodPost, path: "/api/v1/relationships", body: map[string]any{"filters": filteredPredicate["filters"], "show_all": true}},
 		{name: "person summary", method: http.MethodPost, path: "/api/v1/participants/" + personID + "/summary", body: map[string]any{}},
-		{name: "domain detail", method: http.MethodGet, path: "/api/v1/domains/people.test"},
 		{name: "domain summary", method: http.MethodPost, path: "/api/v1/domains/people.test/summary", body: map[string]any{}},
 		{name: "person timeline", method: http.MethodPost, path: "/api/v1/participants/" + personID + "/timeline", body: map[string]any{}},
 		{name: "domain timeline", method: http.MethodPost, path: "/api/v1/domains/people.test/timeline", body: map[string]any{}},

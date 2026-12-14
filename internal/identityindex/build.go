@@ -193,6 +193,9 @@ func Build(
 	if err := b.copyDataset(ctx, DatasetDomains, buildRelationshipDomainsSQL()); err != nil {
 		return BuildResult{}, err
 	}
+	if err := b.copyDataset(ctx, DatasetExploreGroupTotals, b.buildExploreGroupTotalsSQL()); err != nil {
+		return BuildResult{}, err
+	}
 	if err := b.copyDataset(ctx, DatasetRelationshipDaily, buildRelationshipDailySQL(groups)); err != nil {
 		return BuildResult{}, err
 	}

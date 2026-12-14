@@ -125,6 +125,7 @@ func TestIncrementalPublicationPlanAppendsActivityAndReplacesCompactDatasets(t *
 		tableParticipantClusters,
 		identityindex.DatasetPeople,
 		identityindex.DatasetDomains,
+		identityindex.DatasetExploreGroupTotals,
 		identityindex.DatasetRelationshipDaily,
 		identityindex.DatasetMeetingGroups,
 	} {

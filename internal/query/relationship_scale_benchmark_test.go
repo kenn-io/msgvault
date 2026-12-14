@@ -163,7 +163,7 @@ func BenchmarkExploreScaleQueries(b *testing.B) {
 	if root == "" {
 		b.Skip("run BenchmarkExploreScaleBuild with a scratch directory first")
 	}
-	for _, name := range []string{"People", "Domains", "DomainDrill", "DomainDetail"} {
+	for _, name := range []string{"People", "Domains", "DomainDrill", "DomainDetail", "DomainPeople", "DomainOverview"} {
 		b.Run(name, func(b *testing.B) {
 			engine, err := NewDuckDBEngine(b.Context(), root, "", nil, DuckDBOptions{MemoryLimit: *relationshipScaleMemory})
 			require.NoError(b, err)
@@ -179,6 +179,15 @@ func BenchmarkExploreScaleQueries(b *testing.B) {
 			for range b.N {
 				start := time.Now()
 				switch name {
+				case "DomainOverview":
+					result, err := engine.ExploreGroups(b.Context(), ExploreGroupRequest{Dimension: "domain", GroupKey: "domain-0.example.test"})
+					require.NoError(b, err)
+					require.Len(b, result.Rows, 1)
+					require.Equal(b, int64(2544), result.Rows[0].Count)
+				case "DomainPeople":
+					result, err := engine.SearchPeople(b.Context(), PersonSearchRequest{Explore: ExploreRequest{Context: Context{Domains: []string{"domain-0.example.test"}}}, Page: PageSpec{Limit: 50}})
+					require.NoError(b, err)
+					require.NotEmpty(b, result.Rows)
 				case "DomainDetail":
 					// Opening one domain must read only its own activity; the
 					// archive has 1,000 other domains.
