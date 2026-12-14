@@ -820,7 +820,7 @@ func (e *DuckDBEngine) searchDomains(
 	return response, nil
 }
 
-func scanIndexedDomain(scanner interface{ Scan(...any) error }, revision string) (DomainSummary, int64, error) {
+func scanIndexedDomain(scanner interface{ Scan(dest ...any) error }, revision string) (DomainSummary, int64, error) {
 	var row DomainSummary
 	var sourceCountsJSON string
 	var total int64
