@@ -74,15 +74,13 @@ func ConnectKata(ctx context.Context, cfg IntegrationConfig) (*KataClient, error
 		}
 		cfg.Endpoint = endpoint
 	}
-	client, err := NewKata(ClientOptions{Endpoint: cfg.Endpoint, APIKey: cfg.APIKey,
+	transport, err := newClient(ClientOptions{Endpoint: cfg.Endpoint, APIKey: cfg.APIKey,
 		TrustPrivateNetwork: cfg.TrustPrivateNetwork,
-		Timeout:             cfg.Timeout, MaxResponseBytes: cfg.MaxResponseBytes, HTTPClient: cfg.HTTPClient})
+		Timeout:             cfg.Timeout, MaxResponseBytes: cfg.MaxResponseBytes, HTTPClient: cfg.HTTPClient}, !local)
 	if err != nil {
 		return nil, err
 	}
-	if !local && client.transport.EndpointKind() == EndpointLoopbackHTTP && !client.transport.HasAuthentication() {
-		return nil, ErrAuthenticationRequired
-	}
+	client := &KataClient{transport: transport}
 	if err := client.checkSchema(ctx); err != nil {
 		return nil, err
 	}

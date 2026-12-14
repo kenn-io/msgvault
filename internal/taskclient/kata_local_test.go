@@ -32,7 +32,10 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 	_, err = os.Stat(dir)
 	assert.True(t, os.IsNotExist(err))
 
-	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(home, "kata.sock"))
+	sockDir, err := os.MkdirTemp("", "mvk-*") //nolint:usetesting // Unix socket paths must fit macOS's length limit.
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", filepath.Join(sockDir, "kata.sock"))
 	require.NoError(t, err)
 	require.NoError(t, os.Chmod(listener.Addr().String(), 0600))
 	created := false
