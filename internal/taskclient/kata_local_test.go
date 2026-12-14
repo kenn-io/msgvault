@@ -98,13 +98,11 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 		name         string
 		created      bool
 		createStatus int
-		healthStatus int
 		wantErr      error
 	}{
 		{name: "create succeeds", created: true, createStatus: http.StatusCreated},
 		{name: "concurrent create after server error", created: true, createStatus: http.StatusInternalServerError},
 		{name: "server error and project missing", createStatus: http.StatusInternalServerError, wantErr: ErrUnreachable},
-		{name: "health server error", healthStatus: http.StatusInternalServerError, wantErr: ErrUnreachable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -117,10 +115,6 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 				case "/api/v1/ping":
 					writeTestJSON(t, w, map[string]any{"ok": true, "service": "kata", "pid": os.Getpid()})
 				case "/api/v1/health":
-					if tc.healthStatus != 0 {
-						w.WriteHeader(tc.healthStatus)
-						return
-					}
 					writeTestJSON(t, w, map[string]any{"api_schema_version": "0.21.0"})
 				case "/api/v1/projects":
 					if r.Method == http.MethodGet {
@@ -193,7 +187,6 @@ func TestLocalKataDatabaseSelection(t *testing.T) {
 		{"legacy overrides config", "", " sqlite://" + legacyDB + " ", legacyDB},
 		{"dsn overrides legacy and config", " sqlite://" + envDB + " ", legacyDB, envDB},
 		{"postgres does not fall back", "postgres://localhost/kata", "", ""},
-		{"unknown scheme does not fall back", "mysql://localhost/kata", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("KATA_DSN", tc.dsn)

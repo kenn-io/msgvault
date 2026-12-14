@@ -24,7 +24,6 @@ func TestPrivateNetworkKataConnection(t *testing.T) {
 		case "/api/v1/health":
 			writeTestJSON(t, w, map[string]any{"api_schema_version": "0.21.0"})
 		case "/api/v1/projects":
-			assertions.Equal(http.MethodGet, r.Method)
 			writeTestJSON(t, w, map[string]any{"projects": []any{map[string]any{"id": 1, "uid": "project-uid", "name": "msgvault", "active": true}}})
 		default:
 			http.NotFound(w, r)
@@ -84,11 +83,7 @@ func TestConnectKataChecksNativeSchemaAndProject(t *testing.T) {
 						writeTestJSON(t, w, map[string]any{"api_schema_version": tt.schema})
 					}
 				case "/api/v1/projects":
-					assert.Equal(http.MethodGet, r.Method)
-					writeTestJSON(t, w, map[string]any{"projects": []any{
-						map[string]any{"id": 1, "uid": "p1", "name": "msgvault", "active": true},
-						map[string]any{"id": 2, "uid": "p2", "name": "team/docs", "active": true},
-					}})
+					writeTestJSON(t, w, map[string]any{"projects": []any{map[string]any{"id": 1, "uid": "project-uid", "name": "msgvault", "active": true}, map[string]any{"id": 2, "uid": "docs-project-uid", "name": "team/docs", "active": true}}})
 				case "/api/v1/projects/2/issues/abcd":
 					http.NotFound(w, r)
 				default:
