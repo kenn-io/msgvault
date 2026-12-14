@@ -90,7 +90,13 @@
     const filters = { ...urlState, directoryQuery: query, directorySort: sort === 'last_contact_asc' ? 'last_contact_asc' : sort === 'recent' ? 'last_contact_desc' : 'name' } as const;
     untrack(() => directory.applyURLState(filters, appliedRestorationEpoch !== (appliedRestorationEpoch = restorationEpoch), false));
   });
-  $effect(() => { void [facet, query, sort, directoryMode, predicateKey, showAll, cadence, urlState.relationshipDueWithinDays, invalidDue, urlState.directoryContactState, urlState.directoryCategory, urlState.directoryOrganization, urlState.directoryPrimaryChannel, urlState.directoryLastContactAfter, urlState.directoryLastContactBefore]; untrack(() => selection.clear()); });
+  // History restoration replaces urlState even when the list scope is unchanged.
+  const selectionScope = $derived(JSON.stringify([
+    facet, query, sort, directoryMode, predicateKey, showAll, cadence, urlState.relationshipDueWithinDays, invalidDue,
+    urlState.directoryContactState, urlState.directoryCategory, urlState.directoryOrganization,
+    urlState.directoryPrimaryChannel, urlState.directoryLastContactAfter, urlState.directoryLastContactBefore,
+  ]));
+  $effect(() => { void selectionScope; untrack(() => selection.clear()); });
   onMount(() => {
     const observer = new ResizeObserver(([entry]) => narrow = (entry?.contentRect.width ?? 1200) < 720);
     if (root) observer.observe(root);
