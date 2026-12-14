@@ -28,6 +28,7 @@
   import CreateTaskDialog from './CreateTaskDialog.svelte';
   import TaskMetadataDisclosure from './TaskMetadataDisclosure.svelte';
   import DetailRow from '../people/DetailRow.svelte';
+  import { kataReadiness } from '../../kata/kata-ready.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
   type Lookup = GeneratedTaskLinkLookupResponse;
   type OutboundMetadata = GeneratedTaskLinkOutboundMetadata;
@@ -40,6 +41,7 @@
     action = $bindable('create'),
     actionReady = $bindable(false),
     present = $bindable(false),
+    integrationState: reportedState = $bindable('loading'),
     busy = $bindable(false),
     oncomplete = undefined,
     oncancel = undefined,
@@ -54,6 +56,7 @@
     action?: string;
     actionReady?: boolean;
     present?: boolean;
+    integrationState?: string;
     busy?: boolean;
     oncomplete?: () => void;
     oncancel?: () => void;
@@ -61,6 +64,7 @@
     title: string;
     onsettings?: () => void;
   } = $props();
+  const kata = kataReadiness();
   function hideSetup(): void {
     setupHidden.set(true);
   }
@@ -240,12 +244,13 @@
   const degraded = $derived(!mutationReady);
   const partialIndex = $derived(mutationReady && indexState === 'partial');
   const sessionOnlyIndex = $derived(mutationReady && reason === 'cache_persistence_unsupported');
-  // The reader can hide only the disabled-integration setup notice; failures and the Add to task dialog keep theirs.
-  const stateNoticeVisible = $derived(degraded && (showSetup || integrationState === 'ready') && !(mode === 'list' && setupHidden.value && integrationState === 'disabled'));
+  // The reader drops the disabled-integration setup notice when asked to or when Kata is ready; failures and the Add to task dialog keep theirs.
+  const stateNoticeVisible = $derived(degraded && (showSetup || integrationState === 'ready') && !(mode === 'list' && integrationState === 'disabled' && (setupHidden.value || kata?.ready)));
   const rowsVisible = $derived(mode === 'list' && integrationState !== 'authentication_required' && indexState !== 'authentication_required' && tasks.length > 0);
   const noticeVisible = $derived(stateNoticeVisible || partialIndex || sessionOnlyIndex || !!error);
   $effect(() => {
     actionReady = mutationReady;
+    reportedState = integrationState;
     present = mode === 'list' && ((!loading && noticeVisible) || rowsVisible);
   });
   const stateMessage = $derived(
