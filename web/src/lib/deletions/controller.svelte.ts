@@ -9,8 +9,7 @@ export class DeletionsController {
   batches = $state<DeletionManifestSummary[]>([]);
   loading = $state(false);
   loadFailure = $state<LoadFailure>();
-  /** Also true while the list can't load, so the sidebar entry opens the retry screen. */
-  visible = $derived(Boolean(this.loadFailure) || this.batches.some(batch => ['pending', 'in_progress', 'failed'].includes(batch.status)));
+  visible = $derived(this.batches.some(batch => ['pending', 'in_progress', 'failed'].includes(batch.status)));
   #client: APIClient;
   #disposed = false;
   #loaded = false;

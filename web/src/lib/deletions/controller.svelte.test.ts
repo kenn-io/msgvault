@@ -84,16 +84,15 @@ it('records the failure status and clears it on the next successful refresh', as
   } finally { controller.destroy(); }
 });
 
-it('shows the sidebar while the first list read fails and hides it after an empty refresh', async () => {
+it('keeps the sidebar hidden when a refresh fails on an empty archive', async () => {
   const fetch = vi.fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(Response.json({ error: 'x', message: 'Down' }, { status: 503 }))
-    .mockResolvedValueOnce(Response.json({ manifests: [] }));
+    .mockResolvedValueOnce(Response.json({ manifests: [] }))
+    .mockResolvedValueOnce(Response.json({ error: 'x', message: 'Down' }, { status: 503 }));
   const controller = new DeletionsController(createAPIClient(fetch));
   try {
     await controller.refresh();
-    expect(controller.batches).toEqual([]);
-    expect(controller.visible).toBe(true);
     await controller.refresh();
+    expect(controller.loadFailure?.code).toBe(503);
     expect(controller.visible).toBe(false);
   } finally { controller.destroy(); }
 });
