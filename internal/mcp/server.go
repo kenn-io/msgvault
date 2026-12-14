@@ -434,8 +434,12 @@ func mapArchiveSQLFailure(err error) error {
 		message = "the archive could not run this query; check the supported fields and try again"
 	case apiErr.Status == http.StatusTooManyRequests && apiErr.Code == "rate_limit_exceeded":
 		message = "too many archive requests; try again later"
-	case apiErr.Status == http.StatusServiceUnavailable && (apiErr.Code == "engine_unavailable" || apiErr.Code == "cache_build_unavailable" || apiErr.Code == "analytical_cache_unavailable"):
-		message = "archive analytics are temporarily unavailable; try again later"
+	case apiErr.Status == http.StatusServiceUnavailable && apiErr.Code == "engine_unavailable":
+		message = "archive analytics may be initializing; try again later, or request a rebuild with fresh=true or ask the archive owner to run msgvault build-cache if the cache is unavailable"
+	case apiErr.Status == http.StatusServiceUnavailable && apiErr.Code == "cache_build_unavailable":
+		message = "the analytics cache build is unavailable; ask the archive owner to check or build the cache"
+	case apiErr.Status == http.StatusServiceUnavailable && apiErr.Code == "analytical_cache_unavailable":
+		message = "the analytics cache may be initializing; try again later, or ask the archive owner to build the cache if it remains unavailable"
 	default:
 		return nil
 	}
