@@ -126,6 +126,9 @@ func (s *Syncer) repairPendingMIME(ctx context.Context, sourceID int64, messageI
 		// When recovery fails, the parser returns only salvaged headers.
 		return true, s.deferAttachmentRepair(ctx, messageID)
 	}
+	if s.deferredAttachmentRepairs[messageID] > mime.DecoderVersion {
+		parsed.Incomplete = true
+	}
 	err = s.restoreMIMEAttachments(ctx, store.MessageIdentityGuard{
 		ID: id, SourceID: sourceID, SourceMessageID: messageID,
 	}, parsed)
