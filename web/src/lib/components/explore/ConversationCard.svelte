@@ -3,7 +3,7 @@
   import type { EntryRow } from '../../explore/models';
   import IdentityAvatar from '../common/IdentityAvatar.svelte';
   import { sourceTypeLabel } from '../../sources/labels';
-  import { formatShortDate } from '../../util/format';
+  import { formatShortDateTime } from '../../util/format';
   import { cardPreview, cardTitle } from './conversation-card';
 
   let { row }: { row: EntryRow } = $props();
@@ -22,7 +22,7 @@
     <span class="line">
       <strong class="title" title={title}>{title}</strong>
       {#if unread}<span class="unread-dot" role="img" aria-label="Unread"></span>{/if}
-      <time datetime={row.occurred_at}>{formatShortDate(row.occurred_at)}</time>
+      <time datetime={row.occurred_at}>{formatShortDateTime(row.occurred_at)}</time>
     </span>
     <span class="preview">{cardPreview(row) || ' '}</span>
     <span class="meta">

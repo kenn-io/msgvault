@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ExploreSelectionState } from '../../explore/state.svelte';
 import type { EntryRow } from '../../explore/models';
 import EverythingTable from './EverythingTable.svelte';
-import { formatShortDate } from '../../util/format';
+import { formatShortDateTime } from '../../util/format';
 import { ExploreAPIError } from '../../explore/api';
 import { loadFailureFrom } from '../../explore/loader.svelte';
 
@@ -482,10 +482,25 @@ describe('EverythingTable', () => {
       expect(line.querySelectorAll('.cell--kind, .cell--people, .cell--title')).toHaveLength(0);
     });
 
-    it('dates a card with the short date, even when the date is in the future', () => {
+    it('dates a card with the short date and time, even when the date is in the future', () => {
       const future = new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString();
       const rendered = render(EverythingTable, { layout: 'cards', rows: [chat(1, { occurred_at: future })], selection: new ExploreSelectionState() });
-      expect(rendered.container.querySelector('.card time')?.textContent).toBe(formatShortDate(future));
+      expect(rendered.container.querySelector('.card time')?.textContent).toBe(formatShortDateTime(future));
+    });
+
+    it('shows the time of day so same-day cards differ', () => {
+      const morning = new Date(2026, 6, 18, 7, 34).toISOString();
+      const evening = new Date(2026, 6, 18, 19, 5).toISOString();
+      const rendered = render(EverythingTable, {
+        layout: 'cards',
+        rows: [chat(1, { occurred_at: morning }), chat(2, { occurred_at: evening })],
+        selection: new ExploreSelectionState()
+      });
+      const [first, second] = Array.from(rendered.container.querySelectorAll('.card time')).map((node) => node.textContent);
+      expect(first).toBe(formatShortDateTime(morning));
+      expect(second).toBe(formatShortDateTime(evening));
+      expect(first).not.toBe(second);
+      expect(first).toMatch(/7:34/);
     });
 
     it('labels the checkbox of an unnamed chat by the person it is with', () => {
