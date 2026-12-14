@@ -313,6 +313,26 @@ describe('TaskLinks', () => {
     } finally { readiness.dispose(); }
   });
 
+  it.each([
+    ['unreachable', false],
+    ['disabled', true],
+  ])('shows the disabled notice in the list only when Kata is known to be off (%s)', async (kataState, shown) => {
+    const client = createAPIClient(async input => {
+      const url = (input as Request).url;
+      if (url.endsWith('/integrations/kata/status')) return Response.json({ state: kataState });
+      if (url.endsWith('/status')) return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
+      return Response.json(taskLookup({ tasks: [{ id: 'cached', title: 'Cached task' }] }));
+    });
+    const readiness = new KataReadiness(client);
+    try {
+      render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic' }, context: new Map([[kataReadinessKey, readiness]]) });
+      await screen.findByText('Cached task');
+      await waitFor(() => expect(readiness.absent).toBe(shown));
+      expect(readiness.ready).toBe(false);
+      expect(screen.queryByText('Task integration is disabled.') !== null).toBe(shown);
+    } finally { readiness.dispose(); }
+  });
+
   it('keeps the setup notice hidden after remount when storage rejects writes', async () => {
     const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
     try {

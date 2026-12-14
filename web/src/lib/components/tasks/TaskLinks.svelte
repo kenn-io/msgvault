@@ -244,8 +244,8 @@
   const degraded = $derived(!mutationReady);
   const partialIndex = $derived(mutationReady && indexState === 'partial');
   const sessionOnlyIndex = $derived(mutationReady && reason === 'cache_persistence_unsupported');
-  // The reader drops the disabled-integration setup notice when asked to or when Kata is ready; failures and the Add to task dialog keep theirs.
-  const stateNoticeVisible = $derived(degraded && (showSetup || integrationState === 'ready') && !(mode === 'list' && integrationState === 'disabled' && (setupHidden.value || kata?.ready)));
+  // The reader drops the disabled-integration setup notice when asked to, or unless Kata is known to be off; failures and the Add to task dialog keep theirs.
+  const stateNoticeVisible = $derived(degraded && (showSetup || integrationState === 'ready') && !(mode === 'list' && integrationState === 'disabled' && (setupHidden.value || (kata && !kata.absent))));
   const rowsVisible = $derived(mode === 'list' && integrationState !== 'authentication_required' && indexState !== 'authentication_required' && tasks.length > 0);
   const noticeVisible = $derived(stateNoticeVisible || partialIndex || sessionOnlyIndex || !!error);
   $effect(() => {
