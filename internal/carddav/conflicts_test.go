@@ -185,6 +185,49 @@ func TestPullConflictCapturesLocalEditAgainstRemoteDelete(t *testing.T) {
 	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
 }
 
+func TestResolveEditedContactReplacedByGroup(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	fixture, service, st, personID := publishedImportFixture(t)
+	person, err := st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	_, err = st.UpdatePersonDisplayNameContext(t.Context(), personID, person.Revision, new("Alice Local"))
+	require.NoError(err)
+
+	group := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:family\r\nFN:Family\r\nKIND:group\r\nEND:VCARD\r\n")
+	puts := fixture.puts
+	fixture.setRemote(group, `"group"`)
+	_, err = service.Sync(t.Context(), SyncOptions{Full: true})
+	require.NoError(err)
+	conflicts, err := service.ListConflicts(t.Context())
+	require.NoError(err)
+	require.Len(conflicts, 1)
+	conflict := conflicts[0]
+	require.True(conflict.RemoteTombstone)
+
+	// Keeping the local version must not overwrite the group. The same
+	// reviewed conflict can still be resolved by accepting contact absence.
+	require.ErrorIs(service.ResolveConflict(t.Context(), conflict.ID, ResolutionKeepLocal), errGroupCard)
+	mapping, err := st.GetCardDAVResourceContext(t.Context(), conflict.AddressBookID, conflict.Href)
+	require.NoError(err)
+	assert.Equal(conflict.BaseRemoteETag, mapping.RemoteETag)
+	require.NoError(service.ResolveConflictAtRevision(t.Context(), conflict.ID, ResolutionKeepRemote, &conflict.ReviewRevision))
+
+	_, err = st.GetCardDAVResourceContext(t.Context(), conflict.AddressBookID, conflict.Href)
+	require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
+	_, err = st.GetCardDAVPublicationContext(t.Context(), personID)
+	require.ErrorIs(err, store.ErrCardDAVPublicationNotFound)
+	person, err = st.GetPersonContext(t.Context(), personID)
+	require.NoError(err)
+	assert.Equal(new("Alice Local"), person.DisplayName)
+	require.NoError(service.ReconcilePublications(t.Context()))
+	assert.Equal(puts, fixture.puts)
+	assert.Zero(fixture.deletes)
+	assert.Equal(group, fixture.body)
+}
+
 func TestPullConflictCapturesLocalDeleteAgainstRemoteEdit(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
