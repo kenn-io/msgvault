@@ -2102,12 +2102,6 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 	if err := s.runOnceMigration(ctx, migrationCardDAVMultipleAccounts, 1, false, s.ensureCardDAVMultiAccountSchema); err != nil {
 		return fmt.Errorf("migrate CardDAV connections: %w", err)
 	}
-	if err := s.runOnceMigration(ctx, migrationCardDAVGroupReconcile, 1, false, func(ctx context.Context) error {
-		_, err := s.db.ExecContext(ctx, `UPDATE carddav_address_books SET needs_full_reconcile = TRUE`)
-		return err
-	}); err != nil {
-		return fmt.Errorf("mark CardDAV books for group reconciliation: %w", err)
-	}
 	if err := s.ensureCacheSourceAttribution(ctx); err != nil {
 		return err
 	}

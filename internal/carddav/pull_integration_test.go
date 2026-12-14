@@ -21,37 +21,6 @@ func integrationRemoteResource(href, uid, etag string) store.CardDAVRemoteResour
 	}
 }
 
-func TestUpgradeSyncRetiresUnchangedLegacyGroup(t *testing.T) {
-	group := "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:family\r\nFN:Family\r\nKIND:group\r\nEND:VCARD\r\n"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body := readRequestBody(t, r)
-		if strings.Contains(body, "sync-collection") {
-			assert.Empty(t, syncRequestToken(body))
-			writeDAVXML(t, w, syncResponse(changedResponse("/books/personal/family.vcf", `"one"`), "next"))
-			return
-		}
-		writeDAVXML(t, w, syncResponse(cardResponseRaw("/books/personal/family.vcf", `"one"`, group), ""))
-	}))
-	t.Cleanup(server.Close)
-	service, st, book := newPullService(t, server, true)
-	account, err := st.GetCardDAVAccountByIDContext(t.Context(), book.AccountID)
-	require.NoError(t, err)
-	seed := integrationRemoteResource(book.CanonicalURL+"family.vcf", "family", `"one"`)
-	seed.RemoteBody = []byte(group)
-	_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{
-		AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration,
-		SyncRevision: book.SyncRevision, ReplaceAll: true, NextSyncToken: "old", Upserts: []store.CardDAVRemoteResource{seed},
-	})
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM applied_migrations WHERE name = ?`), "carddav_group_reconcile_v1")
-	require.NoError(t, err)
-	require.NoError(t, st.InitSchema())
-	_, err = service.Sync(t.Context(), SyncOptions{})
-	require.NoError(t, err)
-	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, seed.Href)
-	require.ErrorIs(t, err, store.ErrCardDAVResourceNotFound)
-}
-
 func TestSnapshot507NeverTombstonesOmittedResources(t *testing.T) {
 	t.Parallel()
 	require := require.New(t)

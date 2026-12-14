@@ -32,25 +32,6 @@ func newCardDAVResourceStore(t *testing.T) (*store.Store, store.CardDAVAccount, 
 	return st, *account, books[0]
 }
 
-func TestCardDAVGroupReconcileUpgrade(t *testing.T) {
-	st, _, book := newCardDAVResourceStore(t)
-	_, err := st.DB().ExecContext(t.Context(), `UPDATE carddav_address_books SET needs_full_reconcile = FALSE`)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM applied_migrations WHERE name = ?`), "carddav_group_reconcile_v1")
-	require.NoError(t, err)
-	require.NoError(t, st.InitSchema())
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), book.AccountID)
-	require.NoError(t, err)
-	require.Len(t, books, 1)
-	assert.True(t, books[0].NeedsFullReconcile)
-	_, err = st.DB().ExecContext(t.Context(), `UPDATE carddav_address_books SET needs_full_reconcile = FALSE`)
-	require.NoError(t, err)
-	require.NoError(t, st.InitSchema())
-	books, err = st.ListCardDAVAddressBooksContext(t.Context(), book.AccountID)
-	require.NoError(t, err)
-	assert.False(t, books[0].NeedsFullReconcile)
-}
-
 func remoteResource(href, uid, name, email, etag string) store.CardDAVRemoteResource {
 	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:" + uid + "\r\nFN:" + name + "\r\nEMAIL:" + email + "\r\nEND:VCARD\r\n")
 	return store.CardDAVRemoteResource{

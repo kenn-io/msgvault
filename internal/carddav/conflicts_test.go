@@ -293,7 +293,7 @@ func TestSyncRecoversConflictMutationReplacedByGroup(t *testing.T) {
 			if rollbackFails {
 				var syncErr *cardDAVSyncError
 				require.ErrorAs(t, err, &syncErr)
-				assert.ErrorContains(t, syncErr.Unwrap(), "rollback rejected")
+				require.ErrorContains(t, syncErr.Unwrap(), "rollback rejected")
 				assert.Zero(t, reports)
 			} else {
 				require.NoError(t, err)
