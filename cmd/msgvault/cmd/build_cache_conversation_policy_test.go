@@ -36,6 +36,34 @@ func policyCacheFixture(t *testing.T) (*config.Config, *store.Store) {
 	return c, s
 }
 
+func TestBuildCacheAttachmentChangeRefreshesExploreGroupTotals(t *testing.T) {
+	c, s := policyCacheFixture(t)
+	_, err := s.DB().ExecContext(t.Context(), `UPDATE participants SET domain = 'example.com';
+		UPDATE message_recipients SET email_address = 'full@example.com' WHERE message_id = 1`)
+	require.NoError(t, err)
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.NoError(t, err)
+	_, err = s.DB().ExecContext(t.Context(), `UPDATE attachments SET size = 30 WHERE id = 1`)
+	require.NoError(t, err)
+	_, err = buildCacheScheduled(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), 0, time.Now)
+	require.NoError(t, err)
+	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, e.Close()) })
+	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, dimension := range []string{"participant", "domain"} {
+		request := query.ExploreGroupRequest{Dimension: dimension}
+		cached, err := e.ExploreGroups(t.Context(), request)
+		require.NoError(t, err)
+		request.Explore.Context.After = &before
+		live, err := e.ExploreGroups(t.Context(), request)
+		require.NoError(t, err)
+		require.Len(t, live.Rows, 1, "%s", dimension)
+		assert.EqualValues(t, 30, live.Rows[0].EstimatedBytes)
+		assert.Equal(t, live, cached)
+	}
+}
+
 func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

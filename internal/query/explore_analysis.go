@@ -28,6 +28,10 @@ FROM counted ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 const maxExploreFilesLimit = 100
 
 func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRequest) (*ExploreGroupResponse, error) {
+	return e.exploreGroups(ctx, request, true)
+}
+
+func (e *DuckDBEngine) exploreGroups(ctx context.Context, request ExploreGroupRequest, narrowDomain bool) (*ExploreGroupResponse, error) {
 	if e.analyticsDir == "" {
 		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
 	}
@@ -93,6 +97,14 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
 		}
 		conditions, legacyArgs := buildExploreConditions(explore)
 		args = legacyArgs
+		if narrowDomain && request.Dimension == "domain" && request.GroupKey != "" {
+			// Keep every selected fragment of a matching chat: its domain can
+			// come from a different speaker than the fragment being scanned.
+			conditions += ` AND (message_id IN (SELECT message_id FROM read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetActivity)) + `') WHERE is_direct AND participant_domain = ?)
+				OR conversation_id IN (SELECT conversation_id FROM read_parquet('` + quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetActivity)) + `') WHERE is_direct AND participant_domain = ?)
+				OR conversation_id IN (SELECT cp.conversation_id FROM conversation_participants cp JOIN participants p ON p.id = cp.participant_id WHERE lower(p.domain) = ?))`
+			args = append(args, request.GroupKey, request.GroupKey, request.GroupKey)
+		}
 		if timeGroup {
 			args = append(args, zone)
 		}

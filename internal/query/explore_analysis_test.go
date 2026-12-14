@@ -937,6 +937,11 @@ func TestExploreGroupOverviewMembershipAndTimeBuckets(t *testing.T) {
 				detail, err := engine.ExploreGroups(t.Context(), request)
 				require.NoError(err)
 				require.NotNil(detail.Overview)
+				if dimension == "domain" {
+					unrestricted, err := engine.exploreGroups(t.Context(), request, false)
+					require.NoError(err)
+					assert.Equal(unrestricted, detail)
+				}
 				if dimension == "participant" && row.Key == strconv.FormatInt(person, 10) || dimension == "domain" && row.Key == "example.net" {
 					foundHistorical = true
 					require.Len(detail.Rows, 1)
@@ -945,6 +950,7 @@ func TestExploreGroupOverviewMembershipAndTimeBuckets(t *testing.T) {
 					assert.Equal(int64(350), row.EstimatedBytes)
 					assert.Equal(at, row.LatestAt)
 					assert.Equal(at.Add(-47*time.Hour), detail.Overview.FirstAt)
+					assert.Equal([]ExploreGroupActivity{{Bucket: "2024-05", Count: 3}}, detail.Overview.Activity)
 					assert.Contains(detail.Overview.CoParticipants, ExploreGroupCoParticipant{Key: strconv.FormatInt(speaker, 10), Label: "Other Speaker", Count: 1})
 					assert.Contains(detail.Overview.CoParticipants, ExploreGroupCoParticipant{Key: strconv.FormatInt(silent, 10), Label: "Silent Example", Count: 1})
 				}
@@ -973,4 +979,31 @@ func TestExploreGroupOverviewMembershipAndTimeBuckets(t *testing.T) {
 	requirements.NoError(err)
 	assertions.Equal(at.Add(-47*time.Hour), detail.Overview.FirstAt)
 	assertions.Equal([]ExploreGroupActivity{{Bucket: "2024-05-29", Count: 1}, {Bucket: "2024-05-30", Count: 1}, {Bucket: "2024-05-31", Count: 1}}, detail.Overview.Activity)
+}
+
+func TestExploreDomainOverviewMatchesUnrestrictedPopulation(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("owner@example.test")
+	alpha := b.AddParticipant("alpha@alpha.test", "alpha.test", "Alpha")
+	beta := b.AddParticipant("beta@beta.test", "beta.test", "Beta")
+	b.AddParticipant("relay@relay.test", "relay.test", "Relay")
+	at := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
+	msg := b.AddMessage(MessageOpt{SourceID: source, SenderID: &alpha, SentAt: at, SizeEstimate: 10})
+	b.AddRecipientWithEnvelope(msg, alpha, "from", "Alpha", "relay@relay.test")
+	b.recipients[len(b.recipients)-1].IsRelayed = true
+	b.AddMessage(MessageOpt{SourceID: source, SenderID: &alpha, SentAt: at.AddDate(0, 1, 0), SizeEstimate: 20, MessageType: "chat", ConversationType: "group_chat", ConversationID: 900})
+	b.AddMessage(MessageOpt{SourceID: source, SenderID: &beta, SentAt: at.AddDate(0, 1, 1), SizeEstimate: 30, MessageType: "chat", ConversationType: "group_chat", ConversationID: 900})
+	b.AddConversationParticipant(900, beta)
+	b.AddMessage(MessageOpt{SourceID: source, SenderID: &beta, SentAt: at.AddDate(0, 2, 0), SizeEstimate: 40})
+	engine := b.BuildEngine()
+	for _, domain := range []string{"alpha.test", "beta.test", "relay.test", "missing.test"} {
+		for _, filter := range []Context{{}, {Domains: []string{"beta.test"}}} {
+			request := ExploreGroupRequest{Dimension: "domain", GroupKey: domain, Explore: ExploreRequest{Context: filter}}
+			got, err := engine.ExploreGroups(t.Context(), request)
+			require.NoError(t, err)
+			want, err := engine.exploreGroups(t.Context(), request, false)
+			require.NoError(t, err)
+			assert.Equal(t, want, got, "domain %s, context %+v", domain, filter)
+		}
+	}
 }

@@ -304,7 +304,7 @@ func refreshDerivedDatasetsOnly(
 		// it active pagination cursors — for no analytical difference.
 		return &buildResult{OutputDir: analyticsDir, IdentityOnly: true, Skipped: true}, nil
 	}
-	if repairRelated && !meetingGroupsChanged && !relatedKinds.recipients &&
+	if repairRelated && !meetingGroupsChanged && !relatedKinds.recipients && !relatedKinds.attachments &&
 		identityRevision == state.IdentityRevision &&
 		participantIdentifierRevision == state.ParticipantIdentifierRevision &&
 		participantDisplayNameRevision == state.ParticipantDisplayNameRevision &&
@@ -312,7 +312,7 @@ func refreshDerivedDatasetsOnly(
 		conversationFingerprint == state.ConversationParticipantsFingerprint &&
 		typesFingerprint == state.ConversationTypesFingerprint &&
 		unsentFingerprint == state.UnsentFingerprint {
-		// Labels and attachment metadata do not enter relationship_activity.
+		// Labels do not enter relationship_activity or Explore group totals.
 		// Publish their child rows and marker directly, avoiding a scan of the
 		// expanded relationship population for a small metadata correction.
 		if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot,
