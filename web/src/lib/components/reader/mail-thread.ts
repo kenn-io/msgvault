@@ -59,7 +59,10 @@ function quoteStart(lines: string[]): number {
     const line = lines[index]!.trim();
     if (SIGNATURE.test(lines[index]!.replace(/\r$/, ''))) {
       // Don't hide a reply or a new paragraph after a signature-like separator.
-      if (lastUnsafeSignatureLine <= index) return index;
+      if (lastUnsafeSignatureLine <= index) {
+        const earlierQuote = quoteStart(lines.slice(0, index));
+        return earlierQuote > 0 ? earlierQuote : index;
+      }
     }
     if (ORIGINAL_MESSAGE.test(line)) return index;
     if (RULE.test(line) && lines.slice(index + 1, index + 3).some((next) => HEADER_FROM.test(next.trim()))) return index;
@@ -84,7 +87,7 @@ function replyParts(body: string, snippet = false): ReplyParts {
   }
   const fresh = lines.slice(0, start).join('\n').trim();
   const folded = lines.slice(start).join('\n').trim();
-  return fresh === '' ? { fresh: text.trim(), folded: '' } : { fresh, folded };
+  return fresh === '' ? { fresh: snippet ? '' : text.trim(), folded: '' } : { fresh, folded };
 }
 
 /** Splits a plain-text mail body into the new words and what can fold away. */

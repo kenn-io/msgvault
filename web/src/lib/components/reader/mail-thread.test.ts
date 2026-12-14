@@ -34,6 +34,18 @@ describe('mail-thread', () => {
     expect(splitReply(blank)).toEqual({ fresh: blank, folded: '' });
   });
 
+  it('folds trailing quoted history before a signature', () => {
+    const body = 'My reply.\n\nOn Monday, Ana wrote:\n> Old message\n\n-- \nSam';
+    expect(splitReply(body)).toEqual({ fresh: 'My reply.', folded: 'On Monday, Ana wrote:\n> Old message\n\n-- \nSam' });
+    expect(freshSnippet(body)).toBe('My reply.');
+  });
+
+  it('keeps a quote-only Outlook message unfolded and omits it from the snippet', () => {
+    const body = '\nFrom: Ana <ana@example.com>\nSent: Monday\n\nOld message';
+    expect(splitReply(body)).toEqual({ fresh: body.trim(), folded: '' });
+    expect(freshSnippet(body)).toBe('');
+  });
+
   it('keeps inline quoting and plain bodies whole', () => {
     const inline = '> Can you come?\nYes, at 10.\n> And bring the file?\nSure.';
     expect(splitReply(inline)).toEqual({ fresh: inline, folded: '' });

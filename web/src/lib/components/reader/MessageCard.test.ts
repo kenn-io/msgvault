@@ -72,6 +72,13 @@ describe('MessageCard', () => {
     expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Newsletter content');
   });
 
+  it('uses the snippet when cached image URLs make the HTML body differ', () => {
+    const body = '<p>Newsletter content</p><img src="https://example.com/image.png">';
+    const bodyHtml = '<p>Newsletter content</p><img src="/api/v1/files/1/content">';
+    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body, bodyHtml, snippet: 'Newsletter content' }), expanded: false });
+    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Newsletter content');
+  });
+
   it('preserves angle brackets in chat sender names', () => {
     const { container } = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <Support>' }), expanded: false });
     expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <Support>');
