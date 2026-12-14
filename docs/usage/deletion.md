@@ -216,6 +216,52 @@ msgvault cancel-deletion --all
     Permanent deletion cannot be undone on the remote mail server (Gmail or IMAP provider). Always verify your local archive is complete before permanent deletion. Use `msgvault verify` to check integrity. Executing a remote-deletion manifest preserves the archived copy.
 
 
+## Purge selected messages from the local archive
+
+Use `msgvault deletion purge` when you want to permanently remove selected
+messages from a SQLite archive without touching any remote server. This is the
+main path for trimming local imports (such as MBOX, PST, EML, or Maildir) that
+cannot be deleted upstream, or for discarding a labeled slice such as old Spam
+or automated alerts.
+
+1. Preview the exact count, estimated size, and affected sources with `--dry-run`:
+
+   ```bash
+   msgvault deletion purge --label IPCamera --dry-run
+   ```
+
+   Pass `--source-id` or `--account` to narrow a `--label` purge to one source,
+   or pass `--ids 101,102,103` to target specific internal message IDs returned
+   by `msgvault search <query> --json`.
+
+2. Run the purge and confirm when prompted (or pass `--yes` for non-interactive runs):
+
+   ```bash
+   msgvault deletion purge --source-id 2 --label IPCamera
+   ```
+
+   Offline imports and retired/history-only sources purge directly. Active
+   messages in synced sources (such as Gmail, IMAP, or Microsoft 365) require
+   `--include-synced`, because a future sync may re-archive them. Every matching
+   local row state (active, source-deleted, and dedup-hidden) is removed, while
+   managed draft rows stay intact. If a purged message was a deduplication
+   survivor, duplicates hidden in other sources stay hidden unless deduplication
+   is undone.
+
+3. Rebuild each enabled cache after the purge finishes:
+
+   ```bash
+   msgvault cache build --full-rebuild
+   msgvault embeddings build --full-rebuild
+   ```
+
+Like `gc`, `deletion purge` is SQLite-only, writes `msgvault.db.purge-backup-<timestamp>`
+beside the database by default (unless `--no-backup` is passed), compacts the
+database with `VACUUM`, sweeps unreferenced loose attachment blobs, and triggers
+automatic repack maintenance for packed blobs. Take a full
+[backup](backup.md) first if you need to restore deleted attachment files. To
+remove an entire imported source instead, run `msgvault account remove`.
+
 ## Permanently purge source-deleted mail from the local archive
 
 Use `gc` only when you also want to discard local copies of messages already marked deleted at their source. Without `--label`, it purges those messages across the entire SQLite archive, compacts the database, removes attachment files that no remaining message references, and erases quoted excerpts and source links from [person fact evidence](people-automation.md#understand-and-correct-automatic-facts) for the purged messages. Active messages and messages hidden only by deduplication stay in the archive.

@@ -526,6 +526,7 @@ func (s *Server) registerHumaRoutes(api huma.API, apiV1 huma.API) {
 	s.registerCLIIdentityHumaRoutes(apiV1)
 	s.registerCLIIdentityDiscoveryRoute(apiV1)
 	s.registerCLIDedupHumaRoutes(apiV1)
+	s.registerCLIDeletionPurgeHumaRoutes(apiV1)
 	registerAPIV1RawHumaNDJSONRoute[cliRebuildFTSEvent](apiV1, "rebuildCLIFTS", http.MethodPost, "/cli/rebuild-fts", "Rebuild the CLI full-text search index", s.handleCLIRebuildFTS)
 
 	registerAPIV1RawHumaJSONRoute[MessageListResponse](apiV1, "listMessages", http.MethodGet, "/messages", "List messages", s.handleListMessages)

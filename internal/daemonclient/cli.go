@@ -394,6 +394,53 @@ type CLIDeleteDedupedExecute struct {
 	BackupPath string
 }
 
+type CLIDeletionPurgeRequest struct {
+	SourceID       int64
+	Account        string
+	Labels         []string
+	MessageIDs     []int64
+	IncludeSynced  bool
+	NoBackup       bool
+	ExpectedTotal  *int64
+	ExpectedDigest string
+}
+
+type CLIDeletionPurgeSource struct {
+	SourceID           int64  `json:"source_id"`
+	SourceType         string `json:"source_type"`
+	Identifier         string `json:"identifier"`
+	DisplayName        string `json:"display_name,omitempty"`
+	Synced             bool   `json:"synced"`
+	ActiveCount        int64  `json:"active_count"`
+	SourceDeletedCount int64  `json:"source_deleted_count"`
+	DedupHiddenCount   int64  `json:"dedup_hidden_count"`
+	EstimatedBytes     int64  `json:"estimated_bytes"`
+}
+
+func (s CLIDeletionPurgeSource) Total() int64 {
+	return s.ActiveCount + s.SourceDeletedCount + s.DedupHiddenCount
+}
+
+type CLIDeletionPurgePlan struct {
+	Labels                []string                 `json:"labels,omitempty"`
+	Total                 int64                    `json:"total"`
+	EstimatedBytes        int64                    `json:"estimated_bytes"`
+	ManagedDraftsRetained int64                    `json:"managed_drafts_retained,omitempty"`
+	MissingIDs            int64                    `json:"missing_ids,omitempty"`
+	SyncedActiveCount     int64                    `json:"synced_active_count,omitempty"`
+	Sources               []CLIDeletionPurgeSource `json:"sources"`
+	Digest                string                   `json:"digest,omitempty"`
+}
+
+type CLIDeletionPurgeExecute struct {
+	Deleted           int64  `json:"deleted"`
+	BackupPath        string `json:"backup_path,omitempty"`
+	RemovedLooseBlobs int    `json:"removed_loose_blobs"`
+	Vacuumed          bool   `json:"vacuumed"`
+	LooseSweepError   string `json:"loose_sweep_error,omitempty"`
+	RepackWarning     string `json:"repack_warning,omitempty"`
+}
+
 type cliRebuildFTSEvent struct {
 	Type    string `json:"type"`
 	Done    int64  `json:"done,omitzero"`
@@ -1296,6 +1343,36 @@ func (c *Client) ExecuteCLIDeleteDeduped(
 		return nil, err
 	}
 	return cliDeleteDedupedExecuteFromGenerated(resp.JSON200), nil
+}
+
+func (c *Client) PlanCLIDeletionPurge(
+	ctx context.Context,
+	req CLIDeletionPurgeRequest,
+) (*CLIDeletionPurgePlan, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.PlanCLIDeletionPurgeResp, error) {
+		return client.PlanCLIDeletionPurgeWithResponse(ctx, &generated.PlanCLIDeletionPurgeRequestOptions{
+			Body: cliDeletionPurgePlanBodyFromRequest(req),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliDeletionPurgePlanFromGenerated(resp.JSON200), nil
+}
+
+func (c *Client) ExecuteCLIDeletionPurge(
+	ctx context.Context,
+	req CLIDeletionPurgeRequest,
+) (*CLIDeletionPurgeExecute, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.ExecuteCLIDeletionPurgeResp, error) {
+		return client.ExecuteCLIDeletionPurgeWithResponse(ctx, &generated.ExecuteCLIDeletionPurgeRequestOptions{
+			Body: cliDeletionPurgeExecuteBodyFromRequest(req),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliDeletionPurgeExecuteFromGenerated(resp.JSON200), nil
 }
 
 func (c *Client) RebuildCLIFTS(

@@ -67,6 +67,7 @@ import (
 	"go.kenn.io/msgvault/internal/rederive"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/search"
+	"go.kenn.io/msgvault/internal/sourceops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/sync"
 	"go.kenn.io/msgvault/internal/syncerr"
@@ -2548,6 +2549,7 @@ var _ api.CLIDeduplicatePlanner = (*storeAPIAdapter)(nil)
 var _ api.CLIEmbeddingsPlanner = (*storeAPIAdapter)(nil)
 var _ api.CLIDedupDeleteStore = (*storeAPIAdapter)(nil)
 var _ api.ContextCLIDedupDeleteStore = (*storeAPIAdapter)(nil)
+var _ api.CLIDeletionPurgeStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityLinkStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityMatchStore = (*storeAPIAdapter)(nil)
 var _ api.PersonProfileStore = (*storeAPIAdapter)(nil)
@@ -3504,6 +3506,87 @@ func (a *storeAPIAdapter) BackupDatabase(dst string) error {
 
 func (a *storeAPIAdapter) BackupDatabaseContext(ctx context.Context, dst string) error {
 	return a.store.BackupDatabaseContext(ctx, dst)
+}
+
+func (a *storeAPIAdapter) ResolveCLIDeletionPurgeSource(
+	ctx context.Context,
+	selector sourceops.Selector,
+) (*store.Source, error) {
+	return sourceops.ResolveExactOneContext(ctx, a.store, selector)
+}
+
+func (a *storeAPIAdapter) PlanCLIDeletionPurge(
+	ctx context.Context,
+	filter store.PurgeFilter,
+) (store.PurgePlan, error) {
+	return a.store.PlanPurgeContext(ctx, filter)
+}
+
+func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
+	ctx context.Context,
+	filter store.PurgeFilter,
+	expectedTotal int64,
+	expectedDigest string,
+	noBackup bool,
+) (api.CLIDeletionPurgeResult, error) {
+	var result api.CLIDeletionPurgeResult
+	var warnings []string
+	emitWarning := func(message string) error {
+		trimmed := strings.TrimSpace(message)
+		if trimmed != "" {
+			warnings = append(warnings, trimmed)
+		}
+		return nil
+	}
+	err := runAfterSuccessfulAttachmentRemoval(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
+		if !noBackup {
+			if a.config == nil {
+				return errors.New("configuration is unavailable")
+			}
+			dbPath, err := a.config.DatabasePath()
+			if err != nil {
+				return fmt.Errorf("resolve database path for purge backup: %w", err)
+			}
+			backupPath := fmt.Sprintf(
+				"%s.purge-backup-%s",
+				dbPath,
+				time.Now().UTC().Format("20060102-150405"),
+			)
+			if err := a.store.BackupDatabaseContext(ctx, backupPath); err != nil {
+				return fmt.Errorf("backup database before purge: %w", err)
+			}
+			result.BackupPath = backupPath
+		}
+
+		deleted, err := a.store.ExecutePurgeContext(ctx, filter, expectedTotal, expectedDigest)
+		if err != nil {
+			return err
+		}
+		result.Deleted = deleted
+
+		if err := a.store.VacuumContext(ctx); err != nil {
+			return fmt.Errorf("deleted %d message(s), but SQLite compaction failed: %w", deleted, err)
+		}
+		result.Vacuumed = true
+
+		if a.config != nil {
+			removedBlobs, sweepErr := sweepUnreferencedLooseMedia(
+				ctx, a.store, a.config.AttachmentsDir(), os.Remove,
+			)
+			result.RemovedLooseBlobs = removedBlobs
+			if sweepErr != nil {
+				result.LooseSweepError = sweepErr.Error()
+			}
+		}
+		return nil
+	}, emitWarning)
+	if err != nil {
+		return api.CLIDeletionPurgeResult{}, err
+	}
+	if len(warnings) > 0 {
+		result.RepackWarning = strings.Join(warnings, "\n")
+	}
+	return result, nil
 }
 
 func (a *storeAPIAdapter) SourceMessageCountsContext(ctx context.Context) (map[int64]store.SourceMessageCounts, error) {

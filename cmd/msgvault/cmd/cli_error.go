@@ -295,6 +295,12 @@ func hintForAPICode(code string) string {
 		return "check the provider account authorization and required permissions"
 	case "not_permitted":
 		return "ask the archive owner to check the source and sender permissions with 'msgvault agent-token list'"
+	case "synced_source_requires_opt_in":
+		return "pass --include-synced to purge active messages from synced sources, or narrow with --source-id <id>"
+	case "purge_plan_changed":
+		return "rerun 'msgvault deletion purge' to review the updated match set"
+	case "purge_unsupported":
+		return "local message purge is only available for SQLite archives"
 	}
 	return ""
 }

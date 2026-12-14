@@ -137,7 +137,7 @@ at the root:
 | `export <target>` | `export eml`, `export messages`, `export attachment`, `export attachments`, `export discord`, `export subset` |
 | `draft <action>` | `draft reply`, `draft compose`, `draft forward`, `draft get`, `draft edit`, `draft delete`, `draft recover`, `draft send-as` |
 | `account <action>` | `account list` (`ls`), `account update`, `account remove` (`rm`, `delete`), `account merge`, `account export-token` |
-| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge-deduped` |
+| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge`, `deletion purge-deduped` |
 | `attachment <action>` | `attachment pack`, `attachment repack`, `attachment unpack`, `attachment verify`, `attachment purge-excluded`, `attachment archive-remote-images` |
 | `cache <action>` | `cache build`, `cache stats` |
 | `database <action>` | `database init`, `database migrate`, `database version` |
@@ -7230,6 +7230,58 @@ messages and updated attachments, and saves progress after each batch so an
 interrupted run picks up where it stopped and a run after completion returns
 right away. Because new email gets its role on import, one completed pass is
 enough.
+
+## deletion purge
+
+Permanently purge selected messages from a local SQLite archive, compact the
+database, and remove loose attachment blobs that no remaining message
+references. This command never contacts mail servers or deletes remote
+messages, and it does not run on PostgreSQL.
+
+Select messages with one or more `--label` flags (exact case-insensitive name
+match, repeatable; optionally narrowed with `--source-id` or `--account`) or
+with `--ids` for explicit internal message IDs. Every matching local row state
+(active, source-deleted, and dedup-hidden) is purged; managed draft rows stay
+in the archive.
+
+Offline imports (such as MBOX, PST, EML, and Maildir) and retired or
+history-only sources purge directly. Active messages on synced sources (such as
+Gmail, IMAP, or Microsoft 365) are refused unless you pass `--include-synced`,
+because a later sync can re-archive them. To remove an entire source, use
+`msgvault account remove`.
+
+```bash
+# Preview matching counts and sources before deleting
+msgvault deletion purge --label IPCamera --dry-run
+
+# Purge a label from one specific imported source
+msgvault deletion purge --source-id 2 --label IPCamera
+
+# Purge explicit message IDs found with search
+msgvault deletion purge --ids 101,102,103 --dry-run
+
+# Purge active Spam from a synced Gmail source
+msgvault deletion purge --account you@gmail.com --label SPAM --include-synced
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--label` | (none) | Exact label name to match (case-insensitive, repeatable; matches any) |
+| `--ids` | (none) | Comma-separated internal message IDs to purge (mutually exclusive with `--label`, `--source-id`, and `--account`) |
+| `--source-id` | `0` | Restrict `--label` purge to one exact source ID (mutually exclusive with `--account` and `--ids`) |
+| `--account` | (none) | Restrict `--label` purge to one account or display name (mutually exclusive with `--source-id` and `--ids`) |
+| `--include-synced` | `false` | Allow purging active messages from synced sources |
+| `--dry-run` | `false` | Preview counts, byte estimates, and affected sources without changing the archive |
+| `--yes`, `-y` | `false` | Skip interactive confirmation |
+| `--no-backup` | `false` | Skip the automatic SQLite database backup |
+| `--json` | `false` | Output structured JSON (requires `--dry-run` or `--yes`) |
+
+By default, `deletion purge` writes `msgvault.db.purge-backup-<timestamp>`
+beside the database before deleting rows. The automatic backup covers only the
+database and not attachment files deleted afterward; take a full
+[backup](usage/backup.md) first if you need to restore attachments. After
+purging, rebuild each enabled cache with `msgvault cache build --full-rebuild`
+and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
 
 ## gc
 
