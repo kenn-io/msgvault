@@ -104,6 +104,8 @@ classified AS (
 
 // buildDomainMembersSQL indexes the values compared by domain filters and
 // overview narrowing, retaining their different case handling.
+// Roster domains expand to one row per message per kind, so a chat with D
+// domains and M messages produces about 2*D*M rows.
 func (b builder) buildDomainMembersSQL() string {
 	stats := b.statsRelations()
 	base := func(name string) string { return readParquetRelation([]string{b.base(name)}, false) }
@@ -121,6 +123,8 @@ func (b builder) buildDomainMembersSQL() string {
 ), activity_domains AS (
  SELECT participant_domain AS domain, conversation_id FROM ` + activity + ` WHERE is_direct
  GROUP BY domain, conversation_id
+), roster_messages AS (
+ SELECT r.domain, m.id FROM roster_domains r JOIN ` + stats.messages + ` m ON m.conversation_id = r.conversation_id
 ), members AS (
  SELECT ` + senderDomain + ` AS domain, 0::UTINYINT AS kind, m.id::BIGINT AS id
  FROM ` + stats.messages + ` m LEFT JOIN ` + stats.participants + ` p ON p.id = m.sender_id
@@ -128,15 +132,13 @@ func (b builder) buildDomainMembersSQL() string {
  SELECT COALESCE(` + SenderDomainExpr("r", "p") + `, ''), 0::UTINYINT, r.message_id::BIGINT
  FROM ` + stats.recipients + ` r JOIN ` + stats.participants + ` p ON p.id = r.participant_id
  UNION ALL
- SELECT r.domain, 0::UTINYINT, m.id::BIGINT
- FROM roster_domains r JOIN ` + stats.messages + ` m ON m.conversation_id = r.conversation_id
+ SELECT domain, 0::UTINYINT, id::BIGINT FROM roster_messages
  UNION ALL
  SELECT participant_domain, 1::UTINYINT, message_id::BIGINT FROM ` + activity + ` WHERE is_direct
  UNION ALL
  SELECT a.domain, 1::UTINYINT, m.id::BIGINT FROM activity_domains a JOIN ` + stats.messages + ` m ON m.conversation_id = a.conversation_id
  UNION ALL
- SELECT lower(r.domain), 1::UTINYINT, m.id::BIGINT
- FROM roster_domains r JOIN ` + stats.messages + ` m ON m.conversation_id = r.conversation_id
+ SELECT lower(domain), 1::UTINYINT, id::BIGINT FROM roster_messages
  ) SELECT domain::VARCHAR AS domain, kind::UTINYINT AS kind, id::BIGINT AS id
  FROM members WHERE domain <> '' AND id IS NOT NULL GROUP BY domain, kind, id ORDER BY domain, kind, id`
 }
