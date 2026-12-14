@@ -191,16 +191,21 @@ func resolveUniqueFilename(original, contentHash string, usedNames map[string]in
 	}
 
 	baseKey := filename
-	if count, exists := usedNames[baseKey]; exists {
-		ext := filepath.Ext(filename)
-		base := filename[:len(filename)-len(ext)]
-		filename = fmt.Sprintf("%s_%d%s", base, count+1, ext)
-		usedNames[baseKey] = count + 1
-	} else {
-		usedNames[baseKey] = 1
+	count := usedNames[baseKey]
+	for {
+		candidate := filename
+		if count > 0 {
+			ext := filepath.Ext(filename)
+			base := filename[:len(filename)-len(ext)]
+			candidate = fmt.Sprintf("%s_%d%s", base, count+1, ext)
+		}
+		if _, exists := usedNames[candidate]; !exists {
+			usedNames[candidate] = 1
+			usedNames[baseKey] = count + 1
+			return candidate
+		}
+		count++
 	}
-
-	return filename
 }
 
 // SanitizeFilename removes or replaces characters that are invalid in filenames.

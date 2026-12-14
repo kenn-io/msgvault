@@ -588,3 +588,70 @@ func TestAttachments(t *testing.T) {
 		})
 	}
 }
+
+func TestAttachmentsReservesGeneratedZipNames(t *testing.T) {
+	contents := [][]byte{
+		[]byte("revision 0\n"),
+		[]byte("revision 1\n"),
+		[]byte("revision 2\n"),
+	}
+	tests := []struct {
+		name      string
+		filenames []string
+		wantNames []string
+	}{
+		{
+			name:      "generated name precedes original",
+			filenames: []string{"draft.txt", "draft.txt", "draft_2.txt"},
+			wantNames: []string{"draft.txt", "draft_2.txt", "draft_2_2.txt"},
+		},
+		{
+			name:      "original name precedes generated name",
+			filenames: []string{"draft.txt", "draft_2.txt", "draft.txt"},
+			wantNames: []string{"draft.txt", "draft_2.txt", "draft_3.txt"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			attachments := make([]query.AttachmentInfo, len(contents))
+			attachDir := t.TempDir()
+			for i, content := range contents {
+				hash := createAttachmentFile(t, attachDir, content)
+				attachments[i] = query.AttachmentInfo{
+					Filename:    tt.filenames[i],
+					ContentHash: hash,
+				}
+			}
+
+			zipPath := filepath.Join(t.TempDir(), "attachments.zip")
+			stats := Attachments(zipPath, attachDir, attachments)
+
+			require.Equal(3, stats.Count)
+			require.Empty(stats.Errors)
+			reader, err := zip.OpenReader(stats.ZipPath)
+			require.NoError(err)
+			t.Cleanup(func() { _ = reader.Close() })
+			require.Len(reader.File, len(contents))
+
+			entries := make(map[string]*zip.File, len(reader.File))
+			for _, file := range reader.File {
+				assert.NotContains(entries, file.Name, "duplicate ZIP entry name")
+				entries[file.Name] = file
+			}
+
+			for i, wantName := range tt.wantNames {
+				entry, ok := entries[wantName]
+				require.True(ok, "expected ZIP entry %q, got %v", wantName, entries)
+				file, err := entry.Open()
+				require.NoError(err)
+				content, err := io.ReadAll(file)
+				require.NoError(err)
+				require.NoError(file.Close())
+				assert.Equal(contents[i], content, "payload for %q", wantName)
+			}
+		})
+	}
+}
