@@ -2481,6 +2481,8 @@ BEGIN UPDATE operation_history_state SET membership_revision = membership_revisi
 
 CREATE INDEX IF NOT EXISTS idx_sync_run_items_run_status
     ON sync_run_items(sync_run_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_run_items_phase_message
+    ON sync_run_items(phase, source_message_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_source_import_items_source_provider
     ON source_import_items(source_id, provider, status);
 

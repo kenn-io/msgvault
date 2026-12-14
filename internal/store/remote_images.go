@@ -54,6 +54,10 @@ func (s *Store) MessageRemoteImagesContext(ctx context.Context, messageID int64)
 	return s.messageProviderAttachmentsContext(ctx, messageID, "remote-image:")
 }
 
+const latestAttachmentRepairItemQuery = `SELECT i.id FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+	WHERE r.source_id = ? AND i.source_message_id = ? AND i.phase = ?
+	ORDER BY i.id DESC LIMIT 1`
+
 // RecomputeRemoteImageAttachmentStatsContext retains expected MIME occurrences
 // while repair is pending or the last MIME repair was inconclusive.
 func (s *Store) RecomputeRemoteImageAttachmentStatsContext(ctx context.Context, messageID int64) error {
@@ -78,9 +82,7 @@ func (s *Store) RecomputeRemoteImageAttachmentStatsContext(ctx context.Context, 
 			AND status = 'error' AND error_kind IN ('attachment_error', 'attachment_remote_image_error')
 		) OR EXISTS (
 			SELECT 1 FROM sync_run_items WHERE status = ? AND id = (
-				SELECT i.id FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
-				WHERE r.source_id = ? AND i.source_message_id = ? AND i.phase = ?
-				ORDER BY i.id DESC LIMIT 1
+				`+latestAttachmentRepairItemQuery+`
 			)
 		)`, sourceID, sourceMessageID, sourceID, "incremental",
 			SyncRunItemStatusSkipped, sourceID, sourceMessageID, SyncRunItemPhaseAttachmentRepair).Scan(&pending); err != nil {

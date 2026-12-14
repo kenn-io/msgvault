@@ -308,7 +308,6 @@ func TestIncompleteMIMERepairRejectsConflictingAttachment(t *testing.T) {
 				content, err := os.ReadFile(filepath.Join(dir, before[0].StoragePath))
 				require.NoError(t, err)
 				assert.Equal(t, []byte("original"), content)
-
 			} else {
 				// If that position is unreadable, preserve its evidence and save the new part.
 				raw := []byte(strings.Replace(string(buildRAW("original.bin", "original", true)), "b3JpZ2luYWw=", "S", 1))
