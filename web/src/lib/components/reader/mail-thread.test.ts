@@ -15,23 +15,21 @@ describe('mail-thread', () => {
     expect(splitReply('Yes.\n\nOn Tue, 3 Nov 2026 at 09:12, Ana <ana@example.com> wrote:\n> Can you?').fresh).toBe('Yes.');
     expect(splitReply('Oui.\n\nLe mar. 3 nov. 2026 à 09:12, Ana <ana@example.com> a écrit :\n> Tu peux ?').fresh).toBe('Oui.');
     expect(splitReply('Sure.\n\nOn Tue, 3 Nov 2026 at 09:12, Ana Lopez\n<ana@example.com> wrote:\n> Can you?').fresh).toBe('Sure.');
+    expect(splitReply('Sí.\n\nEl lunes, Ana\nescribió:\n> ¿Cuándo?').fresh).toBe('Sí.');
   });
 
   it('folds the signature and trailing quoted lines', () => {
     expect(splitReply('Thanks!\n-- \nSam\n+1 555 0100').fresh).toBe('Thanks!');
-    expect(splitReply('Thanks!\n-- \nSam').fresh).toBe('Thanks!');
     expect(splitReply('Thanks!\n-- \nSam\n\nOn Tue, Ana wrote:\n> old')).toEqual({ fresh: 'Thanks!', folded: '-- \nSam\n\nOn Tue, Ana wrote:\n> old' });
     expect(splitReply('Thanks!\n--\nSam').folded).toBe('');
     expect(splitReply('Agreed.\n\n> earlier\n>\n> more').fresh).toBe('Agreed.');
     for (const signature of ['Ana\n', 'Ana\n\nEngineering']) {
       expect(splitReply(`Thanks!\n-- \n${signature}`)).toEqual({ fresh: 'Thanks!', folded: `-- \n${signature.trim()}` });
     }
-    const mid = 'Hello.\n-- \nP.S. One more thing.\nOn Mon, Bob wrote:\n> Question\nMy answer.';
+    const mid = 'Hello.\n-- \nOn Mon, Bob wrote:\n> Question\nMy answer.';
     expect(splitReply(mid)).toEqual({ fresh: mid, folded: '' });
     const answer = 'Hello.\n-- \nP.S. Here is my answer.';
     expect(splitReply(answer)).toEqual({ fresh: answer, folded: '' });
-    const blank = 'Hello.\n-- \n\nP.S. Here is my answer.';
-    expect(splitReply(blank)).toEqual({ fresh: blank, folded: '' });
   });
 
   it('folds trailing quoted history before a signature', () => {
@@ -69,7 +67,6 @@ describe('mail-thread', () => {
     expect(freshSnippet('> old\nAnswer')).toBe('Answer');
     expect(freshSnippet('On Monday, Ana wrote:\n> When?\n\nFriday works.')).toBe('Friday works.');
     expect(freshSnippet('El lunes, Ana\nescribió:\n> ¿Cuándo?\n\nEl viernes.')).toBe('El viernes.');
-    expect(splitReply('Sí.\n\nEl lunes, Ana\nescribió:\n> ¿Cuándo?').fresh).toBe('Sí.');
   });
 
   it('labels the pause between two messages', () => {

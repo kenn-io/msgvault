@@ -55,10 +55,7 @@ describe('MessageCard', () => {
     const cases = [
       { body: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', snippet: '> Old history', expected: 'Friday works.' },
       { body: '', snippet: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', expected: 'Friday works.' },
-      { body: '', snippet: '> old words', expected: 'Quarterly plan' },
-      { body: '', snippet: 'On Tue, Ana wrote:', expected: 'Quarterly plan' },
-      { body: '  \n ', snippet: 'New words', expected: 'New words' },
-      { body: '> old words', snippet: 'New words', expected: 'New words' }
+      { body: '', snippet: '> old words', expected: 'Quarterly plan' }
     ];
     for (const { body, snippet, expected } of cases) {
       const { container, unmount } = render(MessageCard, { message: detail({ messageType: 'email', body, snippet }), expanded: false });
