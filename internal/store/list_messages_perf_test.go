@@ -118,10 +118,10 @@ func explainPlan(t *testing.T, s *Store, sql string, args ...any) string {
 	return dbtest.ExplainQueryPlan(t, s.DB(), sql, args...)
 }
 
-// TestListMessages_UsesLiveIndex verifies the ListMessages COUNT and page
-// queries are served by partial live-message indexes instead of a full table
-// scan + temp-B-tree sort. This locks in the perf fix for GET /api/v1/messages,
-// which was seconds per page on a multi-GB SQLite archive.
+// TestListMessages_UsesLiveIndex verifies the count reads source_message_counts
+// without scanning messages and the page query uses the partial live-message
+// index without sorting. GET /api/v1/messages was seconds per page on a
+// multi-GB SQLite archive.
 func TestListMessages_UsesLiveIndex(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

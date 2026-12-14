@@ -24,19 +24,17 @@ func TestListMessagesCountVisibility(t *testing.T) {
 	mail, err := s.GetOrCreateSource("gmail", "synthetic:count-mail")
 	req.NoError(err)
 	rooms := map[string]int64{}
-	for _, tier := range []string{"full", "cold", "stub", "skip", "missing"} {
+	for _, tier := range []string{"full", "cold"} {
 		rooms[tier], err = s.EnsureConversation(t.Context(), chat.ID, tier, tier)
 		req.NoError(err)
-		if tier == "missing" {
-			_, err = s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), rooms[tier])
-		} else {
-			_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier=? WHERE conversation_id=?`), tier, rooms[tier])
-		}
+		_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier=? WHERE conversation_id=?`), tier, rooms[tier])
 		req.NoError(err)
 		_, err = s.UpsertMessage(&store.Message{SourceID: chat.ID, ConversationID: rooms[tier], SourceMessageID: tier})
 		req.NoError(err)
 	}
 	room, err := s.EnsureConversation(t.Context(), mail.ID, "mail", "mail")
+	req.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), room)
 	req.NoError(err)
 	_, err = s.UpsertMessage(&store.Message{SourceID: mail.ID, ConversationID: room, SourceMessageID: "mail"})
 	req.NoError(err)
@@ -67,6 +65,14 @@ func TestListMessagesCountVisibility(t *testing.T) {
 	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversation_policy SET effective_tier='full' WHERE conversation_id=?`), rooms["cold"])
 	req.NoError(err)
 	check(t.Context(), nil, "")
+	_, total, err := s.ListMessagesContext(t.Context(), 0, 100, nil)
+	req.NoError(err)
+	const countShift = 7
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE source_message_counts SET live_count=live_count+? WHERE source_id=?`), countShift, mail.ID)
+	req.NoError(err)
+	_, shiftedTotal, err := s.ListMessagesContext(t.Context(), 0, 100, nil)
+	req.NoError(err)
+	assert.Equal(t, total+countShift, shiftedTotal)
 	_, err = s.DB().ExecContext(t.Context(), `DELETE FROM source_message_counts`)
 	req.NoError(err)
 	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM applied_migrations WHERE name=?`), "source_message_counts_v1")
