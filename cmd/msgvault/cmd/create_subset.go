@@ -161,14 +161,14 @@ func runCreateSubset(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Merge packets: %d copied, %d omitted\n",
 			result.PersonMergePackets, result.OmittedPersonMergePackets)
 	}
-	fmt.Printf("Attachment files omitted: %d\n", result.OmittedAttachmentFiles)
-	fmt.Printf("Database size: %s\n", formatSize(result.DBSize))
 	if result.OmittedAttachmentFiles > 0 {
+		fmt.Printf("Attachment files omitted: %d\n", result.OmittedAttachmentFiles)
 		fmt.Fprintf(os.Stderr,
 			"WARNING: %d attachment file(s) referenced by the subset were not copied. The attachment rows were copied, but `export attachments` will fail in the subset until the files are supplied.\n",
 			result.OmittedAttachmentFiles,
 		)
 	}
+	fmt.Printf("Database size: %s\n", formatSize(result.DBSize))
 
 	if int64(subsetRows) > result.Messages {
 		fmt.Fprintf(os.Stderr,
