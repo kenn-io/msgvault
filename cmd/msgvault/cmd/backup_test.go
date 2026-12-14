@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"io"
 	"net"
@@ -254,6 +255,104 @@ func TestRunBackupRestorePackedDefaultAndExplicitLooseCleanup(t *testing.T) {
 	assert.Contains(looseOutput.String(), "SQLite integrity_check ok")
 	assertRestoredCLIBlob(t, backupRestoreTarget, hash, content, false)
 	assert.NoFileExists(staleVectorPath, "overwrite restore removes the excluded derived vector backend")
+}
+
+func TestRunBackupRestoreRejectsLiveDestinationFromDifferentHome(t *testing.T) {
+	require := require.New(t)
+	ctx := t.Context()
+	homeA := t.TempDir()
+	homeB := t.TempDir()
+
+	seedMessage := func(st *store.Store, subject string) {
+		source, err := st.GetOrCreateSource("gmail", "restore-guard@example.test")
+		require.NoError(err)
+		conversationID, err := st.EnsureConversation(ctx, source.ID, subject+" thread", subject)
+		require.NoError(err)
+		messageID, err := st.UpsertMessage(&store.Message{
+			ConversationID:  conversationID,
+			SourceID:        source.ID,
+			SourceMessageID: subject,
+			MessageType:     "email",
+			Subject:         sql.NullString{String: subject, Valid: true},
+		})
+		require.NoError(err)
+		require.NoError(st.UpsertMessageBody(ctx, messageID,
+			sql.NullString{String: "Notebook", Valid: true}, sql.NullString{}))
+	}
+
+	dbA := filepath.Join(homeA, "msgvault.db")
+	storeA := testutil.NewSQLiteTestStoreAt(t, dbA)
+	seedMessage(storeA, "Daylily 0")
+	require.NoError(storeA.Close(), "close source archive")
+	attachmentsA := filepath.Join(homeA, "attachments")
+	require.NoError(os.MkdirAll(attachmentsA, 0o700))
+
+	repoPath := filepath.Join(t.TempDir(), "repo")
+	repo, err := backup.Init(repoPath)
+	require.NoError(err)
+	_, err = backup.Create(ctx, repo, backupapp.New("test"), backup.CreateOptions{
+		DBPath: dbA, ContentDir: attachmentsA, DataDir: homeA,
+	})
+	require.NoError(err, "create source snapshot")
+
+	dbB := filepath.Join(homeB, "msgvault.db")
+	storeB := testutil.NewSQLiteTestStoreAt(t, dbB)
+	seedMessage(storeB, "Magnolia 0")
+	require.NoError(storeB.Close(), "close destination archive")
+	liveB, err := os.ReadFile(dbB)
+	require.NoError(err, "read destination archive")
+
+	owner, err := tryAcquireDaemonOwnerLock(homeB)
+	require.NoError(err, "claim destination daemon ownership")
+	t.Cleanup(func() {
+		if owner != nil {
+			require.NoError(owner.Close(), "release destination daemon ownership")
+		}
+	})
+
+	cfg := &config.Config{HomeDir: homeA, Data: config.DataConfig{DataDir: homeA}}
+	savedRepo := backupRestoreRepo
+	savedTarget := backupRestoreTarget
+	savedOverwrite := backupRestoreOverwrite
+	savedForceUnlock := backupRestoreForceUnlock
+	savedJobs := backupRestoreJobs
+	savedLoose := backupRestoreLooseAttachments
+	savedIntegrityCheck := backupRestoreIntegrityCheck
+	t.Cleanup(func() {
+		backupRestoreRepo = savedRepo
+		backupRestoreTarget = savedTarget
+		backupRestoreOverwrite = savedOverwrite
+		backupRestoreForceUnlock = savedForceUnlock
+		backupRestoreJobs = savedJobs
+		backupRestoreLooseAttachments = savedLoose
+		backupRestoreIntegrityCheck = savedIntegrityCheck
+	})
+	backupRestoreRepo = repoPath
+	backupRestoreTarget = homeB
+	backupRestoreOverwrite = true
+	backupRestoreForceUnlock = false
+	backupRestoreJobs = 1
+	backupRestoreLooseAttachments = false
+	backupRestoreIntegrityCheck = false
+	cmd := &cobra.Command{Use: "restore"}
+	cmd.SetContext(testInvocationContext(ctx, cfg, invocationOptions{}))
+	cmd.SetOut(io.Discard)
+
+	err = runBackupRestore(cmd, nil)
+	require.ErrorContains(err, "daemon is already running",
+		"a restore from home A must refuse a live destination home B")
+	got, err := os.ReadFile(dbB)
+	require.NoError(err, "read destination after refused restore")
+	require.Equal(liveB, got, "refused restore must preserve destination database")
+
+	require.NoError(owner.Close(), "stop destination daemon")
+	owner = nil
+	require.NoError(runBackupRestore(cmd, nil), "retry after stopping destination daemon")
+	restored, err := os.ReadFile(dbB)
+	require.NoError(err, "read restored destination archive")
+	want, err := os.ReadFile(dbA)
+	require.NoError(err, "read source archive")
+	require.Equal(want, restored, "retry must publish the source archive into destination home")
 }
 
 func TestRunBackupRestoreIntoNonexistentConfiguredDataDir(t *testing.T) {

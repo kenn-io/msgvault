@@ -452,16 +452,16 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 	if err != nil {
 		return nil, err
 	}
-	if targetKind == pinnedRestoreTargetUnrelated {
-		if err := c.validateRestoreTargetContents(root, false); err != nil {
-			return nil, err
-		}
-		return lease, nil
-	}
 
+	lockDataDir := c.dataDir
 	lockRoot := root
 	closeLockRoot := false
-	if targetKind != pinnedRestoreTargetDataDir {
+	if targetKind == pinnedRestoreTargetUnrelated {
+		// An unrelated target can still be another msgvault home. The caller's
+		// configured data directory is not the owner of that destination, so
+		// take both exclusion locks in the pinned target itself.
+		lockDataDir = c.target
+	} else if targetKind != pinnedRestoreTargetDataDir {
 		if err := os.MkdirAll(c.dataDir, 0o700); err != nil {
 			return nil, fmt.Errorf("create configured data directory for restore exclusion: %w", err)
 		}
@@ -487,7 +487,7 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 	}
 	// Match daemon startup's global lock order so restore cannot deadlock
 	// against another process that needs both ownership protocols.
-	lease.daemonOwner, err = tryAcquireDaemonOwnerLock(c.dataDir)
+	lease.daemonOwner, err = tryAcquireDaemonOwnerLock(lockDataDir)
 	if err != nil {
 		return nil, fmt.Errorf("acquire daemon exclusion for restore: %w", err)
 	}
@@ -497,7 +497,7 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 			_ = lease.Release()
 		}
 	}()
-	lease.writeOwner, err = tryAcquireWriteOwnerLock(c.dataDir)
+	lease.writeOwner, err = tryAcquireWriteOwnerLock(lockDataDir)
 	if err != nil {
 		return nil, fmt.Errorf("acquire direct-writer exclusion for restore: %w", err)
 	}
@@ -505,8 +505,8 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 		name string
 		path string
 	}{
-		{name: daemonOwnerLockFile, path: daemonOwnerLockPath(c.dataDir)},
-		{name: writeOwnerLockFile, path: writeOwnerLockPath(c.dataDir)},
+		{name: daemonOwnerLockFile, path: daemonOwnerLockPath(lockDataDir)},
+		{name: writeOwnerLockFile, path: writeOwnerLockPath(lockDataDir)},
 	}
 	for _, lock := range locks {
 		rootLockInfo, statErr := lockRoot.Stat(lock.name)
@@ -518,8 +518,13 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 			return nil, fmt.Errorf("inspect configured restore exclusion lock %s: %w", lock.path, statErr)
 		}
 		if !os.SameFile(rootLockInfo, pathLockInfo) {
+			location := "configured archive home"
+			if targetKind == pinnedRestoreTargetUnrelated {
+				location = "restore target"
+			}
 			return nil, fmt.Errorf(
-				"configured archive home changed while acquiring restore exclusion lock %s",
+				"%s changed while acquiring restore exclusion lock %s",
+				location,
 				lock.name,
 			)
 		}
@@ -755,12 +760,12 @@ func printBackupRestoreSummary(w io.Writer, target string, res *backup.RestoreRe
 	return nil
 }
 
-// refuseRestoreIntoLiveDaemonHome rejects a restore target that is the
-// configured archive home while a daemon is running there — the daemon owns
-// that SQLite database, and writing under it would corrupt a live archive
-// (docs/architecture/backup-format.md, Restore). Any responding daemon or
-// held daemon ownership lease counts, including a daemon whose API version or
-// process identity this client cannot verify — it owns the database all the
+// refuseRestoreIntoLiveDaemonHome rejects a restore target while a daemon is
+// running in that target or in the caller's configured archive home — the
+// daemon owns that SQLite database, and writing under it would corrupt a live
+// archive (docs/architecture/backup-format.md, Restore). Any responding daemon
+// or held daemon ownership lease counts, including a daemon whose API version
+// or process identity this client cannot verify — it owns the database all the
 // same. A stopped daemon's home is still non-empty and so requires --overwrite
 // like any other directory. Target and home are compared as filesystem
 // objects, not path strings, so a case-variant or symlinked spelling of the
@@ -770,15 +775,35 @@ func refuseRestoreIntoLiveDaemonHome(target string, cfg *config.Config) error {
 	if err != nil {
 		return err
 	}
+	// The restore caller may be configured for a different archive. The target
+	// can still be a live home owned by another daemon, so inspect the target's
+	// own runtime and ownership lease before allowing any publication there.
+	if target != "" {
+		if err := refuseRestoreIntoDaemonHome(target, target); err != nil {
+			return err
+		}
+	}
 	if !configuredHome {
 		return nil
 	}
-	if rt := findAnyDaemonRuntime(cfg.Data.DataDir); rt != nil {
+	if cfg != nil && cfg.Data.DataDir != "" {
+		if err := refuseRestoreIntoDaemonHome(target, cfg.Data.DataDir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func refuseRestoreIntoDaemonHome(target, dataDir string) error {
+	if dataDir == "" {
+		return nil
+	}
+	if rt := findAnyDaemonRuntime(dataDir); rt != nil {
 		return fmt.Errorf(
 			"backup restore: target %s is the live archive home of a running daemon; stop the daemon first (msgvault daemon stop) or restore elsewhere",
 			target)
 	}
-	ownershipHeld, err := daemonOwnerLockHeld(cfg.Data.DataDir)
+	ownershipHeld, err := daemonOwnerLockHeld(dataDir)
 	if err != nil {
 		return fmt.Errorf("backup restore: inspect daemon ownership: %w", err)
 	}
