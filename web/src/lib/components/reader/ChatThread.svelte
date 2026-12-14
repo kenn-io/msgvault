@@ -12,11 +12,10 @@
   import MessageMenu from './MessageMenu.svelte';
   import MessageRecordings from './MessageRecordings.svelte';
   import PersonLink from './PersonLink.svelte';
-  import { bubbleText, chatRuns, linkify, senderKey, splitSender } from './chat-thread';
+  import { bubbleText, chatRuns, linkify, senderKey } from './chat-thread';
 
   let {
     messages,
-    title = '',
     activeId,
     client = undefined,
     bodyPending = () => false,
@@ -27,8 +26,6 @@
     onOpenSettings = undefined,
   }: {
     messages: ArchiveMessageDetail[];
-    /** The conversation's own name, such as a WhatsApp group's subject. */
-    title?: string;
     /** The message the thread opened at, or the one last selected. */
     activeId: number;
     client?: APIClient;
@@ -56,8 +53,8 @@
   const days = $derived(chatRuns(messages));
   // The owner's own participant IDs, known from the messages they sent.
   const ownerIDs = $derived(new Set(messages.flatMap((message) => (message.ownerParticipantID === undefined ? [] : [message.ownerParticipantID]))));
-  // The people in this window, most active first: the senders heard from, or
-  // the recipients when only the owner's messages are loaded.
+  // The people in this window, most active first: the senders heard from and
+  // the recipients of the owner's messages.
   const people = $derived.by(() => {
     const byKey = new Map<string, Person>();
     const add = (key: string, display: string, participantID: number | undefined, weight: number) => {
@@ -68,13 +65,10 @@
     for (const message of messages) {
       if (!message.fromMe && message.sender) add(senderKey(message), message.sender, message.senderParticipantID, 1);
     }
-    // Recipients count for nothing in the ordering, so senders stay first, but each stays reachable.
     for (const message of messages) {
-      for (const recipient of message.recipientParticipants ?? []) {
-        if (ownerIDs.has(recipient.participantID)) continue;
-        // Without a sent message the owner is unknown: a lone recipient of an incoming message is the owner, several are a group.
-        if (!message.fromMe && ownerIDs.size === 0 && (message.recipientParticipants?.length ?? 0) < 2) continue;
-        add(`participant:${recipient.participantID}`, recipient.display, recipient.participantID, message.fromMe ? 1 : 0);
+      if (!message.fromMe) continue;
+      for (const recipient of messageRecipients(message)) {
+        add(`participant:${recipient.participantID}`, recipient.display, recipient.participantID, 1);
       }
     }
     return [...byKey.values()].sort((a, b) => b.count - a.count);
@@ -132,16 +126,7 @@
 <div class="chat">
   <header class="chat-head">
     <div class="chat-head-text">
-      {#if isGroup || people.length === 0}
-        <strong>{title || people.map((p) => p.identity).join(', ') || 'Chat'}</strong>
-        {#if isGroup}
-          <span class="chat-head-sub">{#each people as person, index (person.key)}{#if index > 0}, {/if}<PersonLink name={person.identity} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}</span>
-        {/if}
-      {:else}
-        <strong class="identity"><PersonLink name={people[0].identity} participantID={people[0].participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} /></strong>
-        <!-- A title that only repeats the person's name or identity adds nothing. -->
-        {#if title && title !== people[0].identity && title !== splitSender(people[0].identity).name}<span class="chat-head-sub">{title}</span>{/if}
-      {/if}
+      <strong>{#each people as person, index (person.key)}{#if index > 0}{', '}{/if}<PersonLink name={person.identity} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{:else}Chat{/each}</strong>
     </div>
   </header>
   <div class="chat-body">
@@ -273,25 +258,13 @@
     flex: 1;
   }
 
+  /* Identities wrap, so the address that tells people apart is never cut off. */
   .chat-head-text strong {
-    overflow: hidden;
-    color: var(--text-primary);
-    font-size: var(--font-size-md, 15px);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* One person's identity wraps, so the address that tells them apart is never cut off. */
-  .chat-head-text strong.identity {
-    overflow-wrap: anywhere;
-    white-space: normal;
-  }
-
-  .chat-head-sub {
     max-height: 5em;
     overflow-y: auto;
-    color: var(--text-muted);
-    font-size: var(--font-size-xs);
+    overflow-wrap: anywhere;
+    color: var(--text-primary);
+    font-size: var(--font-size-md, 15px);
   }
 
   .recipients { color: var(--text-muted); font-size: var(--font-size-xs); }

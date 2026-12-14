@@ -60,15 +60,14 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledWith(1);
   });
 
-  it.each(['owner only', 'mixed group', 'incoming group'])('keeps a silent recipient reachable: %s', async (scenario) => {
+  it.each(['owner only', 'mixed group'])('keeps a silent recipient reachable: %s', async (scenario) => {
     const onOpenPerson = vi.fn();
     const recipients = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'You', participantID: 99 }];
     const messages = scenario === 'owner only' ? [mine(1, { recipientParticipants: recipients })] :
-      scenario === 'mixed group' ? [bubble(1, { recipientParticipants: recipients }), mine(2, { recipientParticipants: recipients })] :
-      [bubble(1, { recipientParticipants: [...recipients].reverse() })];
-    render(ChatThread, { messages, title: scenario === 'owner only' ? undefined : 'Trail crew', activeId: 1, onOpenPerson });
+      [bubble(1, { recipientParticipants: recipients }), mine(2, { recipientParticipants: recipients })];
+    render(ChatThread, { messages, activeId: 1, onOpenPerson });
     const header = screen.getByRole('banner');
-    if (scenario !== 'incoming group') expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
+    expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
     if (scenario === 'mixed group') expect(within(header).getAllByRole('button', { name: 'Alice <+15550100>' })).toHaveLength(1);
     await fireEvent.click(within(header).getByRole('button', { name: 'Bea <+15550111>' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
@@ -80,7 +79,7 @@ describe('ChatThread', () => {
       bubble(1, { recipientParticipants: [{ display: 'Bea <+15550111>', participantID: 21 }] }),
       bubble(2, { sender: 'Cy <+15550122>', senderParticipantID: 12 }),
     ];
-    const { container } = render(ChatThread, { messages, title: 'Trail crew', activeId: 1, onOpenPerson });
+    const { container } = render(ChatThread, { messages, activeId: 1, onOpenPerson });
     await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: 'Bea <+15550111>' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
   });
@@ -97,19 +96,13 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledWith(1);
   });
 
-  it('keeps silent group recipients in the header of an incoming-only window', async () => {
+  it('lists only senders in the header of an incoming-only group window', async () => {
     const onOpenPerson = vi.fn();
-    const to = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'Cy <+15550122>', participantID: 22 }];
-    render(ChatThread, { messages: [bubble(1, { recipientParticipants: to })], title: 'Trail crew', activeId: 1, onOpenPerson });
-    const header = screen.getByRole('banner');
-    expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
-    await fireEvent.click(within(header).getByRole('button', { name: 'Cy <+15550122>' }));
-    expect(onOpenPerson).toHaveBeenCalledWith(22, 1);
-  });
-
-  it('keeps the owner out of the header of a one-to-one incoming-only chat', () => {
-    render(ChatThread, { messages: [bubble(1, { recipientParticipants: [{ display: 'You', participantID: 99 }] })], activeId: 1 });
-    expect(within(screen.getByRole('banner')).queryByRole('button', { name: 'You' })).toBeNull();
+    const to = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'You', participantID: 99 }];
+    const { container } = render(ChatThread, { messages: [bubble(1, { recipientParticipants: to })], activeId: 1, onOpenPerson });
+    expect(screen.getByRole('banner').textContent?.trim()).toBe('Alice <+15550100>');
+    await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: 'Bea <+15550111>' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
   });
 
   it('renders a stored image above the preview limit as a named download tile', () => {
@@ -125,7 +118,7 @@ describe('ChatThread', () => {
   it('lists every participant in the header, however many', async () => {
     const onOpenPerson = vi.fn();
     const senders = Array.from({ length: 8 }, (_, index) => bubble(index + 1, { sender: `Person ${index + 1}`, senderParticipantID: 100 + index }));
-    render(ChatThread, { messages: senders, title: 'Big group', activeId: 1, onOpenPerson });
+    render(ChatThread, { messages: senders, activeId: 1, onOpenPerson });
     const header = screen.getByRole('banner');
     expect(within(header).getAllByRole('button')).toHaveLength(8);
     await fireEvent.click(within(header).getByRole('button', { name: 'Person 8' }));
@@ -223,7 +216,6 @@ describe('ChatThread', () => {
         bubble(2, { sender: second, senderParticipantID: 2 }),
         bubble(3, { sender: second, senderParticipantID: 2, recipientParticipants: [{ display: first, participantID: 1 }] }),
       ],
-      title: 'Team',
       activeId: 3,
       onOpenPerson,
     });
@@ -234,11 +226,6 @@ describe('ChatThread', () => {
     expect(screen.getByRole('article', { name: 'Message 3' }).textContent).toContain(`${second}: `);
     await fireEvent.click(within(document.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: first }));
     expect(onOpenPerson).toHaveBeenCalledWith(1, 3);
-  });
-
-  it.each(['Alice', 'Alice <+15550100>'])('shows the address once in a one-to-one header titled %s', (title) => {
-    render(ChatThread, { messages: [bubble(1)], title, activeId: 1 });
-    expect(screen.getByRole('banner').textContent?.trim()).toBe('Alice <+15550100>');
   });
 
   it('keeps the snippet and offers Retry when the full message fails to load', async () => {

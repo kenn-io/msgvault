@@ -76,10 +76,3 @@ export function linkify(text: string): TextPart[] {
 export function bubbleText(raw: string, messageType?: string): string {
   return messageType === 'imessage' ? raw.replace(/\ufffc/g, '') : raw;
 }
-
-/** Splits "Name <+33…>" or "Name <a@b>" into the name and the address. */
-export function splitSender(sender: string): { name: string; address: string } {
-  const match = /^\s*(.*?)\s*<([^<>]+)>\s*$/.exec(sender);
-  if (!match || !match[1]) return { name: sender.trim(), address: match?.[2] ?? '' };
-  return { name: match[1], address: match[2] };
-}
