@@ -237,7 +237,7 @@ Existing copies in the `matrix` source remain there, so search can show both cop
 Room inclusion and exclusion settings apply to bridge portals too. Unlike other Matrix rooms, a bridged chat you include later doesn't get its older history automatically; run `sync-matrix --full` once.
 Encrypted bridge
 events use the Matrix key backup; a missing key fails the bridge sync so it can be
-retried. Events refused with 403 or 404 are counted in the sync summary.
+retried. Events refused with 403 or 404 are counted in the sync summary. Later syncs don't retry refused events older than seven days; run `sync-matrix --full` after access returns.
 
 msgvault opens the bridge database read-only. The first run for a number
 imports everything the bridge has; later runs start seven days before the last
