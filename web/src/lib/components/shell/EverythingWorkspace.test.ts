@@ -469,6 +469,20 @@ describe('EverythingWorkspace', () => {
     state.destroy();
   });
 
+  it('explains the full-text candidate limit', async () => {
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json(exploreResponse({
+      rows: [entry(1)], candidate_pool_saturated: true
+    })));
+    const state = new ExploreState(window);
+    state.replaceTransient({ query: 'meeting', searchMode: 'full_text' });
+    const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
+
+    expect(await screen.findByText('Searched only the 10,000 most recent matches.')).toBeDefined();
+    rendered.unmount();
+    state.destroy();
+  });
+
   it('explains how to refine a semantic search when the candidate pool is capped', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const fetchFn = vi.fn<typeof fetch>(async (input) => {

@@ -10,6 +10,8 @@ backend uses a different scoring model.
 
 ## Full-Text Ranking
 
+Full-text API searches with more than 10,000 matches return results newest first rather than by relevance.
+
 ### SQLite
 
 SQLite uses FTS5 `bm25()` over the `messages_fts` virtual table. msgvault passes

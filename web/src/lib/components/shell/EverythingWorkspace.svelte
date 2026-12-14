@@ -763,7 +763,7 @@
   {#if loader.result?.candidatePoolSaturated}
     <div class="search-limit" role="status">
       <p>
-        <span class="search-limit__title">More results may match.</span>
+        <span class="search-limit__title">{exploreState.current.searchMode === 'full_text' ? 'Searched only the 10,000 most recent matches.' : 'More results may match.'}</span>
         Narrow with from:alice@example.com, after:2025-01-01, or label:important.
       </p>
       <Button label="Refine search" size="sm" surface="soft" onclick={() => searchInput?.focus()} />

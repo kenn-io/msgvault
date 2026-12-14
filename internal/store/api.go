@@ -592,6 +592,8 @@ type searchOperator struct {
 	args      []any
 }
 
+const MaxExploreCandidateMessageIDs = 10_000
+
 const messageSearchDateOrder = "COALESCE(m.sent_at, m.received_at, m.internal_date) DESC, m.id DESC"
 
 type messageSearchSQL struct {
@@ -604,11 +606,16 @@ type messageSearchSQL struct {
 	args       []any
 	orderArgs  []any
 	fts        bool
+	indexHint  string
 }
 
 // buildMessageSearchSQL keeps candidate-only and full-message searches on the
 // same filters and ranking, including the subject/snippet fallback without FTS.
 func (s *Store) buildMessageSearchSQL(ctx context.Context, q *search.Query, ftsAvailable bool) messageSearchSQL {
+	return s.buildMessageSearchSQLMode(ctx, q, ftsAvailable, false)
+}
+
+func (s *Store) buildMessageSearchSQLMode(ctx context.Context, q *search.Query, ftsAvailable, rowIDs bool) messageSearchSQL {
 	var visibility string
 	// The FTS index covers source-deleted messages too: soft deletion only
 	// stamps deleted_from_source_at, leaving the FTS5 row (and the PG
@@ -627,7 +634,7 @@ func (s *Store) buildMessageSearchSQL(ctx context.Context, q *search.Query, ftsA
 		visibility = LiveMessagesWhere("m", true)
 	}
 
-	plan := s.buildMessageSearchSQLWithVisibility(ctx, q, ftsAvailable, visibility)
+	plan := s.buildMessageSearchSQLWithVisibilityMode(ctx, q, ftsAvailable, visibility, rowIDs)
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	incoming, incomingArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	scope += incoming
@@ -637,12 +644,16 @@ func (s *Store) buildMessageSearchSQL(ctx context.Context, q *search.Query, ftsA
 	return plan
 }
 
-func (s *Store) buildMessageSearchSQLWithVisibility(ctx context.Context, q *search.Query, ftsAvailable bool, visibility string) messageSearchSQL {
-	plan := s.buildMessageSearchCriteria(q, ftsAvailable, false)
+func (s *Store) buildMessageSearchSQLWithVisibilityMode(ctx context.Context, q *search.Query, ftsAvailable bool, visibility string, rowIDs bool) messageSearchSQL {
+	plan := s.buildMessageSearchCriteria(q, ftsAvailable, rowIDs)
 	s.preferOperatorLookups(ctx, &plan)
 	// The policy condition binds no arguments; keep it after the operator
 	// conditions so each condition stays aligned with its arguments.
-	plan.conditions = append(append([]string{visibility}, plan.conditions...), LexicalMessageWhere("m", q.IncludeCold))
+	policy := LexicalMessageWhere("m", q.IncludeCold)
+	if !s.IsPostgreSQL() {
+		policy = sqliteLexicalMessageWhere("m", q.IncludeCold)
+	}
+	plan.conditions = append(append([]string{visibility}, plan.conditions...), policy)
 	plan.where = strings.Join(plan.conditions, " AND ")
 	return plan
 }
@@ -680,6 +691,9 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 		} else {
 			join, where, orderBy, orderArgCount := s.dialect.FTSSearchClause(rowIDs, q.TextTerms)
 			ftsJoin = join
+			if rowIDs && !s.IsPostgreSQL() {
+				ftsJoin = ""
+			}
 			ftsOrder = orderBy
 			ftsOrderArgCount = orderArgCount
 			conditions = append(conditions, where)
@@ -1068,6 +1082,35 @@ func (s *Store) buildMessageSearchCriteria(q *search.Query, ftsAvailable, rowIDs
 	}
 }
 
+// newestMessageSearchPlan orders common searches by date, using the date index
+// for unrestricted FTS searches and leaving filtered searches to the planner.
+func (s *Store) newestMessageSearchPlan(ctx context.Context, q *search.Query, ftsAvailable, candidates bool) messageSearchSQL {
+	plan := s.buildMessageSearchSQLMode(ctx, q, ftsAvailable, true)
+	plan.rank = ""
+	plan.orderArgs = nil
+	plan.orderBy = messageSearchDateOrder
+	// The three conditions are visibility, the FTS predicate, and lexical
+	// policy. OR branches can hide other filters inside their one condition.
+	unrestricted := plan.fts && len(q.TextTerms) > 0 && !q.HasOR() && len(plan.conditions) == 3 &&
+		!sourcescope.Restricted(ctx) && !sourcescope.IncomingRestricted(ctx) && q.DeletionScope != search.DeletionScopeDeleted
+	if candidates {
+		plan.orderBy = "m.sent_at DESC NULLS LAST, m.source_id ASC, COALESCE(NULLIF(m.source_message_id, ''), CAST(m.id AS TEXT)) ASC"
+		if !s.IsPostgreSQL() && unrestricted {
+			plan.indexHint = " INDEXED BY idx_messages_sent_at"
+		}
+	} else if !s.IsPostgreSQL() && unrestricted && (q.DeletionScope == search.DeletionScopeActive || q.DeletionScope == "") {
+		plan.indexHint = " INDEXED BY idx_messages_live_sent_at"
+	}
+	return plan
+}
+
+func (s *Store) cappedMessageSearchCount(ctx context.Context, plan messageSearchSQL, limit int) (int64, error) {
+	var total int64
+	args := append(append([]any{}, plan.args...), limit+1)
+	err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM (SELECT m.id FROM messages m "+plan.join+" WHERE "+plan.where+" LIMIT ?) matches", args...).Scan(&total)
+	return total, err
+}
+
 // Broad operators pay a capped probe so operators matching up to an eighth
 // of the archive run in time that follows their matches.
 const searchOperatorShare = 8
@@ -1124,7 +1167,7 @@ func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []a
 			m.hidden_text_present,
 			m.size_estimate
 		FROM (
-			SELECT m.id%s FROM messages m
+			SELECT m.id%s FROM messages m%s
 			%s
 			WHERE %s
 			ORDER BY %s
@@ -1139,7 +1182,7 @@ func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []a
 		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)
 		LEFT JOIN conversations c ON c.id = m.conversation_id
 		ORDER BY %s
-	`, participantSummarySenderSQL, rankColumn, plan.join, plan.where, innerOrder, outerOrder)
+	`, participantSummarySenderSQL, rankColumn, plan.indexHint, plan.join, plan.where, innerOrder, outerOrder)
 
 	// Bind rank in the SELECT list before WHERE; ORDER BY reuses its alias.
 	args := make([]any, 0, len(plan.args)+len(plan.orderArgs)+2)
@@ -1154,8 +1197,11 @@ func messageSearchPageSQL(plan messageSearchSQL, offset, limit int) (string, []a
 func (s *Store) searchMessagesQueryImpl(
 	ctx context.Context, q *search.Query, offset, limit int, ftsAvailable bool,
 ) ([]APIMessage, int64, error) {
-	plan := s.buildMessageSearchSQL(ctx, q, ftsAvailable)
+	return s.searchMessagesQueryWithThreshold(ctx, q, offset, limit, ftsAvailable, MaxExploreCandidateMessageIDs)
+}
 
+func (s *Store) searchMessagesQueryWithThreshold(ctx context.Context, q *search.Query, offset, limit int, ftsAvailable bool, threshold int) ([]APIMessage, int64, error) {
+	plan := s.buildMessageSearchSQL(ctx, q, ftsAvailable)
 	// Count query.
 	countSQL := fmt.Sprintf(`
 		SELECT COUNT(*)
@@ -1163,8 +1209,6 @@ func (s *Store) searchMessagesQueryImpl(
 		%s
 		WHERE %s
 	`, plan.join, plan.where)
-
-	searchSQL, resultArgs := messageSearchPageSQL(plan, offset, limit)
 
 	var (
 		total              int64
@@ -1178,6 +1222,46 @@ func (s *Store) searchMessagesQueryImpl(
 			return nil
 		},
 		func(ctx context.Context) error {
+			pagePlan := plan
+			if plan.fts {
+				rankedCtx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				var cappedTotal int64
+				var probeErr, rankedQueryErr error
+				var rankedMessages []APIMessage
+				var rankedIDs []int64
+				rankedScanErr := RunIndependentReads(ctx, s.db.DB,
+					func(ctx context.Context) error {
+						cappedTotal, probeErr = s.cappedMessageSearchCount(ctx, plan, threshold)
+						if probeErr != nil || cappedTotal > int64(threshold) {
+							cancel()
+						}
+						return nil
+					},
+					func(context.Context) error {
+						searchSQL, resultArgs := messageSearchPageSQL(plan, offset, limit)
+						rows, err := s.db.QueryContext(rankedCtx, searchSQL, resultArgs...)
+						if err != nil {
+							rankedQueryErr = err
+							return nil
+						}
+						defer func() { _ = rows.Close() }()
+						rankedMessages, rankedIDs, err = scanMessageRows(rows)
+						return err
+					},
+				)
+				if probeErr != nil {
+					queryErr = probeErr
+					return nil
+				}
+				if cappedTotal > int64(threshold) {
+					pagePlan = s.newestMessageSearchPlan(ctx, q, ftsAvailable, false)
+				} else {
+					messages, ids, queryErr = rankedMessages, rankedIDs, rankedQueryErr
+					return rankedScanErr
+				}
+			}
+			searchSQL, resultArgs := messageSearchPageSQL(pagePlan, offset, limit)
 			rows, err := s.db.QueryContext(ctx, searchSQL, resultArgs...)
 			if err != nil {
 				queryErr = err

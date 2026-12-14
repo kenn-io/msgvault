@@ -40,10 +40,19 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 		requirements.NoError(s.UpsertMessageBody(ids[tier], sql.NullString{String: "bodyneedle", Valid: true}, sql.NullString{}))
 		requirements.NoError(s.UpsertFTS(ids[tier], "needle", "bodyneedle", "", "", ""))
 	}
+	emailSource, err := s.GetOrCreateSource("gmail", "synthetic:email")
+	requirements.NoError(err)
+	emailRoom, err := s.EnsureConversation(t.Context(), emailSource.ID, "email", "Email")
+	requirements.NoError(err)
+	_, err = s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM conversation_policy WHERE conversation_id=?`), emailRoom)
+	requirements.NoError(err)
+	ids["email"], err = s.UpsertMessage(&store.Message{SourceID: emailSource.ID, ConversationID: emailRoom, SourceMessageID: "email", MessageType: "email", Subject: sql.NullString{String: "needle", Valid: true}})
+	requirements.NoError(err)
+	requirements.NoError(s.UpsertFTS(ids["email"], "needle", "bodyneedle", "", "", ""))
 	listed, listTotal, err := s.ListMessagesContext(t.Context(), 0, 20, nil)
 	requirements.NoError(err)
-	assertions.Len(listed, 1)
-	assertions.Equal(int64(1), listTotal)
+	assertions.Len(listed, 2)
+	assertions.Equal(int64(2), listTotal)
 	summaries, err := s.GetMessagesSummariesByIDsContext(t.Context(), []int64{ids["full"], ids["cold"]})
 	requirements.NoError(err)
 	assertions.Len(summaries, 1)
@@ -69,12 +78,12 @@ func TestConversationPolicySearchDefaultAndIncludeCold(t *testing.T) {
 		query string
 		want  []int64
 	}{
-		{"subject:needle", []int64{ids["full"]}},
-		{"bodyneedle", []int64{ids["full"]}},
-		{"bodyneedle include:cold", []int64{ids["full"], ids["cold"]}},
-		{"subject:needle include:cold", []int64{ids["full"], ids["cold"]}},
-		{"subject:needle | subject:absent", []int64{ids["full"]}},
-		{"subject:needle | subject:absent include:cold", []int64{ids["full"], ids["cold"]}},
+		{"subject:needle", []int64{ids["full"], ids["email"]}},
+		{"bodyneedle", []int64{ids["full"], ids["email"]}},
+		{"bodyneedle include:cold", []int64{ids["full"], ids["cold"], ids["email"]}},
+		{"subject:needle include:cold", []int64{ids["full"], ids["cold"], ids["email"]}},
+		{"subject:needle | subject:absent", []int64{ids["full"], ids["email"]}},
+		{"subject:needle | subject:absent include:cold", []int64{ids["full"], ids["cold"], ids["email"]}},
 	} {
 		t.Run(tc.query, func(t *testing.T) {
 			requirements := require.New(t)
