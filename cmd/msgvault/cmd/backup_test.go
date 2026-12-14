@@ -153,6 +153,79 @@ func TestBackupRestoreTargetCoordinatorDefersMissingCaseVariantMatch(t *testing.
 	require.ErrorAs(writeErr, &heldErr, "case-variant data-directory write lock is held")
 }
 
+func TestRestoreUnrelatedCaseSensitiveSibling(t *testing.T) {
+	require := require.New(t)
+	parent := t.TempDir()
+	configured := filepath.Join(parent, "Home")
+	target := filepath.Join(parent, "home")
+	require.NoError(os.Mkdir(configured, 0o700))
+	if _, err := os.Stat(target); err == nil {
+		t.Skip("filesystem is case-insensitive")
+	} else {
+		require.ErrorIs(err, os.ErrNotExist)
+	}
+
+	source := t.TempDir()
+	dbPath := filepath.Join(source, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	require.NoError(st.Close())
+	attachments := filepath.Join(source, "attachments")
+	require.NoError(os.Mkdir(attachments, 0o700))
+	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(err)
+	_, err = backup.Create(t.Context(), repo, backupapp.New("test"), backup.CreateOptions{
+		DBPath: dbPath, ContentDir: attachments, DataDir: source,
+	})
+	require.NoError(err)
+
+	cfg := &config.Config{Data: config.DataConfig{DataDir: configured}}
+	coordinator, coordinated, err := backupRestoreTargetCoordinator(target, false, cfg)
+	require.NoError(err)
+	require.True(coordinated)
+	require.NotNil(coordinator)
+	require.NoError(os.Mkdir(target, 0o700))
+	content := filepath.Join(target, "existing")
+	require.NoError(os.WriteFile(content, []byte("keep"), 0o600))
+	root, err := os.OpenRoot(target)
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(root.Close()) })
+	_, err = coordinator.AcquireRestoreTarget(t.Context(), root)
+	require.ErrorContains(err, "not empty")
+	require.NoFileExists(daemonOwnerLockPath(target))
+	require.NoFileExists(writeOwnerLockPath(target))
+	require.NoError(os.Remove(content))
+
+	// A failed attempt may leave lock files; the next attempt must accept them.
+	lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
+	require.NoError(err)
+	require.NoError(lease.Release())
+	checked := false
+	_, err = backup.Restore(t.Context(), repo, backupapp.New("test"), backup.RestoreOptions{
+		TargetDir: target, Overwrite: true, TargetCoordinator: coordinator,
+		Progress: func(event backup.ProgressEvent) {
+			if checked || event.Stage != backup.ProgressStageAttachments {
+				return
+			}
+			checked = true
+			owner, ownerErr := tryAcquireDaemonOwnerLock(target)
+			if owner != nil {
+				require.NoError(owner.Close())
+			}
+			var held daemonOwnerLockHeldError
+			require.ErrorAs(ownerErr, &held)
+			writer, writerErr := tryAcquireWriteOwnerLock(target)
+			if writer != nil {
+				require.NoError(writer.Close())
+			}
+			var writeHeld writeOwnerLockHeldError
+			require.ErrorAs(writerErr, &writeHeld)
+		},
+	})
+	require.NoError(err)
+	require.True(checked)
+	require.FileExists(filepath.Join(target, "msgvault.db"))
+}
+
 func TestRunBackupRestorePackedDefaultAndExplicitLooseCleanup(t *testing.T) {
 	cfg := testConfigValue()
 

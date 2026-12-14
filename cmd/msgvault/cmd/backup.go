@@ -398,10 +398,7 @@ func backupRestoreTargetCoordinator(
 		}
 	}
 	if !mayNeedCoordination {
-		if overwrite {
-			return coordinator, false, nil
-		}
-		return nil, false, nil
+		return coordinator, true, nil
 	}
 	if overwrite && configuredVectorPath != "" {
 		restoredDatabasePath := filepath.Join(target, backupapp.New(Version).DBFileName())
@@ -447,6 +444,13 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 	targetKind, err := c.classifyPinnedRestoreTarget(root)
 	if err != nil {
 		return nil, err
+	}
+	if targetKind == pinnedRestoreTargetUnrelated {
+		// Check before creating lock artifacts, while accepting artifacts left by
+		// an earlier attempt so an interrupted restore can be retried.
+		if err := c.validateRestoreTargetContents(root, true); err != nil {
+			return nil, err
+		}
 	}
 	lease, err := c.newRestoreTargetLease(root, targetKind)
 	if err != nil {
@@ -535,7 +539,7 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 		}
 		closeLockRoot = false
 	}
-	if err := c.validateRestoreTargetContents(root, targetKind == pinnedRestoreTargetDataDir); err != nil {
+	if err := c.validateRestoreTargetContents(root, targetKind != pinnedRestoreTargetDatabaseDir); err != nil {
 		return nil, err
 	}
 	success = true
