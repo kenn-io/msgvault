@@ -77,7 +77,7 @@ func (s *Syncer) recordAttachmentRepairOutcome(ctx context.Context, messageID, s
 }
 
 func (s *Syncer) deferAttachmentRepair(ctx context.Context, messageID string) error {
-	if version, ok := s.deferredAttachmentRepairs[messageID]; ok && version == mime.DecoderVersion {
+	if version, ok := s.deferredAttachmentRepairs[messageID]; ok && version >= mime.DecoderVersion {
 		return nil
 	}
 	detail := fmt.Sprintf("MIME decoder v%d", mime.DecoderVersion)

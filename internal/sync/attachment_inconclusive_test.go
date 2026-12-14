@@ -501,7 +501,7 @@ func TestDeferredAttachmentRepairDecoderVersions(t *testing.T) { //nolint:parall
 
 func TestDeferredAttachmentRepairFreshIngest(t *testing.T) {
 	for _, complete := range []bool{true, false} {
-		name := "incomplete overwrites newer outcome"
+		name := "incomplete preserves newer outcome"
 		if complete {
 			name = "complete without attachments resolves outcome"
 		}
@@ -538,8 +538,74 @@ func TestDeferredAttachmentRepairFreshIngest(t *testing.T) {
 				assert.Empty(t, deferred)
 			} else {
 				require.Len(t, deferred, 1)
-				assert.Equal(t, fmt.Sprintf("MIME decoder v%d", mime.DecoderVersion), deferred[0].Detail)
+				assert.Equal(t, fmt.Sprintf("MIME decoder v%d", mime.DecoderVersion+1), deferred[0].Detail)
 			}
 		})
 	}
+}
+
+func TestRepairMessageClearsOnlyItsDeferral(t *testing.T) {
+	e := attachmentPersistenceEnv(t)
+	ctx := t.Context()
+	opts := &Options{AttachmentsDir: filepath.Join(e.TmpDir, "attachments")}
+	for _, id := range []string{"first", "second"} {
+		e.Mock.AddMessage(id, testMIMEWithAttachment(), []string{"INBOX"})
+	}
+	service := New(e.Mock, e.Store, opts)
+	seed, err := service.Full(ctx, testEmail)
+	require.NoError(t, err)
+	source := e.CreateSource(t)
+	for _, id := range []string{"first", "second"} {
+		require.NoError(t, e.Store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+			SyncRunID: seed.SyncRunID, SourceMessageID: id,
+			Phase: store.SyncRunItemPhaseAttachmentRepair, Status: store.SyncRunItemStatusSkipped,
+			ErrorKind: syncItemKindAttachmentInconclusive, ErrorMessage: fmt.Sprintf("MIME decoder v%d", mime.DecoderVersion),
+		}))
+	}
+	_, err = service.RepairMessage(ctx, RepairRequest{Reference: "first", SourceID: source.ID})
+	require.NoError(t, err)
+	deferred, err := e.Store.ListDeferredAttachmentRepairsContext(ctx, source.ID)
+	require.NoError(t, err)
+	require.Len(t, deferred, 1)
+	assert.Equal(t, "second", deferred[0].SourceMessageID)
+}
+
+func TestPendingAttachmentReplayPreservesNewerDeferral(t *testing.T) {
+	e := attachmentPersistenceEnv(t)
+	ctx := t.Context()
+	const id = "pending"
+	raw := testemail.NewMessage().
+		WithAttachment("good.bin", "application/octet-stream", []byte("recoverable")).
+		WithAttachment("bad.bin", "application/octet-stream", []byte("Hello World!")).Bytes()
+	broken := []byte(strings.Replace(string(raw), "SGVsbG8gV29ybGQh", "S", 1))
+	e.Mock.AddMessage(id, broken, []string{"INBOX"})
+	blocked := filepath.Join(e.TmpDir, "blocked")
+	require.NoError(t, os.WriteFile(blocked, []byte("not a directory"), 0600))
+	seed, err := New(e.Mock, e.Store, &Options{AttachmentsDir: blocked}).Full(ctx, testEmail)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, seed.Errors)
+	source := e.CreateSource(t)
+	newer := fmt.Sprintf("MIME decoder v%d", mime.DecoderVersion+1)
+	require.NoError(t, e.Store.RecordSyncRunItemContext(ctx, store.SyncRunItem{
+		SyncRunID: seed.SyncRunID, SourceMessageID: id,
+		Phase: store.SyncRunItemPhaseAttachmentRepair, Status: store.SyncRunItemStatusSkipped,
+		ErrorKind: syncItemKindAttachmentInconclusive, ErrorMessage: newer,
+	}))
+	service := New(e.Mock, e.Store, &Options{AttachmentsDir: filepath.Join(e.TmpDir, "attachments")})
+	summary, err := service.Incremental(ctx, source)
+	require.NoError(t, err)
+	assert.Zero(t, summary.Errors)
+	ids, err := e.Store.MessageExistsBatchContext(ctx, source.ID, []string{id})
+	require.NoError(t, err)
+	refs, err := e.Store.MessageMIMEAttachmentsContext(ctx, ids[id])
+	require.NoError(t, err)
+	require.Len(t, refs, 1)
+	assert.Equal(t, "good.bin", refs[0].Filename)
+	deferred, err := e.Store.ListDeferredAttachmentRepairsContext(ctx, source.ID)
+	require.NoError(t, err)
+	require.Len(t, deferred, 1)
+	assert.Equal(t, newer, deferred[0].Detail)
+	items, err := e.Store.ListSyncRunItemsContext(ctx, summary.SyncRunID, store.SyncRunItemStatusSkipped, 10)
+	require.NoError(t, err)
+	assert.Empty(t, items)
 }

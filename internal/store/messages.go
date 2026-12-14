@@ -2819,7 +2819,16 @@ func (s *Store) PersistRepairMessageWithParticipantsContext(
 			data.Message.RFC822MessageID, messageID); err != nil {
 			return fmt.Errorf("replace repair message RFC Message-ID: %w", err)
 		}
-		return s.persistAttachmentSnapshotWith(q, messageID, data.MIMEAttachmentReplacement)
+		if err := s.persistAttachmentSnapshotWith(q, messageID, data.MIMEAttachmentReplacement); err != nil {
+			return err
+		}
+		if _, err := q.Exec(`DELETE FROM sync_run_items
+			WHERE sync_run_id IN (SELECT id FROM sync_runs WHERE source_id = ?)
+			AND source_message_id = ? AND phase = ? AND status = ?`,
+			expected.SourceID, expected.SourceMessageID, SyncRunItemPhaseAttachmentRepair, SyncRunItemStatusSkipped); err != nil {
+			return fmt.Errorf("clear repair message deferrals: %w", err)
+		}
+		return nil
 	}
 	messageID, err := s.persistMessageWithParticipantsTransaction(
 		ctx, attributionLock{Sources: []int64{expected.SourceID}},
