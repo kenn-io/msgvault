@@ -37,10 +37,8 @@ type migrateExecer interface {
 // rights on its own schema can bring up the embedding tables. This differs
 // from the read-only SkipMigrate path, which suppresses ALL DDL.
 //
-// The defaultDim argument is informational: a per-dimension HNSW index
-// will be created lazily for the first generation that exercises a new
-// dimension. If defaultDim > 0, Migrate eagerly creates the index for
-// that dimension so the first ANN query doesn't pay the index build.
+// A positive defaultDim eagerly prepares both HNSW indexes when supported.
+// CreateGeneration handles other widths lazily. Wider vectors use exact search.
 func Migrate(ctx context.Context, db migrateExecer, defaultDim int, skipExtension bool) error {
 	return migrate(ctx, db, defaultDim, skipExtension, "")
 }
@@ -148,14 +146,30 @@ func migrate(ctx context.Context, db migrateExecer, defaultDim int, skipExtensio
 	return nil
 }
 
+// pgvector stores float32 vectors beyond the vector_cosine_ops HNSW
+// limit. Keep their full width and rank by cosine distance without an ANN
+// index. See https://github.com/pgvector/pgvector#hnsw and #vector-type.
+const (
+	maxHNSWDimensions   = 2000
+	maxVectorDimensions = 16000
+)
+
+func useHNSW(dim int) (bool, error) {
+	if dim <= 0 || dim > maxVectorDimensions {
+		return false, fmt.Errorf("invalid dimension %d: pgvector supports 1 to %d", dim, maxVectorDimensions)
+	}
+	return dim <= maxHNSWDimensions, nil
+}
+
 // EnsureVectorIndex creates a partial HNSW cosine index restricted to
 // rows where dimension = dim. The partial WHERE guard lets generations
 // with different dimensions coexist in the same embeddings table — the
 // expression cast `(embedding::vector(dim))` only fires for rows that
 // already match, so a 4-dim row never trips a 768-dim index. Idempotent.
+// Exact-only dimensions need no index.
 func EnsureVectorIndex(ctx context.Context, db migrateExecer, dim int, extensionSchema string) error {
-	if dim <= 0 {
-		return fmt.Errorf("invalid dimension %d", dim)
+	if enabled, err := useHNSW(dim); err != nil || !enabled {
+		return err
 	}
 	// vector_cosine_ops matches the cosine-similarity distance operator
 	// (<=>) used by Search. HNSW build cost is modest for empty
