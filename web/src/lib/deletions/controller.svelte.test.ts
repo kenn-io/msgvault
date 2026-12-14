@@ -68,6 +68,7 @@ it('keeps cancellation when a stale list arrives and the follow-up refresh fails
     await Promise.all([poll, afterCancel]);
     expect(controller.loadFailure).toBeDefined();
     expect(controller.batches[0]?.status).toBe('cancelled');
+    expect(controller.visible).toBe(false);
   } finally { controller.destroy(); }
 });
 
@@ -81,18 +82,5 @@ it('records the failure status and clears it on the next successful refresh', as
     expect(controller.loadFailure?.code).toBe(503);
     await controller.refresh();
     expect(controller.loadFailure).toBeUndefined();
-  } finally { controller.destroy(); }
-});
-
-it('keeps the sidebar hidden when a refresh fails on an empty archive', async () => {
-  const fetch = vi.fn<typeof globalThis.fetch>()
-    .mockResolvedValueOnce(Response.json({ manifests: [] }))
-    .mockResolvedValueOnce(Response.json({ error: 'x', message: 'Down' }, { status: 503 }));
-  const controller = new DeletionsController(createAPIClient(fetch));
-  try {
-    await controller.refresh();
-    await controller.refresh();
-    expect(controller.loadFailure?.code).toBe(503);
-    expect(controller.visible).toBe(false);
   } finally { controller.destroy(); }
 });

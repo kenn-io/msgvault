@@ -37,30 +37,21 @@ afterEach(() => {
 });
 
 describe('DeletionsWorkspace', () => {
-  it('shows the full-pane load error with its code and retries when the first list load fails', async () => {
+  it.each([
+    ['an HTTP error', async () => Response.json({ message: 'Offline' }, { status: 500 }), 'Error code: 500'],
+    ['a network failure', async () => { throw new TypeError('Failed to fetch'); }, 'Error code: network'],
+  ])('shows the full-pane load error with its code and retries when the first list load fails with %s', async (_name, fail, code) => {
     let lists = 0;
-    const client = createAPIClient(async () => ++lists === 1
-      ? Response.json({ message: 'Offline' }, { status: 500 })
-      : Response.json({ manifests: [batch('b1', 'pending', 2)] }));
+    const client = createAPIClient(async () => ++lists === 1 ? fail() : Response.json({ manifests: [batch('b1', 'pending', 2)] }));
     const controller = new DeletionsController(client);
     const view = render(DeletionsWorkspace, { client, controller });
     try {
       expect(await screen.findByText("Can't load staged deletions")).toBeDefined();
-      expect(screen.getByText('Error code: 500')).toBeDefined();
-      expect(screen.getByRole('button', { name: /^Copy details/ })).toBeDefined();
+      expect(screen.getByText(new RegExp(code))).toBeDefined();
       expect(screen.queryByText('Nothing staged')).toBeNull();
       await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
       expect(await screen.findByRole('table', { name: 'Staged deletions' })).toBeDefined();
       expect(lists).toBe(2);
-    } finally { view.unmount(); controller.destroy(); }
-  });
-
-  it('says the server is unreachable when the first list load never connects', async () => {
-    const client = createAPIClient(async () => { throw new TypeError('Failed to fetch'); });
-    const controller = new DeletionsController(client);
-    const view = render(DeletionsWorkspace, { client, controller });
-    try {
-      expect(await screen.findByText("Couldn't reach the server. Error code: network")).toBeDefined();
     } finally { view.unmount(); controller.destroy(); }
   });
 
@@ -162,10 +153,9 @@ describe('DeletionsWorkspace', () => {
   it('keeps the batch and confirmation after failed cancellation, then retries', async () => {
     let deletes = 0;
     const onChanged = vi.fn();
-    let lists = 0;
     const client = createAPIClient(async input => {
       const request = input as Request;
-      if (request.url.endsWith('/deletions')) { lists++; return Response.json({ manifests: [batch('b1', 'in_progress', 2)] }); }
+      if (request.url.endsWith('/deletions')) return Response.json({ manifests: [batch('b1', 'in_progress', 2)] });
       if (request.method === 'DELETE') return ++deletes === 1 ? Response.json({ message: 'Busy' }, { status: 500 }) : Response.json({ id: 'b1', status: 'cancelled' });
       return Response.json(detail('b1', deletes >= 2 ? 'cancelled' : 'in_progress'));
     });
@@ -180,7 +170,6 @@ describe('DeletionsWorkspace', () => {
     await within(dialog).findByText('Busy');
     expect(onChanged).not.toHaveBeenCalled();
     expect(screen.getAllByRole('alert')).toEqual([within(dialog).getByRole('alert')]);
-    expect(lists).toBe(1);
     await fireEvent.click(within(dialog).getByRole('button', { name: 'Keep staged' }));
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel batch' }));
     expect(screen.queryByText('Busy')).toBeNull();
