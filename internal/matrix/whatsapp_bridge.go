@@ -112,6 +112,7 @@ type bridgeLogin struct {
 }
 
 type bridgeMessage struct {
+	RawID      string
 	WAID       string // WhatsApp message ID, the native importers' source_message_id
 	ChatJID    string
 	SenderJID  string
@@ -133,7 +134,7 @@ type bridgeSnapshot struct {
 	rooms        []string
 }
 
-func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time.Time, rooms []string) (*bridgeSnapshot, error) {
+func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []string) (*bridgeSnapshot, error) {
 	logins, err := b.logins(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -197,8 +198,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 	if len(rooms) == 0 {
 		return snap, nil
 	}
-	roomArgs := make([]any, 0, len(rooms)+3)
-	roomArgs = append(roomArgs, since.UnixNano())
+	roomArgs := make([]any, 0, len(rooms)+2)
 	roomValues := make([]any, 0, len(rooms))
 	for _, room := range rooms {
 		roomValues = append(roomValues, room)
@@ -212,7 +212,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 		       COALESCE(p.mxid, ''), p.name
 		FROM message m
 		JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver
-		WHERE m.timestamp >= ? AND (
+		WHERE (
 		    (m.room_receiver <> '' AND EXISTS (SELECT 1 FROM user_login l WHERE l.bridge_id = m.bridge_id AND l.user_mxid = ? AND l.id = m.room_receiver)) OR
 		    (m.room_receiver = '' AND EXISTS (SELECT 1 FROM user_portal u JOIN user_login l ON l.bridge_id = u.bridge_id AND l.user_mxid = u.user_mxid AND l.id = u.login_id WHERE u.bridge_id = m.bridge_id AND u.user_mxid = ? AND u.portal_id = m.room_id AND u.portal_receiver = m.room_receiver))
 		  )
@@ -227,7 +227,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 		if err := rows.Scan(&rawID, &mxid, &chat, &receiver, &ts, &edits, &roomID, &portalName); err != nil {
 			return err
 		}
-		sender, waID, ok := splitBridgeMessageID(rawID, chat)
+		sender, waID, ok := splitBridgeMessageID(rawID)
 		if strings.HasPrefix(rawID, "fake:") || strings.HasPrefix(waID, "FAKE::") {
 			return nil
 		}
@@ -240,7 +240,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 			return fmt.Errorf("unsupported WhatsApp bridge message key for room %s", chat)
 		}
 		snap.messages = append(snap.messages, bridgeMessage{
-			WAID: waID, ChatJID: chat, SenderJID: sender, Receiver: receiver,
+			RawID: rawID, WAID: waID, ChatJID: chat, SenderJID: sender, Receiver: receiver,
 			EventID: id.EventID(mxid), RoomID: id.RoomID(roomID), PortalName: portalName,
 			Timestamp: time.Unix(0, ts).UTC(), EditCount: edits,
 		})
@@ -272,15 +272,15 @@ func (b *WhatsAppBridge) logins(ctx context.Context, userID string) ([]bridgeLog
 
 // waIDForEvent maps a bridged event to its WhatsApp message ID.
 func (b *WhatsAppBridge) waIDForEvent(ctx context.Context, eventID id.EventID) (string, error) {
-	var rawID, chat string
-	err := b.db.QueryRowContext(ctx, `SELECT id, room_id FROM message WHERE mxid = ? LIMIT 1`, eventID.String()).Scan(&rawID, &chat)
+	var rawID string
+	err := b.db.QueryRowContext(ctx, `SELECT id FROM message WHERE mxid = ? LIMIT 1`, eventID.String()).Scan(&rawID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	_, waID, _ := splitBridgeMessageID(rawID, chat)
+	_, waID, _ := splitBridgeMessageID(rawID)
 	return waID, nil
 }
 
@@ -333,16 +333,12 @@ func (snap *bridgeSnapshot) canonicalChat(jid string) string {
 // splitBridgeMessageID splits mautrix-whatsapp's "<chat>:<sender>:<id>"
 // message key. JIDs in it carry no device part, so the first colon ends the
 // sender.
-func splitBridgeMessageID(rawID, chat string) (sender, waID string, ok bool) {
-	rest, found := strings.CutPrefix(rawID, chat+":")
-	if !found {
+func splitBridgeMessageID(rawID string) (sender, waID string, ok bool) {
+	parts := strings.SplitN(rawID, ":", 3)
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
 		return "", "", false
 	}
-	i := strings.Index(rest, ":")
-	if i <= 0 || i == len(rest)-1 {
-		return "", "", false
-	}
-	return rest[:i], rest[i+1:], true
+	return parts[1], parts[2], true
 }
 
 // splitJID returns a JID's user part without agent or device, and its server.
@@ -446,7 +442,7 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 		return nil, err
 	}
 	rooms = slices.DeleteFunc(rooms, func(room string) bool { return !roomIncluded(room, opts.Rooms, opts.ExcludeRooms) })
-	snap, err := bridge.snapshot(ctx, opts.UserID, since, rooms)
+	snap, err := bridge.snapshot(ctx, opts.UserID, rooms)
 	if err != nil {
 		return nil, err
 	}
@@ -520,11 +516,7 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		sourceID: source.ID, selfID: selfID, people: map[string]int64{login.Phone: selfID},
 		convs: map[string]int64{}, sum: sum,
 	}
-	ids := make([]string, 0, len(messages))
-	for _, msg := range messages {
-		ids = append(ids, msg.WAID)
-	}
-	stored, err := scoped.StoredMessagesContext(ctx, source.ID, whatsAppBridgeRawFormat, ids)
+	messages, stored, err := bridgeMessagesToRevisit(ctx, scoped, source.ID, messages, since)
 	if err != nil {
 		return err
 	}
@@ -550,6 +542,27 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		return err
 	}
 	return scoped.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, source.ID, "")
+}
+
+func bridgeMessagesToRevisit(ctx context.Context, s *store.Store, sourceID int64, messages []bridgeMessage, since time.Time) ([]bridgeMessage, map[string]store.StoredMessage, error) {
+	ids := make([]string, 0, len(messages))
+	for _, msg := range messages {
+		ids = append(ids, msg.WAID)
+	}
+	exists, err := s.MessageExistsBatchContext(ctx, sourceID, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	messages = slices.DeleteFunc(messages, func(msg bridgeMessage) bool {
+		_, found := exists[msg.WAID]
+		return msg.Timestamp.Before(since) && found
+	})
+	ids = ids[:0]
+	for _, msg := range messages {
+		ids = append(ids, msg.WAID)
+	}
+	stored, err := s.StoredMessagesContext(ctx, sourceID, whatsAppBridgeRawFormat, ids)
+	return messages, stored, err
 }
 
 // whatsAppBridgeRaw is the stored raw form: the bridged event, the edit that
@@ -813,7 +826,7 @@ func (imp *whatsAppBridgeImporter) replaceReactions(ctx context.Context, msg bri
 		timestamp     int64
 	}
 	var reactions []reaction
-	err := imp.bridge.each(ctx, `SELECT sender_id, emoji, timestamp FROM reaction WHERE room_id = ? AND room_receiver = ? AND message_id = ?`, []any{msg.ChatJID, msg.Receiver, msg.ChatJID + ":" + msg.SenderJID + ":" + msg.WAID}, func(rows *sql.Rows) error {
+	err := imp.bridge.each(ctx, `SELECT sender_id, emoji, timestamp FROM reaction WHERE room_id = ? AND room_receiver = ? AND message_id = ?`, []any{msg.ChatJID, msg.Receiver, msg.RawID}, func(rows *sql.Rows) error {
 		var r reaction
 		if err := rows.Scan(&r.sender, &r.emoji, &r.timestamp); err != nil {
 			return err
@@ -876,7 +889,7 @@ func (imp *whatsAppBridgeImporter) reconcileMissing(ctx context.Context, since t
 				continue
 			}
 			var exists bool
-			err := imp.bridge.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM message m JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver WHERE p.mxid = ? AND m.id = ?)`, raw.Event.RoomID.String(), raw.ChatJID+":"+raw.SenderJID+":"+raw.MessageID).Scan(&exists)
+			err := imp.bridge.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM message m JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver WHERE p.mxid = ? AND m.mxid = ?)`, raw.Event.RoomID.String(), raw.Event.ID.String()).Scan(&exists)
 			if err != nil {
 				return err
 			}

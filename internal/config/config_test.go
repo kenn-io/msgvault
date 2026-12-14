@@ -1147,6 +1147,9 @@ export_dir = "~/custom/exports"
 [oauth]
 client_secrets = "~/secrets/client.json"
 
+[matrix]
+whatsapp_bridge_db = "~/bridge.db"
+
 [sync]
 rate_limit_qps = 10
 `
@@ -1165,6 +1168,7 @@ rate_limit_qps = 10
 
 	expectedSecrets := filepath.Join(home, "secrets/client.json")
 	assert.Equal(expectedSecrets, cfg.OAuth.ClientSecrets)
+	assert.Equal(filepath.Join(home, "bridge.db"), cfg.Matrix.WhatsAppBridgeDB)
 
 	assert.Equal(10, cfg.Sync.RateLimitQPS)
 }
@@ -1276,6 +1280,9 @@ export_dir = "exports"
 
 [oauth]
 client_secrets = "secrets/client.json"
+
+[matrix]
+whatsapp_bridge_db = "bridge.db"
 `
 	require.NoError(os.WriteFile(configPath, []byte(configContent), 0o644), "failed to write config file")
 
@@ -1288,6 +1295,7 @@ client_secrets = "secrets/client.json"
 
 	expectedSecrets := filepath.Join(tmpDir, "secrets/client.json")
 	assert.Equal(expectedSecrets, cfg.OAuth.ClientSecrets)
+	assert.Equal(filepath.Join(tmpDir, "bridge.db"), cfg.Matrix.WhatsAppBridgeDB)
 }
 
 func TestLoadExplicitPathWithTilde(t *testing.T) {

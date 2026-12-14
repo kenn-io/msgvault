@@ -21,18 +21,18 @@ import (
 )
 
 func TestSplitBridgeMessageID(t *testing.T) {
-	sender, waID, ok := splitBridgeMessageID("123@g.us:456@lid:3EB0ABC", "123@g.us")
+	sender, waID, ok := splitBridgeMessageID("123@g.us:456@lid:3EB0ABC")
 	assert.True(t, ok)
 	assert.Equal(t, "456@lid", sender)
 	assert.Equal(t, "3EB0ABC", waID)
-	sender, waID, ok = splitBridgeMessageID("123@g.us:456@lid:abc:def", "123@g.us")
+	sender, waID, ok = splitBridgeMessageID("123@g.us:456@lid:abc:def")
 	assert.True(t, ok)
 	assert.Equal(t, "456@lid", sender)
 	assert.Equal(t, "abc:def", waID)
 
-	_, _, ok = splitBridgeMessageID("other@g.us:456@lid:3EB0ABC", "123@g.us")
-	assert.False(t, ok, "a key from another chat is rejected")
-	_, _, ok = splitBridgeMessageID("123@g.us:456@lid:", "123@g.us")
+	_, _, ok = splitBridgeMessageID("other@g.us:456@lid:3EB0ABC")
+	assert.True(t, ok, "a re-keyed portal retains its original message key")
+	_, _, ok = splitBridgeMessageID("123@g.us:456@lid:")
 	assert.False(t, ok, "an empty message ID is rejected")
 }
 
@@ -106,9 +106,14 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	f.message(t, "41711111111@s.whatsapp.net", "41700000009", "41711111111@s.whatsapp.net", "THEIRS", "$theirs", now, 0)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '222@lid', '33600000001', '!dm:example.org', 'Alice (WA)')`)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '120363@g.us', '', '!group:example.org', 'Bike ride')`)
+	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '999@g.us', '', '!later:example.org', 'Later')`)
+	f.exec(t, `INSERT INTO user_portal VALUES ('whatsapp', ?, '33600000001', '999@g.us', '')`, me)
+	f.message(t, "999@g.us", "", "333@lid", "WA-INCLUDED", "$included", now.Add(-32*24*time.Hour), 0)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', 'status@broadcast', '33600000001', '!status:example.org', 'Status')`)
 	f.exec(t, `INSERT INTO user_portal VALUES ('whatsapp', ?, '33600000001', '120363@g.us', '')`, me)
 	f.message(t, "222@lid", "33600000001", "222@lid", "WA-IN", "$in", now.Add(-3*time.Hour), 0)
+	f.exec(t, `UPDATE message SET id = ? WHERE mxid = ?`, "33611111111@s.whatsapp.net:222@lid:WA-IN", "$in")
+	f.exec(t, `INSERT INTO reaction VALUES ('whatsapp', ?, '', '333@lid', '👍', '222@lid', '33600000001', ?)`, "33611111111@s.whatsapp.net:222@lid:WA-IN", now.UnixNano())
 	f.message(t, "222@lid", "33600000001", "111@lid", "WA-OUT", "$out", now.Add(-2*time.Hour), 1)
 	f.message(t, "222@lid", "33600000001", "222@lid", "WA-DESKTOP", "$desktop", now.Add(-90*time.Minute), 0)
 	f.message(t, "120363@g.us", "", "333@lid", "WA-GROUP", "$group", now.Add(-time.Hour), 0)
@@ -118,11 +123,12 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	f.message(t, "120363@g.us", "", "333@lid", "WA-BAD", "$bad", now.Add(-time.Hour), 0)
 
 	events := map[string]string{
-		"$in":      `{"type":"m.room.message","event_id":"$in","room_id":"!dm:example.org","sender":"@whatsapp_lid-222:example.org","origin_server_ts":1,"content":{"msgtype":"m.text","body":"hello"}}`,
-		"$out":     `{"type":"m.room.message","event_id":"$out","room_id":"!dm:example.org","sender":"@me:example.org","origin_server_ts":2,"content":{"msgtype":"m.text","body":"> <@whatsapp_lid-222:example.org> hello\n\nhi bak","m.relates_to":{"m.in_reply_to":{"event_id":"$in"}}}}`,
-		"$desktop": `{"type":"m.room.message","event_id":"$desktop","room_id":"!dm:example.org","sender":"@whatsapp_lid-222:example.org","origin_server_ts":3,"content":{"msgtype":"m.text","body":"from desktop too"}}`,
-		"$group":   `{"type":"m.room.message","event_id":"$group","room_id":"!group:example.org","sender":"@whatsapp_lid-333:example.org","origin_server_ts":4,"content":{"msgtype":"m.image","body":"pic.jpg","filename":"pic.jpg","url":"mxc://example.org/pic"}}`,
-		"$old":     `{"type":"m.room.message","event_id":"$old","room_id":"!group:example.org","sender":"@whatsapp_lid-333:example.org","origin_server_ts":0,"content":{"msgtype":"m.text","body":"last month"}}`,
+		"$included": `{"type":"m.room.message","event_id":"$included","room_id":"!later:example.org","sender":"@a:example.org","content":{"msgtype":"m.text","body":"included"}}`,
+		"$in":       `{"type":"m.room.message","event_id":"$in","room_id":"!dm:example.org","sender":"@whatsapp_lid-222:example.org","origin_server_ts":1,"content":{"msgtype":"m.text","body":"hello"}}`,
+		"$out":      `{"type":"m.room.message","event_id":"$out","room_id":"!dm:example.org","sender":"@me:example.org","origin_server_ts":2,"content":{"msgtype":"m.text","body":"> <@whatsapp_lid-222:example.org> hello\n\nhi bak","m.relates_to":{"m.in_reply_to":{"event_id":"$in"}}}}`,
+		"$desktop":  `{"type":"m.room.message","event_id":"$desktop","room_id":"!dm:example.org","sender":"@whatsapp_lid-222:example.org","origin_server_ts":3,"content":{"msgtype":"m.text","body":"from desktop too"}}`,
+		"$group":    `{"type":"m.room.message","event_id":"$group","room_id":"!group:example.org","sender":"@whatsapp_lid-333:example.org","origin_server_ts":4,"content":{"msgtype":"m.image","body":"pic.jpg","filename":"pic.jpg","url":"mxc://example.org/pic"}}`,
+		"$old":      `{"type":"m.room.message","event_id":"$old","room_id":"!group:example.org","sender":"@whatsapp_lid-333:example.org","origin_server_ts":0,"content":{"msgtype":"m.text","body":"last month"}}`,
 	}
 	var fetches atomic.Int64
 	mux := http.NewServeMux()
@@ -180,9 +186,9 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	defer func() { _ = bridge.Close() }()
 	portals, err := bridge.PortalRooms(t.Context(), me)
 	require.NoError(err)
-	assert.Equal([]string{"!dm:example.org", "!group:example.org"}, portals)
+	assert.Equal([]string{"!dm:example.org", "!group:example.org", "!later:example.org"}, portals)
 
-	opts := WhatsAppBridgeOptions{UserID: me}
+	opts := WhatsAppBridgeOptions{UserID: me, ExcludeRooms: []string{"!later:example.org"}}
 	sum, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
 	require.NoError(err)
 	assert.Equal(int64(1), sum.Logins, "only the logins of the syncing Matrix account are imported")
@@ -241,6 +247,10 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participant_identifiers WHERE identifier_type = 'whatsapp' AND identifier_value IN ('+33611111111', '+33622222222')`).Scan(&identifiers))
 	assert.Equal(2, identifiers, "senders carry whatsapp phone identifiers, not Matrix ghost IDs")
 
+	var reactions int
+	require.NoError(st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM reactions WHERE message_id = ?`), ids["WA-IN"]).Scan(&reactions))
+	assert.Equal(1, reactions)
+
 	// The next run revisits the window and refetches bridge-stored and refused events.
 	before := fetches.Load()
 	sum, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
@@ -249,6 +259,12 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	assert.Equal(int64(0), sum.MessagesUpdated)
 	assert.Equal(int64(5), sum.MessagesProcessed, "the month-old message is outside the window")
 	assert.Equal(int64(4), fetches.Load()-before, "bridge messages are refetched to check redactions and replies")
+	f.message(t, "120363@g.us", "", "333@lid", "WA-LATE", "$late", now.Add(-31*24*time.Hour), 0)
+	events["$late"] = `{"type":"m.room.message","event_id":"$late","room_id":"!group:example.org","sender":"@a:example.org","content":{"msgtype":"m.text","body":"late"}}`
+	opts.ExcludeRooms = nil
+	sum, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.NoError(err)
+	assert.Equal(int64(2), sum.MessagesAdded, "old new history and a newly included room are imported")
 	beforeExcluded := fetches.Load()
 	excluded, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me, ExcludeRooms: portals})
 	require.NoError(err)
