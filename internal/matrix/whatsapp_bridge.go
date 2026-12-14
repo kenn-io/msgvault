@@ -196,20 +196,11 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 	if len(rooms) == 0 {
 		return snap, nil
 	}
-	var hasReactions bool
-	if err := b.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reaction')`).Scan(&hasReactions); err != nil {
-		return nil, err
-	}
 	roomArgs := make([]any, 0, len(rooms)+3)
 	roomArgs = append(roomArgs, since.UnixNano())
 	roomValues := make([]any, 0, len(rooms))
 	for _, room := range rooms {
 		roomValues = append(roomValues, room)
-	}
-	recent := `m.timestamp >= ?`
-	if hasReactions {
-		recent = `(m.timestamp >= ? OR EXISTS (SELECT 1 FROM reaction r WHERE r.bridge_id = m.bridge_id AND r.room_receiver = m.room_receiver AND r.message_id = m.id AND r.timestamp >= ?))`
-		roomArgs = append(roomArgs, since.UnixNano())
 	}
 	roomArgs = append(roomArgs, userID, userID)
 	roomArgs = append(roomArgs, roomValues...)
@@ -220,7 +211,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 		       COALESCE(p.mxid, ''), p.name
 		FROM message m
 		JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver
-		WHERE `+recent+` AND (
+		WHERE m.timestamp >= ? AND (
 		    (m.room_receiver <> '' AND EXISTS (SELECT 1 FROM user_login l WHERE l.bridge_id = m.bridge_id AND l.user_mxid = ? AND l.id = m.room_receiver)) OR
 		    (m.room_receiver = '' AND EXISTS (SELECT 1 FROM user_portal u JOIN user_login l ON l.bridge_id = u.bridge_id AND l.user_mxid = u.user_mxid AND l.id = u.login_id WHERE u.bridge_id = m.bridge_id AND u.user_mxid = ? AND u.portal_id = m.room_id AND u.portal_receiver = m.room_receiver))
 		  )
@@ -465,19 +456,6 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 		} else if overlap := last.StartedAt.Add(-whatsAppBridgeWindow); overlap.Before(since) {
 			since = overlap
 		}
-		pending, pendingErr := s.GetLatestCheckpointedSyncByType(ctx, source.ID, WhatsAppBridgeSyncType)
-		if pendingErr != nil && !errors.Is(pendingErr, store.ErrSyncRunNotFound) {
-			return nil, pendingErr
-		}
-		if pendingErr == nil {
-			previousSince, parseErr := time.Parse(time.RFC3339Nano, pending.CursorBefore.String)
-			if parseErr != nil {
-				return nil, fmt.Errorf("invalid WhatsApp bridge checkpoint: %w", parseErr)
-			}
-			if previousSince.Before(since) {
-				since = previousSince
-			}
-		}
 	}
 	if full {
 		since = time.Unix(0, 0)
@@ -534,7 +512,7 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 	checkpoint := func() *store.Checkpoint {
 		return &store.Checkpoint{
 			MessagesProcessed: sum.MessagesProcessed, MessagesAdded: sum.MessagesAdded,
-			MessagesUpdated: sum.MessagesUpdated, ErrorsCount: sum.ErrorsCount, PageToken: since.UTC().Format(time.RFC3339Nano),
+			MessagesUpdated: sum.MessagesUpdated, ErrorsCount: sum.ErrorsCount,
 		}
 	}
 	defer func() {
@@ -552,9 +530,6 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 			_ = scoped.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, err.Error(), checkpoint())
 		}
 	}()
-	if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
-		return err
-	}
 	selfID, err := scoped.EnsureParticipantByPhone(ctx, login.Phone, "", whatsAppSourceType)
 	if err != nil {
 		return fmt.Errorf("ensure self participant: %w", err)
@@ -572,18 +547,13 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 	if err != nil {
 		return err
 	}
-	for i, msg := range messages {
+	for _, msg := range messages {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		sum.MessagesProcessed++
 		if err := imp.importMessage(ctx, msg, stored); err != nil {
 			return fmt.Errorf("message %s: %w", msg.WAID, err)
-		}
-		if (i+1)%200 == 0 {
-			if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
-				return err
-			}
 		}
 	}
 	if err := imp.reconcileMissing(ctx, since, snap.rooms); err != nil {
@@ -651,9 +621,13 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	body := messageBody(content)
 	var edit *event.Event
 	if msg.EditCount > 0 {
+		previousErrors := imp.sum.ErrorsCount
 		edit, err = imp.latestEdit(ctx, evt)
 		if err != nil {
 			return err
+		}
+		if exists && imp.sum.ErrorsCount > previousErrors {
+			return nil
 		}
 		if edit != nil {
 			body = editedBody(evt, edit.Content.AsMessage().NewContent)
@@ -852,13 +826,6 @@ func (imp *whatsAppBridgeImporter) recordDecryptError(err error) {
 }
 
 func (imp *whatsAppBridgeImporter) replaceReactions(ctx context.Context, msg bridgeMessage, messageID int64) error {
-	var exists bool
-	if err := imp.bridge.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'reaction')`).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
 	var refs []store.ReactionRef
 	type reaction struct {
 		sender, emoji string

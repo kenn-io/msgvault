@@ -242,7 +242,7 @@ retried. Events refused with 403 or 404 are counted in the sync summary.
 msgvault opens the bridge database read-only. The first run for a number
 imports everything the bridge has; later runs start seven days before the last
 successful run, and
-`sync-matrix --full` revisits everything. Deletions and edits of older messages outside the sync window require `--full`. The bridge only knows messages from
+`sync-matrix --full` revisits everything. Deletions, edits, and reaction changes on older messages require `--full`. The bridge only knows messages from
 the moment a number was linked (or what its history sync delivered), so keep
 an earlier WhatsApp Desktop import for older history.
 
