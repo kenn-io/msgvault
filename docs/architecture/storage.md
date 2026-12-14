@@ -132,8 +132,8 @@ from retained MIME on the next sync or with `repair-derived`; that pass does not
 rewrite subjects, participants, or attachment metadata. Those fields require
 message repair or re-import when their old projections contain NUL.
 
-A stray `boundary` parameter on a `text/html` part does not make it multipart.
-The parser ignores that unused parameter when decoding the HTML leaf, preserving
+A stray `boundary` parameter on a `text/html` or `text/plain` part does not make it multipart.
+The parser ignores that unused parameter when decoding the text leaf, preserving
 the original MIME, decoded content, and attachment occurrence keys. Transfer
 decoding errors and other diagnostics that indicate content loss remain failures.
 

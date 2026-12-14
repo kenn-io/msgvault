@@ -15,6 +15,7 @@ func TestParseHTMLBoundaryParameter(t *testing.T) {
 		nested, attached                     bool
 	}{
 		{name: "HTML body", contentType: "text/html", encoding: "quoted-printable", content: "<p>retained =3D body</p>"},
+		{name: "plain body", contentType: "text/plain", encoding: "quoted-printable", content: "retained =3D body"},
 		{name: "nested base64", contentType: "text/html", encoding: "base64", content: base64.StdEncoding.EncodeToString([]byte("<p>retained body</p>")), nested: true},
 		{name: "case and folded parameter", contentType: "Text/HTML", encoding: "quoted-printable", content: "<p>retained body</p>"},
 		{name: "literal boundary lines", contentType: "text/html", encoding: "8bit", content: "<pre>\r\n--unused\r\nContent-Type: text/plain\r\n\r\nliteral text\r\n--unused--\r\n</pre>"},
@@ -39,7 +40,7 @@ func TestParseHTMLBoundaryParameter(t *testing.T) {
 					assert, require := assert.New(t), require.New(t)
 					got, err := parser.parse(raw)
 					require.NoError(err)
-					assert.False(got.Incomplete, "a boundary parameter does not make an HTML leaf multipart")
+					assert.False(got.Incomplete, "a boundary parameter does not make a text leaf multipart")
 					assert.Equal(want.BodyHTML, got.BodyHTML)
 					assert.Equal(want.GetBodyText(), got.GetBodyText())
 					assert.Equal(want.Attachments, got.Attachments, "contents and physical part keys must be preserved")
@@ -73,7 +74,6 @@ func TestParseHTMLBoundaryPreservesDestructiveErrors(t *testing.T) {
 	}{
 		{name: "invalid HTML base64", contentType: "text/html", encoding: "base64", content: "S"},
 		{name: "invalid nested HTML base64", contentType: "text/html", encoding: "base64", content: "S", nested: true},
-		{name: "other media type", contentType: "text/plain", encoding: "quoted-printable", content: "retained body"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
