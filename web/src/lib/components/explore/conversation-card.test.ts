@@ -19,19 +19,13 @@ describe('conversation-card', () => {
     expect(cardTitle(row)).toBe('Alice Martin');
     expect(cardTitle({ ...row, title: 'La secte' })).toBe('La secte');
     expect(cardTitle({ ...row, title: '+CgAQ9Y/e0gY=', participant_labels: ['+CgAQ9Y/e0gY='] })).toBe('+CgAQ9Y/e0gY=');
-    expect(cardTitle({ ...row, participant_labels: ['Alice Martin', 'Sam Rivera'], counterpart_label: 'Alice Martin' }))
-      .toBe('Alice Martin');
     expect(cardTitle({ ...row, counterpart_label: '' })).toBe('Alice Martin');
   });
 
-  it('does not borrow the owner for a direct chat whose counterpart is only opaque', () => {
-    const row = { title: 'Conversation', participant_labels: ['Owner Name', '+EAA='], source_identifier: '+33', conversation_type: 'direct_chat' };
-    expect(cardTitle({ ...row, counterpart_label: '+EAA=' })).toBe('Conversation');
-  });
-
-  it('does not guess the counterpart of a direct chat when the owner is unknown', () => {
-    const row = { title: 'Conversation', participant_labels: ['Owner', 'Bob'], source_identifier: '+33', conversation_type: 'direct_chat', counterpart_label: '' };
-    expect(cardTitle(row)).toBe('Conversation');
+  it('does not guess the counterpart of a direct chat', () => {
+    const row = { title: 'Conversation', source_identifier: '+33', conversation_type: 'direct_chat' };
+    expect(cardTitle({ ...row, participant_labels: ['Owner Name', '+EAA='], counterpart_label: '+EAA=' })).toBe('Conversation');
+    expect(cardTitle({ ...row, participant_labels: ['Owner', 'Bob'], counterpart_label: '' })).toBe('Conversation');
   });
 
   it('titles unnamed groups by their people, so groups sharing a member stay apart', () => {

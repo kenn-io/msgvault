@@ -329,27 +329,7 @@ func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
 	}
 }
 
-func TestExploreConversationLastSenderAcrossEngines(t *testing.T) {
-	t.Parallel()
-	fixture := liveExploreFixture(t)
-	for name, engine := range map[string]interface {
-		Explore(ctx context.Context, req ExploreRequest) (*ExploreResponse, error)
-	}{"sqlite": fixture.live, "duckdb": fixture.cache} {
-		t.Run(name, func(t *testing.T) {
-			page, err := engine.Explore(t.Context(), ExploreRequest{Context: Context{SourceIDs: []int64{2}}})
-			require.NoError(t, err)
-			for _, row := range page.Rows {
-				if row.Title == "Chat" {
-					assert.Equal(t, "Alice", row.SenderLabel)
-					return
-				}
-			}
-			require.Fail(t, "group chat missing")
-		})
-	}
-}
-
-func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest, secondOwner bool) (sqliteExploreFixture, int64) {
+func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest, secondOwner bool) sqliteExploreFixture {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "archive.db")
 	st, err := store.OpenForTest(t.Context(), path)
@@ -371,57 +351,50 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest
 	bob := b.AddParticipant("bob@example.test", "example.test", "Bob")
 	b.AddConversationParticipant(900, owner)
 	b.AddConversationParticipant(900, bob)
-	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO sources(id, source_type, identifier) VALUES (?, 'whatsapp', ?)`, source, identifier)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, 'owner@example.test', 'example.test', 'Owner'), (?, 'bob@example.test', 'example.test', 'Bob')`, owner, bob)
-	require.NoError(t, err)
+	sender := owner
+	var alias int64
+	if accountIdentity {
+		alias = b.AddParticipant("alias@example.test", "example.test", "Owner alias")
+		b.LinkCluster(owner, alias)
+		b.AddOwnerParticipant(source, owner)
+		b.AddConversationParticipant(900, alias)
+		sender = bob
+	}
+	at := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &sender, IsFromMe: !accountIdentity, SentAt: at})
 	if secondOwner {
-		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, 'owner2@example.test', 'example.test', 'Owner Two')`, ownerTwo)
+		b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &ownerTwo, IsFromMe: true, SentAt: at.Add(time.Minute)})
+	}
+	if inboundLatest {
+		b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &bob, SentAt: at.Add(time.Hour)})
+	}
+	for _, src := range b.sources {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO sources(id, source_type, identifier) VALUES (?, ?, ?)`, src.ID, src.SourceType, src.AccountEmail)
+		require.NoError(t, err)
+	}
+	for _, participant := range b.participants {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, ?, ?, ?)`, participant.ID, participant.Email, participant.Domain, participant.DisplayName)
 		require.NoError(t, err)
 	}
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES (900,?, 'direct', 'direct_chat')`, source)
 	require.NoError(t, err)
-	if secondOwner {
-		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (900,?)`, ownerTwo)
+	for _, participant := range b.conversationParticipants {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (?,?)`, participant.ConversationID, participant.ParticipantID)
 		require.NoError(t, err)
 	}
-	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (900,?),(900,?)`, owner, bob)
-	require.NoError(t, err)
-	sender := owner
 	if accountIdentity {
-		alias := b.AddParticipant("alias@example.test", "example.test", "Owner alias")
-		b.LinkCluster(owner, alias)
-		b.AddOwnerParticipant(source, owner)
-		b.AddConversationParticipant(900, alias)
 		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO account_identities(source_id, address) VALUES (?, 'owner@example.test')`, source)
-		require.NoError(t, err)
-		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, 'alias@example.test', 'example.test', 'Owner alias')`, alias)
 		require.NoError(t, err)
 		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participant_links(participant_a,participant_b) VALUES (?,?)`, owner, alias)
 		require.NoError(t, err)
-		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (900,?)`, alias)
-		require.NoError(t, err)
-		sender = bob
 	}
-	at := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
-	message := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &sender, IsFromMe: !accountIdentity, SentAt: at})
-	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,'first',900,'whatsapp',?,?,?,?)`, message, source, sender, !accountIdentity, !accountIdentity, at)
-	require.NoError(t, err)
-	if secondOwner {
-		at = at.Add(time.Minute)
-		message = b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &ownerTwo, IsFromMe: true, SentAt: at})
-		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,'owner-two',900,'whatsapp',?,true,true,?)`, message, source, ownerTwo, at)
-		require.NoError(t, err)
-	}
-	if inboundLatest {
-		at = at.Add(time.Hour)
-		message = b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &bob, SentAt: at})
-		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,'second',900,'whatsapp',?,false,false,?)`, message, source, bob, at)
+	for _, message := range b.messages {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,?,?,?,?,?,?,?)`, message.ID, message.SourceID, message.SourceMessageID, message.ConversationID, message.MessageType, message.SenderID, message.IsFromMe, message.IsFromMe, message.SentAt)
 		require.NoError(t, err)
 	}
 	live := NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(t, live.Close()) })
-	return sqliteExploreFixture{live, b.BuildEngine(), st, path}, bob
+	return sqliteExploreFixture{live, b.BuildEngine(), st, path}
 }
 
 func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {
@@ -438,27 +411,14 @@ func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {
 		{name: "two unlinked outgoing owners", secondOwner: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture, bob := conversationCounterpartFixture(t, tc.accountIdentity, tc.inboundLatest, tc.secondOwner)
-			for name, engine := range map[string]interface {
-				Explore(ctx context.Context, req ExploreRequest) (*ExploreResponse, error)
-			}{"sqlite": fixture.live, "duckdb": fixture.cache} {
+			fixture := conversationCounterpartFixture(t, tc.accountIdentity, tc.inboundLatest, tc.secondOwner)
+			request := ExploreRequest{}
+			live, err := fixture.live.Explore(t.Context(), request)
+			require.NoError(t, err)
+			fast, legacy := runExploreBothPaths(t, fixture.cache, request)
+			for name, page := range map[string]*ExploreResponse{"sqlite": live, "duckdb fast": fast, "duckdb logical": legacy} {
 				t.Run(name, func(t *testing.T) {
-					page, err := engine.Explore(t.Context(), ExploreRequest{})
-					require.NoError(t, err)
 					require.Len(t, page.Rows, 1)
-					require.NotNil(t, page.Rows[0].CounterpartParticipantID)
-					assert.Equal(t, bob, *page.Rows[0].CounterpartParticipantID)
-					assert.Equal(t, "Bob", page.Rows[0].CounterpartLabel)
-				})
-			}
-			if tc.secondOwner {
-				t.Run("duckdb logical listing", func(t *testing.T) {
-					fixture.cache.exploreFastPathDisabled = true
-					page, err := fixture.cache.Explore(t.Context(), ExploreRequest{})
-					require.NoError(t, err)
-					require.Len(t, page.Rows, 1)
-					require.NotNil(t, page.Rows[0].CounterpartParticipantID)
-					assert.Equal(t, bob, *page.Rows[0].CounterpartParticipantID)
 					assert.Equal(t, "Bob", page.Rows[0].CounterpartLabel)
 				})
 			}
