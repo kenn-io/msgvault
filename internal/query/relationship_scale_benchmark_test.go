@@ -163,7 +163,7 @@ func BenchmarkExploreScaleQueries(b *testing.B) {
 	if root == "" {
 		b.Skip("run BenchmarkExploreScaleBuild with a scratch directory first")
 	}
-	for _, name := range []string{"People", "Domains", "DomainDrill", "DomainDetail", "DomainPeople", "DomainOverview"} {
+	for _, name := range []string{"People", "Domains", "DomainDrill", "DomainDetail", "DomainPeople", "DomainOverview", "DomainCalendar", "DomainPage"} {
 		b.Run(name, func(b *testing.B) {
 			engine, err := NewDuckDBEngine(b.Context(), root, "", nil, DuckDBOptions{MemoryLimit: *relationshipScaleMemory})
 			require.NoError(b, err)
@@ -179,6 +179,38 @@ func BenchmarkExploreScaleQueries(b *testing.B) {
 			for range b.N {
 				start := time.Now()
 				switch name {
+				case "DomainCalendar", "DomainPage":
+					if name == "DomainPage" {
+						detail, err := engine.GetDomain(b.Context(), "domain-0.example.test", Context{})
+						require.NoError(b, err)
+						require.NotNil(b, detail)
+					}
+					after := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
+					before := after.AddDate(1, 0, 0)
+					calendar := make(chan struct {
+						result *ExploreGroupResponse
+						err    error
+					}, 1)
+					go func() {
+						result, err := engine.ExploreGroups(b.Context(), ExploreGroupRequest{Explore: ExploreRequest{Context: Context{Domains: []string{"domain-0.example.test"}, After: &after, Before: &before}, SentOnly: true}, Dimension: "day", Timezone: "UTC", Page: PageSpec{Limit: 366}})
+						calendar <- struct {
+							result *ExploreGroupResponse
+							err    error
+						}{result, err}
+					}()
+					if name == "DomainPage" {
+						result, err := engine.Explore(b.Context(), ExploreRequest{Context: Context{Domains: []string{"domain-0.example.test"}}, Page: PageSpec{Limit: 50}})
+						require.NoError(b, err)
+						require.Equal(b, int64(2544), result.TotalCount)
+					}
+					out := <-calendar
+					require.NoError(b, out.err)
+					var total int64
+					for _, row := range out.result.Rows {
+						total += row.Count
+					}
+					require.Len(b, out.result.Rows, 12)
+					require.Equal(b, int64(1274), total)
 				case "DomainOverview":
 					result, err := engine.ExploreGroups(b.Context(), ExploreGroupRequest{Dimension: "domain", GroupKey: "domain-0.example.test"})
 					require.NoError(b, err)
