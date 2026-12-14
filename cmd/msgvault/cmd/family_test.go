@@ -55,6 +55,7 @@ func TestFamilyShowListsCopiesAndReplies(t *testing.T) {
 	}
 	text, stderr := run(strconv.FormatInt(id, 10))
 	assert.Contains(text, "Message "+strconv.FormatInt(id, 10)+": 2 related copies")
+	assert.Contains(text, "ID\tAccount\tDirection\tDate\tRelation\tSubject\n")
 	assert.Contains(text, strconv.FormatInt(copyID, 10)+"\thome@example.test\t")
 	assert.Contains(text, "\tsame message\tQuote")
 	assert.Contains(text, strconv.FormatInt(replyID, 10)+"\thome@example.test\t")
@@ -64,19 +65,20 @@ func TestFamilyShowListsCopiesAndReplies(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = NULL WHERE id = ?`), replyID)
 	require.NoError(err)
 	_, stderr = run(strconv.FormatInt(id, 10))
-	assert.Equal("1 copies are not indexed yet, so related emails may be missing; sync or run repair-derived, then retry\n", stderr)
+	assert.Equal("Awaiting indexing: 1 of 3 messages shown. Related emails may be missing. Sync or run repair-derived, then retry.\n", stderr)
 
 	otherConv, err := st.EnsureConversation(t.Context(), home.ID, "other-thread", "Other")
 	require.NoError(err)
 	otherID := persistRelatedMail(t, st, home.ID, otherConv, "m4", "other@example.test", "")
+	text, stderr = run(strconv.FormatInt(otherID, 10))
+	assert.Contains(text, "0 related copies")
+	assert.Equal("All messages shown are indexed. Other archived emails are awaiting indexing and may be related.\n", stderr)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = NULL WHERE id = ?`), otherID)
 	require.NoError(err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = 'complete' WHERE id = ?`), replyID)
 	require.NoError(err)
 	_, stderr = run(strconv.FormatInt(id, 10))
-	assert.Equal("Some archived emails haven't been indexed yet, so related emails may be missing; sync or run repair-derived, then retry\n", stderr)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = 'complete' WHERE id = ?`), otherID)
-	require.NoError(err)
+	assert.Equal("All messages shown are indexed. Other archived emails are awaiting indexing and may be related.\n", stderr)
 
 	// An oversized copy keeps no header links, as derivation stores none
 	// for it, but its stored Message-ID still matches the opened email.
@@ -89,6 +91,11 @@ func TestFamilyShowListsCopiesAndReplies(t *testing.T) {
 	assert.Contains(text, "(headers not fully read)")
 	assert.Contains(stderr, "1 copies may have related emails this output cannot show")
 	assert.NotContains(stderr, "repair-derived")
+	assert.NotContains(stderr, "All messages shown are indexed")
+	assert.Contains(stderr, "Other archived emails are awaiting indexing")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = 'complete' WHERE id = ?`), otherID)
+	require.NoError(err)
+
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET email_linkage_outcome = NULL WHERE id = ?`), copyID)
 	require.NoError(err)
 	_, err = st.RepairEmailLinkageContext(t.Context(), home.ID, nil)

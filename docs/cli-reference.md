@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-12"
+last_edited: "2026-12-14"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -6744,7 +6744,8 @@ reference it, across accounts and conversations.
 msgvault family show <message-id> [--json]
 ```
 
-Each row prints a message ID, account, role (sent, received, or draft), date,
+The Account column identifies the account holding the copy. Each row also
+shows a message ID, direction (sent, received, or draft), date, subject,
 and the header evidence tying it to the anchor email: the same message, a reply,
 a reply it answers, a forward, a forwarded original, shared references, a
 relation through another copy, or only the same provider thread. Rows appear in
@@ -6767,10 +6768,11 @@ Copies can carry status notes explaining missing links:
 - **no stored Message-ID.** The message was indexed, but replies that name it
   cannot match it.
 
-If any email in the archive is still waiting to be indexed, stderr notes that
-related emails may be missing because that email could be one the lookup cannot
-see yet. Lookup stops at 500 emails or 5,000 identifiers and prints which cap it hit
-on stderr.
+If any messages shown await indexing, stderr reports how many. If only other
+archived emails await indexing, stderr explains that they may be related.
+Even when every message shown is indexed, the lookup cannot tell whether those
+other emails belong to this family. Lookup stops at 500 emails or 5,000
+identifiers and prints which cap it hit on stderr.
 
 JSON output includes `anchor_message_id`, `members`, `truncated`,
 `truncated_reason`, and `pending_linkage`, with `linkage_outcome` and `evidence`
