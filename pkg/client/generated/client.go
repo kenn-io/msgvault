@@ -307,6 +307,14 @@ type ClientInterface interface {
 	CreateCLIDeletionManifest(ctx context.Context, options *CreateCLIDeletionManifestRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateCLIDeletionManifestResponse, error)
 	CreateCLIDeletionManifestWithResponse(ctx context.Context, options *CreateCLIDeletionManifestRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateCLIDeletionManifestResp, error)
 
+	// ExecuteCLIDeletionPurge Permanently purge selected messages from the local archive for CLI use
+	ExecuteCLIDeletionPurge(ctx context.Context, options *ExecuteCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ExecuteCLIDeletionPurgeResponse, error)
+	ExecuteCLIDeletionPurgeWithResponse(ctx context.Context, options *ExecuteCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ExecuteCLIDeletionPurgeResp, error)
+
+	// PlanCLIDeletionPurge Plan a local archive message purge for CLI use
+	PlanCLIDeletionPurge(ctx context.Context, options *PlanCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIDeletionPurgeResponse, error)
+	PlanCLIDeletionPurgeWithResponse(ctx context.Context, options *PlanCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIDeletionPurgeResp, error)
+
 	// PlanCLIEmbeddings Plan CLI embeddings management
 	PlanCLIEmbeddings(ctx context.Context, options *PlanCLIEmbeddingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIEmbeddingsResponse, error)
 	PlanCLIEmbeddingsWithResponse(ctx context.Context, options *PlanCLIEmbeddingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIEmbeddingsResp, error)
@@ -5619,6 +5627,134 @@ func (c *Client) CreateCLIDeletionManifest(ctx context.Context, options *CreateC
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/cli/deletion-manifests")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ExecuteCLIDeletionPurge Permanently purge selected messages from the local archive for CLI use
+func (c *Client) ExecuteCLIDeletionPurge(ctx context.Context, options *ExecuteCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ExecuteCLIDeletionPurgeResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/cli/deletion-purge",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*ExecuteCLIDeletionPurgeResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(ExecuteCLIDeletionPurgeErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "ExecuteCLIDeletionPurgeErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(ExecuteCLIDeletionPurgeResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "ExecuteCLIDeletionPurgeResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/cli/deletion-purge")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	return responseParser(ctx, resp)
+}
+
+// PlanCLIDeletionPurge Plan a local archive message purge for CLI use
+func (c *Client) PlanCLIDeletionPurge(ctx context.Context, options *PlanCLIDeletionPurgeRequestOptions, reqEditors ...runtime.RequestEditorFn) (*PlanCLIDeletionPurgeResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/cli/deletion-purge/plan",
+		Method:      "POST",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(ctx context.Context, resp *runtime.Response) (*PlanCLIDeletionPurgeResponse, error) {
+		bodyBytes := resp.Content
+		if resp.StatusCode != 200 {
+			target := new(PlanCLIDeletionPurgeErrorResponse)
+			// Handle empty error response body gracefully - skip unmarshal if no content
+			if len(bodyBytes) > 0 {
+				if err = json.Unmarshal(bodyBytes, target); err != nil {
+					return nil, &runtime.ResponseDecodeError{
+						StatusCode:    resp.StatusCode,
+						ContentType:   resp.Headers.Get("Content-Type"),
+						ContentLength: len(bodyBytes),
+						TargetType:    "PlanCLIDeletionPurgeErrorResponse",
+						Body:          bodyBytes,
+						Err:           err,
+					}
+				}
+			}
+			// Return error with (possibly empty) target
+			if errTarget, ok := any(*target).(error); ok {
+				return nil, runtime.NewClientAPIError(errTarget, runtime.WithStatusCode(resp.StatusCode))
+			}
+			return nil, runtime.NewClientAPIError(fmt.Errorf("API error (status %d): %v", resp.StatusCode, *target),
+				runtime.WithStatusCode(resp.StatusCode))
+		}
+		target := new(PlanCLIDeletionPurgeResponse)
+		// Handle empty response body gracefully
+		if len(bodyBytes) == 0 {
+			return target, nil
+		}
+		if err = json.Unmarshal(bodyBytes, target); err != nil {
+			return nil, &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(bodyBytes),
+				TargetType:    "PlanCLIDeletionPurgeResponse",
+				Body:          bodyBytes,
+				Err:           err,
+			}
+		}
+		return target, nil
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/cli/deletion-purge/plan")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}

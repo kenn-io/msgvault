@@ -37,6 +37,7 @@ it('disables staging and says why when nothing qualifies', async () => {
   });
   render(DeletionReview, { client: api(review), selection, onclose: vi.fn() });
   expect(await screen.findByText('None of the selected items can be deleted from their source.')).toBeDefined();
+  expect(await screen.findByText(/msgvault deletion purge/)).toBeDefined();
   const stage = await screen.findByRole('button', { name: 'Stage 0 messages' });
   expect((stage as HTMLButtonElement).disabled).toBe(true);
 });

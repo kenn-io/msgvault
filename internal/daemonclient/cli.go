@@ -394,6 +394,35 @@ type CLIDeleteDedupedExecute struct {
 	BackupPath string
 }
 
+type CLIDeletionPurgeRequest struct {
+	SourceID       int64
+	Labels         []string
+	MessageIDs     []int64
+	IncludeSynced  bool
+	NoBackup       bool
+	ExpectedTotal  *int64
+	ExpectedDigest string
+}
+
+type CLIDeletionPurgeSource = generated.CliDeletionPurgeSourceResponse
+
+type CLIDeletionPurgePlan struct {
+	Labels            []string                 `json:"labels,omitempty"`
+	Total             int64                    `json:"total"`
+	EstimatedBytes    int64                    `json:"estimated_bytes"`
+	MissingIDs        int64                    `json:"missing_ids,omitempty"`
+	SyncedActiveCount int64                    `json:"synced_active_count,omitempty"`
+	Sources           []CLIDeletionPurgeSource `json:"sources"`
+	Digest            string                   `json:"digest"`
+}
+
+type CLIDeletionPurgeExecute struct {
+	Deleted           int64  `json:"deleted"`
+	BackupPath        string `json:"backup_path,omitempty"`
+	RemovedLooseBlobs int    `json:"removed_loose_blobs"`
+	LooseSweepError   string `json:"loose_sweep_error,omitempty"`
+}
+
 type cliRebuildFTSEvent struct {
 	Type    string `json:"type"`
 	Done    int64  `json:"done,omitzero"`
@@ -1296,6 +1325,36 @@ func (c *Client) ExecuteCLIDeleteDeduped(
 		return nil, err
 	}
 	return cliDeleteDedupedExecuteFromGenerated(resp.JSON200), nil
+}
+
+func (c *Client) PlanCLIDeletionPurge(
+	ctx context.Context,
+	req CLIDeletionPurgeRequest,
+) (*CLIDeletionPurgePlan, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.PlanCLIDeletionPurgeResp, error) {
+		return client.PlanCLIDeletionPurgeWithResponse(ctx, &generated.PlanCLIDeletionPurgeRequestOptions{
+			Body: cliDeletionPurgePlanBodyFromRequest(req),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliDeletionPurgePlanFromGenerated(resp.JSON200), nil
+}
+
+func (c *Client) ExecuteCLIDeletionPurge(
+	ctx context.Context,
+	req CLIDeletionPurgeRequest,
+) (*CLIDeletionPurgeExecute, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.ExecuteCLIDeletionPurgeResp, error) {
+		return client.ExecuteCLIDeletionPurgeWithResponse(ctx, &generated.ExecuteCLIDeletionPurgeRequestOptions{
+			Body: cliDeletionPurgeExecuteBodyFromRequest(req),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliDeletionPurgeExecuteFromGenerated(resp.JSON200), nil
 }
 
 func (c *Client) RebuildCLIFTS(

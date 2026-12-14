@@ -2779,6 +2779,75 @@ func (c CliDeleteDedupedPlanResponse) Validate() error {
 	return errors
 }
 
+type CliDeletionPurgeExecuteRequest struct {
+	ExpectedDigest *string  `json:"expected_digest,omitzero"`
+	ExpectedTotal  *int64   `json:"expected_total,omitempty"`
+	IncludeSynced  *bool    `json:"include_synced,omitempty"`
+	Labels         []string `json:"labels,omitempty"`
+	MessageIds     []int64  `json:"message_ids,omitempty"`
+	NoBackup       *bool    `json:"no_backup,omitempty"`
+	SourceID       *int64   `json:"source_id,omitempty"`
+}
+
+type CliDeletionPurgeExecuteResponse struct {
+	BackupPath        *string `json:"backup_path,omitzero"`
+	Deleted           int64   `json:"deleted"`
+	LooseSweepError   *string `json:"loose_sweep_error,omitzero"`
+	RemovedLooseBlobs int64   `json:"removed_loose_blobs"`
+}
+
+type CliDeletionPurgePlanRequest struct {
+	Labels     []string `json:"labels,omitempty"`
+	MessageIds []int64  `json:"message_ids,omitempty"`
+	SourceID   *int64   `json:"source_id,omitempty"`
+}
+
+type CliDeletionPurgePlanResponse struct {
+	Digest            string                           `json:"digest" validate:"required"`
+	EstimatedBytes    int64                            `json:"estimated_bytes"`
+	Labels            []string                         `json:"labels,omitempty"`
+	MissingIds        *int64                           `json:"missing_ids,omitempty"`
+	Sources           []CliDeletionPurgeSourceResponse `json:"sources" validate:"required"`
+	SyncedActiveCount *int64                           `json:"synced_active_count,omitempty"`
+	Total             int64                            `json:"total"`
+}
+
+func (c CliDeletionPurgePlanResponse) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.Digest, "required"); err != nil {
+		errors = errors.Append("Digest", err)
+	}
+	if err := typesValidator.Var(c.Sources, "required"); err != nil {
+		errors = errors.Append("Sources", err)
+	}
+	for i, item := range c.Sources {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Sources[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type CliDeletionPurgeSourceResponse struct {
+	ActiveCount        int64  `json:"active_count"`
+	DedupHiddenCount   int64  `json:"dedup_hidden_count"`
+	EstimatedBytes     int64  `json:"estimated_bytes"`
+	Identifier         string `json:"identifier" validate:"required"`
+	SourceDeletedCount int64  `json:"source_deleted_count"`
+	SourceID           int64  `json:"source_id"`
+	SourceType         string `json:"source_type" validate:"required"`
+	Synced             bool   `json:"synced"`
+}
+
+func (c CliDeletionPurgeSourceResponse) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+}
+
 type CliIdentitiesResponse struct {
 	Rows []CliIdentityRowResponse `json:"rows" validate:"required"`
 }

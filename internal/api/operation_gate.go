@@ -443,6 +443,7 @@ var operationGateExemptPaths = map[string]bool{
 	hexRecordingEndpointPath:           true,
 	"/api/v1/cli/add-calendar/plan":    true,
 	"/api/v1/cli/delete-staged/plan":   true,
+	"/api/v1/cli/deletion-purge/plan":  true,
 	"/api/v1/cli/embeddings/plan":      true,
 	"/api/v1/cli/deduplicate/plan":     true,
 	backupFreezeBeginPath:              true,

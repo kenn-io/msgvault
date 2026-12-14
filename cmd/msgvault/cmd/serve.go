@@ -2548,6 +2548,7 @@ var _ api.CLIDeduplicatePlanner = (*storeAPIAdapter)(nil)
 var _ api.CLIEmbeddingsPlanner = (*storeAPIAdapter)(nil)
 var _ api.CLIDedupDeleteStore = (*storeAPIAdapter)(nil)
 var _ api.ContextCLIDedupDeleteStore = (*storeAPIAdapter)(nil)
+var _ api.CLIDeletionPurgeStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityLinkStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityMatchStore = (*storeAPIAdapter)(nil)
 var _ api.PersonProfileStore = (*storeAPIAdapter)(nil)
@@ -3504,6 +3505,74 @@ func (a *storeAPIAdapter) BackupDatabase(dst string) error {
 
 func (a *storeAPIAdapter) BackupDatabaseContext(ctx context.Context, dst string) error {
 	return a.store.BackupDatabaseContext(ctx, dst)
+}
+
+func (a *storeAPIAdapter) PlanCLIDeletionPurge(
+	ctx context.Context,
+	filter store.PurgeFilter,
+) (store.PurgePlan, error) {
+	return a.store.PlanPurgeContext(ctx, filter)
+}
+
+func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
+	ctx context.Context,
+	filter store.PurgeFilter,
+	expectedTotal int64,
+	expectedDigest string,
+	noBackup bool,
+) (api.CLIDeletionPurgeResult, error) {
+	var result api.CLIDeletionPurgeResult
+	emitWarning := func(message string) error {
+		if trimmed := strings.TrimSpace(message); trimmed != "" && a.logger != nil {
+			a.logger.Warn("attachment repack warning after local purge", "warning", trimmed)
+		}
+		return nil
+	}
+	err := runAfterSuccessfulAttachmentRemoval(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
+		if !noBackup {
+			if a.config == nil {
+				return errors.New("configuration is unavailable")
+			}
+			dbPath, err := a.config.DatabasePath()
+			if err != nil {
+				return fmt.Errorf("resolve database path for purge backup: %w", err)
+			}
+			backupPath := fmt.Sprintf(
+				"%s.purge-backup-%s",
+				dbPath,
+				time.Now().UTC().Format("20060102-150405"),
+			)
+			if err := a.store.BackupDatabaseContext(ctx, backupPath); err != nil {
+				return fmt.Errorf("backup database before purge: %w", err)
+			}
+			result.BackupPath = backupPath
+		}
+
+		deleted, err := a.store.ExecutePurgeContext(ctx, filter, expectedTotal, expectedDigest)
+		if err != nil {
+			return err
+		}
+		result.Deleted = deleted
+
+		if err := a.store.VacuumContext(ctx); err != nil {
+			return fmt.Errorf("deleted %d message(s), but SQLite compaction failed: %w", deleted, err)
+		}
+
+		if a.config != nil {
+			removedBlobs, sweepErr := sweepUnreferencedLooseMedia(
+				ctx, a.store, a.config.AttachmentsDir(), os.Remove,
+			)
+			result.RemovedLooseBlobs = removedBlobs
+			if sweepErr != nil {
+				result.LooseSweepError = sweepErr.Error()
+			}
+		}
+		return nil
+	}, emitWarning)
+	if err != nil {
+		return api.CLIDeletionPurgeResult{}, err
+	}
+	return result, nil
 }
 
 func (a *storeAPIAdapter) SourceMessageCountsContext(ctx context.Context) (map[int64]store.SourceMessageCounts, error) {

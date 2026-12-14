@@ -607,6 +607,30 @@ type CreateCLIDeletionManifestResponse = CLIDeletionManifestResponse
 
 type CreateCLIDeletionManifestErrorResponse = ErrorResponse
 
+type ExecuteCLIDeletionPurgeResponse = CliDeletionPurgeExecuteResponse
+
+type ExecuteCLIDeletionPurgeErrorResponse = APIHTTPError
+
+type ExecuteCLIDeletionPurgeErrorResponseJSON = APIHTTPError
+
+type ExecuteCLIDeletionPurgeErrorResponseJSON422 = APIHTTPError
+
+type ExecuteCLIDeletionPurgeErrorResponseJSON500 = APIHTTPError
+
+type ExecuteCLIDeletionPurgeErrorResponseJSON503 = APIHTTPError
+
+type PlanCLIDeletionPurgeResponse = CliDeletionPurgePlanResponse
+
+type PlanCLIDeletionPurgeErrorResponse = APIHTTPError
+
+type PlanCLIDeletionPurgeErrorResponseJSON = APIHTTPError
+
+type PlanCLIDeletionPurgeErrorResponseJSON422 = APIHTTPError
+
+type PlanCLIDeletionPurgeErrorResponseJSON500 = APIHTTPError
+
+type PlanCLIDeletionPurgeErrorResponseJSON503 = APIHTTPError
+
 type PlanCLIEmbeddingsResponse = CLIEmbeddingsPlanResponse
 
 type PlanCLIEmbeddingsErrorResponse = ErrorResponse
@@ -5241,6 +5265,30 @@ type CreateCLIDeletionManifestResp struct {
 	StatusCode   int
 	JSON200      *CreateCLIDeletionManifestResponse
 	JSONDefault  *CreateCLIDeletionManifestErrorResponse
+}
+
+type ExecuteCLIDeletionPurgeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *ExecuteCLIDeletionPurgeResponse
+	JSON400      *ExecuteCLIDeletionPurgeErrorResponse
+	JSON409      *ExecuteCLIDeletionPurgeErrorResponseJSON
+	JSON422      *ExecuteCLIDeletionPurgeErrorResponseJSON422
+	JSON500      *ExecuteCLIDeletionPurgeErrorResponseJSON500
+	JSON503      *ExecuteCLIDeletionPurgeErrorResponseJSON503
+}
+
+type PlanCLIDeletionPurgeResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *PlanCLIDeletionPurgeResponse
+	JSON400      *PlanCLIDeletionPurgeErrorResponse
+	JSON409      *PlanCLIDeletionPurgeErrorResponseJSON
+	JSON422      *PlanCLIDeletionPurgeErrorResponseJSON422
+	JSON500      *PlanCLIDeletionPurgeErrorResponseJSON500
+	JSON503      *PlanCLIDeletionPurgeErrorResponseJSON503
 }
 
 type PlanCLIEmbeddingsResp struct {

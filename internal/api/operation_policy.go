@@ -99,8 +99,10 @@ var operationPolicies = map[string]OperationPolicy{
 	"removeCLICollectionSources": {RemoteCollectionsWrite: true},
 
 	"executeCLIDeleteDeduped": {},
+	"executeCLIDeletionPurge": {},
 	"planCLIDeduplicate":      {},
 	"planCLIDeleteDeduped":    {},
+	"planCLIDeletionPurge":    {},
 
 	"addCLIIdentity":        {},
 	"discoverCLIIdentities": {},

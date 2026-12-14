@@ -848,6 +848,66 @@ func cliDeleteDedupedExecuteFromGenerated(
 	}
 }
 
+func cliDeletionPurgePlanBodyFromRequest(req CLIDeletionPurgeRequest) *generated.PlanCLIDeletionPurgeBody {
+	body := &generated.PlanCLIDeletionPurgeBody{
+		Labels:     append([]string(nil), req.Labels...),
+		MessageIds: append([]int64(nil), req.MessageIDs...),
+	}
+	if req.SourceID > 0 {
+		sourceID := req.SourceID
+		body.SourceID = &sourceID
+	}
+	return body
+}
+
+func cliDeletionPurgeExecuteBodyFromRequest(req CLIDeletionPurgeRequest) *generated.ExecuteCLIDeletionPurgeBody {
+	includeSynced := req.IncludeSynced
+	noBackup := req.NoBackup
+	body := &generated.ExecuteCLIDeletionPurgeBody{
+		Labels:         append([]string(nil), req.Labels...),
+		MessageIds:     append([]int64(nil), req.MessageIDs...),
+		IncludeSynced:  &includeSynced,
+		NoBackup:       &noBackup,
+		ExpectedDigest: optionalString(req.ExpectedDigest),
+	}
+	if req.SourceID > 0 {
+		sourceID := req.SourceID
+		body.SourceID = &sourceID
+	}
+	if req.ExpectedTotal != nil {
+		total := *req.ExpectedTotal
+		body.ExpectedTotal = &total
+	}
+	return body
+}
+
+func cliDeletionPurgePlanFromGenerated(resp *generated.PlanCLIDeletionPurgeResponse) *CLIDeletionPurgePlan {
+	if resp == nil {
+		return &CLIDeletionPurgePlan{Sources: []CLIDeletionPurgeSource{}}
+	}
+	return &CLIDeletionPurgePlan{
+		Labels:            append([]string(nil), resp.Labels...),
+		Total:             resp.Total,
+		EstimatedBytes:    resp.EstimatedBytes,
+		MissingIDs:        int64Value(resp.MissingIds),
+		SyncedActiveCount: int64Value(resp.SyncedActiveCount),
+		Sources:           append([]CLIDeletionPurgeSource{}, resp.Sources...),
+		Digest:            resp.Digest,
+	}
+}
+
+func cliDeletionPurgeExecuteFromGenerated(resp *generated.ExecuteCLIDeletionPurgeResponse) *CLIDeletionPurgeExecute {
+	if resp == nil {
+		return &CLIDeletionPurgeExecute{}
+	}
+	return &CLIDeletionPurgeExecute{
+		Deleted:           resp.Deleted,
+		BackupPath:        stringValue(resp.BackupPath),
+		RemovedLooseBlobs: int(resp.RemovedLooseBlobs),
+		LooseSweepError:   stringValue(resp.LooseSweepError),
+	}
+}
+
 func optionalString(value string) *string {
 	if value == "" {
 		return nil

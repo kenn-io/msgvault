@@ -153,7 +153,12 @@
         {#if selection.mode === 'all_matching' && selection.exclusions?.length}<span>After {selection.exclusions.length.toLocaleString()} {selection.exclusions.length === 1 ? 'exclusion' : 'exclusions'}.</span>{/if}
         <span>Review expires <time datetime={review.expires_at}>{formatDateTime(review.expires_at, 'long')}</time></span>
         {#if review.search_deletion_scope === 'active'}<span>Semantic search covers active messages only.</span>{/if}
-        {#if blocked}<span class="muted">{preflightReasonLabel('stage_deletion', blocked)}</span>{/if}
+        {#if blocked}
+          <span class="muted">{preflightReasonLabel('stage_deletion', blocked)}</span>
+          {#if blocked === 'selection_contains_items_that_cannot_be_deleted_from_source'}
+            <span class="muted">To remove local archive copies instead, run <code>msgvault deletion purge</code> or <code>msgvault account remove</code>.</span>
+          {/if}
+        {/if}
         {#if preview}
           <span class="muted">
             {resultSummary(preview)}
