@@ -1209,23 +1209,31 @@ type DeferredAttachmentRepair struct {
 	Detail          string
 }
 
+// Match both the current identity and the original identity retained by a source merge.
+const attachmentRepairIdentityMatch = `(
+	(r.source_id = m.source_id AND i.source_message_id = m.source_message_id)
+	OR EXISTS (SELECT 1 FROM source_merge_messages sm WHERE sm.message_id = m.id
+		AND sm.original_source_id = r.source_id AND sm.original_message_id = i.source_message_id)
+)`
+
+const latestMessageAttachmentRepairQuery = `SELECT MAX(i.id) FROM sync_run_items i
+	JOIN sync_runs r ON r.id = i.sync_run_id
+	WHERE i.phase = 'attachment_repair'
+	AND i.source_message_id IN (m.source_message_id, COALESCE(
+		(SELECT sm.original_message_id FROM source_merge_messages sm WHERE sm.message_id = m.id), m.source_message_id))
+	AND ` + attachmentRepairIdentityMatch
+
 // ListDeferredAttachmentRepairsContext reads the latest attachment repair
 // outcome per archived identity. These outcomes outlive the acquisition replay
 // boundary and are independent of fetch, ingest and remote image outcomes.
 func (s *Store) ListDeferredAttachmentRepairsContext(ctx context.Context, sourceID int64) ([]DeferredAttachmentRepair, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT m.id, m.source_message_id, i.error_message
-		FROM sync_run_items i
-		JOIN messages m ON m.source_id = ? AND m.source_message_id = i.source_message_id
-		WHERE m.deleted_at IS NULL AND i.status = ? AND i.id IN (
-			SELECT MAX(outcome.id)
-			FROM sync_run_items outcome
-			JOIN sync_runs r ON r.id = outcome.sync_run_id
-			WHERE r.source_id = ? AND outcome.phase = ?
-			GROUP BY outcome.source_message_id
-		)
+		FROM messages m
+		JOIN sync_run_items i ON i.id = (`+latestMessageAttachmentRepairQuery+`)
+		WHERE m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
 		ORDER BY i.id
-	`, sourceID, SyncRunItemStatusSkipped, sourceID, SyncRunItemPhaseAttachmentRepair)
+	`, sourceID, SyncRunItemStatusSkipped)
 	if err != nil {
 		return nil, fmt.Errorf("list deferred attachment repairs: %w", err)
 	}

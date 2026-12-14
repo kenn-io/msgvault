@@ -22,8 +22,7 @@ func TestRemoteImageAttachmentRepairLookupPlan(t *testing.T) {
 			Phase: SyncRunItemPhaseAttachmentRepair, Status: SyncRunItemStatusSkipped,
 		}))
 	}
-	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+latestAttachmentRepairItemQuery,
-		source.ID, "message-1", SyncRunItemPhaseAttachmentRepair)
+	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT ("+latestMessageAttachmentRepairQuery+") FROM messages m WHERE m.id = ?", 1)
 	require.NoError(t, err)
 	defer func() { _ = rows.Close() }()
 	var plan []string
