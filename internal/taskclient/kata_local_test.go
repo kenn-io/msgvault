@@ -57,18 +57,12 @@ func TestLocalKataDiscoveryAndProject(t *testing.T) {
 				writeTestJSON(t, w, map[string]any{})
 				return
 			}
-			http.NotFound(w, r)
-		case "/api/v1/projects/resolve":
-			assert.Equal(t, http.MethodPost, r.Method)
-			var body struct {
-				Name string `json:"name"`
+			assert.Equal(t, http.MethodGet, r.Method)
+			projects := []any{}
+			if created {
+				projects = append(projects, map[string]any{"id": 1, "uid": "p", "name": "msgvault", "active": true})
 			}
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-			if !created || body.Name != "msgvault" {
-				http.NotFound(w, r)
-				return
-			}
-			writeTestJSON(t, w, map[string]any{"project": map[string]any{"id": 1, "uid": "p", "name": "msgvault", "active": true}})
+			writeTestJSON(t, w, map[string]any{"projects": projects})
 		default:
 			http.NotFound(w, r)
 		}
@@ -128,13 +122,16 @@ func TestLocalKataTCPCreateRaceAndStatus(t *testing.T) {
 						return
 					}
 					writeTestJSON(t, w, map[string]any{"api_schema_version": "0.21.0"})
-				case "/api/v1/projects/resolve":
-					if !attempted || !tc.created {
-						http.NotFound(w, r)
+				case "/api/v1/projects":
+					if r.Method == http.MethodGet {
+						projects := []any{}
+						if attempted && tc.created {
+							projects = append(projects, map[string]any{"id": 1, "name": "msgvault", "active": true})
+						}
+						writeTestJSON(t, w, map[string]any{"projects": projects})
 						return
 					}
-					writeTestJSON(t, w, map[string]any{"project": map[string]any{"id": 1, "name": "msgvault", "active": true}})
-				case "/api/v1/projects":
+					assert.Equal(t, http.MethodPost, r.Method)
 					attempted = true
 					w.WriteHeader(tc.createStatus)
 					if tc.createStatus == http.StatusCreated {

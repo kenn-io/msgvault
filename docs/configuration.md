@@ -1313,9 +1313,11 @@ replacement key in the same save. For containers on a trusted private network,
 set `endpoint = "http://kata:7777"` and `trust_private_network = true`; keep in
 mind that this sends traffic, including your API key, in plaintext over that
 network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
-Local discovery uses `KATA_DSN`, `KATA_DB`, or `[storage].dsn` in Kata's
-`config.toml`, then defaults to `kata.db` in `KATA_HOME`. Enter an address if
-Kata uses PostgreSQL, and an API key if Kata uses auth tokens.
+Local discovery reads `KATA_HOME`, `KATA_DSN`, and `KATA_DB` from msgvault's
+environment and `[storage].dsn` from Kata's `config.toml`. It defaults to
+`kata.db` in `KATA_HOME`. If Kata was launched with different environment
+variables, enter its address explicitly. Enter an address if Kata uses PostgreSQL,
+and an API key if Kata uses auth tokens.
 `[integrations.tasks]` does not configure person agendas.
 
 Each Kata task can belong to one person. The scalar metadata value

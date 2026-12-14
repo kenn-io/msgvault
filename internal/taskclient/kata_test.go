@@ -2,10 +2,10 @@ package taskclient
 
 import (
 	"context"
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -23,9 +23,9 @@ func TestPrivateNetworkKataConnection(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/health":
 			writeTestJSON(t, w, map[string]any{"api_schema_version": "0.21.0"})
-		case "/api/v1/projects/resolve":
-			assertions.Equal(http.MethodPost, r.Method)
-			writeTestJSON(t, w, map[string]any{"project": map[string]any{"id": 1, "uid": "project-uid", "name": "msgvault", "active": true}})
+		case "/api/v1/projects":
+			assertions.Equal(http.MethodGet, r.Method)
+			writeTestJSON(t, w, map[string]any{"projects": []any{map[string]any{"id": 1, "uid": "project-uid", "name": "msgvault", "active": true}}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -83,20 +83,12 @@ func TestConnectKataChecksNativeSchemaAndProject(t *testing.T) {
 					if tt.healthStatus == 200 {
 						writeTestJSON(t, w, map[string]any{"api_schema_version": tt.schema})
 					}
-				case "/api/v1/projects/resolve":
-					assert.Equal(http.MethodPost, r.Method)
-					var body struct {
-						Name string `json:"name"`
-					}
-					require.NoError(json.NewDecoder(r.Body).Decode(&body))
-					id := 1
-					if body.Name == "team/docs" {
-						id = 2
-					} else if body.Name != "msgvault" {
-						http.NotFound(w, r)
-						return
-					}
-					writeTestJSON(t, w, map[string]any{"project": map[string]any{"id": id, "uid": "project-uid", "name": body.Name, "active": true}})
+				case "/api/v1/projects":
+					assert.Equal(http.MethodGet, r.Method)
+					writeTestJSON(t, w, map[string]any{"projects": []any{
+						map[string]any{"id": 1, "uid": "p1", "name": "msgvault", "active": true},
+						map[string]any{"id": 2, "uid": "p2", "name": "team/docs", "active": true},
+					}})
 				case "/api/v1/projects/2/issues/abcd":
 					http.NotFound(w, r)
 				default:
@@ -123,6 +115,22 @@ func TestConnectKataChecksNativeSchemaAndProject(t *testing.T) {
 			assert.Equal(tt.wantState, EvaluateKata(t.Context(), cfg).State)
 		})
 	}
+}
+
+func TestKataResolveProjectLargeList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/api/v1/projects", r.URL.Path)
+		writeTestJSON(t, w, map[string]any{"projects": []any{
+			map[string]any{"id": 1, "name": strings.Repeat("x", 1<<20), "active": true},
+			map[string]any{"id": 2, "name": "target", "active": true},
+		}})
+	}))
+	t.Cleanup(server.Close)
+	client := &KataClient{transport: newLoopbackClient(t, server.URL, "test-key", nil)}
+	id, err := client.resolveProject(t.Context(), "target")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, id)
 }
 
 func TestKataRejectsIssueIdentifiersWithPathDelimiters(t *testing.T) {

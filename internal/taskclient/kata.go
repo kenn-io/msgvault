@@ -145,18 +145,18 @@ func (c *KataClient) resolveProject(ctx context.Context, name string) (int64, er
 	if name == c.project {
 		return c.projectID, nil
 	}
-	var response kata.ResolveProjectResponse
-	request := kata.ResolveProjectRequestBody{Name: &name}
-	if err := c.transport.doJSON(ctx, http.MethodPost, "/api/v1/projects/resolve", request, nil, &response, http.StatusOK); err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return 0, ErrWrongProject
-		}
+	transport := *c.transport
+	transport.maxResponseBytes = max(transport.maxResponseBytes, issueListMaxResponseBytes)
+	var response kata.ListProjectsResponseBody
+	if err := transport.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, nil, &response, http.StatusOK); err != nil {
 		return 0, err
 	}
-	if !response.Project.Active || response.Project.DeletedAt != nil {
-		return 0, ErrWrongProject
+	for _, project := range response.Projects {
+		if project.Name == name && project.Active && project.DeletedAt == nil {
+			return project.ID, nil
+		}
 	}
-	return response.Project.ID, nil
+	return 0, ErrWrongProject
 }
 
 func (c *KataClient) issuePath(ctx context.Context, project, suffix string) (string, error) {
