@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -406,6 +407,25 @@ func testMailRecordsCacheRetainsCommittedRecords(t *testing.T) {
 	assert.Contains(t, output, "message_records scan...")
 	assert.Contains(t, output, "full: explicit full rebuild")
 	assert.Contains(t, logBuf.String(), "explicit full rebuild")
+
+	// A damaged committed record must not prevent automatic recovery. The
+	// retry needs fresh body extraction as well as fresh Parquet files.
+	require.NoError(t, st.AddAccountIdentity(chatSource.ID, "another@example.test", "manual"))
+	require.True(t, cacheNeedsBuild(dbPath, analytics).FullRebuild)
+	records := filepath.Join(analytics, tableMessageRecords, tableMessageRecords+".parquet")
+	// Damage the file after readiness validation so the builder has already
+	// selected reuse. A file damaged before validation is rebuilt directly.
+	previous := buildCacheAfterSnapshotHook
+	t.Cleanup(func() { buildCacheAfterSnapshotHook = previous })
+	buildCacheAfterSnapshotHook = func() {
+		buildCacheAfterSnapshotHook = previous
+		require.NoError(t, os.WriteFile(records, []byte("broken"), 0o600))
+	}
+	resetExtracted()
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{email1}, extracted)
+	assert.Equal(t, []int64{email1}, readParquetRecordIDs())
 }
 
 func TestImportImessageFullRebuildKeepsMailRecords(t *testing.T) {

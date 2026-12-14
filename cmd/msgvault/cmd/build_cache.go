@@ -827,6 +827,8 @@ type cacheBuildOptions struct {
 	fullRebuild         bool
 	recheckStaleness    bool
 	explicitFullRebuild bool
+	reusePartitions     bool
+	retryFromSource     bool
 	reason              string
 }
 
@@ -917,6 +919,7 @@ func buildCacheScheduled(
 			recheckStaleness:    false,
 			explicitFullRebuild: false,
 			reason:              staleness.Reason,
+			reusePartitions:     staleness.HasUsablePublication,
 		}, builderOverrides...)
 	}, dbPath, analyticsDir, builderOverrides...)
 }
@@ -1119,16 +1122,23 @@ func withFullBuildFallback(
 	builderOverrides ...duckdbutil.BuilderOverrides,
 ) (*buildResult, error) {
 	result, err := build()
-	if !errors.Is(err, ErrDerivedRefreshRequiresFullBuild) {
+	if ctx.Err() != nil {
 		return result, err
 	}
-	fmt.Printf("%v. Forcing full rebuild...\n", err)
-	return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, cacheBuildOptions{
-		fullRebuild:         true,
-		recheckStaleness:    false,
-		explicitFullRebuild: false,
-		reason:              err.Error(),
-	}, builderOverrides...)
+	// A derived refresh can escalate while keeping committed mail records.
+	// A failed file comparison must retry without reading the suspect files.
+	opts := cacheBuildOptions{fullRebuild: true}
+	switch {
+	case errors.Is(err, errCacheReuse):
+		opts.retryFromSource = true
+		opts.reason = errCacheReuse.Error()
+	case errors.Is(err, ErrDerivedRefreshRequiresFullBuild):
+		opts.reason = err.Error()
+	default:
+		return result, err
+	}
+	fmt.Printf("%s. Forcing full rebuild...\n", opts.reason)
+	return buildCacheLockedAttempt(ctx, dbPath, analyticsDir, opts, builderOverrides...)
 }
 
 func buildCacheLockedAttempt(
@@ -1165,6 +1175,7 @@ func buildCacheLockedAttempt(
 				true, builderOverrides...)
 		}
 		fullRebuild = staleness.FullRebuild
+		opts.reusePartitions = staleness.HasUsablePublication
 		rebuildReason = staleness.Reason
 	}
 
@@ -1173,6 +1184,7 @@ func buildCacheLockedAttempt(
 	var lastMessageID int64
 	var previousState syncState
 	var hasPreviousState bool
+	var reuseRoot string
 	var committedRecordsState syncState
 	var hasCommittedRecordsState bool
 	var fullRecordsReason string
@@ -1181,6 +1193,8 @@ func buildCacheLockedAttempt(
 		return nil, fmt.Errorf("inspect analytics cache before build: %w", err)
 	}
 	switch {
+	case opts.retryFromSource:
+		fullRecordsReason = opts.reason
 	case opts.explicitFullRebuild:
 		fullRecordsReason = "explicit full rebuild"
 	case readiness != query.CacheReady:
@@ -1208,7 +1222,9 @@ func buildCacheLockedAttempt(
 		} else {
 			committedRecordsState = state
 			hasCommittedRecordsState = true
-			if !fullRebuild {
+			if fullRebuild && opts.reusePartitions {
+				reuseRoot = analyticsDir
+			} else if !fullRebuild {
 				previousState = state
 				hasPreviousState = true
 				lastMessageID = state.LastMessageID
@@ -1586,8 +1602,9 @@ func buildCacheLockedAttempt(
 			recordsRefresh.Reason = ""
 		}
 	}
+	export := cacheExport{root: staging.root, committed: reuseRoot}
 	if _, err := stageMailRecords(ctx, sourceSnapshot, analyticsDir, recordsRefresh, maxID); err != nil {
-		return nil, err
+		return nil, export.retryWithoutReuse(ctx, err)
 	}
 	publicationPlan.Replace[tableMessageRecords] = true
 	if err := sourceSnapshot.Prepare(ctx, maxID, afterMessageIDs); err != nil {
@@ -1641,11 +1658,11 @@ func buildCacheLockedAttempt(
 	// because DuckDB can use SQLite indexes efficiently for simple queries
 
 	if err := exportRelatedDatasets(ctx, exportDB, sourceSnapshot,
-		maxID, staging.root, afterMessageIDs); err != nil {
+		maxID, export, afterMessageIDs); err != nil {
 		return nil, err
 	}
 	if err := runExport(tableMessageRecords, func() error {
-		return exportMailRecords(ctx, sourceSnapshot, staging.root)
+		return exportMailRecords(ctx, sourceSnapshot, export)
 	}); err != nil {
 		return nil, fmt.Errorf("export message records: %w", err)
 	}
@@ -1653,7 +1670,7 @@ func buildCacheLockedAttempt(
 	// 4. Export participants
 	copyDataset := func(table, selectSQL string) func() error {
 		return func() error {
-			return copyParquet(ctx, exportDB, filepath.Join(staging.root, table), table+".parquet", selectSQL)
+			return export.dataset(ctx, exportDB, table, table+".parquet", selectSQL)
 		}
 	}
 	if err := runExport(tableParticipants, copyDataset(tableParticipants, sourceSnapshot.participantsExportSelectSQL())); err != nil {
@@ -1718,7 +1735,6 @@ func buildCacheLockedAttempt(
 
 	// 8. Export messages (partitioned by year) into staging.
 	messagesDir := filepath.Join(staging.root, tableMessages)
-	escapedMessagesDir := strings.ReplaceAll(messagesDir, "'", "''")
 
 	messagesRelation, err := sourceSnapshot.messageSliceRelation(ctx, "messages", "id", lastMessageID, maxID)
 	if err != nil {
@@ -1738,21 +1754,24 @@ func buildCacheLockedAttempt(
 
 	columns := messageExportColumns(sourceSnapshot, messageOwnerParticipant, messageAttribution)
 	if err := runExport(tableMessages, func() error {
-		_, err := exportDB.Exec(fmt.Sprintf(`
-	COPY (
-		SELECT %s,
-			CAST(EXTRACT(YEAR FROM m.sent_at) AS INTEGER) as year,
-			CAST(EXTRACT(MONTH FROM m.sent_at) AS INTEGER) as month
-		FROM %s m
-		WHERE `+exportableMessageWhere("m")+`%s
-	) TO '%s' (
-		FORMAT PARQUET,
-		PARTITION_BY (year),
-		OVERWRITE_OR_IGNORE,
-		COMPRESSION 'zstd'
-	)
-	`, columns, messagesRelation, idFilter, escapedMessagesDir))
-		return err
+		filter := exportableMessageWhere("m") + idFilter
+		prefix, from, fields := "", messagesRelation+" m", columns
+		if reuseRoot != "" {
+			// Resolve the same ownership predicates on narrow rows. Carrying
+			// every snippet and header through the correlated identity joins
+			// can spill many times the size of the finished cache.
+			prefix = fmt.Sprintf(`WITH attribution AS MATERIALIZED (
+				SELECT m.id, %s AS owner_participant_id, %s AS is_from_me
+				FROM %s m WHERE %s
+			) `, messageOwnerParticipant, messageAttribution, messagesRelation, filter)
+			fields = messageExportColumns(sourceSnapshot, "a.owner_participant_id", "a.is_from_me")
+			from += " JOIN attribution a ON a.id = m.id"
+		}
+		projection := prefix + fmt.Sprintf(`SELECT %s,
+			CAST(EXTRACT(YEAR FROM m.sent_at) AS INTEGER) AS year,
+			CAST(EXTRACT(MONTH FROM m.sent_at) AS INTEGER) AS month
+			FROM %s WHERE %s`, fields, from, filter)
+		return export.messages(ctx, exportDB, projection)
 	}); err != nil {
 		return nil, fmt.Errorf("export messages: %w", err)
 	}
@@ -1788,6 +1807,7 @@ func buildCacheLockedAttempt(
 		UnsentMessages:       "tmp_unsent_messages",
 		MeetingGroups:        "tmp_meeting_groups",
 		Mode:                 buildMode,
+		ReuseUnchanged:       reuseRoot != "",
 		CommittedRoot:        analyticsDir,
 		StagedBaseRoot:       staging.root,
 		ReplacedBaseDatasets: publicationPlan.Replace,
@@ -1796,7 +1816,7 @@ func buildCacheLockedAttempt(
 		Progress:             reportIdentityBuildProgress,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("build identity index: %w", err)
+		return nil, export.retryWithoutReuse(ctx, fmt.Errorf("build identity index: %w", err))
 	}
 	reportRelationshipActivityStats(derived.Activity)
 

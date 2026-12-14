@@ -502,8 +502,8 @@ func messageRecordValue(column string, value any) any {
 	return value
 }
 
-func exportMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, root string) error {
-	return copyParquet(ctx, snapshot.DuckDB(), filepath.Join(root, tableMessageRecords),
+func exportMailRecords(ctx context.Context, snapshot *cacheSourceSnapshot, export cacheExport) error {
+	return export.dataset(ctx, snapshot.DuckDB(), tableMessageRecords,
 		tableMessageRecords+".parquet", `SELECT r.* FROM tmp_message_records r
 		WHERE EXISTS (
 			SELECT 1 FROM sqlite_db.messages m
