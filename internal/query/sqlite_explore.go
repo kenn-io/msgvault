@@ -410,7 +410,11 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
   UNION
   SELECT p.entry_key, m.sender_id
   FROM page_keys p JOIN messages m ON m.id = p.anchor_id
-  WHERE m.is_from_me AND m.sender_id IS NOT NULL
+  WHERE p.entry_kind <> 'conversation' AND m.is_from_me AND m.sender_id IS NOT NULL
+  UNION
+  SELECT p.entry_key, m.sender_id
+  FROM page_keys p JOIN messages m ON m.conversation_id = p.page_conversation_id
+  WHERE p.entry_kind = 'conversation' AND m.is_from_me AND m.sender_id IS NOT NULL
  ), owner_cluster(entry_key, id) AS (
   SELECT entry_key, id FROM entry_owners
   UNION

@@ -349,7 +349,7 @@ func TestExploreConversationLastSenderAcrossEngines(t *testing.T) {
 	}
 }
 
-func conversationCounterpartFixture(t *testing.T, accountIdentity bool) (sqliteExploreFixture, int64) {
+func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest bool) (sqliteExploreFixture, int64) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "archive.db")
 	st, err := store.OpenForTest(t.Context(), path)
@@ -394,6 +394,12 @@ func conversationCounterpartFixture(t *testing.T, accountIdentity bool) (sqliteE
 	message := b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &sender, IsFromMe: !accountIdentity, SentAt: at})
 	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,'first',900,'whatsapp',?,?,?,?)`, message, source, sender, !accountIdentity, !accountIdentity, at)
 	require.NoError(t, err)
+	if inboundLatest {
+		at = at.Add(time.Hour)
+		message = b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &bob, SentAt: at})
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,'second',900,'whatsapp',?,false,false,?)`, message, source, bob, at)
+		require.NoError(t, err)
+	}
 	live := NewLiveExploreEngine(st.DB(), path)
 	t.Cleanup(func() { require.NoError(t, live.Close()) })
 	return sqliteExploreFixture{live, b.BuildEngine(), st, path}, bob
@@ -404,12 +410,14 @@ func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		accountIdentity bool
+		inboundLatest   bool
 	}{
 		{name: "inbound with owner alias", accountIdentity: true},
 		{name: "outgoing without account identity"},
+		{name: "inbound after outgoing without account identity", inboundLatest: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture, bob := conversationCounterpartFixture(t, tc.accountIdentity)
+			fixture, bob := conversationCounterpartFixture(t, tc.accountIdentity, tc.inboundLatest)
 			for name, engine := range map[string]interface {
 				Explore(ctx context.Context, req ExploreRequest) (*ExploreResponse, error)
 			}{"sqlite": fixture.live, "duckdb": fixture.cache} {
