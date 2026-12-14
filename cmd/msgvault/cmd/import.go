@@ -261,17 +261,16 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	return rebuildCacheAfterWrite(ctx, dbPath, state)
 }
 
-// parseWhatsAppDateWindow parses --after/--before like import-imessage does:
-// YYYY-MM-DD at local midnight.
+// parseWhatsAppDateWindow resolves each date flag to the start of its local day.
 func parseWhatsAppDateWindow(afterFlag, beforeFlag string) (after, before time.Time, err error) {
 	if afterFlag != "" {
-		after, err = time.ParseInLocation("2006-01-02", afterFlag, time.Local)
+		after, err = parseChatImportDate(afterFlag)
 		if err != nil {
 			return after, before, fmt.Errorf("invalid --after date: %w (use YYYY-MM-DD format)", err)
 		}
 	}
 	if beforeFlag != "" {
-		before, err = time.ParseInLocation("2006-01-02", beforeFlag, time.Local)
+		before, err = parseChatImportDate(beforeFlag)
 		if err != nil {
 			return after, before, fmt.Errorf("invalid --before date: %w (use YYYY-MM-DD format)", err)
 		}

@@ -450,9 +450,7 @@ func buildImessageOpts(logger *slog.Logger, attachmentsDir, messagesRoot string,
 	}
 
 	if importImessageAfter != "" {
-		t, err := time.ParseInLocation(
-			"2006-01-02", importImessageAfter, time.Local,
-		)
+		t, err := parseChatImportDate(importImessageAfter)
 		if err != nil {
 			return nil, fmt.Errorf(
 				"invalid --after date: %w (use YYYY-MM-DD format)", err,
@@ -462,9 +460,7 @@ func buildImessageOpts(logger *slog.Logger, attachmentsDir, messagesRoot string,
 	}
 
 	if importImessageBefore != "" {
-		t, err := time.ParseInLocation(
-			"2006-01-02", importImessageBefore, time.Local,
-		)
+		t, err := parseChatImportDate(importImessageBefore)
 		if err != nil {
 			return nil, fmt.Errorf(
 				"invalid --before date: %w (use YYYY-MM-DD format)", err,
