@@ -5321,6 +5321,8 @@ components:
           type: integer
         conversation_type:
           type: string
+        counterpart_label:
+          type: string
         counterpart_participant_id:
           format: int64
           type: integer
@@ -5808,6 +5810,7 @@ components:
         presentation:
           enum:
             - table
+            - conversations
           type: string
           x-enum-names:
             - ExploreGroupsHTTPRequestPresentationTable
@@ -5895,11 +5898,13 @@ components:
             - table
             - timeline
             - files
+            - conversations
           type: string
           x-enum-names:
             - ExploreHTTPRequestPresentationTable
             - ExploreHTTPRequestPresentationTimeline
             - ExploreHTTPRequestPresentationFiles
+            - ExploreHTTPRequestPresentationConversations
         query:
           description: Search query; full_text accepts standalone pipe-separated OR alternatives; other modes read pipes as text
           type: string
@@ -16610,6 +16615,7 @@ components:
             - table
             - timeline
             - files
+            - conversations
           type: string
         query:
           type: string
@@ -19435,7 +19441,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.103.0
+  version: 5.104.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

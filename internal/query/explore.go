@@ -77,7 +77,7 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants))
 	}
 
-	rows, err := e.db.QueryContext(ctx, queryText, args...)
+	rows, err := e.db.QueryContext(ctx, withCounterpartLabel(queryText), args...)
 	if err != nil {
 		return nil, fmt.Errorf("explore analytical entries: %w", err)
 	}
@@ -599,7 +599,12 @@ func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGl
     SELECT DISTINCT cn.participant_id FROM canon cn
     WHERE cn.canonical_id IN (SELECT canonical_id FROM owner_canon)
 ), message_owner_canon AS (
-    SELECT m.id AS message_id, cn.canonical_id
+    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
+    FROM messages m
+    JOIN canon cn ON cn.participant_id = m.owner_participant_id
+    WHERE m.is_from_me AND m.conversation_id IS NOT NULL
+    UNION ALL
+    SELECT NULL AS owner_conversation_id, m.id AS message_id, cn.canonical_id
     FROM messages m
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
     WHERE m.is_from_me
@@ -629,24 +634,26 @@ SELECT
     deleted_from_source,
     total_count,
     CASE WHEN NOT EXISTS (SELECT 1 FROM owners)
-                  AND NOT (is_from_me AND message_owner.canonical_id IS NOT NULL) THEN NULL
+                  AND NOT EXISTS (SELECT 1 FROM message_owner_canon message_owner
+                      WHERE (page.entry_kind = 'conversation' AND message_owner.owner_conversation_id = page.conversation_id)
+                         OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id)) THEN NULL
         ELSE (SELECT MIN(pid) FROM UNNEST(participant_ids) AS u(pid)
               WHERE pid IN (SELECT participant_id FROM canon)
                 AND pid NOT IN (SELECT participant_id FROM owner_participant_ids)
-                AND NOT (is_from_me AND EXISTS (
+                AND NOT EXISTS (
                     SELECT 1 FROM canon participant_canon
+                    JOIN message_owner_canon message_owner ON message_owner.canonical_id = participant_canon.canonical_id
                     WHERE participant_canon.participant_id = pid
-                      AND participant_canon.canonical_id = message_owner.canonical_id
-                )))
+                      AND ((page.entry_kind = 'conversation' AND message_owner.owner_conversation_id = page.conversation_id)
+                        OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id))
+                ))
     END AS counterpart_participant_id,
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page
-LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id AND page.entry_kind <> 'conversation'
+LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
-LEFT JOIN message_owner_canon message_owner
-  ON message_owner.message_id = page.anchor_message_id
-ORDER BY occurred_at DESC, source_id ASC, entry_key ASC`,
-		sqlPageSenderLabels("SELECT anchor_message_id FROM page WHERE entry_kind <> 'conversation'"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
+`,
+		sqlPageSenderLabels("SELECT anchor_message_id FROM page"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
 }
 
 func buildExploreCountSQL(conditions, candidateRankExpression string) string {
@@ -790,7 +797,12 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     SELECT DISTINCT cn.participant_id FROM canon cn
     WHERE cn.canonical_id IN (SELECT canonical_id FROM owner_canon)
 ), message_owner_canon AS (
-    SELECT m.id AS message_id, cn.canonical_id
+    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
+    FROM messages m
+    JOIN canon cn ON cn.participant_id = m.owner_participant_id
+    WHERE m.is_from_me AND m.conversation_id IS NOT NULL
+    UNION ALL
+    SELECT NULL AS owner_conversation_id, m.id AS message_id, cn.canonical_id
     FROM messages m
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
     WHERE m.is_from_me
@@ -820,28 +832,45 @@ SELECT
     p.deleted_from_source,
     (SELECT total_count FROM total) AS total_count,
     CASE WHEN NOT EXISTS (SELECT 1 FROM owners)
-                  AND NOT (p.is_from_me AND message_owner.canonical_id IS NOT NULL) THEN NULL
+                  AND NOT EXISTS (SELECT 1 FROM message_owner_canon message_owner
+                      WHERE (p.entry_kind = 'conversation' AND message_owner.owner_conversation_id = p.conversation_id)
+                         OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id)) THEN NULL
         ELSE (SELECT MIN(pid) FROM UNNEST(COALESCE(f.participant_ids, []::BIGINT[])) AS u(pid)
               WHERE pid IN (SELECT participant_id FROM canon)
                 AND pid NOT IN (SELECT participant_id FROM owner_participant_ids)
-                AND NOT (p.is_from_me AND EXISTS (
+                AND NOT EXISTS (
                     SELECT 1 FROM canon participant_canon
+                    JOIN message_owner_canon message_owner ON message_owner.canonical_id = participant_canon.canonical_id
                     WHERE participant_canon.participant_id = pid
-                      AND participant_canon.canonical_id = message_owner.canonical_id
-                )))
+                      AND ((p.entry_kind = 'conversation' AND message_owner.owner_conversation_id = p.conversation_id)
+                        OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id))
+                ))
     END AS counterpart_participant_id,
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page p
-LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id AND p.entry_kind <> 'conversation'
+LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
-LEFT JOIN message_owner_canon message_owner ON message_owner.message_id = p.anchor_message_id
-ORDER BY p.occurred_at DESC, p.source_id ASC, p.entry_key ASC`,
+`,
 		population, populationConditions, sqlIsChatPredicate("message_type", "conversation_type"),
-		sqlPageSenderLabels("SELECT anchor_message_id FROM page WHERE entry_kind <> 'conversation'"),
+		sqlPageSenderLabels("SELECT anchor_message_id FROM page"),
 		sqlAnalyticalEntriesParticipantLabel("pt"),
 		sqlIsChatPredicate("message_type", "conversation_type"), population, populationConditions,
 		clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
+}
+
+// withCounterpartLabel appends counterpart_label to an entry page query:
+// the counterpart's name, with the label participant_labels uses.
+// participant_labels and participant_ids are sorted independently, so a
+// client cannot pair them to name the other side of an entry itself.
+// The outer ORDER BY preserves page order after the join.
+func withCounterpartLabel(pageSQL string) string {
+	return "SELECT page_rows.*, CASE WHEN page_rows.entry_kind <> 'conversation' OR cp.id IS NULL THEN '' ELSE " + sqlAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
+FROM (
+` + pageSQL + `
+) page_rows
+LEFT JOIN participants cp ON cp.id = page_rows.counterpart_participant_id
+ORDER BY page_rows.occurred_at DESC, page_rows.source_id ASC, page_rows.entry_key ASC`
 }
 
 func buildExploreLogicalSQL(conditions string) string {
@@ -1073,6 +1102,7 @@ func scanExploreRows(rows *sql.Rows, response *ExploreResponse) error {
 			&participantIDsJSON, &participantLabelsJSON, &strongestMatchedMessageID, &row.MessageCount,
 			&row.HasAttachments, &row.AttachmentCount, &row.AttachmentSize,
 			&row.InboxState, &row.ReadState, &row.DeletedFromSource, &response.TotalCount, &counterpartParticipantID, &row.SenderLabel,
+			&row.CounterpartLabel,
 		); err != nil {
 			return fmt.Errorf("scan analytical entry: %w", err)
 		}

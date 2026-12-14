@@ -4918,14 +4918,15 @@ func (e EndEmploymentBody) Validate() error {
 }
 
 type EntryRow struct {
-	AnchorMessageID          *int64 `json:"anchor_message_id,omitempty"`
-	AttachmentCount          int64  `json:"attachment_count"`
-	AttachmentSize           int64  `json:"attachment_size"`
-	ConversationID           *int64 `json:"conversation_id,omitempty"`
-	ConversationType         string `json:"conversation_type" validate:"required"`
-	CounterpartParticipantID *int64 `json:"counterpart_participant_id,omitempty"`
-	DeletedFromSource        bool   `json:"deleted_from_source"`
-	HasAttachments           bool   `json:"has_attachments"`
+	AnchorMessageID          *int64  `json:"anchor_message_id,omitempty"`
+	AttachmentCount          int64   `json:"attachment_count"`
+	AttachmentSize           int64   `json:"attachment_size"`
+	ConversationID           *int64  `json:"conversation_id,omitempty"`
+	ConversationType         string  `json:"conversation_type" validate:"required"`
+	CounterpartLabel         *string `json:"counterpart_label,omitzero"`
+	CounterpartParticipantID *int64  `json:"counterpart_participant_id,omitempty"`
+	DeletedFromSource        bool    `json:"deleted_from_source"`
+	HasAttachments           bool    `json:"has_attachments"`
 
 	// InboxState Provider Inbox membership last observed by sync; missing observations are unknown.
 	InboxState                 *EntryRowInboxState `json:"inbox_state,omitempty"`

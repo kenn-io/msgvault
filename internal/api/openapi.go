@@ -496,7 +496,8 @@ import (
 // 5.101.0 separates unschedulable sources from degraded health.
 // 5.102.0 adds owner-only local message purge planning and execution endpoints for CLI use.
 // 5.103.0 adds Telegram sync settings and Telegram chat lists, with usernames.
-const APISchemaVersion = "5.103.0"
+// 5.104.0 adds conversation presentation and counterpart labels to explore.
+const APISchemaVersion = "5.104.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -1669,7 +1670,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			"search_mode":  {"ExploreGroupsHTTPRequestSearchModeFullText", "ExploreGroupsHTTPRequestSearchModeSemantic", "ExploreGroupsHTTPRequestSearchModeHybrid"},
 		},
 		"ExploreHTTPRequest": {
-			"presentation": {"ExploreHTTPRequestPresentationTable", "ExploreHTTPRequestPresentationTimeline", "ExploreHTTPRequestPresentationFiles"},
+			"presentation": {"ExploreHTTPRequestPresentationTable", "ExploreHTTPRequestPresentationTimeline", "ExploreHTTPRequestPresentationFiles", "ExploreHTTPRequestPresentationConversations"},
 			"search_mode":  {"ExploreHTTPRequestSearchModeFullText", "ExploreHTTPRequestSearchModeSemantic", "ExploreHTTPRequestSearchModeHybrid"},
 		},
 		"IdentitySearchSort": {

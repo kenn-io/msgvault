@@ -285,6 +285,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		if p, ok := participants[row.Key]; ok {
 			row.ParticipantIDs = p.ids
 			row.ParticipantLabels = p.labels
+			row.CounterpartLabel = p.counterpartLabel
 		}
 	}
 	return response, nil
@@ -308,8 +309,10 @@ type liveExploreEntryStats struct {
 }
 
 type liveExploreEntryParticipants struct {
-	ids    []int64
-	labels []string
+	ids              []int64
+	labels           []string
+	counterpartFound bool
+	counterpartLabel string
 }
 
 func buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols string, values []string, materialized bool) string {
@@ -380,16 +383,32 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 	args []any,
 ) (map[string]*liveExploreEntryParticipants, error) {
 	const selectCols = `p.entry_key, analytical_entries.message_id, analytical_entries.sender_id`
-	query := buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols, values, true) + `, links AS (
+	query := strings.Replace(buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols, values, true), "WITH ", "WITH RECURSIVE ", 1) + `, links AS (
   SELECT m.entry_key, mr.participant_id FROM members m JOIN message_recipients mr ON mr.message_id = m.message_id
   UNION
   SELECT entry_key, sender_id FROM members WHERE sender_id IS NOT NULL
   UNION
   SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN conversation_participants cp ON cp.conversation_id = p.page_conversation_id
   WHERE p.entry_kind = 'conversation'
+ ), owners(id) AS (
+  ` + store.OwnerParticipantIDsSQL() + `
+ ), entry_owners(entry_key, id) AS (
+  SELECT p.entry_key, owners.id FROM page_keys p CROSS JOIN owners
+  WHERE p.entry_kind = 'conversation'
+  UNION
+  SELECT p.entry_key, m.sender_id
+  FROM page_keys p JOIN messages m ON m.conversation_id = p.page_conversation_id
+  WHERE p.entry_kind = 'conversation' AND m.is_from_me AND m.sender_id IS NOT NULL
+ ), owner_cluster(entry_key, id) AS (
+  SELECT entry_key, id FROM entry_owners
+  UNION
+  SELECT c.entry_key, CASE WHEN edge.participant_a = c.id THEN edge.participant_b ELSE edge.participant_a END
+  FROM owner_cluster c JOIN participant_links edge ON edge.participant_a = c.id OR edge.participant_b = c.id
  )
  SELECT l.entry_key, l.participant_id, person.id IS NOT NULL,
-  CASE WHEN person.id IS NOT NULL THEN ` + sqlAnalyticalEntriesParticipantLabel("person") + ` ELSE '' END
+  CASE WHEN person.id IS NOT NULL THEN ` + sqlAnalyticalEntriesParticipantLabel("person") + ` ELSE '' END,
+  EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key),
+  EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key AND o.id = l.participant_id)
  FROM links l
  LEFT JOIN participants person ON person.id = l.participant_id
  ORDER BY l.entry_key, l.participant_id`
@@ -402,8 +421,8 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 	for rows.Next() {
 		var key, label string
 		var participantID int64
-		var hasPerson bool
-		if err := rows.Scan(&key, &participantID, &hasPerson, &label); err != nil {
+		var hasPerson, ownerKnown, isOwner bool
+		if err := rows.Scan(&key, &participantID, &hasPerson, &label, &ownerKnown, &isOwner); err != nil {
 			return nil, err
 		}
 		entry := participants[key]
@@ -420,6 +439,10 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
 				label = string([]rune(label))
 			}
 			entry.labels = append(entry.labels, label)
+			if !entry.counterpartFound && ownerKnown && !isOwner {
+				entry.counterpartFound = true
+				entry.counterpartLabel = label
+			}
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -437,7 +460,7 @@ const noMailboxStateSQL = "SELECT CAST(NULL AS INTEGER) AS message_id, CAST(NULL
 
 func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string {
 	// SQLite's bare grouped columns select one sender row, like DuckDB FIRST.
-	senders := strings.ReplaceAll(sqlPageSenderLabels("SELECT anchor_id FROM page WHERE entry_kind <> 'conversation'"), "FIRST(", "(")
+	senders := strings.ReplaceAll(sqlPageSenderLabels("SELECT anchor_id FROM page"), "FIRST(", "(")
 	return `WITH page(entry_key, entry_kind, anchor_id, position) AS MATERIALIZED (
  VALUES ` + strings.Join(values, ",") + `
  ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `)
@@ -449,7 +472,7 @@ func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string 
  COALESCE(m.snippet, ''),
  '[]', '[]', NULL, 0, 0, 0, 0,
  COALESCE(mailbox.inbox_state, 'unknown'), COALESCE(mailbox.read_state, 'unknown'),
- 0, ?, NULL, CASE WHEN p.entry_kind = 'conversation' THEN '' ELSE COALESCE(senders.sender_label, '') END
+ 0, ?, NULL, COALESCE(senders.sender_label, ''), ''
  FROM page p JOIN messages m ON m.id = p.anchor_id
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
  LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_id

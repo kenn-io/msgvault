@@ -416,6 +416,74 @@ describe('EverythingTable', () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ key: 'message:3' }));
   });
 
+  describe('as conversation cards', () => {
+    const chat = (index: number, overrides: Partial<EntryRow> = {}) => row(index, {
+      kind: 'conversation',
+      message_type: 'whatsapp',
+      conversation_type: 'direct_chat',
+      source_type: 'whatsapp',
+      title: `Chat ${index}`,
+      ...overrides
+    });
+
+    it('renders each row as a card with title, preview, channel, and a visible attachment count', () => {
+      const rendered = render(EverythingTable, {
+        layout: 'cards',
+        rows: [chat(1, { preview: 'See you soon', has_attachments: true, attachment_count: 3, message_count: 12, read_state: 'unread' })],
+        selection: new ExploreSelectionState()
+      });
+
+      expect(rendered.container.querySelectorAll('.cell--card')).toHaveLength(1);
+      expect(screen.getByRole('columnheader', { name: 'Conversation' })).toBeDefined();
+      const first = screen.getByRole('row', { name: /Chat 1/ });
+      expect(within(first).getByText('See you soon')).toBeDefined();
+      expect(first.querySelector('.attachments')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('3 attachments');
+      expect(within(first).getByRole('img', { name: 'Unread' })).toBeDefined();
+      const line = rendered.container.querySelector<HTMLElement>('.data-row')!;
+      expect(line.style.getPropertyValue('--row-template')).toBe('32px minmax(0, 1fr)');
+      expect(line.querySelector('.selection-cell')).not.toBeNull();
+      expect(line.querySelector('.cell--card')).not.toBeNull();
+      expect(line.querySelectorAll('.cell--kind, .cell--people, .cell--title')).toHaveLength(0);
+    });
+
+    it('shows a future date as a date and time', () => {
+      const future = new Date(Date.now() + 3 * 24 * 3600 * 1000);
+      const rendered = render(EverythingTable, { layout: 'cards', rows: [chat(1, { occurred_at: future.toISOString() })], selection: new ExploreSelectionState() });
+      const text = rendered.container.querySelector('.card time')?.textContent ?? '';
+      expect(text).toContain(new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: future.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }).format(future));
+      expect(text).toContain(new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(future));
+    });
+
+    it('shows the time of day so same-day cards differ', () => {
+      const morning = new Date(2026, 6, 18, 7, 34).toISOString();
+      const evening = new Date(2026, 6, 18, 19, 5).toISOString();
+      const rendered = render(EverythingTable, {
+        layout: 'cards',
+        rows: [chat(1, { occurred_at: morning }), chat(2, { occurred_at: evening })],
+        selection: new ExploreSelectionState()
+      });
+      const [first, second] = Array.from(rendered.container.querySelectorAll('.card time')).map((node) => node.textContent);
+      expect(first).not.toBe(second);
+    });
+
+    it('labels and selects an unnamed chat by the person it is with', async () => {
+      const selection = new ExploreSelectionState();
+      render(EverythingTable, {
+        layout: 'cards',
+        rows: [chat(1, { title: 'Conversation', counterpart_label: 'Alice Martin' })],
+        selection
+      });
+      await fireEvent.click(screen.getByRole('checkbox', { name: 'Select Alice Martin' }));
+      expect(selection.isSelected('message:1')).toBe(true);
+    });
+
+    it('marks every selected card', async () => {
+      const rendered = render(EverythingTable, { layout: 'cards', rows: [chat(1), chat(2), chat(3), chat(4)], selection: new ExploreSelectionState() });
+      for (const box of screen.getAllByRole('checkbox', { name: /^Select Chat/ })) await fireEvent.click(box);
+      expect(rendered.container.querySelectorAll('.data-row--selected')).toHaveLength(4);
+    });
+  });
+
   it('distinguishes loading, empty, and persistent cache-unavailable states', async () => {
     const selection = new ExploreSelectionState();
     const onRetry = vi.fn();

@@ -171,9 +171,11 @@
   const mediaSearchSupported = $derived(exploreState.current.searchMode === 'full_text'
     && (exploreState.current.filters.length === 0 || mediaParticipantID !== undefined)
     && exploreState.current.groupingChain.length === 0);
+  // Table and Conversations show the same rows, one per line or one per card.
+  const rowPresentation = $derived(exploreState.current.presentation === 'table' || exploreState.current.presentation === 'conversations');
   const mediaSearchVisible = $derived.by(() => {
     const query = exploreState.current.query.trim();
-    return Boolean(enabled && readiness?.ready && query && exploreState.current.presentation === 'table');
+    return Boolean(enabled && readiness?.ready && query && rowPresentation);
   });
 
   $effect(() => {
@@ -197,7 +199,10 @@
   });
 
   const canPreviewRight = $derived(resultsWidth >= 960);
-  const previewRight = $derived(canPreviewRight && readerPosition.value === 'right');
+  // Conversation cards are a narrow column, so the reader always opens beside them.
+  const previewRight = $derived(canPreviewRight &&
+    (readerPosition.value === 'right' || exploreState.current.presentation === 'conversations'));
+  const cardsBeside = $derived(previewRight && exploreState.current.presentation === 'conversations');
 
   // coverage, coveragePollAttempts/coveragePollKey, visibleLexicalRowKeys,
   // lexicalCountCache/canonicalQueryHashes, and readingGroupDetail/
@@ -223,7 +228,7 @@
   const allMatchingSelection = $derived.by((): AllMatchingExploreSelection | undefined => {
     if (!loader.result || loader.loading || loader.loadingMore) return undefined;
     const predicate = exploreState.predicate();
-    if (exploreState.current.presentation !== 'table' || exploreState.current.groupingChain.length > 0)
+    if (!rowPresentation || exploreState.current.groupingChain.length > 0)
       return undefined;
     if (loader.resultFingerprint !== predicateFingerprint(predicate)) return undefined;
     // requestGeneration and resultGeneration are always equal while this
@@ -802,9 +807,9 @@
   >
     <SplitPane
       ariaLabel="Resize reading pane"
-      storageKey={previewRight ? 'msgvault.reading-pane.right-size' : 'msgvault.reading-pane.size'}
+      storageKey={cardsBeside ? 'msgvault.reading-pane.cards-size' : previewRight ? 'msgvault.reading-pane.right-size' : 'msgvault.reading-pane.size'}
       orientation={previewRight ? 'horizontal' : 'vertical'}
-      initialFraction={previewRight ? 0.45 : 0.55}
+      initialFraction={cardsBeside ? 0.3 : previewRight ? 0.45 : 0.55}
       minPrimary={previewRight ? 360 : stackedListMin}
       minSecondary={previewRight ? 400 : stackedReaderMin}
       collapsed={!readingTargetKey}
@@ -884,6 +889,7 @@
               <EverythingTable
                 rows={loader.rows}
                 filters={exploreState.current.filters}
+                layout={exploreState.current.presentation === 'conversations' ? 'cards' : 'table'}
                 selection={scope ? undefined : selection}
                 columns={exploreState.current.columns}
                 columnWidths={exploreState.current.columnWidths}

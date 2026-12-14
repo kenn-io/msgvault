@@ -51,9 +51,12 @@ const (
 	PresentationTable    = "table"
 	PresentationTimeline = "timeline"
 	PresentationFiles    = "files"
+	// PresentationConversations lists each entry as a conversation card
+	// (who, what was said last, where) beside the reader.
+	PresentationConversations = "conversations"
 )
 
-var presentations = [...]string{PresentationTable, PresentationTimeline, PresentationFiles}
+var presentations = [...]string{PresentationTable, PresentationTimeline, PresentationFiles, PresentationConversations}
 
 // Entry sort accepted by the analytical server contract. Entries sort by
 // occurrence time, newest first, and nothing else.

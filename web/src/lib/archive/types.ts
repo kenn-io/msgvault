@@ -13,7 +13,7 @@ export interface ArchiveSort {
   direction: 'asc' | 'desc';
 }
 
-export type ArchivePresentation = 'table' | 'timeline' | 'files';
+export type ArchivePresentation = 'table' | 'timeline' | 'files' | 'conversations';
 
 /**
  * Browser-restorable analytical context. Bulk selection is deliberately
