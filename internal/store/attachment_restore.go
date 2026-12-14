@@ -23,6 +23,16 @@ func AttachmentContentHashesEqual(left, right string) bool {
 	return validAttachmentSHA256(left) && validAttachmentSHA256(right) && strings.EqualFold(left, right)
 }
 
+func clearAttachmentRepairDeferrals(q boundQuerier, messageID int64) error {
+	if _, err := q.Exec(`DELETE FROM sync_run_items WHERE id IN (
+		SELECT i.id FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
+		JOIN messages m ON m.id = ? WHERE i.phase = ? AND i.status = ? AND `+attachmentRepairIdentityMatch+`)
+	`, messageID, SyncRunItemPhaseAttachmentRepair, SyncRunItemStatusSkipped); err != nil {
+		return fmt.Errorf("clear repair message deferrals: %w", err)
+	}
+	return nil
+}
+
 // RestoreMIMEAttachmentRecordsContext adds missing MIME occurrences without
 // replacing existing attachment metadata or provider-owned references. Blobs
 // must already be published. Conflicting evidence leaves every row untouched.
@@ -102,6 +112,8 @@ func (s *Store) RestoreMIMEAttachmentRecordsContext(ctx context.Context, expecte
 		if incomplete {
 			count = max(count, oldCount)
 			hasAttachments = hasAttachments || oldHas
+		} else if err := clearAttachmentRepairDeferrals(boundQuerier{ctx: ctx, q: tx}, expected.ID); err != nil {
+			return err
 		}
 		if oldHas != hasAttachments || count != oldCount {
 			if _, err := tx.Exec(`UPDATE messages SET has_attachments = ?, attachment_count = ? WHERE id = ?`,

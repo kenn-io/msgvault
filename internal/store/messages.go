@@ -2822,13 +2822,7 @@ func (s *Store) PersistRepairMessageWithParticipantsContext(
 		if err := s.persistAttachmentSnapshotWith(q, messageID, data.MIMEAttachmentReplacement); err != nil {
 			return err
 		}
-		if _, err := q.Exec(`DELETE FROM sync_run_items WHERE id IN (
-			SELECT i.id FROM sync_run_items i JOIN sync_runs r ON r.id = i.sync_run_id
-			JOIN messages m ON m.id = ? WHERE i.phase = ? AND i.status = ? AND `+attachmentRepairIdentityMatch+`)
-		`, messageID, SyncRunItemPhaseAttachmentRepair, SyncRunItemStatusSkipped); err != nil {
-			return fmt.Errorf("clear repair message deferrals: %w", err)
-		}
-		return nil
+		return clearAttachmentRepairDeferrals(q, messageID)
 	}
 	messageID, err := s.persistMessageWithParticipantsTransaction(
 		ctx, attributionLock{Sources: []int64{expected.SourceID}},

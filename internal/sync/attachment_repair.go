@@ -103,9 +103,6 @@ func (s *Syncer) resolveAttachmentRepair(ctx context.Context, messageID string) 
 }
 
 func (s *Syncer) repairPendingMIME(ctx context.Context, sourceID int64, messageID string) (inconclusive bool, err error) {
-	if s.deferredAttachmentRepairs[messageID] > mime.DecoderVersion {
-		return true, nil
-	}
 	ids, err := s.store.MessageExistsBatchContext(ctx, sourceID, []string{messageID})
 	if err != nil {
 		return false, err
