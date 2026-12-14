@@ -52,6 +52,12 @@ describe('mail-thread', () => {
     expect(splitReply('> only a quote').folded).toBe('');
   });
 
+  it('preserves indentation on the first line with and without a fold', () => {
+    expect(splitReply('\n    func main() {\n    }\n')).toEqual({ fresh: '    func main() {\n    }', folded: '' });
+    expect(splitReply('\n    func main() {\n    }\n\n> old')).toEqual({ fresh: '    func main() {\n    }', folded: '> old' });
+    expect(splitReply(' \n\t\n')).toEqual({ fresh: '', folded: '' });
+  });
+
   it('keeps bottom-posted and interleaved answers visible', () => {
     const bottom = 'Hi Bob,\n\nOn Mon, Bob wrote:\n> When?\n\nFriday works.';
     const inline = 'Thanks.\n\nOn Mon, Bob wrote:\n> Q1?\nYes.\n> Q2?\nNo.';
@@ -63,12 +69,14 @@ describe('mail-thread', () => {
     expect(freshSnippet('Hi Ana,\n\nFriday works.\n\nOn Mon, Ana wrote:\n> When?')).toBe('Hi Ana, Friday works.');
     expect(freshSnippet('a'.repeat(300), 20)).toHaveLength(20);
     expect(freshSnippet('On Tue, Ana wrote:\n> old')).toBe('');
-    expect(freshSnippet('On Tue, Ana wrote:')).toBe('');
-    expect(freshSnippet('El lunes, Ana\nescribió:')).toBe('');
+    expect(freshSnippet('On Tue, Ana wrote:')).toBe('On Tue, Ana wrote:');
+    expect(freshSnippet('El lunes, Ana\nescribió:')).toBe('El lunes, Ana escribió:');
     expect(freshSnippet('> old\nAnswer')).toBe('Answer');
     expect(freshSnippet('On Monday, Ana wrote:\n> When?\n\nFriday works.')).toBe('Friday works.');
     expect(freshSnippet('El lunes, Ana\nescribió:\n> ¿Cuándo?\n\nEl viernes.')).toBe('El viernes.');
-    expect(freshSnippet('On Monday, Ana wrote:\nFriday works.')).toBe('Friday works.');
+    expect(freshSnippet('On Monday, Ana wrote:\nFriday works.')).toBe('On Monday, Ana wrote: Friday works.');
+    expect(freshSnippet('On Monday we wrote:\nA useful paragraph.')).toBe('On Monday we wrote: A useful paragraph.');
+    expect(freshSnippet('On Monday, Ana wrote:\n\n> When?\n\nFriday works.')).toBe('Friday works.');
   });
 
   it('labels the pause between two messages', () => {

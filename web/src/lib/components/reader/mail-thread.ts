@@ -71,15 +71,16 @@ function quoteStart(lines: string[]): number {
 
 function replyParts(body: string, snippet = false): ReplyParts {
   const text = body.replace(/\r\n?/g, '\n');
+  const trim = (value: string) => value.replace(/^(?:[ \t]*\n)+/, '').trimEnd();
   const lines = text.split('\n');
   const start = quoteStart(lines);
   if (start <= 0) {
     // A body that is nothing but a quote (or has no quote) keeps everything visible.
-    return { fresh: snippet && start === 0 ? '' : text.trim(), folded: '' };
+    return { fresh: snippet && start === 0 ? '' : trim(text), folded: '' };
   }
-  const fresh = lines.slice(0, start).join('\n').trim();
-  const folded = lines.slice(start).join('\n').trim();
-  return fresh === '' ? { fresh: snippet ? '' : text.trim(), folded: '' } : { fresh, folded };
+  const fresh = trim(lines.slice(0, start).join('\n'));
+  const folded = trim(lines.slice(start).join('\n'));
+  return fresh === '' ? { fresh: snippet ? '' : trim(text), folded: '' } : { fresh, folded };
 }
 
 /** Splits a plain-text mail body into the new words and what can fold away. */
@@ -90,7 +91,11 @@ export function splitReply(body: string): ReplyParts {
 /** One line of the new words, for a folded card. */
 export function freshSnippet(body: string, max = 200): string {
   const fresh = replyParts(body, true).fresh.split('\n');
-  const line = fresh.filter((part, index) => !part.trimStart().startsWith('>') && !attributionAt(fresh, index) && !(index > 0 && attributionAt(fresh, index - 1) === 2)).join(' ').replace(/\s+/g, ' ').trim();
+  const quotedAttribution = (index: number) => {
+    const count = attributionAt(fresh, index);
+    return count > 0 && fresh.slice(index + count).find((part) => part.trim())?.trimStart().startsWith('>');
+  };
+  const line = fresh.filter((part, index) => !part.trimStart().startsWith('>') && !quotedAttribution(index) && !(index > 0 && attributionAt(fresh, index - 1) === 2 && quotedAttribution(index - 1))).join(' ').replace(/\s+/g, ' ').trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
