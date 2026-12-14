@@ -137,7 +137,7 @@
         <div class="run" class:out class:in={!out}>
           <div class="col">
             {#each run.messages as message, index (message.id)}
-              {@const body = bubbleText(message.body || message.snippet || '', message.messageType)}
+              {@const body = bubbleText(message.body === message.bodyHtml ? message.snippet : message.body || message.snippet || '', message.messageType)}
               {@const subject = message.subject?.trim() ?? ''}
               {@const showSubject = subject !== '' && subject !== body.trim()}
               {@const photos = message.attachments.filter(previewable)}
@@ -211,7 +211,7 @@
               {#if active}
                 {@const recipients = messageRecipients(message)}
                 {#if recipients.length > 0}
-                  <span class="recipients">to {#each recipients as recipient, recipientIndex (recipient.participantID)}{#if recipientIndex > 0}, {/if}<PersonLink name={recipient.display} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
+                  <span class="recipients">to {#each recipients as recipient, recipientIndex (recipient.participantID)}{#if recipientIndex > 0}{', '}{/if}<PersonLink name={recipient.display} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
                 {/if}
                 {#if client}
                   <div class="tools">

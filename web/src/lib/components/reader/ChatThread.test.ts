@@ -142,6 +142,18 @@ describe('ChatThread', () => {
     expect(screen.getByText('See the guide')).toBeTruthy();
   });
 
+  it('shows the snippet, not markup, for an unselected message that has only HTML', () => {
+    const html = '<p>Lunch at <b>noon</b></p>';
+    render(ChatThread, { messages: [bubble(1, { body: html, bodyHtml: html, snippet: 'Lunch at noon' }), bubble(2)], activeId: 2 });
+    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe('Lunch at noon');
+  });
+
+  it('separates the recipients of the selected message with a comma and a space', () => {
+    const to = [{ display: 'Bea', participantID: 21 }, { display: 'Cy', participantID: 22 }];
+    const { container } = render(ChatThread, { messages: [mine(1, { recipientParticipants: to })], activeId: 1 });
+    expect(container.querySelector('.recipients')?.textContent).toBe('to Bea, Cy');
+  });
+
   it('shows the subject above text that differs from it, and in place of an empty body', () => {
     render(ChatThread, {
       messages: [
