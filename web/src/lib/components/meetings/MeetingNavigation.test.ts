@@ -65,7 +65,7 @@ function stateWithMeetingFilter(selectedRow: string | null = null): ExploreState
 const historyChange = () => new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }));
 
 function groupNavigationClient() {
-  const second = { ...detail, id: 43, subject: 'Archived follow-up', body: 'Follow-up transcript body' };
+  const second = { ...detail, id: 43, subject: 'Archived follow-up', snippet: 'Archived follow-up', body: 'Follow-up transcript body' };
   return createAPIClient(async (input) => {
     const request = input instanceof Request ? input : new Request(input);
     const url = new URL(request.url);
@@ -189,7 +189,7 @@ describe('meeting archive reader navigation', () => {
       const path = new URL((input as Request).url).pathname;
       if (path.endsWith('/integrations/tasks/status')) return Response.json({ state: 'disabled', message: 'Tasks disabled.' });
       if (path.endsWith('/conversations/8')) return Response.json({ id: 8, messages: [detail,
-        { ...detail, id: 43, message_type: 'email', subject: 'Email evidence', body: 'Follow-up email' }
+        { ...detail, id: 43, message_type: 'email', subject: 'Email evidence', snippet: 'Email evidence', body: 'Follow-up email' }
       ], anchor_id: 42, total: 2, has_before: false, has_after: false });
       return baseClient.fetch(input, init);
     });
@@ -197,7 +197,7 @@ describe('meeting archive reader navigation', () => {
     const view = render(AppShell, { client, state });
     try {
       const reader = await screen.findByRole('dialog', { name: 'Archived meeting' });
-      await fireEvent.click(await within(reader).findByRole('button', { name: /Expand message 43/ }));
+      await fireEvent.click(await within(reader).findByRole('button', { name: /Follow-up email/ }));
       await fireEvent.click(await within(reader).findByRole('button', { name: 'Set up' }));
       await waitFor(() => expect(state.current.workspace).toBe('settings'));
       expect(state.current.settingsCategory).toBe('tasks');
@@ -301,7 +301,7 @@ describe('meeting archive reader navigation', () => {
       source.focus();
       await fireEvent.click(source);
       const reader = await screen.findByRole('dialog', { name: 'Archived meeting' });
-      await fireEvent.click(await within(reader).findByRole('button', { name: 'Expand message 43 from Example' }));
+      await fireEvent.click(await within(reader).findByRole('button', { name: /Archived follow-up/ }));
       await waitFor(() => expect(state.current.conversationAnchor).toBe('43'));
       expect(await within(reader).findByText('Follow-up transcript body')).toBeDefined();
       state.replaceTransient({ columnWidths: { title: 432 } });
@@ -320,7 +320,7 @@ describe('meeting archive reader navigation', () => {
     try {
       await fireEvent.click(await screen.findByRole('link', { name: 'Open archived meeting' }));
       const firstReader = await screen.findByRole('dialog', { name: 'Archived meeting' });
-      await fireEvent.click(await within(firstReader).findByRole('button', { name: 'Expand message 43 from Example' }));
+      await fireEvent.click(await within(firstReader).findByRole('button', { name: /Archived follow-up/ }));
       const secondMessage = await within(firstReader).findByRole('article', { name: 'Message 43' });
       await fireEvent.click(await within(secondMessage).findByRole('link', { name: 'Action provenance title' }));
       await screen.findByRole('complementary', { name: 'Reading pane: Archived follow-up' });

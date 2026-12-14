@@ -401,7 +401,7 @@ test('resizing an open reader preserves expanded messages and focus', async ({ p
   await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(exploreURLState()))}`);
   const grid = page.getByRole('grid', { name: 'Messages results' });
   await grid.getByText('Synthetic subject 1', { exact: true }).click();
-  await page.getByRole('button', { name: /Expand message 2/ }).click();
+  await page.locator('button[data-message-id="2"][aria-expanded="false"]').click();
   const expanded = page.getByRole('article', { name: 'Message 2' });
   await expect(expanded).toBeVisible();
   await expect(page.getByText('Synthetic body 1', { exact: true })).toBeVisible();

@@ -74,6 +74,9 @@
   const collapsedText = $derived(
     isMail ? freshSnippet(message.bodyHtml ? '' : message.body ?? '') || freshSnippet(message.snippet ?? '') || message.subject : message.snippet || message.subject
   );
+  const senderName = $derived(
+    (isMail ? message.sender.replace(/\s*<[^>]*>\s*$/, '').trim() : message.sender) || message.sender
+  );
   const firstRecipient = $derived(
     (message.recipientParticipants?.[0]?.display ?? message.recipients[0] ?? '').replace(/\s*<[^>]*>\s*$/, '').trim()
   );
@@ -172,13 +175,12 @@
   <button
     type="button"
     class="message-card message-card--collapsed"
-    aria-label={`Expand message ${message.id} from ${message.sender || 'unknown sender'}`}
     aria-expanded="false"
     data-message-id={message.id}
     onclick={() => onToggle?.(message.id)}
   >
     <IdentityAvatar label={message.sender || '?'} size={24} />
-    <span class="collapsed-sender">{(isMail ? message.sender.replace(/\s*<[^>]*>\s*$/, '').trim() : message.sender) || message.sender || 'Unknown sender'}</span>
+    <span class="collapsed-sender">{senderName || 'Unknown sender'}</span>
     {#if isMail && firstRecipient}
       <span class="collapsed-recipients">to {firstRecipient}{otherRecipients > 0 ? ` +${otherRecipients}` : ''}</span>
     {/if}

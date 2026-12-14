@@ -29,9 +29,9 @@ describe('MessageCard', () => {
       props: { message: detail(), expanded: false, onToggle }
     });
 
-    const collapsed = screen.getByRole('button', {
-      name: 'Expand message 42 from Alice Example <alice@example.com>'
-    });
+    const collapsed = screen.getByRole('button', { expanded: false });
+    expect(collapsed.hasAttribute('aria-label')).toBe(false);
+    expect(collapsed.textContent).toContain('Alice Example');
     expect(collapsed.querySelector('.collapsed-sender')?.textContent).toBe('Alice Example');
     expect(collapsed.querySelector('.collapsed-recipients')?.textContent).toBe('to bob@example.com');
     expect(collapsed.textContent).toContain('Plain text fallback.');
@@ -75,6 +75,11 @@ describe('MessageCard', () => {
     const bodyHtml = '<p>Newsletter content</p><img src="/api/v1/files/1/content">';
     const { container } = render(MessageCard, { message: detail({ messageType: 'email', body, bodyHtml, snippet: 'Newsletter content' }), expanded: false });
     expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Newsletter content');
+  });
+
+  it('falls back to the raw sender when stripping the address leaves nothing', () => {
+    const { container } = render(MessageCard, { message: detail({ messageType: 'email', sender: '<ana@example.com>' }), expanded: false });
+    expect(container.querySelector('.collapsed-sender')?.textContent).toBe('<ana@example.com>');
   });
 
   it('preserves angle brackets in chat sender names', () => {
