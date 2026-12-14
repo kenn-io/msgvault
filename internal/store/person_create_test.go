@@ -1028,6 +1028,7 @@ func TestSeedPersonEmailOwnership(t *testing.T) {
 			deliveryBefore, err := f.Store.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{PersonUID: holderUID})
 			require.NoError(t, err)
 			return nil, func(t *testing.T, f *storetest.Fixture) {
+				t.Helper()
 				deliveryAfter, err := f.Store.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{PersonUID: holderUID})
 				require.NoError(t, err)
 				assert.Equal(t, deliveryBefore, deliveryAfter)
@@ -1040,15 +1041,18 @@ func TestSeedPersonEmailOwnership(t *testing.T) {
 			}
 		}},
 		"unlinked participant holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+			t.Helper()
 			f.EnsureParticipant(email, "Octo", "example.test")
 			return nil, nil
 		}},
 		"another person's participant holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+			t.Helper()
 			_, _, err := f.Store.CreatePersonFromParticipantContext(t.Context(), f.EnsureParticipant(email, "Octo", "example.test"))
 			require.NoError(t, err)
 			return nil, nil
 		}},
 		"own linked participant holds it": {setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+			t.Helper()
 			own := f.EnsureParticipant(email, "Octo", "example.test")
 			github, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
 			require.NoError(t, err)
@@ -1057,6 +1061,7 @@ func TestSeedPersonEmailOwnership(t *testing.T) {
 			return []int64{own}, nil
 		}},
 		"own cluster and another holder": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+			t.Helper()
 			_, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "matrix", "Octo@example.test", "Other")
 			require.NoError(t, err)
 			own := f.EnsureParticipant(email, "Octo", "example.test")
