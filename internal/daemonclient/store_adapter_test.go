@@ -1694,65 +1694,6 @@ func TestGetCLIMessageRateLimitWaitIsBounded(t *testing.T) {
 	}
 }
 
-func TestGetCLIMessageRawUsesGeneratedClientAdapter(t *testing.T) {
-	assert := assert.New(t)
-	require := require.New(t)
-	raw := []byte("From: alice@example.com\r\nSubject: Raw\r\n\r\nBody")
-
-	s := newGeneratedClientAdapterStore(t, func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal("/api/v1/cli/message/raw", r.URL.Path, "path")
-		assert.Equal("gmail-42", r.URL.Query().Get("id"), "id query")
-		w.Header().Set("Content-Type", "message/rfc822")
-		w.Header().Set("X-Msgvault-Source-Message-Id", "gmail-42")
-		_, _ = w.Write(raw)
-	})
-
-	got, sourceMessageID, err := s.GetCLIMessageRaw(t.Context(), "gmail-42")
-	require.NoError(err, "GetCLIMessageRaw")
-	assert.Equal(raw, got, "raw")
-	assert.Equal("gmail-42", sourceMessageID, "SourceMessageID")
-}
-
-func TestGetCLIMessageRaw_NotFound(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"not_found","message":"Message not found"}`))
-	}))
-	defer srv.Close()
-
-	s := newTestStore(srv, "key")
-	_, _, err := s.GetCLIMessageRaw(t.Context(), "missing")
-	require.ErrorIs(t, err, store.ErrMessageNotFound, "GetCLIMessageRaw(missing)")
-}
-
-func TestGetCLIMessageRaw_NotFoundUsesStableErrorCode(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":"message_not_found","message":"No message matched that id"}`))
-	}))
-	defer srv.Close()
-
-	s := newTestStore(srv, "key")
-	_, _, err := s.GetCLIMessageRaw(t.Context(), "missing")
-	require.ErrorIs(t, err, store.ErrMessageNotFound, "GetCLIMessageRaw(missing)")
-}
-
-func TestGetCLIMessageRaw_NotFoundPreservesGeneratedDecodeError(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"error":`))
-	}))
-	defer srv.Close()
-
-	s := newTestStore(srv, "key")
-	_, _, err := s.GetCLIMessageRaw(t.Context(), "missing")
-
-	var decodeErr *runtime.ResponseDecodeError
-	require.ErrorAs(t, err, &decodeErr, "GetCLIMessageRaw malformed 404 should preserve generated decode error")
-	assert.NotContains(t, err.Error(), "API error (404)", "decode failures are contract errors, not daemon API messages")
-}
-
 func TestGetCLIAttachmentUsesGeneratedClientAdapter(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)

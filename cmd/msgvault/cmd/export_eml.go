@@ -79,28 +79,40 @@ func runExportEMLHTTP(cmd *cobra.Command, messageRef, outputPath string) error {
 	}
 	defer func() { _ = s.Close() }()
 
-	rawData, sourceMessageID, err := s.GetCLIMessageRaw(cmd.Context(), messageRef)
+	engine := daemonclient.NewEngineAdapter(s)
+	ref := query.MessageRef{}
+	if id, parseErr := strconv.ParseInt(messageRef, 10, 64); parseErr == nil && id > 0 {
+		ref.ID = id
+	} else {
+		ref.SourceMessageID = messageRef
+	}
+	original, err := engine.ReadOriginalMessage(cmd.Context(), ref, 0)
+	if ref.ID != 0 && errors.Is(err, store.ErrMessageNotFound) {
+		ref.ID, ref.SourceMessageID = 0, messageRef
+		original, err = engine.ReadOriginalMessage(cmd.Context(), ref, 0)
+	}
 	if errors.Is(err, store.ErrMessageNotFound) {
 		return notFoundMessageErr(messageRef)
 	}
-	if errors.Is(err, daemonclient.ErrMessageRawNotFound) {
+	if errors.Is(err, query.ErrOriginalMIMEUnavailable) {
 		return &cliError{
 			Kind:     cliNotFoundKind,
 			Code:     "raw_message_not_found",
-			Message:  fmt.Sprintf("get original MIME: %v (original MIME unavailable)", err),
+			Message:  fmt.Sprintf("original MIME unavailable for message %s", messageRef),
 			Hint:     hintForAPICode("raw_message_not_found"),
 			ExitCode: 4,
 			Err:      err,
 		}
 	}
 	if err != nil {
-		return fmt.Errorf("get raw message data: %w", err)
+		return fmt.Errorf("get original MIME: %w", err)
 	}
+	sourceMessageID := original.SourceMessageID
 	if sourceMessageID == "" {
 		sourceMessageID = messageRef
 	}
 
-	return writeExportedEML(cmd, sourceMessageID, outputPath, rawData)
+	return writeExportedEML(cmd, sourceMessageID, outputPath, original.MIME)
 }
 
 func writeExportedEML(cmd *cobra.Command, sourceMessageID, outputPath string, rawData []byte) error {

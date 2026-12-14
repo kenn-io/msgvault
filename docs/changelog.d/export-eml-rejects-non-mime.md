@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Single-message `export-eml` now rejects archived non-MIME payloads instead of writing them as `.eml` files.
+- `export-eml` and the web app export now refuse messages without original email MIME.

@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"database/sql"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -79,10 +80,12 @@ func TestExportEMLHTTPRawDataHintOnlyWhenRawIsMissing(t *testing.T) {
 		body           string
 		wantHint       bool
 		ref, wantError string
+		wantCode       string
+		wantExit       int
 	}{
-		{"raw missing", http.StatusNotFound, `{"error":"raw_message_not_found","message":"Message raw data not found"}`, true, "gmail-raw", ""},
-		{"too large", http.StatusRequestEntityTooLarge, `{"error":"remote_message_too_large","message":"Message content exceeds the remote client byte limit"}`, false, "gmail-raw", ""},
-		{"message missing", http.StatusNotFound, `{"error":"not_found","message":"Message not found"}`, false, "missing", "message not found: missing"},
+		{"raw missing", http.StatusNotFound, `{"error":"original_mime_unavailable","message":"Original MIME unavailable"}`, true, "gmail-raw", "original MIME unavailable for message gmail-raw", "raw_message_not_found", 4},
+		{"too large", http.StatusRequestEntityTooLarge, `{"error":"original_message_too_large","message":"Message content exceeds the remote client byte limit"}`, false, "gmail-raw", "", "original_message_too_large", 1},
+		{"message missing", http.StatusNotFound, `{"error":"message_not_found","message":"Message not found"}`, false, "missing", "message not found: missing", "message_not_found", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			must := require.New(t)
@@ -97,6 +100,9 @@ func TestExportEMLHTTPRawDataHintOnlyWhenRawIsMissing(t *testing.T) {
 
 			err := runExportEML(cmd, tc.ref, filepath.Join(dataDir, "message.eml"))
 			must.Error(err)
+			classified := classifyCLIError(cmd, err)
+			assert.Equal(t, tc.wantCode, classified.Code)
+			assert.Equal(t, tc.wantExit, classified.ExitCode)
 			assert.Empty(t, out.String(), "stdout")
 			if tc.wantError != "" {
 				must.ErrorContains(err, tc.wantError)
@@ -149,6 +155,37 @@ func TestExportEMLRejectsNonMIMERaw(t *testing.T) {
 	}
 }
 
+func TestExportEMLNumericProviderIDAndAmbiguousReference(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	raw := []byte("From: alice@example.com\r\n\r\nbody\x00\xff")
+	persist := func(account string) {
+		src, err := st.GetOrCreateSource("gmail", account)
+		require.NoError(t, err)
+		conv, err := st.EnsureConversation(t.Context(), src.ID, "thread", "Thread")
+		require.NoError(t, err)
+		_, err = st.PersistMessage(&store.MessagePersistData{Message: &store.Message{
+			SourceID: src.ID, ConversationID: conv, SourceMessageID: "999999", MessageType: "email",
+		}, RawMIME: raw})
+		require.NoError(t, err)
+	}
+	persist("first@example.com")
+	cmd, out, dataDir := emlArchiveCommand(t, st, nil)
+	path := filepath.Join(dataDir, "numeric.eml")
+	require.NoError(t, runExportEML(cmd, "999999", path))
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, raw, got)
+
+	persist("second@example.com")
+	out.Reset()
+	err = runExportEML(cmd, "999999", stdoutSentinel)
+	require.Error(t, err)
+	classified := classifyCLIError(cmd, err)
+	assert.Equal(t, 6, classified.ExitCode)
+	assert.Equal(t, "message_ambiguous", classified.Code)
+	assert.Empty(t, out.Bytes())
+}
+
 func TestWriteExportedEMLDefaultsToSourceMessageIDFilename(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -188,19 +225,18 @@ func emlHTTPDaemon(t *testing.T, raw []byte) (*httptest.Server, *atomic.Int32) {
 		Service: daemonService,
 		Version: Version,
 	}))
-	mux.HandleFunc("/api/v1/cli/message/raw", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/api/v1/cli/message/original", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if r.URL.Query().Get("id") != "gmail-raw" {
+		if r.URL.Query().Get("source_message_id") != "gmail-raw" {
 			http.Error(w, "wrong id", http.StatusBadRequest)
 			return
 		}
 		requests.Add(1)
-		w.Header().Set("Content-Type", "message/rfc822")
-		w.Header().Set("X-Msgvault-Source-Message-Id", "gmail-raw")
-		_, _ = w.Write(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"message":{"source_message_id":"gmail-raw"},"mime":%q}`, base64.StdEncoding.EncodeToString(raw))
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
@@ -214,7 +250,7 @@ func emlHTTPErrorDaemon(t *testing.T, status int, body string) *httptest.Server 
 		Service: daemonService,
 		Version: Version,
 	}))
-	mux.HandleFunc("/api/v1/cli/message/raw", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/v1/cli/message/original", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte(body))
