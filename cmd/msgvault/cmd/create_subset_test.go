@@ -24,7 +24,7 @@ func TestWriteAttachmentOmissionSummary(t *testing.T) {
 	writeAttachmentOmissionSummary(&stdout, &stderr, 3)
 	assert.Equal(t, "Attachment files omitted: 3\n", stdout.String())
 	assert.Contains(t, stderr.String(), "WARNING: 3 attachment file(s), including thumbnails")
-	assert.Contains(t, stderr.String(), "msgvault export attachments")
+	assert.Contains(t, stderr.String(), "`msgvault export attachments` may fail for missing files")
 
 	stdout.Reset()
 	stderr.Reset()

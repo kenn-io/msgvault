@@ -22,11 +22,13 @@ func subsetAttachmentHash(seed string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func writeSubsetAttachment(t *testing.T, attachmentsDir, hash string) {
+func writeSubsetAttachment(t *testing.T, attachmentsDir, content string) string {
 	t.Helper()
+	hash := subsetAttachmentHash(content)
 	path := filepath.Join(attachmentsDir, hash[:2], hash)
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
-	require.NoError(t, os.WriteFile(path, []byte("synthetic attachment "+hash), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	return hash
 }
 
 func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
@@ -58,13 +60,11 @@ func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
 	})
 	require.NoError(err)
 
-	hashA := subsetAttachmentHash("selected-a")
-	hashB := subsetAttachmentHash("selected-b")
-	hashC := subsetAttachmentHash("selected-c")
-	hashUnselected := subsetAttachmentHash("unselected")
-	for _, hash := range []string{hashA, hashB, hashC, hashUnselected} {
-		writeSubsetAttachment(t, filepath.Join(sourceDir, "attachments"), hash)
-	}
+	attachmentsDir := filepath.Join(sourceDir, "attachments")
+	hashA := writeSubsetAttachment(t, attachmentsDir, "selected-a")
+	hashB := writeSubsetAttachment(t, attachmentsDir, "selected-b")
+	hashC := writeSubsetAttachment(t, attachmentsDir, "selected-c")
+	hashUnselected := writeSubsetAttachment(t, attachmentsDir, "unselected")
 	for _, attachment := range []struct {
 		messageID int64
 		filename  string
@@ -116,6 +116,10 @@ func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
 	require.NoError(rows.Close())
 	require.NoError(rows.Err())
 	require.Len(attachments, 3)
+
+	sourceExport := export.AttachmentsToDir(t.TempDir(), attachmentsDir, attachments)
+	assert.Len(sourceExport.Files, 3)
+	assert.Empty(sourceExport.Errors)
 
 	exported := export.AttachmentsToDir(
 		t.TempDir(), filepath.Join(destinationDir, "attachments"), attachments)
