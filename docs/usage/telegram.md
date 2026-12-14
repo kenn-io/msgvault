@@ -1,10 +1,10 @@
 ---
-last_edited: "2026-12-16"
+last_edited: "2026-12-17"
 title: Telegram
-description: Sync text messages from your own Telegram account.
+description: Sync messages and media from your own Telegram account.
 ---
 
-Sync text messages from your own Telegram account into the archive, without
+Sync messages and media from your own Telegram account into the archive, without
 an export and without a bridge. msgvault signs in as a separate session and
 downloads new messages when you run `sync-telegram` or on a daemon schedule.
 
@@ -108,6 +108,37 @@ Later syncs continue from the last stored message of each chat.
 - **Other errors.** The other chats still sync, and the command reports the
   failure.
 
+## Media
+
+Not in the latest release yet.
+
+Media download is off by default. Set `media = true` to turn it on. Then
+each sync downloads the photos, files, videos, voice and video notes, audio,
+stickers, and GIFs of new messages. A shared contact is stored as a vCard.
+Video thumbnails, locations, polls, link previews, and stories are not
+downloaded.
+
+Media of messages that were stored before you turned media on, or during a
+run with `--no-media`, is not downloaded. A failed download is not retried.
+If a sync stops while it downloads a page's media (rate limit, Ctrl-C, or
+storage error), the rest of that page's media is not downloaded, and the next
+sync does not get it.
+
+```toml
+[telegram]
+media = true      # default false: media is marked skipped
+max_media_mb = 8  # larger files are skipped; same default as Telegram export
+```
+
+- **`--no-media`.** This run does not download media.
+- **Errors.** A failed download is marked failed and the sync continues. The
+  run counts it as an error in Sources. A file storage or database error stops
+  the sync of all accounts.
+- **Large groups.** There is no participant limit: media of every synced chat
+  is downloaded. Use `exclude_chats` or `media = false` to limit it.
+
+**Settings > Sources > Attachments > Telegram** in the Web UI edits the same keys.
+
 ## Sync on a schedule
 
 Do the first sync by hand with `--after`, then let `msgvault serve` sync on a
@@ -138,11 +169,8 @@ other accounts still sync.
   person changes the username, the old one stays as history. Exports do not
   include usernames, so importing an export records none.
 
-Service messages (joins, calls, pins) are skipped. Media files are not
-downloaded yet, but sync records each message's raw Telegram payload and a
-pending attachment slot for photos, documents, stickers, voice/video notes, and
-contacts so a later media sync can fetch their files by ID without re-reading
-every chat. Captions are stored as text; media messages without a caption
+Service messages (joins, calls, pins) are skipped. [Media](#media) is
+stored as attachments. Captions are stored as text; media messages without a caption
 appear with empty text and count toward `--limit`. Reactions, later edits, and
 deletions are not synced. Forum topics are stored as one conversation, as in
 exports. Secret chats are not available to any API client.

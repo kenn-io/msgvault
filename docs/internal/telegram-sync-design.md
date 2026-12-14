@@ -90,9 +90,8 @@ order `remove-account` uses for a Matrix device.
 - **Rows.** `source_message_id` is `<peer key>:<message id>`. Rows come from
   the same mapping and persistence code as `import-telegram`, storing each
   message's raw TL payload in `message_raw` (`raw_format =
-  "telegram_tl_layer_<N>"`) and pending attachment slots for downloadable media
-  so later media sync does not need to re-read chat history. The archive schema
-  does not change.
+  "telegram_tl_layer_<N>"`) and pending attachment slots for downloadable media.
+  The archive schema does not change.
 
 ## Failure handling
 
@@ -155,9 +154,10 @@ and states the result in the pull request.
    now" in the Web UI. The job is not named `telegram`, because that is the
    export source type. Earlier job mappings did not bump
    `api.APISchemaVersion`, and this one does not either.
-5. **Media.** `upload.getFile`, the shared media policy keys (`media`,
-   `media_scope`, `media_max_participants`, `max_media_mb`), and `--no-media`.
-   See Future improvements.
+5. **Media.** `upload.getFile` in the allowlist, the keys `media` and
+   `max_media_mb`, and `--no-media`. See Media.
+6. **Media backfill.** A separate command for media of stored messages and
+   failed downloads. See Media.
 
 There is no feature gate: the project does not hide new sources. After phase 1
 nothing runs until the user runs `add-telegram`. After phase 4 the job runs
@@ -257,17 +257,28 @@ remote daemon.
 
 ### Media
 
-Text sync archives text only. Media is a later pull request:
-
-1. Map photos, documents, video, voice notes, and stickers to the attachment
-   slots of `import-telegram` (`photo`, `file`, `thumbnail`).
-2. Download with `upload.getFile`, added to the read-only allowlist, and store
-   bytes in the attachment store by content hash.
-3. Follow the shared media policy, as Matrix, Slack, and Beeper do. Media that
-   is not downloaded stays pending for a later sync.
-4. Treat a long FLOOD_WAIT on a file as a pause with the cursor kept.
-5. Read pending media from the raw payload of phase 2, so a later sync does
-   not read history again.
+1. Each history page downloads the media of messages that were not in the
+   archive before the page, into the slots `photo`, `file`, and
+   `contact_vcard` of `import-telegram`. A photo uses its largest size. A contact is a vCard built from the message. Video
+   thumbnails are not downloaded.
+2. Only `media` (default `false`) and `max_media_mb` (default 8, as in
+   Telegram Desktop export) apply. Telegram has no `media_scope` or
+   `media_max_participants`; add them when users ask.
+3. gotd follows FILE_MIGRATE itself. The downloader sleeps through any
+   FLOOD_WAIT, so the sync wraps `upload.getFile` and returns a FLOOD_WAIT
+   longer than the middleware wait as a pause. The page cursor moves before
+   its media, so a resumed run does not read the page again, and the rest of
+   the page's media stays pending. For the same reason the daemon job uses
+   cooperative preemption: it yields only after a page's media, not in the
+   middle of it. Matrix is cancelled and reads its events again.
+4. A failed or short download marks the slot `failed`, counts as a run
+   error, and the sync continues. A file storage or database error stops the
+   sync. Matrix does not count media errors because it retries them; Telegram
+   does not retry yet.
+5. The sync does not retry failed slots or fill slots of stored messages.
+   File references expire, so that needs a refetch of each message by id,
+   and the message can be deleted, edited, or out of reach by then. A
+   separate backfill command, like `backfill-slack-media`, will handle it.
 
 ### Session replacement that survives a failure
 
