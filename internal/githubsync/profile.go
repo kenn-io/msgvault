@@ -5,12 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
-	"unicode"
 
 	"github.com/google/go-github/v88/github"
+	"go.kenn.io/msgvault/internal/personenrichment"
 )
 
 // maxLoginLength is GitHub's login limit in bytes.
@@ -53,27 +52,20 @@ func (c *Client) Profile(ctx context.Context, login string) (Profile, error) {
 		Blog:    publicBlogURL(user.GetBlog()),
 		Email:   strings.TrimSpace(user.GetEmail()),
 	}
-	if profile.Login == "" {
-		profile.Login = login
-	}
 	return profile, nil
 }
 
 // publicBlogURL returns blog as an http(s) address, or "" when it is not one.
-// The blog is free text: a bare domain gets https://, and anything with a
-// whitespace, another scheme, no hostname, or user information is dropped.
-// Without the user-information check "mailto:a@b.test" would become
-// "https://mailto:a@b.test", which parses as host b.test.
+// The blog is free text, so a bare domain gets https://.
 func publicBlogURL(blog string) string {
 	blog = strings.TrimSpace(blog)
-	if blog == "" || strings.ContainsFunc(blog, unicode.IsSpace) {
+	if blog == "" {
 		return ""
 	}
 	if !strings.Contains(blog, "://") {
 		blog = "https://" + blog
 	}
-	u, err := url.Parse(blog)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+	if _, err := personenrichment.CanonicalPublicURL(blog); err != nil {
 		return ""
 	}
 	return blog

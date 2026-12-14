@@ -133,23 +133,14 @@ func (s *Store) collectPersonContactMatchesTx(
 		if result := resolved[id]; result != nil {
 			return result, nil
 		}
-		var members []int64
-		if len(points) == 1 {
-			edges, err := s.loadComponentEdgesTxContext(ctx, tx, id, id)
+		if adj == nil {
+			edges, err := s.loadLinkEdgesTxContext(ctx, tx)
 			if err != nil {
 				return nil, err
 			}
-			members = sortedComponentMembers(id, edges)
-		} else {
-			if adj == nil {
-				edges, err := s.loadLinkEdgesTxContext(ctx, tx)
-				if err != nil {
-					return nil, err
-				}
-				adj = buildAdjacency(edges)
-			}
-			members = slices.Sorted(maps.Keys(componentOfAdj(id, adj)))
+			adj = buildAdjacency(edges)
 		}
+		members := slices.Sorted(maps.Keys(componentOfAdj(id, adj)))
 		people, err := personIDsForParticipantsTx(ctx, tx, members)
 		if err != nil {
 			return nil, err
