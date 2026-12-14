@@ -494,7 +494,8 @@ import (
 // 5.99.0 adds owner-only GET /api/v1/people/{ref}/card for bounded cited person cards.
 // 5.100.0 accepts an IMAP server URL with a dotless host when adding an account.
 // 5.101.0 separates unschedulable sources from degraded health.
-const APISchemaVersion = "5.101.0"
+// 5.102.0 adds optional reranking parameters and summaries to vector and hybrid search.
+const APISchemaVersion = "5.102.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

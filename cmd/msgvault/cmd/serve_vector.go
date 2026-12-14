@@ -612,6 +612,19 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 			features.Runner = runtime.Runner
 			features.Convergence = runtime.Convergence
 			features.PersonQueryClient = runtime.PersonQueryClient
+			var rerankStage *hybrid.RerankStage
+			if vecCfg.Rerank.Enabled {
+				rerankAPIKey, stageErr := resolveProviderCredentialFromSnapshot(
+					credentialSnapshot, providercredentials.VectorRerankID,
+					vecCfg.Rerank.Endpoint, vecCfg.Rerank.EffectiveAPIKeyEnv(),
+				)
+				if stageErr == nil {
+					rerankStage, stageErr = newRerankStage(vecCfg, mainStore, rerankAPIKey)
+				}
+				if stageErr != nil {
+					logger.Error("search reranking unavailable", "error", stageErr)
+				}
+			}
 			features.HybridEngine = hybrid.NewEngine(backend, mainDB, runtime.QueryClient, hybrid.Config{
 				ExpectedFingerprint: vecCfg.GenerationFingerprint(),
 				RRFK:                vecCfg.Search.RRFK,
@@ -623,6 +636,7 @@ func setupVectorFeatures(ctx context.Context, mainStore *store.Store, mainPath s
 				// carries the dialect's Rebind. SQLite's Rebind is identity.
 				Rebind:     dialect.Rebind,
 				BuildScope: vecCfg.Embed.Scope.BuildScope(),
+				Rerank:     rerankStage,
 			})
 			personSearchBackend, ok := backend.(personsearch.Backend)
 			if !ok {

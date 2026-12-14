@@ -576,7 +576,7 @@
 {/snippet}
 
 <!-- One setting: a switch, a key, or a labelled field. -->
-{#snippet control(setting: SettingState)}
+{#snippet control(setting: SettingState, describedBy?: string)}
   {@const text = rowLabel(setting)}
   {@const on = Boolean(currentValue(setting))}
   {@const locked = sharedLocked(setting)}
@@ -589,7 +589,7 @@
     tabindex="-1"
   >
     {#if isSwitch(setting)}
-      <Toggle ariaLabel={text} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
+      <Toggle ariaLabel={text} ariaDescribedby={describedBy} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
       <span class="setting__label">{text}</span>
       {#if setting.key === 'vector.enabled' && locked}
         <div class="setting__notice"><InlineNotice tone="info" message="Using the shared search server" /></div>
@@ -672,13 +672,14 @@
       <div class="rows">
       {#each block.rows as row, rowIndex (rowIndex)}
         {@const fields = rowFields(row)}
+        {@const hintId = rowIndex === 0 && !block.title && block.description ? `setting-block-hint-${block.section ?? index}` : undefined}
         {#if fields.length > 0}
           <div class="row">
             <div class="fields">
-              {#each fields as setting (setting.key)}{@render control(setting)}{/each}
+              {#each fields as setting (setting.key)}{@render control(setting, fields.length === 1 ? hintId : undefined)}{/each}
             </div>
             <!-- An untitled block's description belongs to the switch that leads it. -->
-            {#if rowIndex === 0 && !block.title && block.description}<p class="setting__hint">{block.description}</p>{/if}
+            {#if hintId}<p id={hintId} class="setting__hint">{block.description}</p>{/if}
           </div>
         {/if}
       {/each}
