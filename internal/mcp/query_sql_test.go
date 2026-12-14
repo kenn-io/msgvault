@@ -178,9 +178,7 @@ func TestQuerySQLToolConfinesDaemonOwnerCredentialsToArchive(t *testing.T) {
 	outsideSQLPath := strings.ReplaceAll(filepath.ToSlash(outsidePath), "'", "''")
 	for _, reader := range []string{"read_text", "read_blob"} {
 		result := callSQLToolHTTP(t, mcpHandler, fmt.Sprintf("SELECT content FROM %s('%s')", reader, outsideSQLPath), "synthetic-mcp-key")
-		assert.Empty(result.Error, reader)
-		assert.Equal(true, result.Result["isError"], reader)
-		assert.Contains(fmt.Sprint(result.Result["content"]), "query_error")
+		assert.NotEmpty(result.Error, reader)
 		assert.NotContains(fmt.Sprint(result), "synthetic outside row")
 	}
 	ownerResult, err := client.RunSQLQuery(t.Context(), "SELECT content FROM read_text('"+outsideSQLPath+"')")
@@ -239,6 +237,7 @@ func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
 		{"scope", "unsupported_agent_scope", "", "unsupported_agent_scope: synthetic confidential detail", http.StatusForbidden},
 		{"unauthorized", "unauthorized", "", "unauthorized: Archive authentication failed", http.StatusUnauthorized},
 		{"unexpected", "unexpected", "", "", http.StatusInternalServerError},
+		{"mismatched status", "query_error", "", "", http.StatusInternalServerError},
 	}
 	const private = "synthetic confidential detail"
 	for _, tc := range tests {
@@ -267,6 +266,24 @@ func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
 				if tc.want == "" {
 					assertions.InDelta(-32603, result.Error["code"], 0)
 					assertions.Equal("internal server error", result.Error["message"])
+					assertions.NotContains(fmt.Sprint(result.Error), private)
+					return
+				}
+				if tc.code == "query_error" || tc.code == "rate_limit_exceeded" || tc.code == "engine_unavailable" || tc.code == "cache_build_unavailable" || tc.code == "analytical_cache_unavailable" {
+					assertions.InDelta(-32603, result.Error["code"], 0)
+					assertions.Equal(strings.TrimPrefix(strings.Split(tc.want, "; retry after")[0], tc.code+": "), result.Error["message"])
+					data, ok := result.Error["data"].(map[string]any)
+					checks.True(ok)
+					assertions.Equal(tc.code, data["code"])
+					if tc.retryAfter == "3" {
+						assertions.InDelta(3, data["retry_after_seconds"], 0)
+					}
+					if tc.retryAfter == "900" {
+						assertions.InDelta(900, data["retry_after_seconds"], 0)
+					}
+					if tc.retryAfter == "invalid" {
+						assertions.NotContains(data, "retry_after_seconds")
+					}
 					assertions.NotContains(fmt.Sprint(result.Error), private)
 					return
 				}
