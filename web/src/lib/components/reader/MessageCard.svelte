@@ -2,6 +2,7 @@
   import { Button, Disclosure } from '@kenn-io/kit-ui';
   import ChevronUp from '@lucide/svelte/icons/chevron-up';
   import { isEmailMessageType } from '../../explore/models';
+  import { hasHTMLBody } from './chat-thread';
   import MessageMenu from './MessageMenu.svelte';
   import PersonLink from './PersonLink.svelte';
   import MessageTasks from '../tasks/MessageTasks.svelte';
@@ -63,9 +64,7 @@
   let tasksRefresh = $state(0);
   let menuError = $state('');
 
-  const hasRenderableHTML = $derived(
-    typeof message.bodyHtml === 'string' && message.bodyHtml.trim() !== '' && !sanitizationFailed
-  );
+  const hasRenderableHTML = $derived(hasHTMLBody(message) && !sanitizationFailed);
   const renderAsHTML = $derived(hasRenderableHTML && viewMode === 'html');
   const isMail = $derived(isEmailMessageType(message.messageType ?? ''));
   // A reply's quoted history and signature fold away, so the card shows what was new.

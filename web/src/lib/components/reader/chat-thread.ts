@@ -8,6 +8,10 @@ export function senderKey(message: Pick<ArchiveMessageDetail, 'sender' | 'sender
   return message.senderParticipantID === undefined ? `name:${message.sender}` : `participant:${message.senderParticipantID}`;
 }
 
+export function hasHTMLBody(message: Pick<ArchiveMessageDetail, 'bodyHtml'>): boolean {
+  return typeof message.bodyHtml === 'string' && message.bodyHtml.trim() !== '';
+}
+
 export interface ChatRun<T> {
   fromMe: boolean;
   messages: T[];

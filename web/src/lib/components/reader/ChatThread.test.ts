@@ -115,6 +115,12 @@ describe('ChatThread', () => {
     expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe('Lunch at noon');
   });
 
+  it('shows the full markup of a selected HTML-only message in plain text', () => {
+    const html = '<p>Lunch at <b>noon</b></p>';
+    render(ChatThread, { messages: [bubble(1, { body: html, bodyHtml: html, snippet: 'Lunch at noon' })], activeId: 1, viewModes: { 1: 'text' } });
+    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe(html);
+  });
+
   it('shows tagless prose in full when its plain and HTML bodies are identical', async () => {
     const prose = 'The meeting moved to the small room because 3 < 5 people are coming, so bring your own chair. '.repeat(2).trim();
     const messages = [bubble(1, { body: prose, bodyHtml: prose, snippet: prose.slice(0, 100) }), bubble(2)];
@@ -129,6 +135,12 @@ describe('ChatThread', () => {
     const { container } = render(ChatThread, { messages: [mine(1, { recipientParticipants: to })], activeId: 1 });
     expect(container.querySelector('.recipients')?.textContent).toBe('to Bea, Cy');
     expect(screen.getByRole('banner').querySelector('strong')?.textContent).toBe('Bea, Cy');
+  });
+
+  it('lists two recipient aliases of one participant', () => {
+    const to = [{ display: 'Bea', participantID: 21 }, { display: 'Bea (work)', participantID: 21 }];
+    const { container } = render(ChatThread, { messages: [mine(1, { recipientParticipants: to })], activeId: 1 });
+    expect(container.querySelector('.recipients')?.textContent).toBe('to Bea, Bea (work)');
   });
 
   it('shows the subject above text that differs from it, and in place of an empty body', () => {

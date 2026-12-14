@@ -12,7 +12,7 @@
   import MessageMenu from './MessageMenu.svelte';
   import MessageRecordings from './MessageRecordings.svelte';
   import PersonLink from './PersonLink.svelte';
-  import { bubbleText, chatRuns, linkify, senderKey } from './chat-thread';
+  import { bubbleText, chatRuns, hasHTMLBody, linkify, senderKey } from './chat-thread';
 
   let {
     messages,
@@ -102,11 +102,8 @@
   function time(value: string): string {
     return new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
-  function hasRenderableHTML(message: ArchiveMessageDetail): boolean {
-    return typeof message.bodyHtml === 'string' && message.bodyHtml.trim() !== '';
-  }
   function showFormatted(message: ArchiveMessageDetail): boolean {
-    return hasRenderableHTML(message) && (viewModes[message.id] ?? 'html') === 'html';
+    return hasHTMLBody(message) && (viewModes[message.id] ?? 'html') === 'html';
   }
   function senderName(message: ArchiveMessageDetail): string {
     return message.fromMe ? 'You' : message.sender.trim() || 'Unknown sender';
@@ -138,12 +135,12 @@
         <div class="run" class:out class:in={!out}>
           <div class="col">
             {#each run.messages as message, index (message.id)}
-              {@const body = bubbleText(message.body === message.bodyHtml && /<[a-z!\/?]/i.test(message.body) ? message.snippet : message.body || message.snippet || '', message)}
+              {@const active = message.id === activeId}
+              {@const body = bubbleText(!active && message.body === message.bodyHtml && /<[a-z!\/?]/i.test(message.body) ? message.snippet : message.body || message.snippet || '', message)}
               {@const subject = message.subject?.trim() ?? ''}
               {@const showSubject = subject !== '' && subject !== body.trim()}
               {@const photos = message.attachments.filter(previewable)}
               {@const files = message.attachments.filter((a) => !previewable(a))}
-              {@const active = message.id === activeId}
               {@const formatted = active && showFormatted(message)}
               {@const named = isGroup && !out && index === 0}
               <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -- the
@@ -212,11 +209,11 @@
               {#if active}
                 {@const recipients = messageRecipients(message)}
                 {#if recipients.length > 0}
-                  <span class="recipients">to {#each recipients as recipient, recipientIndex (recipient.participantID)}{#if recipientIndex > 0}{', '}{/if}<PersonLink name={recipient.display} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
+                  <span class="recipients">to {#each recipients as recipient, recipientIndex}{#if recipientIndex > 0}{', '}{/if}<PersonLink name={recipient.display} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
                 {/if}
                 {#if client}
                   <div class="tools">
-                    <MessageMenu {client} {message} hasRenderableHTML={hasRenderableHTML(message)} viewMode={viewModes[message.id] ?? 'html'} {onViewModeChange} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} onError={(error) => menuError = error} />
+                    <MessageMenu {client} {message} hasRenderableHTML={hasHTMLBody(message)} viewMode={viewModes[message.id] ?? 'html'} {onViewModeChange} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} onError={(error) => menuError = error} />
                     {#if menuError}<span role="alert">{menuError}</span>{/if}
                   </div>
                   <div class="extras">
