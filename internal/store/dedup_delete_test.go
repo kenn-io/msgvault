@@ -8,7 +8,6 @@ import (
 	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -171,9 +170,6 @@ func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *
 		duplicates = append(duplicates, drop)
 	}
 
-	reader, err := st.DB().Conn(ctx)
-	require.NoError(err)
-	t.Cleanup(func() { assert.NoError(reader.Close()) })
 	t.Cleanup(func() {
 		cleanupCtx := context.WithoutCancel(t.Context())
 		for _, query := range []string{
@@ -188,7 +184,7 @@ func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *
 
 	// Sequences are not rolled back. This test-only AFTER DELETE marker proves
 	// the first mutation happened even though independent readers cannot see it.
-	_, err = st.DB().ExecContext(ctx, `
+	_, err := st.DB().ExecContext(ctx, `
 		CREATE SEQUENCE dedup_delete_steps;
 		CREATE FUNCTION mark_first_dedup_delete() RETURNS trigger LANGUAGE plpgsql
 		SET search_path FROM CURRENT AS $$
@@ -219,12 +215,7 @@ func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *
 	t.Cleanup(func() {
 		cancel()
 		_ = blocker.Rollback()
-		select {
-		case <-finished:
-		case <-time.After(10 * time.Second):
-			stacktest.Dump(t)
-			assert.Fail("dedup worker did not exit during cleanup")
-		}
+		waitForPostgreSQLTestGoroutine(t, finished)
 	})
 	go func() {
 		defer close(finished)
@@ -235,43 +226,18 @@ func TestDeleteDedupedBatchesContext_PostgresCancellationRollsBackEveryBatch(t *
 	// Observe the real DELETE waiting on this exact blocker, not an unrelated
 	// lock wait in another fixture/database. Polling only observes the barrier;
 	// elapsed time and machine throughput are not correctness oracles.
-	waitCtx, stopWaiting := context.WithTimeout(ctx, 10*time.Second)
-	defer stopWaiting()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	var waitingPID int
-	for {
-		err = reader.QueryRowContext(waitCtx, `
-			SELECT COALESCE(MIN(pid), 0) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock'
-			  AND $1 = ANY(pg_blocking_pids(pid))`, blockerPID).Scan(&waitingPID)
-		if waitCtx.Err() != nil {
-			stacktest.Dump(t)
-		}
-		require.NoError(err, "observe the second batch row-lock wait")
-		if waitingPID != 0 {
-			break
-		}
-		select {
-		case <-waitCtx.Done():
-			stacktest.Dump(t)
-			require.FailNow("second batch did not block on the held row lock")
-		case <-ticker.C:
-		}
-	}
+	waitForPostgreSQLBlockedPID(ctx, t, st, blockerPID, "", "second batch did not block on the held row lock")
 	var called bool
 	var steps int64
-	require.NoError(reader.QueryRowContext(ctx, "SELECT is_called, last_value FROM dedup_delete_steps").Scan(&called, &steps))
+	require.NoError(st.DB().QueryRowContext(ctx, "SELECT is_called, last_value FROM dedup_delete_steps").Scan(&called, &steps))
 	require.True(called, "first batch must actually delete its row before cancellation")
 	require.Equal(int64(1), steps)
-	t.Logf("first batch AFTER DELETE observed; later DELETE pid=%d blocked by pid=%d", waitingPID, blockerPID)
 
 	cancel() // The second batch is still blocked; the first has already mutated.
 	var result outcome
 	select {
 	case result = <-done:
 	case <-time.After(10 * time.Second):
-		stacktest.Dump(t)
 		require.FailNow("dedup did not return after cancellation")
 	}
 	require.ErrorIs(result.err, context.Canceled)
