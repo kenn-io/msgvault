@@ -470,11 +470,11 @@ for (const grouped of [false, true]) {
     })))}`);
     await page.getByRole('button', { name: 'Back to results' }).focus();
     release();
-    await expect(page.getByRole('alert').filter({ hasText: 'Search unavailable' })).toBeVisible();
+    await expect(page.getByText("Can't load messages")).toBeVisible();
     const grid = page.getByRole('grid', { name: grouped ? 'Messages grouped by source' : 'Messages results' });
     await expect(grid).toBeVisible();
     await expect(page.getByRole('button', { name: 'Close reading pane' })).toBeFocused();
-    await page.getByRole('button', { name: /Retry (restoration|request)/ }).click();
+    await page.getByRole('button', { name: 'Try again' }).click();
     await expect(page.getByRole('button', { name: 'Back to results' })).toBeVisible();
     await expect(grid).toBeHidden();
     expect(requests).toBeGreaterThanOrEqual(2);

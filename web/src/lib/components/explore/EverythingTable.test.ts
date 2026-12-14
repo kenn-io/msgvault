@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { ExploreSelectionState } from '../../explore/state.svelte';
 import type { EntryRow } from '../../explore/models';
 import EverythingTable from './EverythingTable.svelte';
+import { ExploreAPIError } from '../../explore/api';
+import { loadFailureFrom } from '../../explore/loader.svelte';
 
 function row(index: number, overrides: Partial<EntryRow> = {}): EntryRow {
   return {
@@ -84,8 +86,8 @@ describe('EverythingTable', () => {
     expect(grid.contains(screen.getByRole('row', { name: /Synthetic subject 1/ }))).toBe(true);
 
     void rerender({ rows: [], selection: new ExploreSelectionState(), error: 'Synthetic failure' });
-    const alert = screen.getByRole('alert');
-    expect(alert.closest('[role="gridcell"]')?.closest('[role="row"]')).not.toBeNull();
+    const failure = screen.getByText('Synthetic failure');
+    expect(failure.closest('[role="gridcell"]')?.closest('[role="row"]')).not.toBeNull();
   });
 
   it('waits for computed row geometry before virtualizing and becomes ready reactively', async () => {
@@ -506,15 +508,61 @@ describe('EverythingTable', () => {
     expect(onRetry).toHaveBeenCalledOnce();
   });
 
-  it('renders request errors as an exclusive state rather than an empty result', () => {
+  it.each<[string, unknown, string | undefined, string]>([
+    ['a server error', new ExploreAPIError(500, { message: 'Synthetic crash' }), undefined, 'Error code: 500'],
+    ['a bad search', new ExploreAPIError(400, { error: 'invalid_query', message: 'Unmatched quote in the search.' }),
+      'Unmatched quote in the search.', 'Error code: 400'],
+    ['a server out of resources', new ExploreAPIError(503, { error: 'query_resource_exhausted', message: 'Try narrowing the results with filters.' }),
+      'Try narrowing the results with filters.', 'Error code: 503'],
+    ['a code with no message', new ExploreAPIError(503, { error: 'query_resource_exhausted' }), undefined, 'Error code: 503'],
+    ['no server answer', new TypeError('network unreachable'), undefined, "Couldn't reach the server. Error code: network"],
+    ['no status', new Error('Synthetic failure'), undefined, 'Error code: unknown']
+  ])('shows %s as a failed load with its code, retry, and copy', async (_name, cause, explanation, description) => {
+    const onRetry = vi.fn();
     render(EverythingTable, {
       rows: [],
       selection: new ExploreSelectionState(),
-      error: 'The query could not be completed.'
+      error: (cause as Error).message,
+      loadFailure: loadFailureFrom(cause),
+      onRetry
     });
 
-    expect(screen.getByRole('alert').textContent).toContain('The query could not be completed.');
+    expect(screen.getByText(explanation ?? "Can't load messages")).toBeDefined();
+    expect(Boolean(screen.queryByText("Can't load messages"))).toBe(!explanation);
+    expect(screen.getByText(description)).toBeDefined();
+    expect(screen.getByRole('button', { name: /Copy details/ })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledOnce();
     expect(screen.queryByText('No items match this view')).toBeNull();
     expect(screen.getByRole('grid', { name: 'Messages results' }).getAttribute('aria-rowcount')).toBeNull();
+  });
+
+  it('adds the action for an error the reader can fix below Try again, and copies the server message', async () => {
+    const onclick = vi.fn();
+    const onRetry = vi.fn();
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    try {
+      render(EverythingTable, {
+        rows: [],
+        selection: new ExploreSelectionState(),
+        error: 'Search by meaning is off.',
+        loadFailure: loadFailureFrom(new ExploreAPIError(503, { error: 'vector_not_enabled', message: 'Vector search is not enabled.' })),
+        errorAction: { label: 'Open Settings', onclick },
+        onRetry
+      });
+
+      expect(screen.getByText('Search by meaning is off.')).toBeDefined();
+      expect(screen.getByText('Error code: 503')).toBeDefined();
+      await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+      expect(onclick).toHaveBeenCalledOnce();
+      expect(onRetry).not.toHaveBeenCalled();
+      await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onRetry).toHaveBeenCalledOnce();
+      await fireEvent.click(screen.getByRole('button', { name: /Copy details/ }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Search by meaning is off.\nError code: 503\nVector search is not enabled.'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { EntryRow, ExploreCacheUnavailable, ExploreFilter } from '../../explore/models';
   import { untrack } from 'svelte';
+  import type { LoadFailure } from '../../explore/loader.svelte';
   import { ExploreSelectionState } from '../../explore/state.svelte';
   import type { ExploreScrollAnchor } from '../../explore/models';
   import EverythingTable from '../explore/EverythingTable.svelte';
@@ -14,6 +15,7 @@
     hasMore?: boolean;
     generation?: number;
     error?: string;
+    loadFailure?: LoadFailure;
     errorAction?: { label: string; onclick: () => void };
     pageError?: string;
     unavailable?: ExploreCacheUnavailable;
@@ -32,7 +34,7 @@
   }
 
   let { rows, filters = [], totalCount = undefined, loading = false, loadingMore = false, hasMore = false,
-    generation = 0, error = '', errorAction = undefined, pageError = '', unavailable = undefined, onOpen = undefined, onRetry = undefined,
+    generation = 0, error = '', loadFailure = undefined, errorAction = undefined, pageError = '', unavailable = undefined, onOpen = undefined, onRetry = undefined,
     onLoadMore = undefined, onLoadThroughEnd = undefined, selection: providedSelection = undefined,
     focusedKey = null, inspectedKey = null, scrollAnchor = null, restoring = false,
     onActiveKey = undefined, onScrollAnchor = undefined, onVisibleRows = undefined }: Props = $props();
@@ -44,7 +46,7 @@
     <h2>Activity</h2>
     <span>{totalCount === undefined ? 'Bounded timeline' : `${totalCount.toLocaleString()} items`}</span>
   </header>
-  <EverythingTable {rows} {filters} {selection} {loading} {loadingMore} {hasMore} {generation} {error} {errorAction}
+  <EverythingTable {rows} {filters} {selection} {loading} {loadingMore} {hasMore} {generation} {error} {loadFailure} {errorAction}
     {pageError} {unavailable} {totalCount} {onOpen} {onRetry} {onLoadMore} {onLoadThroughEnd}
     {focusedKey} {inspectedKey} {scrollAnchor} {restoring} {onActiveKey} {onScrollAnchor} {onVisibleRows} />
 </section>

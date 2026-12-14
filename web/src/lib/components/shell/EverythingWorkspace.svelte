@@ -770,7 +770,8 @@
     </div>
   {/if}
 
-  {#if session.coverage}
+  <!-- The failed search already says that search by meaning is off. -->
+  {#if session.coverage && !(session.coverage.status === 'disabled' && loader.error && loader.errorCode === 'vector_not_enabled')}
     <SearchCoverage
       requestedMode={exploreState.current.searchMode}
       coverage={session.coverage}
@@ -832,6 +833,7 @@
               totalCount={loader.result?.totalCount}
               generation={loader.resultGeneration}
               error={loader.error && (searchMessage ?? loader.error)}
+              loadFailure={loader.loadFailure}
               errorAction={searchErrorAction}
               pageError={loader.pageError && (searchMessage ?? loader.pageError)}
               unavailable={loader.unavailable}
@@ -861,6 +863,7 @@
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
                 error={loader.error && (searchMessage ?? loader.error)}
+                loadFailure={loader.loadFailure}
                 errorAction={searchErrorAction}
                 pageError={loader.pageError && (searchMessage ?? loader.pageError)}
                 focusedKey={exploreState.current.activeRow}
@@ -895,6 +898,7 @@
                 generation={loader.resultGeneration}
                 unavailable={loader.unavailable}
                 error={loader.error && (searchMessage ?? loader.error)}
+                loadFailure={loader.loadFailure}
                 errorAction={searchErrorAction}
                 pageError={loader.pageError && (searchMessage ?? loader.pageError)}
                 onOpen={openRow}

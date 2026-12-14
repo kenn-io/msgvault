@@ -1,6 +1,6 @@
 <script lang="ts">
   import { getFile as generatedGetFile, getFileContent as generatedGetFileContent } from '../../api/generated/api/api';
-  import { Button, EmptyState, LoadError, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Modal, overlayScrollbars, Table, TableHeaderCell, appShortcuts } from '@kenn-io/kit-ui';
+  import { Button, EmptyState, IconButton, LoadError, Menu, MenuContent, MenuItem, MenuTrigger, Modal, overlayScrollbars, Table, TableHeaderCell, appShortcuts } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { FileMetadata, FileViewerTarget } from '../../explore/models';
@@ -15,6 +15,8 @@
   import FileX from '@lucide/svelte/icons/file-x';
   import FileVolume from '@lucide/svelte/icons/file-volume';
   import { decodeText, parseDelimited } from './text-preview';
+  import { ExploreAPIError } from '../../explore/api';
+  import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { fileTypeLabel } from '../../explore/labels';
   import { isEmailMessageType } from '../../explore/models';
   import { kataReadiness } from '../../kata/kata-ready.svelte';
@@ -76,6 +78,8 @@
   const email = $derived(metadata ? isEmailMessageType(metadata.message_type) : false);
   let loading = $state(true);
   let error = $state('');
+  // How the metadata or content request failed.
+  let loadFailure = $state<LoadFailure>({ unreachable: false });
   // Set when fetching failed, so a file the browser can't show offers no Retry.
   let canRetry = $state(false);
   let imageURL = $state('');
@@ -102,6 +106,7 @@
     metadata = undefined;
     loading = true;
     error = '';
+    loadFailure = { unreachable: false };
     canRetry = false;
     void loadMetadata(currentGeneration, controller.signal);
   }
@@ -133,6 +138,7 @@
     } catch (cause: unknown) {
       if (!signal.aborted && currentGeneration === generation) {
         error = cause instanceof Error ? cause.message : 'File metadata could not be loaded.';
+        loadFailure = { unreachable: cause instanceof TypeError };
         loading = false;
       }
       return;
@@ -144,6 +150,7 @@
         responseError && typeof responseError === 'object' && 'message' in responseError
           ? String(responseError.message)
           : 'File metadata could not be loaded.';
+      loadFailure = loadFailureFrom(new ExploreAPIError(metadataResponse.response.status, responseError));
       loading = false;
       return;
     }
@@ -168,21 +175,26 @@
     truncated: boolean;
   }> {
     if (!truncate && value.size_bytes > maxBytes) throw new PreviewTooLargeError();
+    let status: number | undefined;
     try {
-      const { data, response } = await generatedGetFileContent(
+      const { data, error: responseError, response } = await generatedGetFileContent(
         { id: value.id },
         {
           ...client,
           signal,
         },
       );
-      if (!response.ok || !(data instanceof ReadableStream)) throw new Error('Archived content could not be loaded.');
+      if (!response.ok) status = response.status;
+      if (!response.ok || !(data instanceof ReadableStream)) throw new Error(responseError?.message || 'Archived content could not be loaded.');
       return {
         ...(truncate ? await readStreamPrefix(data, signal, maxBytes) : { bytes: await readBoundedStream(data, response.headers, signal, maxBytes), truncated: false }),
         contentType: response.headers.get('Content-Type'),
       };
     } catch (cause) {
-      if (!signal.aborted) canRetry = !(cause instanceof PreviewTooLargeError);
+      if (!signal.aborted) {
+        canRetry = !(cause instanceof PreviewTooLargeError);
+        loadFailure = { code: status, unreachable: cause instanceof TypeError };
+      }
       throw cause;
     }
   }
@@ -410,9 +422,12 @@
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable preview regions need keyboard access.) -->
     <div class="preview" onscroll={updatePDFPage} class:tabular={!!delimited} class:pdf={metadata && isPDF(metadata)}
-      class:centered={metadata && (error || metadata.content_state !== 'local_content' || ['image', 'audio', 'none'].includes(previewKind(metadata)))} role="region" aria-label={`File preview ${displayFilename}`} tabindex="0" {@attach overlayScrollbars({ host: viewerHost })}>
+      class:centered={metadata && !(error && canRetry) && (error || metadata.content_state !== 'local_content' || ['image', 'audio', 'none'].includes(previewKind(metadata)))} role="region" aria-label={`File preview ${displayFilename}`} tabindex="0" {@attach overlayScrollbars({ host: viewerHost })}>
       {#if loading}
         <p role="status">Loading file…</p>
+      {:else if error && (canRetry || !metadata)}
+        <LoadError title={loadFailure.explained ? error : "Can't load file"} message={error} code={loadFailure.code} unreachable={loadFailure.unreachable}
+          onretry={startLoad} align="top" />
       {:else if metadata}
         {#if metadata.content_state !== 'local_content'}
           <EmptyState title={unavailableDescription(metadata)}>
@@ -420,9 +435,8 @@
           </EmptyState>
         {:else if error || previewKind(metadata) === 'none'}
           <div role={error ? 'alert' : undefined}>
-            <EmptyState title={error || 'No preview for this file type'} description={error && canRetry ? undefined : 'Download it to open in another app.'}>
+            <EmptyState title={error || 'No preview for this file type'} description="Download it to open in another app.">
               {#snippet icon()}<FileIcon size={48} />{/snippet}
-              {#if error && canRetry}<Button label="Retry" size="sm" surface="soft" onclick={startLoad} />{/if}
             </EmptyState>
           </div>
         {:else if isImage(metadata)}
@@ -460,10 +474,6 @@
           <pre>{text}</pre>
           {#if textTruncated}<p class="truncated">Showing the start of this file.</p>{/if}
         {/if}
-      {:else if error}
-        <div role="alert">
-          <LoadError title={error} onretry={startLoad} retryLabel="Retry" align="top" />
-        </div>
       {/if}
     </div>
   </div>

@@ -10,7 +10,7 @@
     runCLI as generatedRunCLI,
   } from '../../api/generated/api/api';
   import { requireCompletedCLIRun } from '../../api/cli-run';
-  import { Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
+  import { Card, Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type {
@@ -674,7 +674,7 @@
         {@const fields = rowFields(row)}
         {#if fields.length > 0}
           <div class="row">
-            <div class="fields" class:fields--pair={fields.length > 1}>
+            <div class="fields">
               {#each fields as setting (setting.key)}{@render control(setting)}{/each}
             </div>
             <!-- An untitled block's description belongs to the switch that leads it. -->
@@ -713,95 +713,104 @@
           {/if}
         </div>
 
-        <div class="category-heading">
-          <h2 id="settings-category-heading" tabindex="-1">{label}</h2>
-          {#if activeId === 'overview' || activeId === 'search'}
-            <IconButton class="feature-refresh" ariaLabel="Refresh feature status" onclick={refreshFeatureStatus}><RefreshCwIcon size={16} /></IconButton>
-          {/if}
-        </div>
+        {#snippet category()}
+          <div class="category-heading">
+            <h2 id="settings-category-heading" tabindex="-1">{label}</h2>
+            {#if activeId === 'overview' || activeId === 'search'}
+              <IconButton class="feature-refresh" ariaLabel="Refresh feature status" onclick={refreshFeatureStatus}><RefreshCwIcon size={16} /></IconButton>
+            {/if}
+          </div>
 
-        <fieldset class="settings-fields" disabled={saving || restarting}>
-        {#if activeId === 'overview'}
-          {@render featureStatus(features)}
-        {:else if activeId === 'carddav'}
-          <CardDAVSettingsWorkspace
-            {onStatusChange}
-            {client}
-            {settings}
-            {cardDAVRequest}
-            {onCardDAVRequestConsumed}
-            onSettingsRefresh={async () => {
-              await loadSettings(true);
-              onStatusChange();
-            }}
-          />
-        {:else}
-          {#if activeId === 'search' && searchTabRow}
-            {@render featureStatus(features.filter(row => row.id === 'message_embedding').map(row => row.action?.kind === 'settings' ? { ...row, action: undefined } : row))}
-          {/if}
+          <fieldset class="settings-fields" disabled={saving || restarting}>
+          {#if activeId === 'overview'}
+            {@render featureStatus(features)}
+          {:else if activeId === 'carddav'}
+            <CardDAVSettingsWorkspace
+              {onStatusChange}
+              {client}
+              {settings}
+              {cardDAVRequest}
+              {onCardDAVRequestConsumed}
+              onSettingsRefresh={async () => {
+                await loadSettings(true);
+                onStatusChange();
+              }}
+            />
+          {:else}
+            {#if activeId === 'search' && searchTabRow}
+              {@render featureStatus(features.filter(row => row.id === 'message_embedding').map(row => row.action?.kind === 'settings' ? { ...row, action: undefined } : row))}
+            {/if}
 
-          {@render blocks(layout.blocks)}
+            {@render blocks(layout.blocks)}
 
-          {#if activeId === 'people_catalog'}
-            <section class="block" aria-label="Providers">
-              <h3>Providers</h3>
-              <div class="provider-list">
-                {#each providers as provider (provider.name)}
-                  <PersonEnrichmentProviderCard
-                    {client}
-                    {provider}
-                    configETag={etag}
-                    {credentialETag}
-                    onSaved={providerSaved}
-                    onConfigConflict={() => loadSettings(true)}
-                    onCredentialSaved={credentialSaved}
-                    onCredentialConflict={() => loadSettings(true)}
-                  />
-                {/each}
-                <div class="provider-add">
-                  {#each ['exa', 'sixtyfour'] as kind (kind)}
-                    <PersonEnrichmentProviderCreator
+            {#if activeId === 'people_catalog'}
+              <section class="block" aria-label="Providers">
+                <h3>Providers</h3>
+                <div class="provider-list">
+                  {#each providers as provider (provider.name)}
+                    <PersonEnrichmentProviderCard
                       {client}
-                      kind={kind as ProviderSetting['kind']}
-                      existingNames={providers.map((provider) => provider.name)}
+                      {provider}
                       configETag={etag}
+                      {credentialETag}
                       onSaved={providerSaved}
-                      onConflict={() => loadSettings(true)}
+                      onConfigConflict={() => loadSettings(true)}
+                      onCredentialSaved={credentialSaved}
+                      onCredentialConflict={() => loadSettings(true)}
                     />
                   {/each}
-                </div>
-              </div>
-            </section>
-            <PeopleInferenceSettings {client} controller={inference} bind:this={peopleInference} />
-            <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
-          {/if}
-
-          {#if layout.advanced.length > 0 || layout.config.length > 0}
-          <div class="disclosures">
-          {#if layout.advanced.length > 0}
-            <Disclosure variant="plain" title="Advanced" class="disclosure">
-              <div class="fields fields--list">
-                {#each layout.advanced as setting (setting.key)}{@render control(setting)}{/each}
-              </div>
-            </Disclosure>
-          {/if}
-
-          {#if layout.config.length > 0}
-            <Disclosure variant="plain" title="Set in config.toml" class="disclosure">
-              <dl class="config">
-                {#each layout.config as setting (setting.key)}
-                  <div data-setting-key={setting.key}>
-                    <dt>{rowLabel(setting)}</dt>
-                    <dd data-mono>{readOnlyValue(setting)}</dd>
+                  <div class="provider-add">
+                    {#each ['exa', 'sixtyfour'] as kind (kind)}
+                      <PersonEnrichmentProviderCreator
+                        {client}
+                        kind={kind as ProviderSetting['kind']}
+                        existingNames={providers.map((provider) => provider.name)}
+                        configETag={etag}
+                        onSaved={providerSaved}
+                        onConflict={() => loadSettings(true)}
+                      />
+                    {/each}
                   </div>
-                {/each}
-              </dl>
-            </Disclosure>
+                </div>
+              </section>
+              <PeopleInferenceSettings {client} controller={inference} bind:this={peopleInference} />
+              <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
+            {/if}
+
+            {#if layout.advanced.length > 0 || layout.config.length > 0}
+            <div class="disclosures">
+            {#if layout.advanced.length > 0}
+              <Disclosure variant="plain" title="Advanced" class="disclosure">
+                <div class="fields fields--list">
+                  {#each layout.advanced as setting (setting.key)}{@render control(setting)}{/each}
+                </div>
+              </Disclosure>
+            {/if}
+
+            {#if layout.config.length > 0}
+              <Disclosure variant="plain" title="Set in config.toml" class="disclosure">
+                <dl class="config">
+                  {#each layout.config as setting (setting.key)}
+                    <div data-setting-key={setting.key}>
+                      <dt>{rowLabel(setting)}</dt>
+                      <dd data-mono>{readOnlyValue(setting)}</dd>
+                    </div>
+                  {/each}
+                </dl>
+              </Disclosure>
+            {/if}
+            </div>
+            {/if}
           {/if}
-          </div>
-          {/if}
+          </fieldset>
+        {/snippet}
+
+        <!-- Contacts is already a stack of titled cards. -->
+        {#if activeId === 'carddav'}
+          {@render category()}
+        {:else}
+          <Card padding="none" class="settings-card">{@render category()}</Card>
         {/if}
-        </fieldset>
       {/snippet}
     </SettingsLayout>
   {/if}
@@ -832,7 +841,7 @@
     font-weight: 650;
   }
   .settings :global(.kit-settings) {
-    background: var(--bg-surface);
+    background: var(--bg-primary);
   }
   /* Positioning contains the rows' absolutely positioned screen-reader labels,
      which otherwise stretch the document past the viewport and add a second
@@ -851,6 +860,15 @@
     .settings :global(.kit-settings__title) {
       padding-left: var(--space-4);
     }
+    /* A dropdown takes its own line, as wide as the card. */
+    .setting:not(.setting--switch) > .setting__control:has(:global(.field[data-size='md'])) {
+      flex-basis: 100%;
+    }
+    .setting__control :global(.field[data-size='md']),
+    .setting__control :global(.field[data-size='md'] .kit-select-dropdown) {
+      width: 100%;
+      max-width: none;
+    }
   }
   .settings :global(.kit-settings__nav-item) {
     line-height: var(--type-meta-line);
@@ -858,10 +876,6 @@
   /* A picker's value is field text, Body on its own line height rather than the page's 1.45. */
   .settings :global(.kit-typeahead__value-text) {
     line-height: var(--type-body-line);
-  }
-  .settings :global(.kit-settings__nav-item--active),
-  .settings :global(.kit-settings__nav-item--active:hover) {
-    color: color-mix(in srgb, var(--accent-blue) 92%, var(--text-primary));
   }
   .state {
     padding: var(--space-6);
@@ -916,6 +930,20 @@
     font-weight: var(--font-weight-semibold);
     letter-spacing: -0.01em;
   }
+  /* The card sits close to the page colour, where kit-ui's muted dark edge disappears. */
+  .settings :global(.settings-card) {
+    border-color: var(--edge-box, var(--border-default));
+  }
+  .settings :global(.settings-card .category-heading) {
+    padding: var(--card-pad-block) var(--card-pad-inline);
+    border-bottom: 1px solid var(--edge-divider, var(--border-muted));
+  }
+  .settings :global(.settings-card h2) {
+    font-size: var(--font-size-md);
+  }
+  .settings :global(.settings-card .settings-fields) {
+    padding: var(--card-pad-inline);
+  }
   h3 {
     margin: 0;
     font-size: var(--type-heading-size);
@@ -940,19 +968,13 @@
     gap: var(--section-gap);
     min-width: 0;
   }
-  .fields--pair {
-    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-    gap: var(--section-gap);
-    align-items: start;
-  }
   .fields--list {
     gap: var(--section-gap);
     margin-top: var(--field-gap);
   }
 
   /* A switch sits first, then its label and status. Other settings put the
-     label above the field. */
-  /* Label, field, and hint are 4 apart. */
+     label on the left and the field on the right, wrapping when narrow. */
   /* A bare wrapper: the row keeps its place in the grid. */
   .setting-lock {
     display: contents;
@@ -980,18 +1002,32 @@
     max-width: 100%;
     min-width: 0;
   }
+  .setting:not(.setting--switch) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-tight) var(--section-gap);
+  }
+  /* The label takes the free width, so the field sits right; a wrapped field
+     starts under its label. */
+  .setting:not(.setting--switch) > .setting__label {
+    flex: 1 1 12rem;
+  }
+  .setting:not(.setting--switch) > .setting__control {
+    max-width: 100%;
+  }
+  .setting:not(.setting--switch) > .setting__hint {
+    flex-basis: 100%;
+  }
   .setting__label {
-    color: var(--text-secondary);
-    font-size: var(--type-meta-size);
-    line-height: var(--type-meta-line);
+    color: var(--text-primary);
+    font-size: var(--type-body-size);
+    line-height: var(--type-body-line);
   }
   .setting--switch .setting__label {
     /* Centering the line box leaves the letters looking high beside the switch. */
     position: relative;
     top: 1px;
-    color: var(--text-primary);
-    font-size: var(--type-body-size);
-    line-height: var(--type-body-line);
   }
   .setting--changed .setting__label::after {
     content: '';

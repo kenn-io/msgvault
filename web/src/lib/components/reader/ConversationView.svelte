@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, LoadError, overlayScrollbars } from '@kenn-io/kit-ui';
+  import { LoadError, Button, overlayScrollbars } from '@kenn-io/kit-ui';
   import { onDestroy, setContext, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
@@ -13,6 +13,8 @@
   import type { ArchiveMessageDetail } from '../../archive/types';
   import { ArchiveMessageLoader } from '../../archive/message-loader.svelte';
   import type { MessageViewMode } from '../../archive/types';
+  import { ExploreAPIError } from '../../explore/api';
+  import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { isEmailMessageType } from '../../explore/models';
   import MessageCard from './MessageCard.svelte';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
@@ -136,6 +138,7 @@
   onDestroy(() => { titleLoader.cancel(); anchorTitle = ''; });
   let loading = $state(true);
   let error = $state('');
+  let loadFailure = $state<LoadFailure>({ unreachable: false });
   let hasBefore = $state(false);
   let hasAfter = $state(false);
   let total = $state(0);
@@ -214,6 +217,7 @@
     controller = requestController;
     loading = true;
     error = '';
+    loadFailure = { unreachable: false };
     paging = '';
     pageError = undefined;
     try {
@@ -238,6 +242,7 @@
         messages = [];
         loadedWindow = undefined;
         error = errorMessage(responseError, `Could not load conversation (${response.status})`);
+        loadFailure = loadFailureFrom(new ExploreAPIError(response.status, responseError));
         return;
       }
       messages = data.messages ?? [];
@@ -265,6 +270,7 @@
       loadedWindow = undefined;
       const detail = requestError instanceof Error && requestError.message ? `: ${requestError.message}` : '';
       error = `Conversation network error${detail}`;
+      loadFailure = { unreachable: requestError instanceof TypeError };
     }
   }
 
@@ -437,9 +443,8 @@
   {#if loading && messages.length === 0}
     <p role="status">Loading conversation…</p>
   {:else if error}
-    <div role="alert">
-      <LoadError title={error} onretry={() => void loadConversation(conversationId, anchorId, start, end)} retryLabel="Retry" align="top" />
-    </div>
+    <LoadError title={loadFailure.explained ? error : "Can't load conversation"} message={error} code={loadFailure.code} unreachable={loadFailure.unreachable}
+      onretry={() => void loadConversation(conversationId, anchorId, start, end)} align="top" />
   {:else}
     {#if hasBefore}{@render pageControl('before')}{/if}
     <div class="message-thread">

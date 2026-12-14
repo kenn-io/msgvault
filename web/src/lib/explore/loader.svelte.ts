@@ -57,6 +57,18 @@ function samePageAuthority(
     next.candidateSnapshotId === first.candidateSnapshotId;
 }
 
+/** What a failed load can report: the HTTP status, or that the server never
+ * answered. `explained` means the server's message says what went wrong and
+ * can stand as the title; a 500's cannot. */
+export type LoadFailure = { code?: number; unreachable: boolean; explained?: boolean; message?: string };
+
+export function loadFailureFrom(cause: unknown): LoadFailure {
+  const message = (cause as Partial<Error> | undefined)?.message;
+  if (!(cause instanceof ExploreAPIError)) return { message, unreachable: cause instanceof TypeError };
+  const explained = cause.explained && cause.code !== undefined && cause.status !== 500;
+  return { code: cause.status, message, unreachable: false, explained };
+}
+
 /**
  * Owns the Everything workspace's row/group loading: the main
  * per-predicate load, cursor paging (including the End-key drain-to-end),
@@ -82,6 +94,8 @@ export class ExploreLoader {
   error = $state('');
   errorKind = $state<'other' | undefined>();
   errorCode = $state<string | undefined>();
+  /** Set beside `error` when a fetch failed. */
+  loadFailure = $state<LoadFailure>();
   /** Cursor-page failure. Kept apart from `error` so a failed later page
    * never hides the rows already loaded; while `nextCursor` survived (a
    * transient failure) a retry re-attempts the same page. */
@@ -185,6 +199,7 @@ export class ExploreLoader {
     this.error = '';
     this.errorKind = undefined;
     this.errorCode = undefined;
+    this.loadFailure = undefined;
     this.pageError = '';
     this.unavailable = undefined;
     // A fresh predicate load must not leave the previous result visible and
@@ -260,6 +275,7 @@ export class ExploreLoader {
         this.result = undefined;
         this.error = cause instanceof Error ? cause.message : 'Could not load Messages.';
         this.errorCode = cause instanceof ExploreAPIError ? cause.code : undefined;
+        this.loadFailure = loadFailureFrom(cause);
       })
       .finally(() => {
         if (generation === this.requestGeneration) {
@@ -273,10 +289,12 @@ export class ExploreLoader {
    * retry must restart from page one, so failures while restoring keep the
    * established global-error "Retry restoration" contract. Interactive
    * pagination failures go to `pageError` so loaded rows stay visible. */
-  private failPage(message: string, code?: string): void {
+  private failPage(message: string, code?: string, failure?: LoadFailure): void {
     this.errorCode = code;
-    if (this.restoring) this.error = message;
-    else this.pageError = message;
+    if (this.restoring) {
+      this.error = message;
+      this.loadFailure = failure;
+    } else this.pageError = message;
   }
 
   /** Terminal pagination failures (repeated cursor, no row progress,
@@ -358,7 +376,11 @@ export class ExploreLoader {
       if (cause instanceof ExploreAPIError && cause.status === 409 && cause.code === 'archive_revision_changed') {
         return this.failPaging(REVISION_CHANGED_NOTICE);
       }
-      this.failPage(cause instanceof Error ? cause.message : 'Could not load more Messages results.', cause instanceof ExploreAPIError ? cause.code : undefined);
+      this.failPage(
+        cause instanceof Error ? cause.message : 'Could not load more Messages results.',
+        cause instanceof ExploreAPIError ? cause.code : undefined,
+        loadFailureFrom(cause)
+      );
       return { status: 'failed' };
     } finally {
       if (generation === this.requestGeneration) this.loadingMore = false;

@@ -279,7 +279,7 @@ describe('AppShell', () => {
     const rendered = render(AppShell, { client, state });
     try {
       await waitFor(() => expect((start.mock.contexts[0] as ShellData | undefined)?.jobs.noSources).toBe(true));
-      await screen.findByText(/Temporary failure/);
+      await screen.findByText("Can't load messages");
       expect(screen.queryByRole('heading', { name: 'Add your first source' })).toBeNull();
     } finally {
       start.mockRestore();
@@ -525,6 +525,139 @@ describe('AppShell', () => {
     }
   });
 
+  it.each([
+    ['a browser tab', false, 1280, false],
+    ['a host app tab', true, 1280, false],
+    ['a host app tab with a collapsed sidebar', true, 1280, true],
+    ['the drawer in a host app tab', true, 480, false]
+  ])('mounts one account picker in %s', async (_name, hosted, width, collapsed) => {
+    const innerWidth = window.innerWidth;
+    window.innerWidth = width;
+    if (hosted) vi.stubGlobal('__KIT_UI_HOST_THEME_CHOICE__', { subscribe: () => () => undefined });
+    if (collapsed) localStorage.setItem(SIDEBAR_COLLAPSED_KEY, 'true');
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    state.replaceTransient({ selectedRow: 'message:1' });
+    let catalogReads = 0;
+    const client = createAPIClient(async input => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/api/v1/cli/accounts') {
+        catalogReads += 1;
+        return Response.json({ accounts: [{ id: 7, email: 'inbox@example.net', virtual_accounts: [
+          { key: 'identity:7:aW5ib3hAZXhhbXBsZS5uZXQ', source_id: 7, account_address: 'inbox@example.net', message_count: 3, source_deleted_count: 0 }
+        ] }] });
+      }
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      const openFilter = async () => {
+        await fireEvent.click(await screen.findByRole('button', { name: 'Filter' }));
+        return within(screen.getByRole('dialog', { name: 'Filter' }));
+      };
+      if (!hosted || collapsed) {
+        const filter = await openFilter();
+        expect(await filter.findByRole('combobox', { name: /^Account:/ })).toBeDefined();
+        expect(screen.getAllByRole('combobox', { name: /^Account:/ })).toHaveLength(1);
+        expect(catalogReads).toBe(1);
+        return;
+      }
+      if (width < 900) await fireEvent.click(screen.getByRole('button', { name: 'Open navigation' }));
+      const sidebar = within(screen.getByRole('complementary', { name: 'Sidebar' }));
+      const select = sidebar.getByRole('combobox', { name: /^Account:/ });
+      await waitFor(() => expect(select).toHaveProperty('disabled', false));
+      await chooseSelectOption(select, 'inbox@example.net / inbox@example.net (3)');
+      expect(state.current.filters).toEqual([{ dimension: 'account', values: ['identity:7:aW5ib3hAZXhhbXBsZS5uZXQ'] }]);
+      expect(state.current.selectedRow).toBeNull();
+      if (width >= 900) {
+        const filter = await openFilter();
+        expect(filter.queryByRole('combobox', { name: /^Account:/ })).toBeNull();
+        expect(catalogReads).toBe(1);
+      }
+    } finally {
+      rendered.unmount();
+      state.destroy();
+      vi.unstubAllGlobals();
+      localStorage.removeItem(SIDEBAR_COLLAPSED_KEY);
+      window.innerWidth = innerWidth;
+    }
+  });
+
+  it('shows the sidebar account picker only where the account narrows the results', async () => {
+    vi.stubGlobal('__KIT_UI_HOST_THEME_CHOICE__', { subscribe: () => () => undefined });
+    window.history.replaceState(null, '', '/?workspace=everything');
+    const state = new ExploreState(window);
+    const filters = [{ dimension: 'account' as const, values: ['inbox@example.net'] }];
+    state.commitNavigation({ filters });
+    const client = createAPIClient(async input => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      if (path === '/api/v1/people/directory') return Response.json({ people: [] });
+      return Response.json(exploreResponse());
+    });
+    const rendered = render(AppShell, { client, state });
+    try {
+      const sidebar = within(screen.getByRole('complementary', { name: 'Sidebar' }));
+      const views: Array<[Parameters<ExploreState['commitNavigation']>[0], boolean]> = [
+        [{ workspace: 'everything' }, true],
+        [{ workspace: 'sources' }, false],
+        [{ workspace: 'files' }, true],
+        [{ workspace: 'deletions' }, false],
+        [{ workspace: 'relationships' }, false],
+        [{ workspace: 'everything' }, true]
+      ];
+      for (const [patch, shown] of views) {
+        state.commitNavigation(patch);
+        await waitFor(() => expect(Boolean(sidebar.queryByRole('combobox', { name: /^Account:/ })), JSON.stringify(patch)).toBe(shown));
+        expect(state.current.filters).toEqual(filters);
+      }
+    } finally {
+      rendered.unmount();
+      state.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the account picker in Filter on a person\'s messages in a host app tab', async () => {
+    vi.stubGlobal('__KIT_UI_HOST_THEME_CHOICE__', { subscribe: () => () => undefined });
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({
+      workspace: 'relationships', relationshipTarget: 'cluster:1'
+    }))}`);
+    const when = '2026-07-19T10:00:00Z';
+    const client = createAPIClient(async input => {
+      const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+      const meetingResponse = meetingFixtureResponse(path);
+      if (meetingResponse) return meetingResponse;
+      if (path === '/api/v1/relationships') return Response.json({ rows: [] });
+      if (path === '/api/v1/cli/accounts') return Response.json({ accounts: [{ id: 7, email: 'inbox@example.net', virtual_accounts: [
+        { key: 'identity:7:aW5ib3hAZXhhbXBsZS5uZXQ', source_id: 7, account_address: 'inbox@example.net', message_count: 3, source_deleted_count: 0 }
+      ] }] });
+      if (path === '/api/v1/participants/1') return Response.json({
+        id: 1, display_label: 'Alice Example', partial_label: false, identifiers: [], activity_count: 1,
+        meeting_count: 0, file_count: 0, source_counts: [], first_at: when, last_at: when, cache_revision: 'cache-rel'
+      });
+      if (path.endsWith('/timeline')) return Response.json({
+        canonical_id: 1, identity_revision: 1, cache_revision: 'cache-rel', rows: [], total_count: 0
+      });
+      return Response.json(exploreResponse());
+    });
+    const state = new ExploreState(window);
+    const rendered = render(AppShell, { client, state });
+    try {
+      await screen.findByRole('heading', { name: 'Alice Example' });
+      const sidebar = within(screen.getByRole('complementary', { name: 'Sidebar' }));
+      expect(sidebar.queryByRole('combobox', { name: /^Account:/ })).toBeNull();
+      expect(screen.getByRole('grid', { name: 'Messages results' })).toBeDefined();
+      // The last Filter button belongs to the messages list; the first filters the people list.
+      await fireEvent.click(screen.getAllByRole('button', { name: 'Filter' }).at(-1)!);
+      expect(await within(screen.getByRole('dialog', { name: 'Filter' }))
+        .findByRole('combobox', { name: /^Account:/ })).toBeDefined();
+    } finally {
+      rendered.unmount();
+      state.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps confirmation focus through held Back and its restoring traversal', async () => {
     window.history.replaceState({ exploreIndex: 0 }, '', '/?workspace=files');
     window.history.pushState({ exploreIndex: 1 }, '', '/?workspace=settings');
@@ -671,7 +804,7 @@ describe('AppShell', () => {
       let palette = await screen.findByRole('dialog', { name: 'Messages commands' });
       await fireEvent.input(within(palette).getByRole('combobox'), { target: { value: 'zzzxxyy' } });
       await fireEvent.click(within(palette).getByRole('option', { name: /Search archive/ }));
-      await screen.findByText('Search temporarily failed');
+      await screen.findByText("Can't load messages");
       await fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
       palette = await screen.findByRole('dialog', { name: 'Messages commands' });
       await fireEvent.input(within(palette).getByRole('combobox'), { target: { value: 'zzzxxyy' } });
@@ -855,7 +988,7 @@ describe('AppShell', () => {
     });
     const state = new ExploreState(window);
     render(AppShell, { client, state });
-    await screen.findByText('Browse unavailable');
+    await screen.findByText(cache ? 'Browse unavailable' : "Can't load messages");
     state.destroy();
     await waitFor(() => expect(telemetryEvents.filter(event => event.event === 'error_shown')).toEqual([{ event: 'error_shown', properties: { surface: 'web', kind: query ? 'search' : 'other' } }]));
   });
@@ -1348,7 +1481,7 @@ describe('AppShell', () => {
       await waitFor(() => expect(finish).toBeTypeOf('function'));
       expect(document.title).toBe('Messages · msgvault');
       finish(Response.json({ message: 'Conversation unavailable' }, { status: 404 }));
-      await screen.findByText('Conversation unavailable');
+      await screen.findByText("Can't load conversation");
       expect(document.title).toBe('Messages · msgvault');
     });
 
@@ -1659,7 +1792,7 @@ describe('AppShell', () => {
         return Response.json(exploreResponse());
       });
       render(AppShell, { client: createAPIClient(fetchFn), state: shellState(workspace), enabled: true });
-      await screen.findByText(/Synthetic failure/);
+      await screen.findByText(workspace === 'everything' ? "Can't load messages" : "Can't load files");
       const bar = screen.getByRole('region', { name: 'Active analytical context' });
       expect(within(bar).queryByText('Counting…')).toBeNull();
     });

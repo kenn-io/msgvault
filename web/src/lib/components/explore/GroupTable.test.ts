@@ -36,8 +36,8 @@ describe('GroupTable', () => {
     expect(grid.contains(screen.getByRole('row', { name: /Example source/ }))).toBe(true);
 
     await rendered.rerender({ rows: [], dimension: 'source', onDrill: vi.fn(), error: 'Synthetic failure' });
-    const alert = screen.getByRole('alert');
-    expect(alert.closest('[role="gridcell"]')?.closest('[role="row"]')).not.toBeNull();
+    const failure = screen.getByText('Synthetic failure');
+    expect(failure.closest('[role="gridcell"]')?.closest('[role="row"]')).not.toBeNull();
     expect(grid.getAttribute('aria-rowcount')).toBeNull();
 
     await rendered.rerender({ rows: [], dimension: 'source', onDrill: vi.fn(), loading: true, error: '' });
@@ -102,10 +102,47 @@ describe('GroupTable', () => {
       rows: [], dimension: 'source', onDrill: vi.fn(), error: 'Grouped query failed.',
       unavailable: undefined, onRetry
     });
-    expect(screen.getByRole('alert').textContent).toContain('Grouped query failed.');
+    const failedCell = () => screen.getByRole('button', { name: 'Try again' }).closest('[role="gridcell"]')!.textContent;
+    expect(failedCell()).toContain('Grouped query failed.');
     expect(screen.queryByText('No groups match this view.')).toBeNull();
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry request' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(onRetry).toHaveBeenCalledTimes(2);
+
+    await rendered.rerender({
+      rows: [], dimension: 'source', onDrill: vi.fn(), workspaceLabel: 'Files', error: 'Grouped query failed.',
+      loadFailure: { code: 500, unreachable: false }, unavailable: undefined, onRetry
+    });
+    expect(failedCell()).toContain("Can't load files");
+    expect(failedCell()).toContain('Error code: 500');
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledTimes(3);
+
+    await rendered.rerender({
+      rows: [], dimension: 'source', onDrill: vi.fn(), workspaceLabel: 'Files', error: 'The search index is still building.',
+      loadFailure: { code: 503, unreachable: false, explained: true },
+      unavailable: undefined, onRetry
+    });
+    expect(failedCell()).toContain('The search index is still building.');
+    expect(failedCell()).toContain('Error code: 503');
+
+    const onclick = vi.fn();
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    try {
+      await rendered.rerender({
+        rows: [], dimension: 'source', onDrill: vi.fn(), error: 'Search by meaning is off.',
+        loadFailure: { code: 503, unreachable: false, message: 'Vector search is not enabled.' },
+        errorAction: { label: 'Open Settings', onclick }, unavailable: undefined, onRetry
+      });
+      await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+      expect(onclick).toHaveBeenCalledOnce();
+      await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onRetry).toHaveBeenCalledTimes(4);
+      await fireEvent.click(screen.getByRole('button', { name: /Copy details/ }));
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('Vector search is not enabled.')));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps loaded groups visible with an inline retry when a cursor page fails', async () => {

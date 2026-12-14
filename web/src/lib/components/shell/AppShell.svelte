@@ -82,6 +82,8 @@
   import { recordingSelection, parseRecordingSelection } from '../../archive/recording-selection';
   import EverythingWorkspace from './EverythingWorkspace.svelte';
   import AppSidebar from './AppSidebar.svelte';
+  import AccountFilter from '../explore/AccountFilter.svelte';
+  import { inHostTab, provideSidebarAccountPicker } from '../../hosted';
   import DisplayMenu from './DisplayMenu.svelte';
   import NavigationDrawer from './NavigationDrawer.svelte';
   import SearchBar from '../search/SearchBar.svelte';
@@ -469,6 +471,7 @@
   const NARROW_WIDTH = 900;
   let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
   const narrow = $derived(viewportWidth < NARROW_WIDTH);
+  const hostTab = inHostTab();
   let drawerOpen = $state(false);
   let drawerOpenerHost = $state<HTMLElement>();
   let shellRoot = $state<HTMLElement>();
@@ -513,6 +516,11 @@
     parse: (text) => text === 'true' ? true : text === 'false' ? false : undefined
   });
   const settingsOpen = $derived(exploreState.current.workspace === 'settings');
+  // In a host tab the sidebar corner holds the account picker on Messages and
+  // Files. The collapsed rail has no room for it, so Filter keeps it there.
+  const accountCorner = $derived(hostTab &&
+    (exploreState.current.workspace === 'everything' || exploreState.current.workspace === 'files'));
+  provideSidebarAccountPicker(() => accountCorner && (narrow || !sidebarCollapsed.value));
 
   function toggleSidebar(): void {
     sidebarCollapsed.set(!sidebarCollapsed.value);
@@ -1326,12 +1334,20 @@
 
 <svelte:window bind:innerWidth={viewportWidth} />
 
+{#snippet corner()}
+  {#if accountCorner}
+    <AccountFilter {client} filters={exploreState.current.filters} showSingleMailbox showLabel={false}
+      onChange={(filters) => commitNavigation({ filters, activeRow: null, selectedRow: null, scrollAnchor: null })} />
+  {/if}
+{/snippet}
+
 <div class="app-shell" class:app-shell--narrow={narrow} bind:this={shellRoot}>
   <span class="kit-sr-only" role="status" aria-label="Operation status" aria-live="polite">
     {#key operationAnnouncement.key}<span>{operationAnnouncement.message}</span>{/key}
   </span>
   {#if !narrow}
     <AppSidebar
+      corner={hostTab ? corner : undefined}
       active={exploreState.current.workspace}
       collapsed={sidebarCollapsed.value || settingsOpen}
       showCollapseToggle={!settingsOpen}
@@ -1555,6 +1571,7 @@
               totalCount={loader.result?.totalCount}
               generation={loader.resultGeneration}
               error={loader.error}
+              loadFailure={loader.loadFailure}
               pageError={loader.pageError}
               unavailable={loader.unavailable}
               drillable={groupIsDrillable(exploreState.current.groupingChain[0])}
@@ -1684,6 +1701,7 @@
   {#if narrow && drawerOpen}
     <NavigationDrawer onclose={() => void closeDrawer()}>
       <AppSidebar
+        corner={hostTab ? corner : undefined}
         active={exploreState.current.workspace}
         collapsed={false}
         onCloseNavigation={() => void closeDrawer()}

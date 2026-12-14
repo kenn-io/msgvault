@@ -532,7 +532,7 @@ describe('EverythingWorkspace', () => {
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
     expect(await screen.findByText(/Semantic index: 50% of 2 items/)).toBeDefined();
-    expect((await screen.findByRole('alert')).textContent).toContain('Vector search is still building.');
+    expect(await screen.findByText('Vector search is still building.')).toBeDefined();
     expect(screen.getByRole('radio', { name: 'Semantic' }).getAttribute('aria-checked')).toBe('true');
     expect(state.current.searchMode).toBe('semantic');
     rendered.unmount();
@@ -2157,7 +2157,7 @@ describe('EverythingWorkspace', () => {
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Restoration network failed.');
+    expect(await screen.findByText('Error code: unknown')).toBeDefined();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(state.current.activeRow).toBe('message:5000');
     expect(state.current.scrollAnchor).toEqual({ key: 'message:4990', offset: 3 });
@@ -2193,10 +2193,10 @@ describe('EverythingWorkspace', () => {
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Restoration network failed.');
+    expect(await screen.findByText('Error code: unknown')).toBeDefined();
     expect(state.current.activeRow).toBe('message:1200');
     expect(state.current.scrollAnchor).toEqual({ key: 'message:1190', offset: 3 });
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry restoration' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     await waitFor(() => expect(grid.getAttribute('aria-activedescendant')).toBe('everything-row-message-3a-1200'));
@@ -2701,10 +2701,10 @@ describe('EverythingWorkspace', () => {
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Grouped restoration interrupted.');
+    expect(await screen.findByText('Error code: unknown')).toBeDefined();
     expect(state.current.activeRow).toBe('group:source:1200');
     expect(state.current.scrollAnchor).toEqual({ key: 'group:source:1190', offset: 3 });
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry restoration' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
     const grid = screen.getByRole('grid', { name: 'Messages grouped by source' }) as HTMLDivElement;
     await waitFor(() => expect(grid.getAttribute('aria-activedescendant')).toBe('everything-group-3Asource-3A1200'));
@@ -3094,10 +3094,35 @@ it.each([
   const view = render(AppShell, { client, state });
   try {
     await screen.findByText(message);
-    expect(screen.getByRole('button', { name: 'Open Settings' })).toBeDefined();
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry request' }));
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await waitFor(() => expect(state.current.workspace).toBe('settings'));
+    state.commitNavigation({ workspace: 'everything' });
     await waitFor(() => expect(requests).toBe(2));
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  } finally { view.unmount(); state.destroy(); }
+});
+
+it('says search by meaning is off once', async () => {
+  window.history.replaceState(null, '', '/');
+  let coverageAnswered = false;
+  const client = createAPIClient(async input => {
+    const path = new URL((input as Request).url).pathname;
+    if (path === '/api/v1/explore') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
+    if (path.endsWith('/coverage')) {
+      coverageAnswered = true;
+      return Response.json({ status: 'disabled', eligible_count: 0, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', actions: [] });
+    }
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(window);
+  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
+  const view = render(AppShell, { client, state });
+  try {
+    await screen.findByText('Search by meaning is off.');
+    await waitFor(() => expect(coverageAnswered).toBe(true));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(screen.queryByText(/Semantic search is disabled/)).toBeNull();
   } finally { view.unmount(); state.destroy(); }
 });
 
