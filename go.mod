@@ -62,8 +62,8 @@ require (
 	github.com/teambition/rrule-go v1.8.2
 	go.kenn.io/docbank v0.20.0
 	go.kenn.io/kata v0.26.0
-	go.kenn.io/kit v0.66.1-0.20261213230303-120f9161afb3
-	go.kenn.io/kit/kennembed v0.1.0
+	go.kenn.io/kit v0.67.1-0.20261214031728-ddacfcbc2f48
+	go.kenn.io/kit/kennembed v0.2.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0
