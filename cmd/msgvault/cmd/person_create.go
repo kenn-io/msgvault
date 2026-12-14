@@ -143,8 +143,7 @@ func runPersonCreateGitHub(
 			if errors.Is(runErr, store.ErrPersonBindingConflict) {
 				code = "person_binding_conflict"
 			}
-			var match *githubPersonExistsError
-			if errors.As(runErr, &match) {
+			if _, ok := errors.AsType[*githubPersonExistsError](runErr); ok {
 				code = "person_contact_exists"
 			}
 			if err := json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), struct {
@@ -205,7 +204,6 @@ func runPersonCreateGitHub(
 	}
 	return writePersonCreateResult(cmd, person, person.ID, person.DisplayName, name, matched,
 		person.Ensure.MatchBasis, person.Ensure.UnappliedContacts, jsonOutput)
-
 }
 
 type githubPersonExistsError struct {

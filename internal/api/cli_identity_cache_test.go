@@ -188,6 +188,7 @@ func TestRemoveCLIIdentity_SchedulesCacheRebuild(t *testing.T) {
 
 type personCreateCLICacheStore struct {
 	*mockStore
+
 	refreshCh chan struct{}
 }
 
