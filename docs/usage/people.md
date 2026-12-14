@@ -113,15 +113,15 @@ Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
-To start from someone's public GitHub profile, run
-`msgvault person create --github <login>`. See
-[Create a person from a GitHub profile](github.md#create-a-person-from-a-github-profile).
-
 Without `--publish`, the new person stays in your archive. Add `--publish` to
 send the profile to your configured
 [CardDAV write target](people-carddav.md#sync-and-publish-selected-people). If
 publication fails, the person stays saved, and the command prints their ID along
 with instructions to retry publication or review the preview.
+
+To start from someone's public GitHub profile, run
+`msgvault person create --github <login>`. See
+[Create a person from a GitHub profile](github.md#create-a-person-from-a-github-profile).
 
 API clients call `POST /api/v1/people/create` with `name`, optional `emails` and
 `phones` arrays of `{ "value": "...", "type": "work" }`, and optional `org`,

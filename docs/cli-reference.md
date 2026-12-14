@@ -5100,11 +5100,14 @@ path; if it fails, the new person stays saved and the output prints its ID so
 you can retry or review. See [Create a person](usage/people.md#create-a-person).
 
 `create --github <login>` makes a person from a public GitHub profile. It
-binds the person to the lowercase `github` participant for that login. The
+binds the person to the `github` participant for the lowercase login and
+creates that participant when the archive has none. The
 [GitHub source](usage/github.md) and GitHub notification mail use the same
-identity, so later messages land on that person. GitHub's name, company, blog,
-and public email become unapproved GitHub-sourced card values that cite
-`https://github.com/<login>`. Publish them later with `person publish`. The
+identity, so existing and future threads for that participant belong to the new
+person. GitHub's name, company, blog, and public email become unapproved
+GitHub-sourced card values that cite `https://github.com/<login>`. To export
+them to the configured CardDAV write target, run `person publish <id> --preview`
+and then `person publish <id> --approve <token>`. The
 daemon asks GitHub with its configured token (`[github] token_file` or
 `token_env`, else `MSGVAULT_GITHUB_TOKEN` in its environment). The lookup works
 with scheduled GitHub sync disabled and leaves the sync setting unchanged.
@@ -5115,8 +5118,9 @@ are refused. A value that does not validate is left out. An email another
 person's card or an unlinked participant holds is left out and reported. An
 email already linked to the new person's own participants is kept. A company
 that matches several organizations is left out. Add it with
-`msgvault employment add --person <id> --organization <id>`. A blog that is not
-an http(s) address is left out. A profile with no name uses an observed name
+`msgvault employment add --person <id> --organization <id>`. A blog that is a
+bare domain gets `https://`. A blog with another scheme, or one that is not a
+valid address, is left out. A profile with no name uses an observed name
 from the login's linked participants, else the login. The company appears on
 the proposed card for approval. Like `--org`, it reuses a matching organization
 or creates one when none matches.
