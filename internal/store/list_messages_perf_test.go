@@ -118,6 +118,23 @@ func explainPlan(t *testing.T, s *Store, sql string, args ...any) string {
 	return dbtest.ExplainQueryPlan(t, s.DB(), sql, args...)
 }
 
+func TestListMessagesManySelectedSources(t *testing.T) {
+	s, err := OpenForTest(t.Context(), filepath.Join(t.TempDir(), "sources.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	require.NoError(t, s.InitSchema())
+	seedLiveMessages(t, s, 1)
+	ids := make([]int64, 7000)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	rows, total, err := s.ListMessagesContext(t.Context(), 0, 10, ids)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, int64(1), total)
+	assert.Equal(t, int64(1), rows[0].ID)
+}
+
 // TestListMessages_UsesLiveIndex verifies the count reads source_message_counts
 // without scanning messages and the page query uses the partial live-message
 // index without sorting. GET /api/v1/messages was seconds per page on a

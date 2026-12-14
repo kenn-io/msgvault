@@ -164,24 +164,19 @@ func listMessagesSourceFilter(ctx context.Context, sourceIDs []int64, column str
 
 // Production writers keep each message's source_id equal to its conversation's source_id.
 func listMessagesCountSQL(ctx context.Context, sourceIDs []int64) (string, []any) {
-	countsScope, countsArgs := listMessagesSourceFilter(ctx, sourceIDs, "smc.source_id")
-	messagesScope, messagesArgs := listMessagesSourceFilter(ctx, sourceIDs, "m.source_id")
-	conversationsScope, conversationsArgs := listMessagesSourceFilter(ctx, sourceIDs, "c.source_id")
-	query := `SELECT (SELECT COALESCE(SUM(smc.live_count), 0) FROM source_message_counts smc
-		JOIN sources s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + chatSourceTypes + `)` + countsScope + `)
-		- (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + messagesScope + `
+	scope, args := listMessagesSourceFilter(ctx, sourceIDs, "s.id")
+	query := `WITH scoped AS (SELECT s.id, s.source_type FROM sources s WHERE 1=1` + scope + `)
+		SELECT (SELECT COALESCE(SUM(smc.live_count), 0) FROM source_message_counts smc
+		JOIN scoped s ON s.id = smc.source_id WHERE s.source_type NOT IN (` + chatSourceTypes + `))
+		- (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
 		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
-		CROSS JOIN conversations c JOIN sources s ON s.id = c.source_id
-		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + chatSourceTypes + `)` + conversationsScope + `))
-		+ (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + messagesScope + `
+		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
+		WHERE c.id = cp.conversation_id AND cp.effective_tier <> 'full' AND s.source_type NOT IN (` + chatSourceTypes + `)))
+		+ (SELECT COUNT(*) FROM messages m WHERE ` + LiveMessagesWhere("m", true) + `
 		AND m.conversation_id IN (SELECT cp.conversation_id FROM conversation_policy cp
-		CROSS JOIN conversations c JOIN sources s ON s.id = c.source_id
-		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + chatSourceTypes + `)` + conversationsScope + `))`
-	args := countsArgs
-	args = append(args, messagesArgs...)
-	args = append(args, conversationsArgs...)
-	args = append(args, messagesArgs...)
-	return query, append(args, conversationsArgs...)
+		CROSS JOIN conversations c JOIN scoped s ON s.id = c.source_id
+		WHERE c.id = cp.conversation_id AND cp.effective_tier = 'full' AND s.source_type IN (` + chatSourceTypes + `)))`
+	return query, args
 }
 
 // ListMessagesContext is the context-aware form of ListMessages. Request
