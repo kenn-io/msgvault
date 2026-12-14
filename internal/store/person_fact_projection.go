@@ -691,7 +691,7 @@ func (s *Store) resolvePersonFactTargetWithOrganizationLocksTx(
 		}
 	}
 	policy := personfacts.DefaultPolicyV1()
-	if personfacts.EligibleForTextGrouping(descriptor) {
+	if projectable && personfacts.EligibleForTextGrouping(descriptor) {
 		policy = personfacts.DefaultPolicyV2()
 	}
 	resolver, err := personfacts.NewResolver(policy)

@@ -1398,6 +1398,10 @@ func TestResolverV2UnicodeAndSentencePunctuation(t *testing.T) {
 		{"東京", "東京 。 ！ …"},
 		{"Lisbon", "lisbon .,;:!?"},
 		{"東京", "東京 ，、；：！？．"},
+		{"दिल्ली", "दिल्ली।"},
+		{"दिल्ली", "दिल्ली॥"},
+		{"القاهرة", "القاهرة؟"},
+		{"القاهرة", "القاهرة ، ؛ ۔"},
 	} {
 		assert.Equal(t, key(pair[0]), key(pair[1]), "%q and %q", pair[0], pair[1])
 	}

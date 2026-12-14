@@ -319,6 +319,8 @@ func TestApplyPersonFactStatusOnlyGenerationKeepsUnavailableSensitiveTargetUnsup
 			result, err := st.ApplyPersonFactGenerationContext(t.Context(), statusInput, nil)
 			require.NoError(err)
 			require.Len(result.Decisions, 1)
+			require.Len(result.Resolutions, 1)
+			assert.Equal(personfacts.ResolverVersionV1, result.Resolutions[0].ResolverVersion)
 			assert.Equal(personfacts.DecisionInvalid, result.Decisions[0].Action)
 			assert.Equal(personfacts.ReasonUnsupportedTarget, result.Decisions[0].Reason)
 			assert.Empty(result.Projections)
