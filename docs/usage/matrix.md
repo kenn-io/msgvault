@@ -211,7 +211,7 @@ at its database instead:
 whatsapp_bridge_db = "/var/lib/mautrix-whatsapp/mautrix-whatsapp.db"
 ```
 
-Each Matrix sync then skips the portal rooms and archives them into one
+Each Matrix sync then skips this account’s supported portal rooms and archives them into one
 `whatsapp` source per number the account linked to the bridge, the same
 source that `import-whatsapp --phone` uses for that number:
 
@@ -232,8 +232,14 @@ source that `import-whatsapp --phone` uses for that number:
   the edit that supplied the body, and the WhatsApp chat, sender and message
   IDs.
 
+Existing copies in the `matrix` source remain there, so search can show both copies.
+Room inclusion and exclusion settings apply to bridge portals too. Encrypted bridge
+events use the Matrix key backup; a missing key fails the bridge sync so it can be
+retried. Events refused with 403 or 404 are counted in the sync summary.
+
 msgvault opens the bridge database read-only. The first run for a number
-imports everything the bridge has; later runs revisit the last seven days, and
+imports everything the bridge has; later runs start seven days before the last
+successful run, and
 `sync-matrix --full` revisits everything. The bridge only knows messages from
 the moment a number was linked (or what its history sync delivered), so keep
 an earlier WhatsApp Desktop import for older history.

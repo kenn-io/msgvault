@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/store"
 	"maunium.net/go/mautrix"
@@ -39,10 +38,8 @@ const (
 	WhatsAppBridgeSyncType  = "whatsapp_matrix_bridge"
 	whatsAppBridgeRawFormat = "matrix_whatsapp_json"
 	whatsAppSourceType      = "whatsapp"
-	// whatsAppBridgeWindow bounds an incremental run. Bridge rows older than
-	// this are only revisited by a full run; edits rarely come later.
+	// whatsAppBridgeWindow adds overlap to each incremental run.
 	whatsAppBridgeWindow = 7 * 24 * time.Hour
-	whatsAppSnippetRunes = 100
 )
 
 // WhatsAppBridge is a read-only handle on a mautrix-whatsapp database.
@@ -60,7 +57,11 @@ func OpenWhatsAppBridge(ctx context.Context, path string) (*WhatsAppBridge, erro
 	if _, err := os.Stat(abs); err != nil {
 		return nil, fmt.Errorf("open mautrix-whatsapp database: %w", err)
 	}
-	dsn := (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "mode=ro&_busy_timeout=5000"}).String()
+	uriPath := filepath.ToSlash(abs)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro&_busy_timeout=5000"}).String()
 	db, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open mautrix-whatsapp database: %w", err)
@@ -78,19 +79,25 @@ func (b *WhatsAppBridge) Close() error { return b.db.Close() }
 
 // PortalRooms returns the Matrix room IDs of every bridged WhatsApp chat.
 // The Matrix importer skips them, since ImportWhatsAppBridge archives them.
-func (b *WhatsAppBridge) PortalRooms(ctx context.Context) ([]string, error) {
-	rows, err := b.db.QueryContext(ctx, `SELECT mxid FROM portal WHERE COALESCE(mxid, '') <> '' ORDER BY mxid`)
+func (b *WhatsAppBridge) PortalRooms(ctx context.Context, userID string) ([]string, error) {
+	rows, err := b.db.QueryContext(ctx, `SELECT p.mxid, p.id FROM portal p
+		WHERE COALESCE(p.mxid, '') <> '' AND (
+		  (p.receiver <> '' AND EXISTS (SELECT 1 FROM user_login l WHERE l.bridge_id = p.bridge_id AND l.user_mxid = ? AND l.id = p.receiver)) OR
+		  (p.receiver = '' AND EXISTS (SELECT 1 FROM user_portal u JOIN user_login l ON l.bridge_id = u.bridge_id AND l.user_mxid = u.user_mxid AND l.id = u.login_id WHERE u.bridge_id = p.bridge_id AND u.user_mxid = ? AND u.portal_id = p.id AND u.portal_receiver = p.receiver))
+		) ORDER BY p.mxid`, userID, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list WhatsApp portal rooms: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	var rooms []string
 	for rows.Next() {
-		var room string
-		if err := rows.Scan(&room); err != nil {
+		var room, chat string
+		if err := rows.Scan(&room, &chat); err != nil {
 			return nil, fmt.Errorf("list WhatsApp portal rooms: %w", err)
 		}
-		rooms = append(rooms, room)
+		if importableWhatsAppChat(chat) {
+			rooms = append(rooms, room)
+		}
 	}
 	return rooms, rows.Err()
 }
@@ -188,11 +195,14 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 		       COALESCE(p.mxid, ''), p.name
 		FROM message m
 		JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver
-		WHERE m.timestamp >= ?
+		WHERE m.timestamp >= ? AND (
+		    (m.room_receiver <> '' AND EXISTS (SELECT 1 FROM user_login l WHERE l.bridge_id = m.bridge_id AND l.user_mxid = ? AND l.id = m.room_receiver)) OR
+		    (m.room_receiver = '' AND EXISTS (SELECT 1 FROM user_portal u JOIN user_login l ON l.bridge_id = u.bridge_id AND l.user_mxid = u.user_mxid AND l.id = u.login_id WHERE u.bridge_id = m.bridge_id AND u.user_mxid = ? AND u.portal_id = m.room_id AND u.portal_receiver = m.room_receiver))
+		  )
 		  AND m.part_id = (
 		    SELECT MIN(first.part_id) FROM message first
 		    WHERE first.bridge_id = m.bridge_id AND first.room_receiver = m.room_receiver AND first.id = m.id)
-		ORDER BY m.timestamp, m.rowid`, []any{since.UnixNano()}, func(rows *sql.Rows) error {
+		ORDER BY m.timestamp, m.rowid`, []any{since.UnixNano(), userID, userID}, func(rows *sql.Rows) error {
 		var rawID, mxid, chat, receiver, roomID, portalName string
 		var ts int64
 		var edits int
@@ -200,10 +210,16 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, since time
 			return err
 		}
 		sender, waID, ok := splitBridgeMessageID(rawID, chat)
+		if strings.HasPrefix(rawID, "fake:") || strings.HasPrefix(waID, "FAKE::") {
+			return nil
+		}
 		// A message the bridge never sent to Matrix has a "~fake:" mxid and
 		// no content to fetch.
-		if !ok || roomID == "" || !strings.HasPrefix(mxid, "$") || !importableWhatsAppChat(chat) {
+		if roomID == "" || !strings.HasPrefix(mxid, "$") || !importableWhatsAppChat(chat) {
 			return nil
+		}
+		if !ok {
+			return fmt.Errorf("unsupported WhatsApp bridge message key for room %s", chat)
 		}
 		snap.messages = append(snap.messages, bridgeMessage{
 			WAID: waID, ChatJID: chat, SenderJID: sender, Receiver: receiver,
@@ -297,14 +313,14 @@ func (snap *bridgeSnapshot) canonicalChat(jid string) string {
 }
 
 // splitBridgeMessageID splits mautrix-whatsapp's "<chat>:<sender>:<id>"
-// message key. JIDs in it carry no device part, so the last colon ends the
+// message key. JIDs in it carry no device part, so the first colon ends the
 // sender.
 func splitBridgeMessageID(rawID, chat string) (sender, waID string, ok bool) {
 	rest, found := strings.CutPrefix(rawID, chat+":")
 	if !found {
 		return "", "", false
 	}
-	i := strings.LastIndex(rest, ":")
+	i := strings.Index(rest, ":")
 	if i <= 0 || i == len(rest)-1 {
 		return "", "", false
 	}
@@ -358,9 +374,10 @@ type WhatsAppBridgeOptions struct {
 	// UserID is the Matrix account whose bridge logins are imported.
 	UserID string
 	// Full revisits every bridged message instead of the recent window.
-	Full     bool
-	Progress func(string)
-	now      func() time.Time
+	Full                bool
+	Rooms, ExcludeRooms []string
+	Progress            func(string)
+	now                 func() time.Time
 }
 
 // WhatsAppBridgeSummary counts one bridge import across its logins.
@@ -378,6 +395,7 @@ type WhatsAppBridgeSummary struct {
 type whatsAppBridgeImporter struct {
 	store    *store.Store
 	client   *mautrix.Client
+	runtime  *Runtime
 	bridge   *WhatsAppBridge
 	snap     *bridgeSnapshot
 	login    bridgeLogin
@@ -401,6 +419,7 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 	// A login whose source has no finished bridge run yet needs its whole
 	// history; the others only need the recent window.
 	full := opts.Full
+	since := now().Add(-whatsAppBridgeWindow)
 	sources := map[string]*store.Source{}
 	logins, err := bridge.logins(ctx, opts.UserID)
 	if err != nil {
@@ -412,13 +431,27 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 			return nil, fmt.Errorf("WhatsApp source %s: %w", login.Phone, err)
 		}
 		sources[login.ID] = source
-		if _, err := s.GetLastSuccessfulSyncByType(ctx, source.ID, WhatsAppBridgeSyncType); errors.Is(err, store.ErrSyncRunNotFound) {
+		if last, err := s.GetLastSuccessfulSyncByType(ctx, source.ID, WhatsAppBridgeSyncType); errors.Is(err, store.ErrSyncRunNotFound) {
 			full = true
 		} else if err != nil {
 			return nil, err
+		} else if overlap := last.StartedAt.Add(-whatsAppBridgeWindow); overlap.Before(since) {
+			since = overlap
+		}
+		pending, pendingErr := s.GetLatestCheckpointedSyncByType(ctx, source.ID, WhatsAppBridgeSyncType)
+		if pendingErr != nil && !errors.Is(pendingErr, store.ErrSyncRunNotFound) {
+			return nil, pendingErr
+		}
+		if pendingErr == nil {
+			previousSince, parseErr := time.Parse(time.RFC3339Nano, pending.CursorBefore.String)
+			if parseErr != nil {
+				return nil, fmt.Errorf("invalid WhatsApp bridge checkpoint: %w", parseErr)
+			}
+			if previousSince.Before(since) {
+				since = previousSince
+			}
 		}
 	}
-	since := now().Add(-whatsAppBridgeWindow)
 	if full {
 		since = time.Unix(0, 0)
 	}
@@ -436,11 +469,11 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 		}
 		var messages []bridgeMessage
 		for _, msg := range snap.messages {
-			if slices.Contains(snap.loginsFor(msg), login.ID) {
+			if slices.Contains(snap.loginsFor(msg), login.ID) && roomIncluded(msg.RoomID.String(), opts.Rooms, opts.ExcludeRooms) {
 				messages = append(messages, msg)
 			}
 		}
-		err := importWhatsAppBridgeLogin(ctx, s, runtime.Client, bridge, snap, login, source, messages, sum)
+		err := importWhatsAppBridgeLogin(ctx, s, runtime, bridge, snap, login, source, messages, since, sum)
 		switch {
 		case errors.Is(err, store.ErrSyncAlreadyActive):
 			sum.LoginsBusy++
@@ -459,7 +492,7 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 	return sum, errors.Join(failures...)
 }
 
-func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, client *mautrix.Client, bridge *WhatsAppBridge, snap *bridgeSnapshot, login bridgeLogin, source *store.Source, messages []bridgeMessage, total *WhatsAppBridgeSummary) (err error) {
+func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Runtime, bridge *WhatsAppBridge, snap *bridgeSnapshot, login bridgeLogin, source *store.Source, messages []bridgeMessage, since time.Time, total *WhatsAppBridgeSummary) (err error) {
 	syncID, err := s.StartSyncContext(ctx, source.ID, WhatsAppBridgeSyncType)
 	if err != nil {
 		return err
@@ -469,7 +502,7 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, client *maut
 	checkpoint := func() *store.Checkpoint {
 		return &store.Checkpoint{
 			MessagesProcessed: sum.MessagesProcessed, MessagesAdded: sum.MessagesAdded,
-			MessagesUpdated: sum.MessagesUpdated, ErrorsCount: sum.ErrorsCount,
+			MessagesUpdated: sum.MessagesUpdated, ErrorsCount: sum.ErrorsCount, PageToken: since.UTC().Format(time.RFC3339Nano),
 		}
 	}
 	defer func() {
@@ -483,12 +516,15 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, client *maut
 			_ = scoped.FailSyncWithCheckpointContext(context.WithoutCancel(ctx), syncID, err.Error(), checkpoint())
 		}
 	}()
+	if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
+		return err
+	}
 	selfID, err := scoped.EnsureParticipantByPhone(ctx, login.Phone, "", whatsAppSourceType)
 	if err != nil {
 		return fmt.Errorf("ensure self participant: %w", err)
 	}
 	imp := &whatsAppBridgeImporter{
-		store: scoped, client: client, bridge: bridge, snap: snap, login: login,
+		store: scoped, client: runtime.Client, runtime: runtime, bridge: bridge, snap: snap, login: login,
 		sourceID: source.ID, selfID: selfID, people: map[string]int64{login.Phone: selfID},
 		convs: map[string]int64{}, sum: sum,
 	}
@@ -514,10 +550,8 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, client *maut
 			}
 		}
 	}
-	if sum.MessagesAdded+sum.MessagesUpdated+sum.MessagesDeleted > 0 {
-		if err := scoped.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
-			return fmt.Errorf("recompute WhatsApp conversation stats: %w", err)
-		}
+	if err := scoped.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
+		return fmt.Errorf("recompute WhatsApp conversation stats: %w", err)
 	}
 	if err := scoped.UpdateSyncCheckpointContext(ctx, syncID, checkpoint()); err != nil {
 		return err
@@ -537,22 +571,13 @@ type whatsAppBridgeRaw struct {
 
 func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridgeMessage, stored map[string]store.StoredMessage) error {
 	existing, exists := stored[msg.WAID]
-	// A row stored by another importer (WhatsApp Desktop) stays as it is, and
-	// an unedited bridged message never changes.
-	if exists && (existing.Raw == nil || msg.EditCount == 0) {
+	// A row stored by another importer (WhatsApp Desktop) stays as it is.
+	if exists && existing.Raw == nil {
 		imp.sum.MessagesSkipped++
 		return nil
 	}
 	evt, err := imp.client.GetEvent(ctx, msg.RoomID, msg.EventID)
 	if errors.Is(err, mautrix.MNotFound) || errors.Is(err, mautrix.MForbidden) {
-		imp.sum.MessagesSkipped++
-		return nil
-	}
-	var httpErr mautrix.HTTPError
-	if errors.As(err, &httpErr) && httpErr.Response != nil &&
-		httpErr.Response.StatusCode >= 400 && httpErr.Response.StatusCode < 500 {
-		// The homeserver refuses this one event; retrying will not help, and
-		// it must not hold back the rest of the chat.
 		imp.sum.ErrorsCount++
 		return nil
 	}
@@ -568,6 +593,13 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		return nil
 	}
 	evt.RoomID = msg.RoomID
+	if evt.Type == event.EventEncrypted {
+		plain, _, decryptErr := imp.runtime.decryptWithIndex(ctx, evt)
+		if decryptErr != nil {
+			return fmt.Errorf("decrypt Matrix event %s: %w", msg.EventID, decryptErr)
+		}
+		evt = plain
+	}
 	if (evt.Type != event.EventMessage && evt.Type != event.EventSticker) || !parseContent(evt) {
 		imp.sum.MessagesSkipped++
 		return nil
@@ -616,7 +648,7 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	message := store.Message{
 		ConversationID: convID, SourceID: imp.sourceID, SourceMessageID: msg.WAID,
 		MessageType: whatsAppSourceType, SentAt: sentAt, InternalDate: sentAt,
-		SenderID: senderID, IsFromMe: fromMe, Snippet: whatsAppSnippet(body),
+		SenderID: senderID, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet(body), Valid: body != ""},
 		SizeEstimate: int64(len(body)), ArchivedAt: time.Now(),
 	}
 	bodyText := sql.NullString{String: body, Valid: true}
@@ -636,7 +668,7 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		}
 		if unchanged {
 			imp.sum.MessagesSkipped++
-			return nil
+			return imp.linkReply(ctx, existing.ID, convID, content)
 		}
 	}
 	messageID, err := imp.store.PersistMessageContext(ctx, data)
@@ -653,25 +685,42 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 
 // latestEdit returns the newest valid replacement of evt, or nil.
 func (imp *whatsAppBridgeImporter) latestEdit(ctx context.Context, evt *event.Event) (*event.Event, error) {
-	resp, err := imp.client.GetRelations(ctx, evt.RoomID, evt.ID, &mautrix.ReqGetRelations{
-		RelationType: event.RelReplace, Dir: mautrix.DirectionBackward, Limit: 50,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("fetch edits of %s: %w", evt.ID, err)
-	}
 	var latest *event.Event
-	for _, candidate := range resp.Chunk {
-		if candidate == nil || candidate.Unsigned.RedactedBecause != nil || !parseContent(candidate) {
-			continue
+	from := ""
+	for {
+		resp, err := imp.client.GetRelations(ctx, evt.RoomID, evt.ID, &mautrix.ReqGetRelations{
+			RelationType: event.RelReplace, Dir: mautrix.DirectionBackward, Limit: 50, From: from,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("fetch edits of %s: %w", evt.ID, err)
 		}
-		content := candidate.Content.AsMessage()
-		if content.NewContent == nil || content.RelatesTo.GetReplaceID() != evt.ID || !validReplacement(evt, candidate) {
-			continue
+		for _, candidate := range resp.Chunk {
+			if candidate == nil || candidate.Unsigned.RedactedBecause != nil {
+				continue
+			}
+			if candidate.Type == event.EventEncrypted {
+				candidate.RoomID = evt.RoomID
+				candidate, _, err = imp.runtime.decryptWithIndex(ctx, candidate)
+				if err != nil {
+					return nil, fmt.Errorf("decrypt edit of %s: %w", evt.ID, err)
+				}
+			}
+			if !parseContent(candidate) {
+				continue
+			}
+			content := candidate.Content.AsMessage()
+			if content.NewContent == nil || content.RelatesTo.GetReplaceID() != evt.ID || !validReplacement(evt, candidate) {
+				continue
+			}
+			if latest == nil || candidate.Timestamp > latest.Timestamp ||
+				(candidate.Timestamp == latest.Timestamp && candidate.ID > latest.ID) {
+				latest = candidate
+			}
 		}
-		if latest == nil || candidate.Timestamp > latest.Timestamp ||
-			(candidate.Timestamp == latest.Timestamp && candidate.ID > latest.ID) {
-			latest = candidate
+		if resp.NextBatch == "" || resp.NextBatch == from {
+			break
 		}
+		from = resp.NextBatch
 	}
 	return latest, nil
 }
@@ -743,14 +792,4 @@ func (imp *whatsAppBridgeImporter) linkReply(ctx context.Context, messageID, con
 		return err
 	}
 	return imp.store.SetMessageReplyContext(ctx, messageID, replyTo)
-}
-
-func whatsAppSnippet(body string) sql.NullString {
-	if body == "" {
-		return sql.NullString{}
-	}
-	if utf8.RuneCountInString(body) > whatsAppSnippetRunes {
-		body = string([]rune(body)[:whatsAppSnippetRunes])
-	}
-	return sql.NullString{String: body, Valid: true}
 }

@@ -120,15 +120,18 @@ func runMatrixSync(
 			if cfg.Matrix.WhatsAppBridgeDB != "" {
 				var bridgeErr error
 				bridge, bridgeErr = matrixsource.OpenWhatsAppBridge(ctx, cfg.Matrix.WhatsAppBridgeDB)
-				if bridgeErr != nil {
-					return bridgeErr
+				if bridgeErr == nil {
+					defer func(opened *matrixsource.WhatsAppBridge) { _ = opened.Close() }(bridge)
+					var portals []string
+					portals, bridgeErr = bridge.PortalRooms(ctx, current.Identifier)
+					if bridgeErr == nil {
+						excludeRooms = append(slices.Clone(excludeRooms), portals...)
+					}
 				}
-				defer func() { _ = bridge.Close() }()
-				portals, bridgeErr := bridge.PortalRooms(ctx)
 				if bridgeErr != nil {
-					return bridgeErr
+					slog.Warn("WhatsApp bridge unavailable; importing portal rooms as Matrix", "error", bridgeErr)
+					bridge = nil
 				}
-				excludeRooms = append(slices.Clone(excludeRooms), portals...)
 			}
 			imp := matrixsource.NewImporter(s, runtime)
 			var preferences matrixSyncPreferences
@@ -152,7 +155,7 @@ func runMatrixSync(
 			if bridge != nil {
 				var bridgeErr error
 				bridgeSummary, bridgeErr = matrixsource.ImportWhatsAppBridge(ctx, s, runtime, bridge, matrixsource.WhatsAppBridgeOptions{
-					UserID: current.Identifier, Full: full, Progress: progress,
+					UserID: current.Identifier, Full: full, Progress: progress, Rooms: cfg.Matrix.Rooms, ExcludeRooms: cfg.Matrix.ExcludeRooms,
 				})
 				importErr = errors.Join(importErr, bridgeErr)
 			}
@@ -177,6 +180,9 @@ func runMatrixSync(
 			_, _ = fmt.Fprintf(out, "WhatsApp bridge %s: %d logins (%d busy), %d messages, %d added, %d updated, %d deleted\n",
 				source.Identifier, bridgeSummary.Logins, bridgeSummary.LoginsBusy, bridgeSummary.MessagesProcessed,
 				bridgeSummary.MessagesAdded, bridgeSummary.MessagesUpdated, bridgeSummary.MessagesDeleted)
+			if bridgeSummary.ErrorsCount > 0 {
+				_, _ = fmt.Fprintf(out, "  %d WhatsApp bridge events could not be fetched\n", bridgeSummary.ErrorsCount)
+			}
 		}
 		if needsBackupKey && !backupHintShown {
 			backupHintShown = true
