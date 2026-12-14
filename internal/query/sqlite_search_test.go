@@ -301,7 +301,7 @@ func TestSearch_FromNameWithApostrophe(t *testing.T) {
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:O'Neil`))
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:"O'Neil"`))
 	assert.ElementsMatch(t, []int64{danaMessage}, ids(`from:O'Neil subject:Minutes`))
-	assert.ElementsMatch(t, []int64{danaMessage}, ids(`don't`))
+	assert.ElementsMatch(t, []int64{danaMessage}, ids(`"don't"`))
 }
 
 // TestSearch_ListIDFilters catches Search dropping list: predicates after FTS

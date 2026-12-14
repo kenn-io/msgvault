@@ -138,14 +138,14 @@ func TestParse(t *testing.T) {
 					want:  Query{TextTerms: []string{"hello", "world"}},
 				},
 				{
-					name:  "bare text with apostrophe",
-					query: "don't",
-					want:  Query{TextTerms: []string{"don't"}},
-				},
-				{
 					name:  "subject with apostrophe and following text",
 					query: "subject:Don't stop",
 					want:  Query{SubjectTerms: []string{"Don't"}, TextTerms: []string{"stop"}},
+				},
+				{
+					name:  "apostrophe phrase adjacent to text",
+					query: "alpha'beta gamma'",
+					want:  Query{TextTerms: []string{"alpha", "beta gamma"}},
 				},
 				{
 					name:  "quoted phrase",
