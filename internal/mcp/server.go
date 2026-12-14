@@ -295,8 +295,19 @@ func officialToolHandler(
 					RequestState:  state,
 				}, nil, nil
 			}
-			result = translateDaemonRequestError(err)
+			if toolName == ToolQuerySQL {
+				if mapped := mapArchiveSQLFailure(err); mapped != nil {
+					return nil, nil, mapped
+				}
+			}
+			if toolName != ToolQuerySQL || archiveSQLRefusal(err) {
+				result = translateDaemonRequestError(err)
+			}
 			if result == nil {
+				if toolName == ToolQuerySQL {
+					slog.Warn("MCP archive SQL failed", "category", "unclassified")
+					return nil, nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "internal server error"}
+				}
 				return nil, nil, mapInternalError(err)
 			}
 		}
@@ -416,6 +427,61 @@ func attributeValidationValue(value any) any {
 	default:
 		return value
 	}
+}
+
+func archiveSQLRefusal(err error) bool {
+	if _, ok := errors.AsType[*daemonclient.LocalDaemonUnavailableError](err); ok {
+		return true
+	}
+	var coded daemonAPIErrorCoder
+	if !errors.As(err, &coded) {
+		return false
+	}
+	return coded.APIErrorCode() == "permission_denied" || coded.APIErrorCode() == "unsupported_agent_scope" || coded.APIErrorCode() == "unauthorized"
+}
+
+// mapArchiveSQLFailure exposes only fixed diagnostics for recognized status/code pairs.
+func mapArchiveSQLFailure(err error) *jsonrpc.Error {
+	apiErr, ok := errors.AsType[*daemonclient.APIError](err)
+	if !ok {
+		return nil
+	}
+	message := archiveSQLFailureMessage(apiErr.Status, apiErr.Code)
+	if message == "" {
+		return nil
+	}
+	data, encodeErr := json.Marshal(struct {
+		Code              string  `json:"code"`
+		RetryAfterSeconds float64 `json:"retry_after_seconds,omitzero"`
+	}{Code: apiErr.Code, RetryAfterSeconds: apiErr.RetryAfter.Seconds()})
+	if encodeErr != nil {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "internal server error"}
+	}
+	slog.Warn("MCP archive SQL failed", "category", apiErr.Code, "status", apiErr.Status)
+	return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: message, Data: data}
+}
+
+func archiveSQLFailureMessage(status int, code string) string {
+	switch status {
+	case http.StatusTooManyRequests:
+		if code == "rate_limit_exceeded" {
+			return "Too many archive requests. Wait briefly and try again."
+		}
+	case http.StatusServiceUnavailable:
+		switch code {
+		case "engine_unavailable", "cache_build_unavailable", "analytical_cache_unavailable":
+			return "Archive analytics are temporarily unavailable. Try again later."
+		case "query_timeout":
+			return "The archive query timed out. Narrow your request and try again."
+		case "query_canceled":
+			return "The archive query was canceled."
+		}
+	case http.StatusBadRequest:
+		if code == "query_error" {
+			return "The archive could not run this query. Check the supported fields and try again."
+		}
+	}
+	return ""
 }
 
 func mapInternalError(err error) error {

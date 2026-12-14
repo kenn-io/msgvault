@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -216,6 +217,73 @@ func TestQuerySQLToolDoesNotUseOwnerOnlyDaemon(t *testing.T) {
 	result := callSQLToolHTTP(t, handler, "SELECT 1", "")
 	assert.NotEmpty(t, result.Error)
 	assert.Zero(t, ownerCalls.Load())
+}
+
+func TestQuerySQLToolReportsSafeDaemonFailure(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		code       string
+		retryAfter string
+		wantCode   string
+		wantDelay  float64
+	}{
+		{"rate limit", http.StatusTooManyRequests, "rate_limit_exceeded", "3", "rate_limit_exceeded", 3},
+		{"rate limit with capped delay", http.StatusTooManyRequests, "rate_limit_exceeded", "900", "rate_limit_exceeded", 60},
+		{"rate limit without valid delay", http.StatusTooManyRequests, "rate_limit_exceeded", "synthetic confidential detail", "rate_limit_exceeded", 0},
+		{"unavailable engine", http.StatusServiceUnavailable, "engine_unavailable", "", "engine_unavailable", 0},
+		{"unavailable builder", http.StatusServiceUnavailable, "cache_build_unavailable", "", "cache_build_unavailable", 0},
+		{"unavailable cache", http.StatusServiceUnavailable, "analytical_cache_unavailable", "", "analytical_cache_unavailable", 0},
+		{"timed out", http.StatusServiceUnavailable, "query_timeout", "", "query_timeout", 0},
+		{"canceled", http.StatusServiceUnavailable, "query_canceled", "", "query_canceled", 0},
+		{"rejected by engine", http.StatusBadRequest, "query_error", "", "query_error", 0},
+		{"unexpected internal", http.StatusInternalServerError, "unexpected", "", "", 0},
+		{"mismatched status and code", http.StatusInternalServerError, "rate_limit_exceeded", "3", "", 0},
+		{"mismatched timeout", http.StatusInternalServerError, "query_timeout", "", "", 0},
+	}
+	const private = "synthetic confidential detail"
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				assertions := assert.New(t)
+				checks := require.New(t)
+				var daemonCalls atomic.Int32
+				daemon := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					daemonCalls.Add(1)
+					assertions.Equal("/api/v1/query/archive", r.URL.Path)
+					w.Header().Set("Content-Type", "application/json")
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+					w.WriteHeader(tc.status)
+					assertions.NoError(json.NewEncoder(w).Encode(map[string]string{"error": tc.code, "message": private}))
+				}))
+				httpClient := daemon.Client()
+				engine, err := daemonclient.NewEngine(daemonclient.Config{URL: daemon.URL, APIKey: "synthetic-key", AllowInsecure: true, HTTPClient: httpClient})
+				checks.NoError(err)
+				t.Cleanup(func() { checks.NoError(engine.Close()) })
+				handler := newMCPHTTPServer(ServeOptions{Engine: engine, ArchiveSQLQuerier: engine}, HTTPOptions{}).Handler
+				result := callSQLToolHTTP(t, handler, "SELECT 1", "")
+				assertions.GreaterOrEqual(daemonCalls.Load(), int32(1))
+				assertions.InDelta(-32603, result.Error["code"], 0)
+				assertions.NotContains(fmt.Sprint(result.Error), private)
+				if tc.wantCode == "" {
+					assertions.Equal("internal server error", result.Error["message"])
+					assertions.NotContains(result.Error, "data")
+					return
+				}
+				assertions.NotEqual("internal server error", result.Error["message"])
+				data, ok := result.Error["data"].(map[string]any)
+				checks.True(ok, "recognized errors should carry machine-readable data")
+				assertions.Equal(tc.wantCode, data["code"])
+				if tc.wantDelay == 0 {
+					assertions.NotContains(data, "retry_after_seconds")
+				} else {
+					assertions.InDelta(tc.wantDelay, data["retry_after_seconds"], 0)
+				}
+			})
+		})
+	}
 }
 
 func callSQLToolHTTP(t *testing.T, handler http.Handler, statement, apiKey string) rawRPCResponse {
