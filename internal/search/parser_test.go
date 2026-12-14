@@ -138,14 +138,14 @@ func TestParse(t *testing.T) {
 					want:  Query{TextTerms: []string{"hello", "world"}},
 				},
 				{
-					name:  "subject with apostrophe and following text",
-					query: "subject:Don't stop",
-					want:  Query{SubjectTerms: []string{"Don't"}, TextTerms: []string{"stop"}},
-				},
-				{
 					name:  "apostrophe phrase adjacent to text",
 					query: "alpha'beta gamma'",
 					want:  Query{TextTerms: []string{"alpha", "beta gamma"}},
+				},
+				{
+					name:  "apostrophe phrase adjacent to subject",
+					query: "subject:foo'bar baz'",
+					want:  Query{SubjectTerms: []string{"foo"}, TextTerms: []string{"bar baz"}},
 				},
 				{
 					name:  "quoted phrase",
@@ -200,6 +200,11 @@ func TestParse(t *testing.T) {
 					name:  "from display name with apostrophe",
 					query: "from:O'Neil",
 					want:  Query{FromAddrs: []string{"o'neil"}},
+				},
+				{
+					name:  "negated uppercase from display name with apostrophe",
+					query: "-FROM:O'Neil",
+					want:  Query{Exclude: Exclusions{FromAddrs: []string{"o'neil"}}},
 				},
 				{
 					name:  "quoted from display name with apostrophe",

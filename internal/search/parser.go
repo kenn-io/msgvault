@@ -866,7 +866,7 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 			escaped = true
 		} else if !inQuotes && (char == '"' || char == '\'') {
 			currentToken := current.String()
-			midOperatorValue := !afterColon && strings.ContainsRune(currentToken, ':')
+			midOperatorValue := !afterColon && strings.HasPrefix(strings.ToLower(strings.TrimPrefix(currentToken, "-")), "from:")
 			if char == '\'' && midOperatorValue {
 				current.WriteRune(char)
 				afterColon = false
