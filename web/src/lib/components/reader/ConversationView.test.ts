@@ -132,7 +132,7 @@ describe('ConversationView', () => {
     expect(url.searchParams.get('anchor')).toBe('2');
   });
 
-  it('opens chat participants from API identities', async () => {
+  it('opens chat and mail participants from API identities', async () => {
     const onOpenPerson = vi.fn();
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 2,
@@ -142,7 +142,7 @@ describe('ConversationView', () => {
       ],
       has_before: false, has_after: false, total: 2
     }));
-    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
+    const chat = render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
 
     await screen.findByRole('article', { name: 'Message 2' });
     expect(screen.getByRole('article', { name: 'Message 3' }).textContent).toContain('Body 3');
@@ -152,6 +152,29 @@ describe('ConversationView', () => {
     expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
     await fireEvent.click(within(header).getByRole('button', { name: 'Chat recipient' }));
     expect(onOpenPerson).toHaveBeenCalledWith(33);
+    chat.unmount();
+    onOpenPerson.mockClear();
+
+    const mailFetch = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2,
+      messages: [
+        { ...message(2), from: '', from_participant_id: 11, is_from_me: true },
+        { ...message(3), from: 'Mail sender', from_participant_id: 22, to: ['Mail recipient'], to_participants: [{ display: 'Mail recipient', participant_id: 33 }] }
+      ],
+      has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(mailFetch), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
+
+    const ownCard = await screen.findByRole('article', { name: 'Message 2' });
+    expect(ownCard.textContent).toContain('You');
+    expect(within(ownCard).queryByRole('button', { name: 'You' })).toBeNull();
+    expect(ownCard.textContent).not.toContain('Unknown sender');
+    await fireEvent.click(screen.getByRole('button', { name: /Expand message 3/ }));
+    const incomingCard = screen.getByRole('article', { name: 'Message 3' });
+    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Mail sender' }));
+    expect(onOpenPerson).toHaveBeenNthCalledWith(1, 22);
+    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Mail recipient' }));
+    expect(onOpenPerson).toHaveBeenNthCalledWith(2, 33);
   });
 
   it.each([['mms', true], ['email', false]])('renders an sms and %s conversation as chat bubbles: %s', async (second, isChat) => {

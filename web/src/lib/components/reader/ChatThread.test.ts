@@ -60,21 +60,19 @@ describe('ChatThread', () => {
   it('keeps a silent recipient reachable', async () => {
     const onOpenPerson = vi.fn();
     const recipients = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'You', participantID: 99 }];
-    const messages = [bubble(1, { recipientParticipants: recipients }), mine(2, { recipientParticipants: [...recipients, { display: 'Alice <+15550100>', participantID: 11 }] })];
-    render(ChatThread, { messages, activeId: 1, onOpenPerson });
+    const incoming = bubble(1, { recipientParticipants: recipients });
+    const { container, rerender } = render(ChatThread, { messages: [incoming], activeId: 1, onOpenPerson });
     const header = screen.getByRole('banner');
+    // Before the owner writes, only the sender is listed; Bea opens from the recipient line.
+    expect(header.textContent?.trim()).toBe('Alice <+15550100>');
+    await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: 'Bea <+15550111>' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
+    onOpenPerson.mockClear();
+
+    await rerender({ messages: [incoming, mine(2, { recipientParticipants: [...recipients, { display: 'Alice <+15550100>', participantID: 11 }] })] });
     expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
     expect(within(header).getAllByRole('button', { name: 'Alice <+15550100>' })).toHaveLength(1);
     await fireEvent.click(within(header).getByRole('button', { name: 'Bea <+15550111>' }));
-    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
-  });
-
-  it('lists only senders in the header of an incoming-only group window', async () => {
-    const onOpenPerson = vi.fn();
-    const to = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'You', participantID: 99 }];
-    const { container } = render(ChatThread, { messages: [bubble(1, { recipientParticipants: to })], activeId: 1, onOpenPerson });
-    expect(screen.getByRole('banner').textContent?.trim()).toBe('Alice <+15550100>');
-    await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: 'Bea <+15550111>' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
   });
 
@@ -109,38 +107,32 @@ describe('ChatThread', () => {
     expect(screen.getByText('See the guide')).toBeTruthy();
   });
 
-  it('shows the snippet, not markup, for an unselected message that has only HTML', () => {
+  it('tells markup from prose when the plain and HTML bodies are identical', async () => {
     const html = '<p>Lunch at <b>noon</b></p>';
-    render(ChatThread, { messages: [bubble(1, { body: html, bodyHtml: html, snippet: 'Lunch at noon' }), bubble(2)], activeId: 2 });
-    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe('Lunch at noon');
-  });
-
-  it('shows the full markup of a selected HTML-only message in plain text', () => {
-    const html = '<p>Lunch at <b>noon</b></p>';
-    render(ChatThread, { messages: [bubble(1, { body: html, bodyHtml: html, snippet: 'Lunch at noon' })], activeId: 1, viewModes: { 1: 'text' } });
-    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe(html);
-  });
-
-  it('shows tagless prose in full when its plain and HTML bodies are identical', async () => {
     const prose = 'The meeting moved to the small room because 3 < 5 people are coming, so bring your own chair. '.repeat(2).trim();
-    const messages = [bubble(1, { body: prose, bodyHtml: prose, snippet: prose.slice(0, 100) }), bubble(2)];
-    const { rerender } = render(ChatThread, { messages, activeId: 2 });
-    expect(screen.getByText(prose)).toBeTruthy();
-    await rerender({ activeId: 1, viewModes: { 1: 'text' } });
-    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe(prose);
+    const messages = [
+      bubble(1, { body: html, bodyHtml: html, snippet: 'Lunch at noon' }),
+      bubble(2, { body: prose, bodyHtml: prose, snippet: prose.slice(0, 100) }),
+      bubble(3),
+    ];
+    const { rerender } = render(ChatThread, { messages, activeId: 3 });
+    const text = (id: number) => screen.getByRole('article', { name: `Message ${id}` }).querySelector('.text')?.textContent;
+    // Unselected: markup gives way to the snippet, tagless prose stays whole.
+    expect(text(1)).toBe('Lunch at noon');
+    expect(text(2)).toBe(prose);
+    // Selected in plain text: both show in full.
+    await rerender({ activeId: 1, viewModes: { 1: 'text', 2: 'text' } });
+    expect(text(1)).toBe(html);
+    await rerender({ activeId: 2 });
+    expect(text(2)).toBe(prose);
   });
 
   it('separates the recipients of the selected message with a comma and a space', () => {
-    const to = [{ display: 'Bea', participantID: 21 }, { display: 'Cy', participantID: 22 }];
+    // Two aliases of one participant both show on the message; the header names the participant once.
+    const to = [{ display: 'Bea', participantID: 21 }, { display: 'Bea (work)', participantID: 21 }, { display: 'Cy', participantID: 22 }];
     const { container } = render(ChatThread, { messages: [mine(1, { recipientParticipants: to })], activeId: 1 });
-    expect(container.querySelector('.recipients')?.textContent).toBe('to Bea, Cy');
+    expect(container.querySelector('.recipients')?.textContent).toBe('to Bea, Bea (work), Cy');
     expect(screen.getByRole('banner').querySelector('strong')?.textContent).toBe('Bea, Cy');
-  });
-
-  it('lists two recipient aliases of one participant', () => {
-    const to = [{ display: 'Bea', participantID: 21 }, { display: 'Bea (work)', participantID: 21 }];
-    const { container } = render(ChatThread, { messages: [mine(1, { recipientParticipants: to })], activeId: 1 });
-    expect(container.querySelector('.recipients')?.textContent).toBe('to Bea, Bea (work)');
   });
 
   it('shows the subject above text that differs from it, and in place of an empty body', () => {

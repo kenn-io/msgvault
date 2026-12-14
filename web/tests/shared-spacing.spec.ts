@@ -551,7 +551,7 @@ test('Settings uses overlay scrollbars and integer field sizes', async ({ page }
 test.describe('touch reading', () => {
   test.use({ isMobile: true, hasTouch: true, viewport: { width: 620, height: 900 } });
 
-  test('body and recording transcript share the reading size in one bubble', async ({ page }) => {
+  test('body and recording transcript share the reading size', async ({ page }) => {
     await page.route('**/api/v1/explore', (route) => route.fulfill({ json: {
       rows: [{ ...row, message_type: 'beeper', conversation_type: 'direct_chat', conversation_id: 11, anchor_message_id: 1 }],
       total_count: 1, cache_revision: 'reading-size', search_provenance: {}
@@ -573,8 +573,7 @@ test.describe('touch reading', () => {
     const transcript = page.locator('.transcript');
     await expect(transcript).toContainText('A synthetic voice note transcript.');
     await expect(bubble.locator('.text')).toHaveCSS('font-size', '14px');
-    const transcriptSize = await transcript.evaluate(element => getComputedStyle(element).fontSize);
-    await expect(bubble.locator('.text')).toHaveCSS('font-size', transcriptSize);
+    await expect(transcript).toHaveCSS('font-size', '14px');
   });
 });
 
