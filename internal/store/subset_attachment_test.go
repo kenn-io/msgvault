@@ -63,38 +63,51 @@ func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
 	attachmentsDir := filepath.Join(sourceDir, "attachments")
 	hashA := writeSubsetAttachment(t, attachmentsDir, "selected-a")
 	hashB := writeSubsetAttachment(t, attachmentsDir, "selected-b")
-	hashC := writeSubsetAttachment(t, attachmentsDir, "selected-c")
+	hashThumb := writeSubsetAttachment(t, attachmentsDir, "thumbnail")
+	hashAlias := writeSubsetAttachment(t, attachmentsDir, "legacy-alias")
 	hashUnselected := writeSubsetAttachment(t, attachmentsDir, "unselected")
 	for _, attachment := range []struct {
 		messageID int64
 		filename  string
 		hash      string
+		size      int
 	}{
-		{selected, "a.bin", hashA},
-		{selected, "b.bin", hashB},
-		{selected, "c.bin", hashC},
-		{unselected, "unselected.bin", hashUnselected},
+		{selected, "a.bin", hashA, len("selected-a")},
+		{selected, "b.bin", hashB, len("selected-b")},
+		{unselected, "unselected.bin", hashUnselected, len("unselected")},
 	} {
 		require.NoError(source.UpsertAttachment(
 			ctx, attachment.messageID, attachment.filename, "application/octet-stream",
-			attachment.hash[:2]+"/"+attachment.hash, attachment.hash, 24))
+			attachment.hash[:2]+"/"+attachment.hash, attachment.hash, attachment.size))
 	}
-	// A thumbnail may reference the same physical file as another selected
-	// row. The omitted-file count must report that hash only once.
+	// One thumbnail names its own file; the other reuses a content file.
+	_, err = source.DB().ExecContext(ctx, source.Rebind(`UPDATE attachments
+		SET thumbnail_hash = ?, thumbnail_path = ?
+		WHERE message_id = ? AND filename = 'a.bin'`), hashThumb, hashThumb[:2]+"/"+hashThumb, selected)
+	require.NoError(err)
 	_, err = source.DB().ExecContext(ctx, source.Rebind(`UPDATE attachments
 		SET thumbnail_hash = ?, thumbnail_path = ?
 		WHERE message_id = ? AND filename = 'b.bin'`), hashA, hashA[:2]+"/"+hashA, selected)
 	require.NoError(err)
-	// A URL-backed attachment has no local bytes to count.
-	require.NoError(source.UpsertAttachment(
-		ctx, selected, "remote.bin", "application/octet-stream",
-		"https://files.example.test/remote.bin", subsetAttachmentHash("remote"), 12))
+	// Older releases could store a CAS alias without a hash. The copied row
+	// must be normalized before the omitted files are counted.
+	for _, name := range []string{"trg_attachments_archived_bytes_hash_insert", "trg_attachments_archived_bytes_hash_update"} {
+		_, err = source.DB().ExecContext(ctx, `DROP TRIGGER `+name)
+		require.NoError(err)
+	}
+	_, err = source.DB().ExecContext(ctx, source.Rebind(`
+		INSERT INTO attachments (message_id, filename, size, storage_path, attachment_state, source_attachment_id)
+		VALUES (?, 'alias.bin', ?, ?, 'stored', 'slack:F1'),
+		       (?, 'remote.bin', 0, 'https://files.example.test/remote.bin', 'pending', NULL)`),
+		selected, len("legacy-alias"), hashAlias[:2]+"/"+hashAlias, selected)
+	require.NoError(err)
 	require.NoError(source.Close())
 
 	destinationDir := filepath.Join(t.TempDir(), "subset")
 	result, err := store.CopySubset(ctx, sourcePath, destinationDir, 1, false)
 	require.NoError(err)
-	assert.Equal(int64(3), result.OmittedAttachmentFiles)
+	assert.Equal(int64(4), result.OmittedAttachmentFiles,
+		"count the thumbnail and normalized legacy alias, deduplicating reused files")
 
 	destination, err := store.Open(filepath.Join(destinationDir, "msgvault.db"))
 	require.NoError(err)
@@ -115,8 +128,8 @@ func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
 	require.Len(attachments, 3)
 
 	sourceExport := export.AttachmentsToDir(t.TempDir(), attachmentsDir, attachments)
-	assert.Len(sourceExport.Files, 3)
-	assert.Empty(sourceExport.Errors)
+	require.Len(sourceExport.Files, 3)
+	require.Empty(sourceExport.Errors)
 
 	exported := export.AttachmentsToDir(
 		t.TempDir(), filepath.Join(destinationDir, "attachments"), attachments)
