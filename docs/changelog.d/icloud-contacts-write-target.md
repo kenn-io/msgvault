@@ -1,4 +1,6 @@
 ### Bug fixes
 
-- You can now choose iCloud Contacts as a CardDAV write target when iCloud grants
-  write and create access but omits delete permission from its discovery response.
+- iCloud Contacts can now be a CardDAV write target even when iCloud omits
+  delete permission from its discovery response. For an existing account,
+  rerun `add-carddav --icloud` with the same connection name and settings to
+  refresh permissions, then check your book roles with `carddav books`.
