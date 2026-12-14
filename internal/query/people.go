@@ -640,16 +640,10 @@ func (e *DuckDBEngine) indexedDomainSummary(ctx context.Context, domain string) 
 	if !rows.Next() {
 		return nil, rows.Err()
 	}
-	var row DomainSummary
-	var sources string
-	var total int64
-	if err := rows.Scan(&row.Domain, &row.ActivityCount, &row.PersonCount, &row.FileCount, &sources, &row.FirstAt, &row.LastAt, &total); err != nil {
-		return nil, fmt.Errorf("scan indexed domain: %w", err)
+	row, _, err := scanIndexedDomain(rows, state.Revision())
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal([]byte(sources), &row.SourceCounts); err != nil {
-		return nil, fmt.Errorf("decode indexed domain source counts: %w", err)
-	}
-	row.CacheRevision = state.Revision()
 	return &row, nil
 }
 

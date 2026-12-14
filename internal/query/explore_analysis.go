@@ -51,10 +51,6 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
 			return nil, err
 		}
 	}
-	var groupArgs []any
-	if timeGroup {
-		groupArgs = append(groupArgs, zone)
-	}
 	order, err := exploreGroupOrder(request.Sort)
 	if err != nil {
 		return nil, err
@@ -68,64 +64,14 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
 	if err != nil {
 		return nil, fmt.Errorf("read committed cache state: %w", err)
 	}
-	explore, err := e.expandParticipantFilterClusters(ctx, request.Explore)
-	if err != nil {
-		return nil, err
-	}
-	conditions, args := buildExploreConditions(explore)
-	args = append(args, groupArgs...)
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = defaultExploreLimit
 	}
-	// GroupKey filters the already-rendered group_key projection, so the
-	// exact-key lookup works identically for every dimension's key expression.
-	keyFilter := ""
-	if request.GroupKey != "" {
-		keyFilter = " WHERE group_key = ?"
-	}
-	buildPopulation := buildExploreFilteredClassifiedCTE
-	if spec.noLists {
-		// The multiply-referenced filtered CTE otherwise materializes the
-		// wide view's participant lists before projection can discard them.
-		buildPopulation = buildExploreNarrowFilteredClassifiedCTE
-	}
-	queryText := buildPopulation(conditions, "NULL::BIGINT") +
-		exploreLogicalEntriesCTE(!spec.noLists)
-	byteExpression := "estimated_bytes"
-	if request.Dimension == timeGranularityDay {
-		byteExpression = exploreEstimatedBytesSQL
-	}
 	overview := request.GroupKey != "" && request.Dimension != timeGranularityDay
-	aggregateExtra, pageExtra := "", ", total_items"
-	if overview {
-		bucketFormat := "%Y-%m"
-		if request.Dimension == timeGranularityMonth {
-			bucketFormat = "%Y-%m-%d"
-		}
-		aggregateExtra = ", MIN(occurred_at) AS first_at, " + spec.groupBy + " AS selected_group_value, CAST(to_json(list_sort(list_transform(map_entries(histogram(strftime(timezone(?, timezone('UTC', occurred_at)), '" + bucketFormat + "'))), lambda e: struct_pack(bucket := e.key, count := e.value)))) AS VARCHAR) AS activity"
-		args = append(args, zone)
-		pageExtra += ", first_at, activity, (" + e.exploreGroupPeopleSQL(spec, request.Dimension) + ") AS people"
-	}
-	queryText += spec.cte + `
-), grouped AS (
-	SELECT ` + spec.key + ` AS group_key, ` + spec.label + ` AS group_label,
-		COUNT(*)::BIGINT AS group_count,
-		COALESCE(SUM(` + byteExpression + `), 0)::BIGINT AS estimated_bytes,
-		MAX(occurred_at) AS latest_at, SUM(COUNT(*)) OVER ()::BIGINT AS total_items` + aggregateExtra + `
-	FROM ` + spec.source + spec.fromSuffix + spec.whereSuffix + `
-	GROUP BY ` + spec.groupBy + `
-), counted AS (
-	SELECT *, COUNT(*) OVER () AS total_count FROM grouped` + keyFilter + `
-`
-	queryText += analyticalGroupPageSQL(spec.pageLabel, order, pageExtra)
-	if request.GroupKey != "" {
-		args = append(args, request.GroupKey)
-	}
-	args = append(args, limit, request.Page.Offset)
-	if (request.Dimension == "participant" || request.Dimension == "domain") && request.GroupKey == "" &&
-		identityRequestIsUnfiltered(request.Explore) && len(request.Explore.Context.MailingLists) == 0 &&
-		len(request.Explore.Context.AdditionalMailingListGroups) == 0 && !request.Explore.SentOnly && !request.Explore.PersonInteractionsOnly {
+	var queryText string
+	var args []any
+	if canUseExploreGroupTotals(request) {
 		label := "group_key"
 		if request.Dimension == "participant" {
 			label = spec.label
@@ -140,6 +86,60 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
  SUM(group_count) OVER ()::BIGINT AS total_items FROM grouped
 ` + analyticalGroupPageSQL(spec.pageLabel, order, ", total_items")
 		args = []any{request.Dimension, limit, request.Page.Offset}
+	} else {
+		explore, err := e.expandParticipantFilterClusters(ctx, request.Explore)
+		if err != nil {
+			return nil, err
+		}
+		conditions, legacyArgs := buildExploreConditions(explore)
+		args = legacyArgs
+		if timeGroup {
+			args = append(args, zone)
+		}
+		// GroupKey filters the already-rendered group_key projection, so the
+		// exact-key lookup works identically for every dimension's key expression.
+		keyFilter := ""
+		if request.GroupKey != "" {
+			keyFilter = " WHERE group_key = ?"
+		}
+		buildPopulation := buildExploreFilteredClassifiedCTE
+		if spec.noLists {
+			// The multiply-referenced filtered CTE otherwise materializes the
+			// wide view's participant lists before projection can discard them.
+			buildPopulation = buildExploreNarrowFilteredClassifiedCTE
+		}
+		queryText = buildPopulation(conditions, "NULL::BIGINT") +
+			exploreLogicalEntriesCTE(!spec.noLists)
+		byteExpression := "estimated_bytes"
+		if request.Dimension == timeGranularityDay {
+			byteExpression = exploreEstimatedBytesSQL
+		}
+		aggregateExtra, pageExtra := "", ", total_items"
+		if overview {
+			bucketFormat := "%Y-%m"
+			if request.Dimension == timeGranularityMonth {
+				bucketFormat = "%Y-%m-%d"
+			}
+			aggregateExtra = ", MIN(occurred_at) AS first_at, " + spec.groupBy + " AS selected_group_value, CAST(to_json(list_sort(list_transform(map_entries(histogram(strftime(timezone(?, timezone('UTC', occurred_at)), '" + bucketFormat + "'))), lambda e: struct_pack(bucket := e.key, count := e.value)))) AS VARCHAR) AS activity"
+			args = append(args, zone)
+			pageExtra += ", first_at, activity, (" + e.exploreGroupPeopleSQL(spec, request.Dimension) + ") AS people"
+		}
+		queryText += spec.cte + `
+	), grouped AS (
+		SELECT ` + spec.key + ` AS group_key, ` + spec.label + ` AS group_label,
+			COUNT(*)::BIGINT AS group_count,
+			COALESCE(SUM(` + byteExpression + `), 0)::BIGINT AS estimated_bytes,
+			MAX(occurred_at) AS latest_at, SUM(COUNT(*)) OVER ()::BIGINT AS total_items` + aggregateExtra + `
+		FROM ` + spec.source + spec.fromSuffix + spec.whereSuffix + `
+		GROUP BY ` + spec.groupBy + `
+	), counted AS (
+		SELECT *, COUNT(*) OVER () AS total_count FROM grouped` + keyFilter + `
+	`
+		queryText += analyticalGroupPageSQL(spec.pageLabel, order, pageExtra)
+		if request.GroupKey != "" {
+			args = append(args, request.GroupKey)
+		}
+		args = append(args, limit, request.Page.Offset)
 	}
 	rows, err := e.db.QueryContext(ctx, queryText, args...)
 	if err != nil {
@@ -180,6 +180,12 @@ func (e *DuckDBEngine) ExploreGroups(ctx context.Context, request ExploreGroupRe
 		return nil, fmt.Errorf("iterate analytical groups: %w", err)
 	}
 	return withDayHeatLevels(request, response), nil
+}
+
+func canUseExploreGroupTotals(request ExploreGroupRequest) bool {
+	return (request.Dimension == "participant" || request.Dimension == "domain") && request.GroupKey == "" &&
+		identityRequestIsUnfiltered(request.Explore) && len(request.Explore.Context.MailingLists) == 0 &&
+		len(request.Explore.Context.AdditionalMailingListGroups) == 0 && !request.Explore.SentOnly && !request.Explore.PersonInteractionsOnly
 }
 
 func (e *DuckDBEngine) exploreGroupPeopleSQL(spec groupExpressions, dimension string) string {

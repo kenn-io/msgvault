@@ -69,11 +69,14 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	textStats, err := e.GetTextStats(t.Context(), query.TextStatsOptions{})
 	requirements.NoError(err)
 	assertions.Equal(int64(1), textStats.MessageCount)
-	for _, name := range []string{"relationship_activity", "relationship_people", "relationship_daily", "relationship_logical_contributions", "relationship_temperature_contributions", "explore_group_totals"} {
+	for _, name := range []string{"relationship_activity", "relationship_people", "relationship_daily", "relationship_logical_contributions", "relationship_temperature_contributions"} {
 		result, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), name, "**", "*.parquet")), "'", "''")+"') WHERE canonical_id=2")
 		requirements.NoError(err)
 		assertions.EqualValues(0, result.Rows[0][0], name)
 	}
+	result, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), "explore_group_totals", "**", "*.parquet")), "'", "''")+"') WHERE dimension = 'participant' AND group_value = '2'")
+	requirements.NoError(err)
+	assertions.EqualValues(0, result.Rows[0][0])
 	rows, err := e.SearchFast(t.Context(), search.Parse("needle"), query.MessageFilter{}, 10, 0)
 	requirements.NoError(err)
 	assertions.Len(rows, 1)
@@ -103,7 +106,7 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	}
 
 	jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { return nil })
-	result, _, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, e, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{archiveOnly: true}, jobs)
+	result, _, err = runDaemonSQLQueryWithJobs(t.Context(), c, s, e, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{archiveOnly: true}, jobs)
 	requirements.NoError(err)
 	requirements.NotNil(result)
 	assertions.EqualValues(1, result.Rows[0][0])
@@ -240,6 +243,15 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			requirements.NoError(err)
 			assertions.EqualValues(tc.wantFullMsgs, res.Rows[0][0])
 
+			groupKey, wantGroup := "1", 0
+			if tc.targetRoom == "cold-room" {
+				groupKey, wantGroup = "2", 1
+			}
+			totalsGlob := strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), "explore_group_totals", "**", "*.parquet")), "'", "''")
+			groups, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+totalsGlob+"') WHERE dimension = 'participant' AND group_value = '"+groupKey+"'")
+			requirements.NoError(err)
+			assertions.EqualValues(wantGroup, groups.Rows[0][0])
+
 			// Verify Cold-only participant names and identifiers are not leaked.
 			pRes, err := e.QuerySQL(t.Context(), "SELECT id, display_name, email_address FROM participants WHERE id IN (1, 2) ORDER BY id")
 			requirements.NoError(err)
@@ -281,6 +293,7 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 				"relationship_daily",
 				"relationship_logical_contributions",
 				"relationship_temperature_contributions",
+				"explore_group_totals",
 			})
 		})
 	}
