@@ -971,12 +971,14 @@ func TestSeedPersonUsesProfileNameForNewParticipant(t *testing.T) {
 func TestSeedPersonReturnsExistingPersonWithoutWriting(t *testing.T) {
 	for name, setup := range map[string]func(t *testing.T, f *storetest.Fixture) (id int64, displayName string){
 		"earlier seed": func(t *testing.T, f *storetest.Fixture) (int64, string) {
+			t.Helper()
 			first, err := f.Store.CreatePersonFromParticipantSeedContext(
 				t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
 			require.NoError(t, err)
 			return first.ID, "Octo Cat"
 		},
 		"curated person": func(t *testing.T, f *storetest.Fixture) (int64, string) {
+			t.Helper()
 			participantID, err := f.Store.EnsureParticipantByIdentifierContext(t.Context(), "github", seedLogin, "")
 			require.NoError(t, err)
 			curated, _, err := f.Store.CreatePersonFromParticipantWithDisplayNameContext(
@@ -1020,6 +1022,7 @@ func TestSeedPersonEmailOwnership(t *testing.T) {
 		want  []store.PersonUnappliedContact
 	}{
 		"curated person holds it": {want: leftOut, setup: func(t *testing.T, f *storetest.Fixture) ([]int64, func(*testing.T, *storetest.Fixture)) {
+			t.Helper()
 			holder := curatedContact(f, store.ContactAddressEmail, "OCTO@example.test")
 			holderUID := personUID(t, f.Store, holder)
 			deliveryBefore, err := f.Store.GetDeliveryPolicyContext(t.Context(), store.DeliveryPolicyQuery{PersonUID: holderUID})
@@ -1235,5 +1238,4 @@ func TestSeedPersonNameFallsBackToObservedClusterName(t *testing.T) {
 	names, err := f.Store.ListPersonNamesContext(t.Context(), person.ID, true)
 	require.NoError(err)
 	assert.Empty(t, names, "an observed name is not GitHub evidence")
-
 }
