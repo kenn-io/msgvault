@@ -391,13 +391,7 @@ func (e *LiveExploreEngine) loadLiveExploreParticipants(
   SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN conversation_participants cp ON cp.conversation_id = p.page_conversation_id
   WHERE p.entry_kind = 'conversation'
  ), owners(id) AS (
-  SELECT p.id FROM account_identities ai JOIN participants p
-    ON p.email_address IS NOT NULL AND TRIM(p.email_address) <> '' AND LOWER(p.email_address) = LOWER(ai.address)
-  UNION
-  SELECT pi.participant_id FROM account_identities ai JOIN participant_identifiers pi
-    ON (pi.identifier_type = 'email' AND LOWER(pi.identifier_value) = LOWER(ai.address)
-        AND NOT EXISTS (SELECT 1 FROM participants p WHERE p.id = pi.participant_id AND p.email_address IS NOT NULL AND TRIM(p.email_address) <> ''))
-    OR (pi.identifier_type <> 'email' AND pi.identifier_value = ai.address)
+  ` + store.OwnerParticipantIDsSQL() + `
  ), entry_owners(entry_key, id) AS (
   SELECT p.entry_key, owners.id FROM page_keys p CROSS JOIN owners
   WHERE p.entry_kind = 'conversation'

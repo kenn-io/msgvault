@@ -8,6 +8,7 @@ describe('conversation-card', () => {
   it('treats bridge identifiers as opaque and keeps phone numbers', () => {
     expect(isOpaqueLabel('+EAA=')).toBe(true);
     expect(isOpaqueLabel('+CgAQ9Y/e0gY=')).toBe(true);
+    expect(isOpaqueLabel('+Friends')).toBe(false);
     expect(isOpaqueLabel('Me')).toBe(true);
     expect(isOpaqueLabel('+33 6 12 34 56 78')).toBe(false);
     expect(isOpaqueLabel('Bertille')).toBe(false);
@@ -18,6 +19,7 @@ describe('conversation-card', () => {
     expect(namedPeople(row)).toEqual(['Alice Martin']);
     expect(cardTitle(row)).toBe('Alice Martin');
     expect(cardTitle({ ...row, title: 'La secte' })).toBe('La secte');
+    expect(cardTitle({ ...row, title: '+Friends', conversation_type: 'group_chat' })).toBe('+Friends');
     expect(cardTitle({ ...row, title: '+CgAQ9Y/e0gY=', participant_labels: ['+CgAQ9Y/e0gY='], counterpart_label: '' })).toBe('+CgAQ9Y/e0gY=');
     expect(cardTitle({ ...row, counterpart_label: '' })).toBe('Conversation');
   });

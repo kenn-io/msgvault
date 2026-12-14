@@ -10,8 +10,7 @@ const GENERIC_TITLES = new Set(['', 'conversation', '(untitled)', 'untitled', 'c
 export function isOpaqueLabel(label: string): boolean {
   const value = label.trim();
   if (value === '' || value === 'Me') return true;
-  if (/^\+?[\d\s().-]+$/.test(value)) return false;
-  return /^\+[A-Za-z0-9/+]+=*$/.test(value);
+  return /^\+[A-Za-z0-9/+]+=+$/.test(value);
 }
 
 /** The people of a row worth naming, without the owner's "Me" and opaque identifiers. */

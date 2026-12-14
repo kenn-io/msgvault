@@ -2422,6 +2422,14 @@ const identifierWithoutPrimaryEmail = ` AND NOT EXISTS (
 	      SELECT 1 FROM participants p
 	      WHERE p.id = pi.participant_id AND p.email_address IS NOT NULL AND TRIM(p.email_address) <> '')`
 
+// OwnerParticipantIDsSQL selects participants matching identities from any account.
+func OwnerParticipantIDsSQL() string {
+	return `SELECT p.id FROM account_identities ai JOIN participants p ON ` + ownerEmailMatch("p.email_address", "ai.address") + `
+	UNION
+	SELECT pi.participant_id FROM account_identities ai JOIN participant_identifiers pi ON ` +
+		ownerIdentifierMatch("pi.identifier_type", "pi.identifier_value", "ai.address", identifierWithoutPrimaryEmail)
+}
+
 // senderOwnerFallback matches a sender through its primary email, or through
 // email identifiers only when it has no primary email. Placeholder
 // expressions bind sender, source, sender, source.
