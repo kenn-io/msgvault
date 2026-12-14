@@ -7135,6 +7135,13 @@ status values stay the same, though consumers can receive additional
 treating every emitted row as corruption. Finishing an audit without an
 operational error does not imply every comparison matched.
 
+Empty MIME attachment parts may be absent from stored rows: ordinary sync and
+retained-MIME attachment repair deliberately omit them. The audit accepts that
+omission and also accepts matching empty occurrences saved by message repair.
+Present rows with conflicting hashes or part keys, unexpected extra occurrences,
+and missing nonempty parts still report differences. This comparison does not
+check physical files or their recorded sizes; use `attachment verify` for those.
+
 After a repair succeeds, run the same audit again to check any remaining
 uncertainty; you do not need to re-sync or rebuild the cache. When stored part
 keys exist, attachments are compared by physical MIME occurrence so separate
