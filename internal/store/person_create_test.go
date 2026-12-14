@@ -1216,8 +1216,14 @@ func TestSeedPersonRefusesClusterSplitAcrossPeople(t *testing.T) {
 func TestSeedPersonFailureRollsBackPersonAndParticipant(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
-	_, err := f.Store.DB().ExecContext(t.Context(), `CREATE TRIGGER seed_fail BEFORE INSERT ON person_contact_points
-		BEGIN SELECT RAISE(ABORT, 'seed failure'); END`)
+	query := `CREATE TRIGGER seed_fail BEFORE INSERT ON person_contact_points
+		BEGIN SELECT RAISE(ABORT, 'seed failure'); END`
+	if f.Store.IsPostgreSQL() {
+		_, err := f.Store.DB().ExecContext(t.Context(), `CREATE FUNCTION seed_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'seed failure'; END $$`)
+		require.NoError(err)
+		query = `CREATE TRIGGER seed_fail BEFORE INSERT ON person_contact_points FOR EACH ROW EXECUTE FUNCTION seed_fail()`
+	}
+	_, err := f.Store.DB().ExecContext(t.Context(), query)
 	require.NoError(err)
 	_, err = f.Store.CreatePersonFromParticipantSeedContext(t.Context(), "github", seedLogin, "Octo Cat", seedProfile())
 	require.ErrorContains(err, "seed failure")
