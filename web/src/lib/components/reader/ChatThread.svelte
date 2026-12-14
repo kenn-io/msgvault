@@ -131,7 +131,8 @@
           <div class="col">
             {#each run.messages as message, index (message.id)}
               {@const active = message.id === activeId}
-              {@const body = bubbleText(!active && message.body === message.bodyHtml && /<[a-z!\/?]/i.test(message.body) ? message.snippet : message.body || message.snippet || '', message)}
+              {@const htmlPreview = !active && message.body === message.bodyHtml && /<[a-z!\/?]/i.test(message.body)}
+              {@const body = bubbleText(htmlPreview ? message.snippet : message.body || message.snippet || '', message)}
               {@const subject = message.subject?.trim() ?? ''}
               {@const showSubject = subject !== '' && subject !== body.trim()}
               {@const photos = message.attachments.filter(previewable)}
@@ -146,7 +147,7 @@
                 class:active
                 class:has-html={formatted}
                 data-message-id={message.id}
-                aria-label={`Message ${message.id}`}
+                aria-label={`Message ${message.id} from ${senderName(message)}`}
                 aria-current={active ? 'true' : undefined}
                 tabindex="0"
                 onclick={(event) => selectFromClick(event, message.id)}
@@ -182,8 +183,8 @@
                 {:else if body.trim()}
                   <p class="text">{#each linkify(body) as part, partIndex (partIndex)}{#if part.href}<a href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}</p>
                 {/if}
-                {#if message.bodyOmitted}
-                  {#if bodyErrors[message.id]}
+                {#if message.bodyOmitted || htmlPreview}
+                  {#if message.bodyOmitted && bodyErrors[message.id]}
                     <span class="body-error">
                       <span role="alert">{bodyErrors[message.id]}</span>
                       <Button label="Retry" size="sm" surface="soft" onclick={() => onSelect?.(message.id)} />

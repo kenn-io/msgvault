@@ -34,14 +34,14 @@ describe('ChatThread', () => {
   afterEach(() => vi.unstubAllGlobals());
   it('names the sender in every bubble, including one-to-one chats', () => {
     render(ChatThread, { messages: [bubble(1), mine(2)], activeId: 1 });
-    expect(screen.getByRole('article', { name: 'Message 1' }).textContent).toContain('Alice <+15550100>: ');
-    expect(screen.getByRole('article', { name: 'Message 2' }).textContent).toContain('You: ');
+    expect(screen.getByRole('article', { name: 'Message 1 from Alice <+15550100>' }).textContent).toContain('Alice <+15550100>: ');
+    expect(screen.getByRole('article', { name: 'Message 2 from You' }).textContent).toContain('You: ');
   });
 
   it('selects a bubble with Enter or Space, but leaves keys on its links to the link', async () => {
     const onSelect = vi.fn();
     render(ChatThread, { messages: [bubble(1, { body: 'see https://example.org/a' }), bubble(2)], activeId: 2, onSelect });
-    const first = screen.getByRole('article', { name: 'Message 1' });
+    const first = screen.getByRole('article', { name: /^Message 1 from / });
     expect(first.getAttribute('tabindex')).toBe('0');
     const link = within(first).getByRole('link');
     link.addEventListener('click', (event) => event.preventDefault());
@@ -116,7 +116,7 @@ describe('ChatThread', () => {
       bubble(3),
     ];
     const { rerender } = render(ChatThread, { messages, activeId: 3 });
-    const text = (id: number) => screen.getByRole('article', { name: `Message ${id}` }).querySelector('.text')?.textContent;
+    const text = (id: number) => screen.getByRole('article', { name: new RegExp(`^Message ${id} from `) }).querySelector('.text')?.textContent;
     // Unselected: markup gives way to the snippet, tagless prose stays whole.
     expect(text(1)).toBe('Lunch at noon');
     expect(text(2)).toBe(prose);
@@ -144,14 +144,14 @@ describe('ChatThread', () => {
       ],
       activeId: 1,
     });
-    expect(within(screen.getByRole('article', { name: 'Message 1' })).getByText('Order #4')).toBeTruthy();
-    expect(within(screen.getByRole('article', { name: 'Message 2' })).getByText('Ticket closed')).toBeTruthy();
-    expect(within(screen.getByRole('article', { name: 'Message 3' })).getAllByText('Same line')).toHaveLength(1);
+    expect(within(screen.getByRole('article', { name: /^Message 1 from / })).getByText('Order #4')).toBeTruthy();
+    expect(within(screen.getByRole('article', { name: /^Message 2 from / })).getByText('Ticket closed')).toBeTruthy();
+    expect(within(screen.getByRole('article', { name: /^Message 3 from / })).getAllByText('Same line')).toHaveLength(1);
   });
 
   it('keeps leading and trailing whitespace of the text as written', () => {
     render(ChatThread, { messages: [bubble(1, { body: '  indented\nline  ' })], activeId: 1 });
-    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe('  indented\nline  ');
+    expect(screen.getByRole('article', { name: /^Message 1 from / }).querySelector('.text')?.textContent).toBe('  indented\nline  ');
   });
 
   it('loads recordings for the selected bubble only, beside its audio tile', async () => {
@@ -169,7 +169,7 @@ describe('ChatThread', () => {
       await waitFor(() => expect(paths(fetchFn)).toContain('/api/v1/messages/2/recordings'));
       expect(paths(fetchFn)).not.toContain('/api/v1/messages/1/recordings');
       await waitFor(() => expect(view.container.querySelector('.recordings')).not.toBeNull());
-      const article = screen.getByRole('article', { name: 'Message 2' });
+      const article = screen.getByRole('article', { name: /^Message 2 from / });
       expect(within(article).getByRole('link', { name: /voice\.ogg/ }).getAttribute('href')).toBe('/api/v1/files/5/content');
       await waitFor(() => expect(paths(fetchFn).filter((path) => path.endsWith('/kata/issues'))).toHaveLength(1));
       expect(await screen.findAllByRole('button', { name: /^More actions for .+ on / })).toHaveLength(1);
@@ -197,8 +197,8 @@ describe('ChatThread', () => {
     const header = screen.getByRole('banner');
     await fireEvent.click(within(header).getByRole('button', { name: second }));
     expect(onOpenPerson).toHaveBeenCalledWith(2, 3);
-    expect(within(screen.getByRole('article', { name: 'Message 1' })).getByRole('button', { name: first })).toBeTruthy();
-    expect(screen.getByRole('article', { name: 'Message 3' }).textContent).toContain(`${second}: `);
+    expect(within(screen.getByRole('article', { name: /^Message 1 from / })).getByRole('button', { name: first })).toBeTruthy();
+    expect(screen.getByRole('article', { name: /^Message 3 from / }).textContent).toContain(`${second}: `);
     await fireEvent.click(within(document.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: first }));
     expect(onOpenPerson).toHaveBeenCalledWith(1, 3);
   });
@@ -222,9 +222,28 @@ describe('ChatThread', () => {
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(1);
   });
 
+  it('offers the whole message when an unselected bubble stands in a snippet for its HTML', async () => {
+    const onSelect = vi.fn();
+    const html = '<p>Lunch at <b>noon</b></p>';
+    const image = '<img src="cid:photo">';
+    const messages = [
+      bubble(1, { body: html, bodyHtml: html, snippet: 'Lunch at noon' }),
+      bubble(2, { body: image, bodyHtml: image, snippet: '' }),
+      bubble(3),
+    ];
+    const { container, rerender } = render(ChatThread, { messages, activeId: 3, onSelect });
+    const more = (id: number) => within(container.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!).queryByRole('button', { name: 'Show the whole message' });
+    expect(more(1)).toBeTruthy();
+    expect(more(3)).toBeNull();
+    await fireEvent.click(more(2)!);
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(2);
+    await rerender({ activeId: 2 });
+    expect(more(2)).toBeNull();
+  });
+
   it('links the related message inside the selected bubble', () => {
     render(ChatThread, { messages: [bubble(1, { messageType: 'chatwoot', relatedMessageId: 90 })], activeId: 1 });
-    const link = within(screen.getByRole('article', { name: 'Message 1' })).getByRole('link', { name: 'Open meeting' });
+    const link = within(screen.getByRole('article', { name: /^Message 1 from / })).getByRole('link', { name: 'Open meeting' });
     expect(link.getAttribute('href')).toBe('/messages/90');
   });
 
@@ -246,7 +265,7 @@ describe('ChatThread', () => {
       { id: 8, stored: true, filename: 'limit.jpg', mimeType: 'image/jpeg', sizeBytes: MAX_THUMBNAIL_BYTES },
     ];
     render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(fetchFn) });
-    const article = screen.getByRole('article', { name: 'Message 1' });
+    const article = screen.getByRole('article', { name: /^Message 1 from / });
     expect(within(article).getByRole('link', { name: /huge\.jpg/ }).getAttribute('download')).toBe('huge.jpg');
     const atLimit = await within(article).findByRole('img', { name: 'Thumbnail limit.jpg' });
     expect(atLimit.closest('a')?.getAttribute('href')).toBe('/api/v1/files/8/content');
@@ -261,7 +280,7 @@ describe('ChatThread', () => {
     ];
     const fetchFn = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }));
     render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 0, client: createAPIClient(fetchFn) });
-    const article = screen.getByRole('article', { name: 'Message 1' });
+    const article = screen.getByRole('article', { name: /^Message 1 from / });
     expect((await within(article).findByRole('link', { name: /first\.png/ })).getAttribute('href')).toBe('/api/v1/files/4/content');
     expect((await within(article).findByRole('link', { name: /attachment 5/ })).getAttribute('href')).toBe('/api/v1/files/5/content');
   });

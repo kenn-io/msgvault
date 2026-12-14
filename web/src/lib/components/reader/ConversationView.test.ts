@@ -144,8 +144,8 @@ describe('ConversationView', () => {
     }));
     const chat = render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
 
-    await screen.findByRole('article', { name: 'Message 2' });
-    expect(screen.getByRole('article', { name: 'Message 3' }).textContent).toContain('Body 3');
+    await screen.findByRole('article', { name: /^Message 2 from / });
+    expect(screen.getByRole('article', { name: /^Message 3 from / }).textContent).toContain('Body 3');
     const header = screen.getByRole('banner');
     await fireEvent.click(within(header).getByRole('button', { name: 'Chat sender' }));
     expect(onOpenPerson).toHaveBeenCalledWith(22);
@@ -184,7 +184,7 @@ describe('ConversationView', () => {
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
     if (isChat) {
       expect(await screen.findByRole('banner')).toBeTruthy();
-      expect(screen.getByRole('article', { name: 'Message 1' }).textContent).toContain('Body 1');
+      expect(screen.getByRole('article', { name: /^Message 1 from / }).textContent).toContain('Body 1');
       expect(screen.queryByRole('button', { name: /Expand message/ })).toBeNull();
     } else {
       expect(await screen.findByRole('button', { name: /Expand message 1/ })).toBeTruthy();
@@ -227,12 +227,12 @@ describe('ConversationView', () => {
       return id * 100 + (id === 2 && document.querySelector('[data-message-id="1"]') ? 50 : 0);
     });
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
-    await screen.findByRole('article', { name: 'Message 2' });
+    await screen.findByRole('article', { name: /^Message 2 from / });
     const scroller = screen.getByRole('region', { name: 'Conversation thread' });
     await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
     scroller.scrollTop = 70;
     await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
-    await screen.findByRole('article', { name: 'Message 1' });
+    await screen.findByRole('article', { name: /^Message 1 from / });
     await waitFor(() => expect(scroller.scrollTop).toBe(120));
   });
 
