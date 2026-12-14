@@ -449,35 +449,35 @@ func checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete sql.NullBool) e
 func checkCardDAVRoleChangeTx(
 	ctx context.Context, tx *loggedTx, bookID int64, includeCurrentWriteTarget bool,
 ) error {
-	var publications, pendingPublications, conflicts, pendingConflictWork bool
+	var settledPublications, pendingPublications, conflicts, pendingConflictWork bool
 	if err := tx.QueryRowContext(ctx, `WITH affected_books AS (
 		SELECT id FROM carddav_address_books
 		WHERE id = ? OR (? AND is_write_target = TRUE)
 	)
 	SELECT
 		EXISTS (SELECT 1 FROM carddav_publications
-			WHERE address_book_id IN (SELECT id FROM affected_books)),
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NULL),
 		EXISTS (SELECT 1 FROM carddav_publications
 			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NOT NULL),
 		EXISTS (SELECT 1 FROM carddav_conflicts
-			WHERE address_book_id IN (SELECT id FROM affected_books)
-			  AND status = 'unresolved'),
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND status = 'unresolved'),
 		EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books)
 			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL))`,
-		bookID, includeCurrentWriteTarget,
-	).Scan(&publications, &pendingPublications, &conflicts, &pendingConflictWork); err != nil {
+		bookID, includeCurrentWriteTarget).Scan(&settledPublications, &pendingPublications, &conflicts, &pendingConflictWork); err != nil {
 		return fmt.Errorf("check CardDAV address book protected state: %w", err)
 	}
 	var reasons []string
 	if pendingPublications {
 		reasons = append(reasons, "pending publications")
-	} else if publications {
+	}
+	if settledPublications {
 		reasons = append(reasons, "existing publications")
 	}
 	if pendingConflictWork {
 		reasons = append(reasons, "pending conflict operations")
-	} else if conflicts {
+	}
+	if conflicts {
 		reasons = append(reasons, "unresolved conflicts")
 	}
 	if len(reasons) > 0 {
