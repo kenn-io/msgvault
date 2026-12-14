@@ -33,46 +33,38 @@ function isHeaderBlock(lines: string[], index: number): boolean {
   return false;
 }
 
+function quoteBlockStart(lines: string[], end: number): number {
+  let start = end;
+  let hasQuote = false;
+  while (start > 0) {
+    const line = lines[start - 1]!.trim();
+    if (line.startsWith('>')) hasQuote = true;
+    else if (line !== '') break;
+    start--;
+  }
+  if (!hasQuote) return end;
+  if (start >= 2 && attributionAt(lines, start - 2) === 2) return start - 2;
+  if (start >= 1 && attributionAt(lines, start - 1) === 1) return start - 1;
+  return start;
+}
+
 /** The first line where the quoted part of a reply starts, or -1. */
 function quoteStart(lines: string[]): number {
-  let trailingQuote = lines.length;
-  while (trailingQuote > 0 && (lines[trailingQuote - 1]!.trim() === '' || lines[trailingQuote - 1]!.trim().startsWith('>'))) trailingQuote--;
-  const quoteBoundary = trailingQuote;
-  while (trailingQuote < lines.length && lines[trailingQuote]!.trim() === '') trailingQuote++;
-  let signatureEnd = trailingQuote;
-  if (trailingQuote < lines.length) {
-    const attribution = lines.findIndex((_, index) => {
-      const length = attributionAt(lines, index);
-      return length > 0 && index + length >= quoteBoundary;
-    });
-    if (attribution >= 0) {
-      signatureEnd = attribution;
-      while (signatureEnd > 0 && lines[signatureEnd - 1]!.trim() === '') signatureEnd--;
-    }
-  }
-  let lastUnsafeSignatureLine = -1;
-  for (let index = 0; index < signatureEnd; index++) {
-    const text = lines[index]!.trim();
-    if (text.startsWith('>') || attributionAt(lines, index) || /^(?:p\.?s\.?\b)/i.test(text)) lastUnsafeSignatureLine = index;
-  }
+  const trailingQuote = quoteBlockStart(lines, lines.length);
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!.trim();
     if (SIGNATURE.test(lines[index]!.replace(/\r$/, ''))) {
       // Don't hide a reply or a new paragraph after a signature-like separator.
-      if (lastUnsafeSignatureLine <= index) {
-        const earlierQuote = quoteStart(lines.slice(0, index));
-        return earlierQuote > 0 ? earlierQuote : index;
+      const unsafe = lines.slice(index + 1, trailingQuote).some((text, offset) =>
+        text.trim().startsWith('>') || attributionAt(lines, index + 1 + offset) > 0 || /^(?:p\.?s\.?\b)/i.test(text.trim()));
+      if (!unsafe) {
+        return quoteBlockStart(lines, index);
       }
     }
     if (ORIGINAL_MESSAGE.test(line)) return index;
     if (RULE.test(line) && lines.slice(index + 1, index + 3).some((next) => HEADER_FROM.test(next.trim()))) return index;
     if (isHeaderBlock(lines, index)) return index;
-    const attribution = attributionAt(lines, index);
-    if (trailingQuote < lines.length && attribution > 0 && index + attribution >= quoteBoundary) return index;
-    // A block of "> " lines that runs to the end is quoted history.
-    if (line.startsWith('>') && index === trailingQuote) {
-      return index;
-    }
+    if (index === trailingQuote) return index;
   }
   return -1;
 }
@@ -95,16 +87,10 @@ export function splitReply(body: string): ReplyParts {
   return replyParts(body);
 }
 
-function isQuoteAttribution(lines: string[], index: number): boolean {
-  const length = attributionAt(lines, index);
-  if (length > 0 && (index + length === lines.length || lines[index + length]?.trim().startsWith('>'))) return true;
-  return index > 0 && attributionAt(lines, index - 1) === 2 && (index + 1 === lines.length || (lines[index + 1]?.trim().startsWith('>') ?? false));
-}
-
 /** One line of the new words, for a folded card. */
 export function freshSnippet(body: string, max = 200): string {
   const fresh = replyParts(body, true).fresh.split('\n');
-  const line = fresh.filter((part, index) => !part.trimStart().startsWith('>') && !isQuoteAttribution(fresh, index)).join(' ').replace(/\s+/g, ' ').trim();
+  const line = fresh.filter((part, index) => !part.trimStart().startsWith('>') && !attributionAt(fresh, index) && !(index > 0 && attributionAt(fresh, index - 1) === 2)).join(' ').replace(/\s+/g, ' ').trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 

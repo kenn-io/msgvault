@@ -36,6 +36,7 @@ describe('mail-thread', () => {
     const body = 'My reply.\n\nOn Monday, Ana wrote:\n> Old message\n\n-- \nSam';
     expect(splitReply(body)).toEqual({ fresh: 'My reply.', folded: 'On Monday, Ana wrote:\n> Old message\n\n-- \nSam' });
     expect(freshSnippet(body)).toBe('My reply.');
+    expect(splitReply('My reply.\n> Old message\n-- \nSam')).toEqual({ fresh: 'My reply.', folded: '> Old message\n-- \nSam' });
   });
 
   it('keeps a quote-only Outlook message unfolded and omits it from the snippet', () => {
@@ -67,6 +68,7 @@ describe('mail-thread', () => {
     expect(freshSnippet('> old\nAnswer')).toBe('Answer');
     expect(freshSnippet('On Monday, Ana wrote:\n> When?\n\nFriday works.')).toBe('Friday works.');
     expect(freshSnippet('El lunes, Ana\nescribió:\n> ¿Cuándo?\n\nEl viernes.')).toBe('El viernes.');
+    expect(freshSnippet('On Monday, Ana wrote:\nFriday works.')).toBe('Friday works.');
   });
 
   it('labels the pause between two messages', () => {
