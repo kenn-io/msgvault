@@ -30,6 +30,7 @@ type CopyResult struct {
 	Employments               int64
 	PersonMergePackets        int64
 	OmittedPersonMergePackets int64
+	OmittedAttachmentFiles    int64
 	DBSize                    int64
 	Elapsed                   time.Duration
 }
@@ -48,9 +49,11 @@ type CopySubsetOptions struct {
 	IncludeVCardResources bool
 }
 
-// CopySubset copies rowCount most recent messages (and all referenced
-// data) from srcDBPath into a new database in dstDir. The destination
-// schema is initialized using the embedded store schema.
+// CopySubset copies rowCount most recent messages (and all referenced database
+// records) from srcDBPath into a new database in dstDir. The destination
+// schema is initialized using the embedded store schema. Attachment metadata
+// is copied, but files in the source attachment store are not; the result
+// reports the distinct local files referenced by the selected messages.
 //
 // Identity policy: subsets are documented for sharing, so by default the
 // participant boundary is message-derived — no participant, identifier,
@@ -1004,6 +1007,17 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 	if _, err := copyByName(ctx, tx, "attachments",
 		`message_id IN (SELECT id FROM selected_messages)`); err != nil {
 		return nil, fmt.Errorf("copy attachments: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+		SELECT content_hash AS h FROM src.attachments
+		WHERE message_id IN (SELECT id FROM selected_messages)
+			AND `+ContentBearingAttachmentPredicate+`
+		UNION
+		SELECT thumbnail_hash AS h FROM src.attachments
+		WHERE message_id IN (SELECT id FROM selected_messages)
+			AND `+ThumbnailBearingAttachmentPredicate+`
+	)`).Scan(&result.OmittedAttachmentFiles); err != nil {
+		return nil, fmt.Errorf("count omitted attachment files: %w", err)
 	}
 	hasPreservedAttachmentMarkers, err := sourceTableExists(
 		ctx,

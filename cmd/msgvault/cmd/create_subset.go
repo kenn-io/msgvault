@@ -17,9 +17,12 @@ var createSubsetCmd = &cobra.Command{
 	Long: `Create a new msgvault database containing a subset of the
 most recent messages. Useful for testing, demos, or sharing.
 
-The destination directory will contain a complete msgvault.db with
-all referenced data (conversations, participants, labels, etc.)
-and can be used directly:
+The destination directory will contain a database-only msgvault.db with
+the copied records and attachment metadata. Referenced attachment files
+remain in the source home; the command reports how many were omitted.
+Use a full backup or the original home when the recipient needs the
+attachment bytes.
+The database can be used directly:
 
   MSGVAULT_HOME=/path/to/subset msgvault tui`,
 	RunE: runCreateSubset,
@@ -158,7 +161,14 @@ func runCreateSubset(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Merge packets: %d copied, %d omitted\n",
 			result.PersonMergePackets, result.OmittedPersonMergePackets)
 	}
+	fmt.Printf("Attachment files omitted: %d\n", result.OmittedAttachmentFiles)
 	fmt.Printf("Database size: %s\n", formatSize(result.DBSize))
+	if result.OmittedAttachmentFiles > 0 {
+		fmt.Fprintf(os.Stderr,
+			"WARNING: %d attachment file(s) referenced by the subset were not copied. The attachment rows were copied, but `export attachments` will fail in the subset until the files are supplied.\n",
+			result.OmittedAttachmentFiles,
+		)
+	}
 
 	if int64(subsetRows) > result.Messages {
 		fmt.Fprintf(os.Stderr,
