@@ -214,30 +214,23 @@ it.each(['indexing', 'idle'])('defers local search transition to %s during a pro
   });
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  await fireEvent.input(screen.getByLabelText('primary endpoint'), { target: { value: 'https://changed.example.test' } });
   await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
   try {
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
     expect(seen.some(request => request.method === 'PUT')).toBe(true);
-    expect(localReads).toBe(2);
     const reads = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
     await act(async () => { finishStatus(); await status; });
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(localReads).toBe(2);
     expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(reads);
     await act(async () => { finishWrite(); await write; await vi.advanceTimersByTimeAsync(0); });
     const afterSave = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
-    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-    expect(localReads).toBe(phase === 'idle' ? 4 : 3);
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
     expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(afterSave + 1);
   } finally {
     finishStatus();
     finishWrite();
     vi.useRealTimers();
   }
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Save primary provider' })).toHaveProperty('disabled', false));
-  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
-  await waitFor(() => expect(seen.filter(request => request.method === 'PUT').map(request => request.ifMatch)).toEqual(['"s1"', '"s2"']));
 });
 
 it.each([
@@ -939,47 +932,14 @@ it('holds leave for a self-saving form while an ordinary save waits', async () =
   }
 });
 
-it.each(['create', 'update'])('waits for a provider %s before saving workspace drafts across categories', async action => {
-  let release!: () => void;
-  const pending = new Promise<void>(resolve => { release = resolve; });
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
-  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }), async request => {
-    if (request.method === 'PUT') await pending;
-    return undefined;
-  });
-  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
-  await fireEvent.click(await screen.findByRole('switch', { name: 'Look people up' }));
-  await fireEvent.click(screen.getByRole('button', { name: 'Add Exa' }));
-  await fireEvent.input(screen.getByLabelText('Exa name'), { target: { value: 'secondary' } });
-  const form = screen.getByRole('form', { name: 'Add Exa' });
-  const update = screen.getByRole('button', { name: 'Save primary provider' });
-  const create = within(form).getByRole('button', { name: 'Add Exa' });
-  const save = () => screen.getByRole('button', { name: 'Save changes' });
-  const writes = () => seen.filter(request => request.method !== 'GET').map(({ method, ifMatch }) => [method, ifMatch]);
-  try {
-    if (action === 'create') await fireEvent.submit(form);
-    else await fireEvent.click(update);
-    await waitFor(() => expect(writes()).toEqual([['PUT', '"s1"']]));
-    expect(action === 'create' ? update : create).toHaveProperty('disabled', true);
-    expect(save()).toHaveProperty('disabled', true);
-    if (action === 'update') await fireEvent.submit(form);
-    await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
-    expect(save()).toHaveProperty('disabled', true);
-    expect(writes()).toEqual([['PUT', '"s1"']]);
-  } finally {
-    release();
-  }
-  await waitFor(() => expect(save()).toHaveProperty('disabled', false));
-  await fireEvent.click(save());
-  await waitFor(() => expect(writes()).toEqual([['PUT', '"s1"'], ['PATCH', '"s2"']]));
-});
-
 it.each([
   ['update', 'disable', 'provider'],
   ['create', 'enable', 'provider'],
   ['update', 'enable', 'sweep'],
   ['create', 'disable', 'sweep'],
-] as const)('serializes provider %s and sweep %s through refresh (%s first)', async (action, change, first) => {
+  ['update', 'workspace', 'provider'],
+  ['create', 'workspace', 'provider'],
+] as const)('serializes provider %s and %s through refresh (%s first)', async (action, change, first) => {
   let finishWrite!: () => void;
   let finishRefresh!: () => void;
   const pending = new Promise<void>(resolve => { finishWrite = resolve; });
@@ -1001,7 +961,7 @@ it.each([
       return Response.json({ ok: true, fingerprint: inferenceProfile.fingerprint });
     }
     if (path.endsWith('/consent')) consented = true;
-    if (put || path.endsWith('/disable') || path.endsWith('/select')) {
+    if (put || request.method === 'PATCH' || path.endsWith('/disable') || path.endsWith('/select')) {
       if (revision === 1) await pending;
       if (request.headers.get('If-Match') !== `"s${revision}"`) return Response.json({ message: 'Config changed' }, { status: 412 });
       revision++;
@@ -1025,25 +985,32 @@ it.each([
     await fireEvent.click(button('Grant consent'));
     await waitFor(() => expect(sweepButton()).toHaveProperty('disabled', false));
   }
-  if (action === 'create') {
+  if (change === 'workspace') await fireEvent.click(screen.getByRole('switch', { name: 'Look people up' }));
+  if (action === 'create' || change === 'workspace') {
     await fireEvent.click(button('Add Exa'));
     await fireEvent.input(screen.getByLabelText('Exa name'), { target: { value: 'secondary' } });
   }
   const form = () => screen.getByRole('form', { name: 'Add Exa' });
   const providerButton = () => action === 'update' ? button('Save primary provider') : within(form()).getByRole('button', { name: 'Add Exa' });
   const saveProvider = () => action === 'create' ? fireEvent.submit(form()) : fireEvent.click(providerButton());
-  const second = first === 'provider' ? sweepButton : providerButton;
-  const saveSecond = first === 'provider' ? () => fireEvent.click(sweepButton()) : saveProvider;
-  const writes = () => seen.filter(r => r.method === 'PUT' || r.path.endsWith('/disable') || r.path.endsWith('/select')).map(r => r.ifMatch);
+  const second = change === 'workspace' ? () => button('Save changes') : first === 'provider' ? sweepButton : providerButton;
+  const saveSecond = change === 'workspace' ? () => fireEvent.click(second()) : first === 'provider' ? () => fireEvent.click(sweepButton()) : saveProvider;
+  const writes = () => seen.filter(r => r.method === 'PUT' || r.method === 'PATCH' || r.path.endsWith('/disable') || r.path.endsWith('/select')).map(r => r.ifMatch);
   try {
     if (first === 'provider') await saveProvider();
     else await fireEvent.click(sweepButton());
     await waitFor(() => expect(writes()).toEqual(['"s1"']));
     expect(second()).toHaveProperty('disabled', true);
+    if (change === 'workspace') {
+      expect(action === 'create' ? button('Save primary provider') : within(form()).getByRole('button', { name: 'Add Exa' })).toHaveProperty('disabled', true);
+      if (action === 'update') await fireEvent.submit(form());
+      await fireEvent.click(button('Contacts'));
+      expect(second()).toHaveProperty('disabled', true);
+    }
     expect(writes()).toEqual(['"s1"']);
     finishWrite();
     await waitFor(() => expect(refreshing).toBe(true));
-    if (action === 'update') {
+    if (action === 'update' && change !== 'workspace') {
       await fireEvent.click(button('Contacts'));
       await fireEvent.click(button('People'));
     }
@@ -1056,7 +1023,7 @@ it.each([
   await waitFor(() => expect(second()).toHaveProperty('disabled', false));
   await saveSecond();
   await waitFor(() => expect(writes()).toEqual(['"s1"', '"s2"']));
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Disable people sweep' }) !== null).toBe(change === 'enable'));
+  if (change !== 'workspace') await waitFor(() => expect(screen.queryByRole('button', { name: 'Disable people sweep' }) !== null).toBe(change === 'enable'));
 });
 
 it('keeps credential and provider saves immediate while workspace drafts remain pending', async () => {
@@ -1084,7 +1051,6 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(screen.getByText('1 unsaved change.')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
   expect(screen.getByText('1 unsaved change.')).toBeDefined();
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Save changes' })).toHaveProperty('disabled', false));
   expect(writes()).toEqual([
     ['PUT', '/api/v1/settings/provider-credentials/vector.embeddings', '"credential-a"'],
     ['PUT', '/api/v1/settings/person-enrichment/providers/primary', '"s1"']

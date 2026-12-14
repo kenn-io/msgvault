@@ -211,9 +211,13 @@ describe('PeopleInferenceSettings', () => {
 
   it('requires reload after a config conflict or a missing ETag', async () => {
     let missingETag = false;
+    let failedReload = false;
+    let reads = 0;
     const { client, requests } = fixture(status, (request) => {
       if (request.method !== 'GET') return Response.json({ message: 'Stale settings' }, { status: 412 });
       if (missingETag) return Response.json(status);
+      if (failedReload) return Response.json({ message: 'Refresh failed' }, { status: 500 });
+      return Response.json(status, { headers: { ETag: ++reads < 3 ? '"config-a"' : '"config-b"' } });
     });
     const controller = new PeopleInferenceController(client);
     await controller.load();
@@ -227,29 +231,17 @@ describe('PeopleInferenceSettings', () => {
     expect(controller.error).toContain('config ETag');
     await controller.disable();
     expect(requests).toHaveLength(3);
-  });
-
-  it('requires a successful reload after loading sweep settings fails', async () => {
-    let reads = 0;
-    const enabled = { ...status, configured_name: 'routed', configured_enabled: true, running_enabled: true };
-    const { client, requests } = fixture(enabled, request => {
-      if (request.method !== 'GET' || !request.url.endsWith('/settings/people-inference')) return;
-      reads++;
-      if (reads === 2) return Response.json({ message: 'Refresh failed' }, { status: 500 });
-      return Response.json(enabled, { headers: { ETag: reads === 1 ? '"config-a"' : '"config-b"' } });
-    });
-    const controller = new PeopleInferenceController(client);
+    missingETag = false;
     await controller.load();
-    render(PeopleInferenceSettings, { client, controller });
-    await fireEvent.click(screen.getByRole('button', { name: 'Reload people sweep settings' }));
-    await screen.findByText('Refresh failed');
-    await fireEvent.click(screen.getByRole('button', { name: 'Disable people sweep' }));
-    await screen.findByText('Reload people sweep settings before editing.');
-    expect(requests.filter(request => request.url.endsWith('/disable'))).toHaveLength(0);
-    await fireEvent.click(screen.getByRole('button', { name: 'Reload people sweep settings' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Disable people sweep' })).toHaveProperty('disabled', false));
-    await fireEvent.click(screen.getByRole('button', { name: 'Disable people sweep' }));
-    await waitFor(() => expect(requests.filter(request => request.url.endsWith('/disable')).map(request => request.headers.get('If-Match'))).toEqual(['"config-b"']));
+    failedReload = true;
+    await controller.load();
+    await controller.disable();
+    expect(controller.error).toBe('Reload people sweep settings before editing.');
+    expect(requests.filter(request => request.url.endsWith('/disable'))).toHaveLength(1);
+    failedReload = false;
+    await controller.load();
+    await controller.disable();
+    expect(requests.filter(request => request.url.endsWith('/disable')).at(-1)!.headers.get('If-Match')).toBe('"config-b"');
   });
 
   it('uses credential revisions for key replacement and clears checked consent', async () => {
