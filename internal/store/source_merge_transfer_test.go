@@ -798,7 +798,7 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 		{"multiple networks", "whatsapp signal", "sh-line sh-line-example", "", "", "from [signal whatsapp], into [sh-line unknown]"},
 		{"unknown bridge", "opaque", "sh-opaque", "", "", "unknown"},
 		{"qualified only", "line", "sh-line-example", "", "", "unknown"},
-		{"metadata only", "", "", "line", "sh-line", "incompatible recorded"},
+		{"metadata only", "", "", "line", "sh-line", "from [line], into [sh-line]"},
 		{"conflicting metadata", "line", "sh-line", "", "signal", "signal"},
 		{"shared room conflict", "line", "sh-line", "line", "sh-line", "shared conversation has incompatible provider identity"},
 	} {
@@ -821,7 +821,7 @@ func TestMergeSourcesBeeperObservationFamilies(t *testing.T) {
 			participant, err := st.EnsureParticipant("owner@example.test", "Example Owner", "example.test")
 			require.NoError(err)
 			for id, services := range map[int64]string{from.ID: tt.from, into.ID: tt.into} {
-				for _, slug := range strings.Fields(services) {
+				for slug := range strings.FieldsSeq(services) {
 					_, _, err := st.EnsureCommunicationServiceContext(t.Context(), store.CommunicationServiceInput{
 						Slug: slug, DisplayLabel: slug, ScopePolicy: store.ScopePolicyNone,
 						Normalization: store.NormalizationLower, NormalizationVersion: 1,
