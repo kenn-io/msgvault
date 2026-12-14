@@ -286,7 +286,13 @@ func TestSyncRecoversConflictMutationReplacedByGroup(t *testing.T) {
 			require.True(t, pending.ConflictOwned)
 			fixture.setRemote([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:family\r\nFN:Family\r\nKIND:group\r\nEND:VCARD\r\n"), `"group"`)
 			if rollbackFails {
-				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_conflict_rollback BEFORE UPDATE OF local_mutation_intent ON carddav_conflicts BEGIN SELECT RAISE(FAIL, 'rollback rejected'); END`)
+				query := `CREATE TRIGGER reject_conflict_rollback BEFORE UPDATE OF local_mutation_intent ON carddav_conflicts BEGIN SELECT RAISE(FAIL, 'rollback rejected'); END`
+				if st.IsPostgreSQL() {
+					_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION reject_conflict_rollback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rollback rejected'; END $$`)
+					require.NoError(t, err)
+					query = `CREATE TRIGGER reject_conflict_rollback BEFORE UPDATE OF local_mutation_intent ON carddav_conflicts FOR EACH ROW EXECUTE FUNCTION reject_conflict_rollback()`
+				}
+				_, err = st.DB().ExecContext(t.Context(), query)
 				require.NoError(t, err)
 			}
 			result, err := service.Sync(t.Context(), SyncOptions{Full: true})

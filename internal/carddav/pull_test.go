@@ -768,7 +768,13 @@ func TestSyncRecoversPendingGroupBeforeImport(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, store.CardDAVMutationCreate, pending.PendingOperation)
 			if rollbackFails {
-				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_group_rollback BEFORE DELETE ON carddav_publications BEGIN SELECT RAISE(FAIL, 'rollback rejected'); END`)
+				query := `CREATE TRIGGER reject_group_rollback BEFORE DELETE ON carddav_publications BEGIN SELECT RAISE(FAIL, 'rollback rejected'); END`
+				if st.IsPostgreSQL() {
+					_, err = st.DB().ExecContext(t.Context(), `CREATE FUNCTION reject_group_rollback() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'rollback rejected'; END $$`)
+					require.NoError(t, err)
+					query = `CREATE TRIGGER reject_group_rollback BEFORE DELETE ON carddav_publications FOR EACH ROW EXECUTE FUNCTION reject_group_rollback()`
+				}
+				_, err = st.DB().ExecContext(t.Context(), query)
 				require.NoError(t, err)
 			}
 			ready = true
