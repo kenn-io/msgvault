@@ -672,7 +672,7 @@ func TestSearchCmd_SlowSearchRedirectedStderr(t *testing.T) {
 	})
 	mux.HandleFunc("/api/v1/cli/search", func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(100 * time.Millisecond): //nolint:kennlint // deadlinetest: keep the search pending across status ticks
 		case <-r.Context().Done():
 			return
 		}
@@ -694,6 +694,7 @@ func TestSearchCmd_SlowSearchRedirectedStderr(t *testing.T) {
 	out, errOut := doneOut(), doneErr()
 	require.NoError(t, err)
 	assert.Contains(t, out, "Lunch")
+	assert.True(t, strings.HasPrefix(strings.TrimSpace(out), "["), "JSON remains an array")
 	assert.Contains(t, errOut, "the search index is rebuilding or awaiting a rebuild in the background")
 	assert.NotContains(t, errOut, "Searching")
 	assert.NotContains(t, errOut, "\r")
