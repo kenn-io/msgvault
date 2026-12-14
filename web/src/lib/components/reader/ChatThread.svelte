@@ -44,8 +44,8 @@
 
   interface Person {
     key: string;
-    name: string;
-    address: string;
+    /** The sender or recipient as archived, such as "Sam <sam@example.com>", so shared names stay distinct. */
+    identity: string;
     participantID?: number;
     count: number;
   }
@@ -61,7 +61,7 @@
   const people = $derived.by(() => {
     const byKey = new Map<string, Person>();
     const add = (key: string, display: string, participantID: number | undefined, weight: number) => {
-      const entry = byKey.get(key) ?? { key, ...splitSender(display), participantID, count: 0 };
+      const entry = byKey.get(key) ?? { key, identity: display.trim(), participantID, count: 0 };
       entry.count += weight;
       byKey.set(key, entry);
     };
@@ -114,7 +114,7 @@
     viewModes = { ...viewModes, [id]: mode };
   }
   function senderName(message: ArchiveMessageDetail): string {
-    return message.fromMe ? 'You' : splitSender(message.sender).name || 'Unknown sender';
+    return message.fromMe ? 'You' : message.sender.trim() || 'Unknown sender';
   }
   function selectFromClick(event: MouseEvent, id: number): void {
     // A click on a link or button inside the bubble belongs to that control.
@@ -133,14 +133,14 @@
   <header class="chat-head">
     <div class="chat-head-text">
       {#if isGroup || people.length === 0}
-        <strong>{title || people.map((p) => p.name).join(', ') || 'Chat'}</strong>
+        <strong>{title || people.map((p) => p.identity).join(', ') || 'Chat'}</strong>
         {#if isGroup}
-          <span class="chat-head-sub">{#each people as person, index (person.key)}{#if index > 0}, {/if}<PersonLink name={person.name} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}</span>
+          <span class="chat-head-sub">{#each people as person, index (person.key)}{#if index > 0}, {/if}<PersonLink name={person.identity} participantID={person.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} />{/each}</span>
         {/if}
       {:else}
-        <strong><PersonLink name={people[0].name} participantID={people[0].participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} /></strong>
-        {@const sub = [title !== people[0].name ? title : '', people[0].address].filter(Boolean).join(' · ')}
-        {#if sub}<span class="chat-head-sub">{sub}</span>{/if}
+        <strong class="identity"><PersonLink name={people[0].identity} participantID={people[0].participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, activeId) : undefined} /></strong>
+        <!-- A title that only repeats the person's name or identity adds nothing. -->
+        {#if title && title !== people[0].identity && title !== splitSender(people[0].identity).name}<span class="chat-head-sub">{title}</span>{/if}
       {/if}
     </div>
   </header>
@@ -175,7 +175,7 @@
                 onkeydown={(event) => selectFromKeyboard(event, message.id)}
               >
                 {#if named}
-                  <span class="sender"><PersonLink name={splitSender(message.sender).name || 'Unknown sender'} participantID={message.senderParticipantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} /></span>
+                  <span class="sender"><PersonLink name={senderName(message)} participantID={message.senderParticipantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} /></span>
                 {:else}
                   <span class="kit-sr-only">{senderName(message)}: </span>
                 {/if}
@@ -226,7 +226,7 @@
               {#if active}
                 {@const recipients = messageRecipients(message)}
                 {#if recipients.length > 0}
-                  <span class="recipients">to {#each recipients as recipient, recipientIndex (recipient.participantID)}{#if recipientIndex > 0}, {/if}<PersonLink name={splitSender(recipient.display).name} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
+                  <span class="recipients">to {#each recipients as recipient, recipientIndex (recipient.participantID)}{#if recipientIndex > 0}, {/if}<PersonLink name={recipient.display} participantID={recipient.participantID} onOpenPerson={onOpenPerson ? (id) => onOpenPerson?.(id, message.id) : undefined} />{/each}</span>
                 {/if}
                 {#if client}
                   <div class="tools">
@@ -279,6 +279,12 @@
     font-size: var(--font-size-md, 15px);
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* One person's identity wraps, so the address that tells them apart is never cut off. */
+  .chat-head-text strong.identity {
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
 
   .chat-head-sub {
