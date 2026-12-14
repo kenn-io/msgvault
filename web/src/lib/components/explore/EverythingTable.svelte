@@ -87,7 +87,7 @@
   const geometry = new RowGeometry();
   const cards = $derived(layout === 'cards');
   // A card holds a title, two lines of preview and a meta line, with room for a larger phone font.
-  const CARD_HEIGHT = 100;
+  const CARD_HEIGHT = 88;
   const rowHeight = $derived(cards ? (geometry.height === undefined ? undefined : CARD_HEIGHT) : geometry.height);
   const OVERSCAN = 6;
 

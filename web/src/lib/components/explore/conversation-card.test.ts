@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { sourceTypeLabel } from '../../sources/labels';
 import { cardMeta, cardPreview, cardTime, cardTitle, channelLabel, isGroupConversation, isOpaqueLabel, namedPeople } from './conversation-card';
 
 const match = { strongest_excerpt: '' } as never;
@@ -24,6 +25,16 @@ describe('conversation-card', () => {
     expect(cardTitle({ ...row, counterpart_label: '+EAA=' })).toBe('Alice Martin');
   });
 
+  it('titles unnamed groups by their people, so groups sharing a member stay apart', () => {
+    const base = { title: 'Conversation', source_identifier: '+33', counterpart_label: 'Alice Martin', conversation_type: 'group_chat' };
+    const trip = cardTitle({ ...base, participant_labels: ['Alice Martin', 'Sam Rivera', 'Me'] });
+    const work = cardTitle({ ...base, participant_labels: ['Alice Martin', 'Cleo Park', '+EAA='] });
+    expect(trip).toBe('Alice Martin, Sam Rivera');
+    expect(work).toBe('Alice Martin, Cleo Park');
+    expect(cardTitle({ ...base, conversation_type: 'direct_chat', participant_labels: ['Alice Martin', 'Sam Rivera'] })).toBe('Alice Martin');
+    expect(cardTitle({ ...base, participant_labels: ['+EAA='] })).toBe('Alice Martin');
+  });
+
   it('names the channel a reader knows', () => {
     expect(channelLabel({ kind: 'conversation', message_type: 'whatsapp', source_type: 'whatsapp' })).toBe('WhatsApp');
     expect(channelLabel({ kind: 'email', message_type: 'email', source_type: 'gmail' })).toBe('Mail');
@@ -31,6 +42,13 @@ describe('conversation-card', () => {
     expect(channelLabel({ kind: 'conversation', message_type: 'other', source_type: 'teams' })).toBe('Teams');
     expect(channelLabel({ kind: 'conversation', message_type: 'other', source_type: 'apple_messages' })).toBe('Apple Messages');
     expect(channelLabel({ kind: 'conversation', message_type: 'other', source_type: '' })).toBe('Message');
+    expect(channelLabel({ kind: 'conversation', message_type: 'sms', source_type: 'synctech_sms' })).toBe('SMS');
+    expect(channelLabel({ kind: 'conversation', message_type: 'imessage', source_type: 'apple_messages' })).toBe('iMessage');
+    expect(channelLabel({ kind: 'conversation', message_type: 'meeting_transcript', source_type: 'granola' })).toBe('Meeting');
+    // Names that sourceTypeLabel already holds come from it, even through a bridge.
+    expect(channelLabel({ kind: 'conversation', message_type: 'signal', source_type: 'beeper' })).toBe(sourceTypeLabel('signal'));
+    expect(channelLabel({ kind: 'conversation', message_type: 'matrix', source_type: 'beeper' })).toBe('Matrix');
+    expect(channelLabel({ kind: 'conversation', message_type: 'discord', source_type: 'beeper' })).toBe('Discord');
   });
 
   it('shows who spoke last only in groups', () => {
@@ -38,6 +56,9 @@ describe('conversation-card', () => {
     expect(cardPreview(row)).toBe('See you at noon');
     expect(cardPreview({ ...row, conversation_type: 'group_chat' })).toBe('Alice: See you at noon');
     expect(cardPreview({ ...row, conversation_type: 'group_chat', sender_label: '+EAA=' })).toBe('See you at noon');
+    const searched = { ...row, conversation_type: 'group_chat', match: { strongest_excerpt: 'an older  hit' } as never };
+    expect(cardPreview(searched)).toBe('an older hit');
+    expect(cardPreview({ ...searched, match })).toBe('Alice: See you at noon');
     expect(cardPreview({ ...row, conversation_type: 'channel', preview: 'Second', sender_label: 'Bob' })).toBe('Bob: Second');
   });
 

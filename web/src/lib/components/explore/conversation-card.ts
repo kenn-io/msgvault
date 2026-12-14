@@ -29,58 +29,62 @@ export function namedPeople(row: Pick<EntryRow, 'participant_labels'>): string[]
   return names;
 }
 
-/**
- * The card title: the row's own title, else the person on the other side,
- * else the people named on the row.
- */
-export function cardTitle(row: Pick<EntryRow, 'title' | 'participant_labels' | 'source_identifier' | 'counterpart_label'>): string {
-  const title = row.title.trim();
-  if (!GENERIC_TITLES.has(title.toLowerCase()) && !isOpaqueLabel(title)) return title;
-  const counterpart = row.counterpart_label?.trim() ?? '';
-  if (!isOpaqueLabel(counterpart)) return counterpart;
-  const people = namedPeople(row);
-  if (people.length > 0) return people.join(', ');
-  return title || row.source_identifier || '(untitled)';
-}
-
 /** Group chats and channels name who spoke last and how many are in them. */
 export function isGroupConversation(type: string | undefined): boolean {
   return type === 'group_chat' || type === 'channel';
 }
 
-const CHANNELS: Record<string, string> = {
+/**
+ * The card title: the row's own title, else for a direct chat the person on
+ * the other side, else the people named on the row. An unnamed group is
+ * titled by all its named people, since one counterpart can belong to
+ * several groups.
+ */
+export function cardTitle(row: Pick<EntryRow, 'title' | 'participant_labels' | 'source_identifier' | 'counterpart_label'> & { conversation_type?: string }): string {
+  const title = row.title.trim();
+  if (!GENERIC_TITLES.has(title.toLowerCase()) && !isOpaqueLabel(title)) return title;
+  const people = namedPeople(row);
+  if (isGroupConversation(row.conversation_type)) {
+    if (people.length > 0) return people.join(', ');
+  }
+  const counterpart = row.counterpart_label?.trim() ?? '';
+  if (!isOpaqueLabel(counterpart)) return counterpart;
+  if (people.length > 0) return people.join(', ');
+  return title || row.source_identifier || '(untitled)';
+}
+
+/** Kinds of message and item that `sourceTypeLabel` does not name. */
+const MESSAGE_KINDS: Record<string, string> = {
   email: 'Mail',
-  whatsapp: 'WhatsApp',
-  imessage: 'iMessage',
   sms: 'SMS',
   mms: 'SMS',
-  signal: 'Signal',
-  telegram: 'Telegram',
-  slack: 'Slack',
-  discord: 'Discord',
-  matrix: 'Matrix',
+  imessage: 'iMessage',
   calendar_event: 'Calendar',
   calendar: 'Calendar',
   meeting: 'Meeting',
+  meeting_transcript: 'Meeting',
 };
 
 /** The channel the row came through, in words a reader knows. */
 export function channelLabel(row: Pick<EntryRow, 'kind' | 'message_type' | 'source_type'>): string {
   const type = row.message_type.toLowerCase();
-  if (CHANNELS[type]) return CHANNELS[type];
+  if (MESSAGE_KINDS[type]) return MESSAGE_KINDS[type];
   const kind = row.kind.toLowerCase();
   if (kind === 'event') return 'Calendar';
   if (kind === 'meeting') return 'Meeting';
   if (kind === 'email') return 'Mail';
   if (kind === 'file') return 'File';
+  if (type !== '' && type !== 'other') return sourceTypeLabel(type);
   return sourceTypeLabel(row.source_type) || 'Message';
 }
 
 /** The second line of a card: who wrote last, when a group makes it unclear, then what they said. */
 export function cardPreview(row: Pick<EntryRow, 'preview' | 'sender_label' | 'conversation_type' | 'match'>): string {
-  const text = (row.match?.strongest_excerpt || row.preview || '').replace(/￼/g, '').replace(/\s+/g, ' ').trim();
+  const excerpt = row.match?.strongest_excerpt;
+  const text = (excerpt || row.preview || '').replace(/￼/g, '').replace(/\s+/g, ' ').trim();
   const sender = row.sender_label?.trim();
-  return isGroupConversation(row.conversation_type) && sender && !isOpaqueLabel(sender) ? `${sender}: ${text}` : text;
+  // The sender wrote the latest message, which a search excerpt may not come from.
+  return !excerpt && isGroupConversation(row.conversation_type) && sender && !isOpaqueLabel(sender) ? `${sender}: ${text}` : text;
 }
 
 /** The third line: channel, then group size or message count. */

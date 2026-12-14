@@ -38,6 +38,7 @@
   <span class="body">
     <span class="line">
       <strong class="title" title={title}>{title}</strong>
+      {#if unread}<span class="unread-dot" role="img" aria-label="Unread"></span>{/if}
       <time datetime={row.occurred_at}>{cardTime(row.occurred_at)}</time>
     </span>
     <span class="preview">{cardPreview(row) || ' '}</span>
@@ -49,7 +50,6 @@
           <Paperclip size={12} aria-hidden="true" />{row.attachment_count}<span class="kit-sr-only">{row.attachment_count === 1 ? ' attachment' : ' attachments'}</span>
         </span>
       {/if}
-      {#if unread}<span class="unread-dot" role="img" aria-label="Unread"></span>{/if}
     </span>
   </span>
 </span>
@@ -61,7 +61,7 @@
     grid-template-columns: 36px minmax(0, 1fr);
     align-items: center;
     gap: var(--space-4);
-    padding: var(--space-3) var(--space-4);
+    padding: var(--space-2) var(--space-4);
   }
 
   .body {
@@ -135,7 +135,8 @@
   .unread-dot {
     width: 8px;
     height: 8px;
-    margin-left: auto;
+    flex: 0 0 auto;
+    align-self: center;
     border-radius: 50%;
     background: var(--accent-blue);
   }
