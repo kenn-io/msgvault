@@ -47,8 +47,8 @@ export function cardTitle(row: Pick<EntryRow, 'title' | 'participant_labels' | '
   }
   const counterpart = row.counterpart_label?.trim() ?? '';
   if (!isOpaqueLabel(counterpart)) return counterpart;
-  // An opaque counterpart means the other side is unknown; the people may be only the owner.
-  if (counterpart === '' && people.length > 0) return people.join(', ');
+  // An opaque counterpart means the other side is unknown; with several people the owner may be one of them.
+  if (counterpart === '' && people.length === 1) return people[0];
   return title || row.source_identifier || '(untitled)';
 }
 

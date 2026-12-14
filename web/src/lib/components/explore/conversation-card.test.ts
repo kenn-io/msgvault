@@ -29,6 +29,11 @@ describe('conversation-card', () => {
     expect(cardTitle({ ...row, counterpart_label: '+EAA=' })).toBe('Conversation');
   });
 
+  it('does not guess the counterpart of a direct chat when the owner is unknown', () => {
+    const row = { title: 'Conversation', participant_labels: ['Owner', 'Bob'], source_identifier: '+33', conversation_type: 'direct_chat', counterpart_label: '' };
+    expect(cardTitle(row)).toBe('Conversation');
+  });
+
   it('titles unnamed groups by their people, so groups sharing a member stay apart', () => {
     const base = { title: 'Conversation', source_identifier: '+33', counterpart_label: 'Alice Martin', conversation_type: 'group_chat' };
     const trip = cardTitle({ ...base, participant_labels: ['Alice Martin', 'Sam Rivera', 'Me'] });
