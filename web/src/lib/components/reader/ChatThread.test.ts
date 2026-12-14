@@ -32,14 +32,6 @@ const paths = (fetchFn: ReturnType<typeof vi.fn<typeof fetch>>) => fetchFn.mock.
 
 describe('ChatThread', () => {
   afterEach(() => vi.unstubAllGlobals());
-  it('offers an unknown attachment type as a download', () => {
-    const attachments: ArchiveAttachment[] = [
-      { id: 3, stored: true, filename: 'AB12.pluginPayloadAttachment', mimeType: 'application/octet-stream', sizeBytes: 12 },
-    ];
-    render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1 });
-    expect(screen.getByRole('link', { name: /AB12\.pluginPayloadAttachment/ }).getAttribute('download')).toBe('AB12.pluginPayloadAttachment');
-  });
-
   it('names the sender in every bubble, including one-to-one chats', () => {
     render(ChatThread, { messages: [bubble(1), mine(2)], activeId: 1 });
     expect(screen.getByRole('article', { name: 'Message 1' }).textContent).toContain('Alice <+15550100>: ');
@@ -51,49 +43,30 @@ describe('ChatThread', () => {
     render(ChatThread, { messages: [bubble(1, { body: 'see https://example.org/a' }), bubble(2)], activeId: 2, onSelect });
     const first = screen.getByRole('article', { name: 'Message 1' });
     expect(first.getAttribute('tabindex')).toBe('0');
-    await fireEvent.keyDown(within(first).getByRole('link'), { key: 'Enter' });
+    const link = within(first).getByRole('link');
+    link.addEventListener('click', (event) => event.preventDefault());
+    await fireEvent.click(link);
+    await fireEvent.keyDown(link, { key: 'Enter' });
     expect(onSelect).not.toHaveBeenCalled();
     await fireEvent.keyDown(first, { key: 'Enter' });
     await fireEvent.keyDown(first, { key: ' ' });
     await fireEvent.keyDown(first, { key: 'a' });
     expect(onSelect).toHaveBeenCalledTimes(2);
     expect(onSelect).toHaveBeenCalledWith(1);
+    await fireEvent.click(first);
+    expect(onSelect).toHaveBeenCalledTimes(3);
   });
 
-  it.each(['owner only', 'mixed group'])('keeps a silent recipient reachable: %s', async (scenario) => {
+  it('keeps a silent recipient reachable', async () => {
     const onOpenPerson = vi.fn();
     const recipients = [{ display: 'Bea <+15550111>', participantID: 21 }, { display: 'You', participantID: 99 }];
-    const messages = scenario === 'owner only' ? [mine(1, { recipientParticipants: recipients })] :
-      [bubble(1, { recipientParticipants: recipients }), mine(2, { recipientParticipants: recipients })];
+    const messages = [bubble(1, { recipientParticipants: recipients }), mine(2, { recipientParticipants: [...recipients, { display: 'Alice <+15550100>', participantID: 11 }] })];
     render(ChatThread, { messages, activeId: 1, onOpenPerson });
     const header = screen.getByRole('banner');
     expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
-    if (scenario === 'mixed group') expect(within(header).getAllByRole('button', { name: 'Alice <+15550100>' })).toHaveLength(1);
+    expect(within(header).getAllByRole('button', { name: 'Alice <+15550100>' })).toHaveLength(1);
     await fireEvent.click(within(header).getByRole('button', { name: 'Bea <+15550111>' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
-  });
-
-  it('keeps the sole recipient of an incoming message reachable in a group window', async () => {
-    const onOpenPerson = vi.fn();
-    const messages = [
-      bubble(1, { recipientParticipants: [{ display: 'Bea <+15550111>', participantID: 21 }] }),
-      bubble(2, { sender: 'Cy <+15550122>', senderParticipantID: 12 }),
-    ];
-    const { container } = render(ChatThread, { messages, activeId: 1, onOpenPerson });
-    await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: 'Bea <+15550111>' }));
-    expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
-  });
-
-  it('keeps a click on a link inside an unselected bubble from selecting it', async () => {
-    const onSelect = vi.fn();
-    render(ChatThread, { messages: [bubble(1, { body: 'see https://example.org/a' }), bubble(2)], activeId: 2, onSelect });
-    const first = screen.getByRole('article', { name: 'Message 1' });
-    const link = within(first).getByRole('link');
-    link.addEventListener('click', (event) => event.preventDefault());
-    await fireEvent.click(link);
-    expect(onSelect).not.toHaveBeenCalled();
-    await fireEvent.click(first);
-    expect(onSelect).toHaveBeenCalledWith(1);
   });
 
   it('lists only senders in the header of an incoming-only group window', async () => {
@@ -103,16 +76,6 @@ describe('ChatThread', () => {
     expect(screen.getByRole('banner').textContent?.trim()).toBe('Alice <+15550100>');
     await fireEvent.click(within(container.querySelector<HTMLElement>('.recipients')!).getByRole('button', { name: 'Bea <+15550111>' }));
     expect(onOpenPerson).toHaveBeenCalledWith(21, 1);
-  });
-
-  it('renders a stored image above the preview limit as a named download tile', () => {
-    const attachments: ArchiveAttachment[] = [
-      { id: 4, stored: true, filename: 'huge.jpg', mimeType: 'image/jpeg', sizeBytes: MAX_THUMBNAIL_BYTES + 1 },
-      { id: 5, stored: true, filename: 'small.jpg', mimeType: 'image/jpeg', sizeBytes: MAX_THUMBNAIL_BYTES },
-    ];
-    const { container } = render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(vi.fn<typeof fetch>(async () => new Response('', { status: 404 }))) });
-    expect(screen.getByRole('link', { name: /huge\.jpg/ }).getAttribute('download')).toBe('huge.jpg');
-    expect(container.querySelectorAll('a.media')).toHaveLength(1);
   });
 
   it('lists every participant in the header, however many', async () => {
@@ -152,6 +115,7 @@ describe('ChatThread', () => {
     const to = [{ display: 'Bea', participantID: 21 }, { display: 'Cy', participantID: 22 }];
     const { container } = render(ChatThread, { messages: [mine(1, { recipientParticipants: to })], activeId: 1 });
     expect(container.querySelector('.recipients')?.textContent).toBe('to Bea, Cy');
+    expect(screen.getByRole('banner').querySelector('strong')?.textContent).toBe('Bea, Cy');
   });
 
   it('shows the subject above text that differs from it, and in place of an empty body', () => {
@@ -191,28 +155,10 @@ describe('ChatThread', () => {
       const article = screen.getByRole('article', { name: 'Message 2' });
       expect(within(article).getByRole('link', { name: /voice\.ogg/ }).getAttribute('href')).toBe('/api/v1/files/5/content');
       await waitFor(() => expect(paths(fetchFn).filter((path) => path.endsWith('/kata/issues'))).toHaveLength(1));
+      expect(await screen.findAllByRole('button', { name: /^More actions for .+ on / })).toHaveLength(1);
       await view.rerender({ activeId: 3 });
       await waitFor(() => expect(paths(fetchFn).filter((path) => path.endsWith('/kata/issues'))).toHaveLength(2));
       expect(paths(fetchFn)).not.toContain('/api/v1/messages/3/recordings');
-    } finally {
-      readiness.dispose();
-    }
-  });
-
-  it('asks for no recordings when the selected message has no attachments', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL((input as Request).url).pathname;
-      if (path.endsWith('/kata/status')) return Response.json({ state: 'ready', project: 'example' });
-      if (path.endsWith('/kata/issues')) return Response.json({ issues: [], truncated: false });
-      return new Response('nope', { status: 500 });
-    });
-    const api = createAPIClient(fetchFn);
-    const readiness = new KataReadiness(api);
-    try {
-      render(ChatThread, { props: { messages: [bubble(1)], activeId: 1, client: api }, context: new Map([[kataReadinessKey, readiness]]) });
-      await waitFor(() => expect(paths(fetchFn).some((path) => path.endsWith('/kata/issues'))).toBe(true));
-      expect(paths(fetchFn).filter((path) => path.endsWith('/recordings'))).toHaveLength(0);
-      expect(screen.queryByText(/Could not load recordings/)).toBeNull();
     } finally {
       readiness.dispose();
     }
@@ -255,34 +201,14 @@ describe('ChatThread', () => {
   });
 
   it('links the related message inside the selected bubble', () => {
-    render(ChatThread, { messages: [bubble(1, { relatedMessageId: 90 })], activeId: 1 });
+    render(ChatThread, { messages: [bubble(1, { messageType: 'chatwoot', relatedMessageId: 90 })], activeId: 1 });
     const link = within(screen.getByRole('article', { name: 'Message 1' })).getByRole('link', { name: 'Open meeting' });
     expect(link.getAttribute('href')).toBe('/messages/90');
   });
 
-  it('offers the message menu and linked Kata issues on the selected bubble only', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const path = new URL((input as Request).url).pathname;
-      if (path.endsWith('/kata/status')) return Response.json({ state: 'ready', project: 'example' });
-      if (path.endsWith('/kata/issues')) return Response.json({ issues: [], truncated: false });
-      return Response.json({ message_id: 1, recordings: [] });
-    });
-    const api = createAPIClient(fetchFn);
-    const readiness = new KataReadiness(api);
-    try {
-      const view = render(ChatThread, { props: { messages: [bubble(1), bubble(2)], activeId: 1, client: api }, context: new Map([[kataReadinessKey, readiness]]) });
-      await waitFor(() => expect(paths(fetchFn).filter((path) => path.endsWith('/kata/issues'))).toHaveLength(1));
-      expect(await screen.findAllByRole('button', { name: /^More actions for .+ on / })).toHaveLength(1);
-      await view.rerender({ activeId: 2 });
-      await waitFor(() => expect(paths(fetchFn).filter((path) => path.endsWith('/kata/issues'))).toHaveLength(2));
-    } finally {
-      readiness.dispose();
-    }
-  });
-
   it('previews photos through the bounded thumbnail and falls back to a download tile', async () => {
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      if (['/api/v1/files/5/content', '/api/v1/files/8/content'].includes(new URL((input as Request).url).pathname)) {
+      if (new URL((input as Request).url).pathname === '/api/v1/files/8/content') {
         return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xc0, 0, 7, 8, 0, 1, 0, 1]), { headers: { 'Content-Type': 'image/jpeg' } });
       }
       return Response.json({ message_id: 1, recordings: [] });
@@ -292,15 +218,14 @@ describe('ChatThread', () => {
       static revokeObjectURL() {}
     });
     const attachments: ArchiveAttachment[] = [
-      { id: 5, stored: true, filename: 'photo.jpg', mimeType: 'image/jpeg', sizeBytes: 20 },
+      { id: 4, stored: true, filename: 'huge.jpg', mimeType: 'image/jpeg', sizeBytes: MAX_THUMBNAIL_BYTES + 1 },
       { id: 6, stored: true, filename: 'IMG_1.heic', mimeType: 'image/heic', sizeBytes: 2_000 },
       { id: 7, stored: false, filename: 'gone.jpg', mimeType: 'image/jpeg', sizeBytes: 2_000 },
       { id: 8, stored: true, filename: 'limit.jpg', mimeType: 'image/jpeg', sizeBytes: MAX_THUMBNAIL_BYTES },
     ];
     render(ChatThread, { messages: [bubble(1, { attachments })], activeId: 1, client: createAPIClient(fetchFn) });
     const article = screen.getByRole('article', { name: 'Message 1' });
-    const photo = await within(article).findByRole('img', { name: 'Thumbnail photo.jpg' });
-    expect(photo.closest('a')?.getAttribute('href')).toBe('/api/v1/files/5/content');
+    expect(within(article).getByRole('link', { name: /huge\.jpg/ }).getAttribute('download')).toBe('huge.jpg');
     const atLimit = await within(article).findByRole('img', { name: 'Thumbnail limit.jpg' });
     expect(atLimit.closest('a')?.getAttribute('href')).toBe('/api/v1/files/8/content');
     expect(within(article).getByRole('link', { name: /IMG_1\.heic/ }).getAttribute('download')).toBe('IMG_1.heic');

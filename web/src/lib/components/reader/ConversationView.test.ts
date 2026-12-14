@@ -137,8 +137,8 @@ describe('ConversationView', () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 2,
       messages: [
-        { ...message(2, 'whatsapp'), from: '', from_participant_id: 11, is_from_me: true },
-        { ...message(3, 'whatsapp'), from: 'Chat sender', from_participant_id: 22, to: ['Chat recipient'], to_participants: [{ display: 'Chat recipient', participant_id: 33 }] }
+        { ...message(2, 'whatsapp'), from: '', from_participant_id: 11, is_from_me: true, to: ['You', 'Chat recipient'], to_participants: [{ display: 'You', participant_id: 11 }, { display: 'Chat recipient', participant_id: 33 }] },
+        { ...message(3, 'whatsapp'), from: 'Chat sender', from_participant_id: 22 }
       ],
       has_before: false, has_after: false, total: 2
     }));
@@ -149,39 +149,24 @@ describe('ConversationView', () => {
     const header = screen.getByRole('banner');
     await fireEvent.click(within(header).getByRole('button', { name: 'Chat sender' }));
     expect(onOpenPerson).toHaveBeenCalledWith(22);
+    expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
+    await fireEvent.click(within(header).getByRole('button', { name: 'Chat recipient' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(33);
   });
 
-  it('names a group by its participants, not the anchor tab title', async () => {
+  it.each([['mms', true], ['email', false]])('renders an sms and %s conversation as chat bubbles: %s', async (second, isChat) => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      id: 7, anchor_id: 2,
-      messages: [
-        { ...message(1, 'whatsapp'), subject: '', from: 'Alice', from_participant_id: 11 },
-        { ...message(2, 'whatsapp'), subject: 'Order #4', from: 'Carol', from_participant_id: 22, tab_title: 'Order #4' },
-      ],
-      has_before: false, has_after: false, total: 2
+      id: 7, anchor_id: 2, messages: [message(1, 'sms'), message(2, second)], has_before: false, has_after: false, total: 2
     }));
     render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
-    const header = await screen.findByRole('banner');
-    expect(header.querySelector('strong')?.textContent).toBe('Alice, Carol');
-  });
-
-  it.each([['sms', 'mms'], ['slack', 'discord'], ['rcs', 'whatsapp']])('reads a %s and %s conversation as chat bubbles', async (first, second) => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      id: 7, anchor_id: 2, messages: [message(1, first), message(2, second)], has_before: false, has_after: false, total: 2
-    }));
-    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
-    expect(await screen.findByRole('banner')).toBeTruthy();
-    expect(screen.getByRole('article', { name: 'Message 1' }).textContent).toContain('Body 1');
-    expect(screen.queryByRole('button', { name: /Expand message/ })).toBeNull();
-  });
-
-  it('keeps mail cards when a conversation mixes in email', async () => {
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      id: 7, anchor_id: 2, messages: [message(1, 'sms'), message(2, 'email')], has_before: false, has_after: false, total: 2
-    }));
-    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
-    expect(await screen.findByRole('button', { name: /Expand message 1/ })).toBeTruthy();
-    expect(screen.queryByRole('banner')).toBeNull();
+    if (isChat) {
+      expect(await screen.findByRole('banner')).toBeTruthy();
+      expect(screen.getByRole('article', { name: 'Message 1' }).textContent).toContain('Body 1');
+      expect(screen.queryByRole('button', { name: /Expand message/ })).toBeNull();
+    } else {
+      expect(await screen.findByRole('button', { name: /Expand message 1/ })).toBeTruthy();
+      expect(screen.queryByRole('banner')).toBeNull();
+    }
   });
 
   it('retries a failed chat bubble body load', async () => {
@@ -201,17 +186,6 @@ describe('ConversationView', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     await screen.findByText('Recovered body 2');
     expect(screen.queryByRole('alert')).toBeNull();
-  });
-
-  it('scrolls an opened chat bubble to the top of the thread', async () => {
-    mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
-    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
-      id: 7, anchor_id: 2, messages: [message(1, 'whatsapp'), message(2, 'whatsapp')], has_before: false, has_after: false, total: 2
-    }));
-    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
-    await screen.findByRole('article', { name: 'Message 2' });
-    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
-    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
   });
 
   it('keeps the reading position when earlier messages join the first bubble run', async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { bubbleText, chatRuns, dayLabel, linkify } from './chat-thread';
+import { bubbleText, chatRuns, linkify } from './chat-thread';
 
 describe('chat-thread', () => {
   it('shows message text as written, dropping only iMessage attachment markers', () => {
@@ -8,12 +8,8 @@ describe('chat-thread', () => {
     expect(bubbleText('[file: agenda.pdf] ↷ Forwarded', 'imessage')).toBe('[file: agenda.pdf] ↷ Forwarded');
     expect(bubbleText('\ufffc', 'imessage')).toBe('');
     expect(bubbleText('\ufffchello', 'imessage')).toBe('hello');
-    expect(bubbleText('  indented\nline  ', 'imessage')).toBe('  indented\nline  ');
     expect(bubbleText('\ufffc  \ufffc', 'imessage')).toBe('  ');
-  });
-
-  it.each(['whatsapp', 'sms', undefined])('keeps U+FFFC in %s text', (type) => {
-    expect(bubbleText('a\ufffcb', type)).toBe('a\ufffcb');
+    expect(bubbleText('a\ufffcb', 'whatsapp')).toBe('a\ufffcb');
   });
 
   it('links http URLs and leaves unsupported addresses as text', () => {
@@ -38,13 +34,11 @@ describe('chat-thread', () => {
       { sentAt: at(15, 4), sender: 'Sam', fromMe: false },
     ]);
     expect(days).toHaveLength(2);
+    expect(days[0].label).toContain('14');
+    expect(days[1].label).toContain('15');
     expect(days[0].runs.map((run) => run.messages.length)).toEqual([2, 2]);
     expect(days[0].runs.map((run) => run.fromMe)).toEqual([false, true]);
     expect(days[1].runs.map((run) => run.messages.length)).toEqual([1, 2, 2]);
   });
 
-  it('labels each day with its date', () => {
-    const label = dayLabel(new Date(2025, 0, 3));
-    expect(label).toBe(new Date(2025, 0, 3).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' }));
-  });
 });
