@@ -353,12 +353,14 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 		if ignored {
 			continue
 		}
-		protected, err := cardDAVBookProtectedStateTx(ctx, logged, stale.ID,
-			cardDAVProtectedStateScope{IncludeAllConflicts: true})
-		if err != nil {
-			return nil, nil, err
+		var protected bool
+		if err := logged.QueryRowContext(ctx, `SELECT
+			EXISTS (SELECT 1 FROM carddav_publications WHERE address_book_id = ?)
+			OR EXISTS (SELECT 1 FROM carddav_conflicts WHERE address_book_id = ?)`,
+			stale.ID, stale.ID).Scan(&protected); err != nil {
+			return nil, nil, fmt.Errorf("check CardDAV address book protected state: %w", err)
 		}
-		if protected.publications || protected.conflicts || protected.pendingConflictWork {
+		if protected {
 			continue
 		}
 		if err := s.dropCardDAVBookResourcesTx(ctx, logged, stale.ID); err != nil {
@@ -424,17 +426,6 @@ func cardDAVConnectionChangeBlocker(
 	return nil
 }
 
-type cardDAVProtectedStateScope struct {
-	IncludeCurrentWriteTarget  bool
-	IncludeUnresolvedConflicts bool
-	IncludeAllConflicts        bool
-}
-
-type cardDAVProtectedState struct {
-	publications, pendingPublications bool
-	conflicts, pendingConflictWork    bool
-}
-
 func checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete sql.NullBool) error {
 	var missing []string
 	if cardDAVCapabilityDenied(canCreate) {
@@ -455,31 +446,10 @@ func checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete sql.NullBool) e
 	return nil
 }
 
-func (protected cardDAVProtectedState) roleChangeError() error {
-	var reasons []string
-	if protected.pendingPublications {
-		reasons = append(reasons, "pending publications")
-	} else if protected.publications {
-		reasons = append(reasons, "existing publications")
-	}
-	if protected.pendingConflictWork {
-		reasons = append(reasons, "pending conflict operations")
-	} else if protected.conflicts {
-		reasons = append(reasons, "unresolved conflicts")
-	}
-	if len(reasons) > 0 {
-		return &CardDAVRoleError{
-			cause:   ErrCardDAVRoleChangePending,
-			message: "CardDAV role change blocked by " + strings.Join(reasons, " and "),
-		}
-	}
-	return nil
-}
-
-func cardDAVBookProtectedStateTx(
-	ctx context.Context, tx *loggedTx, bookID int64, scope cardDAVProtectedStateScope,
-) (cardDAVProtectedState, error) {
-	var protected cardDAVProtectedState
+func checkCardDAVRoleChangeTx(
+	ctx context.Context, tx *loggedTx, bookID int64, includeCurrentWriteTarget bool,
+) error {
+	var publications, pendingPublications, conflicts, pendingConflictWork bool
 	if err := tx.QueryRowContext(ctx, `WITH affected_books AS (
 		SELECT id FROM carddav_address_books
 		WHERE id = ? OR (? AND is_write_target = TRUE)
@@ -491,16 +461,32 @@ func cardDAVBookProtectedStateTx(
 			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NOT NULL),
 		EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books)
-			  AND ((? AND status = 'unresolved') OR ?)),
+			  AND status = 'unresolved'),
 		EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books)
 			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL))`,
-		bookID, scope.IncludeCurrentWriteTarget, scope.IncludeUnresolvedConflicts,
-		scope.IncludeAllConflicts,
-	).Scan(&protected.publications, &protected.pendingPublications, &protected.conflicts, &protected.pendingConflictWork); err != nil {
-		return cardDAVProtectedState{}, fmt.Errorf("check CardDAV address book protected state: %w", err)
+		bookID, includeCurrentWriteTarget,
+	).Scan(&publications, &pendingPublications, &conflicts, &pendingConflictWork); err != nil {
+		return fmt.Errorf("check CardDAV address book protected state: %w", err)
 	}
-	return protected, nil
+	var reasons []string
+	if pendingPublications {
+		reasons = append(reasons, "pending publications")
+	} else if publications {
+		reasons = append(reasons, "existing publications")
+	}
+	if pendingConflictWork {
+		reasons = append(reasons, "pending conflict operations")
+	} else if conflicts {
+		reasons = append(reasons, "unresolved conflicts")
+	}
+	if len(reasons) > 0 {
+		return &CardDAVRoleError{
+			cause:   ErrCardDAVRoleChangePending,
+			message: "CardDAV role change blocked by " + strings.Join(reasons, " and "),
+		}
+	}
+	return nil
 }
 
 func lockCardDAVDiscoveryReplacement(
@@ -685,26 +671,11 @@ func (s *Store) SetCardDAVBookRolesContext(
 		if current == roles {
 			return nil
 		}
-		protectedScope := cardDAVProtectedStateScope{}
-		checkProtectedState := false
-		if current.IsWriteTarget != roles.IsWriteTarget {
-			checkProtectedState = true
-			protectedScope.IncludeCurrentWriteTarget = true
-			protectedScope.IncludeUnresolvedConflicts = true
-		}
+		changesWriteTarget := current.IsWriteTarget != roles.IsWriteTarget
 		removesMaterializedMappings := (current.IsSubscribed && !roles.IsSubscribed) ||
 			(current.IsLookupSource && !roles.IsSubscribed && !roles.IsLookupSource)
-		if removesMaterializedMappings {
-			checkProtectedState = true
-			protectedScope.IncludeUnresolvedConflicts = true
-		}
-		if checkProtectedState {
-			protected, err := cardDAVBookProtectedStateTx(ctx, tx, bookID,
-				protectedScope)
-			if err != nil {
-				return err
-			}
-			if err := protected.roleChangeError(); err != nil {
+		if changesWriteTarget || removesMaterializedMappings {
+			if err := checkCardDAVRoleChangeTx(ctx, tx, bookID, changesWriteTarget); err != nil {
 				return err
 			}
 		}

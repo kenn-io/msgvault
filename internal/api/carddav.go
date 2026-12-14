@@ -1599,16 +1599,10 @@ func cardDAVRoleErrorMessage(err error) string {
 	if refusal, ok := errors.AsType[*store.CardDAVRoleError](err); ok {
 		return refusal.Error()
 	}
-	switch {
-	case errors.Is(err, store.ErrCardDAVWriteTargetSubscribed):
+	if errors.Is(err, store.ErrCardDAVWriteTargetSubscribed) {
 		return store.ErrCardDAVWriteTargetSubscribed.Error()
-	case errors.Is(err, store.ErrCardDAVReadOnlyAddressBook):
-		return store.ErrCardDAVReadOnlyAddressBook.Error()
-	case errors.Is(err, store.ErrCardDAVRoleChangePending):
-		return "CardDAV role change blocked by publications or unresolved conflicts"
-	default:
-		return "CardDAV role update failed"
 	}
+	return "CardDAV role update failed"
 }
 
 func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) {

@@ -1077,9 +1077,11 @@ func TestCardDAVSetBookRolesRejectsTransitionWithUnresolvedConflict(t *testing.T
 	for _, test := range []struct {
 		name                     string
 		demoteCurrentTarget      bool
+		withPublication          bool
 		conflictOnProposedTarget bool
 	}{
 		{name: "swap away from current target"},
+		{name: "swap with both a publication and a conflict", withPublication: true},
 		{name: "demote current target", demoteCurrentTarget: true},
 		{name: "swap to proposed target", conflictOnProposedTarget: true},
 	} {
@@ -1093,6 +1095,9 @@ func TestCardDAVSetBookRolesRejectsTransitionWithUnresolvedConflict(t *testing.T
 			require.Equal(store.CardDAVConflictUnresolved, conflict.Status)
 			require.Empty(conflict.PendingOperation)
 			books := addCardDAVRoleTransitionBook(t, st, account, conflictBook)
+			if test.withPublication {
+				settleCardDAVTestPublication(t, st, conflictBook, "role-owner")
+			}
 			nextBook := books[1]
 			targetBook := nextBook
 			expectedTargetID := conflictBook.ID
@@ -1111,7 +1116,11 @@ func TestCardDAVSetBookRolesRejectsTransitionWithUnresolvedConflict(t *testing.T
 
 			err = st.SetCardDAVBookRolesContext(t.Context(), targetBook.ID, roles, nil)
 			require.ErrorIs(err, store.ErrCardDAVRoleChangePending)
-			assert.ErrorContains(err, "unresolved conflicts")
+			if test.withPublication {
+				assert.ErrorContains(err, "existing publications and unresolved conflicts")
+			} else {
+				assert.ErrorContains(err, "unresolved conflicts")
+			}
 			afterBooks, listErr := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(listErr)
 			assert.Equal(expectedTargetID, cardDAVRoleTestWriteTargetID(afterBooks))
