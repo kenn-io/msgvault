@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,14 +26,10 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	cfg := config.NewDefaultConfig()
 	cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
 	cfg.Microsoft.ClientID = "synthetic-client"
-	require.NoError(t, cfg.Save())
 	cancelled := make(chan string, 16)
 	started := make(chan context.Context, 1)
-	var workers sync.WaitGroup
 	controller := &CardDAVController{cfg: cfg}
 	controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
-		workers.Add(1)
-		defer workers.Done()
 		started <- ctx
 		present("https://login.example.com/device", "ABCD", time.Now().Add(time.Minute))
 		<-ctx.Done()
@@ -45,7 +40,6 @@ func TestMicrosoftCardDAVAuthorization(t *testing.T) {
 	t.Cleanup(func() {
 		// Cleanup runs after the test context is canceled.
 		assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context())))
-		workers.Wait()
 	})
 	request := func(method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequestWithContext(t.Context(), method, "https://archive.example"+path, strings.NewReader(body))
@@ -132,11 +126,8 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			cfg.Microsoft.ClientID = "synthetic-client"
 			require.NoError(t, cfg.Save())
 			finish := make(chan struct{})
-			var workers sync.WaitGroup
 			controller := &CardDAVController{cfg: cfg}
 			controller.microsoftAuthorize = func(ctx context.Context, email string, present func(string, string, time.Time)) error {
-				workers.Add(1)
-				defer workers.Done()
 				present("https://login.example.com/device", "ABCD", time.Now().Add(time.Minute))
 				select {
 				case <-finish:
@@ -149,7 +140,6 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			t.Cleanup(func() {
 				// Cleanup runs after the test context is canceled.
 				assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context())))
-				workers.Wait()
 			})
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "https://archive.example/api/v1/carddav/microsoft/authorize", strings.NewReader(`{"email":"person@example.com"}`))
 			req.Header.Set("Content-Type", "application/json")
@@ -187,6 +177,10 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 			return errors.New("synthetic provider failure")
 		}
 		srv := &Server{cardDAV: controller, importContext: t.Context(), logger: slog.New(slog.NewTextHandler(&logs, nil))}
+		t.Cleanup(func() {
+			// Cleanup runs after the test context is canceled.
+			assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context())))
+		})
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"email":"person@example.com"}`))
 		rec := httptest.NewRecorder()
 		srv.handleMicrosoftCardDAVAuthorize(rec, req)
@@ -198,15 +192,62 @@ func TestMicrosoftCardDAVAuthorizationResult(t *testing.T) {
 	})
 }
 
-func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
+func TestMicrosoftCardDAVAuthorizationShutdown(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := config.NewDefaultConfig()
 		cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
 		cfg.Microsoft.ClientID = "synthetic-client"
 		require.NoError(t, cfg.Save())
 		ctx, cancel := context.WithCancel(t.Context())
+		release := make(chan struct{})
+		exited := make(chan struct{})
+		controller := &CardDAVController{cfg: cfg}
+		controller.microsoftAuthorize = func(ctx context.Context, _ string, present func(string, string, time.Time)) error {
+			present("https://login.example.com/device", "ABCD", time.Now().Add(time.Minute))
+			<-ctx.Done()
+			<-release
+			close(exited)
+			return ctx.Err()
+		}
+		srv := &Server{cardDAV: controller, importContext: ctx, cancelImports: cancel, logger: testLogger()}
+		request := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"email":"person@example.com"}`))
+			rec := httptest.NewRecorder()
+			srv.handleMicrosoftCardDAVAuthorize(rec, req)
+			return rec
+		}
+		require.Equal(t, http.StatusOK, request().Code)
+		shutdown := make(chan error, 1)
+		go func() { shutdown <- srv.Shutdown(t.Context()) }()
+		synctest.Wait()
+		returned := false
+		select {
+		case err := <-shutdown:
+			returned = true
+			assert.Fail(t, "shutdown returned before authorization exited", "%v", err)
+		default:
+		}
+		close(release)
+		if !returned {
+			require.NoError(t, <-shutdown)
+		}
+		select {
+		case <-exited:
+		default:
+			assert.Fail(t, "authorization still running after shutdown")
+		}
+		assert.Equal(t, http.StatusServiceUnavailable, request().Code)
+		assert.Len(t, controller.microsoftAuthorizations, 1)
+	})
+}
+
+func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := config.NewDefaultConfig()
+		cfg.HomeDir, cfg.Data.DataDir = t.TempDir(), t.TempDir()
+		cfg.Microsoft.ClientID = "synthetic-client"
+		require.NoError(t, cfg.Save())
 		t.Cleanup(func() {
-			cancel()
 			synctest.Wait()
 		})
 		finish := make(chan error)
@@ -220,7 +261,7 @@ func TestMicrosoftCardDAVAuthorizationRetainsResults(t *testing.T) {
 				return ctx.Err()
 			}
 		}
-		srv := &Server{cardDAV: controller, importContext: ctx, logger: testLogger()}
+		srv := &Server{cardDAV: controller, importContext: t.Context(), logger: testLogger()}
 		request := func(method, state string) *httptest.ResponseRecorder {
 			req := httptest.NewRequestWithContext(t.Context(), method, "/", strings.NewReader(`{"email":"person@example.com"}`))
 			req.SetPathValue("state", state)
