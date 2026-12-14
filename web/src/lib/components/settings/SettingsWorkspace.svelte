@@ -135,6 +135,16 @@
   let loading = $state(true);
   let loaded = $state(false);
   let saving = $state(false);
+  // The sweep controller stays busy through its settings refresh, and
+  // provider writes start a sweep refresh before releasing their lock.
+  // Keep both guards here so category changes cannot break the ETag handoff.
+  let providerSaving = $state(false);
+  const configSaving = $derived(saving || providerSaving || inference.busy);
+  function beginProviderSave(): (() => void) | undefined {
+    if (configSaving) return;
+    providerSaving = true;
+    return () => { providerSaving = false; };
+  }
   let error = $state('');
   let buildError = $state('');
   // The start action whose build failed, so its button offers Retry while the error shows.
@@ -150,6 +160,7 @@
   const localController = new AbortController();
   onDestroy(() => { localController.abort(); clearTimeout(localTimer); });
   async function loadLocalSearch(): Promise<void> {
+    let dropped = false;
     try {
       const { data, response, error } = await getLocalEmbeddings({ ...client, signal: localController.signal });
       if (localController.signal.aborted) return;
@@ -163,6 +174,7 @@
       const active = data.running || data.phase !== 'idle';
       const indexing = localStatus && localStatus.phase !== 'indexing' && data.phase === 'indexing';
       const ended = !active && localStatus && (localStatus.running || localStatus.phase !== 'idle');
+      if ((indexing || ended) && configSaving) { dropped = true; return; }
       localStatus = data;
       localError = data.error ?? '';
       if (active) statusRevision += 1;
@@ -173,9 +185,7 @@
       // With no status to show, offer a Retry.
       if (!localStatus && !localError && !localController.signal.aborted) localError = "Couldn't check built-in search.";
       clearTimeout(localTimer);
-      if (!localController.signal.aborted && localStatus && (localStatus.running || localStatus.phase !== 'idle')) {
-        localTimer = setTimeout(() => void loadLocalSearch(), 1000);
-      }
+      if (!localController.signal.aborted && (dropped || localStatus && (localStatus.running || localStatus.phase !== 'idle'))) localTimer = setTimeout(() => void loadLocalSearch(), 1000);
     }
   }
   async function turnOnLocalSearch(): Promise<void> {
@@ -498,7 +508,7 @@
   }
 
   async function saveSettings() {
-    if (saving || inference.busy || dirtyCount === 0) return;
+    if (configSaving || dirtyCount === 0) return;
     const updates: SettingUpdate[] = [
       ...Object.entries(drafts)
         .filter(([key]) => !find(key)?.read_only)
@@ -611,7 +621,7 @@
     </span>
     <Button label="Discard" disabled={saving} onclick={discard} />
     <Button
-      disabled={saving || inference.busy || incompleteDrafts > 0 || saveBlock !== undefined}
+      disabled={configSaving || incompleteDrafts > 0 || saveBlock !== undefined}
       tone="info"
       surface="solid"
       label={saving ? 'Saving…' : 'Save changes'}
@@ -810,6 +820,8 @@
                       {client}
                       {provider}
                       configETag={etag}
+                      {configSaving}
+                      {beginProviderSave}
                       {credentialETag}
                       onSaved={providerSaved}
                       onConfigConflict={() => loadSettings(true)}
@@ -824,6 +836,8 @@
                         kind={kind as ProviderSetting['kind']}
                         existingNames={providers.map((provider) => provider.name)}
                         configETag={etag}
+                        {configSaving}
+                        {beginProviderSave}
                         onSaved={providerSaved}
                         onConflict={() => loadSettings(true)}
                       />
@@ -831,7 +845,7 @@
                   </div>
                 </div>
               </section>
-              <PeopleInferenceSettings {client} controller={inference} bind:this={peopleInference} />
+              <PeopleInferenceSettings {client} controller={inference} {configSaving} bind:this={peopleInference} />
               <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
             {/if}
 

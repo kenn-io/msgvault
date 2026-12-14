@@ -15,6 +15,7 @@ const providerDefaults = {
   poll_interval: '1s', max_job_age: '1h', max_retries: 2, max_requests_per_run: 10, max_requests_per_day: 100,
   num_results: 1, mode: 'people'
 };
+const primaryProvider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
 const inferenceProfile = {
   name: 'primary', preset_id: 'openrouter', protocol: 'openai-chat', model: 'model-one', endpoint: 'https://provider.example.test/v1',
   credential_source: 'stored', credential_configured: true, credential_revision: '"key-a"', checked: false,
@@ -192,6 +193,54 @@ it('shows restart guidance after saving a restart-required setting', async () =>
   await fireEvent.click(await screen.findByRole('switch', { name: 'Keep logs' }));
   await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
   await screen.findByText(/Restart pending/);
+});
+
+it.each([
+  ['downloading', 'indexing'],
+  ['downloading', 'idle'],
+  ['idle', 'indexing'],
+] as const)('defers local search transition from %s to %s during a provider save', async (start, phase) => {
+  vi.useFakeTimers();
+  let finishWrite!: () => void;
+  let finishStatus!: () => void;
+  const write = new Promise<void>(resolve => { finishWrite = resolve; });
+  const status = new Promise<void>(resolve => { finishStatus = resolve; });
+  let localReads = 0;
+  const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [primaryProvider] }), async request => {
+    const path = new URL(request.url).pathname;
+    if (path === '/api/v1/embeddings/local' && request.method === 'POST') return Response.json(localStatus({}), { status: 202 });
+    if (path === '/api/v1/embeddings/local') {
+      if (++localReads === 1) return Response.json(start === 'idle' ? localStatus({}) : localStatus({ phase: start, running: true }));
+      await status;
+      return Response.json(localStatus({ enabled: true, provider: 'builtin', phase, running: phase === 'indexing' }));
+    }
+    if (path.endsWith('/providers/primary') && request.method === 'PUT') await write;
+    return undefined;
+  });
+  const view = render(SettingsWorkspace, { client, operationsController, onStatusChange, category: start === 'idle' ? 'search' : 'people_catalog' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  if (start === 'idle') {
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await view.rerender({ category: 'people_catalog' });
+  }
+  await fireEvent.click(screen.getByRole('button', { name: 'Save primary provider' }));
+  try {
+    await act(async () => { if (start === 'idle') await vi.advanceTimersByTimeAsync(0); else await vi.runOnlyPendingTimersAsync(); });
+    expect(seen.some(request => request.method === 'PUT')).toBe(true);
+    const reads = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+    await act(async () => { finishStatus(); await status; });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(reads);
+    await act(async () => { finishWrite(); await write; await vi.advanceTimersByTimeAsync(0); });
+    const afterSave = seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET').length;
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(seen.filter(request => request.path === '/api/v1/settings' && request.method === 'GET')).toHaveLength(afterSave + 1);
+  } finally {
+    finishStatus();
+    finishWrite();
+    vi.useRealTimers();
+  }
 });
 
 it.each([
@@ -471,7 +520,7 @@ it.each([
   ['People sweep profile', 'people_catalog', 'Model ID'],
   ['contact account', 'carddav', 'Base URL'],
 ] as const)('warns before leaving with an unsaved %s and drops it on leave', async (_form, category, label) => {
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const provider = primaryProvider;
   const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }));
   let hold: ((leave: () => void) => boolean) | undefined;
   render(SettingsWorkspace, {
@@ -872,7 +921,7 @@ it('locks fields and newly mounted category controls without holding leave while
 it('holds leave for a self-saving form while an ordinary save waits', async () => {
   let finish!: (response: Response) => void;
   const pending = new Promise<Response>(resolve => { finish = resolve; });
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const provider = primaryProvider;
   const doc = settingsDoc({ person_enrichment_providers: [provider] });
   const { client, operationsController, onStatusChange, seen } = fixture(doc, request => request.method === 'PATCH' ? pending : undefined);
   let hold: ((leave: () => void) => boolean) | undefined;
@@ -893,8 +942,101 @@ it('holds leave for a self-saving form while an ordinary save waits', async () =
   }
 });
 
+it.each([
+  ['update', 'disable', 'provider'],
+  ['create', 'enable', 'provider'],
+  ['update', 'enable', 'sweep'],
+  ['create', 'disable', 'sweep'],
+  ['update', 'workspace', 'provider'],
+  ['create', 'workspace', 'provider'],
+] as const)('serializes provider %s and %s through refresh (%s first)', async (action, change, first) => {
+  let finishWrite!: () => void;
+  let finishRefresh!: () => void;
+  const pending = new Promise<void>(resolve => { finishWrite = resolve; });
+  const refresh = new Promise<void>(resolve => { finishRefresh = resolve; });
+  let refreshing = false;
+  let revision = 1;
+  let enabled = change === 'disable';
+  let checked = false;
+  let consented = false;
+  const provider = primaryProvider;
+  const doc = settingsDoc({ person_enrichment_providers: [provider] });
+  const { client, operationsController, onStatusChange, seen } = fixture(doc, async request => {
+    const path = new URL(request.url).pathname;
+    const sweep = path.includes('/settings/people-inference');
+    const put = path.includes('/person-enrichment/providers/');
+    if (!sweep && !put && path !== '/api/v1/settings') return;
+    if (path.endsWith('/check')) {
+      checked = true;
+      return Response.json({ ok: true, fingerprint: inferenceProfile.fingerprint });
+    }
+    if (path.endsWith('/consent')) consented = true;
+    if (put || request.method === 'PATCH' || path.endsWith('/disable') || path.endsWith('/select')) {
+      if (revision === 1) await pending;
+      if (request.headers.get('If-Match') !== `"s${revision}"`) return Response.json({ message: 'Config changed' }, { status: 412 });
+      revision++;
+      if (sweep) enabled = change === 'enable';
+    } else if (revision === 2 && request.method === 'GET') {
+      refreshing = true;
+      await refresh;
+    }
+    return Response.json(sweep ? {
+      profiles: [{ ...inferenceProfile, checked, consent_active: consented }],
+      configured_name: 'primary', configured_enabled: enabled, running_enabled: false, pending_restart: enabled,
+    } : doc, { headers: { ETag: `"s${revision}"` } });
+  });
+  render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'people_catalog' });
+  await screen.findByText('model-one');
+  const button = (name: string) => screen.getByRole('button', { name });
+  const sweepButton = () => button(change === 'disable' ? 'Disable people sweep' : 'Select and enable');
+  if (change === 'enable') {
+    await fireEvent.click(button('Check provider'));
+    await fireEvent.click(await screen.findByLabelText('I confirm this exact disclosure'));
+    await fireEvent.click(button('Grant consent'));
+    await waitFor(() => expect(sweepButton()).toHaveProperty('disabled', false));
+  }
+  if (change === 'workspace') await fireEvent.click(screen.getByRole('switch', { name: 'Look people up' }));
+  if (action === 'create' || change === 'workspace') {
+    await fireEvent.click(button('Add Exa'));
+    await fireEvent.input(screen.getByLabelText('Exa name'), { target: { value: 'secondary' } });
+  }
+  const form = () => screen.getByRole('form', { name: 'Add Exa' });
+  const providerButton = () => action === 'update' ? button('Save primary provider') : within(form()).getByRole('button', { name: 'Add Exa' });
+  const saveProvider = () => action === 'create' ? fireEvent.submit(form()) : fireEvent.click(providerButton());
+  const second = change === 'workspace' ? () => button('Save changes') : first === 'provider' ? sweepButton : providerButton;
+  const saveSecond = change === 'workspace' ? () => fireEvent.click(second()) : first === 'provider' ? () => fireEvent.click(sweepButton()) : saveProvider;
+  const writes = () => seen.filter(r => r.method === 'PUT' || r.method === 'PATCH' || r.path.endsWith('/disable') || r.path.endsWith('/select')).map(r => r.ifMatch);
+  try {
+    if (first === 'provider') await saveProvider();
+    else await fireEvent.click(sweepButton());
+    await waitFor(() => expect(writes()).toEqual(['"s1"']));
+    expect(second()).toHaveProperty('disabled', true);
+    if (change === 'workspace') {
+      expect(action === 'create' ? button('Save primary provider') : within(form()).getByRole('button', { name: 'Add Exa' })).toHaveProperty('disabled', true);
+      if (action === 'update') await fireEvent.submit(form());
+      await fireEvent.click(button('Contacts'));
+      expect(second()).toHaveProperty('disabled', true);
+    }
+    expect(writes()).toEqual(['"s1"']);
+    finishWrite();
+    await waitFor(() => expect(refreshing).toBe(true));
+    if (action === 'update' && change !== 'workspace') {
+      await fireEvent.click(button('Contacts'));
+      await fireEvent.click(button('People'));
+    }
+    expect(second()).toHaveProperty('disabled', true);
+    expect(writes()).toEqual(['"s1"']);
+  } finally {
+    finishWrite();
+    finishRefresh();
+  }
+  await waitFor(() => expect(second()).toHaveProperty('disabled', false));
+  await saveSecond();
+  await waitFor(() => expect(writes()).toEqual(['"s1"', '"s2"']));
+});
+
 it('keeps credential and provider saves immediate while workspace drafts remain pending', async () => {
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const provider = primaryProvider;
   const { client, operationsController, onStatusChange, seen } = fixture(settingsDoc({ person_enrichment_providers: [provider] }));
   const writes = () => seen.filter(request => request.method !== 'GET').map(({ method, path, ifMatch }) => [method, path, ifMatch]);
   render(SettingsWorkspace, { client, operationsController, onStatusChange, category: 'search' });
@@ -918,7 +1060,6 @@ it('keeps credential and provider saves immediate while workspace drafts remain 
   expect(screen.getByText('1 unsaved change.')).toBeDefined();
   await fireEvent.click(screen.getByRole('button', { name: 'Contacts' }));
   expect(screen.getByText('1 unsaved change.')).toBeDefined();
-  expect((screen.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement).disabled).toBe(false);
   expect(writes()).toEqual([
     ['PUT', '/api/v1/settings/provider-credentials/vector.embeddings', '"credential-a"'],
     ['PUT', '/api/v1/settings/person-enrichment/providers/primary', '"s1"']
@@ -1029,7 +1170,7 @@ it.each([
   let consented = false;
   let selected = false;
   const checkedFingerprints = new Set<string>();
-  const provider = { ...providerDefaults, name: 'primary', kind: 'exa', enabled: false, endpoint: 'https://provider.example.test', credential_id: 'people.enrichment/primary', credential: { configured: false, source: 'none' } };
+  const provider = primaryProvider;
   const doc = settingsDoc({ person_enrichment_providers: [provider] });
   const { client, operationsController, onStatusChange, seen } = fixture(doc, async request => {
     const path = new URL(request.url).pathname;
