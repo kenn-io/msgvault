@@ -79,7 +79,7 @@ func TestDiscoverUsesDirectPrincipalAndEnumeratesCapabilities(t *testing.T) {
 				</D:supported-report-set>
 				<D:current-user-privilege-set>
 					<D:privilege><D:bind/></D:privilege>
-					<D:privilege><D:write-content/></D:privilege>
+					<D:privilege><D:write/></D:privilege>
 				</D:current-user-privilege-set>
 				<C:supported-address-data>
 					<C:address-data-type content-type="text/vcard" version="4.0"/>

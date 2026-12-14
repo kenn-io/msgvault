@@ -293,6 +293,33 @@ func TestICloudBootstrapSelectsSingleCredentialOrigin(t *testing.T) {
 	assert.Equal("contacts.icloud.com", client.origin.Host, "bootstrap never mutates caller credential origin")
 }
 
+func TestICloudBookDeletePrivileges(t *testing.T) {
+	var seen []string
+	var extra strings.Builder
+	for _, tc := range []struct{ book, privileges string }{
+		{"contacts", "<D:privilege><D:write/></D:privilege><D:privilege><D:bind/></D:privilege>"},
+		{"content", "<D:privilege><D:write-content/></D:privilege><D:privilege><D:bind/></D:privilege>"},
+		{"write", "<D:privilege><D:write/></D:privilege>"},
+	} {
+		fmt.Fprintf(&extra, `<D:response><D:href>/synthetic/home/%s/</D:href><D:propstat><D:prop>
+			<D:resourcetype><D:collection/><C:addressbook/></D:resourcetype>
+			<D:current-user-privilege-set>%s</D:current-user-privilege-set>
+		</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`, tc.book, tc.privileges)
+	}
+	client := newICloudTLSFixture(t, iCloudFixtureHandler(t, "https://p42-contacts.icloud.com/synthetic/home/", extra.String(), &seen))
+	discovery, err := NewICloudService(nil, client).DiscoverConnection(t.Context(), ICloudDiscoveryURL)
+	require.NoError(t, err)
+	require.Len(t, discovery.Books, 4)
+	assert.Equal(t, BookCapabilities{}, discovery.Books[0].Capabilities)
+	assert.Equal(t, BookCapabilities{
+		Create: true, CreateKnown: true, Update: true, UpdateKnown: true, Delete: true, DeleteKnown: true,
+	}, discovery.Books[1].Capabilities)
+	assert.Equal(t, BookCapabilities{
+		Create: true, CreateKnown: true, Update: true, UpdateKnown: true, DeleteKnown: true,
+	}, discovery.Books[2].Capabilities, "write-content and bind")
+	assert.False(t, discovery.Books[3].Capabilities.Delete, "write alone")
+}
+
 func TestICloudBootstrapRefusesUntrustedHomeBeforeRequest(t *testing.T) {
 	for _, home := range []string{"https://other.example/sentinel-private-path/?sentinel-secret", "http://p42-contacts.icloud.com/synthetic/home/", "https://p42-contacts.icloud.com:8443/synthetic/home/"} {
 		t.Run(home, func(t *testing.T) {
