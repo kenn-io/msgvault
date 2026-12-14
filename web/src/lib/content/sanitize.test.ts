@@ -244,6 +244,16 @@ describe('sanitizeArchivedHTML', () => {
     expect(template.content.textContent).toContain('Forwarded content');
   });
 
+  it('does not treat earlier quotes or hidden preheaders as new content', () => {
+    for (const before of ['<blockquote>Earlier quote</blockquote>', '<div style="display:none">preview</div>']) {
+      const result = sanitizeArchivedHTML(`${before}<div id="appendonsend"></div><div>Forwarded content</div>`, { messageId: 42 });
+      const template = document.createElement('template');
+      template.innerHTML = result.html;
+      expect(template.content.querySelector('[data-archived-outlook-history]')).toBeNull();
+      expect(template.content.textContent).toContain('Forwarded content');
+    }
+  });
+
   it('folds history after a nested Outlook marker through the end of the body', () => {
     const result = sanitizeArchivedHTML('<div>New words</div><div><div id="divRplyFwdMsg">From: Alice</div><p>Inner history</p></div><p>Outer history</p>', { messageId: 42 });
     const template = document.createElement('template');

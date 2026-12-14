@@ -355,6 +355,9 @@ function wrapOutlookHistory(content: DocumentFragment): void {
   before.selectNodeContents(content);
   before.setEndBefore(start);
   const fresh = before.cloneContents();
+  for (const element of fresh.querySelectorAll<HTMLElement>(`${QUOTE_ROOT_SELECTOR}, [hidden], [style]`)) {
+    if (element.matches(QUOTE_ROOT_SELECTOR) || element.hasAttribute('hidden') || element.style.display === 'none' || element.style.visibility === 'hidden') element.remove();
+  }
   if (!(fresh.textContent ?? '').trim() && !fresh.querySelector('img, video, audio')) return;
   const range = document.createRange();
   range.selectNodeContents(content);

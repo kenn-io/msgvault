@@ -72,6 +72,19 @@ describe('MessageCard', () => {
     expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Friday works.');
   });
 
+  it('falls back to the subject for a quote-only stored snippet', () => {
+    const { container } = render(MessageCard, { message: detail({ messageType: 'email', body: '', snippet: '> old words' }), expanded: false });
+    expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('Quarterly plan');
+  });
+
+  it('uses the stored snippet when the body has no fresh text', () => {
+    for (const body of ['  \n ', '> old words']) {
+      const { container, unmount } = render(MessageCard, { message: detail({ messageType: 'email', body, snippet: 'New words' }), expanded: false });
+      expect(container.querySelector('.collapsed-snippet')?.textContent).toBe('New words');
+      unmount();
+    }
+  });
+
   it('preserves angle brackets in chat sender names', () => {
     const { container } = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <Support>' }), expanded: false });
     expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <Support>');

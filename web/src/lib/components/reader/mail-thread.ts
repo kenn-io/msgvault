@@ -16,7 +16,7 @@ const ORIGINAL_MESSAGE = /^-{2,}\s*(?:original message|message d'origine|ursprü
 const HEADER_FROM = /^\*?(?:from|de|von|da|van)\s*\*?\s*:/i;
 const HEADER_FOLLOW = /^\*?(?:sent|date|envoyé|gesendet|inviato|enviado|to|à|an|subject|objet|betreff)\s*\*?\s*:/i;
 const RULE = /^_{8,}\s*$/;
-const SIGNATURE = /^-- ?$/;
+const SIGNATURE = /^-- $/;
 
 function isHeaderBlock(lines: string[], index: number): boolean {
   if (!HEADER_FROM.test(lines[index]!.trim())) return false;
@@ -32,18 +32,27 @@ function quoteStart(lines: string[]): number {
   while (trailingQuote > 0 && (lines[trailingQuote - 1]!.trim() === '' || lines[trailingQuote - 1]!.trim().startsWith('>'))) trailingQuote--;
   const quoteBoundary = trailingQuote;
   while (trailingQuote < lines.length && lines[trailingQuote]!.trim() === '') trailingQuote++;
+  let signatureEnd = trailingQuote;
+  if (trailingQuote < lines.length) {
+    const attribution = lines.findIndex((line, index) =>
+      (index + 1 >= quoteBoundary && ATTRIBUTION.test(line.trim())) ||
+      (index + 2 >= quoteBoundary && index + 1 < lines.length && /^(?:on|le|am)\b/i.test(line.trim()) && ATTRIBUTION.test(`${line.trim()} ${lines[index + 1]!.trim()}`))
+    );
+    if (attribution >= 0) {
+      signatureEnd = attribution;
+      while (signatureEnd > 0 && lines[signatureEnd - 1]!.trim() === '') signatureEnd--;
+    }
+  }
   let lastUnsafeSignatureLine = -1;
-  let lastSignatureContact = -1;
-  for (let index = 0; index < trailingQuote; index++) {
+  for (let index = 0; index < signatureEnd; index++) {
     const text = lines[index]!.trim();
     if (!text || text.startsWith('>') || ATTRIBUTION.test(text) || /^(?:p\.?s\.?\b)/i.test(text)) lastUnsafeSignatureLine = index;
-    if (/\S+@\S+|(?:\+?\d[\d ()-]{6,}\d)/.test(text)) lastSignatureContact = index;
   }
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!.trim();
     if (SIGNATURE.test(lines[index]!.replace(/\r$/, ''))) {
       // Don't hide a reply or a new paragraph after a signature-like separator.
-      if (lastUnsafeSignatureLine <= index && lastSignatureContact > index) return index;
+      if (lastUnsafeSignatureLine <= index) return index;
     }
     if (ORIGINAL_MESSAGE.test(line)) return index;
     if (RULE.test(line) && lines.slice(index + 1, index + 3).some((next) => HEADER_FROM.test(next.trim()))) return index;
@@ -77,7 +86,10 @@ export function splitReply(body: string): ReplyParts {
 
 /** One line of the new words, for a folded card. */
 export function freshSnippet(body: string, max = 200): string {
-  const line = splitReply(body).fresh.replace(/\s+/g, ' ').trim();
+  const text = body.replace(/\r\n?/g, '\n');
+  const lines = text.split('\n');
+  if (quoteStart(lines) === 0) return '';
+  const line = splitReply(text).fresh.split('\n').filter((part) => !part.trimStart().startsWith('>')).join(' ').replace(/\s+/g, ' ').trim();
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 

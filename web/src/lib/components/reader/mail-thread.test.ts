@@ -19,6 +19,9 @@ describe('mail-thread', () => {
 
   it('folds the signature and trailing quoted lines', () => {
     expect(splitReply('Thanks!\n-- \nSam\n+1 555 0100').fresh).toBe('Thanks!');
+    expect(splitReply('Thanks!\n-- \nSam').fresh).toBe('Thanks!');
+    expect(splitReply('Thanks!\n-- \nSam\n\nOn Tue, Ana wrote:\n> old')).toEqual({ fresh: 'Thanks!', folded: '-- \nSam\n\nOn Tue, Ana wrote:\n> old' });
+    expect(splitReply('Thanks!\n--\nSam').folded).toBe('');
     expect(splitReply('Agreed.\n\n> earlier\n>\n> more').fresh).toBe('Agreed.');
   });
 
@@ -41,13 +44,15 @@ describe('mail-thread', () => {
     expect(splitReply(body)).toEqual({ fresh: body, folded: '' });
     const mid = 'Hello.\n-- \nP.S. One more thing.\nOn Mon, Bob wrote:\n> Question\nMy answer.';
     expect(splitReply(mid)).toEqual({ fresh: mid, folded: '' });
-    const answer = 'Hello.\n-- \nHere is my answer.';
+    const answer = 'Hello.\n-- \nP.S. Here is my answer.';
     expect(splitReply(answer)).toEqual({ fresh: answer, folded: '' });
   });
 
   it('gives one line of the new words', () => {
     expect(freshSnippet('Hi Ana,\n\nFriday works.\n\nOn Mon, Ana wrote:\n> When?')).toBe('Hi Ana, Friday works.');
     expect(freshSnippet('a'.repeat(300), 20)).toHaveLength(20);
+    expect(freshSnippet('On Tue, Ana wrote:\n> old')).toBe('');
+    expect(freshSnippet('> old\nAnswer')).toBe('Answer');
   });
 
   it('labels the pause between two messages', () => {
