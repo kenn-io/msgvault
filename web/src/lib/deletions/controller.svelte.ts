@@ -7,9 +7,9 @@ import { loadFailureFrom, type LoadFailure } from '../explore/loader.svelte';
 /** Shared staged deletion list and cancellation. */
 export class DeletionsController {
   batches = $state<DeletionManifestSummary[]>([]);
+  visible = $derived(this.batches.some(batch => ['pending', 'in_progress', 'failed'].includes(batch.status)));
   loading = $state(false);
   loadFailure = $state<LoadFailure>();
-  visible = $derived(this.batches.some(batch => ['pending', 'in_progress', 'failed'].includes(batch.status)));
   #client: APIClient;
   #disposed = false;
   #loaded = false;
@@ -33,19 +33,13 @@ export class DeletionsController {
       try {
         const { data, error, response } = await listDeletions(undefined, { ...this.#client, signal: controller.signal });
         if (controller.signal.aborted || this.#disposed) return;
-        if (!data) {
-          this.loadFailure = loadFailureFrom(new ExploreAPIError(response.status, error));
-          return;
-        }
+        if (!data) { this.loadFailure = loadFailureFrom(new ExploreAPIError(response.status, error)); return; }
         const next = data.manifests ?? [];
         this.batches = next;
         this.#loaded = true;
         this.loadFailure = undefined;
         this.loading = false;
-      } catch (cause) {
-        if (controller.signal.aborted || this.#disposed) return;
-        this.loadFailure = loadFailureFrom(cause);
-      }
+      } catch (cause) { if (!controller.signal.aborted && !this.#disposed) this.loadFailure = loadFailureFrom(cause); }
       finally { this.loading = false; this.#list = undefined; }
     })();
     return this.#list;
