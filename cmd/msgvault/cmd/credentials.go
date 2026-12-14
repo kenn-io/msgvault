@@ -148,6 +148,8 @@ func configuredCredentialEndpoint(cfg *config.Config, id string) (string, error)
 		return cfg.Vector.Embeddings.Endpoint, nil
 	case providercredentials.VectorMultimodalID:
 		return cfg.Vector.Multimodal.Endpoint, nil
+	case providercredentials.VectorRerankID:
+		return cfg.Vector.Rerank.Endpoint, nil
 	}
 	for _, provider := range cfg.People.Enrichment.Providers {
 		if providercredentials.PersonEnrichmentID(provider.Name) == id {
@@ -177,6 +179,7 @@ func configuredCredentialEnvironments(cfg *config.Config) []credentialEnvironmen
 	entries := []credentialEnvironment{
 		{providercredentials.VectorEmbeddingsID, cfg.Vector.Embeddings.APIKeyEnv},
 		{providercredentials.VectorMultimodalID, cfg.Vector.Multimodal.APIKeyEnv},
+		{providercredentials.VectorRerankID, cfg.Vector.Rerank.EffectiveAPIKeyEnv()},
 	}
 	if cfg.People.Enrichment.SuppressionKeyEnv != providercredentials.StoredSuppressionEnvironment {
 		entries = append(entries, credentialEnvironment{providercredentials.PersonEnrichmentSuppressionID, cfg.People.Enrichment.SuppressionKeyEnv})
