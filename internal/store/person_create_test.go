@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -890,21 +891,23 @@ func archiveSnapshot(t *testing.T, st *store.Store) string {
 		`SELECT person_id, inference_revision FROM person_carddav_inference_state ORDER BY person_id`,
 		`SELECT key, value FROM archive_metadata ORDER BY key`,
 	} {
-		rows, err := st.DB().QueryContext(t.Context(), query)
-		require.NoError(t, err, query)
-		columns, err := rows.Columns()
-		require.NoError(t, err)
-		for rows.Next() {
-			values := make([]any, len(columns))
-			pointers := make([]any, len(columns))
-			for i := range values {
-				pointers[i] = &values[i]
+		func() {
+			rows, err := st.DB().QueryContext(t.Context(), query)
+			require.NoError(t, err, query)
+			defer func() { _ = rows.Close() }()
+			columns, err := rows.Columns()
+			require.NoError(t, err)
+			for rows.Next() {
+				values := make([]any, len(columns))
+				pointers := make([]any, len(columns))
+				for i := range values {
+					pointers[i] = &values[i]
+				}
+				require.NoError(t, rows.Scan(pointers...))
+				parts = append(parts, fmt.Sprint(values...))
 			}
-			require.NoError(t, rows.Scan(pointers...))
-			parts = append(parts, fmt.Sprint(values...))
-		}
-		require.NoError(t, rows.Err())
-		require.NoError(t, rows.Close())
+			require.NoError(t, rows.Err())
+		}()
 	}
 	return strings.Join(parts, "\n")
 }
@@ -964,7 +967,7 @@ func TestSeedPersonUsesProfileNameForNewParticipant(t *testing.T) {
 	assert.Equal(t, "Octo Cat", *person.DisplayName)
 	var name string
 	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(),
-		`SELECT display_name FROM participants WHERE id = `+fmt.Sprint(person.ParticipantIDs[0])).Scan(&name))
+		`SELECT display_name FROM participants WHERE id = `+strconv.FormatInt(person.ParticipantIDs[0], 10)).Scan(&name))
 	assert.Equal(t, "Octo Cat", name)
 }
 
@@ -1030,7 +1033,7 @@ func TestSeedPersonDropsEmailHeldByAnotherPerson(t *testing.T) {
 	var links, bindings int
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participant_links`).Scan(&links))
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
-		`SELECT COUNT(*) FROM person_participants WHERE person_id = `+fmt.Sprint(holder)).Scan(&bindings))
+		`SELECT COUNT(*) FROM person_participants WHERE person_id = `+strconv.FormatInt(holder, 10)).Scan(&bindings))
 	assert.Zero(links)
 	assert.Zero(bindings)
 }
@@ -1086,7 +1089,7 @@ func TestSeedPersonSkipsAmbiguousCompanyKeepsMatchedAndInferred(t *testing.T) {
 			store.OrganizationInput{Name: "Twin Org", Kind: store.OrganizationKindCompany})
 		require.NoError(err)
 	}
-	_, err := f.Store.CreateOrganizationContext(t.Context(),
+	solo, err := f.Store.CreateOrganizationContext(t.Context(),
 		store.OrganizationInput{Name: "Solo Org", Kind: store.OrganizationKindCompany})
 	require.NoError(err)
 	for login, want := range map[string]int{"octo-twin": 0, "octo-solo": 1, "octo-new": 1} {
@@ -1101,8 +1104,16 @@ func TestSeedPersonSkipsAmbiguousCompanyKeepsMatchedAndInferred(t *testing.T) {
 			assert.Equal(t, store.ProvenanceEnrichment, employment.Source)
 			assert.True(t, employment.IsPrimary, login)
 			assert.True(t, employment.IsCurrent, login)
-			require.NotNil(t, employment.SourceRef, login)
+			require.NotNil(employment.SourceRef, login)
 			assert.Equal(t, seedRef, *employment.SourceRef)
+			org, err := f.Store.GetOrganizationContext(t.Context(), employment.OrganizationID)
+			require.NoError(err)
+			assert.Equal(t, company, org.Name, login)
+			if login == "octo-solo" {
+				assert.Equal(t, solo.ID, org.ID, "an existing organization is reused")
+			} else {
+				assert.Greater(t, org.ID, solo.ID, "an unmatched company creates a new organization")
+			}
 		}
 	}
 }
@@ -1165,7 +1176,7 @@ func TestSeedPersonPromotesUnboundClusterWithExplicitName(t *testing.T) {
 	assert.ElementsMatch([]int64{lower, github}, person.ParticipantIDs)
 	var name string
 	require.NoError(f.Store.DB().QueryRowContext(t.Context(),
-		`SELECT display_name FROM participants WHERE id = `+fmt.Sprint(github)).Scan(&name))
+		`SELECT display_name FROM participants WHERE id = `+strconv.FormatInt(github, 10)).Scan(&name))
 	assert.Equal("Existing GitHub Name", name)
 }
 

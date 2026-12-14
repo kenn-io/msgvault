@@ -113,6 +113,10 @@ Both conflicts exit with an error. Text-mode ambiguity errors give a summary;
 [person creation conflict details](../api-server.md#person-creation-conflicts)
 for both response shapes.
 
+To start from someone's public GitHub profile instead, run
+`msgvault person create --github <login>`; see
+[Create a person from a GitHub profile](github.md#create-a-person-from-a-github-profile).
+
 Without `--publish`, the new person stays in your archive. Add `--publish` to
 send the profile to your configured
 [CardDAV write target](people-carddav.md#sync-and-publish-selected-people). If

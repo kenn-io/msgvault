@@ -67,7 +67,8 @@ the command fails and sends nothing. Organization accounts are refused. An
 email that another person's card or an unlinked participant already holds is
 reported and left out; it is never linked or merged. A blog that is not an
 http(s) address is left out. The company appears on the proposed card for
-approval. If it matches several organizations it is left out; add it with
+approval. It reuses a matching organization, or creates one when none matches,
+as `--org` does. If it matches several organizations it is left out; add it with
 `msgvault employment add --person <id> --organization <id>`. A profile with no
 name uses an observed name from the login's linked participants, else the
 login. See the

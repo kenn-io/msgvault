@@ -278,7 +278,7 @@ func TestPersonCreateGitHubRejectsOtherContentFlags(t *testing.T) {
 			command.SetArgs(append([]string{"--github", "octo-cat"}, flags...))
 			err := command.Execute()
 			require.Error(t, err)
-			assert.Contains(t, err.Error(), "--github cannot be combined with --"+flags[0][2:])
+			assert.Contains(t, err.Error(), "if any flags in the group [github "+flags[0][2:]+"] are set")
 			assert.Zero(t, requests.Load())
 		})
 	}
@@ -321,23 +321,21 @@ func fakeGitHubProfiles(t *testing.T, users map[string]string) (requests *int) {
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	http.DefaultTransport = testTransport(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host != "api.github.com" {
-			t.Errorf("unexpected request to %s", req.URL)
+		if !assert.Equal(t, "api.github.com", req.URL.Host, "unexpected request to %s", req.URL) {
 			return nil, fmt.Errorf("blocked request to %s", req.URL.Host)
 		}
 		*requests++
-		status, body := http.StatusOK, ""
-		if user, ok := users[strings.TrimPrefix(req.URL.Path, "/users/")]; ok {
-			body = user
-		} else {
-			status, body = http.StatusNotFound, `{"message":"Not Found"}`
+		recorder := httptest.NewRecorder()
+		recorder.Header().Set("Content-Type", "application/json")
+		user, ok := users[strings.TrimPrefix(req.URL.Path, "/users/")]
+		if !ok {
+			recorder.WriteHeader(http.StatusNotFound)
+			user = `{"message":"Not Found"}`
 		}
-		return &http.Response{
-			StatusCode: status, Status: http.StatusText(status), Proto: "HTTP/1.1", ProtoMajor: 1, ProtoMinor: 1,
-			Header:  http.Header{"Content-Type": {"application/json"}},
-			Body:    io.NopCloser(strings.NewReader(body)),
-			Request: req,
-		}, nil
+		_, _ = recorder.WriteString(user)
+		response := recorder.Result()
+		response.Request = req
+		return response, nil
 	})
 	t.Setenv(config.DefaultGitHubTokenEnv, "synthetic")
 	return requests
@@ -371,7 +369,7 @@ func TestPersonCreateGitHubCreatesAndReturnsExisting(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Created person 1: Octo Cat\n", out)
 
-	out, err = githubPersonCreate(t, cfg, "--github", "octo-cat")
+	_, err = githubPersonCreate(t, cfg, "--github", "octo-cat")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "already belongs to person 1")
 	assert.Contains(t, err.Error(), "--if-exists return")

@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"net/mail"
 	"strings"
 
@@ -42,6 +41,11 @@ func newPersonCreateCommand() *cobra.Command {
 	flags.BoolVar(&jsonOutput, flagJSON, false, "Output the created person as JSON")
 	flags.BoolVar(&publish, "publish", false,
 		"Publish the new person to CardDAV")
+	// The profile supplies the card, and a GitHub-sourced card needs export
+	// approval, so it is published later with person publish.
+	for _, name := range []string{"name", "email", "phone", "org", "title", "address", "note", "publish"} {
+		command.MarkFlagsMutuallyExclusive("github", name)
+	}
 	command.RunE = func(cmd *cobra.Command, args []string) error {
 		input.IfExists = store.PersonIfExists(ifExists)
 		// Omit the default so creation still works against older daemons.
@@ -82,7 +86,24 @@ func newPersonCreateCommand() *cobra.Command {
 			return errors.New("person creation response was empty")
 		}
 		out := cmd.OutOrStdout()
-		err = writePersonCreateResult(out, person, input.Name, jsonOutput)
+		if jsonOutput {
+			err = json.MarshalEncode(jsontext.NewEncoder(out), person, json.Deterministic(true))
+		} else if person.Ensure != nil && store.PersonEnsureStatus(person.Ensure.Status) == store.PersonEnsureMatchedExisting {
+			name := ""
+			if person.DisplayName != nil {
+				name = *person.DisplayName
+			}
+			if len(person.Ensure.MatchBasis) > 0 {
+				match := person.Ensure.MatchBasis[0]
+				_, err = fmt.Fprintf(out, "Matched person %d (%s) by %s %s\n", person.ID,
+					textutil.SanitizeTerminal(name), match.Kind, textutil.SanitizeTerminal(match.Value))
+			} else {
+				_, err = fmt.Fprintf(out, "Matched person %d (%s)\n", person.ID, textutil.SanitizeTerminal(name))
+			}
+		} else {
+			_, err = fmt.Fprintf(out, "Created person %d: %s\n",
+				person.ID, textutil.SanitizeTerminal(strings.TrimSpace(input.Name)))
+		}
 		if err != nil {
 			return fmt.Errorf("write created person: %w", err)
 		}
@@ -111,48 +132,11 @@ func newPersonCreateCommand() *cobra.Command {
 	return command
 }
 
-// writePersonCreateResult prints a created or matched person. createdName is
-// the name to show for a new person when the response carries none.
-func writePersonCreateResult(out io.Writer, person *generated.Person, createdName string, jsonOutput bool) error {
-	var err error
-	if jsonOutput {
-		err = json.MarshalEncode(jsontext.NewEncoder(out), person, json.Deterministic(true))
-	} else if person.Ensure != nil && store.PersonEnsureStatus(person.Ensure.Status) == store.PersonEnsureMatchedExisting {
-		name := ""
-		if person.DisplayName != nil {
-			name = *person.DisplayName
-		}
-		if len(person.Ensure.MatchBasis) > 0 {
-			match := person.Ensure.MatchBasis[0]
-			_, err = fmt.Fprintf(out, "Matched person %d (%s) by %s %s\n", person.ID,
-				textutil.SanitizeTerminal(name), match.Kind, textutil.SanitizeTerminal(match.Value))
-		} else {
-			_, err = fmt.Fprintf(out, "Matched person %d (%s)\n", person.ID, textutil.SanitizeTerminal(name))
-		}
-	} else {
-		_, err = fmt.Fprintf(out, "Created person %d: %s\n",
-			person.ID, textutil.SanitizeTerminal(strings.TrimSpace(createdName)))
-	}
-	return err
-}
-
-// personCreateGitHubExclusive are the flags a GitHub seed cannot combine
-// with: the profile supplies the card, and a GitHub-sourced card needs export
-// approval, so it is published later with person publish.
-var personCreateGitHubExclusive = []string{
-	"name", "email", "phone", "org", "title", "address", "note", "publish",
-}
-
 // runPersonCreateGitHub seeds a person from a public GitHub profile. The
 // daemon runs it so it holds the token and a caller cannot supply the profile.
 func runPersonCreateGitHub(
 	cmd *cobra.Command, args []string, login string, ifExists store.PersonIfExists, jsonOutput bool,
 ) error {
-	for _, name := range personCreateGitHubExclusive {
-		if cmd.Flags().Changed(name) {
-			return usageErr(cmd, fmt.Errorf("--github cannot be combined with --%s", name))
-		}
-	}
 	if ifExists != "" && ifExists != store.PersonIfExistsError && ifExists != store.PersonIfExistsReturn {
 		return usageErr(cmd, fmt.Errorf("%w: if_exists must be error or return", store.ErrPersonCreateInvalid))
 	}
@@ -192,27 +176,30 @@ func runPersonCreateGitHub(
 		return fmt.Errorf("GitHub user %s already belongs to person %d; use msgvault person get %d "+
 			"or --if-exists return", profile.Login, person.ID, person.ID)
 	}
-	// Share the REST response's output block through its generated shape.
-	data, err := json.Marshal(person)
-	if err != nil {
-		return fmt.Errorf("encode person: %w", err)
-	}
-	var view generated.Person
-	if err := json.Unmarshal(data, &view); err != nil {
-		return fmt.Errorf("convert person: %w", err)
-	}
-	createdName := ""
-	if person.DisplayName != nil {
-		createdName = *person.DisplayName
-	}
-	if err := writePersonCreateResult(cmd.OutOrStdout(), &view, createdName, jsonOutput); err != nil {
-		return fmt.Errorf("write created person: %w", err)
-	}
-	if !jsonOutput {
-		for _, left := range person.Ensure.UnappliedContacts {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Left out %s %s: another person or participant already holds it\n",
-				left.Kind, textutil.SanitizeTerminal(left.Value))
+	// The store person is the daemon's REST person shape; the seed never has
+	// a match basis, so the plain lines below match the REST output block.
+	out := cmd.OutOrStdout()
+	if jsonOutput {
+		err = json.MarshalEncode(jsontext.NewEncoder(out), person, json.Deterministic(true))
+	} else {
+		name := ""
+		if person.DisplayName != nil {
+			name = textutil.SanitizeTerminal(*person.DisplayName)
 		}
+		if matched {
+			_, err = fmt.Fprintf(out, "Matched person %d (%s)\n", person.ID, name)
+		} else {
+			_, err = fmt.Fprintf(out, "Created person %d: %s\n", person.ID, name)
+		}
+		for _, left := range person.Ensure.UnappliedContacts {
+			if err == nil {
+				_, err = fmt.Fprintf(out, "Left out %s %s: another person or participant already holds it\n",
+					left.Kind, textutil.SanitizeTerminal(left.Value))
+			}
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("write created person: %w", err)
 	}
 	return nil
 }

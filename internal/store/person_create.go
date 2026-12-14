@@ -576,8 +576,8 @@ type PersonProfileSeed struct {
 // A participant cluster that already has a person is returned with no write,
 // and one split across people is a binding conflict. Everything commits or
 // rolls back together. Fields that fail the creation limits are dropped, and
-// an email another person's card holds is reported in UnappliedContacts and
-// never linked or bound.
+// an email another person or an unlinked participant holds is reported in
+// UnappliedContacts and never linked or bound.
 func (s *Store) CreatePersonFromParticipantSeedContext(
 	ctx context.Context, identifierType, identifierValue, displayName string, seed PersonProfileSeed,
 ) (*Person, error) {
@@ -601,7 +601,7 @@ func (s *Store) CreatePersonFromParticipantSeedContext(
 		members := []int64{}
 		if found {
 			newName = "" // An existing participant keeps its own name.
-			edges, err := s.loadLinkEdgesTxContext(ctx, tx)
+			edges, err := s.loadComponentEdgesTxContext(ctx, tx, participantID, participantID)
 			if err != nil {
 				return err
 			}
@@ -671,10 +671,11 @@ func (s *Store) CreatePersonFromParticipantSeedContext(
 }
 
 // seedPersonProfileTx stores the seed under enrichment provenance, so the card
-// needs export approval, and returns the email it left out because another
-// person's card or an unlinked participant holds it. The name row is stored
-// only when the profile supplied the name. An address on two cards would give CardDAV delivery
-// two holders for one endpoint.
+// needs export approval. The name row is stored only when the profile supplied
+// the name. An email another person or an unlinked participant holds is left
+// out and returned, since an address on two cards would give CardDAV delivery
+// two holders for one endpoint. A company that matches no organization creates
+// one, as person create --org does; one that matches several is left out.
 func (s *Store) seedPersonProfileTx(
 	ctx context.Context, tx *loggedTx, personID int64, name string, nameFromProfile bool, seed PersonProfileSeed,
 ) ([]PersonUnappliedContact, error) {

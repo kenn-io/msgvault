@@ -5117,7 +5117,8 @@ participants is kept. A company that matches several organizations is left out;
 add it with `msgvault employment add --person <id> --organization <id>`. A
 blog that is not an http(s) address is left out. A profile with no name uses an
 observed name from the login's linked participants, else the login. The company
-appears on the proposed card for approval.
+appears on the proposed card for approval; like `--org`, it reuses a matching
+organization or creates one when none matches.
 
 `promote` seeds a new profile with the first nonblank observed name in its
 linked cluster, ordered by participant ID, and leaves the name empty if no

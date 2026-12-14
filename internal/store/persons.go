@@ -107,8 +107,16 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 			return fmt.Errorf("participant %d: %w", participantID, ErrParticipantNotFound)
 		}
 
-		var err error
-		person, created, err = s.createPersonFromParticipantTx(ctx, tx, participantID, displayName)
+		edges, err := s.loadLinkEdgesTxContext(ctx, tx)
+		if err != nil {
+			return err
+		}
+		members := sortedComponentMembers(participantID, edges)
+		personIDs, err := personIDsForParticipantsTx(ctx, tx, members)
+		if err != nil {
+			return err
+		}
+		person, created, err = s.createPersonFromComponentTx(ctx, tx, members, personIDs, displayName)
 		return err
 	})
 	if err != nil {
@@ -117,27 +125,10 @@ func (s *Store) CreatePersonFromParticipantWithDisplayNameContext(
 	return person, created, nil
 }
 
-// createPersonFromParticipantTx promotes the participant's cluster inside the
-// caller's identity-locked transaction: a cluster with no person gets one
+// createPersonFromComponentTx promotes a resolved participant cluster inside
+// the caller's identity-locked transaction: a cluster with no person gets one
 // named displayName (nil seeds the first observed cluster name), then every
 // member is bound. A cluster split across people is a binding conflict.
-func (s *Store) createPersonFromParticipantTx(
-	ctx context.Context, tx *loggedTx, participantID int64, displayName *string,
-) (*Person, bool, error) {
-	edges, err := s.loadLinkEdgesTxContext(ctx, tx)
-	if err != nil {
-		return nil, false, err
-	}
-	members := sortedComponentMembers(participantID, edges)
-	personIDs, err := personIDsForParticipantsTx(ctx, tx, members)
-	if err != nil {
-		return nil, false, err
-	}
-	return s.createPersonFromComponentTx(ctx, tx, members, personIDs, displayName)
-}
-
-// createPersonFromComponentTx is createPersonFromParticipantTx for a caller
-// that already resolved the cluster's members and the people that own them.
 func (s *Store) createPersonFromComponentTx(
 	ctx context.Context, tx *loggedTx, members, personIDs []int64, displayName *string,
 ) (*Person, bool, error) {
