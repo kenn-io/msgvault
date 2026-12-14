@@ -2,13 +2,10 @@ package sync
 
 import (
 	"context"
-	"crypto/sha256"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -25,39 +22,18 @@ var errAttachmentRepairInconclusive = errors.New("attachment repair is inconclus
 const (
 	syncItemKindAttachmentInconclusive = "attachment_inconclusive"
 	syncItemKindAttachmentRepaired     = "attachment_repaired"
-	attachmentDeferralPrefix           = "MIME incomplete; waiting for new RAW or decoder ("
 )
 
-var attachmentDecoderVersion = mimeDecoderVersion()
-
-func mimeDecoderVersion() string {
-	version := strconv.Itoa(mime.DecoderVersion)
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, dep := range info.Deps {
-			if dep.Path == "github.com/jhillyerd/enmime/v2" {
-				if dep.Replace != nil {
-					dep = dep.Replace
-				}
-				if dep.Version != "" {
-					return version + ", enmime " + dep.Version
-				}
-				break
-			}
-		}
+func attachmentDecoderVersion(detail string) int {
+	version, ok := strings.CutPrefix(detail, "MIME decoder v")
+	if !ok {
+		return 0
 	}
-	return version
-}
-
-func attachmentRepairInput(raw []byte, decoderVersion string) string {
-	return fmt.Sprintf("MIME decoder %s, RAW SHA-256 %x", decoderVersion, sha256.Sum256(raw))
-}
-
-func attachmentInputFromDetail(detail string) string {
-	// Earlier repair outcomes stored the input without the explanatory text.
-	if input, ok := strings.CutPrefix(detail, attachmentDeferralPrefix); ok {
-		return strings.TrimSuffix(input, ")")
+	n, err := strconv.Atoi(version)
+	if err != nil {
+		return 0
 	}
-	return detail
+	return n
 }
 
 func (s *Syncer) queueChangedAttachmentRepairs(ctx context.Context, sourceID int64, ids []string) ([]string, error) {
@@ -65,7 +41,7 @@ func (s *Syncer) queueChangedAttachmentRepairs(ctx context.Context, sourceID int
 	if err != nil {
 		return nil, err
 	}
-	s.deferredAttachmentRepairs = make(map[string]string, len(deferred))
+	s.deferredAttachmentRepairs = make(map[string]int, len(deferred))
 	queued := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		queued[id] = true
@@ -73,21 +49,11 @@ func (s *Syncer) queueChangedAttachmentRepairs(ctx context.Context, sourceID int
 
 	for _, repair := range deferred {
 		id := repair.SourceMessageID
-		input := attachmentInputFromDetail(repair.Detail)
-		s.deferredAttachmentRepairs[id] = input
-		if s.opts.AttachmentsDir == "" || s.pendingAttachmentRepairs[id]&materializeMIME != 0 {
+		version := attachmentDecoderVersion(repair.Detail)
+		s.deferredAttachmentRepairs[id] = version
+		if version >= mime.DecoderVersion || s.opts.AttachmentsDir == "" || s.pendingAttachmentRepairs[id]&materializeMIME != 0 {
 			continue
 		}
-		// Read and compare one RAW at a time so decoded messages never pile up.
-		raw, err := s.store.GetMessageRawContext(ctx, repair.MessageID)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) && !errors.Is(err, store.ErrInvalidMessageRaw) {
-			return nil, err
-		}
-		if err == nil && attachmentRepairInput(raw, attachmentDecoderVersion) == input {
-			continue
-		}
-		// Missing or invalid RAW follows normal replay, which records an
-		// actionable error or reacquires a missing original.
 		s.pendingAttachmentRepairs[id] |= materializeMIME
 		if !queued[id] {
 			ids = append(ids, id)
@@ -110,23 +76,23 @@ func (s *Syncer) recordAttachmentRepairOutcome(ctx context.Context, messageID, s
 	return nil
 }
 
-func (s *Syncer) deferAttachmentRepair(ctx context.Context, messageID, input string) error {
-	if s.deferredAttachmentRepairs[messageID] == input {
+func (s *Syncer) deferAttachmentRepair(ctx context.Context, messageID string) error {
+	if version, ok := s.deferredAttachmentRepairs[messageID]; ok && version == mime.DecoderVersion {
 		return nil
 	}
-	detail := attachmentDeferralPrefix + input + ")"
+	detail := fmt.Sprintf("MIME decoder v%d", mime.DecoderVersion)
 	if err := s.recordAttachmentRepairOutcome(ctx, messageID, store.SyncRunItemStatusSkipped, syncItemKindAttachmentInconclusive, detail); err != nil {
 		return err
 	}
 	if s.deferredAttachmentRepairs == nil {
-		s.deferredAttachmentRepairs = make(map[string]string)
+		s.deferredAttachmentRepairs = make(map[string]int)
 	}
-	s.deferredAttachmentRepairs[messageID] = input
+	s.deferredAttachmentRepairs[messageID] = mime.DecoderVersion
 	return nil
 }
 
 func (s *Syncer) resolveAttachmentRepair(ctx context.Context, messageID string) error {
-	if s.deferredAttachmentRepairs[messageID] == "" {
+	if _, ok := s.deferredAttachmentRepairs[messageID]; !ok {
 		return nil
 	}
 	if err := s.recordAttachmentRepairOutcome(ctx, messageID, store.SyncRunItemStatusResolved, syncItemKindAttachmentRepaired, "attachment repair completed"); err != nil {
@@ -158,7 +124,7 @@ func (s *Syncer) repairPendingMIME(ctx context.Context, sourceID int64, messageI
 	parsed, err := mime.ParseWithRecovery(raw, "")
 	if err != nil {
 		// When recovery fails, the parser returns only salvaged headers.
-		return true, s.deferAttachmentRepair(ctx, messageID, attachmentRepairInput(raw, attachmentDecoderVersion))
+		return true, s.deferAttachmentRepair(ctx, messageID)
 	}
 	err = s.restoreMIMEAttachments(ctx, store.MessageIdentityGuard{
 		ID: id, SourceID: sourceID, SourceMessageID: messageID,
@@ -167,7 +133,7 @@ func (s *Syncer) repairPendingMIME(ctx context.Context, sourceID int64, messageI
 		return parsed.Incomplete, err
 	}
 	if parsed.Incomplete {
-		return true, s.deferAttachmentRepair(ctx, messageID, attachmentRepairInput(raw, attachmentDecoderVersion))
+		return true, s.deferAttachmentRepair(ctx, messageID)
 	}
 	return false, s.resolveAttachmentRepair(ctx, messageID)
 }

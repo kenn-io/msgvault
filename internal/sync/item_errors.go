@@ -38,7 +38,7 @@ func AcquisitionFailureDescription(kind string) string {
 	case syncItemKindAttachmentError:
 		return "attachment saving failed"
 	case syncItemKindAttachmentInconclusive:
-		return "MIME incomplete; waiting for new RAW or decoder"
+		return "MIME incomplete; waiting for a newer MIME decoder"
 	case syncItemKindRemoteImageError:
 		return "remote image saving failed"
 	case syncItemKindAttachmentAndRemoteImageError:

@@ -125,7 +125,7 @@ func (s *Syncer) repairPendingAttachments(ctx context.Context, sourceID int64, m
 		}
 	}
 	var pendingErr error
-	mimeInconclusive := s.deferredAttachmentRepairs[messageID] != ""
+	_, mimeInconclusive := s.deferredAttachmentRepairs[messageID]
 	if work&materializeMIME != 0 {
 		inconclusive, err := s.repairPendingMIME(ctx, sourceID, messageID)
 		mimeInconclusive = inconclusive

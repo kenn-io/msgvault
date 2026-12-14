@@ -183,7 +183,7 @@ func TestDiagnoseAcquisition(t *testing.T) {
 		a.record(a.source, true)
 		output, err := a.diagnose("")
 		require.NoError(err)
-		assert.Equal("deferred\tdeferred\tMIME incomplete; waiting for new RAW or decoder\n", output)
+		assert.Equal("deferred\tdeferred\tMIME incomplete; waiting for a newer MIME decoder\n", output)
 		assert.Equal([]map[string]string{
 			acquisitionJSON(id, "attachment_repair", "attachment_inconclusive", "deferred"),
 		}, a.diagnoseJSON("--all"))

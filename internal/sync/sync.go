@@ -108,7 +108,7 @@ type Syncer struct {
 	acquisitionSyncID         int64
 	pendingAcquisitions       map[string]struct{}
 	pendingAttachmentRepairs  map[string]materializationWork
-	deferredAttachmentRepairs map[string]string
+	deferredAttachmentRepairs map[string]int
 
 	// failedRelocationGuards holds run-scoped protection for forced
 	// relocation targets that failed this run. It is set only on the scoped
@@ -2305,10 +2305,10 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 			}
 		}
 	}
-	if attachmentErr == nil && gmailMaterialization && work&materializeMIME != 0 {
+	if attachmentErr == nil && (s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail) && (work&materializeMIME != 0 || !data.mimeIncomplete) {
 		var outcomeErr error
 		if mimeIncomplete {
-			outcomeErr = s.deferAttachmentRepair(postCommit, data.message.SourceMessageID, attachmentRepairInput(data.rawMIME, attachmentDecoderVersion))
+			outcomeErr = s.deferAttachmentRepair(postCommit, data.message.SourceMessageID)
 		} else {
 			outcomeErr = s.resolveAttachmentRepair(postCommit, data.message.SourceMessageID)
 		}
