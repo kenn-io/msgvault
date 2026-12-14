@@ -296,11 +296,6 @@ func TestSyncRecoversConflictMutationReplacedByGroup(t *testing.T) {
 				assert.ErrorContains(t, syncErr.Unwrap(), "rollback rejected")
 				assert.Zero(t, reports)
 			} else {
-				if err != nil {
-					var syncErr *cardDAVSyncError
-					require.ErrorAs(t, err, &syncErr)
-					require.NoError(t, syncErr.Unwrap())
-				}
 				require.NoError(t, err)
 				assert.Equal(t, 1, result.Created)
 				bob, err := st.GetCardDAVResourceContext(t.Context(), book.ID, server.URL+"/books/personal/bob.vcf")

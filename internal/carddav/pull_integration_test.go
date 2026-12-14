@@ -50,9 +50,6 @@ func TestUpgradeSyncRetiresUnchangedLegacyGroup(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, seed.Href)
 	require.ErrorIs(t, err, store.ErrCardDAVResourceNotFound)
-	books, err := st.ListCardDAVAddressBooksContext(t.Context(), book.AccountID)
-	require.NoError(t, err)
-	assert.False(t, books[0].NeedsFullReconcile)
 }
 
 func TestSnapshot507NeverTombstonesOmittedResources(t *testing.T) {

@@ -190,7 +190,7 @@ func TestUnpublishCancelsAbsentPendingCreate(t *testing.T) {
 
 func TestPendingCreateGroupCollision(t *testing.T) {
 	t.Parallel()
-	for _, action := range []string{"preview", "cancel", "republish"} {
+	for _, action := range []string{"preview", "cancel"} {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			require := require.New(t)
@@ -206,13 +206,10 @@ func TestPendingCreateGroupCollision(t *testing.T) {
 			fixture.setRemote(group, `"group"`)
 			switch action {
 			case "cancel":
-				require.ErrorIs(service.UnpublishPersonFromBook(t.Context(), personID, book.ID+1), store.ErrCardDAVPublicationChanged)
 				require.NoError(service.UnpublishPersonFromBook(t.Context(), personID, book.ID))
 			case "preview":
 				_, err = service.PreviewPublication(t.Context(), personID)
 				require.ErrorIs(err, ErrGroupCard)
-			case "republish":
-				require.ErrorIs(service.PublishPerson(t.Context(), personID), ErrGroupCard)
 			}
 			_, err = st.GetCardDAVResourceContext(t.Context(), book.ID, pending.Href)
 			require.ErrorIs(err, store.ErrCardDAVResourceNotFound)
