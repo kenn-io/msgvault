@@ -21,7 +21,7 @@ var (
 	searchStatusTick        = 2 * time.Second
 )
 
-// startSearchStatus prints the transient "Searching..." stderr line and keeps
+// startSearchStatus prints the transient "Searching..." line on terminals and keeps
 // it honest while the request runs: once the quiet window passes, the line
 // gains elapsed time and any concurrent daemon work reported via /health.
 // The returned stop func erases the line; call it before printing results.
@@ -39,8 +39,10 @@ func startSearchStatus(ctx context.Context, prefix string, info HTTPStoreInfo) f
 			isatty.IsCygwinTerminal(os.Stderr.Fd()),
 		start: time.Now(),
 	}
-	_, _ = fmt.Fprint(line.out, prefix)
-	line.width = len(prefix)
+	if line.tty {
+		_, _ = fmt.Fprint(line.out, prefix)
+		line.width = len(prefix)
+	}
 
 	loopCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -92,7 +94,7 @@ func (l *searchStatusLine) render(elapsed time.Duration, op *api.OperationHealth
 		// operation-gated, so the label is context, never the cause.
 		if op != nil && op.Label != "" && !l.noticed {
 			l.noticed = true
-			_, _ = fmt.Fprintf(l.out, "\nSearch still running after %s. The daemon is also running: %s.\n",
+			_, _ = fmt.Fprintf(l.out, "Search still running after %s. The daemon is also running: %s.\n",
 				elapsed.Round(time.Second), op.Label)
 		}
 		return
@@ -105,6 +107,9 @@ func (l *searchStatusLine) render(elapsed time.Duration, op *api.OperationHealth
 
 // clear erases the status line so results start on a clean line.
 func (l *searchStatusLine) clear() {
+	if !l.tty {
+		return
+	}
 	_, _ = fmt.Fprintf(l.out, "\r%s\r", strings.Repeat(" ", l.width))
 }
 

@@ -647,6 +647,8 @@ func TestSearchCmd_PrintsBackgroundIndexNote(t *testing.T) {
 			assert.Contains(out, "Lunch", "results still print")
 			assert.True(strings.HasPrefix(strings.TrimSpace(out), "["), "JSON remains an array")
 			assert.NotContains(out, "Note:")
+			assert.NotContains(errOut, "Searching", "no transient status on a pipe")
+			assert.NotContains(errOut, "\r", "no terminal erasure on a pipe")
 			if tt.wantNote == "" {
 				assert.NotContains(errOut, "Note:", "no index note without a known gap")
 			} else {

@@ -84,11 +84,9 @@ func TestSearchStatusLineRenderNonTTYPrintsNoticeOnce(t *testing.T) {
 	op := &api.OperationHealth{Busy: true, Label: "checking the search index"}
 	l.render(7*time.Second, op)
 	l.render(9*time.Second, op)
+	l.clear()
 	notice := "Search still running after 7s. The daemon is also running: checking the search index."
-	assert.Equal(1, strings.Count(buf.String(), notice),
-		"the busy notice must be printed exactly once")
-	assert.NotContains(buf.String(), "Daemon is busy")
-	assert.NotContains(buf.String(), "will finish when it does")
+	assert.Equal(notice+"\n", buf.String(), "one plain line with no erase sequence")
 }
 
 func TestStartSearchStatusLoopShowsDaemonActivity(t *testing.T) {
