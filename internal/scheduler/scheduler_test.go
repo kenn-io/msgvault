@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/netresearch/go-cron"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -23,6 +24,46 @@ import (
 	"go.kenn.io/msgvault/internal/vector"
 	"go.kenn.io/msgvault/internal/vector/embed"
 )
+
+// startupSignalSchedule observes the cron goroutine before any job can run.
+type startupSignalSchedule struct {
+	started chan struct{}
+}
+
+func (s startupSignalSchedule) Next(time.Time) time.Time {
+	close(s.started)
+	return time.Time{} // Never run the observation job.
+}
+
+func TestStartConcurrentAddAccount(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require := require.New(t)
+		assert := assert.New(t)
+		s := New(func(context.Context, string) error { return nil }).WithLogger(slog.New(slog.DiscardHandler))
+		var starters sync.WaitGroup
+		t.Cleanup(func() {
+			starters.Wait()
+			<-s.Stop().Done()
+		})
+		started := make(chan struct{})
+		_, err := s.cron.ScheduleJob(startupSignalSchedule{started: started}, cron.FuncJob(func() {}))
+		require.NoError(err)
+		starters.Go(s.Start)
+
+		// The cron goroutine starts after Start releases s.mu. Receiving its
+		// signal does not order Start's subsequent logging before AddAccount.
+		// Waiting for Start itself here would hide the original data race.
+		<-started
+		const email = "concurrent@example.test"
+		require.NoError(s.AddAccount(email, "0 0 1 1 *"))
+		starters.Wait()
+
+		assert.True(s.IsRunning())
+		statuses := s.Status()
+		require.Len(statuses, 1)
+		assert.Equal(email, statuses[0].Email)
+	})
+}
 
 func TestAddAccountReplacesExisting(t *testing.T) {
 	s := New(func(ctx context.Context, email string) error {

@@ -528,10 +528,11 @@ func (s *Scheduler) Start() {
 	s.mu.Lock()
 	s.started = true
 	s.stopped = false
+	jobCount := len(s.jobs)
 	s.mu.Unlock()
 
 	s.cron.Start()
-	s.logger.Info("scheduler started", "jobs", len(s.jobs))
+	s.logger.Info("scheduler started", "jobs", jobCount)
 }
 
 // IsRunning returns true if the scheduler has been started and not yet stopped.
