@@ -131,9 +131,10 @@ func TestKataRejectsIssueIdentifiersWithPathDelimiters(t *testing.T) {
 	assert.Zero(t, requestCount.Load())
 }
 
-func TestKataRequiresExplicitEndpoint(t *testing.T) {
-	t.Parallel()
+func TestKataWithoutLocalDaemon(t *testing.T) {
+	t.Setenv("KATA_HOME", t.TempDir())
+	t.Setenv("KATA_DB", "")
 	_, err := ConnectKata(t.Context(), IntegrationConfig{Enabled: true, DefaultProject: "msgvault", DescriptorPath: "unused.json"})
-	require.ErrorIs(t, err, ErrInsecureEndpoint)
+	require.ErrorIs(t, err, ErrUnreachable)
 	assert.Equal(t, StateDisabled, EvaluateKata(t.Context(), IntegrationConfig{}).State)
 }

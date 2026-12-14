@@ -61,10 +61,18 @@ func NewKata(options ClientOptions) (*KataClient, error) {
 	return &KataClient{transport: transport}, nil
 }
 
-// ConnectKata requires an explicit endpoint and checks the native API and project.
+// ConnectKata discovers a local endpoint when none is configured and checks the native API and project.
 func ConnectKata(ctx context.Context, cfg IntegrationConfig) (*KataClient, error) {
 	if !cfg.Enabled {
 		return nil, ErrNotFound
+	}
+	local := strings.TrimSpace(cfg.Endpoint) == ""
+	if local {
+		endpoint, err := DiscoverLocalKata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Endpoint = endpoint
 	}
 	client, err := NewKata(ClientOptions{Endpoint: cfg.Endpoint, APIKey: cfg.APIKey,
 		TrustPrivateNetwork: cfg.TrustPrivateNetwork,
@@ -77,6 +85,14 @@ func ConnectKata(ctx context.Context, cfg IntegrationConfig) (*KataClient, error
 	}
 	project := strings.TrimSpace(cfg.DefaultProject)
 	id, err := client.resolveProject(ctx, project)
+	if local && project == "msgvault" && errors.Is(err, ErrWrongProject) {
+		request := kata.InitProjectRequestBody{Name: &project, Actor: new(writeActor)}
+		var response kata.InitProjectResponseBody
+		err = client.transport.doJSON(ctx, http.MethodPost, "/api/v1/projects", request, nil, &response, http.StatusOK, http.StatusCreated)
+		if err == nil || errors.Is(err, ErrConflict) {
+			id, err = client.resolveProject(ctx, project)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -91,6 +107,9 @@ func EvaluateKata(ctx context.Context, cfg IntegrationConfig) Status {
 	}
 	client, err := ConnectKata(ctx, cfg)
 	if err != nil {
+		if strings.TrimSpace(cfg.Endpoint) == "" && errors.Is(err, ErrUnreachable) {
+			return status(StateUnreachable, project, LocalKataMessage())
+		}
 		if errors.Is(err, ErrWrongProject) {
 			return status(StateWrongProject, project, "The configured Kata project is empty or unavailable.")
 		}

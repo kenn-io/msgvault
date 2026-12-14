@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +20,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -2456,4 +2459,40 @@ func TestSettingsPatchPreservesConversationPolicy(t *testing.T) {
 			assertions.Equal(180, after.ConversationPolicy.ActivityWindowDays)
 		}
 	}
+}
+
+func TestPatchSettingsLocalKataUnavailable(t *testing.T) {
+	t.Setenv("KATA_HOME", t.TempDir())
+	t.Setenv("KATA_DB", "")
+	srv, _ := newSettingsTestServer(t, "")
+	resp := patchSettings(t, srv, `{"updates":[{"key":"integrations.kata.enabled","value":{"boolean":true}}]}`)
+	require.Equal(t, http.StatusUnprocessableEntity, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), taskclient.LocalKataMessage())
+}
+
+func TestPatchSettingsLocalKataAvailable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local discovery is unavailable on Windows")
+	}
+	home := t.TempDir()
+	t.Setenv("KATA_HOME", home)
+	t.Setenv("KATA_DB", "")
+	fake := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: "kata"}))
+	t.Cleanup(fake.Close)
+	hash := sha256.Sum256([]byte(filepath.Join(home, "kata.db")))
+	dir := filepath.Join(home, "runtime", fmt.Sprintf("%x", hash[:6]))
+	record := daemon.NewRuntimeRecord("kata", "", daemon.Endpoint{Network: "tcp", Address: strings.TrimPrefix(fake.URL, "http://")})
+	_, err := (daemon.RuntimeStore{Dir: dir}).Write(record)
+	require.NoError(t, err)
+	srv, _ := newSettingsTestServer(t, "")
+	resp := patchSettings(t, srv, `{"updates":[{"key":"integrations.kata.enabled","value":{"boolean":true}}]}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+}
+
+func TestPatchSettingsUnrelatedWithLocalKataUnavailable(t *testing.T) {
+	t.Setenv("KATA_HOME", t.TempDir())
+	t.Setenv("KATA_DB", "")
+	srv, _ := newSettingsTestServer(t, "[integrations.kata]\nenabled = true\n")
+	resp := patchSettings(t, srv, `{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 }

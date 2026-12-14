@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -69,7 +68,7 @@ func discoverMCPFamilies(ctx context.Context, st *daemonclient.Client, log *slog
 	if err != nil || settings.JSON200 == nil {
 		log.Warn("MCP Kata tools hidden because settings discovery failed", "error", err)
 	} else {
-		var enabled, endpoint bool
+		var enabled bool
 		for _, setting := range settings.JSON200.Settings {
 			if setting.Value == nil || setting.Value.SettingValue_OneOf == nil {
 				continue
@@ -79,12 +78,9 @@ func discoverMCPFamilies(ctx context.Context, st *daemonclient.Client, log *slog
 			case "integrations.kata.enabled":
 				v, _ := value.AsSettingValue_OneOf_3()
 				enabled = v.Boolean
-			case "integrations.kata.endpoint":
-				v, _ := value.AsSettingValue_OneOf_0()
-				endpoint = strings.TrimSpace(v.String) != ""
 			}
 		}
-		families.Kata = enabled && endpoint
+		families.Kata = enabled
 	}
 	return families
 }

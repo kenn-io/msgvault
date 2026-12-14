@@ -575,8 +575,8 @@ func TestKataIntegrationConfig(t *testing.T) {
 		wantErr string
 	}{
 		{name: "disabled by default", want: TaskIntegrationConfig{DefaultProject: "msgvault"}},
-		{name: "enabled needs endpoint", content: "enabled = true\n", wantErr: "[integrations.kata] endpoint is required"},
-		{name: "whitespace endpoint", content: "enabled = true\nendpoint = '  '\n", wantErr: "[integrations.kata] endpoint is required"},
+		{name: "enabled with local discovery", content: "enabled = true\n", want: TaskIntegrationConfig{Enabled: true, DefaultProject: "msgvault"}},
+		{name: "whitespace endpoint", content: "enabled = true\nendpoint = '  '\n", want: TaskIntegrationConfig{Enabled: true, Endpoint: "  ", DefaultProject: "msgvault"}},
 		{name: "reject remote plaintext", content: "endpoint = 'http://kata.example.com'\n", wantErr: "invalid [integrations.kata] endpoint"},
 		{
 			name:    "explicit connection with default project",
