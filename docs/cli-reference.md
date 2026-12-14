@@ -4295,11 +4295,9 @@ messages and the records they reference. The output directory gets its own
 is copied, but referenced local attachment and thumbnail files stay in the
 source home; the command reports how many distinct files were omitted. Use a
 full backup or the original home when the recipient needs the attachment bytes.
-The canonical spelling is `msgvault export subset`; `msgvault create-subset`
-remains available as a compatibility command.
 
 ```bash
-msgvault export subset --output ./subset-vault --rows 1000
+msgvault create-subset --output ./subset-vault --rows 1000
 MSGVAULT_HOME=./subset-vault msgvault tui
 ```
 

@@ -85,10 +85,7 @@ func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
 		SET thumbnail_hash = ?, thumbnail_path = ?
 		WHERE message_id = ? AND filename = 'b.bin'`), hashA, hashA[:2]+"/"+hashA, selected)
 	require.NoError(err)
-	// These rows have local-looking metadata but no archived bytes, so they
-	// are not part of the omitted-file count.
-	require.NoError(source.UpsertAttachment(
-		ctx, selected, "legacy.bin", "application/octet-stream", "legacy/legacy.bin", "", 12))
+	// A URL-backed attachment has no local bytes to count.
 	require.NoError(source.UpsertAttachment(
 		ctx, selected, "remote.bin", "application/octet-stream",
 		"https://files.example.test/remote.bin", subsetAttachmentHash("remote"), 12))

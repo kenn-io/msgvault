@@ -7,16 +7,19 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 )
 
-// ContentBearingAttachmentPredicate selects attachment rows whose content
-// bytes live in the local attachments tree. It is intentionally a bare
-// predicate so callers can use it with either a local or attached table.
+// contentBearing and thumbBearing select attachment rows whose bytes live
+// in the local attachments tree. The archive names archived bytes by hash
+// and refuses a stored row or thumbnail path without one, so a hashless
+// storage_path is a source locator with no bytes to capture (see
+// store.enforceAttachmentBytesHash). Only genuine URL schemes are excluded — a
+// local namespaced path is free to start with "http" (an importer may use
+// an "http-cache/" namespace), so the patterns must match the "://"
+// separator, not the bare prefix.
 const ContentBearingAttachmentPredicate = `content_hash IS NOT NULL AND content_hash != ''
 	AND storage_path IS NOT NULL AND storage_path != ''
 	AND storage_path NOT LIKE 'http://%'
 	AND storage_path NOT LIKE 'https://%'`
 
-// ThumbnailBearingAttachmentPredicate selects attachment rows whose thumbnail
-// bytes live in the local attachments tree.
 const ThumbnailBearingAttachmentPredicate = `thumbnail_hash IS NOT NULL AND thumbnail_hash != ''
 	AND thumbnail_path IS NOT NULL AND thumbnail_path != ''
 	AND thumbnail_path NOT LIKE 'http://%'
