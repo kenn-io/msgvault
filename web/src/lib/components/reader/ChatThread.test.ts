@@ -91,16 +91,20 @@ describe('ChatThread', () => {
   it('renders the selected message through the archived content frame and offers its plain text', async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ message_id: 1, recordings: [] }));
     const html = '<p>See <a href="https://example.org/guide">the guide</a></p>';
-    const { container } = render(ChatThread, {
+    const onViewModeChange = vi.fn();
+    const { container, rerender } = render(ChatThread, {
       messages: [bubble(1, { body: 'See the guide', bodyHtml: html }), bubble(2, { body: 'Second', bodyHtml: html })],
       activeId: 1,
       client: createAPIClient(fetchFn),
+      onViewModeChange,
     });
     // Only the selected bubble loads a frame; the other keeps its plain text.
     await waitFor(() => expect(container.querySelectorAll('iframe')).toHaveLength(1));
     expect(screen.getByText('Second')).toBeTruthy();
     await fireEvent.click(await screen.findByRole('button', { name: /^More actions for .+ on / }));
     await fireEvent.click(await screen.findByRole('menuitem', { name: /plain text/i }));
+    expect(onViewModeChange).toHaveBeenCalledWith(1, 'text');
+    await rerender({ viewModes: { 1: 'text' } });
     expect(container.querySelector('iframe')).toBeNull();
     expect(screen.getByText('See the guide')).toBeTruthy();
   });
@@ -111,10 +115,13 @@ describe('ChatThread', () => {
     expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe('Lunch at noon');
   });
 
-  it('shows tagless prose in full when its plain and HTML bodies are identical', () => {
-    const prose = 'The meeting moved to the small room on the second floor, so bring your own chair. '.repeat(2).trim();
-    render(ChatThread, { messages: [bubble(1, { body: prose, bodyHtml: prose, snippet: prose.slice(0, 100) }), bubble(2)], activeId: 2 });
+  it('shows tagless prose in full when its plain and HTML bodies are identical', async () => {
+    const prose = 'The meeting moved to the small room because 3 < 5 people are coming, so bring your own chair. '.repeat(2).trim();
+    const messages = [bubble(1, { body: prose, bodyHtml: prose, snippet: prose.slice(0, 100) }), bubble(2)];
+    const { rerender } = render(ChatThread, { messages, activeId: 2 });
     expect(screen.getByText(prose)).toBeTruthy();
+    await rerender({ activeId: 1, viewModes: { 1: 'text' } });
+    expect(screen.getByRole('article', { name: 'Message 1' }).querySelector('.text')?.textContent).toBe(prose);
   });
 
   it('separates the recipients of the selected message with a comma and a space', () => {

@@ -3,13 +3,16 @@ import { describe, expect, it } from 'vitest';
 import { bubbleText, chatRuns, linkify } from './chat-thread';
 
 describe('chat-thread', () => {
-  it('shows message text as written, dropping only iMessage attachment markers', () => {
-    expect(bubbleText('[video] is the tag I use', 'imessage')).toBe('[video] is the tag I use');
-    expect(bubbleText('[file: agenda.pdf] ↷ Forwarded', 'imessage')).toBe('[file: agenda.pdf] ↷ Forwarded');
-    expect(bubbleText('\ufffc', 'imessage')).toBe('');
-    expect(bubbleText('\ufffchello', 'imessage')).toBe('hello');
-    expect(bubbleText('\ufffc  \ufffc', 'imessage')).toBe('  ');
-    expect(bubbleText('a\ufffcb', 'whatsapp')).toBe('a\ufffcb');
+  it('shows message text as written, dropping only the markers of iMessage attachments', () => {
+    const attachments = [{ id: 1, stored: true, filename: 'a.jpg', mimeType: 'image/jpeg', sizeBytes: 1 }];
+    const marked = { messageType: 'imessage', attachments };
+    expect(bubbleText('[video] is the tag I use', marked)).toBe('[video] is the tag I use');
+    expect(bubbleText('[file: agenda.pdf] ↷ Forwarded', marked)).toBe('[file: agenda.pdf] ↷ Forwarded');
+    expect(bubbleText('\ufffc', marked)).toBe('');
+    expect(bubbleText('\ufffchello', marked)).toBe('hello');
+    expect(bubbleText('\ufffc  \ufffc', marked)).toBe('  ');
+    expect(bubbleText('a\ufffcb', { messageType: 'imessage', attachments: [] })).toBe('a\ufffcb');
+    expect(bubbleText('a\ufffcb', { messageType: 'whatsapp', attachments })).toBe('a\ufffcb');
   });
 
   it('links http URLs and leaves unsupported addresses as text', () => {

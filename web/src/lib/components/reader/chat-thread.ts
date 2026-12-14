@@ -1,6 +1,7 @@
 import LinkifyIt from 'linkify-it';
 
 import type { ArchiveMessageDetail } from '../../archive/types';
+import { browserTimeZone, localDate } from '../../timeline/format';
 
 /** The identity a sender is grouped by: the participant when known, else the sender text. */
 export function senderKey(message: Pick<ArchiveMessageDetail, 'sender' | 'senderParticipantID'>): string {
@@ -18,10 +19,6 @@ export interface ChatDay<T> {
   runs: ChatRun<T>[];
 }
 
-function dayKey(date: Date): string {
-  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-}
-
 export function dayLabel(date: Date): string {
   return date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
 }
@@ -32,12 +29,12 @@ export function chatRuns<T extends Pick<ArchiveMessageDetail, 'sentAt' | 'sender
 ): ChatDay<T>[] {
   const days: ChatDay<T>[] = [];
   let previous: T | undefined;
+  const timezone = browserTimeZone();
   for (const message of messages) {
-    const at = new Date(message.sentAt);
-    const key = dayKey(at);
+    const key = localDate(message.sentAt, timezone);
     let day = days[days.length - 1];
     if (!day || day.key !== key) {
-      day = { key, label: dayLabel(at), runs: [] };
+      day = { key, label: dayLabel(new Date(message.sentAt)), runs: [] };
       days.push(day);
       previous = undefined;
     }
@@ -72,7 +69,7 @@ export function linkify(text: string): TextPart[] {
   return parts;
 }
 
-/** iMessage marks each attachment's place in the text with U+FFFC; other chats keep it, and all text is otherwise shown as written. */
-export function bubbleText(raw: string, messageType?: string): string {
-  return messageType === 'imessage' ? raw.replace(/\ufffc/g, '') : raw;
+/** iMessage marks each attachment's place in the text with U+FFFC; all text is otherwise shown as written. */
+export function bubbleText(raw: string, message: Pick<ArchiveMessageDetail, 'messageType' | 'attachments'>): string {
+  return message.messageType === 'imessage' && message.attachments.length > 0 ? raw.replace(/\ufffc/g, '') : raw;
 }

@@ -20,6 +20,8 @@
     client = undefined,
     bodyPending = () => false,
     bodyErrors = {},
+    viewModes = {},
+    onViewModeChange = () => {},
     onSelect = undefined,
     onLoadBody = undefined,
     onOpenPerson = undefined,
@@ -32,6 +34,9 @@
     bodyPending?: (id: number) => boolean;
     /** Failed full-message loads, by message ID. */
     bodyErrors?: Record<number, string>;
+    /** The chosen view of each message, by message ID; unset means formatted. */
+    viewModes?: Record<number, MessageViewMode>;
+    onViewModeChange?: (id: number, mode: MessageViewMode) => void;
     onSelect?: (id: number) => void;
     /** Loads, or retries loading, a body that the conversation window sent as a snippet only. */
     onLoadBody?: (id: number) => void;
@@ -48,7 +53,6 @@
   }
 
   let menuError = $state('');
-  let viewModes = $state<Record<number, MessageViewMode>>({});
   let tasksRefresh = $state(0);
   const days = $derived(chatRuns(messages));
   // The owner's own participant IDs, known from the messages they sent.
@@ -104,9 +108,6 @@
   function showFormatted(message: ArchiveMessageDetail): boolean {
     return hasRenderableHTML(message) && (viewModes[message.id] ?? 'html') === 'html';
   }
-  function setViewMode(id: number, mode: MessageViewMode): void {
-    viewModes = { ...viewModes, [id]: mode };
-  }
   function senderName(message: ArchiveMessageDetail): string {
     return message.fromMe ? 'You' : message.sender.trim() || 'Unknown sender';
   }
@@ -137,7 +138,7 @@
         <div class="run" class:out class:in={!out}>
           <div class="col">
             {#each run.messages as message, index (message.id)}
-              {@const body = bubbleText(message.body === message.bodyHtml && message.body.includes('<') ? message.snippet : message.body || message.snippet || '', message.messageType)}
+              {@const body = bubbleText(message.body === message.bodyHtml && /<[a-z!\/?]/i.test(message.body) ? message.snippet : message.body || message.snippet || '', message)}
               {@const subject = message.subject?.trim() ?? ''}
               {@const showSubject = subject !== '' && subject !== body.trim()}
               {@const photos = message.attachments.filter(previewable)}
@@ -185,7 +186,7 @@
                   </svelte:element>
                 {/each}
                 {#if formatted}
-                  <div class="html"><ContentFrame {client} messageId={message.id} html={message.bodyHtml ?? ''} title="Message body" onShowPlainText={() => setViewMode(message.id, 'text')} /></div>
+                  <div class="html"><ContentFrame {client} messageId={message.id} html={message.bodyHtml ?? ''} title="Message body" onShowPlainText={() => onViewModeChange(message.id, 'text')} /></div>
                 {:else if body.trim()}
                   <p class="text">{#each linkify(body) as part, partIndex (partIndex)}{#if part.href}<a href={part.href} target="_blank" rel="noopener noreferrer">{part.text}</a>{:else}{part.text}{/if}{/each}</p>
                 {/if}
@@ -215,7 +216,7 @@
                 {/if}
                 {#if client}
                   <div class="tools">
-                    <MessageMenu {client} {message} hasRenderableHTML={hasRenderableHTML(message)} viewMode={viewModes[message.id] ?? 'html'} onViewModeChange={setViewMode} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} onError={(error) => menuError = error} />
+                    <MessageMenu {client} {message} hasRenderableHTML={hasRenderableHTML(message)} viewMode={viewModes[message.id] ?? 'html'} {onViewModeChange} {onOpenSettings} onTaskDialogClose={() => tasksRefresh++} onError={(error) => menuError = error} />
                     {#if menuError}<span role="alert">{menuError}</span>{/if}
                   </div>
                   <div class="extras">

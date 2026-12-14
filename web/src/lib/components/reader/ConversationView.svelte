@@ -471,6 +471,8 @@
         activeId={activeAnchor}
         bodyPending={(id) => loadingBodies.has(id)}
         {bodyErrors}
+        {viewModes}
+        onViewModeChange={changeViewMode}
         onSelect={selectChatMessage}
         onLoadBody={ensureBody}
         onOpenPerson={onOpenPerson ? (participantID, messageID) => {
