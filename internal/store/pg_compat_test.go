@@ -3,6 +3,7 @@ package store_test
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -48,31 +50,69 @@ func TestInspectMessage_TimestampScan(t *testing.T) {
 	assert.Equal(insp.InternalDate, internalDateStr, "InspectMessageDates internalDate")
 }
 
-// TestSearchMessagesQuery_SubjectLikeCaseInsensitive covers H3+H4: the
-// subject: filter and the LIKE fallback must be case-insensitive on
-// both backends. SQLite's ASCII LIKE is case-insensitive by default;
-// PG's is strict-case. The fix wraps both sides in LOWER so a query
-// for "Invoice" matches "invoice from acme".
+// Subject filters use literal, case-insensitive substring matching on both
+// backends, including accented and Greek subjects. They do not normalize
+// composed/decomposed forms or remove accents as a full-text tokenizer might.
 func TestSearchMessagesQuery_SubjectLikeCaseInsensitive(t *testing.T) {
-	require := require.New(t)
+	setupRequire := require.New(t)
 	f := storetest.New(t)
+	setupRequire.Equal(strings.HasPrefix(os.Getenv("MSGVAULT_TEST_DB"), "postgres"), f.Store.IsPostgreSQL())
 
-	mid := f.NewMessage().
-		WithSourceMessageID("subj-msg-1").
-		WithSubject("invoice from acme").
-		WithSnippet("see attached").
-		Create(t, f.Store)
-	require.NoError(f.Store.UpsertMessageBody(mid,
-		sql.NullString{String: "body", Valid: true}, sql.NullString{}), "UpsertMessageBody")
-	_, err := f.Store.BackfillFTS(nil)
-	require.NoError(err, "BackfillFTS")
+	invoice := f.NewMessage().WithSubject("invoice from acme").Create(t, f.Store)
+	accent := f.NewMessage().WithSubject("ÉCOLE résumé").Create(t, f.Store)
+	greek := f.NewMessage().WithSubject("ΣΧΟΛΕΙΟ").Create(t, f.Store)
+	literal := f.NewMessage().WithSubject(`Rate 100% a_b C:\tmp`).Create(t, f.Store)
+	composed := f.NewMessage().WithSubject("café").Create(t, f.Store)
+	decomposed := f.NewMessage().WithSubject("cafe\u0301").Create(t, f.Store)
+	empty := f.NewMessage().WithSubject("").Create(t, f.Store)
+	nullSubject := f.CreateMessage("null-subject")
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 
-	msgs, total, err := f.Store.SearchMessagesQuery(
-		&search.Query{SubjectTerms: []string{"Invoice"}}, 0, 50,
-	)
-	require.NoError(err, "SearchMessagesQuery")
-	require.Equal(int64(1), total, "Subject:Invoice (case-insensitive on both backends)")
-	require.Len(msgs, 1)
+	for _, tc := range []struct {
+		query string
+		ids   []int64
+	}{
+		{"subject:Invoice", []int64{invoice}},
+		{"subject:INVOICE", []int64{invoice}},
+		{"subject:école", []int64{accent}},
+		{"subject:ÉCOLE", []int64{accent}},
+		{"subject:σχολειο", []int64{greek}},
+		{"subject:ΣΧΟΛΕΙΟ", []int64{greek}},
+		{"subject:%", []int64{literal}},
+		{"subject:_", []int64{literal}},
+		{`subject:\`, []int64{literal}},
+		{"subject:café", []int64{composed}},
+		{"subject:cafe\u0301", []int64{decomposed}},
+		{"subject:ecole", nil},
+		{"subject:école subject:résumé", []int64{accent}},
+		{"subject:école | subject:σχολειο", []int64{accent, greek}},
+		{"subject:résumé -subject:école", nil},
+		{"-subject:école -subject:σχολειο", []int64{invoice, literal, composed, decomposed, empty, nullSubject}},
+		{"-subject:% -subject:_ -subject:\\", []int64{invoice, accent, greek, composed, decomposed, empty, nullSubject}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			require := require.New(t)
+			assert := assert.New(t)
+			q := search.ParseWithOR(tc.query, true)
+			msgs, total, err := f.Store.SearchMessagesQueryContext(t.Context(), q, 0, 50)
+			require.NoError(err)
+			ids := make([]int64, len(msgs))
+			for i, msg := range msgs {
+				ids[i] = msg.ID
+			}
+			assert.ElementsMatch(tc.ids, ids)
+			assert.Equal(int64(len(tc.ids)), total)
+
+			// Check the direct Engine path against the same expected IDs.
+			rows, err := engine.Search(t.Context(), q, 50, 0)
+			require.NoError(err)
+			engineIDs := make([]int64, len(rows))
+			for i, row := range rows {
+				engineIDs[i] = row.ID
+			}
+			assert.ElementsMatch(tc.ids, engineIDs)
+		})
+	}
 }
 
 // TestSearchMessagesQuery_ToFilterCaseInsensitive covers M2: the To/Cc/
