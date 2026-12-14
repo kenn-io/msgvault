@@ -13,6 +13,8 @@ import (
 
 	"github.com/gotd/td/tg"
 	"github.com/gotd/td/tgerr"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegram"
 )
@@ -53,15 +55,23 @@ type SyncOptions struct {
 	Limit        int
 	PageSize     int
 	Progress     func(string)
+	// NoMedia leaves media slots pending.
+	NoMedia        bool
+	AttachmentsDir string
+	MediaPolicy    attachmentpolicy.Policy
 }
 
 type SyncSummary struct {
 	Chats         int
 	MessagesAdded int64
-	LimitReached  bool
-	Paused        *FloodWaitError
-	NoAccess      []string
-	Failures      []string
+	// MediaDownloaded and MediaFailed count media files of this run.
+	MediaDownloaded int64
+	MediaFailed     int64
+	LimitReached    bool
+	Preempted       bool
+	Paused          *FloodWaitError
+	NoAccess        []string
+	Failures        []string
 }
 
 func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, opts SyncOptions) (summary *SyncSummary, retErr error) {
@@ -100,8 +110,14 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 				scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp),
 				scoped.FailSyncContext(cleanup, syncID, strings.Join(summary.Failures, "; ")),
 			)
-		case summary.LimitReached || summary.Paused != nil:
+		case summary.LimitReached || summary.Preempted || summary.Paused != nil:
 			retErr = scoped.PauseSyncWithCheckpoint(cleanup, syncID, cp)
+		case summary.MediaFailed > 0:
+			if retErr = scoped.UpdateSyncCheckpointContext(cleanup, syncID, cp); retErr != nil {
+				retErr = errors.Join(retErr, scoped.FailSyncContext(cleanup, syncID, retErr.Error()))
+			} else {
+				retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
+			}
 		default:
 			retErr = scoped.CompleteSyncAndUpdateSourceCursorContext(cleanup, syncID, sourceID, cp.PageToken)
 		}
@@ -129,6 +145,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 	if err != nil {
 		return summary, err
 	}
+	media := newMediaFetcher(api, scoped, sourceID, opts, summary)
 	owner := peerUsernames{}
 	owner.addUser(self)
 	if err := owner.record(ctx, scoped, sourceID); err != nil {
@@ -139,13 +156,17 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		if err := ctx.Err(); err != nil {
 			return summary, err
 		}
+		if jobctx.PreemptionRequested(ctx) {
+			summary.Preempted = true
+			break
+		}
 		progress := func(status string) {
 			if opts.Progress != nil {
 				opts.Progress(fmt.Sprintf("chat %d/%d (%s): %s", i+1, len(selected), chatLabel(dialog), status))
 			}
 		}
 		before := summary.MessagesAdded
-		err := syncChat(ctx, api, scoped, sourceID, writer, dialog, ownerKey, personName(self), &state, opts, summary, func() error {
+		err := syncChat(ctx, api, scoped, sourceID, writer, media, dialog, ownerKey, personName(self), &state, opts, summary, func() error {
 			cp, err := checkpoint()
 			if err != nil {
 				return err
@@ -158,9 +179,11 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		}
 		switch {
 		case paused(summary, err):
-			return summary, nil
-		case err != nil && (ctx.Err() != nil || IsSessionRevoked(err)):
+			return summary, writer.Finish(ctx)
+		case err != nil && ctx.Err() != nil:
 			return summary, err
+		case IsSessionRevoked(err) || errors.Is(err, ErrMediaStorage):
+			return summary, errors.Join(err, writer.Finish(ctx))
 		case isNoAccess(err):
 			summary.NoAccess = append(summary.NoAccess, dialog.Key)
 			progress("no access, skipped")
@@ -171,7 +194,7 @@ func Sync(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, 
 		}
 		summary.Chats++
 		progress(fmt.Sprintf("%d new messages", summary.MessagesAdded-before))
-		if summary.LimitReached {
+		if summary.LimitReached || summary.Preempted {
 			break
 		}
 	}
@@ -205,7 +228,7 @@ func stateCheckpoint(state syncState, summary *SyncSummary) (*store.Checkpoint, 
 	if err != nil {
 		return nil, err
 	}
-	return &store.Checkpoint{PageToken: string(encoded), MessagesAdded: summary.MessagesAdded, MessagesProcessed: summary.MessagesAdded, ErrorsCount: int64(len(summary.Failures))}, nil
+	return &store.Checkpoint{PageToken: string(encoded), MessagesAdded: summary.MessagesAdded, MessagesProcessed: summary.MessagesAdded, ErrorsCount: int64(len(summary.Failures)) + summary.MediaFailed}, nil
 }
 
 func SyncAccount(ctx context.Context, tokensDir string, userID int64, appVersion string, st *store.Store, sourceID int64, opts SyncOptions) (*SyncSummary, error) {
@@ -310,7 +333,7 @@ func selfUser(ctx context.Context, api *tg.Client) (*tg.User, error) {
 	return nil, errors.New("telegram did not return the signed-in user")
 }
 
-func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, writer *telegram.Writer, dialog Dialog, ownerKey, ownerName string, state *syncState, opts SyncOptions, summary *SyncSummary, saveCursor func() error) error {
+func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int64, writer *telegram.Writer, media *mediaFetcher, dialog Dialog, ownerKey, ownerName string, state *syncState, opts SyncOptions, summary *SyncSummary, saveCursor func() error) error {
 	if high := state.Peers[dialog.Key]; high > 0 && dialog.top > 0 && dialog.top <= high {
 		return nil
 	}
@@ -341,6 +364,7 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		}
 		n := newNames(page.GetUsers(), page.GetChats())
 		var messages []telegram.Message
+		var withMedia []*tg.Message
 		next := high
 		for _, raw := range page.GetMessages() {
 			if raw.GetID() <= high {
@@ -359,6 +383,9 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 				return err
 			}
 			messages = append(messages, mapped)
+			if mapped.PendingMedia != nil {
+				withMedia = append(withMedia, msg)
+			}
 		}
 		if next == high {
 			if high == 0 && !opts.After.IsZero() && dialog.top > 0 {
@@ -368,9 +395,14 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 			return nil
 		}
 		slices.SortFunc(messages, func(a, b telegram.Message) int { return int(a.ID - b.ID) })
+		slices.SortFunc(withMedia, func(a, b *tg.Message) int { return a.ID - b.ID })
 		remaining := 0
 		if opts.Limit > 0 {
 			remaining = opts.Limit - int(summary.MessagesAdded)
+		}
+		withMedia, err = media.unarchived(ctx, dialog.Key, withMedia)
+		if err != nil {
+			return err
 		}
 		chat := &telegram.Chat{ID: dialog.id, Type: dialog.exportType, Name: dialog.Title, Messages: messages}
 		writeRes, err := writer.WriteChat(ctx, chat, remaining)
@@ -397,7 +429,13 @@ func syncChat(ctx context.Context, api *tg.Client, st *store.Store, sourceID int
 		if err := saveCursor(); err != nil {
 			return err
 		}
-		if summary.LimitReached {
+		if err := media.page(ctx, dialog.Key, withMedia); err != nil {
+			return err
+		}
+		if jobctx.PreemptionRequested(ctx) {
+			summary.Preempted = true
+		}
+		if summary.LimitReached || summary.Preempted {
 			return nil
 		}
 	}

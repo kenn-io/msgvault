@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -211,4 +212,42 @@ func TestRunConfiguredTelegramSyncStopsAtYieldAndKeepsCancellation(t *testing.T)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NoError(t, jobctx.ErrorAfterYield(ctx, err))
 	assert.Equal(t, 1, calls)
+}
+
+func TestRunConfiguredTelegramSyncContinuesAfterYieldDespitePause(t *testing.T) {
+	cfg, s := newAddTelegramTestConfig(t)
+	for _, id := range []string{"user42", "user43"} {
+		_, err := s.GetOrCreateSource(telegramsync.SourceType, id)
+		require.NoError(t, err)
+	}
+	ctx, preempt := jobctx.WithPreemption(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	original := rebuildTelegramCacheAfterScheduledSync
+	t.Cleanup(func() { rebuildTelegramCacheAfterScheduledSync = original })
+	rebuildTelegramCacheAfterScheduledSync = func(context.Context, string) error { return nil }
+	var synced []int64
+	syncer := func(_ context.Context, _ string, userID int64, _ *store.Store, _ int64, _ telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
+		synced = append(synced, userID)
+		preempt()
+		return &telegramsync.SyncSummary{Paused: &telegramsync.FloodWaitError{Wait: 10 * time.Minute}}, nil
+	}
+
+	require.NoError(t, runConfiguredTelegramSync(ctx, s, syncer))
+	assert.Len(t, synced, 1)
+}
+
+func TestRunTelegramSyncStopsAccountsOnMediaStorageError(t *testing.T) {
+	cfg, s := newAddTelegramTestConfig(t)
+	for _, id := range []string{"user42", "user43"} {
+		_, err := s.GetOrCreateSource(telegramsync.SourceType, id)
+		require.NoError(t, err)
+	}
+	var synced []int64
+	syncer := func(_ context.Context, _ string, userID int64, _ *store.Store, _ int64, _ telegramsync.SyncOptions) (*telegramsync.SyncSummary, error) {
+		synced = append(synced, userID)
+		return &telegramsync.SyncSummary{}, fmt.Errorf("%w: disk full", telegramsync.ErrMediaStorage)
+	}
+
+	_, err := runTelegramSync(t.Context(), s, cfg, telegramSyncFlags{}, io.Discard, syncer)
+	require.ErrorIs(t, err, telegramsync.ErrMediaStorage)
+	assert.Len(t, synced, 1)
 }

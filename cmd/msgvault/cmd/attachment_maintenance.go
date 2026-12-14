@@ -492,6 +492,7 @@ func attachmentProducingCommand(args []string) bool {
 		"sync-slack",
 		"sync-synctech-sms",
 		"sync-teams",
+		"sync-telegram",
 		"sync-twilio",
 		"sync-bland":
 		return true

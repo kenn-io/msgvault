@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/telegramsync"
@@ -112,6 +113,9 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 			failures = append(failures, err)
 			break
 		}
+		if jobctx.PreemptionRequested(ctx) {
+			break
+		}
 		userID, err := telegramsync.ParseIdentifier(source.Identifier)
 		if err != nil {
 			return false, err
@@ -137,6 +141,9 @@ func runTelegramSync(ctx context.Context, s *store.Store, cfg *config.Config, ac
 		}
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", source.Identifier, err))
+			if errors.Is(err, telegramsync.ErrMediaStorage) {
+				break
+			}
 		}
 	}
 	if account != "" && !found {
@@ -160,7 +167,7 @@ func runConfiguredTelegramSync(ctx context.Context, s *store.Store, syncAccount 
 	if err := errors.Join(syncErr, cacheErr); err != nil {
 		return err
 	}
-	if paused {
+	if paused && !jobctx.PreemptionRequested(ctx) {
 		return scheduler.ErrDeferUntilNextTrigger
 	}
 	return nil
