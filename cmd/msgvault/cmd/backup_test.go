@@ -153,6 +153,61 @@ func TestBackupRestoreTargetCoordinatorDefersMissingCaseVariantMatch(t *testing.
 	require.ErrorAs(writeErr, &heldErr, "case-variant data-directory write lock is held")
 }
 
+func TestRestoreUnrelatedTargetLockArtifacts(t *testing.T) {
+	for _, name := range []string{daemonOwnerLockFile, writeOwnerLockFile} {
+		for _, kind := range []string{"nonempty", "symlink", "directory", "empty"} {
+			t.Run(name+"/"+kind, func(t *testing.T) {
+				target := t.TempDir()
+				path := filepath.Join(target, name)
+				switch kind {
+				case "nonempty":
+					require.NoError(t, os.WriteFile(path, []byte("user data"), 0o600))
+				case "symlink":
+					require.NoError(t, os.Symlink(filepath.Join(t.TempDir(), "missing"), path))
+				case "directory":
+					require.NoError(t, os.Mkdir(path, 0o700))
+				case "empty":
+					require.NoError(t, os.WriteFile(path, nil, 0o600))
+				}
+				cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+				coordinator, _, err := backupRestoreTargetCoordinator(target, false, cfg)
+				require.NoError(t, err)
+				root, err := os.OpenRoot(target)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, root.Close()) })
+				lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
+				if kind == "empty" {
+					require.NoError(t, err)
+					require.NoError(t, lease.Release())
+					return
+				}
+				require.ErrorContains(t, err, "not empty")
+				require.Nil(t, lease)
+				entries, err := os.ReadDir(target)
+				require.NoError(t, err)
+				require.Len(t, entries, 1, "rejection must precede lock creation")
+				if kind == "nonempty" {
+					content, err := os.ReadFile(path)
+					require.NoError(t, err)
+					assert.Equal(t, "user data", string(content))
+				}
+			})
+		}
+	}
+}
+
+func TestRefuseRestoreIntoLiveDaemonHomeBlocksConfiguredExternalDatabase(t *testing.T) {
+	dataDir := t.TempDir()
+	target := t.TempDir()
+	owner, err := tryAcquireDaemonOwnerLock(dataDir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, owner.Close()) })
+	cfg := &config.Config{Data: config.DataConfig{
+		DataDir: dataDir, DatabaseURL: "file:" + filepath.Join(target, "msgvault.db"),
+	}}
+	require.ErrorContains(t, refuseRestoreIntoLiveDaemonHome(target, cfg), "running daemon")
+}
+
 func TestRestoreUnrelatedCaseSensitiveSibling(t *testing.T) {
 	require := require.New(t)
 	parent := t.TempDir()

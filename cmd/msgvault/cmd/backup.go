@@ -642,7 +642,13 @@ func (c *daemonRestoreTargetCoordinator) validateRestoreTargetContents(
 	}
 	for _, entry := range entries {
 		if allowLockFiles && (entry.Name() == daemonOwnerLockFile || entry.Name() == writeOwnerLockFile) {
-			continue
+			info, err := entry.Info()
+			if err != nil {
+				return fmt.Errorf("inspect restore target entry %s: %w", entry.Name(), err)
+			}
+			if info.Mode().IsRegular() && info.Size() == 0 {
+				continue
+			}
 		}
 		return fmt.Errorf(
 			"restore target %s is not empty (use --overwrite to restore into it anyway)",
@@ -791,6 +797,13 @@ func refuseRestoreIntoLiveDaemonHome(target string, cfg *config.Config) error {
 		return nil
 	}
 	if cfg != nil && cfg.Data.DataDir != "" {
+		sameDir, err := restorePathsEquivalent(target, cfg.Data.DataDir)
+		if err != nil {
+			return fmt.Errorf("backup restore: compare target with configured data directory: %w", err)
+		}
+		if sameDir {
+			return nil
+		}
 		if err := refuseRestoreIntoDaemonHome(target, cfg.Data.DataDir); err != nil {
 			return err
 		}
