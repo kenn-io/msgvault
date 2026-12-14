@@ -2045,6 +2045,9 @@ func (s *Syncer) prepareMessage(
 		if parseErr != nil {
 			return nil, fmt.Errorf("strictly parse MIME message %s: %w", raw.ID, parseErr)
 		}
+		if parsed.Incomplete {
+			return nil, fmt.Errorf("strictly parse MIME message %s: parsed message is incomplete", raw.ID)
+		}
 	} else {
 		parsed, parseErr = mime.ParseWithRecovery(
 			raw.Raw,
