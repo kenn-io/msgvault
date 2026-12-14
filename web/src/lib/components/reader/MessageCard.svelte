@@ -70,6 +70,7 @@
   const isMail = $derived(isEmailMessageType(message.messageType ?? ''));
   // A reply's quoted history and signature fold away, so the card shows what was new.
   const reply = $derived(isMail ? splitReply(message.body ?? '') : { fresh: message.body ?? '', folded: '' });
+  // The body can be the HTML fallback, so use the snippet when HTML is available.
   const collapsedText = $derived(
     isMail ? freshSnippet(message.bodyHtml ? '' : message.body ?? '') || freshSnippet(message.snippet ?? '') || message.subject : message.snippet || message.subject
   );
@@ -128,6 +129,7 @@
           <ContentFrame
             {client}
             messageId={message.id}
+            mail={isMail}
             html={message.bodyHtml ?? ''}
             title="Message body"
             onShowPlainText={onViewModeChange ? () => onViewModeChange?.(message.id, 'text') : undefined}

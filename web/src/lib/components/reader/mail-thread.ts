@@ -97,8 +97,8 @@ export function splitReply(body: string): ReplyParts {
 
 function isQuoteAttribution(lines: string[], index: number): boolean {
   const length = attributionAt(lines, index);
-  if (length > 0 && lines[index + length]?.trim().startsWith('>')) return true;
-  return index > 0 && attributionAt(lines, index - 1) === 2 && (lines[index + 1]?.trim().startsWith('>') ?? false);
+  if (length > 0 && (index + length === lines.length || lines[index + length]?.trim().startsWith('>'))) return true;
+  return index > 0 && attributionAt(lines, index - 1) === 2 && (index + 1 === lines.length || (lines[index + 1]?.trim().startsWith('>') ?? false));
 }
 
 /** One line of the new words, for a folded card. */

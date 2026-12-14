@@ -218,12 +218,22 @@ describe('sanitizeArchivedHTML', () => {
     expect(toggle?.textContent).not.toContain('Sounds good');
   });
 
+  it('does not fold Outlook marker IDs in chat HTML', () => {
+    for (const id of ['appendonsend', 'divRplyFwdMsg']) {
+      const result = sanitizeArchivedHTML(`<p>Chat message</p><div id="${id}">More chat</div>`, { messageId: 42 });
+      const template = document.createElement('template');
+      template.innerHTML = result.html;
+      expect(template.content.querySelector('details')).toBeNull();
+      expect(template.content.textContent).toContain('More chat');
+    }
+  });
+
   it('folds the Outlook reply history that runs to the end of the body', () => {
     const outlook = '<div>Do you have any updates?</div><div>Best, Omar</div>' +
       '<div id="appendonsend"></div><hr style="display:inline-block;width:98%">' +
       '<div id="divRplyFwdMsg" dir="ltr"><b>From:</b> Omar<br><b>Sent:</b> Tuesday</div>' +
       '<div>Hi Sam, thanks for your email.</div>';
-    const result = sanitizeArchivedHTML(outlook, { messageId: 42 });
+    const result = sanitizeArchivedHTML(outlook, { messageId: 42, mail: true });
     const template = document.createElement('template');
     template.innerHTML = result.html;
 
@@ -237,7 +247,7 @@ describe('sanitizeArchivedHTML', () => {
   });
 
   it('leaves an Outlook forward without new content visible', () => {
-    const result = sanitizeArchivedHTML('<div id="appendonsend"></div><hr><div id="divRplyFwdMsg">From: Alice</div><div>Forwarded content</div>', { messageId: 42 });
+    const result = sanitizeArchivedHTML('<div id="appendonsend"></div><hr><div id="divRplyFwdMsg">From: Alice</div><div>Forwarded content</div>', { messageId: 42, mail: true });
     const template = document.createElement('template');
     template.innerHTML = result.html;
     expect(template.content.querySelector('details')).toBeNull();
@@ -246,7 +256,7 @@ describe('sanitizeArchivedHTML', () => {
 
   it('does not treat earlier quotes or hidden preheaders as new content', () => {
     for (const before of ['<blockquote>Earlier quote</blockquote>', '<div style="display:none">preview</div>']) {
-      const result = sanitizeArchivedHTML(`${before}<div id="appendonsend"></div><div>Forwarded content</div>`, { messageId: 42 });
+      const result = sanitizeArchivedHTML(`${before}<div id="appendonsend"></div><div>Forwarded content</div>`, { messageId: 42, mail: true });
       const template = document.createElement('template');
       template.innerHTML = result.html;
       expect(template.content.querySelector('[data-archived-outlook-history]')).toBeNull();
@@ -255,7 +265,7 @@ describe('sanitizeArchivedHTML', () => {
   });
 
   it('folds history after a nested Outlook marker through the end of the body', () => {
-    const result = sanitizeArchivedHTML('<div>New words</div><div><div id="divRplyFwdMsg">From: Alice</div><p>Inner history</p></div><p>Outer history</p>', { messageId: 42 });
+    const result = sanitizeArchivedHTML('<div>New words</div><div><div id="divRplyFwdMsg">From: Alice</div><p>Inner history</p></div><p>Outer history</p>', { messageId: 42, mail: true });
     const template = document.createElement('template');
     template.innerHTML = result.html;
     const toggle = template.content.querySelector('details');
@@ -265,7 +275,7 @@ describe('sanitizeArchivedHTML', () => {
   });
 
   it('uses the first Outlook marker outside an existing quote', () => {
-    const result = sanitizeArchivedHTML('<p>New words</p><blockquote><div id="appendonsend">Earlier quote</div></blockquote><div id="divRplyFwdMsg">First marker</div><div id="appendonsend">Second marker</div><p>History</p>', { messageId: 42 });
+    const result = sanitizeArchivedHTML('<p>New words</p><blockquote><div id="appendonsend">Earlier quote</div></blockquote><div id="divRplyFwdMsg">First marker</div><div id="appendonsend">Second marker</div><p>History</p>', { messageId: 42, mail: true });
     const template = document.createElement('template');
     template.innerHTML = result.html;
     const history = template.content.querySelector('[data-archived-outlook-history]');

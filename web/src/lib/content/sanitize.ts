@@ -6,6 +6,7 @@ import { prohibitedRemoteHost } from './url-safety';
 
 export interface ArchivedHTMLSanitizeOptions {
   messageId: number;
+  mail?: boolean;
   /** Tightens the direct data:-image caps below their hard limits — a test
    * seam mirroring the resolvers' publicationLimits. Values are clamped by
    * hardBoundedLimit and can never raise the hard caps. */
@@ -326,7 +327,7 @@ export function sanitizeArchivedHTML(
     element.removeAttribute('src');
   }
 
-  collapseQuoteChains(template.content);
+  collapseQuoteChains(template.content, options.mail ?? false);
 
   return {
     html: template.innerHTML,
@@ -371,8 +372,8 @@ function wrapOutlookHistory(content: DocumentFragment): void {
  * muted styling and folds long chains behind a native details/summary toggle
  * so the frame needs no additional script for Show/Hide quoted text.
  */
-function collapseQuoteChains(content: DocumentFragment): void {
-  wrapOutlookHistory(content);
+function collapseQuoteChains(content: DocumentFragment, mail: boolean): void {
+  if (mail) wrapOutlookHistory(content);
   for (const root of content.querySelectorAll<HTMLElement>(QUOTE_ROOT_SELECTOR)) {
     if (root.parentElement?.closest(QUOTE_ROOT_SELECTOR)) continue;
     root.setAttribute('data-archived-quote', '');

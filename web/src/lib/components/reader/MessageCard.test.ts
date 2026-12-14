@@ -56,6 +56,7 @@ describe('MessageCard', () => {
       { body: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', snippet: '> Old history', expected: 'Friday works.' },
       { body: '', snippet: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', expected: 'Friday works.' },
       { body: '', snippet: '> old words', expected: 'Quarterly plan' },
+      { body: '', snippet: 'On Tue, Ana wrote:', expected: 'Quarterly plan' },
       { body: '  \n ', snippet: 'New words', expected: 'New words' },
       { body: '> old words', snippet: 'New words', expected: 'New words' }
     ];
