@@ -52,7 +52,7 @@ func TestRunConfiguredInlineSyncRotatesAccountsAfterYield(t *testing.T) {
 			// Exercise the scheduler entrypoint, OAuth connection, MCP parser and
 			// importer checkpoints. Each pass yields during its first account;
 			// starting at config account one on every pass would starve two and three.
-			for range sources {
+			for i := range sources {
 				ctx, cancel := context.WithCancelCause(t.Context())
 				ctx, requestPreemption := jobctx.WithPreemption(ctx)
 				fixture.mu.Lock()
@@ -62,7 +62,9 @@ func TestRunConfiguredInlineSyncRotatesAccountsAfterYield(t *testing.T) {
 				}
 				fixture.mu.Unlock()
 				err := runConfiguredInlineSync(testInvocationContext(ctx, cfg, invocationOptions{}), st)
-				if cooperative {
+				if cooperative && i == len(sources)-1 {
+					requires.ErrorIs(err, scheduler.ErrDeferUntilNextTrigger)
+				} else if cooperative {
 					requires.NoError(err)
 				} else {
 					requires.ErrorIs(err, context.Canceled)

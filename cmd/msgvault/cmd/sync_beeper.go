@@ -577,18 +577,16 @@ func (r *scheduledAccountRotation) resumeAt(accountID string) {
 }
 
 // remaining returns the accounts in rotation order that the current pass has
-// not visited. A run that is not a continuation, such as a scheduled tick or a
-// manual sync, starts a new pass over every account, as does a pass with none
-// left. A continuation gets no accounts once its pass has completed: the run
-// it resumes may finish the pass just as the scheduler asks it to yield.
-func (r *scheduledAccountRotation) remaining(accountIDs []string, continuation bool) []string {
+// not visited. A fresh trigger starts a new pass unless preserveOpen is set
+// and a pass is unfinished. A continuation after a completed pass has no work.
+func (r *scheduledAccountRotation) remaining(accountIDs []string, continuation, preserveOpen bool) []string {
 	ordered := r.order(accountIDs)
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if continuation && !r.passOpen {
 		return nil
 	}
-	if !continuation {
+	if !continuation && (!preserveOpen || !r.passOpen) {
 		r.visited = nil
 	}
 	r.passOpen = true
@@ -632,10 +630,9 @@ func (r *scheduledAccountRotation) completePass(accountIDs []string) bool {
 // A pass gives every account one turn, whether the account finishes, fails, or
 // stops at a boundary; stopped accounts resume from their own cursors on their
 // next turn. A run asked to yield gets a follow-up from the scheduler, which
-// visits only the accounts the pass has not reached; a scheduled tick or manual
-// sync merged into that follow-up starts a new pass instead. Once a yielded run
-// completes the pass, it defers until the next trigger, so queued work cannot
-// chain follow-ups indefinitely.
+// visits only the accounts the pass has not reached. Inline also retains that
+// progress when a fresh trigger merges into an unfinished pass; Beeper starts
+// a new pass. A yielded run that completes a pass defers until the next trigger.
 func runScheduledAccountAttempts(
 	ctx context.Context,
 	sourceType string,
@@ -648,7 +645,8 @@ func runScheduledAccountAttempts(
 	var errs []error
 	attempted := 0
 	resumeAt := ""
-	ordered := rotation.remaining(accountIDs, jobctx.Continuation(ctx))
+	inline := sourceType == sourceTypeInline
+	ordered := rotation.remaining(accountIDs, jobctx.Continuation(ctx), inline)
 	if len(ordered) == 0 {
 		return scheduler.ErrDeferUntilNextTrigger
 	}
@@ -670,7 +668,7 @@ func runScheduledAccountAttempts(
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s %s: %w", sourceType, accountID, err))
 		}
-		if err == nil || ctx.Err() == nil {
+		if ctx.Err() == nil || (inline && err == nil) {
 			rotation.visit(accountID)
 		}
 		if stopped || ctx.Err() != nil {
@@ -686,11 +684,11 @@ func runScheduledAccountAttempts(
 			errs = append(errs, err)
 		}
 	}
-	if ctx.Err() != nil && !jobctx.YieldedToWaiter(ctx) {
+	if ctx.Err() != nil && (!inline || !jobctx.YieldedToWaiter(ctx)) {
 		errs = append(errs, ctx.Err())
 		return errors.Join(errs...)
 	}
-	if rotation.completePass(accountIDs) && (jobctx.YieldedToWaiter(ctx) || jobctx.PreemptionRequested(ctx)) {
+	if rotation.completePass(accountIDs) && (jobctx.PreemptionRequested(ctx) || (inline && jobctx.YieldedToWaiter(ctx))) {
 		return errors.Join(append([]error{scheduler.ErrDeferUntilNextTrigger}, errs...)...)
 	}
 	return errors.Join(append(errs, ctx.Err())...)

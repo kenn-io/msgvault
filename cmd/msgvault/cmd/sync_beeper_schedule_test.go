@@ -181,6 +181,41 @@ func TestScheduledBeeperSyncMergedIntoYieldFollowUpStartsNewPass(t *testing.T) {
 	assert.Equal([]string{"small", "large"}, manual, "a requested sync reaches the account the yield interrupted")
 }
 
+func TestScheduledInlineTickMergedIntoYieldFollowUpResumesPass(t *testing.T) {
+	rotation := &scheduledAccountRotation{}
+	accounts := []string{"a", "b"}
+	var visited []string
+	attempt := func(id string) (bool, error) {
+		visited = append(visited, id)
+		return false, nil
+	}
+	ctx, request := jobctx.WithPreemption(t.Context())
+	request()
+	require.NoError(t, runScheduledAccountAttempts(ctx, sourceTypeInline, accounts, rotation, func() bool { return jobctx.PreemptionRequested(ctx) }, attempt, func() error { return nil }))
+	assert.Equal(t, []string{"a"}, visited)
+	visited = nil
+	err := runScheduledAccountAttempts(t.Context(), sourceTypeInline, accounts, rotation, nil, attempt, func() error { return nil })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"b"}, visited)
+}
+
+func TestScheduledBeeperCancellationKeepsAccountUnvisited(t *testing.T) {
+	rotation := &scheduledAccountRotation{}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	err := runScheduledAccountAttempts(ctx, sourceTypeBeeper, []string{"a"}, rotation, nil, func(string) (bool, error) {
+		cancel(jobctx.ErrYieldedToWaiter)
+		return false, nil
+	}, func() error { return nil })
+	require.ErrorIs(t, err, context.Canceled)
+	var visited []string
+	err = runScheduledAccountAttempts(jobctx.WithContinuation(t.Context()), sourceTypeBeeper, []string{"a"}, rotation, nil, func(id string) (bool, error) {
+		visited = append(visited, id)
+		return false, nil
+	}, func() error { return nil })
+	require.NoError(t, err)
+	assert.Equal(t, []string{"a"}, visited)
+}
+
 // The scheduler can ask a run to yield after the run last checked, just as it
 // finishes the pass. The follow-up has nothing left to resume and must not
 // start another pass before the next trigger.
