@@ -117,13 +117,13 @@ func TestCopySubsetReportsOmittedAttachmentFiles(t *testing.T) {
 		WHERE message_id = ? AND `+store.ContentBearingAttachmentPredicate+`
 		ORDER BY id`), selected)
 	require.NoError(err)
+	defer func() { require.NoError(rows.Close()) }()
 	var attachments []query.AttachmentInfo
 	for rows.Next() {
 		var attachment query.AttachmentInfo
 		require.NoError(rows.Scan(&attachment.ID, &attachment.Filename, &attachment.ContentHash))
 		attachments = append(attachments, attachment)
 	}
-	require.NoError(rows.Close())
 	require.NoError(rows.Err())
 	require.Len(attachments, 3)
 

@@ -184,8 +184,8 @@ func writeAttachmentOmissionSummary(stdout, stderr io.Writer, count int64) {
 	if count <= 0 {
 		return
 	}
-	fmt.Fprintf(stdout, "Attachment files omitted: %d\n", count)
-	fmt.Fprintf(stderr,
+	_, _ = fmt.Fprintf(stdout, "Attachment files omitted: %d\n", count)
+	_, _ = fmt.Fprintf(stderr,
 		"WARNING: %d attachment file(s), including thumbnails, referenced by the subset were not copied. The attachment rows were copied, but `msgvault export attachments` may fail for missing files until they are supplied.\n",
 		count,
 	)
