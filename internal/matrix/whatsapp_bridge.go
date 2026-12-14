@@ -877,7 +877,11 @@ func (imp *whatsAppBridgeImporter) replaceReactions(ctx context.Context, msg bri
 		return fmt.Errorf("read bridge reactions: %w", err)
 	}
 	for _, r := range reactions {
-		phone := imp.snap.jidPhone(r.sender)
+		sender := r.sender
+		if lid, ok := strings.CutPrefix(sender, "lid-"); ok {
+			sender = lid + "@lid"
+		}
+		phone := imp.snap.jidPhone(sender)
 		if phone == "" {
 			continue
 		}

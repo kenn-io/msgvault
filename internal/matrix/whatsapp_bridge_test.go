@@ -2,6 +2,7 @@ package matrix
 
 import (
 	"database/sql"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -101,6 +102,8 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', '@other:example.org', '41700000009')`)
 	f.exec(t, `INSERT INTO whatsmeow_lid_map VALUES ('111', '33600000001'), ('222', '33611111111'), ('333', '33622222222')`)
 	f.exec(t, `INSERT INTO whatsmeow_contacts VALUES ('33600000001:4@s.whatsapp.net', '33611111111@s.whatsapp.net', 'Alice', 'Alice Martin', 'ali', '')`)
+	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '41711111111@s.whatsapp.net', '41700000009', '!theirs:example.org', '')`)
+	f.message(t, "41711111111@s.whatsapp.net", "41700000009", "41711111111@s.whatsapp.net", "THEIRS", "$theirs", now, 0)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '222@lid', '33600000001', '!dm:example.org', 'Alice (WA)')`)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '120363@g.us', '', '!group:example.org', 'Bike ride')`)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', 'status@broadcast', '33600000001', '!status:example.org', 'Status')`)
@@ -140,6 +143,11 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	})
 	mux.HandleFunc("GET /_matrix/client/v1/rooms/{room}/relations/{event}/m.replace", func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal("$out", r.PathValue("event"))
+		if r.URL.Query().Get("from") == "" {
+			_, _ = w.Write([]byte(`{"chunk":[],"next_batch":"second"}`))
+			return
+		}
+		assert.Equal("second", r.URL.Query().Get("from"))
 		_, _ = w.Write([]byte(`{"chunk":[
 			{"type":"m.room.message","event_id":"$edit1","room_id":"!dm:example.org","sender":"@me:example.org","origin_server_ts":5,"content":{"msgtype":"m.text","body":"* hi back","m.new_content":{"msgtype":"m.text","body":"hi back"},"m.relates_to":{"rel_type":"m.replace","event_id":"$out"}}},
 			{"type":"m.room.message","event_id":"$edit0","room_id":"!dm:example.org","sender":"@me:example.org","origin_server_ts":4,"content":{"msgtype":"m.text","body":"* hi bak!","m.new_content":{"msgtype":"m.text","body":"hi bak!"},"m.relates_to":{"rel_type":"m.replace","event_id":"$out"}}},
@@ -185,14 +193,14 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	count, err := st.CountMessagesForSource(source.ID)
 	require.NoError(err)
 	assert.Equal(int64(5), count, "the shared message is stored once")
-	other, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+41700000009")
-	assert.True(err != nil || other == nil, "another Matrix user's login gets no source")
+	_, err = st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+41700000009")
+	require.ErrorIs(err, store.ErrSourceNotFound)
 
 	ids, err := st.MessageExistsBatch(source.ID, []string{"WA-IN", "WA-OUT", "WA-GROUP", "WA-OLD", "WA-DESKTOP"})
 	require.NoError(err)
 	body, err := st.GetMessageBodyText(t.Context(), ids["WA-OUT"])
 	require.NoError(err)
-	assert.Equal("hi back", body, "latest edit by the original sender wins; reply fallback is stripped")
+	assert.Equal("hi back", body, "latest edit by the original sender wins")
 	body, err = st.GetMessageBodyText(t.Context(), ids["WA-GROUP"])
 	require.NoError(err)
 	assert.Equal("[image]", body)
@@ -233,7 +241,7 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participant_identifiers WHERE identifier_type = 'whatsapp' AND identifier_value IN ('+33611111111', '+33622222222')`).Scan(&identifiers))
 	assert.Equal(2, identifiers, "senders carry whatsapp phone identifiers, not Matrix ghost IDs")
 
-	// The next run only revisits the window, and only refetches edited messages.
+	// The next run revisits the window and refetches bridge-stored and refused events.
 	before := fetches.Load()
 	sum, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
 	require.NoError(err)
@@ -241,6 +249,11 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	assert.Equal(int64(0), sum.MessagesUpdated)
 	assert.Equal(int64(5), sum.MessagesProcessed, "the month-old message is outside the window")
 	assert.Equal(int64(4), fetches.Load()-before, "bridge messages are refetched to check redactions and replies")
+	beforeExcluded := fetches.Load()
+	excluded, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me, ExcludeRooms: portals})
+	require.NoError(err)
+	assert.Zero(excluded.MessagesProcessed)
+	assert.Equal(beforeExcluded, fetches.Load())
 }
 
 func TestOpenWhatsAppBridgeNeverWrites(t *testing.T) {
@@ -259,69 +272,63 @@ func TestWhatsAppBridgeRetriesFailedHistoryAndRedactions(t *testing.T) {
 	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '33611111111@s.whatsapp.net', '33600000001', '!dm:example.org', '')`)
 	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "WA-OLD", "$old", time.Now().Add(-30*24*time.Hour), 0)
+	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "WA-SECOND", "$second", time.Now().Add(-29*24*time.Hour), 0)
 	var status atomic.Int32
 	status.Store(http.StatusUnauthorized)
-	var redacted atomic.Bool
+	var redacted atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if code := int(status.Load()); code != 0 {
+		eventID := "$old"
+		if strings.HasSuffix(r.URL.Path, "/$second") {
+			eventID = "$second"
+		}
+		if code := int(status.Load()); code != 0 && eventID == "$second" {
 			w.WriteHeader(code)
 			_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN","error":"retry"}`))
 			return
 		}
-		if redacted.Load() {
-			_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$old","sender":"@a:example.org","unsigned":{"redacted_because":{"event_id":"$redact","type":"m.room.redaction"}},"content":{}}`))
+		if redacted.Load() == 1 && eventID == "$old" || redacted.Load() == 2 && eventID == "$second" {
+			_, _ = fmt.Fprintf(w, `{"type":"m.room.message","event_id":%q,"sender":"@a:example.org","unsigned":{"redacted_because":{"event_id":"$redact","type":"m.room.redaction"}},"content":{}}`, eventID)
 			return
 		}
-		_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$old","sender":"@a:example.org","content":{"msgtype":"m.text","body":"old"}}`))
+		_, _ = fmt.Fprintf(w, `{"type":"m.room.message","event_id":%q,"sender":"@a:example.org","content":{"msgtype":"m.text","body":"old"}}`, eventID)
 	}))
 	defer server.Close()
 	client, err := mautrix.NewClient(server.URL, id.UserID(me), "token")
 	require.NoError(t, err)
 	st := testutil.NewTestStore(t)
+	client.DefaultHTTPRetries = 0
 	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
 	require.NoError(t, err)
 	defer func() { _ = bridge.Close() }()
 	runtime := &Runtime{Client: client}
-	for _, code := range []int{http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusBadRequest} {
+	for _, code := range []int{http.StatusUnauthorized, http.StatusTooManyRequests, http.StatusBadRequest, http.StatusServiceUnavailable} {
 		status.Store(int32(code))
 		_, err = ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
 		require.Error(t, err)
 	}
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE source_id = ?`, source.ID).Scan(&count))
+	assert.Equal(t, 1, count)
 	status.Store(0)
 	sum, err := ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), sum.MessagesAdded)
-	redacted.Store(true)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE source_id = ?`, source.ID).Scan(&count))
+	assert.Equal(t, 2, count)
+	redacted.Store(1)
 	sum, err = ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me, Full: true})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), sum.MessagesDeleted)
-}
-
-func TestWhatsAppBridgeSelectsAccountAndRooms(t *testing.T) {
-	const me = "@me:example.org"
-	f := newBridgeFixture(t)
-	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001'), ('whatsapp', '@other:example.org', '41700000009')`, me)
-	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '33611111111@s.whatsapp.net', '33600000001', '!mine:example.org', ''), ('whatsapp', '41711111111@s.whatsapp.net', '41700000009', '!theirs:example.org', '')`)
-	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "MINE", "$mine", time.Now(), 0)
-	f.message(t, "41711111111@s.whatsapp.net", "41700000009", "41711111111@s.whatsapp.net", "THEIRS", "$theirs", time.Now(), 0)
-	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
+	f.exec(t, `DELETE FROM message WHERE mxid = '$second'`)
+	redacted.Store(2)
+	sum, err = ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me, Full: true})
 	require.NoError(t, err)
-	defer func() { _ = bridge.Close() }()
-	rooms, err := bridge.PortalRooms(t.Context(), me)
+	assert.Equal(t, int64(1), sum.MessagesDeleted)
+	stored, err := st.StoredMessagesContext(t.Context(), source.ID, whatsAppBridgeRawFormat, []string{"WA-SECOND"})
 	require.NoError(t, err)
-	assert.Equal(t, []string{"!mine:example.org"}, rooms)
-	snap, err := bridge.snapshot(t.Context(), me, time.Unix(0, 0), rooms)
-	require.NoError(t, err)
-	require.Len(t, snap.messages, 1)
-	assert.Equal(t, "MINE", snap.messages[0].WAID)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { assert.Fail(t, "excluded room was fetched") }))
-	defer server.Close()
-	client, err := mautrix.NewClient(server.URL, id.UserID(me), "token")
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	sum, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me, ExcludeRooms: rooms})
-	require.NoError(t, err)
-	assert.Zero(t, sum.MessagesProcessed)
+	assert.True(t, stored["WA-SECOND"].DeletedFromSourceAt.Valid)
 }
 
 func TestWhatsAppBridgeResumesAfterLongGap(t *testing.T) {
@@ -352,37 +359,25 @@ func TestWhatsAppBridgeResumesAfterLongGap(t *testing.T) {
 	assert.Equal(t, int64(1), sum.MessagesAdded)
 }
 
-func TestWhatsAppBridgeEditPagination(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("from") == "" {
-			_, _ = w.Write([]byte(`{"chunk":[],"next_batch":"second"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$edit","sender":"@a:example.org","origin_server_ts":2,"content":{"msgtype":"m.text","body":"* edited","m.new_content":{"msgtype":"m.text","body":"edited"},"m.relates_to":{"rel_type":"m.replace","event_id":"$original"}}}]}`))
-	}))
-	defer server.Close()
-	client, err := mautrix.NewClient(server.URL, "@me:example.org", "token")
-	require.NoError(t, err)
-	imp := &whatsAppBridgeImporter{client: client}
-	original := &event.Event{ID: "$original", RoomID: "!room:example.org", Sender: "@a:example.org", Type: event.EventMessage, Timestamp: 1}
-	edit, err := imp.latestEdit(t.Context(), original)
-	require.NoError(t, err)
-	require.NotNil(t, edit)
-	assert.Equal(t, id.EventID("$edit"), edit.ID)
-}
-
 func TestWhatsAppBridgeEncryptedMessageAndEdit(t *testing.T) {
 	const me = "@me:example.org"
 	f := newBridgeFixture(t)
 	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '33611111111@s.whatsapp.net', '33600000001', '!room:example.org', '')`)
-	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "ENCRYPTED", "$encrypted", time.Now(), 1)
+	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "ENCRYPTED", "$encrypted", time.Now().Add(-time.Minute), 1)
+	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "GOOD", "$good", time.Now(), 0)
 	backup := newBackupFixture(t)
 	original := backup.encrypted(t, "$encrypted", 1, event.EventMessage, map[string]any{"msgtype": "m.text", "body": "secret"})
 	edit := backup.encrypted(t, "$edit", 2, event.EventMessage, map[string]any{"msgtype": "m.text", "body": "* revised", "m.new_content": map[string]any{"msgtype": "m.text", "body": "revised"}, "m.relates_to": map[string]any{"rel_type": "m.replace", "event_id": "$encrypted"}})
 	mux := http.NewServeMux()
 	backup.handle(t, mux)
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) { writeMatrixJSON(t, w, original) })
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("event") == "$good" {
+			_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$good","sender":"@a:example.org","content":{"msgtype":"m.text","body":"hello"}}`))
+			return
+		}
+		writeMatrixJSON(t, w, original)
+	})
 	mux.HandleFunc("GET /_matrix/client/v1/rooms/{room}/relations/{event}/m.replace", func(w http.ResponseWriter, r *http.Request) {
 		writeMatrixJSON(t, w, map[string]any{"chunk": []*event.Event{edit}})
 	})
@@ -396,156 +391,21 @@ func TestWhatsAppBridgeEncryptedMessageAndEdit(t *testing.T) {
 	defer func() { _ = bridge.Close() }()
 	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
 	require.ErrorContains(t, err, "backup key unavailable")
-	_, err = ImportWhatsAppBridge(t.Context(), st, backupRuntime(t, server.URL, backup), bridge, WhatsAppBridgeOptions{UserID: me})
-	require.NoError(t, err)
 	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
 	require.NoError(t, err)
-	ids, err := st.MessageExistsBatchContext(t.Context(), source.ID, []string{"ENCRYPTED"})
+	ids, err := st.MessageExistsBatchContext(t.Context(), source.ID, []string{"ENCRYPTED", "GOOD"})
+	require.NoError(t, err)
+	assert.Zero(t, ids["ENCRYPTED"])
+	assert.NotZero(t, ids["GOOD"])
+	_, err = st.GetLastSuccessfulSyncByType(t.Context(), source.ID, WhatsAppBridgeSyncType)
+	require.ErrorIs(t, err, store.ErrSyncRunNotFound)
+	_, err = ImportWhatsAppBridge(t.Context(), st, backupRuntime(t, server.URL, backup), bridge, WhatsAppBridgeOptions{UserID: me})
+	require.NoError(t, err)
+	ids, err = st.MessageExistsBatchContext(t.Context(), source.ID, []string{"ENCRYPTED"})
 	require.NoError(t, err)
 	body, err := st.GetMessageBodyText(t.Context(), ids["ENCRYPTED"])
 	require.NoError(t, err)
 	assert.Equal(t, "revised", body)
-}
-
-func TestWhatsAppBridgeRetriesRepliesAndStats(t *testing.T) {
-	const me = "@me:example.org"
-	f := newBridgeFixture(t)
-	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
-	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '33611111111@s.whatsapp.net', '33600000001', '!room:example.org', '')`)
-	now := time.Now()
-	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "REPLY", "$reply", now.Add(-time.Hour), 0)
-	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "TARGET", "$target", now, 0)
-	var failing atomic.Bool
-	failing.Store(true)
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("event") == "$target" && failing.Load() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"errcode":"M_UNAVAILABLE","error":"retry"}`))
-			return
-		}
-		if r.PathValue("event") == "$reply" {
-			_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$reply","sender":"@a:example.org","content":{"msgtype":"m.text","body":"reply","m.relates_to":{"m.in_reply_to":{"event_id":"$target"}}}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$target","sender":"@a:example.org","content":{"msgtype":"m.text","body":"target"}}`))
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	client, err := mautrix.NewClient(server.URL, me, "token")
-	require.NoError(t, err)
-	client.DefaultHTTPRetries = 0
-	st := testutil.NewTestStore(t)
-	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
-	require.NoError(t, err)
-	defer func() { _ = bridge.Close() }()
-	runtime := &Runtime{Client: client}
-	_, err = ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
-	require.Error(t, err)
-	failing.Store(false)
-	_, err = ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
-	require.NoError(t, err)
-	_, err = ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
-	require.NoError(t, err)
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
-	require.NoError(t, err)
-	ids, err := st.MessageExistsBatchContext(t.Context(), source.ID, []string{"REPLY", "TARGET"})
-	require.NoError(t, err)
-	var reply sql.NullInt64
-	var count int
-	err = st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT m.reply_to_message_id, c.message_count FROM messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.id = ?`), ids["REPLY"]).Scan(&reply, &count)
-	require.NoError(t, err)
-	assert.Equal(t, ids["TARGET"], reply.Int64)
-	assert.Equal(t, 2, count)
-}
-
-func TestWhatsAppBridgePartialFailureAndMissingRedaction(t *testing.T) {
-	const me = "@me:example.org"
-	const chat = "33611111111@s.whatsapp.net"
-	f := newBridgeFixture(t)
-	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
-	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', ?, '33600000001', '!room:example.org', '')`, chat)
-	now := time.Now()
-	f.message(t, chat, "33600000001", chat, "FIRST", "$first", now.Add(-time.Hour), 0)
-	f.message(t, chat, "33600000001", chat, "SECOND", "$second", now, 0)
-	var failure atomic.Bool
-	failure.Store(true)
-	var redacted atomic.Bool
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("event") == "$second" && failure.Load() {
-			w.WriteHeader(http.StatusUnauthorized)
-			_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN"}`))
-			return
-		}
-		if r.PathValue("event") == "$first" && redacted.Load() {
-			_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$first","unsigned":{"redacted_because":{"type":"m.room.redaction"}},"content":{}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$first","sender":"@a:example.org","content":{"msgtype":"m.text","body":"hello"}}`))
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	client, err := mautrix.NewClient(server.URL, me, "token")
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
-	require.NoError(t, err)
-	defer func() { _ = bridge.Close() }()
-	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
-	require.Error(t, err)
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
-	require.NoError(t, err)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT message_count FROM conversations WHERE source_id = ?`, source.ID).Scan(&count))
-	assert.Equal(t, 1, count)
-	failure.Store(false)
-	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
-	require.NoError(t, err)
-	f.exec(t, `DELETE FROM message WHERE mxid = '$first'`)
-	redacted.Store(true)
-	sum, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me, Full: true})
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), sum.MessagesDeleted)
-	stored, err := st.StoredMessagesContext(t.Context(), source.ID, whatsAppBridgeRawFormat, []string{"FIRST"})
-	require.NoError(t, err)
-	assert.True(t, stored["FIRST"].DeletedFromSourceAt.Valid)
-}
-
-func TestWhatsAppBridgeDecryptFailureContinues(t *testing.T) {
-	const me = "@me:example.org"
-	const chat = "33611111111@s.whatsapp.net"
-	f := newBridgeFixture(t)
-	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
-	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', ?, '33600000001', '!room:example.org', '')`, chat)
-	f.message(t, chat, "33600000001", chat, "BAD", "$bad", time.Now().Add(-time.Minute), 0)
-	f.message(t, chat, "33600000001", chat, "GOOD", "$good", time.Now(), 0)
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) {
-		if r.PathValue("event") == "$bad" {
-			_, _ = w.Write([]byte(`{"type":"m.room.encrypted","event_id":"$bad","content":{}}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$good","sender":"@a:example.org","content":{"msgtype":"m.text","body":"hello"}}`))
-	})
-	server := httptest.NewServer(mux)
-	defer server.Close()
-	client, err := mautrix.NewClient(server.URL, me, "token")
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
-	require.NoError(t, err)
-	defer func() { _ = bridge.Close() }()
-	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
-	require.ErrorContains(t, err, "backup key unavailable")
-	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
-	require.NoError(t, err)
-	ids, err := st.MessageExistsBatchContext(t.Context(), source.ID, []string{"BAD", "GOOD"})
-	require.NoError(t, err)
-	assert.Zero(t, ids["BAD"])
-	assert.NotZero(t, ids["GOOD"])
-	_, err = st.GetLastSuccessfulSyncByType(t.Context(), source.ID, WhatsAppBridgeSyncType)
-	require.ErrorIs(t, err, store.ErrSyncRunNotFound)
 }
 
 func TestWhatsAppBridgeReactionsOnOlderMessage(t *testing.T) {
@@ -570,12 +430,16 @@ func TestWhatsAppBridgeReactionsOnOlderMessage(t *testing.T) {
 	opts := WhatsAppBridgeOptions{UserID: me}
 	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
 	require.NoError(t, err)
-	f.exec(t, `INSERT INTO reaction VALUES ('whatsapp', ?, '', ?, '👍', ?, '33600000001', ?)`, chat+":"+chat+":OLD", chat, chat, time.Now().UnixNano())
+	f.exec(t, `INSERT INTO whatsmeow_lid_map VALUES ('222', '33622222222')`)
+	f.exec(t, `INSERT INTO reaction VALUES ('whatsapp', ?, '', ?, '👍', ?, '33600000001', ?), ('whatsapp', ?, '', ?, '👍', ?, '33600000001', ?)`, chat+":"+chat+":OLD", "33611111111", chat, time.Now().UnixNano(), chat+":"+chat+":OLD", "lid-222", chat, time.Now().UnixNano())
 	sum, err := ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), sum.MessagesProcessed)
+	var reactionCount int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions WHERE removed_at IS NULL`).Scan(&reactionCount))
+	assert.Equal(t, 2, reactionCount)
 	var value string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_value FROM reactions WHERE removed_at IS NULL`).Scan(&value))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_value FROM reactions WHERE removed_at IS NULL LIMIT 1`).Scan(&value))
 	assert.Equal(t, "👍", value)
 	f.exec(t, `UPDATE reaction SET emoji = '❤️'`)
 	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
