@@ -1342,3 +1342,36 @@ func TestPublishedParticipantContactCanBeRemovedRemotely(t *testing.T) {
 		})
 	}
 }
+
+func TestPublishPromotedPersonPreservesAnotherPersonsAutomaticBinding(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := &mutationFixture{reportCurrent: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+	const shared = "+12025550100"
+	work, err := st.EnsureParticipant("work@example.test", "Ana Example", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifier(work, "whatsapp", shared))
+	fixture.setRemote([]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:ana\r\nFN:Ana Example\r\nEMAIL:work@example.test\r\nEND:VCARD\r\n"), `"one"`)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	owner, err := st.PersonForParticipantsContext(ctx, []int64{work})
+	require.NoError(t, err)
+	require.NotNil(t, owner)
+
+	// The fixture now serves the new card's href. Claiming Ana's identifier
+	// here would cause reconciliation to remove her automatic email binding.
+	fixture.setRemote(nil, "")
+	phone, err := st.EnsurePhoneParticipantContext(ctx, shared, "Alex Example")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, phone)
+	require.NoError(t, err)
+	require.NotEqual(t, owner.ID, person.ID)
+	require.NoError(t, service.PublishPerson(ctx, person.ID))
+	assert.NotContains(t, string(fixture.body), shared)
+	after, err := st.GetPersonContext(ctx, owner.ID)
+	require.NoError(t, err)
+	assert.Contains(t, after.ParticipantIDs, work)
+}

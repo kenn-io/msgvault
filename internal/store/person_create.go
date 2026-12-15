@@ -196,7 +196,7 @@ func (s *Store) CreateStandalonePersonContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points)
+		formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points, true)
 		if err != nil {
 			return err
 		}
@@ -462,10 +462,13 @@ func serviceFormattedContactKey(kind ContactAddressKind, canonical string) strin
 // Matrix keeps an email's case. Rows are read only for kinds the request
 // contains and canonicalized like the request.
 func (s *Store) loadServiceFormattedContactOwnersTx(
-	ctx context.Context, tx *loggedTx, points []personCreateContactPoint,
+	ctx context.Context, tx *loggedTx, points []personCreateContactPoint, includeObservations bool,
 ) (serviceFormattedContactOwners, error) {
 	owners := serviceFormattedContactOwners{
-		persons: map[string][]contactOwner{}, participants: map[string][]contactOwner{},
+		persons: map[string][]contactOwner{},
+	}
+	if includeObservations {
+		owners.participants = map[string][]contactOwner{}
 	}
 	// Each kind lists the normalizations whose stored values already match
 	// the canonical form, so the indexed lookup finds them.
@@ -498,6 +501,9 @@ func (s *Store) loadServiceFormattedContactOwnersTx(
 				  AND o.active_until IS NULL AND o.superseded_at IS NULL
 				ORDER BY o.participant_id, o.id`},
 		} {
+			if lookup.owners == nil {
+				continue
+			}
 			if err := loadServiceFormattedRowsTx(ctx, tx, lookup.owners, kind,
 				lookup.query, append([]any{kind}, canonical...)); err != nil {
 				return serviceFormattedContactOwners{}, err
