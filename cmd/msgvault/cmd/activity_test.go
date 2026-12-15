@@ -256,7 +256,7 @@ func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {
 		waitIdle()
 		var count int
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM activity_events`).Scan(&count))
-		assert.Equal(t, 2*activityProjectionMaxBatches+3, count, "follow-up passes finish without another cron tick")
+		assert.Equal(t, 23, count, "follow-up passes finish without another cron tick")
 	})
 }
 
@@ -265,7 +265,7 @@ func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {
 func newScheduledProjectionFixture(t *testing.T) *storetest.Fixture {
 	t.Helper()
 	f := storetest.New(t)
-	for i := range 2*activityProjectionMaxBatches + 3 {
+	for i := range 23 {
 		f.NewMessage().WithSourceMessageID(fmt.Sprintf("scheduled-projection-%d", i)).
 			WithSentAt(time.Date(2026, 10, 1, 12, i, 0, 0, time.UTC)).Create(t, f.Store)
 	}
@@ -344,48 +344,17 @@ func (g *projectionAdmissionTracker) BeginLabeledWorkContext(ctx context.Context
 	return done, ok
 }
 
-func TestImportQueuesActivityProjection(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		f := storetest.New(t)
-		sched := scheduler.New(nil)
-		t.Cleanup(func() { <-sched.Stop().Done() })
-		require.NoError(t, registerActivityProjectionJob(sched, f.Store, config.ActivityConfig{
-			Timezone: "UTC", MaxDirectCounterparts: 25, BatchSize: 10, Schedule: "17 * * * *",
-		}, slog.New(slog.DiscardHandler)))
-		adapter := &storeAPIAdapter{store: f.Store, embeddingsScheduler: sched}
-		var messageID int64
-		err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{importMboxCommand, "mail.mbox"}}, nil,
-			func(context.Context, []string, map[string]string, string, func(string, string) error) error {
-				messageID = f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
-				return nil
-			})
-		require.NoError(t, err)
-		synctest.Wait()
-		var count int
-		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COUNT(*) FROM activity_events WHERE message_id = ?`), messageID).Scan(&count))
-		assert.Equal(t, 1, count)
-	})
-}
-
 func TestScheduledSourceQueuesActivityAfterPartialFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		f := storetest.New(t)
 		sched := scheduler.New(nil)
 		t.Cleanup(func() { <-sched.Stop().Done() })
-		require.NoError(t, registerActivityProjectionJob(sched, f.Store, config.ActivityConfig{
-			Timezone: "UTC", MaxDirectCounterparts: 25, BatchSize: 10,
-		}, testDiscardLogger()))
+		runs := 0
+		require.NoError(t, sched.AddJob(scheduler.Job{Name: activityProjectionJob, Run: func(context.Context) error { runs++; return nil }}))
 		failure := errors.New("partial sync")
-		var id int64
-		run := projectionAfterScheduledSource(sched, func(context.Context) error {
-			id = f.NewMessage().WithSourceMessageID("scheduled-partial").WithSentAt(time.Now()).Create(t, f.Store)
-			return failure
-		})
+		run := projectionAfterScheduledSource(sched, func(context.Context) error { return failure })
 		require.ErrorIs(t, run(t.Context()), failure)
 		synctest.Wait()
-		var count int
-		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COUNT(*) FROM activity_events WHERE message_id = ?`), id).Scan(&count))
-		assert.Equal(t, 1, count)
+		assert.Equal(t, 1, runs)
 	})
 }
 

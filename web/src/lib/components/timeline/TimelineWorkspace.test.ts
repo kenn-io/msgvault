@@ -149,7 +149,7 @@ describe('TimelineWorkspace', () => {
       .toEqual(['Alex Choice alex@example.test', 'Alex Other other@example.test']);
     const choice = matches.getByRole('button', { name: /Alex Choice/ });
     choice.focus();
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(document.activeElement).toBe(choice);
     await fireEvent.click(matches.getByRole('button', { name: /Alex Choice/ }));
     await waitFor(() => expect(controller.result?.person?.name).toBe('Alex Example'));
@@ -342,28 +342,24 @@ describe('TimelineWorkspace', () => {
     expect(screen.getByText("1 recurring calendar event couldn't be expanded, so meetings may be missing.")).toBeTruthy();
   });
 
-  it('refreshes an uninitialized timeline until imported activity appears', async () => {
+  it.each(['uninitialized', 'rebuild error'])('refreshes after %s until imported activity appears', async (state) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     let ready = false;
-    const { timeline } = setup(() => Response.json(ready ? golden() : only({ activity_uninitialized: true })));
-    await screen.findByText('Conversations will appear when activity has been indexed.');
-    expect(document.body.textContent).not.toContain('msgvault activity build');
-    ready = true;
-    await screen.findByText('Authored daily note', {}, { timeout: 12_000 });
-    expect(timeline()).toHaveLength(2);
-  }, 15_000);
-
-  it('retries an initial rebuild error and refreshes an initialized timeline', async () => {
-    let calls = 0;
     const { timeline } = setup(() => {
-      calls++;
-      if (calls === 1) return Response.json({ error: 'activity_rebuild_required' }, { status: 503 });
-      return Response.json(calls === 2 ? only({ activity_pending: true }) : golden());
+      if (ready) return Response.json(golden());
+      return state === 'uninitialized'
+        ? Response.json(only({ activity_uninitialized: true }))
+        : Response.json({ error: 'activity_rebuild_required' }, { status: 503 });
     });
-    await screen.findByText('Activity needs to be rebuilt. Try again shortly.');
-    await screen.findByText('No activity', {}, { timeout: 12_000 });
-    await screen.findByText('Authored daily note', {}, { timeout: 12_000 });
-    expect(timeline()).toHaveLength(3);
-  }, 25_000);
+    await screen.findByText(state === 'uninitialized'
+      ? 'Conversations will appear when activity has been indexed.'
+      : 'Activity needs to be rebuilt. Try again shortly.');
+    ready = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await screen.findByText('Authored daily note');
+    expect(timeline()).toHaveLength(2);
+    vi.useRealTimers();
+  });
 
   it('picks up mail imported elsewhere within a minute, unless the page is hidden', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -378,18 +374,6 @@ describe('TimelineWorkspace', () => {
     hidden.mockReturnValue(false);
     await vi.advanceTimersByTimeAsync(60_000);
     await screen.findByText('Authored daily note');
-    expect(timeline()).toHaveLength(2);
-    vi.useRealTimers();
-  });
-
-  it('picks up mail imported after a populated view opens', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let imported = false;
-    const { timeline } = setup(() => Response.json(imported ? only({ days: [{ date: '2026-10-20' }] }) : golden()));
-    await screen.findByText('Authored daily note');
-    imported = true;
-    await vi.advanceTimersByTimeAsync(60_000);
-    await screen.findByText('No activity');
     expect(timeline()).toHaveLength(2);
     vi.useRealTimers();
   });

@@ -3,7 +3,6 @@ package apiimport
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"errors"
 	"log/slog"
 	"testing"
@@ -59,11 +58,7 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	checkpointStarted := make(chan struct{})
 	releaseCheckpoint := make(chan struct{})
-	refreshed := make(chan error, 1)
-	importer := NewImporter(st, "test import", Hooks{RefreshCache: func(ctx context.Context, _ string) error {
-		refreshed <- ctx.Err()
-		return nil
-	}})
+	importer := NewImporter(st, "test import", Hooks{})
 	importer.beforeCheckpoint = func() {
 		close(checkpointStarted)
 		<-releaseCheckpoint
@@ -76,13 +71,8 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 		_, importErr := importer.Import(ctx, Item{
 			Source:          Source{Type: "test_import", Identifier: "local", AccountEmail: "user@example.com"},
 			SourceMessageID: "item:42",
-			Write: func(ctx context.Context, st *store.Store, sourceID int64) (Write, error) {
-				conversationID, err := st.EnsureConversation(ctx, sourceID, "conversation:42", "Test")
-				if err != nil {
-					return Write{}, err
-				}
-				id, err := st.UpsertMessageContext(ctx, &store.Message{SourceID: sourceID, ConversationID: conversationID, SourceMessageID: "item:42", SentAt: sql.NullTime{Time: time.Now(), Valid: true}})
-				return Write{MessageID: id, Created: true, Changed: err == nil}, err
+			Write: func(context.Context, *store.Store, int64) (Write, error) {
+				return Write{MessageID: 1, Created: true, Changed: true}, nil
 			},
 		})
 		done <- importErr
@@ -114,10 +104,30 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	assert.Equal(int64(1), latest.MessagesProcessed)
 	assert.Equal(int64(1), latest.MessagesAdded)
 	assert.Contains(latest.ErrorMessage.String, context.Canceled.Error())
+}
+
+func TestImporterRefreshesCommittedWriteAfterCancellation(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	refreshed := make(chan error, 1)
+	importer := NewImporter(st, "test import", Hooks{RefreshCache: func(ctx context.Context, _ string) error {
+		refreshed <- ctx.Err()
+		return nil
+	}})
+	_, err := importer.Import(ctx, Item{
+		Source:          Source{Type: "test_import", Identifier: "local", AccountEmail: "user@example.com"},
+		SourceMessageID: "item:42",
+		Write: func(context.Context, *store.Store, int64) (Write, error) {
+			cancel()
+			return Write{MessageID: 1, Created: true, Changed: true}, context.Canceled
+		},
+	})
+	require.ErrorIs(t, err, context.Canceled)
 	select {
 	case err := <-refreshed:
-		require.NoError(err)
+		require.NoError(t, err)
 	default:
-		assert.Fail("committed message did not trigger refresh")
+		assert.Fail(t, "committed message did not trigger refresh")
 	}
 }

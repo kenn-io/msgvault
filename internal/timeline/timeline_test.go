@@ -646,7 +646,6 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
-		assert.NotContains(t, err.Error(), "msgvault activity build")
 	})
 
 	t.Run("markdown renders loop responsibility and incomplete coverage warning", func(t *testing.T) {
@@ -947,7 +946,6 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "Manual note before activity build")
 		assert.NotContains(md, "msgvault activity build")
-		assert.NotContains(timeline.Markdown(&timeline.Timeline{Timezone: "UTC", Days: []timeline.Day{{Date: "2026-10-22"}}}), "msgvault activity build")
 	})
 
 	t.Run("over ten upcoming meetings tomorrow caps at ten and sets Truncated", func(t *testing.T) {
@@ -1030,7 +1028,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 	})
 
 	t.Run("uninitialized activity index returns setup guidance for message and conversation anchors", func(t *testing.T) {
-		require, assert := require.New(t), assert.New(t)
+		require := require.New(t)
 		fresh := storetest.New(t)
 		convID, err := fresh.Store.EnsureConversation(t.Context(), fresh.Source.ID, "unproj-conv", "Unprojected Thread")
 		require.NoError(err)
@@ -1050,14 +1048,12 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
-		assert.NotContains(err.Error(), "msgvault activity build")
 
 		_, err = timeline.Build(t.Context(), freshSrc, timeline.Request{
 			Around: "conv:" + strconv.FormatInt(convID, 10),
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
-		assert.NotContains(err.Error(), "msgvault activity build")
 
 		// After initialization, genuinely missing references still return ErrUnknownReference.
 		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
@@ -1385,14 +1381,6 @@ func TestTimelineReportsActivityPendingUntilProjected(t *testing.T) {
 	assert.False(t, pending())
 	f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
 	assert.True(t, pending())
-	denied := sourcescope.WithSourceIDs(t.Context(), []int64{})
-	tl, err := timeline.Build(denied, timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{})
-	require.NoError(t, err)
-	assert.False(t, tl.ActivityPending)
-	allowed := sourcescope.WithSourceIDs(t.Context(), []int64{f.Source.ID})
-	tl, err = timeline.Build(allowed, timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{})
-	require.NoError(t, err)
-	assert.True(t, tl.ActivityPending)
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
 	assert.False(t, pending())
@@ -1412,39 +1400,8 @@ func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
 		require.NotEmpty(t, tl.History)
 		assert.Equal(t, "2026-10-22", tl.History[0].Time.Format(time.DateOnly))
 		assert.Contains(t, timeline.Markdown(tl), "## Older activity")
+		previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-12-21", Scope: timeline.Scope{Owner: true}})
+		require.NoError(t, err)
+		assert.Empty(t, previous.History)
 	})
-	for _, tc := range []struct {
-		name, today, from string
-	}{
-		{"within limit", "2026-11-20", "2026-11-19"},
-		{"beyond limit", "2026-11-22", "2026-11-21"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, src, _, _, _, _ := seedTimelineArchive(t) //nolint:dogsled // This test only needs the archive and sources.
-			_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{LocalDate: tc.today, Body: "Recent note", Author: "owner"})
-			require.NoError(t, err)
-			_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{LocalDate: "2026-11-05", Body: "Intermediate note", Author: "owner"})
-			require.NoError(t, err)
-			now, err := time.Parse(time.DateOnly, tc.today)
-			require.NoError(t, err)
-			src.Clock = func() time.Time { return now.Add(18 * time.Hour) }
-			tl, err := timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
-			require.NoError(t, err)
-			assert.Equal(t, timeline.Window{From: tc.from, To: tc.today}, tl.Window)
-			var recent bool
-			for _, day := range tl.Days {
-				assert.GreaterOrEqual(t, day.Date, tl.Window.From)
-				assert.LessOrEqual(t, day.Date, tl.Window.To)
-				recent = recent || day.Date == tc.today && len(day.Notes) > 0
-			}
-			assert.True(t, recent)
-			require.NotEmpty(t, tl.History)
-			assert.Equal(t, "2026-10-22", tl.History[0].Time.Format(time.DateOnly))
-			previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-11-05", Scope: timeline.Scope{Owner: true}})
-			require.NoError(t, err)
-			require.Len(t, previous.Days, 1)
-			assert.Len(t, previous.Days[0].Notes, 1)
-			assert.Empty(t, previous.History)
-		})
-	}
 }

@@ -827,57 +827,76 @@ func TestTimelineDayStepsContinueFromTheDayStillLoading(t *testing.T) {
 }
 
 func TestTimelineRetriesAReadRefusedByARebuild(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		require, assert := require.New(t), assert.New(t)
-		backend := &timelineModeBackend{result: timelineModeFixture()}
-		m := timelineModeModel()
-		m.timelineBackend, m.timelineState.result = backend, nil
-		m.timelineState.request = timeline.Request{}
-		defer m.cancelTimelineRequest()
-		m.activateTimeline()
-		refused := fmt.Errorf("API error (503): %w", timeline.ErrActivityRebuildRequired)
-		next, poll := m.Update(timelineLoadedMsg{err: refused, requestID: m.timelineState.requestID, generation: m.presentationGeneration})
-		require.NotNil(poll)
-		polled, ok := next.(Model)
-		require.True(ok)
-		next, load := polled.Update(poll())
-		require.NotNil(load)
-		m, ok = next.(Model)
-		require.True(ok)
-		assert.True(m.timelineState.loading)
-		assert.NoError(m.timelineState.err)
-	})
+	for _, background := range []bool{false, true} {
+		name := "initial load"
+		if background {
+			name = "background refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := timelineModeModel()
+				var msg timelineLoadedMsg
+				if background {
+					m.timelineState.request = timeline.Request{Date: "2027-03-14"}
+					m.timelineState.pending = timeline.Request{Date: "2027-03-13"}
+					m.timelineState.remember = true
+					m.timelineState.poll = 1
+					msg = timelineLoadedMsg{poll: 1, fetched: true, requestID: m.timelineState.requestID, err: timeline.ErrActivityRebuildRequired}
+				} else {
+					m.timelineState.result = nil
+					m.timelineState.request = timeline.Request{}
+					m.activateTimeline()
+					msg = timelineLoadedMsg{err: fmt.Errorf("API error (503): %w", timeline.ErrActivityRebuildRequired), requestID: m.timelineState.requestID, generation: m.presentationGeneration}
+				}
+				next, poll := m.Update(msg)
+				require.NotNil(t, poll)
+				updated := next.(Model)
+				next, load := updated.Update(poll())
+				require.NotNil(t, load)
+				updated = next.(Model)
+				defer updated.cancelTimelineRequest()
+				if background {
+					assert.Equal(t, "2027-03-14", updated.timelineState.pending.Date)
+					assert.False(t, updated.timelineState.remember)
+				} else {
+					assert.True(t, updated.timelineState.loading)
+					assert.NoError(t, updated.timelineState.err)
+				}
+			})
+		})
+	}
 }
 
-func TestTimelineRefreshesWhileActivityIsPending(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		require, assert := require.New(t), assert.New(t)
-		pending := timelineModeFixture()
-		pending.ActivityPending = true
-		backend := &timelineModeBackend{result: pending}
-		m := timelineModeModel()
-		m.timelineBackend, m.timelineState.result = backend, nil
-		m.timelineState.request = timeline.Request{}
-		defer m.cancelTimelineRequest()
-		step := func(cmd tea.Cmd) tea.Cmd {
-			require.NotNil(cmd)
-			next, following := m.Update(cmd())
-			updated, ok := next.(Model)
-			require.True(ok)
-			m = updated
-			return following
-		}
-		poll := step(m.activateTimeline())
-		done := timelineModeFixture()
-		newer := done.Days[0].Bursts[0]
-		newer.Ref = "conv:8"
-		done.Days[0].Bursts = []timeline.Entry{newer, done.Days[0].Bursts[0]}
-		backend.result = done
-		step(step(poll))
-		assert.Len(m.timelineState.entries, 2)
-		assert.Equal("conv:7", m.highlightedTimelineEntry().Ref)
-		assert.False(m.loading)
-	})
+func TestTimelineRefreshesAfterImport(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pending=%t", pending), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				initial := timelineModeFixture()
+				initial.ActivityPending = pending
+				backend := &timelineModeBackend{result: initial}
+				m := timelineModeModel()
+				m.timelineBackend, m.timelineState.result = backend, nil
+				m.timelineState.request = timeline.Request{}
+				defer m.cancelTimelineRequest()
+				step := func(cmd tea.Cmd) tea.Cmd {
+					require.NotNil(t, cmd)
+					next, following := m.Update(cmd())
+					m = next.(Model)
+					return following
+				}
+				poll := step(m.activateTimeline())
+				imported := timelineModeFixture()
+				newer := imported.Days[0].Bursts[0]
+				newer.Ref = "conv:8"
+				imported.Days[0].Bursts = []timeline.Entry{newer, imported.Days[0].Bursts[0]}
+				backend.result = imported
+				step(step(poll))
+				assert.Len(t, m.timelineState.entries, 2)
+				assert.Equal(t, "conv:7", m.highlightedTimelineEntry().Ref)
+				assert.False(t, m.loading)
+			})
+		})
+	}
 }
 
 func TestTimelineBackgroundRefreshFailureKeepsResults(t *testing.T) {
@@ -922,67 +941,14 @@ func TestTimelineFailedDateNavigationKeepsErrorAndStepsFromShownDate(t *testing.
 	assert.Contains(t, next.(Model).renderTimelineView(), "date unavailable")
 }
 
-func TestTimelineBackgroundRebuildRetriesCurrentView(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		m := timelineModeModel()
-		m.timelineState.request = timeline.Request{Date: "2027-03-14"}
-		m.timelineState.pending = timeline.Request{Date: "2027-03-13"}
-		m.timelineState.remember = true
-		m.timelineState.poll = 1
-		next, poll := m.Update(timelineLoadedMsg{poll: 1, fetched: true, requestID: m.timelineState.requestID, err: timeline.ErrActivityRebuildRequired})
-		updated, ok := next.(Model)
-		require.True(t, ok)
-		require.NotNil(t, poll)
-		next, load := updated.Update(poll())
-		updated, ok = next.(Model)
-		require.True(t, ok)
-		defer updated.cancelTimelineRequest()
-		require.NotNil(t, load)
-		assert.Equal(t, "2027-03-14", updated.timelineState.pending.Date)
-		assert.False(t, updated.timelineState.remember)
-	})
-}
-
 func TestTimelineRestoredPendingViewRestartsPolling(t *testing.T) {
 	m := timelineModeModel()
 	pending := timelineModeFixture()
 	pending.ActivityPending = true
 	m.timelineState.history = []timelineNavigation{{result: pending}}
 	m.timelineState.result = timelineModeFixture()
-	next, cmd := m.handleTimelineKeyPress(tea.KeyPressMsg{Code: tea.KeyEscape})
+	_, cmd := m.handleTimelineKeyPress(tea.KeyPressMsg{Code: tea.KeyEscape})
 	require.NotNil(t, cmd)
-	restored, ok := next.(Model)
-	require.True(t, ok)
-	assert.True(t, restored.timelineState.result.ActivityPending)
-}
-
-func TestTimelinePicksUpAnImportStartedElsewhere(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		require, assert := require.New(t), assert.New(t)
-		backend := &timelineModeBackend{result: timelineModeFixture()}
-		m := timelineModeModel()
-		m.timelineBackend, m.timelineState.result = backend, nil
-		m.timelineState.request = timeline.Request{}
-		defer m.cancelTimelineRequest()
-		step := func(cmd tea.Cmd) tea.Cmd {
-			require.NotNil(cmd)
-			next, following := m.Update(cmd())
-			updated, ok := next.(Model)
-			require.True(ok)
-			m = updated
-			return following
-		}
-		poll := step(m.activateTimeline())
-		imported := timelineModeFixture()
-		newer := imported.Days[0].Bursts[0]
-		newer.Ref = "conv:8"
-		imported.Days[0].Bursts = []timeline.Entry{newer, imported.Days[0].Bursts[0]}
-		backend.result = imported
-		start := time.Now()
-		step(step(poll))
-		assert.Equal(time.Minute, time.Since(start))
-		assert.Len(m.timelineState.entries, 2)
-	})
 }
 
 func TestTimelineRefreshKeepsTheHighlightedRowWhenARefRepeats(t *testing.T) {

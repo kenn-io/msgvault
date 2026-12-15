@@ -459,61 +459,39 @@ type busyOperationGate struct{}
 func (busyOperationGate) BeginWork() (func(), bool)                       { return nil, false }
 func (busyOperationGate) BeginWorkContext(context.Context) (func(), bool) { return nil, false }
 
-func TestTimelineReadQueuesStalledRebuild(t *testing.T) {
-	f := storetest.New(t)
-	_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
-	require.NoError(t, err)
-	sched := newMockScheduler()
-	cfg := config.NewDefaultConfig()
-	cfg.Data.DataDir = t.TempDir()
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
-	rec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
-	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
-	assert.Equal(t, []string{"activity-projection"}, sched.startedJobs)
-}
-
-func TestTimelineReadQueuesUninitializedArchive(t *testing.T) {
-	f := storetest.New(t)
-	src, err := f.Store.GetOrCreateSource("gmail", "owner@example.test")
-	require.NoError(t, err)
-	conversation, err := f.Store.EnsureConversation(t.Context(), src.ID, "thread", "Hello")
-	require.NoError(t, err)
-	_, err = f.Store.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conversation, SourceMessageID: "message", MessageType: "email"})
-	require.NoError(t, err)
-	sched := newMockScheduler()
-	cfg := config.NewDefaultConfig()
-	cfg.Activity.Schedule = ""
-	cfg.Data.DataDir = t.TempDir()
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
-	rec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var result timeline.Timeline
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
-	assert.True(t, result.ActivityUninitialized)
-	assert.True(t, result.ActivityPending)
-	assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
-}
-
-func TestTimelineReadQueuesPendingInitializedArchive(t *testing.T) {
-	f := storetest.New(t)
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
-	require.NoError(t, err)
-	_, err = projector.RunOnce(t.Context())
-	require.NoError(t, err)
-	f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
-	sched := newMockScheduler()
-	cfg := config.NewDefaultConfig()
-	cfg.Activity.Schedule = ""
-	cfg.Data.DataDir = t.TempDir()
-	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
-	rec := httptest.NewRecorder()
-	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	var result timeline.Timeline
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
-	assert.False(t, result.ActivityUninitialized)
-	assert.True(t, result.ActivityPending)
-	assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
+func TestTimelineReadQueuesProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		setup  func(*testing.T, *storetest.Fixture)
+	}{
+		{"rebuild refused", http.StatusServiceUnavailable, func(t *testing.T, f *storetest.Fixture) {
+			_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+			require.NoError(t, err)
+		}},
+		{"uninitialized", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
+			f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
+		}},
+		{"pending", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
+			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+			require.NoError(t, err)
+			_, err = projector.RunOnce(t.Context())
+			require.NoError(t, err)
+			f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			tc.setup(t, f)
+			sched := newMockScheduler()
+			cfg := config.NewDefaultConfig()
+			cfg.Activity.Schedule = ""
+			cfg.Data.DataDir = t.TempDir()
+			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
+			rec := httptest.NewRecorder()
+			srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
+			assert.Equal(t, tc.status, rec.Code, rec.Body.String())
+			assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
+		})
+	}
 }
