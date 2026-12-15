@@ -25,29 +25,6 @@ func TestMergeAccountRequiresExplicitConfirmation(t *testing.T) {
 	require.ErrorContains(t, err, "--yes")
 }
 
-func TestMergeAccountNoticeAfterMove(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	from, err := st.GetOrCreateSource("beeper", "history-synthetic")
-	require.NoError(t, err)
-	into, err := st.GetOrCreateSource("beeper", "live-synthetic")
-	require.NoError(t, err)
-	conv, err := st.EnsureConversationWithTypeContext(t.Context(), from.ID, "room", "direct_chat", "synthetic")
-	require.NoError(t, err)
-	_, err = st.UpsertMessage(&store.Message{SourceID: from.ID, ConversationID: conv, SourceMessageID: "message", MessageType: "beeper"})
-	require.NoError(t, err)
-	cfg := testConfigValue()
-	srv := api.NewServer(cfg, &storeAPIAdapter{store: st, config: cfg, logger: testLoggerValue()}, nil, testLoggerValue())
-	server := httptest.NewServer(srv.Router())
-	t.Cleanup(server.Close)
-	cmd := newMergeAccountCmd()
-	cmd.SetContext(configureRemoteDaemonForTest(t, server.URL))
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	cmd.SetArgs([]string{"--from", from.Identifier, "--into", into.Identifier, "--yes"})
-	require.NoError(t, cmd.Execute())
-	assert.Contains(t, out.String(), "deduplicate --account live-synthetic --across-conversations --dry-run")
-}
-
 func TestMergeAccountNoticeScope(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind string

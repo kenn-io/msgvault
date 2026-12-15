@@ -67,7 +67,7 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
 	require.ErrorContains(t, err, "plan changed")
 	require.NoError(t, st.UpsertMessageBody(survivor, sql.NullString{String: "synthetic body", Valid: true}, sql.NullString{}))
-	// Stale plans do not apply even if another selected pair is valid.
+	// Duplicate selections are rejected even when one has a stale token.
 	bad := pair.ChatPairSelection
 	bad.Fingerprint = "stale"
 	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection, bad})

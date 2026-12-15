@@ -749,23 +749,7 @@ func (s *Store) StreamMessageRawContext(ctx context.Context, messageIDs []int64,
 func (s *Store) UndoDedup(ctx context.Context, batchID string) (int64, error) {
 	var count int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT conversation_id FROM messages WHERE delete_batch_id=? AND conversation_id IS NOT NULL GROUP BY conversation_id`, batchID)
-		if err != nil {
-			return err
-		}
-		var ids []int64
-		for rows.Next() {
-			var id int64
-			if err := rows.Scan(&id); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			ids = append(ids, id)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return err
-		}
-		result, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at=NULL, delete_batch_id=NULL WHERE delete_batch_id=?`, batchID)
+		result, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at=NULL WHERE delete_batch_id=?`, batchID)
 		if err != nil {
 			return err
 		}
@@ -773,12 +757,11 @@ func (s *Store) UndoDedup(ctx context.Context, batchID string) (int64, error) {
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", id); err != nil {
-				return err
-			}
+		if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id IN (SELECT conversation_id FROM messages WHERE delete_batch_id = ?)", batchID); err != nil {
+			return err
 		}
-		return nil
+		_, err = tx.ExecContext(ctx, `UPDATE messages SET delete_batch_id=NULL WHERE delete_batch_id=?`, batchID)
+		return err
 	})
 	if err != nil {
 		return 0, fmt.Errorf("undo dedup: %w", err)
