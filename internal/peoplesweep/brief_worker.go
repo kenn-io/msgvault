@@ -87,6 +87,7 @@ var (
 // otherwise the fields describe the latest version, whose status is current,
 // rejected by the owner, or superseded after automatic event-evidence retirement.
 type BriefEligibility struct {
+	EmailCitations []EvidenceRef
 	ProgramVersion string
 
 	PersonID              int64
@@ -130,6 +131,7 @@ type BriefStore interface {
 // transaction as the attempt's extraction result. Possible attributes remain
 // suggestions in Structured; they do not enter the profile fact generation.
 type BriefResult struct {
+	emailPins          map[int64][]string
 	ProgramID          string
 	ProgramVersion     string
 	ProgramFingerprint string
@@ -146,6 +148,19 @@ type BriefResult struct {
 	Evidence         []personfacts.EvidenceInput
 	DroppedItemCount int
 	GeneratedAt      time.Time
+}
+
+// EvidenceContext scopes the same receiver trust to citation alignment at
+// commit time. The attempt's profile claims never use this context.
+func (b *BriefResult) EvidenceContext(ctx context.Context) context.Context {
+	return withBriefEmailPins(ctx, b.emailPins)
+}
+
+func (w *Worker) briefEmailPins() map[int64][]string {
+	if !w.Config.Brief.VerifiedEmail {
+		return nil
+	}
+	return w.SenderAuthPins
 }
 
 // briefPlan is the decision the worker made before spending anything.
@@ -165,8 +180,8 @@ type briefPlan struct {
 
 // planPersonBrief decides whether this attempt should append a brief call. It
 // runs before the assembly so an eligible brief can reserve one of the person's
-// request slots, and it reads only durable state: no provider call, no packet,
-// and no archive text.
+// request slots. It checks existing email citations locally because receiver
+// pins can change without a journal entry.
 func (w *Worker) planPersonBrief(
 	ctx context.Context, personID int64, mode BriefMode, profile ProviderProfile, now time.Time,
 ) (briefPlan, error) {
@@ -187,13 +202,23 @@ func (w *Worker) planPersonBrief(
 	if !enrolled {
 		return briefPlan{}, nil
 	}
-	// Refused profiles never generate a brief, and still retire existing event memory.
+	// A refused profile needs no archive reads to withdraw its events or email.
 	profileAllowed := profile.AllowSensitive && len(briefWindowLanes(profile.AllowedSources)) > 0
 	if !profileAllowed {
-		if eligibility.Status != BriefStatusCurrent || eligibility.Boundary == nil || len(eligibility.Boundary.EventMemory) == 0 {
-			return briefPlan{}, nil
+		hasEvents := eligibility.Boundary != nil && len(eligibility.Boundary.EventMemory) > 0
+		if eligibility.Status == BriefStatusCurrent && (hasEvents || len(eligibility.EmailCitations) > 0) {
+			return briefPlan{retireVersion: eligibility.Version, retireOnly: true}, nil
 		}
-		return briefPlan{retireVersion: eligibility.Version, retireOnly: true}, nil
+		return briefPlan{}, nil
+	}
+	if len(eligibility.EmailCitations) > 0 {
+		supported, err := w.briefEmailsSupported(ctx, personID, eligibility.EmailCitations)
+		if err != nil {
+			return preflightFailure(err)
+		}
+		if !supported {
+			return briefPlan{retireVersion: eligibility.Version, retireOnly: true}, nil
+		}
 	}
 	through, err := w.Brief.LatestPersonSweepChangeSequence(ctx)
 	if err != nil {
@@ -274,6 +299,35 @@ func (w *Worker) planPersonBrief(
 	return plan, nil
 }
 
+// A receiver can be removed or replaced without changing the archive. Apply
+// the same per-message check even when the refresh interval has not elapsed.
+func (w *Worker) briefEmailsSupported(ctx context.Context, personID int64, refs []EvidenceRef) (bool, error) {
+	pins := w.briefEmailPins()
+	ids := make([]int64, 0, len(refs))
+	for _, ref := range refs {
+		if len(pins[ref.SourceID]) == 0 {
+			return false, nil
+		}
+		ids = append(ids, ref.MessageID)
+	}
+	items, err := w.Archive.HydratePersonSweepMessages(withBriefEmailPins(ctx, pins), personID, ids, 0)
+	if errors.Is(err, ErrPersonSweepMessageUnavailable) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(items) != len(refs) {
+		return false, nil
+	}
+	for i, item := range items {
+		if item.Ref != refs[i] || item.SubjectPersonID == nil || *item.SubjectPersonID != personID {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // Only unresolved events within their early-refresh budget can trigger a
 // sub-min_interval refresh on fresh activity. All retained events still undergo
 // source revalidation through retireVersion.
@@ -295,6 +349,7 @@ func (w *Worker) briefWindowRequest(
 	plan briefPlan, batchOrdinal int,
 ) BriefWindowRequest {
 	return BriefWindowRequest{
+		EmailPins:               w.briefEmailPins(),
 		initialWindow:           plan.bootstrap,
 		earlyEventRefresh:       plan.earlyEventRefresh,
 		priorEventMemoryVersion: plan.priorEventMemoryVersion,
@@ -355,6 +410,7 @@ func newBriefResult(
 		return BriefResult{}, err
 	}
 	return BriefResult{
+		emailPins: window.Request.EmailPins,
 		ProgramID: BriefProgramID, ProgramVersion: BriefProgramVersion,
 		ProgramFingerprint:       BriefProgramFingerprint(),
 		EventMemorySourceVersion: window.Request.retainedEventMemoryVersion,

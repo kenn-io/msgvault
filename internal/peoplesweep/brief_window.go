@@ -18,10 +18,8 @@ import (
 var ErrNoBriefEvidence = errors.New("person brief window has no eligible evidence")
 
 // briefCandidateHeadroom multiplies max_items when listing candidate messages.
-// The listing already keeps only messages the person authored, which is the
-// brief's eligibility rule, but a candidate is still a message row: some carry
-// no durable text and hydrate to nothing, so the window asks for headroom and
-// caps the hydrated items itself.
+// Candidates without durable text or a verified sender can still drop out
+// during hydration. The window never scans beyond this bounded listing.
 const briefCandidateHeadroom = 4
 
 // briefMaxCandidates bounds the candidate scan regardless of configuration.
@@ -70,8 +68,27 @@ type BriefWindowLastContact struct {
 	EventTime time.Time
 }
 
+// Receiver pins authorize only the archive reads for one brief. In particular,
+// the same worker also hydrates profile evidence using its original context.
+type briefEmailPinsKey struct{}
+
+func withBriefEmailPins(ctx context.Context, pins map[int64][]string) context.Context {
+	if len(pins) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, briefEmailPinsKey{}, pins)
+}
+
+// BriefEmailPins returns the read-only receiver snapshot for this brief read.
+// Profile extraction has no pins.
+func BriefEmailPins(ctx context.Context) map[int64][]string {
+	pins, _ := ctx.Value(briefEmailPinsKey{}).(map[int64][]string)
+	return pins
+}
+
 // BriefWindowRequest bounds one brief evidence window.
 type BriefWindowRequest struct {
+	EmailPins                  map[int64][]string `json:"-"`
 	AsOf                       time.Time
 	retainedEvents             []BriefHighlight
 	initialWindow              bool // Known-v1 upgrade uses the bounded initial window.
@@ -183,18 +200,21 @@ func BuildBriefWindow(
 		return BriefWindow{}, err
 	}
 
-	// The brief admits only evidence the person is the subject of, which
-	// hydration grants to a message they sent on a source that authenticates
-	// its sender. The listing applies that rule itself: otherwise a
-	// conversation where the owner writes most of the messages fills the
-	// candidate limit with rows the window would drop, and the person's own
-	// older messages never enter it.
+	// Filter the sender before the limit so owner traffic cannot crowd out
+	// the person's messages. Only hydration can verify individual emails.
+	ctx = withBriefEmailPins(ctx, request.EmailPins)
+	var emailSources []int64
+	for id, pins := range request.EmailPins {
+		if len(pins) > 0 {
+			emailSources = append(emailSources, id)
+		}
+	}
 	candidateLimit := min(request.MaxItems*briefCandidateHeadroom, briefMaxCandidates)
 	candidates, err := archive.ListPersonSweepHistoricalCandidates(ctx, HistoricalCandidateRequest{
 		PersonID: request.PersonID, SourceClasses: lanes,
 		SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
 		Limit: candidateLimit, ThroughSequence: request.ThroughSequence,
-		AuthoredByPerson: true,
+		AuthoredByPerson: true, BriefEmailSourceIDs: emailSources,
 	})
 	if err != nil {
 		return BriefWindow{}, fmt.Errorf("list person brief candidates: %w", err)
@@ -202,8 +222,7 @@ func BuildBriefWindow(
 	// The search treats an empty candidate list as "list your own", and that
 	// listing does not apply the authorship filter, so passing one through
 	// would hydrate the whole unfiltered scope for a person who authored
-	// nothing on an authenticating source, such as an email-only contact,
-	// only to reject every row. No candidates skip ordinary retrieval.
+	// nothing on an authenticating source, only to reject every row.
 	var retrieved []EvidenceItem
 	if len(candidates) > 0 {
 		// An empty target carries no lexical filter, so the search returns every

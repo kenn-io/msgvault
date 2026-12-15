@@ -402,11 +402,12 @@ type Worker struct {
 	Catalog CatalogSource
 	// Brief and Archive carry the person brief step. Both nil turns the step
 	// off entirely, which is what a caller that predates the brief gets.
-	Brief    BriefStore
-	Archive  BriefArchive
-	Clock    func() time.Time
-	NewID    func() string
-	WorkerID string
+	Brief          BriefStore
+	Archive        BriefArchive
+	SenderAuthPins map[int64][]string
+	Clock          func() time.Time
+	NewID          func() string
+	WorkerID       string
 }
 
 func personSweepAttemptEnvelopeHash(cursors []GenerationCursor) (string, error) {

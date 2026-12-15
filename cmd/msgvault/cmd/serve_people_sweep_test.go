@@ -215,6 +215,23 @@ func TestPeopleSweepSchedulerRejectsInvalidCron(t *testing.T) {
 	assert.False(t, sched.IsJobScheduled(peopleSweepJobName))
 }
 
+func TestProductionPersonSweepBriefPins(t *testing.T) {
+	st, _, sweep := newPersonSweepCommandStore(t, true)
+	cfg := configpkg.NewDefaultConfig()
+	cfg.HomeDir = t.TempDir()
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.People.Sweep = sweep
+	cfg.People.Sweep.Brief.VerifiedEmail = true
+	cfg.SenderAuth.Sources = []configpkg.SenderAuthSource{
+		{SourceID: 7, TrustedAuthservIDs: []string{"mx.example.test"}},
+	}
+
+	worker, err := newProductionPersonSweepWorker(cfg, st)
+	require.NoError(t, err)
+	cfg.SenderAuth.Sources[0].TrustedAuthservIDs[0] = "replacement.example.test"
+	assert.Equal(t, []string{"mx.example.test"}, worker.SenderAuthPins[7])
+}
+
 func TestPeopleSweepSchedulerRecoversJournalGap(t *testing.T) {
 	must := require.New(t)
 	st, personID, config := newPersonSweepCommandStore(t, true)

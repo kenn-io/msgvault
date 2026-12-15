@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-15"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -1350,8 +1350,9 @@ no request body.
 `brief_version` is the version the attempt stored, or `0` when it stored none.
 `brief_failure_class` names a brief-generation failure when the overall attempt
 succeeded, and it can also be empty with version `0`: having no eligible
-evidence is a successful attempt that produces no brief, as with an email-only
-person. The forced run bypasses the minimum interval and the new-activity check,
+evidence is a successful attempt that produces no brief. This can happen for
+an email-only contact when [verified email](configuration.md#peoplesweepbrief)
+is off. The forced run bypasses the minimum interval and the new-activity check,
 but still requires enrollment, a consented provider profile with
 `allow_sensitive = true`, and available budget. It spends provider budget on
 every call it makes, and when a person's cursors are already caught up, it may

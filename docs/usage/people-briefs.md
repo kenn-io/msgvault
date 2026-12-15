@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-06"
+last_edited: "2026-12-15"
 title: Person Briefs
 description: Remember what someone recently shared before your next conversation, with links to the archived sources.
 ---
@@ -11,8 +11,20 @@ memory on what was going on and what you might ask about next.
 Briefs draw from the person's own messages across supported chat and text
 sources: Apple Messages/iMessage, Beeper, Discord, Facebook Messenger, Google
 Messages, iMazing Messages, Inline, Matrix, Signal, Slack/Slackdump, SyncTech SMS,
-Teams, Telegram, and WhatsApp. Email, meeting transcripts, documents, and your
-own replies are excluded, and an email-only contact cannot receive a brief yet.
+Teams, Telegram, and WhatsApp. Meeting transcripts, documents, and your own
+replies stay excluded.
+
+To generate a brief for an email-only contact, [enable `verified_email` and
+pin a receiving server](../configuration.md#peoplesweepbrief). This sends
+eligible email text to your selected provider for briefs only. Profile
+extraction stays unchanged. The receiver verifies the domain only, so another
+sender on a shared domain could pass the same check.
+
+Email is off by default. Mail from unpinned sources stays out. Messages that
+fail verification can use up the candidate limit, leaving a shorter brief or
+no eligible evidence. If you remove a required pin or turn off verified email,
+restart the daemon. The next sweep retires affected briefs and keeps their
+history.
 
 ## Generate your first brief
 

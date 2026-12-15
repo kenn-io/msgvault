@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/personfacts"
 	"go.kenn.io/msgvault/internal/personscope"
+	"go.kenn.io/msgvault/internal/senderauth"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/vector/preprocess"
 )
@@ -367,22 +368,38 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	args = append(args, scopeArgs...)
 	args = append(args, boundArgs...)
+	// Resolve the same displayed sender as GetMessageContext in the batch
+	// read. A relay's authenticated domain cannot identify the relayed author.
+	pins := peoplesweep.BriefEmailPins(ctx)
+	senderColumns, senderJoins := "0, ''", ""
+	if len(pins) > 0 && lane == peoplesweep.SourceConversationText {
+		senderColumns = `COALESCE(p.id, 0), CASE WHEN ` + briefIncomingEmailSQL + `
+			AND NOT COALESCE(mr.is_relayed, FALSE) THEN ` + participantSenderEmailSQL + ` ELSE '' END`
+		senderJoins = `LEFT JOIN message_recipients mr ON mr.id = (
+			SELECT mr2.id FROM message_recipients mr2
+			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
+			ORDER BY mr2.id LIMIT 1
+		)
+		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)`
+	}
 	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
 		SELECT m.id, m.source_id, s.source_type, COALESCE(m.source_message_id, ''),
 		       COALESCE(m.subject, ''), COALESCE(mb.body_text, ''), COALESCE(m.snippet, ''),
-		       COALESCE(m.sent_at, m.received_at, m.internal_date, m.archived_at), m.archived_at
+		       COALESCE(m.sent_at, m.received_at, m.internal_date, m.archived_at), m.archived_at, %s
 		FROM messages m JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources s ON s.id = m.source_id
 		LEFT JOIN message_bodies mb ON mb.message_id = m.id
+		%s
 		WHERE m.id IN (%s) AND %s AND %s AND (%s)%s
-		ORDER BY m.id`, placeholders, (LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m")), laneSQL, predicate,
+		ORDER BY m.id`, senderColumns, senderJoins, placeholders, (LiveMessagesWhere("m", true)+" AND "+FullMessageWhere("m")), laneSQL, predicate,
 		boundSQL)), args...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read person sweep messages: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	type messageRow struct {
-		id, sourceID                                        int64
+		id, sourceID, senderID                              int64
+		from                                                string
 		sourceType, sourceMessageID, subject, body, snippet string
 		event, recorded                                     time.Time
 	}
@@ -391,7 +408,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 	for rows.Next() {
 		var row messageRow
 		var event, recorded requiredTimestamp
-		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.body, &row.snippet, &event, &recorded); err != nil {
+		if err := rows.Scan(&row.id, &row.sourceID, &row.sourceType, &row.sourceMessageID, &row.subject, &row.body, &row.snippet, &event, &recorded, &row.senderID, &row.from); err != nil {
 			return nil, nil, fmt.Errorf("scan person sweep message: %w", err)
 		}
 		row.event, row.recorded = event.Time.UTC(), recorded.Time.UTC()
@@ -415,9 +432,21 @@ func (s *Store) hydratePersonSweepMessageSet(
 		if prov == nil {
 			continue
 		}
+		authenticated := personSweepSourceAuthenticatesSender(row.sourceType)
+		versionPrefix := "message/v1:"
+		if trusted := pins[row.sourceID]; !authenticated && len(trusted) > 0 && row.from != "" &&
+			slices.Contains(prov.Roles, personscope.RoleFrom) && slices.Contains(prov.ParticipantIDs, row.senderID) {
+			block, err := s.MessageHeaderBlockContext(ctx, id)
+			if err != nil && !errors.Is(err, errSenderRepairHeaderTooLarge) {
+				return nil, nil, fmt.Errorf("read person brief email headers: %w", err)
+			}
+			if senderauth.Evaluate(block, trusted, row.from).Verified {
+				authenticated = true
+				versionPrefix = briefEmailVersionPrefix
+			}
+		}
 		subjectPersonID, directness := personSweepAuthorship(
-			personID, prov, lane == peoplesweep.SourceConversationText,
-			personSweepSourceAuthenticatesSender(row.sourceType))
+			personID, prov, lane == peoplesweep.SourceConversationText, authenticated)
 		text := canonicalSweepMessageText(row.subject, row.body, row.snippet)
 		if slices.Contains(prov.Roles, personscope.RoleFrom) {
 			body, _ := preprocess.Preprocess("", row.body, 0, preprocess.Config{
@@ -435,7 +464,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 			Ref: peoplesweep.EvidenceRef{SourceLane: lane, SourceID: row.sourceID, MessageID: row.id,
 				SourceMessageID: row.sourceMessageID, SpanEnd: utf8.RuneCountInString(excerpt)},
 			PersonID: personID, SubjectPersonID: subjectPersonID, SourceClass: lane,
-			SourceVersion: "message/v1:" + fullHash, ContentSHA256: fullHash,
+			SourceVersion: versionPrefix + fullHash, ContentSHA256: fullHash,
 			EventTime: row.event, RecordedTime: row.recorded, Excerpt: excerpt,
 			Highlight: peoplesweep.TextSpan{End: utf8.RuneCountInString(excerpt)}, Provenance: *prov,
 			IdentityBasisPoints: 1000, Directness: directness, Authority: personfacts.AuthorityOrdinary,
@@ -445,6 +474,14 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	return items, found, nil
 }
+
+// Keep email citations identifiable for pin revalidation without putting the
+// receiver configuration into a packet or a saved brief.
+const briefEmailVersionPrefix = "verified-email/v1:"
+
+// Match IsEmailMessageType and exclude the owner's outbound mail on both
+// the candidate listing and direct reads of retained or last-contact items.
+const briefIncomingEmailSQL = `COALESCE(m.message_type, '') IN ('', 'email') AND NOT COALESCE(m.is_from_me, FALSE)`
 
 func canonicalSweepMessageText(subject, body, snippet string) string {
 	subject, body, snippet = strings.TrimSpace(subject), strings.TrimSpace(body), strings.TrimSpace(snippet)
@@ -511,9 +548,7 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 	if request.AuthoredByPerson {
 		// personscope's FromPerson direction is the same relation
 		// PersonProvenanceForMessages reports as RoleFrom: the person is the
-		// message's sender_id or its envelope 'from' recipient. Restricting the
-		// scope to it, together with the authenticated-source predicate below,
-		// reproduces personSweepAuthorship's subject decision in SQL.
+		// message's sender_id or its envelope 'from' recipient.
 		resolution.Directions = []personscope.Direction{personscope.FromPerson}
 	}
 	predicate, args := personscope.MessagePredicate(resolution, "m", "c")
@@ -521,7 +556,7 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 	authorshipPredicate := ""
 	if request.AuthoredByPerson {
 		sourceTypes := personSweepAuthenticatedSenderSourceTypes()
-		authorshipPredicate = ` AND EXISTS (
+		authorshipPredicate = ` AND (EXISTS (
 			SELECT 1 FROM sources authored_src
 			WHERE authored_src.id = m.source_id
 			  AND LOWER(TRIM(authored_src.source_type)) IN (` +
@@ -529,6 +564,11 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 		for _, sourceType := range sourceTypes {
 			args = append(args, sourceType)
 		}
+		if ids, values := sortedIDPlaceholders(request.BriefEmailSourceIDs); ids != "" {
+			authorshipPredicate += ` OR (m.source_id IN (` + ids + `) AND ` + briefIncomingEmailSQL + `)`
+			args = append(args, values...)
+		}
+		authorshipPredicate += ")"
 	}
 	eventTime := "COALESCE(m.sent_at,m.received_at,m.internal_date,m.archived_at)"
 	datePredicate := ""

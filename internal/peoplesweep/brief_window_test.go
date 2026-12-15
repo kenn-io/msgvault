@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 const briefTestPersonID int64 = 7
 
 type briefFakeArchive struct {
+	emailSourceID   int64
 	items           []EvidenceItem
 	lastContact     BriefLastContact
 	hasLastContact  bool
@@ -54,9 +56,12 @@ func (a *briefFakeArchive) ListPersonSweepHistoricalCandidates(
 			!a.visibleAt(item.Ref.MessageID, request.ThroughSequence) {
 			continue
 		}
-		// The store's AuthoredByPerson predicate admits exactly the messages
-		// hydration marks with the person as their own subject.
-		if request.AuthoredByPerson &&
+		// Pinned email candidates can still fail verification at hydration.
+		if item.Ref.SourceID == a.emailSourceID {
+			if !slices.Contains(request.BriefEmailSourceIDs, item.Ref.SourceID) {
+				continue
+			}
+		} else if request.AuthoredByPerson &&
 			(item.SubjectPersonID == nil || *item.SubjectPersonID != request.PersonID) {
 			continue
 		}
@@ -294,6 +299,28 @@ func TestBuildBriefWindowStopsWhenNoCandidateIsPersonAuthored(t *testing.T) {
 	assert.Len(archive.candidateCalls, 1)
 	assert.Empty(archive.searchCalls, "no search runs on an empty candidate list")
 	assert.Empty(archive.hydrateCalls)
+}
+
+func TestBuildBriefWindowEmailOnlyPerson(t *testing.T) {
+	verified := briefWindowItem(10, SourceConversationText, 10, "I start on Monday.")
+	unverified := briefWindowItem(11, SourceConversationText, 11, "Unverified update.")
+	unverified.SubjectPersonID = nil
+	unverified.Directness = personfacts.DirectOther
+	archive := &briefFakeArchive{emailSourceID: verified.Ref.SourceID, items: []EvidenceItem{verified, unverified}}
+	request := briefWindowRequest(t)
+
+	_, err := BuildBriefWindow(t.Context(), archive, request)
+	require.ErrorIs(t, err, ErrNoBriefEvidence)
+	assert.Empty(t, archive.searchCalls)
+
+	request.EmailPins = map[int64][]string{verified.Ref.SourceID: {"mx.example.test"}}
+	window, err := BuildBriefWindow(t.Context(), archive, request)
+	require.NoError(t, err)
+	require.Len(t, archive.searchCalls, 1)
+	assert.Equal(t, []int64{11, 10}, archive.searchCalls[0].CandidateMessageIDs)
+	assert.Equal(t, []int64{10}, briefMessageIDs(window.Items))
+	assert.NotContains(t, window.Batch.Request.InputText, unverified.Excerpt)
+	assert.NotContains(t, window.Batch.Request.InputText, "mx.example.test")
 }
 
 func TestBuildBriefWindowBindsTheCanonicalBriefPacket(t *testing.T) {

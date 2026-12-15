@@ -130,6 +130,12 @@ func (s *Store) PersonSweepBriefEligibility(
 			boundary.EventMemory[i].Highlight = highlight
 		}
 	}
+	if versions[0].Status == PersonBriefStatusCurrent {
+		eligibility.EmailCitations, err = s.briefEmailCitations(ctx, versions[0].ID)
+		if err != nil {
+			return peoplesweep.BriefEligibility{}, false, err
+		}
+	}
 	eligibility.Boundary = &boundary
 	eligibility.ProgramVersion = versions[0].ProgramVersion
 	eligibility.Version = versions[0].Version
@@ -161,6 +167,33 @@ func (s *Store) PersonSweepBriefEligibility(
 		}
 	}
 	return eligibility, true, nil
+}
+
+// Pin edits do not write message journal entries. Check just the citations
+// that depended on a receiver, including briefs without any retained events.
+func (s *Store) briefEmailCitations(ctx context.Context, briefID int64) ([]peoplesweep.EvidenceRef, error) {
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+		SELECT e.source_ref FROM person_brief_evidence b
+		JOIN person_fact_evidence e ON e.id = b.evidence_id
+		WHERE b.brief_id = ? AND e.source_version LIKE ?
+		ORDER BY b.ordinal`), briefID, briefEmailVersionPrefix+"%")
+	if err != nil {
+		return nil, fmt.Errorf("read person brief email citations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var refs []peoplesweep.EvidenceRef
+	for rows.Next() {
+		var encoded string
+		if err := rows.Scan(&encoded); err != nil {
+			return nil, err
+		}
+		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(encoded)
+		if err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
 }
 
 // PersonSweepCadenceDueAt reports person_contact_state's cadence due date, and
@@ -207,7 +240,7 @@ func (s *Store) HasPersonSweepChangesAfter(
 	return exists, nil
 }
 
-// RetirePersonSweepBrief removes unsupported event prose from current reads,
+// RetirePersonSweepBrief removes unsupported prose from current reads,
 // preserving its history and admission watermark. A stale worker cannot retire
 // a replacement version or write after losing its person lease.
 func (s *Store) RetirePersonSweepBrief(

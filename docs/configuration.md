@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-11"
+last_edited: "2026-12-15"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -355,9 +355,16 @@ we talked" brief and how much text each generation uses. Briefs use your
 selected sweep provider and share its budgets. Your provider profile must allow
 sensitive content and include `conversation_text` in `allowed_sources`.
 
-Only supported chat and text-message sources supply brief evidence. Email,
-meeting transcripts, documents, and your own replies are excluded. For supported
-sources and enrollment steps, see the [brief guide](usage/people-briefs.md).
+By default, briefs use the person's own chat and text messages. You can also
+include verified email. Meeting transcripts, documents, and your own replies
+stay excluded. See the [brief guide](usage/people-briefs.md) for enrollment.
+
+To include email, set `verified_email = true` and
+[pin the receiving server](#sender-authentication) for each trusted email
+source. The receiver must report a DMARC pass for the sender's domain.
+**DMARC verifies the domain only.** Another sender on a shared domain could
+pass this check while using the person's address. Only enable this option if
+you trust other senders on those domains.
 
 Brief generation is enabled here by default, though you still enroll each person
 individually. These settings apply globally without per-person overrides.
@@ -366,6 +373,7 @@ Restart the daemon after changing them.
 ```toml
 [people.sweep.brief]
 enabled = true
+verified_email = false
 min_interval = "168h"
 pre_call_window = "72h"
 max_items = 40
@@ -378,6 +386,7 @@ max_rendered_runes = 560
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `true` | Generate briefs for enrolled people when the sweep runs. `false` stops generation for everyone without removing enrollments. |
+| `verified_email` | `false` | Include email the person sent when a pinned receiver verified the sender domain. This setting applies only to briefs. |
 | `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. `msgvault person brief generate` bypasses this. Must be positive. |
 | `pre_call_window` | `72h` | Regenerate this far ahead of a due contact cadence, so the brief is current before you reach out. Must be positive. |
 | `max_items` | `40` | Maximum archive items admitted to one brief window. Must be positive. |
