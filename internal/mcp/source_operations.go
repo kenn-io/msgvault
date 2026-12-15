@@ -37,6 +37,11 @@ func sourceOperationalDefinitions() []operationalDefinition {
 			"conversation_ids": {Type: schemaTypeArray, Items: safeIDSchema("Conversation ID")},
 			"incoming_only":    booleanSchema("Best-effort incoming filter; direction corrections alone do not redeliver changes"),
 		}), outputSchemaFor[generated.ChangesResponse](), false),
+		newOperationalDefinition("list_person_changes", "Follow durable person creations, updates, merges and deletions in commit order. Save next_cursor to resume. Re-read created and updated profiles.", OperationFamilyRecords, closedObject(map[string]*jsonschema.Schema{
+			"cursor":     stringSchema("Cursor returned by the previous page. Omit to replay from the beginning"),
+			toolArgLimit: boundedIntegerSchema("Maximum changes per page (default 100)", 1, 500),
+			"start":      stringSchema("Use now without a cursor to skip existing changes and return an empty page", "now"),
+		}), outputSchemaFor[generated.PersonChangesResponse](), false),
 		newOperationalDefinition("list_source_status", "Read source synchronization capabilities, latest runs, and queued or pending scheduler work.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{"source_type": stringSchema("Optional exact source type")}), outputSchemaFor[generated.SourceStatusResponse](), false),
 		newOperationalDefinition("get_source_identities", "Read confirmed sender identities and confirmation signals for one source.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{"source_id": safeIDSchema("Exact archived source ID")}, "source_id"), outputSchemaFor[generated.SourceIdentitiesResponse](), false),
 		newOperationalDefinition("get_slack_sync_policy", "Read Slack channel and direct-message selection, exact settings ETag and restart state. No credentials or unrelated settings are returned.", OperationFamilySources, closedObject(nil), slackPolicyOutputSchema(), false),

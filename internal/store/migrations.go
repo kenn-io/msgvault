@@ -82,6 +82,7 @@ const (
 	// scope relinks/unlinks; edits within the boundary remain source edits.
 	// v6 removes the document text lane.
 	migrationPersonSweepChangeTriggers     = "person_sweep_change_triggers_v6"
+	migrationPersonChangeJournal           = "person_change_journal_v1"
 	migrationIdentityMatchSourceSupport    = "identity_match_source_support_v1"
 	migrationCardDAVDisplayNameOwnership   = "carddav_display_name_ownership_v1"
 	migrationCardDAVLocalPublicationOrigin = "carddav_local_publication_origin_v1"

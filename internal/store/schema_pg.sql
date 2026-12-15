@@ -2730,6 +2730,60 @@ CREATE TABLE IF NOT EXISTS person_merges (
 CREATE INDEX IF NOT EXISTS idx_person_merges_current_person
     ON person_merges(current_person_id, id DESC);
 
+-- Commit-ordered changes to durable people. Both IDs are historical and
+-- must outlive deletion of the corresponding persons.
+CREATE TABLE IF NOT EXISTS person_change_clock (
+    singleton BOOLEAN PRIMARY KEY CHECK (singleton),
+    sequence BIGINT NOT NULL CHECK (sequence >= 0)
+);
+INSERT INTO person_change_clock (singleton, sequence) VALUES (TRUE, 0)
+ON CONFLICT (singleton) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS person_changes (
+    sequence BIGINT PRIMARY KEY CHECK (sequence > 0),
+    person_id BIGINT NOT NULL,
+    vcard_uid TEXT NOT NULL,
+    change_kind TEXT NOT NULL CHECK (change_kind IN ('created', 'updated', 'merged', 'deleted')),
+    surviving_person_id BIGINT
+);
+
+CREATE OR REPLACE FUNCTION msgvault_record_person_change()
+RETURNS TRIGGER AS $$
+DECLARE
+    seq BIGINT;
+    survivor BIGINT;
+BEGIN
+    UPDATE person_change_clock SET sequence = sequence + 1 WHERE singleton = TRUE
+    RETURNING sequence INTO STRICT seq;
+    IF TG_OP = 'DELETE' THEN
+        SELECT survivor_person_id_at_merge INTO survivor
+        FROM person_merges
+        WHERE absorbed_person_id = OLD.id AND absorbed_uid = OLD.vcard_uid
+        ORDER BY id DESC LIMIT 1;
+
+        INSERT INTO person_changes (sequence, person_id, vcard_uid, change_kind, surviving_person_id)
+        VALUES (seq, OLD.id, OLD.vcard_uid,
+                CASE WHEN survivor IS NULL THEN 'deleted' ELSE 'merged' END, survivor);
+    ELSE
+        INSERT INTO person_changes (sequence, person_id, vcard_uid, change_kind)
+        VALUES (seq, NEW.id, NEW.vcard_uid,
+                CASE WHEN TG_OP = 'INSERT' THEN 'created' ELSE 'updated' END);
+    END IF;
+    RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_person_change_insert ON persons;
+CREATE TRIGGER trg_person_change_insert AFTER INSERT ON persons
+FOR EACH ROW EXECUTE FUNCTION msgvault_record_person_change();
+DROP TRIGGER IF EXISTS trg_person_change_update ON persons;
+CREATE TRIGGER trg_person_change_update AFTER UPDATE OF revision ON persons
+FOR EACH ROW WHEN (OLD.revision IS DISTINCT FROM NEW.revision)
+EXECUTE FUNCTION msgvault_record_person_change();
+DROP TRIGGER IF EXISTS trg_person_change_delete ON persons;
+CREATE TRIGGER trg_person_change_delete AFTER DELETE ON persons
+FOR EACH ROW EXECUTE FUNCTION msgvault_record_person_change();
+
 -- Split headers retain historical source/new person IDs without foreign keys:
 -- either resulting person can be absorbed by a later merge.
 CREATE TABLE IF NOT EXISTS person_splits (

@@ -24,6 +24,7 @@ import (
 const (
 	unfilteredChangesCursorVersion = 1
 	filteredChangesCursorVersion   = 2
+	personChangesCursorVersion     = 1
 )
 
 // changesCursorPayload is the encoded part of a change-feed cursor.
@@ -163,7 +164,11 @@ func decodeChangesCursor(raw string) (changesPosition, error) {
 // The start of the archive passes unconditionally — it names no position, so
 // there is nothing to misplace.
 func (p changesPosition) boundTo(archiveUID string) error {
-	if !p.present || p.archive == archiveUID {
+	return checkChangesArchive(p.present, p.archive, archiveUID)
+}
+
+func checkChangesArchive(present bool, cursorArchive, archiveUID string) error {
+	if !present || cursorArchive == archiveUID {
 		return nil
 	}
 	return changesCursorError(
@@ -202,4 +207,34 @@ func queryChangesCursor(r *http.Request) (changesPosition, error) {
 		return changesPosition{}, nil
 	}
 	return decodeChangesCursor(raw)
+}
+
+// Sequence zero is a valid checkpoint on an empty archive. A missing
+// sequence, including a message feed cursor, must never restart a replay.
+type personChangesCursor struct {
+	Sequence *int64 `json:"s"`
+	Archive  string `json:"a"`
+}
+
+func encodePersonChangesCursor(archiveUID string, sequence int64) string {
+	payload, err := json.Marshal(personChangesCursor{Sequence: &sequence, Archive: archiveUID})
+	if err != nil {
+		panic(fmt.Sprintf("encode person changes cursor: %v", err))
+	}
+	return strconv.Itoa(personChangesCursorVersion) + "." + base64.RawURLEncoding.EncodeToString(payload)
+}
+
+func decodePersonChangesCursor(raw string) (personChangesCursor, error) {
+	prefix, encoded, found := strings.Cut(raw, ".")
+	version, numeric := parseChangesCursorVersion(prefix)
+	if !found || !numeric || version != personChangesCursorVersion {
+		return personChangesCursor{}, changesCursorError("has an unsupported person cursor format")
+	}
+	var position personChangesCursor
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil || json.Unmarshal(data, &position) != nil ||
+		position.Sequence == nil || *position.Sequence < 0 || position.Archive == "" {
+		return personChangesCursor{}, changesCursorError("is not a cursor this API issued")
+	}
+	return position, nil
 }

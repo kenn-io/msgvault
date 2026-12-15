@@ -253,6 +253,7 @@ import type {
   ListCardDAVBooksParams,
   ListCardDAVRunsParams,
   ListChangedMessagesParams,
+  ListChangedPeopleParams,
   ListCommunicationServicesParams,
   ListDayEntriesParams,
   ListDayEntriesPathParameters,
@@ -388,6 +389,7 @@ import type {
   PersonBriefRun,
   PersonBriefVersionsResponse,
   PersonCardResult,
+  PersonChangesResponse,
   PersonCreateInput,
   PersonDayPage,
   PersonDaysPage,
@@ -3222,6 +3224,19 @@ export const getPersonByUID = (
 ) => {
   return orvalFetch<Person>(
     { url: `/api/v1/people/by-uid`, method: "GET", params },
+    options,
+  );
+};
+/**
+ * Owner only. Replay creations, revision changes, merges and deletions in commit order. Re-read current profiles for created and updated rows.
+ * @summary List durable person changes since a cursor
+ */
+export const listChangedPeople = (
+  params?: ListChangedPeopleParams,
+  options?: SecondParameter<typeof orvalFetch<PersonChangesResponse>>,
+) => {
+  return orvalFetch<PersonChangesResponse>(
+    { url: `/api/v1/people/changes`, method: "GET", params },
     options,
   );
 };

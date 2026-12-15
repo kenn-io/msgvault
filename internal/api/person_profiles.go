@@ -115,6 +115,20 @@ func (s *Server) registerPersonProfileRoutes(api huma.API) {
 	addErrorResponses(api, list.Responses, http.StatusServiceUnavailable)
 	registerRawHumaRoute(api, list, s.handleListPeople)
 
+	changes := rawAPIV1Operation("listChangedPeople", http.MethodGet, "/people/changes",
+		"List durable person changes since a cursor")
+	changes.Description = "Owner only. Replay creations, revision changes, merges and deletions in commit order. Re-read current profiles for created and updated rows."
+	start := queryStringParam("start", "Use now without a cursor to skip existing changes and return an empty page at the current position", false)
+	start.Schema.Enum = []any{"now"}
+	changes.Parameters = []*huma.Param{
+		queryStringParam("cursor", "Opaque next_cursor from the previous page. Omit or send empty to replay from the beginning.", false),
+		queryIntegerParam(limitParam, "Maximum rows to return (default 100, max 500, values below 1 use the default)"),
+		start,
+	}
+	changes.Responses = jsonResponsesFor[PersonChangesResponse](api)
+	addErrorResponses(api, changes.Responses, http.StatusBadRequest, http.StatusServiceUnavailable)
+	registerRawHumaRoute(api, changes, s.handlePersonChanges)
+
 	directory := rawAPIV1Operation("listDirectoryPeople", http.MethodGet, "/people/directory",
 		"Query durable people for the Directory")
 	directory.Description = "Returns one stable, non-sensitive page of promoted durable people."

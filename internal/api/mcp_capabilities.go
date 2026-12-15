@@ -69,7 +69,7 @@ func mcpOperationDescribed(operationID string, mcpEventsEnabled bool) bool {
 	switch operationID {
 	case "listChangedMessages", "listCLICollections", "getCLICollectionMembers", "listSourceStatus", "runCLI", "listSourceIdentities", "getSchedulerStatus", "triggerSync",
 		"getSettings", "patchSettings", "putSettingsPersonEnrichmentProvider", "getParticipant", "getCacheBuildStatus",
-		"getPersonProfile", "patchPerson", "createPerson", "enableLocalEmbeddings",
+		"listChangedPeople", "getPersonProfile", "patchPerson", "createPerson", "enableLocalEmbeddings",
 		"listDeletions", "getDeletion", "explore", "preflightExploreSelection", "stageDeletion",
 		"createImportJob", "getImportJob",
 		"listCardDAVConnections", "listCardDAVBooks", "listCardDAVRuns", "getCardDAVStatus", "syncCardDAV",

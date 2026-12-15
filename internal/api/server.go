@@ -172,6 +172,13 @@ type ChangedMessageLister interface {
 // the route through the adapter in cmd/msgvault/cmd/changes_api_e2e_test.go.
 var _ ChangedMessageLister = (*store.Store)(nil)
 
+// PersonChangeLister serves the commit-ordered journal of durable people.
+type PersonChangeLister interface {
+	ListPersonChangesContext(ctx context.Context, after int64, limit int) (store.PersonChangePage, error)
+}
+
+var _ PersonChangeLister = (*store.Store)(nil)
+
 // ArchiveIdentifier is an optional extension of MessageStore for stores that
 // can report the durable identity of the archive behind them.
 //

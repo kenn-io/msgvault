@@ -777,3 +777,70 @@ func TestOtherMCPOperationsStillLimitResponseSize(t *testing.T) {
 	requirements.NoError(err)
 	assert.JSONEq(t, `{"error":"operation_response_limit_exceeded","operation_may_have_completed":false}`, string(data))
 }
+
+func TestListPersonChangesCapabilities(t *testing.T) {
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
+		Config: &config.Config{}, Logger: slog.New(slog.DiscardHandler),
+	}))
+	require.Contains(t, backend.capabilities(), "list_person_changes")
+	for _, missing := range []string{"cursor", "limit", "start"} {
+		t.Run(missing, func(t *testing.T) {
+			capabilities, err := backend.client.MCPCapabilities(t.Context())
+			require.NoError(t, err)
+			for i := range capabilities.Routes {
+				route := &capabilities.Routes[i]
+				if route.OperationID == "listChangedPeople" {
+					route.QueryParameters = slices.DeleteFunc(route.QueryParameters, func(name string) bool { return name == missing })
+				}
+			}
+			assert.NotContains(t, newDaemonMCPOperations(backend.client, capabilities).capabilities(), "list_person_changes")
+		})
+	}
+}
+
+func TestListPersonChangesResumesAndPreservesRefusals(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+	backend := sourceOperationFixture(t, api.NewServerWithOptions(api.ServerOptions{
+		Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
+		Store:  &storeAPIAdapter{store: st}, Logger: slog.New(slog.DiscardHandler),
+	}))
+	call := func(args map[string]any) *mcpserver.OperationResult {
+		t.Helper()
+		result, err := backend.ExecuteOperation(ctx, "list_person_changes", args)
+		require.NoError(t, err)
+		return result
+	}
+	first, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "First"})
+	require.NoError(t, err)
+	now := operationOutput[generated.PersonChangesResponse](t, call(map[string]any{"start": "now"}))
+	assert.Empty(t, now.Changes)
+	require.NotEmpty(t, now.NextCursor)
+	second, err := st.CreateStandalonePersonContext(ctx, store.PersonCreateInput{Name: "Second"})
+	require.NoError(t, err)
+	_, err = st.MergePersonsContext(ctx, store.PersonMergeRequest{
+		SurvivorID: first.ID, AbsorbedID: second.ID, Actor: "test", IdempotencyKey: "feed",
+		ExpectedSurvivorRevision: first.Revision, ExpectedAbsorbedRevision: second.Revision,
+	})
+	require.NoError(t, err)
+	page := operationOutput[generated.PersonChangesResponse](t, call(map[string]any{"cursor": now.NextCursor, "limit": 2}))
+	require.Len(t, page.Changes, 2)
+	assert.True(t, page.HasMore)
+	assert.Equal(t, second.ID, page.Changes[0].PersonID)
+	assert.Equal(t, "merged", string(page.Changes[1].ChangeKind))
+	assert.Equal(t, &first.ID, page.Changes[1].SurvivingPersonID)
+	for _, tc := range []struct {
+		args map[string]any
+		code string
+	}{
+		{map[string]any{"cursor": "bad"}, "invalid_cursor"},
+		{map[string]any{"start": "now", "cursor": now.NextCursor}, "invalid_start"},
+		{map[string]any{"person_id": first.ID}, "invalid_arguments"},
+	} {
+		result := call(tc.args)
+		require.True(t, result.IsError)
+		data, err := json.Marshal(result.Output)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"error":"`+tc.code+`","operation_may_have_completed":false}`, string(data))
+	}
+}

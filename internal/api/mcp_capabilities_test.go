@@ -94,6 +94,7 @@ func TestMCPCapabilitiesDescribeRealOperationRoutes(t *testing.T) {
 		{"getPersonProfileMediaContent", http.MethodGet, "/api/v1/people/{id}/profile/media/{media_id}/content"},
 		{"runCLI", http.MethodPost, "/api/v1/cli/run"},
 		{"listChangedMessages", http.MethodGet, "/api/v1/messages/changes"},
+		{"listChangedPeople", http.MethodGet, "/api/v1/people/changes"},
 		{"listLoops", http.MethodGet, "/api/v1/loops"},
 		{"listDeletions", http.MethodGet, "/api/v1/deletions"},
 		{"getDeletion", http.MethodGet, "/api/v1/deletions/{id}"},
@@ -113,6 +114,7 @@ func TestMCPCapabilitiesDescribeRealOperationRoutes(t *testing.T) {
 	for _, param := range []string{"person_id", "source_id", "conversation_id", "incoming_only"} {
 		assertions.Contains(routes["listChangedMessages"].QueryParameters, param)
 	}
+	assertions.ElementsMatch([]string{"cursor", "limit", "start"}, routes["listChangedPeople"].QueryParameters)
 	assertions.Contains(routes["snoozeLoop"].RequestProperties, "until")
 	assertions.Contains(routes["markLoopDone"].QueryParameters, "question_message_ids")
 	assertions.Contains(routes["snoozeLoop"].QueryParameters, "question_message_ids")
