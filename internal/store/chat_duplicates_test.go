@@ -124,6 +124,34 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET subject='different' WHERE id=?`), a)
 			require.NoError(t, e)
 		}, false, false, 0, 0},
+		{"unresolved beeper reply", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"linkedMessageID":"old-parent"}`), "beeper_json"))
+			require.NoError(t, s.UpsertMessageRawWithFormat(b, []byte(`{"linkedMessageID":"new-parent"}`), "beeper_json"))
+		}, false, true, 0, 0},
+		{"different room mention", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@room"]}`), "beeper_json"))
+		}, false, false, 0, 0},
+		{"same room mention", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			for _, id := range []int64{a, b} {
+				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(`{"mentions":["@room"]}`), "beeper_json"))
+			}
+		}, true, false, 0, 0},
+		{"missing reaction summary", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"reaction_summaries":[{"emoji":"thumbsup","count":12}]}`, a)
+			require.NoError(t, e)
+		}, false, true, 0, 0},
+		{"same reaction summary with different metadata", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			for i, id := range []int64{a, b} {
+				metadata := fmt.Sprintf(`{"author_display_name":"name%d","reaction_summaries":[{"emoji":"thumbsup","count":12}]}`, i)
+				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), metadata, id)
+				require.NoError(t, e)
+			}
+		}, true, false, 0, 0},
 		{"declared missing attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET attachment_count=1 WHERE id=?`), a)
@@ -147,6 +175,35 @@ func TestChatDuplicatesSafety(t *testing.T) {
 				require.NoError(t, e)
 			}
 		}, true, false, 0, 0},
+		{"resolved beeper replies", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			for i, id := range []int64{a, b} {
+				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
+				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(fmt.Sprintf(`{"linkedMessageID":"parent-%d"}`, i)), "beeper_json"))
+				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
+				require.NoError(t, e)
+			}
+		}, true, false, 0, 0},
+		{"unresolved parent declaration", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			for i, id := range []int64{a, b} {
+				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
+				require.NoError(t, s.UpsertMessageRawWithFormat(parent, []byte(`{"linkedMessageID":"missing"}`), "beeper_json"))
+				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
+				require.NoError(t, e)
+			}
+		}, false, true, 0, 1},
+		{"different parent room mention", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			for i, id := range []int64{a, b} {
+				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
+				if i == 0 {
+					require.NoError(t, s.UpsertMessageRawWithFormat(parent, []byte(`{"mentions":["@room"]}`), "beeper_json"))
+				}
+				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
+				require.NoError(t, e)
+			}
+		}, false, true, 0, 1},
 		{"different reply parent instants", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			for i, id := range []int64{a, b} {
@@ -259,9 +316,10 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, true, 0, 0},
 		{"incoming reply", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), a, b)
+			reply, _ := mergeFixtureMessage(t, s, source, "reply", "reply-to-archive", "reply body", 5)
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), a, reply)
 			require.NoError(t, e)
-		}, false, false, 0, 0},
+		}, false, true, 0, 0},
 		{"outgoing reply missing from survivor", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			parent, _ := mergeFixtureMessage(t, s, source, "parent", "parent", "parent body", 5)
@@ -528,6 +586,20 @@ func TestChatDuplicateReviewBindsSubjectAndReplyParents(t *testing.T) {
 	require.Len(t, plan.Pairs, 1)
 	selection := plan.Pairs[0].ChatPairSelection
 	require.NotEmpty(t, selection.Fingerprint)
+	for _, id := range children {
+		require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"mentions":["@room"]}`), "beeper_json"))
+	}
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-room", []store.ChatPairSelection{selection})
+	require.ErrorContains(t, err, "plan changed")
+	for _, id := range children {
+		require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
+	}
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"reaction_summaries":[{"emoji":"thumbsup","count":1}]}`, children[0])
+	require.NoError(t, err)
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-reaction", []store.ChatPairSelection{selection})
+	require.ErrorContains(t, err, "plan changed")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET metadata=NULL WHERE id=?`), children[0])
+	require.NoError(t, err)
 	for _, id := range children {
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET subject='changed' WHERE id=?`), id)
 		require.NoError(t, err)

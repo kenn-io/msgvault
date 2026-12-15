@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,6 +64,7 @@ type chatAttachment struct {
 type chatPayload struct {
 	Subject, Text, HTML string
 	Attachments         []chatAttachment
+	RoomMention         bool
 }
 type chatPairKey struct{ archive, live int64 }
 
@@ -380,7 +382,8 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 	var p chatPayload
 	var text, html sql.NullString
 	var count int
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0) FROM messages WHERE id=?`, id).Scan(&p.Subject, &count); err != nil {
+	var parent sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0), reply_to_message_id FROM messages WHERE id=?`, id).Scan(&p.Subject, &count, &parent); err != nil {
 		return p, false, err
 	}
 	err := q.QueryRowContext(ctx, `SELECT body_text,body_html FROM message_bodies WHERE message_id=?`, id).Scan(&text, &html)
@@ -421,10 +424,20 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 		}
 		decoded, _, decodeErr := decodeMessageRawBounded(raw, compression, 16<<20, errors.New("beeper raw too large"))
 		var envelope struct {
-			Attachments []any `json:"attachments"`
+			Attachments     []any    `json:"attachments"`
+			LinkedMessageID string   `json:"linkedMessageID"`
+			Mentions        []string `json:"mentions"`
 		}
 		if decodeErr != nil || len(bytes.TrimSpace(decoded)) == 0 || bytes.TrimSpace(decoded)[0] != '{' || json.Unmarshal(decoded, &envelope) != nil || len(envelope.Attachments) > len(p.Attachments) {
 			complete = false
+		}
+		if envelope.LinkedMessageID != "" && !parent.Valid {
+			complete = false
+		}
+		for _, mention := range envelope.Mentions {
+			if mention == "@room" {
+				p.RoomMention = true
+			}
 		}
 	}
 	return p, complete && count == len(p.Attachments) && (p.Text != "" || p.HTML != "" || len(p.Attachments) > 0), nil
@@ -496,6 +509,53 @@ func chatDuplicateSafe(ctx context.Context, q chatQuerier, loser, survivor int64
    (SELECT COUNT(*) FROM message_recipients x WHERE x.message_id=? AND x.recipient_type='mention' AND x.participant_id=r.participant_id))`, loser, survivor, loser, loser, survivor, loser, survivor, loser, survivor, loser, survivor, survivor, loser).Scan(&unsafe)
 	if err != nil || unsafe {
 		return false, err
+	}
+	// Discord retains reaction summaries in metadata instead of reaction rows.
+	// Compare just this evidence; provider-specific metadata can otherwise differ.
+	var metadata [2]sql.NullString
+	for i, id := range []int64{loser, survivor} {
+		if err := q.QueryRowContext(ctx, `SELECT metadata FROM messages WHERE id=?`, id).Scan(&metadata[i]); err != nil {
+			return false, err
+		}
+	}
+	type reactionSummary struct {
+		Emoji    string `json:"emoji"`
+		EmojiID  string `json:"emoji_id"`
+		Animated *bool  `json:"animated"`
+		Count    int    `json:"count"`
+	}
+	var summaries [2]struct {
+		Reactions []reactionSummary `json:"reaction_summaries"`
+	}
+	for i := range metadata {
+		if metadata[i].Valid && metadata[i].String != "" && json.Unmarshal([]byte(metadata[i].String), &summaries[i]) != nil {
+			return false, nil
+		}
+	}
+	if len(summaries[0].Reactions) > 0 {
+		encode := func(reactions []reactionSummary) ([]string, error) {
+			var values []string
+			for _, reaction := range reactions {
+				b, err := json.Marshal(reaction)
+				if err != nil {
+					return nil, err
+				}
+				values = append(values, string(b))
+			}
+			sort.Strings(values)
+			return values, nil
+		}
+		old, err := encode(summaries[0].Reactions)
+		if err != nil {
+			return false, err
+		}
+		current, err := encode(summaries[1].Reactions)
+		if err != nil {
+			return false, err
+		}
+		if !slices.Equal(old, current) {
+			return false, nil
+		}
 	}
 	var raw []byte
 	var format, compression sql.NullString
