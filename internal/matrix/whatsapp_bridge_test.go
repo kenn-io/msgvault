@@ -346,6 +346,33 @@ func TestWhatsAppBridgeRetriesFailedHistoryAndRedactions(t *testing.T) {
 	assert.True(t, stored["WA-SECOND"].DeletedFromSourceAt.Valid)
 }
 
+func TestWhatsAppBridgeHistoryWindowPerLogin(t *testing.T) {
+	const me = "@me:example.org"
+	f := newBridgeFixture(t)
+	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
+	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '33611111111@s.whatsapp.net', '33600000001', '!dm:example.org', '')`)
+	f.message(t, "33611111111@s.whatsapp.net", "33600000001", "33611111111@s.whatsapp.net", "OLD", "$old", time.Now().Add(-30*24*time.Hour), 0)
+	var fetches atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$old","sender":"@a:example.org","content":{"msgtype":"m.text","body":"old"}}`))
+	}))
+	defer server.Close()
+	client, err := mautrix.NewClient(server.URL, me, "token")
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
+	require.NoError(t, err)
+	defer func() { _ = bridge.Close() }()
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
+	require.NoError(t, err)
+	require.Equal(t, int32(1), fetches.Load())
+	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000002')`, me)
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), fetches.Load(), "a new login must not refetch another login's old messages")
+}
+
 func TestWhatsAppBridgeEncryptedMessageAndEdit(t *testing.T) {
 	const me = "@me:example.org"
 	f := newBridgeFixture(t)
@@ -405,6 +432,17 @@ func TestWhatsAppBridgeEncryptedMessageAndEdit(t *testing.T) {
 	ids, err = st.MessageExistsBatchContext(t.Context(), source.ID, []string{"PLAIN"})
 	require.NoError(t, err)
 	require.NotZero(t, ids["PLAIN"])
+	backup.sessionResponse = map[string]any{"sessions": map[string]any{}}
+	sum, err := ImportWhatsAppBridge(t.Context(), st, backupRuntime(t, server.URL, backup), bridge, WhatsAppBridgeOptions{UserID: me})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), sum.ErrorsCount)
+	body, err = st.GetMessageBodyText(t.Context(), ids["PLAIN"])
+	require.NoError(t, err)
+	assert.Equal(t, "revised", body)
+	backup.status = http.StatusServiceUnavailable
+	_, err = ImportWhatsAppBridge(t.Context(), st, backupRuntime(t, server.URL, backup), bridge, WhatsAppBridgeOptions{UserID: me})
+	require.ErrorIs(t, err, errRoomBackupFetch)
+	backup.status = 0
 	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, WhatsAppBridgeOptions{UserID: me})
 	require.ErrorContains(t, err, "backup key unavailable")
 	body, err = st.GetMessageBodyText(t.Context(), ids["PLAIN"])

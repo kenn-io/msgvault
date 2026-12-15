@@ -1342,7 +1342,16 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	cfg.Vector.DBPath = expandPath(cfg.Vector.DBPath)
 	cfg.Vector.Multimodal.CapabilitiesFile = expandPath(cfg.Vector.Multimodal.CapabilitiesFile)
 	cfg.IMessage.DBPath = expandPath(cfg.IMessage.DBPath)
-	cfg.expandAndValidateWhatsApp()
+	cfg.Matrix.WhatsAppBridgeDB = expandPath(cfg.Matrix.WhatsAppBridgeDB)
+	for i := range cfg.WhatsAppApple {
+		cfg.WhatsAppApple[i].Path = expandPath(cfg.WhatsAppApple[i].Path)
+		if !cfg.WhatsAppApple[i].Enabled {
+			continue
+		}
+		if !strings.HasPrefix(cfg.WhatsAppApple[i].Phone, "+") {
+			cfg.deferDaemonError(fmt.Errorf("whatsapp_apple[%d].phone must start with +", i))
+		}
+	}
 	cfg.Backup.Repo = expandPath(cfg.Backup.Repo)
 	for i := range cfg.Hex {
 		cfg.Hex[i].MeetingsDir = expandPath(cfg.Hex[i].MeetingsDir)
@@ -1497,19 +1506,6 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 
 type draftSelector struct {
 	SourceID *int64 `toml:"source_id"`
-}
-
-func (c *Config) expandAndValidateWhatsApp() {
-	c.Matrix.WhatsAppBridgeDB = expandPath(c.Matrix.WhatsAppBridgeDB)
-	for i := range c.WhatsAppApple {
-		c.WhatsAppApple[i].Path = expandPath(c.WhatsAppApple[i].Path)
-		if !c.WhatsAppApple[i].Enabled {
-			continue
-		}
-		if !strings.HasPrefix(c.WhatsAppApple[i].Phone, "+") {
-			c.deferDaemonError(fmt.Errorf("whatsapp_apple[%d].phone must start with +", i))
-		}
-	}
 }
 
 func (c *Config) validateDraftSources(content []byte) error {

@@ -180,7 +180,7 @@ func runMatrixSync(
 				source.Identifier, bridgeSummary.Logins, bridgeSummary.LoginsBusy, bridgeSummary.MessagesProcessed,
 				bridgeSummary.MessagesAdded, bridgeSummary.MessagesUpdated, bridgeSummary.MessagesDeleted)
 			if bridgeSummary.ErrorsCount > 0 {
-				_, _ = fmt.Fprintf(out, "  %d WhatsApp bridge events could not be fetched; run sync-matrix --full to retry them\n", bridgeSummary.ErrorsCount)
+				_, _ = fmt.Fprintf(out, "  %d WhatsApp bridge events could not be fetched or decrypted; run sync-matrix --full to retry edits of older messages\n", bridgeSummary.ErrorsCount)
 			}
 		}
 		if needsBackupKey && !backupHintShown {

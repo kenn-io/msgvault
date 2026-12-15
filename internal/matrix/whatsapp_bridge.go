@@ -198,13 +198,10 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 	if len(rooms) == 0 {
 		return snap, nil
 	}
-	roomArgs := make([]any, 0, len(rooms)+2)
-	roomValues := make([]any, 0, len(rooms))
+	roomArgs := make([]any, 0, len(rooms))
 	for _, room := range rooms {
-		roomValues = append(roomValues, room)
+		roomArgs = append(roomArgs, room)
 	}
-	roomArgs = append(roomArgs, userID, userID)
-	roomArgs = append(roomArgs, roomValues...)
 	// One WhatsApp message can span several Matrix events (parts); the first
 	// part carries the message, the native importers store one row per ID.
 	if err := b.each(ctx, `
@@ -212,11 +209,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 		       COALESCE(p.mxid, ''), p.name
 		FROM message m
 		JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver
-		WHERE (
-		    (m.room_receiver <> '' AND EXISTS (SELECT 1 FROM user_login l WHERE l.bridge_id = m.bridge_id AND l.user_mxid = ? AND l.id = m.room_receiver)) OR
-		    (m.room_receiver = '' AND EXISTS (SELECT 1 FROM user_portal u JOIN user_login l ON l.bridge_id = u.bridge_id AND l.user_mxid = u.user_mxid AND l.id = u.login_id WHERE u.bridge_id = m.bridge_id AND u.user_mxid = ? AND u.portal_id = m.room_id AND u.portal_receiver = m.room_receiver))
-		  )
-		  AND p.mxid IN (`+strings.TrimRight(strings.Repeat("?,", len(rooms)), ",")+`)
+		WHERE p.mxid IN (`+strings.TrimRight(strings.Repeat("?,", len(rooms)), ",")+`)
 		  AND m.part_id = (
 		    SELECT MIN(first.part_id) FROM message first
 		    WHERE first.bridge_id = m.bridge_id AND first.room_receiver = m.room_receiver AND first.id = m.id)
@@ -233,7 +226,7 @@ func (b *WhatsAppBridge) snapshot(ctx context.Context, userID string, rooms []st
 		}
 		// A message the bridge never sent to Matrix has a "~fake:" mxid and
 		// no content to fetch.
-		if roomID == "" || !strings.HasPrefix(mxid, "$") || !importableWhatsAppChat(chat) {
+		if roomID == "" || !strings.HasPrefix(mxid, "$") {
 			return nil
 		}
 		if !ok {
@@ -411,32 +404,6 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 	if opts.UserID == "" {
 		return nil, errors.New("matrix user ID required")
 	}
-	// A login whose source has no finished bridge run yet needs its whole
-	// history; the others only need the recent window.
-	full := opts.Full
-	since := time.Now().Add(-whatsAppBridgeWindow)
-	sources := map[string]*store.Source{}
-	logins, err := bridge.logins(ctx, opts.UserID)
-	if err != nil {
-		return nil, err
-	}
-	for _, login := range logins {
-		source, err := s.GetOrCreateSource(whatsAppSourceType, login.Phone)
-		if err != nil {
-			return nil, fmt.Errorf("WhatsApp source %s: %w", login.Phone, err)
-		}
-		sources[login.ID] = source
-		if last, err := s.GetLastSuccessfulSyncByType(ctx, source.ID, WhatsAppBridgeSyncType); errors.Is(err, store.ErrSyncRunNotFound) {
-			full = true
-		} else if err != nil {
-			return nil, err
-		} else if overlap := last.StartedAt.Add(-whatsAppBridgeWindow); overlap.Before(since) {
-			since = overlap
-		}
-	}
-	if full {
-		since = time.Unix(0, 0)
-	}
 	rooms, err := bridge.PortalRooms(ctx, opts.UserID)
 	if err != nil {
 		return nil, err
@@ -449,18 +416,27 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 	sum := &WhatsAppBridgeSummary{}
 	var failures []error
 	for _, login := range snap.logins {
-		source := sources[login.ID]
-		if source == nil {
-			// A login linked between the two reads waits for the next run.
-			continue
+		source, err := s.GetOrCreateSource(whatsAppSourceType, login.Phone)
+		if err != nil {
+			return nil, fmt.Errorf("WhatsApp source %s: %w", login.Phone, err)
+		}
+		since := time.Unix(0, 0)
+		if !opts.Full {
+			last, err := s.GetLastSuccessfulSyncByType(ctx, source.ID, WhatsAppBridgeSyncType)
+			if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
+				return nil, err
+			}
+			if err == nil {
+				since = last.StartedAt.Add(-whatsAppBridgeWindow)
+			}
 		}
 		var messages []bridgeMessage
 		for _, msg := range snap.messages {
-			if slices.Contains(snap.loginsFor(msg), login.ID) && roomIncluded(msg.RoomID.String(), opts.Rooms, opts.ExcludeRooms) {
+			if slices.Contains(snap.loginsFor(msg), login.ID) {
 				messages = append(messages, msg)
 			}
 		}
-		err := importWhatsAppBridgeLogin(ctx, s, runtime, bridge, snap, login, source, messages, since, sum)
+		err = importWhatsAppBridgeLogin(ctx, s, runtime, bridge, snap, login, source, messages, since, sum)
 		switch {
 		case errors.Is(err, store.ErrSyncAlreadyActive):
 			sum.LoginsBusy++
@@ -817,7 +793,7 @@ func (imp *whatsAppBridgeImporter) linkReply(ctx context.Context, messageID, con
 }
 
 func (imp *whatsAppBridgeImporter) recordDecryptError(err error) {
-	if imp.decryptErr == nil {
+	if imp.decryptErr == nil && (errors.Is(err, errRoomBackupFetch) || imp.runtime.failure != nil || imp.runtime.key == nil && !imp.runtime.skipBackup) {
 		imp.decryptErr = err
 	}
 	imp.sum.ErrorsCount++
@@ -860,6 +836,10 @@ func (imp *whatsAppBridgeImporter) replaceReactions(ctx context.Context, msg bri
 }
 
 func (imp *whatsAppBridgeImporter) reconcileMissing(ctx context.Context, since time.Time, rooms []string) error {
+	events := make(map[id.EventID]bool, len(imp.snap.messages))
+	for _, msg := range imp.snap.messages {
+		events[msg.EventID] = true
+	}
 	var after int64
 	for {
 		page, err := imp.store.ListArchivedMessagesRawPageContext(ctx, imp.sourceID, whatsAppBridgeRawFormat, after, 200)
@@ -892,12 +872,7 @@ func (imp *whatsAppBridgeImporter) reconcileMissing(ctx context.Context, since t
 			if m.DeletedFromSourceAt.Valid || !m.SentAt.Valid || m.SentAt.Time.Before(since) {
 				continue
 			}
-			var exists bool
-			err := imp.bridge.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM message m JOIN portal p ON p.bridge_id = m.bridge_id AND p.id = m.room_id AND p.receiver = m.room_receiver WHERE p.mxid = ? AND m.mxid = ?)`, raw.Event.RoomID.String(), raw.Event.ID.String()).Scan(&exists)
-			if err != nil {
-				return err
-			}
-			if exists {
+			if events[raw.Event.ID] {
 				continue
 			}
 			evt, err := imp.client.GetEvent(ctx, raw.Event.RoomID, raw.Event.ID)
