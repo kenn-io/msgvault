@@ -117,7 +117,7 @@ func (s *Store) invalidateEmptiedConversationRouteWith(q querier, conversationID
 // InvalidateSourceConversationMessagingRouteEvidenceContext marks route proof
 // incomplete while a chat is missing or awaiting a refresh.
 func (s *Store) InvalidateSourceConversationMessagingRouteEvidenceContext(ctx context.Context, sourceID int64, providerChatID string) error {
-	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, routeInvalidation{})
+	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{})
 }
 
 // InvalidateSourceConversationMessagingRouteEvidenceWithFailureContext marks
@@ -127,16 +127,21 @@ func (s *Store) InvalidateSourceConversationMessagingRouteEvidenceWithFailureCon
 	if failure != "membership_fetch_failed" {
 		return errors.New("invalid source conversation route evidence failure")
 	}
-	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, routeInvalidation{failure: failure})
+	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{failure: failure})
 }
 
 // MarkSourceConversationMessagingRouteGoneContext records a confirmed 404.
-// Older route evidence may have lost the merge flag retained by sync.
-func (s *Store) MarkSourceConversationMessagingRouteGoneContext(ctx context.Context, sourceID int64, providerChatID string, wasMerged bool) error {
-	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, routeInvalidation{gone: true, wasMerged: wasMerged})
+func (s *Store) MarkSourceConversationMessagingRouteGoneContext(ctx context.Context, sourceID int64, providerChatID string) error {
+	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{gone: true})
 }
 
-func (s *Store) invalidateSourceConversationMessagingRouteEvidenceContext(ctx context.Context, sourceID int64, providerChatID string, invalidation routeInvalidation) error {
+// ClearSourceConversationMessagingRouteGoneContext removes only the retirement
+// marker. A listing alone cannot certify complete membership.
+func (s *Store) ClearSourceConversationMessagingRouteGoneContext(ctx context.Context, sourceID int64, providerChatID string) error {
+	return s.updateSourceConversationRouteContext(ctx, sourceID, providerChatID, routeInvalidation{relisted: true})
+}
+
+func (s *Store) updateSourceConversationRouteContext(ctx context.Context, sourceID int64, providerChatID string, invalidation routeInvalidation) error {
 	if sourceID <= 0 || providerChatID == "" {
 		return errors.New("invalid source conversation route evidence identity")
 	}
@@ -154,8 +159,8 @@ func (s *Store) invalidateSourceConversationMessagingRouteEvidenceContext(ctx co
 }
 
 type routeInvalidation struct {
-	failure         string
-	gone, wasMerged bool
+	failure        string
+	gone, relisted bool
 }
 
 func invalidateMessagingRouteMembership(metadata map[string]jsontext.Value, failure string) (bool, error) {
@@ -164,7 +169,7 @@ func invalidateMessagingRouteMembership(metadata map[string]jsontext.Value, fail
 
 func (inv routeInvalidation) apply(metadata map[string]jsontext.Value) (bool, error) {
 	value, ok := metadata["messaging_route"]
-	if !ok && inv.gone && inv.wasMerged {
+	if inv.gone && (!ok || string(value) == "null") {
 		value = jsontext.Value("{}")
 	} else if !ok {
 		return false, nil
@@ -177,7 +182,11 @@ func (inv routeInvalidation) apply(metadata map[string]jsontext.Value) (bool, er
 		return false, nil
 	}
 	changed := false
-	if inv.gone && (inv.wasMerged || string(route["merged"]) == "true") && string(route["gone"]) != "true" {
+	if inv.relisted && route["gone"] != nil {
+		delete(route, "gone")
+		changed = true
+	}
+	if inv.gone && string(route["gone"]) != "true" {
 		route["gone"] = jsontext.Value("true")
 		changed = true
 	}

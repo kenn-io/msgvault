@@ -901,8 +901,9 @@ an incoming message from a participant bound to the person can identify the
 new container even when its roster omits that participant. Look for
 `sender_only` in the route's `reasons`.
 
-If Beeper confirms the old container is gone, its roster route appears last
-with status `unresolved` and reason `chat_gone`. Other reasons explain missing
+Only incoming messages already archived in the new chat can identify a missing
+roster member. When Beeper confirms a chat is gone, its roster route appears
+last with status `unresolved` and reason `chat_gone`. Other reasons explain missing
 metadata, incomplete membership, stale sources, and failures. Curated
 phone numbers, names, provider IDs, and unreviewed suggestions do not prove
 WhatsApp, and archive evidence neither authorizes sending nor confirms live

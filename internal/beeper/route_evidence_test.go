@@ -2,6 +2,7 @@ package beeper
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -539,6 +540,7 @@ func TestImportMissingChatInvalidatesMessagingRoute(t *testing.T) {
 			assertions.Equal("unresolved", after.Routes.Items[0].Status)
 			assertions.Contains(after.Routes.Items[0].Reasons, "membership_incomplete")
 			assertions.NotContains(after.Routes.Items[0].Reasons, "account_lookup_failed")
+			assertions.Contains(after.Routes.Items[0].Reasons, "chat_gone")
 
 			lastRun, err := st.GetLastSuccessfulSync(source.ID)
 			requirements.NoError(err)
@@ -1663,12 +1665,11 @@ func TestMergedRouteGoneCheckpointBackfill(t *testing.T) {
 	const chat = "!old:example.test"
 	id, err := st.EnsureConversationWithType(source.ID, chat, "direct_chat", "Old")
 	requirements.NoError(err)
-	e := store.MessagingRouteEvidence{ChatID: chat, Merged: true, MembershipComplete: true}
+	e := store.MessagingRouteEvidence{ChatID: chat, MembershipComplete: true}
 	requirements.NoError(st.SetConversationMessagingRouteEvidence(t.Context(), id, e))
 	state := NewSyncState()
 	cs := state.EnsureChat(chat)
 	cs.Done = true
-	cs.Merged = true
 	syncID, err := st.StartSync(source.ID, sourceTypeBeeper)
 	requirements.NoError(err)
 	enumerate := func() store.MessagingRouteEvidence {
@@ -1701,6 +1702,17 @@ func TestMergedRouteGoneCheckpointBackfill(t *testing.T) {
 	state, err = LoadSyncState(blob)
 	requirements.NoError(err)
 	assertions.False(enumerate().Gone)
+	// Subset copies can have neither sync history nor route proof.
+	state = NewSyncState()
+	requirements.NoError(st.SetConversationMetadataContext(t.Context(), id, sql.NullString{}))
+	f.setChatGetFailure(chat, false)
+	assertions.True(enumerate().Gone)
+	// Enumeration can checkpoint and stop before the next roster visit.
+	f.addChat(budgetTestChat(chat, 1, time.Now().Add(-48*time.Hour)))
+	relisted := enumerate()
+	assertions.False(relisted.Gone)
+	assertions.False(relisted.MembershipComplete)
+	assertions.False(state.Chats[chat].Gone)
 }
 
 func TestReanchorRetiresGoneMergedRoute(t *testing.T) {
@@ -1724,6 +1736,18 @@ func TestReanchorRetiresGoneMergedRoute(t *testing.T) {
 	f.mu.Lock()
 	f.chats = nil
 	f.mu.Unlock()
+	transport := imp.client.http.Transport
+	provider := f.handler()
+	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/chats/"+chat.ID {
+			writeJSON(t, w, map[string]string{"id": "!other:example.test"})
+			return
+		}
+		provider(w, r)
+	}))
+	_, err = imp.Reanchor(t.Context(), ReanchorOptions{AccountID: "signal", Apply: true})
+	require.ErrorContains(t, err, "mismatched chat ID")
+	imp.client.http.Transport = transport
 	_, err = imp.Reanchor(t.Context(), ReanchorOptions{
 		AccountID: "signal", Apply: true,
 		Resolutions: map[string]AnchorResolution{chat.ID: {Kind: AnchorResolutionKeepHistory}},
