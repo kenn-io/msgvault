@@ -611,8 +611,7 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 		FROM attachments GROUP BY message_id
 	) att ON att.message_id = m.id`
 	}
-	senderColumns := `
-		''::VARCHAR AS sender_domain,`
+	senderColumns := ""
 	if includeSenderFacts {
 		senderColumns = `
 		` + identityindex.RelaySenderDomainExpr(identityindex.RelayAddressSubquery("m.id", "message_recipients"), "sender.domain") + ` AS sender_domain,`
