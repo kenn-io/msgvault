@@ -49,9 +49,9 @@ type BeeperMessageRekey struct {
 // whose route evidence must be invalidated, and fresh sync state committed
 // atomically when re-anchoring a Beeper source.
 type BeeperReanchorApply struct {
-	Rekeys              []BeeperMessageRekey
-	GoneConversationIDs []int64
-	SyncStateJSON       string
+	Rekeys            []BeeperMessageRekey
+	GoneConversations map[int64]bool // conversation ID to last known merge-container flag
+	SyncStateJSON     string
 }
 
 // BeeperReanchorApplyResult reports the committed counts from ApplyBeeperReanchor.
@@ -612,17 +612,10 @@ func (s *Store) ApplyBeeperReanchor(
 		seenLive[rk.NewSourceMessageID] = struct{}{}
 	}
 
-	seenGoneConv := make(map[int64]struct{}, len(req.GoneConversationIDs))
-	goneConvIDs := make([]int64, 0, len(req.GoneConversationIDs))
-	for _, convID := range req.GoneConversationIDs {
+	for convID := range req.GoneConversations {
 		if convID <= 0 {
 			return result, fmt.Errorf("invalid gone conversation ID %d in re-anchor plan", convID)
 		}
-		if _, dup := seenGoneConv[convID]; dup {
-			continue
-		}
-		seenGoneConv[convID] = struct{}{}
-		goneConvIDs = append(goneConvIDs, convID)
 	}
 
 	// Acquire the source's sync execution lock so genuinely active sync workers
@@ -813,7 +806,7 @@ func (s *Store) ApplyBeeperReanchor(
 		// Step 3b: Invalidate saved messaging route evidence for conversations
 		// confirmed gone before clearing the re-anchor warning, since later
 		// syncs skip gone chats and would otherwise leave stale verified proof.
-		for _, convID := range goneConvIDs {
+		for convID, wasMerged := range req.GoneConversations {
 			var owned bool
 			if err := tx.QueryRowContext(ctx, `
 				SELECT EXISTS (SELECT 1 FROM conversations WHERE id = ? AND source_id = ?)
@@ -823,7 +816,8 @@ func (s *Store) ApplyBeeperReanchor(
 			if !owned {
 				return fmt.Errorf("gone conversation %d not found on source %d", convID, sourceID)
 			}
-			if err := s.invalidateMessagingRouteEvidenceWith(boundQuerier{ctx: ctx, q: tx}, convID, ""); err != nil {
+			inv := routeInvalidation{gone: true, wasMerged: wasMerged}
+			if err := s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, convID, false, inv.apply); err != nil {
 				return fmt.Errorf("invalidate route evidence for gone conversation %d: %w", convID, err)
 			}
 		}

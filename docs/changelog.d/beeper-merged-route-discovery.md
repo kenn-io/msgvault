@@ -1,4 +1,5 @@
 ### Bug fixes
 
-- Person messaging routes now find the new Beeper container after chats merge
-  again, even if its roster omits the sender of incoming messages.
+- Person messaging routes can now find a new merged Beeper chat from incoming
+  messages when the roster omits the sender. Containers that Beeper confirms
+  are gone appear last with the reason `chat_gone`.
