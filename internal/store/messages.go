@@ -2377,6 +2377,16 @@ func (s *Store) GetMessageBodyAndRawContext(ctx context.Context, messageID int64
 	return text, raw, err
 }
 
+// GetMessageSubjectContext reads the subject of one message.
+func (s *Store) GetMessageSubjectContext(ctx context.Context, messageID int64) (string, error) {
+	var subject sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT subject FROM messages WHERE id = ?`, messageID).Scan(&subject)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrMessageNotFound
+	}
+	return nullStringValue(subject), err
+}
+
 // GetMessageBodyText returns the archived plain-text body for one message.
 // A message without a body returns an empty string.
 func (s *Store) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {

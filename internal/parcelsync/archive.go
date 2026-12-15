@@ -1,0 +1,254 @@
+package parcelsync
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"unicode"
+
+	"go.kenn.io/msgvault/internal/apiimport"
+	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/messageimport"
+	"go.kenn.io/msgvault/internal/store"
+)
+
+const (
+	statusMessageType = "parcel_delivery"
+	eventMessageType  = "parcel_event"
+)
+
+var carrierCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// packageKey is shared by the current delivery message, its conversation,
+// event keys and enrollment receipts. One number used by two carriers does
+// not make their deliveries the same package.
+func packageKey(carrier, tracking string) string {
+	return carrier + ":" + normalizeTracking(tracking)
+}
+
+func hashParts(parts ...string) string {
+	return fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "%q", parts)))
+}
+
+func normalizeTracking(tracking string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return -1
+		}
+		return unicode.ToUpper(r)
+	}, tracking)
+}
+
+func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Source, run int64, deliveries []delivery, summary *Summary) error {
+	writer := messageimport.NewWriter(st, source)
+	seen := make(map[string]bool)
+	var collected error
+	for _, item := range deliveries {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(collected, err)
+		}
+		if jobctx.PreemptionRequested(ctx) {
+			return errors.Join(collected, jobctx.ErrYieldedToWaiter)
+		}
+		item.CarrierCode = strings.ToLower(strings.TrimSpace(item.CarrierCode))
+		item.TrackingNumber = strings.TrimSpace(item.TrackingNumber)
+		if !carrierCodePattern.MatchString(item.CarrierCode) || item.TrackingNumber == "" || item.StatusCode == nil {
+			summary.Failed++
+			collected = errors.Join(collected, errors.New("delivery from Parcel lacks a carrier, tracking number or status"))
+			continue
+		}
+		key := packageKey(item.CarrierCode, item.TrackingNumber)
+		if seen[key] {
+			summary.Skipped++
+			continue
+		}
+		seen[key] = true
+		if err := s.archiveDelivery(ctx, st, writer, source.ID, run, key, item, summary); err != nil {
+			collected = errors.Join(collected, err)
+		}
+	}
+	return collected
+}
+
+func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID, run int64, key string, item delivery, summary *Summary) error {
+	current := deliveryMessage(key, item, s.now().UTC().Truncate(time.Second), s.loc)
+	keys := []string{key}
+	for _, scan := range item.Events {
+		keys = append(keys, key+":event:"+hashParts(scan.Date, scan.Description, scan.Location, scan.Additional)[:16])
+	}
+	prior, err := st.StoredMessagesContext(ctx, sourceID, messageimport.RawFormat, keys)
+	if err != nil {
+		summary.Failed++
+		return fmt.Errorf("read archived Parcel messages: %w", err)
+	}
+	var collected error
+	seen := make(map[string]bool)
+	for _, scan := range item.Events {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(collected, err)
+		}
+		if jobctx.PreemptionRequested(ctx) {
+			return errors.Join(collected, jobctx.ErrYieldedToWaiter)
+		}
+		id := key + ":event:" + hashParts(scan.Date, scan.Description, scan.Location, scan.Additional)[:16]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if prior[id].ID != 0 {
+			summary.Skipped++
+			continue
+		}
+		message, err := eventMessage(current, scan, s.loc)
+		if err == nil {
+			var result apiimport.Write
+			result, err = writer.Write(ctx, message)
+			if err == nil || result.Changed {
+				countWrite(result, summary)
+			}
+		}
+		if err != nil {
+			summary.Failed++
+			collected = errors.Join(collected, fmt.Errorf("archive Parcel scan %s: %w", id, err), st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "archive_error", ErrorMessage: err.Error()}))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return errors.Join(collected, err)
+	}
+	stored := prior[key]
+	if stored.SentAt.Valid {
+		current.SentAt = stored.SentAt.Time.UTC().Format(time.RFC3339Nano)
+	}
+	refs, linkErr := shipmentReferences(ctx, st, item, stored)
+	if err := ctx.Err(); err != nil {
+		return errors.Join(collected, err)
+	}
+	if jobctx.PreemptionRequested(ctx) {
+		return errors.Join(collected, jobctx.ErrYieldedToWaiter)
+	}
+	if linkErr != nil {
+		summary.Failed++
+		collected = errors.Join(collected, linkErr)
+	}
+	if errors.Is(linkErr, errUnreadableDelivery) {
+		return collected
+	}
+	current.Related = refs
+	result, err := writer.Write(ctx, current)
+	if err == nil || result.Changed {
+		countWrite(result, summary)
+	}
+	if err != nil {
+		summary.Failed++
+		collected = errors.Join(collected, fmt.Errorf("archive Parcel delivery %s: %w", key, err))
+	}
+	return collected
+}
+
+func deliveryMessage(key string, item delivery, observedAt time.Time, loc *time.Location) messageimport.ImportedMessage {
+	status := parcelStatus(*item.StatusCode)
+	label := item.CarrierCode + " " + item.TrackingNumber
+	title := strings.TrimSpace(item.Description)
+	if title == "" {
+		title = label
+	}
+	fields := map[string]string{
+		"carrier": item.CarrierCode, "tracking_number": item.TrackingNumber, "status": status,
+	}
+	body := []string{strings.ReplaceAll(status, "_", " "), label}
+	if expected := parcelExpected(item.TimestampExpected, item.DateExpected, loc); expected != "" {
+		fields["expected_arrival_after"] = expected
+	}
+	if expected := parcelExpected(item.TimestampExpectedEnd, item.DateExpectedEnd, loc); expected != "" {
+		fields["expected_arrival_before"] = expected
+	}
+	if item.DateExpected != "" || fields["expected_arrival_after"] != "" {
+		date := item.DateExpected
+		if date == "" {
+			date = fields["expected_arrival_after"]
+		}
+		body = append(body, "Expected: "+date)
+	}
+	if item.DateExpectedEnd != "" || fields["expected_arrival_before"] != "" {
+		date := item.DateExpectedEnd
+		if date == "" {
+			date = fields["expected_arrival_before"]
+		}
+		body = append(body, "Expected window ends: "+date)
+	}
+	return messageimport.ImportedMessage{
+		ExternalID: key, MessageType: statusMessageType,
+		Conversation: messageimport.MessageImportConversation{ExternalID: key, Title: title},
+		Sender:       messageimport.MessageImportSender{ID: "parcel", Name: "Parcel"},
+		Title:        title, BodyText: strings.Join(body, "\n"), SentAt: observedAt.Format(time.RFC3339Nano),
+		Records: []mailrecords.ImportedRecord{{Type: "ParcelDelivery", Fields: fields}},
+		Metadata: map[string]any{
+			"carrier": item.CarrierCode, "tracking_number": item.TrackingNumber,
+			"status_code": *item.StatusCode, "date_expected": item.DateExpected, "date_expected_end": item.DateExpectedEnd,
+			"timestamp_expected": item.TimestampExpected, "timestamp_expected_end": item.TimestampExpectedEnd,
+		},
+	}
+}
+
+func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.Location) (messageimport.ImportedMessage, error) {
+	fields := current.Records[0].Fields
+	when, err := parseParcelTime(scan.Date, loc)
+	if err != nil {
+		return messageimport.ImportedMessage{}, err
+	}
+	return messageimport.ImportedMessage{
+		ExternalID:   current.ExternalID + ":event:" + hashParts(scan.Date, scan.Description, scan.Location, scan.Additional)[:16],
+		MessageType:  eventMessageType,
+		Conversation: current.Conversation,
+		Sender:       messageimport.MessageImportSender{ID: "carrier:" + fields["carrier"], Name: fields["carrier"]},
+		Title:        scan.Description,
+		BodyText: strings.TrimSpace(strings.Join([]string{
+			scan.Date, scan.Location, scan.Additional, fields["carrier"] + " " + fields["tracking_number"],
+		}, "\n")),
+		SentAt: when.UTC().Format(time.RFC3339Nano),
+		Metadata: map[string]any{
+			"carrier": fields["carrier"], "tracking_number": fields["tracking_number"],
+			"date": scan.Date, "location": scan.Location, "additional": scan.Additional,
+		},
+	}, nil
+}
+
+func parseParcelTime(value string, loc *time.Location) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, value); err == nil {
+		return t, nil
+	}
+	if loc == nil {
+		loc = time.Local
+	}
+	for _, layout := range []string{"January 2, 2006 15:04", "January 2, 2006 3:04 PM", "Jan 2, 2006 15:04", "2006-01-02 15:04", "2006-01-02T15:04:05", "January 2, 2006", time.DateOnly} {
+		if t, err := time.ParseInLocation(layout, value, loc); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unrecognized Parcel date %q", value)
+}
+func parcelExpected(timestamp int64, local string, loc *time.Location) string {
+	if timestamp != 0 {
+		return time.Unix(timestamp, 0).UTC().Format(time.RFC3339)
+	}
+	if t, err := parseParcelTime(local, loc); err == nil {
+		return t.UTC().Format(time.RFC3339)
+	}
+	return ""
+}
+
+func parcelStatus(code int) string {
+	statuses := [...]string{
+		"delivered", "frozen", "in_transit", "available_for_pickup", "out_for_delivery",
+		"not_found", "failed_delivery_attempt", "exception", "label_created",
+	}
+	if code < 0 || code >= len(statuses) {
+		return "unknown"
+	}
+	return statuses[code]
+}

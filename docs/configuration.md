@@ -2240,6 +2240,18 @@ To also archive media where other accounts tag this account, set
 a schedule, the scheduler job is `instagram_mentions:<source-identifier>`. See
 [Archive media that tags the account](usage/instagram-comments.md#archive-media-that-tags-the-account).
 
+### `[parcel]` {#parcel}
+
+Configure read-only delivery polling. See [Parcel deliveries](usage/parcel.md) for setup and limits.
+
+```toml
+[parcel]
+enabled = true
+account_email = "you@example.com"
+schedule = "0 * * * *"
+api_key_file = "parcel-key" # or api_key_env = "NAME"
+```
+
 ### `[github]` {#github}
 
 Schedule the GitHub own-activity source. See [GitHub activity](usage/github.md)
