@@ -528,7 +528,9 @@ func chatDuplicateSafe(ctx context.Context, q chatQuerier, loser, survivor int64
 		Reactions []reactionSummary `json:"reaction_summaries"`
 	}
 	for i := range metadata {
-		if metadata[i].Valid && metadata[i].String != "" && json.Unmarshal([]byte(metadata[i].String), &summaries[i]) != nil {
+		// Unreadable metadata makes this pair uncertain, but other pairs can still be reviewed.
+		readable := !metadata[i].Valid || metadata[i].String == "" || json.Unmarshal([]byte(metadata[i].String), &summaries[i]) == nil
+		if !readable {
 			return false, nil
 		}
 	}
