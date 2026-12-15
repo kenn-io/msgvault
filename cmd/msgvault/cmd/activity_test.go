@@ -255,7 +255,7 @@ func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {
 		waitIdle()
 		var count int
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM activity_events`).Scan(&count))
-		assert.Equal(t, 23, count, "follow-up passes finish without another cron tick")
+		assert.Equal(t, 2*activityProjectionMaxBatches+3, count, "follow-up passes finish without another cron tick")
 	})
 }
 
@@ -264,7 +264,7 @@ func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {
 func newScheduledProjectionFixture(t *testing.T) *storetest.Fixture {
 	t.Helper()
 	f := storetest.New(t)
-	for i := range 23 {
+	for i := range 2*activityProjectionMaxBatches + 3 {
 		f.NewMessage().WithSourceMessageID(fmt.Sprintf("scheduled-projection-%d", i)).
 			WithSentAt(time.Date(2026, 10, 1, 12, i, 0, 0, time.UTC)).Create(t, f.Store)
 	}

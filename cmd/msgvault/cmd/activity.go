@@ -20,7 +20,7 @@ import (
 const (
 	activityBuildSubcommand      = "build"
 	activityProjectionJob        = api.ActivityProjectionJob
-	activityProjectionMaxBatches = 10
+	activityProjectionMaxBatches = 100
 	// The scheduler asks a preemptible job to stop after it has held the gate
 	// for a minute while other work waits. Projection stops at its next batch
 	// boundary; the longer hard limit leaves room for that batch to commit.
