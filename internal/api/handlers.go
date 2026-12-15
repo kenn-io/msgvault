@@ -940,9 +940,6 @@ func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.checkMessageVisibility(w, r, id) {
-		return
-	}
 	msg, err := s.getMessage(r.Context(), id)
 	if errors.Is(err, store.ErrMessageNotFound) {
 		writeError(w, http.StatusNotFound, "not_found", "Message not found")
@@ -5329,26 +5326,6 @@ type archivedMessageRawReader interface {
 	GetArchivedMessageRaw(ctx context.Context, id int64) ([]byte, error)
 }
 
-// Check the owning message even on a cache hit. The archive retains its raw
-// MIME and remote images so that undo can restore them.
-func (s *Server) checkMessageVisibility(w http.ResponseWriter, r *http.Request, id int64) bool {
-	reader, ok := s.store.(interface {
-		MessageVisibleContext(ctx context.Context, id int64) (bool, error)
-	})
-	if !ok {
-		return true
-	}
-	visible, err := reader.MessageVisibleContext(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
-		return false
-	}
-	if !visible {
-		writeError(w, http.StatusNotFound, "not_found", "Message not found")
-	}
-	return visible
-}
-
 // handleMessageInline serves a CID-referenced inline MIME part (e.g. an
 // embedded image) from the raw message data. The CID is passed as a `cid`
 // query parameter so values containing `/` (legal per RFC 5322) round-trip
@@ -5368,7 +5345,12 @@ func (s *Server) handleMessageInline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "missing_cid", "Missing 'cid' query parameter")
 		return
 	}
-	if !s.checkMessageVisibility(w, r, id) {
+	if err := s.checkMessageVisibility(r.Context(), id); err != nil {
+		if errors.Is(err, store.ErrMessageNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "Message not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Failed to retrieve message")
+		}
 		return
 	}
 	if strings.HasPrefix(cidParam, "remote-image:") {

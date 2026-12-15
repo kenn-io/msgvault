@@ -445,12 +445,18 @@ func TestDuplicateCASAliasRetainsHashAcrossAttachmentQueries(t *testing.T) {
 	require.NotNil(alias)
 	assert.Equal(hash, alias.ContentHash)
 
-	byHash, err := env.Engine.GetAttachmentsByHash(env.Ctx, hash)
+	for _, digest := range []string{hash, strings.ToUpper(hash)} {
+		byHash, err := env.Engine.GetAttachmentsByHash(env.Ctx, digest)
+		require.NoError(err)
+		require.Len(byHash, 2, "hash retrieval must include the duplicate alias")
+		assert.Equal([]string{"owner.bin", "alias.bin"}, []string{byHash[0].Filename, byHash[1].Filename})
+		assert.Equal(hash, byHash[0].ContentHash)
+		assert.Equal(hash, byHash[1].ContentHash)
+	}
+
+	byHash, err := env.Engine.GetAttachmentsByHash(env.Ctx, "")
 	require.NoError(err)
-	require.Len(byHash, 2, "hash retrieval must include the duplicate alias")
-	assert.Equal([]string{"owner.bin", "alias.bin"}, []string{byHash[0].Filename, byHash[1].Filename})
-	assert.Equal(hash, byHash[0].ContentHash)
-	assert.Equal(hash, byHash[1].ContentHash)
+	assert.Empty(byHash, "an empty digest must not match hashless aliases")
 }
 
 func TestGetMessageBySourceID(t *testing.T) {

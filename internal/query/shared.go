@@ -437,7 +437,7 @@ func isURLStoragePath(path string) bool {
 }
 
 func attachmentCASPath(contentHash string) string {
-	if len(contentHash) != 64 || contentHash != strings.ToLower(contentHash) {
+	if len(contentHash) != 64 {
 		return ""
 	}
 	if _, err := hex.DecodeString(contentHash); err != nil {

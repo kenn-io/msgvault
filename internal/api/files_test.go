@@ -945,6 +945,8 @@ func TestSavedMessageAndAttachmentReadsFollowDedupVisibility(t *testing.T) {
 	content := []byte("drop")
 	hash := fmt.Sprintf("%x", sha256.Sum256(content))
 	seedAttachmentFile(t, cfg, hash, content)
+	// Missing media on the visible message must never authorize another blob.
+	require.NoError(t, f.Store.UpsertAttachment(ctx, keep, "missing.png", "image/png", "", "", 0))
 	require.NoError(t, f.Store.UpsertAttachment(ctx, id, "drop.txt", "text/plain", hash[:2]+"/"+hash, hash, len(content)))
 	require.NoError(t, f.Store.UpsertMessageRaw(id, rawMIMEWithInlineImage("logo", "image/png", []byte("logo"))))
 	attachmentID := apiSingleAttachmentID(t, f, id)
@@ -964,9 +966,10 @@ func TestSavedMessageAndAttachmentReadsFollowDedupVisibility(t *testing.T) {
 	check := func(want int) {
 		t.Helper()
 		for _, path := range []string{
-			message, "/api/v1/cli/message?id=drop", inlineURL(id, "logo"),
+			message, message + "/tasks", "/api/v1/cli/message?id=drop", inlineURL(id, "logo"),
 			fmt.Sprintf("/api/v1/attachments/%d", attachmentID),
 			"/api/v1/attachments/" + hash + "/content",
+			"/api/v1/attachments/" + strings.ToUpper(hash) + "/content",
 			"/api/v1/cli/attachment?content_hash=" + hash,
 			"/api/v1/cli/attachment?content_hash=" + strings.ToUpper(hash),
 		} {

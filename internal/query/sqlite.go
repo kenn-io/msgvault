@@ -1489,8 +1489,14 @@ func (e *SQLiteEngine) GetAttachment(ctx context.Context, id int64) (*Attachment
 // GetAttachmentsByHash retrieves all attachment metadata matching a content
 // hash in stable ID order.
 func (e *SQLiteEngine) GetAttachmentsByHash(ctx context.Context, contentHash string) ([]AttachmentInfo, error) {
+	contentHash = strings.ToLower(contentHash)
+	path := attachmentCASPath(contentHash)
+	if path == "" {
+		// Missing media can have both an empty hash and an empty path.
+		return nil, nil
+	}
 	predicate, scopeArgs := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", e.dialect.UnicodeLowerExpression)
-	args := append([]any{contentHash, attachmentCASPath(contentHash)}, scopeArgs...)
+	args := append([]any{contentHash, path}, scopeArgs...)
 	rows, err := e.queryContext(ctx, `
 		SELECT a.id, a.message_id, COALESCE(m.source_id, 0), COALESCE(a.filename, ''), COALESCE(a.mime_type, ''), COALESCE(a.size, 0), COALESCE(a.content_hash, ''), COALESCE(a.storage_path, '')
 		FROM attachments a LEFT JOIN messages m ON m.id = a.message_id
