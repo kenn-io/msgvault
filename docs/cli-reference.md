@@ -927,9 +927,11 @@ options.
 - `--json` outputs one JSON result.
 
 In a draft created with `draft-forward`, `draft-edit --body` replaces your note
-and keeps the quoted text and attachments. Other drafts must be `text/plain`;
-any other multipart draft returns `invalid_draft` before changing the provider
-draft.
+and keeps the quoted text and attachments. A draft saved by a mail client with
+matching plain-text and HTML alternatives can also be edited; the edit updates
+both alternatives and preserves unrelated formatting, inline images, and
+attachments. Drafts with mismatched alternatives or unsupported MIME structures
+return `invalid_draft` before changing the provider draft.
 
 `draft-get` reads retained archive content, including discarded drafts, without
 connecting to a provider or needing the source's draft mutation grant. For IMAP
