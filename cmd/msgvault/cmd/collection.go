@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -249,7 +250,7 @@ func runCollectionRename(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	renderCollectionRenameResult(cmd.OutOrStdout(), args[0], *result)
+	renderCollectionRenameResult(cmd.OutOrStdout(), strings.TrimSpace(args[0]), *result)
 	return nil
 }
 

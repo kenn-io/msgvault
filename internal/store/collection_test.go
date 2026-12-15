@@ -217,13 +217,15 @@ func TestCollection_Rename(t *testing.T) {
 	want, err := st.GetCollectionByName("..")
 	require.NoError(t, err)
 
-	require.NoError(t, st.RenameCollectionContext(t.Context(), "..", " Team "))
+	name, err := st.RenameCollectionContext(t.Context(), "..", " Team ")
+	require.NoError(t, err)
+	assert.Equal(t, "Team", name)
 	got, err := st.GetCollectionByName("Team")
 	require.NoError(t, err)
 	want.Name = "Team"
 	assert.Equal(t, want, got)
 	_, err = st.GetCollectionByName("..")
-	assert.ErrorIs(t, err, store.ErrCollectionNotFound)
+	require.ErrorIs(t, err, store.ErrCollectionNotFound)
 }
 
 func TestCollection_RenameRefused(t *testing.T) {
@@ -248,6 +250,7 @@ func TestCollection_RenameRefused(t *testing.T) {
 		name, newName string
 		want          error
 	}{
+		{"Team", " ", store.ErrCollectionNameRequired},
 		{"Team", "Work", store.ErrCollectionExists},
 		{"Team", " Team ", store.ErrCollectionExists},
 		{"Missing", "Missing", store.ErrCollectionNotFound},
@@ -255,10 +258,9 @@ func TestCollection_RenameRefused(t *testing.T) {
 		{"All", "Archive", store.ErrCollectionImmutable},
 		{"Team", " All ", store.ErrCollectionExists},
 	} {
-		err := st.RenameCollectionContext(t.Context(), tc.name, tc.newName)
-		assert.ErrorIs(t, err, tc.want, "%q to %q", tc.name, tc.newName)
+		_, err := st.RenameCollectionContext(t.Context(), tc.name, tc.newName)
+		require.ErrorIs(t, err, tc.want, "%q to %q", tc.name, tc.newName)
 	}
-	assert.ErrorContains(t, st.RenameCollectionContext(t.Context(), "Team", " "), "collection name is required")
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&writesAfter))
 	assert.Equal(t, writesBefore, writesAfter, "refused renames must not rewrite the collection")
 	after, err := st.ListCollections()

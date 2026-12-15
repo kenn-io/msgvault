@@ -667,6 +667,13 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 			assert.JSONEq(`{"name":"Archive"}`, resp.Body.String())
 		}
 	}
+	rename(`{"name":"Team","new_name":"Archive","dry_run":true}`, http.StatusUnprocessableEntity)
+	rename(`{"name":"Team","new_name":"Archive\u0000"}`, http.StatusBadRequest)
+	rename(`{"name":"Team\u0000","new_name":"Archive"}`, http.StatusBadRequest)
+	unchanged, err := st.GetCollectionByName("Team")
+	require.NoError(err)
+	assert.Equal(coll, unchanged)
+
 	rename(`{"name":"Team","new_name":" Archive "}`, http.StatusOK)
 	renamed, err := st.GetCollectionByName("Archive")
 	require.NoError(err)

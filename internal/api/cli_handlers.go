@@ -57,7 +57,7 @@ type CLIStore interface {
 	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
 	AddSourcesToCollection(name string, sourceIDs []int64) error
 	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
-	RenameCollectionContext(ctx context.Context, name, newName string) error
+	RenameCollectionContext(ctx context.Context, name, newName string) (string, error)
 	DeleteCollection(name string) error
 	UpdateSourceDisplayName(sourceID int64, displayName string) error
 	ListSources(sourceType string) ([]*store.Source, error)

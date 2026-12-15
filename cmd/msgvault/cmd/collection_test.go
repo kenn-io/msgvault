@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -16,105 +17,36 @@ import (
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/collectionops"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestCollectionListUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
-	cfg := testConfigValue()
-	useLocal := false
-
-	require := require.New(t)
 	assert := assert.New(t)
-	dataDir := t.TempDir()
 	server, requests := collectionHTTPDaemon(t)
-	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+	out := runCollectionHTTPCommand(t, server, "list")
 
-	savedCfg := cfg
-	savedUseLocal := useLocal
-	t.Cleanup(func() {
-		cfg = savedCfg
-		useLocal = savedUseLocal
-	})
-
-	cfg = &config.Config{
-		HomeDir: dataDir,
-		Data:    config.DataConfig{DataDir: dataDir},
-		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	useLocal = true
-	invocationFromContext(testCtx).options.useLocal = true
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd := &cobra.Command{Use: "list", RunE: runCollectionList}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&stderr)
-
-	err := cmd.Execute()
-	require.NoError(err, "collection list")
-
-	assert.Equal(1, int(requests.Load()), "collection endpoint calls")
-	assert.Empty(stderr.String(), "stderr")
-	assert.Contains(stdout.String(), "NAME", "table header")
-	assert.Contains(stdout.String(), "Team", "collection row")
-	assert.Contains(stdout.String(), "2", "source count")
-	assert.Contains(stdout.String(), "1,234", "message count")
+	assert.Equal(int32(1), requests.Load(), "collection endpoint calls")
+	assert.Contains(out, "NAME", "table header")
+	assert.Contains(out, "Team", "collection row")
+	assert.Contains(out, "2", "source count")
+	assert.Contains(out, "1,234", "message count")
 }
 
 func TestCollectionShowUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
-	cfg := testConfigValue()
-	useLocal := false
-
-	require := require.New(t)
 	assert := assert.New(t)
-	dataDir := t.TempDir()
 	server, requests := collectionHTTPDaemon(t)
-	writeStatsHTTPDaemonRuntime(t, dataDir, server)
+	out := runCollectionHTTPCommand(t, server, "show", "Team")
 
-	savedCfg := cfg
-	savedUseLocal := useLocal
-	t.Cleanup(func() {
-		cfg = savedCfg
-		useLocal = savedUseLocal
-	})
-
-	cfg = &config.Config{
-		HomeDir: dataDir,
-		Data:    config.DataConfig{DataDir: dataDir},
-		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
-	}
-	testCtx := testInvocationContext(t.Context(), cfg, invocationOptions{})
-	_ = testCtx
-	useLocal = true
-	invocationFromContext(testCtx).options.useLocal = true
-
-	var stdout bytes.Buffer
-	var stderr bytes.Buffer
-	cmd := &cobra.Command{
-		Use:  "show <name>",
-		Args: collectionShowCmd.Args,
-		RunE: runCollectionShow,
-	}
-	cmd.SetContext(testCtx)
-	cmd.SetOut(&stdout)
-	cmd.SetErr(&stderr)
-	cmd.SetArgs([]string{"Team"})
-
-	err := cmd.Execute()
-	require.NoError(err, "collection show")
-
-	assert.Equal(1, int(requests.Load()), "collection endpoint calls")
-	assert.Empty(stderr.String(), "stderr")
-	assert.Contains(stdout.String(), "Collection: Team")
-	assert.Contains(stdout.String(), "Description: Team mail")
-	assert.Contains(stdout.String(), "Sources: 2")
-	assert.Contains(stdout.String(), "Messages: 1,234")
-	assert.Contains(stdout.String(), "Created: 2024-01-02 03:04")
-	assert.Contains(stdout.String(), "Personal (id 7)")
-	assert.Contains(stdout.String(), "bob@example.com (id 8)")
+	assert.Equal(int32(1), requests.Load(), "collection endpoint calls")
+	assert.Contains(out, "Collection: Team")
+	assert.Contains(out, "Description: Team mail")
+	assert.Contains(out, "Sources: 2")
+	assert.Contains(out, "Messages: 1,234")
+	assert.Contains(out, "Created: 2024-01-02 03:04")
+	assert.Contains(out, "Personal (id 7)")
+	assert.Contains(out, "bob@example.com (id 8)")
 }
 
 func TestCollectionCreateUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
@@ -318,6 +250,11 @@ func runCollectionHTTPCommand(t *testing.T, server *httptest.Server, args ...str
 	t.Helper()
 	dir := t.TempDir()
 	writeStatsHTTPDaemonRuntime(t, dir, server)
+	return runCollectionCommand(t, dir, args...)
+}
+
+func runCollectionCommand(t *testing.T, dir string, args ...string) string {
+	t.Helper()
 	cfg := &config.Config{
 		HomeDir: dir,
 		Data:    config.DataConfig{DataDir: dir},
@@ -331,20 +268,47 @@ func runCollectionHTTPCommand(t *testing.T, server *httptest.Server, args ...str
 	cmd.SetArgs(args)
 	child, _, err := cmd.Find(args)
 	require.NoError(t, err)
-	if flag := child.Flags().Lookup(flagJSON); flag != nil {
-		previous := flag.Value.String()
-		t.Cleanup(func() { assert.NoError(t, flag.Value.Set(previous)) })
+	for _, name := range []string{flagJSON, "accounts"} {
+		if flag := child.Flags().Lookup(name); flag != nil {
+			previous := flag.Value.String()
+			defer func() { assert.NoError(t, flag.Value.Set(previous)) }()
+		}
 	}
 	require.NoError(t, cmd.ExecuteContext(ctx))
 	assert.Empty(t, stderr.String())
 	return stdout.String()
 }
 
-func TestCollectionRenameUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
-	server, requests := collectionHTTPDaemon(t)
-	out := runCollectionHTTPCommand(t, server, "rename", "Team", " Archive ")
-	assert.Equal(t, "Renamed collection \"Team\" to \"Archive\".\n", out)
-	assert.Equal(t, int32(1), requests.Load())
+func TestCollectionRenameDotSegments(t *testing.T) {
+	dir := t.TempDir()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("mbox", "alice@example.test")
+	require.NoError(t, err)
+	for _, name := range []string{"Team", "sources", "Work"} {
+		_, err := st.CreateCollection(name, "", []int64{src.ID})
+		require.NoError(t, err)
+	}
+	startStoreAPIDaemon(t, dir, st, nil)
+	for _, tc := range []struct{ from, to string }{{"Team", "."}, {"Work", ".."}} {
+		out := runCollectionCommand(t, dir, "rename", " "+tc.from+" ", " "+tc.to+" ")
+		assert.Equal(t, fmt.Sprintf("Renamed collection %q to %q.\n", tc.from, tc.to), out)
+		runCollectionCommand(t, dir, "remove", tc.to, "--accounts", src.Identifier)
+		other, err := st.GetCollectionByName("sources")
+		require.NoError(t, err)
+		assert.Equal(t, []int64{src.ID}, other.SourceIDs)
+		target, err := st.GetCollectionByName(tc.to)
+		require.NoError(t, err)
+		assert.Empty(t, target.SourceIDs)
+		runCollectionCommand(t, dir, "add", tc.to, "--accounts", src.Identifier)
+		var shown daemonclient.CLICollection
+		out = runCollectionCommand(t, dir, "show", tc.to, "--json")
+		require.NoError(t, json.Unmarshal([]byte(out), &shown))
+		assert.Equal(t, target.ID, shown.ID)
+		assert.Equal(t, []int64{src.ID}, shown.SourceIDs)
+		runCollectionCommand(t, dir, "delete", tc.to)
+		_, err = st.GetCollectionByName(tc.to)
+		require.ErrorIs(t, err, store.ErrCollectionNotFound)
+	}
 }
 
 func TestCollectionJSON(t *testing.T) {
@@ -407,16 +371,6 @@ func collectionHTTPDaemonWithList(t *testing.T, empty bool) (*httptest.Server, *
 					}]
 				}]
 			}`))
-		case http.MethodPatch:
-			var req collectionops.RenameRequest
-			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
-				http.Error(w, "bad rename request", http.StatusBadRequest)
-				return
-			}
-			assert.Equal(t, collectionops.RenameRequest{Name: "Team", NewName: " Archive "}, req)
-			requests.Add(1)
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"name":"Archive"}`))
 		case http.MethodPost:
 			var req struct {
 				Name     string   `json:"name"`

@@ -47,13 +47,12 @@ func (s *Server) registerCLICollectionHumaRoutes(api huma.API) {
 	})
 
 	huma.Register(api, withAPIKeySecurity(huma.Operation{
-		OperationID:      "renameCLICollection",
-		Method:           http.MethodPatch,
-		Path:             "/cli/collections",
-		Tags:             []string{cliRouteTag},
-		Summary:          "Rename a collection for CLI use",
-		SkipValidateBody: true,
-		Errors:           []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
+		OperationID: "renameCLICollection",
+		Method:      http.MethodPatch,
+		Path:        "/cli/collections",
+		Tags:        []string{cliRouteTag},
+		Summary:     "Rename a collection for CLI use",
+		Errors:      []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliCollectionRenameInput) (*cliCollectionMutationOutput, error) {
 		result, err := s.renameCLICollection(ctx, input.Body)
 		if err != nil {

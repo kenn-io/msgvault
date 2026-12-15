@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/cenkalti/backoff/v7"
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
@@ -1135,7 +1136,7 @@ func (c *Client) GetCLICollection(ctx context.Context, name string) (*CLICollect
 			})
 		},
 		func(*generated.GetCLICollectionResp) error {
-			return store.ErrCollectionNotFound
+			return opserr.NotFound(store.ErrCollectionNotFound)
 		},
 	)
 	if err != nil {
@@ -1148,7 +1149,9 @@ func (c *Client) GetCLICollection(ctx context.Context, name string) (*CLICollect
 func (c *Client) GetCLICollectionMembers(ctx context.Context, name string) (*generated.CliCollectionMembersResponse, error) {
 	resp, err := APIResponseWithNotFound(c, func(client *apiclient.Client) (*generated.GetCLICollectionMembersResp, error) {
 		return client.GetCLICollectionMembersWithResponse(ctx, &generated.GetCLICollectionMembersRequestOptions{Query: &generated.GetCLICollectionMembersQuery{Name: name}})
-	}, func(*generated.GetCLICollectionMembersResp) error { return store.ErrCollectionNotFound })
+	}, func(*generated.GetCLICollectionMembersResp) error {
+		return opserr.NotFound(store.ErrCollectionNotFound)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1177,6 +1180,9 @@ func (c *Client) RenameCLICollection(
 	ctx context.Context,
 	req CLICollectionRenameRequest,
 ) (*CLICollectionMutationResult, error) {
+	if !utf8.ValidString(req.Name) || !utf8.ValidString(req.NewName) {
+		return nil, opserr.Invalid(errors.New("collection names must be valid UTF-8"))
+	}
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RenameCLICollectionResp, error) {
 		return client.RenameCLICollectionWithResponse(ctx, &generated.RenameCLICollectionRequestOptions{
 			Body: &generated.RenameCLICollectionBody{Name: req.Name, NewName: req.NewName},
@@ -1188,6 +1194,18 @@ func (c *Client) RenameCLICollection(
 	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
 }
 
+// PathEscape leaves dot segments intact, so ServeMux would redirect the mutation.
+func collectionPathSegment(name string) string {
+	switch name {
+	case ".":
+		return "%2E"
+	case "..":
+		return "%2E%2E"
+	default:
+		return url.PathEscape(name)
+	}
+}
+
 func (c *Client) AddCLICollectionSources(
 	ctx context.Context,
 	name string,
@@ -1195,7 +1213,7 @@ func (c *Client) AddCLICollectionSources(
 ) (*CLICollectionMutationResult, error) {
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.AddCLICollectionSourcesResp, error) {
 		return client.AddCLICollectionSourcesWithResponse(ctx, &generated.AddCLICollectionSourcesRequestOptions{
-			PathParams: &generated.AddCLICollectionSourcesPath{Name: url.PathEscape(name)},
+			PathParams: &generated.AddCLICollectionSourcesPath{Name: collectionPathSegment(name)},
 			Body:       &generated.AddCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1212,7 +1230,7 @@ func (c *Client) RemoveCLICollectionSources(
 ) (*CLICollectionMutationResult, error) {
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RemoveCLICollectionSourcesResp, error) {
 		return client.RemoveCLICollectionSourcesWithResponse(ctx, &generated.RemoveCLICollectionSourcesRequestOptions{
-			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: url.PathEscape(name)},
+			PathParams: &generated.RemoveCLICollectionSourcesPath{Name: collectionPathSegment(name)},
 			Body:       &generated.RemoveCLICollectionSourcesBody{Accounts: req.Accounts},
 		})
 	})
@@ -1228,7 +1246,7 @@ func (c *Client) DeleteCLICollection(
 ) (*CLICollectionMutationResult, error) {
 	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.DeleteCLICollectionResp, error) {
 		return client.DeleteCLICollectionWithResponse(ctx, &generated.DeleteCLICollectionRequestOptions{
-			PathParams: &generated.DeleteCLICollectionPath{Name: url.PathEscape(name)},
+			PathParams: &generated.DeleteCLICollectionPath{Name: collectionPathSegment(name)},
 		})
 	})
 	if err != nil {

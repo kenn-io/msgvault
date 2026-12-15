@@ -114,11 +114,12 @@ func TestResolveCollection(t *testing.T) {
 }
 
 func TestRenameRequiresBothNames(t *testing.T) {
+	st := storetest.New(t).Store
 	for _, req := range []RenameRequest{
 		{Name: " ", NewName: "Work"},
 		{Name: "Team", NewName: " "},
 	} {
-		_, err := Rename(t.Context(), nil, req)
+		_, err := Rename(t.Context(), st, req)
 		require.ErrorIs(t, err, ErrNameRequired)
 		assert.Equal(t, opserr.KindInvalid, opserr.KindOf(err))
 	}
