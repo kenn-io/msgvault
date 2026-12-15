@@ -31,7 +31,6 @@ func TestBeeperMergedCopiesRepair(t *testing.T) {
 	require.Len(t, preview.Hide, 1)
 	copyID := preview.Hide[0].MessageID
 	copyConv := preview.Hide[0].ConversationID
-	exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, copyID, id)
 	var live int
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL`).Scan(&live))
 	require.Equal(t, 2, live)
@@ -92,6 +91,41 @@ func TestBeeperMergedCopiesRepair(t *testing.T) {
 	require.Empty(t, changed.Hide)
 	require.Equal(t, "raw_missing", changed.Keep[1].Reason)
 	exec(`INSERT INTO message_raw (message_id,raw_data,raw_format,compression) VALUES (?,?,'beeper_json','none')`, copyID, []byte(`{"id":"message","accountID":"owner","chatID":"member","senderID":"@sender:example.test"}`))
+	checkKeep := func(reason string) {
+		t.Helper()
+		report, err := f.Store.PreviewBeeperMergedCopies(t.Context())
+		require.NoError(t, err)
+		require.Empty(t, report.Hide)
+		require.Equal(t, reason, report.Keep[1].Reason)
+	}
+	exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, copyID, id)
+	checkKeep("reply_target")
+	_, n, err = f.Store.ApplyBeeperMergedCopies(t.Context())
+	require.NoError(t, err)
+	require.Zero(t, n)
+	var reply int64
+	require.NoError(t, db.QueryRowContext(t.Context(), f.Store.Rebind(`SELECT reply_to_message_id FROM messages WHERE id=?`), id).Scan(&reply))
+	require.Equal(t, copyID, reply)
+	exec(`UPDATE messages SET reply_to_message_id=NULL WHERE id=?`, id)
+	exec(`INSERT INTO labels (source_id,name) VALUES (?, 'important')`, f.Source.ID)
+	exec(`INSERT INTO message_labels (message_id,label_id) SELECT ?,id FROM labels WHERE name='important'`, copyID)
+	checkKeep("labels_differ")
+	exec(`INSERT INTO labels (source_id,name) SELECT id,'important' FROM sources WHERE identifier='other'`)
+	exec(`INSERT INTO message_labels (message_id,label_id) SELECT ?,id FROM labels WHERE name='important' AND source_id=(SELECT id FROM sources WHERE identifier='other')`, id)
+	exec(`UPDATE messages SET is_from_me=TRUE WHERE id=?`, copyID)
+	checkKeep("content_mismatch")
+	exec(`UPDATE messages SET is_from_me=FALSE WHERE id=?`, copyID)
+	exec(`INSERT INTO reactions (message_id,participant_id,reaction_type,reaction_value) VALUES (?,?,'emoji','heart')`, copyID, sender)
+	checkKeep("reactions_mismatch")
+	exec(`INSERT INTO reactions (message_id,participant_id,reaction_type,reaction_value) VALUES (?,?,'emoji','heart')`, id, sender)
+	exec(`INSERT INTO message_recipients (message_id,participant_id,recipient_type) VALUES (?,?,'mention')`, copyID, sender)
+	checkKeep("mentions_mismatch")
+	other := f.EnsureParticipant("other@example.test", "Other", "example.test")
+	exec(`INSERT INTO message_recipients (message_id,participant_id,recipient_type) VALUES (?,?,'mention')`, id, other)
+	checkKeep("mentions_mismatch")
+	exec(`UPDATE message_recipients SET participant_id=? WHERE message_id=?`, sender, id)
+	_, err = f.Store.UndoBeeperMergedCopies(t.Context(), "beeper-merged-unknown")
+	require.Error(t, err)
 	if !f.Store.IsPostgreSQL() {
 		exec(`CREATE TRIGGER repair_stats_failure BEFORE UPDATE OF message_count ON conversations BEGIN SELECT RAISE(ABORT, 'injected failure'); END`)
 		_, _, err = f.Store.ApplyBeeperMergedCopies(t.Context())
@@ -104,9 +138,7 @@ func TestBeeperMergedCopiesRepair(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, batch)
 	require.Equal(t, 1, n)
-	var reply, stats int64
-	require.NoError(t, db.QueryRowContext(t.Context(), f.Store.Rebind(`SELECT reply_to_message_id FROM messages WHERE id=?`), id).Scan(&reply))
-	require.Equal(t, copyID, reply)
+	var stats int64
 	require.NoError(t, db.QueryRowContext(t.Context(), f.Store.Rebind(`SELECT message_count FROM conversations WHERE id=?`), copyConv).Scan(&stats))
 	require.Zero(t, stats)
 	_, n, err = f.Store.ApplyBeeperMergedCopies(t.Context())

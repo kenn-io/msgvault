@@ -43,6 +43,7 @@ type mergedRow struct {
 	sourceID             int64
 	room, message        string
 	sent                 sql.NullTime
+	fromMe               bool
 	sender               sql.NullInt64
 	raw                  any
 	account, chat, rawID string
@@ -72,7 +73,16 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 	}
 	batch := "beeper-merged-" + time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(token[:])
 	var count int
-	err := s.withTxOptionsContext(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, func(tx *loggedTx) error {
+	err := s.withTxLockedContext(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, func(tx *loggedTx) error {
+		// Fence all proof inputs before the transaction takes its snapshot. A
+		// concurrent writer must not invalidate the owner or add a live reply.
+		if s.IsPostgreSQL() {
+			_, err := tx.ExecContext(ctx, `LOCK TABLE messages, sources, conversations, source_settings, source_merge_archive_only_messages, message_raw, message_bodies, attachments, participant_identifiers, labels, message_labels, reactions, message_recipients IN SHARE ROW EXCLUSIVE MODE`)
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE messages SET id=id WHERE 1=0`)
+		return err
+	}, func(tx *loggedTx) error {
 		report, err := s.beeperMergedCopies(ctx, tx)
 		if err != nil {
 			return err
@@ -102,6 +112,9 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 		return nil
 	})
 	if err != nil {
+		if s.dialect.IsSerializationFailureError(err) {
+			return "", 0, fmt.Errorf("archive changed during repair; rerun: %w", err)
+		}
 		return "", 0, err
 	}
 	if count == 0 {
@@ -139,6 +152,9 @@ func (s *Store) UndoBeeperMergedCopies(ctx context.Context, batch string) (int, 
 		if err := rows.Close(); err != nil {
 			return err
 		}
+		if len(ids) == 0 {
+			return fmt.Errorf("no hidden messages found for batch %q", batch)
+		}
 		for _, id := range ids {
 			if _, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at = NULL, delete_batch_id = NULL WHERE id = ? AND delete_batch_id = ?`, id, batch); err != nil {
 				return err
@@ -163,7 +179,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 	groups := map[[2]string][]mergedRow{}
 	var last int64
 	for {
-		rows, err := q.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.source_id,s.identifier,c.source_conversation_id,m.source_message_id,m.sent_at,m.sender_id
+		rows, err := q.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.source_id,s.identifier,c.source_conversation_id,m.source_message_id,m.sent_at,m.sender_id,m.is_from_me
    FROM messages m JOIN sources s ON s.id=m.source_id JOIN conversations c ON c.id=m.conversation_id
    WHERE m.id > ? AND s.source_type='beeper' AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
    AND c.source_conversation_id IS NOT NULL AND c.source_conversation_id <> '' AND m.source_message_id IS NOT NULL AND m.source_message_id <> ''
@@ -181,7 +197,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 		var page []mergedRow
 		for rows.Next() {
 			var r mergedRow
-			if err := rows.Scan(&r.MessageID, &r.ConversationID, &r.sourceID, &r.Account, &r.room, &r.message, &r.sent, &r.sender); err != nil {
+			if err := rows.Scan(&r.MessageID, &r.ConversationID, &r.sourceID, &r.Account, &r.room, &r.message, &r.sent, &r.sender, &r.fromMe); err != nil {
 				rows.Close()
 				return report, err
 			}
@@ -210,6 +226,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 			}
 		}
 		for i := range group {
+			var err error
 			r := &group[i]
 			reason := r.reason
 			if reason == "" {
@@ -233,12 +250,15 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 					reason = owner.reason
 				case !reflect.DeepEqual(owner.raw, r.raw):
 					reason = "payload_mismatch"
-				case !sameMergedTime(owner.sent, r.sent) || owner.text != r.text || owner.html != r.html:
+				case !sameMergedTime(owner.sent, r.sent) || owner.fromMe != r.fromMe || owner.text != r.text || owner.html != r.html:
 					reason = "content_mismatch"
 				case !reflect.DeepEqual(owner.media, r.media):
 					reason = "attachments_mismatch"
 				default:
-					reason = "hide"
+					reason, err = compareMergedDependents(ctx, q, owner.MessageID, r.MessageID)
+					if err != nil {
+						return report, err
+					}
 				}
 			}
 			entry := r.BeeperMergedCopy
@@ -257,6 +277,9 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 				report.Keep = append(report.Keep, entry)
 			}
 		}
+	}
+	if err := guardMergedReplies(ctx, q, &report); err != nil {
+		return report, err
 	}
 	sort.Slice(report.Hide, func(i, j int) bool { return report.Hide[i].MessageID < report.Hide[j].MessageID })
 	sort.Slice(report.Keep, func(i, j int) bool { return report.Keep[i].MessageID < report.Keep[j].MessageID })
@@ -369,6 +392,89 @@ func readMergedEvidence(ctx context.Context, q mergedQuerier, r *mergedRow) erro
 		if count < len(attachments) {
 			r.reason = "media_unavailable"
 		}
+	}
+	return nil
+}
+
+// Compare stored dependent evidence as well as raw payloads: individual importer
+// writes can fail independently. Participant IDs are intentionally conservative;
+// different scoped IDs are kept unless their equality is established elsewhere.
+func compareMergedDependents(ctx context.Context, q mergedQuerier, owner, copyID int64) (string, error) {
+	checks := []struct{ reason, query string }{
+		{"labels_differ", `SELECT EXISTS (SELECT 1 FROM message_labels cm JOIN labels cl ON cl.id=cm.label_id WHERE cm.message_id=? AND NOT EXISTS (SELECT 1 FROM message_labels om JOIN labels ol ON ol.id=om.label_id WHERE om.message_id=? AND ol.name=cl.name))`},
+		{"reactions_mismatch", `SELECT EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?) OR EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?)`},
+		{"mentions_mismatch", `SELECT EXISTS (SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id EXCEPT SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id) OR EXISTS (SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id EXCEPT SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id)`},
+	}
+	for i, check := range checks {
+		args := []any{copyID, owner}
+		if i > 0 {
+			args = append(args, owner, copyID)
+		}
+		var differs bool
+		if err := q.QueryRowContext(ctx, check.query, args...).Scan(&differs); err != nil {
+			return "", err
+		}
+		if differs {
+			return check.reason, nil
+		}
+	}
+	return "hide", nil
+}
+
+// A retained live reply must never point at a hidden parent. Removing one
+// candidate can retain its own parent, so compute the closure to a fixed point.
+func guardMergedReplies(ctx context.Context, q mergedQuerier, report *BeeperMergedCopies) error {
+	candidates := make(map[int64]BeeperMergedCopy, len(report.Hide))
+	for _, row := range report.Hide {
+		candidates[row.MessageID] = row
+	}
+	for {
+		ids := make([]int64, 0, len(candidates))
+		for id := range candidates {
+			ids = append(ids, id)
+		}
+		drop := map[int64]bool{}
+		for start := 0; start < len(ids); start += 500 {
+			chunk := ids[start:min(start+500, len(ids))]
+			args := make([]any, len(chunk))
+			for i, id := range chunk {
+				args[i] = id
+			}
+			rows, err := q.QueryContext(ctx, `SELECT id,reply_to_message_id FROM messages WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL AND reply_to_message_id IN (`+placeholders(len(chunk))+`)`, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var child, parent int64
+				if err := rows.Scan(&child, &parent); err != nil {
+					rows.Close()
+					return err
+				}
+				if _, ok := candidates[child]; !ok {
+					drop[parent] = true
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			if err := rows.Close(); err != nil {
+				return err
+			}
+		}
+		if len(drop) == 0 {
+			break
+		}
+		for id := range drop {
+			row := candidates[id]
+			row.Reason = "reply_target"
+			report.Keep = append(report.Keep, row)
+			delete(candidates, id)
+		}
+	}
+	report.Hide = report.Hide[:0]
+	for _, row := range candidates {
+		report.Hide = append(report.Hide, row)
 	}
 	return nil
 }
