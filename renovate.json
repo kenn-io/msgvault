@@ -16,11 +16,6 @@
   },
   "packageRules": [
     {
-      "matchManagers": ["bun"],
-      "matchPackageNames": ["!kenn-io/kit-ui"],
-      "enabled": false
-    },
-    {
       "matchManagers": ["dockerfile"],
       "groupName": "Dockerfile dependencies",
       "groupSlug": "dockerfile-dependencies"
