@@ -42,10 +42,9 @@ func parsePersonRef(raw string) (personRef, error) {
 	if strings.Contains(trimmed, "@") {
 		lower := strings.ToLower(trimmed)
 		addr, err := mail.ParseAddress(lower)
-		if err != nil || addr.Address != lower || addr.Name != "" {
-			return personRef{}, fmt.Errorf("%w: invalid email reference", ErrInvalidRequest)
+		if err == nil && addr.Address == lower && addr.Name == "" {
+			return personRef{kind: "email", value: lower}, nil
 		}
-		return personRef{kind: "email", value: lower}, nil
 	}
 	return personRef{kind: "name", value: trimmed}, nil
 }

@@ -125,6 +125,16 @@ func seedTimelineArchive(t *testing.T) (*storetest.Fixture, timeline.Sources, in
 	return f, src, alicePerson.ID, msg1, msg2, "evt:" + strconv.FormatInt(evtID, 10)
 }
 
+func TestTimelinePartialPersonHandle(t *testing.T) {
+	f := storetest.New(t)
+	id := f.EnsureParticipant("alice@example.test", "@alice", "example.test")
+	src := timeline.Sources{Store: f.Store}
+	result, err := timeline.Build(t.Context(), src, timeline.Request{With: "@ali", Scope: timeline.Scope{Owner: true}})
+	require.NoError(t, err)
+	require.NotNil(t, result.Person)
+	assert.Equal(t, id, result.Person.ParticipantID)
+}
+
 func TestTimelinePartialPersonName(t *testing.T) {
 	f := storetest.New(t)
 	alice := f.EnsureParticipant("alice@example.test", "Alice", "example.test")

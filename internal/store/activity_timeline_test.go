@@ -14,6 +14,29 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
+func TestTimelinePersonExactUnicodeName(t *testing.T) {
+	for _, saved := range []bool{true, false} {
+		t.Run(fmt.Sprintf("saved=%t", saved), func(t *testing.T) {
+			f := storetest.New(t)
+			id := f.EnsureParticipant("elodie@example.test", "Élodie", "example.test")
+			f.EnsureParticipant("elodie.smith@example.test", "Élodie Smith", "example.test")
+			var personID int64
+			if saved {
+				person, _, err := f.Store.CreatePersonFromParticipant(id)
+				require.NoError(t, err)
+				personID = person.ID
+				id = 0
+			}
+
+			matches, err := f.Store.ResolveTimelinePersonContext(t.Context(), "name", "élodie", 10)
+			require.NoError(t, err)
+			require.Len(t, matches, 1)
+			assert.Equal(t, personID, matches[0].PersonID)
+			assert.Equal(t, id, matches[0].ParticipantID)
+		})
+	}
+}
+
 func TestTimelineStoreBurstsScopeAndResolution(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
