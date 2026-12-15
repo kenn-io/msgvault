@@ -646,7 +646,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
-		assert.Contains(t, err.Error(), "msgvault activity build")
+		assert.NotContains(t, err.Error(), "msgvault activity build")
 	})
 
 	t.Run("markdown renders loop responsibility and incomplete coverage warning", func(t *testing.T) {
@@ -1050,14 +1050,14 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
-		assert.Contains(err.Error(), "msgvault activity build")
+		assert.NotContains(err.Error(), "msgvault activity build")
 
 		_, err = timeline.Build(t.Context(), freshSrc, timeline.Request{
 			Around: "conv:" + strconv.FormatInt(convID, 10),
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
-		assert.Contains(err.Error(), "msgvault activity build")
+		assert.NotContains(err.Error(), "msgvault activity build")
 
 		// After initialization, genuinely missing references still return ErrUnknownReference.
 		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
@@ -1360,4 +1360,13 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal("2023-03-01", tl.History[2].Time.UTC().Format(time.DateOnly))
 		assert.Equal(timeline.Window{From: "2023-03-01", To: "2023-03-15"}, tl.Window)
 	})
+}
+
+func TestTimelineActiveTimezoneTransitionOmitsCommand(t *testing.T) {
+	f := storetest.New(t)
+	_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+	require.NoError(t, err)
+	_, err = timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{})
+	require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
+	assert.NotContains(t, err.Error(), "msgvault activity build")
 }

@@ -82,10 +82,10 @@ func Build(ctx context.Context, src Sources, req Request) (*Timeline, error) {
 		return nil, err
 	}
 	if transition.Active {
-		return nil, fmt.Errorf("%w: activity timezone rebuild to %q is in progress; run 'msgvault activity build'", ErrActivityRebuildRequired, transition.Target)
+		return nil, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
 	}
 	if transition.Target != "" && transition.Target != loc.String() {
-		return nil, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q; run 'msgvault activity build'", ErrActivityRebuildRequired, transition.Target, loc.String())
+		return nil, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q", ErrActivityRebuildRequired, transition.Target, loc.String())
 	}
 	out := &Timeline{
 		Mode:                  mode,
@@ -97,7 +97,7 @@ func Build(ctx context.Context, src Sources, req Request) (*Timeline, error) {
 
 	switch mode {
 	case ModeDay:
-		if err := buildDay(ctx, src, req, loc, now, out); err != nil {
+		if err := buildDefaultDay(ctx, src, req, loc, now, out); err != nil {
 			return nil, err
 		}
 	case ModeRelationship:
@@ -208,6 +208,26 @@ func resolveDateWindow(req Request, loc *time.Location, now time.Time) (string, 
 		}
 	}
 	return start.Format(time.DateOnly), end.Format(time.DateOnly), dates, nil
+}
+
+func buildDefaultDay(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
+	if err := buildDay(ctx, src, req, loc, now, out); err != nil {
+		return err
+	}
+	if req.Date != "" || req.From != "" || req.To != "" || req.Days != 0 || len(out.Days) != 0 || len(out.Upcoming) != 0 {
+		return nil
+	}
+	page, err := src.Store.ListTimelineBurstsContext(ctx, store.TimelineBurstQuery{ToDate: out.Window.To, Descending: true, Limit: 1})
+	if err != nil || len(page.Bursts) == 0 {
+		return err
+	}
+	end, err := time.Parse(time.DateOnly, page.Bursts[0].LocalDate)
+	if err != nil {
+		return err
+	}
+	req.From, req.To = end.AddDate(0, 0, -(DefaultDays-1)).Format(time.DateOnly), end.Format(time.DateOnly)
+	*out = Timeline{Mode: out.Mode, Timezone: out.Timezone, TimezoneIsDefault: out.TimezoneIsDefault, Now: out.Now, ActivityUninitialized: out.ActivityUninitialized}
+	return buildDay(ctx, src, req, loc, now, out)
 }
 
 func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
@@ -626,7 +646,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		msg, err := src.Store.GetTimelineMessageContext(ctx, ref.id)
 		if errors.Is(err, store.ErrMessageNotFound) {
 			if out.ActivityUninitialized {
-				return fmt.Errorf("%w: activity index has not been built yet; run 'msgvault activity build'", ErrActivityRebuildRequired)
+				return fmt.Errorf("%w: activity index has not been built yet", ErrActivityRebuildRequired)
 			}
 			return ErrUnknownReference
 		}
@@ -645,7 +665,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		latestID, err := src.Store.LatestTimelineMessageInConversationContext(ctx, ref.id)
 		if errors.Is(err, store.ErrMessageNotFound) {
 			if out.ActivityUninitialized {
-				return fmt.Errorf("%w: activity index has not been built yet; run 'msgvault activity build'", ErrActivityRebuildRequired)
+				return fmt.Errorf("%w: activity index has not been built yet", ErrActivityRebuildRequired)
 			}
 			return ErrUnknownReference
 		}
@@ -655,7 +675,7 @@ func buildAnchor(ctx context.Context, src Sources, req Request, loc *time.Locati
 		msg, err := src.Store.GetTimelineMessageContext(ctx, latestID)
 		if errors.Is(err, store.ErrMessageNotFound) {
 			if out.ActivityUninitialized {
-				return fmt.Errorf("%w: activity index has not been built yet; run 'msgvault activity build'", ErrActivityRebuildRequired)
+				return fmt.Errorf("%w: activity index has not been built yet", ErrActivityRebuildRequired)
 			}
 			return ErrUnknownReference
 		}
