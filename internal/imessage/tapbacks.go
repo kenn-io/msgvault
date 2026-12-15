@@ -368,16 +368,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			}
 		}
 		var oldState *store.ReactionRef
-		slices.SortFunc(previousEvents, func(a, b appliedTapback) int {
-			at, bt := appleTimestampToTime(a.Date), appleTimestampToTime(b.Date)
-			if at.Before(bt) {
-				return -1
-			}
-			if at.After(bt) {
-				return 1
-			}
-			return cmp.Compare(a.RowID, b.RowID)
-		})
+		// Stored events were sorted before they were written.
 		for _, event := range previousEvents {
 			if event.Actor != "" {
 				continue

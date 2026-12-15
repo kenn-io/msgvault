@@ -332,6 +332,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
 			if isTapback(msg.AssocType) {
 				msg.Text, msg.AttributedBody = nil, nil
+				msg.Service, msg.ChatROWID, msg.ChatGUID, msg.ChatDisplayName, msg.ChatIdentifier = nil, nil, nil, nil, nil
 				tapbacks = append(tapbacks, msg)
 				continue
 			}

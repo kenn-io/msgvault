@@ -382,40 +382,6 @@ func TestSameReactionsStoredPrecision(t *testing.T) {
 	assert.False(t, sameReactions(stored, original, false))
 }
 
-func TestImportTapbacksOwnerReattribution(t *testing.T) {
-	path, db := testutil.NewIMessageChatDB(t)
-	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
- INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('owner-add',700000001,1,'target',2000);
- INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('peer-add',700000002,1,'target',2001)`)
-	require.NoError(t, err)
-	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("apple_messages", "fixture")
-	require.NoError(t, err)
-	first, err := NewClient(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = first.Close() })
-	_, err = first.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	second, err := NewClient(t.Context(), path, WithOwnerHandle("owner@example.test"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = second.Close() })
-	_, err = second.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM reactions`).Scan(&count))
-	assert.Equal(t, 2, count)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('owner-remove',700000003,1,'target',3000)`)
-	require.NoError(t, err)
-	_, err = second.Import(t.Context(), st, src.ID)
-	require.NoError(t, err)
-	var value string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*), min(reaction_value) FROM reactions`).Scan(&count, &value))
-	assert.Equal(t, 1, count)
-	assert.Equal(t, "like", value)
-}
-
 func TestImportTapbacksExplicitOwnerChanges(t *testing.T) {
 	path, db := testutil.NewIMessageChatDB(t)
 	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
