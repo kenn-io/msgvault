@@ -495,3 +495,25 @@ func TestTimelineReadQueuesUninitializedArchive(t *testing.T) {
 	assert.True(t, result.ActivityPending)
 	assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
 }
+
+func TestTimelineReadQueuesPendingInitializedArchive(t *testing.T) {
+	f := storetest.New(t)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
+	sched := newMockScheduler()
+	cfg := config.NewDefaultConfig()
+	cfg.Activity.Schedule = ""
+	cfg.Data.DataDir = t.TempDir()
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var result timeline.Timeline
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	assert.False(t, result.ActivityUninitialized)
+	assert.True(t, result.ActivityPending)
+	assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
+}

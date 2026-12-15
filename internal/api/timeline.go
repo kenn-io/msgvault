@@ -158,7 +158,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		s.writeTimelineError(w, err)
 		return
 	}
-	if result.ActivityUninitialized && result.ActivityPending {
+	if result.ActivityPending {
 		s.queueActivityRebuild()
 	}
 	var data []byte

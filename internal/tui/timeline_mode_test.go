@@ -898,7 +898,11 @@ func TestTimelineBackgroundRefreshFailureKeepsResults(t *testing.T) {
 		updated, ok = next.(Model)
 		require.True(t, ok)
 		assert.Equal(t, err, updated.timelineState.err)
-		assert.Empty(t, updated.timelineBackend.(*timelineModeBackend).requests)
+		next, _ = updated.Update(retry())
+		updated, ok = next.(Model)
+		require.True(t, ok)
+		assert.Len(t, updated.timelineBackend.(*timelineModeBackend).requests, 1)
+		assert.NoError(t, updated.timelineState.err)
 	})
 }
 

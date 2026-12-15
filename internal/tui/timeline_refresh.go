@@ -48,7 +48,7 @@ func (m Model) handleTimelineMsg(msg timelineLoadedMsg) (tea.Model, tea.Cmd) {
 	}
 	busy := m.mode != modeTimeline || m.timelineState.loading || m.timelineState.reader != timelineReaderNone
 	if !msg.fetched {
-		if busy || m.timelineState.err != nil && !m.timelineRefused() {
+		if busy {
 			return m.pollTimeline()
 		}
 		if m.timelineRefused() {

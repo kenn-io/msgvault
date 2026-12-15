@@ -260,17 +260,15 @@ func buildLatestDay(ctx context.Context, src Sources, req Request, loc *time.Loc
 		return fmt.Errorf("parse latest activity date: %w", err)
 	}
 	req.From, req.To = end.AddDate(0, 0, -(DefaultDays-1)).Format(time.DateOnly), end.Format(time.DateOnly)
-	if len(out.Days) == 0 && len(out.Upcoming) == 0 {
-		*out = Timeline{Mode: out.Mode, Timezone: out.Timezone, TimezoneIsDefault: out.TimezoneIsDefault, Now: out.Now, ActivityUninitialized: out.ActivityUninitialized, ActivityPending: out.ActivityPending}
-		return buildDay(ctx, src, req, loc, now, out)
+	if today, parseErr := time.Parse(time.DateOnly, out.Window.To); parseErr == nil && !today.After(end.AddDate(0, 0, MaxDays-DefaultDays)) {
+		req.To = out.Window.To
 	}
-	older := &Timeline{CalendarWarnings: slices.Clone(out.CalendarWarnings)}
-	if err := buildDay(ctx, src, req, loc, now, older); err != nil {
+	upcoming := out.Upcoming
+	*out = Timeline{Mode: out.Mode, Timezone: out.Timezone, TimezoneIsDefault: out.TimezoneIsDefault, Now: out.Now, ActivityUninitialized: out.ActivityUninitialized, ActivityPending: out.ActivityPending}
+	if err := buildDay(ctx, src, req, loc, now, out); err != nil {
 		return err
 	}
-	out.Days = append(out.Days, older.Days...)
-	out.Truncated = out.Truncated || older.Truncated
-	out.CalendarWarnings = older.CalendarWarnings
+	out.Upcoming = upcoming
 	return nil
 }
 

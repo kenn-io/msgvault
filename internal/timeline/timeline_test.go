@@ -1476,26 +1476,38 @@ func TestTimelineDefaultDayListsOpenLoopsOnce(t *testing.T) {
 }
 
 func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
-	f, src, _, _, _, _ := seedTimelineArchive(t) //nolint:dogsled // This test only needs the archive and sources.
-	_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
-		LocalDate: "2026-11-22", Body: "Recent note", Author: "owner",
-	})
-	require.NoError(t, err)
-	_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
-		LocalDate: "2026-11-05", Body: "Intermediate note", Author: "owner",
-	})
-	require.NoError(t, err)
-	src.Clock = func() time.Time { return time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC) }
-	tl, err := timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
-	require.NoError(t, err)
-	assert.Equal(t, "2026-11-21", tl.Window.From)
-	require.Len(t, tl.Days, 2)
-	assert.Equal(t, "2026-11-22", tl.Days[0].Date)
-	assert.Len(t, tl.Days[0].Notes, 1)
-	assert.Equal(t, "2026-10-22", tl.Days[1].Date)
-	assert.Len(t, tl.Days[1].Bursts, 1)
-	previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-11-05", Scope: timeline.Scope{Owner: true}})
-	require.NoError(t, err)
-	require.Len(t, previous.Days, 1)
-	assert.Len(t, previous.Days[0].Notes, 1)
+	for _, tc := range []struct {
+		name, today, to string
+		wantRecent      bool
+	}{
+		{"within limit", "2026-11-20", "2026-11-20", true},
+		{"beyond limit", "2026-11-22", "2026-10-22", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, src, _, _, _, _ := seedTimelineArchive(t) //nolint:dogsled // This test only needs the archive and sources.
+			_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{LocalDate: tc.today, Body: "Recent note", Author: "owner"})
+			require.NoError(t, err)
+			_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{LocalDate: "2026-11-05", Body: "Intermediate note", Author: "owner"})
+			require.NoError(t, err)
+			now, err := time.Parse(time.DateOnly, tc.today)
+			require.NoError(t, err)
+			src.Clock = func() time.Time { return now.Add(18 * time.Hour) }
+			tl, err := timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
+			require.NoError(t, err)
+			assert.Equal(t, timeline.Window{From: "2026-10-21", To: tc.to}, tl.Window)
+			var recent, mail bool
+			for _, day := range tl.Days {
+				assert.GreaterOrEqual(t, day.Date, tl.Window.From)
+				assert.LessOrEqual(t, day.Date, tl.Window.To)
+				recent = recent || day.Date == tc.today && len(day.Notes) > 0
+				mail = mail || day.Date == "2026-10-22" && len(day.Bursts) > 0
+			}
+			assert.Equal(t, tc.wantRecent, recent)
+			assert.True(t, mail)
+			previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-11-05", Scope: timeline.Scope{Owner: true}})
+			require.NoError(t, err)
+			require.Len(t, previous.Days, 1)
+			assert.Len(t, previous.Days[0].Notes, 1)
+		})
+	}
 }
