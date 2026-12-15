@@ -228,6 +228,23 @@ func TestPurgeExcludedMatrixMediaAfterAllToDirectScopeChange(t *testing.T) {
 	check.Equal(string(attachmentpolicy.SkipPolicyScope), reason)
 }
 
+func TestPurgeExcludedWhatsAppBridgeMedia(t *testing.T) {
+	f := newPurgeMediaFixture(t, sourceTypeBeeper)
+	f.config.Matrix.MediaScope = string(attachmentpolicy.ScopeNone)
+	_, err := f.store.DB().ExecContext(t.Context(), `UPDATE sources SET source_type = 'whatsapp', identifier = '+33600000001'`)
+	require.NoError(t, err)
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind(`UPDATE attachments SET source_attachment_id = 'matrix:mxc://example.org/photo' WHERE id = ?`), f.excludedID)
+	require.NoError(t, err)
+	command := newPurgeExcludedMediaLocalCmd(f.deps())
+	command.SetOut(&bytes.Buffer{})
+	command.SetErr(&bytes.Buffer{})
+	command.SetArgs([]string{"--yes"})
+	require.NoError(t, command.Execute())
+	assert.Equal(t, attachmentpolicy.StateSkipped, f.state(t, f.excludedID))
+	assert.Equal(t, attachmentpolicy.StateStored, f.state(t, f.retainedID))
+	assert.FileExists(t, f.fullPath)
+}
+
 func TestPurgeExcludedMediaPreservesBlobReferencedByThumbnail(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)

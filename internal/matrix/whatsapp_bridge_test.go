@@ -131,8 +131,9 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	}
 	var fetches atomic.Int64
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"joined":{"@me:example.org":{},"@other:example.org":{}}}`))
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/members", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal("join", r.URL.Query().Get("membership"))
+		_, _ = w.Write([]byte(`{"chunk":[{"state_key":"@me:example.org"},{"state_key":"@other:example.org"}]}`))
 	})
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
@@ -147,6 +148,7 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 			_, _ = w.Write([]byte(`{"errcode":"M_NOT_FOUND","error":"no event"}`))
 			return
 		}
+		body = strings.Replace(body, `"type":`, fmt.Sprintf(`"unsigned":{"age":%d},"type":`, fetches.Load()), 1)
 		_, _ = w.Write([]byte(body))
 	})
 	mux.HandleFunc("GET /_matrix/client/v1/rooms/{room}/relations/{event}/m.replace", func(w http.ResponseWriter, r *http.Request) {
@@ -156,11 +158,11 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 			return
 		}
 		assert.Equal("second", r.URL.Query().Get("from"))
-		_, _ = w.Write([]byte(`{"chunk":[
-			{"type":"m.room.message","event_id":"$edit1","room_id":"!dm:example.org","sender":"@me:example.org","origin_server_ts":5,"content":{"msgtype":"m.text","body":"* hi back","m.new_content":{"msgtype":"m.text","body":"hi back"},"m.relates_to":{"rel_type":"m.replace","event_id":"$out"}}},
+		_, _ = fmt.Fprintf(w, `{"chunk":[
+			{"type":"m.room.message","event_id":"$edit1","room_id":"!dm:example.org","sender":"@me:example.org","origin_server_ts":5,"unsigned":{"age":%d},"content":{"msgtype":"m.text","body":"* hi back","m.new_content":{"msgtype":"m.text","body":"hi back"},"m.relates_to":{"rel_type":"m.replace","event_id":"$out"}}},
 			{"type":"m.room.message","event_id":"$edit0","room_id":"!dm:example.org","sender":"@me:example.org","origin_server_ts":4,"content":{"msgtype":"m.text","body":"* hi bak!","m.new_content":{"msgtype":"m.text","body":"hi bak!"},"m.relates_to":{"rel_type":"m.replace","event_id":"$out"}}},
 			{"type":"m.room.message","event_id":"$forged","room_id":"!dm:example.org","sender":"@whatsapp_lid-222:example.org","origin_server_ts":9,"content":{"msgtype":"m.text","body":"* forged","m.new_content":{"msgtype":"m.text","body":"forged"},"m.relates_to":{"rel_type":"m.replace","event_id":"$out"}}}
-		]}`))
+		]}`, fetches.Load())
 	})
 	server := httptest.NewServer(mux)
 	defer server.Close()
@@ -197,6 +199,12 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	assert.Equal(int64(4), sum.MessagesAdded, "first run is full, so last month's group message is included")
 	assert.Equal(int64(1), sum.MessagesSkipped, "the Desktop copy is left alone")
 	assert.Equal(int64(1), sum.ErrorsCount, "a refused event is counted and skipped, the fake one never fetched")
+	identities, err := st.ListAccountIdentities(source.ID)
+	require.NoError(err)
+	if assert.Len(identities, 1) {
+		assert.Equal("+33600000001", identities[0].Address)
+		assert.Equal("phone-e164", identities[0].SourceSignal)
+	}
 
 	count, err := st.CountMessagesForSource(source.ID)
 	require.NoError(err)
@@ -567,8 +575,9 @@ func TestImportWhatsAppBridgeMedia(t *testing.T) {
 		assert.Equal(t, "$photo", r.PathValue("event"))
 		_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$photo","sender":"@sender:example.org","content":{"msgtype":"m.image","body":"photo.jpg","url":"mxc://example.org/photo"}}`))
 	})
-	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"joined":{"@me:example.org":{},"@sender:example.org":{},"@third:example.org":{}}}`))
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/members", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "join", r.URL.Query().Get("membership"))
+		_, _ = w.Write([]byte(`{"chunk":[{"state_key":"@me:example.org"},{"state_key":"@sender:example.org"},{"state_key":"@third:example.org"}]}`))
 	})
 	mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/photo", func(w http.ResponseWriter, _ *http.Request) {
 		downloads.Add(1)
@@ -618,4 +627,51 @@ func TestImportWhatsAppBridgeMedia(t *testing.T) {
 	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, fetches.Load(), "old stored media is not rewritten or fetched again")
+}
+
+func TestWhatsAppBridgeRetriesOldMediaAfterRosterFailure(t *testing.T) {
+	const me = "@me:example.org"
+	f := newBridgeFixture(t)
+	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
+	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '120363@g.us', '', '!group:example.org', 'Group')`)
+	f.exec(t, `INSERT INTO user_portal VALUES ('whatsapp', ?, '33600000001', '120363@g.us', '')`, me)
+	var fail atomic.Bool
+	fail.Store(true)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$photo","sender":"@sender:example.org","content":{"msgtype":"m.image","body":"photo.jpg","url":"mxc://example.org/photo"}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/members", func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN","error":"retry"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"chunk":[{"state_key":"@me:example.org"}]}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	client, err := mautrix.NewClient(server.URL, id.UserID(me), "token")
+	require.NoError(t, err)
+	client.DefaultHTTPRetries = 0
+	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = bridge.Close() })
+	st := testutil.NewTestStore(t)
+	opts := WhatsAppBridgeOptions{UserID: me, NoMedia: true}
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.NoError(t, err)
+	f.message(t, "120363@g.us", "", "33611111111@s.whatsapp.net", "PHOTO", "$photo", time.Now().Add(-30*24*time.Hour), 0)
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.Error(t, err)
+	fail.Store(false)
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.NoError(t, err)
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
+	require.NoError(t, err)
+	ids, err := st.MessageExistsBatch(source.ID, []string{"PHOTO"})
+	require.NoError(t, err)
+	refs, err := st.MessageMatrixAttachments(t.Context(), ids["PHOTO"])
+	require.NoError(t, err)
+	assert.Contains(t, refs, "matrix:mxc://example.org/photo")
 }

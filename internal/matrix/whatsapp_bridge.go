@@ -741,11 +741,11 @@ func (imp *whatsAppBridgeImporter) applyMedia(ctx context.Context, msg bridgeMes
 		if content.MsgType.IsMedia() {
 			count, ok := imp.rosters[msg.RoomID]
 			if !ok {
-				members, err := imp.client.JoinedMembers(ctx, msg.RoomID)
+				members, err := imp.client.Members(ctx, msg.RoomID, mautrix.ReqMembers{Membership: event.MembershipJoin})
 				if err != nil {
 					return fmt.Errorf("list Matrix room %s members: %w", msg.RoomID, err)
 				}
-				count = len(members.Joined)
+				count = len(members.Chunk)
 				imp.rosters[msg.RoomID] = count
 			}
 			conversation.ParticipantCount = count

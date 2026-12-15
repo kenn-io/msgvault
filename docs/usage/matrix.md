@@ -234,7 +234,7 @@ source that `import-whatsapp --phone` uses for that number:
 
 Existing copies in the `matrix` source remain there, so search can show both copies.
 Room inclusion and exclusion settings apply to bridge portals too. Newly included chats import all available history.
-Encrypted bridge events use the Matrix key backup; a message whose key is missing is counted in the sync summary and retried by later syncs; an unavailable key backup fails the bridge sync. Events refused with 403 or 404 are counted in the sync summary. Later syncs retry refused events.
+Encrypted bridge events use the Matrix key backup. Missing keys and events refused with 403 or 404 are counted in the sync summary; an unavailable key backup fails the bridge sync. Later syncs retry messages that aren't yet archived. A refused or undecryptable edit of an archived message older than seven days requires `sync-matrix --full`.
 
 msgvault opens the bridge database read-only. Each run imports new history and rechecks archived messages from seven days before the last successful run. `sync-matrix --full` revisits everything. Deletions, edits, and reaction changes on older messages require `--full`. The bridge only knows messages from the moment a number was linked (or what its history sync delivered), so keep an earlier WhatsApp Desktop import for older history.
 
