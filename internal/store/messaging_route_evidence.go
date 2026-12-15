@@ -91,19 +91,11 @@ func (s *Store) SetSourceMessagingRouteFailureContext(ctx context.Context, sourc
 // InvalidateConversationMessagingRouteEvidence marks the last captured roster
 // incomplete while preserving the remaining provider evidence.
 func (s *Store) InvalidateConversationMessagingRouteEvidence(ctx context.Context, conversationID int64) error {
-	return s.invalidateConversationMessagingRouteEvidence(ctx, conversationID, "")
-}
-
-func (s *Store) invalidateConversationMessagingRouteEvidence(ctx context.Context, conversationID int64, failure string) error {
-	return s.updateConversationMetadataContext(ctx, conversationID, func(metadata map[string]jsontext.Value) (bool, error) {
-		return invalidateMessagingRouteMembership(metadata, failure)
-	})
+	return s.updateConversationMetadataContext(ctx, conversationID, routeInvalidation{}.apply)
 }
 
 func (s *Store) invalidateMessagingRouteEvidenceWith(q querier, conversationID int64, failure string) error {
-	return s.updateConversationMetadataWith(q, conversationID, false, func(metadata map[string]jsontext.Value) (bool, error) {
-		return invalidateMessagingRouteMembership(metadata, failure)
-	})
+	return s.updateConversationMetadataWith(q, conversationID, false, routeInvalidation{failure: failure}.apply)
 }
 
 // invalidateEmptiedConversationRouteWith keeps the source-deletion signal after
@@ -123,9 +115,9 @@ func (s *Store) invalidateEmptiedConversationRouteWith(q querier, conversationID
 }
 
 // InvalidateSourceConversationMessagingRouteEvidenceContext marks route proof
-// incomplete after the provider confirms a known chat no longer exists.
+// incomplete while a chat is missing or awaiting a refresh.
 func (s *Store) InvalidateSourceConversationMessagingRouteEvidenceContext(ctx context.Context, sourceID int64, providerChatID string) error {
-	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, "")
+	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, routeInvalidation{})
 }
 
 // InvalidateSourceConversationMessagingRouteEvidenceWithFailureContext marks
@@ -135,10 +127,16 @@ func (s *Store) InvalidateSourceConversationMessagingRouteEvidenceWithFailureCon
 	if failure != "membership_fetch_failed" {
 		return errors.New("invalid source conversation route evidence failure")
 	}
-	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, failure)
+	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, routeInvalidation{failure: failure})
 }
 
-func (s *Store) invalidateSourceConversationMessagingRouteEvidenceContext(ctx context.Context, sourceID int64, providerChatID, failure string) error {
+// MarkSourceConversationMessagingRouteGoneContext records a confirmed 404.
+// Older route evidence may have lost the merge flag retained by sync.
+func (s *Store) MarkSourceConversationMessagingRouteGoneContext(ctx context.Context, sourceID int64, providerChatID string, wasMerged bool) error {
+	return s.invalidateSourceConversationMessagingRouteEvidenceContext(ctx, sourceID, providerChatID, routeInvalidation{gone: true, wasMerged: wasMerged})
+}
+
+func (s *Store) invalidateSourceConversationMessagingRouteEvidenceContext(ctx context.Context, sourceID int64, providerChatID string, invalidation routeInvalidation) error {
 	if sourceID <= 0 || providerChatID == "" {
 		return errors.New("invalid source conversation route evidence identity")
 	}
@@ -152,12 +150,23 @@ func (s *Store) invalidateSourceConversationMessagingRouteEvidenceContext(ctx co
 	if err != nil {
 		return fmt.Errorf("find conversation for Beeper chat route evidence: %w", err)
 	}
-	return s.invalidateConversationMessagingRouteEvidence(ctx, conversationID, failure)
+	return s.updateConversationMetadataContext(ctx, conversationID, invalidation.apply)
+}
+
+type routeInvalidation struct {
+	failure         string
+	gone, wasMerged bool
 }
 
 func invalidateMessagingRouteMembership(metadata map[string]jsontext.Value, failure string) (bool, error) {
+	return routeInvalidation{failure: failure}.apply(metadata)
+}
+
+func (inv routeInvalidation) apply(metadata map[string]jsontext.Value) (bool, error) {
 	value, ok := metadata["messaging_route"]
-	if !ok {
+	if !ok && inv.gone && inv.wasMerged {
+		value = jsontext.Value("{}")
+	} else if !ok {
 		return false, nil
 	}
 	route := map[string]jsontext.Value{}
@@ -168,13 +177,17 @@ func invalidateMessagingRouteMembership(metadata map[string]jsontext.Value, fail
 		return false, nil
 	}
 	changed := false
+	if inv.gone && (inv.wasMerged || string(route["merged"]) == "true") && string(route["gone"]) != "true" {
+		route["gone"] = jsontext.Value("true")
+		changed = true
+	}
 	falseValue := jsontext.Value("false")
 	if existing, exists := route["membership_complete"]; !exists || !sameJSONValue(existing, falseValue) {
 		route["membership_complete"] = falseValue
 		changed = true
 	}
-	if failure != "" {
-		encodedFailure, err := json.Marshal(failure, json.Deterministic(true))
+	if inv.failure != "" {
+		encodedFailure, err := json.Marshal(inv.failure, json.Deterministic(true))
 		if err != nil {
 			return false, fmt.Errorf("encode route evidence failure: %w", err)
 		}
