@@ -196,7 +196,7 @@ func (s *Store) CreateStandalonePersonContext(
 		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
 			return err
 		}
-		formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points, true)
+		formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points)
 		if err != nil {
 			return err
 		}
@@ -462,14 +462,16 @@ func serviceFormattedContactKey(kind ContactAddressKind, canonical string) strin
 // Matrix keeps an email's case. Rows are read only for kinds the request
 // contains and canonicalized like the request.
 func (s *Store) loadServiceFormattedContactOwnersTx(
-	ctx context.Context, tx *loggedTx, points []personCreateContactPoint, includeObservations bool,
+	ctx context.Context, tx *loggedTx, points []personCreateContactPoint,
 ) (serviceFormattedContactOwners, error) {
 	owners := serviceFormattedContactOwners{
-		persons: map[string][]contactOwner{},
+		persons: map[string][]contactOwner{}, participants: map[string][]contactOwner{},
 	}
-	if includeObservations {
-		owners.participants = map[string][]contactOwner{}
-	}
+	return owners, owners.load(ctx, tx, points)
+}
+
+// Only query the owner sets requested by the caller.
+func (owners serviceFormattedContactOwners) load(ctx context.Context, tx *loggedTx, points []personCreateContactPoint) error {
 	// Each kind lists the normalizations whose stored values already match
 	// the canonical form, so the indexed lookup finds them.
 	canonicalNormalizations := map[ContactAddressKind][]any{
@@ -506,11 +508,11 @@ func (s *Store) loadServiceFormattedContactOwnersTx(
 			}
 			if err := loadServiceFormattedRowsTx(ctx, tx, lookup.owners, kind,
 				lookup.query, append([]any{kind}, canonical...)); err != nil {
-				return serviceFormattedContactOwners{}, err
+				return err
 			}
 		}
 	}
-	return owners, nil
+	return nil
 }
 
 func loadServiceFormattedRowsTx(
@@ -709,7 +711,7 @@ func (s *Store) seedPersonProfileTx(
 			// resolves to personID. Any other holder, curated or observed,
 			// leaves the email out and reports it.
 			single := []personCreateContactPoint{point}
-			formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, single, true)
+			formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, single)
 			if err != nil {
 				return nil, err
 			}

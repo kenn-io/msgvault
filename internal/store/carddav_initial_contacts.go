@@ -62,8 +62,8 @@ func (s *Store) initialCardDAVContactsTx(
 		return nil, err
 	}
 	// Respect other profiles' ownership even under a service-specific spelling.
-	formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points, false)
-	if err != nil {
+	formatted := serviceFormattedContactOwners{persons: map[string][]contactOwner{}}
+	if err := formatted.load(ctx, tx, points); err != nil {
 		return nil, err
 	}
 	var contacts []CardDAVParticipantContact

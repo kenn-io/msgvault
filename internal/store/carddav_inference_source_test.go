@@ -208,6 +208,15 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 		require.NoError(t, err)
 	}
 
+	// A different person's automatic binding also holds a service identifier.
+	work, err := st.EnsureParticipant("work@example.test", "Ana Example", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifier(work, "whatsapp", "+12025550103"))
+	_, err = st.DB().ExecContext(ctx, st.Rebind(
+		`INSERT INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, TRUE)`),
+		owner, work)
+	require.NoError(t, err)
+
 	primary, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
 	require.NoError(t, err)
 	require.NoError(t, st.SetParticipantIdentifier(primary, "email", "alias@example.test"))
@@ -216,6 +225,7 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 		{"held@example.test", "+1 (202) 555-0101"},
 		{"opaque-user", "+12025550100"},
 		{"saved@example.test", "service:12025550102"},
+		{"uri@example.test", "+12025550103"},
 	} {
 		var id int64
 		require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(
@@ -231,6 +241,11 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
 	})
 	require.NoError(t, err)
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "uri@example.test", URI: new("mailto:other@example.test"),
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
 	automatic, err := st.EnsureParticipant("automatic@example.test", "Automatic Example", "example.test")
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(
@@ -239,9 +254,10 @@ func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
 	require.NoError(t, err)
 	source, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, person.ID)
 	require.NoError(t, err)
-	require.Len(t, source.InitialContacts, 2)
+	require.Len(t, source.InitialContacts, 3)
 	assert.Equal(t, "alex@example.test", source.InitialContacts[0].Value)
 	assert.Equal(t, "+12025550101", source.InitialContacts[1].Value)
+	assert.Equal(t, "uri@example.test", source.InitialContacts[2].Value)
 }
 
 func TestCardDAVInitialContactsCheckRoomSupportAtPrepare(t *testing.T) {

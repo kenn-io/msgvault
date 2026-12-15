@@ -5147,10 +5147,19 @@ func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {
 	require.NoError(err)
 	included, _, err := source.CreatePersonFromParticipant(2)
 	require.NoError(err)
-	offSubsetParticipant, err := source.EnsureParticipant(
-		"vcard-outsider@example.com", "vCard Outsider", "example.com")
+	outsider, err := source.EnsureParticipant("outside@example.com", "Outsider", "example.com")
 	require.NoError(err)
-	excluded, _, err := source.CreatePersonFromParticipant(offSubsetParticipant)
+	excluded, _, err := source.CreatePersonFromParticipant(outsider)
+	require.NoError(err)
+	offSubsetParticipant, err := source.EnsureParticipant("vcard-outsider@example.com", "Alex", "example.com")
+	require.NoError(err)
+	absorbed, _, err := source.CreatePersonFromParticipant(offSubsetParticipant)
+	require.NoError(err)
+	merged, err := source.MergePersonsContext(ctx, PersonMergeRequest{
+		SurvivorID: included.ID, AbsorbedID: absorbed.ID,
+		ExpectedSurvivorRevision: included.Revision, ExpectedAbsorbedRevision: absorbed.Revision,
+		IdempotencyKey: "subset-merge", Actor: "test",
+	})
 	require.NoError(err)
 	insider, _, err := source.CreatePersonFromParticipant(3)
 	require.NoError(err)
@@ -5204,6 +5213,14 @@ func TestCopySubsetReleasesVCardMappingsToOwnersLeftBehind(t *testing.T) {
 	_, err = source.PutVCardResourceEnvelopeContext(
 		ctx, VCardResourceEnvelopeInput{PersonID: included.ID, Envelope: envelope},
 	)
+	require.NoError(err)
+	// A split after publication moves the participant but leaves the card on the survivor.
+	included, err = source.GetPerson(included.ID)
+	require.NoError(err)
+	_, err = source.SplitPersonMergeContext(ctx, PersonSplitRequest{
+		SourcePersonID: included.ID, MergeID: merged.Merge.ID, ExpectedSourceRevision: included.Revision,
+		ParticipantIDs: []int64{offSubsetParticipant}, IdempotencyKey: "subset-split", Actor: "test",
+	})
 	require.NoError(err)
 	require.NoError(source.Close())
 

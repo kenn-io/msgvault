@@ -75,7 +75,7 @@ func (s *Store) ResolveEmailMatchesContext(ctx context.Context, email string) (P
 	}}
 	var result PersonEmailMatches
 	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-		formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points, true)
+		formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points)
 		if err != nil {
 			return err
 		}
