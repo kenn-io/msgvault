@@ -202,6 +202,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			}
 		}
 		applied := evidence.Events
+		previousEvents := slices.Clone(applied)
 		changedEvidence := false
 		seen := map[string]bool{}
 		for _, event := range applied {
@@ -242,6 +243,46 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				seen[eventKey] = true
 			}
 		}
+		retainedPeers := map[int64]bool{}
+		// Resolve retained actors through their source rows, never through archive
+		// participant IDs. Merges can make different handles the same sender.
+		for _, event := range applied {
+			if event.Actor == "" {
+				continue
+			}
+			if _, ok := affected[event.Actor]; ok {
+				continue
+			}
+			var guid, handle string
+			var associated sql.NullString
+			var fromMe int
+			var code, date int64
+			err := c.db.QueryRowContext(ctx, `SELECT m.guid, COALESCE(h.id, ''), m.associated_message_guid, m.is_from_me, m.associated_message_type, m.date
+				FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id WHERE m.ROWID = ?`, event.RowID).Scan(&guid, &handle, &associated, &fromMe, &code, &date)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if fromMe != 0 || tapbackHash(guid) != event.GUID || tapbackActor(handle) != event.Actor || !associated.Valid || tapbackTarget(associated.String) != target || code != event.Code || date != event.Date {
+				continue
+			}
+			pid, err := c.resolveImportedParticipant(ctx, s, sourceID, handle, phones, emails, summary)
+			if err != nil {
+				return err
+			}
+			if pid != 0 {
+				retainedPeers[pid] = true
+				// Only replay other handles when they resolve to a selected sender.
+				for _, selectedPID := range affected {
+					if selectedPID == pid {
+						affected[event.Actor] = pid
+						break
+					}
+				}
+			}
+		}
 		if len(affected) == 0 {
 			continue
 		}
@@ -280,8 +321,75 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				states[pid] = &store.ReactionRef{ParticipantID: pid, Type: kind, Value: value, CreatedAt: appleTimestampToTime(event.Date)}
 			}
 		}
+		// Older imports attributed owner events to the fixed fallback identity.
+		// Remove only a reaction that exactly matches the previously projected
+		// owner evidence, and never one also attributed to a selected peer.
+		var oldOwner int64
+		if _, ownerSelected := affected[""]; ownerSelected && c.ownerHandle != "" {
+			oldOwner, err = s.EmailParticipantContext(ctx, "me@imessage.local")
+			if err != nil {
+				return err
+			}
+			if retainedPeers[oldOwner] {
+				oldOwner = 0
+			}
+			for actor, pid := range affected {
+				if actor != "" && pid == oldOwner {
+					oldOwner = 0
+				}
+			}
+		}
+		var oldState *store.ReactionRef
+		slices.SortFunc(previousEvents, func(a, b appliedTapback) int {
+			at, bt := appleTimestampToTime(a.Date), appleTimestampToTime(b.Date)
+			if at.Before(bt) {
+				return -1
+			}
+			if at.After(bt) {
+				return 1
+			}
+			return cmp.Compare(a.RowID, b.RowID)
+		})
+		for _, event := range previousEvents {
+			if event.Actor != "" {
+				continue
+			}
+			if oldOwner != 0 {
+				var guid string
+				var assoc, emoji sql.NullString
+				emojiColumn := "NULL"
+				if c.messageColumns["associated_message_emoji"] {
+					emojiColumn = "associated_message_emoji"
+				}
+				var code, date int64
+				var fromMe int
+				err := c.db.QueryRowContext(ctx, `SELECT guid, associated_message_guid, associated_message_type, date, is_from_me, `+emojiColumn+` FROM message WHERE ROWID = ?`, event.RowID).Scan(&guid, &assoc, &code, &date, &fromMe, &emoji)
+				if errors.Is(err, sql.ErrNoRows) {
+					oldOwner = 0
+				} else if err != nil {
+					return err
+				} else if fromMe == 0 || tapbackHash(guid) != event.GUID || !assoc.Valid || tapbackTarget(assoc.String) != target || code != event.Code || date != event.Date || emoji.String != event.Emoji {
+					oldOwner = 0
+				}
+			}
+			var emoji *string
+			if event.Emoji != "" {
+				emoji = &event.Emoji
+			}
+			kind, value, _ := tapbackValue(event.Code, emoji)
+			if event.Code >= 3000 {
+				if oldState != nil && oldState.Type == kind && (value == "" || oldState.Value == value) {
+					oldState = nil
+				}
+			} else {
+				oldState = &store.ReactionRef{ParticipantID: oldOwner, Type: kind, Value: value, CreatedAt: appleTimestampToTime(event.Date)}
+			}
+		}
 		desired := make([]store.ReactionRef, 0, len(existing[item.ID])+len(states))
 		for _, reaction := range existing[item.ID] {
+			if oldOwner != 0 && oldOwner != ownerID && oldState != nil && sameReactions([]store.ReactionRef{reaction}, []store.ReactionRef{*oldState}, s.IsPostgreSQL()) {
+				continue
+			}
 			changed := false
 			for _, pid := range affected {
 				if reaction.ParticipantID == pid {
