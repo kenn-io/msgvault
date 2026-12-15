@@ -116,7 +116,7 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	assert.Contains(latest.ErrorMessage.String, context.Canceled.Error())
 	select {
 	case err := <-refreshed:
-		assert.NoError(err)
+		require.NoError(err)
 	default:
 		assert.Fail("committed message did not trigger refresh")
 	}

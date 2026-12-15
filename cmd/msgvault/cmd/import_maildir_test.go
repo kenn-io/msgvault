@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,12 +42,12 @@ func TestImportMaildirCommandArchivesMail(t *testing.T) {
 	require.NoError(sched.AddJob(scheduler.Job{Name: activityProjectionJob, Run: func(ctx context.Context) error {
 		st, err := store.Open(testCfg.DatabaseDSN())
 		if err == nil {
-			defer st.Close()
 			var projector *activity.Projector
 			projector, err = activity.NewProjector(st, activity.Options{Timezone: "UTC"})
 			if err == nil {
 				_, err = projector.RunOnce(ctx)
 			}
+			err = errors.Join(err, st.Close())
 		}
 		finished <- err
 		return err

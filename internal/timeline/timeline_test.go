@@ -1433,7 +1433,7 @@ func TestTimelineDefaultDayListsOpenLoopsOnce(t *testing.T) {
 }
 
 func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
-	f, src, _, _, _, _ := seedTimelineArchive(t)
+	f, src, _, _, _, _ := seedTimelineArchive(t) //nolint:dogsled // This test only needs the archive and sources.
 	_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
 		LocalDate: "2026-11-22", Body: "Recent note", Author: "owner",
 	})
