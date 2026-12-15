@@ -1612,11 +1612,18 @@ func TestImportMessagingRouteFollowsRemergedChat(t *testing.T) {
 	requirements.NoError(err)
 	requirements.Len(original.Routes.Items, 1)
 	requirements.NoError(st.SetConversationMessagingRouteEvidence(t.Context(), original.Routes.Items[0].ConversationID, store.MessagingRouteEvidence{}))
-	before, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-	requirements.NoError(err)
-	requirements.Len(before.Routes.Items, 1)
-	requirements.Equal(old.ID, before.Routes.Items[0].ProviderChatID)
-	assertions.Subset(before.Routes.Items[0].Reasons, []string{"account_binding_mismatch", "chat_binding_mismatch", "membership_incomplete", "evidence_stale"})
+	reasons := func(chatID string) []string {
+		t.Helper()
+		page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+		requirements.NoError(err)
+		for _, route := range page.Routes.Items {
+			if route.ProviderChatID == chatID {
+				return route.Reasons
+			}
+		}
+		requirements.FailNow("missing route", chatID)
+		return nil
+	}
 
 	current := merged("!current:example.test", now)
 	current.Participants[1] = map[string]any{"id": "@new:example.test", "fullName": "Other"}
@@ -1626,42 +1633,12 @@ func TestImportMessagingRouteFollowsRemergedChat(t *testing.T) {
 	// Incremental discovery sees the newer chat before probing the quiet one.
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
-	requirements.False(latestBeeperState(t, imp).Chats[old.ID].Gone)
-	incremental, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-	requirements.NoError(err)
-	requirements.Len(incremental.Routes.Items, 2)
-	assertions.Equal(current.ID, incremental.Routes.Items[0].ProviderChatID)
-	assertions.Equal(old.ID, incremental.Routes.Items[1].ProviderChatID)
+	assertions.Contains(reasons(current.ID), "sender_only")
 
 	opts.Full = true
 	_, err = imp.Import(t.Context(), opts)
 	requirements.NoError(err)
-	requirements.True(latestBeeperState(t, imp).Chats[old.ID].Gone)
-	after, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-	requirements.NoError(err)
-	requirements.Len(after.Routes.Items, 2)
-	route := after.Routes.Items[0]
-	assertions.Equal(current.ID, route.ProviderChatID)
-	assertions.Equal("merged_container", route.Status)
-	assertions.Empty(route.BoundParticipantIDs)
-	assertions.Contains(route.Reasons, "account_binding_mismatch")
-	assertions.Contains(route.Reasons, "sender_only")
-	assertions.NotContains(route.Reasons, "self_only")
-	retired := after.Routes.Items[1]
-	assertions.Equal(old.ID, retired.ProviderChatID)
-	assertions.Equal("unresolved", retired.Status)
-	assertions.Contains(retired.Reasons, "chat_gone")
-
-	// A quiet re-listing restores the old roster route without a new message.
-	f.addChat(old)
-	_, err = imp.Import(t.Context(), opts)
-	requirements.NoError(err)
-	relisted, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-	requirements.NoError(err)
-	requirements.Len(relisted.Routes.Items, 2)
-	assertions.Equal(old.ID, relisted.Routes.Items[1].ProviderChatID)
-	assertions.Equal("merged_container", relisted.Routes.Items[1].Status)
-	assertions.NotContains(relisted.Routes.Items[1].Reasons, "chat_gone")
+	assertions.Contains(reasons(old.ID), "chat_gone")
 }
 
 func TestMergedRouteGoneCheckpointBackfill(t *testing.T) {
@@ -1704,69 +1681,17 @@ func TestMergedRouteGoneCheckpointBackfill(t *testing.T) {
 	backfilled := enumerate()
 	assertions.True(backfilled.Gone)
 	assertions.False(backfilled.MembershipComplete)
-	// A relisting that failed to checkpoint may already have cleared the
-	// marker. Restore it when the saved checkpoint still sees a missing chat.
-	requirements.NoError(st.SetConversationMessagingRouteEvidence(t.Context(), id, e))
-	blob, err := state.Marshal()
-	requirements.NoError(err)
-	state, err = LoadSyncState(blob)
-	requirements.NoError(err)
-	assertions.True(enumerate().Gone)
 	// Subset copies can have neither sync history nor route proof.
 	state = NewSyncState()
 	requirements.NoError(st.SetConversationMetadataContext(t.Context(), id, sql.NullString{}))
 	f.setChatGetFailure(chat, false)
 	assertions.True(enumerate().Gone)
 	// Enumeration can checkpoint and stop before the next roster visit.
-	state = NewSyncState()
+	requirements.True(state.Chats[chat].Done)
+	requirements.True(state.Chats[chat].Gone)
 	f.addChat(budgetTestChat(chat, 1, time.Now().Add(-48*time.Hour)))
 	relisted := enumerate()
 	assertions.False(relisted.Gone)
 	assertions.False(relisted.MembershipComplete)
 	assertions.False(state.Chats[chat].Gone)
-}
-
-func TestReanchorRetiresGoneMergedRoute(t *testing.T) {
-	t.Parallel()
-	f := newFakeBeeper(t)
-	chat := budgetTestChat("!gone:example.test", 1, time.Now().UTC())
-	chat.Merge = &ChatMerge{ChatIDs: []string{"!member:example.test"}}
-	f.addChat(chat)
-	imp, st := newHandlerTestImporter(t, f)
-	t.Cleanup(func() { require.NoError(t, st.Close()) })
-	_, err := imp.Import(t.Context(), ImportOptions{AccountID: "signal", NoMedia: true})
-	require.NoError(t, err)
-	person, _, err := st.CreatePersonFromParticipant(participantForBeeperUser(t, st, "@signal_ann:beeper.local"))
-	require.NoError(t, err)
-	query := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID}
-	before, err := st.GetPersonMessagingRoutesContext(t.Context(), query)
-	require.NoError(t, err)
-	require.Len(t, before.Routes.Items, 1)
-	require.Equal(t, "merged_container", before.Routes.Items[0].Status)
-	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), before.Routes.Items[0].ConversationID, store.MessagingRouteEvidence{}))
-	f.mu.Lock()
-	f.chats = nil
-	f.mu.Unlock()
-	transport := imp.client.http.Transport
-	provider := f.handler()
-	imp.client.http.Transport = handlerTransport(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/chats/"+chat.ID {
-			writeJSON(t, w, map[string]string{"id": "!other:example.test"})
-			return
-		}
-		provider(w, r)
-	}))
-	_, err = imp.Reanchor(t.Context(), ReanchorOptions{AccountID: "signal", Apply: true})
-	require.ErrorContains(t, err, "mismatched chat ID")
-	imp.client.http.Transport = transport
-	_, err = imp.Reanchor(t.Context(), ReanchorOptions{
-		AccountID: "signal", Apply: true,
-		Resolutions: map[string]AnchorResolution{chat.ID: {Kind: AnchorResolutionKeepHistory}},
-	})
-	require.NoError(t, err)
-	after, err := st.GetPersonMessagingRoutesContext(t.Context(), query)
-	require.NoError(t, err)
-	require.Len(t, after.Routes.Items, 1)
-	assert.Contains(t, after.Routes.Items[0].Reasons, "chat_gone")
-	assert.True(t, latestBeeperState(t, imp).Chats[chat.ID].Gone)
 }

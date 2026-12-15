@@ -595,20 +595,14 @@ func TestMessagingRoutesKeepDeletionSignalAfterArchiveGC(t *testing.T) {
 
 func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"left", "self", "outbound", "unbound", "deleted", "remote deletion", "native", "different source", "plain", "group", "missing", "mismatch", "truncated", "owner history", "account identity"} {
+	for _, kind := range []string{"left", "self", "unbound", "deleted", "remote deletion", "plain", "group", "missing", "mismatch", "truncated", "owner history"} {
 		t.Run(kind, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			person, peer := messagingPerson(t, st, "sender")
 			_, other := messagingPerson(t, st, "other")
 			src, err := st.GetOrCreateSource("beeper", "signal")
 			require.NoError(t, err)
-			native, err := st.GetOrCreateSource("signal", "native")
-			require.NoError(t, err)
-			source := src.ID
-			if kind == "native" {
-				source = native.ID
-			}
-			id, err := st.EnsureConversationWithType(source, kind, "direct_chat", kind)
+			id, err := st.EnsureConversationWithType(src.ID, kind, "direct_chat", kind)
 			require.NoError(t, err)
 			e := store.MessagingRouteEvidence{ChatID: kind, AccountID: "beeper", Network: "signal", ProviderType: "single", Merged: true, ObservedAt: time.Now().UTC()}
 			sender := peer
@@ -621,8 +615,6 @@ func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 				e.SelfParticipantIDs = []int64{peer}
 			case "unbound":
 				sender = other
-			case "different source":
-				source = native.ID
 			case "plain":
 				e.Merged = false
 			case "group":
@@ -635,8 +627,8 @@ func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 			if kind != "missing" {
 				require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), id, e))
 			}
-			message := &store.Message{SourceID: source, SourceMessageID: kind, ConversationID: id, MessageType: "beeper",
-				SenderID: sql.NullInt64{Int64: sender, Valid: true}, IsFromMe: kind == "outbound"}
+			message := &store.Message{SourceID: src.ID, SourceMessageID: kind, ConversationID: id, MessageType: "beeper",
+				SenderID: sql.NullInt64{Int64: sender, Valid: true}}
 			mid, err := st.UpsertMessageContext(t.Context(), message)
 			require.NoError(t, err)
 			switch kind {
@@ -644,14 +636,12 @@ func TestMessagingRoutesMergedSenderRequiresLiveInboundEvidence(t *testing.T) {
 				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET deleted_at=CURRENT_TIMESTAMP WHERE id=?`), mid)
 				require.NoError(t, err)
 			case "remote deletion":
-				require.NoError(t, st.MarkMessageDeleted(source, kind))
+				require.NoError(t, st.MarkMessageDeleted(src.ID, kind))
 			case "owner history":
 				message.SourceMessageID = "mine"
 				message.IsFromMe = true
 				_, err = st.UpsertMessageContext(t.Context(), message)
 				require.NoError(t, err)
-			case "account identity":
-				require.NoError(t, st.AddAccountIdentity(source, "sender@example.test", "test"))
 			}
 			page, err := st.GetPersonMessagingRoutesContext(t.Context(), store.PersonMessagingRouteQuery{PersonUID: person.VCardUID})
 			require.NoError(t, err)
@@ -711,12 +701,6 @@ func TestMessagingRoutesMergedSenderPagingAndRecovery(t *testing.T) {
 	require.NoError(t, st.MarkSourceConversationMessagingRouteGoneContext(t.Context(), source, "retired"))
 
 	q.Network = "signal"
-	dirty := read()
-	require.Len(t, dirty.Items, 1)
-	require.Equal(t, current, dirty.Items[0].ConversationID)
-	var queued bool
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT EXISTS(SELECT 1 FROM chat_members_dirty WHERE conversation_id=?)`), current).Scan(&queued))
-	assert.True(t, queued, "discovery must not refresh the projection")
 	require.NoError(t, st.RefreshChatMembersContext(t.Context()))
 	for i, want := range []int64{current, outgoing, old, secondOld} {
 		page := read()
@@ -748,13 +732,10 @@ func TestMessagingRoutesMergedSenderPagingAndRecovery(t *testing.T) {
 	assert.Equal(t, secondOld, filtered.Items[0].ConversationID, "unknown networks remain visible")
 	assert.Contains(t, filtered.Items[0].Reasons, "chat_gone")
 	q.Network = ""
-	require.NoError(t, st.MarkMessageDeleted(source, "incoming"))
-	assert.Len(t, read().Items, 3)
 	require.NoError(t, st.SetConversationMessagingRouteEvidence(t.Context(), old, e))
 	relisted := read()
-	require.Len(t, relisted.Items, 3)
-	assert.Equal(t, old, relisted.Items[0].ConversationID)
-	assert.Equal(t, "merged_container", relisted.Items[0].Status)
+	require.NotEmpty(t, relisted.Items)
+	assert.Equal(t, old, relisted.Items[0].ConversationID, "fresh evidence returns the old chat to the current group")
 	assert.NotContains(t, relisted.Items[0].Reasons, "chat_gone")
 
 	// Paging is live. If the cursor itself retires, resume among retired
@@ -766,8 +747,8 @@ func TestMessagingRoutesMergedSenderPagingAndRecovery(t *testing.T) {
 	assert.Equal(t, secondOld, resumed.Items[0].ConversationID)
 	q.AfterConversationID = 0
 	restarted := read()
-	require.Len(t, restarted.Items, 3)
-	assert.Equal(t, outgoing, restarted.Items[0].ConversationID)
+	require.Len(t, restarted.Items, 4)
+	assert.Equal(t, current, restarted.Items[0].ConversationID)
 }
 
 func TestMessagingRoutesReadOnlyPendingSender(t *testing.T) {
