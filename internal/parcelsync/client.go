@@ -13,10 +13,7 @@ import (
 	"time"
 )
 
-const (
-	apiBase          = "https://api.parcel.app/external"
-	maxResponseBytes = 8 << 20
-)
+const apiBase = "https://api.parcel.app/external"
 
 // Client uses a single Parcel Premium API key.
 type Client struct {
@@ -106,14 +103,14 @@ func (c *Client) request(ctx context.Context, path string) (reply, error) {
 		return response, errors.New("request to Parcel failed before a response was available")
 	}
 	defer func() { _ = res.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes+1))
+	data, err := io.ReadAll(res.Body)
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		if err == nil && len(data) <= maxResponseBytes && json.Unmarshal(data, &response) == nil && response.ErrorMessage != "" {
+		if err == nil && json.Unmarshal(data, &response) == nil && response.ErrorMessage != "" {
 			return response, fmt.Errorf("request to Parcel returned HTTP %d: %s", res.StatusCode, response.ErrorMessage)
 		}
 		return response, fmt.Errorf("request to Parcel returned HTTP %d", res.StatusCode)
 	}
-	if err != nil || len(data) > maxResponseBytes || json.Unmarshal(data, &response) != nil || response.Success == nil {
+	if err != nil || json.Unmarshal(data, &response) != nil || response.Success == nil {
 		return response, errors.New("unreadable response from Parcel")
 	}
 	if !*response.Success {

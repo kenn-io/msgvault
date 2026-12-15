@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 	_ "time/tzdata"
@@ -123,6 +124,23 @@ func TestSyncIsIdempotent(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, third.Added)
 	assert.Zero(t, third.Updated)
+}
+
+func TestSyncSucceedsForUnrecognizedScanDate(t *testing.T) {
+	f := storetest.New(t)
+	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[{"event":"scan","date":"unreadable"}]}]}`)
+	})
+	for range 2 {
+		summary, err := syncer.Sync(t.Context())
+		require.NoError(t, err)
+		assert.Zero(t, summary.Failed)
+		scan := scanID("fedex:ABC123", event{Description: "scan", Date: "unreadable"})
+		stored, err := f.Store.StoredMessagesContext(t.Context(), summary.SourceID, "message_json", []string{scan})
+		require.NoError(t, err)
+		require.NotZero(t, stored[scan].ID)
+		assert.Contains(t, string(stored[scan].Raw), `"date":"unreadable"`)
+	}
 }
 
 func TestShipmentReferences(t *testing.T) {
@@ -323,6 +341,47 @@ func TestSyncLinksOmittedScan(t *testing.T) {
 	msg, err := f.Store.GetMessageContext(t.Context(), mail)
 	require.NoError(t, err)
 	assert.Contains(t, msg.LinkedMessageIDs, stored[scan].ID)
+}
+
+func TestSyncLinksMailAfterDeliveryLeavesRecent(t *testing.T) {
+	f := storetest.New(t)
+	deliveries := `{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[{"event":"first","date":"2026-12-01"}]}`
+	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[%s]}`, deliveries)
+	})
+	first, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	key := "fedex:ABC123"
+	ids := []string{key, scanID(key, event{Description: "first", Date: "2026-12-01"})}
+	stored, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", ids)
+	require.NoError(t, err)
+	mail := addMail(t, f, "late-mail", "Tracking ABC123", "<late@example.test>")
+	deliveries = `{"carrier_code":"ups","tracking_number":"OTHER456","status_code":2}`
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	mailMessage, err := f.Store.GetMessageContext(t.Context(), mail)
+	require.NoError(t, err)
+	for _, id := range ids {
+		require.NotZero(t, stored[id].ID)
+		msg, err := f.Store.GetMessageContext(t.Context(), stored[id].ID)
+		require.NoError(t, err)
+		assert.Contains(t, msg.LinkedMessageIDs, mail)
+		assert.Contains(t, mailMessage.LinkedMessageIDs, stored[id].ID)
+	}
+}
+
+func TestClientAcceptsLargeDeliveryResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"description":"%s"}]}`, strings.Repeat("a", 8<<20))
+	}))
+	defer server.Close()
+	client, err := NewClient("key")
+	require.NoError(t, err)
+	client.base = server.URL
+	deliveries, err := client.recent(t.Context())
+	require.NoError(t, err)
+	require.Len(t, deliveries, 1)
+	assert.Len(t, deliveries[0].Description, 8<<20)
 }
 
 func TestSyncRestoresScanLinksWhenSearchFails(t *testing.T) {
