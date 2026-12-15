@@ -25,6 +25,8 @@ import (
 // mark a stage boundary the renderer must not miss or delay.
 var backupProgressTickInterval = 2 * time.Second
 
+const backupProgressPlainHeartbeatInterval = 30 * time.Second
+
 // backupProgressBarStyle draws the backup progress bar with solid/light
 // unicode block glyphs, reusing formatCLIProgressBar's existing bar-drawing
 // logic from progress_bar.go (the repo's established percent-bar helper;
@@ -67,17 +69,18 @@ func backupProgressStageLabel(stage backup.ProgressStage) string {
 // the same auto/tty/plain approach CLIProgress (syncfull.go) already
 // established for sync-full, reusing its progressOutputMode type.
 type backupProgressRenderer struct {
-	mu          sync.Mutex
-	mode        progressOutputMode
-	out         io.Writer
-	stage       backup.ProgressStage
-	stageStart  time.Time
-	lastRender  time.Time
-	stageActive bool // true while a stage may emit heartbeats
-	stageOpen   bool // true once the current stage has printed an in-place (non-final) TTY line
-	lastWidth   int  // rune width of the last in-place TTY line, for pad-clearing shorter redraws
-	lastEvent   backup.ProgressEvent
-	tickerStop  chan struct{}
+	mu            sync.Mutex
+	mode          progressOutputMode
+	out           io.Writer
+	stage         backup.ProgressStage
+	stageStart    time.Time
+	lastRender    time.Time
+	lastHeartbeat time.Time
+	stageActive   bool // true while a stage may emit heartbeats
+	stageOpen     bool // true once the current stage has printed an in-place (non-final) TTY line
+	lastWidth     int  // rune width of the last in-place TTY line, for pad-clearing shorter redraws
+	lastEvent     backup.ProgressEvent
+	tickerStop    chan struct{}
 }
 
 // backupProgressElapsedTick is how often the idle ticker re-renders an open
@@ -130,6 +133,7 @@ func (r *backupProgressRenderer) handle(ev backup.ProgressEvent) {
 		r.stage = ev.Stage
 		r.stageStart = time.Now()
 		r.lastRender = time.Time{}
+		r.lastHeartbeat = time.Time{}
 	}
 	r.stageActive = !ev.Final
 	if !ev.Final {
@@ -202,6 +206,24 @@ func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
 	}
 }
 
+// renderPlainHeartbeat reports the last measurement without implying that it
+// measures the current work or its throughput. The caller holds r.mu.
+func (r *backupProgressRenderer) renderPlainHeartbeat() {
+	ev := r.lastEvent
+	if ev.Stage == backup.ProgressStageIntegrityCheck {
+		_, _ = fmt.Fprintf(r.writer(), "%s: heartbeat, in progress%s\n", backupProgressStageLabel(ev.Stage), r.elapsedSuffix())
+		return
+	}
+	counts := strconv.FormatInt(ev.Done, 10)
+	if ev.Total > 0 {
+		counts = fmt.Sprintf("%d/%d", ev.Done, ev.Total)
+	}
+	if ev.BytesDone > 0 {
+		counts += " " + formatSize(ev.BytesDone)
+	}
+	_, _ = fmt.Fprintf(r.writer(), "%s: heartbeat, last reported %s%s\n", backupProgressStageLabel(ev.Stage), counts, r.elapsedSuffix())
+}
+
 // elapsedSuffix formats the current stage's wall-clock age for display,
 // empty during a stage's first second so fast stages stay uncluttered.
 func (r *backupProgressRenderer) elapsedSuffix() string {
@@ -236,9 +258,15 @@ func (r *backupProgressRenderer) startElapsedTickerLocked() {
 				return
 			case <-ticker.C:
 				r.mu.Lock()
-				if r.stageActive && time.Since(r.lastRender) >= renderInterval {
-					r.lastRender = time.Now()
-					r.render(r.lastEvent)
+				if r.stageActive {
+					if r.outputMode() == progressModePlain {
+						if time.Since(r.lastRender) >= backupProgressPlainHeartbeatInterval && time.Since(r.lastHeartbeat) >= backupProgressPlainHeartbeatInterval {
+							r.lastHeartbeat = time.Now()
+							r.renderPlainHeartbeat()
+						}
+					} else if time.Since(r.lastRender) >= renderInterval {
+						r.render(r.lastEvent)
+					}
 				}
 				r.mu.Unlock()
 			}
