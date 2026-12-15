@@ -57,7 +57,7 @@ func runDeduplicateChat(cmd *cobra.Command, st *store.Store, dbPath string, sour
 	if err != nil {
 		return err
 	}
-	if source.SourceType != "beeper" {
+	if source.SourceType != sourceTypeBeeper {
 		return errors.New("--across-conversations requires a Beeper source")
 	}
 	if dedupDryRun {

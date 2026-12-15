@@ -57,7 +57,7 @@ func newMergeAccountCmd() *cobra.Command {
 					response, lookupErr := client.ListSourceStatusWithResponse(cmd.Context(), &generated.ListSourceStatusRequestOptions{})
 					if lookupErr == nil && response.JSON200 != nil {
 						for _, source := range response.JSON200.Sources {
-							if source.ID != result.IntoSourceID || source.SourceType != "beeper" {
+							if source.ID != result.IntoSourceID || source.SourceType != sourceTypeBeeper {
 								continue
 							}
 							_, err = fmt.Fprintf(cmd.OutOrStdout(), "Later backfill can repeat merged chat history. Preview with: msgvault deduplicate --account %s --across-conversations --dry-run\n", shellQuoteBeeperArg(textutil.SanitizeTerminal(source.Identifier)))
