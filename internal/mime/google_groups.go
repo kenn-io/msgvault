@@ -63,13 +63,10 @@ var encodedWord = regexp.MustCompile(`=\?[^?\s]+\?[bBqQ]\?[^?]*\?=`)
 func gmailLabels(headers map[string][]string) []string {
 	var result []string
 	for _, value := range headers["x-gmail-labels"] {
-		// A comma outside encoded words separates labels, so each label is
-		// decoded after splitting and keeps its own encoded commas. Otherwise
-		// encoded words may hold the whole list, so decode before splitting.
-		perLabel := strings.Contains(encodedWord.ReplaceAllString(value, ""), ",")
-		if !perLabel {
-			value = decodeHeader(value)
-		}
+		// Keep commas in encoded words from becoming CSV separators.
+		value = encodedWord.ReplaceAllStringFunc(value, func(word string) string {
+			return strings.ReplaceAll(word, ",", "=2C")
+		})
 		reader := csv.NewReader(strings.NewReader(value))
 		reader.TrimLeadingSpace = true
 		labels, err := reader.Read()
@@ -77,9 +74,7 @@ func gmailLabels(headers map[string][]string) []string {
 			labels = strings.Split(value, ",")
 		}
 		for _, label := range labels {
-			if perLabel {
-				label = decodeHeader(label)
-			}
+			label = decodeHeader(label)
 			if label = strings.TrimSpace(textutil.ReplaceNUL(strings.ToValidUTF8(label, "\uFFFD"))); label != "" {
 				result = append(result, label)
 			}
