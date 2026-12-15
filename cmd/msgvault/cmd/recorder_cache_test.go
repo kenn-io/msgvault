@@ -104,6 +104,7 @@ func TestRecorderScheduledScanRechecksCacheAfterEarlierImport(t *testing.T) {
 	}{
 		{"Hex", hex.SourceType, "hex:recorder", &rebuildHexCacheAfterScheduledSync, func(t *testing.T, st *store.Store) func() error {
 			t.Helper()
+			t.Setenv("HEX_APPLICATION_SUPPORT_DIR", t.TempDir())
 			must := require.New(t)
 			root := t.TempDir()
 			dir := filepath.Join(root, "fixture")

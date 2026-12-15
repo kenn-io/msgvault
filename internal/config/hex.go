@@ -37,17 +37,33 @@ func (s HexSource) RecordingsEnabled() bool {
 		return *s.Recordings
 	}
 	meetings := DefaultHexMeetingsDir()
-	active, err := os.Stat(meetings)
-	if err != nil || !active.IsDir() {
+	support := filepath.Dir(meetings)
+	if !matchesHexDirectory(os.Getenv("HEX_APPLICATION_SUPPORT_DIR"), support) ||
+		!matchesHexDirectory(s.MeetingsDir, meetings) {
 		return false
 	}
-	if s.MeetingsDir != "" {
-		configured, err := os.Stat(s.MeetingsDir)
-		if err != nil || !os.SameFile(active, configured) {
-			return false
-		}
+	return hexKeepsAudio(filepath.Join(support, "settings.json"))
+}
+
+// The meeting reader follows symlinks before resolving "..". The support
+// path builder and WAV reader clean paths first. Both must reach the same store.
+func matchesHexDirectory(path, active string) bool {
+	if path == "" || path == active {
+		return true
 	}
-	return hexKeepsAudio(filepath.Join(filepath.Dir(meetings), "settings.json"))
+	want, err := os.Stat(active)
+	if err != nil || !want.IsDir() {
+		return false
+	}
+	raw, err := os.Stat(path)
+	if err != nil || !os.SameFile(want, raw) {
+		return false
+	}
+	if clean := filepath.Clean(path); clean != path && clean != active {
+		resolved, err := os.Stat(clean)
+		return err == nil && os.SameFile(want, resolved)
+	}
+	return true
 }
 
 func hexKeepsAudio(path string) bool {
@@ -60,20 +76,26 @@ func hexKeepsAudio(path string) bool {
 		return false
 	}
 	defer func() { _ = file.Close() }()
-	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
+	// Hex may have atomically replaced the file since the first Stat.
+	if opened, err := file.Stat(); err != nil || !opened.Mode().IsRegular() {
 		return false
 	}
-	var settings map[string]any
+	var settings struct {
+		Meetings struct {
+			AudioRetention string `json:"audio_retention"`
+		} `json:"meetings"`
+		Migrations any `json:"migrations"`
+		Labs       any `json:"labs"`
+	}
 	if json.UnmarshalRead(file, &settings) != nil {
 		return false
 	}
 	// Hex's audio_retention_in checks the migration and retired Labs switch
 	// independently. A malformed value in one doesn't invalidate the other.
-	meetings, _ := settings["meetings"].(map[string]any)
-	switch meetings["audio_retention"] {
+	switch settings.Meetings.AudioRetention {
 	case "day", "week", "month", "forever":
-		migrations, _ := settings["migrations"].([]any)
-		labs, _ := settings["labs"].(map[string]any)
+		migrations, _ := settings.Migrations.([]any)
+		labs, _ := settings.Labs.(map[string]any)
 		return slices.Contains(migrations, "meeting-labs-settings") || labs["expire_meeting_audio"] == true
 	}
 	return false

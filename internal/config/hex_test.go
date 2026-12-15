@@ -117,8 +117,15 @@ func TestHexKeepAudioStoreIdentity(t *testing.T) {
 	require.NoError(t, os.Symlink("../settings.json", "hex/settings.json"))
 	assert.True(t, HexSource{MeetingsDir: "actual/."}.RecordingsEnabled())
 	if runtime.GOOS != "windows" {
-		// Unix resolves .. after following the link, so this is a different store.
-		assert.False(t, HexSource{MeetingsDir: "hex/meetings/../meetings"}.RecordingsEnabled())
+		// The meeting reader follows the link before .., reaching meetings.
+		// The WAV reader cleans first, reaching actual. Neither store may opt in.
+		ambiguous := HexSource{MeetingsDir: "hex/meetings/../meetings"}
+		assert.False(t, ambiguous.RecordingsEnabled())
+		t.Setenv("HEX_APPLICATION_SUPPORT_DIR", ".")
+		assert.True(t, HexSource{MeetingsDir: "meetings"}.RecordingsEnabled())
+		assert.False(t, ambiguous.RecordingsEnabled())
+		t.Setenv("HEX_APPLICATION_SUPPORT_DIR", "hex/meetings/..")
+		assert.False(t, HexSource{}.RecordingsEnabled())
 	}
 }
 
