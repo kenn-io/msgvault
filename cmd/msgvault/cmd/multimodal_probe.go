@@ -55,7 +55,7 @@ capability profile.`,
 			return usageErr(cmd, errors.New("--seeds is required: a private directory holding synthetic image_webp.webp, image_webp_alt.webp, video_mp4.mp4, and video_mp4_alt.mp4 seeds"))
 		}
 		if strings.TrimSpace(multimodalProbeOut) == "" {
-			return usageErr(cmd, errors.New("--out is required"))
+			return usageErr(cmd, errors.New("--output (or --out) is required"))
 		}
 		// The lane may not be enabled yet (probing precedes enablement), so
 		// Config.Validate has not covered these settings. Confirm the provider
@@ -205,7 +205,8 @@ func loadVisualCapabilityManifest(path string) (voyage.CapabilityManifest, error
 func init() {
 	multimodalProbeCmd.Flags().StringVar(&multimodalProbeSeeds, "seeds", "", "Private directory with synthetic WebP and MP4 seeds (primary and contrasting variant of each)")
 	multimodalProbeCmd.Flags().StringVar(&multimodalProbeFixtures, "fixtures", "", "Optional directory to keep the generated fixtures (default: temporary)")
-	multimodalProbeCmd.Flags().StringVar(&multimodalProbeOut, "out", "", "Path to write the capability manifest")
+	multimodalProbeCmd.Flags().StringVar(&multimodalProbeOut, "output", "", "Path to a new capability manifest file (required)")
+	multimodalProbeCmd.Flags().StringVar(&multimodalProbeOut, "out", "", "Alias for --output")
 	multimodalProbeCmd.Flags().BoolVar(&multimodalProbeYes, "yes", false, "Confirm sending synthetic fixtures to the provider")
 	multimodalCmd.AddCommand(multimodalProbeCmd)
 }
