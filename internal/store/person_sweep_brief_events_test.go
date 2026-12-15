@@ -73,8 +73,7 @@ func newStoreEventFixture(t *testing.T, suffix string) (briefWorkerEndToEndFixtu
 	addSweepBody(t, f.journal, anchor, "I interview on September 2.")
 	now := f.now
 	f.worker.Clock = func() time.Time { return now }
-	sequence := 0
-	f.worker.NewID = func() string { sequence++; return fmt.Sprintf("event-%s-%d", suffix, sequence) }
+	f.worker.NewID = briefRunIDs("event-" + suffix)
 	f.runner.candidate = func(packet map[string]any) json.RawMessage {
 		return storeEventCandidate(t, packet, "I interview on September 2.", "2026-09-02", "their interview", "How did the interview go?")
 	}
@@ -300,14 +299,14 @@ func TestPersonSweepEventRetirementRequiresLeaseAndExactVersion(t *testing.T) {
 	})
 	require.NoError(err)
 	require.NotNil(lease)
-	require.Error(st.RetirePersonSweepBrief(t.Context(), *lease, 2, *now))
+	require.Error(st.ApplyPersonSweepBriefWithdrawal(t.Context(), *lease, 2, *now, true, nil))
 	stale := *lease
 	stale.Fence++
-	require.ErrorIs(st.RetirePersonSweepBrief(t.Context(), stale, 1, *now), peoplesweep.ErrLeaseLost)
+	require.ErrorIs(st.ApplyPersonSweepBriefWithdrawal(t.Context(), stale, 1, *now, true, nil), peoplesweep.ErrLeaseLost)
 	current, err := st.GetPersonBriefContext(t.Context(), person, 0)
 	require.NoError(err)
 	assert.Equal(1, current.Version)
-	require.NoError(st.RetirePersonSweepBrief(t.Context(), *lease, 1, *now))
+	require.NoError(st.ApplyPersonSweepBriefWithdrawal(t.Context(), *lease, 1, *now, true, nil))
 	_, err = st.GetPersonBriefContext(t.Context(), person, 0)
 	require.ErrorIs(err, store.ErrPersonBriefNotFound)
 }

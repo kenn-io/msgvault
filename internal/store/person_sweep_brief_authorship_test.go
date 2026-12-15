@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -94,8 +95,7 @@ func newVerifiedEmailFixture(t *testing.T) (briefWorkerEndToEndFixture, *storete
 	f := newBriefWorkerEndToEndFixture(t, "verified-email")
 	mail := briefMailbox(t, f.journal.store, "pinned")
 	f.worker.SenderAuthPins = map[int64][]string{mail.Source.ID: {"mx.example.test"}}
-	sequence := 0
-	f.worker.NewID = func() string { sequence++; return fmt.Sprintf("email-%d", sequence) }
+	f.worker.NewID = briefRunIDs("email")
 	return f, mail
 }
 
@@ -103,6 +103,7 @@ func newVerifiedEmailFixture(t *testing.T) (briefWorkerEndToEndFixture, *storete
 type briefCandidateRecorder struct {
 	*store.Store
 	candidates []int64
+	listings   int
 }
 
 func (r *briefCandidateRecorder) ListPersonSweepHistoricalCandidates(
@@ -110,6 +111,7 @@ func (r *briefCandidateRecorder) ListPersonSweepHistoricalCandidates(
 ) ([]int64, error) {
 	ids, err := r.Store.ListPersonSweepHistoricalCandidates(ctx, request)
 	r.candidates = ids
+	r.listings++
 	return ids, err
 }
 
@@ -198,11 +200,13 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
 	require.NoError(t, err)
+	archive.listings = 0
 	delete(f.worker.SenderAuthPins, pinned.Source.ID)
 	_, err = f.worker.Run(ctx, request)
 	require.NoError(t, err)
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
 	assert.ErrorIs(t, err, store.ErrPersonBriefNotFound)
+	assert.Equal(t, 1, archive.listings, "only the claimed replacement needs a window")
 	history, err := st.GetPersonBriefContext(ctx, person, current.Version)
 	require.NoError(t, err)
 	assert.Equal(t, store.PersonBriefStatusSuperseded, history.Status)
@@ -230,7 +234,7 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 }
 
 func TestPersonSweepBriefVerifiedEmailRevalidation(t *testing.T) {
-	for _, change := range []string{"unpin", "disable", "delete", "edit", "unknown version"} {
+	for _, change := range []string{"unpin", "disable", "delete", "edit", "date"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := t.Context()
 			f, mail := newVerifiedEmailFixture(t)
@@ -279,25 +283,17 @@ func TestPersonSweepBriefVerifiedEmailRevalidation(t *testing.T) {
 				_, err = st.DB().ExecContext(ctx, st.Rebind(
 					`UPDATE message_bodies SET body_text = 'Friday' WHERE message_id = ?`), message)
 				request.Kind, request.Brief = peoplesweep.RunScheduled, peoplesweep.BriefModeAuto
-			case "unknown version":
-				evidence, readErr := st.ListPersonFactEvidenceContext(ctx, person, personfacts.EvidenceFilter{
-					EvidenceID: pointers[emailIndex].EvidenceID, Limit: 1,
-				})
-				require.NoError(t, readErr)
-				require.Len(t, evidence, 1)
-				input := evidence[0].Input
-				input.SourceVersion = "verified-email/v9:" + input.ContentSHA256
-				key, keyErr := personfacts.EvidenceKey(input)
-				require.NoError(t, keyErr)
+			case "date":
 				_, err = st.DB().ExecContext(ctx, st.Rebind(
-					`UPDATE person_fact_evidence SET source_version = ?, evidence_key = ? WHERE id = ?`),
-					input.SourceVersion, key, pointers[emailIndex].EvidenceID)
+					`UPDATE messages SET sent_at = ? WHERE id = ?`), f.now.Add(-time.Hour), message)
 				request.Kind, request.Brief = peoplesweep.RunScheduled, peoplesweep.BriefModeAuto
+
 			}
 			require.NoError(t, err)
 			result, err := f.worker.Run(ctx, request)
 			require.NoError(t, err)
 			require.Len(t, result.People, 1)
+
 			require.Equal(t, 2, result.People[0].BriefVersion)
 			require.Len(t, f.runner.briefPackets, 2)
 			packet, err := json.Marshal(f.runner.briefPackets[1])
@@ -306,7 +302,15 @@ func TestPersonSweepBriefVerifiedEmailRevalidation(t *testing.T) {
 			if change == "edit" {
 				assert.Contains(t, string(packet), "Friday")
 			}
-			if change != "unknown version" {
+			if change == "date" {
+				current, err := st.GetPersonBriefContext(ctx, person, 0)
+				require.NoError(t, err)
+				updated, err := st.ListPersonBriefEvidenceContext(ctx, current.ID)
+				require.NoError(t, err)
+				require.Len(t, updated, 3)
+				assert.True(t, updated[emailIndex].Supported)
+				assert.True(t, f.now.Add(-time.Hour).Equal(updated[emailIndex].EventTime))
+			} else {
 				assert.NotContains(t, string(packet), "Monday")
 			}
 			pointers, err = st.ListPersonBriefEvidenceContext(ctx, first.ID)
@@ -350,6 +354,12 @@ func TestPersonSweepBriefVerifiedEmailLegacyNullType(t *testing.T) {
 	person, _, err := st.CreatePersonFromParticipant(participant)
 	require.NoError(t, err)
 	message := persistBriefEmail(mail, from, "Legacy email", briefDMARCPass, time.Now().UTC())
+	chat, err := st.GetOrCreateSource("slack", "legacy-chat")
+	require.NoError(t, err)
+	chatID := persistBriefEmail(&storetest.Fixture{T: t, Store: st, Source: chat}, from,
+		"Legacy chat", "", time.Now().UTC().Add(time.Hour))
+	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET message_type = NULL WHERE id = ?`), chatID)
+	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET message_type = NULL WHERE id = ?`), message)
 	require.NoError(t, err)
 	profileItems, err := st.SearchPersonSweepMessages(ctx, peoplesweep.ContextRequest{
@@ -363,9 +373,174 @@ func TestPersonSweepBriefVerifiedEmailLegacyNullType(t *testing.T) {
 	window, err := peoplesweep.BuildBriefWindow(ctx, st, peoplesweep.BriefWindowRequest{
 		PersonID: person.ID, Catalog: catalog, MaxItems: 1, MaxBytes: 65536,
 		Profile:   peoplesweep.ProviderProfile{AllowSensitive: true, AllowedSources: []peoplesweep.SourceClass{peoplesweep.SourceConversationText}},
-		EmailPins: map[int64][]string{sourceID: {"mx.example.test"}},
+		EmailPins: map[int64][]string{sourceID: {"mx.example.test"}, chat.ID: {"mx.example.test"}},
 	})
 	require.NoError(t, err)
 	require.Len(t, window.Items, 1)
 	assert.Equal(t, message, window.Items[0].Ref.MessageID)
+}
+
+// Limit the packet to one item so the scripted runner cites the newest email.
+func singleEmailBriefFixture(t *testing.T) (briefWorkerEndToEndFixture, *storetest.Fixture) {
+	t.Helper()
+	f, mail := newVerifiedEmailFixture(t)
+	f.worker.Config.Brief.VerifiedEmail = true
+	f.worker.Config.Brief.MaxItems, f.worker.Config.Brief.OverlapItems = 1, 1
+	return f, mail
+}
+
+func TestPersonSweepBriefVerifiedEmailUnknownVersion(t *testing.T) {
+	ctx := t.Context()
+	f, mail := singleEmailBriefFixture(t)
+	st, person := f.journal.store, f.journal.alicePersonID
+	persistBriefEmail(mail, "alice@example.test", "Monday", briefDMARCPass, f.now)
+	runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	first, err := st.GetPersonBriefContext(ctx, person, 0)
+	require.NoError(t, err)
+	pointers, err := st.ListPersonBriefEvidenceContext(ctx, first.ID)
+	require.NoError(t, err)
+	require.Len(t, pointers, 1)
+	evidence, err := st.ListPersonFactEvidenceContext(ctx, person, personfacts.EvidenceFilter{
+		EvidenceID: pointers[0].EvidenceID, Limit: 1,
+	})
+	require.NoError(t, err)
+	require.Len(t, evidence, 1)
+	input := evidence[0].Input
+	input.SourceVersion = "verified-email/v9:" + input.ContentSHA256
+	key, err := personfacts.EvidenceKey(input)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(
+		`UPDATE person_fact_evidence SET source_version = ?, evidence_key = ? WHERE id = ?`),
+		input.SourceVersion, key, pointers[0].EvidenceID)
+	require.NoError(t, err)
+	result := runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	require.Len(t, result.People, 1)
+	assert.Equal(t, peoplesweep.FailureInternal, result.People[0].BriefFailureClass)
+	assert.Equal(t, 1, f.runner.briefRequests)
+	current, err := st.GetPersonBriefContext(ctx, person, 0)
+	require.NoError(t, err)
+	assert.Equal(t, first.ID, current.ID)
+	pointers, err = st.ListPersonBriefEvidenceContext(ctx, first.ID)
+	require.NoError(t, err)
+	require.Len(t, pointers, 1)
+	assert.True(t, pointers[0].Supported)
+}
+
+func TestPersonSweepBriefVerifiedEmailHistory(t *testing.T) {
+	ctx := t.Context()
+	f, first := singleEmailBriefFixture(t)
+	st, person := f.journal.store, f.journal.alicePersonID
+	id := persistBriefEmail(first, "alice@example.test", " Monday \n> private", briefDMARCPass, f.now)
+	_, err := st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET subject = ? WHERE id = ?"), " Planning ", id)
+	require.NoError(t, err)
+	runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	original, err := st.GetPersonBriefContext(ctx, person, 0)
+	require.NoError(t, err)
+	pointers, err := st.ListPersonBriefEvidenceContext(ctx, original.ID)
+	require.NoError(t, err)
+	require.Len(t, pointers, 1)
+	evidence, err := st.ListPersonFactEvidenceContext(ctx, person, personfacts.EvidenceFilter{
+		EvidenceID: pointers[0].EvidenceID, Limit: 1,
+	})
+	require.NoError(t, err)
+	require.Len(t, evidence, 1)
+	input := evidence[0].Input
+	assert.Equal(t, "Planning\n\nMonday", input.Excerpt)
+	assert.Equal(t, "verified-email/v1:5d991c47b55985a8410d4af6335fba7dcf0b83bbd0e3eae67a5246f07dc4fef7", input.SourceVersion)
+	ref := fmt.Sprintf(`{"source_lane":"conversation_text","source_id":%d,"message_id":%d,"attachment_id":0,"source_message_id":"email-1","occurrence_key":"","chunk_key":"","span_start":0,"span_end":16}`, first.Source.ID, id)
+	assert.Equal(t, "person-sweep/v1:"+base64.RawURLEncoding.EncodeToString([]byte(ref)), input.SourceRef)
+
+	second := briefMailbox(t, st, "second")
+	f.worker.SenderAuthPins[second.Source.ID] = []string{"mx.example.test"}
+	persistBriefEmail(second, "alice@example.test", "Tuesday", briefDMARCPass, f.now.Add(time.Minute))
+	runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	current, err := st.GetPersonBriefContext(ctx, person, 0)
+	require.NoError(t, err)
+	require.Equal(t, 2, current.Version)
+	delete(f.worker.SenderAuthPins, first.Source.ID)
+	runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+	for _, brief := range []*store.PersonBrief{original, current} {
+		pointers, err := st.ListPersonBriefEvidenceContext(ctx, brief.ID)
+		require.NoError(t, err)
+		require.Len(t, pointers, 1)
+		assert.Equal(t, brief.ID == current.ID, pointers[0].Supported, "version %d", brief.Version)
+	}
+	stillCurrent, err := st.GetPersonBriefContext(ctx, person, 0)
+	require.NoError(t, err)
+	assert.Equal(t, current.ID, stillCurrent.ID)
+	assert.Equal(t, 2, f.runner.briefRequests, "historical withdrawal alone needs no inference")
+}
+
+func TestPersonSweepBriefVerifiedEmailRetirement(t *testing.T) {
+	for _, reason := range []string{"budget", "provider", "profile"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx := t.Context()
+			f, mail := singleEmailBriefFixture(t)
+			st, person := f.journal.store, f.journal.alicePersonID
+			persistBriefEmail(mail, "alice@example.test", "Monday", briefDMARCPass, f.now)
+			runStoreEvent(t, f, peoplesweep.BriefModeForce)
+			first, err := st.GetPersonBriefContext(ctx, person, 0)
+			require.NoError(t, err)
+			wantCalls := 1
+			var failure peoplesweep.FailureClass
+			switch reason {
+			case "budget":
+				f.worker.Config.Budgets.MaxRequestsPerPerson = 1
+				failure = peoplesweep.FailureBudget
+			case "provider":
+				f.runner.briefErr = &peoplesweep.ProviderError{StatusCode: 503}
+				failure = peoplesweep.FailureProviderHTTP
+				wantCalls++
+			case "profile":
+				provider := f.worker.Config.Providers["default"]
+				provider.AllowSensitive = false
+				f.worker.Config.Providers["default"] = provider
+			}
+			if reason != "profile" {
+				delete(f.worker.SenderAuthPins, mail.Source.ID)
+			}
+			profile, err := f.worker.Config.Profile()
+			require.NoError(t, err)
+			_, err = st.EnsurePersonInferenceProfile(ctx, profile)
+			require.NoError(t, err)
+			_, _, err = st.GrantPersonInferenceConsent(ctx, profile.Fingerprint, "test-owner")
+			require.NoError(t, err)
+			sweepCursorsToHighWater(t, st, person, profile, f.now)
+			result := runStoreEvent(t, f, peoplesweep.BriefModeAuto)
+			require.Len(t, result.People, 1)
+			assert.Equal(t, failure, result.People[0].BriefFailureClass)
+			assert.Equal(t, wantCalls, f.runner.briefRequests)
+			_, err = st.GetPersonBriefContext(ctx, person, 0)
+			assert.ErrorIs(t, err, store.ErrPersonBriefNotFound)
+			history, err := st.GetPersonBriefContext(ctx, person, first.Version)
+			require.NoError(t, err)
+			assert.Equal(t, store.PersonBriefStatusSuperseded, history.Status)
+			pointers, err := st.ListPersonBriefEvidenceContext(ctx, first.ID)
+			require.NoError(t, err)
+			require.Len(t, pointers, 1)
+			assert.Equal(t, reason == "profile", pointers[0].Supported)
+		})
+	}
+}
+
+func TestPersonSweepBriefVerifiedEmailBoundedHistory(t *testing.T) {
+	f, mail := singleEmailBriefFixture(t)
+	st, person := f.journal.store, f.journal.alicePersonID
+	for i := range 4 {
+		persistBriefEmail(mail, "alice@example.test", fmt.Sprintf("Update %d", i), briefDMARCPass, f.now.Add(time.Duration(i)*time.Minute))
+		runStoreEvent(t, f, peoplesweep.BriefModeForce)
+	}
+	// Without pins all versions need withdrawal. Each check covers the
+	// latest two plus one older version, rotating across successive days.
+	keys := make(map[string]bool)
+	for day := range 2 {
+		check, err := st.CheckPersonSweepBriefEmails(t.Context(), person, 4, f.now.AddDate(0, 0, day), true)
+		require.NoError(t, err)
+		assert.True(t, check.RetireCurrent)
+		require.Len(t, check.Withdrawn, 3)
+		for _, change := range check.Withdrawn {
+			keys[change.EvidenceKey] = true
+		}
+	}
+	assert.Len(t, keys, 4)
 }

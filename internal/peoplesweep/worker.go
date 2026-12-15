@@ -598,9 +598,9 @@ func (w *Worker) runPerson(
 	if err != nil {
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
-	if plan.retireVersion > 0 {
-		retire := plan.retireOnly || len(plan.withdrawnEmails) > 0
-		if !retire {
+	if plan.retireVersion > 0 || len(plan.emailCheck.Withdrawn) > 0 {
+		retire := plan.retireOnly || plan.emailCheck.RetireCurrent
+		if !retire && plan.retireVersion > 0 {
 			window, windowErr := BuildBriefWindow(ctx, w.Archive,
 				w.briefWindowRequest(lease.PersonID, catalog, profile, plan, 0))
 			if windowErr != nil && !errors.Is(windowErr, ErrNoBriefEvidence) {
@@ -617,15 +617,15 @@ func (w *Worker) runPerson(
 				}
 			}
 		}
-		if retire {
-			if err := w.Brief.RetirePersonSweepBrief(ctx, lease, plan.retireVersion, resolvedAt, plan.withdrawnEmails...); err != nil {
+		if retire || len(plan.emailCheck.Withdrawn) > 0 {
+			if err := w.Brief.ApplyPersonSweepBriefWithdrawal(ctx, lease, plan.version, resolvedAt, retire, plan.emailCheck.Withdrawn); err != nil {
 				if fatal := briefFatalError(ctx, err); fatal != nil {
 					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
 				}
 				plan.preflightFailure, plan.run = err, true
-			} else {
+			} else if retire {
 				plan.retireVersion = 0
-				plan.run = len(plan.withdrawnEmails) > 0
+				plan.run = plan.emailCheck.RetireCurrent
 			}
 		}
 	}
@@ -1330,20 +1330,21 @@ func (w *Worker) reconcile(ctx context.Context, profile ProviderProfile,
 				if err != nil {
 					return fmt.Errorf("plan person %d brief work: %w", personID, err)
 				}
-				if plan.run || plan.retireVersion > 0 {
+				withdraw := plan.retireOnly || len(plan.emailCheck.Withdrawn) > 0
+				if plan.run || plan.retireVersion > 0 || withdraw {
 					// An enrolled person with no admissible text never produces a
 					// version. Check the bounded window before publishing work so
 					// such a person does not repeat backstop extraction every tick.
 					var window BriefWindow
 					err := plan.preflightFailure
-					if err == nil && !plan.retireOnly {
+					if err == nil && !withdraw {
 						window, err = BuildBriefWindow(ctx, w.Archive,
 							w.briefWindowRequest(personID, catalog, profile, plan, 0))
 					}
 					if errors.Is(err, ErrNoBriefEvidence) && plan.retireVersion == 0 {
 						continue
 					}
-					if err == nil && !plan.run && !plan.retireOnly && !briefEventMemoryChanged(plan, window) {
+					if err == nil && !plan.run && !withdraw && !briefEventMemoryChanged(plan, window) {
 						continue
 					}
 					if ctx.Err() != nil {

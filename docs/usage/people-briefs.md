@@ -23,8 +23,11 @@ sender on a shared domain could pass the same check.
 Email is off by default. Mail from unpinned sources stays out. Messages that
 fail verification can use up the candidate limit, leaving a shorter brief or
 no eligible evidence. If you remove a required pin or turn off verified email,
-restart the daemon. The next sweep retires affected briefs, keeps their
-history, and can generate replacements from the remaining evidence.
+restart the daemon. The next sweep retires affected current briefs and keeps
+their history. It checks email citations in the latest two versions and one
+older version that rotates each UTC day. Older citations can therefore take
+several sweeps to show lost support. A change confined to history does not
+trigger generation.
 
 Enabling `verified_email` or adding a pin takes effect after a restart. An
 existing chat-only brief picks up eligible email on its next qualifying
@@ -140,6 +143,13 @@ or whose latest brief was rejected. Otherwise, they wait for new activity and
 either a brief at least seven days old or a planned contact date within three
 days. Retained temporary events can also refresh when their date becomes due,
 or on new activity under the 24-hour cooldown and three-refresh early cap.
+
+If a current email citation loses support, the sweep retires the brief before
+trying to replace it from the remaining evidence. This replacement skips
+`min_interval` and the activity and contact cadence checks. Provider consent
+and budgets still apply. If the provider fails or the budget runs out, the
+old version remains in history and there is no current brief.
+
 When allowed sources return after an automatic retirement, a scheduled sweep
 can generate a fresh brief without waiting for new activity; if the provider
 returns an empty replacement, the sweep waits out the normal seven-day interval

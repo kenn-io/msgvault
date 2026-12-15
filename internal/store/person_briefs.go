@@ -402,19 +402,21 @@ func (s *Store) ListPersonBriefEvidenceContext(
 	return pointers, nil
 }
 
+const personBriefEvidenceSupportSQL = `(SELECT event.supported
+	FROM person_fact_evidence_status_events event
+	JOIN person_fact_generations generation ON generation.id = event.generation_id
+	WHERE event.person_id = evidence.person_id
+	  AND event.evidence_key = evidence.evidence_key
+	  AND event.source_version = evidence.source_version
+	ORDER BY generation.resolved_at DESC, event.id DESC
+	LIMIT 1)`
+
 func (s *Store) personBriefEvidence(ctx context.Context, reader contextRowsQuerier, briefID int64) ([]PersonBriefEvidencePointer, error) {
 	rows, err := reader.QueryContext(ctx, s.Rebind(`
 		SELECT pointer.ordinal, evidence.id, evidence.evidence_key, evidence.source_ref,
 		       evidence.source_url, evidence.directness, evidence.event_time,
 		       evidence.source_version, evidence.content_sha256,
-		       (SELECT event.supported
-		        FROM person_fact_evidence_status_events event
-		        JOIN person_fact_generations generation ON generation.id = event.generation_id
-		        WHERE event.person_id = evidence.person_id
-		          AND event.evidence_key = evidence.evidence_key
-		          AND event.source_version = evidence.source_version
-		        ORDER BY generation.resolved_at DESC, event.id DESC
-		        LIMIT 1)
+		       `+personBriefEvidenceSupportSQL+`
 		FROM person_brief_evidence pointer
 		JOIN person_fact_evidence evidence ON evidence.id = pointer.evidence_id
 		WHERE pointer.brief_id = ?

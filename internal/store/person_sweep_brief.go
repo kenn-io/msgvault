@@ -134,25 +134,6 @@ func (s *Store) PersonSweepBriefEligibility(
 			boundary.EventMemory[i].Highlight = highlight
 		}
 	}
-	if versions[0].Status == PersonBriefStatusCurrent {
-		pointers, err := s.personBriefEvidence(ctx, s.db, versions[0].ID)
-		if err != nil {
-			return peoplesweep.BriefEligibility{}, false, err
-		}
-		for _, pointer := range pointers {
-			// Include unknown versions so an older daemon fails closed.
-			if !strings.HasPrefix(pointer.sourceVersion, briefEmailVersionFamily) {
-				continue
-			}
-			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(pointer.SourceRef)
-			if err != nil {
-				return peoplesweep.BriefEligibility{}, false, err
-			}
-			eligibility.EmailCitations = append(eligibility.EmailCitations, peoplesweep.BriefEmailCitation{
-				Ref: ref, PacketEvidenceID: pointer.PacketEvidenceID,
-			})
-		}
-	}
 	eligibility.Boundary = &boundary
 	eligibility.ProgramVersion = versions[0].ProgramVersion
 	eligibility.Version = versions[0].Version
@@ -230,11 +211,124 @@ func (s *Store) HasPersonSweepChangesAfter(
 	return exists, nil
 }
 
-// RetirePersonSweepBrief removes unsupported prose from current reads,
-// preserving its history and admission watermark. A stale worker cannot retire
-// a replacement version or write after losing its person lease.
-func (s *Store) RetirePersonSweepBrief(
-	ctx context.Context, lease peoplesweep.Lease, expectedVersion int, at time.Time, withdrawn ...string,
+type briefEmailCitation struct {
+	ref     peoplesweep.EvidenceRef
+	version string
+	current bool
+}
+
+// CheckPersonSweepBriefEmails revalidates saved citations in one batch.
+// Profile refusal can retire prose without changing source support.
+func (s *Store) CheckPersonSweepBriefEmails(
+	ctx context.Context, personID int64, version int, now time.Time, allowed bool,
+) (peoplesweep.BriefEmailCheck, error) {
+	var check peoplesweep.BriefEmailCheck
+	citations, err := s.briefEmailCitations(ctx, personID, version, now)
+	if err != nil || len(citations) == 0 {
+		return check, err
+	}
+	pins := peoplesweep.BriefEmailPins(ctx)
+	var ids []int64
+	for _, item := range citations {
+		check.CurrentCitesEmail = check.CurrentCitesEmail || item.current
+		if len(pins[item.ref.SourceID]) > 0 {
+			ids = append(ids, item.ref.MessageID)
+		}
+	}
+	if !allowed {
+		return check, nil
+	}
+	aligned, err := s.alignedBriefEmailKeys(ctx, personID, ids)
+	if err != nil {
+		return check, err
+	}
+	for key, item := range citations {
+		if !aligned[key] {
+			check.RetireCurrent = check.RetireCurrent || item.current
+			check.Withdrawn = append(check.Withdrawn, personfacts.EvidenceStatusChange{
+				EvidenceKey: key, SourceVersion: item.version, Reason: personfacts.EvidenceStatusScopeUnlinked,
+			})
+		}
+	}
+	return check, nil
+}
+
+// Always check the latest and preceding version. Rotate through older
+// versions by UTC day so a long history never requires an unbounded scan.
+func (s *Store) briefEmailCitations(
+	ctx context.Context, personID int64, version int, now time.Time,
+) (map[string]briefEmailCitation, error) {
+	older := 0
+	if version > 2 {
+		older = 1 + int(now.Unix()/86400%int64(version-2))
+	}
+	rows, err := s.db.QueryContext(ctx, s.Rebind(`
+		SELECT b.status, evidence.source_ref, evidence.evidence_key, evidence.source_version,
+		       `+personBriefEvidenceSupportSQL+`
+		FROM person_briefs b
+		JOIN person_brief_evidence pointer ON pointer.brief_id = b.id
+		JOIN person_fact_evidence evidence ON evidence.id = pointer.evidence_id
+		WHERE b.person_id = ? AND b.version IN (?, ?, ?) AND evidence.source_version LIKE ?`),
+		personID, version, version-1, older, briefEmailVersionFamily+"%")
+	if err != nil {
+		return nil, fmt.Errorf("read brief email citations: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	citations := make(map[string]briefEmailCitation)
+	for rows.Next() {
+		var status, sourceRef, key, sourceVersion string
+		var supported sql.NullBool
+		if err := rows.Scan(&status, &sourceRef, &key, &sourceVersion, &supported); err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(sourceVersion, briefEmailVersionPrefix) {
+			return nil, errors.New("unsupported verified email evidence version")
+		}
+		current := status == PersonBriefStatusCurrent
+		if !current && supported.Valid && !supported.Bool {
+			continue
+		}
+		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(sourceRef)
+		if err != nil {
+			return nil, err
+		}
+		citations[key] = briefEmailCitation{ref: ref, version: sourceVersion, current: current || citations[key].current}
+	}
+	return citations, rows.Err()
+}
+
+// Rebuild the same immutable evidence keys used at apply. Packet IDs omit
+// the event and recording times, so they cannot detect date corrections.
+func (s *Store) alignedBriefEmailKeys(ctx context.Context, personID int64, ids []int64) (map[string]bool, error) {
+	aligned := make(map[string]bool)
+	for batch := range slices.Chunk(uniquePersonSweepMessageIDs(ids), maxPersonSweepEvidenceRows) {
+		items, _, err := s.hydratePersonSweepMessageSet(ctx, personID, peoplesweep.SourceConversationText, batch, 0)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.SubjectPersonID == nil {
+				continue
+			}
+			input, err := peoplesweep.PersonFactEvidenceInput(item)
+			if err != nil {
+				return nil, err
+			}
+			key, err := personfacts.EvidenceKey(input)
+			if err != nil {
+				return nil, err
+			}
+			aligned[key] = true
+		}
+	}
+	return aligned, nil
+}
+
+// ApplyPersonSweepBriefWithdrawal records lost support under the person
+// lease. Only loss affecting the current version also retires its prose.
+func (s *Store) ApplyPersonSweepBriefWithdrawal(
+	ctx context.Context, lease peoplesweep.Lease, expectedVersion int, at time.Time,
+	retire bool, changes []personfacts.EvidenceStatusChange,
 ) error {
 	if expectedVersion <= 0 || at.IsZero() {
 		return errors.New("retire person brief requires a version and timestamp")
@@ -247,26 +341,31 @@ func (s *Store) RetirePersonSweepBrief(
 		if !current {
 			return peoplesweep.ErrLeaseLost
 		}
-		if len(withdrawn) > 0 {
+		if len(changes) > 0 {
 			if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", lease.PersonID); err != nil {
 				return err
 			}
 		}
 		var briefID, generationID int64
-		err = tx.QueryRowContext(ctx, `UPDATE person_briefs SET status = ?, superseded_at = ?
-			WHERE person_id = ? AND version = ? AND status = ? RETURNING id, generation_id`,
-			PersonBriefStatusSuperseded, at.UTC(), lease.PersonID, expectedVersion, PersonBriefStatusCurrent).
-			Scan(&briefID, &generationID)
+		if retire {
+			err = tx.QueryRowContext(ctx, `UPDATE person_briefs SET status = ?, superseded_at = ?
+				WHERE person_id = ? AND version = ? AND status = ? RETURNING id, generation_id`,
+				PersonBriefStatusSuperseded, at.UTC(), lease.PersonID, expectedVersion, PersonBriefStatusCurrent).
+				Scan(&briefID, &generationID)
+		} else {
+			err = tx.QueryRowContext(ctx, `SELECT id, generation_id FROM person_briefs
+				WHERE person_id = ? AND version = ?`, lease.PersonID, expectedVersion).Scan(&briefID, &generationID)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			return errors.New("current person brief changed before event retirement")
 		}
 		if err != nil {
 			return fmt.Errorf("retire person brief: %w", err)
 		}
-		if len(withdrawn) == 0 {
+		if len(changes) == 0 {
 			return nil
 		}
-		return s.recordBriefEmailSupportTx(ctx, tx, briefID, generationID, at, withdrawn)
+		return s.recordBriefEmailSupportTx(ctx, tx, briefID, generationID, at, changes)
 	})
 }
 
@@ -274,31 +373,22 @@ func (s *Store) RetirePersonSweepBrief(
 // version that withdrew or re-verified the citation, in the same transaction.
 // Verified email is brief-only, so no profile claim needs re-resolution.
 func (s *Store) recordBriefEmailSupportTx(
-	ctx context.Context, tx *loggedTx, briefID, generationID int64, at time.Time, withdrawn []string,
+	ctx context.Context, tx *loggedTx, briefID, generationID int64, at time.Time, changes []personfacts.EvidenceStatusChange,
 ) error {
-	pointers, err := s.personBriefEvidence(ctx, tx, briefID)
-	if err != nil {
-		return err
-	}
-	// Only freshly aligned citations can restore support. Retirement
-	// supplies the packet IDs that no longer match the archive.
-	restore := withdrawn == nil
-	reason := personfacts.EvidenceStatusScopeUnlinked
-	if restore {
-		reason = personfacts.EvidenceStatusScopeRelinked
-	}
-	var changes []personfacts.EvidenceStatusChange
-	for _, pointer := range pointers {
-		if !strings.HasPrefix(pointer.sourceVersion, briefEmailVersionFamily) {
-			continue
+	// Only freshly aligned citations in a new version can restore support.
+	if changes == nil {
+		pointers, err := s.personBriefEvidence(ctx, tx, briefID)
+		if err != nil {
+			return err
 		}
-		if pointer.Supported == restore || (!restore && !slices.Contains(withdrawn, pointer.PacketEvidenceID)) {
-			continue
+		for _, pointer := range pointers {
+			if !pointer.Supported && strings.HasPrefix(pointer.sourceVersion, briefEmailVersionPrefix) {
+				changes = append(changes, personfacts.EvidenceStatusChange{
+					EvidenceKey: pointer.EvidenceKey, SourceVersion: pointer.sourceVersion,
+					Supported: true, Reason: personfacts.EvidenceStatusScopeRelinked,
+				})
+			}
 		}
-		changes = append(changes, personfacts.EvidenceStatusChange{
-			EvidenceKey: pointer.EvidenceKey, SourceVersion: pointer.sourceVersion,
-			Supported: restore, Reason: reason,
-		})
 	}
 	if len(changes) == 0 {
 		return nil

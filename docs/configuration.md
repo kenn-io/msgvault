@@ -387,7 +387,7 @@ max_rendered_runes = 560
 |---|---|---|
 | `enabled` | `true` | Generate briefs for enrolled people when the sweep runs. `false` stops generation for everyone without removing enrollments. |
 | `verified_email` | `false` | Include email the person sent when a pinned receiver verified the sender domain. This setting applies only to briefs. |
-| `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. `msgvault person brief generate` bypasses this. Must be positive. |
+| `min_interval` | `168h` | Minimum age of the current version before a scheduled run regenerates it. A rejected current version counts as no brief and is replaced on the next eligible run. Manual generation and [replacement after an email citation loses support](usage/people-briefs.md#when-briefs-refresh) bypass this interval. Must be positive. |
 | `pre_call_window` | `72h` | Regenerate this far ahead of a due contact cadence, so the brief is current before you reach out. Must be positive. |
 | `max_items` | `40` | Maximum archive items admitted to one brief window. Must be positive. |
 | `max_bytes` | `65536` | Maximum packet size for one brief window. Must be positive. |
