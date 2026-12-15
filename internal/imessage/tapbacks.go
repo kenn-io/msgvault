@@ -76,7 +76,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 	if err != nil {
 		return fmt.Errorf("read tapback history: %w", err)
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	var group []messageRow
 	pending := map[int64]bool{}
 	eligible := map[int64]bool{}
@@ -134,7 +134,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		for _, event := range group {
 			kind, value, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
 			removal := *event.AssocType >= 3000
-			if !valid && !(removal && kind == "emoji") {
+			if !valid && (!removal || kind != "emoji") {
 				if pending[event.ROWID] {
 					dropped["missing emoji"]++
 				}

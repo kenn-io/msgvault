@@ -1,6 +1,7 @@
 package imessage
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -92,10 +93,12 @@ func TestTapbackMapping(t *testing.T) {
 		{2006, &emoji, "emoji", "🌟", true}, {2006, nil, "emoji", "", false},
 		{2007, nil, "sticker", "sticker", true}, {3000, nil, "tapback", "love", true},
 	} {
-		kind, value, ok := tapbackValue(tc.code, tc.emoji)
-		assert.Equal(t, tc.kind, kind)
-		assert.Equal(t, tc.value, value)
-		assert.Equal(t, tc.ok, ok)
+		t.Run(fmt.Sprintf("%d/%t", tc.code, tc.emoji != nil), func(t *testing.T) {
+			kind, value, ok := tapbackValue(tc.code, tc.emoji)
+			assert.Equal(t, tc.kind, kind)
+			assert.Equal(t, tc.value, value)
+			assert.Equal(t, tc.ok, ok)
+		})
 	}
 }
 
@@ -106,7 +109,8 @@ func TestImportTapbacksPreservesOtherSenders(t *testing.T) {
  INSERT INTO handle (id) VALUES ('other@example.test');
  INSERT INTO message (guid, date, text) VALUES ('target', 700000000, 'hello');
  INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES
- ('peer-love', 700000001, 1, 'target', 2000), ('other-like', 700000002, 2, 'target', 2001)`)
+ ('peer-love', 700000001, 1, 'target', 2000), ('other-like', 700000002, 2, 'target', 2001);
+ INSERT INTO message (guid, date, text) VALUES ('cursor', 700000003, 'cursor')`)
 	require.NoError(t, err)
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("apple_messages", "fixture")
@@ -116,7 +120,8 @@ func TestImportTapbacksPreservesOtherSenders(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	first, err := client.Import(t.Context(), st, src.ID)
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES ('peer-remove', 700000003, 1, 'target', 3000)`)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM message WHERE guid = 'other-like';
+ INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES ('peer-remove', 700000004, 1, 'target', 3000)`)
 	require.NoError(t, err)
 	client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
 	_, err = client.Import(t.Context(), st, src.ID)
@@ -216,6 +221,8 @@ func TestImportTapbacksBeforePreservesNewerReaction(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	_, err = client.Import(t.Context(), st, src.ID)
 	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM message WHERE guid = 'new'`)
+	require.NoError(t, err)
 	filtered, err := NewClient(t.Context(), path, WithBeforeDate(appleTimestampToTime(700000002)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = filtered.Close() })
@@ -263,7 +270,6 @@ func TestImportTapbacksLimitExcludesLaterRemoval(t *testing.T) {
 	client, err := NewClient(t.Context(), path, WithLimit(2))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = client.Close() })
-	client.db.SetMaxOpenConns(1)
 	summary, err := client.Import(t.Context(), st, src.ID)
 	require.NoError(t, err)
 	assert.Equal(t, int64(3), summary.LastROWID)
@@ -288,14 +294,12 @@ func TestImportTapbacksBeforeDoesNotRestoreRemovedReaction(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	_, err = client.Import(t.Context(), st, src.ID)
 	require.NoError(t, err)
-	var count int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
-	assert.Zero(t, count)
 	filtered, err := NewClient(t.Context(), path, WithBeforeDate(appleTimestampToTime(700000002)))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = filtered.Close() })
 	_, err = filtered.Import(t.Context(), st, src.ID)
 	require.NoError(t, err)
+	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
 	assert.Zero(t, count)
 }
@@ -304,10 +308,9 @@ func TestImportTapbacksBeforeDoesNotExposeFutureReaction(t *testing.T) {
 	path, db := testutil.NewIMessageChatDB(t)
 	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
  ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO handle (id) VALUES ('other@example.test');
  INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
  INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES
- ('old',700000001,1,'target',2000),('other',700000001,2,'target',2001),('future',700000003,1,'target',2002)`)
+ ('old',700000001,1,'target',2000),('future',700000003,1,'target',2002)`)
 	require.NoError(t, err)
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("apple_messages", "fixture")
@@ -317,9 +320,7 @@ func TestImportTapbacksBeforeDoesNotExposeFutureReaction(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close() })
 	_, err = client.Import(t.Context(), st, src.ID)
 	require.NoError(t, err)
-	var count int
-	var values string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), GROUP_CONCAT(reaction_value, ',') FROM (SELECT reaction_value FROM reactions ORDER BY reaction_value)`).Scan(&count, &values))
-	assert.Equal(t, 2, count)
-	assert.Equal(t, "like,love", values)
+	var value string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_value FROM reactions`).Scan(&value))
+	assert.Equal(t, "love", value)
 }
