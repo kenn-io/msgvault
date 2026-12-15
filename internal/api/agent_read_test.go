@@ -821,7 +821,7 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 		code  int
 		id    int64
 	}{
-		{"shared", true, 200, ids[1]}, {"shared", false, 200, ids[0]},
+		{"shared", true, 200, ids[1]}, {"shared", false, http.StatusConflict, 0},
 		// An ungranted internal ID falls through to the granted message with that source ID.
 		{strconv.FormatInt(ids[0], 10), true, 200, numericSourceMessage}, {strconv.FormatInt(ids[0], 10), false, 200, ids[0]},
 		{"missing", true, 404, 0}, {"outside-only", true, 404, 0},
@@ -835,6 +835,12 @@ func TestAgentMessageReferenceScope(t *testing.T) {
 		w := httptest.NewRecorder()
 		srv.Router().ServeHTTP(w, req)
 		requirements.Equal(tc.code, w.Code, w.Body.String())
+		if tc.code == http.StatusConflict {
+			var response ErrorResponse
+			requirements.NoError(json.Unmarshal(w.Body.Bytes(), &response))
+			assertions.Equal("message_ambiguous", response.Error)
+			assertions.Contains(response.Message, "numeric message ID")
+		}
 		if tc.id != 0 {
 			var response cliMessageResponse
 			requirements.NoError(json.Unmarshal(w.Body.Bytes(), &response))

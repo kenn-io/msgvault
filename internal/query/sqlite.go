@@ -1445,8 +1445,8 @@ func (e *SQLiteEngine) GetMessage(ctx context.Context, id int64) (*MessageDetail
 
 // GetMessageBySourceID treats nil sources as unrestricted and empty sources as no matches.
 func (e *SQLiteEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID string, sourceIDs []int64) (*MessageDetail, error) {
-	conditions, args := appendSourceFilter([]string{"m.source_message_id = ?"}, []any{sourceMessageID}, "m.", nil, sourceIDs)
-	return e.getMessageByQuery(ctx, strings.Join(conditions, " AND "), args...)
+	where, args := providerMessageFilter(sourceMessageID, sourceIDs)
+	return e.getMessageByQuery(ctx, where, args...)
 }
 
 func (e *SQLiteEngine) getMessageByQuery(ctx context.Context, whereClause string, args ...any) (*MessageDetail, error) {

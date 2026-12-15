@@ -3558,6 +3558,10 @@ func (s *Server) handleCLIMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	msg, err := s.resolveCLIMessage(r, idStr)
+	if errors.Is(err, query.ErrAmbiguousReference) {
+		writeError(w, http.StatusConflict, "message_ambiguous", "Provider message ID is ambiguous. Use the numeric message ID from search results.")
+		return
+	}
 	if err != nil {
 		if errors.Is(err, query.ErrOriginalMessageTooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "remote_message_too_large", "Message content exceeds the remote client byte limit")
@@ -3770,7 +3774,7 @@ func (s *Server) resolveCLIMessage(r *http.Request, idStr string) (*query.Messag
 	if msg == nil {
 		msg, err = s.queryEngineForContext(r.Context()).GetMessageBySourceID(r.Context(), idStr, agentReadSourceIDs(r))
 		if err != nil {
-			if !errors.Is(err, query.ErrOriginalMessageTooLarge) {
+			if !errors.Is(err, query.ErrOriginalMessageTooLarge) && !errors.Is(err, query.ErrAmbiguousReference) {
 				s.logger.Error("failed to get CLI message by source id", "id", idStr, "error", err)
 			}
 			return nil, err

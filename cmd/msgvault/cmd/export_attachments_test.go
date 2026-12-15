@@ -169,6 +169,21 @@ func TestExportAttachments_GmailIDFallback(t *testing.T) {
 	require.Len(t, entries, 2, "expected 2 files from Gmail ID lookup")
 }
 
+func TestExportAttachments_AmbiguousMessage(t *testing.T) {
+	fixture := setupExportAttachmentsHTTPTest(t)
+	oldOutput := exportAttachmentsOutput
+	t.Cleanup(func() { exportAttachmentsOutput = oldOutput })
+	exportAttachmentsOutput = filepath.Join(t.TempDir(), "picked")
+
+	cmd := exportAttachmentsCmd
+	cmd.SetContext(fixture.ctx)
+	err := runExportAttachments(cmd, []string{"item-7"})
+	require.ErrorContains(t, err, "ambiguous")
+	assert.ErrorContains(t, err, "numeric message ID")
+	assert.Zero(t, fixture.attachmentRequests.Load())
+	assert.NoDirExists(t, exportAttachmentsOutput)
+}
+
 func TestExportAttachments_MessageNotFound(t *testing.T) {
 	fixture := setupExportAttachmentsHTTPTest(t)
 
@@ -236,6 +251,12 @@ func exportAttachmentsHTTPDaemon(
 			return
 		}
 		id := r.URL.Query().Get("id")
+		if id == "item-7" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"message_ambiguous","message":"Provider message ID is ambiguous. Use the numeric message ID from search results."}`))
+			return
+		}
 		if id != "1" && id != "gmail_abc123" {
 			http.Error(w, "not found", http.StatusNotFound)
 			return

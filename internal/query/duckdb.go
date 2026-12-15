@@ -2458,8 +2458,8 @@ func (e *DuckDBEngine) GetMessageBySourceID(ctx context.Context, sourceMessageID
 		return nil, errors.New("GetMessageBySourceID requires SQLite: pass sqlitePath to NewDuckDBEngine")
 	}
 
-	conditions, args := appendSourceFilter([]string{"m.source_message_id = ?"}, []any{sourceMessageID}, "m.", nil, sourceIDs)
-	return e.getMessageByQuery(ctx, strings.Join(conditions, " AND "), args...)
+	where, args := providerMessageFilter(sourceMessageID, sourceIDs)
+	return e.getMessageByQuery(ctx, where, args...)
 }
 
 // GetAttachment retrieves attachment metadata by ID.
