@@ -55,11 +55,13 @@ func matchesHexDirectory(path, active string) bool {
 	if err != nil || !want.IsDir() {
 		return false
 	}
+	// #nosec G703 -- The local operator selects this directory. Only its identity is compared with the active store.
 	raw, err := os.Stat(path)
 	if err != nil || !os.SameFile(want, raw) {
 		return false
 	}
 	if clean := filepath.Clean(path); clean != path && clean != active {
+		// #nosec G703 -- Check the same operator-selected path after cleaning to reject a different store.
 		resolved, err := os.Stat(clean)
 		return err == nil && os.SameFile(want, resolved)
 	}
