@@ -250,19 +250,23 @@ func TestAgentVerificationImportedRecords(t *testing.T) {
 	_, token, _, err := srv.agentGrants.Issue("masked", []agentgrant.Permission{agentgrant.PermissionMessageRead},
 		[]agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	requirements.NoError(err)
+	_, allowedToken, _, err := srv.agentGrants.Issue("allowed", []agentgrant.Permission{agentgrant.PermissionMessageRead, agentgrant.PermissionVerificationRead},
+		[]agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+	requirements.NoError(err)
 	// A nil engine reads through the store.
 	engines := map[string]query.Engine{"store": nil, "sql": query.NewEngine(st.DB(), st.IsPostgreSQL())}
 	requestCount := 0
-	for _, tc := range []struct{ name, subject, value string }{
-		{"code subject", "Your sign-in code", "482913"},
-		{"sign-in link", "Delivery", "https://example.test/reset?token=abcDEF1234567890"},
+	for _, tc := range []struct{ name, subject, body, field, value string }{
+		{"code subject", "Your sign-in code", "", "order_number", "482913"},
+		{"sign-in link", "Delivery", "", "order_number", "https://example.test/reset?token=abcDEF1234567890"},
+		{"record cue with body code", "Notice", "482913", "merchant", "Your sign-in code"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requirements := require.New(t)
 			assertions := assert.New(t)
-			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", tc.name, tc.subject, "")
+			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", tc.name, tc.subject, tc.body)
 			requirements.NoError(err)
-			metadata := fmt.Sprintf(`{"imported_records":[{"type":"Order","fields":{"order_number":%q}}]}`, tc.value)
+			metadata := fmt.Sprintf(`{"imported_records":[{"type":"Order","fields":{%q:%q}}]}`, tc.field, tc.value)
 			requirements.NoError(st.SetMessageMetadataContext(t.Context(), id, sql.NullString{String: metadata, Valid: true}))
 			for name, engine := range engines {
 				mode := AnalyticsModeSQL
@@ -272,24 +276,36 @@ func TestAgentVerificationImportedRecords(t *testing.T) {
 				}
 				srv.SetAnalyticsEngine(engine, mode)
 				for _, path := range paths {
-					for _, owner := range []bool{true, false} {
+					for _, caller := range []struct {
+						name    string
+						allowed bool
+						header  string
+						value   string
+					}{
+						{"owner", true, "X-Api-Key", "owner"},
+						{"authorized", true, apiprotocol.AgentTokenHeader, allowedToken},
+						{"masked", false, apiprotocol.AgentTokenHeader, token},
+					} {
 						req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+path, nil)
 						requestCount++
 						req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", requestCount)
-						if owner {
-							req.Header.Set("X-Api-Key", "owner")
-						} else {
-							req.Header.Set(apiprotocol.AgentTokenHeader, token)
-						}
+						req.Header.Set(caller.header, caller.value)
 						w := httptest.NewRecorder()
 						srv.Router().ServeHTTP(w, req)
 						requirements.Equal(http.StatusOK, w.Code, w.Body.String())
-						// The message itself stays readable.
-						assertions.Contains(w.Body.String(), tc.subject, "%s %s", name, path)
-						if owner {
-							assertions.Contains(w.Body.String(), "imported_records", "%s %s", name, path)
+						if caller.allowed {
+							assertions.Contains(w.Body.String(), tc.subject, "%s %s %s", caller.name, name, path)
+							assertions.Contains(w.Body.String(), "imported_records", "%s %s %s", caller.name, name, path)
+							if tc.body != "" {
+								assertions.Contains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, path)
+							}
 						} else {
-							assertions.NotContains(w.Body.String(), "imported_records", "%s %s", name, path)
+							assertions.Contains(w.Body.String(), verification.Masked, "%s %s %s", caller.name, name, path)
+							assertions.NotContains(w.Body.String(), "imported_records", "%s %s %s", caller.name, name, path)
+							assertions.NotContains(w.Body.String(), tc.value, "%s %s %s", caller.name, name, path)
+							if tc.body != "" {
+								assertions.NotContains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, path)
+							}
 						}
 					}
 				}
