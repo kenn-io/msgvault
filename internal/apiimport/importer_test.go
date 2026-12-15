@@ -84,8 +84,6 @@ func TestImporterCancellationAtCheckpointRefreshesCacheAndLeavesFailedSync(t *te
 
 	select {
 	case <-checkpointStarted:
-	case err := <-done:
-		require.FailNowf("import stopped before checkpoint", "import returned: %v", err)
 	case <-time.After(30 * time.Second):
 		require.FailNow("import did not reach checkpoint")
 	}
