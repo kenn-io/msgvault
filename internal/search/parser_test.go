@@ -24,6 +24,28 @@ func TestQueryPipeORRecursiveCriteria(t *testing.T) {
 	require.Error(q.Err())
 }
 
+func TestParseQuotedAddressRegression(t *testing.T) {
+	t.Run("pipe inside address", func(t *testing.T) {
+		q := ParseOR("from:'a | b'")
+		require.NoError(t, q.Err())
+		assert.Empty(t, q.Alternatives)
+		assert.Equal(t, []string{"'a | b'"}, q.FromAddrs)
+	})
+	t.Run("quoted address before pipe", func(t *testing.T) {
+		q := ParseOR("from:'Dana Smith' | subject:Budget")
+		require.NoError(t, q.Err())
+		require.Len(t, q.Alternatives, 2)
+		assert.Equal(t, []string{"'dana smith'"}, q.Alternatives[0].FromAddrs)
+		assert.Equal(t, []string{"Budget"}, q.Alternatives[1].SubjectTerms)
+	})
+	t.Run("negated address before subject", func(t *testing.T) {
+		q := Parse("-from:'Dana Smith' subject:Minutes")
+		require.NoError(t, q.Err())
+		assert.Equal(t, []string{"'dana smith'"}, q.Exclude.FromAddrs)
+		assert.Equal(t, []string{"Minutes"}, q.SubjectTerms)
+	})
+}
+
 func TestParsePipeOR(t *testing.T) {
 	for _, tc := range []struct {
 		input       string
@@ -138,6 +160,16 @@ func TestParse(t *testing.T) {
 					want:  Query{TextTerms: []string{"hello", "world"}},
 				},
 				{
+					name:  "bare text with apostrophe",
+					query: "O'Neil",
+					want:  Query{TextTerms: []string{"O'Neil"}},
+				},
+				{
+					name:  "subject with apostrophe",
+					query: "subject:O'Brien",
+					want:  Query{SubjectTerms: []string{"O'Brien"}},
+				},
+				{
 					name:  "quoted phrase",
 					query: `"hello world"`,
 					want:  Query{TextTerms: []string{"hello world"}},
@@ -185,6 +217,52 @@ func TestParse(t *testing.T) {
 					name:  "from with quoted display name style (edge case)",
 					query: `from:"alice@example.com"`,
 					want:  Query{FromAddrs: []string{"alice@example.com"}},
+				},
+				{
+					name:  "from display name with apostrophe",
+					query: "from:O'Neil",
+					want:  Query{FromAddrs: []string{"o'neil"}},
+				},
+				{
+					name:  "negated uppercase from display name with apostrophe",
+					query: "-FROM:O'Neil",
+					want:  Query{Exclude: Exclusions{FromAddrs: []string{"o'neil"}}},
+				},
+				{name: "to with apostrophe", query: "to:O'Neil", want: Query{ToAddrs: []string{"o'neil"}}},
+				{name: "negated to with apostrophe", query: "-to:O'Neil", want: Query{Exclude: Exclusions{ToAddrs: []string{"o'neil"}}}},
+				{name: "negated uppercase to with apostrophe", query: "-TO:O'Neil", want: Query{Exclude: Exclusions{ToAddrs: []string{"o'neil"}}}},
+				{name: "cc with apostrophe", query: "cc:O'Neil", want: Query{CcAddrs: []string{"o'neil"}}},
+				{name: "bcc with apostrophe", query: "bcc:O'Neil", want: Query{BccAddrs: []string{"o'neil"}}},
+				{name: "cc with apostrophe and following filter", query: "cc:O'Neil subject:Minutes", want: Query{CcAddrs: []string{"o'neil"}, SubjectTerms: []string{"Minutes"}}},
+				{name: "from with apostrophe and literal OR", query: "from:O'Neil OR from:x", want: Query{FromAddrs: []string{"o'neil", "x"}, TextTerms: []string{"OR"}}},
+				{name: "from with apostrophe and following phrase", query: `from:a'b "c d"`, want: Query{FromAddrs: []string{"a'b"}, TextTerms: []string{"c d"}}},
+				{
+					name:  "quoted from display name with apostrophe",
+					query: `from:"O'Neil"`,
+					want:  Query{FromAddrs: []string{"o'neil"}},
+				},
+				{
+					name:  "from display name with apostrophe and following filter",
+					query: `from:O'Neil subject:Minutes`,
+					want: Query{
+						FromAddrs:    []string{"o'neil"},
+						SubjectTerms: []string{"Minutes"},
+					},
+				},
+				{
+					name:  "single-quoted phrase",
+					query: `'foo bar'`,
+					want:  Query{TextTerms: []string{"foo bar"}},
+				},
+				{
+					name:  "negated single-quoted phrase",
+					query: `-'foo bar'`,
+					want:  Query{Exclude: Exclusions{TextTerms: []string{"foo bar"}}},
+				},
+				{
+					name:  "from address with apostrophe",
+					query: `from:dana.o'neil@example.test`,
+					want:  Query{FromAddrs: []string{"dana.o'neil@example.test"}},
 				},
 				{
 					name:  "empty subject value is dropped",

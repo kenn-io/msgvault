@@ -864,14 +864,19 @@ func tokenize(queryStr string, pipeOR bool) ([]string, []int, bool) {
 		} else if inQuotes && char == '\\' {
 			current.WriteRune(char)
 			escaped = true
-		} else if (char == '"' || char == '\'') && !inQuotes {
+		} else if !inQuotes && (char == '"' || char == '\'') {
+			currentToken := current.String()
+			if char == '\'' && !afterColon && currentToken != "" && currentToken != "-" {
+				current.WriteRune(char)
+				continue
+			}
 			// Start of quoted section
 			inQuotes = true
 			quoteChar = char
 			// If we just saw a colon, this is an op:"value" case
 			opQuoted = afterColon
 			// A lone leading '-' before a quote starts a negated phrase (-"phrase")
-			negQuoted = !afterColon && current.String() == "-"
+			negQuoted = !afterColon && currentToken == "-"
 			// Keep building the same token for op:"value" and -"phrase"; flush otherwise
 			if !afterColon && !negQuoted && current.Len() > 0 {
 				literalOR = literalOR || current.String() == "OR"
