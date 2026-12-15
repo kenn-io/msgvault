@@ -223,6 +223,15 @@ func resolveDateWindow(req Request, loc *time.Location, now time.Time) (string, 
 }
 
 func buildDefaultDay(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
+	if err := buildLatestDay(ctx, src, req, loc, now, out); err != nil {
+		return err
+	}
+	return addOpenLoops(ctx, src, req.Scope, now, out)
+}
+
+// buildLatestDay builds the requested window, or the latest one with activity
+// when an undated request finds nothing recent.
+func buildLatestDay(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
 	if err := buildDay(ctx, src, req, loc, now, out); err != nil {
 		return err
 	}
@@ -422,22 +431,6 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 
 	notesByDay := make(map[string][]Entry, len(dates))
 	if req.Scope.Owner {
-		loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops}, now)
-		if err != nil {
-			return err
-		}
-		for _, l := range loopRes.Loops {
-			out.OpenLoops = append(out.OpenLoops, loopToEntry(l, req.Scope))
-		}
-		if loopRes.Truncated {
-			out.Truncated = true
-		}
-		if loopRes.CoverageIncomplete {
-			out.LoopsIncomplete = true
-		}
-		if loopRes.SkippedUnparseable > 0 {
-			out.LoopsSkippedUnparseable = loopRes.SkippedUnparseable
-		}
 		for _, d := range dates {
 			notes, err := src.Store.ListDailyNoteEntriesContext(ctx, d, maxNotesPerDay+1, 0)
 			if err != nil {
@@ -462,6 +455,30 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			continue
 		}
 		out.Days = append(out.Days, Day{Date: d, Meetings: m, Bursts: b, Notes: n})
+	}
+	return nil
+}
+
+// addOpenLoops lists unanswered questions, which don't depend on the date window.
+func addOpenLoops(ctx context.Context, src Sources, scope Scope, now time.Time, out *Timeline) error {
+	if !scope.Owner {
+		return nil
+	}
+	loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops}, now)
+	if err != nil {
+		return err
+	}
+	for _, l := range loopRes.Loops {
+		out.OpenLoops = append(out.OpenLoops, loopToEntry(l, scope))
+	}
+	if loopRes.Truncated {
+		out.Truncated = true
+	}
+	if loopRes.CoverageIncomplete {
+		out.LoopsIncomplete = true
+	}
+	if loopRes.SkippedUnparseable > 0 {
+		out.LoopsSkippedUnparseable = loopRes.SkippedUnparseable
 	}
 	return nil
 }

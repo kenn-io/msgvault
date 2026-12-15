@@ -1,6 +1,7 @@
 package timeline_test
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
@@ -1388,4 +1389,37 @@ func TestTimelineReportsActivityPendingUntilProjected(t *testing.T) {
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
 	assert.False(t, pending())
+}
+
+type countingLoopStore struct {
+	*store.Store
+
+	lists int
+}
+
+func (s *countingLoopStore) LoopMarksContext(ctx context.Context) (map[int64]store.LoopMark, error) {
+	s.lists++
+	return s.Store.LoopMarksContext(ctx)
+}
+
+// Unanswered questions don't depend on the date window, so falling back to the
+// latest activity must not look for them again.
+func TestTimelineDefaultDayListsOpenLoopsOnce(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	f := storetest.New(t)
+	sent := time.Date(2025, 3, 4, 12, 0, 0, 0, time.UTC)
+	f.NewMessage().WithSourceMessageID("old").WithSentAt(sent).Create(t, f.Store)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(err)
+
+	loopStore := &countingLoopStore{Store: f.Store}
+	tl, err := timeline.Build(t.Context(), timeline.Sources{
+		Store: f.Store, Loops: loopStore, Location: time.UTC,
+		Clock: func() time.Time { return time.Date(2026, 10, 22, 18, 0, 0, 0, time.UTC) },
+	}, timeline.Request{Scope: timeline.Scope{Owner: true}})
+	require.NoError(err)
+	require.Equal("2025-03-04", tl.Window.To)
+	assert.Equal(1, loopStore.lists)
 }
