@@ -1152,8 +1152,7 @@ func (a *storeAPIAdapter) runCLIGmailDraftLifecycle(
 			status = "recovered"
 			replacement, buildErr := imaplib.BuildIMAPDraftReplacement(observed.Message.Raw, intent.Body, time.Now(), "")
 			if buildErr == nil {
-				replacementParsed, parseErr := msgmime.Parse(replacement.Raw)
-				matched = intent.Operation == api.CLIRunDraftEditCommand && parseErr == nil && replacementParsed.BodyText == parsed.BodyText
+				matched = intent.Operation == api.CLIRunDraftEditCommand && replacement.Parsed.BodyText == parsed.BodyText
 			}
 		}
 		output, outputErr := a.gmailDraftLifecycleOutput(evidenceCtx, adopted, status, &gmailDraftLifecycleObservation{

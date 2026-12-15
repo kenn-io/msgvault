@@ -32,7 +32,7 @@ type draftTextSpan struct {
 // paragraphBreak locates the exact layout markup represented by a plain-text
 // newline. Adjacent matching paragraphs can be joined without moving inline
 // markup or changing the style of the following text.
-func paragraphBreak(gap, leftBlock, rightBlock string) (start, end int, ok bool) {
+func paragraphBreak(gap, leftBlock, rightBlock string) bool {
 	tokens := xhtml.NewTokenizer(strings.NewReader(gap))
 	type tagToken struct {
 		kind      xhtml.TokenType
@@ -43,7 +43,7 @@ func paragraphBreak(gap, leftBlock, rightBlock string) (start, end int, ok bool)
 		kind := tokens.Next()
 		if kind == xhtml.ErrorToken {
 			if !errors.Is(tokens.Err(), io.EOF) {
-				return 0, 0, false
+				return false
 			}
 			break
 		}
@@ -51,14 +51,14 @@ func paragraphBreak(gap, leftBlock, rightBlock string) (start, end int, ok bool)
 			continue
 		}
 		if kind != xhtml.StartTagToken && kind != xhtml.SelfClosingTagToken && kind != xhtml.EndTagToken {
-			return 0, 0, false
+			return false
 		}
 		raw := string(tokens.Raw())
 		name, _ := tokens.TagName()
 		tags = append(tags, tagToken{kind, string(name), raw})
 	}
 	if len(tags) == 0 {
-		return 0, 0, false
+		return false
 	}
 	// Remove only a complete boundary. In particular, never discard ancestor
 	// wrappers or leave a paragraph boundary behind when removing a <br>.
@@ -66,14 +66,46 @@ func paragraphBreak(gap, leftBlock, rightBlock string) (start, end int, ok bool)
 		(tags[0].name == "p" || tags[0].name == "div") &&
 		tags[1].kind == xhtml.StartTagToken && tags[1].name == tags[0].name &&
 		leftBlock == rightBlock && tags[1].raw == rightBlock {
-		return 0, len(gap), true
+		return true
 	}
 	for _, tag := range tags {
 		if tag.name != "br" || tag.kind == xhtml.EndTagToken {
+			return false
+		}
+	}
+	return true
+}
+
+// terminalDraftBreak finds a single trailing break without removing its wrappers.
+func terminalDraftBreak(suffix string) (int, int, bool) {
+	tok := xhtml.NewTokenizer(strings.NewReader(suffix))
+	at, start, end := 0, -1, -1
+	for {
+		kind := tok.Next()
+		if kind == xhtml.ErrorToken {
+			return start, end, errors.Is(tok.Err(), io.EOF) && start >= 0
+		}
+		begin := at
+		at += len(tok.Raw())
+		switch kind {
+		case xhtml.TextToken:
+			if strings.TrimSpace(string(tok.Text())) != "" {
+				return 0, 0, false
+			}
+		case xhtml.EndTagToken:
+		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
+			name, _ := tok.TagName()
+			if string(name) != "br" {
+				return 0, 0, false
+			}
+			if start >= 0 {
+				return -2, 0, false // Multiple terminal breaks are ambiguous.
+			}
+			start, end = begin, at
+		default:
 			return 0, 0, false
 		}
 	}
-	return 0, len(gap), true
 }
 
 // matchDraftText maps plain offsets to HTML token offsets, allowing client
@@ -148,13 +180,6 @@ func draftDecorationOnly(gap string) bool {
 func editDraftHTML(original, plain, edited string) (string, error) {
 	plain = strings.ReplaceAll(plain, "\r\n", "\n")
 	edited = strings.ReplaceAll(edited, "\r\n", "\n")
-	// Mail clients commonly serialize an extra terminal CRLF in the plain
-	// alternative. It has no corresponding HTML text node.
-	if trimmed, ok := strings.CutSuffix(plain, "\n"); ok {
-		plain = trimmed
-		edited = strings.TrimSuffix(edited, "\n")
-	}
-	edits := udiff.Strings(plain, edited)
 	var spans []draftTextSpan
 	tok := xhtml.NewTokenizer(strings.NewReader(original))
 	plainAt, htmlAt := 0, 0
@@ -229,8 +254,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if gap := plain[plainAt:at]; len(spans) > 0 && strings.Contains(gap, "\n") && strings.TrimSpace(gap) == "" {
 				prev := spans[len(spans)-1]
 				base := prev.htmlEnd
-				if a, b, ok := paragraphBreak(original[base:start], prev.block, block); ok {
-					spans = append(spans, draftTextSpan{start: plainAt, end: at, htmlStart: base + a, htmlEnd: base + b, value: gap, layout: true})
+				if paragraphBreak(original[base:start], prev.block, block) {
+					spans = append(spans, draftTextSpan{start: plainAt, end: at, htmlStart: base, htmlEnd: start, value: gap, layout: true})
 				}
 			}
 			span := draftTextSpan{start: at, end: at + len(positions) - 1, positions: positions, htmlStart: start, htmlEnd: htmlAt, value: decoded, block: block}
@@ -245,6 +270,28 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			plainAt = at + len(positions) - 1
 		}
 	}
+	// A final explicit <br> represents a real newline; otherwise a terminal
+	// newline may be the MIME serializer's CRLF and has no HTML counterpart.
+	if strings.HasSuffix(plain, "\n") {
+		mapped := false
+		if len(spans) > 0 && plain[plainAt:] == "\n" {
+			base := spans[len(spans)-1].htmlEnd
+			start, end, ok := terminalDraftBreak(original[base:])
+			if start == -2 {
+				return "", errors.New("ambiguous terminal HTML breaks")
+			}
+			if ok {
+				spans = append(spans, draftTextSpan{start: plainAt, end: len(plain), htmlStart: base + start, htmlEnd: base + end, value: "\n", layout: true})
+				plainAt = len(plain)
+				mapped = true
+			}
+		}
+		if !mapped && plainAt < len(plain) {
+			plain = strings.TrimSuffix(plain, "\n")
+			edited = strings.TrimSuffix(edited, "\n")
+		}
+	}
+	edits := udiff.Strings(plain, edited)
 	if !draftDecorationOnly(plain[plainAt:]) {
 		return "", errors.New("draft text and HTML alternatives differ")
 	}

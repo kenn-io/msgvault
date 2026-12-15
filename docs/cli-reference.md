@@ -931,9 +931,11 @@ and keeps the quoted text and attachments. A draft saved by a mail client with
 plain-text and HTML alternatives can also be edited; the edit updates
 both alternatives and preserves unrelated formatting, inline images, and
 attachments. Plain-only decorations such as link URLs and quote prefixes can be
-retained when the edit can be located safely in the HTML. HTML-only drafts,
-edits that cannot be located safely, and unsupported MIME structures
-return `invalid_draft` before changing the provider draft.
+retained when the edit can be located safely in the HTML. Supported structures
+include a two-part `multipart/alternative` with plain text and HTML (including a `multipart/related` HTML part), optionally as the primary
+part of `multipart/mixed` or `multipart/related`. An alternative containing a
+`multipart/mixed` part is unsupported. HTML-only drafts, edits that cannot be
+located safely, and unsupported MIME structures return `invalid_draft` before changing the provider draft.
 
 `draft-get` reads retained archive content, including discarded drafts, without
 connecting to a provider or needing the source's draft mutation grant. For IMAP

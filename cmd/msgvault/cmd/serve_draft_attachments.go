@@ -14,7 +14,7 @@ import (
 
 // forwardDraftAttachmentWrites carries retained catalog rows onto a replacement draft.
 func (a *storeAPIAdapter) forwardDraftAttachmentWrites(ctx context.Context, currentMessageID int64, replacement imaplib.ReplyDraft) ([]store.AttachmentWrite, error) {
-	if replacement.Parsed == nil || len(replacement.Parsed.Attachments) == 0 {
+	if !imaplib.IsGeneratedForward(replacement.Raw) && (replacement.Parsed == nil || len(replacement.Parsed.Attachments) == 0) {
 		return nil, nil
 	}
 	refs, err := a.store.MessageMIMEAttachmentsContext(ctx, currentMessageID)

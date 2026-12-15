@@ -29,6 +29,16 @@ func TestClientRichDraftPartsAndSafety(t *testing.T) {
 	require.Contains(t, string(got.Raw), "\r\nMTIzNA==\r\n")
 	require.Contains(t, string(got.Raw), "X-Custom: retained\r\n")
 	require.Contains(t, string(got.Raw), "In-Reply-To: <parent@example.com>\r\n")
+	defaultAttachment := strings.Replace(mixed, "Content-Type: application/octet-stream; name=file.bin\r\n", "", 1)
+	retained, err := BuildIMAPDraftReplacement([]byte(defaultAttachment), "Hello friend", now, "new@example.com")
+	require.NoError(t, err)
+	require.Contains(t, string(retained.Raw), "MTIzNA==")
+	require.Len(t, retained.Parsed.Attachments, 1)
+	require.Equal(t, "file.bin", retained.Parsed.Attachments[0].Filename)
+	require.Equal(t, []byte("1234"), retained.Parsed.Attachments[0].Content)
+	ambiguousDefault := strings.Replace(defaultAttachment, "Content-Disposition: attachment; filename=file.bin\r\n", "", 1)
+	_, err = BuildIMAPDraftReplacement([]byte(ambiguousDefault), "Hello friend", now, "new@example.com")
+	require.ErrorContains(t, err, "ambiguous draft body part")
 	// Both alternatives have two children; the related root contains a second
 	// explicit plain body alongside real HTML.
 	duplicate := headers + "Content-Type: multipart/alternative; boundary=outer\r\n\r\n--outer\r\nContent-Type: text/plain\r\n\r\nHello world\r\n--outer\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n--rel\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/plain\r\n\r\nHello world\r\n--inner\r\nContent-Type: text/html\r\n\r\n<p>Hello world</p>\r\n--inner--\r\n--rel\r\nContent-Type: image/png\r\nContent-ID: <pic>\r\n\r\nimage\r\n--rel--\r\n--outer--\r\n"
@@ -96,6 +106,8 @@ func TestClientRichDraftWhitespaceAndDecorations(t *testing.T) {
 		{"link and quote", "Hello link <https://example.test>\n> quoted", "<p>Hello <a href=\"https://example.test\">link</a></p><blockquote>quoted</blockquote>", "Hi link <https://example.test>\n> quoted", "<p>Hi <a href=\"https://example.test\">link</a></p><blockquote>quoted</blockquote>"},
 		{"trailing newline", "Hello\n", "<p>Hello</p>", "Hello\n\n", "Hello<br>"},
 		{"removed terminal newline", "Hello\n", "<p>Hello</p>", "Hello", "<p>Hello</p>"},
+		{"removed explicit terminal break", "Hello\n", "<p>Hello<br></p>", "Hello", "<p>Hello</p>"},
+		{"retained explicit terminal break", "Hello\n", "<p>Hello<br></p>", "Hi\n", "<p>Hi<br></p>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
@@ -103,7 +115,9 @@ func TestClientRichDraftWhitespaceAndDecorations(t *testing.T) {
 			require.Contains(t, got, tc.want)
 		})
 	}
-	_, err := editDraftHTML("<p>Hello <a>link</a></p>", "Hello link <https://example.test>", "Hello link <https://other.test>")
+	_, err := editDraftHTML("<p>Hello<br><br></p>", "Hello\n", "Hello")
+	require.ErrorContains(t, err, "ambiguous terminal HTML breaks")
+	_, err = editDraftHTML("<p>Hello <a>link</a></p>", "Hello link <https://example.test>", "Hello link <https://other.test>")
 	require.Error(t, err)
 }
 

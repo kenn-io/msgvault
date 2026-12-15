@@ -55,9 +55,6 @@ func renderRichDraft(envelope plainTextEnvelope, body string, now time.Time, cur
 	if err := update.multipart(writer, bytes.NewReader(source), mediaType, oldBoundary, params["start"], 0); err != nil {
 		return ReplyDraft{}, err
 	}
-	if !update.foundPlain || !update.foundHTML {
-		return ReplyDraft{}, errors.New("draft replacement does not support a message without matching plain-text and HTML alternatives")
-	}
 	var raw bytes.Buffer
 	if err := writeRichHeaders(&raw, currentRaw, now, envelope.MessageID, mime.FormatMediaType(mediaType, params)); err != nil {
 		return ReplyDraft{}, err
@@ -135,9 +132,13 @@ func (u *richDraftBody) multipart(w *multipart.Writer, src io.Reader, mediaType,
 				return errors.New("duplicate draft MIME header")
 			}
 		}
-		typ, params, typeErr := mime.ParseMediaType(part.Header.Get("Content-Type"))
-		if typeErr != nil {
-			return fmt.Errorf("invalid draft MIME content type: %w", typeErr)
+		typ, params := "text/plain", map[string]string{}
+		if len(part.Header.Values("Content-Type")) > 0 {
+			var typeErr error
+			typ, params, typeErr = mime.ParseMediaType(part.Header.Get("Content-Type"))
+			if typeErr != nil {
+				return fmt.Errorf("invalid draft MIME content type: %w", typeErr)
+			}
 		}
 		disp := ""
 		if value := part.Header.Get("Content-Disposition"); value != "" {
@@ -232,6 +233,11 @@ func (u *richDraftBody) multipart(w *multipart.Writer, src io.Reader, mediaType,
 		}
 		if w == nil {
 			continue
+		}
+		// Make the MIME default explicit so the shared parser retains file parts
+		// that arrived without a Content-Type header.
+		if len(part.Header.Values("Content-Type")) == 0 {
+			part.Header.Set("Content-Type", "text/plain; charset=us-ascii")
 		}
 		out, err := w.CreatePart(part.Header)
 		if err != nil {

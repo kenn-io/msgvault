@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	emersionimap "github.com/emersion/go-imap/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -13,6 +15,7 @@ import (
 	imaplib "go.kenn.io/msgvault/internal/imap"
 	msgmime "go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 // An external mail client replaces the provider draft before the next edit.
@@ -106,4 +109,50 @@ func TestRichIMAPDraftRecoveryPreservesHTMLAndAttachments(t *testing.T) {
 	err = fixture.store.DB().QueryRowContext(t.Context(), fixture.store.Rebind("SELECT body_html FROM message_bodies WHERE message_id = ?"), published.CurrentMessageID).Scan(&bodyHTML)
 	require.NoError(t, err)
 	assert.Contains(t, bodyHTML, "<b>friend</b>")
+}
+
+// Exercise a stored client-shaped draft through the normal IMAP edit path.
+func TestRichIMAPDraftNormalEditPreservesAttachments(t *testing.T) {
+	addr, user := testutil.StartIMAPMemServerForDrafts(t, testutil.IMAPDraftServerOptions{
+		MessagesPerMailbox: map[string]int{"Drafts": 0},
+		Caps:               emersionimap.CapSet{emersionimap.CapIMAP4rev1: {}, emersionimap.CapUIDPlus: {}},
+	})
+	raw := []byte("From: alice@example.com\r\nTo: bob@example.com\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nHello world\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>Hello <b>world</b></p>\r\n--a--\r\n--m\r\nContent-Type: application/octet-stream; name=file.bin\r\nContent-Disposition: attachment; filename=file.bin\r\nContent-Transfer-Encoding: base64\r\n\r\nMTIzNA==\r\n--m--\r\n")
+	fixture := newReviewManagedLifecycleFixtureOnServer(t, addr, func() {
+		testutil.AppendIMAPRawMessage(t, user, "Drafts", raw)
+	})
+	require.NoError(t, fixture.store.UpsertMessageRaw(fixture.draft.CurrentMessageID, raw))
+	parsed, err := msgmime.Parse(raw)
+	require.NoError(t, err)
+	require.Len(t, parsed.Attachments, 1)
+	part := parsed.Attachments[0]
+	require.NoError(t, fixture.store.UpsertAttachmentRecord(t.Context(), fixture.draft.CurrentMessageID, store.AttachmentWrite{Filename: part.Filename, MIMEType: part.ContentType, ContentHash: part.ContentHash, Size: int64(part.Size), SourcePartKey: part.PartKey, State: attachmentpolicy.StateStored}))
+	for i, body := range []string{"Hello friend", "Hello companion"} {
+		_, err := runReviewLifecycle(t, fixture.adapter, "draft-edit", fixture.draft.DraftID, "--revision", strconv.Itoa(i+1), "--body", body, "--json")
+		require.NoError(t, err)
+		draft, err := fixture.store.GetIMAPDraftContext(t.Context(), fixture.draft.DraftID)
+		require.NoError(t, err)
+		require.Equal(t, int64(i+2), draft.Revision)
+		_, savedRaw, err := fixture.store.GetMessageBodyAndRawContext(t.Context(), draft.CurrentMessageID)
+		require.NoError(t, err)
+		saved, err := msgmime.Parse(savedRaw)
+		require.NoError(t, err)
+		require.Contains(t, saved.BodyHTML, "<b>"+strings.TrimPrefix(body, "Hello ")+"</b>")
+		refs, err := fixture.store.MessageMIMEAttachmentsContext(t.Context(), draft.CurrentMessageID)
+		require.NoError(t, err)
+		require.Len(t, refs, 1)
+		require.Equal(t, part.ContentHash, refs[0].ContentHash)
+	}
+}
+
+func TestForwardDraftWithoutAttachmentsKeepsEmptyWrites(t *testing.T) {
+	fixture, _ := newDraftRecoveryFixture(t)
+	forward, err := imaplib.BuildForward(imaplib.ForwardOptions{
+		From: "alice@example.com", To: []string{"bob@example.com"}, Subject: "Example",
+	}, time.Time{}, "forward@example.com")
+	require.NoError(t, err)
+	writes, err := fixture.adapter.forwardDraftAttachmentWrites(t.Context(), fixture.draft.CurrentMessageID, forward)
+	require.NoError(t, err)
+	require.NotNil(t, writes)
+	require.Empty(t, writes)
 }
