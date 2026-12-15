@@ -668,8 +668,6 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 		}
 	}
 	rename(`{"name":"Team","new_name":"Archive","dry_run":true}`, http.StatusUnprocessableEntity)
-	rename(`{"name":"Team","new_name":"Archive\u0000"}`, http.StatusBadRequest)
-	rename(`{"name":"Team\u0000","new_name":"Archive"}`, http.StatusBadRequest)
 	unchanged, err := st.GetCollectionByName("Team")
 	require.NoError(err)
 	assert.Equal(coll, unchanged)
@@ -683,7 +681,6 @@ func TestHandleCLICollectionMutations(t *testing.T) {
 	_, err = st.CreateCollection("Work", "", []int64{alice.ID})
 	require.NoError(err)
 	rename(`{"name":"Archive","new_name":"Work"}`, http.StatusBadRequest)
-	rename(`{"name":"Team","new_name":"Missing"}`, http.StatusNotFound)
 	rename(`{"name":"Team","new_name":"Team"}`, http.StatusNotFound)
 
 	deleteHTTPReq := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/cli/collections/Archive", nil)

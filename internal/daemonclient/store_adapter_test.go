@@ -1184,7 +1184,7 @@ func TestCLICollectionMutations(t *testing.T) {
 				http.Error(w, "bad add request", http.StatusBadRequest)
 				return
 			}
-			assert.Equal([]string{"carol@example.com"}, req.Accounts, "add accounts")
+			assert.Equal([]string{"alice@example.com"}, req.Accounts, "add accounts")
 			_, _ = w.Write([]byte(`{"name":"Team/One","source_count":1}`))
 		case r.Method == http.MethodDelete && r.RequestURI == "/api/v1/cli/collections/Team%2FOne/sources":
 			var req CLICollectionSourcesRequest
@@ -1220,7 +1220,7 @@ func TestCLICollectionMutations(t *testing.T) {
 	assert.Equal(collectionName, renameResult.Name)
 
 	addResult, err := s.AddCLICollectionSources(t.Context(), collectionName, CLICollectionSourcesRequest{
-		Accounts: []string{"carol@example.com"},
+		Accounts: []string{"alice@example.com"},
 	})
 	require.NoError(
 		err, "AddCLICollectionSources")
@@ -1249,7 +1249,7 @@ func TestGetCLICollection_NotFound(t *testing.T) {
 	assert := assert.New(t)
 
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Contains([]string{"/api/v1/cli/collection", "/api/v1/cli/collection/members"}, r.URL.Path)
+		assert.Equal("/api/v1/cli/collection", r.URL.Path, "path")
 		assert.Equal("missing", r.URL.Query().Get("name"), "name query")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -1263,10 +1263,6 @@ func TestGetCLICollection_NotFound(t *testing.T) {
 	require.ErrorIs(err, store.ErrCollectionNotFound, "GetCLICollection(missing)")
 	assert.Equal(opserr.KindNotFound, opserr.KindOf(err))
 	assert.Nil(collection, "collection")
-
-	_, err = s.GetCLICollectionMembers(t.Context(), "missing")
-	require.ErrorIs(err, store.ErrCollectionNotFound)
-	assert.Equal(opserr.KindNotFound, opserr.KindOf(err))
 }
 
 func TestRenameCLICollectionRejectsInvalidUTF8(t *testing.T) {

@@ -250,12 +250,12 @@ func runCollectionRename(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	renderCollectionRenameResult(cmd.OutOrStdout(), strings.TrimSpace(args[0]), *result)
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Renamed collection %q to %q.\n",
+		strings.TrimSpace(args[0]), result.Name)
+	if err != nil {
+		return fmt.Errorf("collection renamed to %q, but writing confirmation failed: %w", result.Name, err)
+	}
 	return nil
-}
-
-func renderCollectionRenameResult(out io.Writer, name string, result collectionops.MutationResult) {
-	_, _ = fmt.Fprintf(out, "Renamed collection %q to %q.\n", name, result.Name)
 }
 
 func runCollectionDelete(cmd *cobra.Command, args []string) error {

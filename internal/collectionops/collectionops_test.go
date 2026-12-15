@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/opserr"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -113,14 +114,27 @@ func TestResolveCollection(t *testing.T) {
 	})
 }
 
-func TestRenameRequiresBothNames(t *testing.T) {
-	st := storetest.New(t).Store
-	for _, req := range []RenameRequest{
-		{Name: " ", NewName: "Work"},
-		{Name: "Team", NewName: " "},
+func TestRenameErrors(t *testing.T) {
+	f := storetest.New(t)
+	_, err := f.Store.CreateCollection("Team", "", []int64{f.Source.ID})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, newName string
+		kind          opserr.Kind
+		cause         error
+	}{
+		{" ", "Work", opserr.KindInvalid, ErrNameRequired},
+		{"Team", " ", opserr.KindInvalid, ErrNameRequired},
+		{"Team\x00", "Work", opserr.KindInvalid, nil},
+		{"Team", "Work\x00", opserr.KindInvalid, nil},
+		{"Team", "Team", opserr.KindInvalid, store.ErrCollectionExists},
+		{"Missing", "Work", opserr.KindNotFound, store.ErrCollectionNotFound},
+		{"All", "Work", opserr.KindInvalid, store.ErrCollectionImmutable},
 	} {
-		_, err := Rename(t.Context(), st, req)
-		require.ErrorIs(t, err, ErrNameRequired)
-		assert.Equal(t, opserr.KindInvalid, opserr.KindOf(err))
+		_, err := Rename(t.Context(), f.Store, RenameRequest{Name: tc.name, NewName: tc.newName})
+		assert.Equal(t, tc.kind, opserr.KindOf(err), "%q to %q", tc.name, tc.newName)
+		if tc.cause != nil {
+			require.ErrorIs(t, err, tc.cause)
+		}
 	}
 }

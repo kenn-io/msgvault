@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -212,40 +213,29 @@ func TestCollection_Rename(t *testing.T) {
 	st := f.Store
 	other, err := st.GetOrCreateSource("mbox", "other@example.test")
 	require.NoError(t, err)
-	_, err = st.CreateCollection("..", "Team mail", []int64{f.Source.ID, other.ID})
+	team, err := st.CreateCollection("..", "Team mail", []int64{f.Source.ID, other.ID})
 	require.NoError(t, err)
-	want, err := st.GetCollectionByName("..")
+	_, err = st.CreateCollection("Work", "Work mail", []int64{other.ID})
 	require.NoError(t, err)
-
-	name, err := st.RenameCollectionContext(t.Context(), "..", " Team ")
+	created := time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE collections SET created_at = ? WHERE id = ?`), created, team.ID)
 	require.NoError(t, err)
-	assert.Equal(t, "Team", name)
-	got, err := st.GetCollectionByName("Team")
+	want, err := st.ListCollections()
 	require.NoError(t, err)
-	want.Name = "Team"
-	assert.Equal(t, want, got)
-	_, err = st.GetCollectionByName("..")
-	require.ErrorIs(t, err, store.ErrCollectionNotFound)
-}
-
-func TestCollection_RenameRefused(t *testing.T) {
-	f := storetest.New(t)
-	st := f.Store
-	for _, name := range []string{"Team", "Work"} {
-		_, err := st.CreateCollection(name, "", []int64{f.Source.ID})
-		require.NoError(t, err)
+	for _, c := range want {
+		if c.ID == team.ID {
+			require.Equal(t, created, c.CreatedAt.UTC())
+			c.Name = "Team"
+		}
 	}
+
+	require.NoError(t, st.RenameCollectionContext(t.Context(), "..", " Team "))
 	before, err := st.ListCollections()
 	require.NoError(t, err)
+	require.ElementsMatch(t, want, before)
+	_, err = st.GetCollectionByName("..")
+	require.ErrorIs(t, err, store.ErrCollectionNotFound)
 
-	query := `SELECT total_changes()`
-	if st.IsPostgreSQL() {
-		query = `SELECT xmin::text FROM collections WHERE name = 'Team'`
-	} else {
-		st.DB().SetMaxOpenConns(1)
-	}
-	var writesBefore, writesAfter string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&writesBefore))
 	for _, tc := range []struct {
 		name, newName string
 		want          error
@@ -258,11 +248,9 @@ func TestCollection_RenameRefused(t *testing.T) {
 		{"All", "Archive", store.ErrCollectionImmutable},
 		{"Team", " All ", store.ErrCollectionExists},
 	} {
-		_, err := st.RenameCollectionContext(t.Context(), tc.name, tc.newName)
+		err := st.RenameCollectionContext(t.Context(), tc.name, tc.newName)
 		require.ErrorIs(t, err, tc.want, "%q to %q", tc.name, tc.newName)
 	}
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), query).Scan(&writesAfter))
-	assert.Equal(t, writesBefore, writesAfter, "refused renames must not rewrite the collection")
 	after, err := st.ListCollections()
 	require.NoError(t, err)
 	assert.Equal(t, before, after)

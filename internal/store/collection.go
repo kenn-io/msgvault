@@ -363,35 +363,34 @@ func collectionExistsError(name string) error {
 	return fmt.Errorf("collection %q already exists: %w", name, ErrCollectionExists)
 }
 
-func (s *Store) RenameCollectionContext(ctx context.Context, name, newName string) (string, error) {
+func (s *Store) RenameCollectionContext(ctx context.Context, name, newName string) error {
 	name = strings.TrimSpace(name)
 	newName = strings.TrimSpace(newName)
 	if name == "" || newName == "" {
-		return "", ErrCollectionNameRequired
+		return ErrCollectionNameRequired
 	}
 	if name == DefaultCollectionName {
-		return "", ErrCollectionImmutable
+		return ErrCollectionImmutable
 	}
-	if name == newName {
+	if name == newName || newName == DefaultCollectionName {
 		if _, err := s.getCollectionIDContext(ctx, name); err != nil {
-			return "", err
+			return err
 		}
-		return "", collectionExistsError(newName)
+		return collectionExistsError(newName)
 	}
-	var stored string
-	err := s.db.QueryRowContext(ctx,
-		`UPDATE collections SET name = ? WHERE name = ? RETURNING name`, newName, name,
-	).Scan(&stored)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "", ErrCollectionNotFound
-	case err == nil:
-		return stored, nil
-	case s.dialect.IsConflictError(err):
-		return "", collectionExistsError(newName)
-	default:
-		return "", fmt.Errorf("rename collection: %w", err)
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE collections SET name = ? WHERE name = ?`, newName, name,
+	)
+	if err != nil {
+		if s.dialect.IsConflictError(err) {
+			return collectionExistsError(newName)
+		}
+		return fmt.Errorf("rename collection: %w", err)
 	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrCollectionNotFound
+	}
+	return nil
 }
 
 // DeleteCollection drops the collection. Sources and messages untouched.

@@ -3,11 +3,12 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -24,7 +25,7 @@ import (
 
 func TestCollectionListUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 	assert := assert.New(t)
-	server, requests := collectionHTTPDaemon(t)
+	server, requests := collectionHTTPDaemon(t, teamCollectionJSON)
 	out := runCollectionHTTPCommand(t, server, "list")
 
 	assert.Equal(int32(1), requests.Load(), "collection endpoint calls")
@@ -43,7 +44,7 @@ func TestCollectionShowUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 	assert.Contains(out, "Collection: Team")
 	assert.Contains(out, "Description: Team mail")
 	assert.Contains(out, "Sources: 2")
-	assert.Contains(out, "Messages: 1,234")
+	assert.Contains(out, "Messages: 1,234 active (+56 deleted from source)")
 	assert.Contains(out, "Created: 2024-01-02 03:04")
 	assert.Contains(out, "Personal (id 7)")
 	assert.Contains(out, "bob@example.com (id 8)")
@@ -284,59 +285,63 @@ func TestCollectionRenameDotSegments(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("mbox", "alice@example.test")
 	require.NoError(t, err)
-	for _, name := range []string{"Team", "sources", "Work"} {
-		_, err := st.CreateCollection(name, "", []int64{src.ID})
-		require.NoError(t, err)
-	}
+	team, err := st.CreateCollection("Team", "", []int64{src.ID})
+	require.NoError(t, err)
+	_, err = st.CreateCollection("sources", "", []int64{src.ID})
+	require.NoError(t, err)
 	startStoreAPIDaemon(t, dir, st, nil)
-	for _, tc := range []struct{ from, to string }{{"Team", "."}, {"Work", ".."}} {
-		out := runCollectionCommand(t, dir, "rename", " "+tc.from+" ", " "+tc.to+" ")
-		assert.Equal(t, fmt.Sprintf("Renamed collection %q to %q.\n", tc.from, tc.to), out)
-		runCollectionCommand(t, dir, "remove", tc.to, "--accounts", src.Identifier)
-		other, err := st.GetCollectionByName("sources")
-		require.NoError(t, err)
-		assert.Equal(t, []int64{src.ID}, other.SourceIDs)
-		target, err := st.GetCollectionByName(tc.to)
-		require.NoError(t, err)
-		assert.Empty(t, target.SourceIDs)
-		runCollectionCommand(t, dir, "add", tc.to, "--accounts", src.Identifier)
-		var shown daemonclient.CLICollection
-		out = runCollectionCommand(t, dir, "show", tc.to, "--json")
-		require.NoError(t, json.Unmarshal([]byte(out), &shown))
-		assert.Equal(t, target.ID, shown.ID)
-		assert.Equal(t, []int64{src.ID}, shown.SourceIDs)
-		runCollectionCommand(t, dir, "delete", tc.to)
-		_, err = st.GetCollectionByName(tc.to)
-		require.ErrorIs(t, err, store.ErrCollectionNotFound)
-	}
+
+	out := runCollectionCommand(t, dir, "rename", " Team ", " . ")
+	assert.Equal(t, "Renamed collection \"Team\" to \".\".\n", out)
+	runCollectionCommand(t, dir, "remove", ".", "--accounts", src.Identifier)
+	other, err := st.GetCollectionByName("sources")
+	require.NoError(t, err)
+	assert.Equal(t, []int64{src.ID}, other.SourceIDs)
+	var shown daemonclient.CLICollection
+	out = runCollectionCommand(t, dir, "show", ".", "--json")
+	require.NoError(t, json.Unmarshal([]byte(out), &shown))
+	assert.Equal(t, team.ID, shown.ID)
+	assert.Equal(t, []int64{}, shown.SourceIDs)
+	assert.Empty(t, shown.Sources)
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(testInvocationContext(t.Context(), lifecycleTestConfig(dir), invocationOptions{useLocal: true}))
+	cmd.SetOut(failingSearchWriter{})
+	err = runCollectionRename(cmd, []string{".", ".."})
+	require.ErrorIs(t, err, io.ErrClosedPipe)
+	assert.ErrorContains(t, err, `collection renamed to ".."`)
+	runCollectionCommand(t, dir, "add", "..", "--accounts", src.Identifier)
+	target, err := st.GetCollectionByName("..")
+	require.NoError(t, err)
+	assert.Equal(t, team.ID, target.ID)
+	assert.Equal(t, []int64{src.ID}, target.SourceIDs)
+	runCollectionCommand(t, dir, "delete", "..")
+	_, err = st.GetCollectionByName("..")
+	require.ErrorIs(t, err, store.ErrCollectionNotFound)
 }
 
+const teamCollectionJSON = `{
+	"id":10, "name":"Team", "description":"Team mail", "created_at":"2024-01-02T03:04:05Z",
+	"source_ids":[7,8], "message_count":1234, "source_deleted_count":56,
+	"sources":[
+		{"id":7,"identifier":"alice@example.com","display_name":"Personal"},
+		{"id":8,"identifier":"bob@example.com"}
+	]
+}`
+
 func TestCollectionJSON(t *testing.T) {
-	server, requests := collectionHTTPDaemon(t)
-	const want = `{
-		"id":10, "name":"Team", "description":"Team mail", "created_at":"2024-01-02T03:04:05Z",
-		"source_ids":[7,8], "message_count":1234, "source_deleted_count":0,
-		"sources":[
-			{"id":7,"identifier":"alice@example.com","display_name":"Personal"},
-			{"id":8,"identifier":"bob@example.com"}
-		]
-	}`
-	assert.JSONEq(t, "["+want+"]", runCollectionHTTPCommand(t, server, "list", "--json"))
-	assert.JSONEq(t, want, runCollectionHTTPCommand(t, server, "show", "Team", "--json"))
+	server, requests := collectionHTTPDaemon(t, teamCollectionJSON)
+	assert.JSONEq(t, "["+teamCollectionJSON+"]", runCollectionHTTPCommand(t, server, "list", "--json"))
+	assert.JSONEq(t, teamCollectionJSON, runCollectionHTTPCommand(t, server, "show", "Team", "--json"))
 	assert.Equal(t, int32(2), requests.Load())
 }
 
 func TestCollectionListEmptyJSON(t *testing.T) {
-	server, _ := collectionHTTPDaemonWithList(t, true)
+	server, _ := collectionHTTPDaemon(t)
 	assert.JSONEq(t, "[]", runCollectionHTTPCommand(t, server, "list", "--json"))
 }
 
-func collectionHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
-	t.Helper()
-	return collectionHTTPDaemonWithList(t, false)
-}
-
-func collectionHTTPDaemonWithList(t *testing.T, empty bool) (*httptest.Server, *atomic.Int32) {
+func collectionHTTPDaemon(t *testing.T, collections ...string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	requests := &atomic.Int32{}
 	mux := http.NewServeMux()
@@ -349,28 +354,7 @@ func collectionHTTPDaemonWithList(t *testing.T, empty bool) (*httptest.Server, *
 		case http.MethodGet:
 			requests.Add(1)
 			w.Header().Set("Content-Type", "application/json")
-			if empty {
-				_, _ = w.Write([]byte(`{"collections":[]}`))
-				return
-			}
-			_, _ = w.Write([]byte(`{
-				"collections": [{
-					"id": 10,
-					"name": "Team",
-					"description": "Team mail",
-					"created_at": "2024-01-02T03:04:05Z",
-					"source_ids": [7, 8],
-					"message_count": 1234,
-					"sources": [{
-						"id": 7,
-						"identifier": "alice@example.com",
-						"display_name": "Personal"
-					}, {
-						"id": 8,
-						"identifier": "bob@example.com"
-					}]
-				}]
-			}`))
+			_, _ = w.Write([]byte(`{"collections":[` + strings.Join(collections, ",") + `]}`))
 		case http.MethodPost:
 			var req struct {
 				Name     string   `json:"name"`
@@ -429,24 +413,7 @@ func collectionHTTPDaemonWithList(t *testing.T, empty bool) (*httptest.Server, *
 		}
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{
-			"collection": {
-				"id": 10,
-				"name": "Team",
-				"description": "Team mail",
-				"created_at": "2024-01-02T03:04:05Z",
-				"source_ids": [7, 8],
-				"message_count": 1234,
-				"sources": [{
-					"id": 7,
-					"identifier": "alice@example.com",
-					"display_name": "Personal"
-				}, {
-					"id": 8,
-					"identifier": "bob@example.com"
-				}]
-			}
-		}`))
+		_, _ = w.Write([]byte(`{"collection":` + teamCollectionJSON + `}`))
 	})
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)

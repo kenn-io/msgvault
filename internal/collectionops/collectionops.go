@@ -35,7 +35,7 @@ type Store interface {
 	CreateCollection(name, description string, sourceIDs []int64) (*store.Collection, error)
 	AddSourcesToCollection(name string, sourceIDs []int64) error
 	RemoveSourcesFromCollection(name string, sourceIDs []int64) error
-	RenameCollectionContext(ctx context.Context, name, newName string) (string, error)
+	RenameCollectionContext(ctx context.Context, name, newName string) error
 	DeleteCollection(name string) error
 }
 
@@ -130,11 +130,10 @@ func Rename(ctx context.Context, st Store, req RenameRequest) (MutationResult, e
 	if strings.ContainsRune(req.Name, 0) || strings.ContainsRune(req.NewName, 0) {
 		return MutationResult{}, opserr.Invalid(errors.New("collection names must not contain NUL"))
 	}
-	name, err := st.RenameCollectionContext(ctx, req.Name, req.NewName)
-	if err != nil {
+	if err := st.RenameCollectionContext(ctx, req.Name, req.NewName); err != nil {
 		return MutationResult{}, storeMutationError(err)
 	}
-	return MutationResult{Name: name}, nil
+	return MutationResult{Name: strings.TrimSpace(req.NewName)}, nil
 }
 
 // Delete deletes a collection without deleting member sources or messages.
