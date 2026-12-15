@@ -1326,8 +1326,14 @@ Keep capture running before Hex expires meetings:
   event is a best-effort signal, not a durable queue, and does not report later
   notes edits. msgvault uses scheduled folder scans, not that event stream.
 
-Audio is off by default. Set `recordings = true` to retain `system.wav` and
-`microphone.wav` as separate attachments, without mixing or transcoding:
+For Hex's default store, msgvault archives audio when you choose a **Keep audio**
+period in Hex. If you let audio follow **Keep meetings**, msgvault skips audio.
+To override this for a [Hex source](../configuration.md#hex-sources), set
+`recordings = false` to skip audio or `recordings = true` to include it even
+for a custom folder. Previously archived tracks stay in the archive.
+
+msgvault stores `system.wav` and `microphone.wav` as separate attachments
+without mixing or transcoding.
 
 - Missing, empty, recent or changing audio waits while text is archived.
   Each track retries independently.

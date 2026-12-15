@@ -225,7 +225,7 @@ func writeHexIssues(out io.Writer, summary *hex.ImportSummary) {
 // settings into an import.
 func hexImportOptions(source config.HexSource) hex.ImportOptions {
 	return hex.ImportOptions{
-		Recordings: source.Recordings, RecordingMaxBytes: source.EffectiveRecordingMaxBytes(),
+		Recordings: source.RecordingsEnabled(), RecordingMaxBytes: source.EffectiveRecordingMaxBytes(),
 		Identifier: source.Identifier, AccountEmail: source.AccountEmail,
 		MeetingsDir: source.EffectiveMeetingsDir(),
 	}
