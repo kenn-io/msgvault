@@ -280,6 +280,24 @@ func activityWatermark(ctx context.Context, queryer contextRowQuerier) (int64, e
 	return parsed, nil
 }
 
+// ActivityProjectionPendingContext reports queued or unscanned messages that
+// the projector has not consumed yet.
+func (s *Store) ActivityProjectionPendingContext(ctx context.Context) (bool, error) {
+	watermark, err := s.ActivityWatermarkContext(ctx)
+	if err != nil {
+		return false, err
+	}
+	var pending bool
+	if err := s.db.QueryRowContext(ctx, s.dialect.Rebind(`
+		SELECT EXISTS (SELECT 1 FROM activity_projection_queue WHERE revision > processed_revision)
+		    OR EXISTS (SELECT 1 FROM activity_projection_conversation_queue)
+		    OR EXISTS (SELECT 1 FROM messages WHERE id > ?)
+	`), watermark).Scan(&pending); err != nil {
+		return false, fmt.Errorf("check pending activity projection: %w", err)
+	}
+	return pending, nil
+}
+
 func (s *Store) SetActivityWatermarkContext(ctx context.Context, messageID int64) error {
 	if messageID < 0 {
 		return fmt.Errorf("%w: watermark must be non-negative", ErrInvalidActivity)

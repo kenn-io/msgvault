@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
 )
 
@@ -457,3 +458,17 @@ type busyOperationGate struct{}
 
 func (busyOperationGate) BeginWork() (func(), bool)                       { return nil, false }
 func (busyOperationGate) BeginWorkContext(context.Context) (func(), bool) { return nil, false }
+
+func TestTimelineReadQueuesStalledRebuild(t *testing.T) {
+	f := storetest.New(t)
+	_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+	require.NoError(t, err)
+	sched := newMockScheduler()
+	cfg := config.NewDefaultConfig()
+	cfg.Data.DataDir = t.TempDir()
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
+	assert.Equal(t, []string{"activity-projection"}, sched.startedJobs)
+}

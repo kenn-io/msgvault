@@ -60,6 +60,23 @@ func NewStoreSources(st *store.Store, cfg *config.Config) (Sources, error) {
 	}, nil
 }
 
+// activityState refuses reads across a timezone rebuild and reports whether
+// the index is unbuilt or behind the archive.
+func activityState(ctx context.Context, st *store.Store, loc *time.Location) (uninitialized, pending bool, err error) {
+	transition, err := st.ActivityTimezoneTransitionContext(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	if transition.Active {
+		return false, false, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
+	}
+	if transition.Target != "" && transition.Target != loc.String() {
+		return false, false, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q", ErrActivityRebuildRequired, transition.Target, loc.String())
+	}
+	pending, err = st.ActivityProjectionPendingContext(ctx)
+	return transition.Target == "", pending, err
+}
+
 // Build composes one bounded day, relationship, or anchor timeline view.
 func Build(ctx context.Context, src Sources, req Request) (*Timeline, error) {
 	if src.Store == nil {
@@ -77,22 +94,17 @@ func Build(ctx context.Context, src Sources, req Request) (*Timeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	transition, err := src.Store.ActivityTimezoneTransitionContext(ctx)
+	uninitialized, pending, err := activityState(ctx, src.Store, loc)
 	if err != nil {
 		return nil, err
-	}
-	if transition.Active {
-		return nil, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
-	}
-	if transition.Target != "" && transition.Target != loc.String() {
-		return nil, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q", ErrActivityRebuildRequired, transition.Target, loc.String())
 	}
 	out := &Timeline{
 		Mode:                  mode,
 		Timezone:              loc.String(),
 		TimezoneIsDefault:     src.ZoneDefault,
 		Now:                   now,
-		ActivityUninitialized: transition.Target == "",
+		ActivityUninitialized: uninitialized,
+		ActivityPending:       pending,
 	}
 
 	switch mode {
@@ -223,10 +235,10 @@ func buildDefaultDay(ctx context.Context, src Sources, req Request, loc *time.Lo
 	}
 	end, err := time.Parse(time.DateOnly, page.Bursts[0].LocalDate)
 	if err != nil {
-		return err
+		return fmt.Errorf("parse latest activity date: %w", err)
 	}
 	req.From, req.To = end.AddDate(0, 0, -(DefaultDays-1)).Format(time.DateOnly), end.Format(time.DateOnly)
-	*out = Timeline{Mode: out.Mode, Timezone: out.Timezone, TimezoneIsDefault: out.TimezoneIsDefault, Now: out.Now, ActivityUninitialized: out.ActivityUninitialized}
+	*out = Timeline{Mode: out.Mode, Timezone: out.Timezone, TimezoneIsDefault: out.TimezoneIsDefault, Now: out.Now, ActivityUninitialized: out.ActivityUninitialized, ActivityPending: out.ActivityPending}
 	return buildDay(ctx, src, req, loc, now, out)
 }
 

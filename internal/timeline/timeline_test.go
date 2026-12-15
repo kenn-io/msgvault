@@ -1370,3 +1370,22 @@ func TestTimelineActiveTimezoneTransitionOmitsCommand(t *testing.T) {
 	require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
 	assert.NotContains(t, err.Error(), "msgvault activity build")
 }
+
+func TestTimelineReportsActivityPendingUntilProjected(t *testing.T) {
+	f := storetest.New(t)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	pending := func() bool {
+		tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{Scope: timeline.Scope{Owner: true}})
+		require.NoError(t, err)
+		return tl.ActivityPending
+	}
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	assert.False(t, pending())
+	f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
+	assert.True(t, pending())
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	assert.False(t, pending())
+}

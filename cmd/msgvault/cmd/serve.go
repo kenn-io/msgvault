@@ -3249,11 +3249,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	emit func(api.CLIRunEvent) error,
 	run cliCommandSubprocessRunner,
 ) (runErr error) {
-	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
 	if api.IsCLIRunEmbeddingsBuild(req.Args) {
 		return a.runCLIEmbeddingsBuild(ctx, req, emit)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
+	defer a.queueProjectionAfterCLI(req.Args)
 	if len(req.Args) >= 2 && req.Args[0] == "attachment" && req.Args[1] == "verify" {
 		command := a.newDaemonVerifyAttachmentsCmd(req.Args[2:], emit)
 		if err := command.ExecuteContext(ctx); err != nil {

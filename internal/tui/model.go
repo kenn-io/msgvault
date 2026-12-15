@@ -1608,7 +1608,7 @@ func (m Model) Update(msg tea.Msg) (result tea.Model, command tea.Cmd) {
 	case meetingSearchLoadedMsg:
 		return m.handleMeetingSearchLoaded(msg)
 	case timelineLoadedMsg:
-		return m.handleTimelineLoaded(msg)
+		return m.handleTimelineMsg(msg)
 	case timelineReaderLoadedMsg:
 		return m.handleTimelineReaderLoaded(msg)
 	case meetingDetailLoadedMsg:

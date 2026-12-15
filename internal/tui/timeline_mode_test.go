@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -823,4 +824,58 @@ func TestTimelineDayStepsContinueFromTheDayStillLoading(t *testing.T) {
 	require.NotNil(cmd)
 	defer next.cancelTimelineRequest()
 	assert.Equal("2027-03-12", next.timelineState.pending.Date)
+}
+
+func TestTimelineRetriesAReadRefusedByARebuild(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		backend := &timelineModeBackend{result: timelineModeFixture()}
+		m := timelineModeModel()
+		m.timelineBackend, m.timelineState.result = backend, nil
+		m.timelineState.request = timeline.Request{}
+		defer m.cancelTimelineRequest()
+		m.activateTimeline()
+		refused := fmt.Errorf("API error (503): %w", timeline.ErrActivityRebuildRequired)
+		next, poll := m.Update(timelineLoadedMsg{err: refused, requestID: m.timelineState.requestID, generation: m.presentationGeneration})
+		require.NotNil(poll)
+		polled, ok := next.(Model)
+		require.True(ok)
+		next, load := polled.Update(poll())
+		require.NotNil(load)
+		m, ok = next.(Model)
+		require.True(ok)
+		assert.True(m.timelineState.loading)
+		assert.NoError(m.timelineState.err)
+	})
+}
+
+func TestTimelineRefreshesWhileActivityIsPending(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		pending := timelineModeFixture()
+		pending.ActivityPending = true
+		backend := &timelineModeBackend{result: pending}
+		m := timelineModeModel()
+		m.timelineBackend, m.timelineState.result = backend, nil
+		m.timelineState.request = timeline.Request{}
+		defer m.cancelTimelineRequest()
+		step := func(cmd tea.Cmd) tea.Cmd {
+			require.NotNil(cmd)
+			next, following := m.Update(cmd())
+			updated, ok := next.(Model)
+			require.True(ok)
+			m = updated
+			return following
+		}
+		poll := step(m.activateTimeline())
+		done := timelineModeFixture()
+		newer := done.Days[0].Bursts[0]
+		newer.Ref = "conv:8"
+		done.Days[0].Bursts = []timeline.Entry{newer, done.Days[0].Bursts[0]}
+		backend.result = done
+		assert.Nil(step(step(poll)))
+		assert.Len(m.timelineState.entries, 2)
+		assert.Equal("conv:7", m.highlightedTimelineEntry().Ref)
+		assert.False(m.loading)
+	})
 }

@@ -15,6 +15,8 @@ type timelineLoadedMsg struct {
 	result                *timeline.Timeline
 	err                   error
 	requestID, generation uint64
+	poll                  uint64 // non-zero for a background refresh step
+	fetched               bool
 }
 
 type timelineReaderLoadedMsg struct {
@@ -87,7 +89,7 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 			}
 		}
 	}
-	return m, nil
+	return m.pollTimeline()
 }
 
 func (m *Model) loadTimelineReader(reader timelineReader, id int64) tea.Cmd {

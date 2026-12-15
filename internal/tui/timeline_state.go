@@ -38,6 +38,7 @@ type timelineState struct {
 	cursor, scroll int
 	history        []timelineNavigation
 	requestID      uint64
+	poll           uint64
 	cancel         context.CancelFunc
 	loading        bool
 	needsLoad      bool

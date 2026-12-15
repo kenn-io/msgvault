@@ -365,3 +365,29 @@ func TestImportQueuesActivityProjection(t *testing.T) {
 		assert.Equal(t, 1, count)
 	})
 }
+
+func TestCLICommandQueuesProjectionOnlyAfterWrites(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    int
+	}{{"logs", 0}, {"list-folders", 0}, {importMboxCommand, 1}, {"import-ics", 1}} {
+		t.Run(tc.command, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sched := scheduler.New(nil)
+				t.Cleanup(func() { <-sched.Stop().Done() })
+				runs := 0
+				require.NoError(t, sched.AddJob(scheduler.Job{Name: activityProjectionJob, Run: func(context.Context) error {
+					runs++
+					return nil
+				}}))
+				adapter := &storeAPIAdapter{embeddingsScheduler: sched}
+				require.NoError(t, adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{tc.command}}, nil,
+					func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+						return nil
+					}))
+				synctest.Wait()
+				assert.Equal(t, tc.want, runs)
+			})
+		})
+	}
+}

@@ -350,13 +350,22 @@ describe('TimelineWorkspace', () => {
     const { timeline } = setup(() => {
       calls++;
       if (calls === 1) return Response.json({ error: 'activity_rebuild_required' }, { status: 503 });
-      return Response.json(calls === 2 ? only({}) : golden());
+      return Response.json(calls === 2 ? only({ activity_pending: true }) : golden());
     });
     await screen.findByText('Activity needs to be rebuilt. Try again shortly.');
     await screen.findByText('No activity', {}, { timeout: 12_000 });
     await screen.findByText('Authored daily note', {}, { timeout: 12_000 });
     expect(timeline()).toHaveLength(3);
   }, 25_000);
+
+  it('stops reading a timeline that is not waiting for indexing', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { timeline } = setup(() => Response.json(golden()));
+    await screen.findByText('Authored daily note');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(timeline()).toHaveLength(1);
+    vi.useRealTimers();
+  });
 
   it('says so in a day with nothing beside days that have activity', async () => {
     setup(() => Response.json(only({ days: [golden().days![0]!, { date: '2026-10-21' }] })));

@@ -7,6 +7,7 @@
   import { channelLabel } from '../../directory/labels';
   import { defaultExploreURLState, serializeExploreURLState } from '../../explore/state.svelte';
   import { NEIGHBOR_MAX, type TimelineController, type TimelineTab } from '../../timeline/controller.svelte';
+  import { REBUILD_MESSAGE } from '../../timeline/api';
   import { browserTimeZone, civilDateLabel, dateLabel, dateTimeLabel, dayHeading, localDate, timeZoneName, windowLabel } from '../../timeline/format';
   import { bufferedCallback } from '../../util/buffered-callback';
   import EmptyLine from '../common/EmptyLine.svelte';
@@ -134,8 +135,9 @@
   const searchPeople = bufferedCallback((query: string) => void controller.searchPeople(query), PEOPLE_SEARCH_DEBOUNCE_MS);
 
   onMount(() => { void controller.applyURLState(controller.urlState()); });
+  const awaitingIndex = () => controller.error === REBUILD_MESSAGE || controller.result?.activity_pending || controller.result?.activity_uninitialized;
   $effect(() => {
-    const timer = setInterval(() => { if (!controller.loading && !controller.candidates.length) void controller.reload(); }, 10_000);
+    const timer = setInterval(() => { if (!controller.loading && !controller.candidates.length && awaitingIndex()) void controller.reload(); }, 10_000);
     return () => clearInterval(timer);
   });
   onDestroy(() => {

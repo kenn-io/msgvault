@@ -92,6 +92,7 @@ type Timeline struct {
 	History                 []Entry           `json:"history,omitempty"`
 	Truncated               bool              `json:"truncated,omitempty"`
 	ActivityUninitialized   bool              `json:"activity_uninitialized,omitempty"`
+	ActivityPending         bool              `json:"activity_pending,omitempty"`
 	LoopsIncomplete         bool              `json:"loops_incomplete,omitempty"`
 	LoopsSkippedUnparseable int               `json:"loops_skipped_unparseable,omitempty"`
 	CalendarWarnings        []CalendarWarning `json:"calendar_warnings,omitempty"`
