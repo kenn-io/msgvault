@@ -416,6 +416,50 @@ func TestImportTapbacksOwnerReattribution(t *testing.T) {
 	assert.Equal(t, "like", value)
 }
 
+func TestImportTapbacksExplicitOwnerChanges(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
+ INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('owner-add',700000001,1,'target',2000);
+ INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('peer-add',700000001,1,'target',2000)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	importAs := func(handle string) {
+		t.Helper()
+		client, err := NewClient(t.Context(), path, WithOwnerHandle(handle))
+		require.NoError(t, err)
+		defer func() { _ = client.Close() }()
+		_, err = client.Import(t.Context(), st, src.ID)
+		require.NoError(t, err)
+	}
+	importAs("a@example.test")
+	importAs("b@example.test")
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM reactions`).Scan(&count))
+	assert.Equal(t, 2, count)
+	importAs("")
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM reactions`).Scan(&count))
+	assert.Equal(t, 2, count)
+	importAs("b@example.test")
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM reactions`).Scan(&count))
+	assert.Equal(t, 2, count)
+	var owner string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT p.email_address FROM reactions r JOIN participants p ON p.id = r.participant_id WHERE p.email_address = 'b@example.test'`).Scan(&owner))
+	assert.Equal(t, "b@example.test", owner)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('owner-remove',700000002,1,'target',3000)`)
+	require.NoError(t, err)
+	importAs("b@example.test")
+	importAs("")
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM reactions`).Scan(&count))
+	assert.Equal(t, 1, count)
+	var peer string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT p.email_address FROM reactions r JOIN participants p ON p.id = r.participant_id`).Scan(&peer))
+	assert.Equal(t, "peer@example.test", peer)
+}
+
 func TestImportTapbacksFilteredMergedHandles(t *testing.T) {
 	path, db := testutil.NewIMessageChatDB(t)
 	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
