@@ -1602,17 +1602,6 @@ CREATE TABLE IF NOT EXISTS import_message_links (
 );
 CREATE INDEX IF NOT EXISTS idx_import_message_links_target ON import_message_links(target_source, target_id, message_id);
 
-CREATE TABLE IF NOT EXISTS message_link_pins (
-    message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    linked_message_id BIGINT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
-    target_source TEXT NOT NULL,
-    target_id TEXT NOT NULL,
-    -- Read access of the claim's owner, which a purge or subset may remove.
-    claim_source_id BIGINT NOT NULL,
-    claim_from TEXT NOT NULL,
-    PRIMARY KEY (message_id, linked_message_id, target_source, target_id, claim_source_id, claim_from)
-);
-CREATE INDEX IF NOT EXISTS idx_message_link_pins_linked ON message_link_pins(linked_message_id);
 
 CREATE TABLE IF NOT EXISTS attachment_role_repair_progress (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

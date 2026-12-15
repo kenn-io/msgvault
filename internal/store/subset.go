@@ -954,14 +954,6 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		}
 	}
 
-	if present, err := sourceTableExists(ctx, tx, "message_link_pins"); err != nil {
-		return nil, err
-	} else if present {
-		if err := pinSubsetLinks(ctx, tx); err != nil {
-			return nil, fmt.Errorf("pin subset links: %w", err)
-		}
-	}
-
 	if _, err := copyByName(ctx, tx, "message_recipients",
 		`message_id IN (SELECT id FROM selected_messages)`); err != nil {
 		return nil, fmt.Errorf("copy message_recipients: %w", err)
@@ -3361,47 +3353,6 @@ func copySubsetConversationPolicySettings(ctx context.Context, tx *sql.Tx) error
 	if _, err := tx.ExecContext(ctx, `INSERT INTO archive_metadata (key, value) VALUES (?, ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, conversationPolicySettingsKey, value); err != nil {
 		return fmt.Errorf("copy conversation policy settings: %w", err)
-	}
-	return nil
-}
-
-// pinSubsetLinks preserves links whose original names or hidden copies won't be copied.
-func pinSubsetLinks(ctx context.Context, tx *sql.Tx) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM selected_messages ORDER BY id`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	var ids []int64
-	selected := make(map[int64]bool)
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		ids = append(ids, id)
-		selected[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	d := &SQLiteDialect{}
-	for start := 0; start < len(ids); start += 200 {
-		links, err := resolveImportLinks(ctx, tx, d.Rebind, d.UnicodeLowerExpression, "src.", ids[start:min(start+200, len(ids))])
-		if err != nil {
-			return err
-		}
-		for _, l := range links {
-			if l.owner != l.anchor || !selected[l.peer] {
-				continue
-			}
-			if err := pinImportLink(ctx, tx, d.Rebind, "src.", l.peer, l); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }

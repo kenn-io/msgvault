@@ -12,10 +12,9 @@ import (
 	"go.kenn.io/msgvault/internal/sourcescope"
 )
 
-func TestImportLinksHideClaimsFromRestrictedSenders(t *testing.T) {
+func TestImportLinksRespectBothEndpoints(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "sender-links.db")
-	st, err := Open(path)
+	st, err := Open(filepath.Join(t.TempDir(), "sender-links.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	require.NoError(t, st.InitSchema())
@@ -32,55 +31,23 @@ func TestImportLinksHideClaimsFromRestrictedSenders(t *testing.T) {
 		require.NoError(t, err)
 		return message
 	}
-	live := put("live", "allowed@example.test")
+	owner := put("owner", "denied@example.test")
 	peer := put("peer", "allowed@example.test")
-	hidden := put("hidden", "denied@example.test")
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO import_message_links(message_id,target_source,target_id) VALUES (?,?,?)`, hidden, "restricted", "peer")
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO import_message_links(message_id,target_source,target_id) VALUES (?,?,?)`, owner, "restricted", "peer")
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET deleted_at=CURRENT_TIMESTAMP,delete_batch_id='test-batch' WHERE id=?`, hidden)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id,survivor_message_id) VALUES (?,?)`, hidden, live)
-	require.NoError(t, err)
+	for id, other := range map[int64]int64{owner: peer, peer: owner} {
+		msg, err := st.GetMessageContext(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{other}, msg.LinkedMessageIDs)
+	}
 	scoped := sourcescope.WithIncomingSenders(ctx, map[int64][]string{src.ID: {"allowed@example.test"}})
-	allowed := sourcescope.WithIncomingSenders(ctx, map[int64][]string{src.ID: {"allowed@example.test", "denied@example.test"}})
-	check := func(archive *Store) {
-		t.Helper()
-		for id, other := range map[int64]int64{live: peer, peer: live} {
-			msg, err := archive.GetMessageContext(scoped, id)
-			require.NoError(t, err)
-			assert.Empty(t, msg.LinkedMessageIDs)
-			for _, reader := range []context.Context{ctx, allowed} {
-				msg, err = archive.GetMessageContext(reader, id)
-				require.NoError(t, err)
-				assert.Equal(t, []int64{other}, msg.LinkedMessageIDs)
-			}
-		}
-	}
-	checkSubset := func() {
-		t.Helper()
-		dir := t.TempDir()
-		_, err := CopySubset(ctx, path, dir, 10, false)
-		require.NoError(t, err)
-		copied, err := Open(filepath.Join(dir, "msgvault.db"))
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, copied.Close()) })
-		check(copied)
-	}
-	check(st)
-	checkSubset()
-	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"test-batch"})
+	msg, err := st.GetMessageContext(scoped, peer)
 	require.NoError(t, err)
-	check(st)
-	checkSubset()
-	// A later purge resolves the link from the earlier pin, not the deleted owner.
-	later := put("later", "allowed@example.test")
-	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET deleted_at=CURRENT_TIMESTAMP,delete_batch_id='later-batch' WHERE id=?`, later)
+	assert.Empty(t, msg.LinkedMessageIDs)
+	scoped = sourcescope.WithSourceIDs(ctx, []int64{})
+	links, err := resolveImportLinks(scoped, st.DB(), st.Rebind, st.dialect.UnicodeLowerExpression, "", []int64{peer})
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id,survivor_message_id) VALUES (?,?)`, later, live)
-	require.NoError(t, err)
-	_, _, err = st.DeleteAllDedupedContext(ctx)
-	require.NoError(t, err)
-	check(st)
+	assert.Empty(t, links)
 }
 
 type linkPlanReader struct {
@@ -127,8 +94,7 @@ func TestImportLinksQueryUsesIndexes(t *testing.T) {
 	_, err = resolveImportLinks(t.Context(), r, st.Rebind, st.dialect.UnicodeLowerExpression, "", []int64{id})
 	require.NoError(t, err)
 	plan := strings.Join(r.details, "\n")
-	assert.Contains(t, plan, "idx_meeting_copy_survivors_survivor")
-	assert.Contains(t, plan, "idx_source_merge_messages_survivor")
+	assert.Contains(t, plan, "idx_import_message_links_target")
 	for _, line := range r.details {
 		// SQLite currently scans a covering index for owner.
 		assert.NotRegexp(t, `\bSCAN owner$`, line)

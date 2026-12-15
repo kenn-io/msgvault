@@ -58,6 +58,14 @@ func TestImportReferences(t *testing.T) {
 	assert.Equal(t, []int64{notice.MessageID, original, duplicate}, detail.LinkedMessageIDs)
 	check(ctx, original, first.MessageID, second.MessageID)
 	check(ctx, duplicate, first.MessageID, second.MessageID)
+	// A hidden copy is excluded, while another visible copy with the same
+	// Message-ID still resolves in both directions.
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?"), original)
+	require.NoError(t, err)
+	check(ctx, first.MessageID, notice.MessageID, duplicate)
+	check(ctx, duplicate, first.MessageID, second.MessageID)
+	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET deleted_at = NULL WHERE id = ?"), original)
+	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id IN (?, ?)"), first.MessageID, original)
 	require.NoError(t, err)
 	window := []store.APIMessage{{ID: first.MessageID}, {ID: original}}
@@ -93,7 +101,7 @@ func TestImportManyReferences(t *testing.T) {
 	assert.Equal(t, 65, count)
 }
 
-func TestImportReferenceToMergedSource(t *testing.T) {
+func TestImportReferenceDoesNotFollowMergedSource(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
 	importer := NewImporter(st, Hooks{})
@@ -119,7 +127,7 @@ func TestImportReferenceToMergedSource(t *testing.T) {
 	for _, pair := range [][2]int64{{link.MessageID, target.MessageID}, {target.MessageID, link.MessageID}} {
 		message, err := st.GetMessageContext(ctx, pair[0])
 		require.NoError(t, err)
-		assert.Equal(t, []int64{pair[1]}, message.LinkedMessageIDs)
+		assert.Empty(t, message.LinkedMessageIDs)
 	}
 }
 

@@ -9,7 +9,7 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
-func TestImportLinksBackendSurvivorAndPurge(t *testing.T) {
+func TestImportLinksBackendHiddenAndPurged(t *testing.T) {
 	ctx := t.Context()
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("message_import", "backend-links")
@@ -21,44 +21,25 @@ func TestImportLinksBackendSurvivorAndPurge(t *testing.T) {
 		require.NoError(t, err)
 		return n
 	}
-	owner, hidden, live := put("owner"), put("hidden"), put("live")
-	refs := []store.MessageImportReference{{SourceIdentifier: "backend-links", ExternalID: "hidden"}}
+	owner, target, survivor := put("owner"), put("target"), put("survivor")
+	refs := []store.MessageImportReference{{SourceIdentifier: "backend-links", ExternalID: "target"}}
 	ownerMessage := &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "owner", MessageType: "order"}
 	_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{Message: ownerMessage, References: &refs})
 	require.NoError(t, err)
-	_, err = st.MergeDuplicates(ctx, live, []int64{hidden}, "backend-batch")
-	require.NoError(t, err)
-	checkLink := func(id, want int64) {
+	check := func(id int64, want ...int64) {
 		t.Helper()
 		msg, err := st.GetMessageContext(ctx, id)
 		require.NoError(t, err)
-		assert.Equal(t, []int64{want}, msg.LinkedMessageIDs)
+		assert.Equal(t, want, msg.LinkedMessageIDs)
 	}
-	checkLink(owner, live)
-	checkLink(live, owner)
+	check(owner, target)
+	check(target, owner)
+	_, err = st.MergeDuplicates(ctx, survivor, []int64{target}, "backend-batch")
+	require.NoError(t, err)
+	check(owner)
+	check(survivor)
 	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"backend-batch"})
 	require.NoError(t, err)
-	checkLink(owner, live)
-	checkLink(live, owner)
-	refs = []store.MessageImportReference{}
-	_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{Message: ownerMessage, References: &refs})
-	require.NoError(t, err)
-	msg, err := st.GetMessageContext(ctx, owner)
-	require.NoError(t, err)
-	assert.Empty(t, msg.LinkedMessageIDs)
-	msg, err = st.GetMessageContext(ctx, live)
-	require.NoError(t, err)
-	assert.Empty(t, msg.LinkedMessageIDs)
-
-	a, b, c, chainOwner := put("a"), put("b"), put("c"), put("chain-owner")
-	_, err = st.MergeDuplicates(ctx, b, []int64{a}, "keep")
-	require.NoError(t, err)
-	_, err = st.MergeDuplicates(ctx, c, []int64{b}, "purge")
-	require.NoError(t, err)
-	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"purge"})
-	require.NoError(t, err)
-	refs = []store.MessageImportReference{{SourceIdentifier: "backend-links", ExternalID: "a"}}
-	_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "chain-owner", MessageType: "order"}, References: &refs})
-	require.NoError(t, err)
-	checkLink(chainOwner, c)
+	check(owner)
+	check(survivor)
 }

@@ -75,25 +75,6 @@ func IncomingPredicate(ctx context.Context, message, source string, lower func(s
 	return "(" + strings.Join(branches, " OR ") + ")", args
 }
 
-// Allows applies the source and sender restrictions to a saved source and From
-// snapshot, for evidence whose message no longer exists.
-func Allows(ctx context.Context, sourceID int64, from []string) bool {
-	if Restricted(ctx) && !slices.Contains(IDs(ctx), sourceID) {
-		return false
-	}
-	senders, ok := ctx.Value(incomingKey{}).(map[int64][]string)
-	if !ok {
-		return true
-	}
-	keys, ok := senders[sourceID]
-	if !ok || len(keys) == 0 {
-		return ok
-	}
-	return len(from) > 0 && !slices.ContainsFunc(from, func(address string) bool {
-		return address == "" || !slices.Contains(keys, strings.ToLower(address))
-	})
-}
-
 // WithSourceIDs installs a copied source set. An explicit nil or empty set
 // authorizes no sources; absence of the value leaves a request unrestricted.
 func WithSourceIDs(ctx context.Context, ids []int64) context.Context {

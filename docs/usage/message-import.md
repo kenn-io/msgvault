@@ -139,7 +139,9 @@ if the other message arrives later. Replacing the list changes the links
 declared by this message. Omitting it clears those declarations.
 
 Message detail and `get_message` expose `linked_message_ids` for the copies
-visible to the reader. Missing or inaccessible messages contribute no IDs.
+visible to the reader. Missing or inaccessible messages contribute no IDs. A hidden
+or removed copy resolves only when a visible message has the same Message-ID.
+A source and external ID reference does not follow a message to another source.
 A link records the importer's claim and does not authenticate a sender.
 
 ## Import a file of messages
