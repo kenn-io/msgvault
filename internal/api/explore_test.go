@@ -159,6 +159,14 @@ func TestExploreMarksRefreshPendingWhileRebuildOutstanding(t *testing.T) {
 	assert.Empty(t, refresh())
 }
 
+func TestExploreNamesTheEngineThatServedIt(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := liveExploreTestServer(t)
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, AnalyticsModeSQLFallback, response.Header().Get(analyticsEngineHeaderName))
+}
+
 func TestLiveExploreWarnings(t *testing.T) {
 	srv, _, _ := liveExploreTestServer(t)
 	pending, failed := true, false

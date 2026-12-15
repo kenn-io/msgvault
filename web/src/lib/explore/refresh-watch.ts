@@ -6,9 +6,10 @@ export const CACHE_REFRESH_POLL_MS = 1_000;
 
 /** While the daemon still prepares its analytical cache, a view it served can
  * be replaced. Poll the daemon's status and call `onSettled` once the refresh
- * ends or the engine serving requests changes, polling again if it fails. Returns a function that stops
+ * ends or the engine serving requests differs from `servedBy`, the engine that
+ * served the view, polling again if it fails. Returns a function that stops
  * the watch. */
-export function watchCacheRefresh(client: APIClient, onSettled: () => void | Promise<void>): () => void {
+export function watchCacheRefresh(client: APIClient, servedBy: string | undefined, onSettled: () => void | Promise<void>): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const poll = (engine: string | undefined, delay: number): void => {
@@ -30,7 +31,7 @@ export function watchCacheRefresh(client: APIClient, onSettled: () => void | Pro
       })();
     }, delay);
   };
-  poll(undefined, 0);
+  poll(servedBy, 0);
   return () => {
     stopped = true;
     clearTimeout(timer);

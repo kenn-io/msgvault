@@ -454,6 +454,32 @@ describe('FilesWorkspace', () => {
     }
   });
 
+  it('replaces a list at once when the serving engine changed before the first status check', async () => {
+    vi.useFakeTimers();
+    let lists = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      const pending = { 'X-Msgvault-Analytics-Refresh': 'pending' };
+      if (new URL(request.url, document.baseURI).pathname === '/health') {
+        return Response.json({ status: 'ok', analytics_engine: 'duckdb' }, { headers: pending });
+      }
+      lists += 1;
+      const page = response();
+      page.files[0] = { ...page.files[0]!, filename: lists === 1 ? 'old.pdf' : 'new.pdf' };
+      return Response.json(page, { headers: { ...pending, 'X-Msgvault-Analytics-Engine': lists === 1 ? 'sql-fallback' : 'duckdb' } });
+    });
+    const rendered = render(FilesWorkspace, {
+      client: createAPIClient(fetchFn), predicate: { filters: [], presentation: 'table' },
+      sort: { field: 'occurred_at', direction: 'desc' }
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(screen.getByText('new.pdf')).toBeDefined());
+    } finally {
+      rendered.unmount();
+    }
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();

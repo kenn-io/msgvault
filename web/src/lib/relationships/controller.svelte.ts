@@ -17,7 +17,7 @@ import {
 } from '../api/generated/exploration/exploration';
 import type { APIClient } from '../api/client';
 import { requireCompletedCLIRun } from '../api/cli-run';
-import { refreshPending } from '../explore/api';
+import { refreshPending, servedEngine } from '../explore/api';
 import { watchCacheRefresh } from '../explore/refresh-watch';
 import type {
   DomainSummary,
@@ -796,7 +796,7 @@ export class RelationshipsController {
    * ends or the engine serving them changes. */
   private watchCacheRefresh(response: Response): void {
     if (this.stopRefreshWatch || response.status === 503 || !refreshPending(response)) return;
-    this.stopRefreshWatch = watchCacheRefresh(this.client, async () => {
+    this.stopRefreshWatch = watchCacheRefresh(this.client, servedEngine(response), async () => {
       this.stopRefreshWatch = undefined;
       await this.reconcilePersonMerge(this.personMergeContextSnapshot());
     });

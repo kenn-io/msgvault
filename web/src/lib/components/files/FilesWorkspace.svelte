@@ -53,7 +53,7 @@
   import ArrowDownIcon from '@lucide/svelte/icons/arrow-down';
   import ArrowUpIcon from '@lucide/svelte/icons/arrow-up';
   import { sourceDisplayName } from '../../sources/labels';
-  import { ExploreAPIError, refreshPending } from '../../explore/api';
+  import { ExploreAPIError, refreshPending, servedEngine } from '../../explore/api';
   import { watchCacheRefresh } from '../../explore/refresh-watch';
   import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { analyticalAuthority } from '../../explore/authority';
@@ -595,7 +595,7 @@
     nextCursor = followingCursor;
     if (!cursor && refreshPending(response)) {
       clearCacheBuildRetry();
-      stopRefreshWatch = watchCacheRefresh(client, () => {
+      stopRefreshWatch = watchCacheRefresh(client, servedEngine(response), () => {
         stopRefreshWatch = undefined;
         if (currentGeneration === generation && !signal.aborted) { submitted = searchSubmitted; reloadListing(); }
       });

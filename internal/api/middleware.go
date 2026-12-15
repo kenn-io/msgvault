@@ -63,11 +63,13 @@ func defaultCORSAllowedHeaders() []string {
 // corsExposedHeaders is the Access-Control-Expose-Headers value. ETag carries
 // the primary resource concurrency token; X-New-Person-ETag carries the second
 // token created by a person split; the upgrade header marks saved results; the
-// analytics refresh header marks results that a cache change may replace.
+// analytics refresh header marks results that a cache change may replace; the
+// engine header names the engine that served them.
 const (
-	corsExposedHeaders         = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName + ", " + archiveUpgradeHeaderName + ", " + analyticsRefreshHeaderName
+	corsExposedHeaders         = etagHeaderName + ", " + newPersonETagOpenAPIHeaderName + ", " + archiveUpgradeHeaderName + ", " + analyticsRefreshHeaderName + ", " + analyticsEngineHeaderName
 	archiveUpgradeHeaderName   = "X-Msgvault-Archive-Upgrade"
 	analyticsRefreshHeaderName = "X-Msgvault-Analytics-Refresh"
+	analyticsEngineHeaderName  = "X-Msgvault-Analytics-Engine"
 	etagHeaderName             = "ETag"
 	ifMatchHeaderName          = "If-Match"
 	headerParamLocation        = "header"

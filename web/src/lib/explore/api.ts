@@ -103,6 +103,10 @@ function normalizeFiles(data: ExploreFilesResponse): Extract<
 export function refreshPending(response: Response): boolean {
   return response.headers.get('X-Msgvault-Analytics-Refresh') === 'pending';
 }
+/** The engine that served `response`, which a refresh watch compares against. */
+export function servedEngine(response: Response): string | undefined {
+  return response.headers.get('X-Msgvault-Analytics-Engine') ?? undefined;
+}
 function messageFor(error: unknown, status: number): string {
   return typeof error === 'object' && error !== null && 'message' in error
     ? String(error.message)
@@ -163,7 +167,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
           : scope?.kind === 'domain'
             ? getDomainTimeline({ domain: scope.domain }, predicate, options)
             : generatedExplore(predicate, options));
-        if (data) return { status: 'ready', result: normalize(data), refreshPending: refreshPending(response) };
+        if (data) return { status: 'ready', result: normalize(data), refreshPending: refreshPending(response), servedEngine: servedEngine(response) };
         if (response.status === 503 && isCacheUnavailable(error)) {
           return { status: 'unavailable', unavailable: error };
         }
@@ -191,7 +195,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
         ...client,
         signal,
       });
-      if (data) return { status: 'ready', result: normalizeGroups(data), refreshPending: refreshPending(response) };
+      if (data) return { status: 'ready', result: normalizeGroups(data), refreshPending: refreshPending(response), servedEngine: servedEngine(response) };
       if (response.status === 503 && isCacheUnavailable(error)) {
         return { status: 'unavailable', unavailable: error };
       }
@@ -214,7 +218,7 @@ export function createExploreAPI(client: APIClient, scope?: TimelineScope): Expl
           signal,
         },
       );
-      if (data) return { status: 'ready', result: normalizeGroups(data), refreshPending: refreshPending(response) };
+      if (data) return { status: 'ready', result: normalizeGroups(data), refreshPending: refreshPending(response), servedEngine: servedEngine(response) };
       if (response.status === 503 && isCacheUnavailable(error)) {
         return { status: 'unavailable', unavailable: error };
       }

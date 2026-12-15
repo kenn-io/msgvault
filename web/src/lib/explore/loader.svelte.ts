@@ -270,7 +270,7 @@ export class ExploreLoader {
           this.pageAuthority = groupResult;
         }
         this.nextCursor = loaded.result.nextCursor;
-        if (loaded.refreshPending) this.watchCacheRefresh(generation, controller);
+        if (loaded.refreshPending) this.watchCacheRefresh(generation, controller, loaded.servedEngine);
       })
       .catch((cause: unknown) => {
         if (generation !== this.requestGeneration) return;
@@ -293,16 +293,16 @@ export class ExploreLoader {
   /** While the daemon still prepares its analytical cache, the cache can
    * replace what this view shows. Once the refresh ends or the engine serving
    * requests changes, reload if the cache revision changed. */
-  private watchCacheRefresh(generation: number, controller: AbortController): void {
+  private watchCacheRefresh(generation: number, controller: AbortController, servedBy: string | undefined): void {
     this.clearCacheBuildRetry();
-    this.stopRefreshWatch = watchCacheRefresh(this.client, async () => {
+    this.stopRefreshWatch = watchCacheRefresh(this.client, servedBy, async () => {
       if (generation !== this.requestGeneration || controller.signal.aborted) return;
       const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
       if (generation !== this.requestGeneration || controller.signal.aborted) return;
       if (probe.status === 'unavailable' || probe.result.cacheRevision !== this.pageAuthority?.cacheRevision) {
         this.#retryRevision += 1;
       } else if (probe.refreshPending) {
-        this.watchCacheRefresh(generation, controller);
+        this.watchCacheRefresh(generation, controller, probe.servedEngine);
       }
     });
   }

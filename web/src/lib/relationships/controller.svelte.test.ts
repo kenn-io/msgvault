@@ -412,6 +412,33 @@ describe('RelationshipsController while the daemon refreshes its cache', () => {
     }
   });
 
+  it('reloads the list at once when the serving engine changed before the first status check', async () => {
+    vi.useFakeTimers();
+    let lists = 0;
+    const pendingHeader = { 'X-Msgvault-Analytics-Refresh': 'pending' };
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (pathOf(request) === '/health') {
+        return Response.json({ status: 'ok', analytics_engine: 'duckdb' }, { headers: pendingHeader });
+      }
+      lists += 1;
+      return Response.json(
+        { rows: [relationshipRow(lists, lists === 1 ? 'Old' : 'New')], total_count: 1, cache_revision: 'cache-rel', identity_revision: 1 },
+        { headers: { ...pendingHeader, 'X-Msgvault-Analytics-Engine': lists === 1 ? 'sql-fallback' : 'duckdb' } }
+      );
+    });
+    const controller = new RelationshipsController(createAPIClient(fetchFn), () => 'UTC');
+    try {
+      await controller.loadList({ filters: [], presentation: 'table' });
+      expect(controller.listRows).toEqual([relationshipRow(1, 'Old')]);
+      await vi.advanceTimersByTimeAsync(POLL);
+      expect(controller.listRows).toEqual([relationshipRow(2, 'New')]);
+    } finally {
+      controller.destroy();
+      vi.useRealTimers();
+    }
+  });
+
   it('never checks a daemon that is not refreshing', async () => {
     vi.useFakeTimers();
     const archive = { settled: true, people: [relationshipRow(1, 'Old')], missing: false };
