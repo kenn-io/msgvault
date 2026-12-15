@@ -1393,7 +1393,7 @@ func TestExploreCounterpartParticipantIDExcludesOwnerAndRooms(t *testing.T) {
 	}
 }
 
-func TestExploreCounterpartUsesPageOwnerOnSmallPages(t *testing.T) {
+func TestExploreCounterpartCorrectOnSmallPages(t *testing.T) {
 	t.Parallel()
 	b := NewTestDataBuilder(t)
 	source := b.AddSource("archive@example.com")
