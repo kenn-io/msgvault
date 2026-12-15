@@ -578,11 +578,7 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 			if err != nil {
 				return draftReplyError("draft_read_failed", err)
 			}
-			replacementParsed, err := msgmime.Parse(replacement.Raw)
-			if err != nil {
-				return draftReplyError("invalid_draft", err)
-			}
-			if current.BodyText != replacementParsed.BodyText {
+			if current.BodyText != replacement.Parsed.BodyText {
 				return draftReplyError("pending_operation", errors.New("retry must use the already published edit body"))
 			}
 		}

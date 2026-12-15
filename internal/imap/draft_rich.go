@@ -24,7 +24,7 @@ type richDraftBody struct {
 
 // renderRichDraft edits the existing plain and HTML alternatives together.
 func renderRichDraft(envelope plainTextEnvelope, body string, now time.Time, currentRaw []byte, original io.Reader, mediaType string, params map[string]string, parsed *msgmime.Message) (ReplyDraft, error) {
-	if _, err := renderPlainTextDraft(envelope, body, now); err != nil {
+	if err := validatePlainTextEnvelope(envelope); err != nil {
 		return ReplyDraft{}, err
 	}
 	if parsed.BodyHTML == "" || params["boundary"] == "" {
@@ -67,9 +67,6 @@ func renderRichDraft(envelope plainTextEnvelope, body string, now time.Time, cur
 	if err != nil {
 		return ReplyDraft{}, fmt.Errorf("parse rich replacement: %w", err)
 	}
-	// An empty plain part can make the MIME parser synthesize Markdown from
-	// the HTML. The replacement's plain part is the supplied text.
-	parsedReplacement.BodyText = body
 	return ReplyDraft{Raw: raw.Bytes(), Parsed: parsedReplacement}, nil
 }
 
@@ -83,6 +80,9 @@ func writeRichHeaders(out *bytes.Buffer, raw []byte, now time.Time, messageID, c
 	skip := false
 	hasMIMEVersion := false
 	for line := range strings.SplitSeq(head, "\n") {
+		if !validHeaderValue(strings.ReplaceAll(line, "\t", " ")) {
+			return errors.New("invalid draft header")
+		}
 		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 			if !skip {
 				fmt.Fprintf(out, "%s\r\n", line)
@@ -90,7 +90,7 @@ func writeRichHeaders(out *bytes.Buffer, raw []byte, now time.Time, messageID, c
 			continue
 		}
 		name, _, ok := strings.Cut(line, ":")
-		if !ok {
+		if !ok || name == "" || strings.ContainsAny(name, " \t") {
 			return errors.New("invalid draft header")
 		}
 		if strings.EqualFold(name, "MIME-Version") {
@@ -172,18 +172,20 @@ func (u *richDraftBody) multipart(w *multipart.Writer, src io.Reader, mediaType,
 			if u.foundPlain {
 				return errors.New("multiple plain-text draft alternatives")
 			}
-			encoded, err := io.ReadAll(part)
-			if err != nil {
-				return fmt.Errorf("read plain draft alternative: %w", err)
+			if w == nil {
+				encoded, err := io.ReadAll(part)
+				if err != nil {
+					return fmt.Errorf("read plain draft alternative: %w", err)
+				}
+				var leaf bytes.Buffer
+				fmt.Fprintf(&leaf, "Content-Type: %s\r\nContent-Transfer-Encoding: %s\r\n\r\n", part.Header.Get("Content-Type"), part.Header.Get("Content-Transfer-Encoding"))
+				leaf.Write(encoded)
+				parsed, err := msgmime.Parse(leaf.Bytes())
+				if err != nil {
+					return fmt.Errorf("parse plain draft alternative: %w", err)
+				}
+				u.originalPlain = parsed.BodyText
 			}
-			var leaf bytes.Buffer
-			fmt.Fprintf(&leaf, "Content-Type: %s\r\nContent-Transfer-Encoding: %s\r\n\r\n", part.Header.Get("Content-Type"), part.Header.Get("Content-Transfer-Encoding"))
-			leaf.Write(encoded)
-			parsed, err := msgmime.Parse(leaf.Bytes())
-			if err != nil {
-				return fmt.Errorf("parse plain draft alternative: %w", err)
-			}
-			u.originalPlain = parsed.BodyText
 			u.foundPlain = true
 			replacement = &u.plain
 		}

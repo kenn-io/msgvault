@@ -424,9 +424,11 @@ provider configuration as draft creation, and policy changes take effect after
 you restart the daemon. Recovery uses the same policy after checking the
 delegated action grant. None of these commands sends mail.
 
-Editing supports plain-text drafts without attachments, as well as forwarded
-drafts created with `draft-forward` (where `--body` replaces only your note and
-keeps the quoted message and attachments); `--body=` sets an empty body. An edit keeps the From, To, Cc, Bcc, Reply-To, Subject,
+Editing supports plain-text drafts, supported matching text and HTML alternatives
+with attachments, and forwarded drafts created with `draft-forward` (where
+`--body` replaces only your note and keeps the quoted message and attachments).
+Unsupported MIME structures and edits that cannot be mapped safely are rejected.
+`--body=` sets an empty body. An edit keeps the From, To, Cc, Bcc, Reply-To, Subject,
 In-Reply-To, and References headers. msgvault appends one replacement, records
 the new revision, removes the exact old UID, and confirms that it is gone.
 

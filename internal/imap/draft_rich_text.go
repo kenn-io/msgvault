@@ -78,7 +78,7 @@ func paragraphBreak(gap, leftBlock, rightBlock string) (start, end int, ok bool)
 // runs are deliberately unmappable so edits there fail closed.
 func matchDraftText(plain, value string) (int, []int) {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
-	for start := 0; start < len(plain); start++ {
+	for start := range len(plain) {
 		i, j := start, 0
 		positions := []int{0}
 		for i < len(plain) && j < len(value) {
@@ -147,8 +147,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	edited = strings.ReplaceAll(edited, "\r\n", "\n")
 	// Mail clients commonly serialize an extra terminal CRLF in the plain
 	// alternative. It has no corresponding HTML text node.
-	if strings.HasSuffix(plain, "\n") {
-		plain = strings.TrimSuffix(plain, "\n")
+	if trimmed, ok := strings.CutSuffix(plain, "\n"); ok {
+		plain = trimmed
 		edited = strings.TrimSuffix(edited, "\n")
 	}
 	edits := udiff.Strings(plain, edited)

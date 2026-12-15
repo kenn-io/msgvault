@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	msgmime "go.kenn.io/msgvault/internal/mime"
 )
 
 func TestClientMultipartDraftReplacement(t *testing.T) {
@@ -55,7 +56,12 @@ func TestClientRichDraftTextEdits(t *testing.T) {
 			raw := "From: sender@example.com\r\nTo: recipient@example.com\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n" + tc.plain + "\r\n--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + tc.html + "\r\n--a--\r\n"
 			got, err := BuildIMAPDraftReplacement([]byte(raw), tc.edit, time.Time{}, "new@example.com")
 			require.NoError(t, err)
-			require.Equal(t, tc.edit, strings.TrimSpace(got.Parsed.BodyText))
+			parsed, err := msgmime.Parse(got.Raw)
+			require.NoError(t, err)
+			require.Equal(t, parsed.BodyText, got.Parsed.BodyText)
+			if tc.edit != "" {
+				require.Equal(t, tc.edit, strings.TrimSpace(strings.ReplaceAll(got.Parsed.BodyText, "\r\n", "\n")))
+			}
 			require.Contains(t, got.Parsed.BodyHTML, tc.want)
 		})
 	}
@@ -65,7 +71,9 @@ func TestClientRichDraftEmptyThenEdit(t *testing.T) {
 	raw := []byte("From: sender@example.com\r\nTo: recipient@example.com\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<b>Hello</b>\r\n--a--\r\n")
 	empty, err := BuildIMAPDraftReplacement(raw, "", time.Time{}, "first@example.com")
 	require.NoError(t, err)
-	require.Empty(t, empty.Parsed.BodyText)
+	parsed, err := msgmime.Parse(empty.Raw)
+	require.NoError(t, err)
+	require.Equal(t, parsed.BodyText, empty.Parsed.BodyText)
 	edited, err := BuildIMAPDraftReplacement(empty.Raw, "Again", time.Time{}, "second@example.com")
 	require.NoError(t, err)
 	require.Equal(t, "Again", edited.Parsed.BodyText)
@@ -99,4 +107,24 @@ func TestClientRichDraftFlowedBecomesFixed(t *testing.T) {
 	require.NotContains(t, string(draft.Raw), "format=flowed")
 	require.NotContains(t, string(draft.Raw), "delsp=yes")
 	require.Contains(t, string(draft.Raw), "MIME-Version: 1.0")
+}
+
+func TestRichDraftReplacementValidationAndParsedBody(t *testing.T) {
+	raw := "From: sender@example.com\r\nTo: recipient@example.com\r\nX-Custom: retained\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nHello\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>Hello</p>\r\n--a--\r\n"
+	for _, body := range []string{"", "Hello\n", "  Hello  "} {
+		draft, err := BuildIMAPDraftReplacement([]byte(raw), body, time.Time{}, "new@example.com")
+		require.NoError(t, err)
+		parsed, err := msgmime.Parse(draft.Raw)
+		require.NoError(t, err)
+		require.Equal(t, parsed.BodyText, draft.Parsed.BodyText)
+	}
+	for _, header := range []string{"X-Custom: good\rbad", "X-Custom: bad\x00value", "X-Msgvault-Forward: 1"} {
+		_, err := BuildIMAPDraftReplacement([]byte(strings.Replace(raw, "X-Custom: retained", header, 1)), "Hi", time.Time{}, "new@example.com")
+		require.Error(t, err, header)
+	}
+}
+
+func TestRichDraftRejectsAmbiguousParagraphJoin(t *testing.T) {
+	_, err := editDraftHTML(`<p class="one">First</p><p class="two">Second</p>`, "First\nSecond", "First Second")
+	require.Error(t, err)
 }
