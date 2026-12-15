@@ -2,7 +2,9 @@ package pst_test
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/stretchr/testify/assert"
@@ -97,6 +99,18 @@ func TestExtractMessages_SupportPST(t *testing.T) {
 	assert.NotEmpty(found.TransportHeaders, "expected TransportHeaders to be non-empty for an internet-delivered message")
 	assert.NotEmpty(found.MessageID, "expected MessageID to be non-empty")
 	assert.False(found.SentAt.IsZero(), "expected SentAt to be non-zero")
+
+	// All but one of these messages store their only body as binary HTML.
+	var htmlBodies int
+	for _, e := range emails {
+		assert.NotEmpty(e.BodyText+e.BodyHTML, "body of message %s", e.EntryID)
+		if e.BodyHTML != "" {
+			htmlBodies++
+			assert.True(utf8.ValidString(e.BodyHTML), "HTML body of message %s", e.EntryID)
+			assert.Contains(strings.ToLower(e.BodyHTML), "</html>", "HTML body of message %s", e.EntryID)
+		}
+	}
+	assert.Equal(16, htmlBodies)
 }
 
 // TestExtractMessages_NonEmailsSkipped verifies that non-email items (contacts,

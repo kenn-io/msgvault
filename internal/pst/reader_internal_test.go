@@ -107,3 +107,27 @@ func TestCollectSubFoldersKeepsReadableSiblings(t *testing.T) {
 		t.Fatalf("folders = %+v, want Inbox and Sent Items", folders)
 	}
 }
+
+func TestDecodeHTMLBody(t *testing.T) {
+	const text = "<p>Grüße, café</p>"
+	for _, tc := range []struct {
+		name     string
+		codepage int32
+		data     string
+		want     string
+	}{
+		{"UTF-8", 65001, text, text},
+		{"Windows-1252", 1252, "<p>Gr\xfc\xdfe, caf\xe9</p>", text},
+		{"Cyrillic", 1251, "<p>\xcf\xf0\xe8\xe2\xe5\xf2</p>", "<p>Привет</p>"},
+		{"Shift_JIS under code page 932", 932, "<p>\x93\xfa\x96\x7b</p>", "<p>日本</p>"},
+		{"ISO-2022-JP", 50220, "<p>\x1b$BF|K\\\x1b(B</p>", "<p>日本</p>"},
+		{"ASCII label on UTF-8 bytes", 20127, text, text},
+		{"no code page", 0, text, text},
+		{"unknown code page", 12345, "<p>Gr\xfc\xdfe, caf\xe9</p>", text},
+		{"trailing NUL", 65001, "<p>Body</p>\x00", "<p>Body</p>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, decodeHTMLBody([]byte(tc.data), tc.codepage))
+		})
+	}
+}

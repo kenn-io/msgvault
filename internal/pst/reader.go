@@ -15,7 +15,9 @@ import (
 	pstlib "github.com/mooijtech/go-pst/v6/pkg"
 	"github.com/mooijtech/go-pst/v6/pkg/properties"
 	"github.com/rotisserie/eris"
+	"go.kenn.io/msgvault/internal/textutil"
 	"golang.org/x/text/encoding"
+	"golang.org/x/text/encoding/htmlindex"
 )
 
 func init() {
@@ -286,7 +288,7 @@ func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
 		Subject:           subject,
 		TransportHeaders:  props.GetTransportMessageHeaders(),
 		BodyText:          props.GetBody(),
-		BodyHTML:          props.GetBodyHtml(),
+		BodyHTML:          htmlBody(msg, props),
 		SenderName:        props.GetSenderName(),
 		SenderEmail:       senderEmail,
 		SenderAddressType: props.GetSenderAddressType(),
@@ -300,6 +302,55 @@ func ExtractMessage(msg *pstlib.Message, folderPath string) *MessageEntry {
 		ReceivedAt:        windowsFiletimeToTime(props.GetMessageDeliveryTime()),
 		CreationTime:      windowsFiletimeToTime(props.GetCreationTime()),
 	}
+}
+
+// MAPI property IDs read outside go-pst's generated message struct.
+const (
+	propIDHTML             uint16 = 0x1013 // PidTagHtml
+	propIDInternetCodepage uint16 = 0x3FDE // PidTagInternetCodepage
+)
+
+// htmlBody returns the message's HTML body. Outlook usually stores it as
+// binary in the message's code page, which go-pst leaves out of props.
+func htmlBody(msg *pstlib.Message, props *properties.Message) string {
+	if body := props.GetBodyHtml(); body != "" {
+		return body
+	}
+	if msg.PropertyContext == nil {
+		return ""
+	}
+	reader, err := msg.PropertyContext.GetPropertyReader(propIDHTML, msg.LocalDescriptors)
+	if err != nil || reader.Property.Type != pstlib.PropertyTypeBinary || reader.HeapOnNodeReader == nil {
+		return ""
+	}
+	data := make([]byte, reader.Size())
+	if _, err := reader.ReadAt(data, 0); err != nil {
+		return ""
+	}
+	var codepage int32
+	if cp, err := msg.PropertyContext.GetPropertyReader(propIDInternetCodepage, msg.LocalDescriptors); err == nil {
+		codepage, _ = cp.GetInteger32()
+	}
+	return decodeHTMLBody(data, codepage)
+}
+
+// decodeHTMLBody converts an HTML body from a Windows code page to UTF-8.
+// Bodies with no usable code page go through charset detection.
+func decodeHTMLBody(data []byte, codepage int32) string {
+	data = bytes.TrimRight(data, "\x00")
+	name := pstlib.CodePageIdentifierToEncoding[int(codepage)]
+	switch codepage {
+	case 932:
+		name = "shift_jis" // go-pst lists it as ISO-2022-JP
+	case 20127, 65001:
+		name = "" // keep valid UTF-8 as is, detect anything else
+	}
+	if enc, err := htmlindex.Get(name); err == nil && enc != encoding.Replacement {
+		if decoded, err := enc.NewDecoder().Bytes(data); err == nil {
+			return string(decoded)
+		}
+	}
+	return textutil.EnsureUTF8(string(data))
 }
 
 var errAttachmentTooLarge = errors.New("attachment exceeds size limit")

@@ -484,7 +484,7 @@ func TestImportPst_OmissionsLastUntilCompleteImport(t *testing.T) {
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
-	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 4096}
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: onlyImportantTooLarge}
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.NotEmpty(summary.NotImported)
@@ -557,7 +557,7 @@ func TestImportPst_RunWithErrorsKeepsEarlierOmissions(t *testing.T) {
 	pstOmission(t, st, summary.SourceID, "", "pst_ingest")
 
 	// The oversized message fails this run, so the earlier omission stays.
-	opts.SkipFolders, opts.MaxMessageBytes = nil, 4096
+	opts.SkipFolders, opts.MaxMessageBytes = nil, onlyImportantTooLarge
 	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.Contains(rerun.NotImported, "earlier: couldn't save the message")
@@ -570,7 +570,7 @@ func TestImportPst_PartialImportListsEarlierOmissions(t *testing.T) {
 	require := require.New(t)
 	st := openIntegrationStore(t)
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
-	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 4096}
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: onlyImportantTooLarge}
 	first, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.Len(first.NotImported, 1)
@@ -589,7 +589,7 @@ func TestImportPst_LowerLimitLeavesArchivedMessagesAlone(t *testing.T) {
 	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true}
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
-	opts.MaxMessageBytes = 4096
+	opts.MaxMessageBytes = onlyImportantTooLarge
 	rerun, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.Empty(rerun.NotImported, "the archived copy is complete")
@@ -603,7 +603,7 @@ func TestImportPst_UnrecordedOmissionStillListed(t *testing.T) {
 	st := openIntegrationStore(t)
 	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(err)
-	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 4096})
+	summary, err := ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: onlyImportantTooLarge})
 	require.NoError(err)
 	require.Len(summary.NotImported, 1)
 	require.True(summary.HardErrors, "an omission Sources can't show fails the run")
@@ -693,6 +693,9 @@ func TestImportPst_InterruptedRunListsEarlierOmissions(t *testing.T) {
 
 // supportImportantID is the support.pst message with attachments.
 const supportImportantID = "pst-e892af7026d8-2097540"
+
+// onlyImportantTooLarge is a message size limit that only that message exceeds.
+const onlyImportantTooLarge = 8192
 
 // failIngestOf ingests every message but id normally, and fails id with err.
 func failIngestOf(id string, err error) func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
@@ -903,7 +906,7 @@ func TestImportPst_ImageNeedLastsUntilImagesCanBeSaved(t *testing.T) {
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	// A later failure of another kind keeps the image need.
-	opts.IngestFunc, opts.MaxMessageBytes = nil, 4096
+	opts.IngestFunc, opts.MaxMessageBytes = nil, onlyImportantTooLarge
 	_, err = ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	opts.MaxMessageBytes = 0
@@ -1059,7 +1062,7 @@ func TestImportPst_ResumeRevisitsUnrecordedOmission(t *testing.T) {
 	pstPath := filepath.Join(pstTestdataDir, "support.pst")
 	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_omission BEFORE INSERT ON sync_run_items WHEN NEW.status = 'error' BEGIN SELECT RAISE(FAIL, 'ledger unavailable'); END`)
 	require.NoError(err)
-	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: 4096, CheckpointInterval: 1}
+	opts := PstImportOptions{Identifier: "support@hackingteam.com", NoResume: true, MaxMessageBytes: onlyImportantTooLarge, CheckpointInterval: 1}
 	summary, err := ImportPst(t.Context(), st, pstPath, opts)
 	require.NoError(err)
 	require.True(summary.HardErrors)
