@@ -1011,11 +1011,14 @@ func (c *Client) resolveParticipant(
 		if pid, ok := phoneCache[phone]; ok {
 			return pid, nil
 		}
-		pid, found, err := s.PhoneParticipantMatchContext(ctx, phone)
+		pid, err := s.PhoneParticipantContext(ctx, phone)
 		if err != nil {
 			return 0, err
 		}
-		if found {
+		if pid != 0 {
+			if err := s.SetParticipantIdentifierContext(ctx, pid, "imessage", phone); err != nil {
+				return 0, fmt.Errorf("record iMessage phone identifier: %w", err)
+			}
 			phoneCache[phone] = pid
 			return pid, nil
 		}
@@ -1035,11 +1038,11 @@ func (c *Client) resolveParticipant(
 		if pid, ok := emailCache[email]; ok {
 			return pid, nil
 		}
-		pid, found, err := s.EmailParticipantMatchContext(ctx, email)
+		pid, err := s.EmailParticipantContext(ctx, email)
 		if err != nil {
 			return 0, err
 		}
-		if found {
+		if pid != 0 {
 			emailCache[email] = pid
 			return pid, nil
 		}

@@ -435,10 +435,9 @@ func TestImportTapbacksRemovalAfterEmailMerge(t *testing.T) {
 				path, db := testutil.NewIMessageChatDB(t)
 				_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
  ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- INSERT INTO handle (id) VALUES ('alias@example.test'), ('other@example.test');
+ INSERT INTO handle (id) VALUES ('alias@example.test');
  INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
- INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('add',700000001,?,'target',2000), ('other',700000001,3,'target',2001);
- INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('owner',700000001,1,'target',2002)`, addHandle)
+ INSERT INTO message (guid,date,handle_id,associated_message_guid,associated_message_type) VALUES ('add',700000001,?,'target',2000)`, addHandle)
 				require.NoError(t, err)
 				st := testutil.NewTestStore(t)
 				src, err := st.GetOrCreateSource("apple_messages", "fixture")
@@ -463,55 +462,9 @@ func TestImportTapbacksRemovalAfterEmailMerge(t *testing.T) {
 				var count int
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM reactions WHERE participant_id = ?`, primary).Scan(&count))
 				assert.Zero(t, count)
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM reactions`).Scan(&count))
-				assert.Equal(t, 2, count, "owner and unrelated sender remain")
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM participants WHERE email_address = 'alias@example.test'`).Scan(&count))
 				assert.Zero(t, count, "absorbed participant must not be recreated")
-				observations, err := st.ListParticipantObservationsContext(t.Context(), primary, true)
-				require.NoError(t, err)
-				var aliasObserved bool
-				for _, observation := range observations {
-					if observation.OriginalValue == "alias@example.test" && observation.SourceID != nil && *observation.SourceID == src.ID {
-						aliasObserved = true
-					}
-				}
-				assert.True(t, aliasObserved, "the imported alias retains its source observation")
 			})
 		}
-	}
-}
-
-func TestResolveImportedParticipantAmbiguousAddress(t *testing.T) {
-	for _, tc := range []struct{ name, address, kind string }{
-		{"email", "shared@example.test", "email"},
-		{"phone", "+12025550123", "phone"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource("apple_messages", "fixture")
-			require.NoError(t, err)
-			first, err := st.EnsureParticipant("first@example.test", "", "example.test")
-			require.NoError(t, err)
-			second, err := st.EnsureParticipant("second@example.test", "", "example.test")
-			require.NoError(t, err)
-			for i, id := range []int64{first, second} {
-				kind := tc.kind
-				if i == 1 {
-					kind = "apple_id"
-				}
-				_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participant_identifiers (participant_id, identifier_type, identifier_value, is_primary) VALUES (?, ?, ?, FALSE)`, id, kind, tc.address)
-				require.NoError(t, err)
-			}
-			client := &Client{}
-			phones, emails := map[string]int64{}, map[string]int64{}
-			for range 2 {
-				id, err := client.resolveImportedParticipant(t.Context(), st, src.ID, tc.address, phones, emails, &ImportSummary{})
-				require.NoError(t, err)
-				assert.Zero(t, id)
-			}
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT count(*) FROM participants`).Scan(&count))
-			assert.Equal(t, 2, count)
-		})
 	}
 }

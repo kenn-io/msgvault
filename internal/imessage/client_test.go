@@ -968,3 +968,58 @@ func TestImportChangedMessageRollsBackOnRawFailure(t *testing.T) {
 	require.NoError(err)
 	assert.Contains(labels, label)
 }
+
+func TestResolvePhoneParticipantPreservesContactNameBackfill(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	phone := "+12025550123"
+	participant, err := st.EnsureParticipantByPhone(t.Context(), phone, "", "other_service")
+	require.NoError(t, err)
+	client := &Client{}
+	resolved, err := client.resolveParticipant(t.Context(), st, phone, map[string]int64{}, map[string]int64{}, &ImportSummary{})
+	require.NoError(t, err)
+	assert.Equal(t, participant, resolved)
+	updated, err := st.UpdateImessageParticipantDisplayNameByPhone(t.Context(), phone, "Example Person")
+	require.NoError(t, err)
+	assert.True(t, updated)
+}
+
+func TestResolveParticipantAmbiguousAddressUsesExistingPrimary(t *testing.T) {
+	for _, tc := range []struct{ address, kind string }{
+		{"+12025550123", "phone"}, {"shared@example.test", "email"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			var primary int64
+			var err error
+			if tc.kind == "phone" {
+				primary, err = st.EnsureParticipantByPhone(t.Context(), tc.address, "", "other_service")
+			} else {
+				primary, err = st.EnsureParticipant(tc.address, "", "example.test")
+			}
+			require.NoError(t, err)
+			other, err := st.EnsureParticipant("other@example.test", "", "example.test")
+			require.NoError(t, err)
+			require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), other, "apple_id", tc.address))
+			client := &Client{}
+			resolved, err := client.resolveParticipant(t.Context(), st, tc.address, map[string]int64{}, map[string]int64{}, &ImportSummary{})
+			require.NoError(t, err)
+			assert.Equal(t, primary, resolved)
+		})
+	}
+}
+
+func TestResolvePhoneParticipantPreservesMergedAlias(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	primary, err := st.EnsureParticipantByPhone(t.Context(), "+12025550123", "", "other_service")
+	require.NoError(t, err)
+	alias, err := st.EnsureParticipantByPhone(t.Context(), "+12025550124", "", "other_service")
+	require.NoError(t, err)
+	require.NoError(t, st.MergeParticipants(alias, primary))
+	client := &Client{}
+	resolved, err := client.resolveParticipant(t.Context(), st, "+12025550124", map[string]int64{}, map[string]int64{}, &ImportSummary{})
+	require.NoError(t, err)
+	assert.Equal(t, primary, resolved)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM participants WHERE phone_number = ?`, "+12025550124").Scan(&count))
+	assert.Zero(t, count)
+}
