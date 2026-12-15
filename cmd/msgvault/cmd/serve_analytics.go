@@ -292,7 +292,7 @@ func startDaemonAnalyticsInitializer(
 			apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
 		}, func(provisional query.Engine) {
 			h.provisional = provisional
-			apiServer.SetAnalyticsEngine(provisional, api.AnalyticsModeDuckDB)
+			apiServer.SetProvisionalAnalyticsEngine(provisional, api.AnalyticsModeDuckDB)
 		})
 		if ctx.Err() != nil {
 			// Shutdown closes the provisional engine with the API's engines.

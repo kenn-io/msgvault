@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -766,4 +767,66 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 			require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
 		})
 	}
+}
+
+func TestStartDaemonAnalyticsInitializerRefusesDestructiveSelectionOnProvisionalCache(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+	c, st := openTestDaemonAnalyticsStore(t)
+	c.Analytics.Engine = config.AnalyticsEngineAuto
+	c.Analytics.AutoBuildCache = true
+	offlineChangeArchive(t, c, st, false)
+	// The participant is removed while MsgVault is stopped, so the published
+	// cache still lists the second conversation under it.
+	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM conversation_participants WHERE conversation_id=2`)
+	require.NoError(err)
+	stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
+		_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
+		return err
+	})
+	// Hold the full check so the provisional cache is the only one installed.
+	installed := make(chan struct{})
+	proceed := make(chan struct{})
+	var calls atomic.Int32
+	old := inspectStartupCacheForRun
+	inspectStartupCacheForRun = func(ctx context.Context, dbPath, analyticsDir string, full bool) cacheStaleness {
+		if calls.Add(1) == 2 {
+			close(installed)
+			select {
+			case <-proceed:
+			case <-ctx.Done():
+			}
+		}
+		return old(ctx, dbPath, analyticsDir, full)
+	}
+	t.Cleanup(func() { inspectStartupCacheForRun = old })
+	initial, mode, _, _, err := prepareDaemonAnalyticsEngine(t.Context(), c, st, startupCacheBuildIntentNone)
+	require.NoError(err)
+	srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: mode, Logger: slog.Default()})
+	h := startDaemonAnalyticsInitializer(t.Context(), c, st, startupCacheBuildIntentNone, srv, nil, nil, true)
+	select {
+	case <-installed:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("provisional cache was not installed")
+	}
+	filter := `{"filters":[{"dimension":"participant","values":["1"]}]}`
+	code, page := postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
+	require.Equal(http.StatusOK, code)
+	require.NotEmpty(page.CacheRevision)
+	selection := fmt.Sprintf(`{"selection":{"mode":"all_matching","predicate":%s,"cache_revision":%q}}`, filter, page.CacheRevision)
+	response := postJSON(t, srv, "/api/v1/explore/preflight", selection)
+	assert.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
+	close(proceed)
+	require.True(h.WaitContext(t.Context()))
+	require.NoError(h.Err())
+	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
+}
+
+func postJSON(t *testing.T, srv *api.Server, path, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	srv.Router().ServeHTTP(response, req)
+	return response
 }

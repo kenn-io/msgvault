@@ -256,6 +256,9 @@ type analyticsEngineState struct {
 	engine                        query.Engine
 	mode                          string
 	analyticsInitializationActive bool
+	// provisional marks a cache installed before the archive-wide freshness
+	// check, which may still list changes made while the daemon was stopped.
+	provisional bool
 }
 
 type analyticsEngineContextKey struct{}
@@ -1150,6 +1153,11 @@ func (s *Server) analyticsInitializingForContext(ctx context.Context) bool {
 	return s.analyticsModeForContext(ctx) == AnalyticsModeInitializing
 }
 
+func (s *Server) analyticsProvisionalForContext(ctx context.Context) bool {
+	state := s.analyticsStateForContext(ctx)
+	return state != nil && state.provisional
+}
+
 func (s *Server) analyticsCacheInitializingForContext(ctx context.Context) bool {
 	state := s.analyticsStateForContext(ctx)
 	return state != nil && (state.mode == AnalyticsModeInitializing || state.analyticsInitializationActive)
@@ -1199,6 +1207,22 @@ func (s *Server) SetAnalyticsEngine(engine query.Engine, mode string) {
 	}
 }
 
+// SetProvisionalAnalyticsEngine installs a cache engine whose freshness check
+// has not finished. Lists may read it, but destructive selections wait for
+// SetAnalyticsEngine to replace it.
+func (s *Server) SetProvisionalAnalyticsEngine(engine query.Engine, mode string) {
+	for {
+		current := s.currentAnalyticsState()
+		next := &analyticsEngineState{engine: engine, mode: mode, provisional: true}
+		if current != nil {
+			next.analyticsInitializationActive = current.analyticsInitializationActive
+		}
+		if s.analyticsState.CompareAndSwap(current, next) {
+			return
+		}
+	}
+}
+
 // SetAnalyticsInitializationActive reports whether the daemon is still
 // selecting, building, or opening the analytical cache. It is separate from
 // AnalyticsMode because auto mode keeps serving SQL-backed routes while that
@@ -1210,6 +1234,7 @@ func (s *Server) SetAnalyticsInitializationActive(active bool) {
 		if current != nil {
 			next.engine = current.engine
 			next.mode = current.mode
+			next.provisional = current.provisional
 		}
 		if s.analyticsState.CompareAndSwap(current, next) {
 			return

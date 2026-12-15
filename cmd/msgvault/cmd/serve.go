@@ -2128,7 +2128,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 	// hashes run, so the first cache-backed list does not wait for them.
 	light := intent == startupCacheBuildIntentNone && engineMode == config.AnalyticsEngineAuto &&
 		c.Analytics.AutoBuildCache && onProvisional != nil
-	staleness := cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, !light)
+	staleness := inspectStartupCacheForRun(ctx, dbPath, analyticsDir, !light)
 	var provisional query.Engine
 	if light {
 		if !staleness.NeedsBuild && staleness.HasUsablePublication {
@@ -2139,7 +2139,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 		}
 		// The shared publication lock excludes only publication, so this check
 		// never waits for a builder.
-		staleness = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, true)
+		staleness = inspectStartupCacheForRun(ctx, dbPath, analyticsDir, true)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", startupCacheBuildOutcomeNone, err
@@ -2226,7 +2226,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 				"reason", reason,
 				"full_rebuild", fullBuild)
 		}
-		staleness = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, true)
+		staleness = inspectStartupCacheForRun(ctx, dbPath, analyticsDir, true)
 		if err := ctx.Err(); err != nil {
 			if intent != startupCacheBuildIntentNone {
 				outcome = startupCacheBuildOutcomeFailed
@@ -2311,6 +2311,8 @@ func openDaemonAnalyticsEngineWithRebuild(
 }
 
 var openDaemonDuckDBEngineForRun = openDaemonDuckDBEngine
+
+var inspectStartupCacheForRun = cacheNeedsBuildForStartup
 
 func openDaemonDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
 	return openDuckDBEngineWithOptions(ctx, c, s, daemonDuckDBOptions)
