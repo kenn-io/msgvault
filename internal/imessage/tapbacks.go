@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -46,75 +48,132 @@ func tapbackValue(code int64, emoji *string) (string, string, bool) {
 	return "", "", false
 }
 
-// flushTapbacks replays source history once, grouping events by normalized target.
-// Only senders observed in this run are authoritative; other archived reactions survive.
-func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, sawTapback bool, newTargets map[int64]bool, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
-	if !sawTapback {
-		return nil
+// appliedTapback stores source keys and the minimum payload needed to replay an
+// event even after its message row disappears from chat.db. Actor is a handle
+// ROWID (zero denotes the owner), never an archive participant ID.
+type appliedTapback struct {
+	GUID  string `json:"guid"`
+	RowID int64  `json:"rowid"`
+	Date  int64  `json:"date"`
+	Actor int64  `json:"actor"`
+	Code  int64  `json:"code"`
+	Emoji string `json:"emoji,omitempty"`
+}
+
+const tapbackMetadataKey = "imessage_tapback_events"
+
+func tapbackTarget(guid string) string {
+	if strings.HasPrefix(guid, "bp:") {
+		return guid[3:]
 	}
-	emoji := "NULL"
-	if c.messageColumns["associated_message_emoji"] {
-		emoji = "m.associated_message_emoji"
+	if strings.HasPrefix(guid, "p:") {
+		if i := strings.IndexByte(guid, '/'); i > 2 {
+			if _, err := strconv.ParseUint(guid[2:i], 10, 64); err == nil {
+				return guid[i+1:]
+			}
+		}
 	}
-	// Strip only recognized association prefixes; other GUIDs remain unchanged.
-	target := `CASE WHEN substr(m.associated_message_guid,1,3) = 'bp:' THEN substr(m.associated_message_guid,4)
- WHEN substr(m.associated_message_guid,1,2) = 'p:' AND instr(substr(m.associated_message_guid,3),'/') > 1
- AND substr(m.associated_message_guid,3,instr(substr(m.associated_message_guid,3),'/')-1) NOT GLOB '*[^0-9]*'
- THEN substr(m.associated_message_guid,3+instr(substr(m.associated_message_guid,3),'/')) ELSE m.associated_message_guid END`
-	filter, args := dateFilter("m.date", time.Time{}, c.beforeDate)
-	currentFilter, currentArgs := c.dateFilter("m.date")
-	query := `WITH events AS (SELECT m.ROWID AS rid, m.date, m.is_from_me, h.id AS sender, m.associated_message_type AS kind, ` + emoji + ` AS emoji, ` + target + ` AS target
-	, CASE WHEN m.ROWID > ? AND m.ROWID <= ?` + currentFilter + ` THEN 1 ELSE 0 END AS current
- , CASE WHEN m.ROWID <= ?` + filter + ` THEN 1 ELSE 0 END AS eligible
- FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
- WHERE (m.associated_message_type BETWEEN 2000 AND 2007 OR m.associated_message_type BETWEEN 3000 AND 3007))
-	, affected AS (SELECT *, max(current) OVER (PARTITION BY target) AS has_current FROM events)
- SELECT e.rid,e.date,e.is_from_me,e.sender,e.kind,e.emoji,e.target,t.ROWID,e.current,e.eligible
- FROM affected e LEFT JOIN message t ON t.guid=e.target WHERE e.has_current = 1 ORDER BY e.target,e.rid`
-	args = append(append(append([]any{c.afterROWID, summary.LastROWID}, currentArgs...), summary.LastROWID), args...)
-	rows, err := c.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return fmt.Errorf("read tapback history: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var group []messageRow
-	pending := map[int64]bool{}
-	eligible := map[int64]bool{}
-	var current string
-	var targetID sql.NullInt64
+	return guid
+}
+
+// flushTapbacks merges only events selected by this run with previously applied
+// evidence, then projects each affected sender's complete ordered history.
+func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, selected []messageRow, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
+	groups := map[string][]messageRow{}
 	dropped := map[string]int{}
-	flush := func() error {
-		if len(group) == 0 {
-			return nil
+	for _, event := range selected {
+		if event.AssocGUID == nil || tapbackTarget(*event.AssocGUID) == "" {
+			dropped["missing target GUID"]++
+			continue
 		}
-		defer func() { group = nil; clear(pending); clear(eligible) }()
-		if !targetID.Valid {
-			dropped["target unavailable"] += len(pending)
-			return nil
+		target := tapbackTarget(*event.AssocGUID)
+		groups[target] = append(groups[target], event)
+	}
+	for target, events := range groups {
+		var rowID int64
+		err := c.db.QueryRowContext(ctx, `SELECT ROWID FROM message WHERE guid = ? ORDER BY ROWID LIMIT 1`, target).Scan(&rowID)
+		if err == sql.ErrNoRows {
+			dropped["target unavailable"] += len(events)
+			continue
 		}
-		items, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, []string{strconv.FormatInt(targetID.Int64, 10)})
 		if err != nil {
 			return err
 		}
-		item, ok := items[strconv.FormatInt(targetID.Int64, 10)]
-		if !ok {
-			dropped["target unavailable"] += len(pending)
-			return nil
+		sourceKey := strconv.FormatInt(rowID, 10)
+		items, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, []string{sourceKey})
+		if err != nil {
+			return err
 		}
-		matched, err := checkArchivedMessageGUID(targetID.Int64, current, item.Raw)
+		item, ok := items[sourceKey]
+		if !ok {
+			dropped["target unavailable"] += len(events)
+			continue
+		}
+		matched, err := checkArchivedMessageGUID(rowID, target, item.Raw)
 		if err != nil {
 			return err
 		}
 		if !matched {
-			dropped["target unavailable"] += len(pending)
-			return nil
+			dropped["target unavailable"] += len(events)
+			continue
 		}
-		existing, err := s.MessageReactionsBatchContext(ctx, []int64{item.ID})
+		metadata, err := s.GetMessageMetadataContext(ctx, item.ID)
 		if err != nil {
 			return err
 		}
-		original := existing[item.ID]
-		slices.SortFunc(group, func(a, b messageRow) int {
+		fields := map[string]json.RawMessage{}
+		if metadata.Valid {
+			if err := json.Unmarshal([]byte(metadata.String), &fields); err != nil {
+				return fmt.Errorf("decode message metadata: %w", err)
+			}
+		}
+		var applied []appliedTapback
+		if raw := fields[tapbackMetadataKey]; len(raw) > 0 {
+			if err := json.Unmarshal(raw, &applied); err != nil {
+				return fmt.Errorf("decode tapback evidence: %w", err)
+			}
+		}
+		seen := map[string]bool{}
+		for _, event := range applied {
+			seen[event.GUID] = true
+		}
+		affected := map[int64]int64{} // source actor -> resolved participant
+		for _, event := range events {
+			kind, _, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
+			if !valid && !(*event.AssocType >= 3000 && kind == "emoji") {
+				dropped["missing emoji"]++
+				continue
+			}
+			actor, pid := int64(0), ownerID
+			if event.IsFromMe == 0 {
+				if event.HandleROWID == nil || event.HandleID == nil {
+					dropped["unresolvable sender"]++
+					continue
+				}
+				actor = *event.HandleROWID
+				pid, err = c.resolveImportedParticipant(ctx, s, sourceID, *event.HandleID, phones, emails, summary)
+				if err != nil {
+					return err
+				}
+			}
+			if pid == 0 {
+				dropped["unresolvable sender"]++
+				continue
+			}
+			affected[actor] = pid
+			if !seen[event.GUID] {
+				entry := appliedTapback{GUID: event.GUID, RowID: event.ROWID, Date: event.Date, Actor: actor, Code: *event.AssocType}
+				if event.AssocEmoji != nil {
+					entry.Emoji = *event.AssocEmoji
+				}
+				applied = append(applied, entry)
+				seen[event.GUID] = true
+			}
+		}
+		if len(affected) == 0 {
+			continue
+		}
+		slices.SortFunc(applied, func(a, b appliedTapback) int {
 			at, bt := appleTimestampToTime(a.Date), appleTimestampToTime(b.Date)
 			if at.Before(bt) {
 				return -1
@@ -122,132 +181,64 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			if at.After(bt) {
 				return 1
 			}
-			return cmp.Compare(a.ROWID, b.ROWID)
+			return cmp.Compare(a.RowID, b.RowID)
 		})
-		type state struct {
-			reaction *store.ReactionRef
-			last     time.Time
-			affected bool
-			blocked  bool
-		}
-		states := map[int64]*state{}
-		for _, event := range group {
-			kind, value, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
-			removal := *event.AssocType >= 3000
-			if !valid && (!removal || kind != "emoji") {
-				if pending[event.ROWID] {
-					dropped["missing emoji"]++
-				}
-				continue
-			}
-			pid := ownerID
-			if event.IsFromMe == 0 {
-				pid = 0
-				if event.HandleID != nil {
-					pid, err = c.resolveImportedParticipant(ctx, s, sourceID, *event.HandleID, phones, emails, summary)
-					if err != nil {
-						return err
-					}
-				}
-			}
-			if pid == 0 {
-				if pending[event.ROWID] {
-					dropped["unresolvable sender"]++
-				}
-				continue
-			}
-			st := states[pid]
-			if st == nil {
-				st = &state{}
-				states[pid] = st
-			}
-			// Preserve existing state when later source history was excluded. A new
-			// target has no prior reaction state to protect.
-			if !eligible[event.ROWID] {
-				st.blocked = !newTargets[targetID.Int64]
-				continue
-			}
-			st.blocked = false
-			if pending[event.ROWID] {
-				st.affected = true
-			}
-			st.last = appleTimestampToTime(event.Date)
-			if removal {
-				if st.reaction != nil && st.reaction.Type == kind && (value == "" || st.reaction.Value == value) {
-					st.reaction = nil
-				}
-			} else {
-				st.reaction = &store.ReactionRef{ParticipantID: pid, Type: kind, Value: value, CreatedAt: st.last}
-			}
-		}
-		desired := make([]store.ReactionRef, 0, len(original)+len(states))
-		for _, r := range original {
-			if st := states[r.ParticipantID]; st != nil && (st.blocked || r.CreatedAt.After(st.last)) {
-				st.affected = false
-			}
-		}
-		for _, r := range original {
-			st := states[r.ParticipantID]
-			if st == nil || !st.affected {
-				desired = append(desired, r)
-			}
-		}
-		for _, st := range states {
-			if st.affected && !st.blocked && st.reaction != nil {
-				desired = append(desired, *st.reaction)
-			}
-		}
-		equal := func(a, b store.ReactionRef) bool {
-			return a.ParticipantID == b.ParticipantID && a.Type == b.Type && a.Value == b.Value && a.CreatedAt.Equal(b.CreatedAt)
-		}
-		same := len(original) == len(desired)
-		for _, r := range original {
-			if !slices.ContainsFunc(desired, func(d store.ReactionRef) bool { return equal(r, d) }) {
-				same = false
-				break
-			}
-		}
-		if !same {
-			if err := s.ReplaceReactionsContext(ctx, item.ID, desired); err != nil {
-				return fmt.Errorf("replace tapback reactions: %w", err)
-			}
-		}
-		return nil
-	}
-	for rows.Next() {
-		var event messageRow
-		var guid sql.NullString
-		var id sql.NullInt64
-		var inRun, inBounds bool
-		if err := rows.Scan(&event.ROWID, &event.Date, &event.IsFromMe, &event.HandleID, &event.AssocType, &event.AssocEmoji, &guid, &id, &inRun, &inBounds); err != nil {
+		existing, err := s.MessageReactionsBatchContext(ctx, []int64{item.ID})
+		if err != nil {
 			return err
 		}
-		if !guid.Valid || guid.String == "" {
-			if inRun {
-				dropped["missing target GUID"]++
+		states := map[int64]*store.ReactionRef{}
+		latest := map[int64]time.Time{}
+		for _, event := range applied {
+			pid, ok := affected[event.Actor]
+			if !ok {
+				continue
 			}
-			continue
-		}
-		if current != guid.String {
-			if err := flush(); err != nil {
-				return err
+			var emoji *string
+			if event.Emoji != "" {
+				emoji = &event.Emoji
 			}
-			current = guid.String
-			targetID = id
+			kind, value, _ := tapbackValue(event.Code, emoji)
+			latest[pid] = appleTimestampToTime(event.Date)
+			if event.Code >= 3000 {
+				if r := states[pid]; r != nil && r.Type == kind && (value == "" || r.Value == value) {
+					delete(states, pid)
+				}
+			} else {
+				states[pid] = &store.ReactionRef{ParticipantID: pid, Type: kind, Value: value, CreatedAt: appleTimestampToTime(event.Date)}
+			}
 		}
-		if inRun {
-			pending[event.ROWID] = true
+		desired := make([]store.ReactionRef, 0, len(existing[item.ID])+len(states))
+		for _, reaction := range existing[item.ID] {
+			changed := false
+			for _, pid := range affected {
+				if reaction.ParticipantID == pid {
+					changed = true
+					break
+				}
+			}
+			if !changed || reaction.CreatedAt.After(latest[reaction.ParticipantID]) {
+				desired = append(desired, reaction)
+				if changed {
+					delete(states, reaction.ParticipantID)
+				}
+			}
 		}
-		if inBounds {
-			eligible[event.ROWID] = true
+		for _, reaction := range states {
+			desired = append(desired, *reaction)
 		}
-		group = append(group, event)
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if err := flush(); err != nil {
-		return err
+		raw, err := json.Marshal(applied)
+		if err != nil {
+			return err
+		}
+		fields[tapbackMetadataKey] = raw
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		if err := s.ReplaceReactionsAndMetadataContext(ctx, item.ID, desired, sql.NullString{String: string(encoded), Valid: true}); err != nil {
+			return fmt.Errorf("save tapback projection: %w", err)
+		}
 	}
 	for _, count := range dropped {
 		summary.TapbacksDropped += count

@@ -14,6 +14,8 @@ type UnreadableMessage struct {
 // messageRow holds a row from the iMessage chat.db message table
 // joined with chat and handle info.
 type messageRow struct {
+	AssocGUID       *string
+	HandleROWID     *int64
 	AssocType       *int64
 	AssocEmoji      *string
 	ROWID           int64

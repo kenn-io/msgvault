@@ -1,6 +1,8 @@
 package imessage
 
 import (
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -323,4 +325,95 @@ func TestImportTapbacksBeforeDoesNotExposeFutureReaction(t *testing.T) {
 	var value string
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_value FROM reactions`).Scan(&value))
 	assert.Equal(t, "love", value)
+}
+
+func TestImportTapbacksBoundedExistingTarget(t *testing.T) {
+	for _, bound := range []string{"date", "limit"} {
+		t.Run(bound, func(t *testing.T) {
+			path, db := testutil.NewIMessageChatDB(t)
+			_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
+ INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES ('add',700000001,'target',2000);
+ INSERT INTO message (guid,date,text) VALUES ('other',700000002,'other');
+ INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES ('remove',700000003,'target',3000)`)
+			require.NoError(t, err)
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource("apple_messages", "fixture")
+			require.NoError(t, err)
+			first, err := NewClient(t.Context(), path, WithLimit(1))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = first.Close() })
+			_, err = first.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			var bounded *Client
+			if bound == "date" {
+				bounded, err = NewClient(t.Context(), path, WithBeforeDate(appleTimestampToTime(700000003)))
+			} else {
+				bounded, err = NewClient(t.Context(), path, WithLimit(2))
+			}
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = bounded.Close() })
+			var targetID int64
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&targetID))
+			require.NoError(t, st.SetMessageMetadata(targetID, sql.NullString{String: `{"unrelated":true}`, Valid: true}))
+			_, err = bounded.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			metadata, err := st.GetMessageMetadataContext(t.Context(), targetID)
+			require.NoError(t, err)
+			var fields map[string]json.RawMessage
+			require.NoError(t, json.Unmarshal([]byte(metadata.String), &fields))
+			assert.JSONEq(t, `true`, string(fields["unrelated"]))
+			assert.Contains(t, fields, tapbackMetadataKey)
+			active, err := st.MessageReactionsBatchContext(t.Context(), []int64{targetID})
+			require.NoError(t, err)
+			require.Len(t, active[targetID], 1)
+			assert.Equal(t, "love", active[targetID][0].Value)
+			var count int
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
+			assert.Equal(t, 1, count)
+			full, err := NewClient(t.Context(), path)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = full.Close() })
+			_, err = full.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			_, err = bounded.Import(t.Context(), st, src.ID)
+			require.NoError(t, err)
+			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
+			assert.Zero(t, count)
+		})
+	}
+}
+
+func TestImportTapbacksProjectionRollback(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
+ INSERT INTO message (guid,date,associated_message_guid,associated_message_type) VALUES ('add',700000001,'target',2000)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	first, err := NewClient(t.Context(), path, WithLimit(1))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = first.Close() })
+	_, err = first.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	var id int64
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&id))
+	require.NoError(t, st.SetMessageMetadata(id, sql.NullString{String: `{"unrelated":true}`, Valid: true}))
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_tapback BEFORE INSERT ON reactions BEGIN SELECT RAISE(ABORT, 'injected reaction failure'); END`)
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.ErrorContains(t, err, "injected reaction failure")
+	metadata, err := st.GetMessageMetadataContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"unrelated":true}`, metadata.String)
+	reactions, err := st.MessageReactionsBatchContext(t.Context(), []int64{id})
+	require.NoError(t, err)
+	assert.Empty(t, reactions[id])
 }
