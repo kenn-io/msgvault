@@ -896,7 +896,11 @@ routes for a person:
 
 `archive_verified` means the route matches stored direct-chat evidence. Groups
 stay `group_context`, and Beeper merged containers stay `merged_container` with
-member IDs that need independent evidence. `unresolved` and `reasons` explain
+member IDs that need independent evidence. After Beeper merges chats again,
+an incoming message from a participant bound to the person can identify the
+new container even when its roster omits that participant.
+
+`unresolved` and `reasons` explain
 missing metadata, incomplete membership, stale sources, and failures. Curated
 phone numbers, names, provider IDs, and unreviewed suggestions do not prove
 WhatsApp, and archive evidence neither authorizes sending nor confirms live

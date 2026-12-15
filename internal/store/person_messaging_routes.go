@@ -31,6 +31,7 @@ type MessagingRouteEvidence struct {
 	MemberChatIDs              []string  `json:"member_chat_ids"`
 	MergedIntoChatID           string    `json:"merged_into_chat_id"`
 	Merged                     bool      `json:"merged"`
+	Gone                       bool      `json:"gone,omitzero"`
 	Truncated                  bool      `json:"truncated"`
 	Failure                    string    `json:"failure"`
 }
@@ -295,6 +296,8 @@ func readMessagingSuggestions(ctx context.Context, tx *loggedTx, q PersonMessagi
 
 type archivedMessagingRoute struct {
 	route         MessagingRoute
+	evidence      *MessagingRouteEvidence
+	bySender      bool
 	metadata      string
 	sourceFailure string
 	// reanchorRequired means sync stopped trusting this source's message IDs.
@@ -325,11 +328,15 @@ var nativeRouteNetworks = map[string]string{
 // messagingRouteSelectSQL selects the columns scanArchivedMessagingRoute reads.
 // Callers append a WHERE clause over conversations c and sources src.
 func (s *Store) messagingRouteSelectSQL() string {
+	return s.messagingRouteSelectWithSenderSQL("FALSE")
+}
+
+func (s *Store) messagingRouteSelectWithSenderSQL(bySender string) string {
 	metadataBytes := `LENGTH(CAST(c.metadata AS BLOB))`
 	if s.IsPostgreSQL() {
 		metadataBytes = `OCTET_LENGTH(CAST(c.metadata AS TEXT))`
 	}
-	return `SELECT c.id,COALESCE(c.source_conversation_id,''),c.source_id,src.source_type,src.identifier,
+	return `SELECT ` + bySender + `, c.id,COALESCE(c.source_conversation_id,''),c.source_id,src.source_type,src.identifier,
  c.conversation_type,
  src.last_sync_at,
  CASE WHEN ` + metadataBytes + `<=65536 THEN COALESCE(CAST(c.metadata AS TEXT),'') ELSE '' END,
@@ -345,14 +352,78 @@ func (s *Store) messagingRouteSelectSQL() string {
 // messagingRouteTypesSQL excludes conversation types that are never messaging routes.
 const messagingRouteTypesSQL = `c.conversation_type NOT IN ('email_thread','email','meeting','calendar','calendar_event')`
 
+// The metadata match only narrows the scan. Check the decoded provider proof
+// and exclude self IDs before accepting a sender as evidence.
+const inboundSenderSQL = `SELECT 1 FROM messages m JOIN person_participants pp ON pp.participant_id=m.sender_id
+ WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND pp.person_id=?
+ AND m.is_from_me=FALSE AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL`
+
+// PostgreSQL renders JSONB with a space after the colon.
+const mergedSenderSQL = `src.source_type='beeper'
+ AND (CAST(c.metadata AS TEXT) LIKE '%"merged":true%' OR CAST(c.metadata AS TEXT) LIKE '%"merged": true%')
+ AND EXISTS (` + inboundSenderSQL + `)`
+
+// An explicit departure must not be undone by historical messages.
+const routeRosterSQL = ` LEFT JOIN (
+ SELECT cp.conversation_id, MAX(CASE WHEN cp.left_at IS NULL THEN 1 ELSE 0 END) AS active
+ FROM conversation_participants cp JOIN person_participants pp ON pp.participant_id=cp.participant_id
+ WHERE pp.person_id=? GROUP BY cp.conversation_id
+ ) roster ON roster.conversation_id=c.id`
+
+func (item *archivedMessagingRoute) hasMergedSender(ctx context.Context, tx *loggedTx, personID int64) (bool, error) {
+	e := item.evidence
+	if e == nil || !e.Merged || e.Gone || e.ProviderType != "single" || e.ChatID == "" ||
+		e.ChatID != item.route.ProviderChatID || item.route.EvidenceTruncated {
+		return false, nil
+	}
+	if len(e.SelfParticipantIDs) == 0 {
+		return true, nil
+	}
+	args := []any{personID}
+	for _, id := range e.SelfParticipantIDs {
+		args = append(args, id)
+	}
+	args = append(args, item.route.ConversationID)
+	var found bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (`+inboundSenderSQL+`
+ AND m.sender_id NOT IN (`+sqlPlaceholders(len(e.SelfParticipantIDs))+`)) FROM conversations c WHERE c.id=?`, args...).Scan(&found)
+	return found, err
+}
+
+// A replacement can be on another page. Probe once per source, keeping
+// historical routes whenever the bounded search cannot establish a match.
+func (s *Store) currentMergedNetworks(ctx context.Context, tx *loggedTx, page *PersonMessagingRoutesPage, sourceID int64) (map[string]bool, error) {
+	items, err := readContactLookupRows(ctx, tx, s.messagingRouteSelectSQL()+routeRosterSQL+`
+ WHERE c.source_id=? AND `+messagingRouteTypesSQL+` AND (roster.active IS NULL OR roster.active=1)
+ AND `+mergedSenderSQL+` ORDER BY c.id DESC LIMIT ?`, scanArchivedMessagingRoute,
+		page.PersonID, sourceID, page.PersonID, maxRouteEvidenceIDs)
+	if err != nil {
+		return nil, err
+	}
+	networks := make(map[string]bool)
+	for _, item := range items {
+		if err := evaluateMessagingRoute(ctx, tx, page.PersonID, page.CheckedAt, &item); err != nil {
+			return nil, err
+		}
+		ok, err := item.hasMergedSender(ctx, tx, page.PersonID)
+		if err != nil {
+			return nil, err
+		}
+		if ok && !item.reanchorRequired && !slices.Contains(item.route.Reasons, "evidence_stale") &&
+			item.evidence.Failure != "membership_fetch_failed" {
+			networks[item.route.Network] = true
+		}
+	}
+	return networks, nil
+}
+
 func (s *Store) readMessagingRoutes(
 	ctx context.Context, tx *loggedTx, q PersonMessagingRouteQuery, page *PersonMessagingRoutesPage, limit int,
 ) error {
-	query := s.messagingRouteSelectSQL() + `
+	query := s.messagingRouteSelectWithSenderSQL("roster.active IS NULL") + routeRosterSQL + `
  WHERE c.id>? AND ` + messagingRouteTypesSQL + `
- AND EXISTS(SELECT 1 FROM conversation_participants cp JOIN person_participants pp ON pp.participant_id=cp.participant_id
-  WHERE cp.conversation_id=c.id AND cp.left_at IS NULL AND pp.person_id=?)`
-	args := []any{q.AfterConversationID, page.PersonID}
+ AND (roster.active=1 OR (roster.active IS NULL AND ` + mergedSenderSQL + `))`
+	args := []any{page.PersonID, q.AfterConversationID, page.PersonID}
 	if q.SourceID > 0 {
 		query += ` AND c.source_id=?`
 		args = append(args, q.SourceID)
@@ -387,10 +458,32 @@ func (s *Store) readMessagingRoutes(
 		page.Routes.HasMore = true
 		archived = archived[:limit]
 	}
+	current := make(map[int64]map[string]bool)
 	for _, item := range archived {
 		page.Routes.NextAfterID = item.route.ConversationID
 		if err := evaluateMessagingRoute(ctx, tx, page.PersonID, page.CheckedAt, &item); err != nil {
 			return err
+		}
+		if item.bySender {
+			ok, err := item.hasMergedSender(ctx, tx, page.PersonID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				continue
+			}
+		} else if item.evidence != nil && item.evidence.Gone && item.route.SourceType == "beeper" {
+			id := item.route.SourceID
+			if current[id] == nil {
+				current[id], err = s.currentMergedNetworks(ctx, tx, page, id)
+				if err != nil {
+					return err
+				}
+			}
+			if current[id][item.route.Network] || (item.route.Network == "" && len(current[id]) > 0) {
+				continue
+			}
+			item.route.Status = "unresolved"
 		}
 		if q.Network != "" && item.route.Network != "" && item.route.Network != q.Network {
 			continue
@@ -404,7 +497,7 @@ func scanArchivedMessagingRoute(row scanner) (*archivedMessagingRoute, error) {
 	item := &archivedMessagingRoute{}
 	var synced nullableTimestamp
 	r := &item.route
-	err := row.Scan(&r.ConversationID, &r.ProviderChatID, &r.SourceID, &r.SourceType, &r.AccountID,
+	err := row.Scan(&item.bySender, &r.ConversationID, &r.ProviderChatID, &r.SourceID, &r.SourceType, &r.AccountID,
 		&r.ConversationType, &synced, &item.metadata, &item.oversized, &item.deleted, &item.sourceFailure,
 		&item.reanchorRequired)
 	if synced.Valid {
@@ -472,6 +565,8 @@ func evaluateMessagingRoute(
 	if item.metadata != "" {
 		if err := json.Unmarshal([]byte(item.metadata), &metadata); err != nil {
 			r.Reasons = append(r.Reasons, "route_metadata_invalid")
+		} else {
+			item.evidence = metadata.Route
 		}
 	}
 	if metadata.MemberCountUnknown {
