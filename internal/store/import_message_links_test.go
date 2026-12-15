@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -93,6 +94,9 @@ func TestImportLinksQueryUsesIndexes(t *testing.T) {
 	r := &linkPlanReader{SQLReader: st.DB()}
 	_, err = resolveImportLinks(t.Context(), r, st.Rebind, st.dialect.UnicodeLowerExpression, "", []int64{id})
 	require.NoError(t, err)
+	plan := strings.Join(r.details, "\n")
+	assert.Contains(t, plan, "idx_meeting_copy_survivors_survivor")
+	assert.Contains(t, plan, "idx_source_merge_messages_survivor")
 	for _, line := range r.details {
 		assert.NotContains(t, line, "SCAN messages")
 		assert.NotContains(t, line, "SCAN import_message_links")
