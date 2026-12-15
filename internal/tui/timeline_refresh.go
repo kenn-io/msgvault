@@ -10,7 +10,10 @@ import (
 	"go.kenn.io/msgvault/internal/timeline"
 )
 
-const timelineRefreshInterval = 10 * time.Second
+const (
+	timelineRefreshInterval     = 10 * time.Second
+	timelineIdleRefreshInterval = time.Minute
+)
 
 // timelineRefused reports a read the daemon rejected until a rebuild finishes.
 func (m Model) timelineRefused() bool {
@@ -18,23 +21,22 @@ func (m Model) timelineRefused() bool {
 	return err != nil && strings.Contains(err.Error(), timeline.ErrActivityRebuildRequired.Error())
 }
 
-func (m Model) timelineAwaitingIndex() bool {
-	state := m.timelineState
-	if m.timelineRefused() {
-		return true
+// timelineRefreshWait is short while the index is behind, and otherwise long
+// enough to notice an import started elsewhere.
+func (m Model) timelineRefreshWait() time.Duration {
+	result := m.timelineState.result
+	if m.timelineRefused() || result != nil && (result.ActivityPending || result.ActivityUninitialized) {
+		return timelineRefreshInterval
 	}
-	return state.result != nil && (state.result.ActivityPending || state.result.ActivityUninitialized)
+	return timelineIdleRefreshInterval
 }
 
-// pollTimeline schedules the next refresh step while the index is behind.
-// A newer step replaces any earlier one.
+// pollTimeline schedules the next refresh step. A newer step replaces any
+// earlier one.
 func (m Model) pollTimeline() (tea.Model, tea.Cmd) {
 	m.timelineState.poll++
-	if !m.timelineAwaitingIndex() {
-		return m, nil
-	}
 	msg := timelineLoadedMsg{poll: m.timelineState.poll}
-	return m, tea.Tick(timelineRefreshInterval, func(time.Time) tea.Msg { return msg })
+	return m, tea.Tick(m.timelineRefreshWait(), func(time.Time) tea.Msg { return msg })
 }
 
 func (m Model) handleTimelineMsg(msg timelineLoadedMsg) (tea.Model, tea.Cmd) {
@@ -80,7 +82,7 @@ func (m *Model) applyTimelineRefresh(result *timeline.Timeline) {
 	m.timelineState.result, m.timelineState.err = result, nil
 	m.rebuildTimelineRows()
 	index := slices.IndexFunc(m.timelineState.entries, func(e timeline.RenderedEntry) bool {
-		return selected != nil && e.Entry.Ref == selected.Ref
+		return selected != nil && e.Entry.Ref == selected.Ref && e.Entry.Kind == selected.Kind
 	})
 	if index >= 0 {
 		m.timelineState.cursor = index

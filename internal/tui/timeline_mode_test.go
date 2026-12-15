@@ -873,9 +873,59 @@ func TestTimelineRefreshesWhileActivityIsPending(t *testing.T) {
 		newer.Ref = "conv:8"
 		done.Days[0].Bursts = []timeline.Entry{newer, done.Days[0].Bursts[0]}
 		backend.result = done
-		assert.Nil(step(step(poll)))
+		step(step(poll))
 		assert.Len(m.timelineState.entries, 2)
 		assert.Equal("conv:7", m.highlightedTimelineEntry().Ref)
 		assert.False(m.loading)
 	})
+}
+
+func TestTimelinePicksUpAnImportStartedElsewhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		require, assert := require.New(t), assert.New(t)
+		backend := &timelineModeBackend{result: timelineModeFixture()}
+		m := timelineModeModel()
+		m.timelineBackend, m.timelineState.result = backend, nil
+		m.timelineState.request = timeline.Request{}
+		defer m.cancelTimelineRequest()
+		step := func(cmd tea.Cmd) tea.Cmd {
+			require.NotNil(cmd)
+			next, following := m.Update(cmd())
+			updated, ok := next.(Model)
+			require.True(ok)
+			m = updated
+			return following
+		}
+		poll := step(m.activateTimeline())
+		imported := timelineModeFixture()
+		newer := imported.Days[0].Bursts[0]
+		newer.Ref = "conv:8"
+		imported.Days[0].Bursts = []timeline.Entry{newer, imported.Days[0].Bursts[0]}
+		backend.result = imported
+		start := time.Now()
+		step(step(poll))
+		assert.Equal(time.Minute, time.Since(start))
+		assert.Len(m.timelineState.entries, 2)
+	})
+}
+
+func TestTimelineRefreshKeepsTheHighlightedRowWhenARefRepeats(t *testing.T) {
+	message := timeline.Entry{
+		Kind: "message", Ref: "msg:7",
+		Message: &timeline.MessageEntry{Channel: "email", Subject: "Project update"},
+	}
+	loop := timeline.Entry{Kind: "loop", Ref: "msg:7", Loop: &timeline.LoopEntry{Kind: "reply_owed", Channel: "email"}}
+	result := &timeline.Timeline{
+		Mode: timeline.ModeRelationship, Timezone: "UTC",
+		OpenLoops: []timeline.Entry{loop}, History: []timeline.Entry{message},
+	}
+	m := timelineModeModel()
+	m.timelineState.result = result
+	m.rebuildTimelineRows()
+	require.Len(t, m.timelineState.entries, 2)
+	m.timelineState.cursor = 1
+
+	m.applyTimelineRefresh(result)
+
+	assert.Equal(t, "message", m.highlightedTimelineEntry().Kind)
 }

@@ -358,12 +358,42 @@ describe('TimelineWorkspace', () => {
     expect(timeline()).toHaveLength(3);
   }, 25_000);
 
-  it('stops reading a timeline that is not waiting for indexing', async () => {
+  it('picks up mail imported elsewhere within a minute, unless the page is hidden', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { timeline } = setup(() => Response.json(golden()));
-    await screen.findByText('Authored daily note');
-    await vi.advanceTimersByTimeAsync(30_000);
+    let imported = false;
+    const { timeline } = setup(() => Response.json(imported ? golden() : only({})));
+    await screen.findByText('No activity');
+    imported = true;
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    onTestFinished(() => hidden.mockRestore());
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(timeline()).toHaveLength(1);
+    hidden.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await screen.findByText('Authored daily note');
+    expect(timeline()).toHaveLength(2);
+    vi.useRealTimers();
+  });
+
+  it('does not scroll an Around view back to its entry when it rereads', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    onTestFinished(() => { Element.prototype.scrollIntoView = original; });
+    const around = () => Response.json(only({
+      mode: 'anchor',
+      anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time },
+      history: [entries[1]!, { ...entries[2]!, anchor: true }],
+    }));
+    const { controller, timeline } = setup(around);
+    controller.showAround('msg:14');
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    const reads = timeline().length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await waitFor(() => expect(timeline()).toHaveLength(reads + 1));
+    await waitFor(() => expect(controller.loading).toBe(false));
+    expect(scroll).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
   });
 

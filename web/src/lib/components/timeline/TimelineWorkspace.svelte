@@ -137,7 +137,7 @@
   onMount(() => { void controller.applyURLState(controller.urlState()); });
   const awaitingIndex = () => controller.error === REBUILD_MESSAGE || controller.result?.activity_pending || controller.result?.activity_uninitialized;
   $effect(() => {
-    const timer = setInterval(() => { if (!controller.loading && !controller.candidates.length && awaitingIndex()) void controller.reload(); }, 10_000);
+    const timer = setInterval(() => { if (!document.hidden && !controller.loading && !controller.candidates.length && (controller.result || awaitingIndex())) void controller.reload(); }, awaitingIndex() ? 10_000 : 60_000);
     return () => clearInterval(timer);
   });
   onDestroy(() => {
@@ -147,11 +147,13 @@
   $effect(() => { if (showPicker) untrack(() => controller.ensurePeople()); });
 
   // An Around view opens on the entry it is centered on.
-  let centeredResult: unknown;
+  // A reread of the same view leaves the scroll and focus where the reader put them.
+  let centeredOn: unknown;
   $effect(() => {
     const loaded = result;
-    if (loaded === centeredResult) return;
-    centeredResult = loaded;
+    const view = loaded?.anchor ? untrack(() => `${loaded.anchor!.ref} ${controller.before} ${controller.after} ${loaded.history?.some((entry) => entry.anchor)}`) : loaded;
+    if (view === centeredOn) return;
+    centeredOn = view;
     if (loaded?.mode !== 'anchor') return;
     void tick().then(() => {
       const row = results?.querySelector<HTMLElement>('[data-anchor]');
