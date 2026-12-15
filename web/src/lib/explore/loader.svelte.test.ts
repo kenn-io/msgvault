@@ -381,6 +381,99 @@ describe('ExploreLoader', () => {
     }
   });
 
+  describe('while the daemon prepares its analytical cache', () => {
+    const pending = { headers: { 'X-Msgvault-Analytics-Refresh': 'pending' } };
+    // Serves `revision` and the rows for it; a request with limit 1 is the probe.
+    function serve(archive: { revision: string; rows: number[]; settled: boolean }) {
+      const requests: Array<{ limit?: number; cursor?: string }> = [];
+      const fetchFn = vi.fn<typeof fetch>(async (input) => {
+        const body = await (input as Request).clone().json() as { limit?: number; cursor?: string };
+        requests.push(body);
+        const headers = archive.settled ? undefined : pending;
+        if (body.cursor) {
+          return Response.json(exploreResponse({ rows: [entry(archive.rows[1]!)], cache_revision: archive.revision }), headers);
+        }
+        const rows = body.limit === 1 ? [] : [entry(archive.rows[0]!)];
+        return Response.json(exploreResponse({
+          rows, cache_revision: archive.revision, next_cursor: body.limit === 1 ? undefined : 'cursor-1'
+        }), headers);
+      });
+      return { fetchFn, requests };
+    }
+    async function open(fetchFn: typeof fetch) {
+      vi.useFakeTimers();
+      window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+      const state = new ExploreState(window);
+      const { loader, cleanup } = setup(fetchFn, state);
+      await vi.advanceTimersByTimeAsync(0);
+      return { loader, close: () => { cleanup(); state.destroy(); vi.useRealTimers(); } };
+    }
+
+    it('reloads the open list when a new cache is published', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
+      const { fetchFn } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
+        archive.revision = 'cache-2';
+        archive.rows = [3, 4];
+        await vi.advanceTimersByTimeAsync(1_000);
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:3']);
+      } finally {
+        close();
+      }
+    });
+
+    it('reloads a paginated list from its first page', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
+      const { fetchFn } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        expect((await loader.loadMore()).status).toBe('exhausted');
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:1', 'message:2']);
+        archive.revision = 'cache-2';
+        archive.rows = [3, 4];
+        await vi.advanceTimersByTimeAsync(1_000);
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:3']);
+        expect(loader.nextCursor).toBe('cursor-1');
+        expect(loader.pageError).toBe('');
+      } finally {
+        close();
+      }
+    });
+
+    it('stops probing without reloading once the daemon finishes with the same cache', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
+      const { fetchFn, requests } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        archive.settled = true;
+        await vi.advanceTimersByTimeAsync(10_000);
+        flushSync();
+        expect(requests.map((request) => request.limit)).toEqual([500, 1]);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
+      } finally {
+        close();
+      }
+    });
+
+    it('keeps probing while the same cache stays provisional', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
+      const { fetchFn, requests } = serve(archive);
+      const { close } = await open(fetchFn);
+      try {
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(requests.map((request) => request.limit)).toEqual([500, 1, 1, 1]);
+      } finally {
+        close();
+      }
+    });
+  });
+
   it('keeps loaded groups and retries the same grouped cursor after a failure', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     let cursorCalls = 0;

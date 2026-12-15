@@ -118,6 +118,7 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &page))
 	requirements.Len(page.Rows, 1)
 	assertions.Equal("Newest", page.Rows[0].Title)
+	assertions.Equal("pending", response.Header().Get(analyticsRefreshHeaderName))
 	assertions.Contains(page.Warnings[0], "while the analytical cache rebuilds")
 	requirements.NotEmpty(page.NextCursor)
 	srv.SetAnalyticsInitializationActive(false)
@@ -127,6 +128,7 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	requirements.NoError(json.Unmarshal(next.Body.Bytes(), &second))
 	requirements.Len(second.Rows, 1)
 	assertions.Equal("Older", second.Rows[0].Title)
+	assertions.Empty(next.Header().Get(analyticsRefreshHeaderName))
 	assertions.Equal(page.CacheRevision, second.CacheRevision)
 	assertions.Contains(second.Warnings[0], "then restart msgvault")
 

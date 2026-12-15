@@ -877,6 +877,9 @@ func (s *Server) setupRouter() http.Handler {
 		if s.archiveUpgradePending() {
 			w.Header().Set(archiveUpgradeHeaderName, "pending")
 		}
+		if s.AnalyticsInitializationActive() {
+			w.Header().Set(analyticsRefreshHeaderName, "pending")
+		}
 		next.ServeHTTP(w, r)
 	})
 	if s.idleTracker != nil {

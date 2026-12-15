@@ -2083,7 +2083,7 @@ func openDaemonAnalyticsEngine(
 	s *store.Store,
 	intent startupCacheBuildIntent,
 ) (query.Engine, string, startupCacheBuildOutcome, error) {
-	return openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, nil)
+	return openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, nil, nil)
 }
 
 func openDaemonAnalyticsEngineWithRebuild(
@@ -2092,6 +2092,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 	s *store.Store,
 	intent startupCacheBuildIntent,
 	onFullRebuild func(),
+	onProvisional func(query.Engine),
 ) (query.Engine, string, startupCacheBuildOutcome, error) {
 	if c == nil || s == nil {
 		return nil, "", startupCacheBuildOutcomeNone,
@@ -2122,12 +2123,22 @@ func openDaemonAnalyticsEngineWithRebuild(
 
 	dbPath := c.DatabaseDSN()
 	analyticsDir := c.AnalyticsDir()
-	light := intent == startupCacheBuildIntentNone && c.Analytics.AutoBuildCache && daemonCacheRefresher != nil
+	// A clean light check installs the published cache before the archive-wide
+	// hashes run, so the first cache-backed list does not wait for them.
+	light := intent == startupCacheBuildIntentNone && engineMode == config.AnalyticsEngineAuto &&
+		c.Analytics.AutoBuildCache && onProvisional != nil
 	staleness := cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, !light)
-	if light && staleness.NeedsBuild {
+	var provisional query.Engine
+	if light {
+		if !staleness.NeedsBuild && staleness.HasUsablePublication {
+			if duckEngine, err := openDaemonDuckDBEngineForRun(ctx, c, s); err == nil {
+				provisional = duckEngine
+				onProvisional(duckEngine)
+			}
+		}
+		// The shared publication lock excludes only publication, so this check
+		// never waits for a builder.
 		staleness = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, true)
-	} else if light {
-		daemonCacheRefresher.Request("startup")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", startupCacheBuildOutcomeNone, err
@@ -2168,7 +2179,9 @@ func openDaemonAnalyticsEngineWithRebuild(
 			"reason", reason,
 			"full_rebuild", fullBuild)
 
-		if fullBuild && engineMode == config.AnalyticsEngineAuto && onFullRebuild != nil {
+		// A provisional cache lacks the changes this build will publish, so
+		// current results come from the live engine until it finishes.
+		if (fullBuild || provisional != nil) && engineMode == config.AnalyticsEngineAuto && onFullRebuild != nil {
 			onFullRebuild()
 		}
 
@@ -2233,7 +2246,11 @@ func openDaemonAnalyticsEngineWithRebuild(
 		if err := ctx.Err(); err != nil {
 			return nil, "", outcome, err
 		}
-		duckEngine, err := openDaemonDuckDBEngineForRun(ctx, c, s)
+		duckEngine := provisional
+		var err error
+		if duckEngine == nil {
+			duckEngine, err = openDaemonDuckDBEngineForRun(ctx, c, s)
+		}
 		if err != nil {
 			if intent != startupCacheBuildIntentNone {
 				outcome = startupCacheBuildOutcomeFailed

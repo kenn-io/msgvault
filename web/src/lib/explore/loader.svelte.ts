@@ -266,6 +266,7 @@ export class ExploreLoader {
           this.pageAuthority = groupResult;
         }
         this.nextCursor = loaded.result.nextCursor;
+        if (loaded.refreshPending) this.watchCacheRefresh(generation, controller);
       })
       .catch((cause: unknown) => {
         if (generation !== this.requestGeneration) return;
@@ -283,6 +284,27 @@ export class ExploreLoader {
           void this.restoreDeepState(generation, restoreEpoch, restoreTargets);
         }
       });
+  }
+
+  /** While the daemon still prepares its analytical cache, the cache can
+   * replace what this view shows: probe the cache revision until the daemon
+   * reports it is done, and reload from the first page when the revision the
+   * view was built from has changed. A clean check changes nothing and never
+   * reloads. */
+  private watchCacheRefresh(generation: number, controller: AbortController): void {
+    this.clearCacheBuildRetry();
+    this.cacheBuildRetry = setTimeout(() => {
+      this.cacheBuildRetry = undefined;
+      if (generation !== this.requestGeneration || controller.signal.aborted) return;
+      void this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal).then((probe) => {
+        if (generation !== this.requestGeneration || controller.signal.aborted) return;
+        if (probe.status === 'unavailable' || probe.result.cacheRevision !== this.pageAuthority?.cacheRevision) {
+          this.#retryRevision += 1;
+        } else if (probe.refreshPending) {
+          this.watchCacheRefresh(generation, controller);
+        }
+      }, () => undefined);
+    }, CACHE_BUILD_RETRY_DELAY_MS);
   }
 
   /** A deep-restoration walk behaves like one composite initial load: its

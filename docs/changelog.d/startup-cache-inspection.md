@@ -1,3 +1,3 @@
 ## Performance
 
-- Open the analytics cache sooner after a restart by checking conversation changes in the background.
+- Open the analytics cache sooner after a restart. Changes made while MsgVault was stopped show right after, and open lists refresh when the cache changes.
