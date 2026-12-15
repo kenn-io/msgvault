@@ -18879,6 +18879,8 @@ components:
       type: object
     TimelineResult:
       properties:
+        activity_pending:
+          type: boolean
         activity_uninitialized:
           type: boolean
         anchor:
@@ -19441,7 +19443,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.106.0
+  version: 5.107.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

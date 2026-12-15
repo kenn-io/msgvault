@@ -19140,6 +19140,7 @@ func (t TimelinePersonHeader) Validate() error {
 }
 
 type TimelineResult struct {
+	ActivityPending         *bool                     `json:"activity_pending,omitempty"`
 	ActivityUninitialized   *bool                     `json:"activity_uninitialized,omitempty"`
 	Anchor                  *TimelineAnchor           `json:"anchor,omitempty"`
 	CalendarWarnings        []TimelineCalendarWarning `json:"calendar_warnings,omitempty"`

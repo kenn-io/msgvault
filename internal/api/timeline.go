@@ -152,8 +152,14 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := timeline.Build(ctx, src, req)
 	if err != nil {
+		if errors.Is(err, timeline.ErrActivityRebuildRequired) {
+			s.queueActivityRebuild()
+		}
 		s.writeTimelineError(w, err)
 		return
+	}
+	if result.ActivityPending {
+		s.queueActivityRebuild()
 	}
 	var data []byte
 	contentType := "application/json; charset=utf-8"
@@ -173,6 +179,18 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	// #nosec G705 -- Encoded JSON or Markdown is served as non-HTML with nosniff.
 	_, _ = w.Write(data)
+}
+
+// ActivityProjectionJob is the scheduler job that builds the activity index.
+const ActivityProjectionJob = "activity-projection"
+
+// queueActivityRebuild starts the rebuild a read is waiting on.
+func (s *Server) queueActivityRebuild() {
+	if s.scheduler != nil {
+		if _, startErr := s.scheduler.StartJob(ActivityProjectionJob, false); startErr != nil {
+			s.logger.Warn("could not queue activity rebuild", "error", startErr)
+		}
+	}
 }
 
 func timelineOpenTools(grant agentgrant.Grant) []string {

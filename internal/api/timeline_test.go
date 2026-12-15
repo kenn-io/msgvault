@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 	"go.kenn.io/msgvault/internal/timeline"
 )
 
@@ -457,3 +458,37 @@ type busyOperationGate struct{}
 
 func (busyOperationGate) BeginWork() (func(), bool)                       { return nil, false }
 func (busyOperationGate) BeginWorkContext(context.Context) (func(), bool) { return nil, false }
+
+func TestTimelineReadQueuesProjection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		setup  func(*testing.T, *storetest.Fixture)
+	}{
+		{"rebuild refused", http.StatusServiceUnavailable, func(t *testing.T, f *storetest.Fixture) {
+			t.Helper()
+			_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+			require.NoError(t, err)
+		}},
+		{"pending", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
+			t.Helper()
+			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+			require.NoError(t, err)
+			_, err = projector.RunOnce(t.Context())
+			require.NoError(t, err)
+			f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			tc.setup(t, f)
+			sched := newMockScheduler()
+			cfg := config.NewDefaultConfig()
+			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
+			rec := httptest.NewRecorder()
+			srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
+			assert.Equal(t, tc.status, rec.Code, rec.Body.String())
+			assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
+		})
+	}
+}

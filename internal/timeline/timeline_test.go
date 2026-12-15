@@ -646,7 +646,6 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
-		assert.Contains(t, err.Error(), "msgvault activity build")
 	})
 
 	t.Run("markdown renders loop responsibility and incomplete coverage warning", func(t *testing.T) {
@@ -946,7 +945,12 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.Len(tl.Days[0].Notes, 1)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "Manual note before activity build")
-		assert.Contains(md, "msgvault activity build")
+		assert.Contains(md, "Conversations will appear when activity has been indexed.")
+		tl.Days[0].Notes = nil
+		tl.ActivityUninitialized = false
+		md = timeline.Markdown(tl)
+		assert.Contains(md, "- (no projected activity)")
+		assert.NotContains(md, "Conversations will appear when activity has been indexed.")
 	})
 
 	t.Run("over ten upcoming meetings tomorrow caps at ten and sets Truncated", func(t *testing.T) {
@@ -1029,7 +1033,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 	})
 
 	t.Run("uninitialized activity index returns setup guidance for message and conversation anchors", func(t *testing.T) {
-		require, assert := require.New(t), assert.New(t)
+		require := require.New(t)
 		fresh := storetest.New(t)
 		convID, err := fresh.Store.EnsureConversation(t.Context(), fresh.Source.ID, "unproj-conv", "Unprojected Thread")
 		require.NoError(err)
@@ -1049,14 +1053,12 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
-		assert.Contains(err.Error(), "msgvault activity build")
 
 		_, err = timeline.Build(t.Context(), freshSrc, timeline.Request{
 			Around: "conv:" + strconv.FormatInt(convID, 10),
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
-		assert.Contains(err.Error(), "msgvault activity build")
 
 		// After initialization, genuinely missing references still return ErrUnknownReference.
 		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})
@@ -1359,4 +1361,28 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal("2023-03-01", tl.History[2].Time.UTC().Format(time.DateOnly))
 		assert.Equal(timeline.Window{From: "2023-03-01", To: "2023-03-15"}, tl.Window)
 	})
+}
+
+func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
+	f := storetest.New(t)
+	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
+	f.NewMessage().WithSourceMessageID("older-mail").WithSentAt(day).Create(t, f.Store)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	src := timeline.Sources{Store: f.Store, Location: time.UTC}
+	_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{LocalDate: "2026-12-22", Body: "Recent note", Author: "owner"})
+	require.NoError(t, err)
+	src.Clock = func() time.Time { return time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC) }
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true}})
+	require.NoError(t, err)
+	assert.Equal(t, timeline.Window{From: "2026-12-21", To: "2026-12-22"}, tl.Window)
+	require.Len(t, tl.Days, 1)
+	assert.Len(t, tl.Days[0].Notes, 1)
+	require.NotEmpty(t, tl.History)
+	assert.Equal(t, "2026-10-22", tl.History[0].Time.Format(time.DateOnly))
+	previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-12-21", Scope: timeline.Scope{Owner: true}})
+	require.NoError(t, err)
+	assert.Empty(t, previous.History)
 }

@@ -104,10 +104,8 @@ func MarkdownWithEntries(tl *Timeline) (string, []RenderedEntry) {
 		if len(day.Meetings) == 0 && len(day.Bursts) == 0 && len(day.Notes) == 0 {
 			if len(tl.CalendarWarnings) > 0 {
 				b.WriteString("- (no projected activity shown; some calendar series could not be expanded)\n")
-			} else if tl.ActivityUninitialized {
-				b.WriteString("- (no projected activity)\n")
 			} else {
-				b.WriteString("- (no projected activity; run 'msgvault activity build' to refresh)\n")
+				b.WriteString("- (no projected activity)\n")
 			}
 			continue
 		}
@@ -122,7 +120,11 @@ func MarkdownWithEntries(tl *Timeline) (string, []RenderedEntry) {
 		}
 	}
 	if len(tl.History) > 0 {
-		b.WriteString("\n## Activity\n")
+		if tl.Mode == ModeDay {
+			b.WriteString("\n## Older activity\n")
+		} else {
+			b.WriteString("\n## Activity\n")
+		}
 		for _, e := range tl.History {
 			emit(e, true)
 		}
@@ -137,7 +139,7 @@ func MarkdownWithEntries(tl *Timeline) (string, []RenderedEntry) {
 		fmt.Fprintf(&b, "\nNot shown: %s\n", strings.Join(tl.OmittedSections, ", "))
 	}
 	if tl.ActivityUninitialized {
-		b.WriteString("\nActivity index has not been built yet; run 'msgvault activity build' to project archived messages.\n")
+		b.WriteString("\nConversations will appear when activity has been indexed.\n")
 	}
 	switch {
 	case tl.LoopsSkippedUnparseable == 1:

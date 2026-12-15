@@ -9,6 +9,7 @@ import type { TimelinePersonHeader } from "./timelinePersonHeader";
 import type { TimelineWindow } from "./timelineWindow";
 
 export interface TimelineResult {
+  activity_pending?: boolean;
   activity_uninitialized?: boolean;
   anchor?: TimelineAnchor;
   calendar_warnings?: TimelineCalendarWarning[];

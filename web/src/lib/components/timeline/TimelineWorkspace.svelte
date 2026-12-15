@@ -7,6 +7,7 @@
   import { channelLabel } from '../../directory/labels';
   import { defaultExploreURLState, serializeExploreURLState } from '../../explore/state.svelte';
   import { NEIGHBOR_MAX, type TimelineController, type TimelineTab } from '../../timeline/controller.svelte';
+  import { REBUILD_MESSAGE } from '../../timeline/api';
   import { browserTimeZone, civilDateLabel, dateLabel, dateTimeLabel, dayHeading, localDate, timeZoneName, windowLabel } from '../../timeline/format';
   import { bufferedCallback } from '../../util/buffered-callback';
   import EmptyLine from '../common/EmptyLine.svelte';
@@ -85,7 +86,7 @@
     if (warnings > 0) {
       lines.push(`${warnings === 1 ? '1 recurring calendar event' : `${warnings} recurring calendar events`} couldn't be expanded, so meetings may be missing.`);
     }
-    if (result.activity_uninitialized) lines.push('Conversations are missing until the activity index is built. Run msgvault activity build.');
+    if (result.activity_uninitialized) lines.push('Conversations will appear when activity has been indexed.');
     if (result.omitted_sections?.length) {
       lines.push(`This access doesn't include ${result.omitted_sections.map((key) => OMITTED_SECTIONS[key] ?? key.replaceAll('_', ' ')).join(', ')}.`);
     }
@@ -134,6 +135,11 @@
   const searchPeople = bufferedCallback((query: string) => void controller.searchPeople(query), PEOPLE_SEARCH_DEBOUNCE_MS);
 
   onMount(() => { void controller.applyURLState(controller.urlState()); });
+  const awaitingIndex = () => controller.error === REBUILD_MESSAGE || controller.result?.activity_pending || controller.result?.activity_uninitialized;
+  $effect(() => {
+    const timer = setInterval(() => { if (!document.hidden && !controller.loading && !controller.candidates.length && (controller.result || controller.error || awaitingIndex())) void controller.reload(); }, awaitingIndex() ? 10_000 : 60_000);
+    return () => clearInterval(timer);
+  });
   onDestroy(() => {
     searchPeople.cancel();
     controller.cancel();
@@ -141,11 +147,13 @@
   $effect(() => { if (showPicker) untrack(() => controller.ensurePeople()); });
 
   // An Around view opens on the entry it is centered on.
-  let centeredResult: unknown;
+  // A reread of the same view leaves the scroll and focus where the reader put them.
+  let centeredOn: unknown;
   $effect(() => {
     const loaded = result;
-    if (loaded === centeredResult) return;
-    centeredResult = loaded;
+    const view = loaded?.anchor ? untrack(() => `${loaded.anchor!.ref} ${controller.before} ${controller.after} ${loaded.history?.some((entry) => entry.anchor)}`) : loaded;
+    if (view === centeredOn) return;
+    centeredOn = view;
     if (loaded?.mode !== 'anchor') return;
     void tick().then(() => {
       const row = results?.querySelector<HTMLElement>('[data-anchor]');
@@ -377,7 +385,7 @@
               {#if result.mode === 'anchor'}
                 {@render rows(result.history, true)}
               {:else}
-                <DetailSection title="Activity">{@render rows(result.history, true)}</DetailSection>
+                <DetailSection title={result.mode === 'day' ? 'Older activity' : 'Activity'}>{@render rows(result.history, true)}</DetailSection>
               {/if}
             {/if}
           {/if}

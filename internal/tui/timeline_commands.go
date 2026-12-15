@@ -15,6 +15,8 @@ type timelineLoadedMsg struct {
 	result                *timeline.Timeline
 	err                   error
 	requestID, generation uint64
+	poll                  uint64 // non-zero for a background refresh step
+	fetched               bool
 }
 
 type timelineReaderLoadedMsg struct {
@@ -55,12 +57,12 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 	m.cancelTimelineRequest()
 	m.loading = false
 	m.timelineState.err = msg.err
+	current := m.timelineState.request
+	current.Format = "json"
 	if msg.err == nil {
 		if msg.result == nil {
 			m.timelineState.err = errors.New("timeline: empty response")
 		} else {
-			current := m.timelineState.request
-			current.Format = "json"
 			if m.timelineState.remember && m.timelineState.result != nil && !reflect.DeepEqual(m.timelineState.pending, current) {
 				m.timelineState.history = append(m.timelineState.history, timelineNavigation{
 					request: m.timelineState.request,
@@ -87,7 +89,13 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 			}
 		}
 	}
-	return m, nil
+	if m.timelineState.err != nil && m.timelineState.result != nil && !m.timelineRefused() && !reflect.DeepEqual(m.timelineState.pending, current) {
+		m.timelineState.pending = m.timelineState.request
+		m.timelineState.needsLoad = false
+		m.timelineState.poll++
+		return m, nil
+	}
+	return m.pollTimeline()
 }
 
 func (m *Model) loadTimelineReader(reader timelineReader, id int64) tea.Cmd {

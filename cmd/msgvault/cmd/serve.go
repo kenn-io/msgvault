@@ -498,11 +498,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// embed_gen = NULL by column default and the embed worker (registered
 	// by the background startVectorInit) discovers them on its next run, so
 	// the sync path no longer threads the vector features.
+	var sched *scheduler.Scheduler
 	syncFunc := func(ctx context.Context, email string) error {
 		ctx = withInvocation(ctx, state)
-		return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+		err := runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 			return runScheduledSync(ctx, email, s, getOAuthMgr, state)
 		})
+		queueActivityProjection(sched, logger)
+		return err
 	}
 
 	// Create and configure scheduler
@@ -532,7 +535,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 			<-walWatcherDone
 		}()
 	}
-	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
+	var mediaSched *scheduler.Scheduler
+	sched, mediaSched = newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
 	sched.WithRunWrapper(state.syncAttempts.wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
 		return scheduledSyncPreemptible(ctx, s, identifier, logger)
@@ -556,6 +560,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		logger.Warn("no accounts scheduled - upload tokens via API and add accounts to config.toml")
 	}
 
+	scheduledSourceRun := func(run func(context.Context) error) func(context.Context) error {
+		return projectionAfterScheduledSource(sched, invocationBoundJobRun(state, run))
+	}
+
 	for _, src := range cfg.ScheduledSynctechSMSSources() {
 		source := src
 		// The job name must match the store identity (OwnerPhone) that
@@ -570,7 +578,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runScheduledSynctechSMSSource(ctx, s, source)
 				})
@@ -592,7 +600,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runScheduledSource(ctx, attachmentMaint, false, func(ctx context.Context) error {
 					return runScheduledWhatsAppApple(ctx, s, source)
 				})
@@ -609,7 +617,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			if err := sched.AddJob(scheduler.Job{
 				Name:     jobName,
 				Schedule: cfg.IMessage.Schedule,
-				Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+				Run: scheduledSourceRun(func(ctx context.Context) error {
 					return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 						return runScheduledIMessage(ctx, s, cfg.IMessage)
 					})
@@ -642,7 +650,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runScheduledSource(ctx, attachmentMaint, false, func(ctx context.Context) error {
 					return runConfiguredGCalSync(ctx, s, source)
 				})
@@ -700,7 +708,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			"hint", `set a cron schedule (e.g. "*/30 * * * *") on the [beeper] entry`)
 	}
 	if cfg.Beeper.Enabled && cfg.Beeper.Schedule != "" {
-		if err := registerScheduledBeeperJob(sched, cfg.Beeper.Schedule, attachmentMaint, invocationBoundJobRun(state, func(ctx context.Context) error {
+		if err := registerScheduledBeeperJob(sched, cfg.Beeper.Schedule, attachmentMaint, scheduledSourceRun(func(ctx context.Context) error {
 			return runConfiguredBeeperSync(ctx, s)
 		})); err != nil {
 			logger.Error("failed to schedule beeper sync", "error", err)
@@ -717,7 +725,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if cfg.Matrix.Enabled && cfg.Matrix.Schedule != "" {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.MatrixJobName, Schedule: cfg.Matrix.Schedule, Preemptible: true,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredMatrixSync(ctx, s, matrixMediaMutation(attachmentMaint))
 			}),
 		}); err != nil {
@@ -734,7 +742,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if cfg.Telegram.Enabled && cfg.Telegram.Schedule != "" {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.TelegramSyncJobName, Schedule: cfg.Telegram.Schedule, Preemptible: true,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredTelegramSync(ctx, s, defaultTelegramAccountSyncer)
 			}),
 		}); err != nil {
@@ -753,7 +761,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			Name:        api.SlackJobName,
 			Schedule:    cfg.Slack.Schedule,
 			Preemptible: true,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredSlackSync(ctx, s)
 				})
@@ -771,7 +779,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if cfg.Inline.Enabled && cfg.Inline.Schedule != "" {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.InlineJobName, Schedule: cfg.Inline.Schedule, Preemptible: true,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredInlineSync(ctx, s)
 				})
@@ -787,7 +795,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 	for _, source := range cfg.ScheduledFacebookCommentsSources() {
-		if err := registerScheduledFacebookCommentsJob(sched, source, attachmentMaint, invocationBoundJobRun(state, func(ctx context.Context) error {
+		if err := registerScheduledFacebookCommentsJob(sched, source, attachmentMaint, scheduledSourceRun(func(ctx context.Context) error {
 			return runConfiguredFacebookCommentsSync(ctx, s, source)
 		})); err != nil {
 			logger.Error("failed to schedule Facebook comments", "profile", source.Identifier, "error", err)
@@ -800,7 +808,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 	for _, source := range cfg.ScheduledInstagramCommentsSources() {
-		if err := registerScheduledInstagramCommentsJob(sched, source, attachmentMaint, invocationBoundJobRun(state, func(ctx context.Context) error {
+		if err := registerScheduledInstagramCommentsJob(sched, source, attachmentMaint, scheduledSourceRun(func(ctx context.Context) error {
 			return runConfiguredInstagramCommentsSync(ctx, s, source)
 		})); err != nil {
 			logger.Error("failed to schedule Instagram comments", "profile", source.Identifier, "error", err)
@@ -808,7 +816,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if !source.Mentions {
 			continue
 		}
-		if err := registerScheduledInstagramMentionsJob(sched, source, attachmentMaint, invocationBoundJobRun(state, func(ctx context.Context) error {
+		if err := registerScheduledInstagramMentionsJob(sched, source, attachmentMaint, scheduledSourceRun(func(ctx context.Context) error {
 			return runConfiguredInstagramMentionsSync(ctx, s, source)
 		})); err != nil {
 			logger.Error("failed to schedule Instagram mentions", "profile", source.Identifier, "error", err)
@@ -825,7 +833,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	}
 	if cfg.GitHub.Enabled && cfg.GitHub.Schedule != "" {
 		if err := sched.AddJob(scheduler.Job{Name: api.GitHubJobName, Schedule: cfg.GitHub.Schedule, Preemptible: true,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error { return runConfiguredGitHubSync(ctx, s) }),
+			Run: scheduledSourceRun(func(ctx context.Context) error { return runConfiguredGitHubSync(ctx, s) }),
 		}); err != nil {
 			logger.Error("failed to schedule GitHub sync", "error", err)
 		}
@@ -837,7 +845,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	if cfg.Feeds.Enabled && cfg.Feeds.Schedule != "" {
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.FeedsJobName, Schedule: cfg.Feeds.Schedule, Preemptible: true,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredFeedSync(ctx, s)
 			}),
 		}); err != nil {
@@ -854,7 +862,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 	for _, source := range cfg.ScheduledChatwootSources() {
-		if err := registerScheduledChatwootJob(sched, source, attachmentMaint, invocationBoundJobRun(state, func(ctx context.Context) error {
+		if err := registerScheduledChatwootJob(sched, source, attachmentMaint, scheduledSourceRun(func(ctx context.Context) error {
 			return runConfiguredChatwootSync(ctx, s, source)
 		})); err != nil {
 			logger.Error("failed to schedule Chatwoot", "profile", source.Identifier, "error", err)
@@ -873,7 +881,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		jobName, _ := api.SchedulerJobNameForSource(pocket.SourceType, source.Identifier)
 		if err := sched.AddJob(scheduler.Job{
 			Name: jobName, Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredPocketSync(ctx, s, source)
 			}),
 		}); err != nil {
@@ -920,7 +928,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredGranolaSync(ctx, s, source)
 			}),
 		}); err != nil {
@@ -949,7 +957,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredCirclebackSync(ctx, s, source)
 			}),
 		}); err != nil {
@@ -975,7 +983,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredPlaudSync(ctx, s, source)
 			}),
 		}); err != nil {
@@ -1001,7 +1009,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredNotionMeetingsSync(ctx, s, source)
 			}),
 		}); err != nil {
@@ -1027,7 +1035,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredTwilioSync(ctx, s, source)
 				})
@@ -1055,7 +1063,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 					return runConfiguredBlandSync(ctx, s, source)
 				})
@@ -1083,7 +1091,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredMuesliSync(ctx, s, source, cfg.AttachmentsDir())
 			}),
 		}); err != nil {
@@ -1109,7 +1117,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if err := sched.AddJob(scheduler.Job{
 			Name:     jobName,
 			Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredHexSync(ctx, s, source, cfg.AttachmentsDir())
 			}),
 		}); err != nil {
@@ -1134,7 +1142,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 		if err := sched.AddJob(scheduler.Job{
 			Name: jobName, Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredTwentySync(ctx, s, source)
 			}),
 		}); err != nil {
@@ -1153,7 +1161,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		source := src
 		if err := sched.AddJob(scheduler.Job{
 			Name: api.CalDAVJobName(source.Name), Schedule: source.Schedule,
-			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+			Run: scheduledSourceRun(func(ctx context.Context) error {
 				return runConfiguredCalDAVSync(ctx, s, source)
 			}),
 		}); err != nil {
@@ -1200,17 +1208,21 @@ func runServe(cmd *cobra.Command, args []string) error {
 		// client, but let daemon shutdown stop it before the store closes.
 		return daemonCacheRefreshError(ctx, rebuildCacheAfterScheduledSync(ctx, label))
 	}
+	refreshAfterImport := func(ctx context.Context, label string) error {
+		queueActivityProjection(sched, logger)
+		return refreshCacheAfterWrite(ctx, label)
+	}
 	meetingImporter := meetingimport.NewImporter(s, meetingimport.Hooks{
 		AfterSourceSetup: func() error {
 			return runPostSourceCreateMigrationsForInvocation(ctx, s, state)
 		},
-		RefreshCache: refreshCacheAfterWrite,
+		RefreshCache: refreshAfterImport,
 	}).WithLogger(logger)
 	messageImporter := messageimport.NewImporter(s, messageimport.Hooks{
 		AfterSourceSetup: func() error {
 			return runPostSourceCreateMigrationsForInvocation(ctx, s, state)
 		},
-		RefreshCache: refreshCacheAfterWrite,
+		RefreshCache: refreshAfterImport,
 	}).WithLogger(logger)
 	cacheJobs := newCacheBuildJobs(ctx, idleTracker, nil)
 	cacheJobs.logger = logger
@@ -2750,6 +2762,9 @@ func (a *storeAPIAdapter) ImportMuesliRecording(ctx context.Context, upload mues
 		return false, errors.New("muesli recording import unavailable")
 	}
 	changed, err := muesli.NewImporter(a.store).ImportRecording(ctx, upload, a.config.AttachmentsDir(), input, maxBytes)
+	if changed {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	if changed && !upload.NoBuildCache {
 		refreshCtx := context.WithoutCancel(a.invocationContext(ctx))
 		if refreshErr := rebuildMuesliCacheAfterScheduledSync(refreshCtx, "muesli"); refreshErr != nil && a.logger != nil {
@@ -2765,6 +2780,9 @@ func (a *storeAPIAdapter) ImportMuesli(ctx context.Context, req muesli.RemoteReq
 		return muesli.RemoteResult{}, errors.New("muesli import unavailable")
 	}
 	result, err := muesli.NewImporter(a.store).ImportRemote(ctx, req)
+	if result.Changed {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	refreshCtx := context.WithoutCancel(a.invocationContext(ctx))
 	if req.Action == "refresh" && err == nil && req.BuildCache {
 		err = a.queueCacheRefreshAfterManualSync(true, req.NoBuildCache)
@@ -2784,6 +2802,9 @@ func (a *storeAPIAdapter) ImportHexRecording(ctx context.Context, upload hex.Rec
 		return false, errors.New("hex recording import unavailable")
 	}
 	changed, err := hex.NewImporter(a.store).ImportRecording(ctx, upload, a.config.AttachmentsDir(), input, maxBytes)
+	if changed {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	if changed && !upload.NoBuildCache {
 		refreshCtx := context.WithoutCancel(a.invocationContext(ctx))
 		if refreshErr := rebuildHexCacheAfterScheduledSync(refreshCtx, "hex"); refreshErr != nil && a.logger != nil {
@@ -2799,6 +2820,9 @@ func (a *storeAPIAdapter) ImportHex(ctx context.Context, req hex.RemoteRequest) 
 		return hex.RemoteResult{}, errors.New("hex import unavailable")
 	}
 	result, err := hex.NewImporter(a.store).ImportRemote(ctx, req)
+	if result.Changed {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	refreshCtx := context.WithoutCancel(a.invocationContext(ctx))
 	if req.Action == "refresh" && err == nil && req.BuildCache {
 		err = a.queueCacheRefreshAfterManualSync(true, req.NoBuildCache)
@@ -2996,6 +3020,7 @@ func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
 	emit func(api.CLISyncEvent) error,
 	run cliSyncSubprocessRunner,
 ) error {
+	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
 	err := a.runCLISyncWithRunner(ctx, req, emit, run)
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
@@ -3232,6 +3257,7 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runCLIEmbeddingsBuild(ctx, req, emit)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
+	defer a.queueProjectionAfterCLI(req.Args)
 	if len(req.Args) >= 2 && req.Args[0] == "attachment" && req.Args[1] == "verify" {
 		command := a.newDaemonVerifyAttachmentsCmd(req.Args[2:], emit)
 		if err := command.ExecuteContext(ctx); err != nil {

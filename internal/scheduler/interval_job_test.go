@@ -57,6 +57,16 @@ func TestSchedulerGenericIntervalRejectsInvalid(t *testing.T) {
 	}
 }
 
+func TestSchedulerGenericJobWithEmptySchedule(t *testing.T) {
+	s := New(nil)
+	require.NoError(t, s.AddJob(Job{Name: "on-demand", Run: func(context.Context) error { return nil }}))
+	assert.False(t, s.IsJobScheduled("on-demand"))
+	status := s.JobStatus()
+	require.Len(t, status, 1)
+	assert.Equal(t, "on-demand", status[0].Name)
+	assert.Empty(t, status[0].Schedule)
+}
+
 // A background job queued behind a long preemptible holder must not ask it to
 // yield; otherwise five-second maintenance interrupts every long sync.
 func TestBackgroundJobDoesNotPreemptHolder(t *testing.T) {

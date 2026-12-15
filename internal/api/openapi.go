@@ -499,7 +499,8 @@ import (
 // 5.104.0 adds conversation presentation and counterpart labels to explore.
 // 5.105.0 admits person create --github through the generic CLI runner.
 // 5.106.0 validates local Kata discovery when enabling it without an address.
-const APISchemaVersion = "5.106.0"
+// 5.107.0 adds activity_pending to Timeline responses.
+const APISchemaVersion = "5.107.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

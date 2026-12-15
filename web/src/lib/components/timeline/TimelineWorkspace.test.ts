@@ -61,6 +61,13 @@ describe('TimelineWorkspace', () => {
     expect(screen.getByRole('button', { name: /^Date/ }).textContent).toContain('Oct 22, 2026');
   });
 
+  it('shows older activity separately from recent days', async () => {
+    setup(() => Response.json({ ...golden(), history: [entries[1]!] }));
+    await screen.findByText('Authored daily note');
+    expect(screen.getByRole('heading', { name: 'Older activity' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Older activity' })).getByText('A conversation preview')).toBeTruthy();
+  });
+
   it('labels rows for people: no references, raw enums, or repeated dates', async () => {
     setup();
     await screen.findByText('Authored daily note');
@@ -329,6 +336,75 @@ describe('TimelineWorkspace', () => {
     await controller.reload();
     await screen.findByText('No activity to show');
     expect(screen.getByText("1 recurring calendar event couldn't be expanded, so meetings may be missing.")).toBeTruthy();
+  });
+
+  it.each(['uninitialized', 'rebuild error', 'rebuild error followed by network error'])('refreshes after %s until imported activity appears', async (state) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let ready = false;
+    let attempt = 0;
+    const { timeline } = setup(() => {
+      attempt++;
+      if (state === 'rebuild error followed by network error' && attempt === 2) throw new TypeError('network down');
+      if (ready) return Response.json(golden());
+      return state === 'uninitialized'
+        ? Response.json(only({ activity_uninitialized: true }))
+        : Response.json({ error: 'activity_rebuild_required' }, { status: 503 });
+    });
+    await screen.findByText(state === 'uninitialized'
+      ? 'Conversations will appear when activity has been indexed.'
+      : 'Activity needs to be rebuilt. Try again shortly.');
+    ready = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    if (state === 'rebuild error followed by network error') {
+      await screen.findByText('network down');
+      await vi.advanceTimersByTimeAsync(60_000);
+      await waitFor(() => expect(timeline().length).toBeGreaterThan(2));
+    }
+    await screen.findByText('Authored daily note');
+    vi.useRealTimers();
+  });
+
+  it('refreshes imported mail when visible, but not while hidden', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let imported = false;
+    const { timeline } = setup(() => Response.json(imported ? golden() : only({})));
+    await screen.findByText('No activity');
+    imported = true;
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    onTestFinished(() => hidden.mockRestore());
+    const reads = timeline().length;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(timeline()).toHaveLength(reads);
+    expect(screen.getByText('No activity')).toBeTruthy();
+    expect(screen.queryByText('Authored daily note')).toBeNull();
+    hidden.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await waitFor(() => expect(timeline().length).toBeGreaterThan(reads));
+    await screen.findByText('Authored daily note');
+    vi.useRealTimers();
+  });
+
+  it('does not scroll an Around view back to its entry when it rereads', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const scroll = vi.fn();
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scroll;
+    onTestFinished(() => { Element.prototype.scrollIntoView = original; });
+    const around = () => Response.json(only({
+      mode: 'anchor',
+      activity_pending: true,
+      anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time },
+      history: [entries[1]!, { ...entries[2]!, anchor: true }],
+    }));
+    const { controller, timeline } = setup(around);
+    controller.showAround('msg:14');
+    await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+    const reads = timeline().length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await waitFor(() => expect(timeline().length).toBeGreaterThan(reads));
+    await waitFor(() => expect(controller.loading).toBe(false));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 
   it('says so in a day with nothing beside days that have activity', async () => {

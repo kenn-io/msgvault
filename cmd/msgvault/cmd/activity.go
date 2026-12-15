@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	activitypkg "go.kenn.io/msgvault/internal/activity"
+	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
@@ -17,7 +19,7 @@ import (
 
 const (
 	activityBuildSubcommand      = "build"
-	activityProjectionJob        = "activity-projection"
+	activityProjectionJob        = api.ActivityProjectionJob
 	activityProjectionMaxBatches = 10
 	// The scheduler asks a preemptible job to stop after it has held the gate
 	// for a minute while other work waits. Projection stops at its next batch
@@ -96,15 +98,40 @@ func runActivityBuildLocal(cmd *cobra.Command, backstop bool) error {
 	return nil
 }
 
+func queueActivityProjection(sched *scheduler.Scheduler, log *slog.Logger) {
+	if sched == nil {
+		return
+	}
+	if _, err := sched.StartJob(activityProjectionJob, false); err != nil {
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("could not queue activity projection after import", "error", err)
+	}
+}
+
+func projectionAfterScheduledSource(sched *scheduler.Scheduler, run func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		defer queueActivityProjection(sched, nil)
+		return run(ctx)
+	}
+}
+
+// queueProjectionAfterCLI queues projection after a command that can add or
+// change messages. A failed import may still have written some.
+func (a *storeAPIAdapter) queueProjectionAfterCLI(args []string) {
+	if len(args) > 0 && (strings.HasPrefix(args[0], "import") || attachmentProducingCommand(args) ||
+		attachmentRemovalCommand(args) || manualSyncCLICommand(args) || commentWriteCLICommand(args)) {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
+}
+
 func registerActivityProjectionJob(
 	sched *scheduler.Scheduler,
 	st *store.Store,
 	activityConfig config.ActivityConfig,
 	log *slog.Logger,
 ) error {
-	if activityConfig.Schedule == "" {
-		return nil
-	}
 	if log == nil {
 		log = slog.Default()
 	}

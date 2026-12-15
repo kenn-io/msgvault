@@ -12,6 +12,8 @@ export class TimelineRequestError extends Error {
   }
 }
 
+export const REBUILD_MESSAGE = 'Activity needs to be rebuilt. Try again shortly.';
+
 export async function readTimeline(
   client: APIClient,
   request: GetTimelineParams,
@@ -22,12 +24,14 @@ export async function readTimeline(
     { ...client, signal },
   );
   if (data && typeof data !== 'string') return data;
-  const raw = error as { message?: unknown; candidates?: unknown } | undefined;
+  const raw = error as { error?: unknown; message?: unknown; candidates?: unknown } | undefined;
   const candidates = response.status === 409 && Array.isArray(raw?.candidates)
     ? raw.candidates.filter(isCandidate)
     : [];
   throw new TimelineRequestError(
-    typeof raw?.message === 'string' && raw.message ? raw.message : `Could not load the timeline (${response.status}).`,
+    raw?.error === 'activity_rebuild_required'
+      ? REBUILD_MESSAGE
+      : typeof raw?.message === 'string' && raw.message ? raw.message : `Could not load the timeline (${response.status}).`,
     response.status,
     candidates,
   );
