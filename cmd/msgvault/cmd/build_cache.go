@@ -967,7 +967,7 @@ func acquireCacheBuildLock(ctx context.Context, analyticsDir string) (*flock.Flo
 	if locked, err := buildLock.TryLock(); err != nil {
 		return nil, fmt.Errorf("acquire cache build lock: %w", err)
 	} else if !locked {
-		fmt.Println("Waiting for the analytics cache builder lock...")
+		fmt.Println("Waiting for another msgvault process to finish a cache build...")
 		if _, err := buildLock.TryLockContext(ctx, 50*time.Millisecond); err != nil {
 			return nil, fmt.Errorf("acquire cache build lock: %w", err)
 		}

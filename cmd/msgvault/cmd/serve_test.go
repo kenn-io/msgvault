@@ -1683,10 +1683,14 @@ func TestOpenDaemonAnalyticsEngineDefersThrottledStartupBuild(t *testing.T) {
 	c.Analytics.AutoBuildCache = true
 	c.Analytics.MinRebuildInterval = 6 * time.Hour
 	publishStaleTestCache(t, c, s)
+	lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(lock.Unlock()) })
 	var logs bytes.Buffer
 	state := testInvocationWithConfig(c)
 	state.logger = slog.New(slog.NewTextHandler(&logs, nil))
-	testCtx := withInvocation(t.Context(), state)
+	testCtx, cancel := context.WithTimeout(withInvocation(t.Context(), state), serveLifecycleTestTimeout)
+	defer cancel()
 	builds := 0
 	stubBuildCacheSubprocess(t, func(context.Context, bool) error {
 		builds++

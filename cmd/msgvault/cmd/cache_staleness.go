@@ -179,15 +179,12 @@ func cacheStalenessFailure(ctx context.Context, reason string) cacheStaleness {
 }
 
 // cacheNeedsBuildForStartup inspects the published cache without waiting for a builder.
-func cacheNeedsBuildForStartup(ctx context.Context, dbPath, analyticsDir string) (cacheStaleness, error) {
+func cacheNeedsBuildForStartup(ctx context.Context, dbPath, analyticsDir string) cacheStaleness {
 	result, err := cacheNeedsBuildForQuery(ctx, dbPath, analyticsDir)
-	if ctx.Err() != nil {
-		return cacheStaleness{}, ctx.Err()
-	}
 	if err != nil {
-		return cacheStalenessFailure(ctx, "cannot inspect analytics cache"), nil
+		return cacheStalenessFailure(ctx, "cannot inspect analytics cache")
 	}
-	return result, nil
+	return result
 }
 
 // cacheNeedsBuildForQuery inspects the committed publication without waiting

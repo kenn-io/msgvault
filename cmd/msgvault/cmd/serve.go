@@ -389,6 +389,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer cancel()
 	idleTracker := newDaemonIdleTracker(cfg, cancel, logger)
 	operationGate := api.NewSerialOperationGate()
+	analyticsInitGate := api.NewSerialOperationGate()
 	var upgradePending, upgradeFailed atomic.Bool
 	var upgradeRelease func()
 	upgradeReady := make(chan struct{})
@@ -1262,7 +1263,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		},
 		CacheBuildStatusReader: cacheJobs.status,
 		TelegramChats:          newTelegramChats(s, cfg.TokensDir(), daemonTelegramDialogsLister),
-		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir()),
+		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir(), analyticsInitGate),
 		ShutdownToken:          ownership.shutdownToken,
 		ShutdownFunc:           cancel,
 		RestartFunc: func(ctx context.Context) error {
@@ -1474,7 +1475,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if analyticsAsync {
 			analyticsInit = startDaemonAnalyticsInitializer(
 				ctx, cfg, s, startupCacheIntent, apiServer, ownership,
-				afterArchiveUpgrade{ready: policyReady, work: daemonAnalyticsCacheWorkTracker(idleTracker)}, finishUpgrade != nil,
+				afterArchiveUpgrade{ready: policyReady, work: daemonAnalyticsCacheWorkTracker(idleTracker, analyticsInitGate)}, finishUpgrade != nil,
 			)
 		} else {
 			analyticsInit = completedDaemonAnalyticsInitHandle()
@@ -2121,8 +2122,8 @@ func openDaemonAnalyticsEngineWithRebuild(
 
 	dbPath := c.DatabaseDSN()
 	analyticsDir := c.AnalyticsDir()
-	staleness, err := cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir)
-	if err != nil {
+	staleness := cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir)
+	if err := ctx.Err(); err != nil {
 		return nil, "", startupCacheBuildOutcomeNone, err
 	}
 	outcome := startupCacheBuildOutcomeNone
@@ -2205,8 +2206,8 @@ func openDaemonAnalyticsEngineWithRebuild(
 				"reason", reason,
 				"full_rebuild", fullBuild)
 		}
-		staleness, err = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir)
-		if err != nil {
+		staleness = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir)
+		if err := ctx.Err(); err != nil {
 			if intent != startupCacheBuildIntentNone {
 				outcome = startupCacheBuildOutcomeFailed
 				if engineMode == config.AnalyticsEngineDuckDB {

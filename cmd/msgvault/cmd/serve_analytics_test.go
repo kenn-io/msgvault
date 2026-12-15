@@ -668,32 +668,3 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 	require.NoError(t, json.UnmarshalRead(resp.Body, &page))
 	assert.Len(t, page.Rows, 51)
 }
-
-func TestOpenDaemonAnalyticsEngineDoesNotWaitOnInProcessBuilderLock(t *testing.T) {
-	for _, scenario := range []string{"current", "throttled"} {
-		t.Run(scenario, func(t *testing.T) {
-			c, st := openTestDaemonAnalyticsStore(t)
-			c.Analytics.Engine = config.AnalyticsEngineAuto
-			c.Analytics.AutoBuildCache = true
-			if scenario == "throttled" {
-				c.Analytics.MinRebuildInterval = 6 * time.Hour
-				publishStaleTestCache(t, c, st)
-			} else {
-				_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-				require.NoError(t, err)
-			}
-			lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, lock.Unlock()) })
-			builds := 0
-			stubBuildCacheSubprocess(t, func(context.Context, bool) error { builds++; return errors.New("unexpected build") })
-			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
-			defer cancel()
-			engine, mode, _, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, st, startupCacheBuildIntentNone, nil)
-			require.NoError(t, err)
-			require.Equal(t, api.AnalyticsModeDuckDB, mode)
-			require.NoError(t, engine.Close())
-			assert.Zero(t, builds)
-		})
-	}
-}

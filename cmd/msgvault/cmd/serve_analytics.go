@@ -194,11 +194,11 @@ func prepareDaemonAnalyticsEngine(
 }
 
 // daemonAnalyticsCacheWorkTracker keeps cache initialization alive across
-// daemon idle checks. Cache concurrency is enforced by the cache builder and
-// reader locks, pinned snapshots, and publication checks, not the archive
-// mutation gate.
-func daemonAnalyticsCacheWorkTracker(idleTracker scheduler.WorkTracker) scheduler.WorkTracker {
-	return combineWorkTrackers(idleTracker)
+// daemon idle checks and excludes backup freezes while it reads the archive.
+// Cache concurrency is enforced separately by the cache locks and publication
+// checks, not the archive mutation gate.
+func daemonAnalyticsCacheWorkTracker(idleTracker, initializerGate scheduler.WorkTracker) scheduler.WorkTracker {
+	return combineWorkTrackers(idleTracker, initializerGate)
 }
 
 func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *api.Server, ready, upgradeReady <-chan struct{}, initializer **daemonAnalyticsInitHandle) func(context.Context) error {
