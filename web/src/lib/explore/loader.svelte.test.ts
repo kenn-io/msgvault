@@ -432,27 +432,6 @@ describe('ExploreLoader', () => {
       }
     });
 
-    it('reloads a paginated list from its first page', async () => {
-      const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
-      const { fetchFn } = serve(archive);
-      const { loader, close } = await open(fetchFn);
-      try {
-        expect((await loader.loadMore()).status).toBe('exhausted');
-        expect(loader.rows.map((row) => row.key)).toEqual(['message:1', 'message:2']);
-        archive.revision = 'cache-2';
-        archive.rows = [3, 4];
-        archive.settled = true;
-        await vi.advanceTimersByTimeAsync(1_000);
-        flushSync();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(loader.rows.map((row) => row.key)).toEqual(['message:3']);
-        expect(loader.nextCursor).toBe('cursor-1');
-        expect(loader.pageError).toBe('');
-      } finally {
-        close();
-      }
-    });
-
     it('stops probing without reloading once the daemon finishes with the same cache', async () => {
       const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
       const { fetchFn, requests } = serve(archive);

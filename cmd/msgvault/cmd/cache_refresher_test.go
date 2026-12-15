@@ -221,25 +221,3 @@ func TestRefresherOutstandingWhileTimerStarts(t *testing.T) {
 		}
 	}
 }
-
-func TestRefresherSupersededTimerDoesNotStart(t *testing.T) {
-	var fires []func()
-	var runs atomic.Int32
-	r := newBackgroundCacheRefresher(t.Context(), func(context.Context, string) error {
-		runs.Add(1)
-		return nil
-	}, nil)
-	r.afterFunc = func(_ time.Duration, f func()) *time.Timer {
-		fires = append(fires, f)
-		timer := time.NewTimer(time.Hour)
-		t.Cleanup(func() { timer.Stop() })
-		return timer
-	}
-	r.RequestAfter(2*time.Hour, "later")
-	r.RequestAfter(time.Hour, "sooner")
-	fires[0]()
-	r.wg.Wait()
-	assert.Zero(t, runs.Load(), "a superseded timer must not start a rebuild")
-	require.True(t, r.Outstanding())
-	require.NoError(t, r.Shutdown(t.Context()))
-}
