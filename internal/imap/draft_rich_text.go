@@ -113,6 +113,7 @@ func terminalDraftBreak(suffix string) (int, int, bool) {
 type draftTextMatcher struct {
 	plain, collapsed string
 	offsets          []int
+	collapse         func(string, *[]int) string
 }
 
 func draftTextSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
@@ -138,7 +139,7 @@ func collapseDraftText(s string, offsets *[]int) string {
 }
 
 func newDraftTextMatcher(plain string) draftTextMatcher {
-	m := draftTextMatcher{plain: plain}
+	m := draftTextMatcher{plain: plain, collapse: collapseDraftText}
 	m.collapsed = collapseDraftText(plain, &m.offsets)
 	return m
 }
@@ -166,7 +167,7 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 		if first > 0 && (first == len(m.offsets) || m.offsets[first] != from) {
 			first--
 		}
-		at := strings.Index(m.collapsed[first:], collapseDraftText(value, nil))
+		at := strings.Index(m.collapsed[first:], m.collapse(value, nil))
 		if at >= 0 {
 			start = max(m.offsets[first+at], from) - from
 		}
@@ -404,7 +405,10 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > edit.Start })
 		// An insertion at a boundary inherits the preceding text's style.
 		if edit.Start == edit.End && i > 0 && spans[i-1].end == edit.Start {
-			i--
+			// A layout span belongs to the boundary, not the following text.
+			if !spans[i-1].layout || i == len(spans) || spans[i].start != edit.Start {
+				i--
+			}
 		}
 		pos := edit.Start
 		for {
@@ -468,5 +472,8 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		last = span.htmlEnd
 	}
 	result.WriteString(original[last:])
+	if result.Len() == 0 {
+		return "<div></div>", nil
+	}
 	return result.String(), nil
 }

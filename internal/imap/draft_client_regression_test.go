@@ -84,16 +84,24 @@ func TestClientRichDraftTextEdits(t *testing.T) {
 }
 
 func TestClientRichDraftEmptyThenEdit(t *testing.T) {
-	raw := []byte("From: sender@example.com\r\nTo: recipient@example.com\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<b>Hello</b>\r\n--a--\r\n")
-	empty, err := BuildIMAPDraftReplacement(raw, "", time.Time{}, "first@example.com")
-	require.NoError(t, err)
-	parsed, err := msgmime.Parse(empty.Raw)
-	require.NoError(t, err)
-	require.Equal(t, parsed.BodyText, empty.Parsed.BodyText)
-	edited, err := BuildIMAPDraftReplacement(empty.Raw, "Again", time.Time{}, "second@example.com")
-	require.NoError(t, err)
-	require.Equal(t, "Again", edited.Parsed.BodyText)
-	require.Contains(t, edited.Parsed.BodyHTML, "<b>Again</b>")
+	for _, markup := range []string{"<b>Hello</b>", "Hello"} {
+		t.Run(markup, func(t *testing.T) {
+			raw := []byte("From: sender@example.com\r\nTo: recipient@example.com\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nSGVsbG8=\r\n--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + markup + "\r\n--a--\r\n")
+			empty, err := BuildIMAPDraftReplacement(raw, "", time.Time{}, "first@example.com")
+			require.NoError(t, err)
+			parsed, err := msgmime.Parse(empty.Raw)
+			require.NoError(t, err)
+			require.Equal(t, parsed.BodyText, empty.Parsed.BodyText)
+			edited, err := BuildIMAPDraftReplacement(empty.Raw, "Again", time.Time{}, "second@example.com")
+			require.NoError(t, err)
+			require.Equal(t, "Again", edited.Parsed.BodyText)
+			if markup == "Hello" {
+				require.Contains(t, edited.Parsed.BodyHTML, "<div>Again</div>")
+			} else {
+				require.Contains(t, edited.Parsed.BodyHTML, "<b>Again</b>")
+			}
+		})
+	}
 }
 
 func TestClientRichDraftWhitespaceAndDecorations(t *testing.T) {
@@ -246,11 +254,43 @@ func TestRichDraftLinkAddressEdits(t *testing.T) {
 }
 
 func TestRichDraftManyWhitespaceSpans(t *testing.T) {
-	plain := strings.Repeat("one  two ", 4000) + "end"
-	markup := strings.Repeat("<span>one two </span>", 4000) + "<b>end</b>"
+	plain := strings.Repeat("one  two ", 8) + "end"
+	markup := strings.Repeat("<span>one two </span>", 8) + "<b>end</b>"
 	got, err := editDraftHTML(markup, plain, strings.TrimSuffix(plain, "end")+"finish")
 	require.NoError(t, err)
 	require.Equal(t, strings.TrimSuffix(markup, "end</b>")+"finish</b>", got)
+}
+
+func TestDraftTextMatcherCollapsesEachSpanOnce(t *testing.T) {
+	plain := strings.Repeat("one  two ", 8) + "end"
+	matcher := newDraftTextMatcher(plain)
+	work := 0
+	matcher.collapse = func(s string, offsets *[]int) string {
+		work += len(s)
+		return collapseDraftText(s, offsets)
+	}
+	at := 0
+	for range 8 {
+		start, positions := matcher.match(at, "one two ")
+		require.Equal(t, 0, start)
+		at += len(positions) - 1
+	}
+	require.Equal(t, 8*len("one two "), work)
+}
+
+func TestRichDraftInsertAtParagraphBoundary(t *testing.T) {
+	for _, tc := range []struct{ markup, want string }{
+		{"<p>First</p><p>Second</p>", "<p>First</p><p>Extra Second</p>"},
+		{"<p><span>First</span></p><p><span>Second</span></p>", "<p><span>First</span></p><p><span>Extra Second</span></p>"},
+		{"<p>First<br>Second</p>", "<p>First<br>Extra Second</p>"},
+	} {
+		got, err := editDraftHTML(tc.markup, "First\nSecond", "First\nExtra Second")
+		require.NoError(t, err, tc.markup)
+		require.Equal(t, tc.want, got)
+	}
+	got, err := editDraftHTML("<p><b>First</b><i>Second</i></p>", "FirstSecond", "FirstExtra Second")
+	require.NoError(t, err)
+	require.Equal(t, "<p><b>FirstExtra&#160;</b><i>Second</i></p>", got)
 }
 
 func BenchmarkRichDraftManyWhitespaceSpans(b *testing.B) {
