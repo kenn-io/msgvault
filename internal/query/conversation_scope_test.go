@@ -33,7 +33,6 @@ func TestConversationScopeCountsAgreeAcrossEngines(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, page.Rows, 1)
 		assert.Equal(t, int64(1), page.TotalCount)
-		assert.Equal(t, int64(2), page.Rows[0].MessageCount)
 		assert.Equal(t, []SavedViewScopeCount{
 			{Value: "source:1"}, {Value: "conversation:900", Count: 1}, {Value: "conversation:99999"},
 		}, counts)

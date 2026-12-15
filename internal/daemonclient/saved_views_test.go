@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/savedview"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vector"
@@ -106,15 +107,15 @@ func TestRunSavedViewDecodesGroupAndFilePages(t *testing.T) {
 		{
 			name: "groups",
 			body: `{"saved_view":` + savedViewFixtureJSON + `,"result_kind":"groups",
-				"scope_counts":[{"value":"conversation:812","count":0}],
+				"scope_counts":[{"value":"conversation:812","count":0},{"value":"source:3","count":4}],
 				"groups":[{"key":"example.com","label":"example.com","count":4,"total_items":40,"estimated_bytes":512,"latest_at":"2026-08-18T07:00:00Z"}],
 				"total_count":1,"cache_revision":"cache-9","search_provenance":{}}`,
 			kind: savedview.ResultGroups,
 			want: func(t *testing.T, page *savedview.RunPage) {
 				t.Helper()
-				require.Len(t, page.ScopeCounts, 1)
-				assert.Equal(t, "conversation:812", page.ScopeCounts[0].Value)
-				assert.Zero(t, page.ScopeCounts[0].Count)
+				assert.Equal(t, []query.SavedViewScopeCount{
+					{Value: "conversation:812"}, {Value: "source:3", Count: 4},
+				}, page.ScopeCounts)
 				require.Len(t, page.Groups, 1)
 				assert.Equal(t, "example.com", page.Groups[0].Key)
 				assert.Equal(t, int64(4), page.Groups[0].Count)

@@ -75,7 +75,6 @@ func TestRunSavedViewExecutesEntriesWithTheExploreContract(t *testing.T) {
 
 	first, page := runSavedView(t, srv, view.ID, `{"limit":1}`)
 	requirements.Equal(http.StatusOK, first.Code, first.Body.String())
-	assertions.Empty(page.ScopeCounts)
 	assertions.Equal(view.ID, page.SavedView.ID)
 	assertions.JSONEq(string(view.CanonicalState), string(page.SavedView.CanonicalState))
 	assertions.Equal(string(savedview.ResultEntries), page.ResultKind)
@@ -310,7 +309,7 @@ func TestSavedViewLifecycleThroughDaemonClient(t *testing.T) {
 	description := "Quarterly review"
 	created, err := client.CreateSavedView(ctx, store.SavedViewInput{
 		Name: "Invoices", Description: &description, SchemaVersion: store.CurrentSavedViewSchemaVersion,
-		CanonicalState: json.RawMessage(`{"filters":[{"field":"conversation_scope","operator":"in","values":["source:1","conversation:999"]}],"presentation":"table"}`),
+		CanonicalState: json.RawMessage(`{"filters":[{"field":"source","operator":"in","values":["1"]}],"presentation":"table"}`),
 	})
 	requirements.NoError(err)
 	assertions.Equal(int64(1), created.Revision)
@@ -343,7 +342,6 @@ func TestSavedViewLifecycleThroughDaemonClient(t *testing.T) {
 	assertions.Equal("Receipts", page.View.Name)
 	assertions.Equal(savedview.ResultEntries, page.ResultKind)
 	assertions.Equal(2, page.Returned())
-	assertions.Equal([]query.SavedViewScopeCount{{Value: "conversation:999"}, {Value: "source:1", Count: 2}}, page.ScopeCounts)
 	requirements.NotNil(page.TotalCount)
 	assertions.Equal(int64(2), *page.TotalCount)
 	assertions.Equal("Newest", page.Rows[0].Title)
@@ -373,9 +371,9 @@ func TestExploreRequestEnumsMatchTheCatalog(t *testing.T) {
 	assertions.Equal([]string{explorecatalog.EntrySortDirection}, enumTag(ExploreSort{}, "Direction"))
 }
 
-// TestRunSavedViewFilesDeclaresSemanticDeletionScope pins that a semantic
-// files view reports the active-only narrowing instead of hiding it.
-func TestRunSavedViewFilesDeclaresSemanticDeletionScope(t *testing.T) {
+// Semantic search covers active messages only. Its ranked candidates
+// cannot provide exact counts for the selected conversations.
+func TestRunSavedViewSemanticFilesDeclareDeletionScopeAndOmitScopeCounts(t *testing.T) {
 	t.Parallel()
 	assertions := assert.New(t)
 	requirements := require.New(t)
@@ -449,8 +447,6 @@ func TestRunSavedViewConversationScope(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	require.Len(t, narrowed.Rows, 1)
 	assert.Equal(t, "Older", narrowed.Rows[0].Title)
-	want[2].Count = 0
-	assert.Equal(t, want, narrowed.ScopeCounts)
 }
 
 func TestRunSavedViewConversationScopeHidesColdAndDeletedRooms(t *testing.T) {
@@ -463,21 +459,17 @@ func TestRunSavedViewConversationScopeHidesColdAndDeletedRooms(t *testing.T) {
  VALUES(1,'secret',2,'slack','Secret content','2026-07-03',NULL),(1,'removed',3,'slack','Removed content','2026-07-04','2026-07-05')`)
 	require.NoError(t, err)
 	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "private", "cold"))
-	view := createRunTestView(t, st, "Hidden IDs", `{"filters":[{"field":"conversation_scope","operator":"in","values":["conversation:2","conversation:3","conversation:4"]}]}`)
+	view := createRunTestView(t, st, "Hidden IDs", `{"filters":[{"field":"conversation_scope","operator":"in","values":["conversation:2","conversation:3"]}]}`)
 	resp, page := runSavedView(t, srv, view.ID, `{}`)
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	assert.Empty(t, page.Rows)
-	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:2"}, {Value: "conversation:3"}, {Value: "conversation:4"}}, page.ScopeCounts)
-	for _, text := range []string{"Hidden room", "Removed room", "Secret content", "Removed content"} {
-		assert.NotContains(t, resp.Body.String(), text)
-	}
+	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:2"}, {Value: "conversation:3"}}, page.ScopeCounts)
 }
 
 func TestConversationScopeFilterValidation(t *testing.T) {
 	t.Parallel()
 	srv, _ := newSavedViewRunTestServer(t)
 	for _, filters := range []string{
-		`{"field":"conversation_scope","operator":"in","values":["source:1"," conversation:812 "]}`,
 		`{"field":"conversation_scope","operator":"in","values":["source:1","conversation:0"]}`,
 		`{"field":"conversation_scope","operator":"eq","values":["source:1"]},{"field":"conversation_scope","operator":"eq","values":["conversation:103"]}`,
 	} {

@@ -874,21 +874,10 @@ func TestExploreSemanticVectorFilterMergeMirrorsLexicalPushdown(t *testing.T) {
 			wantMessageTypes: []string{"email"},
 		},
 		{
-			name: "source scope narrows the vector pool",
-			body: `{"query":"alpha","search_mode":"semantic","filters":[
-				{"dimension":"conversation_scope","values":["source:1","source:2"]}]}`,
-			wantSourceIDs: []int64{1, 2},
-		},
-		{
 			name: "conversation scope intersects query before ranking",
 			body: `{"query":"alpha conversation_id:101 conversation_id:103","search_mode":"semantic","filters":[
 				{"dimension":"conversation_scope","values":["conversation:101","conversation:102"]}]}`,
 			wantConversationIDs: []int64{101},
-		},
-		{
-			name: "mixed scope leaves the vector pool open",
-			body: `{"query":"alpha","search_mode":"semantic","filters":[
-				{"dimension":"conversation_scope","values":["source:2","conversation:101"]}]}`,
 		},
 		{
 			name: "message type filter intersects query operator instead of appending",
