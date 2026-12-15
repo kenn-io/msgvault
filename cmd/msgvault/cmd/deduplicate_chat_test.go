@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"database/sql"
-	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -25,14 +25,30 @@ func TestDeduplicateChatFlagsAndDaemonTransport(t *testing.T) {
 		{"explicit mode required", []string{"--across-conversations", "--account", "synthetic"}, "requires --dry-run or --yes"},
 		{"review required", []string{"--across-conversations", "--account", "synthetic", "--yes"}, "requires at least one"},
 		{"mode required", []string{"--pair", token, "--dry-run"}, "requires --across-conversations"},
-		{"conflicting collection", []string{"--across-conversations", "--account", "synthetic", "--dry-run", "--collection", "synthetic"}, "none of the others"},
+		{"conflicting collection", []string{"--across-conversations", "--dry-run", "--collection", "synthetic"}, "none of the others"},
 		{"bad token", []string{"--across-conversations", "--account", "synthetic", "--yes", "--pair", "bad"}, "invalid --pair"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			resetDeduplicateRoutingGlobals(t)
 			cmd := newDeduplicateRoutingTestCommand()
-			cmd.SetArgs(tc.args)
+			if tc.name == "conflicting collection" {
+				cmd = rootCmd
+				oldHome := cmd.PersistentFlags().Lookup("home").Value.String()
+				t.Cleanup(func() {
+					for _, name := range []string{"across-conversations", "account", "dry-run", "collection"} {
+						deduplicateCmd.Flags().Lookup(name).Changed = false
+					}
+					cmd.SetArgs(nil)
+					require.NoError(t, cmd.PersistentFlags().Lookup("home").Value.Set(oldHome))
+					cmd.PersistentFlags().Lookup("home").Changed = false
+				})
+			}
+			args := tc.args
+			if tc.name == "conflicting collection" {
+				args = append([]string{"--home", t.TempDir(), "deduplicate"}, args...)
+			}
+			cmd.SetArgs(args)
 			err := cmd.Execute()
 			require.ErrorContains(t, err, tc.errorText)
 		})
@@ -50,21 +66,18 @@ func TestDeduplicateChatFlagsAndDaemonTransport(t *testing.T) {
 	})
 }
 
-func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
-	resetDeduplicateRoutingGlobals(t)
-	markDaemonCLISubprocessForTest(t)
+func chatCLIArchiveFixture(t *testing.T, rooms []string) (*config.Config, *store.Source, []int64) {
+	t.Helper()
 	dir := t.TempDir()
 	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = dir
-	cfg.Data.DataDir = dir
-	cfg.Data.DatabaseURL = ""
+	cfg.HomeDir, cfg.Data.DataDir, cfg.Data.DatabaseURL = dir, dir, ""
 	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
 	require.NoError(t, st.InitSchemaContext(t.Context()))
 	src, err := st.GetOrCreateSource("beeper", "synthetic-chat")
 	require.NoError(t, err)
 	var ids []int64
-	for i, room := range []string{"archive", "live"} {
+	for i, room := range rooms {
 		conv, e := st.EnsureConversationWithTypeContext(t.Context(), src.ID, room, "direct_chat", room)
 		require.NoError(t, e)
 		id, e := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: room, MessageType: "beeper", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
@@ -76,12 +89,14 @@ func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	plan, err := st.PlanChatDuplicates(t.Context(), src.ID)
-	require.NoError(t, err)
-	require.Len(t, plan.Pairs, 1)
-	p := plan.Pairs[0]
-	token := fmt.Sprintf("%d:%d:%s", p.ArchiveConversationID, p.LiveConversationID, p.Fingerprint)
 	require.NoError(t, st.Close())
+	return cfg, src, ids
+}
+
+func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
+	resetDeduplicateRoutingGlobals(t)
+	markDaemonCLISubprocessForTest(t)
+	cfg, src, ids := chatCLIArchiveFixture(t, []string{"archive", "live"})
 	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{})
 	run := func(args ...string) {
 		t.Helper()
@@ -90,8 +105,15 @@ func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
 		cmd.SetArgs(args)
 		require.NoError(t, cmd.Execute())
 	}
+	done := captureStdout(t)
+	run("--account", src.Identifier, "--across-conversations", "--dry-run")
+	output := done()
+	match := regexp.MustCompile(`; --pair ([0-9]+:[0-9]+:[a-f0-9]{64})`).FindStringSubmatch(output)
+	require.Len(t, match, 2)
+	token := match[1]
+	resetDeduplicateRoutingGlobals(t)
 	run("--account", src.Identifier, "--across-conversations", "--dry-run", "--yes", "--pair", token)
-	st, err = store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
 	var hidden bool
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id=?`), ids[0]).Scan(&hidden))
@@ -112,31 +134,12 @@ func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
 func TestDeduplicateChatAmbiguousPreviewHasNoToken(t *testing.T) {
 	resetDeduplicateRoutingGlobals(t)
 	markDaemonCLISubprocessForTest(t)
-	dir := t.TempDir()
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir, cfg.Data.DataDir, cfg.Data.DatabaseURL = dir, dir, ""
-	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
-	require.NoError(t, err)
-	require.NoError(t, st.InitSchemaContext(t.Context()))
-	src, err := st.GetOrCreateSource("beeper", "synthetic-ambiguous")
-	require.NoError(t, err)
-	for _, room := range []string{"archive", "live", "competing"} {
-		conv, e := st.EnsureConversationWithTypeContext(t.Context(), src.ID, room, "direct_chat", room)
-		require.NoError(t, e)
-		id, e := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: room, MessageType: "beeper", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
-		require.NoError(t, e)
-		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: "synthetic", Valid: true}, sql.NullString{}))
-		if room == "archive" {
-			_, e = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO source_merge_archive_only_messages(message_id) VALUES (?)`), id)
-			require.NoError(t, e)
-		}
-	}
-	require.NoError(t, st.Close())
+	cfg, src, _ := chatCLIArchiveFixture(t, []string{"archive", "live", "competing"})
 	cmd := newDeduplicateRoutingTestCommand()
 	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
 	cmd.SetArgs([]string{"--account", src.Identifier, "--across-conversations", "--dry-run"})
 	done := captureStdout(t)
-	err = cmd.Execute()
+	err := cmd.Execute()
 	output := done()
 	require.NoError(t, err)
 	assert.Contains(t, output, "possible overlap 1 (needs review 1)")
