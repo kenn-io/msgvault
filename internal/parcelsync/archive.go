@@ -144,17 +144,15 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 		id := scanID(key, scan)
 		_, err := readStored(prior[id], eventMessageType)
 		if err == nil {
-			var message messageimport.ImportedMessage
-			message, err = eventMessage(current, scan, s.loc)
-			if err == nil {
-				message.Related = refs
-				var result apiimport.Write
-				result, err = writer.Write(ctx, message)
-				currentIDs[result.MessageID] = true
-				if err == nil || result.Changed {
-					countWrite(result, summary)
-				}
+			message, dateErr := eventMessage(current, scan, s.loc)
+			message.Related = refs
+			var result apiimport.Write
+			result, err = writer.Write(ctx, message)
+			currentIDs[result.MessageID] = true
+			if err == nil || result.Changed {
+				countWrite(result, summary)
 			}
+			err = errors.Join(err, dateErr)
 		}
 		if err != nil {
 			summary.Failed++
@@ -261,8 +259,9 @@ func scanID(key string, scan event) string {
 func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.Location) (messageimport.ImportedMessage, error) {
 	fields := current.Records[0].Fields
 	when, err := parseParcelTime(scan.Date, loc)
-	if err != nil {
-		return messageimport.ImportedMessage{}, err
+	sentAt := current.SentAt
+	if err == nil {
+		sentAt = when.UTC().Format(time.RFC3339Nano)
 	}
 	return messageimport.ImportedMessage{
 		ExternalID:   scanID(current.ExternalID, scan),
@@ -273,13 +272,13 @@ func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.L
 		BodyText: strings.TrimSpace(strings.Join([]string{
 			scan.Date, scan.Location, scan.Additional, fields["carrier"] + " " + fields["tracking_number"],
 		}, "\n")),
-		SentAt: when.UTC().Format(time.RFC3339Nano),
+		SentAt: sentAt,
 		Metadata: map[string]any{
 			"writer_version": storedVersion,
 			"carrier":        fields["carrier"], "tracking_number": fields["tracking_number"],
 			"date": scan.Date, "location": scan.Location, "additional": scan.Additional,
 		},
-	}, nil
+	}, err
 }
 
 func parseParcelTime(value string, loc *time.Location) (time.Time, error) {

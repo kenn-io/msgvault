@@ -62,6 +62,19 @@ func TestSyncDatesAndDispatchLinks(t *testing.T) {
 	require.NoError(t, err)
 	require.NotZero(t, found[key].ID)
 	assert.Equal(t, time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC), found[key].SentAt.Time.UTC())
+	unrecognizedID := scanID(key, event{Description: "second", Date: date})
+	unrecognized, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{unrecognizedID})
+	require.NoError(t, err)
+	require.NotZero(t, unrecognized[unrecognizedID].ID)
+	assert.Equal(t, found[key].SentAt.Time.UTC(), unrecognized[unrecognizedID].SentAt.Time.UTC())
+	assert.Contains(t, string(unrecognized[unrecognizedID].Raw), `"date":"unreadable"`)
+	syncer.now = func() time.Time { return time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC) }
+	repeated, err := syncer.Sync(t.Context())
+	require.ErrorContains(t, err, "unrecognized Parcel date")
+	assert.Zero(t, repeated.Updated)
+	again, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{unrecognizedID})
+	require.NoError(t, err)
+	assert.Equal(t, unrecognized[unrecognizedID].SentAt.Time, again[unrecognizedID].SentAt.Time)
 	msg, err := f.Store.GetMessageContext(t.Context(), found[key].ID)
 	require.NoError(t, err)
 	assert.Contains(t, msg.LinkedMessageIDs, matching)
@@ -94,6 +107,35 @@ func TestSyncDatesAndDispatchLinks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, third.Added)
 	assert.Zero(t, third.Updated)
+}
+
+func TestSyncLinksProviderDeletedDispatchMail(t *testing.T) {
+	f := storetest.New(t)
+	subject := "Tracking ABC123"
+	mail := f.NewMessage().WithSourceMessageID("deleted-mail").WithSubject(subject).Create(t, f.Store)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<deleted@example.test>", mail)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpsertFTS(mail, subject, "", "", "", ""))
+	require.NoError(t, f.Store.MarkMessageDeleted(f.Source.ID, "deleted-mail"))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[{"event":"scan","date":"2026-12-01"}]}]}`)
+	}))
+	defer server.Close()
+	client, err := NewClient("key")
+	require.NoError(t, err)
+	client.base = server.URL
+	summary, err := NewSyncer(f.Store, client, "parcel@example.test").Sync(t.Context())
+	require.NoError(t, err)
+	key := "fedex:ABC123"
+	ids := []string{key, scanID(key, event{Description: "scan", Date: "2026-12-01"})}
+	stored, err := f.Store.StoredMessagesContext(t.Context(), summary.SourceID, "message_import", ids)
+	require.NoError(t, err)
+	for _, id := range ids {
+		require.NotZero(t, stored[id].ID)
+		message, err := f.Store.GetMessageContext(t.Context(), stored[id].ID)
+		require.NoError(t, err)
+		assert.Contains(t, message.LinkedMessageIDs, mail)
+	}
 }
 
 func TestSyncTrackingFormatsAndStoredCompatibility(t *testing.T) {

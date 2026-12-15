@@ -75,7 +75,7 @@ func shipmentReferences(ctx context.Context, st *store.Store, item delivery, pri
 	}
 	var ids []int64
 	for _, form := range forms {
-		found, total, err := st.SearchMessageIDsFTSContext(ctx, &search.Query{TextTerms: []string{form}, MessageTypes: []string{"email"}, IncludeCold: true}, math.MaxInt32)
+		found, total, err := st.SearchMessageIDsFTSContext(ctx, &search.Query{TextTerms: []string{form}, MessageTypes: []string{"email"}, IncludeCold: true, DeletionScope: search.DeletionScopeAny}, math.MaxInt32)
 		if err != nil {
 			return refs, fmt.Errorf("find mail for Parcel tracking %s: %w", tracking, err)
 		}
