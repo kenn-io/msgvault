@@ -598,7 +598,8 @@ func (s *Store) LatestTimelineMessageInConversationContext(ctx context.Context, 
 }
 
 // ResolveTimelinePersonContext resolves a person:<id>, participant:<id>, email,
-// or exact case-insensitive display name to up to limit candidates.
+// or case-insensitive display name to up to limit candidates. Exact name
+// matches take precedence over partial matches.
 func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value string, limit int) ([]TimelinePersonCandidate, error) {
 	if limit < 1 || limit > 11 {
 		return nil, fmt.Errorf("%w: candidate limit must be 1..11", ErrInvalidActivityRequest)
@@ -718,7 +719,12 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 			if value == "" {
 				return fmt.Errorf("%w: empty name", ErrInvalidActivityRequest)
 			}
-			rows, err := tx.QueryContext(ctx, `
+			for _, partial := range []bool{false, true} {
+				match, query := "= LOWER(?)", value
+				if partial {
+					match, query = `LIKE LOWER(?) ESCAPE '\'`, "%"+escapeLike(value)+"%"
+				}
+				rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
 				SELECT p.id, COALESCE(p.display_name, ''),
 				       COALESCE((
 				           SELECT MIN(NULLIF(pt.email_address, ''))
@@ -727,48 +733,52 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 				           WHERE pp.person_id = p.id
 				       ), '')
 				FROM persons p
-				WHERE LOWER(p.display_name) = LOWER(?)
+				WHERE LOWER(p.display_name) %s
 				ORDER BY p.id
-				LIMIT ?`, value, limit)
-			if err != nil {
-				return fmt.Errorf("resolve person name: %w", err)
-			}
-			for rows.Next() {
-				var c TimelinePersonCandidate
-				if err := rows.Scan(&c.PersonID, &c.DisplayName, &c.Address); err != nil {
-					_ = rows.Close()
-					return err
-				}
-				add(c)
-			}
-			if err := rows.Close(); err != nil {
-				return err
-			}
-			if err := rows.Err(); err != nil {
-				return err
-			}
-			if len(out) < limit {
-				pRows, err := tx.QueryContext(ctx, `
-					SELECT pt.id, COALESCE(pt.display_name, ''),
-					       COALESCE(NULLIF(pt.email_address, ''), pt.phone_number, '')
-					FROM participants pt
-					WHERE LOWER(pt.display_name) = LOWER(?)
-					  AND NOT EXISTS (SELECT 1 FROM person_participants pp WHERE pp.participant_id = pt.id)
-					ORDER BY pt.id
-					LIMIT ?`, value, limit-len(out))
+				LIMIT ?`, match), query, limit)
 				if err != nil {
-					return fmt.Errorf("resolve participant name: %w", err)
+					return fmt.Errorf("resolve person name: %w", err)
 				}
-				defer func() { _ = pRows.Close() }()
-				for pRows.Next() {
+				for rows.Next() {
 					var c TimelinePersonCandidate
-					if err := pRows.Scan(&c.ParticipantID, &c.DisplayName, &c.Address); err != nil {
+					if err := rows.Scan(&c.PersonID, &c.DisplayName, &c.Address); err != nil {
+						_ = rows.Close()
 						return err
 					}
 					add(c)
 				}
-				if err := pRows.Err(); err != nil {
+				if err := rows.Close(); err != nil {
 					return err
+				}
+				if err := rows.Err(); err != nil {
+					return err
+				}
+				if len(out) < limit {
+					pRows, err := tx.QueryContext(ctx, fmt.Sprintf(`
+					SELECT pt.id, COALESCE(pt.display_name, ''),
+					       COALESCE(NULLIF(pt.email_address, ''), pt.phone_number, '')
+					FROM participants pt
+					WHERE LOWER(pt.display_name) %s
+					  AND NOT EXISTS (SELECT 1 FROM person_participants pp WHERE pp.participant_id = pt.id)
+					ORDER BY pt.id
+					LIMIT ?`, match), query, limit-len(out))
+					if err != nil {
+						return fmt.Errorf("resolve participant name: %w", err)
+					}
+					defer func() { _ = pRows.Close() }()
+					for pRows.Next() {
+						var c TimelinePersonCandidate
+						if err := pRows.Scan(&c.ParticipantID, &c.DisplayName, &c.Address); err != nil {
+							return err
+						}
+						add(c)
+					}
+					if err := pRows.Err(); err != nil {
+						return err
+					}
+				}
+				if len(out) > 0 {
+					break
 				}
 			}
 		default:
