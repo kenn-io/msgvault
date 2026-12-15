@@ -309,7 +309,7 @@ func TestCollectionRenameDotSegments(t *testing.T) {
 	cmd.SetOut(failingSearchWriter{})
 	err = runCollectionRename(cmd, []string{".", ".."})
 	require.ErrorIs(t, err, io.ErrClosedPipe)
-	assert.ErrorContains(t, err, `collection renamed to ".."`)
+	require.ErrorContains(t, err, `collection renamed to ".."`)
 	runCollectionCommand(t, dir, "add", "..", "--accounts", src.Identifier)
 	target, err := st.GetCollectionByName("..")
 	require.NoError(t, err)
