@@ -24,6 +24,8 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/query"
+	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -1161,4 +1163,87 @@ func TestBackupVerifyReportsBeforeFirstProgressEvent(t *testing.T) {
 	require.Error(t, err, "the synthetic repository has no snapshots")
 	require.Contains(t, out.String(), "verify: in progress")
 	require.NotContains(t, out.String(), "%")
+}
+
+func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
+	ctx := t.Context()
+	makeArchive := func(dir, subject string) []int64 {
+		t.Helper()
+		dbPath := filepath.Join(dir, "msgvault.db")
+		st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+		source, err := st.GetOrCreateSource("gmail", "reader@example.test")
+		require.NoError(t, err)
+		conv, err := st.EnsureConversation(ctx, source.ID, "thread", "Thread")
+		require.NoError(t, err)
+		var ids []int64
+		for i := range 2 {
+			id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: strconv.Itoa(i), MessageType: store.MessageTypeEmail, Subject: sql.NullString{String: subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+			require.NoError(t, err)
+			ids = append(ids, id)
+		}
+		require.NoError(t, st.Close())
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "attachments"), 0700))
+		_, err = buildCache(ctx, dbPath, filepath.Join(dir, "analytics"), true)
+		require.NoError(t, err)
+		return ids
+	}
+	source, target := t.TempDir(), t.TempDir()
+	// The analytics tree may live outside the data directory via a symlink.
+	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(target, "analytics")))
+	sourceIDs := makeArchive(source, "Daylily")
+	targetIDs := makeArchive(target, "Marigold")
+	require.Equal(t, sourceIDs, targetIDs)
+	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(t, err)
+	_, err = backup.Create(ctx, repo, backupapp.New("test"), backup.CreateOptions{DBPath: filepath.Join(source, "msgvault.db"), ContentDir: filepath.Join(source, "attachments"), DataDir: source})
+	require.NoError(t, err)
+	cfg := &config.Config{Data: config.DataConfig{DataDir: target}}
+	coordinator, _, err := backupRestoreTargetCoordinator(target, true, cfg)
+	require.NoError(t, err)
+	_, err = backup.Restore(ctx, repo, backupapp.New("test"), backup.RestoreOptions{TargetDir: target, Overwrite: true, TargetCoordinator: coordinator})
+	require.NoError(t, err)
+	dbPath, analytics := filepath.Join(target, "msgvault.db"), filepath.Join(target, "analytics")
+	_, err = buildCacheAuto(ctx, dbPath, analytics)
+	require.NoError(t, err)
+	engine, err := query.NewDuckDBEngine(ctx, analytics, dbPath, nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, engine.Close()) }()
+	for term, want := range map[string][]int64{"Daylily": sourceIDs, "Marigold": {}} {
+		rows, err := engine.SearchFast(ctx, search.Parse(term), query.MessageFilter{}, 10, 0)
+		require.NoError(t, err)
+		assert.Equal(t, want, summaryIDs(rows), term)
+	}
+}
+
+// An interrupted restore must not leave a committed marker for the prior
+// database, including when publication is interrupted after the database swap.
+func TestBackupRestoreInvalidatesAnalyticsBeforePublication(t *testing.T) {
+	target := t.TempDir()
+	dbPath := filepath.Join(target, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+	require.NoError(t, st.Close())
+	analytics := filepath.Join(target, "analytics")
+	_, err := buildCache(t.Context(), dbPath, analytics, true)
+	require.NoError(t, err)
+	readiness, err := query.InspectCacheReadiness(analytics)
+	require.NoError(t, err)
+	require.Equal(t, query.CacheReady, readiness)
+	cfg := &config.Config{Data: config.DataConfig{DataDir: target}}
+	coordinator, _, err := backupRestoreTargetCoordinator(target, true, cfg)
+	require.NoError(t, err)
+	root, err := os.OpenRoot(target)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
+	require.NoError(t, err)
+	readiness, err = query.InspectCacheReadiness(analytics)
+	require.NoError(t, err)
+	require.NotEqual(t, query.CacheReady, readiness)
+	replacement := filepath.Join(target, "replacement.db")
+	require.NoError(t, os.WriteFile(replacement, []byte("replacement"), 0600))
+	require.NoError(t, os.Rename(replacement, dbPath))
+	require.NoError(t, lease.Release())
+	readiness, err = query.InspectCacheReadiness(analytics)
+	require.NoError(t, err)
+	assert.NotEqual(t, query.CacheReady, readiness)
 }

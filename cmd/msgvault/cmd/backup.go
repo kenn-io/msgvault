@@ -13,7 +13,9 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
+	"time"
 
+	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
@@ -21,6 +23,7 @@ import (
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -490,6 +493,9 @@ func (c *daemonRestoreTargetCoordinator) AcquireRestoreTarget(
 	if err := c.validateRestoreTargetContents(root, true); err != nil {
 		return nil, err
 	}
+	if err := lease.invalidateRestoreCaches(ctx, c, targetKind); err != nil {
+		return nil, err
+	}
 	success = true
 	return lease, nil
 }
@@ -538,6 +544,43 @@ func acquireRestoreExclusionLocks(root *os.Root, dir string) (daemonLock *daemon
 		}
 	}
 	return daemonLock, writeLock, nil
+}
+
+// Invalidate before Kit can publish the database, and keep builders excluded
+// until the restore completes. A stopped or interrupted restore may leave the
+// old database in place, but its cache can safely be rebuilt.
+func (l *daemonRestoreTargetLease) invalidateRestoreCaches(ctx context.Context, c *daemonRestoreTargetCoordinator, kind pinnedRestoreTargetKind) error {
+	if !c.overwrite {
+		return nil
+	}
+	dirs := []string{filepath.Join(l.targetRoot.Name(), "analytics")}
+	if kind == pinnedRestoreTargetDatabaseDir {
+		dirs = append(dirs, filepath.Join(c.dataDir, "analytics"))
+	}
+	for _, dir := range dirs {
+		builder, err := acquireCacheBuildLock(ctx, dir)
+		if err != nil {
+			return fmt.Errorf("serialize restore against analytics builders: %w", err)
+		}
+		l.cacheBuilders = append(l.cacheBuilders, builder)
+		publication, err := cacheBuildFileLock(dir)
+		if err != nil {
+			return err
+		}
+		locked, err := publication.TryLockContext(ctx, 50*time.Millisecond)
+		if err != nil {
+			return fmt.Errorf("acquire analytics publication lock: %w", err)
+		}
+		if !locked {
+			return errors.New("analytics publication lock not acquired")
+		}
+		invalidateErr := invalidateSyncStateFile(query.CacheStatePath(dir))
+		unlockErr := publication.Unlock()
+		if err := errors.Join(invalidateErr, unlockErr); err != nil {
+			return fmt.Errorf("invalidate analytics cache before restore: %w", err)
+		}
+	}
+	return nil
 }
 
 func (c *daemonRestoreTargetCoordinator) newRestoreTargetLease(
@@ -663,6 +706,7 @@ type daemonRestoreTargetLease struct {
 	databaseExisted      bool
 	resetTargetVector    bool
 	configuredVectorPath string
+	cacheBuilders        []*flock.Flock
 }
 
 func (l *daemonRestoreTargetLease) Release() error {
@@ -680,6 +724,10 @@ func (l *daemonRestoreTargetLease) Release() error {
 	l.daemonOwner = nil
 	l.targetRoot = nil
 	cleanupErr := l.removePublishedVectorBackends(targetRoot)
+	for _, builder := range l.cacheBuilders {
+		cleanupErr = errors.Join(cleanupErr, builder.Unlock())
+	}
+	l.cacheBuilders = nil
 	return errors.Join(cleanupErr, targetWriteOwner.Close(), targetDaemonOwner.Close(),
 		writeOwner.Close(), daemonOwner.Close())
 }
