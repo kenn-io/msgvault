@@ -127,18 +127,12 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 		}
 		return false
 	}
-	unknownSender := map[struct {
-		when   time.Time
-		fromMe bool
-	}]bool{}
+	unknownSender := map[instantKey]bool{}
 	for _, r := range all {
 		key := instantKey{r.sent.UTC().Round(0), r.fromMe}
 		instants[key] = append(instants[key], r)
 		if r.kind != string(MessageExportConversationDirectChat) && r.sender == 0 {
-			unknownSender[struct {
-				when   time.Time
-				fromMe bool
-			}{r.sent.UTC().Round(0), r.fromMe}] = true
+			unknownSender[key] = true
 		}
 	}
 	relevantInstants := map[instantKey]bool{}
@@ -251,18 +245,12 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 		}
 	}
 	for key, rows := range instants {
-		if unknownSender[struct {
-			when   time.Time
-			fromMe bool
-		}{key.when, key.fromMe}] && relevantInstants[key] {
+		if unknownSender[key] && relevantInstants[key] {
 			markOverlap(rows)
 		}
 	}
 	for key, bucket := range buckets {
-		if unknownSender[struct {
-			when   time.Time
-			fromMe bool
-		}{key.when, key.fromMe}] {
+		if unknownSender[instantKey{key.when, key.fromMe}] {
 			continue
 		}
 		if len(bucket) < 2 || !relevant(bucket) {
@@ -346,7 +334,6 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 			p.matches = append(p.matches, chatMatch{loser.id, survivor.id, hex.EncodeToString(evidenceHash[:])})
 		}
 	}
-	plan.NeedsReview = 0
 	for _, rows := range reviewRows {
 		plan.NeedsReview += len(rows)
 	}
@@ -483,15 +470,13 @@ func (s *Store) HideChatDuplicates(ctx context.Context, sourceID int64, batchID 
 		for _, p := range plan.Pairs {
 			current[chatPairKey{p.ArchiveConversationID, p.LiveConversationID}] = p
 		}
-		seen := map[chatPairKey]bool{}
 		var matches []chatMatch
 		for _, sel := range selections {
 			key := chatPairKey{sel.ArchiveConversationID, sel.LiveConversationID}
 			p, ok := current[key]
-			if !ok || len(p.matches) == 0 || seen[key] || sel.Fingerprint != p.Fingerprint {
+			if !ok || len(p.matches) == 0 || sel.Fingerprint != p.Fingerprint {
 				return errors.New("chat duplicate plan changed; rerun dry-run")
 			}
-			seen[key] = true
 			matches = append(matches, p.matches...)
 		}
 		for _, m := range matches {
@@ -508,10 +493,8 @@ func (s *Store) HideChatDuplicates(ctx context.Context, sourceID int64, batchID 
 			}
 			count++
 		}
-		for key := range seen {
-			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", key.archive); err != nil {
-				return err
-			}
+		if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id IN (SELECT conversation_id FROM messages WHERE delete_batch_id = ?)", batchID); err != nil {
+			return err
 		}
 		return nil
 	})
