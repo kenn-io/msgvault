@@ -65,6 +65,34 @@ type chatPayload struct {
 	Subject, Text, HTML string
 	Attachments         []chatAttachment
 	RoomMention         bool
+	Discord             chatDiscordEvidence
+}
+
+type chatDiscordEvidence struct {
+	MessageType     int      `json:"discord_message_type"`
+	Flags           int      `json:"discord_message_flags"`
+	AuthorKind      string   `json:"author_kind"`
+	Automated       bool     `json:"automated"`
+	MentionEveryone bool     `json:"mention_everyone"`
+	RoleIDs         []string `json:"mentioned_role_ids"`
+	Channels        []struct {
+		ID      string `json:"id"`
+		GuildID string `json:"guild_id"`
+		Type    int    `json:"type"`
+	} `json:"mentioned_channels"`
+	ReferencedMessageID string `json:"referenced_message_id"`
+	ReferencedChannelID string `json:"referenced_channel_id"`
+	ReferencedGuildID   string `json:"referenced_guild_id"`
+	Thread              *struct {
+		ID              string `json:"id"`
+		ParentChannelID string `json:"parent_channel_id"`
+		Type            int    `json:"type"`
+	} `json:"thread"`
+	Reactions []struct {
+		Emoji   string `json:"emoji"`
+		EmojiID string `json:"emoji_id"`
+		Count   int    `json:"count"`
+	} `json:"reaction_summaries"`
 }
 type chatPairKey struct{ archive, live int64 }
 
@@ -383,9 +411,46 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 	var text, html sql.NullString
 	var count int
 	var parent sql.NullInt64
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0), reply_to_message_id FROM messages WHERE id=?`, id).Scan(&p.Subject, &count, &parent); err != nil {
+	var metadata sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0), reply_to_message_id, metadata FROM messages WHERE id=?`, id).Scan(&p.Subject, &count, &parent, &metadata); err != nil {
 		return p, false, err
 	}
+	if metadata.String != "" {
+		data := bytes.TrimSpace([]byte(metadata.String))
+		if len(data) == 0 || data[0] != '{' || json.Unmarshal(data, &p.Discord) != nil {
+			return p, false, nil
+		}
+	}
+	if p.Discord.ReferencedMessageID != "" && !parent.Valid {
+		return p, false, nil
+	}
+	sort.Strings(p.Discord.RoleIDs)
+	slices.SortFunc(p.Discord.Channels, func(a, b struct {
+		ID      string `json:"id"`
+		GuildID string `json:"guild_id"`
+		Type    int    `json:"type"`
+	}) int {
+		if c := strings.Compare(a.ID, b.ID); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.GuildID, b.GuildID); c != 0 {
+			return c
+		}
+		return a.Type - b.Type
+	})
+	slices.SortFunc(p.Discord.Reactions, func(a, b struct {
+		Emoji   string `json:"emoji"`
+		EmojiID string `json:"emoji_id"`
+		Count   int    `json:"count"`
+	}) int {
+		if c := strings.Compare(a.EmojiID, b.EmojiID); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.Emoji, b.Emoji); c != 0 {
+			return c
+		}
+		return a.Count - b.Count
+	})
 	err := q.QueryRowContext(ctx, `SELECT body_text,body_html FROM message_bodies WHERE message_id=?`, id).Scan(&text, &html)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, false, err
@@ -505,39 +570,6 @@ func chatDuplicateSafe(ctx context.Context, q chatQuerier, loser, survivor int64
    (SELECT COUNT(*) FROM message_recipients x WHERE x.message_id=? AND x.recipient_type='mention' AND x.participant_id=r.participant_id))`, loser, survivor, loser, loser, survivor, loser, survivor, loser, survivor, loser, survivor, survivor, loser).Scan(&unsafe)
 	if err != nil || unsafe {
 		return false, err
-	}
-	// Discord retains reaction summaries in metadata instead of reaction rows.
-	// Compare just this evidence; provider-specific metadata can otherwise differ.
-	var reactions [2][]string
-	for i, id := range []int64{loser, survivor} {
-		var metadata sql.NullString
-		if err := q.QueryRowContext(ctx, `SELECT metadata FROM messages WHERE id=?`, id).Scan(&metadata); err != nil {
-			return false, err
-		}
-		var decoded struct {
-			Reactions []struct {
-				Emoji    string `json:"emoji"`
-				EmojiID  string `json:"emoji_id"`
-				Animated *bool  `json:"animated"`
-				Count    int    `json:"count"`
-			} `json:"reaction_summaries"`
-		}
-		// Unreadable metadata makes this pair uncertain, but other pairs can still be reviewed.
-		readable := metadata.String == "" || json.Unmarshal([]byte(metadata.String), &decoded) == nil
-		if !readable {
-			return false, nil
-		}
-		for _, reaction := range decoded.Reactions {
-			b, err := json.Marshal(reaction)
-			if err != nil {
-				return false, err
-			}
-			reactions[i] = append(reactions[i], string(b))
-		}
-		sort.Strings(reactions[i])
-	}
-	if len(reactions[0]) > 0 && !slices.Equal(reactions[0], reactions[1]) {
-		return false, nil
 	}
 	var raw []byte
 	var format, compression sql.NullString
