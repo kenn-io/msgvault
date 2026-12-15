@@ -59,6 +59,7 @@ func TestSyncDatesAndDispatchLinks(t *testing.T) {
 	found, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_import", []string{key})
 	require.NoError(t, err)
 	require.NotZero(t, found[key].ID)
+	assert.Equal(t, time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC), found[key].SentAt.Time.UTC())
 	msg, err := f.Store.GetMessageContext(t.Context(), found[key].ID)
 	require.NoError(t, err)
 	assert.Contains(t, msg.LinkedMessageIDs, matching)
@@ -84,6 +85,52 @@ func TestSyncDatesAndDispatchLinks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, third.Added)
 	assert.Zero(t, third.Updated)
+}
+
+func TestSyncTrackingFormatsAndStoredCompatibility(t *testing.T) {
+	for _, tracking := range []string{"1234 5678 9012", "ABC1234"} {
+		t.Run(tracking, func(t *testing.T) {
+			f := storetest.New(t)
+			subject := "Tracking " + tracking
+			id := f.NewMessage().WithSourceMessageID("mail").WithSubject(subject).Create(t, f.Store)
+			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<mail@example.test>", id)
+			require.NoError(t, err)
+			require.NoError(t, f.Store.UpsertFTS(id, subject, "", "", "", ""))
+			status := 2
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":%q,"status_code":%d}]}`, tracking, status)
+			}))
+			defer server.Close()
+			client, err := NewClient("key")
+			require.NoError(t, err)
+			client.base = server.URL
+			syncer := NewSyncer(f.Store, client, "parcel@example.test")
+			first, err := syncer.Sync(t.Context())
+			require.NoError(t, err)
+			key := packageKey("fedex", tracking)
+			stored, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
+			require.NoError(t, err)
+			msg, err := f.Store.GetMessageContext(t.Context(), stored[key].ID)
+			require.NoError(t, err)
+			assert.Contains(t, msg.LinkedMessageIDs, id)
+			status = 0
+			_, err = syncer.Sync(t.Context())
+			require.NoError(t, err)
+			updated, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
+			require.NoError(t, err)
+			assert.Equal(t, stored[key].ID, updated[key].ID)
+			assert.Contains(t, string(updated[key].Raw), "delivered")
+			future := []byte(strings.Replace(string(updated[key].Raw), "{", `{"future_field":true,`, 1))
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE message_raw SET raw_data = ?, compression = '' WHERE message_id = ?`), future, stored[key].ID)
+			require.NoError(t, err)
+			status = 2
+			_, err = syncer.Sync(t.Context())
+			require.ErrorContains(t, err, "unreadable raw data")
+			after, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
+			require.NoError(t, err)
+			assert.Equal(t, future, after[key].Raw)
+		})
+	}
 }
 
 func TestClientRefusalAndRedirect(t *testing.T) {

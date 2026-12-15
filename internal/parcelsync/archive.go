@@ -25,7 +25,7 @@ const (
 var carrierCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 // packageKey is shared by the current delivery message, its conversation,
-// event keys and enrollment receipts. One number used by two carriers does
+// and event keys. One number used by two carriers does
 // not make their deliveries the same package.
 func packageKey(carrier, tracking string) string {
 	return carrier + ":" + normalizeTracking(tracking)
@@ -76,18 +76,23 @@ func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Sou
 }
 
 func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID, run int64, key string, item delivery, summary *Summary) error {
-	current := deliveryMessage(key, item, s.now().UTC().Truncate(time.Second), s.loc)
-	keys := []string{key}
+	observedAt := s.now().UTC().Truncate(time.Second)
+	var earliest time.Time
 	for _, scan := range item.Events {
-		keys = append(keys, key+":event:"+hashParts(scan.Date, scan.Description, scan.Location, scan.Additional)[:16])
+		if when, err := parseParcelTime(scan.Date, s.loc); err == nil && (earliest.IsZero() || when.Before(earliest)) {
+			earliest = when
+		}
 	}
-	prior, err := st.StoredMessagesContext(ctx, sourceID, messageimport.RawFormat, keys)
+	if !earliest.IsZero() {
+		observedAt = earliest.UTC()
+	}
+	current := deliveryMessage(key, item, observedAt, s.loc)
+	prior, err := st.StoredMessagesContext(ctx, sourceID, messageimport.RawFormat, []string{key})
 	if err != nil {
 		summary.Failed++
 		return fmt.Errorf("read archived Parcel messages: %w", err)
 	}
 	var collected error
-	seen := make(map[string]bool)
 	for _, scan := range item.Events {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(collected, err)
@@ -96,14 +101,6 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 			return errors.Join(collected, jobctx.ErrYieldedToWaiter)
 		}
 		id := key + ":event:" + hashParts(scan.Date, scan.Description, scan.Location, scan.Additional)[:16]
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		if prior[id].ID != 0 {
-			summary.Skipped++
-			continue
-		}
 		message, err := eventMessage(current, scan, s.loc)
 		if err == nil {
 			var result apiimport.Write

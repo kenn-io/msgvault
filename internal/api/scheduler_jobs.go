@@ -77,6 +77,7 @@ const FeedsJobName = "feeds"
 // GitHubJobName drives the GitHub source.
 const GitHubJobName = "github"
 
+// ParcelJobName identifies the scheduled Parcel sync.
 const ParcelJobName = "parcel"
 
 // IMessageJobName drives the selected Apple Messages source.
