@@ -61,18 +61,17 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
  WHEN substr(m.associated_message_guid,1,2) = 'p:' AND instr(substr(m.associated_message_guid,3),'/') > 1
  AND substr(m.associated_message_guid,3,instr(substr(m.associated_message_guid,3),'/')-1) NOT GLOB '*[^0-9]*'
  THEN substr(m.associated_message_guid,3+instr(substr(m.associated_message_guid,3),'/')) ELSE m.associated_message_guid END`
-	before := *c
-	before.afterDate = time.Time{}
-	filter, args := before.dateFilter("m.date")
+	filter, args := dateFilter("m.date", time.Time{}, c.beforeDate)
 	currentFilter, currentArgs := c.dateFilter("m.date")
 	query := `WITH events AS (SELECT m.ROWID AS rid, m.date, m.is_from_me, h.id AS sender, m.associated_message_type AS kind, ` + emoji + ` AS emoji, ` + target + ` AS target
-	, CASE WHEN m.ROWID > ?` + currentFilter + ` THEN 1 ELSE 0 END AS current
+	, CASE WHEN m.ROWID > ? AND m.ROWID <= ?` + currentFilter + ` THEN 1 ELSE 0 END AS current
+ , CASE WHEN m.ROWID <= ?` + filter + ` THEN 1 ELSE 0 END AS eligible
  FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id
- WHERE m.ROWID <= ? AND (m.associated_message_type BETWEEN 2000 AND 2007 OR m.associated_message_type BETWEEN 3000 AND 3007)` + filter + `)
+ WHERE (m.associated_message_type BETWEEN 2000 AND 2007 OR m.associated_message_type BETWEEN 3000 AND 3007))
 	, affected AS (SELECT *, max(current) OVER (PARTITION BY target) AS has_current FROM events)
- SELECT e.rid,e.date,e.is_from_me,e.sender,e.kind,e.emoji,e.target,t.ROWID,e.current
+ SELECT e.rid,e.date,e.is_from_me,e.sender,e.kind,e.emoji,e.target,t.ROWID,e.current,e.eligible
  FROM affected e LEFT JOIN message t ON t.guid=e.target WHERE e.has_current = 1 ORDER BY e.target,e.rid`
-	args = append(append(append([]any{c.afterROWID}, currentArgs...), summary.LastROWID), args...)
+	args = append(append(append([]any{c.afterROWID, summary.LastROWID}, currentArgs...), summary.LastROWID), args...)
 	rows, err := c.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return fmt.Errorf("read tapback history: %w", err)
@@ -80,6 +79,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 	defer rows.Close()
 	var group []messageRow
 	pending := map[int64]bool{}
+	eligible := map[int64]bool{}
 	var current string
 	var targetID sql.NullInt64
 	dropped := map[string]int{}
@@ -87,18 +87,9 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		if len(group) == 0 {
 			return nil
 		}
-		defer func() { group = nil; clear(pending) }()
-		affected := false
-		for _, event := range group {
-			if pending[event.ROWID] {
-				affected = true
-				break
-			}
-		}
-		if !affected {
-			return nil
-		}
+		defer func() { group = nil; clear(pending); clear(eligible) }()
 		if !targetID.Valid {
+			dropped["target unavailable"] += len(pending)
 			return nil
 		}
 		items, err := s.StoredMessagesContext(ctx, sourceID, rawFormatIMessage, []string{strconv.FormatInt(targetID.Int64, 10)})
@@ -107,6 +98,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		}
 		item, ok := items[strconv.FormatInt(targetID.Int64, 10)]
 		if !ok {
+			dropped["target unavailable"] += len(pending)
 			return nil
 		}
 		matched, err := checkArchivedMessageGUID(targetID.Int64, current, item.Raw)
@@ -114,6 +106,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			return err
 		}
 		if !matched {
+			dropped["target unavailable"] += len(pending)
 			return nil
 		}
 		existing, err := s.MessageReactionsBatchContext(ctx, []int64{item.ID})
@@ -135,6 +128,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			reaction *store.ReactionRef
 			last     time.Time
 			affected bool
+			blocked  bool
 		}
 		states := map[int64]*state{}
 		for _, event := range group {
@@ -161,6 +155,12 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				st = &state{}
 				states[pid] = st
 			}
+			// A later excluded event makes the archived sender state authoritative.
+			if !eligible[event.ROWID] {
+				st.blocked = true
+				continue
+			}
+			st.blocked = false
 			if pending[event.ROWID] {
 				st.affected = true
 			}
@@ -175,7 +175,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		}
 		desired := make([]store.ReactionRef, 0, len(original)+len(states))
 		for _, r := range original {
-			if st := states[r.ParticipantID]; st != nil && r.CreatedAt.After(st.last) {
+			if st := states[r.ParticipantID]; st != nil && (st.blocked || r.CreatedAt.After(st.last)) {
 				st.affected = false
 			}
 		}
@@ -186,7 +186,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			}
 		}
 		for _, st := range states {
-			if st.affected && st.reaction != nil {
+			if st.affected && !st.blocked && st.reaction != nil {
 				desired = append(desired, *st.reaction)
 			}
 		}
@@ -211,8 +211,8 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		var event messageRow
 		var guid sql.NullString
 		var id sql.NullInt64
-		var inRun bool
-		if err := rows.Scan(&event.ROWID, &event.Date, &event.IsFromMe, &event.HandleID, &event.AssocType, &event.AssocEmoji, &guid, &id, &inRun); err != nil {
+		var inRun, inBounds bool
+		if err := rows.Scan(&event.ROWID, &event.Date, &event.IsFromMe, &event.HandleID, &event.AssocType, &event.AssocEmoji, &guid, &id, &inRun, &inBounds); err != nil {
 			return err
 		}
 		if !guid.Valid || guid.String == "" {
@@ -225,6 +225,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			kind, _, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
 			if !valid && !(*event.AssocType >= 3000 && kind == "emoji") {
 				dropped["missing emoji"]++
+				continue
 			} else if event.IsFromMe == 0 {
 				phone, email := "", ""
 				if event.HandleID != nil {
@@ -232,6 +233,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				}
 				if phone == "" && email == "" {
 					dropped["unresolvable sender"]++
+					continue
 				}
 			}
 		}
@@ -245,6 +247,9 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		if inRun {
 			pending[event.ROWID] = true
 		}
+		if inBounds {
+			eligible[event.ROWID] = true
+		}
 		group = append(group, event)
 	}
 	if err := rows.Err(); err != nil {
@@ -257,7 +262,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		summary.TapbacksDropped += count
 	}
 	if summary.TapbacksDropped > 0 {
-		c.logger.Warn("dropped malformed iMessage tapbacks", "count", summary.TapbacksDropped, "reasons", dropped)
+		c.logger.Warn("skipped iMessage tapbacks", "count", summary.TapbacksDropped, "reasons", dropped)
 	}
 	return nil
 }

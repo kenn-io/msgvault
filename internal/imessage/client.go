@@ -146,7 +146,11 @@ func (c *Client) Close() error {
 
 // dateFilter uses the same per-row timestamp threshold as appleTimestampToTime.
 func (c *Client) dateFilter(col string) (string, []any) {
-	if c.afterDate.IsZero() && c.beforeDate.IsZero() {
+	return dateFilter(col, c.afterDate, c.beforeDate)
+}
+
+func dateFilter(col string, after, before time.Time) (string, []any) {
+	if after.IsZero() && before.IsZero() {
 		return "", nil
 	}
 	seconds := fmt.Sprintf("%[1]s BETWEEN %[2]d AND %[3]d AND %[1]s <> 0", col, appleMinSeconds+1, appleMaxSeconds)
@@ -156,7 +160,7 @@ func (c *Client) dateFilter(col string) (string, []any) {
 	for _, bound := range []struct {
 		date time.Time
 		op   string
-	}{{c.afterDate, ">="}, {c.beforeDate, "<"}} {
+	}{{after, ">="}, {before, "<"}} {
 		if bound.date.IsZero() {
 			continue
 		}
