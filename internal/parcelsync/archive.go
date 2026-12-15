@@ -187,10 +187,6 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 						message.Related = append(message.Related, ref)
 					}
 				}
-				if message.Metadata == nil {
-					message.Metadata = make(map[string]any)
-				}
-				message.Metadata["writer_version"] = storedVersion
 				var result apiimport.Write
 				result, err = writer.Write(ctx, message)
 				if err == nil || result.Changed {
