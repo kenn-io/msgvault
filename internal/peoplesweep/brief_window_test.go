@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 	"time"
 
@@ -46,7 +45,7 @@ func (a *briefFakeArchive) visibleAt(messageID, throughSequence int64) bool {
 }
 
 func (a *briefFakeArchive) ListPersonSweepHistoricalCandidates(
-	_ context.Context, request HistoricalCandidateRequest,
+	ctx context.Context, request HistoricalCandidateRequest,
 ) ([]int64, error) {
 	a.candidateCalls = append(a.candidateCalls, request)
 	ids := make([]int64, 0, len(a.items))
@@ -58,7 +57,7 @@ func (a *briefFakeArchive) ListPersonSweepHistoricalCandidates(
 		}
 		// Pinned email candidates can still fail verification at hydration.
 		if item.Ref.SourceID == a.emailSourceID {
-			if !slices.Contains(request.BriefEmailSourceIDs, item.Ref.SourceID) {
+			if len(BriefEmailPins(ctx)[item.Ref.SourceID]) == 0 {
 				continue
 			}
 		} else if request.AuthoredByPerson &&

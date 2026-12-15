@@ -6,9 +6,13 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 // The store is the sweep's brief archive and its durable brief state. Both
@@ -131,9 +135,22 @@ func (s *Store) PersonSweepBriefEligibility(
 		}
 	}
 	if versions[0].Status == PersonBriefStatusCurrent {
-		eligibility.EmailCitations, err = s.briefEmailCitations(ctx, versions[0].ID)
+		pointers, err := s.personBriefEvidence(ctx, s.db, versions[0].ID)
 		if err != nil {
 			return peoplesweep.BriefEligibility{}, false, err
+		}
+		for _, pointer := range pointers {
+			// Include unknown versions so an older daemon fails closed.
+			if !strings.HasPrefix(pointer.sourceVersion, briefEmailVersionFamily) {
+				continue
+			}
+			ref, err := peoplesweep.DecodePersonSweepEvidenceRef(pointer.SourceRef)
+			if err != nil {
+				return peoplesweep.BriefEligibility{}, false, err
+			}
+			eligibility.EmailCitations = append(eligibility.EmailCitations, peoplesweep.BriefEmailCitation{
+				Ref: ref, PacketEvidenceID: pointer.PacketEvidenceID,
+			})
 		}
 	}
 	eligibility.Boundary = &boundary
@@ -167,33 +184,6 @@ func (s *Store) PersonSweepBriefEligibility(
 		}
 	}
 	return eligibility, true, nil
-}
-
-// Pin edits do not write message journal entries. Check just the citations
-// that depended on a receiver, including briefs without any retained events.
-func (s *Store) briefEmailCitations(ctx context.Context, briefID int64) ([]peoplesweep.EvidenceRef, error) {
-	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT e.source_ref FROM person_brief_evidence b
-		JOIN person_fact_evidence e ON e.id = b.evidence_id
-		WHERE b.brief_id = ? AND e.source_version LIKE ?
-		ORDER BY b.ordinal`), briefID, briefEmailVersionPrefix+"%")
-	if err != nil {
-		return nil, fmt.Errorf("read person brief email citations: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	var refs []peoplesweep.EvidenceRef
-	for rows.Next() {
-		var encoded string
-		if err := rows.Scan(&encoded); err != nil {
-			return nil, err
-		}
-		ref, err := peoplesweep.DecodePersonSweepEvidenceRef(encoded)
-		if err != nil {
-			return nil, err
-		}
-		refs = append(refs, ref)
-	}
-	return refs, rows.Err()
 }
 
 // PersonSweepCadenceDueAt reports person_contact_state's cadence due date, and
@@ -244,7 +234,7 @@ func (s *Store) HasPersonSweepChangesAfter(
 // preserving its history and admission watermark. A stale worker cannot retire
 // a replacement version or write after losing its person lease.
 func (s *Store) RetirePersonSweepBrief(
-	ctx context.Context, lease peoplesweep.Lease, expectedVersion int, at time.Time,
+	ctx context.Context, lease peoplesweep.Lease, expectedVersion int, at time.Time, withdrawn ...string,
 ) error {
 	if expectedVersion <= 0 || at.IsZero() {
 		return errors.New("retire person brief requires a version and timestamp")
@@ -257,19 +247,82 @@ func (s *Store) RetirePersonSweepBrief(
 		if !current {
 			return peoplesweep.ErrLeaseLost
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE person_briefs SET status = ?, superseded_at = ?
-			WHERE person_id = ? AND version = ? AND status = ?`,
-			PersonBriefStatusSuperseded, at.UTC(), lease.PersonID, expectedVersion, PersonBriefStatusCurrent)
+		if len(withdrawn) > 0 {
+			if err := s.lockProfileIdentityKeyTxContext(ctx, tx, "person-fact-generation", lease.PersonID); err != nil {
+				return err
+			}
+		}
+		var briefID, generationID int64
+		err = tx.QueryRowContext(ctx, `UPDATE person_briefs SET status = ?, superseded_at = ?
+			WHERE person_id = ? AND version = ? AND status = ? RETURNING id, generation_id`,
+			PersonBriefStatusSuperseded, at.UTC(), lease.PersonID, expectedVersion, PersonBriefStatusCurrent).
+			Scan(&briefID, &generationID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("current person brief changed before event retirement")
+		}
 		if err != nil {
 			return fmt.Errorf("retire person brief: %w", err)
 		}
-		changed, err := result.RowsAffected()
-		if err != nil {
-			return err
+		if len(withdrawn) == 0 {
+			return nil
 		}
-		if changed != 1 {
-			return errors.New("current person brief changed before event retirement")
-		}
-		return nil
+		return s.recordBriefEmailSupportTx(ctx, tx, briefID, generationID, at, withdrawn)
 	})
+}
+
+// Pin changes have no journal range. Bind their status events to the brief
+// version that withdrew or re-verified the citation, in the same transaction.
+// Verified email is brief-only, so no profile claim needs re-resolution.
+func (s *Store) recordBriefEmailSupportTx(
+	ctx context.Context, tx *loggedTx, briefID, generationID int64, at time.Time, withdrawn []string,
+) error {
+	pointers, err := s.personBriefEvidence(ctx, tx, briefID)
+	if err != nil {
+		return err
+	}
+	// Only freshly aligned citations can restore support. Retirement
+	// supplies the packet IDs that no longer match the archive.
+	restore := withdrawn == nil
+	reason := personfacts.EvidenceStatusScopeUnlinked
+	if restore {
+		reason = personfacts.EvidenceStatusScopeRelinked
+	}
+	var changes []personfacts.EvidenceStatusChange
+	for _, pointer := range pointers {
+		if !strings.HasPrefix(pointer.sourceVersion, briefEmailVersionFamily) {
+			continue
+		}
+		if pointer.Supported == restore || (!restore && !slices.Contains(withdrawn, pointer.PacketEvidenceID)) {
+			continue
+		}
+		changes = append(changes, personfacts.EvidenceStatusChange{
+			EvidenceKey: pointer.EvidenceKey, SourceVersion: pointer.sourceVersion,
+			Supported: restore, Reason: reason,
+		})
+	}
+	if len(changes) == 0 {
+		return nil
+	}
+	source, err := s.loadPersonFactGenerationByIDTx(ctx, tx, generationID)
+	if err != nil {
+		return err
+	}
+	cursor := strconv.FormatInt(briefID, 10)
+	prepared, err := personfacts.PreparePersonFactGeneration(ctx, personfacts.GenerationInput{
+		PersonID: source.PersonID, ResolvedAt: at.UTC(), Policy: source.Policy,
+		SourceCursors: []personfacts.SourceCursor{{Lane: "brief-email", Start: cursor, End: cursor}},
+		ProgramID:     peoplesweep.BriefProgramID, ProgramVersion: peoplesweep.BriefProgramVersion,
+		ProgramFingerprint: peoplesweep.BriefProgramFingerprint(), CatalogFingerprint: source.CatalogFingerprint,
+		Provider: peoplesweep.StatusOnlyProvider, ProviderVersion: peoplesweep.StatusOnlyProviderVersion,
+		Model: peoplesweep.StatusOnlyModel, ModelVersion: peoplesweep.StatusOnlyModelVersion,
+		EvidenceStatusChanges: changes,
+	}, nil)
+	if err != nil {
+		return err
+	}
+	generation, _, err := s.insertPersonFactGenerationTx(ctx, tx, prepared)
+	if err != nil {
+		return err
+	}
+	return s.insertPersonFactEvidenceStatusEventsTx(ctx, tx, generation, prepared.EvidenceStatusChanges())
 }

@@ -1369,10 +1369,11 @@ Before running, generation checks for these conditions:
 | `409` | `person_brief_busy` | Another worker holds the person's sweep lease; retry after it finishes |
 | `503` | `brief_generation_unavailable` | The daemon started without the people sweep worker, for example with `[people.sweep] enabled = false` |
 
-Briefs use only supported chat and text-message sources within
-`conversation_text`; email, meeting transcripts, documents, and owner-authored
-messages are excluded. A scheduled sweep skips brief generation if the profile
-does not permit its sources or sensitive content.
+Briefs use supported chat and text messages within `conversation_text`.
+Email in that lane requires [`verified_email`](configuration.md#peoplesweepbrief)
+and verification by a pinned receiver. Meeting transcripts, documents, and
+owner-authored messages stay excluded. A scheduled sweep skips brief generation
+if the profile does not permit its sources or sensitive content.
 
 After enabling sweeps or changing the selected provider, restart the daemon.
 Manual brief generation uses the configuration loaded at startup.

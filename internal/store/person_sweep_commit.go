@@ -393,6 +393,13 @@ func (s *Store) applyPersonSweepWithAligner(
 			if briefErr != nil {
 				return briefErr
 			}
+			if slices.ContainsFunc(briefEvidence, func(item preparedBriefEvidence) bool {
+				return strings.HasPrefix(item.input.SourceVersion, briefEmailVersionPrefix)
+			}) {
+				if err := s.recordBriefEmailSupportTx(ctx, tx, brief.ID, brief.GenerationID, brief.GeneratedAt, nil); err != nil {
+					return err
+				}
+			}
 			result.Mutations.BriefVersion = brief.Version
 			result.Mutations.BriefEvidenceRowsInserted = len(briefIDs)
 			if err := personSweepApplyStage(ctx, "brief"); err != nil {
@@ -1015,7 +1022,7 @@ func preparePersonSweepBriefEvidence(
 	// Never publish prose from email whose authentication changed while
 	// the provider was running, even for an ordinary (non-event) citation.
 	for _, input := range request.Brief.Evidence {
-		if strings.HasPrefix(input.SourceVersion, briefEmailVersionPrefix) {
+		if strings.HasPrefix(input.SourceVersion, briefEmailVersionFamily) {
 			mandatory[input.SourceRef] = true
 		}
 	}

@@ -736,7 +736,10 @@ func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte
 	}
 	block, err := decodeMessageRawHeaderBounded(prefix, compression, emailattribution.MaxHeaderBytes)
 	if err != nil {
-		return nil, err
+		// A malformed archive payload supplies no sender evidence. Keep
+		// database errors above distinguishable from an unreadable header.
+		slog.WarnContext(ctx, "cannot decode sender authentication headers", "message_id", id, "error", err)
+		return nil, nil
 	}
 	return terminateHeaderBlock(block), nil
 }

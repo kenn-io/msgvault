@@ -82,12 +82,18 @@ var (
 	ErrPersonBriefBusy = errors.New("person brief is held by another worker")
 )
 
+// BriefEmailCitation binds a message to the exact version and text in a saved packet.
+type BriefEmailCitation struct {
+	Ref              EvidenceRef
+	PacketEvidenceID string
+}
+
 // BriefEligibility is one enrolled and tracked person's current brief state, in
 // the sweep's own vocabulary. Version is zero when the person has no brief yet;
 // otherwise the fields describe the latest version, whose status is current,
 // rejected by the owner, or superseded after automatic event-evidence retirement.
 type BriefEligibility struct {
-	EmailCitations []EvidenceRef
+	EmailCitations []BriefEmailCitation
 	ProgramVersion string
 
 	PersonID              int64
@@ -120,7 +126,7 @@ type BriefStore interface {
 	// LatestPersonSweepChangeSequence is the archive's commit high water, which
 	// the brief records as its window's through_sequence.
 	LatestPersonSweepChangeSequence(ctx context.Context) (int64, error)
-	RetirePersonSweepBrief(ctx context.Context, lease Lease, expectedVersion int, at time.Time) error
+	RetirePersonSweepBrief(ctx context.Context, lease Lease, expectedVersion int, at time.Time, withdrawn ...string) error
 	// EnsurePersonSweepWork publishes work even when extraction is caught up.
 	// forceAvailable clears retry backoff for an explicit generation request;
 	// automatic scheduling preserves it. Untracked people return false.
@@ -176,6 +182,7 @@ type briefPlan struct {
 	retireVersion           int
 	priorEventMemoryVersion int
 	retireOnly              bool
+	withdrawnEmails         []string
 }
 
 // planPersonBrief decides whether this attempt should append a brief call. It
@@ -211,20 +218,24 @@ func (w *Worker) planPersonBrief(
 		}
 		return briefPlan{}, nil
 	}
-	if len(eligibility.EmailCitations) > 0 {
-		supported, err := w.briefEmailsSupported(ctx, personID, eligibility.EmailCitations)
-		if err != nil {
-			return preflightFailure(err)
-		}
-		if !supported {
-			return briefPlan{retireVersion: eligibility.Version, retireOnly: true}, nil
-		}
-	}
 	through, err := w.Brief.LatestPersonSweepChangeSequence(ctx)
 	if err != nil {
 		return preflightFailure(err)
 	}
 	plan := briefPlan{previous: eligibility.Boundary, throughSequence: through, asOf: now.UTC()}
+	if len(eligibility.EmailCitations) > 0 {
+		plan.withdrawnEmails, err = w.unsupportedBriefEmails(ctx, personID, eligibility.EmailCitations)
+		if err != nil {
+			return preflightFailure(err)
+		}
+		if len(plan.withdrawnEmails) > 0 {
+			// Withdraw stale prose before another provider call. Rebuild from
+			// the remaining eligible messages in this same attempt.
+			plan.retireVersion = eligibility.Version
+			plan.run, plan.bootstrap = true, true
+			return plan, nil
+		}
+	}
 	plan.bootstrap = eligibility.Status == BriefStatusCurrent && eligibility.ProgramVersion == "v1"
 	if eligibility.Status == BriefStatusCurrent && eligibility.Boundary != nil && len(eligibility.Boundary.EventMemory) > 0 {
 		plan.retireVersion = eligibility.Version
@@ -301,31 +312,37 @@ func (w *Worker) planPersonBrief(
 
 // A receiver can be removed or replaced without changing the archive. Apply
 // the same per-message check even when the refresh interval has not elapsed.
-func (w *Worker) briefEmailsSupported(ctx context.Context, personID int64, refs []EvidenceRef) (bool, error) {
+func (w *Worker) unsupportedBriefEmails(ctx context.Context, personID int64, citations []BriefEmailCitation) ([]string, error) {
 	pins := w.briefEmailPins()
-	ids := make([]int64, 0, len(refs))
-	for _, ref := range refs {
-		if len(pins[ref.SourceID]) == 0 {
-			return false, nil
-		}
-		ids = append(ids, ref.MessageID)
-	}
-	items, err := w.Archive.HydratePersonSweepMessages(withBriefEmailPins(ctx, pins), personID, ids, 0)
-	if errors.Is(err, ErrPersonSweepMessageUnavailable) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if len(items) != len(refs) {
-		return false, nil
-	}
-	for i, item := range items {
-		if item.Ref != refs[i] || item.SubjectPersonID == nil || *item.SubjectPersonID != personID {
-			return false, nil
+	ids := make([]int64, 0, len(citations))
+	for _, citation := range citations {
+		if len(pins[citation.Ref.SourceID]) > 0 {
+			ids = append(ids, citation.Ref.MessageID)
 		}
 	}
-	return true, nil
+	// Search skips missing rows individually. Never pass an empty list,
+	// which would ask the archive to select its own candidates.
+	supported := make(map[string]bool, len(ids))
+	if len(ids) > 0 {
+		items, err := w.Archive.SearchPersonSweepMessages(withBriefEmailPins(ctx, pins), ContextRequest{
+			PersonID: personID, SourceClasses: briefLanes, CandidateMessageIDs: ids, Limit: len(ids),
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			if item.SubjectPersonID != nil && *item.SubjectPersonID == personID {
+				supported[packetEvidenceID(item)] = true
+			}
+		}
+	}
+	var lost []string
+	for _, citation := range citations {
+		if !supported[citation.PacketEvidenceID] {
+			lost = append(lost, citation.PacketEvidenceID)
+		}
+	}
+	return lost, nil
 }
 
 // Only unresolved events within their early-refresh budget can trigger a

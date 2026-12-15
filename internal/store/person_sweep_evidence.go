@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strconv"
@@ -357,10 +358,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 	}
 	predicate, scopeArgs := personscope.MessagePredicate(resolution, "m", "c")
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(queryIDs)), ",")
-	laneSQL := "m.message_type <> 'meeting_transcript'"
-	if lane == peoplesweep.SourceMeetingText {
-		laneSQL = "m.message_type = 'meeting_transcript'"
-	}
+	laneSQL := personSweepHistoricalLanePredicate(ctx, []peoplesweep.SourceClass{lane})
 	boundSQL, boundArgs := personSweepJournalBoundPredicate(personID, throughSequence)
 	args := make([]any, 0, len(queryIDs)+len(scopeArgs)+len(boundArgs))
 	for _, id := range queryIDs {
@@ -375,12 +373,7 @@ func (s *Store) hydratePersonSweepMessageSet(
 	if len(pins) > 0 && lane == peoplesweep.SourceConversationText {
 		senderColumns = `COALESCE(p.id, 0), CASE WHEN ` + briefIncomingEmailSQL + `
 			AND NOT COALESCE(mr.is_relayed, FALSE) THEN ` + participantSenderEmailSQL + ` ELSE '' END`
-		senderJoins = `LEFT JOIN message_recipients mr ON mr.id = (
-			SELECT mr2.id FROM message_recipients mr2
-			WHERE mr2.message_id = m.id AND mr2.recipient_type = 'from'
-			ORDER BY mr2.id LIMIT 1
-		)
-		LEFT JOIN participants p ON p.id = COALESCE(m.sender_id, mr.participant_id)`
+		senderJoins = participantSenderJoinsSQL
 	}
 	rows, err := s.db.QueryContext(ctx, s.Rebind(fmt.Sprintf(`
 		SELECT m.id, m.source_id, s.source_type, COALESCE(m.source_message_id, ''),
@@ -437,12 +430,16 @@ func (s *Store) hydratePersonSweepMessageSet(
 		if trusted := pins[row.sourceID]; !authenticated && len(trusted) > 0 && row.from != "" &&
 			slices.Contains(prov.Roles, personscope.RoleFrom) && slices.Contains(prov.ParticipantIDs, row.senderID) {
 			block, err := s.MessageHeaderBlockContext(ctx, id)
-			if err != nil && !errors.Is(err, errSenderRepairHeaderTooLarge) {
+			if err != nil {
 				return nil, nil, fmt.Errorf("read person brief email headers: %w", err)
 			}
 			if senderauth.Evaluate(block, trusted, row.from).Verified {
 				authenticated = true
 				versionPrefix = briefEmailVersionPrefix
+				// Snippets are made before quote removal and can consist
+				// entirely of the owner's side of a reply.
+				row.body = preprocess.StripReplyQuotes(row.body)
+				row.snippet = ""
 			}
 		}
 		subjectPersonID, directness := personSweepAuthorship(
@@ -477,11 +474,12 @@ func (s *Store) hydratePersonSweepMessageSet(
 
 // Keep email citations identifiable for pin revalidation without putting the
 // receiver configuration into a packet or a saved brief.
-const briefEmailVersionPrefix = "verified-email/v1:"
+const briefEmailVersionFamily = "verified-email/"
+const briefEmailVersionPrefix = briefEmailVersionFamily + "v1:"
 
 // Match IsEmailMessageType and exclude the owner's outbound mail on both
 // the candidate listing and direct reads of retained or last-contact items.
-const briefIncomingEmailSQL = `COALESCE(m.message_type, '') IN ('', 'email') AND NOT COALESCE(m.is_from_me, FALSE)`
+const briefIncomingEmailSQL = emailMessagePredicate + ` AND NOT COALESCE(m.is_from_me, FALSE)`
 
 func canonicalSweepMessageText(subject, body, snippet string) string {
 	subject, body, snippet = strings.TrimSpace(subject), strings.TrimSpace(body), strings.TrimSpace(snippet)
@@ -552,7 +550,7 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 		resolution.Directions = []personscope.Direction{personscope.FromPerson}
 	}
 	predicate, args := personscope.MessagePredicate(resolution, "m", "c")
-	lanePredicate := personSweepHistoricalLanePredicate(request.SourceClasses)
+	lanePredicate := personSweepHistoricalLanePredicate(ctx, request.SourceClasses)
 	authorshipPredicate := ""
 	if request.AuthoredByPerson {
 		sourceTypes := personSweepAuthenticatedSenderSourceTypes()
@@ -564,7 +562,8 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 		for _, sourceType := range sourceTypes {
 			args = append(args, sourceType)
 		}
-		if ids, values := sortedIDPlaceholders(request.BriefEmailSourceIDs); ids != "" {
+		emailSources := slices.Collect(maps.Keys(peoplesweep.BriefEmailPins(ctx)))
+		if ids, values := sortedIDPlaceholders(emailSources); ids != "" {
 			authorshipPredicate += ` OR (m.source_id IN (` + ids + `) AND ` + briefIncomingEmailSQL + `)`
 			args = append(args, values...)
 		}
@@ -589,13 +588,18 @@ func (s *Store) personSweepHistoricalCandidatesQuery(
 		lanePredicate, authorshipPredicate, datePredicate, boundSQL, eventTime)), args, nil
 }
 
-func personSweepHistoricalLanePredicate(classes []peoplesweep.SourceClass) string {
+func personSweepHistoricalLanePredicate(ctx context.Context, classes []peoplesweep.SourceClass) string {
 	if len(classes) == 0 {
 		return "TRUE"
 	}
 	clauses := make([]string, 0, 3)
 	if sweepSourceAllowed(classes, peoplesweep.SourceConversationText) {
-		clauses = append(clauses, "m.message_type <> 'meeting_transcript'")
+		// Legacy NULL email types participate only in opted-in brief reads.
+		messageType := "m.message_type"
+		if len(peoplesweep.BriefEmailPins(ctx)) > 0 {
+			messageType = "COALESCE(m.message_type, '')"
+		}
+		clauses = append(clauses, messageType+" <> 'meeting_transcript'")
 	}
 	if sweepSourceAllowed(classes, peoplesweep.SourceMeetingText) {
 		clauses = append(clauses, "m.message_type = 'meeting_transcript'")

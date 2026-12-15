@@ -23,8 +23,12 @@ sender on a shared domain could pass the same check.
 Email is off by default. Mail from unpinned sources stays out. Messages that
 fail verification can use up the candidate limit, leaving a shorter brief or
 no eligible evidence. If you remove a required pin or turn off verified email,
-restart the daemon. The next sweep retires affected briefs and keeps their
-history.
+restart the daemon. The next sweep retires affected briefs, keeps their
+history, and can generate replacements from the remaining evidence.
+
+Enabling `verified_email` or adding a pin takes effect after a restart. An
+existing chat-only brief picks up eligible email on its next qualifying
+refresh. Run `msgvault person brief generate` to refresh it immediately.
 
 ## Generate your first brief
 

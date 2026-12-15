@@ -446,8 +446,7 @@ type HistoricalCandidateRequest struct {
 	// AuthoredByPerson keeps the owner's side out of the candidate limit.
 	// Pinned email sources are candidates only. Hydration still has to
 	// authenticate each message before the person can be its subject.
-	AuthoredByPerson    bool
-	BriefEmailSourceIDs []int64
+	AuthoredByPerson bool
 }
 
 var ErrSourceTextUnavailable = errors.New("person sweep source has no durable text")

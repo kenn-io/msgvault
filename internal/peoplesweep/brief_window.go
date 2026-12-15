@@ -91,7 +91,7 @@ type BriefWindowRequest struct {
 	EmailPins                  map[int64][]string `json:"-"`
 	AsOf                       time.Time
 	retainedEvents             []BriefHighlight
-	initialWindow              bool // Known-v1 upgrade uses the bounded initial window.
+	initialWindow              bool // Upgrade or revoked evidence requires a fresh bounded window.
 	earlyEventRefresh          bool // True when an unresolved event triggered a sub-min_interval refresh.
 	priorEventMemoryVersion    int
 	retainedEventMemoryVersion int
@@ -203,18 +203,12 @@ func BuildBriefWindow(
 	// Filter the sender before the limit so owner traffic cannot crowd out
 	// the person's messages. Only hydration can verify individual emails.
 	ctx = withBriefEmailPins(ctx, request.EmailPins)
-	var emailSources []int64
-	for id, pins := range request.EmailPins {
-		if len(pins) > 0 {
-			emailSources = append(emailSources, id)
-		}
-	}
 	candidateLimit := min(request.MaxItems*briefCandidateHeadroom, briefMaxCandidates)
 	candidates, err := archive.ListPersonSweepHistoricalCandidates(ctx, HistoricalCandidateRequest{
 		PersonID: request.PersonID, SourceClasses: lanes,
 		SourceSince: request.Profile.SourceSince, SourceUntil: request.Profile.SourceUntil,
 		Limit: candidateLimit, ThroughSequence: request.ThroughSequence,
-		AuthoredByPerson: true, BriefEmailSourceIDs: emailSources,
+		AuthoredByPerson: true,
 	})
 	if err != nil {
 		return BriefWindow{}, fmt.Errorf("list person brief candidates: %w", err)

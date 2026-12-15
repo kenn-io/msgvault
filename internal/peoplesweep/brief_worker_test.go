@@ -92,7 +92,7 @@ type briefRetireCall struct {
 	at      time.Time
 }
 
-func (s *briefFakeStore) RetirePersonSweepBrief(_ context.Context, lease Lease, version int, at time.Time) error {
+func (s *briefFakeStore) RetirePersonSweepBrief(_ context.Context, lease Lease, version int, at time.Time, _ ...string) error {
 	s.retireCalls = append(s.retireCalls, briefRetireCall{lease: lease, version: version, at: at})
 	return s.retireErr
 }

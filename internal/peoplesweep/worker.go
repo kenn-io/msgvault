@@ -599,7 +599,7 @@ func (w *Worker) runPerson(
 		return PersonRunResult{}, w.failClaim(ctx, lease, "", err)
 	}
 	if plan.retireVersion > 0 {
-		retire := plan.retireOnly
+		retire := plan.retireOnly || len(plan.withdrawnEmails) > 0
 		if !retire {
 			window, windowErr := BuildBriefWindow(ctx, w.Archive,
 				w.briefWindowRequest(lease.PersonID, catalog, profile, plan, 0))
@@ -618,13 +618,14 @@ func (w *Worker) runPerson(
 			}
 		}
 		if retire {
-			if err := w.Brief.RetirePersonSweepBrief(ctx, lease, plan.retireVersion, resolvedAt); err != nil {
+			if err := w.Brief.RetirePersonSweepBrief(ctx, lease, plan.retireVersion, resolvedAt, plan.withdrawnEmails...); err != nil {
 				if fatal := briefFatalError(ctx, err); fatal != nil {
 					return PersonRunResult{}, w.failClaim(ctx, lease, "", fatal)
 				}
 				plan.preflightFailure, plan.run = err, true
 			} else {
-				plan.run = false
+				plan.retireVersion = 0
+				plan.run = len(plan.withdrawnEmails) > 0
 			}
 		}
 	}
@@ -646,8 +647,9 @@ func (w *Worker) runPerson(
 		Profile: profile, Now: resolvedAt, BackstopInterval: w.Config.BackstopInterval,
 		ForceBackstop: mode == RunBackstop}
 	assembler := Assembler{Source: w.Source, Context: w.Context,
-		MaxBytes: w.Config.EvidenceMaxBytes,
-		MaxItems: w.Config.EvidenceMaxItems, WindowLimit: w.Config.ChangeBatchSize,
+		briefEmailPins: w.briefEmailPins(),
+		MaxBytes:       w.Config.EvidenceMaxBytes,
+		MaxItems:       w.Config.EvidenceMaxItems, WindowLimit: w.Config.ChangeBatchSize,
 		MaxBatches: maxBatches, ContextPerTarget: w.Config.ContextPerTarget,
 		HistoricalMessageCap: w.Config.HistoricalMessageCap,
 		MaxOutputTokens:      w.Config.ExtractionMaxOutputTokens}
