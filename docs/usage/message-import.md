@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-05"
+last_edited: "2026-12-12"
 title: Messages from Any Source
 description: Archive messages from a source msgvault has no connector for, such as feed items or tool notifications, over HTTP or from a JSON Lines file.
 ---
@@ -53,6 +53,94 @@ Set `source.account_email` to identify yourself. msgvault records it as a
 confirmed identity for the source, so messages whose sender has that address
 count as sent by you. These sources update on demand. Run your script again to
 add or update messages instead of using **Sync now** or a schedule.
+
+## Track a shipment
+
+Give each package a conversation, even when several boxes share one order
+number. Give the current delivery its own stable message ID. Update that
+message when the status or expected date changes. Send each carrier scan as
+a separate message with its own ID in the same conversation. That keeps
+earlier scans available and lets a delivery appear before its first scan.
+
+For example, send this request to the [message import endpoint](../api-server.md#post-apiv1importmessage).
+
+```json
+{
+  "source": {"identifier": "dispatch", "account_email": "you@example.com"},
+  "message": {
+    "external_id": "delivery/box-1",
+    "message_type": "parcel_delivery",
+    "conversation": {"external_id": "box-1", "title": "Order A-42"},
+    "sender": {"name": "Example Express"},
+    "title": "Box 1 is on its way",
+    "sent_at": "2026-12-12T10:00:00-05:00",
+    "records": [{
+      "type": "ParcelDelivery",
+      "fields": {
+        "carrier": "Example Express",
+        "tracking_number": "001234",
+        "order_number": "A-42",
+        "status": "in_transit",
+        "expected_arrival_before": "2026-12-18"
+      }
+    }]
+  }
+}
+```
+
+Read the message with [`get_message_records`](chat.md) or query
+[`message_records`](querying.md) after the cache refreshes. Each row is
+one claim. The importer decides which observations belong to the same
+package. A delivery scan alone cannot confirm who received it.
+
+### Transactional records
+
+An optional `message.records` array accepts up to 20 records. Supply a
+`type` and at least one field from its row below. Each value is a nonempty
+string of at most 512 characters. Use an ISO date or RFC 3339 timestamp
+for dates, an ISO 4217 currency code for currency, and a decimal string
+with up to 18 integer digits and four fractional digits for amounts.
+
+| Type | Allowed fields |
+|---|---|
+| `ParcelDelivery` | `tracking_number`, `carrier`, `tracking_url`, `order_number`, `expected_arrival_after`, `expected_arrival_before`, `status` |
+| `Order` | `merchant`, `order_number`, `amount`, `currency`, `status`, `starts_at` |
+| `Invoice` | `invoice_number`, `merchant`, `amount`, `currency`, `payment_due_date`, `status` |
+| `FlightReservation` | `confirmation_code`, `status`, `flight_number`, `carrier`, `starts_at`, `ends_at`, `origin`, `destination` |
+| `LodgingReservation` | `confirmation_code`, `status`, `merchant`, `starts_at`, `ends_at` |
+| `EventReservation` | `confirmation_code`, `status`, `merchant`, `starts_at`, `ends_at`, `location` |
+
+An invalid record rejects the whole message and leaves the previous copy
+intact. A replacement without records withdraws the earlier imported claims.
+Imported records are withheld from `get_message_records` and `message_records`
+when a message body reaches the 1 MiB verification limit.
+Explicit records take precedence over HTML markup. Fields under
+`message.metadata` stay separate. msgvault derives trust and origin itself.
+
+### Link messages
+
+Add `message.related` to the imported message. Each entry names either a
+mail Message-ID (with or without angle brackets) or another import by
+its source identifier and external ID.
+
+```json
+{
+  "related": [
+    {"rfc822_message_id": "confirmation@example.org"},
+    {"source_identifier": "store", "external_id": "dispatch-42"}
+  ]
+}
+```
+
+For a split order, link each package to the same confirmation. Open the
+confirmation to see both packages. The messages keep their own threads.
+References resolve in both directions, even
+if the other message arrives later. Replacing the list changes the links
+declared by this message. Omitting it clears those declarations.
+
+Message detail and `get_message` expose `linked_message_ids` for the copies
+visible to the reader. Missing or inaccessible messages contribute no IDs.
+A link records the importer's claim and does not authenticate a sender.
 
 ## Import a file of messages
 

@@ -112,6 +112,7 @@ type MessagePersistData struct {
 	Conversation              *ConversationPersistData
 	Delivery                  *MessageDeliveryEvidence
 	Metadata                  *sql.NullString
+	References                *[]MessageImportReference
 	BodyText                  sql.NullString
 	BodyHTML                  sql.NullString
 	RawMIME                   []byte
@@ -3062,6 +3063,16 @@ func (s *Store) persistMessageWith(
 	if data.Metadata != nil {
 		if err := setMessageMetadataWith(q, s.dialect, messageID, *data.Metadata); err != nil {
 			return 0, fmt.Errorf("set metadata: %w", err)
+		}
+	}
+	if data.References != nil {
+		if s.dialect.DriverName() != postgresDriverName {
+			if _, err := q.Exec(`INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_records', ?)`, messageID); err != nil {
+				return 0, fmt.Errorf("journal imported records: %w", err)
+			}
+		}
+		if err := replaceMessageReferences(q, messageID, *data.References); err != nil {
+			return 0, fmt.Errorf("replace message references: %w", err)
 		}
 	}
 

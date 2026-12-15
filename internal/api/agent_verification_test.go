@@ -239,6 +239,71 @@ func TestAgentVerificationDetailAlternatives(t *testing.T) {
 	}
 }
 
+func TestAgentVerificationImportedRecords(t *testing.T) {
+	requirements := require.New(t)
+	st := testutil.NewTestStore(t)
+	source, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", "seed", "Seed", "")
+	requirements.NoError(err)
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Logger: testLogger()})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	_, token, _, err := srv.agentGrants.Issue("masked", []agentgrant.Permission{agentgrant.PermissionMessageRead},
+		[]agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
+	requirements.NoError(err)
+	// A nil engine reads through the store.
+	engines := map[string]query.Engine{"store": nil, "sql": query.NewEngine(st.DB(), st.IsPostgreSQL())}
+	if !st.IsPostgreSQL() {
+		duck, err := query.NewDuckDBEngine(t.Context(), "", "", st.DB())
+		requirements.NoError(err)
+		t.Cleanup(func() { requirements.NoError(duck.Close()) })
+		engines["duckdb"] = duck
+	}
+	requestCount := 0
+	for _, tc := range []struct{ name, subject, value string }{
+		{"code subject", "Your sign-in code", "482913"},
+		{"sign-in link", "Delivery", "https://example.test/reset?token=abcDEF1234567890"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requirements := require.New(t)
+			assertions := assert.New(t)
+			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", tc.name, tc.subject, "")
+			requirements.NoError(err)
+			metadata := fmt.Sprintf(`{"imported_records":[{"type":"Order","fields":{"order_number":%q}}]}`, tc.value)
+			requirements.NoError(st.SetMessageMetadataContext(t.Context(), id, sql.NullString{String: metadata, Valid: true}))
+			for name, engine := range engines {
+				mode := AnalyticsModeSQL
+				paths := []string{fmt.Sprintf("/cli/message?id=%d", id), fmt.Sprintf("/messages/%d", id)}
+				if engine == nil {
+					mode, paths = "", paths[1:]
+				}
+				srv.SetAnalyticsEngine(engine, mode)
+				for _, path := range paths {
+					for _, owner := range []bool{true, false} {
+						req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+path, nil)
+						requestCount++
+						req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", requestCount)
+						if owner {
+							req.Header.Set("X-Api-Key", "owner")
+						} else {
+							req.Header.Set(apiprotocol.AgentTokenHeader, token)
+						}
+						w := httptest.NewRecorder()
+						srv.Router().ServeHTTP(w, req)
+						requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+						// The message itself stays readable.
+						assertions.Contains(w.Body.String(), tc.subject, "%s %s", name, path)
+						if owner {
+							assertions.Contains(w.Body.String(), "imported_records", "%s %s", name, path)
+						} else {
+							assertions.NotContains(w.Body.String(), "imported_records", "%s %s", name, path)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestAgentVerificationModifierGrantsNoRead(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)

@@ -39,6 +39,19 @@ describe('MessageCard', () => {
     expect(onToggle).toHaveBeenCalledWith(42);
   });
 
+  it('links each imported linked message under the header, beside the meeting link', async () => {
+    const view = render(MessageCard, { message: detail({ relatedMessageId: 5, linkedMessageIds: [8, 9] }), expanded: true });
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => [link.textContent?.trim(), link.getAttribute('href')])).toEqual([
+      ['Open meeting', '/messages/5'],
+      ['Linked message 8', '/messages/8'],
+      ['Linked message 9', '/messages/9']
+    ]);
+
+    await view.rerender({ message: detail(), expanded: true });
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
   it('folds a mail quote below the new words', () => {
     const body = 'Friday works for me.\n\nOn Mon, 2 Nov 2026, Bob <bob@example.com> wrote:\n> When can you meet?';
     const { container } = render(MessageCard, {

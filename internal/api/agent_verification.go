@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/msgvault/internal/agentgrant"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -225,22 +226,36 @@ func (s *Server) maskThread(w http.ResponseWriter, r *http.Request, rows []query
 }
 
 func (s *Server) maskMessageDetail(r *http.Request, msg *query.MessageDetail) {
-	if s.withholdsVerification(r) && verification.Is(messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })) {
-		msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML = verification.Masked, verification.Masked, verification.Masked, verification.Masked, ""
-		for i := range msg.Attachments {
-			msg.Attachments[i].Filename = verification.Masked
-			msg.Attachments[i].URL = ""
+	if s.withholdsVerification(r) {
+		content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
+		if mailrecords.WithholdsImported(content, msg.ImportedRecords) {
+			msg.ImportedRecords = nil
+		}
+		if verification.Is(content) {
+			msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML = verification.Masked, verification.Masked, verification.Masked, verification.Masked, ""
+			msg.ImportedRecords = nil
+			for i := range msg.Attachments {
+				msg.Attachments[i].Filename = verification.Masked
+				msg.Attachments[i].URL = ""
+			}
 		}
 	}
 	msg.ConversationTitle = sourcescope.ConversationTitle(r.Context(), msg.SourceID, msg.ConversationTitle)
 }
 
 func (s *Server) maskStoreMessage(r *http.Request, msg *store.APIMessage) {
-	if s.withholdsVerification(r) && verification.Is(messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })) {
-		msg.Subject, msg.Snippet, msg.ConversationTitle, msg.Body, msg.BodyText, msg.BodyHTML = verification.Masked, verification.Masked, verification.Masked, verification.Masked, verification.Masked, ""
-		for i := range msg.Attachments {
-			msg.Attachments[i].Filename = verification.Masked
-			msg.Attachments[i].URL = ""
+	if s.withholdsVerification(r) {
+		content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
+		if mailrecords.WithholdsImported(content, msg.ImportedRecords) {
+			msg.ImportedRecords = nil
+		}
+		if verification.Is(content) {
+			msg.Subject, msg.Snippet, msg.ConversationTitle, msg.Body, msg.BodyText, msg.BodyHTML = verification.Masked, verification.Masked, verification.Masked, verification.Masked, verification.Masked, ""
+			msg.ImportedRecords = nil
+			for i := range msg.Attachments {
+				msg.Attachments[i].Filename = verification.Masked
+				msg.Attachments[i].URL = ""
+			}
 		}
 	}
 	msg.ConversationTitle = sourcescope.ConversationTitle(r.Context(), msg.SourceID, msg.ConversationTitle)

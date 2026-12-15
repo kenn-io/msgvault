@@ -138,7 +138,11 @@ func (s *Store) meetingOccurrenceEdits(ctx context.Context, endpoint meetingDeci
 
 func (s *Store) meetingHasCopies(ctx context.Context) (bool, error) {
 	var found bool
-	err := s.meetingSQLReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM meeting_copy_survivors UNION ALL SELECT 1 FROM source_merge_messages)`).Scan(&found)
+	err := s.meetingSQLReader(ctx).QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM meeting_copy_survivors c JOIN messages m ON m.id = c.message_id WHERE m.message_type IN ('calendar_event', 'meeting_transcript')
+		UNION ALL
+		SELECT 1 FROM source_merge_messages c JOIN messages m ON m.id = c.message_id WHERE m.message_type IN ('calendar_event', 'meeting_transcript')
+	)`).Scan(&found)
 	return found, err
 }
 
@@ -158,6 +162,6 @@ func (s *Store) meetingSameSourceSeries(ctx context.Context, sourceID int64, pro
 
 // recordMeetingCopyTx adds the edge that copy traversal and undo use.
 func recordMeetingCopyTx(ctx context.Context, tx *loggedTx, duplicate, survivor int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id, survivor_message_id) SELECT id, ? FROM messages WHERE id=? AND message_type IN ('calendar_event', 'meeting_transcript') ON CONFLICT (message_id) DO UPDATE SET survivor_message_id=excluded.survivor_message_id`, survivor, duplicate)
+	_, err := tx.ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id, survivor_message_id) SELECT id, ? FROM messages WHERE id=? ON CONFLICT (message_id) DO UPDATE SET survivor_message_id=excluded.survivor_message_id`, survivor, duplicate)
 	return err
 }

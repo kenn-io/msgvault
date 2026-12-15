@@ -1,0 +1,133 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestImportLinksFollowHiddenCopies(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(filepath.Join(t.TempDir(), "links.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	src, err := st.GetOrCreateSource("message_import", "shipments")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(ctx, src.ID, "orders", "Orders")
+	require.NoError(t, err)
+	put := func(id string) int64 {
+		n, err := st.UpsertMessage(&Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: id, MessageType: "order"})
+		require.NoError(t, err)
+		return n
+	}
+	owner, hidden, live := put("owner"), put("hidden"), put("live")
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO import_message_links(message_id,target_source,target_id) VALUES (?, ?, ?)`, owner, "shipments", "hidden")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET deleted_at=CURRENT_TIMESTAMP, delete_batch_id='test-batch' WHERE id=?`, hidden)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id,survivor_message_id) VALUES (?, ?)`, hidden, live)
+	require.NoError(t, err)
+	got, err := st.GetMessageContext(ctx, owner)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{live}, got.LinkedMessageIDs)
+	got, err = st.GetMessageContext(ctx, live)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{owner}, got.LinkedMessageIDs)
+	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"test-batch"})
+	require.NoError(t, err)
+	got, err = st.GetMessageContext(ctx, owner)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{live}, got.LinkedMessageIDs)
+	got, err = st.GetMessageContext(ctx, live)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{owner}, got.LinkedMessageIDs)
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM import_message_links WHERE message_id=?`, owner)
+	require.NoError(t, err)
+	require.NoError(t, replaceMessageReferences(boundQuerier{ctx: ctx, q: st.DB()}, owner, nil))
+	got, err = st.GetMessageContext(ctx, owner)
+	require.NoError(t, err)
+	assert.Empty(t, got.LinkedMessageIDs)
+}
+
+type linkPlanReader struct {
+	SQLReader
+	details []string
+}
+
+func (r *linkPlanReader) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	rows, err := r.SQLReader.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		r.details = append(r.details, detail)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return r.SQLReader.QueryContext(ctx, query, args...)
+}
+
+func TestImportLinksQueryUsesIndexes(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "plan.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	src, err := st.GetOrCreateSource("message_import", "plan")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(t.Context(), src.ID, "orders", "Orders")
+	require.NoError(t, err)
+	id, err := st.UpsertMessage(&Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "a", MessageType: "order"})
+	require.NoError(t, err)
+	r := &linkPlanReader{SQLReader: st.DB()}
+	_, err = resolveImportLinks(t.Context(), r, st.Rebind, st.dialect.UnicodeLowerExpression, "", []int64{id})
+	require.NoError(t, err)
+	for _, line := range r.details {
+		assert.NotContains(t, line, "SCAN messages")
+		assert.NotContains(t, line, "SCAN import_message_links")
+		assert.NotContains(t, line, "SCAN l")
+	}
+}
+
+func TestPurgeRedirectsSurvivorChain(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(filepath.Join(t.TempDir(), "chain.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	src, err := st.GetOrCreateSource("message_import", "chain")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(ctx, src.ID, "orders", "Orders")
+	require.NoError(t, err)
+	put := func(id string) int64 {
+		n, err := st.UpsertMessage(&Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: id, MessageType: "order"})
+		require.NoError(t, err)
+		return n
+	}
+	a, b, c, owner := put("a"), put("b"), put("c"), put("owner")
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET deleted_at=CURRENT_TIMESTAMP,delete_batch_id=CASE id WHEN ? THEN 'keep' ELSE 'purge' END WHERE id IN (?,?)`, a, a, b)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id,survivor_message_id) VALUES (?,?),(?,?)`, a, b, b, c)
+	require.NoError(t, err)
+	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"purge"})
+	require.NoError(t, err)
+	var survivor int64
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT survivor_message_id FROM meeting_copy_survivors WHERE message_id=?`, a).Scan(&survivor))
+	assert.Equal(t, c, survivor)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO import_message_links(message_id,target_source,target_id) VALUES (?,?,?)`, owner, "chain", "a")
+	require.NoError(t, err)
+	msg, err := st.GetMessageContext(ctx, owner)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{c}, msg.LinkedMessageIDs)
+}

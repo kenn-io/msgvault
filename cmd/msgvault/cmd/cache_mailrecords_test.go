@@ -15,10 +15,223 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
 	"go.kenn.io/msgvault/internal/mailrecords"
+	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+func TestImportedRecordsCache(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	path, analytics := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	importer := messageimport.NewImporter(st, messageimport.Hooks{})
+	fields := map[string]string{"tracking_number": "00123", "carrier": "Example", "status": "in_transit", "expected_arrival_before": "2026-12-16"}
+	req := messageimport.Request{
+		Source: messageimport.MessageImportSource{Identifier: "dispatch", AccountEmail: "reader@example.test"},
+		Message: messageimport.ImportedMessage{
+			ExternalID: "status", MessageType: "shipment", Title: "Delivery",
+			Conversation: messageimport.MessageImportConversation{ExternalID: "box"},
+			Sender:       messageimport.MessageImportSender{Name: "Example"}, SentAt: "2026-12-12T14:00:00Z",
+			Records: []mailrecords.ImportedRecord{{Type: "ParcelDelivery", Fields: fields}},
+		},
+	}
+	snapshot, err := importer.Import(ctx, req)
+	require.NoError(t, err)
+	// A completed import run advances the general update counter and forces
+	// a full rebuild. Exercise the journal independently, before that counter
+	// advances, as when a connector is interrupted after committing a write.
+	source, err := st.GetSourceByIDContext(ctx, snapshot.SourceID)
+	require.NoError(t, err)
+	writer := messageimport.NewWriter(st, source)
+	read := func() [][]any {
+		t.Helper()
+		engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, engine.Close()) }()
+		result, err := engine.QuerySQL(ctx, `SELECT message_id, basis, carrier, tracking_number, status,
+			extra->>'$.fields.expected_arrival_before.value', extra->>'$.fields.carrier.origin'
+			FROM message_records WHERE kind = 'shipment'`)
+		require.NoError(t, err)
+		return result.Rows
+	}
+	refresh := func() {
+		t.Helper()
+		stale := cacheNeedsBuild(path, analytics)
+		require.False(t, stale.FullRebuild, stale.Reason)
+		require.True(t, stale.HasRelatedRowDrift, stale.Reason)
+		_, err := buildCacheAuto(ctx, path, analytics)
+		require.NoError(t, err)
+	}
+	// A title or body change also changes message facts, which can rebuild in full.
+	rebuild := func() {
+		t.Helper()
+		_, err := buildCacheAuto(ctx, path, analytics)
+		require.NoError(t, err)
+	}
+	_, err = buildCache(ctx, path, analytics, true)
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{snapshot.MessageID, "import", "Example", "00123", "in_transit", "2026-12-16", "importer"}}, read())
+
+	// No change to title, body or event history. An ETA correction still
+	// has to replace the published record, even across a timestamp race.
+	fields["expected_arrival_before"] = "2026-12-18"
+	fields["status"] = "out_for_delivery"
+	updated, err := writer.Write(ctx, req.Message)
+	require.NoError(t, err)
+	require.Equal(t, snapshot.MessageID, updated.MessageID)
+	_, err = st.DB().ExecContext(ctx, "UPDATE messages SET last_modified = '2000-01-01 00:00:00' WHERE id = ?", updated.MessageID)
+	require.NoError(t, err)
+	refresh()
+	want := [][]any{{snapshot.MessageID, "import", "Example", "00123", "out_for_delivery", "2026-12-18", "importer"}}
+	assert.Equal(t, want, read())
+	_, err = buildCache(ctx, path, analytics, true)
+	require.NoError(t, err)
+	assert.Equal(t, want, read())
+	req.Message.BodyText = "Your sign-in verification code is 654321"
+	_, err = writer.Write(ctx, req.Message)
+	require.NoError(t, err)
+	rebuild()
+	assert.Empty(t, read())
+	req.Message.BodyText = ""
+	_, err = writer.Write(ctx, req.Message)
+	require.NoError(t, err)
+	rebuild()
+	assert.Equal(t, want, read())
+	// Neither the subject nor a record value is a sign-in message alone.
+	for _, claim := range []struct{ title, status string }{
+		{"Your sign-in code", "654321"},
+		{"Delivery", "https://example.test/reset?token=abcDEF1234567890"},
+	} {
+		req.Message.Title, fields["status"] = claim.title, claim.status
+		_, err = writer.Write(ctx, req.Message)
+		require.NoError(t, err)
+		rebuild()
+		assert.Empty(t, read(), claim.title)
+		req.Message.Title, fields["status"] = "Delivery", "out_for_delivery"
+		_, err = writer.Write(ctx, req.Message)
+		require.NoError(t, err)
+		rebuild()
+		assert.Equal(t, want, read())
+	}
+	req.Message.Records = nil
+	_, err = writer.Write(ctx, req.Message)
+	require.NoError(t, err)
+	refresh()
+	assert.Empty(t, read())
+}
+
+func TestImportedRecordsCacheRetentionAndFirstBody(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	path, analytics := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
+	st := testutil.NewSQLiteTestStoreAt(t, path)
+	src, err := st.GetOrCreateSource("message_import", "dispatch")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(ctx, src.ID, "box", "Box")
+	require.NoError(t, err)
+	otherSrc, err := st.GetOrCreateSource("beeper", "beeper@example.test")
+	require.NoError(t, err)
+
+	// Insert two messages with imported_records metadata and no message_bodies row.
+	insertBare := func(key, tracking string) int64 {
+		t.Helper()
+		id, err := st.UpsertMessage(&store.Message{
+			SourceID: src.ID, ConversationID: conv, SourceMessageID: key,
+			MessageType: "shipment", Subject: sql.NullString{String: "Delivery", Valid: true},
+			SentAt: sql.NullTime{Time: time.Date(2026, 12, 12, 14, 0, 0, 0, time.UTC), Valid: true},
+		})
+		require.NoError(t, err)
+		meta := fmt.Sprintf(`{"imported_records":[{"type":"ParcelDelivery","fields":{"carrier":"Example","tracking_number":%q,"status":"in_transit"}}]}`, tracking)
+		require.NoError(t, st.SetMessageMetadataContext(ctx, id, sql.NullString{String: meta, Valid: true}))
+		_, err = st.DB().ExecContext(ctx, `UPDATE messages SET last_modified = '2026-10-01 12:00:00' WHERE id = ?`, id)
+		require.NoError(t, err)
+		return id
+	}
+	first := insertBare("box-1", "TRK001")
+	second := insertBare("box-2", "TRK002")
+
+	var extracted []int64
+	prevHook := stageMessageRecordsHook
+	stageMessageRecordsHook = func(id int64) { extracted = append(extracted, id) }
+	t.Cleanup(func() { stageMessageRecordsHook = prevHook })
+
+	readIDs := func() []int64 {
+		t.Helper()
+		engine, err := query.NewArchiveDuckDBEngine(ctx, analytics)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, engine.Close()) }()
+		res, err := engine.QuerySQL(ctx, `SELECT message_id FROM message_records WHERE basis = 'import' ORDER BY message_id`)
+		require.NoError(t, err)
+		ids := make([]int64, 0, len(res.Rows))
+		for _, row := range res.Rows {
+			id, ok := row[0].(int64)
+			require.True(t, ok, "expected int64 message_id, got %T", row[0])
+			ids = append(ids, id)
+		}
+		return ids
+	}
+
+	_, err = buildCache(ctx, path, analytics, true)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{first, second}, readIDs())
+
+	// Automatic full rebuild (unrelated account identity drift) retains
+	// committed import records without re-reading unchanged imported messages.
+	require.NoError(t, st.AddAccountIdentity(otherSrc.ID, "beeper@example.test", "manual"))
+	staleness := cacheNeedsBuild(path, analytics)
+	require.True(t, staleness.FullRebuild)
+	extracted = nil
+	_, err = buildCacheAuto(ctx, path, analytics)
+	require.NoError(t, err)
+	assert.Empty(t, extracted, "automatic full rebuild must retain committed import records")
+	assert.Equal(t, []int64{first, second}, readIDs())
+
+	// A first body row carrying a verification code, journaled as an import
+	// journals it, withholds only that message, even with a past
+	// last_modified timestamp.
+	require.NoError(t, st.UpsertMessageBody(first, sql.NullString{String: "Your sign-in verification code is 654321", Valid: true}, sql.NullString{}))
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET last_modified = '2026-10-01 12:00:00' WHERE id = ?`, first)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_records', ?)`, first)
+	require.NoError(t, err)
+	staleness = cacheNeedsBuild(path, analytics)
+	require.True(t, staleness.HasRelatedRowDrift)
+	require.False(t, staleness.FullRebuild)
+	extracted = nil
+	_, err = buildCacheAuto(ctx, path, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{first}, extracted)
+	assert.Equal(t, []int64{second}, readIDs())
+
+	// Adding a verification attachment filename to second withholds it too.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path)
+		VALUES (?, 'Your sign-in verification code is 654321.pdf', 'cc/code')`, second)
+	require.NoError(t, err)
+	extracted = nil
+	_, err = buildCacheAuto(ctx, path, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{second}, extracted)
+	assert.Empty(t, readIDs())
+
+	// Clearing that attachment restores second, then hard-deleting second prunes it.
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM attachments WHERE message_id = ?`, second)
+	require.NoError(t, err)
+	_, err = buildCacheAuto(ctx, path, analytics)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{second}, readIDs())
+
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, second)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', 0)`)
+	require.NoError(t, err)
+	extracted = nil
+	_, err = buildCacheScheduled(ctx, path, analytics, 0, func() time.Time { return time.Now().UTC() })
+	require.NoError(t, err)
+	assert.Empty(t, extracted)
+	assert.Empty(t, readIDs())
+}
 
 func TestMailRecordsCache(t *testing.T) {
 	for _, mode := range []string{"platform", "csv"} {

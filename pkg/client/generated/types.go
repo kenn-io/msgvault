@@ -2958,7 +2958,9 @@ type CliMessageResponse struct {
 	HasAttachments    bool                   `json:"has_attachments"`
 	HiddenTextPresent bool                   `json:"hidden_text_present"`
 	ID                int64                  `json:"id"`
+	ImportedRecords   []ImportedRecord       `json:"imported_records,omitempty"`
 	Labels            []string               `json:"labels" validate:"required"`
+	LinkedMessageIds  []int64                `json:"linked_message_ids,omitempty"`
 	MessageType       *string                `json:"message_type,omitzero"`
 	ReceivedAt        *time.Time             `json:"received_at" validate:"required"`
 	RelatedMessageID  *int64                 `json:"related_message_id,omitempty"`
@@ -3039,6 +3041,13 @@ func (c CliMessageResponse) Validate() error {
 		if v, ok := any(item).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append(fmt.Sprintf("From[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range c.ImportedRecords {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("ImportedRecords[%d]", i), err)
 			}
 		}
 	}
@@ -7537,11 +7546,17 @@ type ImportedMessage struct {
 	ExternalID string `json:"external_id" validate:"required,max=256"`
 
 	// MessageType Caller-chosen type such as feed_item; lowercase letters, digits and underscores, starting with a letter
-	MessageType string              `json:"message_type" validate:"required,max=64"`
-	Metadata    map[string]any      `json:"metadata,omitempty"`
-	Sender      MessageImportSender `json:"sender"`
-	SentAt      string              `json:"sent_at" validate:"required"`
-	Title       *string             `json:"title,omitzero" validate:"omitempty,max=4096"`
+	MessageType string         `json:"message_type" validate:"required,max=64"`
+	Metadata    map[string]any `json:"metadata,omitempty"`
+
+	// Records Transactional claims supplied by the importer
+	Records []ImportedRecord `json:"records,omitempty"`
+
+	// Related Mail Message-IDs or source identifier and external ID of another import to link in both directions
+	Related []MessageImportReference `json:"related,omitempty"`
+	Sender  MessageImportSender      `json:"sender"`
+	SentAt  string                   `json:"sent_at" validate:"required"`
+	Title   *string                  `json:"title,omitzero" validate:"omitempty,max=4096"`
 
 	// URL Canonical URL of the message
 	URL *string `json:"url,omitzero" validate:"omitempty,max=4096"`
@@ -7563,6 +7578,23 @@ func (i ImportedMessage) Validate() error {
 	if err := runtime.ValidatePattern(i.MessageType, `^[a-z][a-z0-9_]*$`); err != nil {
 		errors = errors.Append("MessageType", err)
 	}
+	if len(i.Records) > 20 {
+		errors = errors.Add("Records", fmt.Sprintf("must have at most 20 items, got %d", len(i.Records)))
+	}
+	for i, item := range i.Records {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Records[%d]", i), err)
+			}
+		}
+	}
+	for i, item := range i.Related {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Related[%d]", i), err)
+			}
+		}
+	}
 	if v, ok := any(i.Sender).(runtime.Validator); ok {
 		if err := v.Validate(); err != nil {
 			errors = errors.Append("Sender", err)
@@ -7579,6 +7611,28 @@ func (i ImportedMessage) Validate() error {
 	if i.URL != nil {
 		if err := typesValidator.Var(i.URL, "omitempty,max=4096"); err != nil {
 			errors = errors.Append("URL", err)
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type ImportedRecord struct {
+	// Fields Nonempty set of the type's allowed fields, with string values, including decimals and dates
+	Fields map[string]string  `json:"fields"`
+	Type   ImportedRecordType `json:"type" validate:"required"`
+}
+
+func (i ImportedRecord) Validate() error {
+	var errors runtime.ValidationErrors
+	if len(i.Fields) < 1 {
+		errors = errors.Add("Fields", fmt.Sprintf("must have at least 1 properties, got %d", len(i.Fields)))
+	}
+	if v, ok := any(i.Type).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Type", err)
 		}
 	}
 	if len(errors) == 0 {
@@ -9035,16 +9089,22 @@ type MessageDetail struct {
 	FromName          *string `json:"from_name,omitzero"`
 
 	// FromParticipantID Sender participant ID, populated for conversation windows.
-	FromParticipantID *int64             `json:"from_participant_id,omitempty"`
-	FromPhone         *string            `json:"from_phone,omitzero"`
-	HasAttachments    bool               `json:"has_attachments"`
-	HiddenTextPresent bool               `json:"hidden_text_present"`
-	ID                int64              `json:"id"`
-	IsFromMe          *bool              `json:"is_from_me,omitempty"`
-	Labels            []string           `json:"labels" validate:"required"`
-	MessageType       *string            `json:"message_type,omitzero"`
-	RelatedMessageID  *int64             `json:"related_message_id,omitempty"`
-	SenderAuth        *SenderAuthVerdict `json:"sender_auth,omitempty"`
+	FromParticipantID *int64  `json:"from_participant_id,omitempty"`
+	FromPhone         *string `json:"from_phone,omitzero"`
+	HasAttachments    bool    `json:"has_attachments"`
+	HiddenTextPresent bool    `json:"hidden_text_present"`
+	ID                int64   `json:"id"`
+
+	// ImportedRecords Explicit transactional claims supplied with an imported message
+	ImportedRecords []ImportedRecord `json:"imported_records,omitempty"`
+	IsFromMe        *bool            `json:"is_from_me,omitempty"`
+	Labels          []string         `json:"labels" validate:"required"`
+
+	// LinkedMessageIds Visible messages explicitly linked from either side of an import
+	LinkedMessageIds []int64            `json:"linked_message_ids,omitempty"`
+	MessageType      *string            `json:"message_type,omitzero"`
+	RelatedMessageID *int64             `json:"related_message_id,omitempty"`
+	SenderAuth       *SenderAuthVerdict `json:"sender_auth,omitempty"`
 
 	// SenderClass Authentication-gated sender identity class, derived at read time.
 	SenderClass *MessageDetailSenderClass `json:"sender_class,omitempty"`
@@ -9093,6 +9153,13 @@ func (m MessageDetail) Validate() error {
 	}
 	if err := typesValidator.Var(m.From, "required"); err != nil {
 		errors = errors.Append("From", err)
+	}
+	for i, item := range m.ImportedRecords {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("ImportedRecords[%d]", i), err)
+			}
+		}
 	}
 	if err := typesValidator.Var(m.Labels, "required"); err != nil {
 		errors = errors.Append("Labels", err)
@@ -9157,6 +9224,16 @@ type MessageImportConversation struct {
 }
 
 func (m MessageImportConversation) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(m))
+}
+
+type MessageImportReference struct {
+	ExternalID       *string `json:"external_id,omitzero" validate:"omitempty,max=256"`
+	Rfc822MessageID  *string `json:"rfc822_message_id,omitzero" validate:"omitempty,max=514"`
+	SourceIdentifier *string `json:"source_identifier,omitzero" validate:"omitempty,max=128"`
+}
+
+func (m MessageImportReference) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(m))
 }
 

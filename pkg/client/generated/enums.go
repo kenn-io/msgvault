@@ -1347,6 +1347,27 @@ func (i ImportJobResponseStatus) Validate() error {
 	}
 }
 
+type ImportedRecordType string
+
+const (
+	EventReservation   ImportedRecordType = "EventReservation"
+	FlightReservation  ImportedRecordType = "FlightReservation"
+	Invoice            ImportedRecordType = "Invoice"
+	LodgingReservation ImportedRecordType = "LodgingReservation"
+	Order              ImportedRecordType = "Order"
+	ParcelDelivery     ImportedRecordType = "ParcelDelivery"
+)
+
+// Validate checks if the ImportedRecordType value is valid
+func (i ImportedRecordType) Validate() error {
+	switch i {
+	case EventReservation, FlightReservation, Invoice, LodgingReservation, Order, ParcelDelivery:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ImportedRecordType value, got: %v", i))
+	}
+}
+
 type LocalEmbeddingsStatusPhase string
 
 const (

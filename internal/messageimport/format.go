@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/textutil"
 )
@@ -31,16 +32,18 @@ type Snapshot struct {
 	Snippet              string
 	Metadata             []byte
 	Raw                  []byte
+	Related              []MessageReference
 	Sender               MessageImportSender
 }
 
 type messageMetadata struct {
-	Platform               string         `json:"platform"`
-	SourceIdentifier       string         `json:"source_identifier"`
-	ExternalMessageID      string         `json:"external_message_id"`
-	ExternalConversationID string         `json:"external_conversation_id"`
-	URL                    string         `json:"url,omitempty"`
-	ProviderMetadata       map[string]any `json:"provider_metadata,omitempty"`
+	Platform               string                       `json:"platform"`
+	SourceIdentifier       string                       `json:"source_identifier"`
+	ExternalMessageID      string                       `json:"external_message_id"`
+	ExternalConversationID string                       `json:"external_conversation_id"`
+	URL                    string                       `json:"url,omitempty"`
+	ProviderMetadata       map[string]any               `json:"provider_metadata,omitempty"`
+	ImportedRecords        []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
 }
 
 // BuildSnapshot stores the normalized message as raw evidence, so an
@@ -70,6 +73,7 @@ func buildMessageSnapshot(platform, sourceIdentifier string, req NormalizedReque
 		ExternalConversationID: message.Conversation.ExternalID,
 		URL:                    message.URL,
 		ProviderMetadata:       message.Metadata,
+		ImportedRecords:        message.Records,
 	}, json.Deterministic(true))
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("marshal message metadata: %w", err)
@@ -89,6 +93,7 @@ func buildMessageSnapshot(platform, sourceIdentifier string, req NormalizedReque
 		Snippet:              textutil.PrefixRunes(bodyText, 200),
 		Metadata:             metadata,
 		Raw:                  raw,
+		Related:              message.Related,
 		Sender:               message.Sender,
 	}, nil
 }

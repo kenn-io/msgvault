@@ -23,7 +23,13 @@ func TestBoundedDuckDBMessageDetails(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	_, err = db.ExecContext(t.Context(), `
  CREATE SCHEMA sqlite_db;
- CREATE TABLE sqlite_db.messages (id BIGINT, source_id BIGINT, source_message_id VARCHAR, rfc822_message_id VARCHAR, conversation_id BIGINT, subject VARCHAR, message_type VARCHAR, snippet VARCHAR, sent_at TIMESTAMP, received_at TIMESTAMP, size_estimate BIGINT, has_attachments BOOLEAN, hidden_text_present BOOLEAN NOT NULL DEFAULT FALSE, is_from_me BOOLEAN, deleted_from_source_at TIMESTAMP, deleted_at TIMESTAMP, sender_id BIGINT, metadata VARCHAR);
+ CREATE TABLE sqlite_db.sources (id BIGINT, source_type VARCHAR, identifier VARCHAR);
+ INSERT INTO sqlite_db.sources VALUES (1, 'test', 'fixture');
+ CREATE TABLE sqlite_db.source_merge_messages (message_id BIGINT, survivor_message_id BIGINT, original_source_id BIGINT, original_message_id VARCHAR);
+ CREATE TABLE sqlite_db.meeting_copy_survivors (message_id BIGINT, survivor_message_id BIGINT);
+ CREATE TABLE sqlite_db.import_message_links (message_id BIGINT, target_source_type VARCHAR, target_source VARCHAR, target_id VARCHAR);
+ CREATE TABLE sqlite_db.message_link_pins (message_id BIGINT, linked_message_id BIGINT, target_source VARCHAR, target_id VARCHAR);
+ CREATE TABLE sqlite_db.messages (id BIGINT, source_id BIGINT, source_message_id VARCHAR, rfc822_message_id VARCHAR, conversation_id BIGINT, subject VARCHAR, message_type VARCHAR, snippet VARCHAR, sent_at TIMESTAMP, received_at TIMESTAMP, size_estimate BIGINT, has_attachments BOOLEAN, hidden_text_present BOOLEAN NOT NULL DEFAULT FALSE, is_from_me BOOLEAN, deleted_from_source_at TIMESTAMP, deleted_at TIMESTAMP, delete_batch_id BIGINT, sender_id BIGINT, metadata VARCHAR);
  CREATE TABLE sqlite_db.conversations (id BIGINT, source_conversation_id VARCHAR, title VARCHAR, conversation_type VARCHAR);
  CREATE TABLE sqlite_db.message_bodies (message_id BIGINT, body_text VARCHAR, body_html VARCHAR);
  CREATE TABLE sqlite_db.message_raw (message_id BIGINT, raw_data BLOB, raw_format VARCHAR, compression VARCHAR);
