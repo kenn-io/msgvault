@@ -610,7 +610,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 			}
 			held, err := lock.Stat()
 			if err != nil {
-				return err
+				return fmt.Errorf("inspect held restore cache lock %s: %w", name, err)
 			}
 			if !os.SameFile(pinned, held) {
 				return fmt.Errorf("restore cache lock %s changed", name)
