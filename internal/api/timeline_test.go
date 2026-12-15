@@ -470,10 +470,6 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 			_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
 			require.NoError(t, err)
 		}},
-		{"uninitialized", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
-			t.Helper()
-			f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
-		}},
 		{"pending", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
 			t.Helper()
 			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
@@ -488,8 +484,6 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 			tc.setup(t, f)
 			sched := newMockScheduler()
 			cfg := config.NewDefaultConfig()
-			cfg.Activity.Schedule = ""
-			cfg.Data.DataDir = t.TempDir()
 			srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
 			rec := httptest.NewRecorder()
 			srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))

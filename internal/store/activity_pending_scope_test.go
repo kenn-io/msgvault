@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
@@ -59,4 +60,13 @@ func TestActivityPendingRespectsSourceAndSenderScope(t *testing.T) {
 			}
 		})
 	}
+	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{source.ID})
+	ctx = sourcescope.WithIncomingSenders(ctx, map[int64][]string{source.ID: {"allowed@example.test"}})
+	pending, err := st.ActivityProjectionPendingContext(ctx)
+	require.NoError(t, err)
+	assert.False(t, pending)
 }

@@ -58,7 +58,11 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	checkpointStarted := make(chan struct{})
 	releaseCheckpoint := make(chan struct{})
-	importer := NewImporter(st, "test import", Hooks{})
+	var refreshed []error
+	importer := NewImporter(st, "test import", Hooks{RefreshCache: func(ctx context.Context, _ string) error {
+		refreshed = append(refreshed, ctx.Err())
+		return nil
+	}})
 	importer.beforeCheckpoint = func() {
 		close(checkpointStarted)
 		<-releaseCheckpoint
@@ -94,6 +98,8 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		require.FailNow("import did not stop after cancellation")
 	}
+	require.Len(refreshed, 1)
+	assert.NoError(refreshed[0])
 
 	sources, err := st.ListSources("test_import")
 	require.NoError(err)
@@ -104,30 +110,4 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	assert.Equal(int64(1), latest.MessagesProcessed)
 	assert.Equal(int64(1), latest.MessagesAdded)
 	assert.Contains(latest.ErrorMessage.String, context.Canceled.Error())
-}
-
-func TestImporterRefreshesCommittedWriteAfterCancellation(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	refreshed := make(chan error, 1)
-	importer := NewImporter(st, "test import", Hooks{RefreshCache: func(ctx context.Context, _ string) error {
-		refreshed <- ctx.Err()
-		return nil
-	}})
-	_, err := importer.Import(ctx, Item{
-		Source:          Source{Type: "test_import", Identifier: "local", AccountEmail: "user@example.com"},
-		SourceMessageID: "item:42",
-		Write: func(context.Context, *store.Store, int64) (Write, error) {
-			cancel()
-			return Write{MessageID: 1, Created: true, Changed: true}, context.Canceled
-		},
-	})
-	require.ErrorIs(t, err, context.Canceled)
-	select {
-	case err := <-refreshed:
-		require.NoError(t, err)
-	default:
-		assert.Fail(t, "committed message did not trigger refresh")
-	}
 }

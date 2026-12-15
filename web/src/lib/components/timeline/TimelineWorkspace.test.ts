@@ -147,10 +147,9 @@ describe('TimelineWorkspace', () => {
     const matches = within(screen.getByRole('region', { name: 'People' }));
     expect(matches.getAllByRole('button').map((button) => button.textContent!.replace(/\s+/g, ' ').trim()))
       .toEqual(['Alex Choice alex@example.test', 'Alex Other other@example.test']);
-    const choice = matches.getByRole('button', { name: /Alex Choice/ });
-    choice.focus();
+    const requestCount = timeline().length;
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(document.activeElement).toBe(choice);
+    expect(timeline()).toHaveLength(requestCount);
     await fireEvent.click(matches.getByRole('button', { name: /Alex Choice/ }));
     await waitFor(() => expect(controller.result?.person?.name).toBe('Alex Example'));
     expect(timeline().at(-1)!.searchParams.get('with')).toBe('person:7');

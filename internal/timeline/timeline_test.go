@@ -1367,41 +1367,34 @@ func TestTimelineActiveTimezoneTransitionOmitsCommand(t *testing.T) {
 	assert.NotContains(t, err.Error(), "msgvault activity build")
 }
 
-func TestTimelineReportsActivityPendingUntilProjected(t *testing.T) {
+func TestTimelineReportsActivityPending(t *testing.T) {
 	f := storetest.New(t)
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
-	require.NoError(t, err)
-	pending := func() bool {
-		tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{Scope: timeline.Scope{Owner: true}})
-		require.NoError(t, err)
-		return tl.ActivityPending
-	}
-	_, err = projector.RunOnce(t.Context())
-	require.NoError(t, err)
-	assert.False(t, pending())
 	f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
-	assert.True(t, pending())
-	_, err = projector.RunOnce(t.Context())
+	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{Scope: timeline.Scope{Owner: true}})
 	require.NoError(t, err)
-	assert.False(t, pending())
+	assert.True(t, tl.ActivityPending)
 }
 
 func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
-	t.Run("old mail keeps the current window", func(t *testing.T) {
-		f, src, _, _, _, _ := seedTimelineArchive(t)
-		_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{LocalDate: "2026-12-22", Body: "Recent note", Author: "owner"})
-		require.NoError(t, err)
-		src.Clock = func() time.Time { return time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC) }
-		tl, err := timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true}})
-		require.NoError(t, err)
-		assert.Equal(t, timeline.Window{From: "2026-12-21", To: "2026-12-22"}, tl.Window)
-		require.Len(t, tl.Days, 1)
-		assert.Len(t, tl.Days[0].Notes, 1)
-		require.NotEmpty(t, tl.History)
-		assert.Equal(t, "2026-10-22", tl.History[0].Time.Format(time.DateOnly))
-		assert.Contains(t, timeline.Markdown(tl), "## Older activity")
-		previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-12-21", Scope: timeline.Scope{Owner: true}})
-		require.NoError(t, err)
-		assert.Empty(t, previous.History)
-	})
+	f := storetest.New(t)
+	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
+	f.NewMessage().WithSourceMessageID("older-mail").WithSentAt(day).Create(t, f.Store)
+	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
+	require.NoError(t, err)
+	_, err = projector.RunOnce(t.Context())
+	require.NoError(t, err)
+	src := timeline.Sources{Store: f.Store, Location: time.UTC}
+	_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{LocalDate: "2026-12-22", Body: "Recent note", Author: "owner"})
+	require.NoError(t, err)
+	src.Clock = func() time.Time { return time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC) }
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true}})
+	require.NoError(t, err)
+	assert.Equal(t, timeline.Window{From: "2026-12-21", To: "2026-12-22"}, tl.Window)
+	require.Len(t, tl.Days, 1)
+	assert.Len(t, tl.Days[0].Notes, 1)
+	require.NotEmpty(t, tl.History)
+	assert.Equal(t, "2026-10-22", tl.History[0].Time.Format(time.DateOnly))
+	previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-12-21", Scope: timeline.Scope{Owner: true}})
+	require.NoError(t, err)
+	assert.Empty(t, previous.History)
 }

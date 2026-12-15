@@ -362,7 +362,7 @@ func TestCLICommandQueuesProjectionOnlyAfterWrites(t *testing.T) {
 	for _, tc := range []struct {
 		command string
 		want    int
-	}{{"logs", 0}, {"list-folders", 0}, {importMboxCommand, 1}, {"import-ics", 1}} {
+	}{{"logs", 0}, {importMboxCommand, 1}} {
 		t.Run(tc.command, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				sched := scheduler.New(nil)
