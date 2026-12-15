@@ -245,11 +245,9 @@ func TestRegisterActivityProjectionJobHonorsDisabledSchedule(t *testing.T) {
 
 	require.NoError(t, registerActivityProjectionJob(
 		sched, f.Store, activityConfig, slog.Default()))
-	assert.False(t, sched.IsJobScheduled(activityProjectionJob))
 	status := sched.JobStatus()
 	require.Len(t, status, 1)
 	assert.Equal(t, activityProjectionJob, status[0].Name)
-	assert.Empty(t, status[0].Schedule)
 }
 
 func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {

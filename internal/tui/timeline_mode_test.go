@@ -861,15 +861,7 @@ func TestTimelineRetriesAReadRefusedByARebuild(t *testing.T) {
 				if background {
 					assert.Equal(t, "2027-03-14", updated.timelineState.pending.Date)
 					assert.False(t, updated.timelineState.remember)
-					next, poll = updated.Update(timelineLoadedMsg{requestID: updated.timelineState.requestID, generation: updated.presentationGeneration, err: errors.New("daemon unavailable")})
-					updated = asModel(t, next)
-					require.NotNil(t, poll)
-					next, refresh := updated.Update(poll())
-					require.NotNil(t, refresh)
-					updated = asModel(t, next)
-					next, _ = updated.Update(refresh())
-					updated = asModel(t, next)
-					assert.NoError(t, updated.timelineState.err)
+					assertTimelineFailedRetryContinuesPolling(t, updated)
 				} else {
 					assert.True(t, updated.timelineState.loading)
 					assert.NoError(t, updated.timelineState.err)
@@ -877,6 +869,19 @@ func TestTimelineRetriesAReadRefusedByARebuild(t *testing.T) {
 			})
 		})
 	}
+}
+
+func assertTimelineFailedRetryContinuesPolling(t *testing.T, m Model) {
+	t.Helper()
+	next, poll := m.Update(timelineLoadedMsg{requestID: m.timelineState.requestID, generation: m.presentationGeneration, err: errors.New("daemon unavailable")})
+	m = asModel(t, next)
+	require.NotNil(t, poll)
+	next, refresh := m.Update(poll())
+	require.NotNil(t, refresh)
+	m = asModel(t, next)
+	next, _ = m.Update(refresh())
+	m = asModel(t, next)
+	assert.NoError(t, m.timelineState.err)
 }
 
 func TestTimelineRefreshesAfterImport(t *testing.T) {
