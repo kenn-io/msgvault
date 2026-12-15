@@ -2345,7 +2345,7 @@ func (s *Server) sourceStatus(ctx context.Context, statusStore SourceStatusStore
 	switch {
 	case scheduling.kind == sourceScheduleNonSchedulable:
 		status.SyncUnavailableReason = "source_not_schedulable"
-	case source.MergedIntoSourceID != 0:
+	case status.Retired:
 		clearScheduledStatus(&status)
 		status.SyncUnavailableReason = "source_not_schedulable"
 	case source.HistoryOnly:

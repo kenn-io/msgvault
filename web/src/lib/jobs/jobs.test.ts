@@ -49,6 +49,7 @@ it.each([
   { name: 'failed import shows the main error before item errors', source: { latest_sync: syncRunStatus({ status: 'failed', error_message: 'Import failed\nImport details', item_errors: [{ error_message: 'Missing attachment', created_at: '2020-01-01T00:00:04Z', error_kind: 'parse_failed', phase: 'parse', source_message_id: 'synthetic-1' }] }) }, lanes: [], expected: [['failed', 'Import failed']] },
   { name: 'completed sync and partial lane warnings', source: { latest_sync: syncRunStatus({ errors_count: 2 }) }, lanes: [lane('person_sweep', { latest: partial })], expected: [] },
   { name: 'disabled lane with a stale failure', lanes: [lane('person_embedding', { configured: false })], expected: [] },
+  { name: 'retired source with a failed last sync', source: { retired: true, scheduled: false, sync_unavailable_reason: 'source_not_schedulable', latest_sync: syncRunStatus({ status: 'failed' }) }, lanes: [], expected: [] },
   { name: 'disabled lane still running', lanes: [lane('visual_embedding', { configured: false, active: activeRun })], expected: [['running', '']] },
   { name: 'queued source with completed sync', source: { scheduler_queued: true, sync_unavailable_reason: 'sync_already_running', latest_sync: syncRunStatus() }, lanes: [], expected: [['queued', '']] },
   { name: 'failed source with a queued retry', source: { scheduler_queued: true, latest_sync: syncRunStatus({ status: 'failed', error_message: 'Mailbox unavailable' }) }, lanes: [], expected: [['failed', 'Mailbox unavailable']] },

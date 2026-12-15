@@ -100,6 +100,15 @@ func TestListAccountsRetired(t *testing.T) {
 	assert.True(t, accounts[2].HistoryOnly)
 }
 
+func TestListAccountsRetiredFallsBackToSuccessorEmail(t *testing.T) {
+	done := captureStdout(t)
+	outputAccountsTable([]accountStats{
+		{ID: 6, Email: "old@example.com", MergedIntoSourceID: 7},
+		{ID: 7, Email: "current@example.com", DisplayName: "\x1b[0m"},
+	})
+	assert.Contains(t, done(), "retired (merged into current@example.com, ID 7)")
+}
+
 func accountsHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	requests := &atomic.Int32{}

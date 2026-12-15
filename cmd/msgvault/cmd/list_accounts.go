@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -97,9 +98,13 @@ func outputAccountsTable(stats []accountStats) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "ID\tACCOUNT\tTYPE\tDISPLAY NAME\tMESSAGES\tLAST SYNC\tALIAS\tSTATE")
 
-	names := make(map[int64]string, len(stats))
-	for _, s := range stats {
-		names[s.ID] = cmp.Or(s.DisplayName, s.Email, s.Identifier)
+	var names map[int64]string
+	if slices.ContainsFunc(stats, func(s accountStats) bool { return s.MergedIntoSourceID != 0 }) {
+		names = make(map[int64]string, len(stats))
+		label := func(s string) string { return strings.TrimSpace(textutil.SanitizeTerminal(s)) }
+		for _, s := range stats {
+			names[s.ID] = cmp.Or(label(s.DisplayName), label(s.Email), label(s.Identifier))
+		}
 	}
 	for _, s := range stats {
 		displayName := s.DisplayName
@@ -182,7 +187,7 @@ const accountStateActive = "active"
 
 func accountState(s accountStats, names map[int64]string) string {
 	if id := s.MergedIntoSourceID; id != 0 {
-		if name := textutil.SanitizeTerminal(names[id]); name != "" {
+		if name := names[id]; name != "" {
 			return fmt.Sprintf("retired (merged into %s, ID %d)", name, id)
 		}
 		return fmt.Sprintf("retired (merged into ID %d)", id)
