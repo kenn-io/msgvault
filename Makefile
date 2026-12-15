@@ -182,6 +182,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/oauth \
 	./internal/omi \
 	./internal/packcompat \
+	./internal/parcelsync \
 	./internal/peoplebrowser \
 	./internal/peoplesweep \
 	./internal/personenrichment \

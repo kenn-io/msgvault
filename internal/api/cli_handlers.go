@@ -1734,7 +1734,7 @@ func cliRunCommandAllowed(args []string) bool {
 		switch args[1] {
 		case "facebook-comments", "instagram-comments", "instagram-mentions", "facebook-messages", "instagram-messages":
 			return args[2] == "add" || args[2] == "sync"
-		case "github":
+		case "github", "parcel":
 			return args[2] == "sync"
 		case "feeds":
 			switch args[2] {

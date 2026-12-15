@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"go.kenn.io/msgvault/internal/search"
@@ -12,17 +13,26 @@ import (
 func (s *Store) SearchMessageIDsQueryContext(
 	ctx context.Context, q *search.Query, limit int,
 ) ([]int64, int64, error) {
-	return s.searchMessageIDsQuery(ctx, q, limit, s.ftsSearchReadyContext(ctx))
+	return s.searchMessageIDsQuery(ctx, q, limit, s.ftsSearchReadyContext(ctx), false)
+}
+
+// SearchMessageIDsFTSContext requires the full-text index and never falls back
+// to the partial subject and snippet search.
+func (s *Store) SearchMessageIDsFTSContext(ctx context.Context, q *search.Query, limit int) ([]int64, int64, error) {
+	if !s.ftsSearchReadyContext(ctx) {
+		return nil, 0, errors.New("full-text search is unavailable")
+	}
+	return s.searchMessageIDsQuery(ctx, q, limit, true, true)
 }
 
 func (s *Store) searchMessageIDsQuery(
-	ctx context.Context, q *search.Query, limit int, ftsAvailable bool,
+	ctx context.Context, q *search.Query, limit int, ftsAvailable, strict bool,
 ) ([]int64, int64, error) {
 	plan := s.buildMessageSearchSQL(ctx, q, ftsAvailable)
 	total, err := s.cappedMessageSearchCount(ctx, plan, limit)
 	if err != nil {
-		if plan.fts && ctx.Err() == nil {
-			return s.searchMessageIDsQuery(ctx, q, limit, false)
+		if plan.fts && !strict && ctx.Err() == nil {
+			return s.searchMessageIDsQuery(ctx, q, limit, false, false)
 		}
 		return nil, 0, fmt.Errorf("count search candidates: %w", err)
 	}
@@ -37,8 +47,8 @@ func (s *Store) searchMessageIDsQuery(
 		ctx, "SELECT m.id"+from+order+" LIMIT ?", args...,
 	)
 	if err != nil {
-		if plan.fts && ctx.Err() == nil {
-			return s.searchMessageIDsQuery(ctx, q, limit, false)
+		if plan.fts && !strict && ctx.Err() == nil {
+			return s.searchMessageIDsQuery(ctx, q, limit, false, false)
 		}
 		return nil, 0, fmt.Errorf("query search candidates: %w", err)
 	}

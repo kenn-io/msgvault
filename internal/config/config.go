@@ -713,6 +713,7 @@ type Config struct {
 	Slack              SlackConfig               `toml:"slack"`
 	Inline             InlineConfig              `toml:"inline"`
 	Feeds              FeedsConfig               `toml:"feeds"`
+	Parcel             ParcelConfig              `toml:"parcel"`
 	GitHub             GitHubConfig              `toml:"github"`
 	Omi                []OmiSource               `toml:"omi"`
 	Granola            []GranolaSource           `toml:"granola"`
@@ -1479,6 +1480,9 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	cfg.applySynctechSMSDefaults()
 	cfg.applyGCalDefaults()
 	if err := cfg.validateChatwootSources(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Parcel.normalize(); err != nil {
 		return nil, err
 	}
 	if err := cfg.GitHub.validate(); err != nil {

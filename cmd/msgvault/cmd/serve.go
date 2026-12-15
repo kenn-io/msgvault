@@ -828,6 +828,10 @@ func runServe(cmd *cobra.Command, args []string) error {
 		}
 	}
 
+	if err := registerScheduledParcelJob(sched, s, state); err != nil {
+		logger.Error("failed to schedule Parcel sync", "error", err)
+	}
+
 	if cfg.GitHub.Enabled && cfg.GitHub.Schedule == "" {
 		logger.Warn("GitHub is enabled but has no schedule; set [github].schedule to sync automatically")
 	}

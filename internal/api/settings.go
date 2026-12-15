@@ -318,6 +318,8 @@ var settingsCatalog = []settingDefinition{
 	stringSetting("inline.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Inline.Schedule }),
 	boolSetting("github.enabled", settingsGroupSources, func(c *config.Config) bool { return c.GitHub.Enabled }),
 	stringSetting("github.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.GitHub.Schedule }),
+	boolSetting("parcel.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Parcel.Enabled }),
+	stringSetting("parcel.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Parcel.Schedule }),
 	boolSetting("telegram.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Telegram.Enabled }),
 	stringSetting("telegram.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Telegram.Schedule }),
 	stringArraySetting("telegram.chats", settingsGroupSources, func(c *config.Config) []string { return c.Telegram.Chats }),
