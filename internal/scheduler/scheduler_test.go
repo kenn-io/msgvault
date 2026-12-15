@@ -2311,22 +2311,26 @@ func TestCooperativeJobDeferralAfterYieldEndsTheChain(t *testing.T) {
 
 func TestYieldFollowUpIsContinuationUntilARequestMerges(t *testing.T) {
 	for _, tc := range []struct {
-		merge        string
-		continuation bool
+		merge         string
+		initialManual bool
+		continuation  bool
+		followManual  bool
 	}{
 		{merge: "none", continuation: true},
-		{merge: "while running", continuation: false},
-		{merge: "while follow-up waits", continuation: false},
+		{merge: "manual continuation", initialManual: true, continuation: true, followManual: true},
+		{merge: "while running", followManual: true},
+		{merge: "while follow-up waits", followManual: true},
 	} {
 		t.Run(tc.merge, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				require := require.New(t)
 				releaseOther := make(chan struct{})
-				var continuations []bool
+				var continuations, manuals []bool
 				s := New(nil).WithWorkTracker(newSerialWorkTracker()).WithLogger(slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 				defer func() { <-s.Stop().Done() }()
 				require.NoError(s.AddJob(Job{Name: "pass", Preemptible: true, CooperativePreemption: true, Schedule: "0 0 1 1 *", Run: func(ctx context.Context) error {
 					continuations = append(continuations, jobctx.Continuation(ctx))
+					manuals = append(manuals, jobctx.Manual(ctx))
 					if len(continuations) > 1 {
 						return nil
 					}
@@ -2341,7 +2345,7 @@ func TestYieldFollowUpIsContinuationUntilARequestMerges(t *testing.T) {
 					return nil
 				}}))
 
-				_, err := s.StartJob("pass", false)
+				_, err := s.StartJob("pass", tc.initialManual)
 				require.NoError(err)
 				synctest.Wait()
 				_, err = s.StartJob("other", false)
@@ -2357,6 +2361,7 @@ func TestYieldFollowUpIsContinuationUntilARequestMerges(t *testing.T) {
 				synctest.Wait()
 
 				assert.Equal(t, []bool{false, tc.continuation}, continuations)
+				assert.Equal(t, []bool{tc.initialManual, tc.followManual}, manuals)
 			})
 		})
 	}

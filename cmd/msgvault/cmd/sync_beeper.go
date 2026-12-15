@@ -631,8 +631,9 @@ func (r *scheduledAccountRotation) completePass(accountIDs []string) bool {
 // stops at a boundary; stopped accounts resume from their own cursors on their
 // next turn. A run asked to yield gets a follow-up from the scheduler, which
 // visits only the accounts the pass has not reached. Inline also retains that
-// progress when a fresh trigger merges into an unfinished pass; Beeper starts
-// a new pass. A yielded run that completes a pass defers until the next trigger.
+// progress when an automatic trigger merges into an unfinished pass, but an
+// explicit manual request starts a new pass. Beeper starts a new pass for any
+// fresh trigger. A yielded run that completes a pass defers until the next trigger.
 func runScheduledAccountAttempts(
 	ctx context.Context,
 	sourceType string,
@@ -646,7 +647,9 @@ func runScheduledAccountAttempts(
 	attempted := 0
 	resumeAt := ""
 	inline := sourceType == sourceTypeInline
-	ordered := rotation.remaining(accountIDs, jobctx.Continuation(ctx), inline)
+	continuation := jobctx.Continuation(ctx)
+	preserveOpen := inline && (continuation || !jobctx.Manual(ctx))
+	ordered := rotation.remaining(accountIDs, continuation, preserveOpen)
 	if len(ordered) == 0 {
 		return scheduler.ErrDeferUntilNextTrigger
 	}

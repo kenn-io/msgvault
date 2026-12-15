@@ -3,6 +3,18 @@ package jobctx
 import "context"
 
 type continuationKey struct{}
+type manualKey struct{}
+
+// WithManual marks a job run requested explicitly by a user.
+func WithManual(ctx context.Context) context.Context {
+	return context.WithValue(ctx, manualKey{}, true)
+}
+
+// Manual reports whether a job run was requested explicitly by a user.
+func Manual(ctx context.Context) bool {
+	manual, _ := ctx.Value(manualKey{}).(bool)
+	return manual
+}
 
 // WithContinuation marks ctx as a scheduler follow-up that only resumes a run
 // which yielded or asked to continue. No scheduled tick or manual request was

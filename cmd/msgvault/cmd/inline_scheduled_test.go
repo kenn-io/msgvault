@@ -158,6 +158,15 @@ func TestScheduledInlineContinuationResumesCancelledAccount(t *testing.T) {
 }
 
 func TestScheduledInlineSharesGateAndFinishesContinuation(t *testing.T) {
+	testScheduledInlineMergedTrigger(t, false, []int64{1, 2, 2})
+}
+
+func TestScheduledInlineManualRequestStartsFreshPass(t *testing.T) {
+	testScheduledInlineMergedTrigger(t, true, []int64{1, 2, 1, 2})
+}
+
+func testScheduledInlineMergedTrigger(t *testing.T, manual bool, want []int64) {
+	t.Helper()
 	previousRotation := scheduledInlineRotation
 	scheduledInlineRotation = &scheduledAccountRotation{}
 	t.Cleanup(func() { scheduledInlineRotation = previousRotation })
@@ -190,6 +199,9 @@ func TestScheduledInlineSharesGateAndFinishesContinuation(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		require.FailNow(t, "Inline did not reach second page")
 	}
+	disposition, err := sched.StartJob("inline", manual)
+	require.NoError(t, err)
+	assert.Equal(t, scheduler.JobPending, disposition)
 	_, err = sched.StartJob("other", false)
 	require.NoError(t, err)
 	writerCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -213,7 +225,7 @@ func TestScheduledInlineSharesGateAndFinishesContinuation(t *testing.T) {
 	fixture.mu.Lock()
 	attempted := append([]int64(nil), fixture.attempted...)
 	fixture.mu.Unlock()
-	assert.Equal(t, []int64{1, 2, 2}, attempted)
+	assert.Equal(t, want, attempted)
 	for _, source := range sources {
 		count, err := st.CountMessagesForSource(source.ID)
 		require.NoError(t, err)
