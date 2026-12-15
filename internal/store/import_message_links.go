@@ -57,14 +57,11 @@ func resolveImportLinks(ctx context.Context, db SQLReader, rebind func(string) s
 	// immediately restores the independent message.
 	statement := fmt.Sprintf(`WITH RECURSIVE
  anchors(id, rfc, message_type) AS (SELECT m.id, m.rfc822_message_id, m.message_type FROM %[1]smessages m WHERE m.id IN (%[2]s) AND %[3]s),
- edges(child, parent) AS (
-  SELECT c.message_id, c.survivor_message_id FROM %[1]smeeting_copy_survivors c JOIN %[1]smessages h ON h.id=c.message_id WHERE h.deleted_at IS NOT NULL
-  UNION SELECT c.message_id, c.survivor_message_id FROM %[1]ssource_merge_messages c JOIN %[1]smessages h ON h.id=c.message_id WHERE h.deleted_at IS NOT NULL AND c.survivor_message_id IS NOT NULL
- ),
+ sides(n) AS (SELECT 1 UNION ALL SELECT 2), -- one per survivor table, so each step stays an index lookup
  copies(anchor, id) AS (
   SELECT id, id FROM anchors
   UNION SELECT a.id, h.id FROM anchors a CROSS JOIN %[1]smessages h ON h.rfc822_message_id IN (a.rfc, CASE WHEN substr(a.rfc,1,1)='<' AND substr(a.rfc,length(a.rfc),1)='>' THEN substr(a.rfc,2,length(a.rfc)-2) ELSE '<' || a.rfc || '>' END) AND a.rfc IS NOT NULL AND a.rfc<>'' AND h.deleted_at IS NOT NULL AND h.delete_batch_id IS NOT NULL AND COALESCE(a.message_type,'') IN ('','email') AND COALESCE(h.message_type,'') IN ('','email') AND NOT EXISTS (SELECT 1 FROM %[1]smeeting_copy_survivors c WHERE c.message_id=h.id) AND NOT EXISTS (SELECT 1 FROM %[1]ssource_merge_messages sm WHERE sm.message_id=h.id AND sm.survivor_message_id IS NOT NULL)
-  UNION SELECT c.anchor, e.child FROM copies c JOIN edges e ON e.parent=c.id
+  UNION SELECT c.anchor, h.id FROM copies c CROSS JOIN sides k ON k.n>0 LEFT JOIN %[1]smeeting_copy_survivors mc ON k.n=1 AND mc.survivor_message_id=c.id LEFT JOIN %[1]ssource_merge_messages sm ON k.n=2 AND sm.survivor_message_id=c.id CROSS JOIN %[1]smessages h ON h.id=COALESCE(mc.message_id,sm.message_id) AND h.deleted_at IS NOT NULL
  ),
  names(anchor, id, rfc, source, external) AS (
   SELECT c.anchor, m.id, CASE WHEN COALESCE(m.message_type,'') IN ('','email') THEN m.rfc822_message_id ELSE NULL END, CASE WHEN s.source_type='message_import' THEN s.identifier ELSE NULL END, m.source_message_id
@@ -82,7 +79,7 @@ func resolveImportLinks(ctx context.Context, db SQLReader, rebind func(string) s
  ),
  resolved(anchor, peer, owner, target_source, target_id) AS (
   SELECT anchor, peer, owner, target_source, target_id FROM raw
-  UNION SELECT r.anchor, e.parent, r.owner, r.target_source, r.target_id FROM resolved r JOIN edges e ON e.child=r.peer
+  UNION SELECT r.anchor, COALESCE(mc.survivor_message_id,sm.survivor_message_id), r.owner, r.target_source, r.target_id FROM resolved r CROSS JOIN %[1]smessages h ON h.id=r.peer AND h.deleted_at IS NOT NULL CROSS JOIN sides k ON k.n>0 LEFT JOIN %[1]smeeting_copy_survivors mc ON k.n=1 AND mc.message_id=h.id LEFT JOIN %[1]ssource_merge_messages sm ON k.n=2 AND sm.message_id=h.id WHERE COALESCE(mc.survivor_message_id,sm.survivor_message_id) IS NOT NULL
  ),
  pairs AS (
   SELECT r.*, CASE WHEN EXISTS (SELECT 1 FROM copies c WHERE c.anchor=r.anchor AND c.id=r.owner) THEN r.anchor ELSE r.peer END AS visible_owner FROM resolved r
