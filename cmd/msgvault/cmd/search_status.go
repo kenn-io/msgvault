@@ -21,11 +21,14 @@ var (
 	searchStatusTick        = 2 * time.Second
 )
 
-// startSearchStatus prints the transient "Searching..." stderr line and keeps
+// startSearchStatus prints the transient "Searching..." line on terminals and keeps
 // it honest while the request runs: once the quiet window passes, the line
 // gains elapsed time and any concurrent daemon work reported via /health.
 // The returned stop func erases the line; call it before printing results.
 func startSearchStatus(ctx context.Context, prefix string, info HTTPStoreInfo) func() {
+	if !isatty.IsTerminal(os.Stderr.Fd()) && !isatty.IsCygwinTerminal(os.Stderr.Fd()) {
+		return func() {}
+	}
 	line := &searchStatusLine{
 		out:    os.Stderr,
 		prefix: prefix,
@@ -35,8 +38,6 @@ func startSearchStatus(ctx context.Context, prefix string, info HTTPStoreInfo) f
 			}
 			return nil
 		}())),
-		tty: isatty.IsTerminal(os.Stderr.Fd()) ||
-			isatty.IsCygwinTerminal(os.Stderr.Fd()),
 		start: time.Now(),
 	}
 	_, _ = fmt.Fprint(line.out, prefix)
@@ -62,10 +63,8 @@ type searchStatusLine struct {
 	out     io.Writer
 	prefix  string
 	fetchOp func(context.Context) *api.OperationHealth
-	tty     bool
 	start   time.Time
 	width   int
-	noticed bool
 }
 
 func (l *searchStatusLine) run(ctx context.Context) {
@@ -86,17 +85,6 @@ func (l *searchStatusLine) run(ctx context.Context) {
 }
 
 func (l *searchStatusLine) render(elapsed time.Duration, op *api.OperationHealth) {
-	if !l.tty {
-		// A pipe gets no in-place updates; print one line so a slow search
-		// with concurrent daemon work is visible in logs. The search is not
-		// operation-gated, so the label is context, never the cause.
-		if op != nil && op.Label != "" && !l.noticed {
-			l.noticed = true
-			_, _ = fmt.Fprintf(l.out, "\nSearch still running after %s. The daemon is also running: %s.\n",
-				elapsed.Round(time.Second), op.Label)
-		}
-		return
-	}
 	line := formatSearchStatus(l.prefix, elapsed, op)
 	pad := max(0, l.width-len(line))
 	_, _ = fmt.Fprintf(l.out, "\r%s%s", line, strings.Repeat(" ", pad))

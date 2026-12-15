@@ -22,6 +22,15 @@ const (
 	CLIRunDraftSendAsCommand  = "draft-send-as"
 )
 
+// CLIRunMessageSendCommand is the owner-only in-process Beeper send. It has no
+// legacy flat name, so its wire path is the canonical command path.
+const CLIRunMessageSendCommand = "message send"
+
+// IsCLIRunMessageSend reports whether args invoke the in-process message send.
+func IsCLIRunMessageSend(args []string) bool {
+	return len(args) > 1 && args[0] == "message" && args[1] == "send"
+}
+
 // IsCLIRunDraftReply reports whether args invoke the in-process draft-reply
 // route.
 func IsCLIRunDraftReply(args []string) bool {

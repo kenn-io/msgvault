@@ -87,10 +87,16 @@ type Store struct {
 	// maintenance a successful sync triggers (see optimizeAfterSync).
 	syncOptimizeMu   sync.Mutex
 	lastSyncOptimize time.Time
-	// syncOptimizeNow and checkpointRetryBackoff are test seams, nil in
-	// production.
+	// walTruncateMu guards lastWALTruncateAttempt, which throttles post-sync
+	// oversized-WAL truncation so a long-lived reader does not stall every sync.
+	walTruncateMu          sync.Mutex
+	lastWALTruncateAttempt time.Time
+	// syncOptimizeNow, walTruncateNow, walTruncateThreshold, and
+	// checkpointRetryBackoff are test seams, nil/zero in production.
 	syncOptimizeNow        func() time.Time
 	syncOptimizeHook       func()
+	walTruncateNow         func() time.Time
+	walTruncateThreshold   atomic.Int64
 	checkpointRetryBackoff []time.Duration
 	// Test-only seams into migration, backfill, and transaction paths, nil in
 	// production and settable only from test files. They belong to the
@@ -103,8 +109,10 @@ type Store struct {
 	initSchemaWindowHook                  func()
 	beforeLargeIndexBuildHook             func()
 	attributeSeedReadHook                 func(slug string)
+	relationshipSeedReadHook              func(slug string)
 	organizationProfileRootReadHook       func()
 	contentChangedBackfillBatchHook       func(fromID, toID int64) error
+	gmailSnippetUnescapeBatchHook         func(fromID, toID int64) error
 	backfillFTSBatchErrHook               func(fromID, toID int64) error
 	attachmentRoleRepairPreparedHook      func()
 	listIDRepairBeforeApplyHook           func()
@@ -142,6 +150,7 @@ type Store struct {
 	// contentChangedBackfillBatch and rfc822IDBackfillBatch. Per-Store for
 	// the same reason.
 	contentChangedBackfillBatchSizeOverride int64
+	gmailSnippetUnescapeBatchSizeOverride   int
 	// accountRepairPageSizeOverride shrinks account-attribution repair pages in tests.
 	accountRepairPageSizeOverride     int
 	rfc822IDBackfillBatchSizeOverride int
@@ -2405,6 +2414,20 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 				})
 			},
 		)
+	}); err != nil {
+		return err
+	}
+
+	if deferred != nil {
+		if err := s.captureGmailSnippetUnescapeBound(ctx); err != nil {
+			return err
+		}
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationGmailSnippetUnescape, 1, false, s.backfillGmailSnippetUnescape); err != nil {
+			return fmt.Errorf("unescape legacy Gmail snippets: %w", err)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}

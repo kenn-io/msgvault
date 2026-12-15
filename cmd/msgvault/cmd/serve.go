@@ -507,7 +507,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 
 	// Create and configure scheduler
 	state.syncFailures = &telemetry.SyncFailures{Capture: telemetryReporter.Capture}
-	state.syncAttempts = newSyncAttempts(ctx, s, cfg.Sync.AlertCommand, logger)
+	state.syncAttempts = newSyncAttempts(ctx, s, cfg, logger)
 	// The monitor loads its baseline in the background, so a long sync
 	// history never holds up the listener. Stop it before the store closes.
 	syncAlertsCtx, stopSyncAlerts := context.WithCancel(ctx)
@@ -520,6 +520,18 @@ func runServe(cmd *cobra.Command, args []string) error {
 		stopSyncAlerts()
 		<-syncAlertsDone
 	}()
+	if !s.IsPostgreSQL() {
+		walWatcherCtx, stopWALWatcher := context.WithCancel(ctx)
+		walWatcherDone := make(chan struct{})
+		go func() {
+			defer close(walWatcherDone)
+			runSQLiteWALWatcher(walWatcherCtx, s, operationGate, sqliteWALCheckInterval)
+		}()
+		defer func() {
+			stopWALWatcher()
+			<-walWatcherDone
+		}()
+	}
 	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
 	sched.WithRunWrapper(state.syncAttempts.wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
@@ -1131,6 +1143,25 @@ func runServe(cmd *cobra.Command, args []string) error {
 			logger.Info("scheduled Twenty source", "source", source.Identifier, "schedule", source.Schedule)
 		}
 	}
+	for _, src := range cfg.CalDAV {
+		if src.Enabled && src.Schedule == "" {
+			logger.Warn("CalDAV account is enabled but has no schedule; the daemon will not sync it",
+				"account", src.Name, "hint", `set schedule on the [[caldav]] entry`)
+		}
+	}
+	for _, src := range cfg.ScheduledCalDAVSources() {
+		source := src
+		if err := sched.AddJob(scheduler.Job{
+			Name: api.CalDAVJobName(source.Name), Schedule: source.Schedule,
+			Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+				return runConfiguredCalDAVSync(ctx, s, source)
+			}),
+		}); err != nil {
+			logger.Error("failed to schedule CalDAV account", "account", source.Name, "error", err)
+		} else {
+			logger.Info("scheduled CalDAV account", "account", source.Name, "schedule", source.Schedule)
+		}
+	}
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
@@ -1230,6 +1261,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 			return runDaemonSQLQueryWithJobs(requestCtx, cfg, s, nil, sql, daemonSQLQueryOptions{fresh: fresh, archiveOnly: true}, cacheJobs)
 		},
 		CacheBuildStatusReader: cacheJobs.status,
+		TelegramChats:          newTelegramChats(s, cfg.TokensDir(), daemonTelegramDialogsLister),
 		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir()),
 		ShutdownToken:          ownership.shutdownToken,
 		ShutdownFunc:           cancel,
@@ -1309,7 +1341,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 		TelemetryCapture:              telemetry.CaptureHandler(telemetryReporter, cfg.Data.DataDir),
 		MessageRecordings:             messageRecordings,
 		DocbankAttachments:            docbankAttachments,
-		FailingSources:                state.syncAttempts.monitor.Failing,
+		SyncAlerts:                    state.syncAttempts.monitor.Snapshot,
+		OnSourceLifecycleChanged:      state.syncAttempts.monitor.Poke,
 	}
 	apiOpts.GmailProfileAddress = func(ctx context.Context, source *store.Source) (string, error) {
 		client, serviceAccount, err := newDaemonGmailClient(
@@ -1957,7 +1990,7 @@ func runDaemonSQLQueryWithJobs(
 	// even if the aggregate engine is a SQL-capable fallback.
 	querier, ok := engine.(*query.DuckDBEngine)
 	if options.archiveOnly {
-		duckOptions, err := daemonDuckDBOptions(c)
+		duckOptions, err := requestDuckDBOptions(c)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -1973,7 +2006,7 @@ func runDaemonSQLQueryWithJobs(
 		defer func() { _ = duckEngine.Close() }()
 		querier = duckEngine
 	} else if !ok {
-		duckEngine, err := openDaemonDuckDBEngine(ctx, c, s)
+		duckEngine, err := openRequestDuckDBEngine(ctx, c, s)
 		if err != nil {
 			if errors.Is(err, query.ErrCacheUnavailable) {
 				return acceptUnavailableCacheQuery(c, jobs, options.fresh)
@@ -2255,10 +2288,22 @@ func openDaemonAnalyticsEngineWithRebuild(
 var openDaemonDuckDBEngineForRun = openDaemonDuckDBEngine
 
 func openDaemonDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
+	return openDuckDBEngineWithOptions(ctx, c, s, daemonDuckDBOptions)
+}
+
+// openRequestDuckDBEngine opens a temporary engine for one SQL request.
+func openRequestDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
+	return openDuckDBEngineWithOptions(ctx, c, s, requestDuckDBOptions)
+}
+
+func openDuckDBEngineWithOptions(
+	ctx context.Context, c *config.Config, s *store.Store,
+	engineOptions func(*config.Config) (query.DuckDBOptions, error),
+) (*query.DuckDBEngine, error) {
 	if c == nil || s == nil {
 		return nil, errors.New("daemon DuckDB engine unavailable")
 	}
-	options, err := daemonDuckDBOptions(c)
+	options, err := engineOptions(c)
 	if err != nil {
 		return nil, err
 	}
@@ -2289,6 +2334,17 @@ func daemonDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
 		Threads:                     c.Analytics.QueryThreads,
 		MaxTempDirectorySize:        c.Analytics.QueryTempLimit,
 	}, nil
+}
+
+// requestDuckDBOptions keeps a fixed memory default for per-request SQL
+// engines. Requests have no concurrency cap, so a RAM-based share for each one
+// could exhaust the host.
+func requestDuckDBOptions(c *config.Config) (query.DuckDBOptions, error) {
+	options, err := daemonDuckDBOptions(c)
+	if options.MemoryLimit == "" {
+		options.MemoryLimit = "512MB"
+	}
+	return options, err
 }
 
 func hasServeOAuthConfig(c *config.Config) bool {
@@ -2493,6 +2549,7 @@ var _ api.CLIDeduplicatePlanner = (*storeAPIAdapter)(nil)
 var _ api.CLIEmbeddingsPlanner = (*storeAPIAdapter)(nil)
 var _ api.CLIDedupDeleteStore = (*storeAPIAdapter)(nil)
 var _ api.ContextCLIDedupDeleteStore = (*storeAPIAdapter)(nil)
+var _ api.CLIDeletionPurgeStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityLinkStore = (*storeAPIAdapter)(nil)
 var _ api.IdentityMatchStore = (*storeAPIAdapter)(nil)
 var _ api.PersonProfileStore = (*storeAPIAdapter)(nil)
@@ -3200,6 +3257,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		}
 		return emit(api.CLIRunEvent{Type: stream, Data: data})
 	}
+	if api.IsCLIRunMessageSend(req.Args) {
+		return a.runCLIMessageSend(ctx, req, emit)
+	}
 	if api.IsCLIRunDraftCreate(req.Args) {
 		if api.IsCLIRunDraftForward(req.Args) {
 			return a.runCLIForwardDraft(ctx, req, emit)
@@ -3446,6 +3506,74 @@ func (a *storeAPIAdapter) BackupDatabase(dst string) error {
 
 func (a *storeAPIAdapter) BackupDatabaseContext(ctx context.Context, dst string) error {
 	return a.store.BackupDatabaseContext(ctx, dst)
+}
+
+func (a *storeAPIAdapter) PlanCLIDeletionPurge(
+	ctx context.Context,
+	filter store.PurgeFilter,
+) (store.PurgePlan, error) {
+	return a.store.PlanPurgeContext(ctx, filter)
+}
+
+func (a *storeAPIAdapter) ExecuteCLIDeletionPurge(
+	ctx context.Context,
+	filter store.PurgeFilter,
+	expectedTotal int64,
+	expectedDigest string,
+	noBackup bool,
+) (api.CLIDeletionPurgeResult, error) {
+	var result api.CLIDeletionPurgeResult
+	emitWarning := func(message string) error {
+		if trimmed := strings.TrimSpace(message); trimmed != "" && a.logger != nil {
+			a.logger.Warn("attachment repack warning after local purge", "warning", trimmed)
+		}
+		return nil
+	}
+	err := runAfterSuccessfulAttachmentRemoval(ctx, a.attachmentMaintenance, func(ctx context.Context) error {
+		if !noBackup {
+			if a.config == nil {
+				return errors.New("configuration is unavailable")
+			}
+			dbPath, err := a.config.DatabasePath()
+			if err != nil {
+				return fmt.Errorf("resolve database path for purge backup: %w", err)
+			}
+			backupPath := fmt.Sprintf(
+				"%s.purge-backup-%s",
+				dbPath,
+				time.Now().UTC().Format("20060102-150405"),
+			)
+			if err := a.store.BackupDatabaseContext(ctx, backupPath); err != nil {
+				return fmt.Errorf("backup database before purge: %w", err)
+			}
+			result.BackupPath = backupPath
+		}
+
+		deleted, err := a.store.ExecutePurgeContext(ctx, filter, expectedTotal, expectedDigest)
+		if err != nil {
+			return err
+		}
+		result.Deleted = deleted
+
+		if err := a.store.VacuumContext(ctx); err != nil {
+			return fmt.Errorf("deleted %d message(s), but SQLite compaction failed: %w", deleted, err)
+		}
+
+		if a.config != nil {
+			removedBlobs, sweepErr := sweepUnreferencedLooseMedia(
+				ctx, a.store, a.config.AttachmentsDir(), os.Remove,
+			)
+			result.RemovedLooseBlobs = removedBlobs
+			if sweepErr != nil {
+				result.LooseSweepError = sweepErr.Error()
+			}
+		}
+		return nil
+	}, emitWarning)
+	if err != nil {
+		return api.CLIDeletionPurgeResult{}, err
+	}
+	return result, nil
 }
 
 func (a *storeAPIAdapter) SourceMessageCountsContext(ctx context.Context) (map[int64]store.SourceMessageCounts, error) {
@@ -3840,9 +3968,9 @@ func (a *storeAPIAdapter) ListPersonBriefEvidenceContext(
 }
 
 func (a *storeAPIAdapter) RejectPersonBriefContext(
-	ctx context.Context, personID int64, reason string, at time.Time,
+	ctx context.Context, personID int64, version int, reason string, at time.Time,
 ) (*store.PersonBrief, error) {
-	return a.store.RejectPersonBriefContext(ctx, personID, reason, at)
+	return a.store.RejectPersonBriefContext(ctx, personID, version, reason, at)
 }
 
 func (a *storeAPIAdapter) GetPersonBriefEnrollmentContext(
@@ -5117,7 +5245,8 @@ func newDaemonGmailClient(
 	), saKeyPath != "", nil
 }
 
-// runScheduledGmailSync runs an incremental Gmail sync for the daemon.
+// runScheduledGmailSync runs a Gmail sync for the daemon: incremental, or a
+// resumable full sync when a stopped first sync left no history position.
 // Token-source lookup uses oauthMgr.TokenSource directly (not
 // getTokenSourceWithReauth) because serve runs as a daemon and cannot
 // open a browser for OAuth — the error path tells the user how to
@@ -5195,13 +5324,26 @@ func runScheduledGmailSyncWithOptions(ctx context.Context, email string, src *st
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
 
-	summary, err := syncer.IncrementalWithHistoryRecovery(ctx, source, func(resumed bool) {
-		if resumed {
-			logger.Warn("resuming interrupted Gmail history recovery", keyEmail, email)
-		} else {
-			logger.Warn("gmail history expired; reconciling complete mailbox", keyEmail, email)
-		}
-	})
+	var summary *gmail.SyncSummary
+	// Only a stopped unlimited first sync may resume. A completed or narrowed
+	// sync also leaves no history position, and a removed account that kept its
+	// schedule has no run; none of these may download the whole mailbox.
+	resumeFirstSync := false
+	if source.SyncCursor.String == "" {
+		run, runErr := s.GetLatestStartedSyncContext(ctx, source.ID, 0)
+		resumeFirstSync = runErr == nil && run.Status != store.SyncStatusCompleted && syncer.CanResumeFullSync(run)
+	}
+	if resumeFirstSync {
+		summary, err = syncer.FullWithFinalizer(ctx, source, nil)
+	} else {
+		summary, err = syncer.IncrementalWithHistoryRecovery(ctx, source, func(resumed bool) {
+			if resumed {
+				logger.Warn("resuming interrupted Gmail history recovery", keyEmail, email)
+			} else {
+				logger.Warn("gmail history expired; reconciling complete mailbox", keyEmail, email)
+			}
+		})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("gmail sync failed: %w", err)
 	}

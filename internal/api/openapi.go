@@ -486,7 +486,20 @@ import (
 // 5.89.0 adds owner-only contact delivery policy read and write routes.
 // 5.91.0 admits owner-only physical attachment verification through the CLI runner.
 // 5.92.0 admits source github sync through the generic CLI runner and adds GitHub schedule settings.
-const APISchemaVersion = "5.92.0"
+// 5.93.0 admits the owner-only message send command to the CLI runner.
+// 5.94.0 binds a person brief rejection to an optional version.
+// 5.95.0 reports saved search provider startup and retry status.
+// 5.97.0 adds visibility filters for person fact evidence and pin writes.
+// 5.98.0 adds GET /api/v1/timeline for bounded day, relationship, and anchor views.
+// 5.99.0 adds owner-only GET /api/v1/people/{ref}/card for bounded cited person cards.
+// 5.100.0 accepts an IMAP server URL with a dotless host when adding an account.
+// 5.101.0 separates unschedulable sources from degraded health.
+// 5.102.0 adds owner-only local message purge planning and execution endpoints for CLI use.
+// 5.103.0 adds Telegram sync settings and Telegram chat lists, with usernames.
+// 5.104.0 adds conversation presentation and counterpart labels to explore.
+// 5.105.0 admits person create --github through the generic CLI runner.
+// 5.106.0 validates local Kata discovery when enabling it without an address.
+const APISchemaVersion = "5.106.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
@@ -494,6 +507,7 @@ func OpenAPIDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(false)
 	hardenSourceStatusPublicSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, false)
+	hardenPersonCardSchemas(doc, false)
 	relaxResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	return doc
@@ -503,6 +517,7 @@ func openAPIClientDocument() *huma.OpenAPI {
 	doc := baseOpenAPIDocument(true)
 	hardenSourceStatusClientSchemas(doc)
 	hardenEmbeddingStatusSchemas(doc, true)
+	hardenPersonCardSchemas(doc, true)
 	clearResponseAdditionalProperties(doc)
 	hardenOperationSchemas(doc)
 	applyClientCodegenExtensions(doc)
@@ -827,11 +842,24 @@ var embeddingStatusNullableFields = map[string][]string{
 	"EmbeddingSchedulerState": {"slot_held_since"},
 }
 
+var personCardNullableFields = map[string][]string{
+	"PersonCardResult": {"card", "content", "participant_id"},
+	"PersonCardCard":   {"last_interaction", "brief"},
+}
+
+func hardenPersonCardSchemas(doc *huma.OpenAPI, client bool) {
+	hardenNullableObjectFields(doc, personCardNullableFields, client)
+}
+
 func hardenEmbeddingStatusSchemas(doc *huma.OpenAPI, client bool) {
+	hardenNullableObjectFields(doc, embeddingStatusNullableFields, client)
+}
+
+func hardenNullableObjectFields(doc *huma.OpenAPI, fields map[string][]string, client bool) {
 	if doc == nil || doc.Components == nil || doc.Components.Schemas == nil {
 		return
 	}
-	for schemaName, names := range embeddingStatusNullableFields {
+	for schemaName, names := range fields {
 		if !client {
 			nullablePublicObjectRefs(doc, schemaName, names...)
 			continue
@@ -1366,6 +1394,16 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			rawFilter.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
 		}
 	}
+	if open := schemas["TimelineOpen"]; open != nil {
+		if args := open.Properties["args"]; args != nil {
+			if args.Extensions == nil {
+				args.Extensions = map[string]any{}
+			}
+			args.AdditionalProperties = true
+			args.Extensions["x-go-type"] = "map[string]jsontext.Value"
+			args.Extensions["x-go-type-import"] = map[string]any{pathKey: "encoding/json/jsontext"}
+		}
+	}
 	for schemaName, properties := range map[string][]string{
 		"PersonMergeDetail": {"participants", "review_candidates", "rows", "splits"},
 		"PersonMergeResult": {"review_candidates"},
@@ -1634,7 +1672,7 @@ func applyClientCodegenExtensions(doc *huma.OpenAPI) {
 			"search_mode":  {"ExploreGroupsHTTPRequestSearchModeFullText", "ExploreGroupsHTTPRequestSearchModeSemantic", "ExploreGroupsHTTPRequestSearchModeHybrid"},
 		},
 		"ExploreHTTPRequest": {
-			"presentation": {"ExploreHTTPRequestPresentationTable", "ExploreHTTPRequestPresentationTimeline", "ExploreHTTPRequestPresentationFiles"},
+			"presentation": {"ExploreHTTPRequestPresentationTable", "ExploreHTTPRequestPresentationTimeline", "ExploreHTTPRequestPresentationFiles", "ExploreHTTPRequestPresentationConversations"},
 			"search_mode":  {"ExploreHTTPRequestSearchModeFullText", "ExploreHTTPRequestSearchModeSemantic", "ExploreHTTPRequestSearchModeHybrid"},
 		},
 		"IdentitySearchSort": {

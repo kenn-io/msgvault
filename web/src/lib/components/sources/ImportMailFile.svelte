@@ -29,7 +29,7 @@
     <FileIcon size={16} aria-hidden="true" />
     <div>
       <h3 id="import-mail-file-heading">Import a mail file</h3>
-      <p>Google Takeout (.mbox) or Outlook (.pst)</p>
+      <p>Google Takeout (.zip or .mbox) or Outlook (.pst)</p>
     </div>
   </header>
   <div class="fields">
@@ -50,7 +50,7 @@
   <footer>
     <button type="button" class="link" disabled={looking || busy} onclick={lookInDownloads}>Look in Downloads</button>
     {#if lookupError}<InlineNotice message={lookupError} />
-    {:else if found?.length === 0}<p>No .mbox or .pst files in Downloads. Unzip a Takeout download there, or enter the file location above.</p>
+    {:else if found?.length === 0}<p>No .zip, .mbox, or .pst files in Downloads. Enter the file location above.</p>
     {:else if found}
       <ul aria-label="Found in Downloads">
         {#each found as file (file.path)}

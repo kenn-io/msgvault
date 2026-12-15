@@ -102,7 +102,7 @@ type ExploreHTTPRequest struct {
 	Query               string                  `json:"query,omitempty" doc:"Search query; full_text accepts standalone pipe-separated OR alternatives; other modes read pipes as text"`
 	SearchMode          string                  `json:"search_mode,omitempty" enum:"full_text,semantic,hybrid" doc:"Search mode; pipe OR is full_text only"`
 	Grouping            []ExploreGroupDimension `json:"grouping,omitempty"`
-	Presentation        string                  `json:"presentation,omitempty" enum:"table,timeline,files"`
+	Presentation        string                  `json:"presentation,omitempty" enum:"table,timeline,files,conversations"`
 	Sort                []ExploreSort           `json:"sort,omitempty"`
 	Cursor              string                  `json:"cursor,omitempty"`
 	Limit               int                     `json:"limit,omitzero" minimum:"0" maximum:"500"`
@@ -137,7 +137,7 @@ type ExploreGroupsHTTPRequest struct {
 	Query        string                  `json:"query,omitempty" doc:"Search query; full_text accepts standalone pipe-separated OR alternatives; other modes read pipes as text"`
 	SearchMode   string                  `json:"search_mode,omitempty" enum:"full_text,semantic,hybrid" doc:"Search mode; pipe OR is full_text only"`
 	Grouping     []ExploreGroupDimension `json:"grouping" minItems:"1" maxItems:"1" doc:"Day counts individual messages; other dimensions count entries, with chats collapsed into conversations"`
-	Presentation string                  `json:"presentation,omitempty" enum:"table"`
+	Presentation string                  `json:"presentation,omitempty" enum:"table,conversations"`
 	Sort         []ExploreGroupSort      `json:"sort,omitempty" maxItems:"1"`
 	Cursor       string                  `json:"cursor,omitempty"`
 	Limit        int                     `json:"limit,omitzero" minimum:"0" maximum:"500"`
@@ -539,11 +539,9 @@ func (s *Server) handleExploreGroups(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_search", err.Error())
 		return
 	}
-	if request.Presentation == "" {
-		request.Presentation = "table"
-	}
+	request.Presentation = exploreQueryPresentation(request.Presentation)
 	if request.Presentation != "table" {
-		writeError(w, http.StatusBadRequest, "invalid_presentation", "Grouped exploration supports presentation=table")
+		writeError(w, http.StatusBadRequest, "invalid_presentation", "Grouped exploration supports presentation=table or conversations")
 		return
 	}
 	if len(request.Grouping) != 1 {
@@ -848,6 +846,13 @@ func exploreCanonicalQueryHash(queryText, mode string) string {
 	return hashCanonicalValue(canonicalParsedExploreQuery(parsed), false)
 }
 
+func exploreQueryPresentation(presentation string) string {
+	if presentation == "" || presentation == "conversations" {
+		return "table"
+	}
+	return presentation
+}
+
 func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, request ExploreHTTPRequest, scope *ExploreFilter) (explorePrepared, bool) {
 	if request.Limit == 0 {
 		request.Limit = exploreDefaultLimit
@@ -864,11 +869,9 @@ func (s *Server) prepareExploreRequest(w http.ResponseWriter, r *http.Request, r
 		writeError(w, http.StatusBadRequest, "invalid_grouping", "Grouping is available through /api/v1/explore/groups")
 		return explorePrepared{}, false
 	}
-	if request.Presentation == "" {
-		request.Presentation = "table"
-	}
+	request.Presentation = exploreQueryPresentation(request.Presentation)
 	if request.Presentation != "table" {
-		writeError(w, http.StatusBadRequest, "invalid_presentation", "Entry exploration supports presentation=table")
+		writeError(w, http.StatusBadRequest, "invalid_presentation", "Entry exploration supports presentation=table or conversations")
 		return explorePrepared{}, false
 	}
 	if len(request.Sort) == 0 {
@@ -1427,7 +1430,7 @@ func prepareExplorePredicate(request ExploreHTTPRequest) (explorePrepared, error
 	if request.Presentation == "" {
 		request.Presentation = "table"
 	}
-	if !slices.Contains([]string{"table", "timeline", "files"}, request.Presentation) {
+	if !explorecatalog.IsPresentation(request.Presentation) {
 		return explorePrepared{}, fmt.Errorf("unknown presentation %q", request.Presentation)
 	}
 	if len(request.Sort) == 0 {
@@ -1961,6 +1964,23 @@ func canonicalizeParsedExploreQuery(parsed *search.Query) *search.Query {
 	}
 	slices.SortFunc(canonical.ListIDExactGroups, slices.Compare)
 	canonical.MessageTypes = canonicalStrings(parsed.MessageTypes)
+	canonical.Exclude = parsed.Exclude.Clone()
+	canonical.Exclude.TextTerms = canonicalStrings(parsed.Exclude.TextTerms)
+	canonical.Exclude.FromAddrs = canonicalStrings(parsed.Exclude.FromAddrs)
+	canonical.Exclude.ToAddrs = canonicalStrings(parsed.Exclude.ToAddrs)
+	canonical.Exclude.CcAddrs = canonicalStrings(parsed.Exclude.CcAddrs)
+	canonical.Exclude.BccAddrs = canonicalStrings(parsed.Exclude.BccAddrs)
+	canonical.Exclude.SubjectTerms = canonicalStrings(parsed.Exclude.SubjectTerms)
+	canonical.Exclude.Labels = canonicalStrings(parsed.Exclude.Labels)
+	canonical.Exclude.Filenames = canonicalStrings(parsed.Exclude.Filenames)
+	canonical.Exclude.ListIDs = canonicalStrings(parsed.Exclude.ListIDs)
+	canonical.Exclude.AccountAddrs = canonicalStrings(parsed.Exclude.AccountAddrs)
+	canonical.Exclude.ReceivedAddrs = canonicalStrings(parsed.Exclude.ReceivedAddrs)
+	canonical.Exclude.MessageTypes = canonicalStrings(parsed.Exclude.MessageTypes)
+	slices.Sort(canonical.Exclude.ConversationIDs)
+	canonical.Exclude.ConversationIDs = slices.Compact(canonical.Exclude.ConversationIDs)
+	canonical.Exclude.BeforeDate = nil
+	canonical.Exclude.AfterDate = nil
 	canonical.Alternatives = slices.Clone(parsed.Alternatives)
 	for i, alternative := range parsed.Alternatives {
 		canonical.Alternatives[i] = canonicalizeParsedExploreQuery(alternative)

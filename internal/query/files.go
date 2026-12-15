@@ -154,7 +154,7 @@ func (e *DuckDBEngine) SearchFiles(ctx context.Context, request FileSearchReques
 	if err != nil {
 		return nil, err
 	}
-	exploreConditions, exploreArgs := buildExploreConditions(explore)
+	exploreConditions, exploreArgs := e.exploreConditions(explore)
 	fileConditions, fileArgs := buildFileConditions(request.FilenameQuery, request.MIMEFamilies)
 	if len(request.AttachmentIDs) > 0 {
 		if len(request.AttachmentIDs) > maxFileSearchLimit {
@@ -307,7 +307,7 @@ func (e *DuckDBEngine) GroupFiles(ctx context.Context, request FileGroupRequest)
 	if err != nil {
 		return nil, err
 	}
-	population, args := filteredFilePopulationSQL(explore, request.FilenameQuery, request.MIMEFamilies)
+	population, args := e.filteredFilePopulationSQL(explore, request.FilenameQuery, request.MIMEFamilies)
 	limit := request.Page.Limit
 	if limit == 0 {
 		limit = defaultExploreLimit
@@ -376,12 +376,12 @@ func validatePersonFileScope(scope *PersonFileScope) error {
 	return nil
 }
 
-func filteredFilePopulationSQL(
+func (e *DuckDBEngine) filteredFilePopulationSQL(
 	explore ExploreRequest,
 	filenameQuery string,
 	mimeFamilies []FileMIMEFamily,
 ) (string, []any) {
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	fileConditions, fileArgs := buildFileConditions(filenameQuery, mimeFamilies)
 	return filePopulationSQL(conditions, fileConditions), append(args, fileArgs...)
 }

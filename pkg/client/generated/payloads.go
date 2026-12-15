@@ -66,6 +66,10 @@ type PlanCLIDeleteStagedBody = CLIDeleteStagedPlanRequest
 
 type CreateCLIDeletionManifestBody = Manifest
 
+type ExecuteCLIDeletionPurgeBody = CliDeletionPurgeExecuteRequest
+
+type PlanCLIDeletionPurgeBody = CliDeletionPurgePlanRequest
+
 type PlanCLIEmbeddingsBody = CLIEmbeddingsPlanRequest
 
 type RemoveCLIIdentityBody = RemoveRequest

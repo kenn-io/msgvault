@@ -689,12 +689,12 @@ func (m Model) textFooterView() string {
 	switch m.textState.level {
 	case textLevelConversations, textLevelDrillConversations:
 		keys = []string{
-			"\u2191/k", "\u2193/j", helpLabelEnter,
+			helpLabelUp, helpLabelDown, helpLabelEnter,
 			"Tab group", "s sort", "A acct",
 			"m email", helpLabelHelp,
 		}
 		if m.textState.level == textLevelDrillConversations {
-			keys = append([]string{"\u2191/k", "\u2193/j", helpLabelEnter,
+			keys = append([]string{helpLabelUp, helpLabelDown, helpLabelEnter,
 				helpLabelBack, "Tab group", "s sort",
 				"m email", helpLabelHelp}, []string{}...)
 		}
@@ -707,7 +707,7 @@ func (m Model) textFooterView() string {
 
 	case textLevelAggregate:
 		keys = []string{
-			"\u2191/k", "\u2193/j", helpLabelEnter,
+			helpLabelUp, helpLabelDown, helpLabelEnter,
 			helpLabelBack, "Tab group", "s sort",
 			"m email", helpLabelHelp,
 		}

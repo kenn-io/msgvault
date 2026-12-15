@@ -7,12 +7,14 @@ import (
 	"fmt"
 )
 
+const chatSourceTypes = "'beeper','slack','slackdump','discord','teams'"
+
 // FullConversationWhere rejects absent policy state for supported chat sources.
 func FullConversationWhere(alias string) string {
-	return `(EXISTS (SELECT 1 FROM conversation_policy policy_full WHERE policy_full.conversation_id=` + alias + `.id AND policy_full.effective_tier='full') OR (NOT EXISTS (SELECT 1 FROM conversation_policy policy_missing WHERE policy_missing.conversation_id=` + alias + `.id) AND NOT EXISTS (SELECT 1 FROM sources policy_source WHERE policy_source.id=` + alias + `.source_id AND policy_source.source_type IN ('beeper','slack','slackdump','discord','teams'))))`
+	return `(EXISTS (SELECT 1 FROM conversation_policy policy_full WHERE policy_full.conversation_id=` + alias + `.id AND policy_full.effective_tier='full') OR (NOT EXISTS (SELECT 1 FROM conversation_policy policy_missing WHERE policy_missing.conversation_id=` + alias + `.id) AND NOT EXISTS (SELECT 1 FROM sources policy_source WHERE policy_source.id=` + alias + `.source_id AND policy_source.source_type IN (` + chatSourceTypes + `))))`
 }
 func FullMessageWhere(alias string) string {
-	return `(EXISTS (SELECT 1 FROM conversations policy_conversation WHERE policy_conversation.id=` + alias + `.conversation_id AND ` + FullConversationWhere("policy_conversation") + `) OR (` + alias + `.conversation_id IS NULL AND NOT EXISTS (SELECT 1 FROM sources policy_message_source WHERE policy_message_source.id=` + alias + `.source_id AND policy_message_source.source_type IN ('beeper','slack','slackdump','discord','teams'))))`
+	return `(EXISTS (SELECT 1 FROM conversations policy_conversation WHERE policy_conversation.id=` + alias + `.conversation_id AND ` + FullConversationWhere("policy_conversation") + `) OR (` + alias + `.conversation_id IS NULL AND NOT EXISTS (SELECT 1 FROM sources policy_message_source WHERE policy_message_source.id=` + alias + `.source_id AND policy_message_source.source_type IN (` + chatSourceTypes + `))))`
 }
 
 // FullActivityEventWhere hides a projected event as soon as its message's
@@ -30,6 +32,21 @@ func LexicalMessageWhere(alias string, includeCold bool) string {
 		return full
 	}
 	return "(" + full + " OR EXISTS (SELECT 1 FROM conversation_policy policy_cold WHERE policy_cold.conversation_id=" + alias + ".conversation_id AND policy_cold.effective_tier='cold'))"
+}
+
+// sqliteLexicalMessageWhere builds the set of excluded conversations once per query.
+func sqliteLexicalMessageWhere(alias string, includeCold bool) string {
+	allowed := "'full'"
+	if includeCold {
+		allowed += ",'cold'"
+	}
+	return alias + `.conversation_id NOT IN (
+		SELECT conversation_id FROM conversation_policy WHERE effective_tier NOT IN (` + allowed + `)
+		UNION ALL
+		SELECT excluded_conversation.id FROM conversations excluded_conversation JOIN sources excluded_source ON excluded_source.id=excluded_conversation.source_id
+		WHERE excluded_source.source_type IN (` + chatSourceTypes + `)
+		AND NOT EXISTS (SELECT 1 FROM conversation_policy excluded_policy WHERE excluded_policy.conversation_id=excluded_conversation.id)
+	)`
 }
 
 var ErrConversationPolicyStale = errors.New("conversation policy work is no longer eligible")

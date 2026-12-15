@@ -52,6 +52,7 @@ export class PeopleInferenceController {
   // replaced from another tab drops the check without changing the fingerprint.
   async load(signal?: AbortSignal): Promise<void> {
     await this.run(async () => {
+      this.configETag = '';
       this.capture(await getSettingsPeopleInference({ ...this.client, signal }));
       if (!this.status?.profiles.some((profile) => profile.name === this.selectedName)) {
         this.choose(this.status?.configured_name ?? this.status?.profiles[0]?.name ?? '');

@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -350,4 +351,28 @@ func TestImportImessageCLIRefusesDifferentChatDB(t *testing.T) {
 	run, err := st.GetLatestSync(src.ID)
 	require.NoError(err)
 	assert.Equal(store.SyncStatusFailed, run.Status)
+}
+
+func TestImportImessageNoBuildCacheSkipsCacheRefresh(t *testing.T) {
+	home := t.TempDir()
+	path, chat := testutil.NewIMessageChatDB(t)
+	_, err := chat.ExecContext(t.Context(), `
+		INSERT INTO chat VALUES ('any;-;synthetic', NULL, 'peer@example.test');
+		INSERT INTO message VALUES ('synthetic-1', 'hello', NULL, 725760000000000000, 0, 'SMS', 0, NULL);
+		INSERT INTO chat_message_join VALUES (1, 1);
+	`)
+	require.NoError(t, err)
+
+	runImessageImport(t, home, "--no-attachments", "--no-build-cache", "--db-path", path)
+
+	readiness, err := query.InspectCacheReadiness(filepath.Join(home, "analytics"))
+	require.NoError(t, err)
+	assert.Equal(t, query.CacheAbsent, readiness, "--no-build-cache must skip creating the analytics cache")
+
+	st, err := store.Open(filepath.Join(home, "msgvault.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
+	assert.Equal(t, 1, count)
 }

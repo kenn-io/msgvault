@@ -73,6 +73,8 @@
   import FilesWorkspace from '../files/FilesWorkspace.svelte';
   import FileViewer from '../files/FileViewer.svelte';
   import PeopleWorkspace from '../people/PeopleWorkspace.svelte';
+  import TimelineWorkspace from '../timeline/TimelineWorkspace.svelte';
+  import { TimelineController } from '../../timeline/controller.svelte';
   import KeyboardHelp from './KeyboardHelp.svelte';
   import ArchivedMeetingReader from '../meetings/ArchivedMeetingReader.svelte';
   import { ArchiveMeetingNavigation, archiveMeetingSelection, parseArchiveMeetingSelection } from '../../meetings/archive-navigation.svelte';
@@ -80,6 +82,8 @@
   import { recordingSelection, parseRecordingSelection } from '../../archive/recording-selection';
   import EverythingWorkspace from './EverythingWorkspace.svelte';
   import AppSidebar from './AppSidebar.svelte';
+  import AccountFilter from '../explore/AccountFilter.svelte';
+  import { inHostTab, provideSidebarAccountPicker } from '../../hosted';
   import DisplayMenu from './DisplayMenu.svelte';
   import NavigationDrawer from './NavigationDrawer.svelte';
   import SearchBar from '../search/SearchBar.svelte';
@@ -414,6 +418,13 @@
     (patch, history) => (history === 'replace' ? replaceCommittedDraft(patch) : commitNavigation(patch)),
     () => { void relationshipsController.refreshList(); void identityChanged(); },
   );
+  const timelineController = new TimelineController(untrack(() => client), (patch) => commitNavigation(patch));
+  // The URL owns the Timeline's tab, date, person, and anchor, so reload and Back/Forward restore the view.
+  $effect(() => {
+    if (exploreState.current.workspace !== 'timeline') return;
+    const { timelineTab, timelineDate, timelineWith, timelineAround } = exploreState.current;
+    untrack(() => void timelineController.applyURLState({ timelineTab, timelineDate, timelineWith, timelineAround }));
+  });
   const directoryReviewController = new DirectoryReviewController(
     untrack(() => client),
     (patch) => commitNavigation(patch),
@@ -460,6 +471,7 @@
   const NARROW_WIDTH = 900;
   let viewportWidth = $state(typeof window === 'undefined' ? 1280 : window.innerWidth);
   const narrow = $derived(viewportWidth < NARROW_WIDTH);
+  const hostTab = inHostTab();
   let drawerOpen = $state(false);
   let drawerOpenerHost = $state<HTMLElement>();
   let shellRoot = $state<HTMLElement>();
@@ -504,6 +516,11 @@
     parse: (text) => text === 'true' ? true : text === 'false' ? false : undefined
   });
   const settingsOpen = $derived(exploreState.current.workspace === 'settings');
+  // In a host tab the sidebar corner holds the account picker on Messages and
+  // Files. The collapsed rail has no room for it, so Filter keeps it there.
+  const accountCorner = $derived(hostTab &&
+    (exploreState.current.workspace === 'everything' || exploreState.current.workspace === 'files'));
+  provideSidebarAccountPicker(() => accountCorner && (narrow || !sidebarCollapsed.value));
 
   function toggleSidebar(): void {
     sidebarCollapsed.set(!sidebarCollapsed.value);
@@ -834,6 +851,7 @@
       '[role="grid"][aria-label="Messages results"]',
       '[role="grid"][aria-label^="Messages grouped by"]',
       '[role="grid"][aria-label^="Files grouped by"]',
+      '[data-timeline-rows]',
     ].join(', '));
   }
   function focusableResultsGrid(): HTMLElement | null {
@@ -860,7 +878,7 @@
     archiveReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
     commitNavigation({ selectedRow: recordingSelection(messageID), conversationAnchor: null });
   }
-  async function openArchivedMeeting(meeting: MeetingRef): Promise<void> {
+  async function openArchivedMeeting(meeting: Pick<MeetingRef, 'message_id'> & Partial<Pick<MeetingRef, 'conversation_id'>>): Promise<void> {
     const origin = navigationFingerprint(exploreState.current);
     const returnSelectedRow = archiveMeetingID !== undefined ? archiveReturnSelection : exploreState.current.selectedRow;
     if (archiveMeetingID === undefined) archiveReturnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
@@ -1039,7 +1057,9 @@
     },
     'toggle-selection': (event) => relay(event, ' '),
     'extend-selection': (event) => relay(event, ' ', { shiftKey: true }),
-    'select-visible': (event) => relay(event, 'A'),
+    // In the Timeline, a shows activity around the focused entry.
+    'select-visible': (event) => relay(event, exploreState.current.workspace === 'timeline' ? 'a' : 'A'),
+    'timeline-around': (event) => relay(event, 'a'),
     'clear-selection': (event) => {
       if (event) relay(event, 'x');
       else {
@@ -1304,6 +1324,7 @@
     appearance.destroy();
     relationshipsController.destroy();
     directoryController.destroy();
+    timelineController.destroy();
     directoryReviewController.destroy();
     operationsController.destroy();
     void flashViewError(shellData.expireDelete());
@@ -1313,12 +1334,20 @@
 
 <svelte:window bind:innerWidth={viewportWidth} />
 
+{#snippet corner()}
+  {#if accountCorner}
+    <AccountFilter {client} filters={exploreState.current.filters} showSingleMailbox showLabel={false}
+      onChange={(filters) => commitNavigation({ filters, activeRow: null, selectedRow: null, scrollAnchor: null })} />
+  {/if}
+{/snippet}
+
 <div class="app-shell" class:app-shell--narrow={narrow} bind:this={shellRoot}>
   <span class="kit-sr-only" role="status" aria-label="Operation status" aria-live="polite">
     {#key operationAnnouncement.key}<span>{operationAnnouncement.message}</span>{/key}
   </span>
   {#if !narrow}
     <AppSidebar
+      corner={hostTab ? corner : undefined}
       active={exploreState.current.workspace}
       collapsed={sidebarCollapsed.value || settingsOpen}
       showCollapseToggle={!settingsOpen}
@@ -1399,6 +1428,21 @@
           () => directoryController.reloadFirstPage(),
           openDirectoryPerson
         )}{/if}
+      {:else if exploreState.current.workspace === 'timeline'}
+        <TimelineWorkspace
+          controller={timelineController}
+          onOpenMessage={(id) => openFileItem(`message:${id}`)}
+          onOpenConversation={(id, anchor) => commitRestorableNavigation({
+            workspace: 'everything',
+            presentation: 'table',
+            selectedRow: `conversation:${id}`,
+            conversationAnchor: anchor ? String(anchor) : null,
+            activeRow: null,
+            scrollAnchor: null,
+          })}
+          onOpenPerson={openDirectoryPerson}
+          onOpenMeeting={(id) => void openArchivedMeeting({ message_id: id })}
+        />
       {:else if exploreState.current.workspace === 'sources'}
         <SourcesWorkspace bind:this={sourcesPage} {client} onStatusChange={() => void shellData.jobs.refresh(true)} onOpenSettings={(settingsCategory, connection) => { cardDAVSettingsRequest = connection ? { connection, key: ++cardDAVSettingsRequestKey } : undefined; commitNavigation({ workspace: 'settings', settingsCategory, settingsAuthority: '' }); }} onOpenOperations={() => openOperations('source_sync')} />
       {:else if exploreState.current.workspace === 'deletions'}
@@ -1527,6 +1571,7 @@
               totalCount={loader.result?.totalCount}
               generation={loader.resultGeneration}
               error={loader.error}
+              loadFailure={loader.loadFailure}
               pageError={loader.pageError}
               unavailable={loader.unavailable}
               drillable={groupIsDrillable(exploreState.current.groupingChain[0])}
@@ -1656,6 +1701,7 @@
   {#if narrow && drawerOpen}
     <NavigationDrawer onclose={() => void closeDrawer()}>
       <AppSidebar
+        corner={hostTab ? corner : undefined}
         active={exploreState.current.workspace}
         collapsed={false}
         onCloseNavigation={() => void closeDrawer()}

@@ -201,6 +201,8 @@ import type {
   GetPersonBriefEnrollmentPathParameters,
   GetPersonBriefPathParameters,
   GetPersonByUIDParams,
+  GetPersonCardParams,
+  GetPersonCardPathParameters,
   GetPersonContactStatePathParameters,
   GetPersonFactSummaryPathParameters,
   GetPersonMergePathParameters,
@@ -385,6 +387,7 @@ import type {
   PersonBriefEnrollment,
   PersonBriefRun,
   PersonBriefVersionsResponse,
+  PersonCardResult,
   PersonCreateInput,
   PersonDayPage,
   PersonDaysPage,
@@ -472,6 +475,7 @@ import type {
   SetPersonAttributePathParameters,
   SetPersonAttributeRequest,
   SetPersonBriefEnrollmentPathParameters,
+  SetPersonFactPinParams,
   SetPersonFactPinPathParameters,
   SetPersonFactPinRequest,
   SetPersonTrackingPathParameters,
@@ -500,6 +504,7 @@ import type {
   TaskLinkMutationRequest,
   TaskLinkMutationResponse,
   TaskSearchResponse,
+  TelegramChatsResponse,
   TelemetryEventRequest,
   TelemetryEventResponse,
   TextConversationsResponse,
@@ -3779,6 +3784,7 @@ export const listPersonFactPins = (
 export const setPersonFactPin = (
   { id, kind, key }: SetPersonFactPinPathParameters,
   setPersonFactPinRequest: SetPersonFactPinRequest,
+  params?: SetPersonFactPinParams,
   options?: SecondParameter<typeof orvalFetch<PersonFactPinWrite>>,
 ) => {
   return orvalFetch<PersonFactPinWrite>(
@@ -3787,6 +3793,7 @@ export const setPersonFactPin = (
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       data: setPersonFactPinRequest,
+      params,
     },
     options,
   );
@@ -4042,6 +4049,24 @@ export const setPersonTracking = (
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       data: putPersonTrackingRequest,
+    },
+    options,
+  );
+};
+/**
+ * Read-only current profile projection with dated citations, ranked follow-ups, and explicit gaps. as_of is an evaluation time, not a historical snapshot.
+ * @summary Prepare a bounded person card (owner only)
+ */
+export const getPersonCard = (
+  { ref }: GetPersonCardPathParameters,
+  params?: GetPersonCardParams,
+  options?: SecondParameter<typeof orvalFetch<PersonCardResult>>,
+) => {
+  return orvalFetch<PersonCardResult>(
+    {
+      url: `/api/v1/people/${encodeURIComponent(String(ref))}/card`,
+      method: "GET",
+      params,
     },
     options,
   );
@@ -4893,6 +4918,28 @@ export const triggerSync = (
       method: "POST",
       params,
     },
+    options,
+  );
+};
+/**
+ * @summary List the Telegram chats known locally, without contacting Telegram
+ */
+export const listTelegramChats = (
+  options?: SecondParameter<typeof orvalFetch<TelegramChatsResponse>>,
+) => {
+  return orvalFetch<TelegramChatsResponse>(
+    { url: `/api/v1/telegram/chats`, method: "GET" },
+    options,
+  );
+};
+/**
+ * @summary List the chats of Telegram accounts from Telegram
+ */
+export const refreshTelegramChats = (
+  options?: SecondParameter<typeof orvalFetch<TelegramChatsResponse>>,
+) => {
+  return orvalFetch<TelegramChatsResponse>(
+    { url: `/api/v1/telegram/chats/refresh`, method: "POST" },
     options,
   );
 };

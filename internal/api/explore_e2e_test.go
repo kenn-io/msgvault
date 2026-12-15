@@ -1164,3 +1164,18 @@ func TestExploreGroupOverviewSerialization(t *testing.T) {
 	require.Len(detail.Rows, 1)
 	assert.InDelta(4, detail.Rows[0]["total_items"], 0)
 }
+
+func TestExploreConversationsPresentation(t *testing.T) {
+	t.Parallel()
+	srv := newTestServerWithEngine(t, newExploreDuckDBFixture(t))
+	first := postExploreJSON(t, srv, "/api/v1/explore", `{"presentation":"conversations","limit":1}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	var page ExploreHTTPResponse
+	require.NoError(t, json.Unmarshal(first.Body.Bytes(), &page))
+	require.NotEmpty(t, page.NextCursor)
+	groups := postExploreJSON(t, srv, "/api/v1/explore/groups", `{"presentation":"conversations","grouping":["source"],"limit":1}`)
+	require.Equal(t, http.StatusOK, groups.Code, groups.Body.String())
+	var groupPage ExploreGroupsHTTPResponse
+	require.NoError(t, json.Unmarshal(groups.Body.Bytes(), &groupPage))
+	require.NotEmpty(t, groupPage.NextCursor)
+}

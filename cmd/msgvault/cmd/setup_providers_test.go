@@ -2032,3 +2032,84 @@ func TestEmbeddingServerRerunRepeatsRestartAndTextStep(t *testing.T) {
 	assert.Equal(t, saved, f.readConfig(t))
 	assert.Equal(t, []string{"restart", "text"}, steps.calls)
 }
+
+func embeddingsEdit(t *testing.T, lane setupLanePlan) map[string]any {
+	t.Helper()
+	for _, edit := range lane.edits {
+		if slices.Equal(edit.Path, []string{tomlTableVector, tomlTableEmbeddings}) {
+			return edit.Values
+		}
+	}
+	require.Fail(t, "no embeddings edit")
+	return nil
+}
+
+func nomicBuiltinConfig(mutate func(*vector.EmbeddingsConfig)) *config.Config {
+	cfg := config.NewDefaultConfig()
+	cfg.Vector.Enabled = true
+	cfg.Vector.Embeddings = vector.EmbeddingsConfig{
+		APIFormat: vector.APIFormatOpenAI, LocalOnly: true, Model: setupOllamaTextModel, Dimension: setupOllamaTextDim,
+		DocumentPrefix: setupOllamaDocPrefix, QueryPrefix: setupOllamaQueryPrefix, MaxInputChars: setupOllamaMaxInput,
+	}
+	if mutate != nil {
+		mutate(&cfg.Vector.Embeddings)
+	}
+	return cfg
+}
+
+func TestPlanTextSearchKeepsChosenBuiltinRecipe(t *testing.T) {
+	info, ok := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
+	require.True(t, ok)
+	for _, tc := range []struct {
+		name string
+		cfg  *config.Config
+		// stock configs migrate; plan marks the ones that take their own planner path.
+		stock, plan bool
+	}{
+		{"fresh setup", config.NewDefaultConfig(), false, true},
+		{"enabled stock Nomic", nomicBuiltinConfig(nil), true, false},
+		{"latest spelling", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Model = "nomic-embed-text:latest" }), false, false},
+		{"custom prefix", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.QueryPrefix = "find: " }), false, true},
+		{"custom window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxInputChars = 3000 }), false, false},
+		{"custom batch size", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.BatchSize = embedlocal.BatchItems + 1 }), false, false},
+		{"custom timeout", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Timeout = time.Second }), false, false},
+		{"custom retries", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.MaxRetries = 5 }), false, false},
+		{"custom ETA window", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.ETAWindow = 20 }), false, false},
+		{"custom endpoint", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.Endpoint = "http://localhost:1234/v1" }), false, false},
+		{"custom API key", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) { e.APIKeyEnv = "CUSTOM_KEY" }), false, false},
+		{"Granite 30M", nomicBuiltinConfig(func(e *vector.EmbeddingsConfig) {
+			e.Model, e.Dimension, e.DocumentPrefix, e.QueryPrefix, e.MaxInputChars = embedlocal.Granite30MModel, 384, "", "", 510
+		}), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := tc.cfg.Vector.Embeddings
+			assert.Equal(t, tc.stock, stockBuiltinNomic(before))
+			if !tc.plan {
+				return
+			}
+			lane := planTextSearch(tc.cfg, setupDetection{backend: "sqlite-vec", localEmbeddings: true})
+			require.Equal(t, planActionEnable, lane.Action)
+			if tc.name == "fresh setup" {
+				assert.True(t, lane.local)
+				assert.Equal(t, info.Name, lane.Model)
+				values := embeddingsEdit(t, lane)
+				assert.Equal(t, true, values["local_only"])
+				assert.Equal(t, info.Name, values["model"])
+				assert.Equal(t, info.Dimensions, values["dimension"])
+				assert.Equal(t, info.DocumentPrefix, values["document_prefix"])
+				assert.Equal(t, info.QueryPrefix, values["query_prefix"])
+				assert.Equal(t, 510, values["max_input_chars"])
+				return
+			}
+			assert.Empty(t, lane.Gate)
+			assert.Equal(t, before.Model, builtinTextModel(before))
+			values := embeddingsEdit(t, lane)
+			assert.Equal(t, before.Model, values["model"])
+			assert.Equal(t, before.Dimension, values["dimension"])
+			assert.Equal(t, before.DocumentPrefix, values["document_prefix"])
+			assert.Equal(t, before.QueryPrefix, values["query_prefix"])
+			assert.Equal(t, before.MaxInputChars, values["max_input_chars"])
+			assert.Equal(t, "msgvault embeddings build --yes", lane.next[0], "no --full-rebuild")
+		})
+	}
+}

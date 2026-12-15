@@ -273,6 +273,8 @@ backend checks for action permissions, source scope, and sender identity, and
 | `close_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `reopen_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
 | `snooze_open_loop` | loop_write | `--allow-loop-writes` | owner-only |
+| `set_person_fact_pin` | person_fact_write | `--allow-person-fact-writes` | owner-only |
+| `set_person_tracking` | person_fact_write | `--allow-person-fact-writes` | owner-only |
 | `decide_person_merge_candidate` | person_merge | `--allow-person-merges` | owner-only |
 | `merge_person` | person_merge | `--allow-person-merges` | owner-only |
 | `split_person_merge` | person_merge | `--allow-person-merges` | owner-only |
@@ -287,6 +289,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `draft_get` | read | — | backend-dependent |
 | `draft_send_as` | read | — | backend-dependent |
 | `explain_person_tier` | read | — | owner-only |
+| `explore_deletion_selection` | read | — | owner-only |
 | `export_eml` | read | — | owner-only |
 | `export_person_messages` | read | — | owner-only |
 | `find_chat` | read | — | owner-only |
@@ -319,6 +322,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `get_participant_identity` | read | — | owner-only |
 | `get_people_sweep_status` | read | — | owner-only |
 | `get_person_agenda` | read | — | owner-only |
+| `get_person_card` | read | — | owner-only |
 | `get_person_edit_context` | read | — | owner-only |
 | `get_person_merge` | read | — | owner-only |
 | `get_person_merge_context` | read | — | owner-only |
@@ -357,6 +361,8 @@ backend checks for action permissions, source scope, and sender identity, and
 | `list_people_sweep_history` | read | — | owner-only |
 | `list_person_attributes` | read | — | owner-only |
 | `list_person_brief_versions` | read | — | owner-only |
+| `list_person_fact_claims` | read | — | owner-only |
+| `list_person_fact_pins` | read | — | owner-only |
 | `list_person_merges` | read | — | owner-only |
 | `list_person_relationship_reviews` | read | — | owner-only |
 | `list_person_relationships` | read | — | owner-only |
@@ -384,6 +390,7 @@ backend checks for action permissions, source scope, and sender identity, and
 | `search_visual_attachments` | read | — | owner-only |
 | `semantic_search_messages` | read | — | owner-only |
 | `suggest_meeting_links` | read | — | message.read |
+| `timeline` | read | — | message.read |
 | `create_person_relationship` | relationship_write | `--allow-relationship-writes` | owner-only |
 | `create_relationship_type` | relationship_write | `--allow-relationship-writes` | owner-only |
 | `delete_person_relationship` | relationship_write | `--allow-relationship-writes` | owner-only |

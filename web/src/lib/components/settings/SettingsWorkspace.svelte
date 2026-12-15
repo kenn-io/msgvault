@@ -10,7 +10,7 @@
     runCLI as generatedRunCLI,
   } from '../../api/generated/api/api';
   import { requireCompletedCLIRun } from '../../api/cli-run';
-  import { Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
+  import { Card, Disclosure, SettingsLayout, Toggle, Button, IconButton, EmptyState, type SettingsCategory } from '@kenn-io/kit-ui';
   import { getContext, onMount, onDestroy, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type {
@@ -45,6 +45,7 @@
   import { localSearchState, localSearchLabels } from '../../settings/local-embeddings';
   import { overviewRows, type OverviewAction } from '../../settings/overview';
   import {
+    EDITED_WITH,
     LABELS,
     OPTION_LABELS,
     RAIL,
@@ -60,6 +61,8 @@
   import SecretField from './SecretField.svelte';
   import ProviderCredentialControl from './ProviderCredentialControl.svelte';
   import SettingField from './SettingField.svelte';
+  import TelegramChatPicker from './TelegramChatPicker.svelte';
+  import type { SelectionMode } from './SyncSelection.svelte';
   import type { OperationStatusAuthority } from '../../explore/models';
   import SettingsOverview from './SettingsOverview.svelte';
   import InlineNotice from '../common/InlineNotice.svelte';
@@ -122,7 +125,7 @@
     restarting = true;
     restartError = '';
     try {
-      await restartAndReconnect(client, restartController.signal, async signal => { await loadSettings(true, signal); onStatusChange(); });
+      await restartAndReconnect(client, restartController.signal, async signal => { await loadSettings(true, signal); refreshFeatureStatus(); onStatusChange(); });
     } catch (cause) {
       if (!restartController.signal.aborted) restartError = cause instanceof Error ? cause.message : "Couldn't restart msgvault.";
     } finally {
@@ -132,6 +135,16 @@
   let loading = $state(true);
   let loaded = $state(false);
   let saving = $state(false);
+  // The sweep controller stays busy through its settings refresh, and
+  // provider writes start a sweep refresh before releasing their lock.
+  // Keep both guards here so category changes cannot break the ETag handoff.
+  let providerSaving = $state(false);
+  const configSaving = $derived(saving || providerSaving || inference.busy);
+  function beginProviderSave(): (() => void) | undefined {
+    if (configSaving) return;
+    providerSaving = true;
+    return () => { providerSaving = false; };
+  }
   let error = $state('');
   let buildError = $state('');
   // The start action whose build failed, so its button offers Retry while the error shows.
@@ -147,6 +160,7 @@
   const localController = new AbortController();
   onDestroy(() => { localController.abort(); clearTimeout(localTimer); });
   async function loadLocalSearch(): Promise<void> {
+    let dropped = false;
     try {
       const { data, response, error } = await getLocalEmbeddings({ ...client, signal: localController.signal });
       if (localController.signal.aborted) return;
@@ -157,27 +171,28 @@
         localError = error.message;
       }
       if (!response.ok || !data) return;
-      const previous = localStatus && (localStatus.running || localStatus.phase !== 'idle');
+      const active = data.running || data.phase !== 'idle';
+      const indexing = localStatus && localStatus.phase !== 'indexing' && data.phase === 'indexing';
+      const ended = !active && localStatus && (localStatus.running || localStatus.phase !== 'idle');
+      if ((indexing || ended) && configSaving) { dropped = true; return; }
       localStatus = data;
       localError = data.error ?? '';
-      if (data.running || data.phase !== 'idle') {
-        statusRevision += 1;
-      } else if (previous) {
-        await loadSettings(true);
-        refreshFeatureStatus();
-      }
+      if (active) statusRevision += 1;
+      if (indexing || ended) await loadSettings(true);
+      if (ended) refreshFeatureStatus();
     } catch { /* Keep observing an active setup after a temporary request failure. */ }
     finally {
+      // With no status to show, offer a Retry.
+      if (!localStatus && !localError && !localController.signal.aborted) localError = "Couldn't check built-in search.";
       clearTimeout(localTimer);
-      if (!localController.signal.aborted && localStatus && (localStatus.running || localStatus.phase !== 'idle')) {
-        localTimer = setTimeout(() => void loadLocalSearch(), 1000);
-      }
+      if (!localController.signal.aborted && (dropped || localStatus && (localStatus.running || localStatus.phase !== 'idle'))) localTimer = setTimeout(() => void loadLocalSearch(), 1000);
     }
   }
   async function turnOnLocalSearch(): Promise<void> {
     if (localPosting || localStatus?.running || (localStatus && localStatus.phase !== 'idle')) return;
     localPosting = true;
     localError = '';
+    error = '';
     try {
       const { data, response, error } = await enableLocalEmbeddings(client);
       if (!response.ok || !data) throw new Error(error?.message || 'Could not turn on search by meaning.');
@@ -187,6 +202,10 @@
     } catch (cause) { localError = cause instanceof Error ? cause.message : 'Could not turn on search by meaning.'; }
     finally { localPosting = false; }
   }
+  // A working custom provider has no built-in search row.
+  const offersLocalSearch = $derived(Boolean(localStatus && (localStatus.provider !== 'configured' || localStatus.error || localStatus.running || localStatus.phase !== 'idle')));
+  const localSearch = $derived(localStatus && offersLocalSearch ? localSearchState(localStatus, embeddingStatus) : undefined);
+  const searchTabRow = $derived(offersLocalSearch || Boolean(localError));
   let visualStatus = $state<VisualStatus>();
   const operationStatus = $derived(operationsController.snapshot);
   const lanes = $derived(operationStatus.statusLanes.flatMap(lane => lane.kinds));
@@ -198,7 +217,7 @@
   const categories: SettingsCategory[] = RAIL.map(({ id, label }) => ({ id, label }));
   const label = $derived(categories.find((candidate) => candidate.id === activeCategory)?.label ?? '');
   const layout = $derived(layoutCategory(activeCategory as CategoryID, settings, groups));
-  const dirtyCount = $derived(Object.keys(drafts).length + Object.keys(secretUpdates).length);
+  const dirtyCount = $derived(Object.keys(drafts).length + Object.keys(secretUpdates).length + blockedOnlyCount());
   const draftNeedsRestart = $derived(settings.some(setting => setting.restart_required && isDirty(setting.key)));
   const unsavedForms = provideUnsavedForms();
   const unsaved = $derived(dirtyCount > 0 || unsavedForms.any);
@@ -226,6 +245,21 @@
   }
   // An emptied number field is a draft in progress, not a value: it keeps the
   // row on, cannot be saved, and never stands in for the off value.
+  // Fields that cannot be saved yet, with the reason the save bar shows.
+  let saveBlocks = $state<Record<string, string>>({});
+  let selectionModes = $state<Record<string, SelectionMode | undefined>>({});
+  const saveBlock = $derived(Object.values(saveBlocks)[0]);
+  /** A blocked field with no draft, such as a mode switch on empty lists, still counts as a change so Discard shows. */
+  function blockedOnlyCount(): number {
+    return Object.keys(saveBlocks).filter((key) => !isFieldDirty(key)).length;
+  }
+  function blockSave(key: string, reason: string | undefined) {
+    if (saveBlocks[key] === reason) return;
+    const next = { ...saveBlocks };
+    if (reason) next[key] = reason;
+    else delete next[key];
+    saveBlocks = next;
+  }
   const incompleteDrafts = $derived(Object.entries(drafts).filter(([key, value]) => isIncompleteNumber(find(key), value)).length);
   const features = $derived(overviewRows(lanes, embeddingStatus, visualStatus, coverage));
 
@@ -254,7 +288,7 @@
   // Refresh index counts when a build starts or ends.
   let statusRevision = $state(0);
   $effect(() => {
-    if (activeCategory !== 'overview') return;
+    if (activeCategory !== 'overview' && !(activeCategory === 'search' && searchTabRow)) return;
     void [statusRevision, Object.keys(building)];
     const controller = new AbortController();
     void createExploreAPI(client).coverage([], controller.signal)
@@ -265,11 +299,13 @@
         if (!controller.signal.aborted) embeddingStatus = response.ok ? data : undefined;
       })
       .catch(() => { if (!controller.signal.aborted) embeddingStatus = undefined; });
-    void generatedGetVisualAttachmentStatus({ ...client, signal: controller.signal })
-      .then(({ data, response }) => {
-        if (!controller.signal.aborted) visualStatus = response.ok ? data : undefined;
-      })
-      .catch(() => { if (!controller.signal.aborted) visualStatus = undefined; });
+    if (activeCategory === 'overview') {
+      void generatedGetVisualAttachmentStatus({ ...client, signal: controller.signal })
+        .then(({ data, response }) => {
+          if (!controller.signal.aborted) visualStatus = response.ok ? data : undefined;
+        })
+        .catch(() => { if (!controller.signal.aborted) visualStatus = undefined; });
+    }
     return () => controller.abort();
   });
 
@@ -288,6 +324,8 @@
       const operation = run();
       onStatusChange();
       await operation;
+      // The daemon keeps a failed local setup's error, which a finished index build settles.
+      if (id === 'messages') localError = '';
     } catch (cause) {
       buildError = cause instanceof Error ? cause.message : "Can't build the index.";
       buildFailedID = id;
@@ -355,7 +393,7 @@
       const [{ data: document, error: responseError, response }] = await Promise.all([generatedGetSettings({ ...client, signal }), inference.load(signal)]);
       if (!document) throw new Error(apiErrorMessage(responseError, "Can't load settings."));
       loaded = true;
-      settings = document.settings;
+      adoptSettings(document.settings);
       groups = document.groups;
       providers = document.person_enrichment_providers ?? [];
       pendingRestart = document.pending_restart;
@@ -387,12 +425,37 @@
     }
     drafts = { ...drafts, [key]: value };
   }
+  // Only the search switch and the text provider rows follow the shared server;
+  // other inherited rows are plain defaults and stay editable.
+  function sharedLocked(setting: SettingState | undefined): boolean {
+    return Boolean(setting?.inherited)
+      && (setting!.key === 'vector.enabled' || setting!.key.startsWith('vector.embeddings.'));
+  }
+  // A chat selection is one edit of both lists and its mode. When the stored
+  // lists change under it, the edit no longer applies, so it is dropped and the
+  // picker shows the stored selection.
+  const SELECTION_KEYS = ['telegram.chats', 'telegram.exclude_chats'];
+  function storedSelection(list: readonly SettingState[]): string {
+    return JSON.stringify(SELECTION_KEYS.map((key) => {
+      const setting = list.find((candidate) => candidate.key === key);
+      return setting ? persistedValue(setting) : undefined;
+    }));
+  }
+  function adoptSettings(next: SettingState[]) {
+    if (storedSelection(settings) !== storedSelection(next)) {
+      drafts = Object.fromEntries(Object.entries(drafts).filter(([key]) => !SELECTION_KEYS.includes(key)));
+      selectionModes = {};
+      blockSave('telegram.chats', undefined);
+    }
+    settings = next;
+  }
   // After a reload that keeps local edits, drop the ones the daemon already
   // holds: a draft equal to the new persisted value, or a clear for a secret
-  // that is no longer configured.
+  // that is no longer configured. Rows the shared search server now owns lock,
+  // so their edits go too.
   function pruneSettledDrafts() {
-    drafts = Object.fromEntries(Object.entries(drafts).filter(([key, value]) => isChange(find(key), value)));
-    secretUpdates = Object.fromEntries(Object.entries(secretUpdates).filter(([key, update]) => update.action === 'set' || find(key)?.secret?.configured));
+    drafts = Object.fromEntries(Object.entries(drafts).filter(([key, value]) => !sharedLocked(find(key)) && isChange(find(key), value)));
+    secretUpdates = Object.fromEntries(Object.entries(secretUpdates).filter(([key, update]) => !sharedLocked(find(key)) && (update.action === 'set' || find(key)?.secret?.configured)));
   }
   function setSecret(setting: SettingState, value: string) {
     secretUpdates = { ...secretUpdates, [setting.key]: { action: 'set', value } };
@@ -407,6 +470,8 @@
   }
   function discardChanges() {
     drafts = {};
+    selectionModes = {};
+    saveBlocks = {};
     secretUpdates = {};
   }
   // The save bar takes the focused button with it, so focus moves to the
@@ -421,6 +486,10 @@
   }
   function isDirty(key: string): boolean {
     return key in drafts || key in secretUpdates;
+  }
+  /** A field is changed when its setting, or a setting it also edits, is. */
+  function isFieldDirty(key: string): boolean {
+    return isDirty(key) || Object.entries(EDITED_WITH).some(([other, owner]) => owner === key && isDirty(other));
   }
 
   const APPEARANCE_FIELDS: Readonly<Record<string, keyof SavedAppearance>> = {
@@ -439,7 +508,7 @@
   }
 
   async function saveSettings() {
-    if (saving || inference.busy || dirtyCount === 0) return;
+    if (configSaving || dirtyCount === 0) return;
     const updates: SettingUpdate[] = [
       ...Object.entries(drafts)
         .filter(([key]) => !find(key)?.read_only)
@@ -476,7 +545,7 @@
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "Can't save settings.";
     } finally {
-      statusRevision += 1;
+      refreshFeatureStatus();
       saving = false;
       onStatusChange();
     }
@@ -502,7 +571,7 @@
     return Object.hasOwn(drafts, `${credentialID}.endpoint`) ? 'Save endpoint settings first before changing this credential.' : '';
   }
   function providerSaved(document: SettingsDocument, nextETag: string) {
-    settings = document.settings;
+    adoptSettings(document.settings);
     providers = document.person_enrichment_providers ?? providers;
     pendingRestart = document.pending_restart;
     [etag, credentialETag] = [nextETag, document.credential_etag || credentialETag];
@@ -526,7 +595,10 @@
   function rowFields(row: string | readonly string[]): SettingState[] {
     return (typeof row === 'string' ? [row] : [...row])
       .map(find)
-      .filter((setting): setting is SettingState => setting !== undefined && !setting.read_only && visible(setting));
+      .filter((setting): setting is SettingState => setting !== undefined && !setting.read_only && visible(setting) && !Object.hasOwn(EDITED_WITH, setting.key));
+  }
+  function stringList(value: unknown): string[] {
+    return Array.isArray(value) ? value.map(String) : [];
   }
   function isSwitch(setting: SettingState): boolean {
     return setting.kind === 'boolean' && !(setting.options && setting.options.length > 0);
@@ -544,12 +616,12 @@
     <Button label="Discard and leave" tone="info" surface="solid" onclick={discardAndLeave} />
   {:else}
     <span class="unsaved" role="status">
-      {`${dirtyCount} unsaved ${dirtyCount === 1 ? 'change' : 'changes'}${incompleteDrafts > 0 ? '. Enter a number to save.' : draftNeedsRestart ? '.' : ''}`}
+      {`${dirtyCount} unsaved ${dirtyCount === 1 ? 'change' : 'changes'}${incompleteDrafts > 0 ? '. Enter a number to save.' : saveBlock ? `. ${saveBlock}` : draftNeedsRestart ? '.' : ''}`}
       {#if draftNeedsRestart}<span>Restart required after saving.</span>{/if}
     </span>
     <Button label="Discard" disabled={saving} onclick={discard} />
     <Button
-      disabled={saving || inference.busy || incompleteDrafts > 0}
+      disabled={configSaving || incompleteDrafts > 0 || saveBlock !== undefined}
       tone="info"
       surface="solid"
       label={saving ? 'Saving…' : 'Save changes'}
@@ -562,16 +634,21 @@
 {#snippet control(setting: SettingState)}
   {@const text = rowLabel(setting)}
   {@const on = Boolean(currentValue(setting))}
+  {@const locked = sharedLocked(setting)}
+  <fieldset class="setting-lock" disabled={locked}>
   <div
     class="setting"
     class:setting--switch={isSwitch(setting)}
-    class:setting--changed={isDirty(setting.key)}
+    class:setting--changed={isFieldDirty(setting.key)}
     data-setting-key={setting.key}
     tabindex="-1"
   >
     {#if isSwitch(setting)}
       <Toggle ariaLabel={text} checked={on} onchange={(checked) => setDraft(setting.key, checked)} />
       <span class="setting__label">{text}</span>
+      {#if setting.key === 'vector.enabled' && locked}
+        <div class="setting__notice"><InlineNotice tone="info" message="Using the shared search server" /></div>
+      {/if}
     {:else}
       <span class="setting__label">{text}</span>
       <div class="setting__control">
@@ -605,6 +682,19 @@
               : undefined}
           />
           {/if}
+        {:else if setting.key === 'telegram.chats'}
+          {@const excludeSetting = find('telegram.exclude_chats')}
+          <TelegramChatPicker
+            {client}
+            included={stringList(currentValue(setting))}
+            excluded={excludeSetting ? stringList(currentValue(excludeSetting)) : []}
+            bind:mode={selectionModes[setting.key]}
+            onchange={(included, excluded) => {
+              setDraft('telegram.chats', included);
+              if (excludeSetting) setDraft('telegram.exclude_chats', excluded);
+            }}
+            onblock={(reason) => blockSave(setting.key, reason)}
+          />
         {:else}
           <SettingField
             {setting}
@@ -617,8 +707,24 @@
       </div>
       {#if setting.validation?.hint}<small class="setting__hint">{setting.validation.hint}</small>{/if}
     {/if}
-    {#if isDirty(setting.key)}<span class="kit-sr-only"> (unsaved)</span>{/if}
+    {#if isFieldDirty(setting.key)}<span class="kit-sr-only"> (unsaved)</span>{/if}
   </div>
+  </fieldset>
+{/snippet}
+
+{#snippet featureStatus(rows: typeof features)}
+  {#if operationStatus.statusError}
+    <EmptyState title="Can't load status"><Button label="Retry" onclick={refreshFeatureStatus} /></EmptyState>
+  {:else if !operationStatus.statusReadable}
+    <p class="state" role="status">Loading…</p>
+  {:else}
+    <SettingsOverview
+      {localSearch}
+      localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
+      followedServer={localStatus?.provider === 'server'}
+      {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
+      onDetails={onOpenStatus} {onSources} {rows} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
+  {/if}
 {/snippet}
 
 {#snippet blocks(list: readonly Block[])}
@@ -636,7 +742,7 @@
         {@const fields = rowFields(row)}
         {#if fields.length > 0}
           <div class="row">
-            <div class="fields" class:fields--pair={fields.length > 1}>
+            <div class="fields">
               {#each fields as setting (setting.key)}{@render control(setting)}{/each}
             </div>
             <!-- An untitled block's description belongs to the switch that leads it. -->
@@ -669,107 +775,114 @@
             <InlineNotice tone="warning" message="This connection uses plain HTTP. Use HTTPS for remote access." />
           {/if}
           {#if error}<p class="notice notice--error" role="alert">{error}</p>{/if}
-          {#if buildError && activeId === 'overview'}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
+          {#if buildError && (activeId === 'overview' || (activeId === 'search' && searchTabRow && buildFailedID === 'messages'))}<p class="notice notice--error" role="alert">{buildError}</p>{/if}
           {#if pendingRestart || inference.status?.pending_restart}
             <div class="restart-notice"><InlineNotice tone="warning" message={unsaved ? 'Restart pending. Save or discard your unsaved changes first, because restarting reloads Settings.' : restarting ? "Restarting msgvault… This page reconnects when it's back. If it doesn't, start msgvault again on its computer." : restartError || 'Restart pending.'} actions={restarting || unsaved ? undefined : [{ label: restartError ? 'Retry' : 'Restart now', onclick: () => void restartDaemon() }]} /></div>
           {/if}
         </div>
 
-        <div class="category-heading">
-          <h2 id="settings-category-heading" tabindex="-1">{label}</h2>
+        {#snippet category()}
+          <div class="category-heading">
+            <h2 id="settings-category-heading" tabindex="-1">{label}</h2>
+            {#if activeId === 'overview' || activeId === 'search'}
+              <IconButton class="feature-refresh" ariaLabel="Refresh feature status" onclick={refreshFeatureStatus}><RefreshCwIcon size={16} /></IconButton>
+            {/if}
+          </div>
+
+          <fieldset class="settings-fields" disabled={saving || restarting}>
           {#if activeId === 'overview'}
-            <IconButton class="feature-refresh" ariaLabel="Refresh feature status" onclick={refreshFeatureStatus}><RefreshCwIcon size={16} /></IconButton>
-          {/if}
-        </div>
-
-        <fieldset class="settings-fields" disabled={saving || restarting}>
-        {#if activeId === 'overview'}
-          {#if operationStatus.statusError}
-            <EmptyState title="Can't load status"><Button label="Retry" onclick={refreshFeatureStatus} /></EmptyState>
-          {:else if !operationStatus.statusReadable}
-            <p class="state" role="status">Loading…</p>
+            {@render featureStatus(features)}
+          {:else if activeId === 'carddav'}
+            <CardDAVSettingsWorkspace
+              {onStatusChange}
+              {client}
+              {settings}
+              {cardDAVRequest}
+              {onCardDAVRequestConsumed}
+              onSettingsRefresh={async () => {
+                await loadSettings(true);
+                onStatusChange();
+              }}
+            />
           {:else}
-            <SettingsOverview
-              localSearch={localStatus && localStatus.provider !== 'configured' ? localSearchState(localStatus, embeddingStatus) : undefined}
-              localLabels={localStatus ? localSearchLabels(localStatus) : undefined}
-              {localError} onLocalSearch={() => void turnOnLocalSearch()} onRetry={refreshFeatureStatus} onRetryBuild={retryLocalBuild} failedBuild={buildFailedID}
-              onDetails={onOpenStatus} {onSources} rows={features} working={building} onSetUp={(action) => void setUp(action)} onStart={startFeature} />
-          {/if}
-        {:else if activeId === 'carddav'}
-          <CardDAVSettingsWorkspace
-            {onStatusChange}
-            {client}
-            {settings}
-            {cardDAVRequest}
-            {onCardDAVRequestConsumed}
-            onSettingsRefresh={async () => {
-              await loadSettings(true);
-              onStatusChange();
-            }}
-          />
-        {:else}
-          {@render blocks(layout.blocks)}
+            {#if activeId === 'search' && searchTabRow}
+              {@render featureStatus(features.filter(row => row.id === 'message_embedding').map(row => row.action?.kind === 'settings' ? { ...row, action: undefined } : row))}
+            {/if}
 
-          {#if activeId === 'people_catalog'}
-            <section class="block" aria-label="Providers">
-              <h3>Providers</h3>
-              <div class="provider-list">
-                {#each providers as provider (provider.name)}
-                  <PersonEnrichmentProviderCard
-                    {client}
-                    {provider}
-                    configETag={etag}
-                    {credentialETag}
-                    onSaved={providerSaved}
-                    onConfigConflict={() => loadSettings(true)}
-                    onCredentialSaved={credentialSaved}
-                    onCredentialConflict={() => loadSettings(true)}
-                  />
-                {/each}
-                <div class="provider-add">
-                  {#each ['exa', 'sixtyfour'] as kind (kind)}
-                    <PersonEnrichmentProviderCreator
+            {@render blocks(layout.blocks)}
+
+            {#if activeId === 'people_catalog'}
+              <section class="block" aria-label="Providers">
+                <h3>Providers</h3>
+                <div class="provider-list">
+                  {#each providers as provider (provider.name)}
+                    <PersonEnrichmentProviderCard
                       {client}
-                      kind={kind as ProviderSetting['kind']}
-                      existingNames={providers.map((provider) => provider.name)}
+                      {provider}
                       configETag={etag}
+                      {configSaving}
+                      {beginProviderSave}
+                      {credentialETag}
                       onSaved={providerSaved}
-                      onConflict={() => loadSettings(true)}
+                      onConfigConflict={() => loadSettings(true)}
+                      onCredentialSaved={credentialSaved}
+                      onCredentialConflict={() => loadSettings(true)}
                     />
                   {/each}
-                </div>
-              </div>
-            </section>
-            <PeopleInferenceSettings {client} controller={inference} bind:this={peopleInference} />
-            <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
-          {/if}
-
-          {#if layout.advanced.length > 0 || layout.config.length > 0}
-          <div class="disclosures">
-          {#if layout.advanced.length > 0}
-            <Disclosure variant="plain" title="Advanced" class="disclosure">
-              <div class="fields fields--list">
-                {#each layout.advanced as setting (setting.key)}{@render control(setting)}{/each}
-              </div>
-            </Disclosure>
-          {/if}
-
-          {#if layout.config.length > 0}
-            <Disclosure variant="plain" title="Set in config.toml" class="disclosure">
-              <dl class="config">
-                {#each layout.config as setting (setting.key)}
-                  <div data-setting-key={setting.key}>
-                    <dt>{rowLabel(setting)}</dt>
-                    <dd data-mono>{readOnlyValue(setting)}</dd>
+                  <div class="provider-add">
+                    {#each ['exa', 'sixtyfour'] as kind (kind)}
+                      <PersonEnrichmentProviderCreator
+                        {client}
+                        kind={kind as ProviderSetting['kind']}
+                        existingNames={providers.map((provider) => provider.name)}
+                        configETag={etag}
+                        {configSaving}
+                        {beginProviderSave}
+                        onSaved={providerSaved}
+                        onConflict={() => loadSettings(true)}
+                      />
+                    {/each}
                   </div>
-                {/each}
-              </dl>
-            </Disclosure>
+                </div>
+              </section>
+              <PeopleInferenceSettings {client} controller={inference} {configSaving} bind:this={peopleInference} />
+              <PeopleCatalogSettings {client} {onDirectoryChange} {onOpenPerson} onFieldsChanged={saved => peopleInference?.refreshFields(saved)} />
+            {/if}
+
+            {#if layout.advanced.length > 0 || layout.config.length > 0}
+            <div class="disclosures">
+            {#if layout.advanced.length > 0}
+              <Disclosure variant="plain" title="Advanced" class="disclosure">
+                <div class="fields fields--list">
+                  {#each layout.advanced as setting (setting.key)}{@render control(setting)}{/each}
+                </div>
+              </Disclosure>
+            {/if}
+
+            {#if layout.config.length > 0}
+              <Disclosure variant="plain" title="Set in config.toml" class="disclosure">
+                <dl class="config">
+                  {#each layout.config as setting (setting.key)}
+                    <div data-setting-key={setting.key}>
+                      <dt>{rowLabel(setting)}</dt>
+                      <dd data-mono>{readOnlyValue(setting)}</dd>
+                    </div>
+                  {/each}
+                </dl>
+              </Disclosure>
+            {/if}
+            </div>
+            {/if}
           {/if}
-          </div>
-          {/if}
+          </fieldset>
+        {/snippet}
+
+        <!-- Contacts is already a stack of titled cards. -->
+        {#if activeId === 'carddav'}
+          {@render category()}
+        {:else}
+          <Card padding="none" class="settings-card">{@render category()}</Card>
         {/if}
-        </fieldset>
       {/snippet}
     </SettingsLayout>
   {/if}
@@ -800,7 +913,7 @@
     font-weight: 650;
   }
   .settings :global(.kit-settings) {
-    background: var(--bg-surface);
+    background: var(--bg-primary);
   }
   /* Positioning contains the rows' absolutely positioned screen-reader labels,
      which otherwise stretch the document past the viewport and add a second
@@ -819,6 +932,15 @@
     .settings :global(.kit-settings__title) {
       padding-left: var(--space-4);
     }
+    /* A dropdown takes its own line, as wide as the card. */
+    .setting:not(.setting--switch) > .setting__control:has(:global(.field[data-size='md'])) {
+      flex-basis: 100%;
+    }
+    .setting__control :global(.field[data-size='md']),
+    .setting__control :global(.field[data-size='md'] .kit-select-dropdown) {
+      width: 100%;
+      max-width: none;
+    }
   }
   .settings :global(.kit-settings__nav-item) {
     line-height: var(--type-meta-line);
@@ -826,10 +948,6 @@
   /* A picker's value is field text, Body on its own line height rather than the page's 1.45. */
   .settings :global(.kit-typeahead__value-text) {
     line-height: var(--type-body-line);
-  }
-  .settings :global(.kit-settings__nav-item--active),
-  .settings :global(.kit-settings__nav-item--active:hover) {
-    color: color-mix(in srgb, var(--accent-blue) 92%, var(--text-primary));
   }
   .state {
     padding: var(--space-6);
@@ -884,6 +1002,20 @@
     font-weight: var(--font-weight-semibold);
     letter-spacing: -0.01em;
   }
+  /* The card sits close to the page colour, where kit-ui's muted dark edge disappears. */
+  .settings :global(.settings-card) {
+    border-color: var(--edge-box, var(--border-default));
+  }
+  .settings :global(.settings-card .category-heading) {
+    padding: var(--card-pad-block) var(--card-pad-inline);
+    border-bottom: 1px solid var(--edge-divider, var(--border-muted));
+  }
+  .settings :global(.settings-card h2) {
+    font-size: var(--font-size-md);
+  }
+  .settings :global(.settings-card .settings-fields) {
+    padding: var(--card-pad-inline);
+  }
   h3 {
     margin: 0;
     font-size: var(--type-heading-size);
@@ -908,19 +1040,17 @@
     gap: var(--section-gap);
     min-width: 0;
   }
-  .fields--pair {
-    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
-    gap: var(--section-gap);
-    align-items: start;
-  }
   .fields--list {
     gap: var(--section-gap);
     margin-top: var(--field-gap);
   }
 
   /* A switch sits first, then its label and status. Other settings put the
-     label above the field. */
-  /* Label, field, and hint are 4 apart. */
+     label on the left and the field on the right, wrapping when narrow. */
+  /* A bare wrapper: the row keeps its place in the grid. */
+  .setting-lock {
+    display: contents;
+  }
   .setting {
     display: grid;
     gap: var(--space-tight);
@@ -937,18 +1067,39 @@
     justify-content: start;
     gap: var(--control-gap);
   }
+  /* The notice hangs under the switch it explains, as wide as its text. */
+  .setting__notice {
+    grid-column: 1 / -1;
+    justify-self: start;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .setting:not(.setting--switch) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-tight) var(--section-gap);
+  }
+  /* The label takes the free width, so the field sits right; a wrapped field
+     starts under its label. */
+  .setting:not(.setting--switch) > .setting__label {
+    flex: 1 1 12rem;
+  }
+  .setting:not(.setting--switch) > .setting__control {
+    max-width: 100%;
+  }
+  .setting:not(.setting--switch) > .setting__hint {
+    flex-basis: 100%;
+  }
   .setting__label {
-    color: var(--text-secondary);
-    font-size: var(--type-meta-size);
-    line-height: var(--type-meta-line);
+    color: var(--text-primary);
+    font-size: var(--type-body-size);
+    line-height: var(--type-body-line);
   }
   .setting--switch .setting__label {
     /* Centering the line box leaves the letters looking high beside the switch. */
     position: relative;
     top: 1px;
-    color: var(--text-primary);
-    font-size: var(--type-body-size);
-    line-height: var(--type-body-line);
   }
   .setting--changed .setting__label::after {
     content: '';

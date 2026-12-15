@@ -154,9 +154,9 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 		imp.progress.OnChatStart(chat.RawString, chatTitle(chat), 0)
 
 		// For direct chats: add the remote participant. Skip non-phone JIDs
-		// (e.g. lid:..., broadcast) — normalizePhone returns "" for those.
+		// (e.g. lid:..., broadcast) — NormalizePhone returns "" for those.
 		if !isGroupChat(chat) && chat.User != "" {
-			if phone := normalizePhone(chat.User, chat.Server); phone != "" {
+			if phone := NormalizePhone(chat.User, chat.Server); phone != "" {
 				if participantID, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp"); err != nil {
 					summary.Errors++
 					imp.progress.OnError(fmt.Errorf("ensure participant %s: %w", phone, err))
@@ -176,7 +176,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				imp.progress.OnError(fmt.Errorf("fetch group participants for %s: %w", sourceConvID, err))
 			} else {
 				for _, member := range members {
-					phone := normalizePhone(member.MemberUser, member.MemberServer)
+					phone := NormalizePhone(member.MemberUser, member.MemberServer)
 					if phone == "" {
 						continue // Non-phone JID — skip.
 					}
@@ -280,7 +280,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 				if waMsg.FromMe == 1 {
 					senderID = sql.NullInt64{Int64: selfParticipantID, Valid: true}
 				} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
-					// Lid JID — resolve via jid_map before trying normalizePhone,
+					// Lid JID — resolve via jid_map before trying NormalizePhone,
 					// because lid user strings can be 15 digits and pass E.164
 					// validation despite not being real phone numbers.
 					phone := resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
@@ -294,7 +294,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 						}
 					}
 				} else if waMsg.SenderUser.Valid && waMsg.SenderUser.String != "" {
-					phone := normalizePhone(waMsg.SenderUser.String, waMsg.SenderServer.String)
+					phone := NormalizePhone(waMsg.SenderUser.String, waMsg.SenderServer.String)
 					if phone != "" {
 						pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
 						if err != nil {
@@ -306,7 +306,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					}
 				} else if !isGroupChat(chat) && waMsg.FromMe == 0 {
 					// In a direct chat, the other person is the sender.
-					phone := normalizePhone(chat.User, chat.Server)
+					phone := NormalizePhone(chat.User, chat.Server)
 					if phone != "" {
 						pid, err := imp.store.EnsureParticipantByPhone(ctx, phone, "", "whatsapp")
 						if err == nil {
@@ -473,7 +473,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 							}
 							reactorID = pid
 						} else if r.SenderUser.Valid && r.SenderUser.String != "" {
-							phone := normalizePhone(r.SenderUser.String, r.SenderServer.String)
+							phone := NormalizePhone(r.SenderUser.String, r.SenderServer.String)
 							if phone == "" {
 								continue // Non-phone JID — skip reaction.
 							}
@@ -506,7 +506,7 @@ func (imp *Importer) Import(ctx context.Context, waDBPath string, opts ImportOpt
 					} else if waMsg.SenderServer.Valid && waMsg.SenderServer.String == "lid" {
 						senderAddr = resolveLidSender(waMsg.SenderJIDRowID, waMsg.SenderServer.String, lidMap)
 					} else if waMsg.SenderUser.Valid {
-						senderAddr = normalizePhone(waMsg.SenderUser.String, waMsg.SenderServer.String)
+						senderAddr = NormalizePhone(waMsg.SenderUser.String, waMsg.SenderServer.String)
 					}
 					if err := imp.store.UpsertFTSContext(ctx, messageID, "", bodyText.String, senderAddr, "", ""); err != nil {
 						summary.Errors++

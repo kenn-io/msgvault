@@ -443,6 +443,7 @@ var operationGateExemptPaths = map[string]bool{
 	hexRecordingEndpointPath:           true,
 	"/api/v1/cli/add-calendar/plan":    true,
 	"/api/v1/cli/delete-staged/plan":   true,
+	"/api/v1/cli/deletion-purge/plan":  true,
 	"/api/v1/cli/embeddings/plan":      true,
 	"/api/v1/cli/deduplicate/plan":     true,
 	backupFreezeBeginPath:              true,
@@ -467,8 +468,8 @@ var operationGateExemptPaths = map[string]bool{
 // registerSearchCoverageRoute (the OpenAPI "Exploration" tag), so a new
 // analytical route forces a conscious classification decision here.
 //
-// The remote-image proxy and CardDAV account test are non-Exploration
-// entries. Both perform SSRF-validated outbound reads without changing
+// The remote-image proxy, CardDAV account test, and Telegram chat refresh are
+// non-Exploration entries. They perform SSRF-validated outbound reads without changing
 // archive or persistent configuration state, so they must stay available
 // while a long archive operation holds the gate. Meeting actions, context,
 // and metrics are also non-Exploration read routes. Kata evidence preparation
@@ -476,10 +477,15 @@ var operationGateExemptPaths = map[string]bool{
 // previews bypass the gate here; their handler takes it for actual writes.
 const cardDAVAccountTestPath = "/api/v1/carddav/account/test"
 
+// telegramChatsRefreshPath bypasses the gate so a refresh during a sync can
+// report the busy account through the per-account session lock.
+const telegramChatsRefreshPath = "/api/v1/telegram/chats/refresh"
+
 var readOnlyPostRoutePatterns = []string{
 	"/api/v1/saved-views/{id}/run",
 	remoteImagePath,
 	cardDAVAccountTestPath,
+	telegramChatsRefreshPath,
 	kataEvidencePreparePath,
 	"/api/v1/messages/{id}/tags",
 	"/api/v1/messages/{id}/archive",
@@ -756,6 +762,7 @@ func cliRunGateDecision(r *http.Request, auth requestAuthentication) (label stri
 // subcommand name rather than a positional value.
 var cliRunCommandGroups = map[string]bool{
 	"attachment": true,
+	"message":    true,
 	"policy":     true,
 	"embeddings": true,
 	"backup":     true,

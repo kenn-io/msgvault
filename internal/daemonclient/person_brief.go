@@ -107,20 +107,27 @@ func (b *PeopleBrowser) GeneratePersonBrief(
 	}, nil
 }
 
-// RejectPersonBrief records the owner's verdict on the current version and
-// returns the rejected version. The reason may be empty.
+// RejectPersonBrief records the owner's verdict and returns the rejected
+// version. A positive version binds the rejection to it: the daemon rejects
+// nothing and answers person_brief_version_changed when a newer version
+// replaced it. Zero rejects the current version. The reason may be empty.
 func (b *PeopleBrowser) RejectPersonBrief(
-	ctx context.Context, personID int64, reason string,
+	ctx context.Context, personID int64, version int, reason string,
 ) (*peoplebrowser.PersonBrief, error) {
 	if personID < 1 {
 		return nil, errors.New("person ID must be positive")
+	}
+	body := generated.RejectPersonBriefBody{Reason: &reason}
+	if version > 0 {
+		named := int64(version)
+		body.Version = &named
 	}
 	resp, err := APIResponse(b.engine.store,
 		func(client *apiclient.Client) (*generated.RejectPersonBriefResp, error) {
 			return client.RejectPersonBriefWithResponse(ctx,
 				&generated.RejectPersonBriefRequestOptions{
 					PathParams: &generated.RejectPersonBriefPath{ID: personID},
-					Body:       &generated.RejectPersonBriefBody{Reason: &reason},
+					Body:       &body,
 				})
 		})
 	if err != nil {

@@ -224,7 +224,7 @@ func mediaPolicyForAttachment(cfg *config.Config, candidate store.AttachmentPoli
 	case sourceTypeInline:
 		return cfg.Inline.MediaPolicy(identifier), true
 	case sourceTypeMatrix:
-		return cfg.Matrix.MediaPolicy(identifier), true
+		return matrixMediaPolicy(cfg, candidate), true
 	case sourceTypeSlack, sourceTypeSlackdump:
 		teamID, _, ok := splitSlackIdentifier(identifier)
 		if !ok {
@@ -271,6 +271,27 @@ func mediaPolicyForAttachment(cfg *config.Config, candidate store.AttachmentPoli
 	default:
 		return attachmentpolicy.Policy{}, false
 	}
+}
+
+// matrixMediaPolicy returns the policy that decides a Matrix attachment. Bridged
+// WhatsApp media names no Matrix account, so any account that would keep the file
+// decides; with no registered account the base [matrix] settings apply.
+func matrixMediaPolicy(cfg *config.Config, candidate store.AttachmentPolicyCandidate) attachmentpolicy.Policy {
+	policy := cfg.Matrix.MediaPolicy(candidate.SourceIdentifier)
+	conversation := store.MediaConversation(attachmentpolicy.Conversation{
+		Type: candidate.ConversationType, ParticipantCount: candidate.ParticipantCount,
+	})
+	for _, account := range candidate.BridgeAccounts {
+		policy = cfg.Matrix.MediaPolicy(account)
+		check := policy
+		if candidate.RosterUnresolved {
+			check.MaxParticipants = 0
+		}
+		if check.Evaluate(conversation, candidate.Size) == "" {
+			break
+		}
+	}
+	return policy
 }
 
 func runPurgeExcludedMedia(cmd *cobra.Command, deps purgeExcludedMediaDeps, dryRun, confirmed bool) error {

@@ -3,7 +3,6 @@ package cmd
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"time"
 
 	"go.kenn.io/msgvault/internal/daemonclient"
@@ -15,13 +14,13 @@ func addMCPSourceFamilies(f *mcpserver.ArchiveFamilies, kind string) {
 	switch kind {
 	case "gcal":
 		f.Calendar = true
-	case "ics", sourceTypeMSCalendar, sourceTypeGmail, "imap", "o365", "msmail", "mbox", "hey", "apple-mail", "eml", "emlx", "maildir", "pst", "google-groups":
+	case "ics", "caldav", sourceTypeMSCalendar, sourceTypeGmail, "imap", "o365", "msmail", "mbox", "hey", "apple-mail", "eml", "emlx", "maildir", "pst", "google-groups":
 		f.CalendarRecords = true
 	case "granola", "circleback", "pocket", "muesli", "hex", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "bland", "twenty", "chatwoot":
 		f.Meetings = true
 	}
 	switch kind {
-	case "gmail", "google_voice", "inline", "beeper", "slack", "slackdump", "teams", "discord", "discord_package", "whatsapp", "signal", "telegram", "telegram_sync", "google_chat", "reddit", "x_archive", "line", "tiktok_export", "linkedin_export", "weechat", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "instagram_export", "chatwoot":
+	case "gmail", "google_voice", "inline", "beeper", "slack", "slackdump", "teams", "discord", "discord_package", "whatsapp", "signal", "signal_export", "telegram", "telegram_sync", "google_chat", "reddit", "x_archive", "line", "tiktok_export", "linkedin_export", "weechat", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "instagram_export", "chatwoot":
 		f.Chat = true
 	}
 	if kind == "slack" || kind == "slackdump" {
@@ -69,7 +68,7 @@ func discoverMCPFamilies(ctx context.Context, st *daemonclient.Client, log *slog
 	if err != nil || settings.JSON200 == nil {
 		log.Warn("MCP Kata tools hidden because settings discovery failed", "error", err)
 	} else {
-		var enabled, endpoint bool
+		var enabled bool
 		for _, setting := range settings.JSON200.Settings {
 			if setting.Value == nil || setting.Value.SettingValue_OneOf == nil {
 				continue
@@ -79,12 +78,9 @@ func discoverMCPFamilies(ctx context.Context, st *daemonclient.Client, log *slog
 			case "integrations.kata.enabled":
 				v, _ := value.AsSettingValue_OneOf_3()
 				enabled = v.Boolean
-			case "integrations.kata.endpoint":
-				v, _ := value.AsSettingValue_OneOf_0()
-				endpoint = strings.TrimSpace(v.String) != ""
 			}
 		}
-		families.Kata = enabled && endpoint
+		families.Kata = enabled
 	}
 	return families
 }

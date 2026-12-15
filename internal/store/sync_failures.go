@@ -11,8 +11,22 @@ import (
 // SourceFailureRun is a source's failed sync attempts since its last
 // successful one.
 type SourceFailureRun struct {
+	SourceID            int64
 	SourceType          string
 	Identifier          string
+	ConsecutiveFailures int
+	FailingSince        time.Time
+	LastSuccessAt       time.Time
+	LastError           string
+}
+
+// ReanchorBlockedSource is an active source paused until an operator
+// re-anchors it or marks it history-only.
+type ReanchorBlockedSource struct {
+	SourceID            int64
+	SourceType          string
+	Identifier          string
+	MarkerReason        string
 	ConsecutiveFailures int
 	FailingSince        time.Time
 	LastSuccessAt       time.Time
@@ -42,8 +56,8 @@ func failedAttempt(alias string) string {
 
 // ListSourceFailureRuns returns sources with at least minFailures failed
 // sync attempts since their last successful one, with the newest error.
-// Retired, merged, and history-only sources are left out because nothing
-// syncs them.
+// Retired, merged, history-only, and re-anchor-blocked sources are left out
+// because nothing schedules them.
 func (s *Store) ListSourceFailureRuns(ctx context.Context, minFailures int) ([]SourceFailureRun, error) {
 	rows, err := s.db.QueryContext(ctx, sourceFailureRunsQuery(), minFailures)
 	if err != nil {
@@ -55,7 +69,7 @@ func (s *Store) ListSourceFailureRuns(ctx context.Context, minFailures int) ([]S
 		var run SourceFailureRun
 		var since, lastSuccess nullableTimestamp
 		var lastErr *string
-		if err := rows.Scan(&run.SourceType, &run.Identifier, &run.ConsecutiveFailures, &since, &lastSuccess, &lastErr); err != nil {
+		if err := rows.Scan(&run.SourceID, &run.SourceType, &run.Identifier, &run.ConsecutiveFailures, &since, &lastSuccess, &lastErr); err != nil {
 			return nil, fmt.Errorf("scan source failure run: %w", err)
 		}
 		run.FailingSince = since.Time
@@ -75,7 +89,8 @@ func (s *Store) ListSourceFailureRuns(ctx context.Context, minFailures int) ([]S
 // since its last success. The last success is the newest completed polling
 // run by run ID, the order idx_sync_runs_completed_order serves without a
 // sort. The active CTE is materialized so that lookup runs once per source,
-// not once per failed run, which keeps the query linear in sync history.
+// and failures seeks only that source's failed runs after last_ok_id via
+// idx_sync_runs_failed_order instead of scanning completed history.
 func sourceFailureRunsQuery() string {
 	return `
 		WITH active AS MATERIALIZED (
@@ -88,6 +103,9 @@ func sourceFailureRunsQuery() string {
 				SELECT 1 FROM source_settings ss
 				WHERE ss.source_id = src.id
 				  AND (ss.retired_at IS NOT NULL OR ss.merged_into_source_id IS NOT NULL OR ss.history_only))
+			  AND NOT EXISTS (
+				SELECT 1 FROM archive_metadata am
+				WHERE am.key = '` + beeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT))
 		), failures AS (
 			SELECT a.id AS source_id, COUNT(*) AS failed_runs,
 			       MIN(r.started_at) AS failing_since, MAX(r.id) AS last_failed_id
@@ -97,12 +115,76 @@ func sourceFailureRunsQuery() string {
 			GROUP BY a.id
 			HAVING COUNT(*) >= ?
 		)
-		SELECT a.source_type, a.identifier, f.failed_runs, f.failing_since, last_ok.completed_at, lf.error_message
+		SELECT a.id, a.source_type, a.identifier, f.failed_runs, f.failing_since, last_ok.completed_at, lf.error_message
 		FROM failures f
 		JOIN active a ON a.id = f.source_id
 		JOIN sync_runs lf ON lf.id = f.last_failed_id
 		LEFT JOIN sync_runs last_ok ON last_ok.id = a.last_ok_id
 		ORDER BY a.source_type, a.identifier
+	`
+}
+
+// ListReanchorBlockedSources returns active (non-retired, non-merged,
+// non-history-only) sources that carry a Beeper re-anchor marker, along with
+// the marker reason and any failed polling runs since their last success.
+func (s *Store) ListReanchorBlockedSources(ctx context.Context) ([]ReanchorBlockedSource, error) {
+	rows, err := s.db.QueryContext(ctx, reanchorBlockedSourcesQuery())
+	if err != nil {
+		return nil, fmt.Errorf("list reanchor-blocked sources: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ReanchorBlockedSource
+	for rows.Next() {
+		var src ReanchorBlockedSource
+		var since, lastSuccess nullableTimestamp
+		var lastErr *string
+		if err := rows.Scan(
+			&src.SourceID, &src.SourceType, &src.Identifier, &src.MarkerReason,
+			&src.ConsecutiveFailures, &since, &lastSuccess, &lastErr,
+		); err != nil {
+			return nil, fmt.Errorf("scan reanchor-blocked source: %w", err)
+		}
+		src.FailingSince = since.Time
+		src.LastSuccessAt = lastSuccess.Time
+		if lastErr != nil {
+			src.LastError = *lastErr
+		}
+		out = append(out, src)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list reanchor-blocked sources: %w", err)
+	}
+	return out, nil
+}
+
+func reanchorBlockedSourcesQuery() string {
+	return `
+		WITH blocked AS MATERIALIZED (
+			SELECT src.id, src.source_type, src.identifier, am.value AS marker_reason,
+			       (SELECT ok.id FROM sync_runs ok
+			         WHERE ok.source_id = src.id AND ok.status = 'completed' AND ` + pollingRun("ok") + `
+			         ORDER BY ok.id DESC LIMIT 1) AS last_ok_id
+			FROM sources src
+			JOIN archive_metadata am ON am.key = '` + beeperReanchorMarkerPrefix + `' || CAST(src.id AS TEXT)
+			WHERE NOT EXISTS (
+				SELECT 1 FROM source_settings ss
+				WHERE ss.source_id = src.id
+				  AND (ss.retired_at IS NOT NULL OR ss.merged_into_source_id IS NOT NULL OR ss.history_only))
+		), failures AS (
+			SELECT b.id AS source_id, COUNT(*) AS failed_runs,
+			       MIN(r.started_at) AS failing_since, MAX(r.id) AS last_failed_id
+			FROM blocked b
+			JOIN sync_runs r ON r.source_id = b.id
+			WHERE ` + failedAttempt("r") + ` AND r.id > COALESCE(b.last_ok_id, 0)
+			GROUP BY b.id
+		)
+		SELECT b.id, b.source_type, b.identifier, b.marker_reason,
+		       COALESCE(f.failed_runs, 0), f.failing_since, last_ok.completed_at, lf.error_message
+		FROM blocked b
+		LEFT JOIN failures f ON f.source_id = b.id
+		LEFT JOIN sync_runs lf ON lf.id = f.last_failed_id
+		LEFT JOIN sync_runs last_ok ON last_ok.id = b.last_ok_id
+		ORDER BY b.source_type, b.identifier
 	`
 }
 

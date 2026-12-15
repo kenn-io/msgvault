@@ -290,7 +290,7 @@ test('archived content has an opaque capability boundary and durable conversatio
   await expect.poll(async () => Number.parseFloat(await frame.evaluate(
     (element: HTMLIFrameElement) => element.style.height
   ))).toBeGreaterThan(96);
-  await reading.getByRole('button', { name: 'Expand message 43 from alice@example.com' }).click();
+  await reading.locator('button[data-message-id="43"][aria-expanded="false"]').click();
   const peerCard = page.locator('[data-message-id="43"]');
   await expect(peerCard).toHaveAttribute('aria-current', 'true');
   const peerFrame = peerCard.locator('iframe[title="Message body"]');

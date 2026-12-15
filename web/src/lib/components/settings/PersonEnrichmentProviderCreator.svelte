@@ -15,6 +15,8 @@
     kind,
     existingNames,
     configETag,
+    configSaving,
+    beginProviderSave,
     onSaved,
     onConflict,
   }: {
@@ -22,6 +24,8 @@
     kind: ProviderKind;
     existingNames: string[];
     configETag: string;
+    configSaving: boolean;
+    beginProviderSave: () => (() => void) | undefined;
     onSaved: (document: SettingsDocument, etag: string) => void;
     onConflict: () => void | Promise<void>;
   } = $props();
@@ -32,13 +36,14 @@
   trackUnsavedForm({ dirty: () => expanded && name.trim() !== '', discard: () => cancel() });
   const providerLabel = $derived(kind === 'exa' ? 'Exa' : 'SixtyFour');
   async function createProvider() {
-    if (saving) return;
     const stableName = name.trim();
     const invalid = providerNameError(stableName, existingNames);
     if (invalid) {
       error = invalid;
       return;
     }
+    const release = beginProviderSave();
+    if (!release) return;
     saving = true;
     error = '';
     try {
@@ -66,6 +71,7 @@
       error = cause instanceof Error ? cause.message : `Can't add ${providerLabel}.`;
     } finally {
       saving = false;
+      release();
     }
   }
   function cancel() {
@@ -148,7 +154,7 @@
         type="submit"
         tone="info"
         surface="solid"
-        disabled={saving}
+        disabled={configSaving}
         label={saving ? 'Adding…' : `Add ${providerLabel}`}
       />
     </div>

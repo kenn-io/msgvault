@@ -68,7 +68,9 @@ for (const width of [1280, 390]) {
       expect(spacing.firstGap).toBeGreaterThan(spacing.errorGap);
       expect(spacing.firstGap).toBeLessThanOrEqual(spacing.rowPadding + (provider === 'ollama' ? spacing.rowGap : 0));
       expect(spacing.errorGap).toBeGreaterThanOrEqual(0);
-      if (provider === 'ollama') await expect(row.getByRole('button')).toHaveCount(1);
+      await expect(row.getByRole('button', { name: /^Retry/ })).toHaveCount(1);
+      await expect(row.getByRole('button', { name: 'Build index, Search by meaning' })).toHaveCount(1);
+      if (provider === 'ollama') await expect(row.getByRole('button')).toHaveText(['Retry', 'Build index']);
     });
   }
 }
@@ -83,4 +85,21 @@ test('local search hint follows results', async ({ page }) => {
   await hint.waitFor({ state: 'visible' });
   const tableGap = await hint.evaluate(element => element.getBoundingClientRect().y - document.querySelector('.results-split')!.getBoundingClientRect().bottom);
   expect(tableGap).toBeGreaterThan(0);
+});
+
+test('phone Appearance dropdowns fill the card', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installOperations(page);
+  await page.goto(`/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'settings' }))}`);
+  await page.getByRole('button', { name: 'Appearance', exact: true }).click();
+  for (const name of ['Theme', 'Density']) {
+    const dropdown = page.getByRole('combobox', { name: new RegExp(`^${name}`) });
+    await expect(dropdown).toBeVisible();
+    const gap = await dropdown.evaluate(element => {
+      const fields = element.closest('.settings-fields')!;
+      return fields.getBoundingClientRect().right - parseFloat(getComputedStyle(fields).paddingRight)
+        - element.getBoundingClientRect().right;
+    });
+    expect(Math.abs(gap), name).toBeLessThanOrEqual(1);
+  }
 });

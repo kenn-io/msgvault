@@ -45,9 +45,8 @@ type Options struct {
 	// DB is the pgx-backed handle to the database that contains both
 	// the msgvault main schema and the pgvector embedding tables.
 	DB *sql.DB
-	// Dimension is the default dimension used to eagerly create the
-	// per-dimension HNSW index on first migration. Optional; if zero
-	// the index is created on first CreateGeneration.
+	// Dimension requests eager HNSW setup where supported. Zero defers
+	// index setup until CreateGeneration.
 	Dimension int
 	// BuildScope limits generation coverage to matching messages. Empty
 	// means the full corpus.
@@ -1101,7 +1100,6 @@ func (b *Backend) ResetWatermarkBelow(ctx context.Context, minID int64) error {
 // generic plan. Adding zero to the exact branch's distance prevents an HNSW
 // scan from applying its candidate limit before the generation filter.
 func generationCandidates(dim int, vecArg, genArg, limitArg, from, where string) string {
-	competing := fmt.Sprintf("EXISTS (SELECT 1 FROM index_generations g WHERE g.id <> %s AND g.dimension = %d AND g.state IN ('active', 'building'))", genArg, dim)
 	distance := fmt.Sprintf("e.embedding::vector(%d) <=> %s::vector", dim, vecArg)
 	branch := func(guard, order string) string {
 		return fmt.Sprintf(`SELECT * FROM (
@@ -1110,10 +1108,15 @@ func generationCandidates(dim int, vecArg, genArg, limitArg, from, where string)
 			ORDER BY %s LIMIT %s
 		) candidates`, distance, from, genArg, dim, where, guard, order, limitArg)
 	}
+	if dim > maxHNSWDimensions {
+		// No graph to share: rank only the requested generation and scope.
+		return branch("TRUE", "distance")
+	}
+	competing := fmt.Sprintf("EXISTS (SELECT 1 FROM index_generations g WHERE g.id <> %s AND g.dimension = %d AND g.state IN ('active', 'building'))", genArg, dim)
 	return branch("NOT "+competing, distance) + " UNION ALL " + branch(competing, "("+distance+") + 0")
 }
 
-// Search runs an ANN query against the given generation and returns
+// Search ranks chunks by cosine distance within the given generation and returns
 // the top-k hits (optionally intersected with a structured filter).
 // Uses pgvector's cosine-distance operator (<=>), which returns 0..2;
 // hits are emitted with Score = 1 - distance to align with the

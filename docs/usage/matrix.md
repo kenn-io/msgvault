@@ -197,6 +197,47 @@ decryption failures leave a typed failure marker, and the message and raw event
 stay archived. Changing policy affects future downloads. To remove stored bytes
 that a new policy would exclude, run `msgvault purge-excluded-media`.
 
+## WhatsApp through mautrix-whatsapp
+
+A [mautrix-whatsapp](https://github.com/mautrix/whatsapp) bridge puts each
+WhatsApp chat in a Matrix portal room. Archived as ordinary Matrix rooms,
+those messages would name senders by Matrix ghost IDs, without phone numbers,
+and would never match messages that `import-whatsapp` stores from WhatsApp
+Desktop. When the bridge runs on the same host as msgvault, point `[matrix]`
+at its database instead:
+
+```toml
+[matrix]
+whatsapp_bridge_db = "/var/lib/mautrix-whatsapp/mautrix-whatsapp.db"
+```
+
+Each Matrix sync then skips this account’s supported portal rooms and archives them into one
+`whatsapp` source per number the account linked to the bridge, the same
+source that `import-whatsapp --phone` uses for that number:
+
+- The message ID is the WhatsApp message ID, so a message that both the bridge
+  and a WhatsApp Desktop import see is stored once. A row that another
+  importer stored first stays as it is.
+- Conversations use the Desktop importer's keys (`<digits>@s.whatsapp.net`
+  for direct chats, the group JID for groups).
+- Senders resolve to phone numbers through the bridge's LID map and carry
+  `whatsapp` identifiers. A contact name from the linked phone only fills a
+  blank display name.
+- Media messages retain their label, caption, and attachments, subject to the
+  `[matrix]` media settings.
+- Reactions are imported from the bridge.
+- Edits from the original sender replace the body; replies link to the
+  message they quote.
+- The raw form (`raw_format = matrix_whatsapp_json`) holds the Matrix event,
+  the edit that supplied the body, and the WhatsApp chat, sender and message
+  IDs.
+
+Existing copies in the `matrix` source remain there, so search can show both copies.
+Room inclusion and exclusion settings apply to bridge portals too. Newly included chats import all available history.
+Encrypted bridge events use the Matrix key backup. Missing keys and events refused with 403 or 404 are counted in the sync summary; an unavailable key backup fails the bridge sync. Later syncs retry messages that aren't yet archived. A refused or undecryptable edit of an archived message older than seven days requires `sync-matrix --full`.
+
+msgvault opens the bridge database read-only. Each run imports new history and rechecks archived messages from seven days before the last successful run. `sync-matrix --full` revisits everything. Deletions, edits, and reaction changes on older messages require `--full`. The bridge only knows messages from the moment a number was linked (or what its history sync delivered), so keep an earlier WhatsApp Desktop import for older history.
+
 ## Current limits
 
 - Legacy recovery keys outside Matrix secret storage are not supported.

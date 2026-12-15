@@ -79,6 +79,39 @@ describe('Add to task', () => {
     } finally { view.unmount(); readiness.dispose(); }
   });
 
+  async function openWithKataReady(state: string, status: Promise<void> = Promise.resolve()) {
+    const client = createAPIClient(async input => {
+      const url = (input as Request).url;
+      if (url.endsWith('/integrations/kata/status')) return Response.json({ state: 'ready', project: 'example' });
+      if (url.endsWith('/status')) return status.then(() => Response.json({ state, project: 'example' }));
+      return Response.json(taskLookup());
+    });
+    const readiness = new KataReadiness(client);
+    await waitFor(() => expect(readiness.ready).toBe(true));
+    const view = render(AddToTaskDialog, { props: { client, messageId: 42, title: 'Follow up', email: true, onclose: vi.fn() }, context: new Map([[kataReadinessKey, readiness]]) });
+    return () => { view.unmount(); readiness.dispose(); };
+  }
+
+  it('opens on the Kata tab when the task service is disabled and Kata is ready', async () => {
+    const dispose = await openWithKataReady('disabled');
+    try {
+      await screen.findByRole('textbox', { name: 'Issue title' });
+      expect(screen.getByRole('radio', { name: 'Kata' })).toHaveProperty('ariaChecked', 'true');
+    } finally { dispose(); }
+  });
+
+  it('keeps the tab the user picked before the task service reports disabled', async () => {
+    let report!: () => void;
+    const dispose = await openWithKataReady('disabled', new Promise<void>(resolve => { report = resolve; }));
+    try {
+      await fireEvent.click(await screen.findByRole('radio', { name: 'Kata' }));
+      await fireEvent.click(screen.getByRole('radio', { name: 'Tasks' }));
+      report();
+      await screen.findByText(/Task integration/);
+      expect(screen.getByRole('radio', { name: 'Tasks' })).toHaveProperty('ariaChecked', 'true');
+    } finally { dispose(); }
+  });
+
   it('preserves drafts across provider changes', async () => {
     const client = createAPIClient(async (input) => {
       const request = input as Request;

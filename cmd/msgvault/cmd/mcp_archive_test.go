@@ -108,7 +108,7 @@ func TestMCPArchiveFamilies(t *testing.T) {
 		{"slack", "get_slack_sync_policy", false},
 		{"imap", "draft_reply", false},
 		{"teams", "draft_compose", false}, {"discord", "draft_compose", false},
-		{"whatsapp", "find_chat", false}, {"signal", "find_chat", true}, {"telegram", "find_chat", false}, {"google_chat", "find_chat", false}, {"reddit", "find_chat", false}, {"matrix", "find_chat", false},
+		{"whatsapp", "find_chat", false}, {"signal", "find_chat", true}, {"signal_export", "find_chat", false}, {"telegram", "find_chat", false}, {"google_chat", "find_chat", false}, {"reddit", "find_chat", false}, {"matrix", "find_chat", false},
 		{"apple_messages", "find_chat", false}, {"synctech_sms", "find_chat", false}, {"imazing_csv", "find_chat", false},
 		{"facebook_messenger", "find_chat", false}, {"instagram_export", "find_chat", false}, {"discord_package", "find_chat", true},
 		{"tiktok_export", "find_chat", true},
@@ -180,8 +180,7 @@ func TestMCPArchiveIntegrationProbes(t *testing.T) {
 	}{
 		{"named CardDAV", `[{"connection":"work"}]`, `[]`, "", true, false},
 		{"orphaned CardDAV", `[{"connection":"old","orphaned":true}]`, `[]`, "", false, false},
-		{"Kata enabled", `[]`, kataSettings, "", false, true},
-		{"Kata empty endpoint", `[]`, `[{"key":"integrations.kata.enabled","value":{"boolean":true}},{"key":"integrations.kata.endpoint","value":{"string":""}}]`, "", false, false},
+		{"Kata empty endpoint", `[]`, `[{"key":"integrations.kata.enabled","value":{"boolean":true}},{"key":"integrations.kata.endpoint","value":{"string":""}}]`, "", false, true},
 		{"source timeout", `[{"connection":"default"}]`, kataSettings, "/api/v1/sources/status", true, true},
 		{"CardDAV timeout", `[{"connection":"default"}]`, kataSettings, "/api/v1/carddav/connections", false, true},
 		{"settings timeout", `[{"connection":"default"}]`, kataSettings, "/api/v1/settings", true, false},
@@ -333,8 +332,8 @@ func TestMCPArchiveCatalogBudgets(t *testing.T) {
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 299_239},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 363_642},
+		{"mail only", []string{"mbox"}, 326_692},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 391_095},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)

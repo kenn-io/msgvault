@@ -78,19 +78,19 @@ func originalExportError(err error) error {
 	}
 	switch apiErr.Code {
 	case "invalid_request":
-		return &originalMessageError{message: apiErr.Message, cause: query.ErrInvalidMessageRef}
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrInvalidMessageRef}
 	case apiErrorCodeMessageNotFound:
-		return &originalMessageError{message: apiErr.Message, cause: store.ErrMessageNotFound}
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: store.ErrMessageNotFound}
 	case "thread_not_found":
-		return &originalMessageError{message: apiErr.Message, cause: query.ErrThreadNotFound}
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrThreadNotFound}
 	case "original_message_too_large":
-		return &originalMessageError{message: apiErr.Message, cause: query.ErrOriginalMessageTooLarge}
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrOriginalMessageTooLarge}
 	case "original_mime_unavailable":
-		return &originalMessageError{message: apiErr.Message, cause: query.ErrOriginalMIMEUnavailable}
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrOriginalMIMEUnavailable}
 	case "original_export_unavailable":
-		return &originalMessageError{message: apiErr.Message, cause: query.ErrOriginalExportUnsupported}
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrOriginalExportUnsupported}
 	case "message_ambiguous":
-		return &originalMessageError{message: apiErr.Message, cause: query.ErrAmbiguousReference}
+		return &originalMessageError{message: apiErr.Message, apiErr: apiErr, cause: query.ErrAmbiguousReference}
 	}
 	return err
 }
@@ -100,10 +100,11 @@ func originalExportError(err error) error {
 type originalMessageError struct {
 	message string
 	cause   error
+	apiErr  *APIError
 }
 
-func (e *originalMessageError) Error() string { return e.message }
-func (e *originalMessageError) Unwrap() error { return e.cause }
+func (e *originalMessageError) Error() string   { return e.message }
+func (e *originalMessageError) Unwrap() []error { return []error{e.cause, e.apiErr} }
 
 func messageRecordFromGenerated(record generated.MessageRecord) query.MessageRecord {
 	return query.MessageRecord{

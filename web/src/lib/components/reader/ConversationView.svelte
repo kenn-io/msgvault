@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Button, overlayScrollbars } from '@kenn-io/kit-ui';
+  import { LoadError, Button, overlayScrollbars } from '@kenn-io/kit-ui';
   import { onDestroy, setContext, tick, untrack } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
 
@@ -13,8 +13,13 @@
   import type { ArchiveMessageDetail } from '../../archive/types';
   import { ArchiveMessageLoader } from '../../archive/message-loader.svelte';
   import type { MessageViewMode } from '../../archive/types';
+  import { ExploreAPIError } from '../../explore/api';
+  import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { isEmailMessageType } from '../../explore/models';
   import MessageCard from './MessageCard.svelte';
+  import { gapLabel } from './mail-thread';
+  import ChatThread from './ChatThread.svelte';
+  import { CHAT_BUBBLE_TYPES } from './chat-thread';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
   import { reportError, reportAction, reportWhenVisible } from '../../telemetry/actions';
 
@@ -136,6 +141,7 @@
   onDestroy(() => { titleLoader.cancel(); anchorTitle = ''; });
   let loading = $state(true);
   let error = $state('');
+  let loadFailure = $state<LoadFailure>({ unreachable: false });
   let hasBefore = $state(false);
   let hasAfter = $state(false);
   let total = $state(0);
@@ -164,6 +170,15 @@
   let loadedWindow: { conversation: number; start?: string; end?: string } | undefined;
   const anchorLoaded = $derived(messages.some((message) => message.id === activeAnchor));
   const loadedIDs = $derived(messages.map((message) => message.id));
+  // A chat (WhatsApp, iMessage, SMS…) reads as bubbles; mail and meetings keep the cards.
+  const isChat = $derived(messages.length > 0 && messages.every((message) => CHAT_BUBBLE_TYPES.has((message.message_type ?? '').toLowerCase())));
+  function selectChatMessage(id: number): void {
+    expanded.add(id);
+    ensureBody(id);
+    if (id === activeAnchor) return;
+    activeAnchor = id;
+    onAnchorChange?.(id);
+  }
   $effect(() => { if (error) return reportError(() => apiClient, () => 'message'); });
 
   // Expansion is local: a new anchor that is already inside the loaded
@@ -175,12 +190,12 @@
     const requestedStart = start;
     const requestedEnd = end;
     if (loadedWindow?.conversation === requestedConversation && loadedWindow.start === requestedStart && loadedWindow.end === requestedEnd && untrack(() => messages.some((message) => message.id === requestedAnchor))) {
+      if (untrack(() => activeAnchor) !== requestedAnchor) void revealAnchor(requestedAnchor);
       activeAnchor = requestedAnchor;
       untrack(() => {
         expanded.add(requestedAnchor);
         ensureBody(requestedAnchor);
       });
-      void revealAnchor(requestedAnchor);
       return;
     }
     activeAnchor = requestedAnchor;
@@ -214,6 +229,7 @@
     controller = requestController;
     loading = true;
     error = '';
+    loadFailure = { unreachable: false };
     paging = '';
     pageError = undefined;
     try {
@@ -238,6 +254,7 @@
         messages = [];
         loadedWindow = undefined;
         error = errorMessage(responseError, `Could not load conversation (${response.status})`);
+        loadFailure = loadFailureFrom(new ExploreAPIError(response.status, responseError));
         return;
       }
       messages = data.messages ?? [];
@@ -265,6 +282,7 @@
       loadedWindow = undefined;
       const detail = requestError instanceof Error && requestError.message ? `: ${requestError.message}` : '';
       error = `Conversation network error${detail}`;
+      loadFailure = { unreachable: requestError instanceof TypeError };
     }
   }
 
@@ -309,7 +327,9 @@
       total = data.total;
       await tick();
       if (requestGeneration !== generation || !scroller) return;
-      if (firstCard && offset !== undefined) scroller.scrollTop = firstCard.offsetTop - offset;
+      // Rendering can replace the edge element (a chat bubble moves into an earlier run), so measure it again.
+      const edgeCard = direction === 'before' ? cardFor(edge.id) : undefined;
+      if (edgeCard && offset !== undefined) scroller.scrollTop = edgeCard.offsetTop - offset;
       // The clicked button is gone once its end is reached; keep focus in the thread.
       if (focusedEdge && !focusedEdge.isConnected) scroller.focus({ preventScroll: true });
     } catch (requestError) {
@@ -394,12 +414,15 @@
       subject: message.subject,
       sender: message.is_from_me ? 'You' : message.from,
       senderParticipantID: message.is_from_me ? undefined : message.from_participant_id,
+      ownerParticipantID: message.is_from_me ? message.from_participant_id : undefined,
       recipientParticipants: message.to_participants?.map((recipient) => ({ display: recipient.display, participantID: recipient.participant_id })),
       recipients: message.to ?? [],
       sentAt: message.sent_at,
       snippet: message.snippet,
       messageType: message.message_type,
       relatedMessageId: message.related_message_id,
+      fromMe: message.is_from_me,
+      bodyOmitted: message.body_omitted,
       body: message.body,
       bodyHtml: message.body_html,
       attachments: (message.attachments ?? []).map((attachment) => ({
@@ -437,14 +460,35 @@
   {#if loading && messages.length === 0}
     <p role="status">Loading conversation…</p>
   {:else if error}
-    <div class="load-error">
-      <p role="alert">{error}</p>
-      <Button label="Retry" size="sm" surface="soft" onclick={() => void loadConversation(conversationId, anchorId, start, end)} />
-    </div>
+    <LoadError title={loadFailure.explained ? error : "Can't load conversation"} message={error} code={loadFailure.code} unreachable={loadFailure.unreachable}
+      onretry={() => void loadConversation(conversationId, anchorId, start, end)} align="top" />
   {:else}
     {#if hasBefore}{@render pageControl('before')}{/if}
+    {#if isChat}
+      <ChatThread
+        client={apiClient}
+        messages={messages.map(archiveDetail)}
+        activeId={activeAnchor}
+        bodyPending={(id) => loadingBodies.has(id)}
+        {bodyErrors}
+        {viewModes}
+        onViewModeChange={changeViewMode}
+        onSelect={selectChatMessage}
+        onOpenPerson={onOpenPerson ? (participantID, messageID) => {
+          onAnchorChange?.(messageID);
+          onOpenPerson?.(participantID);
+        } : undefined}
+        {onOpenSettings}
+      />
+    {:else}
     <div class="message-thread">
-      {#each messages as message (message.id)}
+      {#each messages as message, index (message.id)}
+        {@const pause = index > 0 && isEmailMessageType(message.message_type ?? '') && isEmailMessageType(messages[index - 1]!.message_type ?? '')
+          ? gapLabel(
+            { sentAt: messages[index - 1]!.sent_at, fromMe: messages[index - 1]!.is_from_me },
+            { sentAt: message.sent_at, fromMe: message.is_from_me })
+          : ''}
+        {#if pause}<p class="thread-gap">{pause}</p>{/if}
         <MessageCard
           onOpenPerson={onOpenPerson ? (participantID) => {
             onAnchorChange?.(message.id);
@@ -467,6 +511,7 @@
         />
       {/each}
     </div>
+    {/if}
     {#if hasAfter}{@render pageControl('after')}{/if}
     {#if !anchorLoaded}
       <p role="alert">The selected message is not available in this conversation window.</p>
@@ -475,6 +520,15 @@
 </section>
 
 <style>
+  /* The pause between two mails, so a reader sees who kept whom waiting. */
+  .thread-gap {
+    margin: 0;
+    padding: var(--space-1) var(--pane-pad-x);
+    border-bottom: 1px solid var(--border-muted);
+    color: var(--text-muted);
+    font-size: var(--font-size-2xs);
+  }
+
   .conversation-view {
     position: relative;
     display: flex;
@@ -508,21 +562,10 @@
 
   .page-edge,
   .conversation-view > [role='status'],
-  .conversation-view > [role='alert'],
-  .load-error {
+  .conversation-view > [role='alert'] {
     margin: 0;
     padding: var(--pane-pad-y) var(--pane-pad-x);
     color: var(--text-muted);
     font-size: var(--font-size-xs);
-  }
-
-  .load-error {
-    display: grid;
-    justify-items: start;
-    gap: var(--space-2);
-  }
-
-  .load-error p {
-    margin: 0;
   }
 </style>

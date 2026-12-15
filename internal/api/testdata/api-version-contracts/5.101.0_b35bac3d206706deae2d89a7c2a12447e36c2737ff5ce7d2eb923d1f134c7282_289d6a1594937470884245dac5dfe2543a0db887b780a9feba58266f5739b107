@@ -1,0 +1,1 @@
+5.101.0 adds needs_attention health status, attention_sources on authenticated /api/v1/health, and sync_unavailable_hint on /api/v1/sources/status.

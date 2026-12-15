@@ -70,3 +70,76 @@ func TestListSourceFailureRunsCountsFailuresSinceLastSuccess(t *testing.T) {
 	assert.Equal(t, "flaky@example.com", runs[1].Identifier)
 	assert.True(t, runs[1].LastSuccessAt.IsZero(), "a source that never synced has no last success")
 }
+
+func TestListSourceFailureRunsExcludesReanchorBlockedAndListsThemSeparately(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	ctx := t.Context()
+
+	failRun := func(sourceID int64, msg string) {
+		t.Helper()
+		id, err := st.StartSyncContext(ctx, sourceID, "")
+		require.NoError(t, err)
+		require.NoError(t, st.FailSyncContext(ctx, id, msg))
+	}
+
+	// Dead Beeper bridge: 3 failed runs, then re-anchor marker set.
+	blockedWithFailures, err := st.GetOrCreateSourceContext(ctx, "beeper", "dead-bridge")
+	require.NoError(t, err)
+	for range 3 {
+		failRun(blockedWithFailures.ID, "verify beeper sync anchor: bridge deleted")
+	}
+	require.NoError(t, st.SetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(blockedWithFailures.ID), "anchor mismatch"))
+
+	// Newly blocked Beeper source with no prior failed runs still needs attention.
+	blockedFresh, err := st.GetOrCreateSourceContext(ctx, "beeper", "fresh-reanchor")
+	require.NoError(t, err)
+	require.NoError(t, st.SetArchiveMarker(ctx, store.BeeperReanchorMarkerKey(blockedFresh.ID), "IDs reassigned"))
+
+	// Active failing source without re-anchor marker stays in ListSourceFailureRuns.
+	stillFailing, err := st.GetOrCreateSourceContext(ctx, "beeper", "active-failing")
+	require.NoError(t, err)
+	for range 3 {
+		failRun(stillFailing.ID, "unauthorized (401)")
+	}
+
+	runs, err := st.ListSourceFailureRuns(ctx, 3)
+	require.NoError(t, err)
+	require.Len(t, runs, 1, "re-anchor-blocked sources must stay out of failing runs")
+	assert.Equal(t, stillFailing.ID, runs[0].SourceID)
+	assert.Equal(t, "active-failing", runs[0].Identifier)
+
+	blocked, err := st.ListReanchorBlockedSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, blocked, 2)
+	assert.Equal(t, blockedWithFailures.ID, blocked[0].SourceID)
+	assert.Equal(t, "dead-bridge", blocked[0].Identifier)
+	assert.Equal(t, 3, blocked[0].ConsecutiveFailures)
+	assert.Equal(t, "verify beeper sync anchor: bridge deleted", blocked[0].LastError)
+	assert.Equal(t, "anchor mismatch", blocked[0].MarkerReason)
+	assert.False(t, blocked[0].FailingSince.IsZero())
+
+	assert.Equal(t, blockedFresh.ID, blocked[1].SourceID)
+	assert.Equal(t, "fresh-reanchor", blocked[1].Identifier)
+	assert.Equal(t, 0, blocked[1].ConsecutiveFailures)
+	assert.Equal(t, "IDs reassigned", blocked[1].MarkerReason)
+
+	// Marking dead-bridge history-only clears it from both lists even while the marker stays.
+	historyOnly := true
+	_, err = st.UpdateSourceSettingsContext(ctx, blockedWithFailures.ID, store.SourceSettingsUpdate{HistoryOnly: &historyOnly})
+	require.NoError(t, err)
+
+	runs, err = st.ListSourceFailureRuns(ctx, 3)
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	blocked, err = st.ListReanchorBlockedSources(ctx)
+	require.NoError(t, err)
+	require.Len(t, blocked, 1)
+	assert.Equal(t, "fresh-reanchor", blocked[0].Identifier)
+
+	// Accepting re-anchor deletes the marker and clears fresh-reanchor too.
+	_, err = st.UpdateSourceSettingsContext(ctx, blockedFresh.ID, store.SourceSettingsUpdate{AcceptReanchor: true})
+	require.NoError(t, err)
+	blocked, err = st.ListReanchorBlockedSources(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, blocked)
+}

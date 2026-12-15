@@ -466,7 +466,7 @@ type Checkpoint struct {
 
 // SyncRunItem records an individual item outcome within a sync run.
 // Error items are actionable and count toward SyncRun.ErrorsCount; skipped
-// items preserve expected churn such as Gmail messages deleted before fetch.
+// items record expected churn or work deferred pending new input.
 // Resolved items settle earlier acquisition failures once a message is archived.
 type SyncRunItem struct {
 	ID              int64
@@ -1199,6 +1199,57 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	return scanSyncRunItems(rows)
 }
 
+const SyncRunItemPhaseAttachmentRepair = "attachment_repair"
+
+// DeferredAttachmentRepair identifies retained MIME whose last repair could not
+// determine the complete attachment set.
+type DeferredAttachmentRepair struct {
+	MessageID       int64
+	SourceMessageID string
+	Detail          string
+}
+
+// Match both the current identity and the original identity retained by a source merge.
+const attachmentRepairIdentityMatch = `(
+	(r.source_id = m.source_id AND i.source_message_id = m.source_message_id)
+	OR EXISTS (SELECT 1 FROM source_merge_messages sm WHERE sm.message_id = m.id
+		AND sm.original_source_id = r.source_id AND sm.original_message_id = i.source_message_id)
+)`
+
+const latestMessageAttachmentRepairQuery = `SELECT MAX(i.id) FROM sync_run_items i
+	JOIN sync_runs r ON r.id = i.sync_run_id
+	WHERE i.phase = 'attachment_repair'
+	AND i.source_message_id IN (m.source_message_id, COALESCE(
+		(SELECT sm.original_message_id FROM source_merge_messages sm WHERE sm.message_id = m.id), m.source_message_id))
+	AND ` + attachmentRepairIdentityMatch
+
+// ListDeferredAttachmentRepairsContext reads the latest attachment repair
+// outcome per archived identity. These outcomes outlive the acquisition replay
+// boundary and are independent of fetch, ingest and remote image outcomes.
+func (s *Store) ListDeferredAttachmentRepairsContext(ctx context.Context, sourceID int64) ([]DeferredAttachmentRepair, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, m.source_message_id, i.error_message
+		FROM messages m
+		JOIN sync_run_items i ON i.id = (`+latestMessageAttachmentRepairQuery+`)
+		WHERE m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
+		ORDER BY i.id
+	`, sourceID, SyncRunItemStatusSkipped)
+	if err != nil {
+		return nil, fmt.Errorf("list deferred attachment repairs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var repairs []DeferredAttachmentRepair
+	for rows.Next() {
+		var repair DeferredAttachmentRepair
+		if err := rows.Scan(&repair.MessageID, &repair.SourceMessageID, &repair.Detail); err != nil {
+			return nil, fmt.Errorf("scan deferred attachment repair: %w", err)
+		}
+		repairs = append(repairs, repair)
+	}
+	return repairs, rows.Err()
+}
+
 // ListAcquisitionOutcomesContext returns every retained fetch or ingest
 // outcome for a source, newest first.
 func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
@@ -1285,6 +1336,7 @@ func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, 
 	if err == nil {
 		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
+		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
 }
@@ -1389,6 +1441,7 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 	if err == nil {
 		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
+		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
 }

@@ -64,6 +64,46 @@ func assertTableColumn(t *testing.T, header, label, row, value string) {
 	assert.Equal(t, uniseg.StringWidth(header[:headerIndex]), uniseg.StringWidth(row[:rowIndex]), label)
 }
 
+func TestSearchTableMailStates(t *testing.T) {
+	rows := []query.MessageSummary{
+		{ID: 1, Subject: "Lunch", Labels: []string{"INBOX", "draft", "Project"}},
+		{ID: 2, Subject: "Lunch", Labels: []string{"DRAFT"}},
+		{ID: 3, Subject: "Lunch", Labels: []string{"TRASH", "SENT", "SENT"}},
+		{ID: 4, Subject: "Lunch", Labels: []string{"SPAM"}},
+	}
+	var out bytes.Buffer
+	require.NoError(t, writeSearchResultsTableWidth(&out, rows[:1], 0))
+	assert.NotContains(t, out.String(), "STATE")
+
+	for _, width := range []int{0, 20, 80} {
+		out.Reset()
+		require.NoError(t, writeSearchResultsTableWidth(&out, rows, width))
+		lines := strings.Split(out.String(), "\n")
+		require.GreaterOrEqual(t, len(lines), 6)
+		for i, state := range []string{"-", "DRAFT", "SENT,TRASH", "SPAM"} {
+			assert.True(t, strings.HasSuffix(lines[i+2], "  "+state), "%q", lines[i+2])
+		}
+		assertTableColumn(t, lines[0], "STATE", lines[3], "DRAFT")
+		assert.NotContains(t, out.String(), "Project")
+	}
+}
+
+func TestSearchTableHybridStateWithScoresAndSnippet(t *testing.T) {
+	previous := searchShowSnippet
+	searchShowSnippet = true
+	t.Cleanup(func() { searchShowSnippet = previous })
+	rows := []daemonclient.CLIHybridSearchResult{
+		{ID: 1, Subject: "Lunch", SubjectBoosted: true, Message: query.MessageSummary{Labels: []string{"DRAFT"}, Snippet: "Tomorrow"}},
+	}
+	var out bytes.Buffer
+	require.NoError(t, writeHybridResultsTableWidth(&out, rows, true, 80))
+	lines := strings.Split(out.String(), "\n")
+	require.GreaterOrEqual(t, len(lines), 3)
+	assert.Contains(t, lines[2], "Lunch *")
+	assertTableColumn(t, lines[0], "STATE", lines[2], "DRAFT")
+	assertTableColumn(t, lines[0], "SNIPPET", lines[2], "Tomorrow")
+}
+
 func TestSearchTableShortSenderLeavesRoomForSubject(t *testing.T) {
 	subject := strings.Repeat("complete subject ", 5)
 	var out bytes.Buffer

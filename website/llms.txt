@@ -51,7 +51,7 @@ Run `msgvault agent setup` to connect Claude Code and Codex.
 - [LinkedIn Export](https://msgvault.io/docs/usage/linkedin.md)
 - [Text Messages](https://msgvault.io/docs/usage/text-messages.md)
 - [TikTok Export](https://msgvault.io/docs/usage/tiktok-export.md): local DM and own-comment imports
-- [Calendars](https://msgvault.io/docs/usage/calendar.md): Google Calendar, and Microsoft 365 or Outlook.com calendars (Microsoft unreleased)
+- [Calendars](https://msgvault.io/docs/usage/calendar.md): Google Calendar, Microsoft 365 or Outlook.com, and CalDAV calendars (Microsoft and CalDAV unreleased)
 - [Microsoft Teams](https://msgvault.io/docs/usage/teams.md)
 - [Discord](https://msgvault.io/docs/usage/discord.md)
 - [Beeper](https://msgvault.io/docs/usage/beeper.md)

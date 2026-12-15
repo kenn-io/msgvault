@@ -139,8 +139,11 @@
   }
   /* A schedule is one line: presets, the expression when custom, and the zone. */
   .field[data-size='cron'] {
-    width: 100%;
-    max-width: 30rem;
+    max-width: min(30rem, 100%);
+  }
+  /* A set schedule needs the whole line; an unset one is just its presets. */
+  .field[data-size='cron']:has(:global(.cron__zone)) {
+    width: 30rem;
   }
   .off {
     color: var(--text-muted);

@@ -106,8 +106,11 @@ export type PersonContextSummaryResponse = GeneratedParticipantContextSummaryHTT
 export type DomainContextSummaryResponse = GeneratedDomainContextSummaryHTTPResponse;
 export type IdentitySearchSort = GeneratedIdentitySearchSort;
 
+export type TimelineTab = 'day' | 'person' | 'around';
+
 export type ExploreWorkspace =
   | 'everything'
+  | 'timeline'
   | 'files'
   | 'relationships'
   | 'sources'
@@ -150,7 +153,7 @@ export interface ExploreURLState {
   searchMode: ExploreSearchMode;
   filters: ExploreFilter[];
   groupingChain: ExploreGroupDimension[];
-  presentation: 'table' | 'timeline' | 'files';
+  presentation: 'table' | 'timeline' | 'files' | 'conversations';
   sort: ExploreSort[];
   fileSort?: FileSearchSort;
   fileFilenameQuery: string;
@@ -180,6 +183,13 @@ export interface ExploreURLState {
   operationStatus: '' | OperationStatusAuthority;
   settingsAuthority: '' | SettingsNavigationAuthority;
   settingsCategory: string;
+  timelineTab: TimelineTab;
+  /** A local calendar date; empty shows the days up to today. */
+  timelineDate: string;
+  /** The person a Person timeline is with: `person:N`, `participant:N`, or typed text. */
+  timelineWith: string;
+  /** What an Around timeline centers on: an entry reference or a date. */
+  timelineAround: string;
   columns: ExploreColumn[];
   columnWidths: Partial<Record<ExploreColumn, number>>;
   activeRow: string | null;

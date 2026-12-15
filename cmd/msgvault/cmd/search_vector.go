@@ -134,11 +134,15 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 	if explain {
 		headers = append(headers, "RRF", "BM25", "VEC")
 	}
+	states := searchTableStates(len(results), func(i int) []string { return results[i].Message.Labels })
+	if states != nil {
+		headers = append(headers, "STATE")
+	}
 	if searchShowSnippet {
 		headers = append(headers, "SNIPPET")
 	}
 	rows := make([][]searchTableCell, 0, len(results))
-	for _, r := range results {
+	for i, r := range results {
 		from := r.FromEmail
 		if strings.TrimSpace(from) == "" {
 			from = summaryFromDisplay(r.Message)
@@ -159,6 +163,9 @@ func writeHybridResultsTableWidth(out io.Writer, results []daemonclient.CLIHybri
 				searchTableCell{text: formatOptionalScorePtr(r.BM25Score)},
 				searchTableCell{text: formatOptionalScorePtr(r.VectorScore)},
 			)
+		}
+		if states != nil {
+			row = append(row, searchTableCell{text: states[i]})
 		}
 		if searchShowSnippet {
 			row = append(row, searchTableCell{text: searchSnippetText(r.Message.Snippet)})

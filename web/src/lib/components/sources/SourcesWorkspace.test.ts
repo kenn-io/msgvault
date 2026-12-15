@@ -517,8 +517,10 @@ describe('SourcesWorkspace', () => {
     const summary = await screen.findByText('At :00 past every 6th hour');
     expect(summary.getAttribute('title')).toBe('0 */6 * * *');
     expect(screen.queryByText('0 */6 * * *')).toBeNull();
-    expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
-    expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
+    const row = screen.getByRole('row', { name: /Archive/ });
+    expect(within(row).getByText('Partial')).toBeDefined();
+    expect(within(row).getByText(formatDateTime('2026-07-19T18:00:00Z')).closest('span')!.textContent).toBe(`Next sync ${formatDateTime('2026-07-19T18:00:00Z')}`);
+    expect(within(screen.getByRole('region', { name: 'Schedule' })).getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
@@ -1596,5 +1598,50 @@ it('shows Beeper re-anchor guidance even when a stale running sync is present', 
     const syncSection = await screen.findByRole('region', { name: 'Sync' });
     expect(within(syncSection).getByText('Re-anchor required')).toBeDefined();
     expect(within(syncSection).getByRole('button', { name: 'Copy command: msgvault sync-beeper reanchor --account signal' })).toBeDefined();
+    expect(within(syncSection).getByRole('button', { name: 'Copy command: msgvault update-account --source-id 42 --history-only' })).toBeDefined();
+  } finally { view.unmount(); }
+});
+
+it('shows config filter recovery hints for Beeper and non-Beeper sources', async () => {
+  const excludedBeeper = source({
+    id: 43,
+    source_type: 'beeper',
+    identifier: 'whatsapp',
+    display_name: 'WhatsApp',
+    can_sync: false,
+    scheduled: false,
+    sync_unavailable_reason: 'excluded_by_config',
+    sync_unavailable_hint: 'Excluded by beeper.exclude_accounts. Remove "whatsapp" from exclude_accounts and run \'msgvault daemon restart\' to resume syncing, or run \'msgvault update-account --source-id 43 --history-only\' to keep it as history.',
+  });
+  const unlistedGcal = source({
+    id: 44,
+    source_type: 'gcal',
+    identifier: 'user@example.com/holidays',
+    display_name: 'Holidays',
+    can_sync: false,
+    scheduled: false,
+    sync_unavailable_reason: 'not_in_allowlist',
+    sync_unavailable_hint: "Not in gcal.calendars. Add it to gcal.calendars and run 'msgvault daemon restart' to resume syncing.",
+  });
+  const view = render(SourcesWorkspace, {
+    client: createCaptureClient(api([excludedBeeper, unlistedGcal], url => {
+      if (url.pathname.endsWith('/settings')) return Response.json({ settings: [] });
+    }), []),
+  });
+  try {
+    const beeperRow = await screen.findByRole('row', { name: /WhatsApp/ });
+    await fireEvent.click(within(beeperRow).getByRole('button', { name: /WhatsApp/ }));
+    const beeperSync = await screen.findByRole('region', { name: 'Sync' });
+    expect(within(beeperSync).getByText('Excluded by config')).toBeDefined();
+    expect(within(beeperSync).getByText(/Remove "whatsapp" from exclude_accounts and run 'msgvault daemon restart'/)).toBeDefined();
+    expect(within(beeperSync).getByText('Optional: keep as history')).toBeDefined();
+    expect(within(beeperSync).getByRole('button', { name: 'Copy command: msgvault update-account --source-id 43 --history-only' })).toBeDefined();
+
+    const gcalRow = await screen.findByRole('row', { name: /Holidays/ });
+    await fireEvent.click(within(gcalRow).getByRole('button', { name: /Holidays/ }));
+    const gcalSync = await screen.findByRole('region', { name: 'Sync' });
+    expect(within(gcalSync).getByText('Not in allowlist')).toBeDefined();
+    expect(within(gcalSync).getByText(/Add it to gcal\.calendars and run 'msgvault daemon restart'/)).toBeDefined();
+    expect(within(gcalSync).queryByText('Optional: keep as history')).toBeNull();
   } finally { view.unmount(); }
 });

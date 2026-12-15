@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -649,98 +650,20 @@ func TestExportAttachments_NoSelection(t *testing.T) {
 }
 
 func TestExportAttachments_ErrBehavior(t *testing.T) {
-	tests := []struct {
-		name        string
-		attachments []query.AttachmentInfo
-		wantErr     bool
-	}{
-		{
-			name: "invalid content hash sets Err",
-			attachments: []query.AttachmentInfo{
-				{ID: 1, Filename: "file.pdf", ContentHash: ""},
-			},
-			wantErr: true,
-		},
-		{
-			name: "missing file sets Err",
-			attachments: []query.AttachmentInfo{
-				{ID: 1, Filename: "file.pdf", ContentHash: "abc123def456"},
-			},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			env := newTestEnv(t)
-			detail := &query.MessageDetail{
-				ID:          1,
-				Subject:     "Test",
-				Attachments: tt.attachments,
-			}
-			selection := make(map[int]bool)
-			for i := range tt.attachments {
-				selection[i] = true
-			}
-
-			cmd := env.Ctrl.ExportAttachments(detail, selection)
-			require.NotNil(cmd)
-
-			msg := cmd()
-			result, ok := msg.(ExportResultMsg)
-			require.True(ok, "expected ExportResultMsg, got %T", msg)
-
-			if tt.wantErr {
-				assert.Error(result.Err)
-			} else {
-				assert.NoError(result.Err)
-			}
-		})
-	}
-}
-
-func TestExportAttachments_PartialSuccess(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
-	// Partial success: one valid file exports, one missing file fails.
-	// Err should be nil because stats.Count > 0 (some files succeeded).
 	env := newTestEnv(t)
-	outputDir := filepath.Join(env.Dir, "exports")
-	env.Ctrl.attachmentOutputDir = outputDir
-
-	// Create a valid attachment file (must be valid 64-char hex SHA-256 hash)
-	validHash := "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
-	missingHash := "def456abc123def456abc123def456abc123def456abc123def456abc123def4"
-	attachmentsDir := filepath.Join(env.Dir, "attachments")
-	hashDir := filepath.Join(attachmentsDir, validHash[:2])
-	require.NoError(os.MkdirAll(hashDir, 0o755), "failed to create hash dir")
-	require.NoError(os.WriteFile(filepath.Join(hashDir, validHash), []byte("test content"), 0o644), "failed to write attachment")
-
 	detail := &query.MessageDetail{
-		ID:      1,
-		Subject: "Test",
-		Attachments: []query.AttachmentInfo{
-			{ID: 1, Filename: "valid.pdf", ContentHash: validHash},
-			{ID: 2, Filename: "missing.pdf", ContentHash: missingHash},
-		},
+		ID: 1, Subject: "Test",
+		Attachments: []query.AttachmentInfo{{ID: 1, Filename: "file.pdf", ContentHash: ""}},
 	}
-	selection := map[int]bool{0: true, 1: true}
-
-	cmd := env.Ctrl.ExportAttachments(detail, selection)
+	cmd := env.Ctrl.ExportAttachments(detail, map[int]bool{0: true})
 	require.NotNil(cmd)
-
 	msg := cmd()
 	result, ok := msg.(ExportResultMsg)
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
-
-	// Partial success should NOT set Err
-	require.NoError(result.Err, "expected Err to be nil for partial success")
-
-	// Result should contain both success info and error details
-	assert.NotEmpty(result.Result)
-	assert.FileExists(filepath.Join(outputDir, "Test_1.zip"))
+	require.Error(result.Err)
+	assert.Nil(result.retry)
 }
 
 func TestExportAttachments_FullSuccess(t *testing.T) {
@@ -851,6 +774,16 @@ func TestDownloadAttachmentWritesExactFileWithoutOverwrite(t *testing.T) {
 	body, err := os.ReadFile(filepath.Join(outputDir, "invoice_1.pdf"))
 	require.NoError(err)
 	assert.Equal("downloaded invoice", string(body))
+
+	// A link has no stored file to download, and repeating cannot add one.
+	msg = ctrl.DownloadAttachment(query.AttachmentInfo{
+		Filename: "a.pdf", URL: "https://example.com/a.pdf",
+	})()
+	result, ok = msg.(ExportResultMsg)
+	require.True(ok, "expected ExportResultMsg, got %T", msg)
+	require.Error(result.Err)
+	assert.Equal("Download Failed", result.Title)
+	assert.Nil(result.retry)
 }
 
 func TestDownloadAttachmentDefaultsToPrivateDataDirectory(t *testing.T) {
@@ -908,6 +841,8 @@ func TestDownloadAttachmentReportsMarkingFailureAndPreservesFile(t *testing.T) {
 	assert.Equal("Download Failed", result.Title)
 	assert.Contains(result.Result, filepath.Join(outputDir, "invoice.pdf"))
 	assert.FileExists(filepath.Join(outputDir, "invoice.pdf"))
+
+	require.NotNil(result.retry, "a marking failure is retryable")
 }
 
 func TestOpenAttachmentDownloadsThenUsesInjectedOSHandler(t *testing.T) {
@@ -976,6 +911,7 @@ func TestOpenAttachmentBlocksActiveUnknownAndMismatchedTypes(t *testing.T) {
 			require.True(ok, "expected ExportResultMsg, got %T", msg)
 			require.Error(result.Err)
 			assert.Equal("Open Blocked", result.Title)
+			assert.Nil(result.retry)
 			require.ErrorContains(result.Err, "download-only")
 			assert.False(opened)
 			entries, err := os.ReadDir(outputDir)
@@ -1014,6 +950,8 @@ func TestOpenAttachmentDoesNotLaunchWhenQuarantineMarkingFails(t *testing.T) {
 	require.ErrorContains(result.Err, "mark downloaded attachment as untrusted")
 	assert.False(opened)
 	assert.FileExists(filepath.Join(outputDir, "contract.pdf"))
+
+	require.NotNil(result.retry, "a marking failure is retryable")
 }
 
 func TestOpenAttachmentURLRequiresHTTPAndDoesNotDownload(t *testing.T) {
@@ -1041,5 +979,105 @@ func TestOpenAttachmentURLRequiresHTTPAndDoesNotDownload(t *testing.T) {
 	result, ok = msg.(ExportResultMsg)
 	require.True(ok, "expected ExportResultMsg, got %T", msg)
 	require.Error(result.Err)
+	assert.Nil(result.retry)
 	assert.Empty(opened)
+
+	// Without a hash or a URL there is nothing to download or open.
+	msg = ctrl.OpenAttachment(query.AttachmentInfo{
+		Filename: "contract.pdf", MimeType: "application/pdf",
+	})()
+	result, ok = msg.(ExportResultMsg)
+	require.True(ok, "expected ExportResultMsg, got %T", msg)
+	require.Error(result.Err)
+	assert.Equal("Open Failed", result.Title)
+	assert.Nil(result.retry)
+	assert.Empty(opened)
+}
+
+func exportRetryController(t *testing.T, data map[string][]byte) (*ActionController, string) {
+	t.Helper()
+	outputDir := t.TempDir()
+	return NewActionControllerWithOptions(&querytest.MockEngine{}, ActionControllerOptions{
+		AttachmentReader:    mapAttachmentReader{data: data},
+		AttachmentOutputDir: outputDir,
+	}), outputDir
+}
+
+func zipEntryNames(t *testing.T, path string) []string {
+	t.Helper()
+	r, err := zip.OpenReader(path)
+	require.NoError(t, err)
+	defer func() { _ = r.Close() }()
+	var names []string
+	for _, f := range r.File {
+		names = append(names, f.Name)
+	}
+	return names
+}
+
+func TestPartialExportRetryExportsTheWholeSelection(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	const goodHash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	const missingHash = "def456abc123def456abc123def456abc123def456abc123def456abc123def4"
+	data := map[string][]byte{goodHash: []byte("good")}
+	ctrl, _ := exportRetryController(t, data)
+	detail := &query.MessageDetail{ID: 1, Subject: "Test", Attachments: []query.AttachmentInfo{
+		{Filename: "good.pdf", ContentHash: goodHash},
+		{Filename: "missing.pdf", ContentHash: missingHash},
+		{Filename: "link.pdf", URL: "https://example.com/link.pdf"},
+	}}
+
+	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.ExportAttachments(detail, map[int]bool{0: true, 1: true, 2: true}))
+	require.Error(first.Err)
+	require.NotNil(first.retry)
+	assert.Equal("Export Complete", first.Title)
+	firstZip := savedZipPath(first.Result)
+	require.NotEmpty(firstZip)
+	assert.Equal([]string{"good.pdf"}, zipEntryNames(t, firstZip))
+
+	data[missingHash] = []byte("found")
+	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
+	assert.Contains(retried.Result, "Exported 2 attachment(s)")
+	assert.Nil(retried.retry)
+	retryZip := savedZipPath(retried.Result)
+	require.NotEmpty(retryZip)
+	assert.ElementsMatch([]string{"good.pdf", "missing.pdf"}, zipEntryNames(t, retryZip))
+}
+
+// savedZipPath returns the path an export result reports after "Saved to:".
+func savedZipPath(result string) string {
+	_, rest, ok := strings.Cut(result, "Saved to:\n")
+	if !ok {
+		return ""
+	}
+	path, _, _ := strings.Cut(rest, "\n")
+	return path
+}
+
+func TestOpenRetryDownloadsAFreshCopy(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	const hash = "abc123def456abc123def456abc123def456abc123def456abc123def456abc1"
+	ctrl, outputDir := exportRetryController(t, map[string][]byte{hash: []byte("contract")})
+	ctrl.markUntrusted = func(string) error { return nil }
+	var opened []string
+	ctrl.openTarget = func(_ context.Context, target string) error {
+		opened = append(opened, target)
+		if len(opened) == 1 {
+			return errors.New("no opener")
+		}
+		return nil
+	}
+	att := query.AttachmentInfo{Filename: "contract.pdf", MimeType: "application/pdf", ContentHash: hash}
+
+	first := runPeopleCommandMessage[ExportResultMsg](t, ctrl.OpenAttachment(att))
+	require.NotNil(first.retry)
+	// Something else is saved over the first copy before the reader retries.
+	firstCopy := filepath.Join(outputDir, "contract.pdf")
+	require.NoError(os.WriteFile(firstCopy, []byte("replacement"), 0o600))
+	retried := runPeopleCommandMessage[ExportResultMsg](t, first.retry)
+
+	assert.Equal("Attachment Opened", retried.Title)
+	assert.Equal([]string{firstCopy, filepath.Join(outputDir, "contract_1.pdf")}, opened)
 }

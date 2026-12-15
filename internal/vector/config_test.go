@@ -9,7 +9,29 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/embedlocal"
 )
+
+func TestBuiltinTextModelCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		model     string
+		dimension int
+		format    EmbeddingAPIFormat
+		want      bool
+	}{
+		{"Nomic alias", "nomic-embed-text:latest", 768, APIFormatOpenAI, true},
+		{"Granite", embedlocal.Granite30MModel, 384, APIFormatOpenAI, true},
+		{"wrong width", embedlocal.Granite30MModel, 768, APIFormatOpenAI, false},
+		{"unknown", "unknown", 384, APIFormatOpenAI, false},
+		{"wrong format", embedlocal.Granite30MModel, 384, APIFormatKit, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := EmbeddingsConfig{Model: tc.model, Dimension: tc.dimension, APIFormat: tc.format, LocalOnly: true}
+			assert.Equal(t, tc.want, cfg.LocalCompatible())
+		})
+	}
+}
 
 func TestConfig_Validate(t *testing.T) {
 	tests := []struct {
@@ -849,5 +871,26 @@ func TestGenerationPolicyRecognizesStoredFormats(t *testing.T) {
 		{"unrecognized", "old:4", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) { assert.Equal(t, tc.want, NewerGenerationPolicy(tc.fingerprint)) })
+	}
+}
+
+func TestEmbeddingsRequiredFields(t *testing.T) {
+	for _, format := range []EmbeddingAPIFormat{APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual} {
+		t.Run(string(format), func(t *testing.T) {
+			cfg := validConfig().Embeddings
+			cfg.APIFormat = format
+			cfg.Endpoint = ""
+			err := cfg.Validate()
+			var field *FieldError
+			require.ErrorAs(t, err, &field)
+			require.ErrorIs(t, err, ErrRequired)
+			assert.Equal(t, "vector.embeddings.endpoint", field.Key)
+			cfg.Endpoint = "https://example.com"
+			cfg.Model = ""
+			err = cfg.Validate()
+			require.ErrorAs(t, err, &field)
+			require.ErrorIs(t, err, ErrRequired)
+			assert.Equal(t, "vector.embeddings.model", field.Key)
+		})
 	}
 }

@@ -25,6 +25,10 @@ const (
 	maxRecoveryHeaderBytes = 256 * 1024
 )
 
+// DecoderVersion invalidates saved inconclusive attachment repair outcomes.
+// Bump it on any msgvault parser change or enmime upgrade; older builds ignore higher versions.
+const DecoderVersion = 1
+
 var envelopeParser = enmime.NewParser(
 	enmime.SetCustomParseMediaType(parseMediaTypeLenient),
 )
@@ -363,6 +367,12 @@ func parseMediaTypeLenient(value string) (
 ) {
 	mediaType, params, invalidParams, err = mediatype.Parse(value)
 	if err == nil {
+		// Text is a leaf even with a stray boundary parameter. enmime decodes
+		// it as such but otherwise reports content loss on its parent. Ignore
+		// only this unused parsed parameter; RAW and decoding errors are intact.
+		if mediaType == "text/html" || mediaType == "text/plain" {
+			delete(params, "boundary")
+		}
 		return mediaType, params, invalidParams, nil
 	}
 

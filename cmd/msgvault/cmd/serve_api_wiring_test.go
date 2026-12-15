@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/stacktest"
 	"go.kenn.io/msgvault/internal/api"
 	"go.kenn.io/msgvault/internal/apiprotocol"
 	"go.kenn.io/msgvault/internal/config"
@@ -97,16 +98,30 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 	cfg, err := config.Load(configPath, tmp)
 	require.NoError(err)
 
+	type refreshResult struct {
+		mode buildCacheMode
+		err  error
+	}
+	refreshDone := make(chan refreshResult, 4)
 	old := executeBuildCacheSubprocessMode
 	executeBuildCacheSubprocessMode = func(ctx context.Context, mode buildCacheMode) error {
 		command, commandErr := newBuildCacheSubprocessCommand(ctx, mode)
 		if commandErr != nil {
+			select {
+			case refreshDone <- refreshResult{mode: mode, err: commandErr}:
+			case <-ctx.Done():
+			}
 			return commandErr
 		}
 		// os.Executable returns the test runner; retain production arguments
 		// and environment, substituting only the freshly built native CLI.
 		command.Path, command.Args[0] = binary, binary
-		return runBuildCacheSubprocessCommand(command, nil)
+		err := runBuildCacheSubprocessCommand(command, nil)
+		select {
+		case refreshDone <- refreshResult{mode: mode, err: err}:
+		case <-ctx.Done():
+		}
+		return err
 	}
 	t.Cleanup(func() { executeBuildCacheSubprocessMode = old })
 	srv := api.NewServerWithOptions(api.ServerOptions{
@@ -117,6 +132,7 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 		},
 		Logger: slog.New(slog.DiscardHandler),
 	})
+	t.Cleanup(func() { require.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
 	for _, test := range []struct {
 		body, label string
 	}{
@@ -133,6 +149,17 @@ func testPersonRenameHTTPRefreshesCachedPeople(t *testing.T, binary string) {
 		require.Equal(http.StatusOK, response.Code, response.Body.String())
 		person = new(store.Person)
 		require.NoError(json.Unmarshal(response.Body.Bytes(), person))
+		// PATCH waits only up to the bounded refresh budget before returning;
+		// wait for the background derived-cache subprocess it started so a
+		// slow race-instrumented child finishes before inspecting the cache.
+		select {
+		case refresh := <-refreshDone:
+			require.NoError(refresh.err)
+			assert.Equal(buildCacheModeDerived, refresh.mode)
+		case <-time.After(serveLifecycleTestTimeout):
+			stacktest.Dump(t)
+			require.Fail("timed out waiting for derived cache refresh")
+		}
 		assert.False(cacheNeedsBuild(dbPath, analyticsDir).NeedsBuild)
 		people, err := engine.SearchPeople(t.Context(), query.PersonSearchRequest{Query: test.label})
 		require.NoError(err)

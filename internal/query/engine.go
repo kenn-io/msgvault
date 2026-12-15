@@ -19,6 +19,9 @@ var (
 	// ErrMessageBodySearchInvalidQuery means exact body search rejected a
 	// bounded-work query limit before touching the index.
 	ErrMessageBodySearchInvalidQuery = errors.New("invalid message body search query")
+	// ErrSemanticSearchRefused means a semantic search cannot run with this
+	// query or scope; repeating it unchanged fails the same way.
+	ErrSemanticSearchRefused = errors.New("semantic search refused")
 )
 
 // Engine provides query operations for msgvault data.
@@ -48,7 +51,7 @@ type Engine interface {
 	GetAttachmentsByHash(ctx context.Context, contentHash string) ([]AttachmentInfo, error)
 
 	// GetMessageRaw returns the decompressed raw MIME data for a message.
-	// Returns nil, nil if no raw data is stored for the given ID.
+	// Returns nil, nil if no original MIME is stored for the given ID.
 	GetMessageRaw(ctx context.Context, id int64) ([]byte, error)
 
 	// GetMessageSummariesByIDs returns summary-level rows (no body, no

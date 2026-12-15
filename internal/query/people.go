@@ -355,7 +355,7 @@ func (e *DuckDBEngine) searchPeopleLegacy(
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(request.Explore)
+	conditions, args := e.exploreConditions(request.Explore)
 	conditions, err = e.sentIdentityConditions(conditions)
 	if err != nil {
 		return nil, err
@@ -609,11 +609,42 @@ func (e *DuckDBEngine) GetDomain(ctx context.Context, domain string, analyticalC
 	if domain == "" {
 		return nil, fmt.Errorf("%w: domain is required", ErrInvalidExploreRequest)
 	}
+	if identityRequestIsUnfiltered(ExploreRequest{Context: analyticalContext}) && len(analyticalContext.MailingLists) == 0 && len(analyticalContext.AdditionalMailingListGroups) == 0 {
+		return e.indexedDomainSummary(ctx, domain)
+	}
 	result, err := e.searchDomainsLegacy(ctx, DomainSearchRequest{Explore: ExploreRequest{Context: analyticalContext}, Page: PageSpec{Limit: 1}}, domain)
 	if err != nil || len(result.Rows) == 0 {
 		return nil, err
 	}
 	return &result.Rows[0], nil
+}
+
+func (e *DuckDBEngine) indexedDomainSummary(ctx context.Context, domain string) (*DomainSummary, error) {
+	if e.analyticsDir == "" {
+		return nil, &CacheUnavailableError{Readiness: CacheAbsent}
+	}
+	release, err := e.acquireCacheRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	state, err := ReadCacheSyncState(e.analyticsDir)
+	if err != nil {
+		return nil, fmt.Errorf("read committed cache state: %w", err)
+	}
+	rows, err := e.db.QueryContext(ctx, e.unfilteredDomainsSQL("domain = ?", "domain ASC"), domain, 1, 0)
+	if err != nil {
+		return nil, fmt.Errorf("read indexed domain: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	row, _, err := scanIndexedDomain(rows, state.Revision())
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
 }
 
 // GetDomainSummary returns contextual metrics for one exact normalized domain.
@@ -656,7 +687,7 @@ func (e *DuckDBEngine) searchDomainsLegacy(ctx context.Context, request DomainSe
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(request.Explore)
+	conditions, args := e.exploreConditions(request.Explore)
 	conditions, err = e.sentIdentityConditions(conditions)
 	if err != nil {
 		return nil, err

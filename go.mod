@@ -5,15 +5,13 @@ go 1.27.5
 // Carries https://github.com/emersion/go-imap/pull/791 (UTF-8 mailbox names after ENABLE IMAP4rev2)
 replace github.com/emersion/go-imap/v2 => github.com/mariusvniekerk/go-imap/v2 v2.0.0-beta.8.0.20261125121733-f27afa9d3b6a
 
-// Work around scheduled embedding crashes: https://github.com/kenn-io/msgvault/issues/2329
-replace github.com/mattn/go-sqlite3 v1.14.53 => github.com/mattn/go-sqlite3 v1.14.52
-
 require (
 	charm.land/bubbles/v2 v2.2.1
 	charm.land/bubbletea/v2 v2.1.1
 	charm.land/glamour/v2 v2.0.1
 	charm.land/huh/v2 v2.0.3
 	charm.land/lipgloss/v2 v2.1.1
+	cloud.google.com/go v0.123.0
 	github.com/BurntSushi/toml v1.6.0
 	github.com/adrg/xdg v0.5.3
 	github.com/asg017/sqlite-vec-go-bindings v0.1.6
@@ -65,7 +63,8 @@ require (
 	github.com/teambition/rrule-go v1.8.2
 	go.kenn.io/docbank v0.20.0
 	go.kenn.io/kata v0.26.0
-	go.kenn.io/kit v0.66.0
+	go.kenn.io/kit v0.68.0
+	go.kenn.io/kit/kennembed v0.2.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/sdk v1.47.0
 	go.opentelemetry.io/otel/trace v1.47.0

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -61,6 +62,32 @@ func (c searchTableCell) display(width int) string {
 	clipped.WriteString(tail)
 	clipped.WriteString(c.marker)
 	return clipped.String()
+}
+
+// searchTableStates returns nil when the page needs no state column.
+// Use a fixed order and only exact system labels, never arbitrary user labels.
+func searchTableStates(count int, labels func(int) []string) []string {
+	states := make([]string, count)
+	hasState := false
+	for i := range count {
+		rowLabels := labels(i)
+		var matches []string
+		for _, state := range []string{"DRAFT", "SENT", "SPAM", "TRASH"} {
+			if slices.Contains(rowLabels, state) {
+				matches = append(matches, state)
+			}
+		}
+		if len(matches) == 0 {
+			states[i] = "-"
+			continue
+		}
+		hasState = true
+		states[i] = strings.Join(matches, ",")
+	}
+	if !hasState {
+		return nil
+	}
+	return states
 }
 
 // All search shapes share ID, DATE, FROM and SUBJECT as their first columns.

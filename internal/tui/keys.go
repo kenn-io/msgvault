@@ -26,6 +26,7 @@ const (
 	keyNameCtrlU     = "ctrl+u"
 	keyNameCtrlD     = "ctrl+d"
 	keyNameRight     = "right"
+	keyNameLeft      = "left"
 	keyNamePageUp    = "pgup"
 	keyNamePageDown  = "pgdown"
 	keyNameHome      = "home"
@@ -34,6 +35,8 @@ const (
 	listIndicatorBlank = "   "
 	helpLabelHelp      = "? help"
 	helpLabelVertical  = "↑/↓"
+	helpLabelUp        = "↑/k"
+	helpLabelDown      = "↓/j"
 	helpLabelBack      = "Esc back"
 	helpLabelEsc       = "Esc"
 	helpLabelEnter     = "Enter"
@@ -243,7 +246,10 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 			m.swapPeopleMeetingState()
 			m.swapPeopleTextState()
 		}
-		next := nextMode(m.mode, m.textEngine != nil, m.peopleBackend != nil)
+		next := nextMode(m.mode, m.textEngine != nil, m.peopleBackend != nil, m.timelineBackend != nil)
+		if m.mode == modeTimeline {
+			m.cancelTimelineRequest()
+		}
 		m.switchMessageReaderState(next)
 		m.presentationGeneration++
 		m.mode = next
@@ -253,6 +259,12 @@ func (m Model) handleGlobalKeys(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
 		m.inlineSearchLoading = false
 		m.searchLoadingMore = false
 		switch m.mode {
+		case modeTimeline:
+			cmd := m.activateTimeline()
+			if cmd == nil {
+				return m, nil, true
+			}
+			return m, tea.Batch(m.startSpinner(), cmd), true
 		case modeTexts:
 			return m, m.activateTextPresentation(), true
 		case modeMeetings:
@@ -1207,7 +1219,7 @@ func (m Model) handleModalKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case modalDeleteConfirm:
 		return m.handleDeleteConfirmKeys(msg)
 	case modalDeleteResult:
-		return m.handleDeleteResultKeys()
+		return m.handleDeleteResultKeys(msg)
 	case modalQuitConfirm:
 		return m.handleQuitConfirmKeys(msg)
 	case modalAccountSelector:
@@ -1217,9 +1229,9 @@ func (m Model) handleModalKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case modalExportAttachments:
 		return m.handleExportAttachmentsKeys(msg)
 	case modalExportResult:
-		return m.handleExportResultKeys()
+		return m.handleExportResultKeys(msg)
 	case modalError:
-		return m.handleErrorKeys()
+		return m.handleErrorKeys(msg)
 	case modalHelp:
 		return m.handleHelpKeys(msg)
 	case modalNone:
@@ -1239,8 +1251,27 @@ func (m Model) handleDeleteConfirmKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 	return m, nil
 }
 
-func (m Model) handleDeleteResultKeys() (tea.Model, tea.Cmd) {
-	// Any key dismisses the result
+// retryModal closes the open box and repeats what failed when r is pressed on
+// a box that offers it.
+func (m Model) retryModal(msg tea.KeyPressMsg) (Model, tea.Cmd, bool) {
+	retry := m.modalRetry
+	if retry == nil || msg.String() != "r" {
+		return m, nil, false
+	}
+	m.modal = modalNone
+	m.modalRetry = nil
+	m.modalResultTitle = ""
+	m.modalResult = ""
+	m.err = nil
+	cmd := retry(&m)
+	return m, cmd, true
+}
+
+func (m Model) handleDeleteResultKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if updated, cmd, ok := m.retryModal(msg); ok {
+		return updated, cmd
+	}
+	// Any other key dismisses the result
 	m.modal = modalNone
 	m.modalResult = ""
 	return m, nil
@@ -1296,7 +1327,7 @@ func (m Model) handleAccountSelectorKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 			if !previous.matches(selected) {
 				m.invalidateSourceScope()
 			}
-		case modePeople, modeCount:
+		case modePeople, modeTimeline, modeCount:
 		}
 		m.modal = modalNone
 		m.loading = true
@@ -1443,16 +1474,22 @@ func (m Model) startAttachmentAction(cmd tea.Cmd) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-func (m Model) handleExportResultKeys() (tea.Model, tea.Cmd) {
-	// Any key closes the result modal
+func (m Model) handleExportResultKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if updated, cmd, ok := m.retryModal(msg); ok {
+		return updated, cmd
+	}
+	// Any other key closes the result modal
 	m.modal = modalNone
 	m.modalResultTitle = ""
 	m.modalResult = ""
 	return m, nil
 }
 
-func (m Model) handleErrorKeys() (tea.Model, tea.Cmd) {
-	// Any key dismisses the error modal
+func (m Model) handleErrorKeys(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if updated, cmd, ok := m.retryModal(msg); ok {
+		return updated, cmd
+	}
+	// Any other key dismisses the error modal
 	m.modal = modalNone
 	m.modalResult = ""
 	m.err = nil

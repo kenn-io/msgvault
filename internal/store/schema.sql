@@ -2389,6 +2389,8 @@ CREATE INDEX IF NOT EXISTS idx_sync_runs_operations_succeeded
     ON sync_runs(started_at DESC, id DESC) WHERE status = 'completed' AND errors_count = 0;
 CREATE INDEX IF NOT EXISTS idx_sync_runs_completed_order
     ON sync_runs(source_id, id DESC) WHERE status = 'completed';
+CREATE INDEX IF NOT EXISTS idx_sync_runs_failed_order
+    ON sync_runs(source_id, id DESC) WHERE status = 'failed';
 
 -- A cursor page binds the exact membership/order view across every operation
 -- ledger. Aggregate counter checkpoints do not affect this revision.
@@ -2479,6 +2481,8 @@ BEGIN UPDATE operation_history_state SET membership_revision = membership_revisi
 
 CREATE INDEX IF NOT EXISTS idx_sync_run_items_run_status
     ON sync_run_items(sync_run_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_run_items_phase_message
+    ON sync_run_items(phase, source_message_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_source_import_items_source_provider
     ON source_import_items(source_id, provider, status);
 

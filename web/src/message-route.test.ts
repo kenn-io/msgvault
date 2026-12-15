@@ -38,7 +38,7 @@ it.each(['email', 'whatsapp'])('opens a direct %s message in the shell', async (
   const requested: string[] = [];
   render(App, { session: archiveSession(messageType, requested) });
   const reader = await screen.findByRole('complementary', { name: 'Reading pane: Linked message' });
-  expect((await within(reader).findByRole('article', { name: 'Message 42001' })).textContent).toContain('The requested old message');
+  expect((await within(reader).findByRole('article', { name: /^Message 42001( from |$)/ })).textContent).toContain('The requested old message');
   expect(screen.getByRole('navigation', { name: 'Primary' })).toBeDefined();
   expect(screen.getByRole('searchbox', { name: 'Search messages' })).toBeDefined();
   expect(location.pathname).toBe('/');

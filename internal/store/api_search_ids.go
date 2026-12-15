@@ -7,9 +7,8 @@ import (
 	"go.kenn.io/msgvault/internal/search"
 )
 
-// SearchMessageIDsQueryContext resolves a bounded ranked candidate pool without
-// hydrating messages, recipients, or labels. Total counts the entire matching
-// population so callers can distinguish a complete pool from a truncated one.
+// SearchMessageIDsQueryContext resolves a bounded candidate pool without hydrating messages.
+// Total is exact up to limit; limit+1 indicates more matches.
 func (s *Store) SearchMessageIDsQueryContext(
 	ctx context.Context, q *search.Query, limit int,
 ) ([]int64, int64, error) {
@@ -20,20 +19,22 @@ func (s *Store) searchMessageIDsQuery(
 	ctx context.Context, q *search.Query, limit int, ftsAvailable bool,
 ) ([]int64, int64, error) {
 	plan := s.buildMessageSearchSQL(ctx, q, ftsAvailable)
-	from := " FROM messages m " + plan.join + " WHERE " + plan.where
-	var total int64
-	if err := s.db.QueryRowContext(
-		ctx, "SELECT COUNT(*)"+from, plan.args...,
-	).Scan(&total); err != nil {
+	total, err := s.cappedMessageSearchCount(ctx, plan, limit)
+	if err != nil {
 		if plan.fts && ctx.Err() == nil {
 			return s.searchMessageIDsQuery(ctx, q, limit, false)
 		}
 		return nil, 0, fmt.Errorf("count search candidates: %w", err)
 	}
-	args := append(append([]any{}, plan.args...), plan.orderArgs...)
-	args = append(args, limit)
+	order := ""
+	if total > int64(limit) {
+		plan = s.newestMessageSearchPlan(ctx, q, ftsAvailable, true)
+		order = " ORDER BY " + plan.orderBy
+	}
+	from := " FROM messages m" + plan.indexHint + " " + plan.join + " WHERE " + plan.where
+	args := append(append([]any{}, plan.args...), limit)
 	rows, err := s.db.QueryContext(
-		ctx, "SELECT m.id"+from+" ORDER BY "+plan.orderBy+" LIMIT ?", args...,
+		ctx, "SELECT m.id"+from+order+" LIMIT ?", args...,
 	)
 	if err != nil {
 		if plan.fts && ctx.Err() == nil {

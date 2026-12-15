@@ -3,8 +3,10 @@ package client
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"strconv"
 
@@ -431,6 +433,129 @@ func (c *Client) CreateStandalonePerson(
 		fmt.Errorf("unexpected status code: %d", resp.StatusCode),
 		runtime.WithStatusCode(resp.StatusCode))
 	return nil, fmt.Errorf("create standalone person: %w", err)
+}
+
+// TimelineOutput holds either a decoded JSON timeline or raw Markdown text
+// depending on the response Content-Type from GET /api/v1/timeline.
+type TimelineOutput struct {
+	Timeline *generated.TimelineResult
+	Markdown string
+}
+
+// GetTimelineResp extends the generated response with Markdown text when the
+// daemon replies with text/markdown.
+type GetTimelineResp struct {
+	*generated.GetTimelineResp
+
+	Markdown string
+}
+
+// GetTimeline fetches GET /api/v1/timeline and returns either parsed JSON or
+// Markdown text based on the response Content-Type.
+func (c *Client) GetTimeline(
+	ctx context.Context,
+	options *generated.GetTimelineRequestOptions,
+	reqEditors ...runtime.RequestEditorFn,
+) (*TimelineOutput, error) {
+	resp, err := c.GetTimelineWithResponse(ctx, options, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, runtime.NewClientAPIError(
+			fmt.Errorf("unexpected status code: %d", resp.StatusCode),
+			runtime.WithStatusCode(resp.StatusCode),
+		)
+	}
+	return &TimelineOutput{Timeline: resp.JSON200, Markdown: resp.Markdown}, nil
+}
+
+// GetTimelineWithResponse fetches GET /api/v1/timeline while preserving HTTP
+// status, raw body, and either JSON or text/markdown success payloads.
+func (c *Client) GetTimelineWithResponse(
+	ctx context.Context,
+	options *generated.GetTimelineRequestOptions,
+	reqEditors ...runtime.RequestEditorFn,
+) (*GetTimelineResp, error) {
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/timeline",
+		Method:     http.MethodGet,
+		Options:    options,
+	}
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/timeline")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+
+	base := &generated.GetTimelineResp{
+		HTTPResponse: resp.Raw,
+		Body:         resp.Content,
+		StatusCode:   resp.StatusCode,
+	}
+	out := &GetTimelineResp{GetTimelineResp: base}
+
+	decode := func(dst any, targetName string) error {
+		if len(resp.Content) == 0 {
+			return nil
+		}
+		if err := json.Unmarshal(resp.Content, dst); err != nil {
+			return &runtime.ResponseDecodeError{
+				StatusCode:    resp.StatusCode,
+				ContentType:   resp.Headers.Get("Content-Type"),
+				ContentLength: len(resp.Content),
+				TargetType:    targetName,
+				Body:          resp.Content,
+				Err:           err,
+			}
+		}
+		return nil
+	}
+
+	decodeAPIError := func(dst any, targetName string) (*GetTimelineResp, error) {
+		if err := decode(dst, targetName); err != nil {
+			return out, err
+		}
+		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
+	}
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		mediaType, _, _ := mime.ParseMediaType(resp.Headers.Get("Content-Type"))
+		if mediaType == "text/markdown" {
+			out.Markdown = string(resp.Content)
+			return out, nil
+		}
+		base.JSON200 = new(generated.GetTimelineResponse)
+		if err := decode(base.JSON200, "GetTimelineResponse"); err != nil {
+			return out, err
+		}
+		return out, nil
+	case http.StatusBadRequest:
+		base.JSON400 = new(generated.GetTimelineErrorResponse)
+		return decodeAPIError(base.JSON400, "GetTimelineErrorResponse")
+	case http.StatusUnauthorized:
+		base.JSON401 = new(generated.GetTimelineErrorResponseJSON)
+		return decodeAPIError(base.JSON401, "GetTimelineErrorResponseJSON")
+	case http.StatusForbidden:
+		base.JSON403 = new(generated.GetTimelineErrorResponseJSON403)
+		return decodeAPIError(base.JSON403, "GetTimelineErrorResponseJSON403")
+	case http.StatusConflict:
+		base.JSON409 = new(generated.GetTimelineErrorResponseJSON409)
+		return decodeAPIError(base.JSON409, "GetTimelineErrorResponseJSON409")
+	case http.StatusInternalServerError:
+		base.JSON500 = new(generated.GetTimelineErrorResponseJSON500)
+		return decodeAPIError(base.JSON500, "GetTimelineErrorResponseJSON500")
+	case http.StatusServiceUnavailable:
+		base.JSON503 = new(generated.GetTimelineErrorResponseJSON503)
+		return decodeAPIError(base.JSON503, "GetTimelineErrorResponseJSON503")
+	default:
+		base.JSONDefault = new(generated.GetTimelineErrorResponseJSONDefault)
+		return decodeAPIError(base.JSONDefault, "GetTimelineErrorResponseJSONDefault")
+	}
 }
 
 type httpClientDoer struct {
