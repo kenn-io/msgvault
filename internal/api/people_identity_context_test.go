@@ -170,3 +170,20 @@ func TestParticipantDetailContinuesWhenIdentityContextFails(t *testing.T) {
 	}}, body.Identifiers)
 	assert.Contains(logs.String(), "participant identity context lookup failed")
 }
+
+func TestParticipantDetailHydratesObservedEmailName(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	id, err := st.EnsureParticipant("alice@example.com", "Alice Example", "example.com")
+	require.NoError(t, err)
+	engine := &peopleAPIEngine{MockEngine: &querytest.MockEngine{}, person: &query.PersonSummary{
+		ID: id, Identifiers: []query.PersonIdentifier{{Type: "email", Value: "alice@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: id}},
+	}}
+	response := httptest.NewRecorder()
+	newPeopleAPIServerWithStore(engine, st).Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/participants/%d", id), nil))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var body query.PersonSummary
+	require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
+	require.Len(t, body.Identifiers, 1)
+	assert.Equal(t, "Alice Example", body.Identifiers[0].ParticipantDisplayName)
+	assert.Equal(t, "participants", body.Identifiers[0].Provenance)
+}
