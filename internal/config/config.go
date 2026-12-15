@@ -1339,6 +1339,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 	cfg.Vector.DBPath = expandPath(cfg.Vector.DBPath)
 	cfg.Vector.Multimodal.CapabilitiesFile = expandPath(cfg.Vector.Multimodal.CapabilitiesFile)
 	cfg.IMessage.DBPath = expandPath(cfg.IMessage.DBPath)
+	cfg.Matrix.WhatsAppBridgeDB = expandPath(cfg.Matrix.WhatsAppBridgeDB)
 	for i := range cfg.WhatsAppApple {
 		cfg.WhatsAppApple[i].Path = expandPath(cfg.WhatsAppApple[i].Path)
 		if !cfg.WhatsAppApple[i].Enabled {
@@ -1373,6 +1374,7 @@ func decodeConfig(cfg *Config, path string, explicit, homeOverride bool, content
 		cfg.Vector.DBPath = resolveRelative(cfg.Vector.DBPath, cfg.HomeDir)
 		cfg.Vector.Multimodal.CapabilitiesFile = resolveRelative(cfg.Vector.Multimodal.CapabilitiesFile, cfg.HomeDir)
 		cfg.IMessage.DBPath = resolveRelative(cfg.IMessage.DBPath, cfg.HomeDir)
+		cfg.Matrix.WhatsAppBridgeDB = resolveRelative(cfg.Matrix.WhatsAppBridgeDB, cfg.HomeDir)
 		for i := range cfg.WhatsAppApple {
 			cfg.WhatsAppApple[i].Path = resolveRelative(cfg.WhatsAppApple[i].Path, cfg.HomeDir)
 		}
@@ -1976,6 +1978,11 @@ type MatrixConfig struct {
 	MediaScope           string                        `toml:"media_scope"`
 	MediaMaxParticipants int                           `toml:"media_max_participants"`
 	AccountsConfig       map[string]MediaAccountConfig `toml:"accounts_config"`
+	// WhatsAppBridgeDB is the SQLite database of a mautrix-whatsapp bridge
+	// that the Matrix account uses. Its portal rooms are archived into
+	// native whatsapp sources, one per bridge login, instead of as Matrix
+	// rooms. Empty disables it.
+	WhatsAppBridgeDB string `toml:"whatsapp_bridge_db"`
 }
 
 type TelegramConfig struct {
