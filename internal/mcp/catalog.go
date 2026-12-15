@@ -119,6 +119,7 @@ type catalogToolHandler func(*handlers, context.Context, toolRequest) (*toolResu
 type toolDefinition struct {
 	name         string
 	description  string
+	searchTerms  []string
 	annotations  *sdkmcp.ToolAnnotations
 	availability func(catalogCapabilities) bool
 	security     toolSecurityClass
@@ -228,7 +229,11 @@ func operationCatalog(opts ServeOptions, _ *handlers) []toolDefinition {
 		}
 	}
 	if opts.Calendar != nil {
-		definitions = append(definitions, stableCalendarTools()...)
+		for _, definition := range stableCalendarTools() {
+			if !opts.DelegatedOnly || calendarToolGranted(definition.name, opts.GrantPermissions) {
+				definitions = append(definitions, definition)
+			}
+		}
 	}
 	if opts.Drafts != nil {
 		for _, command := range opts.DraftCommands {

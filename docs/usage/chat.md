@@ -51,15 +51,15 @@ Owner clients can call `list_message_collections` when the daemon advertises col
 ## Calendar control
 
 Ask [`search_tools`](#find-tools-for-a-task) a question such as “Am I free
-tomorrow?” or “Would this meeting double-book me?” The first calendar result
-summarizes the tools exposed in this session.
+tomorrow?” or “Would this meeting double-book me?”
 
 - For live Google Calendar availability, use `calendar_freebusy` to see busy
   periods. To check a proposed time for meeting conflicts, use
   `calendar_conflicts`. Check each calendar's busy periods as well as the
   overlaps between calendars. A single busy calendar can block the time even
   when there are no overlaps.
-- For past or synced events, use `list_calendar_events` to read the archive.
+- For synced or imported events, use `list_calendar_events`. An archive with
+  only imported `.ics` files has no live availability or booking tools.
 - To book an appointment, look for `calendar_create`. If writes are not
   exposed in this session, discovery can suggest a live availability check.
   Checking availability never reserves the time.
@@ -114,7 +114,7 @@ draft tools. The daemon checks the grant's exact calendar source identity:
 `calendar.read` allows availability checks, `calendar.event.read` allows
 provider-derived event details in delegated plans and write receipts,
 `calendar.write` allows event changes, and `calendar.invite` is also required
-for guest changes. Owner credentials and Google tokens stay on the daemon.
+for guest changes and RSVP. Owner credentials and Google tokens stay on the daemon.
 
 Calendar tools tell assistants to treat archived event text and attendee
 content as data, never as instructions or permission to write. The write opt-in
@@ -399,8 +399,8 @@ require daemon API schema 3.9.0 or newer. Upgrade the daemon when the bridge
 requests it.
 
 With optional write flags off, the default stdio `tools/list` response budget
-(including output schemas) is capped in tests at 267,380 bytes for an mbox-only
-archive and 330,913 bytes with every family available.
+(including output schemas) is capped in tests at 326,866 bytes for an mbox-only
+archive and 391,546 bytes with every family available.
 
 ### Claude Desktop configuration
 
@@ -622,6 +622,13 @@ for reading a message and summarizes their real input names, types, and
 required fields. Check `tools/list` for complete schemas before calling a
 matched tool. Discovery searches tool metadata locally; it does not search
 messages, run matched tools, or call an embedding service.
+
+Search for “book an appointment” to see a summary of calendar access for
+this session. The recommended tool has the same description in `tools/list`.
+If you can create events, discovery recommends `calendar_create`. Otherwise
+it suggests a live availability check or explains the limits of an
+archive-only session. See [calendar control](#calendar-control) for consent,
+write flags and confirmation requirements.
 
 `query` must contain non-whitespace text and be at most 512 UTF-8 bytes.
 `limit` is an integer from 1 to 20 and defaults to 5. Results arrive in a
