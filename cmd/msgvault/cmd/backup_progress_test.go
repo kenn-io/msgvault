@@ -440,3 +440,23 @@ func TestBackupProgressRenderer_IntegrityIndeterminateTTY(t *testing.T) {
 	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageIntegrityCheck, Done: 1, Total: 1, Final: true})
 	require.Contains(t, buf.String(), "100%")
 }
+
+func TestBackupVerifyProgressBeforeFirstEvent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		r := newBackupVerifyProgressRenderer(&buf)
+		defer func() { r.finish(); synctest.Wait() }()
+		require.Contains(t, buf.String(), "verify: in progress")
+		synctest.Sleep(30 * time.Second)
+		synctest.Wait()
+		require.Contains(t, buf.String(), "verify: heartbeat, in progress 30s")
+		require.NotContains(t, buf.String(), "last reported")
+		r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Done: 1, Total: 2})
+		require.Contains(t, buf.String(), "verify: 1/2", "the first measurement must render immediately")
+		var immediate bytes.Buffer
+		r2 := newBackupVerifyProgressRenderer(&immediate)
+		defer func() { r2.finish(); synctest.Wait() }()
+		r2.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Done: 1, Total: 2})
+		require.Contains(t, immediate.String(), "verify: 1/2", "initial status must not throttle a measurement")
+	})
+}

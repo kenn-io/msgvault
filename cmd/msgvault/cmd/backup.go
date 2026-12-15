@@ -208,7 +208,7 @@ func runBackupVerify(cmd *cobra.Command, args []string) error {
 	// only admits "backup create"), so cmd.OutOrStdout() here is always the
 	// real end-user process's own stdout: auto-detection is safe without a
 	// --progress flag to route it through a subprocess boundary.
-	renderer := newBackupProgressRenderer(cmd.OutOrStdout(), progressModeAuto)
+	renderer := newBackupVerifyProgressRenderer(cmd.OutOrStdout())
 	// An error mid-stage leaves the in-place TTY line open; close it so the
 	// error prints on its own row.
 	defer renderer.finish()

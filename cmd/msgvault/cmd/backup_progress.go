@@ -96,6 +96,18 @@ func newBackupProgressRenderer(out io.Writer, mode progressOutputMode) *backupPr
 	return &backupProgressRenderer{mode: mode, out: out}
 }
 
+// newBackupVerifyProgressRenderer reports the stage before Kit's first event.
+func newBackupVerifyProgressRenderer(out io.Writer) *backupProgressRenderer {
+	r := newBackupProgressRenderer(out, progressModeAuto)
+	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Total: -1})
+	r.mu.Lock()
+	// The initial status is not a measurement and must not throttle the first one.
+	r.lastRender = time.Time{}
+	r.lastHeartbeat = time.Now()
+	r.mu.Unlock()
+	return r
+}
+
 func (r *backupProgressRenderer) writer() io.Writer {
 	if r.out == nil {
 		return os.Stdout
@@ -168,7 +180,7 @@ func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
 		}
 	}
 
-	indeterminate := ev.Stage == backup.ProgressStageIntegrityCheck && !ev.Final
+	indeterminate := (ev.Stage == backup.ProgressStageIntegrityCheck || ev.Total < 0) && !ev.Final
 	if r.outputMode() == progressModePlain {
 		if indeterminate {
 			_, _ = fmt.Fprintf(r.writer(), "%s: in progress%s\n", label, r.elapsedSuffix())
@@ -210,7 +222,7 @@ func (r *backupProgressRenderer) render(ev backup.ProgressEvent) {
 // measures the current work or its throughput. The caller holds r.mu.
 func (r *backupProgressRenderer) renderPlainHeartbeat() {
 	ev := r.lastEvent
-	if ev.Stage == backup.ProgressStageIntegrityCheck {
+	if ev.Stage == backup.ProgressStageIntegrityCheck || ev.Total < 0 {
 		_, _ = fmt.Fprintf(r.writer(), "%s: heartbeat, in progress%s\n", backupProgressStageLabel(ev.Stage), r.elapsedSuffix())
 		return
 	}
