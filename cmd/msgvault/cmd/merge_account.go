@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/accountops"
+	"go.kenn.io/msgvault/internal/textutil"
 )
 
 func newMergeAccountCmd() *cobra.Command {
@@ -48,6 +49,16 @@ func newMergeAccountCmd() *cobra.Command {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Source %d into %d: %d messages moved, %d duplicates hidden, %d ambiguous matches preserved (dry-run: %t, already merged: %t)\n", result.FromSourceID, result.IntoSourceID, result.MessagesMoved, result.DuplicatesHidden, result.AmbiguousMatches, result.DryRun, result.AlreadyMerged)
 			if err != nil {
 				return fmt.Errorf("write merge report: %w", err)
+			}
+			if !result.DryRun && !result.AlreadyMerged && result.MessagesMoved > 0 {
+				if request.Into != "" {
+					_, err = fmt.Fprintf(cmd.OutOrStdout(), "Later backfill can repeat merged chat history. Preview with: msgvault deduplicate --account %s --across-conversations --dry-run\n", shellQuoteBeeperArg(textutil.SanitizeTerminal(request.Into)))
+				} else {
+					_, err = fmt.Fprintln(cmd.OutOrStdout(), "Later backfill can repeat merged chat history. Preview with: msgvault deduplicate --account <destination> --across-conversations --dry-run")
+				}
+				if err != nil {
+					return fmt.Errorf("write merge notice: %w", err)
+				}
 			}
 			return nil
 		},

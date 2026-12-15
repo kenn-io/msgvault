@@ -5572,11 +5572,19 @@ opt in to cross-source deduplication.
 | `--account` | Scope dedup to one account |
 | `--collection` | Dedup across every member account of a collection |
 | `--content-hash` | Also detect duplicates by normalized raw MIME content |
+| `--across-conversations` | Preview or hide reviewed archive-only chat duplicates within one account |
+| `--pair <archive>:<live>:<fingerprint>` | Select a reviewed chat pair; repeatable |
 | `--prefer` | Comma-separated source type preference order |
 | `--undo <batch-id>` | Restore rows hidden by a previous dedup run; repeatable |
 | `--delete-dups-from-source-server` | Stage same-source pruned duplicates for remote deletion |
 | `--no-backup` | Skip the database backup before merging |
 | `-y`, `--yes` | Skip confirmation prompt |
+
+Chat mode requires one `--account` and `--dry-run` or `--yes`. Apply requires
+at least one token from a dry run; changed plans fail atomically. Ambiguous
+copies and unique historical evidence remain visible. Undo restores visibility;
+`delete-deduped` permanently purges selected hidden rows. See
+[Deduplication](usage/deduplication.md) for details.
 
 ---
 

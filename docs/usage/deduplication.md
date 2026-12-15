@@ -101,6 +101,37 @@ The unscoped form is the safest default. It processes each account independently
 
 This boundary protects sent-message provenance. If Alice's Sent copy and Bob's Inbox copy share one `Message-ID`, both must survive, and per-account scope guarantees they do.
 
+## Duplicate chats after an account merge
+
+A later chat backfill can create new conversations containing messages already
+moved by `merge-account`. Preview one account first:
+
+```bash
+msgvault deduplicate --account <name> --across-conversations --dry-run
+```
+
+Review the conversation titles, match counts and unmatched counts. Apply only
+reviewed pairs by copying their tokens from the preview; repeat `--pair` to
+select several pairs in one batch:
+
+```bash
+msgvault deduplicate --account <name> --across-conversations --yes --pair <archive>:<live>:<fingerprint>
+```
+
+The command hides only unambiguous exact matches from the archive-only side.
+It compares timestamps, effective direction, full text and HTML, and all
+attachment occurrences. In group chats it also compares sender identity.
+Repeats, competing copies anywhere in the source, missing evidence, replies to
+the archive copy, differing mentions, unique reactions or loop decisions,
+and uncertain MIME or attachment content remain visible for review. Source-deleted
+messages are skipped. If a selected pair changes after preview, the whole batch
+fails; run the preview again. `--dry-run` never writes, even with `--yes`.
+
+The command prints a batch ID for `msgvault deduplicate --undo <batch-id>`,
+which restores visibility. No loop decisions are copied. This command deletes
+nothing; `delete-deduped` is a separate permanent purge and prevents undo of
+purged rows. The usual backup and PostgreSQL `--no-backup` rules below apply.
+
 ## The safety ladder
 
 Every dedup-related command sits on one of five rungs, from 00 through 04. Rung 00 is an automatic backup, and you climb the remaining rungs deliberately, one explicit action at a time. msgvault never escalates from one rung to the next on its own: applying deduplication never triggers a local hard delete, and a local hard delete never triggers a remote delete.
