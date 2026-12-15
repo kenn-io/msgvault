@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calevent"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -992,12 +993,13 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 	metadata := make(map[int64]APIMessage, len(ids))
 	// Saved speech is searchable, so it is classified with the body.
 	voice := make(map[int64]string)
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), COALESCE(m.metadata, ''), `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
 		var msg APIMessage
-		var speech string
-		if err := rows.Scan(&msg.ID, &msg.Subject, &msg.Snippet, &msg.ConversationTitle, &speech); err != nil {
+		var rawMetadata, speech string
+		if err := rows.Scan(&msg.ID, &msg.Subject, &msg.Snippet, &msg.ConversationTitle, &rawMetadata, &speech); err != nil {
 			return err
 		}
+		msg.ImportedRecords = mailrecords.ImportedFromMetadata(rawMetadata)
 		metadata[msg.ID] = msg
 		if speech != "" {
 			voice[msg.ID] = speech
@@ -1012,7 +1014,7 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 		if !ok {
 			return fmt.Errorf("classification message %d not found", messages[i].ID)
 		}
-		messages[i].Subject, messages[i].Snippet, messages[i].ConversationTitle = msg.Subject, msg.Snippet, msg.ConversationTitle
+		messages[i].Subject, messages[i].Snippet, messages[i].ConversationTitle, messages[i].ImportedRecords = msg.Subject, msg.Snippet, msg.ConversationTitle, msg.ImportedRecords
 	}
 	if err := s.batchPopulateAttachments(ctx, messages, ids); err != nil {
 		return err

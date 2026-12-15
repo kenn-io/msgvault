@@ -58,7 +58,8 @@ func (s *Server) classifyVerification(ctx context.Context, ids []int64) (map[int
 		var wg sync.WaitGroup
 		for i, msg := range messages {
 			wg.Go(func() {
-				results[i] = verification.Is(messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename }))
+				content := messageVerificationContent(msg.Subject, msg.Snippet, msg.ConversationTitle, msg.BodyText, msg.BodyHTML, len(msg.Attachments), func(i int) string { return msg.Attachments[i].Filename })
+				results[i] = verification.Is(content) || mailrecords.WithholdsImported(content, msg.ImportedRecords)
 			})
 		}
 		wg.Wait()

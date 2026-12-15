@@ -247,10 +247,10 @@ func TestAgentVerificationImportedRecords(t *testing.T) {
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir(), Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}, Store: st, Logger: testLogger()})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { requirements.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	_, token, _, err := srv.agentGrants.Issue("masked", []agentgrant.Permission{agentgrant.PermissionMessageRead},
+	_, token, _, err := srv.agentGrants.Issue("masked", []agentgrant.Permission{agentgrant.PermissionMessageRead, agentgrant.PermissionSearchRead},
 		[]agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	requirements.NoError(err)
-	_, allowedToken, _, err := srv.agentGrants.Issue("allowed", []agentgrant.Permission{agentgrant.PermissionMessageRead, agentgrant.PermissionVerificationRead},
+	_, allowedToken, _, err := srv.agentGrants.Issue("allowed", []agentgrant.Permission{agentgrant.PermissionMessageRead, agentgrant.PermissionSearchRead, agentgrant.PermissionVerificationRead},
 		[]agentgrant.SourceRef{{ID: source.ID, Type: source.SourceType, Identifier: source.Identifier}}, time.Time{})
 	requirements.NoError(err)
 	// A nil engine reads through the store.
@@ -266,6 +266,10 @@ func TestAgentVerificationImportedRecords(t *testing.T) {
 			assertions := assert.New(t)
 			_, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "reader@example.test", tc.name, tc.subject, tc.body)
 			requirements.NoError(err)
+			if tc.body != "" {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet = ? WHERE id = ?`), tc.body, id)
+				requirements.NoError(err)
+			}
 			metadata := fmt.Sprintf(`{"imported_records":[{"type":"Order","fields":{%q:%q}}]}`, tc.field, tc.value)
 			requirements.NoError(st.SetMessageMetadataContext(t.Context(), id, sql.NullString{String: metadata, Valid: true}))
 			for name, engine := range engines {
@@ -305,6 +309,33 @@ func TestAgentVerificationImportedRecords(t *testing.T) {
 							assertions.NotContains(w.Body.String(), tc.value, "%s %s %s", caller.name, name, path)
 							if tc.body != "" {
 								assertions.NotContains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, path)
+							}
+						}
+					}
+				}
+				if tc.body != "" {
+					for _, listPath := range []string{"/messages", "/search?q=" + tc.subject} {
+						for _, caller := range []struct {
+							name    string
+							allowed bool
+							header  string
+							value   string
+						}{
+							{"owner", true, "X-Api-Key", "owner"},
+							{"authorized", true, apiprotocol.AgentTokenHeader, allowedToken},
+							{"masked", false, apiprotocol.AgentTokenHeader, token},
+						} {
+							req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1"+listPath, nil)
+							requestCount++
+							req.RemoteAddr = fmt.Sprintf("192.0.2.%d:1234", requestCount)
+							req.Header.Set(caller.header, caller.value)
+							w := httptest.NewRecorder()
+							srv.Router().ServeHTTP(w, req)
+							requirements.Equal(http.StatusOK, w.Code, w.Body.String())
+							if caller.allowed {
+								assertions.Contains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, listPath)
+							} else {
+								assertions.NotContains(w.Body.String(), tc.body, "%s %s %s", caller.name, name, listPath)
 							}
 						}
 					}
