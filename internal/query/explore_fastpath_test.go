@@ -34,13 +34,13 @@ func buildFastPathEquivalenceEngine(t *testing.T) (*DuckDBEngine, fastPathFixtur
 
 	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
-	email1 := b.AddMessage(MessageOpt{Subject: "Quarterly report", SentAt: base, SizeEstimate: 100, SourceID: gmail})
+	email1 := b.AddMessage(MessageOpt{Subject: "Quarterly report", SentAt: base, SizeEstimate: 100, SourceID: gmail, SenderID: &alice})
 	b.AddFrom(email1, alice, "Alice Adams")
 	b.AddTo(email1, owner, "")
 	b.AddAttachmentWithMIME(1, email1, 2048, "report.pdf", "application/pdf")
 	b.AddAttachmentWithMIME(2, email1, 512, "notes.txt", "text/plain")
 
-	email2 := b.AddMessage(MessageOpt{Snippet: "hello there", SentAt: base.Add(time.Hour), SourceID: gmail})
+	email2 := b.AddMessage(MessageOpt{Snippet: "hello there", SentAt: base.Add(time.Hour), SourceID: gmail, SenderID: &bob})
 	b.AddFrom(email2, bob, "")
 	b.AddTo(email2, owner, "")
 	b.AddCc(email2, alice, "")
