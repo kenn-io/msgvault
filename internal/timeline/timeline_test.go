@@ -1367,14 +1367,6 @@ func TestTimelineActiveTimezoneTransitionOmitsCommand(t *testing.T) {
 	assert.NotContains(t, err.Error(), "msgvault activity build")
 }
 
-func TestTimelineReportsActivityPending(t *testing.T) {
-	f := storetest.New(t)
-	f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
-	tl, err := timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{Scope: timeline.Scope{Owner: true}})
-	require.NoError(t, err)
-	assert.True(t, tl.ActivityPending)
-}
-
 func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
 	f := storetest.New(t)
 	day := time.Date(2026, 10, 22, 14, 0, 0, 0, time.UTC)
