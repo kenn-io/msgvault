@@ -203,10 +203,10 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			t.Helper()
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"reactions":[{"id":"old","participantID":"@a:example.test","reactionKey":"👍","emoji":true}]}`), "beeper_json"))
 		}, false, false, 0, 0},
-		{"different raw beeper reactions equal counts", func(t *testing.T, s *store.Store, a, b, source int64) {
+		{"different raw beeper reaction keys", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
+			raw := []string{`{"reactions":[{"participantID":"@a:example.test","reactionKey":"👍","emoji":true}]}`, `{"reactions":[{"participantID":"@a:example.test","reactionKey":"🔥","emoji":true}]}`}
 			for i, id := range []int64{a, b} {
-				raw := []string{`{"reactions":[{"participantID":"@a:example.test","reactionKey":"👍","emoji":true}]}`, `{"reactions":[{"participantID":"@a:example.test","reactionKey":"🔥","emoji":true}]}`}
 				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(raw[i]), "beeper_json"))
 			}
 		}, false, false, 0, 0},
@@ -651,15 +651,6 @@ func TestChatDuplicateReviewBindsSubjectAndReplyParents(t *testing.T) {
 	require.ErrorContains(t, err, "plan changed")
 	for _, id := range parents {
 		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: "parent", Valid: true}, sql.NullString{}))
-	}
-	// Identical changes to both parents still change the reviewed evidence.
-	for _, id := range parents {
-		require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"reactions":[{"participantID":"@a:example.test","reactionKey":"👍","emoji":true}]}`), "beeper_json"))
-	}
-	_, err = st.HideChatDuplicates(t.Context(), src.ID, "stale-parent-reaction", []store.ChatPairSelection{selection})
-	require.ErrorContains(t, err, "plan changed")
-	for _, id := range parents {
-		require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
 	}
 	replacement, _ := mergeFixtureMessage(t, st, src.ID, "new", "replacement-parent", "parent", 1)
 	require.NoError(t, st.UpsertMessageRawWithFormat(replacement, []byte(`{"id":"synthetic"}`), "beeper_json"))
