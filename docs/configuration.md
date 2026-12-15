@@ -2798,9 +2798,9 @@ When you omit `recordings`, each scan checks `settings.json` in Hex's support
 folder on the computer reading the meetings. Only an explicit **Keep audio**
 period (`day`, `week`, `month` or `forever`) enables audio. If the setting is
 missing or unreadable, or audio follows **Keep meetings**, sync skips audio.
-Use an absolute path for `HEX_APPLICATION_SUPPORT_DIR` to follow Hex's setting.
-For a different `meetings_dir` or a symlinked support folder, meetings folder
-or settings file, set `recordings = true` to include audio.
+A `meetings_dir` that points to the same store follows Hex's setting, even
+through a symlink. For a different store, set `recordings = true` to include
+audio.
 
 ### Bland sources
 

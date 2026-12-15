@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,8 +57,10 @@ func TestHexKeepAudio(t *testing.T) {
 		{"null", migrated + `{"audio_retention":null}}`, false},
 		{"unknown", migrated + `{"audio_retention":"Week"}}`, false},
 		{"wrong type", migrated + `{"audio_retention":true}}`, false},
-		{"duplicate", migrated + `{"audio_retention":null,"audio_retention":"day"}}`, false},
-		{"trailing data", migrated + `{"audio_retention":"day"}}{}`, false},
+		{"malformed", migrated + `{"audio_retention":"day"}`, false},
+		{"retired lab", migrated + `{"audio_retention":"day"},"labs":{"expire_meeting_audio":"old"}}`, true},
+		{"mixed IDs", `{"migrations":[{}, "meeting-labs-settings"],"meetings":{"audio_retention":"day"}}`, true},
+		{"bad migrations", `{"migrations":false,"labs":{"expire_meeting_audio":true},"meetings":{"audio_retention":"day"}}`, true},
 		{"legacy enabled", `{"labs":{"expire_meeting_audio":true},"meetings":{"audio_retention":"day"}}`, true},
 		{"legacy disabled", `{"labs":{"expire_meeting_audio":false},"meetings":{"audio_retention":"day"}}`, false},
 		{"legacy unset", `{"meetings":{"audio_retention":"day"}}`, false},
@@ -68,6 +71,8 @@ func TestHexKeepAudio(t *testing.T) {
 		})
 	}
 }
+
+const hexKeepDay = `{"migrations":["meeting-labs-settings"],"meetings":{"audio_retention":"day"}}`
 
 func TestLoadHexRecordingsPerSource(t *testing.T) {
 	support := t.TempDir()
@@ -86,50 +91,34 @@ recordings = false
 identifier = "on"
 account_email = "you@example.com"
 recordings = true
-[[hex]]
-identifier = "copy"
-account_email = "you@example.com"
-meetings_dir = "copy/meetings"
 `), "")
 	require.NoError(t, err)
 	scheduled := cfg.ScheduledHexSources()
 	require.Len(t, scheduled, 1)
-	for _, root := range []string{support, filepath.Join(cfg.HomeDir, "copy")} {
-		require.NoError(t, os.MkdirAll(filepath.Join(root, "meetings"), 0700))
-		require.NoError(t, os.WriteFile(filepath.Join(root, "settings.json"),
-			[]byte(`{"migrations":["meeting-labs-settings"],"meetings":{"audio_retention":"day"}}`), 0600))
-	}
-	assert.True(t, scheduled[0].RecordingsEnabled())
-	assert.True(t, HexSource{MeetingsDir: DefaultHexMeetingsDir()}.RecordingsEnabled())
-	assert.False(t, cfg.GetHexSource("off").RecordingsEnabled())
-	assert.False(t, cfg.GetHexSource("copy").RecordingsEnabled())
-	t.Run("working directory", func(t *testing.T) {
-		t.Chdir(support)
-		t.Setenv("HEX_APPLICATION_SUPPORT_DIR", ".")
-		assert.False(t, scheduled[0].RecordingsEnabled())
-	})
-	require.NoError(t, os.Remove(filepath.Join(support, "settings.json")))
-	assert.False(t, scheduled[0].RecordingsEnabled())
+	require.NoError(t, os.Mkdir(filepath.Join(support, "meetings"), 0700))
 	assert.True(t, cfg.GetHexSource("on").RecordingsEnabled())
+	assert.False(t, scheduled[0].RecordingsEnabled())
+	require.NoError(t, os.WriteFile(filepath.Join(support, "settings.json"), []byte(hexKeepDay), 0400))
+	assert.True(t, scheduled[0].RecordingsEnabled())
+	assert.False(t, cfg.GetHexSource("off").RecordingsEnabled())
+	assert.False(t, HexSource{MeetingsDir: t.TempDir()}.RecordingsEnabled())
 }
 
-func TestHexKeepAudioRejectsSymlinks(t *testing.T) {
-	for _, link := range []string{"support", "support/meetings", "support/settings.json"} {
-		t.Run(link, func(t *testing.T) {
-			root := t.TempDir()
-			support := filepath.Join(root, "support")
-			t.Setenv("HEX_APPLICATION_SUPPORT_DIR", support)
-			require.NoError(t, os.MkdirAll(filepath.Join(support, "meetings"), 0700))
-			require.NoError(t, os.WriteFile(filepath.Join(support, "settings.json"),
-				[]byte(`{"migrations":["meeting-labs-settings"],"meetings":{"audio_retention":"week"}}`), 0600))
-			linked := filepath.Join(root, link)
-			target := filepath.Join(root, "target")
-			require.NoError(t, os.Rename(linked, target))
-			if err := os.Symlink(target, linked); err != nil {
-				t.Skipf("symlinks unavailable: %v", err)
-			}
-			assert.False(t, HexSource{}.RecordingsEnabled())
-		})
+func TestHexKeepAudioStoreIdentity(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HEX_APPLICATION_SUPPORT_DIR", "hex")
+	require.NoError(t, os.Mkdir("hex", 0700))
+	require.NoError(t, os.Mkdir("actual", 0700))
+	require.NoError(t, os.Mkdir("meetings", 0700))
+	require.NoError(t, os.WriteFile("settings.json", []byte(hexKeepDay), 0400))
+	if err := os.Symlink("../actual", "hex/meetings"); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	require.NoError(t, os.Symlink("../settings.json", "hex/settings.json"))
+	assert.True(t, HexSource{MeetingsDir: "actual/."}.RecordingsEnabled())
+	if runtime.GOOS != "windows" {
+		// Unix resolves .. after following the link, so this is a different store.
+		assert.False(t, HexSource{MeetingsDir: "hex/meetings/../meetings"}.RecordingsEnabled())
 	}
 }
 

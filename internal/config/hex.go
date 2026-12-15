@@ -2,7 +2,6 @@ package config
 
 import (
 	"encoding/json/v2"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,25 +37,25 @@ func (s HexSource) RecordingsEnabled() bool {
 		return *s.Recordings
 	}
 	meetings := DefaultHexMeetingsDir()
-	configured := strings.TrimSuffix(filepath.FromSlash(s.MeetingsDir), string(filepath.Separator))
-	if !filepath.IsAbs(meetings) || (s.MeetingsDir != "" && configured != meetings) {
+	active, err := os.Stat(meetings)
+	if err != nil || !active.IsDir() {
 		return false
 	}
-	support := filepath.Dir(meetings)
-	for _, dir := range []string{support, meetings} {
-		if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+	if s.MeetingsDir != "" {
+		configured, err := os.Stat(s.MeetingsDir)
+		if err != nil || !os.SameFile(active, configured) {
 			return false
 		}
 	}
-	return hexKeepsAudio(filepath.Join(support, "settings.json"))
+	return hexKeepsAudio(filepath.Join(filepath.Dir(meetings), "settings.json"))
 }
 
 func hexKeepsAudio(path string) bool {
-	info, err := os.Lstat(path)
+	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
 		return false
 	}
-	file, err := openConfigNoFollow(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return false
 	}
@@ -64,25 +63,18 @@ func hexKeepsAudio(path string) bool {
 	if opened, err := file.Stat(); err != nil || !os.SameFile(info, opened) {
 		return false
 	}
-	var settings struct {
-		Migrations []string `json:"migrations"`
-		Labs       struct {
-			ExpireMeetingAudio bool `json:"expire_meeting_audio"`
-		} `json:"labs"`
-		Meetings struct {
-			AudioRetention string `json:"audio_retention"`
-		} `json:"meetings"`
-	}
-	const maxSettingsBytes = 16 << 20
-	reader := &io.LimitedReader{R: file, N: maxSettingsBytes + 1}
-	if json.UnmarshalRead(reader, &settings) != nil || reader.N == 0 {
+	var settings map[string]any
+	if json.UnmarshalRead(file, &settings) != nil {
 		return false
 	}
-	// Hex's audio_retention_in ignores a pre-migration period unless
-	// the user also enabled the old Labs switch.
-	switch settings.Meetings.AudioRetention {
+	// Hex's audio_retention_in checks the migration and retired Labs switch
+	// independently. A malformed value in one doesn't invalidate the other.
+	meetings, _ := settings["meetings"].(map[string]any)
+	switch meetings["audio_retention"] {
 	case "day", "week", "month", "forever":
-		return slices.Contains(settings.Migrations, "meeting-labs-settings") || settings.Labs.ExpireMeetingAudio
+		migrations, _ := settings["migrations"].([]any)
+		labs, _ := settings["labs"].(map[string]any)
+		return slices.Contains(migrations, "meeting-labs-settings") || labs["expire_meeting_audio"] == true
 	}
 	return false
 }
