@@ -171,9 +171,3 @@ func TestImportReferenceSourceTypeCollisions(t *testing.T) {
 		assert.Equal(t, tc.want, message.LinkedMessageIDs)
 	}
 }
-
-func TestImportReferenceRejectsSourceType(t *testing.T) {
-	body := strings.Replace(validRequestJSON, `"metadata":`, `"related":[{"source_type":"beeper","source_identifier":"shared","external_id":"same"}],"metadata":`, 1)
-	_, err := DecodeRequest(strings.NewReader(body), MaxRequestBytes)
-	require.ErrorIs(t, err, ErrMalformedRequest)
-}

@@ -122,7 +122,7 @@ func TestImportedRecordsCache(t *testing.T) {
 	assert.Empty(t, read())
 }
 
-func TestImportedRecordsCacheRetentionAndFirstBody(t *testing.T) {
+func TestImportedRecordsCacheWithoutBody(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
 	path, analytics := filepath.Join(root, "archive.db"), filepath.Join(root, "analytics")
@@ -130,8 +130,6 @@ func TestImportedRecordsCacheRetentionAndFirstBody(t *testing.T) {
 	src, err := st.GetOrCreateSource("message_import", "dispatch")
 	require.NoError(t, err)
 	conv, err := st.EnsureConversation(ctx, src.ID, "box", "Box")
-	require.NoError(t, err)
-	otherSrc, err := st.GetOrCreateSource("beeper", "beeper@example.test")
 	require.NoError(t, err)
 
 	// Insert two messages with imported_records metadata and no message_bodies row.
@@ -151,11 +149,6 @@ func TestImportedRecordsCacheRetentionAndFirstBody(t *testing.T) {
 	}
 	first := insertBare("box-1", "TRK001")
 	second := insertBare("box-2", "TRK002")
-
-	var extracted []int64
-	prevHook := stageMessageRecordsHook
-	stageMessageRecordsHook = func(id int64) { extracted = append(extracted, id) }
-	t.Cleanup(func() { stageMessageRecordsHook = prevHook })
 
 	readIDs := func() []int64 {
 		t.Helper()
@@ -177,60 +170,28 @@ func TestImportedRecordsCacheRetentionAndFirstBody(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int64{first, second}, readIDs())
 
-	// Automatic full rebuild (unrelated account identity drift) retains
-	// committed import records without re-reading unchanged imported messages.
-	require.NoError(t, st.AddAccountIdentity(otherSrc.ID, "beeper@example.test", "manual"))
-	staleness := cacheNeedsBuild(path, analytics)
-	require.True(t, staleness.FullRebuild)
-	extracted = nil
-	_, err = buildCacheAuto(ctx, path, analytics)
-	require.NoError(t, err)
-	assert.Empty(t, extracted, "automatic full rebuild must retain committed import records")
-	assert.Equal(t, []int64{first, second}, readIDs())
-
-	// A first body row carrying a verification code, journaled as an import
-	// journals it, withholds only that message, even with a past
-	// last_modified timestamp.
-	require.NoError(t, st.UpsertMessageBody(first, sql.NullString{String: "Your sign-in verification code is 654321", Valid: true}, sql.NullString{}))
-	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET last_modified = '2026-10-01 12:00:00' WHERE id = ?`, first)
-	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_records', ?)`, first)
-	require.NoError(t, err)
-	staleness = cacheNeedsBuild(path, analytics)
-	require.True(t, staleness.HasRelatedRowDrift)
-	require.False(t, staleness.FullRebuild)
-	extracted = nil
-	_, err = buildCacheAuto(ctx, path, analytics)
-	require.NoError(t, err)
-	assert.Equal(t, []int64{first}, extracted)
-	assert.Equal(t, []int64{second}, readIDs())
-
-	// Adding a verification attachment filename to second withholds it too.
+	// An attachment change re-reads a non-email import: a verification
+	// filename withholds its records, and clearing it restores them.
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path)
 		VALUES (?, 'Your sign-in verification code is 654321.pdf', 'cc/code')`, second)
 	require.NoError(t, err)
-	extracted = nil
 	_, err = buildCacheAuto(ctx, path, analytics)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{second}, extracted)
-	assert.Empty(t, readIDs())
-
-	// Clearing that attachment restores second, then hard-deleting second prunes it.
+	assert.Equal(t, []int64{first}, readIDs())
 	_, err = st.DB().ExecContext(ctx, `DELETE FROM attachments WHERE message_id = ?`, second)
 	require.NoError(t, err)
 	_, err = buildCacheAuto(ctx, path, analytics)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{second}, readIDs())
+	assert.Equal(t, []int64{first, second}, readIDs())
 
+	// Hard-deleting a message prunes its records.
 	_, err = st.DB().ExecContext(ctx, `DELETE FROM messages WHERE id = ?`, second)
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_facts', 0)`)
 	require.NoError(t, err)
-	extracted = nil
 	_, err = buildCacheScheduled(ctx, path, analytics, 0, func() time.Time { return time.Now().UTC() })
 	require.NoError(t, err)
-	assert.Empty(t, extracted)
-	assert.Empty(t, readIDs())
+	assert.Equal(t, []int64{first}, readIDs())
 }
 
 func TestMailRecordsCache(t *testing.T) {

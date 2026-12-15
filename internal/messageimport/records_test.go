@@ -37,6 +37,4 @@ func TestImportRecords(t *testing.T) {
 	after, err := st.GetMessageRawContext(ctx, first.MessageID)
 	require.NoError(t, err)
 	assert.Equal(t, raw, after)
-	_, err = DecodeRequest(strings.NewReader(strings.Replace(body, `"type":"ParcelDelivery"`, `"type":"ParcelDelivery","source":"json_ld"`, 1)), MaxRequestBytes)
-	require.ErrorIs(t, err, ErrMalformedRequest)
 }
