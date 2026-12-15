@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -61,6 +62,42 @@ type appliedTapback struct {
 }
 
 const tapbackMetadataKey = "imessage_tapback_events"
+const tapbackEvidenceVersion = 1
+
+type tapbackEvidence struct {
+	Version int              `json:"version"`
+	Events  []appliedTapback `json:"events"`
+}
+
+type tapbackRow struct {
+	AssocGUID, AssocEmoji, HandleID *string
+	AssocType, HandleROWID          *int64
+	ROWID, Date                     int64
+	GUID                            string
+	IsFromMe                        int
+}
+
+func slimTapback(row messageRow) tapbackRow {
+	return tapbackRow{
+		AssocGUID: row.AssocGUID, AssocEmoji: row.AssocEmoji, HandleID: row.HandleID,
+		AssocType: row.AssocType, HandleROWID: row.HandleROWID, ROWID: row.ROWID,
+		Date: row.Date, GUID: row.GUID, IsFromMe: row.IsFromMe,
+	}
+}
+
+func sameReactions(a, b []store.ReactionRef) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		if !slices.ContainsFunc(b, func(y store.ReactionRef) bool {
+			return x.ParticipantID == y.ParticipantID && x.Type == y.Type && x.Value == y.Value && x.CreatedAt.Equal(y.CreatedAt)
+		}) {
+			return false
+		}
+	}
+	return true
+}
 
 func tapbackTarget(guid string) string {
 	if strings.HasPrefix(guid, "bp:") {
@@ -78,8 +115,8 @@ func tapbackTarget(guid string) string {
 
 // flushTapbacks merges only events selected by this run with previously applied
 // evidence, then projects each affected sender's complete ordered history.
-func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, selected []messageRow, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
-	groups := map[string][]messageRow{}
+func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, selected []tapbackRow, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
+	groups := map[string][]tapbackRow{}
 	dropped := map[string]int{}
 	for _, event := range selected {
 		if event.AssocGUID == nil || tapbackTarget(*event.AssocGUID) == "" {
@@ -92,7 +129,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 	for target, events := range groups {
 		var rowID int64
 		err := c.db.QueryRowContext(ctx, `SELECT ROWID FROM message WHERE guid = ? ORDER BY ROWID LIMIT 1`, target).Scan(&rowID)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			dropped["target unavailable"] += len(events)
 			continue
 		}
@@ -127,12 +164,18 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				return fmt.Errorf("decode message metadata: %w", err)
 			}
 		}
-		var applied []appliedTapback
+		evidence := tapbackEvidence{Version: tapbackEvidenceVersion}
 		if raw := fields[tapbackMetadataKey]; len(raw) > 0 {
-			if err := json.Unmarshal(raw, &applied); err != nil {
+			evidence = tapbackEvidence{}
+			if err := json.Unmarshal(raw, &evidence); err != nil {
 				return fmt.Errorf("decode tapback evidence: %w", err)
 			}
+			if evidence.Version != tapbackEvidenceVersion {
+				return fmt.Errorf("unsupported tapback evidence version %d", evidence.Version)
+			}
 		}
+		applied := evidence.Events
+		changedEvidence := false
 		seen := map[string]bool{}
 		for _, event := range applied {
 			seen[event.GUID] = true
@@ -140,7 +183,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		affected := map[int64]int64{} // source actor -> resolved participant
 		for _, event := range events {
 			kind, _, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
-			if !valid && !(*event.AssocType >= 3000 && kind == "emoji") {
+			if !valid && (*event.AssocType < 3000 || kind != "emoji") {
 				dropped["missing emoji"]++
 				continue
 			}
@@ -167,6 +210,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 					entry.Emoji = *event.AssocEmoji
 				}
 				applied = append(applied, entry)
+				changedEvidence = true
 				seen[event.GUID] = true
 			}
 		}
@@ -227,7 +271,12 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		for _, reaction := range states {
 			desired = append(desired, *reaction)
 		}
-		raw, err := json.Marshal(applied)
+		reactionsChanged := !sameReactions(existing[item.ID], desired)
+		if !changedEvidence && !reactionsChanged {
+			continue
+		}
+		evidence.Events = applied
+		raw, err := json.Marshal(evidence)
 		if err != nil {
 			return err
 		}
@@ -236,7 +285,13 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		if err != nil {
 			return err
 		}
-		if err := s.ReplaceReactionsAndMetadataContext(ctx, item.ID, desired, sql.NullString{String: string(encoded), Valid: true}); err != nil {
+		newMetadata := sql.NullString{String: string(encoded), Valid: true}
+		if reactionsChanged {
+			err = s.ReplaceReactionsAndMetadataContext(ctx, item.ID, desired, newMetadata)
+		} else {
+			err = s.SetMessageMetadataContext(ctx, item.ID, newMetadata)
+		}
+		if err != nil {
 			return fmt.Errorf("save tapback projection: %w", err)
 		}
 	}

@@ -207,7 +207,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
-	var tapbacks []messageRow
+	var tapbacks []tapbackRow
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -335,7 +335,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 
 			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
 			if isTapback(msg.AssocType) {
-				tapbacks = append(tapbacks, msg)
+				tapbacks = append(tapbacks, slimTapback(msg))
 				continue
 			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures

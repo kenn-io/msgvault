@@ -1174,6 +1174,12 @@ func (s *Store) SetMessageMetadata(messageID int64, metadata sql.NullString) err
 
 // SetMessageMetadataContext honors cancellation during SetMessageMetadata.
 func (s *Store) SetMessageMetadataContext(ctx context.Context, messageID int64, metadata sql.NullString) error {
+	return s.withMessageMetadataTx(ctx, messageID, metadata, nil)
+}
+
+// withMessageMetadataTx keeps metadata and optional related changes atomic while
+// preserving the locking and projection refresh used by metadata writes.
+func (s *Store) withMessageMetadataTx(ctx context.Context, messageID int64, metadata sql.NullString, update func(*loggedTx) error) error {
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
 		if err := s.lockMeetingEvidenceWith(ctx, tx, messageID); err != nil {
 			return err
@@ -1183,6 +1189,11 @@ func (s *Store) SetMessageMetadataContext(ctx context.Context, messageID int64, 
 		}
 		if err := setMessageMetadataWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, messageID, metadata); err != nil {
 			return err
+		}
+		if update != nil {
+			if err := update(tx); err != nil {
+				return err
+			}
 		}
 		if err := s.refreshMeetingProjectionWith(ctx, tx, messageID); err != nil {
 			return err
@@ -7764,23 +7775,9 @@ func (s *Store) ReplaceReactionsContext(ctx context.Context, messageID int64, re
 // ReplaceReactionsAndMetadataContext commits a reaction projection and its
 // provider evidence together.
 func (s *Store) ReplaceReactionsAndMetadataContext(ctx context.Context, messageID int64, reactions []ReactionRef, metadata sql.NullString) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		if err := s.lockMeetingEvidenceWith(ctx, tx, messageID); err != nil {
-			return err
-		}
-		if err := s.requireSyncMessageSourceTx(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
-			return err
-		}
-		if err := setMessageMetadataWith(boundQuerier{ctx: ctx, q: tx}, s.dialect, messageID, metadata); err != nil {
-			return err
-		}
-		if _, err := s.replaceReactionsWith(ctx, tx, messageID, reactions); err != nil {
-			return err
-		}
-		if err := s.refreshMeetingProjectionWith(ctx, tx, messageID); err != nil {
-			return err
-		}
-		return s.refreshCalendarEventProjectionWith(ctx, tx, messageID)
+	return s.withMessageMetadataTx(ctx, messageID, metadata, func(tx *loggedTx) error {
+		_, err := s.replaceReactionsWith(ctx, tx, messageID, reactions)
+		return err
 	})
 }
 

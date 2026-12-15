@@ -417,3 +417,87 @@ func TestImportTapbacksProjectionRollback(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, reactions[id])
 }
+
+func TestImportTapbacksReplaySafety(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello');
+ INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES
+ ('owner-love',700000001,1,'p:0/target',2000), ('owner-like',700000002,1,'p:1/target',2001)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	var id int64
+	var value string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_message_id = '1'`).Scan(&id))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_value FROM reactions`).Scan(&value))
+	assert.Equal(t, "like", value)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_metadata BEFORE UPDATE OF metadata ON messages BEGIN SELECT RAISE(ABORT, 'unexpected metadata write'); END`)
+	require.NoError(t, err)
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_metadata;
+ CREATE TRIGGER reject_reaction_insert BEFORE INSERT ON reactions BEGIN SELECT RAISE(ABORT, 'unexpected reaction write'); END;
+ CREATE TRIGGER reject_reaction_update BEFORE UPDATE ON reactions BEGIN SELECT RAISE(ABORT, 'unexpected reaction write'); END;
+ CREATE TRIGGER reject_reaction_delete BEFORE DELETE ON reactions BEGIN SELECT RAISE(ABORT, 'unexpected reaction write'); END`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES ('mismatched-remove',700000003,1,'target',3000)`)
+	require.NoError(t, err)
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.SetMessageMetadata(id, sql.NullString{String: `{"imessage_tapback_events":{"version":999,"events":[],"future":true}}`, Valid: true}))
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.ErrorContains(t, err, "unsupported tapback evidence version")
+	metadata, err := st.GetMessageMetadataContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"imessage_tapback_events":{"version":999,"events":[],"future":true}}`, metadata.String)
+}
+
+func TestImportWithoutTapbackColumns(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `INSERT INTO message (guid,date,text) VALUES ('plain',700000000,'hello')`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	assert.Equal(t, int64(1), client.CountFilteredMessages(t.Context()))
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.MessagesImported)
+}
+
+func TestImportTapbacksDeletedSourceTarget(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ INSERT INTO message (guid,date,text) VALUES ('target',700000000,'hello'), ('anchor',700000000,'anchor')`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	first, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `DELETE FROM message WHERE guid = 'target';
+ INSERT INTO message (ROWID,guid,date,is_from_me,associated_message_guid,associated_message_type) VALUES (3,'add',700000001,1,'target',2000)`)
+	require.NoError(t, err)
+	client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.TapbacksDropped)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
+	assert.Zero(t, count)
+}
