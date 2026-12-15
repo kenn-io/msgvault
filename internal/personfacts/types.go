@@ -85,10 +85,11 @@ type TargetRef struct {
 }
 
 type EvidenceFilter struct {
-	Target     *TargetRef
-	EvidenceID int64
-	Limit      int
-	Offset     int
+	Target      *TargetRef
+	EvidenceID  int64
+	VisibleOnly bool
+	Limit       int
+	Offset      int
 }
 
 type EvidenceStatusFilter struct {

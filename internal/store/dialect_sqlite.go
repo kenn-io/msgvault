@@ -10,8 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
+	"go.kenn.io/msgvault/internal/sqldialect"
 	"go.kenn.io/msgvault/internal/sqliteutil"
 )
 
@@ -26,8 +26,9 @@ const SQLiteTimestampLayout = "2006-01-02 15:04:05.000"
 // instant it has proved the database had no write in flight, which the Store's
 // single long-lived instance accumulates across pages.
 type SQLiteDialect struct {
-	quiescentMu sync.Mutex
-	quiescentAt time.Time
+	quiescentMu         sync.Mutex
+	quiescentAt         time.Time
+	checkpointBusyLimit time.Duration // test seam; zero uses sqliteCheckpointBusyTimeout
 }
 
 func (d *SQLiteDialect) DriverName() string { return sqliteutil.DriverName() }
@@ -88,10 +89,19 @@ func (d *SQLiteDialect) TimestampParam(t time.Time) any {
 // lock contention.
 const sqliteQuiescentProbeTimeout = 250 * time.Millisecond
 
-// sqliteCheckpointBusyTimeout caps one scheduled WAL checkpoint attempt. The
+// sqlitePassiveCheckpointTimeout bounds waiting for a pooled connection on a
+// best-effort passive WAL checkpoint.
+const sqlitePassiveCheckpointTimeout = time.Second
+
+// sqliteCheckpointBusyTimeout caps one TRUNCATE WAL checkpoint attempt. The
 // busy handler cannot always be interrupted promptly by sqlite3_interrupt, so
-// the attempt must not inherit the connection's normal 30-second timeout.
-const sqliteCheckpointBusyTimeout = time.Second
+// the attempt must not inherit the connection's normal 30-second timeout, while
+// waiting long enough for brief readers to finish.
+const sqliteCheckpointBusyTimeout = 5 * time.Second
+
+// errWALCheckpointBusy is returned when PRAGMA wal_checkpoint(TRUNCATE) reports
+// busy != 0 because an active reader still pins an older WAL snapshot.
+var errWALCheckpointBusy = errors.New("WAL checkpoint incomplete: database busy")
 
 // ReadWatermarkBounds implements Dialect.
 //
@@ -364,16 +374,16 @@ func (d *SQLiteDialect) JSONIsDistinctExpr(col string) string { return col + " I
 // errors at the driver. Mirrors the empty-fallback shape in
 // PostgreSQLDialect.BuildFTSArg.
 func (d *SQLiteDialect) BuildFTSArg(terms []string) string {
-	quoted := make([]string, 0, len(terms))
-	for _, t := range terms {
-		if !hasFTSToken(t) {
-			continue
-		}
-		t = strings.ReplaceAll(t, `"`, `""`)
-		t = strings.ReplaceAll(t, "*", "")
-		quoted = append(quoted, `"`+t+`"*`)
+	return sqldialect.SQLiteFTSExpr(terms, " ")
+}
+
+// FTSExcludeClause excludes messages whose FTS5 row matches any excluded term.
+func (d *SQLiteDialect) FTSExcludeClause(terms []string) (string, []any) {
+	expr := sqldialect.SQLiteFTSExcludeExpr(terms)
+	if expr == "" {
+		return "", nil
 	}
-	return strings.Join(quoted, " ")
+	return "m.id NOT IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)", []any{expr}
 }
 
 // hasFTSToken reports whether s contains at least one rune that the
@@ -381,12 +391,7 @@ func (d *SQLiteDialect) BuildFTSArg(terms []string) string {
 // i.e., a Unicode letter or digit. Punctuation-only strings tokenize
 // to nothing, so a MATCH built from them is a syntax error.
 func hasFTSToken(s string) bool {
-	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return true
-		}
-	}
-	return false
+	return sqldialect.HasFTSToken(s)
 }
 
 // InsertOrIgnorePrefix is a no-op for SQLite — OR IGNORE stays in the prefix.
@@ -2078,6 +2083,8 @@ func (d *SQLiteDialect) LegacyColumnMigrations() []ColumnMigration {
 		// write moves it, so no backfill is needed.
 		{`ALTER TABLE persons ADD COLUMN vcard_projection_revision INTEGER NOT NULL DEFAULT 1`,
 			"persons.vcard_projection_revision"},
+		{`ALTER TABLE persons ADD COLUMN delivery_revision INTEGER NOT NULL DEFAULT 0`,
+			"persons.delivery_revision"},
 		{`ALTER TABLE persons ADD COLUMN display_name_source_name_id INTEGER`,
 			"persons.display_name_source_name_id"},
 		{`ALTER TABLE person_names ADD COLUMN source_resource_uid TEXT`, "person_names.source_resource_uid"},
@@ -2141,7 +2148,7 @@ func (d *SQLiteDialect) SchemaFiles() []string {
 // readers or writers. ctx also bounds waiting for a pooled connection, and
 // frames it could not copy are reported as an error.
 func (d *SQLiteDialect) CheckpointWALPassive(ctx context.Context, db *sql.DB) error {
-	ctx, cancel := context.WithTimeout(ctx, sqliteCheckpointBusyTimeout)
+	ctx, cancel := context.WithTimeout(ctx, sqlitePassiveCheckpointTimeout)
 	defer cancel()
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -2187,7 +2194,11 @@ func (d *SQLiteDialect) CheckpointWALContext(ctx context.Context, db *sql.DB) er
 	if err := conn.QueryRowContext(ctx, "PRAGMA busy_timeout").Scan(&configuredBusyTimeout); err != nil {
 		return fmt.Errorf("read SQLite busy timeout for WAL checkpoint: %w", err)
 	}
-	busyTimeout := min(configuredBusyTimeout, sqliteCheckpointBusyTimeout.Milliseconds())
+	limit := d.checkpointBusyLimit
+	if limit <= 0 {
+		limit = sqliteCheckpointBusyTimeout
+	}
+	busyTimeout := min(configuredBusyTimeout, limit.Milliseconds())
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline).Milliseconds()
 		busyTimeout = min(busyTimeout, max(remaining, int64(0)))
@@ -2211,8 +2222,7 @@ func (d *SQLiteDialect) CheckpointWALContext(ctx context.Context, db *sql.DB) er
 	}
 	if busy != 0 {
 		return fmt.Errorf(
-			"WAL checkpoint incomplete: database busy "+
-				"(log=%d, checkpointed=%d)", log, checkpointed,
+			"%w (log=%d, checkpointed=%d)", errWALCheckpointBusy, log, checkpointed,
 		)
 	}
 	return nil

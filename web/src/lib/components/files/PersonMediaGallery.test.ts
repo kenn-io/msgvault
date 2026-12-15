@@ -38,6 +38,8 @@ describe('PersonMediaGallery', () => {
     expect(screen.getByText('To them (to, cc) · Group conversation')).toBeDefined();
     expect(screen.getByText('Summer thread')).toBeDefined();
     expect(screen.getByText(/Jul 18, 2026/)).toBeDefined();
+    expect(screen.getByText('No preview')).toBeDefined();
+    expect(screen.getAllByText('photo.png')).toHaveLength(1);
     await fireEvent.click(screen.getByRole('button', { name: 'Open photo.png' }));
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ key: 'file:7' }), expect.any(HTMLElement));
   });

@@ -118,7 +118,9 @@
 
 {#if publishing}
   <Modal ariaLabel="Publish to address book" onclose={() => publishing = false}>
-    <CardDAVPublicationControl {client} {personID} onOpenConflict={onOpenCardDAVConflict} onOpenSettings={onOpenCardDAVSettings} {onAnnounce} />
+    <div class="publish">
+      <CardDAVPublicationControl {client} {personID} onOpenConflict={onOpenCardDAVConflict} onOpenSettings={onOpenCardDAVSettings} {onAnnounce} />
+    </div>
   </Modal>
 {/if}
 
@@ -131,5 +133,7 @@
     font-weight: 600;
     line-height: var(--type-meta-line);
   }
+  /* The card review opens from this pop-up, so it centers over it like the pop-up, not pinned to the top like other dialogs. */
+  .publish :global(.dialog-shell .kit-modal-overlay) { align-items: center; padding-top: 0; }
   .confirm { margin: 0; font-size: var(--type-body-size); line-height: var(--type-body-line); }
 </style>

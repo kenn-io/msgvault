@@ -6,17 +6,18 @@
   import type { SourceStatus, Setting, SyncRunItemStatus } from '../../api/generated/models';
   import { persistedValue, readOnlyValue } from '../../settings/catalog';
   import { scheduleSummary } from '../../settings/cron';
-  import { isOnDemandSourceType, needsReanchor, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
+  import { historyOnlyCommand, isOnDemandSourceType, needsReanchor, sourceDetails, sourceFailure, sourceRunState, sourceTypeLabel, syncRunning, syncCommand, syncUnavailableLabel, SOURCE_SETTING_PREFIX } from '../../sources/labels';
   import { operationStateChip } from '../../operations/labels';
   import { formatDateTime } from '../../util/format';
   import SidePanel from '../common/SidePanel.svelte';
   import MailAccountSyncSettings from './MailAccountSyncSettings.svelte';
 
-  let { client, source, syncing = false, starting = false, notice, onSync, onRestart, onclose, onOpenSettings }: {
+  let { client, source, syncing = false, starting = false, syncLabel = 'Sync now', notice, onSync, onRestart, onclose, onOpenSettings }: {
     client: APIClient;
     source: SourceStatus;
     syncing?: boolean;
     starting?: boolean;
+    syncLabel?: string;
     notice: Snippet;
     onSync: () => void;
     onRestart: () => void;
@@ -139,7 +140,7 @@
       <div class="status">
         <Chip size="sm" tone={chip.tone} dot uppercase={false}>{chip.label}</Chip>
         <span class="muted">{lastGood ? `Last good sync ${formatDateTime(lastGood)}` : 'No good sync yet'}</span>
-        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : 'Sync now'} disabled={starting || syncing} onclick={onSync} />{/if}
+        {#if source.can_sync}<Button size="sm" tone="info" surface="soft" label={syncRunning(source) ? 'Syncing…' : syncing ? 'Starting…' : syncLabel} disabled={starting || syncing} onclick={onSync} />{/if}
       </div>
     </div>
     {#if source.sync_unavailable_reason === 'source_not_schedulable' && !isOnDemandSourceType(source.source_type) && !source.can_sync && !syncing}
@@ -168,9 +169,23 @@
     {#if failure || failingSince}<section class="block" aria-label="Failure">{#if failingSince}<p class="failure"><strong>{failingSince}</strong></p>{/if}{#if failure}<p class="failure">{failure}</p>{/if}{#if source.scheduler_last_error && source.scheduler_last_error !== failure}<p class="failure">{source.scheduler_last_error}</p>{/if}</section>{/if}
     {#if source.sync_unavailable_reason !== 'source_not_schedulable' && !isOnDemandSourceType(source.source_type) && !source.can_sync && (!syncing || needsReanchor(source))}
       {@const command = syncCommand(source)}
+      {@const retireCommand = historyOnlyCommand(source)}
       <section class="block" class:sync-command={!mail} aria-label="Sync">
         <span class="muted">{needsReanchor(source) ? syncUnavailableLabel(source.sync_unavailable_reason) : source.scheduler_queued && !syncRunning(source) ? 'Sync queued' : syncUnavailableLabel(source.sync_unavailable_reason)}</span>
-{#if command}{#if mail}<span>Run <code>{command}</code> to sync.</span>{:else}<CopyCommand {command} />{/if}{/if}
+        {#if needsReanchor(source) && command && retireCommand}
+          <span class="muted">Account still exists</span>
+          <CopyCommand {command} />
+          <span class="muted">Account removed</span>
+          <CopyCommand command={retireCommand} />
+        {:else if command}
+          {#if mail}<span>Run <code>{command}</code> to sync.</span>{:else}<CopyCommand {command} />{/if}
+        {:else}
+          {#if source.sync_unavailable_hint}<span class="muted">{source.sync_unavailable_hint}</span>{/if}
+          {#if retireCommand}
+            <span class="muted">Optional: keep as history</span>
+            <CopyCommand command={retireCommand} />
+          {/if}
+        {/if}
       </section>
     {/if}
     {#if mail}

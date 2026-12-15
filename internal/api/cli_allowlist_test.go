@@ -21,6 +21,11 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 		{"source", "feeds", "list", "--all", "--json"},
 		{"source", "feeds", "remove", "https://example.com/feed.xml"},
 		{"source", "feeds", "sync", "--full"},
+		{"source", "github", "sync"},
+		{"source", "parcel", "sync"},
+		{"source", "caldav", "add", "work"},
+		{"source", "caldav", "sync"},
+		{"source", "caldav", "sync", "work"},
 		{"import-imazing-csv", "/archive", "--me", "+15550000001", "--timezone", "UTC"},
 		{"add-omi", "work"},
 		{"sync-omi", "work", "--full"},
@@ -39,7 +44,10 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 		{"sync-muesli", "mac", "--full"},
 		{"import-telegram", "--me", "482111", "/export"},
 		{"import-reddit", "--me", "fictional_owner", "/export"},
+		{"import", "signal-export", "--phone", "+12025550123", "/export"},
 		{"import", "weechat", "--me", "alex", "--timezone", "UTC", "/logs"},
+		{"import", "instagram", "--account", "orbit.example", "--self-name", "Nova Example", "/export"},
+		{"import", "google-chat", "--me", "owner@example.com", "/part-a", "/part-b"},
 		{"add-twenty", "work"},
 		{"sync-twenty", "work", "--full"},
 		{"import-x", "--me", "100001", "/export"},
@@ -60,6 +68,7 @@ func TestCLIRunCommandAllowlist(t *testing.T) {
 	}
 
 	rejected := [][]string{
+		{"source", "parcel", "other"},
 		{"embeddings", "__optimize-worker", "/tmp/other.db", "1", "1"},
 		{"slack-not-a-command"},
 		// Person brief/track subcommands talk to /api/v1/people/{id}/brief* over

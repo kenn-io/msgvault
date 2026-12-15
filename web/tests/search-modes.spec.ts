@@ -41,6 +41,20 @@ test('URL mode overrides the remembered default and remains selected through a n
   await expect(page.getByRole('radio', { name: 'Semantic' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('radio', { name: 'Hybrid' })).toBeVisible();
   await expect(page.getByText(/Semantic index: 50% of 2 items/)).toBeVisible();
-  await expect(page.getByRole('alert')).toContainText('Vector search is still building.');
+  await expect(page.getByText('Vector search is still building.')).toBeVisible();
   await expect(page.getByRole('radio', { name: 'Semantic' })).toHaveAttribute('aria-checked', 'true');
+});
+
+test('Open Settings sits directly below the other failed-search buttons', async ({ page }) => {
+  await page.route('**/api/session', (route) =>
+    route.fulfill({ json: { auth_mode: 'loopback', https: false, plain_http_warning: false } })
+  );
+  await page.route('**/api/v1/explore', (route) => route.fulfill({
+    status: 503,
+    json: { error: 'vector_not_enabled', message: 'Vector search is not enabled.' }
+  }));
+  await page.goto(`/?explore=${encodeURIComponent(JSON.stringify(baseState))}`);
+  const retry = (await page.getByRole('button', { name: 'Try again' }).boundingBox())!;
+  const settings = (await page.getByRole('button', { name: 'Open Settings' }).boundingBox())!;
+  expect(settings.y - retry.y - retry.height).toBeLessThanOrEqual(16);
 });

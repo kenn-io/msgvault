@@ -374,6 +374,9 @@ CREATE TABLE IF NOT EXISTS persons (
     display_name_source_name_id INTEGER,
     revision                  INTEGER NOT NULL DEFAULT 1,
     vcard_projection_revision INTEGER NOT NULL DEFAULT 1,
+    -- Moves only on delivery policy writes so enrichments and CardDAV baselines stay intact;
+    -- clients compare revision + delivery_revision.
+    delivery_revision         INTEGER NOT NULL DEFAULT 0,
     created_at                DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at                DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -1821,6 +1824,17 @@ CREATE TABLE IF NOT EXISTS email_link_keys (
 );
 CREATE INDEX IF NOT EXISTS idx_email_link_keys_value ON email_link_keys(value, message_id);
 
+-- Empty target_source denotes a mail Message-ID. Other references address
+-- an imported message. Resolve at read time, including later arrivals.
+CREATE TABLE IF NOT EXISTS import_message_links (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    target_source TEXT NOT NULL,
+    target_id TEXT NOT NULL,
+    PRIMARY KEY (message_id, target_source, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_import_message_links_target ON import_message_links(target_source, target_id, message_id);
+
+
 -- Resumable cursor for the bounded, raw-MIME-only attachment role repair.
 CREATE TABLE IF NOT EXISTS attachment_role_repair_progress (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -2386,6 +2400,8 @@ CREATE INDEX IF NOT EXISTS idx_sync_runs_operations_succeeded
     ON sync_runs(started_at DESC, id DESC) WHERE status = 'completed' AND errors_count = 0;
 CREATE INDEX IF NOT EXISTS idx_sync_runs_completed_order
     ON sync_runs(source_id, id DESC) WHERE status = 'completed';
+CREATE INDEX IF NOT EXISTS idx_sync_runs_failed_order
+    ON sync_runs(source_id, id DESC) WHERE status = 'failed';
 
 -- A cursor page binds the exact membership/order view across every operation
 -- ledger. Aggregate counter checkpoints do not affect this revision.
@@ -2476,6 +2492,8 @@ BEGIN UPDATE operation_history_state SET membership_revision = membership_revisi
 
 CREATE INDEX IF NOT EXISTS idx_sync_run_items_run_status
     ON sync_run_items(sync_run_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sync_run_items_phase_message
+    ON sync_run_items(phase, source_message_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_source_import_items_source_provider
     ON source_import_items(source_id, provider, status);
 
@@ -3162,6 +3180,14 @@ CREATE TABLE IF NOT EXISTS person_contact_points (
 CREATE INDEX IF NOT EXISTS idx_person_contact_points_current_lookup
     ON person_contact_points(address_kind, service_id, scope_kind, scope_value, normalized_value)
     WHERE active_until IS NULL AND superseded_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_person_contact_points_email_mailbox
+    ON person_contact_points(normalized_value)
+    WHERE address_kind = 'email' AND active_until IS NULL AND superseded_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_person_contact_points_email_spelling
+    ON person_contact_points(normalized_value)
+    WHERE address_kind = 'email'
+      AND active_until IS NULL AND superseded_at IS NULL
+      AND (normalized_value LIKE '% %' OR normalized_value LIKE '%	%' OR normalized_value LIKE '%<%' OR normalized_value LIKE '%>%' OR normalized_value LIKE '%"%' OR normalized_value LIKE '%(%' OR normalized_value LIKE '%)%' OR normalized_value LIKE '%:%' OR normalized_value LIKE '%;%' OR normalized_value LIKE '%,%' OR normalized_value <> LOWER(normalized_value) OR LENGTH(normalized_value) <> OCTET_LENGTH(normalized_value));
 CREATE INDEX IF NOT EXISTS idx_person_contact_points_person_current
     ON person_contact_points(person_id, address_kind, pref, ordinal)
     WHERE active_until IS NULL AND superseded_at IS NULL;
@@ -4244,6 +4270,8 @@ CREATE TABLE IF NOT EXISTS source_merge_messages (
     match_basis TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_source_merge_messages_original ON source_merge_messages(original_source_id);
+CREATE INDEX IF NOT EXISTS idx_source_merge_messages_original_name ON source_merge_messages(original_source_id, original_message_id);
+CREATE INDEX IF NOT EXISTS idx_source_merge_messages_survivor ON source_merge_messages(survivor_message_id);
 -- These owning-row markers survive subsets that omit merge provenance. The
 -- original provider message ID lets media consumers verify imported raw data.
 CREATE TABLE IF NOT EXISTS source_merge_archive_only_messages (
@@ -4562,10 +4590,34 @@ CREATE TABLE IF NOT EXISTS participant_contact_observation_conversations (
 );
 CREATE INDEX IF NOT EXISTS idx_participant_observation_conversations_conversation
  ON participant_contact_observation_conversations(conversation_id, observation_id);
-
 -- Rooms whose tier changed and whose people still need their facts, briefs
 -- and enrichment revision rebuilt. The post-commit policy cleanup drains it.
 CREATE TABLE IF NOT EXISTS conversation_policy_people_refresh (
  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
  policy_revision INTEGER NOT NULL
 );
+
+-- Contact delivery authorization is separate from draft state and provider credentials.
+-- Absent rows default to draft_only. Policies cascade with persons; audit is retained by UID.
+CREATE TABLE IF NOT EXISTS delivery_policies (
+    person_id BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    mailbox TEXT NOT NULL DEFAULT '',
+    policy TEXT NOT NULL,
+    contact_point_id BIGINT REFERENCES person_contact_points(id) ON DELETE SET NULL,
+    approved_through_contact_point_id BIGINT,
+    PRIMARY KEY (person_id, mailbox)
+);
+CREATE TABLE IF NOT EXISTS delivery_policy_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_uid TEXT NOT NULL,
+    revision BIGINT NOT NULL,
+    scope TEXT NOT NULL,
+    before_policy TEXT,
+    after_policy TEXT,
+    actor TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    contact_point_id BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
+    ON delivery_policy_audit(person_uid, scope, revision DESC);

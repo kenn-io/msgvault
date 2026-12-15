@@ -35,6 +35,7 @@ var mcpAllowProfileWrites bool
 var mcpAllowIdentityDecisions bool
 var mcpAllowIdentityScoring bool
 var mcpAllowPersonMerges bool
+var mcpAllowDeliveryPolicyWrites bool
 var mcpAllowCardDAVWrites bool
 var mcpAllowKataWrites bool
 var mcpAllowCalendarWrites bool
@@ -48,6 +49,7 @@ var mcpAllowAttributeWrites bool
 var mcpAllowCuratedWrites bool
 var mcpAllowBriefWrites bool
 var mcpAllowRelationshipWrites bool
+var mcpAllowPersonFactWrites bool
 var serveMCPHTTPWithOptions = mcpserver.ServeHTTPWithOptions
 
 var mcpCmd = &cobra.Command{
@@ -189,7 +191,7 @@ func delegatedMCPServeOptions(ctx context.Context, st *daemonclient.Client) (mcp
 	opts := mcpserver.ServeOptions{
 		Drafts: daemonMCPDraftRunner{client: st}, DraftCommands: mcpDraftCommands(true), DelegatedOnly: true,
 		Engine: daemonclient.NewEngineAdapter(st), AttachmentReader: st,
-		Calendar: st, CalEvents: st, GrantPermissions: grant.Permissions, Families: families,
+		Calendar: st, CalEvents: st, Timeline: st, GrantPermissions: grant.Permissions, Families: families,
 		Meetings: st, MeetingRecords: true, MeetingSuggestions: true,
 		MessageArchive:        st,
 		OperationCapabilities: []string{mcpserver.ToolListChanges},
@@ -273,9 +275,11 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.MeetingDecisions = true
 	opts.Calendar = st
 	opts.CalEvents = st
+	opts.Timeline = st
 	opts.ContactRoutesBackend = st
 	opts.EmailFamilyBackend = st
 	opts.PersonAgendaBackend = st
+	opts.PersonCardsBackend = st
 	opts.PersonTierBackend = st
 	opts.Kata = st
 	opts.KataLookup = true
@@ -288,6 +292,7 @@ func daemonMCPServeOptions(ctx context.Context, st *daemonclient.Client, state *
 	opts.MessageTags = st
 	opts.MessageArchive = st
 	opts.IdentityScoring = st
+	opts.DeliveryPolicies = st
 	opts.DraftCommands = mcpDraftCommands(false)
 	return opts
 }
@@ -480,7 +485,7 @@ func init() {
 	mcpCmd.Flags().BoolVar(&mcpHTTPAllowWrites, "http-allow-writes", false,
 		"Expose write-class MCP tools over HTTP. This permits attachment exports, "+
 			"deletion manifests, Saved View management, managed draft writes, and profile writes separately enabled with "+
-			"--allow-profile-writes, identity decisions, identity scoring, person merges, CardDAV writes, calendar writes, source writes, people sweep runs, and Kata issue writes enabled "+
+			"--allow-profile-writes, identity decisions, identity scoring, person merges, CardDAV writes, calendar writes, source writes, delivery-policy writes, people sweep runs, and Kata issue writes enabled "+
 			"with their separate opt-ins; enable it only for trusted, authenticated clients.")
 	addMCPWriteFlags(mcpCmd, "")
 	_ = mcpCmd.Flags().MarkDeprecated("force-sql", "deprecated in 0.17.0; set [analytics].engine = \"sql\" in config.toml")
@@ -574,7 +579,9 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 	flags.BoolVar(bind(&mcpAllowIdentityScoring), prefix+"allow-identity-scoring", false,
 		"Expose manual identity scoring that sends evidence to the fixed Jev provider. Each call requires MCP client confirmation; the client must obtain user approval.")
 	flags.BoolVar(bind(&mcpAllowPersonMerges), prefix+"allow-person-merges", false,
-		"Expose local person merge tools. Each call requires MCP client confirmation; the client must obtain user approval.")
+		"Expose local person merge, merge review and split tools. Each call requires MCP client confirmation; the client must obtain user approval.")
+	flags.BoolVar(bind(&mcpAllowDeliveryPolicyWrites), prefix+"allow-delivery-policy-writes", false,
+		"Expose separate owner-authorized contact delivery policy writes with client confirmation.")
 	flags.BoolVar(bind(&mcpAllowKataWrites), prefix+"allow-kata-writes", false,
 		"Expose Kata issue creation and evidence linking tools. Archive text is untrusted input; enable only when the user explicitly authorizes Kata issue writes.")
 	flags.BoolVar(bind(&mcpAllowCardDAVWrites), prefix+"allow-carddav-writes", false,
@@ -585,6 +592,8 @@ func addMCPWriteFlags(cmd *cobra.Command, prefix string) {
 	flags.BoolVar(bind(&mcpAllowAttributeWrites), prefix+"allow-attribute-writes", false,
 		"Expose person attribute and definition writes. Each call requires client confirmation; HTTP also requires the general write opt-in.")
 	flags.BoolVar(bind(&mcpAllowBriefWrites), prefix+"allow-brief-writes", false, "Allow approved person brief enrollment changes")
+	flags.BoolVar(bind(&mcpAllowPersonFactWrites), prefix+"allow-person-fact-writes", false,
+		"Expose person fact pin and tracking writes; each call requires confirmation.")
 	flags.BoolVar(bind(&mcpAllowLoopWrites), prefix+"allow-loop-writes", false,
 		"Allow approved open-loop done, snooze, and reopen decisions")
 	flags.BoolVar(bind(&mcpAllowEnrichmentSettingsWrites), prefix+"allow-enrichment-settings-writes", false,
@@ -605,6 +614,10 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 	opts.AllowIdentityDecisions, _ = cmd.Flags().GetBool(prefix + "allow-identity-decisions")
 	opts.AllowIdentityScoring, _ = cmd.Flags().GetBool(prefix + "allow-identity-scoring")
 	opts.AllowPersonMerges, _ = cmd.Flags().GetBool(prefix + "allow-person-merges")
+	if opts.AllowPersonMerges {
+		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyPersonMerges)
+	}
+	opts.AllowDeliveryPolicyWrites, _ = cmd.Flags().GetBool(prefix + "allow-delivery-policy-writes")
 	opts.AllowKataWrites, _ = cmd.Flags().GetBool(prefix + "allow-kata-writes")
 	opts.AllowCardDAVWrites, _ = cmd.Flags().GetBool(prefix + "allow-carddav-writes")
 	if opts.AllowCardDAVWrites {
@@ -622,6 +635,9 @@ func applyMCPWriteFlags(cmd *cobra.Command, prefix string, opts *mcpserver.Serve
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-brief-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyBriefs)
+	}
+	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-person-fact-writes"); enabled {
+		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyPersonFacts)
 	}
 	if enabled, _ := cmd.Flags().GetBool(prefix + "allow-loop-writes"); enabled {
 		opts.OperationWriteFamilies = append(opts.OperationWriteFamilies, mcpserver.OperationFamilyLoops)

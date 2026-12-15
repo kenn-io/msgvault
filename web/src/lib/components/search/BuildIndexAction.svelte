@@ -1,8 +1,9 @@
 <script lang="ts">
   import { Button } from '@kenn-io/kit-ui';
 
-  let { onconfirm, size = 'md', surface = 'outline', ariaLabel = 'Build index', disabled = false }: {
+  let { onconfirm, label = 'Build index', size = 'md', surface = 'outline', ariaLabel = 'Build index', disabled = false }: {
     onconfirm: () => void;
+    label?: string;
     size?: 'sm' | 'md';
     surface?: 'outline' | 'soft';
     ariaLabel?: string;
@@ -17,7 +18,7 @@
     <Button label="Cancel" {size} {disabled} tone="neutral" surface="outline" onclick={() => (confirming = false)} />
     <Button label="Confirm full rebuild" {size} {disabled} tone="info" surface="solid" onclick={() => { confirming = false; onconfirm(); }} />
   {:else}
-    <Button label="Build index" {ariaLabel} {size} {disabled} tone="info" {surface} onclick={() => (confirming = true)} />
+    <Button {label} {ariaLabel} {size} {disabled} tone="info" {surface} onclick={() => (confirming = true)} />
   {/if}
 </span>
 

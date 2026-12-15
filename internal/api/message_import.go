@@ -86,6 +86,17 @@ func hardenMessageImportSchemas(doc *huma.OpenAPI) {
 			nonEmpty("name"), nonEmpty("url"), nonEmpty("email"), nonEmpty("phone"), nonEmpty("id"),
 		}
 	}
+	if ref := schemas["MessageImportReference"]; ref != nil {
+		ref.AllOf = []*huma.Schema{
+			{AnyOf: []*huma.Schema{
+				nonEmpty("rfc822_message_id"), bothNonEmpty("source_identifier", "external_id"),
+			}},
+			{Not: &huma.Schema{AnyOf: []*huma.Schema{
+				bothNonEmpty("rfc822_message_id", "source_identifier"),
+				bothNonEmpty("rfc822_message_id", "external_id"),
+			}}},
+		}
+	}
 	message := schemas["ImportedMessage"]
 	if message == nil {
 		return

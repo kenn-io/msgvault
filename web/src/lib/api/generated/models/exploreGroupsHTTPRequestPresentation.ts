@@ -7,4 +7,5 @@ export type ExploreGroupsHTTPRequestPresentation =
 
 export const ExploreGroupsHTTPRequestPresentation = {
   table: "table",
+  conversations: "conversations",
 } as const;

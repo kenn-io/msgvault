@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/identityops"
 	matrixsource "go.kenn.io/msgvault/internal/matrix"
 	"maunium.net/go/mautrix/crypto/ssss"
 	"maunium.net/go/mautrix/crypto/utils"
@@ -219,7 +220,7 @@ func addMatrixAccount(cmd *cobra.Command, state *invocation, tokensDir, loginSec
 		return fmt.Errorf("set Matrix source name: %w", err)
 	}
 	if !noDefaultIdentityAddMatrix {
-		confirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, creds.UserID, creds.UserID, "account-identifier", state.logger)
+		identityops.ConfirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, creds.UserID, creds.UserID, "account-identifier", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)

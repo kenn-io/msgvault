@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { ExploreSelectionState } from '../../explore/state.svelte';
 import type { EntryRow } from '../../explore/models';
 import EverythingTable from './EverythingTable.svelte';
+import { ExploreAPIError } from '../../explore/api';
+import { loadFailureFrom } from '../../explore/loader.svelte';
 import { scrollBoxOf } from './everything-table.test-support';
 
 function row(index: number, overrides: Partial<EntryRow> = {}): EntryRow {
@@ -105,8 +107,7 @@ describe('EverythingTable', () => {
     expect(grid.contains(screen.getByRole('row', { name: /Synthetic subject 1/ }))).toBe(true);
 
     void rerender({ rows: [], selection: new ExploreSelectionState(), error: 'Synthetic failure' });
-    const alert = screen.getByRole('alert');
-    const cell = alert.closest('td');
+    const cell = screen.getByText('Synthetic failure').closest('td');
     expect(cell).not.toBeNull();
     const stateRow = cell!.closest('tr');
     expect(stateRow).not.toBeNull();
@@ -258,12 +259,13 @@ describe('EverythingTable', () => {
     grid.focus();
     await fireEvent.keyDown(grid, { key: 'Home' });
     await fireEvent.keyDown(grid, { key: 'ArrowUp' });
-    expect(grid.querySelector('th[data-kit-active]')).not.toBeNull();
+    const head = grid.querySelector('thead')!;
+    expect(head.contains(document.activeElement)).toBe(true);
     const third = screen.getByRole('checkbox', { name: 'Select Synthetic subject 3' });
     await fireEvent.pointerDown(third);
     await fireEvent.click(third);
     expect(selection.isSelected('message:3')).toBe(true);
-    expect(grid.querySelector('th[data-kit-active]')).toBeNull();
+    expect(document.activeElement).toBe(grid);
     await fireEvent.keyDown(grid, { key: ' ' });
     expect(selection.isSelected('message:3')).toBe(false);
   });
@@ -451,6 +453,75 @@ describe('EverythingTable', () => {
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ key: 'message:3' }));
   });
 
+  describe('as conversation cards', () => {
+    const chat = (index: number, overrides: Partial<EntryRow> = {}) => row(index, {
+      kind: 'conversation',
+      message_type: 'whatsapp',
+      conversation_type: 'direct_chat',
+      source_type: 'whatsapp',
+      title: `Chat ${index}`,
+      ...overrides
+    });
+
+    it('renders each row as a card with title, preview, channel, and a visible attachment count', () => {
+      const rendered = render(EverythingTable, {
+        layout: 'cards',
+        rows: [chat(1, { preview: 'See you soon', has_attachments: true, attachment_count: 3, message_count: 12, read_state: 'unread' })],
+        selection: new ExploreSelectionState()
+      });
+
+      expect(rendered.container.querySelectorAll('.cell--card')).toHaveLength(1);
+      expect(screen.getByRole('columnheader', { name: 'Conversation' })).toBeDefined();
+      const first = screen.getByRole('row', { name: /Chat 1/ });
+      expect(within(first).getByText('See you soon')).toBeDefined();
+      expect(first.querySelector('.attachments')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('3 attachments');
+      expect(within(first).getByRole('img', { name: 'Unread' })).toBeDefined();
+      const line = rendered.container.querySelector<HTMLElement>('.data-row')!;
+      expect(rendered.container.querySelectorAll('thead th')).toHaveLength(2);
+      expect(line.querySelectorAll('td')).toHaveLength(2);
+      expect(line.querySelector('.selection-cell')).not.toBeNull();
+      expect(line.querySelector('.cell--card')).not.toBeNull();
+      expect(line.querySelectorAll('.cell--kind, .cell--people, .cell--title')).toHaveLength(0);
+    });
+
+    it('shows a future date as a date and time', () => {
+      const future = new Date(Date.now() + 3 * 24 * 3600 * 1000);
+      const rendered = render(EverythingTable, { layout: 'cards', rows: [chat(1, { occurred_at: future.toISOString() })], selection: new ExploreSelectionState() });
+      const text = rendered.container.querySelector('.card time')?.textContent ?? '';
+      expect(text).toContain(new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: future.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' }).format(future));
+      expect(text).toContain(new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(future));
+    });
+
+    it('shows the time of day so same-day cards differ', () => {
+      const morning = new Date(2026, 6, 18, 7, 34).toISOString();
+      const evening = new Date(2026, 6, 18, 19, 5).toISOString();
+      const rendered = render(EverythingTable, {
+        layout: 'cards',
+        rows: [chat(1, { occurred_at: morning }), chat(2, { occurred_at: evening })],
+        selection: new ExploreSelectionState()
+      });
+      const [first, second] = Array.from(rendered.container.querySelectorAll('.card time')).map((node) => node.textContent);
+      expect(first).not.toBe(second);
+    });
+
+    it('labels and selects an unnamed chat by the person it is with', async () => {
+      const selection = new ExploreSelectionState();
+      render(EverythingTable, {
+        layout: 'cards',
+        rows: [chat(1, { title: 'Conversation', counterpart_label: 'Alice Martin' })],
+        selection
+      });
+      await fireEvent.click(screen.getByRole('checkbox', { name: 'Select Alice Martin' }));
+      expect(selection.isSelected('message:1')).toBe(true);
+    });
+
+    it('marks every selected card', async () => {
+      const rendered = render(EverythingTable, { layout: 'cards', rows: [chat(1), chat(2), chat(3), chat(4)], selection: new ExploreSelectionState() });
+      for (const box of screen.getAllByRole('checkbox', { name: /^Select Chat/ })) await fireEvent.click(box);
+      expect(rendered.container.querySelectorAll('.data-row--selected')).toHaveLength(4);
+    });
+  });
+
   it('distinguishes loading, empty, and persistent cache-unavailable states', async () => {
     const selection = new ExploreSelectionState();
     const onRetry = vi.fn();
@@ -541,15 +612,61 @@ describe('EverythingTable', () => {
     expect(onRetry).toHaveBeenCalledOnce();
   });
 
-  it('renders request errors as an exclusive state rather than an empty result', () => {
+  it.each<[string, unknown, string | undefined, string]>([
+    ['a server error', new ExploreAPIError(500, { message: 'Synthetic crash' }), undefined, 'Error code: 500'],
+    ['a bad search', new ExploreAPIError(400, { error: 'invalid_query', message: 'Unmatched quote in the search.' }),
+      'Unmatched quote in the search.', 'Error code: 400'],
+    ['a server out of resources', new ExploreAPIError(503, { error: 'query_resource_exhausted', message: 'Try narrowing the results with filters.' }),
+      'Try narrowing the results with filters.', 'Error code: 503'],
+    ['a code with no message', new ExploreAPIError(503, { error: 'query_resource_exhausted' }), undefined, 'Error code: 503'],
+    ['no server answer', new TypeError('network unreachable'), undefined, "Couldn't reach the server. Error code: network"],
+    ['no status', new Error('Synthetic failure'), undefined, 'Error code: unknown']
+  ])('shows %s as a failed load with its code, retry, and copy', async (_name, cause, explanation, description) => {
+    const onRetry = vi.fn();
     render(EverythingTable, {
       rows: [],
       selection: new ExploreSelectionState(),
-      error: 'The query could not be completed.'
+      error: (cause as Error).message,
+      loadFailure: loadFailureFrom(cause),
+      onRetry
     });
 
-    expect(screen.getByRole('alert').textContent).toContain('The query could not be completed.');
+    expect(screen.getByText(explanation ?? "Can't load messages")).toBeDefined();
+    expect(Boolean(screen.queryByText("Can't load messages"))).toBe(!explanation);
+    expect(screen.getByText(description)).toBeDefined();
+    expect(screen.getByRole('button', { name: /Copy details/ })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(onRetry).toHaveBeenCalledOnce();
     expect(screen.queryByText('No items match this view')).toBeNull();
     expect(screen.getByRole('grid', { name: 'Messages results' }).getAttribute('aria-rowcount')).toBe('-1');
+  });
+
+  it('adds the action for an error the reader can fix below Try again, and copies the server message', async () => {
+    const onclick = vi.fn();
+    const onRetry = vi.fn();
+    const writeText = vi.fn(async (_text: string) => {});
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    try {
+      render(EverythingTable, {
+        rows: [],
+        selection: new ExploreSelectionState(),
+        error: 'Search by meaning is off.',
+        loadFailure: loadFailureFrom(new ExploreAPIError(503, { error: 'vector_not_enabled', message: 'Vector search is not enabled.' })),
+        errorAction: { label: 'Open Settings', onclick },
+        onRetry
+      });
+
+      expect(screen.getByText('Search by meaning is off.')).toBeDefined();
+      expect(screen.getByText('Error code: 503')).toBeDefined();
+      await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+      expect(onclick).toHaveBeenCalledOnce();
+      expect(onRetry).not.toHaveBeenCalled();
+      await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(onRetry).toHaveBeenCalledOnce();
+      await fireEvent.click(screen.getByRole('button', { name: /Copy details/ }));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('Search by meaning is off.\nError code: 503\nVector search is not enabled.'));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

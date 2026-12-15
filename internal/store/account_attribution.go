@@ -437,8 +437,19 @@ func imapIdentifierUser(identifier string) string {
 }
 
 func isExactMailbox(address string) bool {
-	parsed, err := mail.ParseAddress(address)
-	return err == nil && parsed.Address == address && strings.Contains(address, "@")
+	parsed, ok := parseMailboxAddress(address)
+	return ok && parsed == address
+}
+
+// parseMailboxAddress parses one mailbox via net/mail, restoring the exact case
+// of the IPv6 literal tag because saved contact values are lower-cased.
+func parseMailboxAddress(s string) (string, bool) {
+	s = strings.ReplaceAll(s, "[ipv6:", "[IPv6:")
+	parsed, err := mail.ParseAddress(s)
+	if err != nil || !strings.Contains(parsed.Address, "@") {
+		return "", false
+	}
+	return parsed.Address, true
 }
 
 // deliveryInput tells the owner where delivery evidence comes from. The zero
@@ -688,7 +699,7 @@ func calendarMailbox(syncConfig sql.NullString) string {
 // calendarEventMailbox returns the mailbox a source's calendar events belong
 // to, or "". Email invitations inherit the mailbox of their mail source.
 func calendarEventMailbox(sourceType, identifier string, syncConfig sql.NullString) string {
-	if sourceType != "gcal" && sourceType != "mscalendar" && sourceType != rawFormatICS {
+	if sourceType != "gcal" && sourceType != "mscalendar" && sourceType != "caldav" && sourceType != rawFormatICS {
 		return accountSink(sourceType, identifier)
 	}
 	return calendarMailbox(syncConfig)
@@ -736,7 +747,7 @@ func (s *Store) MessageHeaderBlockContext(ctx context.Context, id int64) ([]byte
 func (s *Store) readDeliveryHeadersTx(
 	ctx context.Context, tx *loggedTx, id int64,
 ) (emailattribution.Headers, bool, error) {
-	prefix, compression, err := s.messageRawHeaderPrefix(ctx, tx.Tx, id)
+	prefix, compression, err := s.messageRawHeaderPrefix(ctx, tx.callerTransaction(), id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return emailattribution.Headers{}, false, nil
 	}

@@ -211,9 +211,12 @@ describe('PeopleInferenceSettings', () => {
 
   it('requires reload after a config conflict or a missing ETag', async () => {
     let missingETag = false;
+    let failedReload = false;
     const { client, requests } = fixture(status, (request) => {
       if (request.method !== 'GET') return Response.json({ message: 'Stale settings' }, { status: 412 });
       if (missingETag) return Response.json(status);
+      if (failedReload) return Response.json({ message: 'Refresh failed' }, { status: 500 });
+      return Response.json(status, { headers: { ETag: '"config-a"' } });
     });
     const controller = new PeopleInferenceController(client);
     await controller.load();
@@ -227,6 +230,13 @@ describe('PeopleInferenceSettings', () => {
     expect(controller.error).toContain('config ETag');
     await controller.disable();
     expect(requests).toHaveLength(3);
+    missingETag = false;
+    await controller.load();
+    failedReload = true;
+    await controller.load();
+    await controller.disable();
+    expect(controller.error).toBe('Reload people sweep settings before editing.');
+    expect(requests.filter(request => request.url.endsWith('/disable'))).toHaveLength(1);
   });
 
   it('uses credential revisions for key replacement and clears checked consent', async () => {

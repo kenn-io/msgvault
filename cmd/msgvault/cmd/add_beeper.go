@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/clirun"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 )
 
 var (
@@ -115,7 +116,7 @@ Examples:
 					}
 				}
 				if !noDefaultIdentityAddBeeper {
-					confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID,
+					identityops.ConfirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID,
 						acct.AccountID, beeperSelfIdentity(acct), "account-identifier", state.logger)
 				}
 				nameNote := ""

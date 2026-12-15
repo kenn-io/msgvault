@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
@@ -170,4 +170,21 @@ it('leads group details with the overview and a friendly grouping label', () => 
  } });
  expect(screen.getByText('Grouped by Person')).toBeDefined();
  expect(screen.getByLabelText('Group details').firstElementChild).toBe(screen.getByRole('region', { name: 'Group overview' }));
+});
+
+it('reloads the file list after it fails', async () => {
+  let reads = 0;
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    if (!new URL((input as Request).url).pathname.includes('files')) return new Response('', { status: 404 });
+    reads += 1;
+    return Response.json({ message: 'Files are busy' }, { status: 500 });
+  });
+  render(ReadingPane, {
+    client: createAPIClient(fetchFn),
+    selection: { kind: 'group', dimension: 'domain', key: 'example.com', label: 'example.com' },
+    predicate: {},
+  });
+  const files = screen.getByRole('region', { name: 'Chronological files' });
+  await fireEvent.click(await within(files).findByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(reads).toBe(2));
 });

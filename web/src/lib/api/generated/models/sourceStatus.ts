@@ -27,6 +27,7 @@ export interface SourceStatus {
   scheduler_queued_at?: string;
   scheduler_started_at?: string;
   source_type: string;
+  sync_unavailable_hint?: string;
   sync_unavailable_reason?: string;
   unresolved?: UnresolvedSummary;
   updated_at: string;

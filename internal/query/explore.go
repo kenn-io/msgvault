@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -47,7 +48,7 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 	if err != nil {
 		return nil, err
 	}
-	conditions, conditionArgs := buildExploreConditions(request)
+	conditions, conditionArgs := e.exploreConditions(request)
 	candidateRankExpression, candidateRankArgs := buildExploreCandidateRank(request.Search)
 	limit := request.Page.Limit
 	if limit == 0 {
@@ -67,7 +68,7 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 		}
 		queryText = buildExploreFastListingSQL(conditions, candidateRankExpression,
 			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants), shareFilteredPopulation,
-			exploreEntryOrder(request, "", "occurred_at"), exploreEntryOrder(request, "p.", "occurred_at"))
+			exploreEntryOrder(request, "", "occurred_at"))
 		if !shareFilteredPopulation {
 			args = append(args, conditionArgs...) // membership rescan
 			args = append(args, conditionArgs...) // total-count scan
@@ -77,7 +78,7 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 			e.parquetPath(datasetParticipantClusters), e.parquetPath(datasetOwnerParticipants), exploreEntryOrder(request, "", "occurred_at"))
 	}
 
-	rows, err := e.db.QueryContext(ctx, queryText, args...)
+	rows, err := e.db.QueryContext(ctx, withCounterpartLabel(queryText, exploreEntryOrder(request, "page_rows.", "occurred_at")), args...)
 	if err != nil {
 		return nil, fmt.Errorf("explore analytical entries: %w", err)
 	}
@@ -152,7 +153,7 @@ func (e *DuckDBEngine) ExploreCoverage(
 	if err != nil {
 		return nil, err
 	}
-	conditions, args := buildExploreConditions(explore)
+	conditions, args := e.exploreConditions(explore)
 	conditions += " AND NOT internally_deleted AND NOT deleted_from_source"
 	rows, err := e.db.QueryContext(ctx,
 		"SELECT message_id FROM analytical_entries WHERE "+conditions+" ORDER BY message_id", args...)
@@ -254,18 +255,45 @@ type exploreConditionDialect struct {
 	dateComparison func(string, string) string
 	dateParam      func(time.Time) any
 	messageTypes   func(string, []string) (string, []any)
-	candidates     func([]int64) (string, any)
+	candidates     func([]int64) (string, []any)
+	domainMembers  func(string) (string, []any)
 }
 
 func buildExploreConditions(request ExploreRequest) (string, []any) {
-	return buildExploreConditionsWithDialect(request, exploreConditionDialect{
+	return buildExploreConditionsWithDialect(request, duckDBExploreDialect())
+}
+
+func duckDBExploreDialect() exploreConditionDialect {
+	return exploreConditionDialect{
 		unicodeLower:   func(column string) string { return "LOWER(" + column + ")" },
 		envelopeColumn: "envelope_address",
 		dateComparison: func(column, operator string) string { return column + " " + operator + " CAST(? AS TIMESTAMP)" },
 		dateParam:      func(value time.Time) any { return value.UTC() },
 		messageTypes:   duckDBMessageTypeCondition,
-		candidates:     func(ids []int64) (string, any) { return "message_id IN (SELECT UNNEST(?::BIGINT[]))", ids },
-	})
+		candidates: func(ids []int64) (string, []any) {
+			// Large literal lists cost more to parse than the bound array.
+			if len(ids) > 4096 {
+				return "message_id IN (SELECT UNNEST(?::BIGINT[]))", []any{ids}
+			}
+			buf := []byte("message_id IN (")
+			for i, id := range ids {
+				if i > 0 {
+					buf = append(buf, ',')
+				}
+				buf = strconv.AppendInt(buf, id, 10)
+			}
+			return string(append(buf, ')')), nil
+		},
+	}
+}
+
+func (e *DuckDBEngine) exploreConditions(request ExploreRequest) (string, []any) {
+	dialect := duckDBExploreDialect()
+	dialect.domainMembers = func(value string) (string, []any) {
+		path := quoteIdentitySQLPath(e.parquetPath(identityindex.DatasetDomainMembers))
+		return `message_id IN (SELECT id FROM read_parquet('` + path + `') WHERE kind = 0 AND domain = lower(?))`, []any{value}
+	}
+	return buildExploreConditionsWithDialect(request, dialect)
 }
 
 func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreConditionDialect) (string, []any) {
@@ -329,6 +357,12 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 		}
 		parts := make([]string, len(values))
 		for i, value := range values {
+			if dialect.domainMembers != nil && value != "" {
+				var memberArgs []any
+				parts[i], memberArgs = dialect.domainMembers(value)
+				args = append(args, memberArgs...)
+				continue
+			}
 			// Test the same sender, recipient, and roster membership as the
 			// list columns without aggregating lists for the whole archive.
 			parts[i] = `(` + dialect.unicodeLower("sender_domain") + ` = ` + dialect.unicodeLower("?") + ` OR message_id IN (
@@ -410,9 +444,9 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 		if len(request.Search.CandidateMessageIDs) == 0 {
 			conditions = append(conditions, "false")
 		} else {
-			condition, arg := dialect.candidates(request.Search.CandidateMessageIDs)
+			condition, candidateArgs := dialect.candidates(request.Search.CandidateMessageIDs)
 			conditions = append(conditions, condition)
-			args = append(args, arg)
+			args = append(args, candidateArgs...)
 		}
 	}
 	if len(conditions) == 0 {
@@ -566,7 +600,12 @@ func buildExploreSQL(conditions, candidateRankExpression, clustersGlob, ownersGl
     SELECT DISTINCT cn.participant_id FROM canon cn
     WHERE cn.canonical_id IN (SELECT canonical_id FROM owner_canon)
 ), message_owner_canon AS (
-    SELECT m.id AS message_id, cn.canonical_id
+    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
+    FROM messages m
+    JOIN canon cn ON cn.participant_id = m.owner_participant_id
+    WHERE m.is_from_me AND m.conversation_id IS NOT NULL
+    UNION ALL
+    SELECT NULL AS owner_conversation_id, m.id AS message_id, cn.canonical_id
     FROM messages m
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
     WHERE m.is_from_me
@@ -596,24 +635,26 @@ SELECT
     deleted_from_source,
     total_count,
     CASE WHEN NOT EXISTS (SELECT 1 FROM owners)
-                  AND NOT (is_from_me AND message_owner.canonical_id IS NOT NULL) THEN NULL
+                  AND NOT EXISTS (SELECT 1 FROM message_owner_canon message_owner
+                      WHERE (page.entry_kind = 'conversation' AND message_owner.owner_conversation_id = page.conversation_id)
+                         OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id)) THEN NULL
         ELSE (SELECT MIN(pid) FROM UNNEST(participant_ids) AS u(pid)
               WHERE pid IN (SELECT participant_id FROM canon)
                 AND pid NOT IN (SELECT participant_id FROM owner_participant_ids)
-                AND NOT (is_from_me AND EXISTS (
+                AND NOT EXISTS (
                     SELECT 1 FROM canon participant_canon
+                    JOIN message_owner_canon message_owner ON message_owner.canonical_id = participant_canon.canonical_id
                     WHERE participant_canon.participant_id = pid
-                      AND participant_canon.canonical_id = message_owner.canonical_id
-                )))
+                      AND ((page.entry_kind = 'conversation' AND message_owner.owner_conversation_id = page.conversation_id)
+                        OR (page.entry_kind <> 'conversation' AND message_owner.message_id = page.anchor_message_id))
+                ))
     END AS counterpart_participant_id,
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page
-LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id AND page.entry_kind <> 'conversation'
+LEFT JOIN page_senders senders ON senders.sender_message_id = page.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = page.anchor_message_id
-LEFT JOIN message_owner_canon message_owner
-  ON message_owner.message_id = page.anchor_message_id
-ORDER BY `+order,
-		sqlPageSenderLabels("SELECT anchor_message_id FROM page WHERE entry_kind <> 'conversation'"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
+`,
+		sqlPageSenderLabels("SELECT anchor_message_id FROM page"), clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
 }
 
 func buildExploreCountSQL(conditions, candidateRankExpression string) string {
@@ -670,7 +711,7 @@ SELECT COUNT(*) FROM logical_entries`
 //
 // Output columns, ordering, and pagination are identical to buildExploreSQL;
 // TestExploreListingFastPathMatchesLegacy pins the equivalence.
-func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob string, shareFilteredPopulation bool, pageOrder, resultOrder string) string {
+func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlob, ownersGlob string, shareFilteredPopulation bool, pageOrder string) string {
 	population := "entry_core AS analytical_entries"
 	populationConditions := conditions
 	if shareFilteredPopulation {
@@ -757,10 +798,15 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     SELECT DISTINCT cn.participant_id FROM canon cn
     WHERE cn.canonical_id IN (SELECT canonical_id FROM owner_canon)
 ), message_owner_canon AS (
-    SELECT m.id AS message_id, cn.canonical_id
+    SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
     FROM messages m
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
-    WHERE m.is_from_me
+    WHERE m.is_from_me AND m.conversation_id IN (SELECT conversation_id FROM page WHERE entry_kind = 'conversation')
+    UNION ALL
+    SELECT NULL AS owner_conversation_id, m.id AS message_id, cn.canonical_id
+    FROM messages m
+    JOIN canon cn ON cn.participant_id = m.owner_participant_id
+    WHERE m.is_from_me AND m.id IN (SELECT anchor_message_id FROM page WHERE entry_kind <> 'conversation')
 )
 SELECT
     p.entry_key,
@@ -787,28 +833,45 @@ SELECT
     p.deleted_from_source,
     (SELECT total_count FROM total) AS total_count,
     CASE WHEN NOT EXISTS (SELECT 1 FROM owners)
-                  AND NOT (p.is_from_me AND message_owner.canonical_id IS NOT NULL) THEN NULL
+                  AND NOT EXISTS (SELECT 1 FROM message_owner_canon message_owner
+                      WHERE (p.entry_kind = 'conversation' AND message_owner.owner_conversation_id = p.conversation_id)
+                         OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id)) THEN NULL
         ELSE (SELECT MIN(pid) FROM UNNEST(COALESCE(f.participant_ids, []::BIGINT[])) AS u(pid)
               WHERE pid IN (SELECT participant_id FROM canon)
                 AND pid NOT IN (SELECT participant_id FROM owner_participant_ids)
-                AND NOT (p.is_from_me AND EXISTS (
+                AND NOT EXISTS (
                     SELECT 1 FROM canon participant_canon
+                    JOIN message_owner_canon message_owner ON message_owner.canonical_id = participant_canon.canonical_id
                     WHERE participant_canon.participant_id = pid
-                      AND participant_canon.canonical_id = message_owner.canonical_id
-                )))
+                      AND ((p.entry_kind = 'conversation' AND message_owner.owner_conversation_id = p.conversation_id)
+                        OR (p.entry_kind <> 'conversation' AND message_owner.message_id = p.anchor_message_id))
+                ))
     END AS counterpart_participant_id,
     COALESCE(senders.sender_label, '') AS sender_label
 FROM page p
-LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id AND p.entry_kind <> 'conversation'
+LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_message_id
 LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_message_id
 LEFT JOIN page_participant_facts f ON f.entry_key = p.entry_key
-LEFT JOIN message_owner_canon message_owner ON message_owner.message_id = p.anchor_message_id
-ORDER BY `+resultOrder,
+`,
 		population, populationConditions, sqlIsChatPredicate("message_type", "conversation_type"),
-		sqlPageSenderLabels("SELECT anchor_message_id FROM page WHERE entry_kind <> 'conversation'"),
+		sqlPageSenderLabels("SELECT anchor_message_id FROM page"),
 		sqlAnalyticalEntriesParticipantLabel("pt"),
 		sqlIsChatPredicate("message_type", "conversation_type"), population, populationConditions,
 		clustersGlob, ownersGlob, identityindex.CanonicalParticipantsSQL("participants", "clusters"))
+}
+
+// withCounterpartLabel appends counterpart_label to an entry page query:
+// the counterpart's name, with the label participant_labels uses.
+// participant_labels and participant_ids are sorted independently, so a
+// client cannot pair them to name the other side of an entry itself.
+// The outer ORDER BY preserves page order after the join.
+func withCounterpartLabel(pageSQL, order string) string {
+	return "SELECT page_rows.*, CASE WHEN page_rows.entry_kind <> 'conversation' OR cp.id IS NULL THEN '' ELSE " + sqlAnalyticalEntriesParticipantLabel("cp") + ` END AS counterpart_label
+FROM (
+` + pageSQL + `
+) page_rows
+LEFT JOIN participants cp ON cp.id = page_rows.counterpart_participant_id
+ORDER BY ` + order
 }
 
 func buildExploreLogicalSQL(conditions string) string {
@@ -816,12 +879,9 @@ func buildExploreLogicalSQL(conditions string) string {
 }
 
 // buildExploreLogicalSQLNoLists renders logical_entries without the
-// participant list columns. It retains the wide analytical_entries view for
-// filters that need those lists. Queries whose filters need only scalar
-// columns can use buildExploreNarrowFilteredClassifiedCTE to avoid building
-// the lists at all, including when DuckDB materializes a shared CTE.
+// participant list columns and avoids building archive-wide participant lists.
 func buildExploreLogicalSQLNoLists(conditions string) string {
-	return buildExploreFilteredClassifiedCTE(conditions, "NULL::BIGINT") +
+	return buildExploreNarrowFilteredClassifiedCTE(conditions, "NULL::BIGINT") +
 		exploreLogicalEntriesCTE(false)
 }
 
@@ -863,7 +923,8 @@ WITH filtered AS (
 // while evaluating conditions so identity predicates keep their established
 // qualification without forcing participant-list aggregation.
 func buildExploreNarrowFilteredClassifiedCTE(conditions, candidateRankExpression string) string {
-	return "WITH " + buildNarrowAnalyticalEntriesCTE("entry_core") + `,
+	// The empty-domain fallback reads sender_domain.
+	return "WITH " + buildNarrowAnalyticalEntriesCTE("entry_core", strings.Contains(conditions, "sender_domain")) + `,
 filtered AS (
 	SELECT * FROM entry_core AS analytical_entries WHERE ` + conditions + `
 ), classified AS (
@@ -879,11 +940,7 @@ func buildExploreLogicalSQLWithCandidateRank(conditions, candidateRankExpression
 		exploreLogicalEntriesCTE(true)
 }
 
-// These importers include attachment bytes in their message estimates.
-// Known attachment bytes still bound an incomplete estimate from below.
-const exploreEstimatedBytesSQL = `CASE WHEN lower(source_type) IN ('beeper', 'matrix', 'slack', 'teams', 'inline')
-	THEN GREATEST(size_estimate, attachment_size)
-	ELSE size_estimate + attachment_size END`
+const exploreEstimatedBytesSQL = identityindex.ExploreEstimatedBytesSQL
 
 // exploreLogicalEntriesCTE renders the logical_entries CTE (appended directly
 // after buildExploreFilteredClassifiedCTE, left unclosed for the caller).
@@ -1059,6 +1116,7 @@ func scanExploreRows(rows *sql.Rows, response *ExploreResponse) error {
 			&participantIDsJSON, &participantLabelsJSON, &strongestMatchedMessageID, &row.MessageCount,
 			&row.HasAttachments, &row.AttachmentCount, &row.AttachmentSize,
 			&row.InboxState, &row.ReadState, &row.DeletedFromSource, &response.TotalCount, &counterpartParticipantID, &row.SenderLabel,
+			&row.CounterpartLabel,
 		); err != nil {
 			return fmt.Errorf("scan analytical entry: %w", err)
 		}

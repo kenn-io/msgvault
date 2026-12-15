@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -407,8 +408,9 @@ func filterBeeperReanchorMarkedAccounts(
 		}
 		if marked {
 			slog.Warn("skipping scheduled Beeper sync until manual anchor verification",
+				"source_id", source.ID,
 				"account", accountID,
-				"hint", "msgvault sync-beeper reanchor --account "+accountID,
+				"hint", syncalert.ReanchorHint(source.ID, accountID),
 				"reason", reason)
 			continue
 		}

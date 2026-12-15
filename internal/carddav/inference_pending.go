@@ -43,6 +43,11 @@ func (s *Service) pendingPublicationSourceUnlocked(ctx context.Context, personID
 		return nil, store.ErrCardDAVPublicationPending
 	}
 	absent, err := s.observePendingCreateUnlocked(ctx, pending)
+	if errors.Is(err, ErrGroupCard) {
+		// A group cannot be our pending contact, but the href is not free
+		// for a retry. Retire the failed creation without offering approval.
+		return nil, errors.Join(err, s.rollbackDefinitiveMutation(ctx, pending))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -102,11 +107,13 @@ func (s *Service) cancelPendingCreateUnlocked(ctx context.Context, pending *stor
 		return err
 	}
 	absent, err := s.observePendingCreateUnlocked(ctx, pending)
+	// A group occupies the href, but the contact is absent. Cancel only
+	// the exact pending create; never turn this into a remote DELETE.
+	if absent || errors.Is(err, ErrGroupCard) {
+		return s.store.CancelAbsentCardDAVCreateContext(ctx, *pending)
+	}
 	if err != nil {
 		return err
-	}
-	if absent {
-		return s.store.CancelAbsentCardDAVCreateContext(ctx, *pending)
 	}
 	return s.mutateUnlocked(ctx, Mutation{PersonID: pending.PersonID, Desired: false, ExpectedAddressBookID: expectedBookID})
 }

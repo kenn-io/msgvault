@@ -6,6 +6,7 @@ import { createAPIClient } from '../../api/client';
 import type { FileSearchRow } from '../../explore/models';
 import AddToTaskDialog from '../tasks/AddToTaskDialog.svelte';
 import FileViewer from './FileViewer.svelte';
+import { PreviewLoadError } from './preview-bytes';
 
 const originalCreateObjectURL = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
 const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
@@ -260,15 +261,6 @@ describe('FileViewer', () => {
     expect(onOpenItem).toHaveBeenCalledExactlyOnceWith('source:1:conversation:21');
   });
 
-  it.each([
-    ['network failure', async () => { throw new TypeError('network unreachable'); }, 'network unreachable'],
-    ['storage error', async () => Response.json({ error: 'internal_error', message: 'Failed to open file content' }, { status: 500 }), 'Failed to open file content']
-  ])('clears loading and shows a metadata %s', async (_name, respond, message) => {
-    render(FileViewer, { client: createAPIClient(vi.fn<typeof fetch>(respond)), file: file() });
-    expect((await screen.findByRole('alert')).textContent).toContain(message);
-    expect(screen.queryByText('Loading file…')).toBeNull();
-  });
-
   it('ignores a stale metadata failure after the viewed file changes', async () => {
     let rejectStale: ((cause: Error) => void) | undefined;
     const fetchFn = vi.fn<typeof fetch>((input) => {
@@ -306,6 +298,7 @@ describe('FileViewer', () => {
     expect(await screen.findByText('No preview for this file type')).toBeDefined();
     expect(screen.getByText('Download it to open in another app.')).toBeDefined();
     expect(screen.getAllByRole('button', { name: /Download/ })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     expect(fetchFn).toHaveBeenCalledOnce();
   });
 
@@ -462,9 +455,19 @@ it('warns when malformed CSV rows could not be read', async () => {
   render(FileViewer, { client: createAPIClient(viewerFetch({ ...file(), content_state: 'local_content', content_available: true, filename: 'malformed.csv', mime_type: 'text/csv' }, new TextEncoder().encode('Name,Amount\nExample,"42\nOther,73'))), file: file({ filename: 'malformed.csv', mime_type: 'text/csv' }) });
   expect(await screen.findByText("Some rows couldn't be read.")).toBeDefined();
 });
-it.each(['audio/wav', 'application/pdf', 'image/png'])('offers Download when %s exceeds the preview bound', async (mime_type) => {
-  render(FileViewer, { client: createAPIClient(viewerFetch({ ...file(), content_state: 'local_content', content_available: true, mime_type, size_bytes: 26 * 1024 * 1024 })), file: file({ mime_type, size_bytes: 26 * 1024 * 1024 }) });
+it.each([
+  ['audio/wav', 'recorded'],
+  ['application/pdf', 'recorded'],
+  ['image/png', 'recorded'],
+  ['application/pdf', 'streamed'],
+])('offers Download without Try again when %s has a %s size over the preview bound', async (mime_type, sizeSource) => {
+  const tooLarge = 25 * 1024 * 1024 + 1;
+  const size_bytes = sizeSource === 'recorded' ? tooLarge : 1024;
+  const content = sizeSource === 'recorded' ? undefined : new Uint8Array(tooLarge);
+  render(FileViewer, { client: createAPIClient(viewerFetch({ ...file(), content_state: 'local_content', content_available: true, mime_type, size_bytes }, content)), file: file({ mime_type, size_bytes }) });
   expect(await screen.findByText('This file is too large to preview.')).toBeDefined();
+  expect(screen.getByText('Download it to open in another app.')).toBeDefined();
+  expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   expect(screen.getByRole('button', { name: /Download/ }).hasAttribute('disabled')).toBe(false);
 });
 
@@ -517,4 +520,66 @@ it.each([
       }));
     }
   } finally { view.unmount(); readiness.dispose(); }
+});
+
+it.each([
+  ['metadata', 'a network failure', async () => { throw new TypeError('network unreachable'); }, "Couldn't reach the server. Error code: network"],
+  ['metadata', 'a storage error', async () => Response.json({ error: 'internal_error', message: 'Failed to open file content' }, { status: 500 }), 'Error code: 500'],
+  ['content', 'a server error', async () => Response.json({ message: 'Archive is busy' }, { status: 500 }), 'Error code: 500'],
+  ['content', 'a network failure', async () => { throw new TypeError('network unreachable'); }, "Couldn't reach the server. Error code: network"],
+])('clears loading and retries a failed %s request after %s', async (request, _name, respond, message) => {
+  const target = file({ filename: 'notes.txt', mime_type: 'text/plain' });
+  let failed = false;
+  const fetchFn = vi.fn<typeof fetch>(async input => {
+    const isMetadata = new URL((input as Request).url).pathname === '/api/v1/files/7';
+    if (!failed && isMetadata === (request === 'metadata')) {
+      failed = true;
+      return respond();
+    }
+    if (isMetadata) return Response.json({ ...target, content_state: 'local_content' });
+    return new Response('Synthetic notes', { headers: { 'Content-Type': 'text/plain' } });
+  });
+  render(FileViewer, { client: createAPIClient(fetchFn), file: target });
+  expect(await screen.findByText(message)).toBeDefined();
+  expect(screen.queryByText('Loading file…')).toBeNull();
+  expect(screen.getByRole('button', { name: /Copy details/ })).toBeDefined();
+  await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+  expect(await screen.findByText('Synthetic notes')).toBeDefined();
+});
+
+it('titles a metadata failure with the sentence the server explained', async () => {
+  const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ error: 'file_unavailable', message: 'File details are unavailable' }, { status: 503 }));
+  render(FileViewer, { client: createAPIClient(fetchFn), file: file() });
+  expect(await screen.findByText('Error code: 503')).toBeDefined();
+  expect(screen.queryByText("Can't load file")).toBeNull();
+});
+
+it('copies why the server refused the file content', async () => {
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+  const target = file({ filename: 'notes.txt', mime_type: 'text/plain' });
+  const fetchFn = vi.fn<typeof fetch>(async input => new URL((input as Request).url).pathname === '/api/v1/files/7'
+    ? Response.json({ ...target, content_state: 'local_content' })
+    : Response.json({ error: 'internal_error', message: 'Failed to open file content' }, { status: 500 }));
+  render(FileViewer, { client: createAPIClient(fetchFn), file: target });
+  await fireEvent.click(await screen.findByRole('button', { name: /Copy details/ }));
+  expect(writeText).toHaveBeenCalledWith("Can't load file\nError code: 500\nFailed to open file content");
+  Reflect.deleteProperty(navigator, 'clipboard');
+});
+
+it.each([
+  ['whose worker failed to load', new PreviewLoadError(), true],
+  ['the renderer rejects', new Error('PDF exceeds the 40-page preview limit.'), false],
+])('offers Try again only if it can help a PDF %s', async (_name, failure, retryable) => {
+  const metadata = { ...file({ filename: 'report.pdf', mime_type: 'application/pdf', mime_family: 'pdf', size_bytes: 18 }), content_state: 'local_content' };
+  renderPDF.mockRejectedValueOnce(failure);
+  render(FileViewer, { client: createAPIClient(viewerFetch(metadata, new TextEncoder().encode('%PDF-1.4 synthetic'))), file: file(metadata as never) });
+  await screen.findByText(retryable ? "Can't load file" : failure.message);
+  const retry = screen.queryByRole('button', { name: 'Try again' });
+  expect(Boolean(retry)).toBe(retryable);
+  if (retry) {
+    await fireEvent.click(retry);
+    expect(await screen.findByLabelText('PDF page 1')).toBeDefined();
+    expect(screen.queryByText("Can't load file")).toBeNull();
+  }
 });

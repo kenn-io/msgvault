@@ -202,9 +202,12 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 		labels                   []string
 		runs                     int
 		updated                  int64
+		wantNames                []string
 	}{
 		{name: "unchanged", sourceType: "mbox", runs: 1},
 		{name: "appended", sourceType: "mbox", change: "append", runs: 2},
+		// An archive imported before the header was read gains its labels.
+		{name: "header labels deleted", sourceType: "mbox", change: "delete labels", runs: 2, updated: 1, wantNames: []string{"work", "home"}},
 		{name: "labels unchanged", sourceType: "mbox", labels: []string{"work"}, runs: 1},
 		{name: "labels deleted", sourceType: "mbox", labels: []string{"work"}, change: "delete labels", runs: 2, updated: 1},
 		{name: "label added", sourceType: "mbox", labels: []string{"work"}, change: "add label", runs: 2, updated: 1},
@@ -216,7 +219,7 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			path := filepath.Join(t.TempDir(), "archive.mbox")
-			data := "From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Google-Groups: group\nX-Gmail-Labels: work\nSubject: One\n\nHello.\n"
+			data := "From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Google-Groups: group\nX-Gmail-Labels: work,home\nSubject: One\n\nHello.\n"
 			opts := MboxImportOptions{SourceType: tc.sourceType, Identifier: "me@example.com", Labels: tc.labels, CheckpointInterval: 1}
 			if tc.change == "reader error" {
 				data = "From sender@example.com Mon Jan 1 00:00:00 2024\nSubject: " + strings.Repeat("x", 256) + "\n\nLarge\n\n" + data
@@ -240,6 +243,19 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			var runs int
 			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sync_runs`).Scan(&runs))
 			assert.Equal(t, tc.runs, runs)
+			if tc.wantNames != nil {
+				rows, err := st.DB().QueryContext(t.Context(), `SELECT l.name FROM message_labels ml JOIN labels l ON l.id = ml.label_id`)
+				require.NoError(t, err)
+				defer func() { require.NoError(t, rows.Close()) }()
+				var names []string
+				for rows.Next() {
+					var name string
+					require.NoError(t, rows.Scan(&name))
+					names = append(names, name)
+				}
+				require.NoError(t, rows.Err())
+				assert.ElementsMatch(t, tc.wantNames, names)
+			}
 			if tc.change == "append" {
 				assert.Equal(t, int64(1), summary.MessagesAdded)
 			}
@@ -250,6 +266,30 @@ func TestImportMbox_UnchangedAndAppended(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestImportMbox_ReimportCountsLabelWriteFailure(t *testing.T) {
+	testutil.SkipIfPostgres(t, "uses a SQLite trigger")
+	assert, require := assert.New(t), require.New(t)
+	st, dir := openTestStore(t)
+	path := filepath.Join(dir, "takeout.mbox")
+	require.NoError(os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nX-Gmail-Labels: Sent\nSubject: One\n\nHello.\n"), 0600))
+	opts := MboxImportOptions{Identifier: "me@example.com"}
+	_, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_labels`)
+	require.NoError(err)
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_message_labels BEFORE INSERT ON message_labels BEGIN SELECT RAISE(FAIL, 'label failed'); END`)
+	require.NoError(err)
+
+	summary, err := ImportMbox(t.Context(), st, path, opts)
+	require.NoError(err)
+	assert.Equal(int64(1), summary.Errors)
+	assert.Zero(summary.LabelsUpdated)
+	assert.True(summary.HardErrors)
+	unresolved, err := st.SummarizeUnresolved(t.Context(), summary.SourceID)
+	require.NoError(err)
+	assert.EqualValues(1, unresolved.Messages)
 }
 
 func TestImportMbox_UnchangedRejectsReservedOperation(t *testing.T) {

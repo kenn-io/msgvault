@@ -12,9 +12,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/telemetry/posthog"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/testutil"
 )
+
+// runningInCI records CI before TestMain clears it for telemetry; prerequisite guards read this.
+var runningInCI = os.Getenv("CI") != ""
 
 func TestMain(m *testing.M) {
 	if os.Getenv("MSGVAULT_TEST_PLANNER_DB") != "" {
@@ -31,6 +35,22 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(testHome)
 		fmt.Fprintln(os.Stderr, "set CLI test home:", err)
 		os.Exit(1)
+	}
+	// Serve builds a telemetry reporter, and a disabled one switches telemetry off for the
+	// whole process for good. Opt in so no test leaves that switch behind for a later one.
+	// The tests build no project key, so nothing is sent.
+	for name, value := range map[string]string{posthog.GenericEnabledEnv: "1", "CI": "", "DO_NOT_TRACK": ""} {
+		var err error
+		if value == "" {
+			err = os.Unsetenv(name)
+		} else {
+			err = os.Setenv(name, value)
+		}
+		if err != nil {
+			_ = os.RemoveAll(testHome)
+			fmt.Fprintln(os.Stderr, "set CLI test telemetry environment:", err)
+			os.Exit(1)
+		}
 	}
 	localEmbeddingsDir = func() (string, error) { return filepath.Join(testHome, "embeddings"), nil }
 	// Tests that run serve must never launch a real daemon.

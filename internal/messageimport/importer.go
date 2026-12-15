@@ -151,11 +151,12 @@ func persistData(sourceID int64, snapshot Snapshot, senderID int64) *store.Messa
 			},
 			PreserveExistingParticipants: true,
 		},
-		Metadata:  &metadata,
-		BodyText:  sql.NullString{String: snapshot.BodyText, Valid: snapshot.BodyText != ""},
-		BodyHTML:  sql.NullString{String: snapshot.BodyHTML, Valid: snapshot.BodyHTML != ""},
-		RawMIME:   snapshot.Raw,
-		RawFormat: RawFormat,
+		Metadata:   &metadata,
+		References: &snapshot.Related,
+		BodyText:   sql.NullString{String: snapshot.BodyText, Valid: snapshot.BodyText != ""},
+		BodyHTML:   sql.NullString{String: snapshot.BodyHTML, Valid: snapshot.BodyHTML != ""},
+		RawMIME:    snapshot.Raw,
+		RawFormat:  RawFormat,
 		Recipients: []store.RecipientSet{{
 			Type:           "from",
 			ParticipantIDs: []int64{senderID},
@@ -211,6 +212,8 @@ func resolveSender(ctx context.Context, st *store.Store, sourceID int64, snapsho
 		err error
 	)
 	switch {
+	case snapshot.SenderIdentifierType != "" && sender.ID != "":
+		id, err = st.EnsureParticipantByIdentifierContext(ctx, snapshot.SenderIdentifierType, sender.ID, sender.Name)
 	case sender.Email != "":
 		_, domain, _ := strings.Cut(sender.Email, "@")
 		id, err = st.EnsureParticipantContext(ctx, sender.Email, sender.Name, domain)

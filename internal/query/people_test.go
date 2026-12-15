@@ -770,6 +770,10 @@ func TestGetPersonAndDomainAreExactAndBounded(t *testing.T) {
 	requirements.NoError(err)
 	requirements.NotNil(domainResult)
 	assertions.Equal("example.com", domainResult.Domain)
+	legacy, err := engine.searchDomainsLegacy(t.Context(), DomainSearchRequest{Page: PageSpec{Limit: 1}}, "example.com")
+	requirements.NoError(err)
+	requirements.Len(legacy.Rows, 1)
+	assertions.Equal(legacy.Rows[0], *domainResult)
 
 	missingPerson, err := engine.GetPerson(t.Context(), 9999, Context{}, nil)
 	requirements.NoError(err)

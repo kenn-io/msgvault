@@ -15,9 +15,9 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"golang.org/x/oauth2"
 
-	"go.kenn.io/msgvault/internal/gmail"
-
 	"go.kenn.io/msgvault/internal/gcal/gcalmodel"
+	"go.kenn.io/msgvault/internal/gmail"
+	"go.kenn.io/msgvault/internal/httpretry"
 )
 
 var ErrRateLimited = errors.New("calendar rate limited")
@@ -137,14 +137,13 @@ type GoneError struct{ Path string }
 func (e *GoneError) Error() string { return "gone (410, sync token expired): " + e.Path }
 
 // request performs a rate-limited HTTP request with retry/backoff, mirroring the
-// Gmail client's loop. It retries network errors, 429, quota-403, and 5xx with
-// full-jitter exponential backoff; it does not retry permission-403, 401, 404,
-// 410, or other 4xx. The op selects the quota cost on the shared limiter.
+// Gmail client's loop. Network errors and 5xx use full-jitter exponential
+// backoff. Quota errors pause all reads; other 4xx responses are terminal.
 func (c *Client) request(ctx context.Context, op gmail.Operation, path string) ([]byte, error) {
-	if err := c.rateLimiter.Acquire(ctx, op); err != nil {
-		return nil, fmt.Errorf("rate limit: %w", err)
-	}
-
+	// A different request may already have paused the shared limiter for
+	// longer than one read should wait. Bound Acquire as well as backoff.
+	waitCtx, cancel := context.WithTimeoutCause(ctx, httpretry.ProviderMaxRetryAfter, ErrRateLimited)
+	defer cancel()
 	reqURL := c.baseURL + path
 
 	policy := backoff.NewExponentialBackOff()
@@ -156,6 +155,9 @@ func (c *Client) request(ctx context.Context, op gmail.Operation, path string) (
 	attempt := -1
 	body, err := backoff.Retry(ctx, func() ([]byte, error) {
 		attempt++
+		if err := c.rateLimiter.Acquire(waitCtx, op); err != nil {
+			return nil, backoff.Permanent(fmt.Errorf("rate limit: %w", context.Cause(waitCtx)))
+		}
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, io.Reader(nil))
 		if err != nil {
@@ -190,15 +192,11 @@ func (c *Client) request(ctx context.Context, op gmail.Operation, path string) (
 
 		switch resp.StatusCode {
 		case http.StatusTooManyRequests:
-			c.logger.Debug("calendar rate limited, backing off 30s", "path", path, "attempt", attempt)
-			c.rateLimiter.Throttle(30 * time.Second)
-			return nil, fmt.Errorf("rate limited (429): %w", ErrRateLimited)
+			return nil, c.retryReadAfterQuota(resp, 30*time.Second)
 
 		case http.StatusForbidden:
 			if isRateLimitError(respBody) {
-				c.logger.Debug("calendar quota exceeded, backing off 60s", "path", path, "attempt", attempt)
-				c.rateLimiter.Throttle(60 * time.Second)
-				return nil, fmt.Errorf("quota exceeded (403): %w", ErrRateLimited)
+				return nil, c.retryReadAfterQuota(resp, time.Minute)
 			}
 			return nil, backoff.Permanent(fmt.Errorf("forbidden (403): %s", string(respBody)))
 
@@ -218,7 +216,8 @@ func (c *Client) request(ctx context.Context, op gmail.Operation, path string) (
 		default:
 			return nil, backoff.Permanent(fmt.Errorf("request failed (%d): %s", resp.StatusCode, string(respBody)))
 		}
-	}, backoff.WithBackOff(policy), backoff.WithMaxTries(maxRetries+1), backoff.WithMaxElapsedTime(0),
+	}, backoff.WithBackOff(policy), backoff.WithMaxTries(maxRetries+1),
+		backoff.WithMaxElapsedTime(httpretry.ProviderMaxRetryAfter),
 		backoff.WithNotify(func(_ error, delay time.Duration) {
 			c.logger.Debug("retrying calendar request", "attempt", attempt+1, "backoff", delay, "path", path)
 		}))
@@ -226,13 +225,23 @@ func (c *Client) request(ctx context.Context, op gmail.Operation, path string) (
 		return body, nil
 	}
 	retryErr := backoff.AsRetryError(err)
-	if errors.Is(retryErr.Cause, backoff.ErrPermanent) {
+	if errors.Is(retryErr.Cause, backoff.ErrPermanent) || errors.Is(retryErr.Cause, backoff.ErrMaxElapsedTime) {
 		return nil, retryErr.LastErr
 	}
 	if !errors.Is(retryErr.Cause, backoff.ErrExhausted) {
 		return nil, ctx.Err()
 	}
 	return nil, fmt.Errorf("max retries exceeded: %w", retryErr.LastErr)
+}
+
+func (c *Client) retryReadAfterQuota(resp *http.Response, minimum time.Duration) error {
+	// Keep the full server pause on the shared limiter even when it exceeds
+	// this read's retry budget. Retry reports the underlying rate-limit error.
+	delay, _ := httpretry.ParseRetryAfter(resp.Header.Get("Retry-After"), 0, time.Now())
+	pause := max(minimum, delay)
+	c.rateLimiter.Throttle(pause)
+	cause := fmt.Errorf("quota exceeded (%d): %w", resp.StatusCode, ErrRateLimited)
+	return fmt.Errorf("retry calendar read after quota pause: %w", backoff.RetryAfter(pause, cause))
 }
 
 // isTransientTokenError reports whether the token endpoint failed with a

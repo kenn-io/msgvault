@@ -3,11 +3,13 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"net"
 	"os"
 
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/identityops"
 	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/oauth"
 )
@@ -91,6 +93,10 @@ Examples:
 			profile, err := imapClient.GetProfile(cmd.Context())
 			_ = imapClient.Close()
 			if err != nil {
+				if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
+					return withHint(fmt.Errorf("couldn't reach mail server %s: %w", imapCfg.Addr(), err),
+						"check the server name and port")
+				}
 				return fmt.Errorf("connection test failed: %w", err)
 			}
 			fmt.Printf("Connected successfully as %s\n", profile.EmailAddress)
@@ -134,7 +140,7 @@ Examples:
 				return err
 			}
 			if !noDefaultIdentityAddImap {
-				confirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, imapUsername, imapUsername, "account-identifier", state.logger)
+				identityops.ConfirmDefaultIdentity(cmd.Context(), cmd.OutOrStdout(), s, source.ID, imapUsername, imapUsername, "account-identifier", state.logger)
 			}
 			if err := runPostSourceCreateMigrationsForInvocation(cmd.Context(), s, state); err != nil {
 				return fmt.Errorf("post-source-create migrations: %w", err)

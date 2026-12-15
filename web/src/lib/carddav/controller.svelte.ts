@@ -2,6 +2,7 @@ import {
   getCardDAVStatus as generatedGetCardDAVStatus,
   listCardDAVBooks as generatedListCardDAVBooks,
   listCardDAVRuns as generatedListCardDAVRuns,
+  reconcileCardDAVParticipantBindings as generatedReconcileCardDAVParticipantBindings,
   syncCardDAV as generatedSyncCardDAV,
   updateCardDAVBookRoles as generatedUpdateCardDAVBookRoles,
 } from '../api/generated/api/api';
@@ -10,6 +11,7 @@ import type { APIClient } from '../api/client';
 import type {
   CardDAVBookResponse as GeneratedCardDAVBookResponse,
   CardDAVBookRolesRequest as GeneratedCardDAVBookRolesRequest,
+  CardDAVParticipantBindingConflict,
   CardDAVRunResponse as GeneratedCardDAVRunResponse,
   CardDAVStatusResponse as GeneratedCardDAVStatusResponse,
 } from '../api/generated/models';
@@ -245,6 +247,12 @@ export class CardDAVController {
         : 'Address-book role result is uncertain and current book state is unknown. Retry book state before editing.';
     }
     if (this.current(context)) this.bookPendingID = undefined;
+  }
+  // A dry run lists the conflicts without changing any binding.
+  async previewBindingConflicts(): Promise<CardDAVParticipantBindingConflict[]> {
+    const { data } = await generatedReconcileCardDAVParticipantBindings({ dry_run: true, undo: false }, this.client);
+    if (!data) throw new Error('CardDAV binding conflicts are unavailable');
+    return data.conflict_details ?? [];
   }
   async sync(connection: string | undefined = this.connection): Promise<void> {
     if (!this.canSync || this.syncPending) return;

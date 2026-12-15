@@ -349,4 +349,42 @@ describe('CardDAVPublicationController', () => {
     );
     controller.destroy();
   });
+
+  it('clears review when a conflict preview follows a stale approval', async () => {
+    const reconcileGet = deferredResponse();
+    let previewCount = 0;
+    let blockNextGet = false;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = requestOf(input);
+      const url = new URL(request.url);
+      if (url.pathname.endsWith('/approve')) {
+        return Response.json({ error: 'carddav_review_stale', message: 'stale' }, { status: 409 });
+      }
+      if (url.pathname.endsWith('/preview')) {
+        previewCount += 1;
+        if (previewCount === 1) {
+          return Response.json({
+            person_id: 7, kind: 'current', review_required: true, approval_token: 'token-1',
+            address_book: { id: 5, name: 'Contacts' },
+            vcard: 'BEGIN:VCARD\nFN:Test\nEND:VCARD',
+          });
+        }
+        blockNextGet = true;
+        return Response.json({ person_id: 7, kind: 'conflict' });
+      }
+      if (request.method === 'POST') return Response.json({ error: 'carddav_inference_review_required', message: 'review' }, { status: 409 });
+      if (blockNextGet) return reconcileGet.promise;
+      return Response.json(publication(7, 'unpublished'));
+    });
+    const controller = new CardDAVPublicationController(createAPIClient(fetchFn));
+    await controller.setPerson(7);
+    expect(await controller.publish()).toEqual({ kind: 'review' });
+    expect(controller.review).toBeDefined();
+    const approvePromise = controller.approve();
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(controller.review).toBeUndefined();
+    reconcileGet.resolve(Response.json(publication(7, 'unpublished')));
+    await approvePromise;
+    controller.destroy();
+  });
 });

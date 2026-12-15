@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-09"
+last_edited: "2026-12-12"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -17,22 +17,48 @@ explains their defaults. Flags a parent command defines, such as
 | Task | Commands and guides |
 |---|---|
 | Add and sync a source | [Choose a source](guides/sources.md), [sync](#sync), [sync-full](#sync-full), [source feeds add](#source-feeds-add) |
-| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import instagram](#import-instagram), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import weechat](#import-weechat), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
-| Search and browse | [search](#search), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
+| Import local exports | [import ics](#import-ics), [import eml](#import-eml), [import mbox](#import-mbox), [import maildir](#import-maildir), [import emlx](#import-emlx), [import pst](#import-pst), [import slackdump](#import-slackdump), [import telegram](#import-telegram), [import google-chat](#import-google-chat), [import instagram](#import-instagram), [import signal-export](#import-signal-export), [import reddit](#import-reddit), [import discord-package](#import-discord-package), [import linkedin](#import-linkedin), [import tiktok](#import-tiktok), [import x](#import-x), [import line](#import-line), [import weechat](#import-weechat), [import imazing-csv](#import-imazing-csv), [import messages](#import-messages), [text imports](usage/text-messages.md) |
+| Search and browse | [search](#search), [timeline](#timeline), [chat find](#find-chat), [tui](#tui), [show](#show-message), [thread show](#show-thread), [media search](#media-search), [embeddings](#embeddings), [multimodal](#multimodal), [eval](#eval) |
 | Check search representations | [doctor fts](#doctor-fts) |
 | Maintain people and contacts | [loops](#loops), [person](#person), [people guide](usage/people.md), [CardDAV](usage/people-carddav.md) |
 | Archive or restore a Gmail message or Beeper chat | [archive and unarchive](#archive-and-unarchive) |
 | Edit live email tags | [message tags](#message-tags) |
+| Send to an archived Beeper chat | [message send](#message-send) |
 | Find a partial address | [address](#address) |
 | Inspect room policy | [policy](#policy) |
 | Organize accounts | [account list](#list-accounts), [identity](#identity), [collection](#collection), [account update](#update-account), [account merge](#merge-account) |
 | Read meeting evidence | [meetings](#meetings), [meeting workflow](usage/meetings.md) |
 | Export | [export messages](#export-messages), [export eml](#export-eml), [export attachments](#export-attachments), [export subset](#create-subset) |
 | Review and remove mail | [deletion stage](#stage-delete), [deletion execute](#delete-staged), [deduplicate](#deduplicate), [gc](#gc) |
-| Back up and manage attachment storage | [backup](#backup), [attachment pack](#pack-attachments), [attachment purge-excluded](#purge-excluded-media) |
+| Back up and manage attachment storage | [backup](#backup), [attachment pack](#pack-attachments), [attachment verify](#attachment-verify), [attachment purge-excluded](#purge-excluded-media) |
 | Compare Gmail presence | [diagnose gmail-inventory](#diagnose-gmail-inventory), [verify](#verify) |
 | Repair older records | [repair identity](#repair-identity), [repair senders](#repair-senders), [repair message](#repair-message), [repair derived](#repair-derived), [repair attachment-roles](#repair-attachment-roles), [repair labels](#repair-labels), [repair list-ids](#repair-list-ids), [repair dates](#repair-dates) |
 | Operate or integrate | [setup](#setup), [credentials](#credentials), [daemon](#daemon), [serve](#serve), [activity](#activity), [mcp](#mcp), [query](#query), [openapi](#openapi), [agent-token](#agent-token) |
+
+## timeline
+
+Read a bounded timeline of archived messages, meetings, linked transcripts, open
+loops, person briefs, and daily notes through the selected daemon. Defaults to
+Markdown covering the last two days in `[activity].timezone`. If those days have no conversations, it also includes the latest older conversations.
+
+```bash
+msgvault timeline
+msgvault timeline --date 2026-10-22
+msgvault timeline --from 2026-10-15 --to 2026-10-22 --json
+msgvault timeline --with person:7
+msgvault timeline --with alice@example.com
+msgvault timeline --around msg:42 --before 5 --after 5
+```
+
+| Flag | What it does |
+|---|---|
+| `--date YYYY-MM-DD` | One local date. |
+| `--from`, `--to YYYY-MM-DD` | Inclusive local date range (at most 31 days); pass both together. |
+| `--days N` | Days ending today (1–31; default 2 when no other date bound is set). |
+| `--with <ref>` | Relationship view for `person:<id>`, `participant:<id>`, email address, or exact display name. Prints disambiguation candidates to stderr on ambiguous names. |
+| `--around <ref>` | Anchor view around `msg:<id>`, `conv:<id>`, `evt:<id>[@occurrence]`, `YYYY-MM-DD`, or RFC3339 timestamp. |
+| `--before N`, `--after N` | Anchor neighbor bursts before and after the target (0–50; default 5). |
+| `--json` | Output compact JSON instead of Markdown. |
 
 ## loops
 
@@ -111,14 +137,14 @@ at the root:
 | `export <target>` | `export eml`, `export messages`, `export attachment`, `export attachments`, `export discord`, `export subset` |
 | `draft <action>` | `draft reply`, `draft compose`, `draft forward`, `draft get`, `draft edit`, `draft delete`, `draft recover`, `draft send-as` |
 | `account <action>` | `account list` (`ls`), `account update`, `account remove` (`rm`, `delete`), `account merge`, `account export-token` |
-| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge-deduped` |
-| `attachment <action>` | `attachment pack`, `attachment repack`, `attachment unpack`, `attachment purge-excluded`, `attachment archive-remote-images` |
+| `deletion <action>` | `deletion stage`, `deletion list`, `deletion show`, `deletion cancel`, `deletion execute`, `deletion purge`, `deletion purge-deduped` |
+| `attachment <action>` | `attachment pack`, `attachment repack`, `attachment unpack`, `attachment verify`, `attachment purge-excluded`, `attachment archive-remote-images` |
 | `cache <action>` | `cache build`, `cache stats` |
 | `database <action>` | `database init`, `database migrate`, `database version` |
 | `diagnose <target>` | `diagnose acquisition`, `diagnose gmail-inventory` |
 | `repair <target>` | `repair dates`, `repair derived`, `repair encoding`, `repair identity`, `repair labels`, `repair list-ids`, `repair message`, `repair senders`, `repair attachment-roles` |
 | `fts rebuild` | Rebuild the full-text search index |
-| `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, `message tags` | Direct read and message actions (`show` accepts alias `get`; `search` accepts alias `find`) |
+| `show`, `thread show`, `chat find`, `domain list`, `label list`, `sender list`, `message tags`, `message send` | Direct read and message actions (`show` accepts alias `get`; `search` accepts alias `find`) |
 
 Gmail, IMAP, and Microsoft mail continue to sync with `msgvault sync` and
 `msgvault sync-full`. `msgvault sync full` still syncs an account named `full`.
@@ -589,6 +615,55 @@ can still reject a later write. If an edit partly applies or readback fails,
 inspect the current tags before retrying. If the command returns
 `remote_accepted_local_failed`, the provider accepted and verified the change
 but local persistence failed, so sync the account.
+
+## message send
+
+Send text, one file, or both to an archived Beeper chat right away. Unlike
+`draft-compose`, nothing waits in the composer. The command has no flat alias.
+
+```bash
+msgvault message send --source-id 42 --to '!room:beeper.local' --body 'On my way'
+msgvault message send --source-id 42 --to '!room:beeper.local' --file ./photo.jpg --json
+msgvault message send --account work --to '!room:beeper.local' --body 'Yes' --reply-to 1234
+```
+
+Sending is owner only. Agent tokens and MCP tools cannot send. Each send passes
+these checks, in order, and the first failure stops it:
+
+1. The source has an enabled `[[beeper.drafts]]` grant (see
+   [Beeper chat drafts](#beeper-chat-drafts)); otherwise `draft_disabled`.
+2. The chat is archived under that source; otherwise `chat_not_found`.
+3. The text passes [draft lint](#draft-lint-and-validation) with no errors;
+   otherwise `draft_lint_failed`. Warnings appear in the result.
+4. No sync or draft write holds the source; otherwise `sync_active`.
+5. The contact delivery policy admits the chat. The chat must be
+   an archive-verified direct route to exactly one person, and that person's
+   person-wide policy must be `send_allowed`. Group chats, chats with unbound
+   members, stale route evidence, and `draft_only` people return
+   `draft_required` before Beeper is contacted.
+6. Beeper still reports a direct chat for the same account, and the archived
+   `--reply-to` message is unchanged. A chat that has become a group since the
+   last sync returns `draft_required` with reason `chat_not_direct`.
+
+Chats have no per-address policy. Approve a person for every route with
+`msgvault person set-delivery-policy <person-uid> send_allowed
+--person-all-routes --expected-revision <n> --reason '...'`. A refusal reports
+the `reason` and, when one person matched, the `person_uid`.
+
+| Flag | Contract |
+|---|---|
+| `--account`, `--source-id` | Select exactly one Beeper source |
+| `--to` | Archived Beeper chat ID |
+| `--body` | Message text; required unless `--file` is given |
+| `--file` | One file on the daemon host; a relative path needs the local daemon |
+| `--reply-to` | Archived message ID in the same chat to reply to |
+| `--json` | Return one JSON result |
+
+Beeper's send endpoint takes no idempotency key, so msgvault posts each message
+once and never retries. `accepted` returns Beeper's `pending_message_id`.
+`provider_rejected` means Beeper refused the upload or message. `remote_unknown`
+means the message may have been sent; read the chat before sending again. The
+sent message reaches the archive on the next Beeper sync.
 
 ## draft-reply
 
@@ -2168,6 +2243,48 @@ error. Run `add-chatwoot` again after you add new inboxes. See
 
 ---
 
+## source parcel sync
+
+Run `msgvault source parcel sync` to archive recent deliveries and carrier scans. See [Parcel deliveries](usage/parcel.md).
+
+## source github sync
+
+Run `msgvault source github sync` to discover and follow GitHub threads your
+account has participated in. Configure the token and schedule as described in
+[GitHub activity](usage/github.md).
+
+---
+
+## source caldav add
+
+Discover the calendars of a configured [`[[caldav]]`](configuration.md#caldav-sources)
+account and register one source per calendar. No events are read, and the
+server is never written. See [CalDAV calendars](usage/calendar.md#caldav-calendars-unreleased).
+
+```bash
+msgvault source caldav add work
+```
+
+---
+
+## source caldav sync
+
+Archive the events of every calendar of the named `[[caldav]]` accounts, or of
+every account when you omit the name. Each run reads every event and stores the
+ones that changed; events deleted on the server stay archived and are marked
+deleted. Calendars discovered for the first time are registered. The server is
+never written.
+
+```bash
+msgvault source caldav sync
+msgvault source caldav sync work
+```
+
+Accepts `--build-cache` and `--no-build-cache`. Schedule it with the entry's
+`schedule` and `enabled` keys.
+
+---
+
 ## source feeds add
 
 Follow RSS 2.0, Atom, or JSON feeds and archive their items. See
@@ -3003,6 +3120,7 @@ run added.
 | `--checkpoint-interval` | `200` | Save progress every N messages |
 | `--no-attachments` | `false` | Skip writing attachments to disk |
 | `--no-default-identity` | `false` | Do not auto-confirm the identifier as this source's "me" identity |
+| `--no-build-cache` | `false` | Skip analytics cache refresh after this import |
 
 Each completed `.emlx` file receives a receipt. Repeat imports still walk every
 mailbox directory and check file metadata, including cached attachments, then
@@ -3094,6 +3212,7 @@ You must pass `--phone` in E.164 format, for example `+447700900000`.
 | `--display-name` | No | Database only: display name for the phone owner |
 | `--full` | No | Apple only: compare every message, including chats unchanged since the last import |
 | `--no-default-identity` | No | Do not auto-confirm the phone number as this source's "me" identity |
+| `--no-build-cache` | No | Skip analytics cache refresh after this import |
 
 Android `msgstore.db` imports return an error if you set `--after` or
 `--before`.
@@ -3162,6 +3281,7 @@ trees, and voice notes.
 | `--messages-root` | `~/Library/Messages` | Messages folder to read attachments from; rebase copied Mac paths here |
 | `--no-attachments` | `false` | Do not copy attachment files (attachment metadata is still recorded) |
 | `--max-media-mb` | `0` | Skip files larger than this many MiB; `0` uses `max_media_mb` from `[imessage]` (default 250) |
+| `--no-build-cache` | `false` | Skip analytics cache refresh after this import |
 
 The participant limit and the default size cap come from `[imessage]` in
 [Configuration](/docs/configuration/#imessage).
@@ -3344,6 +3464,29 @@ comes from `[telegram]`. See [Telegram](usage/telegram.md#sync-messages) for
 interrupted runs and skipped chats.
 
 ---
+
+## import signal-export
+
+Available on `main`, unreleased. Import standard messages and available media
+from a native Signal readable directory (`metadata.json` version 1,
+`main.jsonl`, optional `files/`):
+
+```bash
+msgvault import signal-export <export-dir> --phone <your-number>
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--phone` | Required | Your Signal phone number in E.164 format (must start with `+`) |
+| `--no-default-identity` | `false` | Do not auto-confirm the phone number as this source's "me" identity |
+
+The export directory must sit on the daemon host; if you use a remote daemon,
+run the import on that host with `--local`. See
+[Signal readable exports](usage/text-messages.md#import-signal-export) for
+coverage, identity, and limits.
+
+---
+
 ## import-telegram
 
 Import a Telegram Desktop machine-readable JSON export along with available
@@ -3411,14 +3554,14 @@ Text messages, senders, and replies are archived; media, stickers, calls, and sy
 
 ---
 
-## import-google-chat
+## import google-chat
 
 Import explicitly supplied, extracted Google Chat Takeout parts. **Unreleased
 on main.** Tested variants use English, UTC-suffixed dates from redacted public
 2024 samples; see the coverage limits below.
 
 ```bash
-msgvault import-google-chat --me owner@example.com <part-dir>...
+msgvault import google-chat --me owner@example.com <part-dir>...
 ```
 
 | Flag | Default | Description |
@@ -3433,13 +3576,13 @@ layouts, finite limits, exact media matching and export coverage restrictions.
 
 ---
 
-## import-instagram
+## import instagram
 
 Import retained personal Instagram inbox JSON and available media from an
 extracted Meta account download (unreleased on `main`).
 
 ```bash
-msgvault import-instagram --account <handle> --self-name "<export display name>" <export-dir>
+msgvault import instagram --account <handle> --self-name "<export display name>" <export-dir>
 ```
 
 | Flag | Default | Description |
@@ -4217,12 +4360,13 @@ This command reads the local database without starting the daemon or contacting
 Gmail; pass `--local` if a remote URL is configured. After merging a source,
 pass `--all` with the original source ID to inspect its history, noting that
 unconfirmed work is unknown because sync no longer retries that source. By
-default, the output lists only failures that sync still retries based on saved
-sync records. Pass `--all` to include the other states:
+default, the output lists failures that sync still retries and attachment
+repairs awaiting new input. Pass `--all` to include the other states:
 
 | Text | JSON `state` | Meaning |
 |---|---|---|
 | `still failing` | `active` | Sync retries the failure. |
+| `deferred` | `deferred` | Sync retries after a newer MIME decoder ships. |
 | `fixed` | `resolved` | A later sync recorded confirmation that the work succeeded. |
 | `retired` | `historical` | Cleanup retired the failure for a message deleted from Gmail. |
 | `unknown` | `indeterminate` | No retry or confirmation is recorded, sync skipped a later download, or msgvault does not recognize the failure. |
@@ -4346,6 +4490,107 @@ certifying their contents. Sample errors show up in the summary and do not by
 themselves cause a nonzero exit status.
 
 ---
+
+## attachment verify
+
+Not in the latest release yet.
+
+Check a bounded page of retained attachment content and thumbnails:
+
+```bash
+msgvault attachment verify --limit 100 --json
+msgvault attachment verify --after-id 123 --limit 100 --max-bytes 1073741824 --timeout 2m
+```
+
+This owner-only command runs in the selected daemon and uses its shared
+loose/packed readers. It does not contact Gmail. Unlike `verify`, it reads
+attachment files. Unlike `backup verify`, it checks references in the live
+archive. Daemons older than API schema 5.91.0 reject the command; upgrade the
+daemon before using it. Delegated agents and read-only remote-client keys cannot
+run this archive-wide diagnostic.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--after-id` | `0` | Select attachment rows with a greater internal ID. |
+| `--limit` | `100` | Select at most this many rows; allowed range 1–1000. |
+| `--max-bytes` | `1073741824` | Total decoded bytes read across distinct contents; allowed range 1–1099511627776. One extra byte may establish exhaustion. |
+| `--timeout` | `2m` | Bound selection and reads; allowed range 1s–1h. Cancellation is observed between I/O calls, so a blocked filesystem call can exceed the deadline. |
+| `--json` | `false` | Emit the report as JSON instead of human-readable output. |
+
+Selection includes all retained attachment rows, even on hidden messages,
+messages marked deleted locally or at the source, and preserved source-merge
+occurrences. Each row contributes a content slot and, when present, a thumbnail
+slot. The command reads no message text or RAW MIME. It does not discover
+attachments whose SQL rows are absent.
+
+HTTP(S)/MXC addresses, importer placeholders (`inline:pending:`, `matrix:mxc://`,
+`discord:pending:`, `slack:pending:`, `slackdump:skipped:`, `slackdump:missing:`,
+`slackdump:available:`, `chatwoot:attachment:`, `chatwoot:recording:`,
+`chatwoot:part:`, `imessage:`), and `excluded:` markers do not name retained
+local files. Without a retained hash, an explicit policy skip is an intentional
+omission; pending or failed downloads remain not materialized.
+A local path without an expected hash remains inconclusive, including when the
+row records a policy skip.
+
+Valid local hashes are deduplicated within the page, including case aliases and
+hashes shared by content and thumbnails. The reader follows the current pack
+index when present, otherwise canonical loose storage, including compressed
+loose files. It tries selected recorded local paths for legacy loose files only
+when no pack is authoritative. A valid loose copy does not hide an absent or
+corrupt authoritative pack. It checks one readable representation of a hash,
+not every redundant copy or every recorded path outside the page.
+
+| Reference status | Established observation |
+|---|---|
+| `verified` | The stream reached verified EOF, closed successfully, and matched the occurrence size when recorded. Thumbnails have no recorded size to compare. |
+| `missing_loose` | Canonical loose storage and selected recorded local candidates were absent. Other occurrences outside the page may retain another legacy path. |
+| `pack_unavailable` | The unchanged authoritative pack mapping could not be opened because the pack was absent. |
+| `corrupt` | The existing reader rejected the content hash, decoded length, checksum or container integrity. |
+| `metadata_mismatch` | Bytes passed physical verification but their length differed from the selected occurrence's recorded size. |
+| `intentionally_omitted` | A hashless occurrence with no local locator explicitly records a scope, participant, account or size policy skip. No physical verification is claimed. |
+| `not_materialized` | There is no retained hash or the locator is external. Pending, failed and unavailable provider outcomes do not prove intentional omission or lost local bytes. |
+| `inconclusive` | Invalid metadata, unavailable catalogue, permissions, I/O/close errors, reader limits or an observed authority change prevented a conclusion. |
+| `not_checked` | A byte limit, timeout or cancellation prevented complete verification. |
+
+JSON includes the requested `scope` (with a duration string in `timeout`), start
+and finish times, selected row/reference counts, distinct local content count,
+`contents_opened`, `contents_verified`, `references_verified`,
+`references_affected`, total `bytes_read`, per-status `counts`, and every selected
+reference's internal IDs, kind, hash, expected size, result and bounded reason.
+A shared content's byte count also appears on each reference; use the top-level
+`bytes_read` for physical I/O totals. Details are bounded by the selected rows:
+at most 2,000 slots. No detail truncation conceals failures.
+
+`state=complete` means the traversal finished; consult the result counts for
+faults. `partial` means more rows remain after the selection, or a resource limit
+interrupted checking. `inconclusive` means selected slots could not be verified.
+The command prints its report, then exits nonzero on faults, partial traversal or
+inconclusive checks. SQL selection failures produce an error without a report.
+Transport/output errors also fail; an absent report is never proof of success.
+
+Use `next_after_id` as `--after-id` to continue. It advances only past rows without
+unfinished slots; increase the byte budget if one large object prevents progress.
+Cancellation or timeout during a catalogue lookup or recheck leaves that slot
+`not_checked` and stops the page; the resume cursor stays before its row, even
+when the stream was already consumed and closed successfully.
+`more` describes rows beyond the selected page. Each page is a new observation.
+The SQL cursor closes before file reading; there is no global transaction across
+SQL and files. New rows after selection are not covered. Removal, replacement,
+packing, repacking or unpacking can change the result; an observed authority
+change is inconclusive. Undetected changes between observations remain possible.
+
+The diagnostic makes no business writes and starts no repair or maintenance job.
+Normal configuration/logging and daemon startup may create auxiliary files or
+perform ordinary daemon initialization and scheduled work independently.
+
+For missing MIME files, investigate the existing [targeted local repair](#repair-derived)
+only if valid retained RAW can supply them. That repair preserves existing
+corrupt evidence and does not repair a missing authoritative pack. Restore lost
+loose files or packs from a known good backup under its recovery procedure;
+[backup restore](#backup-restore) publishes a snapshot into a target directory,
+not an automatic in-place repair. Investigate catalogue or inconclusive results
+before choosing a repair. No result certifies all archive content, RAW validity,
+missing occurrences, historical completeness or future durability.
 
 ## stats
 
@@ -4816,6 +5061,7 @@ enable that lane.
 
 ```bash
 msgvault person create --name <name> [flags]
+msgvault person create --github <login> [--json] [--if-exists error|return]
 msgvault person promote <participant-id>
 msgvault person list [--json]
 msgvault person directory [flags]
@@ -4856,6 +5102,32 @@ prints the error envelope). `--publish` publishes only a new person. Without
 `--publish`, everything stays local. Publication uses the existing CardDAV
 path; if it fails, the new person stays saved and the output prints its ID so
 you can retry or review. See [Create a person](usage/people.md#create-a-person).
+
+`create --github <login>` makes a person from a public GitHub profile. It
+binds the person to the `github` participant for the lowercase login and
+creates that participant when the archive has none. The
+[GitHub source](usage/github.md) and GitHub notification mail use the same
+identity, so existing and future threads for that participant belong to the new
+person. GitHub's name, company, blog, and public email become unapproved
+GitHub-sourced card values that cite `https://github.com/<login>`. To export
+them to the configured CardDAV write target, run `person publish <id> --preview`
+and then `person publish <id> --approve <token>`. The
+daemon asks GitHub with its configured token (`[github] token_file` or
+`token_env`, else `MSGVAULT_GITHUB_TOKEN` in its environment). The lookup works
+with scheduled GitHub sync disabled and leaves the sync setting unchanged.
+GitHub shows the public email only to an authenticated request. `--github`
+accepts only `--json` and `--if-exists`. A login that already has a person is
+refused, or returned unchanged with `--if-exists return`. Organization accounts
+are refused. A value that does not validate is left out. An email another
+person's card or an unlinked participant holds is left out and reported. An
+email already linked to the new person's own participants is kept. A company
+that matches several organizations is left out. Add it with
+`msgvault employment add --person <id> --organization <id>`. A blog that is a
+bare domain gets `https://`. A blog with another scheme, or one that is not a
+valid address, is left out. A profile with no name uses an observed name
+from the login's linked participants, else the login. The company appears on
+the proposed card for approval. Like `--org`, it reuses a matching organization
+or creates one when none matches.
 
 `promote` seeds a new profile with the first nonblank observed name in its
 linked cluster, ordered by participant ID, and leaves the name empty if no
@@ -5168,6 +5440,24 @@ disclosure even when you pass `--yes`,
 while `--json` returns the final exact check and consent status. Even if the
 named profile is disabled in configuration, this command still selects it for
 the operation without enabling scheduled sweeps.
+
+---
+
+## person card
+
+Read an owner-only, bounded brief for one person before a meeting or reply.
+
+```bash
+msgvault person card <person-ref> [--format markdown|json] [--json] [--as-of <rfc3339>] [--max-items 3] [--max-bytes 16384]
+```
+
+`<person-ref>` accepts a numeric person ID, `person:<id>`, `participant:<id>`,
+or `email:<address>` without creating contacts. Ambiguous email matches,
+observed-only participants, and unknown references return explicit status values.
+`--format` defaults to `markdown`; `--json` overrides `--format` and prints the
+full JSON envelope. `--as-of` evaluates overdue and staleness checks at the
+given timestamp without reconstructing historical profiles. Private notes,
+sensitive attributes, and media are excluded.
 
 ---
 
@@ -6039,11 +6329,12 @@ msgvault mcp [flags]
 | `--allow-profile-writes` | `false` | Expose person promotion, display-name edits, and private Notes writes. HTTP also requires `--http-allow-writes`. |
 | `--allow-identity-decisions` | `false` | Expose identity match review decision tools (`accept_identity_match`, `reject_identity_match`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-identity-scoring` | `false` | Expose optional identity match scoring (`score_identity_matches`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-person-merges` | `false` | Expose confirmed saved-profile merges (`merge_person`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-merges` | `false` | Expose confirmed saved-profile merges (`merge_person`), merge review decisions (`decide_person_merge_candidate`), and splits (`split_person_merge`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-sweep-writes` | `false` | On unreleased `main`, expose approved people sweep runs. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-enrichment-settings-writes` | `false` | On unreleased `main`, expose approved existing enrichment provider policy edits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. See [write controls](usage/chat.md#write-controls). |
 | `--confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Grants no tools; HTTP writes still require `--http-allow-writes`. |
@@ -6218,13 +6509,14 @@ owner bearer key; native MCP never allows keyless access.
 | `--mcp-allow-curated-writes` | `false` | Enable structured person profile patches requiring explicit client confirmation; the client is responsible for obtaining user approval. |
 | `--mcp-allow-identity-decisions` | `false` | Enable confirmed identity match accept/reject calls. |
 | `--mcp-allow-identity-scoring` | `false` | Enable confirmed manual scoring using the fixed Jev provider. |
-| `--mcp-allow-person-merges` | `false` | Enable confirmed local person merges. |
+| `--mcp-allow-person-merges` | `false` | Enable confirmed local person merges, merge review decisions, and splits. |
 | `--mcp-allow-carddav-writes` | `false` | Enable confirmed CardDAV publication, sync, book-role, conflict-resolution and unpublication calls. |
 | `--mcp-allow-calendar-writes` | `false` | Enable calendar mutations. |
 | `--mcp-allow-kata-writes` | `false` | Enable Kata issue creation and evidence linking. |
 | `--mcp-allow-sweep-writes` | `false` | On unreleased `main`, enable approved people sweep runs. |
 | `--mcp-allow-attribute-writes` | `false` | On unreleased `main`, enable person attribute and definition writes that require client confirmation. |
 | `--mcp-allow-brief-writes` | `false` | On unreleased `main`, enable approved person brief enrollment changes. |
+| `--mcp-allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. |
 | `--mcp-allow-loop-writes` | `false` | Enable approved open-loop done, snooze, and reopen decisions. |
 | `--mcp-allow-enrichment-settings-writes` | `false` | On unreleased `main`, enable approved existing enrichment provider policy edits. |
 | `--mcp-confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Writes still require `--mcp-allow-writes`. |
@@ -6875,6 +7167,13 @@ status values stay the same, though consumers can receive additional
 treating every emitted row as corruption. Finishing an audit without an
 operational error does not imply every comparison matched.
 
+Empty MIME attachment parts may be absent from stored rows: ordinary sync and
+retained-MIME attachment repair deliberately omit them. The audit accepts that
+omission and also accepts matching empty occurrences saved by message repair.
+Present rows with conflicting hashes or part keys, unexpected extra occurrences,
+and missing nonempty parts still report differences. This comparison does not
+check physical files or their recorded sizes; use `attachment verify` for those.
+
 After a repair succeeds, run the same audit again to check any remaining
 uncertainty; you do not need to re-sync or rebuild the cache. When stored part
 keys exist, attachments are compared by physical MIME occurrence so separate
@@ -6882,8 +7181,11 @@ parts with identical bytes still count separately, whereas older rows without
 part keys cannot verify duplicate occurrence counts.
 
 An `inconclusive` raw MIME result means stored MIME is missing, empty,
-undecodable, unparseable, or larger than the 64 MiB decompression limit. Repair
-fetches fresh MIME from Gmail and requires it to parse cleanly; if fetching,
+undecodable, unparseable, parsed with content loss, or larger than the 64 MiB
+decompression limit. A partial parse cannot certify consistency even when the
+stored projections match it; demonstrated field mismatches still take precedence
+over parsing uncertainty. Repair fetches fresh MIME from Gmail and requires it
+to parse without content loss; if fetching,
 parsing, writing attachment bytes, or replacing the snapshot fails, the existing
 snapshot stays unchanged. A later cache-refresh error can occur after the
 snapshot has been committed; re-audit to verify that snapshot. If a message
@@ -6936,7 +7238,9 @@ Missing, empty, undecodable, or diagnostically incomplete raw MIME, conflicting
 metadata, corrupt files, and missing packs all fail without replacing existing
 evidence. Fix the reported issue and rerun the same command. Regular Gmail syncs
 also retry recorded materialization failures locally, though a successful full
-scan does not inspect every previously archived attachment. Note that
+scan does not inspect every previously archived attachment. An inconclusive MIME
+repair is deferred until a newer MIME decoder ships.
+`diagnose-acquisition` shows these repairs as deferred. Note that
 `repair-message --audit` checks MIME occurrences rather than file contents, and
 regular `repair-derived` and automatic `Heal` text passes do not reconstruct
 files.
@@ -6960,6 +7264,57 @@ messages and updated attachments, and saves progress after each batch so an
 interrupted run picks up where it stopped and a run after completion returns
 right away. Because new email gets its role on import, one completed pass is
 enough.
+
+## deletion purge
+
+Permanently purge selected messages from a local SQLite archive, compact the
+database, and remove loose attachment blobs that no remaining message
+references. This command never contacts mail servers or deletes remote
+messages, and it does not run on PostgreSQL.
+
+Select messages with one or more `--label` flags (exact case-insensitive name
+match, repeatable; optionally narrowed with `--source-id`) or with `--ids` for
+explicit internal message IDs. Every matching local row state (active,
+source-deleted, and dedup-hidden) is purged; managed draft rows stay in the
+archive.
+
+Offline imports (such as MBOX, PST, EML, and Maildir) and retired or
+history-only sources purge directly. Active messages on synced sources (such as
+Gmail, IMAP, or Microsoft 365) are refused unless you pass `--include-synced`,
+because a later sync can re-archive them. To remove an entire source, use
+`msgvault account remove`.
+
+```bash
+# Preview matching counts and sources before deleting
+msgvault deletion purge --label IPCamera --dry-run
+
+# Purge a label from one specific imported source
+msgvault deletion purge --source-id 2 --label IPCamera
+
+# Purge explicit message IDs found with search
+msgvault deletion purge --ids 101,102,103 --dry-run
+
+# Purge active Spam from a synced Gmail source
+msgvault deletion purge --source-id 3 --label SPAM --include-synced
+```
+
+| Flag | Default | Description |
+|---|---|---|
+| `--label` | (none) | Exact label name to match (case-insensitive, repeatable; matches any) |
+| `--ids` | (none) | Comma-separated internal message IDs to purge (mutually exclusive with `--label` and `--source-id`) |
+| `--source-id` | `0` | Restrict `--label` purge to one exact source ID (mutually exclusive with `--ids`) |
+| `--include-synced` | `false` | Allow purging active messages from synced sources |
+| `--dry-run` | `false` | Preview counts, byte estimates, and affected sources without changing the archive |
+| `--yes`, `-y` | `false` | Skip interactive confirmation |
+| `--no-backup` | `false` | Skip the automatic SQLite database backup |
+| `--json` | `false` | Output structured JSON (requires `--dry-run` or `--yes`) |
+
+By default, `deletion purge` writes `msgvault.db.purge-backup-<timestamp>`
+beside the database before deleting rows. The automatic backup covers only the
+database and not attachment files deleted afterward; take a full
+[backup](usage/backup.md) first if you need to restore attachments. After
+purging, rebuild each enabled cache with `msgvault cache build --full-rebuild`
+and (if embeddings are enabled) `msgvault embeddings build --full-rebuild`.
 
 ## gc
 
@@ -7076,7 +7431,9 @@ update aborts, keeps your installed binary, and prints the new binary's output
 (for example, a missing glibc version).
 
 Homebrew installs check and report whether a newer release exists without
-replacing themselves; run `brew upgrade msgvault` instead.
+replacing themselves; run `brew upgrade msgvault` instead. If you installed from
+PyPI, run `uv tool upgrade msgvault` or `pip install --upgrade msgvault` instead
+of `update`.
 
 | Flag | Description |
 |---|---|

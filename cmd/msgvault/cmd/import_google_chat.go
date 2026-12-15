@@ -18,7 +18,7 @@ type googleChatCLIOptions struct {
 func newImportGoogleChatCmd() *cobra.Command {
 	var opts googleChatCLIOptions
 	command := &cobra.Command{
-		Use:   "import-google-chat --me <email> <part-dir>...",
+		Use:   "google-chat --me <email> <part-dir>...",
 		Short: "Import extracted Google Chat Takeout parts",
 		Long: `Import retained Google Chat messages and available attachments from explicitly
 supplied, locally extracted Takeout parts. Tested variants use English dates
@@ -38,7 +38,7 @@ Invalid export structure or storage errors stop the import. Messages saved befor
 the error remain in the archive; run the command again to continue.
 
 Examples:
-  msgvault import-google-chat --me owner@example.com ./part-001 ./part-002
+  msgvault import google-chat --me owner@example.com ./part-001 ./part-002
 `,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -83,4 +83,4 @@ func runImportGoogleChat(cmd *cobra.Command, roots []string, opts googleChatCLIO
 	return nil
 }
 
-func init() { rootCmd.AddCommand(newImportGoogleChatCmd()) }
+func init() { importCmd.AddCommand(newImportGoogleChatCmd()) }

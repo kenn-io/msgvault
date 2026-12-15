@@ -7,6 +7,7 @@
   import { createExploreAPI } from '../../explore/api';
   import { entryKindPresentation } from '../../explore/labels';
   import type { ExploreFilter } from '../../explore/models';
+  import { useSidebarAccountPicker } from '../../hosted';
   import AccountFilter from './AccountFilter.svelte';
   import MailboxStateFilter from './MailboxStateFilter.svelte';
   import IdentityFilter from './IdentityFilter.svelte';
@@ -37,6 +38,7 @@
 
   const api = createExploreAPI(untrack(() => client));
   const visualStatusId = $props.id();
+  const accountInSidebar = useSidebarAccountPicker();
   const filterCount = $derived(filters.length + Number(extraActive));
   let open = $state(false);
   let triggerElement = $state<HTMLSpanElement>();
@@ -166,7 +168,7 @@
     {/if}
     {#if kindsStatus}<p role="status">{kindsStatus}</p>{/if}
     <MailboxStateFilter {filters} {onChange} />
-    <AccountFilter {client} {filters} {onChange} showSingleMailbox />
+    {#if !accountInSidebar()}<AccountFilter {client} {filters} {onChange} showSingleMailbox />{/if}
     {#if !lockedFilter}<IdentityFilter {client} {filters} {onChange} />{/if}
     <fieldset class="field">
       <legend>{filters.some((filter) => (filter.dimension === 'after' || filter.dimension === 'before') && isLocalBound(filter.values[0])) ? 'Dates' : 'Dates (UTC)'}</legend>

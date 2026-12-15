@@ -100,7 +100,7 @@ describe('ContextBar presentation control', () => {
       .toBe('Sort: Newest first');
     await fireEvent.click(control);
     expect(screen.getAllByRole('option').map((option) => option.textContent?.trim()))
-      .toEqual(['Table', 'Timeline', 'Files']);
+      .toEqual(['Table', 'Conversations', 'Timeline', 'Files']);
     await fireEvent.click(screen.getByRole('option', { name: 'Timeline' }));
     expect(onPresentationChange).toHaveBeenCalledWith('timeline');
   });

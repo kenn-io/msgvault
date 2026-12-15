@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/spf13/pflag"
@@ -55,6 +56,15 @@ func runRootForTest(t *testing.T, home string, args ...string) (string, error) {
 		rootCmd.SetErr(prevErr)
 		rootCmd.SetArgs(nil)
 	}()
+	// Tests that run a global command, such as search, under a throwaway root
+	// leave that root as its parent, and its canceled context becomes the
+	// command's. Hand each global command back to the real root.
+	for _, child := range slices.Clone(rootCmd.Commands()) {
+		if child.Parent() != rootCmd {
+			rootCmd.RemoveCommand(child)
+			rootCmd.AddCommand(child)
+		}
+	}
 	var stdout bytes.Buffer
 	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(io.Discard)

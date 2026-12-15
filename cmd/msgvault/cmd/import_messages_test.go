@@ -2,11 +2,15 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
@@ -62,5 +66,91 @@ func TestImportMessagesCommandImportsFile(t *testing.T) {
 	require.NoError(st.DB().QueryRowContext(t.Context(),
 		`SELECT COUNT(*), COUNT(DISTINCT message_id) FROM attachments`).Scan(&attachments, &messages))
 	assert.Equal(1, attachments)
+	assert.Equal(1, messages)
+}
+
+func TestImportMessagesCommandFirstInvocationWhileDaemonBuildsCache(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	cfg := lifecycleTestConfig(t.TempDir())
+	cfg.Server.APIPort = freeTCPPort(t)
+	cfg.Vector.Enabled = false
+	t.Setenv(daemonStartupCacheBuildEnv, "")
+	buildStarted := make(chan struct{})
+	startBuild := make(chan struct{})
+	buildRunning := make(chan struct{})
+	var started, running sync.Once
+	stubBuildCacheSubprocess(t, func(ctx context.Context, _ bool) error {
+		started.Do(func() { close(buildStarted) })
+		select {
+		case <-startBuild:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		running.Do(func() { close(buildRunning) })
+		_, err := buildCacheAuto(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir())
+		return err
+	})
+
+	serveCtx, cancelServe := context.WithCancel(t.Context())
+	serveCommand := &cobra.Command{Use: serveCmd.Use}
+	serveCommand.SetContext(testInvocationContext(serveCtx, cfg, invocationOptions{}))
+	serveErr := make(chan error, 1)
+	serveDone := make(chan error, 1)
+	go func() {
+		err := runServe(serveCommand, nil)
+		serveErr <- err
+		serveDone <- err
+	}()
+	t.Cleanup(func() {
+		cancelServe()
+		select {
+		case err := <-serveDone:
+			assert.NoError(err, "runServe")
+		case <-time.After(10 * time.Second):
+			assert.Fail("runServe did not stop after context cancellation")
+		}
+	})
+
+	select {
+	case <-buildStarted:
+	case err := <-serveErr:
+		require.FailNow("runServe exited before analytics cache build started", "%v", err)
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("analytics cache build did not start")
+	}
+	waitForServeHealthBounded(t, cfg.Server.APIPort, serveErr)
+
+	path := filepath.Join(t.TempDir(), "one.jsonl")
+	require.NoError(os.WriteFile(path, []byte(
+		`{"source":{"identifier":"north","account_email":"north@example.test"},`+
+			`"message":{"external_id":"m-1","message_type":"chat_line",`+
+			`"conversation":{"external_id":"room"},"sender":{"name":"Mira Vale"},`+
+			`"sent_at":"2026-03-01T10:00:00Z","title":"North",`+
+			`"body_text":"north marigold"}}`+"\n"), 0o600))
+
+	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
+	cmd := newImportMessagesCmd()
+	var out bytes.Buffer
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{path})
+	close(startBuild)
+	select {
+	case <-buildRunning:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("analytics cache build did not resume")
+	}
+	require.NoError(cmd.Execute())
+	assert.Equal("north: 1 created, 0 updated, 0 unchanged\n"+
+		"Messages: 1 created, 0 updated, 0 unchanged, 0 lines skipped\n", out.String())
+
+	st, err := store.Open(cfg.DatabaseDSN())
+	require.NoError(err)
+	t.Cleanup(func() { require.NoError(st.Close()) })
+	var messages int
+	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
 	assert.Equal(1, messages)
 }

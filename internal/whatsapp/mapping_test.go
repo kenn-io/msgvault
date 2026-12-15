@@ -22,8 +22,8 @@ func TestNormalizePhone(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		got := normalizePhone(tt.user, tt.server)
-		assert.Equal(t, tt.want, got, "normalizePhone(%q, %q)", tt.user, tt.server)
+		got := NormalizePhone(tt.user, tt.server)
+		assert.Equal(t, tt.want, got, "NormalizePhone(%q, %q)", tt.user, tt.server)
 	}
 }
 

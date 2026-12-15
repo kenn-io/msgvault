@@ -21,6 +21,8 @@ func securityPolicyFor(class toolSecurityClass, opts ServeOptions) securityPolic
 		return securityPolicy{"write", "", true}
 	case toolSecurityProfileWrite:
 		return securityPolicy{"profile_write", "--allow-profile-writes", opts.AllowProfileWrites}
+	case toolSecurityDeliveryPolicyWrite:
+		return securityPolicy{"delivery_policy_write", "--allow-delivery-policy-writes", opts.AllowDeliveryPolicyWrites}
 	case toolSecurityIdentityDecision:
 		return securityPolicy{"identity_decision", "--allow-identity-decisions", opts.AllowIdentityDecisions}
 	case toolSecurityIdentityScoring:
@@ -104,6 +106,9 @@ func ToolSummaries() []ToolSummary {
 			case OperationFamilyRecords:
 				summary.Security = securityPolicyFor(toolSecurityProfileWrite, ServeOptions{}).name
 				summary.Flag = securityFlag(toolSecurityProfileWrite)
+			case OperationFamilyPersonMerges:
+				summary.Security = securityPolicyFor(toolSecurityPersonMerge, ServeOptions{}).name
+				summary.Flag = securityFlag(toolSecurityPersonMerge)
 			case OperationFamilyRelationshipRecords:
 				summary.Security, summary.Flag = "relationship_write", "--allow-relationship-writes"
 			case OperationFamilySources:
@@ -116,6 +121,8 @@ func ToolSummaries() []ToolSummary {
 				summary.Security, summary.Flag = "attribute_write", "--allow-attribute-writes"
 			case OperationFamilyBriefs:
 				summary.Security, summary.Flag = "brief_write", "--allow-brief-writes"
+			case OperationFamilyPersonFacts:
+				summary.Security, summary.Flag = "person_fact_write", "--allow-person-fact-writes"
 			case OperationFamilyLoops:
 				summary.Security, summary.Flag = "loop_write", "--allow-loop-writes"
 			case OperationFamilyEnrichmentSettings:

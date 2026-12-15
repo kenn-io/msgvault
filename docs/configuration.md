@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-07"
+last_edited: "2026-12-11"
 title: Configuration
 description: Configuration file reference, environment variables, and file locations.
 ---
@@ -1113,6 +1113,10 @@ setup, see [MCP Server](/docs/usage/chat/#streamablehttp-transport), or fetch
 | `hex_recording_max_bytes` | `4294967296` (4 GiB) | Server limit per streamed Hex WAV track; `0` uses the default. Independent of the recorder cap |
 | `muesli_recording_max_bytes` | `4294967296` (4 GiB) | Server limit for streamed Muesli audio uploads; `0` uses the default. Independent of the recorder's `recording_max_bytes` |
 | `daemon_auto_start` | `true` | Let CLI, TUI, and MCP commands start a local background daemon when none is running; set `false` when a supervisor runs `msgvault serve` |
+| `rate_limit_rps` | `10` | Per-IP requests per second for unauthenticated, failed-auth, non-loopback keyless, and session-login requests; `0` uses the default |
+| `rate_limit_burst` | `20` | Per-IP burst size for unauthenticated, failed-auth, non-loopback keyless, and session-login requests; `0` uses `20` (or `ceil(2 * rate_limit_rps)` when `rate_limit_rps` is set) |
+| `auth_rate_limit_rps` | `100` | Per-credential requests per second for authenticated callers (owner key, remote client key, agent grant, browser session); set `0` to disable authenticated rate limiting |
+| `auth_rate_limit_burst` | `200` | Per-credential burst size for authenticated callers; unset uses `200` (or `ceil(2 * auth_rate_limit_rps)` when `auth_rate_limit_rps` is set) |
 | `remote_clients` | `[]` | Read-only API keys for remote CLIs; requires an effective server API key. See below. |
 
 Each `[[server.remote_clients]]` entry gives one remote CLI its own read-only key. See [read-only remote clients](guides/remote-deployment.md#read-only-remote-clients) for what those keys can do and their limits.
@@ -1283,13 +1287,16 @@ This integration targets Kata v0.18.0 and requires Kata API schema version
 | Key | Default | Description |
 |---|---|---|
 | `enabled` | `false` | Enable Kata person agendas and evidence issues |
-| `endpoint` | — | Required when enabled: an explicit HTTPS URL, loopback HTTP URL, or Unix socket URL |
+| `endpoint` | — | Leave blank to find Kata on this computer on macOS or Linux, or enter an HTTPS URL, loopback HTTP URL, or Unix socket URL |
 | `trust_private_network` | `false` | Also allow HTTP to DNS names and private, link-local, unspecified or CGNAT addresses on a network you trust; public literal IPs stay refused |
 | `api_key` | — | Bearer credential sent by the daemon to Kata; Settings returns only its configured state and a masked hint |
-| `default_project` | `msgvault` | Existing active Kata project used for person agendas and evidence issues |
+| `default_project` | `msgvault` | Active Kata project used for person agendas and evidence issues |
 
-Create the project in Kata, then configure its endpoint and credential on the
-machine running the msgvault daemon:
+On macOS or Linux, enable Kata and leave the endpoint blank to use the Kata
+running on the same computer. msgvault creates the default `msgvault` project
+when it first connects if it does not exist. Other projects must already exist.
+On Windows, enter the address and API key. For a configured address, create the
+project in Kata first, then configure the connection on the daemon:
 
 ```toml
 [integrations.kata]
@@ -1306,8 +1313,12 @@ replacement key in the same save. For containers on a trusted private network,
 set `endpoint = "http://kata:7777"` and `trust_private_network = true`; keep in
 mind that this sends traffic, including your API key, in plaintext over that
 network. Without `trust_private_network = true`, non-loopback HTTP is rejected.
-Kata does not use local endpoint discovery, and `[integrations.tasks]` does not
-configure person agendas.
+Local discovery reads `KATA_HOME`, `KATA_DSN`, and `KATA_DB` from msgvault's
+environment and `[storage].dsn` from Kata's `config.toml`. It defaults to
+`kata.db` in `KATA_HOME`. If Kata was launched with different environment
+variables, enter its address explicitly. Enter an address if Kata uses PostgreSQL,
+and an API key if Kata uses auth tokens.
+`[integrations.tasks]` does not configure person agendas.
 
 Each Kata task can belong to one person. The scalar metadata value
 `msgvault.person` stores the person's canonical vCard UID rather than their
@@ -1336,7 +1347,7 @@ configured remote server.
 | `builder_memory_limit` | Adaptive | DuckDB buffer-manager budget for cache builds; an explicit value such as `16GiB` or `512MiB` replaces the adaptive default. Total process memory can exceed it |
 | `builder_threads` | min(CPUs, 2) | Maximum DuckDB threads for cache builds; SQLite scanner builds use one worker. Zero keeps the default |
 | `builder_temp_limit` | `32GB` | Maximum spill-to-disk size for cache builds |
-| `query_memory_limit` | `512MB` | DuckDB memory limit for daemon aggregate queries; raise it on a large archive |
+| `query_memory_limit` | Adaptive | DuckDB memory limit for daemon aggregate queries; an explicit value replaces the adaptive default |
 | `query_threads` | min(CPUs, 4) | DuckDB threads for daemon aggregate queries; zero keeps the default |
 | `query_temp_limit` | `2GB` | Maximum spill-to-disk size for daemon aggregate queries; a query that spills past it fails with a DuckDB out-of-memory error |
 
@@ -1359,6 +1370,12 @@ cgroup v2 ancestor limits. If host memory cannot be detected, it falls back to
 `2GB` while keeping any lower headroom already detected. The `256MiB` floor is
 an attempt budget and can exceed available memory on an exhausted host. Setting
 `builder_memory_limit` explicitly skips memory detection.
+
+Daemon aggregate queries size `query_memory_limit` the same way, from the
+memory available when the query engine opens, with the same Linux container
+rules and `2GB` fallback, but its floor is `512MB`. Setting
+`query_memory_limit` explicitly skips memory detection. Raw SQL requests that
+open their own engine stay at `512MB` unless `query_memory_limit` is set.
 
 Start with the builder defaults, including at most two threads. More threads can
 increase peak memory use. DuckDB's memory budget covers only its
@@ -1771,6 +1788,7 @@ media = true                      # download attachment bytes
 media_scope = "all"               # all, direct, or none
 media_max_participants = 20       # skip media from larger rooms; 0 = no cap
 max_media_mb = 250                # per-file download cap (MiB)
+whatsapp_bridge_db = ""           # mautrix-whatsapp database; empty = off
 
 # [matrix.accounts_config."@archive:example.org"]
 # media = false
@@ -1788,6 +1806,7 @@ max_media_mb = 250                # per-file download cap (MiB)
 | `media_max_participants` | `20` | Skip media from rooms above this many joined members; `0` = no cap |
 | `max_media_mb` | `250` | Per-file download cap in MiB |
 | `accounts_config` | — | Per-user-ID `media` and `max_media_mb` overrides |
+| `whatsapp_bridge_db` | — | SQLite database of a local mautrix-whatsapp bridge; its portal rooms are archived into native `whatsapp` sources instead of as Matrix rooms (see [Matrix](/docs/usage/matrix/#whatsapp-through-mautrix-whatsapp)) |
 
 ### `[telegram]`
 
@@ -1802,7 +1821,7 @@ enabled = true              # gate for the daemon schedule
 schedule = "*/30 * * * *"   # 5-field cron; empty = manual sync only
 chats = []          # chat keys to sync (empty = all)
 exclude_chats = []  # chat keys to skip; wins over chats
-channels = false    # also sync broadcast channels
+channels = false    # with empty chats, also sync broadcast channels
 ```
 
 | Key | Default | Description |
@@ -1811,9 +1830,10 @@ channels = false    # also sync broadcast channels
 | `schedule` | — | Cron expression used by `msgvault serve` |
 | `chats` | all chats | Chat keys to sync, such as `user123`, `chat456`, or `channel789` |
 | `exclude_chats` | — | Chat keys to skip; exclusions win over `chats` |
-| `channels` | `false` | Sync broadcast channels; groups and supergroups sync without it |
+| `channels` | `false` | With an empty `chats`, also sync broadcast channels; a channel that `chats` lists always syncs |
 
-`msgvault list-telegram-chats` shows the keys.
+`msgvault list-telegram-chats` shows the keys. **Settings > Sources >
+Telegram** in the Web UI edits the same keys and lists the chats to choose.
 
 ### `[beeper]`
 
@@ -2220,6 +2240,35 @@ To also archive media where other accounts tag this account, set
 a schedule, the scheduler job is `instagram_mentions:<source-identifier>`. See
 [Archive media that tags the account](usage/instagram-comments.md#archive-media-that-tags-the-account).
 
+### `[parcel]` {#parcel}
+
+Configure read-only delivery polling. See [Parcel deliveries](usage/parcel.md) for setup and limits.
+
+```toml
+[parcel]
+enabled = true
+account_email = "you@example.com"
+schedule = "0 * * * *"
+api_key_file = "parcel-key" # or api_key_env = "NAME"
+```
+
+### `[github]` {#github}
+
+Schedule the GitHub own-activity source. See [GitHub activity](usage/github.md)
+for token permissions and activity retention limits.
+
+```toml
+[github]
+enabled = true
+schedule = "0 * * * *"
+token_file = "github-token"
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `token_file` | Empty | Owner-only file holding the token; relative paths resolve against `config.toml` |
+| `token_env` | `MSGVAULT_GITHUB_TOKEN` | Daemon environment variable holding the token; set either this or `token_file` |
+
 ### `[feeds]` {#feeds}
 
 Schedule fetches for the RSS, Atom, and JSON feeds you follow with
@@ -2512,6 +2561,37 @@ callback listens on `localhost:8091/callback/plaud`, and tokens are saved to
 even if configuration changes. Use a new identifier for another account. A
 scheduled entry must stay registered; removing the source stops sync from
 recreating it automatically.
+
+### CalDAV sources {#caldav-sources}
+
+Add top-level `[[caldav]]` entries on the daemon host to archive CalDAV
+calendars read-only. Register each account with `msgvault source caldav add
+<name>`. See [CalDAV calendars](/docs/usage/calendar/#caldav-calendars-unreleased).
+
+```toml
+[[caldav]]
+name = "work"
+url = "https://caldav.example.com/"
+username = "you@example.com"
+password_file = "caldav-work.password"
+schedule = "0 */6 * * *"
+enabled = true
+```
+
+| Key | Default | Description |
+|---|---|---|
+| `name` | (required) | Stable label for commands and the `caldav:<name>` scheduler job; lowercase letters, digits, `_` and `-` |
+| `url` | (required) | HTTPS URL where discovery starts: the server origin, its `/.well-known/caldav`, or a principal URL |
+| `username` | (required) | Account user name; an email address also identifies you in the account's events |
+| `password_file` | (required) | File holding the password; relative paths resolve against the config directory |
+| `time_zone` | — | IANA zone for event times without a zone; otherwise the calendar's `X-WR-TIMEZONE`, then UTC |
+| `calendars` | all | Collection URLs on the same server to archive, each ending with `/` |
+| `schedule` | — | Five-field cron expression used by `msgvault serve` |
+| `enabled` | `false` | Opt into daemon scheduling; manual sync remains available |
+| `trusted_origin`, `trusted_addresses` | — | Allow a server on a private address, as for [CardDAV](#carddav) |
+
+Discovery stays on the origin of `url`; a server that points elsewhere is
+rejected. Enabled entries without a `schedule` are not scheduled.
 
 ### Twenty sources
 

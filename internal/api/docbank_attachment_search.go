@@ -35,9 +35,29 @@ type MediaAttachmentSearch struct {
 	Error         *ErrorResponse              `json:"error,omitempty"`
 }
 
-// SearchAttachments searches delivered attachment versions in bounded batches.
-// Batch ranks are interleaved and mapped only to currently visible messages.
+// docbankCallContext uses remoteCtx when the caller already bounded Docbank
+// I/O, or starts a fresh Docbank budget from ctx right before remote calls so
+// local SQLite work does not consume Docbank's timeout.
+func docbankCallContext(ctx, remoteCtx context.Context) (context.Context, context.CancelFunc) {
+	if remoteCtx != nil {
+		return remoteCtx, func() {}
+	}
+	return context.WithTimeout(ctx, docbankBudget(ctx))
+}
+
+// SearchAttachments searches delivered mirrored attachments. Unscoped archive
+// searches with a configured mirror folder query Docbank once under that folder
+// and map hits to currently visible messages, falling back to an eligible
+// version fence if excluded files crowd out visible results. Person-scoped or
+// folderless searches fence exact delivered versions in bounded batches.
 func (reader *DocbankAttachmentReader) SearchAttachments(ctx, remoteCtx context.Context, query, mode string, limit int, scope *personscope.Scope, resolve func() (*personscope.Scope, error)) (MediaAttachmentSearch, error) {
+	if scope == nil && reader.Folder != "" {
+		return reader.searchFolderAttachments(ctx, remoteCtx, query, mode, limit, resolve)
+	}
+	return reader.searchFencedAttachments(ctx, remoteCtx, query, mode, limit, scope, resolve, nil)
+}
+
+func (reader *DocbankAttachmentReader) searchFencedAttachments(ctx, remoteCtx context.Context, query, mode string, limit int, scope *personscope.Scope, resolve func() (*personscope.Scope, error), fallbackHits []docbankmedia.SearchHit) (MediaAttachmentSearch, error) {
 	response := MediaAttachmentSearch{Results: []MediaAttachmentResult{}, RequestedMode: mode, ActualMode: "unavailable", Coverage: docbankmedia.SearchCoverage{State: "unknown"}, Degradations: []string{}}
 	fail := func(err error) (MediaAttachmentSearch, error) {
 		response.Error = attachmentSearchError(err)
@@ -61,7 +81,9 @@ func (reader *DocbankAttachmentReader) SearchAttachments(ctx, remoteCtx context.
 		response.Partial = response.Partial || mode != mediaSearchModeLexical
 		return response, nil
 	}
-	fence, err := reader.Client.VaultFence(remoteCtx, versions)
+	callCtx, cancel := docbankCallContext(ctx, remoteCtx)
+	defer cancel()
+	fence, err := reader.Client.VaultFence(callCtx, versions)
 	if err != nil {
 		response.Error = attachmentSearchError(err)
 		return response, err
@@ -73,40 +95,38 @@ func (reader *DocbankAttachmentReader) SearchAttachments(ctx, remoteCtx context.
 	}
 	var hits []docbankmedia.SearchHit
 	batchSucceeded := false
+	batchFailed := false
 	for chunk := range slices.Chunk(versions, maxVersions) {
 		fence.ContentVersionIDs = chunk
-		report, err := reader.Client.SearchDocuments(remoteCtx, request)
+		report, err := reader.Client.SearchDocuments(callCtx, request)
 		if err != nil {
 			if !batchSucceeded {
 				response.Error = attachmentSearchError(err)
 				return response, err
 			}
 			slog.WarnContext(ctx, "search mirrored attachments", "code", attachmentSearchError(err).Error)
+			batchFailed = true
 			response.Truncated = true
 			response.Partial = true
 			response.Coverage.State = "incomplete"
 			break
 		}
-		if !batchSucceeded {
-			response.ActualMode = report.ActualMode
-			response.Coverage.State = report.Coverage.State
-		} else {
-			if response.ActualMode != report.ActualMode {
-				response.ActualMode = mediaSearchModeLexical
-			}
-			if response.Coverage.State != report.Coverage.State {
-				response.Coverage.State = "incomplete"
-			}
-		}
-		response.Coverage.BindingRequired = response.Coverage.BindingRequired || report.Coverage.BindingRequired
-		response.Coverage.ScopedDocuments += report.Coverage.ScopedDocuments
-		response.Coverage.CompleteDocuments += report.Coverage.CompleteDocuments
-		response.Degradations = append(response.Degradations, report.Degradations...)
-		response.Partial = response.Partial || mode != report.ActualMode || len(response.Degradations) > 0 ||
-			(report.ActualMode != mediaSearchModeLexical && report.Coverage.State != "complete")
+		applyAttachmentSearchReport(&response, mode, report, !batchSucceeded)
 		batchSucceeded = true
 		hits = append(hits, report.Results...)
 		response.Truncated = response.Truncated || report.Truncated
+	}
+	if batchFailed && len(fallbackHits) > 0 {
+		seen := make(map[string]bool, len(hits))
+		for _, hit := range hits {
+			seen[hit.ContentVersionID] = true
+		}
+		for _, hit := range fallbackHits {
+			if !seen[hit.ContentVersionID] {
+				seen[hit.ContentVersionID] = true
+				hits = append(hits, hit)
+			}
+		}
 	}
 	if len(versions) > maxVersions {
 		slices.SortStableFunc(hits, func(a, b docbankmedia.SearchHit) int { return cmp.Compare(a.Rank, b.Rank) })
@@ -114,6 +134,90 @@ func (reader *DocbankAttachmentReader) SearchAttachments(ctx, remoteCtx context.
 	if err := reader.visible(ctx, &response, hits, limit, resolve); err != nil {
 		response.Error = &ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
 		return response, err
+	}
+	return response, nil
+}
+
+func applyAttachmentSearchReport(response *MediaAttachmentSearch, requestedMode string, report docbankmedia.SearchReport, first bool) {
+	if first {
+		response.ActualMode = report.ActualMode
+		response.Coverage.State = report.Coverage.State
+	} else {
+		if response.ActualMode != report.ActualMode {
+			response.ActualMode = mediaSearchModeLexical
+		}
+		if response.Coverage.State != report.Coverage.State {
+			response.Coverage.State = "incomplete"
+		}
+	}
+	response.Coverage.BindingRequired = response.Coverage.BindingRequired || report.Coverage.BindingRequired
+	response.Coverage.ScopedDocuments += report.Coverage.ScopedDocuments
+	response.Coverage.CompleteDocuments += report.Coverage.CompleteDocuments
+	response.Degradations = append(response.Degradations, report.Degradations...)
+	response.Partial = response.Partial || requestedMode != report.ActualMode || len(response.Degradations) > 0 ||
+		(report.ActualMode != mediaSearchModeLexical && report.Coverage.State != "complete")
+}
+
+func (reader *DocbankAttachmentReader) searchFolderAttachments(ctx, remoteCtx context.Context, query, mode string, limit int, resolve func() (*personscope.Scope, error)) (MediaAttachmentSearch, error) {
+	response := MediaAttachmentSearch{Results: []MediaAttachmentResult{}, RequestedMode: mode, ActualMode: "unavailable", Coverage: docbankmedia.SearchCoverage{State: "unknown"}, Degradations: []string{}}
+	hasVisible, err := reader.Store.HasVisibleDocumentSearchVersion(ctx, reader.Destination)
+	if err != nil {
+		response.Error = &ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
+		return response, err
+	}
+	profile, actual, err := searchProfile(mode, reader.SearchProfile)
+	if err != nil {
+		response.Error = attachmentSearchError(err)
+		return response, err
+	}
+	if actual != mode {
+		response.Partial = true
+		response.Degradations = append(response.Degradations, "semantic_unconfigured")
+	}
+	if !hasVisible {
+		response.Partial = response.Partial || mode != mediaSearchModeLexical
+		return response, nil
+	}
+	callCtx, cancel := docbankCallContext(ctx, remoteCtx)
+	defer cancel()
+	request := docbankmedia.SearchRequest{
+		Query:        query,
+		Mode:         actual,
+		ContentFirst: true,
+		Profile:      profile,
+		Limit:        docbankmedia.MaxSearchResults,
+		Scope: &docbankmedia.SearchScope{
+			Kind:    "all_live",
+			Filters: &docbankmedia.SearchScopeFilters{UnderPath: reader.Folder},
+		},
+	}
+	report, err := reader.Client.SearchDocuments(callCtx, request)
+	if err != nil {
+		response.Error = attachmentSearchError(err)
+		return response, err
+	}
+	applyAttachmentSearchReport(&response, mode, report, true)
+	response.Truncated = report.Truncated
+	if err := reader.visible(ctx, &response, report.Results, limit, resolve); err != nil {
+		response.Error = &ErrorResponse{Error: "server_error", Message: "Attachment search is unavailable."}
+		return response, err
+	}
+	if report.Truncated && len(response.Results) < limit {
+		// Excluded or deleted files in the mirror folder may have crowded out
+		// visible matches above Docbank's candidate cap. Fall back to an
+		// eligible-version fence under the remaining remote budget, preserving
+		// known folder hits if the fallback stops early or cannot finish.
+		fenced, fallbackErr := reader.searchFencedAttachments(ctx, callCtx, query, mode, limit, nil, resolve, report.Results)
+		if fallbackErr == nil {
+			return fenced, nil
+		}
+		if _, scopeErr := errors.AsType[*mediaSearchScopeError](fallbackErr); scopeErr || ctx.Err() != nil {
+			return fenced, fallbackErr
+		}
+		slog.WarnContext(ctx, "search mirrored attachments fallback", "code", attachmentSearchError(fallbackErr).Error)
+		response.Truncated = true
+		response.Partial = true
+		response.Coverage.State = "incomplete"
 	}
 	return response, nil
 }

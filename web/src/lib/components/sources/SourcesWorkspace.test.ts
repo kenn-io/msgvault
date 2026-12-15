@@ -5,7 +5,8 @@ import type { CardDAVConnectionResponse, CardDAVRunResponse, CardDAVStatusRespon
 
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import SourcesWorkspace from './SourcesWorkspace.svelte';
-import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
+import { openImportStream, resetMailFileImport } from '../../sources/mail-file-import.test-support';
+import { mailFileImport } from '../../sources/mail-file-import.svelte';
 import { ADD_SOURCE_KINDS, type CommandSourceKind } from '../../sources/add-source';
 import { formatDateTime } from '../../util/format';
 import { cardDAVRepairCopy } from '../../carddav/account-settings';
@@ -69,9 +70,6 @@ const NOT_OBSERVED = "The sync was requested, but it hasn't started yet.";
 
 describe('SourcesWorkspace', () => {
   describe('mail file import', () => {
-    const pending = (request: Request) => new Response(new ReadableStream({
-      start(controller) { request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError'))); },
-    }));
     async function startImport(path = '/mail/a.mbox') {
       await fireEvent.input(await screen.findByLabelText('File location'), { target: { value: path } });
       await fireEvent.input(screen.getByLabelText('Email address'), { target: { value: 'reader@example.com' } });
@@ -87,11 +85,9 @@ describe('SourcesWorkspace', () => {
           return new Response('{"type":"stdout","data":"Import complete (with errors).\\n  Added:          3 messages\\n"}\n{"type":"stderr","data":"Error: bad message\\n"}\n{"type":"failed","error":"exit status 1"}\n');
         }
       });
-      const onStatusChange = vi.fn();
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn), onStatusChange });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await screen.findByRole('button', { name: 'Details for Archive' });
-      expect(onStatusChange).toHaveBeenCalled();
       screen.getByText('bad message');
       screen.getByText(/Added: +3 messages/);
       expect(screen.queryByLabelText('File location')).toBeNull();
@@ -103,7 +99,7 @@ describe('SourcesWorkspace', () => {
     it('keeps an import running when Sources closes and shows it on return', async () => {
       let signal: AbortSignal | undefined;
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return openImportStream(request).response; }
       });
       const view = render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
@@ -116,17 +112,28 @@ describe('SourcesWorkspace', () => {
 
     it('names the file without the quotes pasted around its path', async () => {
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') return pending(request);
+        if (url.pathname === '/api/v1/cli/run') return openImportStream(request).response;
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport('"C:\\Users\\me\\Downloads\\export.mbox"');
       await screen.findByText('Importing export.mbox… a large file can take a while');
     });
 
+    it('says plainly when the file is missing and keeps the cause under Details', async () => {
+      const stderr = 'Error: file not found: "All mail.mbox": export file: stat /home/you/Downlods/All mail.mbox: no such file or directory\n';
+      const fetchFn = api([], (url) => {
+        if (url.pathname === '/api/v1/cli/run') return new Response(`${JSON.stringify({ type: 'stderr', data: stderr })}\n{"type":"failed"}\n`);
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport('/home/you/Downlods/All mail.mbox');
+      await screen.findByText("Can't find All mail.mbox at that location. Check the path, or use Look in Downloads.");
+      screen.getByText(stderr.trim());
+    });
+
     it('stops the import on Cancel and says how to resume', async () => {
       let signal: AbortSignal | undefined;
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return pending(request); }
+        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return openImportStream(request).response; }
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
@@ -135,17 +142,20 @@ describe('SourcesWorkspace', () => {
       expect(signal?.aborted).toBe(true);
     });
 
-    it('shows what the importer printed when it finishes, warnings included, until dismissed', async () => {
+    it('says what the import added and keeps what the importer printed under Details until dismissed', async () => {
       const fetchFn = api([], (url) => {
-        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\n  Skipped:        2 messages\\n"}\n{"type":"stderr","data":"Skipped message 7: larger than 128 MiB\\n"}\n{"type":"complete"}\n');
+        if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\nResult: added=3 with_errors=false file=a.mbox\\n  Added:          3 messages\\n  Skipped:        2 messages\\n"}\n{"type":"stderr","data":"Skipped message 7: larger than 128 MiB\\n"}\n{"type":"complete"}\n');
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
-      await screen.findByText('Import finished');
-      screen.getByText('Import complete.\n  Skipped:        2 messages', { normalizer: text => text });
-      screen.getByText('Skipped message 7: larger than 128 MiB');
+      await screen.findByText('Added 3 new messages from “a.mbox”.');
+      await fireEvent.click(screen.getByText('Details'));
+      screen.getByText('Import complete.\nResult: added=3 with_errors=false file=a.mbox\n  Added:          3 messages\n  Skipped:        2 messages\n\nSkipped message 7: larger than 128 MiB', { normalizer: text => text });
+      mailFileImport.path = '/mail/b.mbox';
+      await tick();
+      screen.getByText('Added 3 new messages from “a.mbox”.');
       await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-      expect(screen.queryByText('Import finished')).toBeNull();
+      expect(screen.queryByText('Added 3 new messages from “a.mbox”.')).toBeNull();
     });
   });
 
@@ -507,8 +517,10 @@ describe('SourcesWorkspace', () => {
     const summary = await screen.findByText('At :00 past every 6th hour');
     expect(summary.getAttribute('title')).toBe('0 */6 * * *');
     expect(screen.queryByText('0 */6 * * *')).toBeNull();
-    expect(within(screen.getByRole('row', { name: /Archive/ })).getByText('Partial')).toBeDefined();
-    expect(screen.getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
+    const row = screen.getByRole('row', { name: /Archive/ });
+    expect(within(row).getByText('Partial')).toBeDefined();
+    expect(within(row).getByText(formatDateTime('2026-07-19T18:00:00Z')).closest('span')!.textContent).toBe(`Next sync ${formatDateTime('2026-07-19T18:00:00Z')}`);
+    expect(within(screen.getByRole('region', { name: 'Schedule' })).getByTitle(formatDateTime('2026-07-19T18:00:00Z', 'long'))).toBeDefined();
     expect(screen.getByText('10 processed · 10 added · 1 error')).toBeDefined();
     expect(screen.queryByTitle(/T\d\d:\d\d:\d\dZ$/)).toBeNull();
     expect(screen.queryByText('This result may be out of date.')).toBeNull();
@@ -595,20 +607,29 @@ describe('SourcesWorkspace', () => {
     } finally { view.unmount(); }
   });
 
-  it('reports each rejected click despite an unchanged stored run', async () => {
+  it('reports each rejected click despite an unchanged stored run, and drops Retry once a newer run appears', async () => {
     const events: unknown[] = [];
-    const fetchFn = api([source({ latest_sync: run('failed', 0) })], (_url, request) =>
-      request.method === 'POST' ? Response.json({ message: 'Credentials unavailable' }, { status: 500 }) : undefined
-    );
+    let latest = run('failed', 0);
+    const fetchFn = api([], (url, request) => {
+      if (request.method === 'POST') return Response.json({ message: 'Credentials unavailable' }, { status: 500 });
+      if (url.pathname.endsWith('/sources/status')) return Response.json({ sources: [source({ latest_sync: latest })] });
+    });
     render(SourcesWorkspace, { client: createCaptureClient(fetchFn, events) });
     await screen.findByText('Failed');
     expect(events).toEqual([]);
-    for (const count of [1, 2]) {
-      await fireEvent.click(screen.getByRole('button', { name: 'Sync now Archive' }));
+    for (const [count, name] of [[1, 'Sync now Archive'], [2, 'Retry sync Archive']] as const) {
+      await fireEvent.click(screen.getByRole('button', { name }));
       await screen.findByText('Credentials unavailable');
       await waitFor(() => expect(events).toHaveLength(count));
     }
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    expect(within(screen.getByRole('dialog', { name: 'Archive' })).getByRole('button', { name: /^Retry sync$/ })).toBeDefined();
     expect(events).toEqual(Array(2).fill({ event: 'error_shown', properties: { surface: 'web', kind: 'sync' } }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for Archive' }));
+    latest = run('succeeded', 3, { id: 10 });
+    await fireEvent.click(await screen.findByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByRole('button', { name: 'Sync now Archive' })).toBeDefined();
+    expect(screen.queryByText('Credentials unavailable')).toBeNull();
   });
 
   it('shows panel failure repair and queued or executing sync controls', async () => {
@@ -646,6 +667,24 @@ describe('SourcesWorkspace', () => {
     expect(screen.getByText('On')).toBeDefined();
     await fireEvent.click(screen.getByRole('button', { name: 'Edit in Settings › Sources' }));
     expect(onOpenSettings).toHaveBeenCalledExactlyOnceWith('sources');
+  });
+
+  it('turns Sync now into Retry sync after a contacts sync fails', async () => {
+    let posts = 0;
+    const fetch = api([], (_url, request) => {
+      if (request.method !== 'POST') return;
+      posts += 1;
+      return Response.json({ message: 'rejected' }, { status: 400 });
+    }, [contact]);
+    const view = render(SourcesWorkspace, { client: createCaptureClient(fetch, []) });
+    const syncNow = await screen.findByRole('button', { name: 'Sync now user-a' });
+    await waitFor(() => expect((syncNow as HTMLButtonElement).disabled).toBe(false));
+    await fireEvent.click(syncNow);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Retry sync user-a' }));
+    await waitFor(() => expect(posts).toBe(2));
+    await fireEvent.click(screen.getByRole('button', { name: 'Details for user-a' }));
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Retry sync' })).toBeDefined();
+    view.unmount();
   });
 
   it('keeps contacts usable when mail status fails', async () => {
@@ -1559,5 +1598,50 @@ it('shows Beeper re-anchor guidance even when a stale running sync is present', 
     const syncSection = await screen.findByRole('region', { name: 'Sync' });
     expect(within(syncSection).getByText('Re-anchor required')).toBeDefined();
     expect(within(syncSection).getByRole('button', { name: 'Copy command: msgvault sync-beeper reanchor --account signal' })).toBeDefined();
+    expect(within(syncSection).getByRole('button', { name: 'Copy command: msgvault update-account --source-id 42 --history-only' })).toBeDefined();
+  } finally { view.unmount(); }
+});
+
+it('shows config filter recovery hints for Beeper and non-Beeper sources', async () => {
+  const excludedBeeper = source({
+    id: 43,
+    source_type: 'beeper',
+    identifier: 'whatsapp',
+    display_name: 'WhatsApp',
+    can_sync: false,
+    scheduled: false,
+    sync_unavailable_reason: 'excluded_by_config',
+    sync_unavailable_hint: 'Excluded by beeper.exclude_accounts. Remove "whatsapp" from exclude_accounts and run \'msgvault daemon restart\' to resume syncing, or run \'msgvault update-account --source-id 43 --history-only\' to keep it as history.',
+  });
+  const unlistedGcal = source({
+    id: 44,
+    source_type: 'gcal',
+    identifier: 'user@example.com/holidays',
+    display_name: 'Holidays',
+    can_sync: false,
+    scheduled: false,
+    sync_unavailable_reason: 'not_in_allowlist',
+    sync_unavailable_hint: "Not in gcal.calendars. Add it to gcal.calendars and run 'msgvault daemon restart' to resume syncing.",
+  });
+  const view = render(SourcesWorkspace, {
+    client: createCaptureClient(api([excludedBeeper, unlistedGcal], url => {
+      if (url.pathname.endsWith('/settings')) return Response.json({ settings: [] });
+    }), []),
+  });
+  try {
+    const beeperRow = await screen.findByRole('row', { name: /WhatsApp/ });
+    await fireEvent.click(within(beeperRow).getByRole('button', { name: /WhatsApp/ }));
+    const beeperSync = await screen.findByRole('region', { name: 'Sync' });
+    expect(within(beeperSync).getByText('Excluded by config')).toBeDefined();
+    expect(within(beeperSync).getByText(/Remove "whatsapp" from exclude_accounts and run 'msgvault daemon restart'/)).toBeDefined();
+    expect(within(beeperSync).getByText('Optional: keep as history')).toBeDefined();
+    expect(within(beeperSync).getByRole('button', { name: 'Copy command: msgvault update-account --source-id 43 --history-only' })).toBeDefined();
+
+    const gcalRow = await screen.findByRole('row', { name: /Holidays/ });
+    await fireEvent.click(within(gcalRow).getByRole('button', { name: /Holidays/ }));
+    const gcalSync = await screen.findByRole('region', { name: 'Sync' });
+    expect(within(gcalSync).getByText('Not in allowlist')).toBeDefined();
+    expect(within(gcalSync).getByText(/Add it to gcal\.calendars and run 'msgvault daemon restart'/)).toBeDefined();
+    expect(within(gcalSync).queryByText('Optional: keep as history')).toBeNull();
   } finally { view.unmount(); }
 });

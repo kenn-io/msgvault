@@ -36,6 +36,34 @@ func policyCacheFixture(t *testing.T) (*config.Config, *store.Store) {
 	return c, s
 }
 
+func TestBuildCacheAttachmentChangeRefreshesExploreGroupTotals(t *testing.T) {
+	c, s := policyCacheFixture(t)
+	_, err := s.DB().ExecContext(t.Context(), `UPDATE participants SET domain = 'example.com';
+		UPDATE message_recipients SET email_address = 'full@example.com' WHERE message_id = 1`)
+	require.NoError(t, err)
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.NoError(t, err)
+	_, err = s.DB().ExecContext(t.Context(), `UPDATE attachments SET size = 30 WHERE id = 1`)
+	require.NoError(t, err)
+	_, err = buildCacheScheduled(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), 0, time.Now)
+	require.NoError(t, err)
+	e, err := query.NewDuckDBEngine(t.Context(), c.AnalyticsDir(), "", nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, e.Close()) })
+	before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, dimension := range []string{"participant", "domain"} {
+		request := query.ExploreGroupRequest{Dimension: dimension}
+		cached, err := e.ExploreGroups(t.Context(), request)
+		require.NoError(t, err)
+		request.Explore.Context.After = &before
+		live, err := e.ExploreGroups(t.Context(), request)
+		require.NoError(t, err)
+		require.Len(t, live.Rows, 1, "%s", dimension)
+		assert.EqualValues(t, 30, live.Rows[0].EstimatedBytes)
+		assert.Equal(t, live, cached)
+	}
+}
+
 func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	requirements := require.New(t)
 	assertions := assert.New(t)
@@ -74,6 +102,9 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 		requirements.NoError(err)
 		assertions.EqualValues(0, result.Rows[0][0], name)
 	}
+	result, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), "explore_group_totals", "**", "*.parquet")), "'", "''")+"') WHERE dimension = 'participant' AND group_value = '2'")
+	requirements.NoError(err)
+	assertions.EqualValues(0, result.Rows[0][0])
 	rows, err := e.SearchFast(t.Context(), search.Parse("needle"), query.MessageFilter{}, 10, 0)
 	requirements.NoError(err)
 	assertions.Len(rows, 1)
@@ -103,7 +134,7 @@ func TestBuildCacheExportsColdLexicalButNotRelationships(t *testing.T) {
 	}
 
 	jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { return nil })
-	result, _, err := runDaemonSQLQueryWithJobs(t.Context(), c, s, e, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{archiveOnly: true}, jobs)
+	result, _, err = runDaemonSQLQueryWithJobs(t.Context(), c, s, e, "SELECT COUNT(*) FROM messages", daemonSQLQueryOptions{archiveOnly: true}, jobs)
 	requirements.NoError(err)
 	requirements.NotNil(result)
 	assertions.EqualValues(1, result.Rows[0][0])
@@ -240,6 +271,15 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 			requirements.NoError(err)
 			assertions.EqualValues(tc.wantFullMsgs, res.Rows[0][0])
 
+			groupKey, wantGroup := "1", 0
+			if tc.targetRoom == "cold-room" {
+				groupKey, wantGroup = "2", 1
+			}
+			totalsGlob := strings.ReplaceAll(filepath.ToSlash(filepath.Join(c.AnalyticsDir(), "explore_group_totals", "**", "*.parquet")), "'", "''")
+			groups, err := e.QuerySQL(t.Context(), "SELECT COUNT(*) FROM read_parquet('"+totalsGlob+"') WHERE dimension = 'participant' AND group_value = '"+groupKey+"'")
+			requirements.NoError(err)
+			assertions.EqualValues(wantGroup, groups.Rows[0][0])
+
 			// Verify Cold-only participant names and identifiers are not leaked.
 			pRes, err := e.QuerySQL(t.Context(), "SELECT id, display_name, email_address FROM participants WHERE id IN (1, 2) ORDER BY id")
 			requirements.NoError(err)
@@ -281,6 +321,7 @@ func TestBuildCacheFullRebuildReconcilesPolicyChange(t *testing.T) {
 				"relationship_daily",
 				"relationship_logical_contributions",
 				"relationship_temperature_contributions",
+				"explore_group_totals",
 			})
 		})
 	}

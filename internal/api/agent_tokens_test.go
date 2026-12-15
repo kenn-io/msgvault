@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/syncalert"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -72,8 +73,21 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 		VectorCfg:     vector.Config{Enabled: true},
 		VectorStatus:  VectorStatusReady,
 	})
-	monitor, _ := failingBeeper(t)
-	srv.failingSources = monitor.Failing
+	monitor := syncalert.NewSnapshotMonitor(func(context.Context) (syncalert.Snapshot, error) {
+		return syncalert.Snapshot{
+			Failing: []syncalert.Source{{
+				SourceType: "beeper", Identifier: "acct-1", ConsecutiveFailures: syncalert.FailingThreshold,
+				FailingSince: time.Now().UTC(), LastError: "unauthorized (401): mint a new token",
+			}},
+			Attention: []syncalert.AttentionSource{{
+				SourceID: 2, SourceType: "beeper", Identifier: "dead-bridge",
+				Reason: syncalert.AttentionReasonReanchorRequired,
+				Hint:   syncalert.ReanchorHint(2, "dead-bridge"),
+			}},
+		}, nil
+	}, nil, testLogger())
+	require.NoError(monitor.Refresh(t.Context()))
+	srv.syncAlerts = monitor.Snapshot
 	reg := agentgrant.NewRegistry()
 	srv.agentGrants = reg
 
@@ -126,7 +140,9 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 
 		assert.Equal(HealthStatusDegraded, restrictedResp.Status)
 		assert.Empty(restrictedResp.FailingSources, "restricted callers must not see failing source identifiers")
+		assert.Empty(restrictedResp.AttentionSources, "restricted callers must not see attention source identifiers")
 		assert.NotContains(restrictedBody, "acct-1")
+		assert.NotContains(restrictedBody, "dead-bridge")
 		assert.Equal(ownerResp.APISchemaVersion, restrictedResp.APISchemaVersion)
 		require.NotNil(restrictedResp.Operation)
 		assert.True(restrictedResp.Operation.Busy)
@@ -139,6 +155,8 @@ func TestDelegatedHealthUsesPublicProjection(t *testing.T) {
 	assert.Equal(HealthStatusDegraded, ownerResp.Status)
 	require.Len(ownerResp.FailingSources, 1)
 	assert.Equal("acct-1", ownerResp.FailingSources[0].Identifier)
+	require.Len(ownerResp.AttentionSources, 1)
+	assert.Equal("dead-bridge", ownerResp.AttentionSources[0].Identifier)
 	assert.NotEmpty(ownerResp.APISchemaVersion)
 	require.NotNil(ownerResp.Operation)
 	assert.Equal("test-operation", ownerResp.Operation.Label)

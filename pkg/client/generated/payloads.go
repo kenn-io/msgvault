@@ -66,6 +66,10 @@ type PlanCLIDeleteStagedBody = CLIDeleteStagedPlanRequest
 
 type CreateCLIDeletionManifestBody = Manifest
 
+type ExecuteCLIDeletionPurgeBody = CliDeletionPurgeExecuteRequest
+
+type PlanCLIDeletionPurgeBody = CliDeletionPurgePlanRequest
+
 type PlanCLIEmbeddingsBody = CLIEmbeddingsPlanRequest
 
 type RemoveCLIIdentityBody = RemoveRequest
@@ -197,6 +201,10 @@ type GetParticipantTimelineBody = ExploreHTTPRequest
 type CreatePersonBody = CreatePersonRequest
 
 type CreateStandalonePersonBody = PersonCreateInput
+
+type GetDeliveryPolicyBody = DeliveryPolicyQuery
+
+type WriteDeliveryPolicyBody = DeliveryPolicyWrite
 
 type SearchPeopleBody = PersonSearchRequest
 

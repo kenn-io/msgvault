@@ -2,6 +2,7 @@
   import {
     Button,
     EmptyState,
+    LoadError,
     MEDIA,
     type SortDirection,
     TableHeaderCell,
@@ -18,6 +19,7 @@
     ExploreFilter,
     ExploreScrollAnchor
   } from '../../explore/models';
+  import type { LoadFailure } from '../../explore/loader.svelte';
   import { EXPLORE_COLUMNS } from '../../explore/labels';
   import { providerMailboxStatus } from '../../explore/mailbox-state';
   import { DEFAULT_EXPLORE_COLUMNS, isEmailMessageType } from '../../explore/models';
@@ -25,6 +27,8 @@
   import { rebaseVirtualScroll, RowGeometry, scrollPositionAnchor, tableViewportHeight } from '../../theme/preferences.svelte';
   import { formatBytes, formatShortDate as formatTime } from '../../util/format';
   import SelectionCheckbox from '../common/SelectionCheckbox.svelte';
+  import { cardTitle } from './conversation-card';
+  import ConversationCard from './ConversationCard.svelte';
   import IdentityBadge from './IdentityBadge.svelte';
   import RowKind from './RowKind.svelte';
 
@@ -34,12 +38,15 @@
     filters?: ExploreFilter[];
     columns?: ExploreColumn[];
     columnWidths?: Partial<Record<ExploreColumn, number>>;
+    /** Rows as table lines, or as conversation cards (avatar, title, last words, channel). */
+    layout?: 'table' | 'cards';
     loading?: boolean;
     loadingMore?: boolean;
     hasMore?: boolean;
     totalCount?: number;
     generation?: number;
     error?: string;
+    loadFailure?: LoadFailure;
     pageError?: string;
     errorAction?: { label: string; onclick: () => void };
     unavailable?: ExploreCacheUnavailable;
@@ -65,12 +72,14 @@
     filters = [],
     columns: providedColumns = DEFAULT_EXPLORE_COLUMNS,
     columnWidths = {},
+    layout = 'table',
     loading = false,
     loadingMore = false,
     hasMore = false,
     totalCount = undefined,
     generation = 0,
     error = '',
+    loadFailure = undefined,
     pageError = '',
     errorAction = undefined,
     unavailable = undefined,
@@ -91,7 +100,10 @@
 
   const compact = new MediaQuery(MEDIA.compact);
   const geometry = new RowGeometry();
-  const rowHeight = $derived(geometry.height);
+  const cards = $derived(layout === 'cards');
+  // A card holds a title, two lines of preview and a meta line, with room for a larger phone font.
+  const CARD_HEIGHT = 88;
+  const rowHeight = $derived(cards ? (geometry.height === undefined ? undefined : CARD_HEIGHT) : geometry.height);
   const OVERSCAN = 6;
 
   let table = $state<ReturnType<typeof VirtualTable<EntryRow>>>();
@@ -102,7 +114,7 @@
   let renderedRange = $state<[number, number]>([0, 0]);
   let activeKey = $state<string | null>(untrack(() => focusedKey ?? rows[0]?.key ?? null));
   const visibleColumns = $derived(providedColumns);
-  const columnCount = $derived(visibleColumns.length + (selection ? 1 : 0));
+  const columnCount = $derived((cards ? 1 : visibleColumns.length) + (selection ? 1 : 0));
   // Rows show only once the row height is known and no state replaces them.
   const tableRows = $derived(unavailable || error || rowHeight === undefined ? [] : rows);
   let restoredAnchor = '';
@@ -443,7 +455,13 @@
   }
 </script>
 
-<section class="everything-table" class:selection-mode={selectionMode} aria-label="Messages table">
+<section
+  class="everything-table"
+  class:selection-mode={selectionMode}
+  class:everything-table--cards={cards}
+  style:--card-row-height={cards ? `${CARD_HEIGHT}px` : undefined}
+  aria-label="Messages table"
+>
   <VirtualTable
     bind:this={table}
     bind:scroller={scrollBox}
@@ -458,7 +476,7 @@
     estimateRowHeight={rowHeight ?? 36}
     overscan={OVERSCAN}
     rowCount={accessibilityRowCount}
-    ariaLabel="Messages results"
+    aria-label="Messages results"
     aria-busy={loading || loadingMore}
     onkeydown={handleKeydown}
     onactivate={(row) => onOpen?.(row)}
@@ -476,7 +494,11 @@
           />
         </TableHeaderCell>
       {/if}
-      {#each visibleColumns as column (column)}
+      {#if cards}
+        <TableHeaderCell fill={1} minWidth={0} resizable={false} class="header-cell">
+          <span class="kit-sr-only">Conversation</span>
+        </TableHeaderCell>
+      {:else}{#each visibleColumns as column (column)}
         {@const layout = columnLayout(column)}
         {@const hidden = compact.current ? ' kit-sr-only' : ''}
         {#if column === 'attachments'}
@@ -503,7 +525,7 @@
             class={`header-cell header-cell--${column}${hidden}`}
           />
         {/if}
-      {/each}
+      {/each}{/if}
     {/snippet}
     {#snippet row(row, index, active)}
       <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions --
@@ -522,7 +544,7 @@
         {#if selection}<td class="selection-cell">
           <SelectionCheckbox
             checked={selection.isSelected(row.key)}
-            label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${row.title || 'item'}`}
+            label={`${selection.isSelected(row.key) ? 'Unselect' : 'Select'} ${cards ? cardTitle(row) : row.title || 'item'}`}
             inGrid
             onToggle={(range) => {
               activeKey = row.key;
@@ -531,7 +553,9 @@
             }}
           />
         </td>{/if}
-        {#each visibleColumns as column (column)}
+        {#if cards}
+          <td class="cell cell--card"><ConversationCard {row} /></td>
+        {:else}{#each visibleColumns as column (column)}
           <td class={`cell cell--${column}`}>
             {#if column === 'kind'}
               <RowKind kind={row.kind} messageType={row.message_type} />
@@ -569,7 +593,7 @@
               <span data-mono>{formatBytes(row.attachment_size)}</span>
             {/if}
           </td>
-        {/each}
+        {/each}{/if}
       </tr>
     {/snippet}
     {#snippet empty()}
@@ -585,18 +609,13 @@
           {/if}
         </div></td></tr>
       {:else if error}
-        <tr class="state-row"><td colspan={columnCount}><div class="request-error" role="alert">
-          <span>{error}</span>
+        <tr class="state-row"><td colspan={columnCount}>
+          <LoadError title={loadFailure && !loadFailure.explained ? "Can't load messages" : error} message={loadFailure?.message ?? error}
+            code={loadFailure?.code} unreachable={loadFailure?.unreachable} onretry={() => onRetry?.()} align="top" />
           {#if errorAction}
-            <Button label={errorAction.label} tone="info" surface="outline" onclick={errorAction.onclick} />
+            <div class="error-action"><Button label={errorAction.label} onclick={errorAction.onclick} /></div>
           {/if}
-          <Button
-            label={restoring ? 'Retry restoration' : 'Retry request'}
-            tone="info"
-            surface="outline"
-            onclick={() => onRetry?.()}
-          />
-        </div></td></tr>
+        </td></tr>
       {:else if loading && rows.length === 0}
         {#each { length: 10 } as _, index (index)}
           <tr class="skeleton-row" data-testid="everything-skeleton">
@@ -785,6 +804,16 @@
     box-shadow: none;
   }
 
+  /* Cards are taller than lines, stripe-free, and fill their row. */
+  .everything-table--cards .data-row { height: var(--card-row-height); }
+  .everything-table--cards .data-row:nth-child(even) { background: transparent; }
+  .everything-table--cards .data-row:hover { background: var(--bg-surface-hover); }
+  .everything-table--cards .data-row.data-row--inspected { background: var(--selected-list-bg); }
+  .everything-table.everything-table--cards .data-row.data-row--selected {
+    background: linear-gradient(to right, var(--accent-blue) 3px, var(--selected-list-bg, var(--selected-bg)) 3px);
+  }
+  .everything-table :global(tbody td.cell--card) { height: var(--card-row-height); padding: 0; white-space: normal; }
+
   .cell--people :global(.kit-tooltip) { white-space: normal; overflow-wrap: anywhere; }
   .cell--people :global(.kit-tooltip-trigger) { max-width: 100%; }
   .people-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -875,16 +904,14 @@
     font-size: var(--font-size-lg);
   }
 
-  .request-error {
-    display: grid;
-    min-height: 200px;
-    place-content: center;
-    padding: var(--space-7);
-    border: 1px solid var(--accent-red);
-    border-radius: var(--radius-md);
-    background: var(--status-error-bg);
-    color: var(--text-primary);
-    font-size: var(--font-size-sm);
+  .error-action {
+    display: flex;
+    justify-content: center;
+  }
+
+  /* The message's own bottom padding would set the action apart from its buttons. */
+  td > :global(.kit-empty-state:has(~ .error-action)) {
+    padding-bottom: var(--space-4);
   }
 
   .page-error {
@@ -971,5 +998,18 @@
     .skeleton-row { display: grid; width: 100%; box-sizing: border-box; grid-template-columns: minmax(0, 1fr); align-items: center; padding: 0 var(--pane-pad-x); }
     .everything-table :global(tbody .skeleton-row > td) { display: block; padding: 0; }
     .skeleton-cell:not(:first-child) { display: none; }
+    /* A card row keeps the desktop columns: the checkbox column, then the card. */
+    .everything-table--cards .data-row,
+    .everything-table--cards .data-row:not(:has(.cell--size)) {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-areas: none;
+      align-items: center;
+      column-gap: 0;
+      padding: 0;
+    }
+    .everything-table--cards .data-row:has(.selection-cell) { grid-template-columns: 32px minmax(0, 1fr); }
+    .everything-table--cards .selection-cell { grid-area: auto; }
+    .everything-table--cards :global(.kit-table > thead > tr) { padding: 0; }
+    .everything-table--cards :global(thead th.selection-header) { justify-content: center; width: 32px !important; }
   }
 </style>

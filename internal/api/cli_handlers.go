@@ -30,8 +30,10 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/githubsync"
 	"go.kenn.io/msgvault/internal/identityops"
 	imapclient "go.kenn.io/msgvault/internal/imap"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/opserr"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 	"go.kenn.io/msgvault/internal/provideridentity"
@@ -880,6 +882,9 @@ type cliAccountResponse struct {
 type cliMessageResponse struct {
 	senderclass.Readout
 
+	ImportedRecords  []mailrecords.ImportedRecord `json:"imported_records,omitempty"`
+	LinkedMessageIDs []int64                      `json:"linked_message_ids,omitempty"`
+
 	SenderAuth           *senderauth.Verdict       `json:"sender_auth,omitempty"`
 	RelatedMessageID     *int64                    `json:"related_message_id,omitempty"`
 	Calendar             *store.CalendarProjection `json:"calendar,omitempty"`
@@ -1465,6 +1470,9 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if len(req.Args) >= 2 && req.Args[0] == "person" && req.Args[1] == "create" {
+		s.refreshIdentityCacheState(r.Context())
+	}
 	if err := writeEvent(CLIRunEvent{Type: cliStreamEventTypeComplete}); err != nil {
 		s.logger.Error("failed to stream CLI run completion event", "error", err)
 	}
@@ -1477,7 +1485,7 @@ func (s *Server) cliRunEnvAllowedForCommand(args []string, name string) bool {
 	if name == clirun.EnvTelegramLogin {
 		return len(args) > 0 && args[0] == "add-telegram"
 	}
-	if IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
+	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) || IsCLIRunDraftLifecycle(args) || IsCLIRunDraftSendAs(args) {
 		return false
 	}
 	if len(args) >= 3 && args[0] == cliRunPersonCommand {
@@ -1726,11 +1734,15 @@ func cliRunCommandAllowed(args []string) bool {
 		switch args[1] {
 		case "facebook-comments", "instagram-comments", "instagram-mentions", "facebook-messages", "instagram-messages":
 			return args[2] == "add" || args[2] == "sync"
+		case "github", "parcel":
+			return args[2] == "sync"
 		case "feeds":
 			switch args[2] {
 			case "add", "list", "remove", "sync":
 				return true
 			}
+		case "caldav":
+			return args[2] == "add" || args[2] == "sync"
 		}
 		return false
 	}
@@ -1742,7 +1754,7 @@ func cliRunCommandAllowed(args []string) bool {
 	if len(args) > 1 && strings.HasPrefix(args[1], "__") {
 		return false
 	}
-	if IsCLIRunDraftCreate(args) {
+	if IsCLIRunMessageSend(args) || IsCLIRunDraftCreate(args) {
 		return len(args) >= 2
 	}
 	if IsCLIRunDraftSendAs(args) {
@@ -1750,6 +1762,9 @@ func cliRunCommandAllowed(args []string) bool {
 	}
 	if IsCLIRunDraftLifecycle(args) {
 		return len(args) >= 2
+	}
+	if args[0] == "attachment" {
+		return len(args) >= 2 && args[1] == "verify"
 	}
 	if args[0] == "backup" {
 		return len(args) >= 2 && args[1] == "create"
@@ -1765,6 +1780,8 @@ func cliRunCommandAllowed(args []string) bool {
 			return cliRunPersonEnrichmentAllowed(args[2:])
 		}
 		switch args[1] {
+		case "create":
+			return cliRunPersonCreateAllowed(args[2:])
 		case "provider":
 			return cliRunPersonProviderArgsAllowed(args[2], args[3:])
 		case "sweep":
@@ -1830,7 +1847,6 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-gvoice",
 		"import-imazing-csv",
 		"import-imessage",
-		"import-instagram",
 		"import-mbox",
 		"import-messages",
 		"import-messenger",
@@ -1843,7 +1859,6 @@ func cliRunCommandAllowed(args []string) bool {
 		"import-discord-package",
 		"import-linkedin",
 		"import-line",
-		"import-google-chat",
 		"import-x",
 		"import-synctech-sms",
 		"import-whatsapp",
@@ -1889,6 +1904,20 @@ func cliRunCommandAllowed(args []string) bool {
 	default:
 		return false
 	}
+}
+
+// cliRunPersonCreateAllowed admits only the GitHub profile seed of person
+// create. The daemon runs it because it holds the token and the caller cannot
+// supply the profile; every other create is a daemon REST request.
+func cliRunPersonCreateAllowed(args []string) bool {
+	flags := clirun.NewFlagSet()
+	login := flags.String("github", "", "")
+	ifExists := flags.String("if-exists", "", "")
+	flags.Bool("json", false, "")
+	if clirun.Parse(flags, args) != nil || flags.NArg() != 0 || !githubsync.ValidLogin(*login) {
+		return false
+	}
+	return *ifExists == "" || *ifExists == "error" || *ifExists == "return"
 }
 
 func cliRunPersonProviderArgsAllowed(operation string, args []string) bool {
@@ -2904,6 +2933,9 @@ func (s *Server) updateCLIAccount(
 			"Failed to update account",
 		)
 	}
+	if req.HistoryOnly != nil || req.AcceptReanchor {
+		s.pokeSyncAlerts()
+	}
 	return result, nil
 }
 
@@ -3763,6 +3795,8 @@ func cliMessageResponseFromQuery(msg *query.MessageDetail) cliMessageResponse {
 		SourceConversationID: msg.SourceConversationID,
 		Subject:              msg.Subject,
 		MessageType:          msg.MessageType,
+		ImportedRecords:      msg.ImportedRecords,
+		LinkedMessageIDs:     msg.LinkedMessageIDs,
 		RelatedMessageID:     msg.RelatedMessageID,
 		Snippet:              msg.Snippet,
 		SentAt:               msg.SentAt,

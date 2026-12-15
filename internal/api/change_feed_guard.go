@@ -25,10 +25,18 @@ func (s *Server) changeFeedGuard(next http.HandlerFunc) http.HandlerFunc {
 
 		// This limiter has no trusted-loopback exemption. Even an authenticated
 		// local caller can otherwise acquire the database lock in a tight loop.
-		if !s.changesRateLimiter.Allow(clientIP(r)) {
+		// Key on the authenticated credential when present so distinct callers
+		// behind one IP or proxy do not starve each other, and cap server-wide
+		// concurrency so many callers cannot pile onto the SQLite writer lock.
+		if !s.changesRateLimiter.Allow(s.routeRateLimitKey(r)) {
 			writeRateLimitExceeded(w)
 			return
 		}
+		releaseSlot, ok := s.acquireRouteSlot(w, r, s.changesSlots, "", "")
+		if !ok {
+			return
+		}
+		defer releaseSlot()
 		next(w, r)
 	}
 }

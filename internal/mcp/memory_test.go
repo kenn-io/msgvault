@@ -53,6 +53,7 @@ func daemonProxyMemoryOptions() ServeOptions {
 			peoplebrowser.OrganizationLister
 		}{},
 		PersonAgendaBackend:  struct{ PersonAgendaBackend }{},
+		PersonCardsBackend:   struct{ PersonCardsBackend }{},
 		PersonTierBackend:    struct{ PersonTierBackend }{},
 		ContactRoutesBackend: struct{ ContactRoutesBackend }{},
 		Kata:                 struct{ KataBackend }{},
@@ -61,6 +62,7 @@ func daemonProxyMemoryOptions() ServeOptions {
 		VisualSearcher:       struct{ VisualSearcher }{},
 		SavedViews:           struct{ savedview.Service }{},
 		CalEvents:            struct{ CalendarEventsBackend }{},
+		Timeline:             struct{ TimelineBackend }{},
 		Meetings:             struct{ MeetingBackend }{},
 		MeetingRecords:       true,
 		MeetingSuggestions:   true,
@@ -78,6 +80,11 @@ func daemonProxyMemoryOptions() ServeOptions {
 		DraftCommands:        slices.Sorted(maps.Keys(stableDraftDefinitions)),
 		ChatDiscoveryBackend: struct{ ChatDiscoveryBackend }{},
 		Events:               struct{ EventsBackend }{},
+		DeliveryPolicies:     struct{ DeliveryPolicyBackend }{},
+		Operations:           struct{ OperationBackend }{},
+		OperationCapabilities: []string{
+			toolExploreDeletionSelection, operationPreflightDeletionSelection, operationStageDeletionSelection,
+		},
 	}
 }
 

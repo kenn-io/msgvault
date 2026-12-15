@@ -2,6 +2,7 @@ package docbankmedia
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -343,6 +344,115 @@ func TestSearchDocumentsModesAndReports(t *testing.T) {
 			require.Len(got.Results, 1)
 			assert.Equal(actual, got.ActualMode)
 			assert.Equal(excerpt, got.Results[0].Excerpt)
+		})
+	}
+}
+
+func TestSearchDocumentsFolderScopeContract(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		mutateReq func(*SearchRequest)
+		mutateRep func(*SearchReport)
+		wantErr   error
+		wantHits  int
+	}{
+		{name: "valid folder scope", wantHits: 1},
+		{name: "node name skipped", mutateRep: func(r *SearchReport) {
+			r.Results[0].Evidence = []SearchEvidence{{Kind: "node_name"}}
+		}, wantHits: 0},
+		{name: "missing vault uid", mutateRep: func(r *SearchReport) {
+			r.Results[0].VaultUID = ""
+		}, wantErr: ErrInvalidReceipt},
+		{name: "mixed vault uids", mutateRep: func(r *SearchReport) {
+			second := r.Results[0]
+			second.VaultUID = "00000000-0000-4000-8000-000000000020"
+			second.ContentVersionID = "00000000-0000-4000-8000-000000000002"
+			second.Rank = 2
+			r.Results = append(r.Results, second)
+		}, wantErr: ErrInvalidReceipt},
+		{name: "missing version id", mutateRep: func(r *SearchReport) {
+			r.Results[0].ContentVersionID = ""
+		}, wantErr: ErrInvalidReceipt},
+		{name: "unknown evidence", mutateRep: func(r *SearchReport) {
+			r.Results[0].Evidence = []SearchEvidence{{Kind: "unknown"}}
+		}, wantErr: ErrInvalidReceipt},
+		{name: "both fence and scope", mutateReq: func(req *SearchRequest) {
+			req.Fence = &SearchFence{VaultUID: "vault", ContentVersionIDs: []string{"v1"}}
+		}, wantErr: ErrInvalidRequest},
+		{name: "neither fence nor scope", mutateReq: func(req *SearchRequest) {
+			req.Scope = nil
+		}, wantErr: ErrInvalidRequest},
+		{name: "wrong scope kind", mutateReq: func(req *SearchRequest) {
+			req.Scope.Kind = "other"
+		}, wantErr: ErrInvalidRequest},
+		{name: "relative under_path", mutateReq: func(req *SearchRequest) {
+			req.Scope.Filters.UnderPath = "msgvault"
+		}, wantErr: ErrInvalidRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert := assert.New(t)
+			require := require.New(t)
+			report := SearchReport{
+				RequestedMode: "lexical",
+				ActualMode:    "lexical",
+				Coverage:      SearchCoverage{State: "unknown"},
+				Results: []SearchHit{{
+					VaultUID:         "00000000-0000-4000-8000-000000000010",
+					NodeID:           7,
+					ContentVersionID: "00000000-0000-4000-8000-000000000001",
+					Rank:             1,
+					Excerpt:          "found \x01quartz\x02 here",
+					Evidence:         []SearchEvidence{{Kind: "rendition_segment", BuildID: "build", SegmentID: "segment"}},
+				}},
+			}
+			if tc.mutateRep != nil {
+				tc.mutateRep(&report)
+			}
+			var calls atomic.Int64
+			remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				var raw map[string]any
+				if assert.NoError(json.NewDecoder(r.Body).Decode(&raw)) {
+					assert.NotContains(raw, "fence")
+					scope, ok := raw["scope"].(map[string]any)
+					if assert.True(ok) {
+						assert.Equal("all_live", scope["kind"])
+						filters, ok := scope["filters"].(map[string]any)
+						if assert.True(ok) {
+							assert.Equal("/msgvault", filters["under_path"])
+						}
+					}
+				}
+				_ = json.NewEncoder(w).Encode(report)
+			}))
+			t.Cleanup(remote.Close)
+			client, err := NewClient(remote.URL, nil)
+			require.NoError(err)
+			req := SearchRequest{
+				Query:        "quartz",
+				Mode:         "lexical",
+				Limit:        MaxSearchResults,
+				Profile:      "supplied-transcript",
+				ContentFirst: true,
+				Scope:        &SearchScope{Kind: "all_live", Filters: &SearchScopeFilters{UnderPath: "/msgvault"}},
+			}
+			if tc.mutateReq != nil {
+				tc.mutateReq(&req)
+			}
+			got, err := client.SearchDocuments(t.Context(), req)
+			if tc.wantErr != nil {
+				require.ErrorIs(err, tc.wantErr)
+				if errors.Is(tc.wantErr, ErrInvalidRequest) {
+					assert.Zero(calls.Load())
+				}
+				return
+			}
+			require.NoError(err)
+			require.Len(got.Results, tc.wantHits)
+			if tc.wantHits > 0 {
+				assert.Equal("found quartz here", got.Results[0].Excerpt)
+			}
 		})
 	}
 }

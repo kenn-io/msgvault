@@ -60,6 +60,7 @@ func delegatedReads(identifier string, id, note, attachmentID int64, hash string
 		"listCLIAccounts":         {"/api/v1/cli/accounts", identifier, agentgrant.PermissionSearchRead},
 		"listCLICollections":      {"/api/v1/cli/collections", `"name":"Selected"`, agentgrant.PermissionSearchRead},
 		"listCalendarEvents":      {"/api/v1/calendar/events?from=2027-03-01T00:00:00Z&to=2027-04-01T00:00:00Z", `"occurrences":[]`, agentgrant.PermissionCalendarEventRead},
+		"getTimeline":             {"/api/v1/timeline?date=2026-10-22", `"mode":"day"`, agentgrant.PermissionMessageRead},
 	}
 }
 
@@ -281,7 +282,10 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	assertions := assert.New(t)
 	requirements := require.New(t)
 	st := testutil.NewTestStore(t)
-	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true}}
+	// Disable authenticated rate limiting: this test exercises every registered
+	// OpenAPI operation in a tight loop using one grant (>200 requests).
+	noAuthRateLimit := 0.0
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}, Server: config.ServerConfig{APIKey: "owner", AgentAccess: true, AuthRateLimitRPS: &noAuthRateLimit}}
 	var src *store.Source
 	var id int64
 	for _, account := range []string{"allowed@example.test", "outside@example.test"} {
@@ -330,7 +334,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	requirements.NotEmpty(spec.Paths)
 	pathParamRE := regexp.MustCompile(`\{[^}]+\}`)
 	seen := make(map[string]bool)
-	denied, requests, testedReads := 0, 0, 0
+	denied, testedReads := 0, 0
 	for rawPath, methods := range spec.Paths {
 		if !strings.HasPrefix(rawPath, "/api/v1/") {
 			continue
@@ -348,8 +352,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 			}
 			req := httptest.NewRequestWithContext(t.Context(), strings.ToUpper(method), testPath, nil)
 			req.Header.Set(apiprotocol.AgentTokenHeader, secret)
-			req.RemoteAddr = fmt.Sprintf("10.%d.%d.%d:1234", requests/65536, (requests/256)%256, requests%256)
-			requests++
+			req.RemoteAddr = "10.0.0.1:1234"
 			w := httptest.NewRecorder()
 			srv.Router().ServeHTTP(w, req)
 			if isRead {
@@ -374,7 +377,7 @@ func TestDelegatedOperationAllowlistIsClosed(t *testing.T) {
 	for op := range allowed {
 		assertions.True(seen[op], "missing preexisting delegated operation: "+op)
 	}
-	assertions.Len(reads, 24)
+	assertions.Len(reads, 25)
 	assertions.Equal(len(reads), testedReads)
 	assertions.Greater(denied, 10)
 }

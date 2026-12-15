@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-13"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -18,6 +18,7 @@ deletions, or people edits you make in one place show up in the others.
 | Your question | Workspace |
 |---|---|
 | Where is that message, conversation, or meeting? | Messages |
+| What happened on a day, or lately with one person? | Timeline |
 | Who have I been in contact with? | People |
 | Where is an attachment, image, or video? | Files |
 | What do I know about this person? | People → Details |
@@ -27,7 +28,7 @@ deletions, or people edits you make in one place show up in the others.
 | What is staged for deletion? | Staged deletions |
 | How do I change the daemon's configuration? | Settings |
 
-The sidebar gives you **Messages**, **People**, **Files**, and **Sources**,
+The sidebar gives you **Messages**, **Timeline**, **People**, **Files**, and **Sources**,
 with saved views nested under **Messages** or **Files**. At the bottom of the
 sidebar, you have **Settings**, **Help**, and a status dot. **Staged
 deletions** appears in the sidebar whenever a listed batch is pending, running,
@@ -321,6 +322,37 @@ current scope. Select **Open archived meeting** to inspect the source evidence,
 then use Back to return to where you started. See the
 [meeting guide](usage/meetings.md#export-context-and-read-follow-ups) for
 selection limits, source coverage, unknown duration, and action filters.
+
+## Timeline
+
+**Timeline** puts meetings, conversations, open loops, and daily notes in one
+dated list. Times are shown in the daemon's `[activity].timezone`, which is
+UTC until you set it. When that is not your browser's time zone, the page
+names the zone above the results.
+
+- **Day** opens on yesterday and today, with the latest older conversations if there are none in that window, plus **Open loops** and **Upcoming**
+  meetings above them. Pick a date, step with **Previous day** and **Next
+  day**, or select **Today** to return.
+- **Person** lists your saved people as you type. Press `Enter` to look the
+  typed name or address up across everyone in the archive. When more than one
+  person matches, choose from the matches. The person's name links to their
+  People page.
+- **Around** shows the entries just before and after one entry. Select
+  **Around** on any row, or enter a date. **Before** and **After** set how many
+  neighbors to show, up to 50 each.
+
+A row's title opens the message, or the transcript of a meeting that has one.
+**Conversation** opens the whole thread. A row whose message has hidden text
+shows **Hidden text** in place of the text; open the message to read it.
+
+A notice above the results says when something may be missing: messages not
+yet checked for open loops, with **Check more** to continue; messages that
+could not be read; and recurring calendar events that could not be expanded,
+listed under **Details**.
+
+The tab, date, person, and anchor are part of the URL, so reloading the page
+or going back restores the view. With a row focused, `j` and `k` move between
+rows, `Enter` opens the row, and `a` shows the entries around it.
 
 ## Cache states
 
@@ -653,10 +685,10 @@ A `202 Accepted` response means the daemon accepted the request, not that the
 work has finished. While the tab is visible, the UI polls source status with
 bounded backoff to show the run and live progress without opening a streaming
 connection; polling pauses when the tab is hidden and resumes when you return.
-Status and **Sync now** requests time out after 20 seconds. If a sync fails,
-select **Refresh** to check source status without starting another sync. If
-**Sync now** times out, refresh before trying again; the daemon may have
-accepted the request. A failed first load keeps its error on screen until you
+Status and **Sync now** requests time out after 20 seconds. If a sync fails to
+start, **Sync now** becomes **Retry**; select **Refresh** to check source
+status without starting another sync. If **Sync now** times out, refresh before
+trying again; the daemon may have accepted the request. A failed first load keeps its error on screen until you
 select **Retry**.
 
 When the scheduler holds the sync lock without an active run, the UI makes up
@@ -687,11 +719,11 @@ leave Messages or search first, the sync continues and Sources shows its
 progress.
 
 The source choices, on an empty Sources page and in **Add source**, also
-offer **Import a mail file** for a Google Takeout `.mbox` or Outlook `.pst`
-file on the computer running msgvault. Enter the file's location and the
+offer **Import a mail file** for a Google Takeout `.zip` or `.mbox`, or an
+Outlook `.pst` file, on the computer running msgvault. Enter the file's location and the
 email address it belongs to, then select **Import**; it runs
 `msgvault import-mbox` or `msgvault import-pst`. **Look in Downloads** lists
-`.mbox` and `.pst` files in Downloads and in an unzipped Takeout's
+`.zip`, `.mbox`, and `.pst` files in Downloads and in an unzipped Takeout's
 `Takeout/Mail` folder there; select one to fill in its location.
 
 A notice at the top of Sources follows the import while you use other pages.
@@ -791,7 +823,7 @@ Tab keeps its normal browser meaning. Outside inputs and content viewers:
 | `/` | Focus search |
 | `Space` | Toggle selection of the focused row |
 | `⇧ Space` | Extend the selection to the focused row |
-| `A` | Select all visible rows |
+| `A` | Select all visible rows; in Timeline, show the entries around the focused row |
 | `x` | Clear the selection |
 | `D` / `⇧ D` | Review the selected or all matching items for deletion |
 | `f` | Open Filters |
@@ -825,7 +857,7 @@ it and asks for confirmation before starting a full rebuild.
 Settings is organized into eight categories: **Overview**, **Appearance**,
 **Search by meaning**, **People**, **Connections**, **Contacts**, **Sources**,
 and **Advanced**. **Appearance** holds theme, density, and default search mode.
-**Search by meaning** configures text and visual embeddings and displays any
+**Search by meaning** has **Turn on** like **Overview**, configures text and visual embeddings, and displays any
 shared local embedding server recorded for msgvault when no dedicated provider
 is configured. **People** holds **People lookups**, named enrichment providers,
 People sweep profiles, **Fields kept updated** (the fields **Keep this profile

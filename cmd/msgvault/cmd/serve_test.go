@@ -3140,7 +3140,7 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 	s := testutil.NewSQLiteTestStoreAt(t, filepath.Join(cfg.Data.DataDir, "msgvault.db"))
 
 	// Use a closed port on loopback so buildAPIClient succeeds (the
-	// client doesn't dial in its constructor) and confirmDefaultIdentity
+	// client doesn't dial in its constructor) and ConfirmDefaultIdentity
 	// fires before syncer.Full hits ECONNREFUSED.
 	const (
 		imapID    = "imaps://user@example.com@127.0.0.1:1"
@@ -3162,12 +3162,12 @@ func TestRunScheduledIMAPSync_DefaultIdentityIsDisplayName(t *testing.T) {
 	}
 
 	// Expected to fail at the IMAP connection; what matters is that
-	// confirmDefaultIdentity ran first with the display_name.
+	// ConfirmDefaultIdentity ran first with the display_name.
 	_ = runScheduledSync(testCtx, imapID, s, getOAuthMgr, invocationFromContext(testCtx))
 
 	identities, err := s.ListAccountIdentities(src.ID)
 	require.NoError(err, "ListAccountIdentities")
-	require.NotEmpty(identities, "no identities written — confirmDefaultIdentity did not fire on the IMAP path")
+	require.NotEmpty(identities, "no identities written — ConfirmDefaultIdentity did not fire on the IMAP path")
 	for _, id := range identities {
 		if strings.HasPrefix(id.Address, "imaps://") ||
 			strings.HasPrefix(id.Address, "imap://") ||

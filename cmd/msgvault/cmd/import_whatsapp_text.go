@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
 
@@ -16,6 +17,7 @@ const (
 )
 
 func runWhatsAppTextImport(cmd *cobra.Command, args []string, opts whatsapp.TextOptions) error {
+	noBuildCache := importNoBuildCacheFlag(cmd)
 	state := invocationFromCommand(cmd)
 	if !isDaemonCLISubprocess() && (isRemoteModeFor(state) || isAgentMode(state)) {
 		_, err := daemonCLIRunCwd(HTTPStoreInfo{Kind: HTTPStoreConfiguredRemote}, true)
@@ -44,10 +46,13 @@ func runWhatsAppTextImport(cmd *cobra.Command, args []string, opts whatsapp.Text
 	// Committed rows and their source must remain visible after cancellation.
 	post := context.WithoutCancel(cmd.Context())
 	if !noDefaultIdentityImportWhatsApp {
-		confirmDefaultIdentity(post, cmd.OutOrStdout(), st, summary.SourceID, opts.Phone, opts.Phone, "phone-e164", state.logger)
+		identityops.ConfirmDefaultIdentity(post, cmd.OutOrStdout(), st, summary.SourceID, opts.Phone, opts.Phone, "phone-e164", state.logger)
 	}
 	migrationErr := runPostSourceCreateMigrationsForInvocation(post, st, state)
-	cacheErr := rebuildCacheAfterWrite(post, state.cfg.DatabaseDSN(), state)
+	var cacheErr error
+	if !noBuildCache {
+		cacheErr = rebuildCacheAfterWrite(post, state.cfg.DatabaseDSN(), state)
+	}
 	resultErr := errors.Join(importErr, migrationErr, cacheErr)
 	status := whatsappTextImportComplete
 	if resultErr != nil {

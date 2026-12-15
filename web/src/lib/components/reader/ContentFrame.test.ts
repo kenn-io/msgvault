@@ -2,7 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
+import { buildFrameDocument } from '../../content/frame-document';
 import ContentFrame from './ContentFrame.svelte';
+
+vi.mock('../../content/frame-document', { spy: true });
 
 const onePixelPNG = Uint8Array.from([
   137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82
@@ -397,4 +400,23 @@ describe('ContentFrame', () => {
       document.documentElement.classList.remove('dark');
     }
   });
+});
+
+it('offers Retry and plain text when archived content cannot be built', async () => {
+  const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  vi.mocked(buildFrameDocument).mockImplementationOnce(() => { throw new Error('synthetic build failure'); });
+  const onShowPlainText = vi.fn();
+  const { container } = render(ContentFrame, {
+    props: { messageId: 42, html: '<p>Archived content</p>', title: 'Archived message', onShowPlainText }
+  });
+  try {
+    expect((await screen.findByRole('alert')).textContent).toBe('Archived content unavailable');
+    await fireEvent.click(screen.getByRole('button', { name: 'Show plain text' }));
+    expect(onShowPlainText).toHaveBeenCalledOnce();
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => expect(container.querySelector('iframe')?.getAttribute('srcdoc')).toContain('Archived content'));
+    expect(screen.queryByRole('alert')).toBeNull();
+  } finally {
+    consoleError.mockRestore();
+  }
 });

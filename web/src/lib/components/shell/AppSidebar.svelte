@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { Chip, IconButton, KbdBadge, overlayScrollbars, Tooltip } from '@kenn-io/kit-ui';
   import CircleHelp from '@lucide/svelte/icons/circle-help';
   import LogOut from '@lucide/svelte/icons/log-out';
@@ -16,6 +17,8 @@
   import { DELETIONS_ITEM, NAVIGATION_ITEMS, SETTINGS_ITEM, type NavigationItem } from './navigation';
 
   interface Props {
+    /** Replaces the wordmark while the sidebar is expanded. */
+    corner?: Snippet;
     onPastRuns: () => void;
     active: ExploreWorkspace;
     collapsed: boolean;
@@ -39,6 +42,7 @@
   }
 
   let {
+    corner = undefined,
     onPastRuns,
     active,
     collapsed,
@@ -82,7 +86,7 @@
 </script>
 
 <aside class="sidebar" class:sidebar--rail={collapsed} aria-label="Sidebar" {@attach overlayScrollbars({ axis: 'y' })}>
-  <div class="sidebar__brand">msgvault{#if onCloseNavigation}<IconButton ariaLabel="Close navigation" onclick={onCloseNavigation}><X size={18} /></IconButton>{/if}</div>
+  <div class="sidebar__brand">{#if corner && !collapsed}<div class="sidebar__corner">{@render corner()}</div>{:else}msgvault{/if}{#if onCloseNavigation}<IconButton ariaLabel="Close navigation" onclick={onCloseNavigation}><X size={18} /></IconButton>{/if}</div>
   <nav aria-label="Primary">
     <ul>
       {#each items as item (item.id)}
@@ -203,10 +207,27 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: var(--space-2);
     padding: var(--space-2) var(--pane-pad-x);
     color: var(--text-primary);
     font-size: var(--font-size-md);
     font-weight: 650;
+  }
+
+  /* The corner keeps a control's height when it is empty, and a picker in it
+     fills the row and ellipsizes long names. */
+  .sidebar__corner {
+    flex: 1;
+    min-width: 0;
+    min-height: var(--control-h);
+    font-size: var(--font-size-sm);
+    font-weight: normal;
+  }
+  .sidebar__corner :global(.account-filter label),
+  .sidebar__corner :global(.account-filter .kit-select-dropdown) {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
   }
 
   .sidebar--rail .sidebar__brand {

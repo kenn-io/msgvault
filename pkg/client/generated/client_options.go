@@ -2525,6 +2525,94 @@ func (o *CreateCLIDeletionManifestRequestOptions) GetHeader() (map[string]string
 	return nil, nil
 }
 
+// ExecuteCLIDeletionPurgeRequestOptions is the options needed to make a request to ExecuteCLIDeletionPurge.
+type ExecuteCLIDeletionPurgeRequestOptions struct {
+	Body *ExecuteCLIDeletionPurgeBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *ExecuteCLIDeletionPurgeRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ExecuteCLIDeletionPurgeRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *ExecuteCLIDeletionPurgeRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ExecuteCLIDeletionPurgeRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *ExecuteCLIDeletionPurgeRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// PlanCLIDeletionPurgeRequestOptions is the options needed to make a request to PlanCLIDeletionPurge.
+type PlanCLIDeletionPurgeRequestOptions struct {
+	Body *PlanCLIDeletionPurgeBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *PlanCLIDeletionPurgeRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *PlanCLIDeletionPurgeRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *PlanCLIDeletionPurgeRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *PlanCLIDeletionPurgeRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *PlanCLIDeletionPurgeRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // PlanCLIEmbeddingsRequestOptions is the options needed to make a request to PlanCLIEmbeddings.
 type PlanCLIEmbeddingsRequestOptions struct {
 	Body *PlanCLIEmbeddingsBody
@@ -8861,6 +8949,94 @@ func (o *CreateStandalonePersonRequestOptions) GetHeader() (map[string]string, e
 	return nil, nil
 }
 
+// GetDeliveryPolicyRequestOptions is the options needed to make a request to GetDeliveryPolicy.
+type GetDeliveryPolicyRequestOptions struct {
+	Body *GetDeliveryPolicyBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *GetDeliveryPolicyRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetDeliveryPolicyRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetDeliveryPolicyRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetDeliveryPolicyRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetDeliveryPolicyRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// WriteDeliveryPolicyRequestOptions is the options needed to make a request to WriteDeliveryPolicy.
+type WriteDeliveryPolicyRequestOptions struct {
+	Body *WriteDeliveryPolicyBody
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *WriteDeliveryPolicyRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Body != nil {
+		if v, ok := any(o.Body).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Body", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *WriteDeliveryPolicyRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *WriteDeliveryPolicyRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *WriteDeliveryPolicyRequestOptions) GetBody() any {
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *WriteDeliveryPolicyRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ListDirectoryPeopleRequestOptions is the options needed to make a request to ListDirectoryPeople.
 type ListDirectoryPeopleRequestOptions struct {
 	Query *ListDirectoryPeopleQuery
@@ -10329,6 +10505,7 @@ func (o *ListPersonFactPinsRequestOptions) GetHeader() (map[string]string, error
 // SetPersonFactPinRequestOptions is the options needed to make a request to SetPersonFactPin.
 type SetPersonFactPinRequestOptions struct {
 	PathParams *SetPersonFactPinPath
+	Query      *SetPersonFactPinQuery
 	Body       *SetPersonFactPinBody
 }
 
@@ -10341,6 +10518,14 @@ func (o *SetPersonFactPinRequestOptions) Validate() error {
 		if v, ok := any(o.PathParams).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
 				errors = errors.Append("PathParams", err)
+			}
+		}
+	}
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
 			}
 		}
 	}
@@ -10366,7 +10551,7 @@ func (o *SetPersonFactPinRequestOptions) GetPathParams() (map[string]any, error)
 
 // GetQuery returns the query params as a map.
 func (o *SetPersonFactPinRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
+	return runtime.AsMap[any](o.Query)
 }
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.
@@ -11250,6 +11435,59 @@ func (o *SetPersonTrackingRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *SetPersonTrackingRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// GetPersonCardRequestOptions is the options needed to make a request to GetPersonCard.
+type GetPersonCardRequestOptions struct {
+	PathParams *GetPersonCardPath
+	Query      *GetPersonCardQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *GetPersonCardRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.PathParams != nil {
+		if v, ok := any(o.PathParams).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("PathParams", err)
+			}
+		}
+	}
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetPersonCardRequestOptions) GetPathParams() (map[string]any, error) {
+	return runtime.AsMap[any](o.PathParams)
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetPersonCardRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetPersonCardRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetPersonCardRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }
 
@@ -14285,5 +14523,49 @@ func (o *GetTextStatsRequestOptions) GetBody() any {
 
 // GetHeader returns the headers as a map.
 func (o *GetTextStatsRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// GetTimelineRequestOptions is the options needed to make a request to GetTimeline.
+type GetTimelineRequestOptions struct {
+	Query *GetTimelineQuery
+}
+
+// Validate validates all the fields in the options.
+// Use it if fields validation was not run.
+func (o *GetTimelineRequestOptions) Validate() error {
+	var errors runtime.ValidationErrors
+
+	if o.Query != nil {
+		if v, ok := any(o.Query).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("Query", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+
+	return errors
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetTimelineRequestOptions) GetPathParams() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetTimelineRequestOptions) GetQuery() (map[string]any, error) {
+	return runtime.AsMap[any](o.Query)
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetTimelineRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetTimelineRequestOptions) GetHeader() (map[string]string, error) {
 	return nil, nil
 }

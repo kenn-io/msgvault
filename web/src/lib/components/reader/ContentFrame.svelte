@@ -18,16 +18,21 @@
     messageId,
     html,
     title,
-    onEscapeContent = undefined
+    mail = false,
+    onEscapeContent = undefined,
+    onShowPlainText = undefined
   }: {
     client?: APIClient;
     messageId: number;
     html: string;
     title: string;
+    mail?: boolean;
     /** Called when Escape is pressed while focus is inside the archived
      * frame — the keyboard path out of the content. Defaults to focusing
      * the nearest scrollable ancestor. */
     onEscapeContent?: () => void;
+    /** Offered beside Retry when the formatted content can't be built. */
+    onShowPlainText?: () => void;
   } = $props();
 
   let host = $state<HTMLElement>();
@@ -41,6 +46,7 @@
   let nonce = $state(createFrameNonce());
   let colorScheme = $state<FrameColorScheme>(resolvedColorScheme());
   let documentGeneration = 0;
+  let attempt = $state(0);
   let messageIdentity = '';
   let inlineController: AbortController | undefined;
   let themeObserver: MutationObserver | undefined;
@@ -58,6 +64,7 @@
   }
 
   $effect(() => {
+    void attempt;
     const currentMessageID = messageId;
     const currentHTML = html;
     const currentClient = client;
@@ -75,7 +82,7 @@
     untrack(invalidateDocument);
     const generation = documentGeneration;
     const buildNonce = createFrameNonce();
-    const sanitized = sanitizeArchivedHTML(currentHTML, { messageId: currentMessageID });
+    const sanitized = sanitizeArchivedHTML(currentHTML, { messageId: currentMessageID, mail });
     remoteImageCount = sanitized.remoteImages.length;
     const mode = (originalColors && currentScheme === 'dark') || (sanitized.designed && currentScheme === 'light')
       ? 'canvas' as const : 'themed' as const;
@@ -224,6 +231,10 @@
   {/if}
   {#if documentState === 'failed'}
     <p class="frame-state" role="alert">Archived content unavailable</p>
+    <div class="frame-actions">
+      <Button size="sm" surface="soft" label="Retry" onclick={() => { attempt += 1; }} />
+      {#if onShowPlainText}<Button size="sm" surface="soft" label="Show plain text" onclick={onShowPlainText} />{/if}
+    </div>
   {:else if !frameDocument}
     <p class="frame-state" role="status">Preparing message…</p>
   {/if}
@@ -252,6 +263,12 @@
     display: flex;
     min-width: 0;
     flex-direction: column;
+    gap: var(--space-2);
+  }
+
+  .frame-actions {
+    display: flex;
+    flex-wrap: wrap;
     gap: var(--space-2);
   }
 

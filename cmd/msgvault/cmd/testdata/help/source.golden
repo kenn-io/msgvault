@@ -16,6 +16,7 @@ Examples:
 Available Commands:
   beeper             Add and sync beeper sources
   bland              Add and sync bland sources
+  caldav             Archive CalDAV calendars (read-only)
   calendar           Add and sync calendar sources
   carddav            Add and sync carddav sources
   chatwoot           Add and sync chatwoot sources
@@ -24,6 +25,7 @@ Available Commands:
   facebook-comments  Archive comments from a configured Facebook Page
   facebook-messages  Archive a Facebook Page's Messenger inbox
   feeds              Follow RSS, Atom and JSON feeds
+  github             Archive GitHub activity
   gmail              Add Gmail accounts (sync with 'msgvault sync')
   granola            Add and sync granola sources
   hex                Add and sync hex sources
@@ -37,6 +39,7 @@ Available Commands:
   notion-meetings    Add and sync notion-meetings sources
   o365               Add Microsoft 365 accounts (sync with 'msgvault sync')
   omi                Add and sync omi sources
+  parcel             Archive Parcel deliveries
   plaud              Add and sync plaud sources
   pocket             Add and sync pocket sources
   slack              Add and sync slack sources

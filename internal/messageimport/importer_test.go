@@ -633,3 +633,21 @@ func TestUpgradeRestoresSenderEvidenceForEarlierImports(t *testing.T) {
 	assert.True(phoneSupported(), "the upgrade restores the number the import supplied")
 	assert.Equal(before, stored(), "the upgrade leaves the messages as they were")
 }
+
+func TestWriterSenderIdentifierType(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSourceContext(t.Context(), "github", "owner")
+	require.NoError(t, err)
+	participant, err := st.EnsureParticipantByIdentifierContext(t.Context(), "github", "author", "Author")
+	require.NoError(t, err)
+	require.NoError(t, st.AddAccountIdentityContext(t.Context(), source.ID, "author", "github"))
+	message := validRequest(t).Message
+	message.Sender = MessageImportSender{ID: "author", Name: "Author"}
+	result, err := NewWriter(st, source, WithSenderIdentifierType("github")).Write(t.Context(), message)
+	require.NoError(t, err)
+	var sender int64
+	var fromMe bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT sender_id, is_from_me FROM messages WHERE id = ?`), result.MessageID).Scan(&sender, &fromMe))
+	assert.Equal(t, participant, sender)
+	assert.True(t, fromMe)
+}

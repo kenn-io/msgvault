@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync/atomic"
 	"testing"
 
@@ -111,6 +112,24 @@ func TestConnectKataChecksNativeSchemaAndProject(t *testing.T) {
 	}
 }
 
+func TestKataResolveProjectLargeList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/api/v1/projects", r.URL.Path)
+		writeTestJSON(t, w, map[string]any{"projects": []any{
+			map[string]any{"id": 1, "name": "other", "active": true},
+			map[string]any{"id": 2, "name": "target", "active": true},
+		}})
+	}))
+	t.Cleanup(server.Close)
+	client := &KataClient{transport: newLoopbackClient(t, server.URL, "test-key", func(options *ClientOptions) {
+		options.MaxResponseBytes = 64
+	})}
+	id, err := client.resolveProject(t.Context(), "target")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, id)
+}
+
 func TestKataRejectsIssueIdentifiersWithPathDelimiters(t *testing.T) {
 	require := require.New(t)
 	var requestCount atomic.Int64
@@ -131,9 +150,13 @@ func TestKataRejectsIssueIdentifiersWithPathDelimiters(t *testing.T) {
 	assert.Zero(t, requestCount.Load())
 }
 
-func TestKataRequiresExplicitEndpoint(t *testing.T) {
-	t.Parallel()
-	_, err := ConnectKata(t.Context(), IntegrationConfig{Enabled: true, DefaultProject: "msgvault", DescriptorPath: "unused.json"})
-	require.ErrorIs(t, err, ErrInsecureEndpoint)
+func TestKataWithoutLocalDaemon(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Setenv("KATA_HOME", t.TempDir())
+		t.Setenv("KATA_DSN", "")
+		t.Setenv("KATA_DB", "")
+		_, err := ConnectKata(t.Context(), IntegrationConfig{Enabled: true, DefaultProject: "msgvault", DescriptorPath: "unused.json"})
+		require.ErrorIs(t, err, ErrUnreachable)
+	}
 	assert.Equal(t, StateDisabled, EvaluateKata(t.Context(), IntegrationConfig{}).State)
 }

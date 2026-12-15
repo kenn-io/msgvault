@@ -42,7 +42,8 @@ func TestDebouncedMalformedSearchStaysInlineAndDoesNotReplaceActiveQuery(t *test
 	assertions.True(model.inlineSearchActive)
 	assertions.Equal("working query", model.searchQuery)
 	assertions.Contains(model.inlineSearchError, "invalid value")
-	assertions.Contains(model.View().Content, "invalid value")
+	assertions.Contains(model.View().Content, "expected a date like YYYY-MM-DD", "the hint stays beside the typed query")
+	assertions.Contains(model.View().Content, "before:not-a-date")
 	assertions.Equal(uint64(5), model.searchRequestID)
 	assertions.Equal(uint64(7), model.loadRequestID)
 

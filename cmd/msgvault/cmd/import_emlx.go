@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/applemail"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -29,6 +30,7 @@ var (
 	importEmlxAccounts           []string
 	importEmlxIdentifier         string
 	noDefaultIdentityImportEmlx  bool
+	importEmlxNoBuildCache       bool
 )
 
 var importEmlxCmd = &cobra.Command{
@@ -184,7 +186,10 @@ Examples:
 			importErr = importAutoAccounts(ctx, cmd, st, mailDir, attachmentsDir)
 		}
 
-		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
+		var cacheErr error
+		if !importEmlxNoBuildCache {
+			cacheErr = rebuildCacheAfterWrite(ctx, dbPath, state)
+		}
 		if importErr == nil && cacheErr != nil {
 			return fmt.Errorf("import completed successfully; %w", cacheErr)
 		}
@@ -231,7 +236,7 @@ func importSingleAccount(
 	// retry — see comment in account_identity.go.
 	if !summary.HardErrors && !noDefaultIdentityImportEmlx {
 		if summary.SourceID != 0 {
-			confirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
+			identityops.ConfirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
 		} else {
 			logger.Warn("auto-default-identity: missing source id", "identifier", identifier)
 		}
@@ -388,7 +393,7 @@ func importAutoAccounts(
 				accountDisplay = account.Email
 			}
 			if summary.SourceID != 0 {
-				confirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, summary.SourceID, accountDisplay, identifier, "account-identifier", state.logger)
+				identityops.ConfirmDefaultIdentity(postImportCtx, cmd.OutOrStdout(), st, summary.SourceID, accountDisplay, identifier, "account-identifier", state.logger)
 			} else {
 				logger.Warn("auto-default-identity: missing source id", "identifier", identifier)
 			}
@@ -547,5 +552,9 @@ func init() {
 	importEmlxCmd.Flags().BoolVar(
 		&noDefaultIdentityImportEmlx, "no-default-identity", false,
 		noDefaultIdentityHelp,
+	)
+	importEmlxCmd.Flags().BoolVar(
+		&importEmlxNoBuildCache, "no-build-cache", false,
+		"Skip analytics cache refresh after this import",
 	)
 }

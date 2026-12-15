@@ -36,13 +36,13 @@ func buildFastPathEquivalenceEngine(t *testing.T) (*DuckDBEngine, fastPathFixtur
 
 	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 
-	email1 := b.AddMessage(MessageOpt{Subject: "Quarterly report", SentAt: base, SizeEstimate: 100, SourceID: gmail})
+	email1 := b.AddMessage(MessageOpt{Subject: "Quarterly report", SentAt: base, SizeEstimate: 100, SourceID: gmail, SenderID: &alice})
 	b.AddFrom(email1, alice, "Alice Adams")
 	b.AddTo(email1, owner, "")
 	b.AddAttachmentWithMIME(1, email1, 2048, "report.pdf", "application/pdf")
 	b.AddAttachmentWithMIME(2, email1, 512, "notes.txt", "text/plain")
 
-	email2 := b.AddMessage(MessageOpt{Snippet: "hello there", SentAt: base.Add(time.Hour), SourceID: gmail})
+	email2 := b.AddMessage(MessageOpt{Snippet: "hello there", SentAt: base.Add(time.Hour), SourceID: gmail, SenderID: &bob})
 	b.AddFrom(email2, bob, "")
 	b.AddTo(email2, owner, "")
 	b.AddCc(email2, alice, "")
@@ -139,6 +139,10 @@ func TestExploreListingFastPathMatchesLegacy(t *testing.T) {
 		request ExploreRequest
 	}{
 		{name: "full listing", request: ExploreRequest{Page: PageSpec{Limit: 50}}},
+		{name: "first single row", request: ExploreRequest{Page: PageSpec{Limit: 1}}},
+		{name: "second single row", request: ExploreRequest{Page: PageSpec{Limit: 1, Offset: 1}}},
+		{name: "empty domain", request: ExploreRequest{Context: Context{Domains: []string{""}}, Page: PageSpec{Limit: 50}}},
+		{name: "identity sender", request: ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: ids.gmailSource, ParticipantIDs: []int64{ids.alice}, Direction: IdentityDirectionSender}}, Page: PageSpec{Limit: 50}}},
 		{name: "small page", request: ExploreRequest{Page: PageSpec{Limit: 3}}},
 		{name: "offset page", request: ExploreRequest{Page: PageSpec{Limit: 3, Offset: 2}}},
 		{name: "offset beyond end", request: ExploreRequest{Page: PageSpec{Limit: 3, Offset: 500}}},

@@ -135,7 +135,11 @@ func (s *Service) ResolveConflictAtRevision(ctx context.Context, id int64, choic
 		operationCtx, cancel := context.WithTimeout(ctx, s.operationTimeout())
 		defer cancel()
 		remote, tombstone, fetchErr := s.fetchCanonical(operationCtx, conflict.Href)
-		if fetchErr != nil {
+		if conflict.RemoteTombstone && errors.Is(fetchErr, ErrGroupCard) {
+			// Pull treats a group at this href as an absent contact. Confirm
+			// that absence only for keep-remote: the href is not free to write.
+			remote, tombstone = store.CardDAVRemoteResource{Href: conflict.Href}, true
+		} else if fetchErr != nil {
 			return fetchErr
 		}
 		if tombstone != conflict.RemoteTombstone ||

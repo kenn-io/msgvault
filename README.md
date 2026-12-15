@@ -73,7 +73,12 @@ brew install msgvault
 powershell -ExecutionPolicy ByPass -c "irm https://msgvault.io/install.ps1 | iex"
 ```
 
-The installer detects your OS and architecture, downloads the latest release from [GitHub Releases](https://github.com/kenn-io/msgvault/releases), verifies the SHA-256 checksum, and installs the binary. You can review the script ([bash](https://msgvault.io/install.sh), [PowerShell](https://msgvault.io/install.ps1)) before running, or download a release binary directly from GitHub.
+**Python ([PyPI](https://pypi.org/project/msgvault/)):**
+```bash
+uv tool install msgvault   # or: pip install msgvault
+```
+
+The install script detects your OS and architecture, downloads the latest release from [GitHub Releases](https://github.com/kenn-io/msgvault/releases), verifies the SHA-256 checksum, and installs the binary. You can review the script ([bash](https://msgvault.io/install.sh), [PowerShell](https://msgvault.io/install.ps1)) before running, or download a release binary directly from GitHub.
 
 Direct downloads include DuckDB, SQLite, and the Web UI; no developer tools or
 separate DuckDB installation are needed. See the setup guide for

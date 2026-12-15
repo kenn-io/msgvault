@@ -70,7 +70,7 @@ func mcpOperationDescribed(operationID string, mcpEventsEnabled bool) bool {
 	case "listChangedMessages", "listCLICollections", "getCLICollectionMembers", "listSourceStatus", "runCLI", "listSourceIdentities", "getSchedulerStatus", "triggerSync",
 		"getSettings", "patchSettings", "putSettingsPersonEnrichmentProvider", "getParticipant", "getCacheBuildStatus",
 		"getPersonProfile", "patchPerson", "createPerson", "enableLocalEmbeddings",
-		"listDeletions", "getDeletion",
+		"listDeletions", "getDeletion", "explore", "preflightExploreSelection", "stageDeletion",
 		"createImportJob", "getImportJob",
 		"listCardDAVConnections", "listCardDAVBooks", "listCardDAVRuns", "getCardDAVStatus", "syncCardDAV",
 		"listCardDAVConflicts", "getCardDAVConflict", "updateCardDAVBookRoles", "resolveCardDAVConflict", "unpublishCardDAVPerson", "getCardDAVPublication",
@@ -82,9 +82,11 @@ func mcpOperationDescribed(operationID string, mcpEventsEnabled bool) bool {
 		"getOperationStatus", "listOperationRuns", "getOperationRun",
 		"getDocbankAttachmentStatus",
 		"listPersonBriefVersions", "getPersonBriefEnrollment", "setPersonBriefEnrollment",
+		"listPersonFactTargets", "listPersonFactEvidence", "listPersonFactClaims", "listPersonFactDecisions", "listPersonFactPins", "setPersonFactPin", "setPersonTracking",
 		"listRelationshipTypes", "getRelationshipType", "getPersonRelationship", "createRelationshipType", "patchRelationshipType", "deleteRelationshipType",
 		"createPersonRelationship", "patchPersonRelationship", "deletePersonRelationship",
-		"listPersonRelationships", "listPersonRelationshipReviews", "getPersonNetwork":
+		"listPersonRelationships", "listPersonRelationshipReviews", "getPersonNetwork",
+		"listPersonMerges", "getPersonMerge", "decidePersonMergeCandidate", "splitPersonMerge":
 		return true
 	default:
 		return false

@@ -259,6 +259,45 @@ func (s *Store) ListDailyNoteEntriesForPersonContext(
 	`, personID, localDate, localDate, limit, offset)
 }
 
+// ListDailyNoteEntriesForPersonWindowContext lists daily notes linked to a
+// person within an optional inclusive [fromDate, toDate] local-date window,
+// ordered newest-first.
+func (s *Store) ListDailyNoteEntriesForPersonWindowContext(
+	ctx context.Context, personID int64, fromDate, toDate string, limit, offset int,
+) ([]DailyNoteEntry, error) {
+	if personID <= 0 {
+		return nil, ErrPersonNotFound
+	}
+	if (fromDate != "" && !IsValidLocalDate(fromDate)) || (toDate != "" && !IsValidLocalDate(toDate)) {
+		return nil, ErrDailyNoteDateRequired
+	}
+	limit, err := normalizeDailyNotePage(limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	return s.listDailyNoteEntries(ctx, `
+		WITH page AS (
+			SELECT e.id, e.local_date, e.ordinal, e.body, e.author, e.source,
+			       e.source_ref, e.created_at, e.updated_at
+			FROM daily_note_entries e
+			WHERE EXISTS (
+				SELECT 1 FROM daily_note_entry_persons filter_target
+				WHERE filter_target.entry_id = e.id AND filter_target.person_id = ?
+			)
+			  AND (? = '' OR e.local_date >= ?)
+			  AND (? = '' OR e.local_date <= ?)
+			ORDER BY e.local_date DESC, e.ordinal DESC, e.id DESC
+			LIMIT ? OFFSET ?
+		)
+		SELECT page.id, page.local_date, page.ordinal, page.body, page.author,
+		       page.source, page.source_ref, page.created_at, page.updated_at,
+		       target.person_id
+		FROM page
+		LEFT JOIN daily_note_entry_persons target ON target.entry_id = page.id
+		ORDER BY page.local_date DESC, page.ordinal DESC, page.id DESC, target.person_id
+	`, personID, fromDate, fromDate, toDate, toDate, limit, offset)
+}
+
 func normalizeDailyNotePage(limit, offset int) (int, error) {
 	if offset < 0 {
 		return 0, errInvalidDailyNotePagination

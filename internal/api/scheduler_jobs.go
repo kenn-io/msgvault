@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go.kenn.io/msgvault/internal/bland"
+	"go.kenn.io/msgvault/internal/caldav"
 	"go.kenn.io/msgvault/internal/chatwoot"
 	"go.kenn.io/msgvault/internal/circleback"
 	"go.kenn.io/msgvault/internal/feeds"
@@ -47,6 +48,7 @@ const (
 	sourceTypeGmail        = "gmail"
 	sourceTypeMatrix       = "matrix"
 	sourceTypeSlack        = "slack"
+	sourceTypeTelegram     = "telegram"
 	sourceTypeTelegramSync = "telegram_sync"
 	sourceTypeInline       = "inline"
 )
@@ -71,6 +73,12 @@ const InlineJobName = sourceTypeInline
 
 // FeedsJobName drives every followed feed; all feeds share one source.
 const FeedsJobName = "feeds"
+
+// GitHubJobName drives the GitHub source.
+const GitHubJobName = "github"
+
+// ParcelJobName identifies the scheduled Parcel sync.
+const ParcelJobName = "parcel"
 
 // IMessageJobName drives the selected Apple Messages source.
 const IMessageJobName = "apple-messages"
@@ -159,6 +167,14 @@ func SchedulerJobNameForSource(sourceType, identifier string) (string, bool) {
 			return "", false
 		}
 		return gcalJobName(email), true
+	case caldav.SourceType:
+		// Store identifier is "<account name>/<collection URL>"; one job
+		// syncs every calendar of a [[caldav]] entry.
+		name, _, found := strings.Cut(identifier, "/")
+		if !found || name == "" {
+			return "", false
+		}
+		return CalDAVJobName(name), true
 	case omi.SourceType:
 		return "omi:" + identifier, true
 	case granola.SourceType:
@@ -194,6 +210,10 @@ func SchedulerJobNameForSource(sourceType, identifier string) (string, bool) {
 		return BeeperJobName, true
 	case sourceTypeInline:
 		return InlineJobName, true
+	case "github":
+		return GitHubJobName, true
+	case "parcel":
+		return ParcelJobName, true
 	case feeds.SourceType:
 		return FeedsJobName, true
 	case sourceTypeMatrix:
@@ -238,6 +258,11 @@ func gcalJobName(normalizedEmail string) string {
 // account — under this exact name.
 func GCalJobNameForAccountEmail(normalizedEmail string) string {
 	return gcalJobName(normalizedEmail)
+}
+
+// CalDAVJobName is the scheduler job of one [[caldav]] entry.
+func CalDAVJobName(name string) string {
+	return caldav.SourceType + ":" + name
 }
 
 // ChatwootJobNameForAccount groups every registered inbox of one account under

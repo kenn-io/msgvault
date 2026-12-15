@@ -336,6 +336,19 @@ func (d *PostgreSQLDialect) BuildFTSArg(terms []string) string {
 	return sqldialect.TSQuery(terms, "", " & ")
 }
 
+// FTSExcludeClause returns NULL-safe NOT predicates for each excluded text term.
+func (d *PostgreSQLDialect) FTSExcludeClause(terms []string) (string, []any) {
+	var args []any
+	clauses := sqldialect.PostgreSQLSearchExcludeClauses(terms, false, func(v any) string {
+		args = append(args, v)
+		return "?"
+	})
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return strings.Join(clauses, " AND "), args
+}
+
 // InsertOrIgnore rewrites INSERT OR IGNORE INTO to INSERT INTO and appends
 // " ON CONFLICT DO NOTHING" for complete statements. A statement is treated
 // as a prefix (caller will append VALUES tuples + InsertOrIgnoreSuffix) only
@@ -455,6 +468,11 @@ func preparePostgresFTSDoc(doc FTSDoc) (FTSDoc, []string) {
 	doc.ToAddrs = prepare(doc.ToAddrs)
 	doc.CcAddrs = prepare(doc.CcAddrs)
 	doc.voice = prepare(doc.voice)
+	// Reaching 256 occurrences of even a single-byte token separated by spaces
+	// requires at least 511 bytes across the indexed fields.
+	if len(doc.Subject)+len(doc.FromAddr)+len(doc.ToAddrs)+len(doc.CcAddrs)+len(doc.Body)+len(doc.voice) < 511 {
+		return doc, nil
+	}
 	fields := []string{doc.Subject, doc.FromAddr, doc.ToAddrs, doc.CcAddrs, doc.Body, doc.voice}
 	counts := make(map[string]int)
 	positions := 5 // Separator lexemes between the six fields.
@@ -727,6 +745,8 @@ func (d *PostgreSQLDialect) LegacyColumnMigrations() []ColumnMigration {
 		// projection write moves it, so no backfill is needed.
 		{`ALTER TABLE persons ADD COLUMN IF NOT EXISTS vcard_projection_revision BIGINT NOT NULL DEFAULT 1`,
 			"persons.vcard_projection_revision"},
+		{`ALTER TABLE persons ADD COLUMN IF NOT EXISTS delivery_revision BIGINT NOT NULL DEFAULT 0`,
+			"persons.delivery_revision"},
 		{`ALTER TABLE persons ADD COLUMN IF NOT EXISTS display_name_source_name_id BIGINT`,
 			"persons.display_name_source_name_id"},
 		{`ALTER TABLE person_names ADD COLUMN IF NOT EXISTS source_resource_uid TEXT`, "person_names.source_resource_uid"},
@@ -2285,7 +2305,7 @@ var exclusiveLockTables = []string{
 	// Publication commit writes publications then claims; generation cleanup
 	// uses the reverse order, so table ordering alone cannot fence both safely.
 	"recording_references",
-	"message_delivery_addresses", "email_link_keys",
+	"message_delivery_addresses", "email_link_keys", "import_message_links",
 	"meeting_link_decisions", "meeting_copy_survivors", "meeting_details", "meeting_action_items",
 	"calendar_events", "calendar_event_attendees",
 	"attachments", "labels", "participants", "participant_identifiers", "reactions", "reaction_source_events",

@@ -349,7 +349,7 @@ func (s *Scheduler) AddAccountsFromConfig(cfg *config.Config) (int, []error) {
 }
 
 func (s *Scheduler) AddJob(job Job) error {
-	if job.Interval == 0 {
+	if job.Interval == 0 && job.Schedule != "" {
 		if err := ValidateCronExpr(job.Schedule); err != nil {
 			return err
 		}
@@ -528,10 +528,11 @@ func (s *Scheduler) Start() {
 	s.mu.Lock()
 	s.started = true
 	s.stopped = false
+	jobCount := len(s.jobs)
 	s.mu.Unlock()
 
 	s.cron.Start()
-	s.logger.Info("scheduler started", "jobs", len(s.jobs))
+	s.logger.Info("scheduler started", "jobs", jobCount)
 }
 
 // IsRunning returns true if the scheduler has been started and not yet stopped.

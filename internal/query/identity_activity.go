@@ -86,7 +86,7 @@ func (e *DuckDBEngine) buildIdentityLogicalSQL(
 	if err != nil {
 		return "", nil, err
 	}
-	conditions, args := buildExploreConditions(request)
+	conditions, args := e.exploreConditions(request)
 	conditions, err = e.sentIdentityConditions(conditions)
 	if err != nil {
 		return "", nil, err
@@ -178,7 +178,7 @@ func (e *DuckDBEngine) buildIdentityDomainLogicalSQL(
 	if err != nil {
 		return "", nil, err
 	}
-	conditions, args := buildExploreConditions(request)
+	conditions, args := e.exploreConditions(request)
 	conditions, err = e.sentIdentityConditions(conditions)
 	if err != nil {
 		return "", nil, err
@@ -807,30 +807,31 @@ func (e *DuckDBEngine) searchDomains(
 		SearchProvenance: provenance,
 	}
 	for rows.Next() {
-		var row DomainSummary
-		var sourceCountsJSON string
-		if err := rows.Scan(
-			&row.Domain,
-			&row.ActivityCount,
-			&row.PersonCount,
-			&row.FileCount,
-			&sourceCountsJSON,
-			&row.FirstAt,
-			&row.LastAt,
-			&response.TotalCount,
-		); err != nil {
-			return nil, fmt.Errorf("scan indexed domain: %w", err)
+		row, total, err := scanIndexedDomain(rows, state.Revision())
+		if err != nil {
+			return nil, err
 		}
-		if err := json.Unmarshal([]byte(sourceCountsJSON), &row.SourceCounts); err != nil {
-			return nil, fmt.Errorf("decode indexed domain source counts: %w", err)
-		}
-		row.CacheRevision = state.Revision()
+		response.TotalCount = total
 		response.Rows = append(response.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate indexed domains: %w", err)
 	}
 	return response, nil
+}
+
+func scanIndexedDomain(scanner interface{ Scan(dest ...any) error }, revision string) (DomainSummary, int64, error) {
+	var row DomainSummary
+	var sourceCountsJSON string
+	var total int64
+	if err := scanner.Scan(&row.Domain, &row.ActivityCount, &row.PersonCount, &row.FileCount, &sourceCountsJSON, &row.FirstAt, &row.LastAt, &total); err != nil {
+		return row, 0, fmt.Errorf("scan indexed domain: %w", err)
+	}
+	if err := json.Unmarshal([]byte(sourceCountsJSON), &row.SourceCounts); err != nil {
+		return row, 0, fmt.Errorf("decode indexed domain source counts: %w", err)
+	}
+	row.CacheRevision = revision
+	return row, total, nil
 }
 
 func identityDomainWhere(searchText string) (string, []any) {

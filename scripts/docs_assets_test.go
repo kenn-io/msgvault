@@ -20,6 +20,8 @@ var msgvaultStaticAssets = []string{
 	"oauth-multi-account.svg",
 	"og-image.png",
 	"og-image.svg",
+	"og-image-square.png",
+	"og-image-square.svg",
 }
 
 var msgvaultGeneratedAssets = []string{

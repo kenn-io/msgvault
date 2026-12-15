@@ -5,6 +5,7 @@
   import type { KataIssueReceipt } from '../../api/generated/models';
   import { kataReadiness } from '../../kata/kata-ready.svelte';
   import { EVIDENCE_WINDOW } from '../../kata/evidence';
+  import { messageLink } from '../../kata/message-link';
   import Dialog from '../common/Dialog.svelte';
   import KataEvidenceDialog from '../kata/KataEvidenceDialog.svelte';
   import TaskLinks from './TaskLinks.svelte';
@@ -20,10 +21,19 @@
   let busy = $state(false);
   let taskAction = $state('create');
   let taskReady = $state(false);
+  let taskState = $state('loading');
+  let providerPicked = false;
   const options = $derived([
     ...(email ? [{ value: 'tasks', label: 'Tasks' }] : []),
     ...(kata?.ready ? [{ value: 'kata', label: 'Kata' }] : []),
   ]);
+  function showProvider(value: string): void {
+    provider = value;
+    if (value === 'kata') kataInitialized = true;
+  }
+  $effect(() => {
+    if (!providerPicked && taskState === 'disabled' && kata?.ready) showProvider('kata');
+  });
 </script>
 
 <Dialog title={provider === 'tasks' ? 'Add to task' : 'Add to Kata issue'} onclose={() => { if (!busy && !kataBusy) onclose(); }}>
@@ -31,7 +41,7 @@
     {#if !kataReceipt}
       <div class="toolbar">
         {#if options.length > 1}
-          <div class="provider"><span>Send to</span><SegmentedControl variant="borderless" ariaLabel="Send to" disabled={busy || kataBusy} {options} value={provider} onchange={(value) => { provider = value; if (value === 'kata') kataInitialized = true; }} /></div>
+          <div class="provider"><span>Send to</span><SegmentedControl variant="borderless" ariaLabel="Send to" disabled={busy || kataBusy} {options} value={provider} onchange={(value) => { providerPicked = true; showProvider(value); }} /></div>
         {/if}
         {#if provider === 'tasks' && taskReady}
           <SegmentedControl variant="borderless" disabled={busy} ariaLabel="Task" options={[{ value: 'create', label: 'New' }, { value: 'existing', label: 'Existing' }]} value={taskAction} onchange={(value) => taskAction = value} />
@@ -39,10 +49,10 @@
       </div>
     {/if}
     {#if email}<div class="task-surface" hidden={provider !== 'tasks'}>
-      <TaskLinks {client} {messageId} {title} {onsettings} mode="add" bind:action={taskAction} bind:actionReady={taskReady} bind:busy oncancel={onclose} oncomplete={onclose} />
+      <TaskLinks {client} {messageId} {title} {onsettings} mode="add" bind:action={taskAction} bind:actionReady={taskReady} bind:integrationState={taskState} bind:busy oncancel={onclose} oncomplete={onclose} />
     </div>{/if}
     {#if kataInitialized && (email || kata?.ready)}<div hidden={provider !== 'kata'}>
-      <KataEvidenceDialog {client} selector={{ kind: 'message', message_id: messageId, start_rune: 0, max_chars: EVIDENCE_WINDOW }} defaultTitle={title} defaultBrief={`${location.origin}/messages/${messageId}`} modeLabel={email} bind:busy={kataBusy} bind:receipt={kataReceipt} {onclose} />
+      <KataEvidenceDialog {client} selector={{ kind: 'message', message_id: messageId, start_rune: 0, max_chars: EVIDENCE_WINDOW }} defaultTitle={title} defaultBrief={messageLink(messageId)} modeLabel={email} bind:busy={kataBusy} bind:receipt={kataReceipt} {onclose} />
     </div>{/if}
   </div>
 </Dialog>

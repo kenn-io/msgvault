@@ -121,8 +121,8 @@
     size="sm"
     tone="info"
     surface="soft"
-    label={exporting ? 'Exporting meeting context…' : 'Export meeting context'}
-    ariaLabel="Export meeting context"
+    label={exporting ? 'Exporting meeting context…' : error ? 'Retry export' : 'Export meeting context'}
+    ariaLabel={error ? 'Retry export' : 'Export meeting context'}
     disabled={exporting || Boolean(disabledReason)}
     onclick={() => void exportContext()}
   />

@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -153,7 +154,7 @@ func runEMLPostImportMigrations(
 	// including after a partial import. Otherwise migrated legacy identities
 	// can suppress the source's own identifier on the next resume.
 	if !flags.noDefaultIdentity && store.SourceTypeUsesEmailIdentity(flags.sourceType) {
-		confirmDefaultIdentity(
+		identityops.ConfirmDefaultIdentity(
 			ctx,
 			out, st, summary.SourceID,
 			flags.identifier, flags.identifier, "account-identifier",

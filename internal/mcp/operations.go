@@ -54,6 +54,7 @@ const (
 	OperationFamilySweep               OperationFamily = "sweep"
 	OperationFamilyCardDAV             OperationFamily = "carddav"
 	OperationFamilyRelationshipRecords OperationFamily = "relationship_records"
+	OperationFamilyPersonFacts         OperationFamily = "person_facts"
 )
 
 type operationalDefinition struct {
@@ -70,7 +71,7 @@ type chunkedOperation struct {
 // Roots are built once, independent of capability combinations. Selecting any
 // subset retains pointer identity for the official SDK's shared schema cache.
 var fixedOperationalDefinitions = sync.OnceValue(func() []operationalDefinition {
-	return slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), personBriefOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions(), documentOperationalDefinitions(), enrichmentSettingsDefinitions(), peopleSweepDefinitions(), cardDAVOperationalDefinitions(), relationshipRecordDefinitions())
+	return slices.Concat(sourceOperationalDefinitions(), loopOperationalDefinitions(), personBriefOperationalDefinitions(), deletionReviewOperationalDefinitions(), personRecordDefinitions(), personExportDefinitions(), importJobDefinitions(), recordAttributeDefinitions(), operationRunDefinitions(), documentOperationalDefinitions(), enrichmentSettingsDefinitions(), peopleSweepDefinitions(), cardDAVOperationalDefinitions(), relationshipRecordDefinitions(), mergeRecoveryDefinitions(), deletionSelectionDefinitions(), personFactOperationalDefinitions())
 })
 
 func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefinition {
@@ -89,6 +90,10 @@ func operationalCatalog(opts ServeOptions, allowWrites bool) []operationalDefini
 			}
 		}
 		if definition.writes && (!allowWrites || !slices.Contains(opts.OperationWriteFamilies, definition.family)) {
+			continue
+		}
+		// Exploration only feeds stage_deletion's selection input.
+		if definition.definition.name == toolExploreDeletionSelection && (!allowWrites || !deletionSelectionAvailable(opts)) {
 			continue
 		}
 		definitions = append(definitions, definition)

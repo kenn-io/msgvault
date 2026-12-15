@@ -125,6 +125,8 @@ func TestIncrementalPublicationPlanAppendsActivityAndReplacesCompactDatasets(t *
 		tableParticipantClusters,
 		identityindex.DatasetPeople,
 		identityindex.DatasetDomains,
+		identityindex.DatasetExploreGroupTotals,
+		identityindex.DatasetDomainMembers,
 		identityindex.DatasetRelationshipDaily,
 		identityindex.DatasetMeetingGroups,
 	} {
@@ -135,6 +137,43 @@ func TestIncrementalPublicationPlanAppendsActivityAndReplacesCompactDatasets(t *
 
 func TestDerivedPublicationReplacesMeetingGroups(t *testing.T) {
 	assert.True(t, derivedCachePublishPlan(false, false, false, false, false).Replace[identityindex.DatasetMeetingGroups])
+}
+
+func TestDomainMembershipPublishedAfterCacheUpdates(t *testing.T) {
+	f := newUnsentCacheFixture(t)
+	dbPath, analyticsDir := f.dbPath, f.analytics
+	db := f.store.DB()
+	oldID, err := f.store.EnsureParticipant("old@old.example", "Old", "old.example")
+	require.NoError(t, err)
+	newID, err := f.store.EnsureParticipant("new@new.example", "New", "new.example")
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO conversation_participants (conversation_id, participant_id) VALUES (?, ?)`, f.conversationID, oldID)
+	require.NoError(t, err)
+	_, err = buildCache(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(t, err)
+	count := func(domain string) int64 {
+		t.Helper()
+		engine, err := query.NewDuckDBEngine(t.Context(), analyticsDir, "", nil)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, engine.Close()) }()
+		result, err := engine.Explore(t.Context(), query.ExploreRequest{
+			Context: query.Context{Domains: []string{domain}},
+			Page:    query.PageSpec{Limit: 10},
+		})
+		require.NoError(t, err)
+		return result.TotalCount
+	}
+	assert.Equal(t, int64(2), count("old.example"))
+	assert.Zero(t, count("new.example"))
+
+	_, err = db.ExecContext(t.Context(), `DELETE FROM conversation_participants WHERE conversation_id = ? AND participant_id = ?`, f.conversationID, oldID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO conversation_participants (conversation_id, participant_id) VALUES (?, ?)`, f.conversationID, newID)
+	require.NoError(t, err)
+	_, err = refreshDerivedDatasetsOnly(t.Context(), dbPath, analyticsDir, true)
+	require.NoError(t, err)
+	assert.Zero(t, count("old.example"))
+	assert.Equal(t, int64(2), count("new.example"))
 }
 
 func TestCleanupStaleCacheStagingUsesBuilderPID(t *testing.T) {

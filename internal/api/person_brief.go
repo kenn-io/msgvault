@@ -40,7 +40,7 @@ type PersonBriefStore interface {
 		ctx context.Context, briefID int64,
 	) ([]store.PersonBriefEvidencePointer, error)
 	RejectPersonBriefContext(
-		ctx context.Context, personID int64, reason string, at time.Time,
+		ctx context.Context, personID int64, version int, reason string, at time.Time,
 	) (*store.PersonBrief, error)
 	GetPersonBriefEnrollmentContext(
 		ctx context.Context, personID int64,
@@ -110,9 +110,14 @@ type PersonBriefVersionsResponse struct {
 
 // RejectPersonBriefRequest records the owner's verdict on the current version.
 // The reason is optional: the store's column is NOT NULL and defaults to the
-// empty string, so a rejection with nothing to say is representable.
+// empty string, so a rejection with nothing to say is representable. Version
+// is optional and binds the rejection to the version the owner saw: a newer
+// current version answers 409 person_brief_version_changed and rejects
+// nothing, and an already rejected one is returned unchanged, so a retry after
+// a lost response is safe.
 type RejectPersonBriefRequest struct {
-	Reason string `json:"reason" required:"false"`
+	Reason  string `json:"reason" required:"false"`
+	Version int    `json:"version,omitempty" required:"false" minimum:"1" doc:"Reject only this version; 409 person_brief_version_changed when a newer version replaced it"`
 }
 
 // PutPersonBriefEnrollmentRequest replaces a person's brief enrollment.
@@ -151,7 +156,7 @@ func (s *Server) registerPersonBriefRoutes(api huma.API) {
 	reject.RequestBody = jsonRequestBodyFor[RejectPersonBriefRequest](api)
 	reject.Responses = jsonResponsesFor[PersonBrief](api)
 	addErrorResponses(api, reject.Responses, http.StatusBadRequest,
-		http.StatusNotFound, http.StatusServiceUnavailable)
+		http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable)
 	registerRawHumaRoute(api, reject, s.handleRejectPersonBrief)
 
 	generate := rawAPIV1Operation("generatePersonBrief", http.MethodPost,
@@ -252,11 +257,16 @@ func (s *Server) handleRejectPersonBrief(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var request RejectPersonBriefRequest
-	if !decodePersonRequest(w, r, &request) {
+	fields, ok := decodePersonRequestFields(w, r, &request)
+	if !ok {
+		return
+	}
+	if _, named := fields["version"]; named && request.Version < 1 {
+		writeError(w, http.StatusBadRequest, "bad_request", "version must be at least 1")
 		return
 	}
 	brief, err := briefs.RejectPersonBriefContext(r.Context(), personID,
-		request.Reason, s.clockNow().UTC())
+		request.Version, request.Reason, s.clockNow().UTC())
 	if err != nil {
 		s.writePersonBriefError(w, err)
 		return
@@ -554,6 +564,9 @@ func (s *Server) writePersonBriefError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrPersonBriefNotFound):
 		writeError(w, http.StatusNotFound, "person_brief_not_found", "Person brief not found")
+	case errors.Is(err, store.ErrPersonBriefVersionChanged):
+		writeError(w, http.StatusConflict, "person_brief_version_changed",
+			"A newer brief version replaced the one named; nothing was rejected")
 	case errors.As(err, &notTracked):
 		writeError(w, http.StatusConflict, "person_brief_not_tracked", notTracked.Error())
 	case errors.Is(err, store.ErrPersonBriefNotTracked):

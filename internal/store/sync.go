@@ -228,18 +228,6 @@ func (s *Store) withSyncSourceWriteContext(
 // exclusive identity lock, such as creating a participant, fails inside it;
 // make those writes first.
 func (s *Store) WithSourceWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
-	return s.withSourceWriteTxContext(ctx, sourceID, false, fn)
-}
-
-// WithSourceIdentityWriteTxContext also permits participant identity changes
-// within the source transaction, acquiring the identity lock before the source.
-// Each store call that joins it runs in its own savepoint, so a call that
-// fails, such as a merge refused for conflicting persons, rolls back alone.
-func (s *Store) WithSourceIdentityWriteTxContext(ctx context.Context, sourceID int64, fn func(context.Context) error) error {
-	return s.withSourceWriteTxContext(ctx, sourceID, true, fn)
-}
-
-func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, exclusiveIdentity bool, fn func(context.Context) error) error {
 	if err := s.requireSyncSource(sourceID); err != nil {
 		return err
 	}
@@ -250,6 +238,9 @@ func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, ex
 		}
 		defer release()
 	}
+	if s.IsPostgreSQL() {
+		ctx = withPGManualTxContext(ctx)
+	}
 	return s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
 		// Take the policy fence first, as a policy refresh does, then the
 		// identity row, as BeginExclusive and attribution writes do, then the
@@ -259,22 +250,13 @@ func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, ex
 		// the gate before the identity row deadlocks with a source removal
 		// that holds the identity row and waits to lock sync_runs.
 		if s.IsPostgreSQL() && !tx.conversationPolicyShared {
-			if err := s.LockPostgresConversationPolicyTx(ctx, tx.Tx, ConversationPolicyShared); err != nil {
+			if err := s.LockPostgresConversationPolicyTx(ctx, tx.callerTransaction(), ConversationPolicyShared); err != nil {
 				return err
 			}
 		}
 		tx.conversationPolicyShared = true
-		if exclusiveIdentity {
-			if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
-				return err
-			}
-			if err := s.lockParticipantDirectoryMutationTxContext(ctx, tx); err != nil {
-				return err
-			}
-		} else {
-			if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
-				return err
-			}
+		if err := s.shareIdentityLockTxContext(ctx, tx); err != nil {
+			return err
 		}
 		if err := s.lockSyncSourceTx(ctx, tx, sourceID); err != nil {
 			return err
@@ -288,10 +270,9 @@ func (s *Store) withSourceWriteTxContext(ctx context.Context, sourceID int64, ex
 			}
 		}
 		if tx.attribution == nil {
-			tx.attribution = &attributionLockState{exclusive: exclusiveIdentity, sources: make(map[int64]struct{}, 1)}
+			tx.attribution = &attributionLockState{sources: make(map[int64]struct{}, 1)}
 		}
 		tx.attribution.sources[sourceID] = struct{}{}
-		tx.isolateJoinedCalls = exclusiveIdentity
 		return nil
 	}, func(tx *loggedTx) error {
 		if err := fn(withWritableSnapshot(ctx, s.db.DB, tx)); err != nil {
@@ -485,7 +466,7 @@ type Checkpoint struct {
 
 // SyncRunItem records an individual item outcome within a sync run.
 // Error items are actionable and count toward SyncRun.ErrorsCount; skipped
-// items preserve expected churn such as Gmail messages deleted before fetch.
+// items record expected churn or work deferred pending new input.
 // Resolved items settle earlier acquisition failures once a message is archived.
 type SyncRunItem struct {
 	ID              int64
@@ -1218,6 +1199,57 @@ func (s *Store) ListUnresolvedSyncItemErrors(ctx context.Context, sourceID int64
 	return scanSyncRunItems(rows)
 }
 
+const SyncRunItemPhaseAttachmentRepair = "attachment_repair"
+
+// DeferredAttachmentRepair identifies retained MIME whose last repair could not
+// determine the complete attachment set.
+type DeferredAttachmentRepair struct {
+	MessageID       int64
+	SourceMessageID string
+	Detail          string
+}
+
+// Match both the current identity and the original identity retained by a source merge.
+const attachmentRepairIdentityMatch = `(
+	(r.source_id = m.source_id AND i.source_message_id = m.source_message_id)
+	OR EXISTS (SELECT 1 FROM source_merge_messages sm WHERE sm.message_id = m.id
+		AND sm.original_source_id = r.source_id AND sm.original_message_id = i.source_message_id)
+)`
+
+const latestMessageAttachmentRepairQuery = `SELECT MAX(i.id) FROM sync_run_items i
+	JOIN sync_runs r ON r.id = i.sync_run_id
+	WHERE i.phase = 'attachment_repair'
+	AND i.source_message_id IN (m.source_message_id, COALESCE(
+		(SELECT sm.original_message_id FROM source_merge_messages sm WHERE sm.message_id = m.id), m.source_message_id))
+	AND ` + attachmentRepairIdentityMatch
+
+// ListDeferredAttachmentRepairsContext reads the latest attachment repair
+// outcome per archived identity. These outcomes outlive the acquisition replay
+// boundary and are independent of fetch, ingest and remote image outcomes.
+func (s *Store) ListDeferredAttachmentRepairsContext(ctx context.Context, sourceID int64) ([]DeferredAttachmentRepair, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT m.id, m.source_message_id, i.error_message
+		FROM messages m
+		JOIN sync_run_items i ON i.id = (`+latestMessageAttachmentRepairQuery+`)
+		WHERE m.source_id = ? AND m.deleted_at IS NULL AND i.status = ?
+		ORDER BY i.id
+	`, sourceID, SyncRunItemStatusSkipped)
+	if err != nil {
+		return nil, fmt.Errorf("list deferred attachment repairs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var repairs []DeferredAttachmentRepair
+	for rows.Next() {
+		var repair DeferredAttachmentRepair
+		if err := rows.Scan(&repair.MessageID, &repair.SourceMessageID, &repair.Detail); err != nil {
+			return nil, fmt.Errorf("scan deferred attachment repair: %w", err)
+		}
+		repairs = append(repairs, repair)
+	}
+	return repairs, rows.Err()
+}
+
 // ListAcquisitionOutcomesContext returns every retained fetch or ingest
 // outcome for a source, newest first.
 func (s *Store) ListAcquisitionOutcomesContext(ctx context.Context, sourceID int64) ([]SyncRunItem, error) {
@@ -1304,6 +1336,7 @@ func (s *Store) CompleteSyncResolvingContext(ctx context.Context, syncID int64, 
 	if err == nil {
 		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
+		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
 }
@@ -1408,6 +1441,7 @@ func (s *Store) completeSyncAndUpdateSourceContext(
 	if err == nil {
 		completionStore.clearSupersededSyncCursors(ctx, syncID, false)
 		completionStore.optimizeAfterSync(ctx)
+		completionStore.truncateOversizedWALAfterSync(ctx)
 	}
 	return completionStore.finalizeSyncExecution(syncID, err)
 }

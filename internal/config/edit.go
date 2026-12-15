@@ -909,6 +909,7 @@ func validateEditableCandidate(cfg *Config) error {
 		"telegram.schedule":               cfg.Telegram.Schedule,
 		"inline.schedule":                 cfg.Inline.Schedule,
 		"feeds.schedule":                  cfg.Feeds.Schedule,
+		"github.schedule":                 cfg.GitHub.Schedule,
 		"imessage.schedule":               cfg.IMessage.Schedule,
 	}
 	for index, account := range cfg.Accounts {
@@ -955,6 +956,9 @@ func validateEditableCandidate(cfg *Config) error {
 	}
 	for index, source := range cfg.Twenty {
 		schedules[fmt.Sprintf("twenty[%d].schedule", index)] = source.Schedule
+	}
+	for index, source := range cfg.CalDAV {
+		schedules[fmt.Sprintf("caldav[%d].schedule", index)] = source.Schedule
 	}
 	for key, expression := range schedules {
 		if expression == "" {

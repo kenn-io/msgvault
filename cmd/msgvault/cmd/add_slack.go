@@ -12,6 +12,7 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/slack"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
@@ -163,7 +164,7 @@ func writeAddedSlackWorkspace(out io.Writer, team, teamID, identifier string) {
 
 func confirmDefaultSlackIdentity(ctx context.Context, out io.Writer, s *store.Store, sourceID int64, teamID, userID string, logger *slog.Logger) {
 	account := teamID + ":" + userID
-	confirmDefaultIdentity(ctx, out, s, sourceID, account, account, "account-identifier", logger)
+	identityops.ConfirmDefaultIdentity(ctx, out, s, sourceID, account, account, "account-identifier", logger)
 }
 
 func readAddSlackCookie(path string) (string, error) {

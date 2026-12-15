@@ -341,7 +341,9 @@ msgvault person identities 7
 The report gives `cards_scanned`, `participants_bound`, `participants_unbound`,
 and `conflicts`. Counts in a dry run describe its read snapshot; an apply
 recomputes them. Sync output and run history report binding conflicts archive-wide
-at the time of that run, including conflicts from other connections. Conflict details contain participant and person IDs, without
+at the time of that run, including conflicts from other connections. After
+**Sync now** in **Settings > Contacts** reports conflicts, **Show conflicts**
+runs the same dry run and lists them. Conflict details contain participant and person IDs, without
 addresses. A shared address claimed by different saved people, or a participant
 already bound to another person, is reported without moving it or merging
 profiles. Correct the cards or inspect the people and explicitly merge them
@@ -509,8 +511,8 @@ approval with `POST /api/v1/carddav/conflicts/{id}/resolve` and
 
 The preview route is the only CardDAV response that returns a raw vCard, and it
 can include Private Notes. In the Web UI, the person's
-**Publish to address book** action directs you to the CLI review commands when
-approval is required.
+**Publish to address book** toggle shows **Review changes** when approval is
+required. It shows the contact card and publishes it with **Approve and publish**.
 
 ### Recover a connection removed from config
 

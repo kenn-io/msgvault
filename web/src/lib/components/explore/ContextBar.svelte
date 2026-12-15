@@ -93,6 +93,7 @@
   ]);
   const presentationOptions = [
     { value: 'table', label: 'Table', triggerLabel: 'Show as: Table' },
+    { value: 'conversations', label: 'Conversations', triggerLabel: 'Show as: Conversations' },
     { value: 'timeline', label: 'Timeline', triggerLabel: 'Show as: Timeline' },
     { value: 'files', label: 'Files', triggerLabel: 'Show as: Files' }
   ];

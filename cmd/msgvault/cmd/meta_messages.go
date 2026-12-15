@@ -103,9 +103,9 @@ func (p inboxProvider) scheduleJobs(sched *scheduler.Scheduler, cfg *config.Conf
 			}
 			return errors.Join(err, rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), job))
 		})
-		err := sched.AddJob(scheduler.Job{Name: job, Schedule: profile.schedule, Run: func(ctx context.Context) error {
+		err := sched.AddJob(scheduler.Job{Name: job, Schedule: profile.schedule, Run: projectionAfterScheduledSource(sched, func(ctx context.Context) error {
 			return runScheduledSource(ctx, maintenance, false, run)
-		}})
+		})})
 		if err != nil {
 			errs = append(errs, fmt.Errorf("schedule %s profile %s: %w", p.section, profile.identifier, err))
 		}

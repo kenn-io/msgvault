@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -189,19 +190,13 @@ func (r *participantResolver) resolveBot(ctx context.Context, botID, username st
 }
 
 func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, key, name, email string) (int64, error) {
-	input := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: r.identifierValue(key), DisplayName: name, Email: email}
 	if r.page != nil {
 		if pid, ok := r.page[key]; ok {
 			return pid, nil
 		}
-		// Not resolved before the page opened: keep the text with a bare
-		// archival identifier rather than wait on the policy lock.
-		pid, err := r.store.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, input.IdentifierValue, "")
-		if err == nil {
-			r.fallback[key] = pid
-		}
-		return pid, err
+		return 0, fmt.Errorf("slack participant %q was not resolved before page write", key)
 	}
+	input := store.ConversationParticipantIdentity{IdentifierType: participantIdentifierType, IdentifierValue: r.identifierValue(key), DisplayName: name, Email: email}
 	result, err := r.store.ResolveConversationParticipantContext(ctx, room, input)
 	if errors.Is(err, store.ErrConversationPolicyStale) || errors.Is(err, store.ErrPersonBindingConflict) {
 		pid, fallbackErr := r.store.EnsureParticipantByIdentifierContext(ctx, participantIdentifierType, input.IdentifierValue, "")
@@ -226,52 +221,119 @@ func (r *participantResolver) resolveIdentity(ctx context.Context, room int64, k
 	return result.ParticipantID, nil
 }
 
-// resolvePage resolves every participant a page's messages name, before the
-// page transaction opens, and serves them to that page's writes.
-func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs []Message) error {
+// resolvePage resolves every participant a page's messages (and optional extra
+// user IDs such as direct-chat recipients) name, before the page transaction
+// opens, and serves them to that page's writes.
+func (r *participantResolver) resolvePage(ctx context.Context, room int64, msgs []Message, extraUserIDs ...string) error {
 	r.page = nil
 	r.resolving = make(map[string]int64)
 	defer func() { r.resolving = nil }()
-	resolve := func(key string, find func() (int64, error)) error {
-		if _, done := r.resolving[key]; done {
-			return nil
-		}
-		pid, err := find()
-		if err != nil {
-			return err
-		}
-		r.resolving[key] = pid
-		return nil
+
+	type pendingParticipant struct {
+		key   string
+		name  string
+		email string
+		input store.ConversationParticipantIdentity
 	}
-	user := func(uid string) error {
+	seen := make(map[string]struct{})
+	var pending []pendingParticipant
+	addUser := func(uid string) {
 		if uid == "" {
-			return nil
+			return
 		}
-		return resolve(uid, func() (int64, error) { return r.resolveID(ctx, uid, room) })
+		if _, ok := seen[uid]; ok {
+			return
+		}
+		seen[uid] = struct{}{}
+		u := r.users[uid]
+		email := ""
+		if !u.IsBot && strings.Contains(u.Profile.Email, "@") {
+			email = u.Profile.Email
+		}
+		name := u.DisplayName()
+		pending = append(pending, pendingParticipant{
+			key:   uid,
+			name:  name,
+			email: email,
+			input: store.ConversationParticipantIdentity{
+				IdentifierType:  participantIdentifierType,
+				IdentifierValue: r.identifierValue(uid),
+				DisplayName:     name,
+				Email:           email,
+			},
+		})
 	}
 	for i := range msgs {
 		m := &msgs[i]
-		var err error
 		if m.User != "" {
-			err = user(m.User)
+			addUser(m.User)
 		} else if m.BotID != "" {
-			err = resolve("bot:"+m.BotID, func() (int64, error) { return r.resolveBot(ctx, m.BotID, m.Username, room) })
-		}
-		if err != nil {
-			return err
+			key := "bot:" + m.BotID
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				pending = append(pending, pendingParticipant{
+					key:  key,
+					name: m.Username,
+					input: store.ConversationParticipantIdentity{
+						IdentifierType:  participantIdentifierType,
+						IdentifierValue: r.identifierValue(key),
+						DisplayName:     m.Username,
+					},
+				})
+			}
 		}
 		for _, uid := range m.MentionedUserIDs() {
-			if err := user(uid); err != nil {
-				return err
-			}
+			addUser(uid)
 		}
 		for _, rc := range m.Reactions {
 			for _, uid := range rc.Users {
-				if err := user(uid); err != nil {
-					return err
-				}
+				addUser(uid)
 			}
 		}
+	}
+	for _, uid := range extraUserIDs {
+		addUser(uid)
+	}
+	if len(pending) == 0 {
+		r.page = r.resolving
+		return nil
+	}
+
+	inputs := make([]store.ConversationParticipantIdentity, len(pending))
+	for i, p := range pending {
+		inputs[i] = p.input
+	}
+	results, err := r.store.ResolveConversationParticipantsContext(ctx, room, inputs)
+	for _, res := range results {
+		if res.MergedParticipantID != 0 {
+			r.recordMerge(res.MergedParticipantID, res.ParticipantID)
+		}
+	}
+	if err == nil {
+		for i, p := range pending {
+			pid := r.currentID(results[i].ParticipantID)
+			if p.email != "" {
+				r.rich[p.key] = pid
+				delete(r.fallback, p.key)
+			} else {
+				r.fallback[p.key] = pid
+			}
+			r.resolving[p.key] = pid
+		}
+		r.page = r.resolving
+		return nil
+	}
+	if !errors.Is(err, store.ErrConversationPolicyStale) && !errors.Is(err, store.ErrPersonBindingConflict) {
+		return err
+	}
+	// Fall back per participant so room policy staleness or a single binding
+	// conflict degrades cleanly to bare archival identifiers.
+	for _, p := range pending {
+		pid, resolveErr := r.resolveIdentity(ctx, room, p.key, p.name, p.email)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		r.resolving[p.key] = pid
 	}
 	r.page = r.resolving
 	return nil

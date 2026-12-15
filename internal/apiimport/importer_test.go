@@ -52,13 +52,17 @@ func TestImporterUnchangedErrorReleasesSource(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
+func TestImporterCancellationAtCheckpointRefreshesCacheAndLeavesFailedSync(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
 	checkpointStarted := make(chan struct{})
 	releaseCheckpoint := make(chan struct{})
-	importer := NewImporter(st, "test import", Hooks{})
+	var refreshed []error
+	importer := NewImporter(st, "test import", Hooks{RefreshCache: func(ctx context.Context, _ string) error {
+		refreshed = append(refreshed, ctx.Err())
+		return nil
+	}})
 	importer.beforeCheckpoint = func() {
 		close(checkpointStarted)
 		<-releaseCheckpoint
@@ -92,6 +96,8 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		require.FailNow("import did not stop after cancellation")
 	}
+	require.Len(refreshed, 1)
+	require.NoError(refreshed[0])
 
 	sources, err := st.ListSources("test_import")
 	require.NoError(err)

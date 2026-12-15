@@ -217,15 +217,11 @@ func (f EmbeddingAPIFormat) PerMessage() bool {
 
 // LocalCompatible reports whether the shared local server supports this recipe.
 func (e EmbeddingsConfig) LocalCompatible() bool {
-	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Dimension != 768 {
+	if e.EffectiveAPIFormat() != APIFormatOpenAI || e.Model == "" {
 		return false
 	}
-	switch e.Model {
-	case "nomic-embed-text", "nomic-embed-text:latest", "nomic-embed-text:v1.5":
-		return true
-	default:
-		return false
-	}
+	info, ok := embedlocal.TextInfoFor(e.Model)
+	return ok && info.Dimensions == e.Dimension
 }
 
 // IdentityDestination names the provider independently of a local server's port.
@@ -234,6 +230,23 @@ func (e EmbeddingsConfig) IdentityDestination() string {
 		return "http://local-embeddings.invalid/v1"
 	}
 	return e.Endpoint
+}
+
+// ErrRequired marks a missing required setting.
+var ErrRequired = errors.New("required")
+
+// FieldError identifies a setting that failed validation.
+type FieldError struct {
+	Key string
+	Err error
+}
+
+func (e *FieldError) Error() string { return e.Key + ": " + e.Err.Error() }
+func (e *FieldError) Unwrap() error { return e.Err }
+
+// TextProviderConfigured reports whether the user configured text embeddings.
+func (c *Config) TextProviderConfigured() bool {
+	return c.Enabled || c.Embeddings.LocalOnly || c.Embeddings.Endpoint != "" || c.Embeddings.Model != ""
 }
 
 // Validate checks embedding-provider settings without requiring the ordinary
@@ -246,21 +259,24 @@ func (e EmbeddingsConfig) Validate() error {
 		return fmt.Errorf("vector.embeddings.api_format: unknown format %q (supported: %q, %q, %q)",
 			e.APIFormat, APIFormatOpenAI, APIFormatKit, APIFormatVoyageContextual)
 	}
+	if e.IdentityDestination() == "" {
+		return &FieldError{Key: "vector.embeddings.endpoint", Err: ErrRequired}
+	}
+	if e.Model == "" {
+		return &FieldError{Key: "vector.embeddings.model", Err: fmt.Errorf("%w (the index generation fingerprint is %q, which is ambiguous without a model name)", ErrRequired, e.Fingerprint())}
+	}
 	if e.EffectiveAPIFormat() == APIFormatVoyageContextual && e.Model != "voyage-context-4" {
 		return fmt.Errorf("vector.embeddings.model: api_format=%q requires %q, got %q",
 			APIFormatVoyageContextual, "voyage-context-4", e.Model)
 	}
 	if e.LocalOnly && !e.LocalCompatible() {
-		return errors.New("vector.embeddings.local_only: requires openai format, nomic-embed-text, and 768 dimensions")
+		return errors.New("vector.embeddings.local_only: requires openai format and a built-in text model at its width")
 	}
 	if e.EffectiveAPIFormat() == APIFormatKit {
 		if err := ValidateKitBaseURL(e.Endpoint); err != nil {
 			return fmt.Errorf("vector.embeddings.endpoint: %w", err)
 		}
 	} else {
-		if e.IdentityDestination() == "" {
-			return errors.New("vector.embeddings.endpoint: required")
-		}
 		u, err := url.Parse(e.IdentityDestination())
 		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 			return errors.New("vector.embeddings.endpoint: must be an http or https URL with a host")
@@ -274,9 +290,6 @@ func (e EmbeddingsConfig) Validate() error {
 		if u.Fragment != "" {
 			return errors.New("vector.embeddings.endpoint: must not contain a fragment")
 		}
-	}
-	if e.Model == "" {
-		return fmt.Errorf("vector.embeddings.model: required (the index generation fingerprint is %q, which is ambiguous without a model name)", e.Fingerprint())
 	}
 	if len(e.DocumentPrefix) > maxEmbeddingTaskPrefixUTF8Bytes {
 		return fmt.Errorf("vector.embeddings.document_prefix: must be at most %d UTF-8 bytes, got %d",

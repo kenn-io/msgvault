@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -54,7 +55,7 @@ Examples:
 		}
 
 		identifier := args[0]
-		pstPath := config.UnquoteWindowsPath(args[1])
+		pstPath := config.ExpandTilde(config.UnquoteWindowsPath(args[1]))
 
 		// Graceful Ctrl+C: first signal saves checkpoint, second exits immediately.
 		ctx, cancel := context.WithCancel(cmd.Context())
@@ -131,7 +132,7 @@ Examples:
 			if summary != nil {
 				printPstSummary(ctx, cmd.OutOrStdout(), pstPath, summary, true)
 			}
-			return err
+			return inputNotFoundErr(pstPath, err)
 		}
 		// These steps run for interrupted imports too (see the function), so
 		// a cancel must not stop them before the summary prints.
@@ -152,16 +153,18 @@ Examples:
 }
 
 func printPstSummary(ctx context.Context, out io.Writer, pstPath string, summary *importer.PstImportSummary, failed bool) {
+	withErrors := summary.Errors > 0 || summary.HardErrors || len(summary.NotImported) > 0
 	switch {
 	case failed:
 		_, _ = fmt.Fprintln(out, "Import failed.")
 	case ctx.Err() != nil:
 		_, _ = fmt.Fprintln(out, "Import interrupted. Run again to resume.")
-	case summary.HardErrors || len(summary.NotImported) > 0:
+	case withErrors:
 		_, _ = fmt.Fprintln(out, "Import complete (with errors).")
 	default:
 		_, _ = fmt.Fprintln(out, "Import complete.")
 	}
+	printImportResult(out, pstPath, summary.MessagesAdded, withErrors)
 
 	if summary.WasResumed {
 		_, _ = fmt.Fprintln(out, "  Resumed from checkpoint.")
@@ -223,7 +226,7 @@ func runPstPostImportMigrations(
 	// imports, so migrated legacy [identity] rows cannot suppress the
 	// source's own account identifier on a later resume.
 	if store.SourceTypeUsesEmailIdentity(sourceType) {
-		confirmDefaultIdentity(ctx, out, st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
+		identityops.ConfirmDefaultIdentity(ctx, out, st, summary.SourceID, identifier, identifier, "account-identifier", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)

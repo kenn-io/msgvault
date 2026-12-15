@@ -17,6 +17,7 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 |---|---|
 | [WhatsApp](#import-whatsapp) | Decrypted Android `msgstore.db`, Apple `ChatStorage.sqlite`, or unpacked per-chat TXT |
 | [Signal](#import-signal) | Signal Android backup decrypted by signalbackup-tools |
+| [Signal readable export](#import-signal-export) | Native version-1 directory (`metadata.json`, `main.jsonl`, optional `files/`) |
 | [iMessage](#import-imessage) | macOS `chat.db` |
 | [iMazing Messages](#import-imazing-csv) | CSV export root or `csv/` directory |
 | [Google Voice](#import-gvoice) | Google Takeout Voice directory |
@@ -505,7 +506,7 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 3. Export and download the archive.
 4. Extract the ZIP file, then pass the `Voice` folder inside `Takeout` to `msgvault import-gvoice`.
 
-## import-instagram
+## import instagram
 
 Import retained Instagram chats and available media from an extracted account
 JSON download (unreleased on `main`). This personal export import is separate
@@ -513,7 +514,7 @@ from [professional account comment sync](instagram-comments.md) and
 [Meta inbox sync](meta-messages.md).
 
 ```bash
-msgvault import-instagram --account orbit.example --self-name "Nova Example" ./export
+msgvault import instagram --account orbit.example --self-name "Nova Example" ./export
 ```
 
 Only `your_instagram_activity/messages/inbox/<thread>/message_<N>.json` is
@@ -806,7 +807,7 @@ A later backup adds the messages the archive lacks and leaves archived messages 
 
 Encrypted backups are not supported; decrypt or re-make the backup without a password first. LINE for Mac and LINE for Windows keep their own stores and are not read.
 
-## import-google-chat
+## import google-chat
 
 **Unreleased on main.** Tested evidence covers redacted public 2024 personal-account
 exports with English, UTC-suffixed dates: a two-person DM, Space records, thread
@@ -820,7 +821,7 @@ Extract each supplied archive part locally, then pass all part directories and
 your exporting account's email:
 
 ```bash
-msgvault import-google-chat --me owner@example.com /path/to/part-001 /path/to/part-002
+msgvault import google-chat --me owner@example.com /path/to/part-001 /path/to/part-002
 ```
 
 The command accepts a directory containing `Takeout/Google Chat`, `Google Chat`,
@@ -978,3 +979,20 @@ the last message of a log changed in the last three minutes, since WeeChat
 may still add lines to it; pass `--settled` when the logs are copies or
 WeeChat has stopped. Archived messages keep the text, sender, and time of their first import,
 including when you later pass a different `--timezone`.
+
+## import signal-export
+
+Available on `main`, unreleased. Import a native Signal readable export
+directory containing `metadata.json` (version 1), `main.jsonl`, and optional
+`files/` media:
+
+```bash
+msgvault import signal-export /path/to/signal-export --phone "+447700900000"
+```
+
+Pass `--phone` in E.164 format. Contacts resolve using Signal's `signal_aci`
+and `signal_pni` identifiers plus phone matching (`EnsureParticipantByPhone`),
+matching `import signal`. Re-running with a newer export adds new messages and
+repairs missing attachment slots while preserving each message's first archived
+snapshot. Pass `--no-default-identity` to skip confirming `--phone` as this
+source's "me" identity.

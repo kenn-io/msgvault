@@ -161,6 +161,7 @@ func TestSQLiteExploreMatchesCache(t *testing.T) {
 		{"unicode domain", ExploreRequest{Context: Context{Domains: []string{"ÖMAIL.TEST"}}}, true},
 		{"unicode envelope", ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: 1, ParticipantIDs: []int64{1}, EmailIdentifier: "ÄLÏCE@example.test", Direction: IdentityDirectionSender}}}, true},
 		{"domain conjunction", ExploreRequest{Context: Context{Domains: []string{"example.test"}, AdditionalDomainGroups: [][]string{{"ömail.test"}}}}, true},
+		{"provider state with domain conjunction", ExploreRequest{Context: Context{InboxStates: []string{"inbox"}, ReadStates: []string{"unread"}, Domains: []string{"example.test"}, AdditionalDomainGroups: [][]string{{"ömail.test"}}}}, true},
 		{"mailing list", ExploreRequest{Context: Context{MailingLists: []string{"<LÏST@example.test>"}}}, true},
 		{"list conjunction", ExploreRequest{Context: Context{MailingLists: []string{"<lïst@example.test>"}, AdditionalMailingListGroups: [][]string{{"<LÏST@example.test>"}}}}, true},
 		{"active", ExploreRequest{Context: Context{Deletion: DeletionActive}}, true},
@@ -327,5 +328,102 @@ func TestSQLiteExploreRefusesCacheOperations(t *testing.T) {
 		_, err := live.Explore(t.Context(), request)
 		var unavailable *CacheUnavailableError
 		assert.ErrorAs(err, &unavailable, name)
+	}
+}
+
+func conversationCounterpartFixture(t *testing.T, accountIdentity, inboundLatest, secondOwner bool) sqliteExploreFixture {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "archive.db")
+	st, err := store.OpenForTest(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	b := NewTestDataBuilder(t)
+	identifier := "chat"
+	if accountIdentity {
+		identifier = "owner@example.test"
+	}
+	source := b.AddSourceWithType(identifier, "whatsapp")
+	owner := b.AddParticipant("owner@example.test", "example.test", "Owner")
+	var ownerTwo int64
+	if secondOwner {
+		ownerTwo = b.AddParticipant("owner2@example.test", "example.test", "Owner Two")
+		b.AddConversationParticipant(900, ownerTwo)
+	}
+	var alias int64
+	if accountIdentity {
+		alias = b.AddParticipant("alias@example.test", "example.test", "Owner alias")
+		b.LinkCluster(owner, alias)
+		b.AddOwnerParticipant(source, owner)
+		b.AddConversationParticipant(900, alias)
+	}
+	bob := b.AddParticipant("bob@example.test", "example.test", "Bob")
+	b.AddConversationParticipant(900, owner)
+	b.AddConversationParticipant(900, bob)
+	sender := owner
+	if accountIdentity {
+		sender = bob
+	}
+	at := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &sender, IsFromMe: !accountIdentity, SentAt: at})
+	if secondOwner {
+		b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &ownerTwo, IsFromMe: true, SentAt: at.Add(time.Minute)})
+	}
+	if inboundLatest {
+		b.AddMessage(MessageOpt{SourceID: source, ConversationID: 900, ConversationType: "direct_chat", MessageType: "whatsapp", SenderID: &bob, SentAt: at.Add(time.Hour)})
+	}
+	for _, src := range b.sources {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO sources(id, source_type, identifier) VALUES (?, ?, ?)`, src.ID, src.SourceType, src.AccountEmail)
+		require.NoError(t, err)
+	}
+	for _, participant := range b.participants {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participants(id,email_address,domain,display_name) VALUES (?, ?, ?, ?)`, participant.ID, participant.Email, participant.Domain, participant.DisplayName)
+		require.NoError(t, err)
+	}
+	_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type) VALUES (900,?, 'direct', 'direct_chat')`, source)
+	require.NoError(t, err)
+	for _, participant := range b.conversationParticipants {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO conversation_participants(conversation_id,participant_id) VALUES (?,?)`, participant.ConversationID, participant.ParticipantID)
+		require.NoError(t, err)
+	}
+	if accountIdentity {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO account_identities(source_id, address) VALUES (?, 'owner@example.test')`, source)
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO participant_links(participant_a,participant_b) VALUES (?,?)`, owner, alias)
+		require.NoError(t, err)
+	}
+	for _, message := range b.messages {
+		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages(id,source_id,source_message_id,conversation_id,message_type,sender_id,is_from_me,source_is_from_me,sent_at) VALUES (?,?,?,?,?,?,?,?,?)`, message.ID, message.SourceID, message.SourceMessageID, message.ConversationID, message.MessageType, message.SenderID, message.IsFromMe, message.IsFromMe, message.SentAt)
+		require.NoError(t, err)
+	}
+	live := NewLiveExploreEngine(st.DB(), path)
+	t.Cleanup(func() { require.NoError(t, live.Close()) })
+	return sqliteExploreFixture{live, b.BuildEngine(), st, path}
+}
+
+func TestExploreConversationCounterpartAcrossEngines(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		accountIdentity bool
+		inboundLatest   bool
+		secondOwner     bool
+	}{
+		{name: "inbound with owner alias", accountIdentity: true},
+		{name: "inbound after two unlinked outgoing owners", inboundLatest: true, secondOwner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := conversationCounterpartFixture(t, tc.accountIdentity, tc.inboundLatest, tc.secondOwner)
+			request := ExploreRequest{}
+			live, err := fixture.live.Explore(t.Context(), request)
+			require.NoError(t, err)
+			fast, legacy := runExploreBothPaths(t, fixture.cache, request)
+			for name, page := range map[string]*ExploreResponse{"sqlite": live, "duckdb fast": fast, "duckdb logical": legacy} {
+				t.Run(name, func(t *testing.T) {
+					require.Len(t, page.Rows, 1)
+					assert.Equal(t, "Bob", page.Rows[0].CounterpartLabel)
+				})
+			}
+		})
 	}
 }

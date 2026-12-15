@@ -23,21 +23,65 @@ function detail(overrides: Partial<ArchiveMessageDetail> = {}): ArchiveMessageDe
 }
 
 describe('MessageCard', () => {
-  it('collapses to one line of sender, snippet, and date that expands on click', async () => {
+  it('collapses to one line of sender, recipients, body, and date that expands on click', async () => {
     const onToggle = vi.fn();
     render(MessageCard, {
       props: { message: detail(), expanded: false, onToggle }
     });
 
-    const collapsed = screen.getByRole('button', {
-      name: 'Expand message 42 from Alice Example <alice@example.com>'
-    });
-    expect(collapsed.textContent).toContain('Alice Example');
-    expect(collapsed.textContent).toContain('Plan preview');
+    const collapsed = screen.getByRole('button', { expanded: false });
+    expect(collapsed.hasAttribute('aria-label')).toBe(false);
+    expect(collapsed.querySelector('.collapsed-sender')?.textContent).toBe('Alice Example');
+    expect(collapsed.querySelector('.collapsed-recipients')?.textContent).toBe('to bob@example.com');
     expect(collapsed.getAttribute('aria-expanded')).toBe('false');
 
     await fireEvent.click(collapsed);
     expect(onToggle).toHaveBeenCalledWith(42);
+  });
+
+  it('links each imported linked message under the header, beside the meeting link', () => {
+    render(MessageCard, { message: detail({ relatedMessageId: 5, linkedMessageIds: [8, 9] }), expanded: true });
+    const links = screen.getAllByRole('link');
+    expect(links.map((link) => [link.textContent?.trim(), link.getAttribute('href')])).toEqual([
+      ['Open meeting', '/messages/5'],
+      ['Linked message 8', '/messages/8'],
+      ['Linked message 9', '/messages/9']
+    ]);
+  });
+
+  it('folds a mail quote below the new words', () => {
+    const body = 'Friday works for me.\n\nOn Mon, 2 Nov 2026, Bob <bob@example.com> wrote:\n> When can you meet?';
+    const { container } = render(MessageCard, {
+      props: { message: detail({ snippet: '', body, bodyHtml: '', messageType: 'email' }), expanded: true }
+    });
+    const pre = container.querySelectorAll('pre');
+    expect(pre[0]?.textContent).toBe('Friday works for me.');
+    expect(container.querySelector('details')?.textContent).toContain('When can you meet?');
+  });
+
+  it('uses the body, stored snippet, or subject for the collapsed preview', () => {
+    const cases = [
+      { body: 'Friday works.\nOn Mon, Bob wrote:\n> Old history', snippet: 'Friday works. On Mon, Bob wrote: > Old history', bodyHtml: '', expected: 'Friday works.' },
+      { body: '', snippet: '> old words', bodyHtml: '', expected: 'Quarterly plan' },
+      { body: '<p>Newsletter content</p><img src="https://example.com/image.png">', bodyHtml: '<p>Newsletter content</p><img src="/api/v1/files/1/content">', snippet: 'Newsletter content', expected: 'Newsletter content' }
+    ];
+    for (const { body, bodyHtml, snippet, expected } of cases) {
+      const { container, unmount } = render(MessageCard, { message: detail({ messageType: 'email', body, bodyHtml, snippet }), expanded: false });
+      expect(container.querySelector('.collapsed-snippet')?.textContent).toBe(expected);
+      unmount();
+    }
+  });
+
+  it('keeps non-address angle brackets in mail sender and recipient names', () => {
+    const { container } = render(MessageCard, { message: detail({ messageType: 'email', sender: 'Sales <Europe>', recipients: ['Ana <ana@example.com>'] }), expanded: false });
+    expect(container.querySelector('.collapsed-sender')?.textContent).toBe('Sales <Europe>');
+    expect(container.querySelector('.collapsed-recipients')?.textContent).toBe('to Ana');
+  });
+
+  it('names a collapsed chat card without stripping its sender', () => {
+    const chat = render(MessageCard, { message: detail({ messageType: 'slack', sender: 'Alice <alice@example.com>' }), expanded: false });
+    expect(chat.getByRole('button', { expanded: false }).getAttribute('aria-label')).toBe('Expand message 42 from Alice <alice@example.com>');
+    expect(chat.container.querySelector('.collapsed-sender')?.textContent).toBe('Alice <alice@example.com>');
   });
 
   it('renders the expanded header directly: sender, recipients, date, subject, then the body', async () => {

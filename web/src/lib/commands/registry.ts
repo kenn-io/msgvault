@@ -17,6 +17,8 @@ export const COMMAND_DEFINITIONS = [
   command('toggle-selection', 'Toggle focused row selection', ['space'], 'Selection'),
   command('extend-selection', 'Extend selection to focused row', ['shift+space'], 'Selection'),
   command('select-visible', 'Select all visible rows', ['a', 'shift+a'], 'Selection', false, ['root'], ['a']),
+  // Listed for Keyboard Help; select-visible owns the key and hands it over in the Timeline.
+  command('timeline-around', 'Show activity around the focused Timeline entry', [], 'Navigate', false, ['root'], ['a']),
   command('clear-selection', 'Clear selection', ['x'], 'Selection'),
   command('review-delete-selected', 'Review selected messages for deletion', ['d'], 'Safety', true),
   command('review-delete-matching', 'Review all matching messages for deletion', ['shift+d'], 'Safety', true),

@@ -11,6 +11,10 @@ import type {
   CliDeleteDedupedExecuteResponse,
   CliDeleteDedupedPlanRequest,
   CliDeleteDedupedPlanResponse,
+  CliDeletionPurgeExecuteRequest,
+  CliDeletionPurgeExecuteResponse,
+  CliDeletionPurgePlanRequest,
+  CliDeletionPurgePlanResponse,
   CliIdentitiesResponse,
   CreateRequest,
   DeleteCLICollectionPathParameters,
@@ -181,6 +185,40 @@ export const planCLIDeleteDeduped = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: cliDeleteDedupedPlanRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Permanently purge selected messages from the local archive for CLI use
+ */
+export const executeCLIDeletionPurge = (
+  cliDeletionPurgeExecuteRequest: CliDeletionPurgeExecuteRequest,
+  options?: SecondParameter<typeof orvalFetch<CliDeletionPurgeExecuteResponse>>,
+) => {
+  return orvalFetch<CliDeletionPurgeExecuteResponse>(
+    {
+      url: `/api/v1/cli/deletion-purge`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cliDeletionPurgeExecuteRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Plan a local archive message purge for CLI use
+ */
+export const planCLIDeletionPurge = (
+  cliDeletionPurgePlanRequest: CliDeletionPurgePlanRequest,
+  options?: SecondParameter<typeof orvalFetch<CliDeletionPurgePlanResponse>>,
+) => {
+  return orvalFetch<CliDeletionPurgePlanResponse>(
+    {
+      url: `/api/v1/cli/deletion-purge/plan`,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      data: cliDeletionPurgePlanRequest,
     },
     options,
   );

@@ -3,7 +3,7 @@
   import { Button, Card, TextInput } from '@kenn-io/kit-ui';
   import type { APIClient } from '../../api/client';
   import type { MailFile } from '../../api/generated/models/mailFile';
-  import { listMailFiles } from '../../sources/mail-file';
+  import { listMailFiles, mailFileExamplePath } from '../../sources/mail-file';
   import { mailFileImport as job } from '../../sources/mail-file-import.svelte';
   import { formatBytes } from '../../util/format';
   import InlineNotice from '../common/InlineNotice.svelte';
@@ -29,13 +29,13 @@
     <FileIcon size={16} aria-hidden="true" />
     <div>
       <h3 id="import-mail-file-heading">Import a mail file</h3>
-      <p>Google Takeout (.mbox) or Outlook (.pst)</p>
+      <p>Google Takeout (.zip or .mbox) or Outlook (.pst)</p>
     </div>
   </header>
   <div class="fields">
     <div class="field">
       <label for="import-mail-file-path">File location</label>
-      <TextInput id="import-mail-file-path" block bind:value={job.path} placeholder="/Users/you/Downloads/All mail.mbox" disabled={busy} />
+      <TextInput id="import-mail-file-path" block bind:value={job.path} placeholder={mailFileExamplePath()} disabled={busy} />
       <p>A path on the computer running msgvault. Look in Downloads checks that computer's Downloads folder.</p>
     </div>
     <div class="field">
@@ -50,7 +50,7 @@
   <footer>
     <button type="button" class="link" disabled={looking || busy} onclick={lookInDownloads}>Look in Downloads</button>
     {#if lookupError}<InlineNotice message={lookupError} />
-    {:else if found?.length === 0}<p>No .mbox or .pst files in Downloads. Unzip a Takeout download there, or enter the file location above.</p>
+    {:else if found?.length === 0}<p>No .zip, .mbox, or .pst files in Downloads. Enter the file location above.</p>
     {:else if found}
       <ul aria-label="Found in Downloads">
         {#each found as file (file.path)}

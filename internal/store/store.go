@@ -87,10 +87,16 @@ type Store struct {
 	// maintenance a successful sync triggers (see optimizeAfterSync).
 	syncOptimizeMu   sync.Mutex
 	lastSyncOptimize time.Time
-	// syncOptimizeNow and checkpointRetryBackoff are test seams, nil in
-	// production.
+	// walTruncateMu guards lastWALTruncateAttempt, which throttles post-sync
+	// oversized-WAL truncation so a long-lived reader does not stall every sync.
+	walTruncateMu          sync.Mutex
+	lastWALTruncateAttempt time.Time
+	// syncOptimizeNow, walTruncateNow, walTruncateThreshold, and
+	// checkpointRetryBackoff are test seams, nil/zero in production.
 	syncOptimizeNow        func() time.Time
 	syncOptimizeHook       func()
+	walTruncateNow         func() time.Time
+	walTruncateThreshold   atomic.Int64
 	checkpointRetryBackoff []time.Duration
 	// Test-only seams into migration, backfill, and transaction paths, nil in
 	// production and settable only from test files. They belong to the
@@ -103,8 +109,10 @@ type Store struct {
 	initSchemaWindowHook                  func()
 	beforeLargeIndexBuildHook             func()
 	attributeSeedReadHook                 func(slug string)
+	relationshipSeedReadHook              func(slug string)
 	organizationProfileRootReadHook       func()
 	contentChangedBackfillBatchHook       func(fromID, toID int64) error
+	gmailSnippetUnescapeBatchHook         func(fromID, toID int64) error
 	backfillFTSBatchErrHook               func(fromID, toID int64) error
 	attachmentRoleRepairPreparedHook      func()
 	listIDRepairBeforeApplyHook           func()
@@ -142,6 +150,7 @@ type Store struct {
 	// contentChangedBackfillBatch and rfc822IDBackfillBatch. Per-Store for
 	// the same reason.
 	contentChangedBackfillBatchSizeOverride int64
+	gmailSnippetUnescapeBatchSizeOverride   int
 	// accountRepairPageSizeOverride shrinks account-attribution repair pages in tests.
 	accountRepairPageSizeOverride     int
 	rfc822IDBackfillBatchSizeOverride int
@@ -1056,23 +1065,15 @@ func (s *Store) withTxOptionsContext(
 	return s.withTxLockedContext(ctx, opts, nil, fn)
 }
 
+type pgManualTxKey struct{}
+
+func withPGManualTxContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, pgManualTxKey{}, true)
+}
+
 // withTxLockedContext runs preFence after BEGIN and before the sync-generation
 // fence, so locks that must precede sync_runs are taken first.
 func (s *Store) withTxLockedContext(
-	ctx context.Context, opts *sql.TxOptions,
-	preFence func(*loggedTx) error, fn func(tx *loggedTx) error,
-) error {
-	// A call joining a batch transaction keeps its own atomicity: its writes
-	// roll back alone when it fails, as when it had its own transaction.
-	if tx := writableSnapshot(ctx, s.db.DB); tx != nil {
-		return tx.inSavepoint(ctx, func() error {
-			return s.runTxLockedContext(ctx, opts, preFence, fn)
-		})
-	}
-	return s.runTxLockedContext(ctx, opts, preFence, fn)
-}
-
-func (s *Store) runTxLockedContext(
 	ctx context.Context, opts *sql.TxOptions,
 	preFence func(*loggedTx) error, fn func(tx *loggedTx) error,
 ) error {
@@ -1083,7 +1084,11 @@ func (s *Store) runTxLockedContext(
 	var err error
 	if !joined {
 		evidenceErasePending := s.evidenceErasurePendingContext(ctx)
-		tx, err = s.db.BeginTx(ctx, opts)
+		if opts == nil && ctx.Value(pgManualTxKey{}) == true && s.dialect != nil && s.IsPostgreSQL() {
+			tx, err = s.db.BeginManualTx(ctx)
+		} else {
+			tx, err = s.db.BeginTx(ctx, opts)
+		}
 		if err == nil {
 			tx.evidenceErasePending = evidenceErasePending
 		}
@@ -1130,14 +1135,6 @@ func (s *Store) runTxLockedContext(
 		}
 		return err
 	}
-	if s.directoryProjectionReady && !s.readOnly && (opts == nil || !opts.ReadOnly) {
-		if err := s.refreshDirectoryProjectionsBeforeCommitTx(ctx, tx); err != nil {
-			if !joined {
-				_ = tx.Rollback()
-			}
-			return err
-		}
-	}
 	if err := ctx.Err(); err != nil {
 		if !joined {
 			_ = tx.Rollback()
@@ -1146,6 +1143,16 @@ func (s *Store) runTxLockedContext(
 	}
 	if joined {
 		return nil
+	}
+	if s.directoryProjectionReady && !s.readOnly && (opts == nil || !opts.ReadOnly) {
+		if err := s.refreshDirectoryProjectionsBeforeCommitTx(ctx, tx); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		slog.Warn("sql tx commit failed",
@@ -2407,6 +2414,20 @@ func (s *Store) initSchemaPhasesContext(ctx context.Context, deferred *[]func(co
 				})
 			},
 		)
+	}); err != nil {
+		return err
+	}
+
+	if deferred != nil {
+		if err := s.captureGmailSnippetUnescapeBound(ctx); err != nil {
+			return err
+		}
+	}
+	if err := runOrDefer(func(ctx context.Context) error {
+		if err := s.runOnceMigration(ctx, migrationGmailSnippetUnescape, 1, false, s.backfillGmailSnippetUnescape); err != nil {
+			return fmt.Errorf("unescape legacy Gmail snippets: %w", err)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}

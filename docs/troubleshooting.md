@@ -211,7 +211,7 @@ services:
 
    Discord does not require a separate initial manual sync, because its first scheduled run backfills history and checkpoints progress. Register the guild with `add-discord` first, and use its exact guild ID (not its display name) as the `[[accounts]].email` value.
 
-5. Check for repeated failures: once a source fails three or more syncs in a row, `/health` reports `"status": "degraded"`, `msgvault daemon status` prints the failing source and its last error, and Sources shows how long it has been failing. Set `[sync] alert_command` to run a notification command on failure and recovery transitions; see [Sync failure alerts](/docs/configuration/#sync-failure-alerts).
+5. Check for repeated failures: once a scheduled source fails three or more syncs in a row, `/health` reports `"status": "degraded"`, `msgvault daemon status` prints the failing source and its last error, and Sources shows how long it has been failing. Sources that cannot be scheduled (re-anchor required, excluded by config, or omitted from an allowlist) report `"status": "needs_attention"` with recovery commands instead of keeping health `degraded`. Set `[sync] alert_command` to run a notification command on failure and recovery transitions; see [Sync failure alerts](/docs/configuration/#sync-failure-alerts).
 
 ### "No source found for email"
 

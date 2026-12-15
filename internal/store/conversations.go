@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/calevent"
+	"go.kenn.io/msgvault/internal/mailrecords"
 	"go.kenn.io/msgvault/internal/verification"
 )
 
@@ -882,6 +883,45 @@ func (s *Store) ListSourceConversationIDsContext(ctx context.Context, sourceID i
 	return ids, nil
 }
 
+// ListSharedSourceConversationIDsContext lists all archived provider
+// conversation IDs under sourceID that both participants belong to, regardless
+// of conversation visibility tier (including Cold/hidden chats), so importers
+// do not fork hidden conversations on replay.
+func (s *Store) ListSharedSourceConversationIDsContext(ctx context.Context, sourceID, a, b int64) ([]string, error) {
+	if sourceID <= 0 || a == b || a <= 0 || b <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(`
+		SELECT c.source_conversation_id FROM conversations c
+		WHERE c.source_id = ? AND c.source_conversation_id <> ''
+		  AND EXISTS (
+			SELECT 1 FROM conversation_participants cp
+			WHERE cp.conversation_id = c.id AND cp.participant_id = ?
+		  )
+		  AND EXISTS (
+			SELECT 1 FROM conversation_participants cp
+			WHERE cp.conversation_id = c.id AND cp.participant_id = ?
+		  )
+		ORDER BY c.id
+	`), sourceID, a, b)
+	if err != nil {
+		return nil, fmt.Errorf("list shared provider conversations for source %d: %w", sourceID, err)
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan shared provider conversation id for source %d: %w", sourceID, err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate shared provider conversations for source %d: %w", sourceID, err)
+	}
+	return ids, nil
+}
+
 // ConversationMetadataBatch returns provider metadata keyed by source
 // conversation ID for the requested conversations that exist under sourceID.
 // Existing conversations with SQL NULL metadata remain present with an invalid
@@ -953,11 +993,15 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 	metadata := make(map[int64]APIMessage, len(ids))
 	// Saved speech is searchable, so it is classified with the body.
 	voice := make(map[int64]string)
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), m.metadata, `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
 		var msg APIMessage
+		var rawMetadata sql.NullString
 		var speech string
-		if err := rows.Scan(&msg.ID, &msg.Subject, &msg.Snippet, &msg.ConversationTitle, &speech); err != nil {
+		if err := rows.Scan(&msg.ID, &msg.Subject, &msg.Snippet, &msg.ConversationTitle, &rawMetadata, &speech); err != nil {
 			return err
+		}
+		if rawMetadata.Valid {
+			msg.ImportedRecords = mailrecords.ImportedFromMetadata(rawMetadata.String)
 		}
 		metadata[msg.ID] = msg
 		if speech != "" {
@@ -973,7 +1017,7 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 		if !ok {
 			return fmt.Errorf("classification message %d not found", messages[i].ID)
 		}
-		messages[i].Subject, messages[i].Snippet, messages[i].ConversationTitle = msg.Subject, msg.Snippet, msg.ConversationTitle
+		messages[i].Subject, messages[i].Snippet, messages[i].ConversationTitle, messages[i].ImportedRecords = msg.Subject, msg.Snippet, msg.ConversationTitle, msg.ImportedRecords
 	}
 	if err := s.batchPopulateAttachments(ctx, messages, ids); err != nil {
 		return err
@@ -987,4 +1031,67 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 		}
 	}
 	return nil
+}
+
+// ConversationSummary is the provider key, title, type, and public username of
+// a conversation.
+type ConversationSummary struct {
+	SourceConversationID string
+	Title                string
+	ConversationType     string
+	Username             string
+}
+
+// ListConversationSummariesContext lists the conversations of one source that
+// have a provider key, ordered by key. The username is the username key of the
+// conversation metadata or, when that is empty, the current username this
+// source observed for the participant whose identifier of identifierType is
+// the conversation key.
+func (s *Store) ListConversationSummariesContext(ctx context.Context, sourceID int64, identifierType string) ([]ConversationSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT c.source_conversation_id, COALESCE(c.title, ''), c.conversation_type, c.metadata,
+			COALESCE((
+				SELECT o.original_value
+				FROM participant_identifiers pi
+				JOIN participant_contact_observations o ON o.participant_id = pi.participant_id
+				WHERE pi.identifier_type = ? AND pi.identifier_value = c.source_conversation_id
+				  AND o.source_id = c.source_id AND o.address_kind = ?
+				  AND o.active_until IS NULL AND o.superseded_at IS NULL
+				ORDER BY o.id DESC LIMIT 1
+			), '')
+		FROM conversations c
+		WHERE c.source_id = ? AND c.source_conversation_id IS NOT NULL
+		ORDER BY c.source_conversation_id`, identifierType, string(ContactAddressUsername), sourceID)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation summaries: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ConversationSummary
+	for rows.Next() {
+		var summary ConversationSummary
+		var metadata sql.NullString
+		var observed string
+		if err := rows.Scan(&summary.SourceConversationID, &summary.Title, &summary.ConversationType, &metadata, &observed); err != nil {
+			return nil, fmt.Errorf("scan conversation summary: %w", err)
+		}
+		summary.Username = conversationUsername(metadata.String)
+		if summary.Username == "" {
+			summary.Username = observed
+		}
+		out = append(out, summary)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conversation summaries: %w", err)
+	}
+	return out, nil
+}
+
+func conversationUsername(metadata string) string {
+	var decoded struct {
+		Username string `json:"username"`
+	}
+	if strings.TrimSpace(metadata) == "" || json.Unmarshal([]byte(metadata), &decoded) != nil {
+		return ""
+	}
+	return decoded.Username
 }

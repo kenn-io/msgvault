@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/microsoft"
 	"go.kenn.io/msgvault/internal/msmail"
 	"go.kenn.io/msgvault/internal/store"
@@ -56,7 +57,7 @@ func runMSMailSync(ctx context.Context, s *store.Store, src *store.Source, progr
 // runScheduledMSMailSync is the daemon path. Like runScheduledTeamsSync, it
 // seeds the "me" identity and runs pending migrations before the sync.
 func runScheduledMSMailSync(ctx context.Context, src *store.Source, s *store.Store, state *invocation) error {
-	confirmDefaultIdentity(ctx, io.Discard, s, src.ID, src.Identifier, src.Identifier, "account-identifier", state.logger)
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, src.ID, src.Identifier, src.Identifier, "account-identifier", state.logger)
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)
 	}

@@ -123,10 +123,57 @@ func (s *Store) documentSearchVisible() string {
 	return `EXISTS (` + visible + ` LIMIT 1 OFFSET 0)`
 }
 
+// HasVisibleDocumentSearchVersion reports whether destination has at least one
+// visible delivered document or image attachment.
+func (s *Store) HasVisibleDocumentSearchVersion(ctx context.Context, destination string) (bool, error) {
+	visible := `WITH matching_attachments AS MATERIALIZED (
+ SELECT a.message_id FROM attachments a
+ WHERE ` + s.documentSearchAttachmentMatch() + ` AND ` + docbankAttachmentEligibleWhere() + `)
+ SELECT 1 FROM matching_attachments a
+ JOIN messages m ON m.id = a.message_id
+ JOIN conversations cv ON cv.id = m.conversation_id
+ WHERE ` + LiveMessagesWhere("m", true) + ` AND ` + FullMessageWhere("m")
+	query := `SELECT EXISTS (
+ SELECT 1 FROM docbank_attachment_deliveries d
+ WHERE d.destination_key = ? AND d.state = 'delivered'
+ AND (` + documentSearchFormats + `)
+ AND EXISTS (` + visible + ` LIMIT 1 OFFSET 0)
+ LIMIT 1)`
+	var found bool
+	if err := s.db.QueryRowContext(ctx, s.Rebind(query), destination).Scan(&found); err != nil {
+		return false, fmt.Errorf("check visible document search versions: %w", err)
+	}
+	return found, nil
+}
+
+func (s *Store) documentSearchVersionsQuery(destination string, scope *personscope.Scope) (string, []any) {
+	if scope != nil {
+		visible, scopeArgs := documentSearchMessageWhere(scope)
+		fileHash := `LOWER(COALESCE(NULLIF(a.content_hash,''), SUBSTR(a.storage_path,4)))`
+		query := `WITH scoped_messages AS MATERIALIZED (
+ SELECT m.id, COALESCE(m.sent_at,m.received_at,m.internal_date) AS occurred_at
+ FROM messages m
+ JOIN conversations cv ON cv.id = m.conversation_id
+ WHERE ` + visible + `
+)
+ SELECT d.version_id
+ FROM scoped_messages m
+ JOIN attachments a ON a.message_id = m.id
+ JOIN docbank_attachment_deliveries d
+  ON d.destination_key = ? AND d.content_hash = ` + fileHash + ` AND d.state = 'delivered'
+  AND (` + documentSearchFormats + `)
+ WHERE ` + docbankAttachmentEligibleWhere() + `
+ GROUP BY d.version_id
+ ORDER BY MAX(` + s.loopTimeKey("m.occurred_at") + `) DESC NULLS LAST, d.version_id`
+		return query, append(scopeArgs, destination)
+	}
+	with, query, args := s.documentSearchRows(destination, nil, documentSearchFormats, nil)
+	return with + ` SELECT d.version_id` + query + ` GROUP BY d.version_id ORDER BY MAX(` + s.loopTimeKey("COALESCE(m.sent_at,m.received_at,m.internal_date)") + `) DESC NULLS LAST, d.version_id`, args
+}
+
 // DocumentSearchVersions returns visible delivered document versions, newest message first.
 func (s *Store) DocumentSearchVersions(ctx context.Context, destination string, scope *personscope.Scope) ([]string, error) {
-	with, query, args := s.documentSearchRows(destination, scope, documentSearchFormats, nil)
-	query = with + ` SELECT d.version_id` + query + ` GROUP BY d.version_id ORDER BY MAX(` + s.loopTimeKey("COALESCE(m.sent_at,m.received_at,m.internal_date)") + `) DESC NULLS LAST, d.version_id`
+	query, args := s.documentSearchVersionsQuery(destination, scope)
 	rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list document search versions: %w", err)
@@ -157,7 +204,7 @@ func (s *Store) DocumentSearchOccurrences(ctx context.Context, destination strin
 	for i, id := range versionIDs {
 		versionArgs[i] = id
 	}
-	with, query, args := s.documentSearchRows(destination, scope, `d.version_id IN (?`+strings.Repeat(",?", len(versionIDs)-1)+`)`, versionArgs)
+	with, query, args := s.documentSearchRows(destination, scope, `d.version_id IN (?`+strings.Repeat(",?", len(versionIDs)-1)+`) AND (`+documentSearchFormats+`)`, versionArgs)
 	query = with + `, duplicates AS (
  SELECT d.version_id, d.attachment_id, m.id AS message_id, cv.id AS conversation_id,
  d.filename, ` + containingTitleMCVSQL + ` AS containing_title,

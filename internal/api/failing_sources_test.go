@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,9 +47,9 @@ func TestHealthDegradesWhileSourceIsFailing(t *testing.T) {
 	t.Parallel()
 	monitor, recoverSource := failingBeeper(t)
 	srv := NewServerWithOptions(ServerOptions{
-		Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080, APIKey: "secret-key"}},
-		Logger:         testLogger(),
-		FailingSources: monitor.Failing,
+		Config:     &config.Config{Server: config.ServerConfig{APIPort: 8080, APIKey: "secret-key"}},
+		Logger:     testLogger(),
+		SyncAlerts: monitor.Snapshot,
 	})
 
 	public := healthResponseForServer(t, srv)
@@ -81,13 +84,122 @@ func TestSourceStatusReportsFailingRun(t *testing.T) {
 	require.NoError(t, err)
 	monitor, _ := failingBeeper(t)
 	srv := NewServerWithOptions(ServerOptions{
-		Config:         &config.Config{Server: config.ServerConfig{APIPort: 8080}},
-		Store:          st,
-		Logger:         testLogger(),
-		FailingSources: monitor.Failing,
+		Config:     &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Store:      st,
+		Logger:     testLogger(),
+		SyncAlerts: monitor.Snapshot,
 	})
 
 	status := sourceStatusFor(t, srv)
 	assert.Equal(t, syncalert.FailingThreshold, status.ConsecutiveFailures)
 	require.NotNil(t, status.FailingSince)
+}
+
+func TestHealthReportsNeedsAttentionSeparatelyFromDegraded(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	snap := syncalert.Snapshot{
+		Attention: []syncalert.AttentionSource{{
+			SourceID:            11,
+			SourceType:          "beeper",
+			Identifier:          "dead-bridge",
+			Reason:              syncalert.AttentionReasonReanchorRequired,
+			Hint:                syncalert.ReanchorHint(11, "dead-bridge"),
+			ConsecutiveFailures: 3,
+			FailingSince:        time.Now().UTC(),
+			LastError:           "anchor mismatch",
+		}},
+	}
+	monitor := syncalert.NewSnapshotMonitor(func(context.Context) (syncalert.Snapshot, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return snap, nil
+	}, nil, testLogger())
+	require.NoError(t, monitor.Refresh(t.Context()))
+
+	srv := NewServerWithOptions(ServerOptions{
+		Config:     &config.Config{Server: config.ServerConfig{APIPort: 8080, APIKey: "secret-key"}},
+		Logger:     testLogger(),
+		SyncAlerts: monitor.Snapshot,
+	})
+
+	public := healthResponseForServer(t, srv)
+	assert.Equal(t, HealthStatusNeedsAttention, public.Status, "attention source must not report degraded")
+	assert.Empty(t, public.FailingSources)
+	assert.Empty(t, public.AttentionSources, "public health must not name attention sources")
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
+	req.Header.Set("X-Api-Key", "secret-key")
+	resp := httptest.NewRecorder()
+	srv.Router().ServeHTTP(resp, req)
+	require.Equal(t, http.StatusOK, resp.Code)
+	var owner HealthResponse
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &owner))
+	assert.Equal(t, HealthStatusNeedsAttention, owner.Status)
+	assert.Empty(t, owner.FailingSources)
+	require.Len(t, owner.AttentionSources, 1)
+	assert.Equal(t, int64(11), owner.AttentionSources[0].SourceID)
+	assert.Equal(t, "dead-bridge", owner.AttentionSources[0].Identifier)
+	assert.Equal(t, syncalert.AttentionReasonReanchorRequired, owner.AttentionSources[0].Reason)
+	assert.Contains(t, owner.AttentionSources[0].Hint, "update-account --source-id 11 --history-only")
+
+	// When a schedulable source is also failing, degraded takes precedence while
+	// owner /api/v1/health reports both lists.
+	mu.Lock()
+	snap.Failing = []syncalert.Source{{
+		SourceID:            12,
+		SourceType:          "beeper",
+		Identifier:          "live-failing",
+		ConsecutiveFailures: 3,
+		FailingSince:        time.Now().UTC(),
+		LastError:           "unauthorized (401)",
+	}}
+	mu.Unlock()
+	require.NoError(t, monitor.Refresh(t.Context()))
+
+	assert.Equal(t, HealthStatusDegraded, healthResponseForServer(t, srv).Status)
+	resp2 := httptest.NewRecorder()
+	req2 := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/health", nil)
+	req2.Header.Set("X-Api-Key", "secret-key")
+	srv.Router().ServeHTTP(resp2, req2)
+	require.Equal(t, http.StatusOK, resp2.Code)
+	var ownerBoth HealthResponse
+	require.NoError(t, json.Unmarshal(resp2.Body.Bytes(), &ownerBoth))
+	assert.Equal(t, HealthStatusDegraded, ownerBoth.Status)
+	assert.Len(t, ownerBoth.FailingSources, 1)
+	assert.Len(t, ownerBoth.AttentionSources, 1)
+
+	// Clearing both returns status to ok.
+	mu.Lock()
+	snap = syncalert.Snapshot{}
+	mu.Unlock()
+	require.NoError(t, monitor.Refresh(t.Context()))
+	assert.Equal(t, HealthStatusOK, healthResponseForServer(t, srv).Status)
+}
+
+func TestUpdateCLIAccountHistoryOnlyNotifiesSyncAlerts(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("beeper", "dead-bridge")
+	require.NoError(t, err)
+
+	var pokes atomic.Int32
+	srv := NewServerWithOptions(ServerOptions{
+		Config:                   &config.Config{Server: config.ServerConfig{APIPort: 8080}},
+		Store:                    st,
+		Logger:                   testLogger(),
+		OnSourceLifecycleChanged: func() { pokes.Add(1) },
+	})
+
+	req := httptest.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		"/api/v1/cli/account",
+		strings.NewReader(fmt.Sprintf(`{"source_id":%d,"history_only":true}`, src.ID)),
+	)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.Router().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, int32(1), pokes.Load(), "history-only update must poke the sync-alert monitor")
 }

@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/taskclient"
+	"go.kenn.io/msgvault/internal/vector"
 )
 
 const (
@@ -314,6 +316,15 @@ var settingsCatalog = []settingDefinition{
 	numberSetting("beeper.rate_limit_qps", settingsGroupSources, func(c *config.Config) float64 { return c.Beeper.RateLimitQPS }),
 	boolSetting("inline.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Inline.Enabled }),
 	stringSetting("inline.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Inline.Schedule }),
+	boolSetting("github.enabled", settingsGroupSources, func(c *config.Config) bool { return c.GitHub.Enabled }),
+	stringSetting("github.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.GitHub.Schedule }),
+	boolSetting("parcel.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Parcel.Enabled }),
+	stringSetting("parcel.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Parcel.Schedule }),
+	boolSetting("telegram.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Telegram.Enabled }),
+	stringSetting("telegram.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Telegram.Schedule }),
+	stringArraySetting("telegram.chats", settingsGroupSources, func(c *config.Config) []string { return c.Telegram.Chats }),
+	stringArraySetting("telegram.exclude_chats", settingsGroupSources, func(c *config.Config) []string { return c.Telegram.ExcludeChats }),
+	boolSetting("telegram.channels", settingsGroupSources, func(c *config.Config) bool { return c.Telegram.Channels }),
 	boolSetting("feeds.enabled", settingsGroupSources, func(c *config.Config) bool { return c.Feeds.Enabled }),
 	stringSetting("feeds.schedule", settingsGroupSources, nil, func(c *config.Config) string { return c.Feeds.Schedule }),
 	configuredBoolSetting("inline.media", settingsGroupAttachments, func(c *config.Config) bool { return c.Inline.Media == nil || *c.Inline.Media }, func(c *config.Config) bool { return c.Inline.Media == nil }),
@@ -604,6 +615,14 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
 		return
 	}
+	if s.sharedTextProvider(r.Context(), current) {
+		for _, update := range request.Updates {
+			if sharedTextProviderSetting(update.Key) {
+				writeError(w, http.StatusPreconditionFailed, "settings_conflict", "Search provider changed; reload settings and retry")
+				return
+			}
+		}
+	}
 	credentials, err := providercredentials.Read(current.TokensDir())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "settings_read_failed", "Could not read settings")
@@ -611,12 +630,33 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	edits, restartRequired, err := settingsEdits(current, request.Updates)
 	if err != nil {
+		if fieldErr, ok := errors.AsType[*vector.FieldError](err); ok {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+			return
+		}
 		if errors.Is(err, errInvalidSettingUpdate) {
 			writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 			return
 		}
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	enabled, endpoint, touched := current.Integrations.Kata.Enabled, current.Integrations.Kata.Endpoint, false
+	for _, edit := range edits {
+		switch edit.Key {
+		case "integrations.kata.enabled":
+			enabled = edit.Value.(bool) //nolint:forcetypeassert // settingsEdits validates and converts the value.
+			touched = true
+		case "integrations.kata.endpoint":
+			endpoint = edit.Value.(string) //nolint:forcetypeassert // settingsEdits validates and converts the value.
+			touched = true
+		}
+	}
+	if touched && enabled && strings.TrimSpace(endpoint) == "" {
+		if _, err := taskclient.DiscoverLocalKata(r.Context()); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.LocalKataMessage())
+			return
+		}
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
 		prepareFirstEnrichmentEnable(current, request.Updates, credentials)
@@ -715,6 +755,13 @@ func (s *Server) writeSettingsConfigError(w http.ResponseWriter, err error) {
 	case errors.Is(err, config.ErrAmbiguousConfigTarget), errors.Is(err, config.ErrUnsafeConfigTarget):
 		writeError(w, http.StatusConflict, "settings_edit_rejected", "Settings could not be edited safely")
 	case errors.Is(err, config.ErrInvalidConfigCandidate):
+		var fieldErr *vector.FieldError
+		if errors.As(err, &fieldErr) && errors.Is(fieldErr, vector.ErrRequired) {
+			if _, ok := settingsDefinitionByKey()[fieldErr.Key]; ok {
+				writeError(w, http.StatusUnprocessableEntity, "validation_failed", metadataForSetting(fieldErr.Key).label+" is required.")
+				return
+			}
+		}
 		writeError(w, http.StatusUnprocessableEntity, "validation_failed", "One or more settings are invalid")
 	default:
 		writeError(w, http.StatusInternalServerError, "settings_write_failed", "Could not write settings")
@@ -733,12 +780,50 @@ func (s *Server) readPersistedSettings() (config.ConfigFile, *config.Config, err
 	return snapshot, loaded, nil
 }
 
+// sharedTextProvider reports whether the runtime follows a shared embedding
+// server, named or built in, that the saved settings don't configure.
+func (s *Server) sharedTextProvider(ctx context.Context, saved *config.Config) bool {
+	s.importMu.Lock()
+	controller := s.localEmbeddings
+	s.importMu.Unlock()
+	if controller == nil {
+		return false
+	}
+	status, err := controller.Inspect(ctx)
+	if err != nil {
+		return false
+	}
+	return status.Provider == "server" || (status.Provider == "builtin" && !saved.Vector.TextProviderConfigured())
+}
+
+// sharedTextProviderSettings are the settings the shared server supplies.
+// Tuning settings such as timeout and batch size stay editable.
+var sharedTextProviderSettings = map[string]struct{}{
+	"vector.enabled":                    {},
+	"vector.embeddings.api_format":      {},
+	"vector.embeddings.endpoint":        {},
+	"vector.embeddings.api_key_env":     {},
+	"vector.embeddings.api_key":         {},
+	"vector.embeddings.model":           {},
+	"vector.embeddings.document_prefix": {},
+	"vector.embeddings.query_prefix":    {},
+	"vector.embeddings.dimension":       {},
+	"vector.embeddings.max_input_chars": {},
+}
+
+func sharedTextProviderSetting(key string) bool {
+	_, ok := sharedTextProviderSettings[key]
+	return ok
+}
+
 func (s *Server) buildSettingsResponse(
 	ctx context.Context,
 	cfg *config.Config,
 	credentials providercredentials.Snapshot,
 	pendingRestart bool,
 ) (SettingsResponse, error) {
+	_, _, runtimeConfig := s.vectorComponents()
+	shared := s.sharedTextProvider(ctx, cfg)
 	settings := make([]Setting, 0, len(settingsCatalog))
 	for _, definition := range settingsCatalog {
 		metadata := metadataForSetting(definition.key)
@@ -782,6 +867,12 @@ func (s *Server) buildSettingsResponse(
 			setting.Secret = &SecretSettingState{Configured: value != "", Hint: secretHint(value)}
 		} else {
 			setting.Value = settingValue(definition.kind, definition.read(cfg))
+		}
+		if shared && sharedTextProviderSetting(definition.key) {
+			setting.Inherited = true
+			if setting.Secret == nil {
+				setting.Value = settingValue(definition.kind, definition.read(&config.Config{Vector: runtimeConfig}))
+			}
 		}
 		settings = append(settings, setting)
 	}
@@ -995,6 +1086,9 @@ func settingsEdits(current *config.Config, updates []SettingUpdate) ([]config.Ed
 			value = normalizeSettingValue(update.Key, converted)
 		}
 		if err := validateSettingUpdate(update.Key, value, definition.options); err != nil {
+			if text, ok := value.(string); ok && text == "" {
+				return nil, false, &vector.FieldError{Key: update.Key, Err: vector.ErrRequired}
+			}
 			return nil, false, fmt.Errorf("%w: %s", errInvalidSettingUpdate, update.Key)
 		}
 		edits = append(edits, config.Edit{Key: update.Key, Value: value})

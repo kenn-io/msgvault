@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { createAPIClient } from '../../api/client';
 import { mailFileImport } from '../../sources/mail-file-import.svelte';
 import ImportMailFile from './ImportMailFile.svelte';
-import { resetMailFileImport } from '../../sources/mail-file-import.test-support';
+import { openImportStream, resetMailFileImport } from '../../sources/mail-file-import.test-support';
 
 afterEach(resetMailFileImport);
 
@@ -19,9 +19,7 @@ function daemon({ stream, files = [] as Record<string, unknown>[] }: { stream?: 
     calls.push({ path, body });
     if (path === '/api/v1/mail-files') return Response.json({ files });
     if (stream !== undefined) return new Response(stream);
-    return new Response(new ReadableStream({
-      start(controller) { request.signal.addEventListener('abort', () => controller.error(new DOMException('Aborted', 'AbortError'))); },
-    }));
+    return openImportStream(request).response;
   });
   const runs = () => calls.filter(call => call.path === '/api/v1/cli/run');
   return { client, runs };
@@ -81,5 +79,5 @@ it('says the file must be on the computer running msgvault', () => {
 it('says when Downloads has no mail files', async () => {
   render(ImportMailFile, { client: daemon().client });
   await fireEvent.click(screen.getByRole('button', { name: 'Look in Downloads' }));
-  await screen.findByText(/^No .mbox or .pst files in Downloads./);
+  await screen.findByText(/^No .zip, .mbox, or .pst files in Downloads./);
 });

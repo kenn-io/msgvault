@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '@kenn-io/kit-ui';
   import { formatBytes, formatShortDate } from '../../util/format';
   import type { ExploreFileFact } from '../../explore/models';
 
@@ -6,12 +7,14 @@
     files,
     totalCount = 0,
     loading = false,
-    error = ''
+    error = '',
+    onRetry = undefined
   }: {
     files: ExploreFileFact[];
     totalCount?: number;
     loading?: boolean;
     error?: string;
+    onRetry?: () => void;
   } = $props();
 
   const chronological = $derived([...files].sort((left, right) =>
@@ -29,6 +32,7 @@
     <p role="status">Loading file facts…</p>
   {:else if error}
     <p role="alert">{error}</p>
+    {#if onRetry}<div><Button label="Retry" size="sm" surface="soft" onclick={onRetry} /></div>{/if}
   {:else if chronological.length === 0}
     <p>No files in this context.</p>
   {:else}

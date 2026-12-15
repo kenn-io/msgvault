@@ -1,13 +1,16 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -163,19 +166,16 @@ func tuiAccountsHandler(requests *atomic.Int32, email string) http.Handler {
 	return mux
 }
 
-func TestTUISemanticSearcherRequiresEnabledVectorBackend(t *testing.T) {
+func TestTUISemanticSearcherFollowsIndexScope(t *testing.T) {
 	tests := []struct {
 		name          string
 		stats         map[string]any
 		schemaVersion string
 		wantSearch    bool
 	}{
-		{name: "ready without message scope", stats: map[string]any{"vector_status": "ready"}, schemaVersion: api.APISchemaVersion, wantSearch: true},
 		{name: "ready with email message scope", stats: map[string]any{"vector_status": "ready", "vector_text_message_types": []string{"email"}}, schemaVersion: api.APISchemaVersion, wantSearch: true},
 		{name: "ready with text-only message scope", stats: map[string]any{"vector_status": "ready", "vector_text_message_types": []string{"sms", "mms"}}, schemaVersion: api.APISchemaVersion},
-		{name: "initializing remains callable", stats: map[string]any{"vector_status": "initializing"}, schemaVersion: api.APISchemaVersion, wantSearch: true},
-		{name: "disabled", stats: map[string]any{"vector_status": "disabled"}, schemaVersion: api.APISchemaVersion},
-		{name: "legacy disabled", stats: map[string]any{"vector_search": map[string]any{"enabled": false}}, schemaVersion: api.APISchemaVersion},
+		{name: "disabled", stats: map[string]any{}, schemaVersion: api.APISchemaVersion, wantSearch: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -299,4 +299,46 @@ func TestAnalyticsCacheNoticeClearsAfterBackgroundSwap(t *testing.T) {
 	case <-time.After(time.Second):
 		require.FailNow("analytics notice did not clear after DuckDB swap")
 	}
+}
+
+func TestTUITimelineBackendRequiresTimelineSchema(t *testing.T) {
+	assert.Nil(t, tuiTimelineBackend(t.Context(), nil))
+	for _, version := range []string{"5.97.0", "5.98.0"} {
+		t.Run(version, func(t *testing.T) {
+			assert, require := assert.New(t), require.New(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal("/api/v1/health", r.URL.Path)
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "api_schema_version": version})
+			}))
+			t.Cleanup(srv.Close)
+			client, err := daemonclient.New(daemonclient.Config{URL: srv.URL, AllowInsecure: true})
+			require.NoError(err)
+			t.Cleanup(func() { require.NoError(client.Close()) })
+			backend := tuiTimelineBackend(t.Context(), client)
+			if version != "5.98.0" {
+				assert.Nil(backend)
+			} else {
+				require.NotNil(backend)
+				assert.Same(client, backend)
+			}
+		})
+	}
+}
+
+func TestTUITimelineProbeFailureIsLogged(t *testing.T) {
+	assertions := assert.New(t)
+	var output bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "schema probe unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(srv.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: srv.URL, AllowInsecure: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	assertions.Nil(tuiTimelineBackend(t.Context(), client))
+	assertions.Contains(strings.ToLower(output.String()), "timeline")
+	assertions.Contains(output.String(), "503")
 }

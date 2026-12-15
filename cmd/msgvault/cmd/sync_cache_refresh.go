@@ -47,9 +47,13 @@ func manualSyncCLICommand(args []string) bool {
 		switch args[1] {
 		case "facebook-comments", "instagram-comments", "instagram-mentions", "facebook-messages", "instagram-messages":
 			return args[2] == "sync"
+		case "github", "parcel":
+			return args[2] == "sync"
 		case "feeds":
 			// add archives the items a new feed lists now.
 			return args[2] == "sync" || args[2] == "add"
+		case "caldav":
+			return args[2] == "sync"
 		}
 		return false
 	}

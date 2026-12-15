@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -18,7 +19,7 @@ func TestConfirmDefaultIdentity_HappyPath(t *testing.T) {
 
 	src, err := s.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err)
-	confirmDefaultIdentity(t.Context(), io.Discard, s, src.ID, "alice@example.com", "alice@example.com", "account-identifier", slog.New(slog.DiscardHandler))
+	identityops.ConfirmDefaultIdentity(t.Context(), io.Discard, s, src.ID, "alice@example.com", "alice@example.com", "account-identifier", slog.New(slog.DiscardHandler))
 	rows, err := s.ListAccountIdentities(src.ID)
 	require.NoError(err)
 	require.Len(rows, 1, "got %+v", rows)
@@ -33,13 +34,13 @@ func TestConfirmDefaultIdentity_EmptyIdentifierIsNoOp(t *testing.T) {
 
 	src, err := s.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err)
-	confirmDefaultIdentity(t.Context(), io.Discard, s, src.ID, "alice@example.com", "", "account-identifier", slog.New(slog.DiscardHandler))
+	identityops.ConfirmDefaultIdentity(t.Context(), io.Discard, s, src.ID, "alice@example.com", "", "account-identifier", slog.New(slog.DiscardHandler))
 	rows, _ := s.ListAccountIdentities(src.ID)
 	assert.Empty(t, rows, "want empty, got %+v", rows)
 }
 
 // TestConfirmDefaultIdentity_LegacyMigrationOverridesNoDefault pins the
-// documented behavior: skipping confirmDefaultIdentity (simulating
+// documented behavior: skipping ConfirmDefaultIdentity (simulating
 // --no-default-identity) does NOT prevent MigrateLegacyIdentityConfig from
 // writing the address.
 func TestConfirmDefaultIdentity_LegacyMigrationOverridesNoDefault(t *testing.T) {
@@ -49,7 +50,7 @@ func TestConfirmDefaultIdentity_LegacyMigrationOverridesNoDefault(t *testing.T) 
 
 	_, err := s.GetOrCreateSource("gmail", "alice@example.com")
 	require.NoError(err)
-	// Simulate --no-default-identity: do not call confirmDefaultIdentity.
+	// Simulate --no-default-identity: do not call ConfirmDefaultIdentity.
 	// Then run startup migrations with a non-empty legacy address list.
 	applied, _, _, _, err := s.MigrateLegacyIdentityConfig([]string{"alice@example.com"}) //nolint:dogsled // 5-return migration; test needs only applied+err
 	require.NoError(err)

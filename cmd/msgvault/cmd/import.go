@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
@@ -91,6 +92,7 @@ imports the rest. Android msgstore.db imports reject both flags.`,
 	command.Flags().StringVar(&importWhatsAppAfter, "after", "", "only Apple messages on or after this date (YYYY-MM-DD)")
 	command.Flags().StringVar(&importWhatsAppBefore, "before", "", "only Apple messages before this date (YYYY-MM-DD)")
 	command.Flags().BoolVar(&noDefaultIdentityImportWhatsApp, "no-default-identity", false, noDefaultIdentityHelp)
+	command.Flags().Bool("no-build-cache", false, "skip analytics cache refresh after this import")
 	command.Flags().StringVar(&format, "format", "database", "input format: database or text")
 	command.Flags().StringVar(&textOpts.ChatID, "chat-id", "", "stable caller-chosen chat key (text only)")
 	command.Flags().StringVar(&textOpts.ChatType, "chat-type", "", "direct or group (text only)")
@@ -102,7 +104,16 @@ imports the rest. Android msgstore.db imports reject both flags.`,
 	return command
 }
 
+func importNoBuildCacheFlag(cmd *cobra.Command) bool {
+	if cmd == nil || cmd.Flags().Lookup("no-build-cache") == nil {
+		return false
+	}
+	skip, err := cmd.Flags().GetBool("no-build-cache")
+	return err == nil && skip
+}
+
 func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
+	noBuildCache := importNoBuildCacheFlag(cmd)
 	state := invocationFromCommand(cmd)
 	if state == nil || state.cfg == nil {
 		return errors.New("configuration is unavailable")
@@ -188,6 +199,9 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	if err != nil {
 		if ctx.Err() != nil {
 			fmt.Println("\nImport interrupted. Run again to continue.")
+			if noBuildCache {
+				return nil
+			}
 			return rebuildCacheAfterWrite(ctx, dbPath, state)
 		}
 		return fmt.Errorf("import failed: %w", err)
@@ -199,7 +213,7 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 	// Auto-default-identity must run BEFORE the legacy migration
 	// retry — see comment in account_identity.go.
 	if !noDefaultIdentityImportWhatsApp && summary.SourceID != 0 {
-		confirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, importPhone, importPhone, "phone-e164", state.logger)
+		identityops.ConfirmDefaultIdentity(post, cmd.OutOrStdout(), s, summary.SourceID, importPhone, importPhone, "phone-e164", state.logger)
 	}
 
 	if summary.SourceID != 0 {
@@ -241,6 +255,9 @@ func runWhatsAppImport(cmd *cobra.Command, sourcePath string) error {
 		fmt.Printf("  Rate:           %.0f messages/sec\n", rate)
 	}
 
+	if noBuildCache {
+		return nil
+	}
 	return rebuildCacheAfterWrite(ctx, dbPath, state)
 }
 

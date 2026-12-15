@@ -141,6 +141,24 @@ func TestSchemaVersionSyncRunIndexUpgrade(t *testing.T) {
 	}
 }
 
+func TestSchemaVersionAttachmentRepairIndexUpgrade(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	_, err := f.Store.DB().ExecContext(ctx, `DROP INDEX idx_sync_run_items_phase_message`)
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(ctx, `UPDATE archive_metadata SET value = '69' WHERE key = 'schema_version'`)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.InitSchemaContext(ctx))
+	require.NoError(t, f.Store.ValidateSchemaContext(ctx))
+	query := `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_sync_run_items_phase_message'`
+	if f.Store.IsPostgreSQL() {
+		query = `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'idx_sync_run_items_phase_message'`
+	}
+	var count int
+	require.NoError(t, f.Store.DB().QueryRowContext(ctx, query).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
 func TestSchemaVersionMeetingDecisionsPreviousUpgrade(t *testing.T) {
 	require := require.New(t)
 	f := storetest.New(t)
@@ -461,6 +479,11 @@ var (
 		64: "48f5b98789087105b9a1941abaa7ee036e019424f5fe4cf001d0eb981b559b4e",
 		65: "b61f0397b229e6861f42d17ab38cee1a6622d4124be1173ef0060d7f527f2862",
 		66: "36381a771307cf228f945bcdd08b2c8bcd1da92f8d01f906b5f44c0a9ccda986",
+		67: "bfa947d947e2ec3726954184ccfeccc1b748469b38f3dfc8d7b1f2b7b6f5ada8",
+		68: "dd47401fa2ed019529b66fb85cca2cc4e7a3e3b54ebd05a7f5010b1e4a142a0b",
+		69: "46c6003138b2c113a8adf2fea6a46b9dcf82ebf9aa41fae783e67e65d31dc222",
+		70: "106553e11ee971c278f86b252ae206fce2e9d7975035c22d085440e1e0f9909f",
+		71: "242e5d4e81c28817dc8c9f0c28c7ee0027e1e2c0570e0eac6f9001e5c4f882b7",
 	}
 	schemaContractPostgresDigests = []string{
 		1:  "7c554ff06468af9bf30950e6e4f2954b52f84d7dd0e6708f4fdd932fda007ed3",
@@ -524,6 +547,11 @@ var (
 		64: "f313e1eb7bbe4564f00c54df304a5a8e4976af63b96480d07fe70657a934559e",
 		65: "8f306a1a35648a600b1b84279e3205776f947eb32e76aa1c94af18a851193d6b",
 		66: "8f306a1a35648a600b1b84279e3205776f947eb32e76aa1c94af18a851193d6b",
+		67: "f12792f5d173604d80a8d5023291d4aa0064a575e7c9bd19165fa31dbb4fed13",
+		68: "d1bbf8ba945db801c617826ec4a8e6e6faad32dc68edb2489e5780a2675e0633",
+		69: "8f040b4463fad8577a7cc9c2896e644de6df6342c86cf4c3e5a498200e3e53c5",
+		70: "d9275e421295fba8fb4f42b456ce211701676f9371e0fa3decd75d41a6d4b48b",
+		71: "5a4958373bb801d36a26dc922316520f2f29499765c37103bd55ecc5e082eedc",
 	}
 )
 

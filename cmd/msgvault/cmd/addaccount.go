@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -627,12 +628,12 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		// set-semantics merge handles the case where the legacy
 		// [identity] block contains the same address. Reverse order
 		// would leave the source without its own account identifier
-		// because confirmDefaultIdentity skips on any existing rows.
+		// because ConfirmDefaultIdentity skips on any existing rows.
 		if err := setDefaultIdentityOptOut(storeCtx, cmd, s, source, noDefaultIdentityAddAccount); err != nil {
 			return err
 		}
 		if !noDefaultIdentityAddAccount {
-			confirmDefaultIdentity(storeCtx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
+			identityops.ConfirmDefaultIdentity(storeCtx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 		}
 		if err := runPostSourceCreateMigrationsForInvocation(storeCtx, s, state); err != nil {
 			return fmt.Errorf("account saved, but couldn't finish setup: %w", err)
@@ -695,7 +696,7 @@ func runAddAccountLocal(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if !noDefaultIdentityAddAccount {
-		confirmDefaultIdentity(storeCtx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
+		identityops.ConfirmDefaultIdentity(storeCtx, cmd.OutOrStdout(), s, source.ID, email, email, "account-identifier", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(storeCtx, s, state); err != nil {
 		return fmt.Errorf("account saved, but couldn't finish setup: %w", err)

@@ -490,8 +490,10 @@ func TestManagedEmbeddingsBuildUsesSavedRecipeAndRunningArchive(t *testing.T) {
 			saved.Vector.DBPath = filepath.Join(dir, "other-vectors.db")
 			if scenario == "published builtin" {
 				endpoint := localEmbeddingEndpoint
+				oldDir := localEmbeddingsDir
 				localEmbeddingEndpoint = func(context.Context, embedlocal.Options) (string, error) { return provider.URL, nil }
-				t.Cleanup(func() { localEmbeddingEndpoint = endpoint })
+				localEmbeddingsDir = func() (string, error) { return filepath.Join(dir, "embeddings"), nil }
+				t.Cleanup(func() { localEmbeddingEndpoint, localEmbeddingsDir = endpoint, oldDir })
 				saved.Vector.Enabled = false
 				saved.Vector.Embeddings.Model = ""
 				saved.Vector.Embeddings.Endpoint = ""

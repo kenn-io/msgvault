@@ -54,29 +54,47 @@ type KataCreate struct {
 }
 
 func NewKata(options ClientOptions) (*KataClient, error) {
-	transport, err := New(options)
+	transport, err := newClient(options, false)
 	if err != nil {
 		return nil, err
 	}
 	return &KataClient{transport: transport}, nil
 }
 
-// ConnectKata requires an explicit endpoint and checks the native API and project.
+// ConnectKata discovers a local endpoint when none is configured and checks the native API and project.
 func ConnectKata(ctx context.Context, cfg IntegrationConfig) (*KataClient, error) {
 	if !cfg.Enabled {
 		return nil, ErrNotFound
 	}
-	client, err := NewKata(ClientOptions{Endpoint: cfg.Endpoint, APIKey: cfg.APIKey,
+	local := strings.TrimSpace(cfg.Endpoint) == ""
+	if local {
+		endpoint, err := DiscoverLocalKata(ctx)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Endpoint = endpoint
+	}
+	transport, err := newClient(ClientOptions{Endpoint: cfg.Endpoint, APIKey: cfg.APIKey,
 		TrustPrivateNetwork: cfg.TrustPrivateNetwork,
-		Timeout:             cfg.Timeout, MaxResponseBytes: cfg.MaxResponseBytes, HTTPClient: cfg.HTTPClient})
+		Timeout:             cfg.Timeout, MaxResponseBytes: cfg.MaxResponseBytes, HTTPClient: cfg.HTTPClient}, !local)
 	if err != nil {
 		return nil, err
 	}
+	client := &KataClient{transport: transport}
 	if err := client.checkSchema(ctx); err != nil {
 		return nil, err
 	}
 	project := strings.TrimSpace(cfg.DefaultProject)
 	id, err := client.resolveProject(ctx, project)
+	if local && project == "msgvault" && errors.Is(err, ErrWrongProject) {
+		request := kata.InitProjectRequestBody{Name: &project, Actor: new(writeActor)}
+		var response kata.InitProjectResponseBody
+		createErr := client.transport.doJSON(ctx, http.MethodPost, "/api/v1/projects", request, nil, &response, http.StatusOK, http.StatusCreated)
+		id, err = client.resolveProject(ctx, project)
+		if errors.Is(err, ErrWrongProject) && createErr != nil && !errors.Is(createErr, ErrConflict) {
+			return nil, createErr
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -125,8 +143,10 @@ func (c *KataClient) resolveProject(ctx context.Context, name string) (int64, er
 	if name == c.project {
 		return c.projectID, nil
 	}
+	transport := *c.transport
+	transport.maxResponseBytes = max(transport.maxResponseBytes, issueListMaxResponseBytes)
 	var response kata.ListProjectsResponseBody
-	if err := c.transport.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, nil, &response, http.StatusOK); err != nil {
+	if err := transport.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, nil, &response, http.StatusOK); err != nil {
 		return 0, err
 	}
 	for _, project := range response.Projects {

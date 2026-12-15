@@ -735,3 +735,61 @@ func TestFutureSplitChecksChangedRecurrenceTimeZone(t *testing.T) {
 		})
 	}
 }
+
+func TestAllDayOverlapUsesFirstExistingInstant(t *testing.T) {
+	got, err := overlapInstant(gcal.EventDateTime{Date: "2026-09-06"}, "America/Santiago")
+	require.NoError(t, err)
+	assert.Equal(t, "2026-09-06T04:00:00Z", got.UTC().Format(time.RFC3339))
+}
+
+func TestOverlapInstantRetainsValidationAndAbsoluteTimes(t *testing.T) {
+	for _, tt := range []struct{ date, zone string }{
+		{"2026-02-30", "UTC"},
+		{"2026-09-06", ""},
+		{"2026-09-06", "Invalid/Zone"},
+	} {
+		_, err := overlapInstant(gcal.EventDateTime{Date: tt.date}, tt.zone)
+		require.ErrorIs(t, err, ErrInvalid)
+	}
+	want := time.Date(2026, time.September, 6, 3, 45, 0, 0, time.UTC)
+	got, err := overlapInstant(gcal.EventDateTime{DateTime: want}, "")
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
+}
+
+func TestFutureSplitAcrossSkippedMidnight(t *testing.T) {
+	for _, tc := range []struct {
+		name, start, end string
+		overlaps         bool
+	}{
+		{"overlaps retained day", "2026-09-06T03:30:00Z", "2026-09-06T04:30:00Z", true},
+		{"starts at retained end", "2026-09-06T04:00:00Z", "2026-09-06T05:00:00Z", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, r := fixture(t)
+			f.Calendars[0].TimeZone = "America/Santiago"
+			start, err := time.Parse(time.RFC3339, tc.start)
+			require.NoError(t, err)
+			end, err := time.Parse(time.RFC3339, tc.end)
+			require.NoError(t, err)
+			r.Action, r.EventID, r.Scope, r.OriginalStart = "update", "series", "future", "2026-09-06"
+			r.Event = gcal.EventInput{Start: &gcal.EventDateTime{DateTime: start, TimeZone: "UTC"}, End: &gcal.EventDateTime{DateTime: end, TimeZone: "UTC"}, Recurrence: &[]string{"RRULE:FREQ=DAILY;COUNT=3"}}
+			f.EventsByID["team@example.com"] = map[string]gcal.Event{"series": {ID: "series", Start: gcal.EventDateTime{Date: "2026-09-05"}, End: gcal.EventDateTime{Date: "2026-09-06"}, Recurrence: []string{"RRULE:FREQ=DAILY;COUNT=4"}}}
+			f.instances = []gcal.Event{{ID: "instance", RecurringEventID: "series", OriginalStartTime: gcal.EventDateTime{Date: "2026-09-06"}, Start: gcal.EventDateTime{Date: "2026-09-06"}, End: gcal.EventDateTime{Date: "2026-09-07"}}}
+			result, err := s.Execute(t.Context(), r, nil)
+			if tc.overlaps {
+				require.ErrorIs(t, err, ErrInvalid)
+				require.ErrorContains(t, err, "overlaps a retained occurrence")
+				assert.Empty(t, f.calls)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, []string{"patch:series", "insert"}, f.calls)
+			require.Len(t, result.Plan, 2)
+			require.NotNil(t, f.patchInputs[0].Recurrence)
+			assert.Contains(t, *f.patchInputs[0].Recurrence, "RRULE:FREQ=DAILY;UNTIL=20260905")
+			assert.Equal(t, r.Event.Start, f.input.Start)
+			assert.Equal(t, r.Event.End, f.input.End)
+		})
+	}
+}

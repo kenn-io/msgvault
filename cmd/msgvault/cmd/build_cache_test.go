@@ -395,7 +395,7 @@ func enableSQLiteWAL(t *testing.T, dbPath string) {
 // TestRunBuildCacheLocalSkipsDeferredIdentityMigration pins that the
 // daemon-owned build-cache child never applies the deferred legacy identity
 // migration: it can run concurrently with an ingest command, and populating
-// account_identities before that ingest's confirmDefaultIdentity would
+// account_identities before that ingest's ConfirmDefaultIdentity would
 // suppress the source's own address.
 func TestRunBuildCacheLocalSkipsDeferredIdentityMigration(t *testing.T) {
 	cfg := testConfigValue()

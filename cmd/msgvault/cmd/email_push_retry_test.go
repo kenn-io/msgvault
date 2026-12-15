@@ -107,23 +107,25 @@ func TestEmailPushListenerRetriesTransientStoreRead(t *testing.T) {
 	s := scheduler.New(func(context.Context, string) error { return errors.New("unexpected sync") }).WithLogger(slog.New(slog.DiscardHandler))
 	requirements.NoError(s.AddAccount(binding.identifier, "0 0 * * *"))
 	ctx, cancel := context.WithCancel(t.Context())
-	attempts := make(chan int, 4)
-	releaseRetry := make(chan struct{})
+	attempts := make(chan int, 2)
 	retryDelay := func(attempt int) time.Duration {
-		attempts <- attempt
-		if attempt >= 1 {
-			select {
-			case <-releaseRetry:
-			case <-ctx.Done():
-			}
+		select {
+		case attempts <- attempt:
+		case <-ctx.Done():
+			return time.Hour
 		}
-		return 0
+		if attempt == 0 {
+			return 0
+		}
+		// Park inside waitEmailPushRetry on listenerCtx.Done() rather than
+		// unblocking on parent ctx.Done() with a zero delay before child
+		// cancellation propagates.
+		return time.Hour
 	}
 	done := make(chan struct{})
 	go func() { defer close(done); runIMAPPushListener(ctx, binding, st, s, state, retryDelay) }()
 	t.Cleanup(func() {
 		cancel()
-		close(releaseRetry)
 		release()
 		<-done
 		<-s.Stop().Done()
@@ -138,7 +140,11 @@ func TestEmailPushListenerRetriesTransientStoreRead(t *testing.T) {
 			requirements.FailNow("transient store failure permanently stopped the listener", "before attempt %d", wantAttempt)
 		}
 	}
-	<-retry
+	select {
+	case <-retry:
+	case <-done:
+		requirements.FailNow("listener stopped before logging reconnect warning")
+	}
 	select {
 	case <-done:
 		requirements.FailNow("listener stopped while the store stayed locked")

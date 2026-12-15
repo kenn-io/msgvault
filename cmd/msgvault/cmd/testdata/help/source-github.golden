@@ -1,0 +1,14 @@
+Archive GitHub activity
+
+Usage:
+  msgvault source github [command]
+
+Available Commands:
+  sync        Archive threads touched by your GitHub account
+
+Flags:
+  -h, --help[=true|false]   help for github
+
+Global Flags: --agent-allow-insecure, --agent-token-file, --agent-url, --config, --home, --local, --log-file, --log-level, --log-sql, --log-sql-slow-ms, --no-log-file, --remote, -v/--verbose (see 'msgvault --help')
+
+Use "msgvault source github [command] --help" for more information about a command.

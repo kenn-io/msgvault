@@ -189,7 +189,7 @@ try {
                     # so a reader of the log can tell which package they belong to.
                     $duration = $elapsed.TotalSeconds.ToString('F3', [cultureinfo]::InvariantCulture) + 's'
                     if ($run.Process.ExitCode -eq 0) {
-                        $stdout -split '\r?\n' | Where-Object { $_ -match '^\s*--- (PASS|SKIP): ' } | ForEach-Object { Write-Host $_ }
+                        $stdout -split '\r?\n' | Where-Object { $_ -match '^-test\.shuffle |^\s*--- (PASS|SKIP): ' } | ForEach-Object { Write-Host $_ }
                         Write-Host "ok  `t$importPath`t$duration"
                         Write-Host ("ok shard {0}, batch {1}/{2} ({3:N1}s)" -f ($i + 1), ($run.Batch + 1), $batches[$i].Count, $elapsed.TotalSeconds)
                     } else {
@@ -197,6 +197,7 @@ try {
                         Write-Error ("shard {0}, batch {1} failed with exit code {2}" -f ($i + 1), ($run.Batch + 1), $run.Process.ExitCode) -ErrorAction Continue
                         if ($stdout) { Write-Output $stdout }
                         if ($stderr) { Write-Error $stderr -ErrorAction Continue }
+                        Write-Output "-test.run=$($batches[$i][$run.Batch])"
                         Write-Output "FAIL`t$importPath`t$duration"
                     }
                     $run.Process.Dispose()
@@ -226,7 +227,7 @@ try {
                     '--format', 'standard-verbose', '--format-icons', 'text',
                     '--jsonfile', (Join-Path $scratch "shard$i-batch$($run.Batch).json"),
                     '--raw-command', '--', $test2json, '-t', '-p', $importPath,
-                    $testBinary, '-test.v=test2json'
+                    $testBinary, '-test.v=test2json', '-test.shuffle=on'
                 )) {
                     $startInfo.ArgumentList.Add($argument)
                 }

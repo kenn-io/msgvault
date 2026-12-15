@@ -12,9 +12,11 @@ Kata owns the issue, including its title, state, and history.
 ## Connect Kata
 
 Kata issues share the [`[integrations.kata]`](../configuration.md#integrationskata)
-connection used by person agendas. Before you start, make sure the configured
-project already exists in Kata, then configure the connection on the daemon and
-restart it.
+connection used by person agendas. On macOS or Linux, leave the address blank
+to use Kata on the same computer. msgvault creates the default `msgvault`
+project on first connection if needed; other projects must already exist. On
+Windows, enter Kata’s address and API key. Restart msgvault after saving.
+Connecting with a blank address requires Kata 0.27.0 or later.
 
 msgvault attributes its writes to the actor associated with your Kata
 credential. Because a static Kata token has no actor, msgvault writes as
@@ -140,7 +142,7 @@ retrying the same link posts any missing comment from the recorded quote, even
 when the source is gone. Kata replays a comment that already landed for 7 days;
 a retry after that posts the quote again.
 
-When `[integrations.kata]` is enabled and an endpoint is configured, MCP
+When `[integrations.kata]` is enabled, MCP
 clients get `prepare_kata_evidence`, `find_kata_issues`, and
 `get_kata_issue_context`. The `create_kata_issue` and `link_kata_evidence`
 tools appear only with `msgvault mcp --allow-kata-writes` (and

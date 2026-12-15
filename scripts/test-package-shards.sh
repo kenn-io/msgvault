@@ -6,7 +6,7 @@
 # many cores the runner has. This compiles the package once, lists its tests,
 # deals them by recorded duration if the package has a weights file for the
 # selected database, or round-robin otherwise. Each shard runs with -test.run
-# pinned to its names; tests, order within shards, and binary stay unchanged.
+# pinned to its names and runs them in random order, printing the seed.
 #
 # Every shard's test2json events are collected in gotestsum/<suite>.json under
 # the current directory, the file CI uploads as an artifact. The suite defaults
@@ -110,7 +110,7 @@ for ((i = 0; i < active_shards; i++)); do
 		TIMEFORMAT=%3R
 		{ time "$work/gotestsum" --format standard-verbose --format-icons text --jsonfile "$work/shard-$i.json" \
 			--raw-command -- "$work/test2json" -t -p "$import_path" \
-			"$test_binary" -test.v=test2json "-test.run=$pattern" "-test.timeout=$timeout" >"$work/shard-$i.out" 2>&1; } 2>"$work/shard-$i.time"
+			"$test_binary" -test.v=test2json -test.shuffle=on "-test.run=$pattern" "-test.timeout=$timeout" >"$work/shard-$i.out" 2>&1; } 2>"$work/shard-$i.time"
 	) &
 	pids+=($!)
 done
@@ -134,7 +134,7 @@ for ((i = 0; i < active_shards; i++)); do
 		cat "$work/shard-$i.json" >>"$json"
 	fi
 	if [ "$status" -eq 0 ]; then
-		awk '/^[[:space:]]*--- (PASS|SKIP): /' "$work/shard-$i.out"
+		awk '/^-test\.shuffle |^[[:space:]]*--- (PASS|SKIP): /' "$work/shard-$i.out"
 		printf 'ok  \t%s\t%s\n' "$import_path" "$(elapsed "$i")"
 		seconds=$(LC_ALL=C awk '/^--- (PASS|SKIP|FAIL): / { seconds += substr($4, 2) } END { print seconds + 0 }' "$work/shard-$i.out")
 		echo "ok shard $((i + 1)): $count tests, ${seconds}s"
@@ -142,6 +142,7 @@ for ((i = 0; i < active_shards; i++)); do
 		failed=1
 		echo "shard $((i + 1)) failed" >&2
 		cat "$work/shard-$i.out"
+		echo "-test.run=^($(paste -sd '|' "$work/shard-$i.names"))$"
 		printf 'FAIL\t%s\t%s\n' "$import_path" "$(elapsed "$i")"
 	fi
 done

@@ -1,20 +1,29 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync/atomic"
 	"time"
 
+	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/jobctx"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/syncalert"
 )
 
 // syncAlertInterval is how often the daemon rereads sync history for
-// failing sources. Scheduled runs refresh it as soon as they end; the
-// interval catches syncs run by CLI commands and sources retired since.
+// failing sources. Failed scheduled runs trigger an immediate refresh; the
+// interval catches recoveries, CLI syncs, and retired sources.
 const syncAlertInterval = 5 * time.Minute
+
+// syncAlertQueryTimeout bounds one read of sync history, so a slow read
+// cannot hold a read transaction open across WAL checkpoints.
+const syncAlertQueryTimeout = time.Minute
 
 // syncAttempts connects scheduled sync attempts to the failing-source
 // monitor, which reads sync history.
@@ -24,26 +33,45 @@ type syncAttempts struct {
 	logger  *slog.Logger
 }
 
-// syncAttemptKey carries the newest sync run ID when a scheduled run
-// started; runs above it belong to the attempt.
+// syncAttemptKey carries a syncAttemptState for the active scheduled run.
 type syncAttemptKey struct{}
 
-// newSyncAttempts builds the daemon's failing-source monitor and loads its
-// baseline, so a source that fails again while the daemon starts is still
-// reported. Each source that starts or stops failing is logged and, when
-// configured, passed to the alert command.
-func newSyncAttempts(ctx context.Context, s *store.Store, alertCommand []string, logger *slog.Logger) *syncAttempts {
+// syncAttemptState tracks where sync history stood when a scheduled run
+// started and whether any source failed during the run.
+type syncAttemptState struct {
+	before int64
+	failed atomic.Bool
+}
+
+func isSyncAttemptFailure(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	err = jobctx.ErrorAfterYield(ctx, err,
+		scheduler.ErrReschedule,
+		scheduler.ErrDeferUntilNextTrigger,
+		jobctx.ErrRunBudgetExceeded,
+	)
+	return err != nil && !errors.Is(err, context.Canceled)
+}
+
+// newSyncAttempts builds the daemon's failing-source monitor. The monitor's
+// Run loads its baseline in the background; scheduled sync attempts wait for
+// it, so a source that fails again while the daemon starts is still
+// reported. Each scheduled source that starts or stops failing is logged and,
+// when configured, passed to the alert command; unschedulable sources (such as
+// re-anchor-blocked or config-filtered sources) are separated into the
+// attention list so health does not stay degraded for them.
+func newSyncAttempts(ctx context.Context, s *store.Store, cfg *config.Config, logger *slog.Logger) *syncAttempts {
+	var alertCommand []string
+	if cfg != nil {
+		alertCommand = cfg.Sync.AlertCommand
+	}
 	command := syncalert.CommandNotifier(ctx, alertCommand, logger)
-	monitor := syncalert.NewMonitor(func(ctx context.Context) ([]syncalert.Source, error) {
-		runs, err := s.ListSourceFailureRuns(ctx, syncalert.FailingThreshold)
-		if err != nil {
-			return nil, err
-		}
-		sources := make([]syncalert.Source, 0, len(runs))
-		for _, run := range runs {
-			sources = append(sources, syncalert.Source(run))
-		}
-		return sources, nil
+	monitor := syncalert.NewSnapshotMonitor(func(ctx context.Context) (syncalert.Snapshot, error) {
+		ctx, cancel := context.WithTimeout(ctx, syncAlertQueryTimeout)
+		defer cancel()
+		return listSyncAlertSnapshot(ctx, s, cfg)
 	}, func(tr syncalert.Transition) {
 		if tr.Failing {
 			logger.Warn("source sync is failing",
@@ -60,22 +88,78 @@ func newSyncAttempts(ctx context.Context, s *store.Store, alertCommand []string,
 			command(tr)
 		}
 	}, logger)
-	if err := monitor.Refresh(ctx); err != nil {
-		logger.Warn("could not check for failing sources", "error", err)
-	}
 	return &syncAttempts{store: s, monitor: monitor, logger: logger}
 }
 
-// wrap marks where sync history stood when a scheduled run started, so
-// record can tell whether the attempt wrote its own sync run, and refreshes
-// the monitor when the run ends.
+func listSyncAlertSnapshot(ctx context.Context, s *store.Store, cfg *config.Config) (syncalert.Snapshot, error) {
+	runs, err := s.ListSourceFailureRuns(ctx, syncalert.FailingThreshold)
+	if err != nil {
+		return syncalert.Snapshot{}, err
+	}
+	blocked, err := s.ListReanchorBlockedSources(ctx)
+	if err != nil {
+		return syncalert.Snapshot{}, err
+	}
+	var snap syncalert.Snapshot
+	for _, run := range runs {
+		if reason := cfg.SourceFilterReason(run.SourceType, run.Identifier); reason != "" {
+			snap.Attention = append(snap.Attention, syncalert.AttentionSource{
+				SourceID:            run.SourceID,
+				SourceType:          run.SourceType,
+				Identifier:          run.Identifier,
+				Reason:              reason,
+				Hint:                syncalert.ConfigFilterHint(run.SourceID, run.SourceType, run.Identifier, reason),
+				ConsecutiveFailures: run.ConsecutiveFailures,
+				FailingSince:        run.FailingSince,
+				LastSuccessAt:       run.LastSuccessAt,
+				LastError:           run.LastError,
+			})
+			continue
+		}
+		snap.Failing = append(snap.Failing, syncalert.Source(run))
+	}
+	for _, src := range blocked {
+		snap.Attention = append(snap.Attention, syncalert.AttentionSource{
+			SourceID:            src.SourceID,
+			SourceType:          src.SourceType,
+			Identifier:          src.Identifier,
+			Reason:              syncalert.AttentionReasonReanchorRequired,
+			Hint:                syncalert.ReanchorHint(src.SourceID, src.Identifier),
+			ConsecutiveFailures: src.ConsecutiveFailures,
+			FailingSince:        src.FailingSince,
+			LastSuccessAt:       src.LastSuccessAt,
+			LastError:           cmp.Or(src.LastError, src.MarkerReason),
+		})
+	}
+	slices.SortFunc(snap.Attention, func(a, b syncalert.AttentionSource) int {
+		return cmp.Or(
+			cmp.Compare(a.SourceType, b.SourceType),
+			cmp.Compare(a.Identifier, b.Identifier),
+		)
+	})
+	return snap, nil
+}
+
+// wrap waits for the monitor's baseline, marks where sync history stood when
+// a scheduled run started so record can tell whether the attempt wrote its
+// own sync run, and refreshes the monitor only when the run failed.
 func (a *syncAttempts) wrap(run func(context.Context) error) func(context.Context) error {
 	return func(ctx context.Context) error {
-		defer a.monitor.Poke()
-		if before, err := a.store.LatestSyncRunID(ctx); err == nil {
-			ctx = context.WithValue(ctx, syncAttemptKey{}, before)
+		select {
+		case <-a.monitor.Baseline():
+		case <-ctx.Done():
+			return ctx.Err()
 		}
-		return run(ctx)
+		var attempt *syncAttemptState
+		if before, err := a.store.LatestSyncRunID(ctx); err == nil {
+			attempt = &syncAttemptState{before: before}
+			ctx = context.WithValue(ctx, syncAttemptKey{}, attempt)
+		}
+		err := run(ctx)
+		if isSyncAttemptFailure(ctx, err) || (attempt != nil && attempt.failed.Load()) {
+			a.monitor.Poke()
+		}
+		return err
 	}
 }
 
@@ -84,14 +168,14 @@ func (a *syncAttempts) wrap(run func(context.Context) error) func(context.Contex
 // expired or an API key is missing. Without it the failure never reaches
 // sync history and the source never counts as failing.
 func (a *syncAttempts) record(ctx context.Context, sourceType, identifier string, err error) {
-	if a == nil || err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) ||
-		errors.Is(err, jobctx.ErrYieldedToWaiter) || errors.Is(err, jobctx.ErrRunBudgetExceeded) {
+	if a == nil || !isSyncAttemptFailure(ctx, err) {
 		return
 	}
-	before, ok := ctx.Value(syncAttemptKey{}).(int64)
+	attempt, ok := ctx.Value(syncAttemptKey{}).(*syncAttemptState)
 	if !ok {
 		return // not a scheduled run
 	}
+	attempt.failed.Store(true)
 	src, lookupErr := a.store.GetSourceByTypeAndIdentifier(ctx, sourceType, identifier)
 	if lookupErr != nil {
 		return // never archived, or not stored under this identifier
@@ -100,7 +184,7 @@ func (a *syncAttempts) record(ctx context.Context, sourceType, identifier string
 	if latestErr != nil && !errors.Is(latestErr, store.ErrSyncRunNotFound) {
 		return
 	}
-	if latest != nil && latest.ID > before {
+	if latest != nil && latest.ID > attempt.before {
 		return // the importer recorded this attempt
 	}
 	// Finish the record once begun, so a stop request cannot leave it running.

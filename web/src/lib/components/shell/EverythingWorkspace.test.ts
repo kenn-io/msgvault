@@ -10,6 +10,7 @@ import { meetingAction, meetingActions, meetingFixtureResponse } from '../../mee
 import { createCaptureClient } from '../../telemetry/capture.test-support';
 import { IntegrationReadiness } from '../../kata/kata-ready.svelte';
 import { mediaReadinessKey } from '../../search/media-ready.svelte';
+import { searchModePreference } from '../../search/modes';
 import { LOAD_THROUGH_END_MAX_PAGES } from '../../explore/paging';
 import { sourceGroup } from '../../explore/fixtures.test-support';
 import { ExploreState, parseExploreURLState } from '../../explore/state.svelte';
@@ -19,7 +20,7 @@ import { emulateScrollLayout, scrollBoxOf } from '../explore/everything-table.te
 vi.mock('../../telemetry/screen-views', () => ({ startScreenViewReporting: () => () => {} }));
 
 const telemetryEvents: Array<{ event: string; properties: { kind: string } }> = [];
-beforeEach(() => { telemetryEvents.length = 0; });
+beforeEach(() => { telemetryEvents.length = 0; searchModePreference.reset(); });
 const createAPIClient = (fetchFn: typeof fetch, localFetch: typeof fetch = async () => Response.json({ host: 'archive.example.test', enabled: true, provider: 'builtin', download_bytes: 0, phase: 'idle', done_bytes: 0, total_bytes: 0 })) => createCaptureClient(async (input, init) => {
   const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
   if (path === '/api/v1/deletions') return Response.json({ manifests: [] });
@@ -469,6 +470,20 @@ describe('EverythingWorkspace', () => {
     state.destroy();
   });
 
+  it('explains the full-text candidate limit', async () => {
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json(exploreResponse({
+      rows: [entry(1)], candidate_pool_saturated: true
+    })));
+    const state = new ExploreState(window);
+    state.replaceTransient({ query: 'meeting', searchMode: 'full_text' });
+    const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
+
+    expect(await screen.findByText('Searched only the 10,000 most recent matches.')).toBeDefined();
+    rendered.unmount();
+    state.destroy();
+  });
+
   it('explains how to refine a semantic search when the candidate pool is capped', async () => {
     window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
@@ -518,7 +533,7 @@ describe('EverythingWorkspace', () => {
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
     expect(await screen.findByText(/Semantic index: 50% of 2 items/)).toBeDefined();
-    expect((await screen.findByRole('alert')).textContent).toContain('Vector search is still building.');
+    expect(await screen.findByText('Vector search is still building.')).toBeDefined();
     expect(screen.getByRole('radio', { name: 'Semantic' }).getAttribute('aria-checked')).toBe('true');
     expect(state.current.searchMode).toBe('semantic');
     rendered.unmount();
@@ -1718,6 +1733,39 @@ describe('EverythingWorkspace', () => {
   });
 
 
+  it('retries the explore page from a reading pane whose cache is unavailable', async () => {
+    const initialState = {
+      schemaVersion: 1, workspace: 'everything', query: '', searchMode: 'full_text', filters: [],
+      groupingChain: [], presentation: 'table', sort: [{ field: 'occurred_at', direction: 'desc' }],
+      columns: ['kind', 'people', 'title', 'excerpt', 'time', 'attachments'], columnWidths: {},
+      activeRow: 'message:1', selectedRow: 'message:1', inspectorPinned: true,
+      conversationAnchor: null, scrollAnchor: { key: 'message:1', offset: 0 }
+    };
+    window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify(initialState))}`);
+    let explores = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      if (!new URL(request.url).pathname.endsWith('/explore')) return Response.json(exploreResponse());
+      if (++explores === 1) {
+        return Response.json({ error: 'cache_unavailable', message: 'Cache missing.', readiness: 'absent', recovery_action: 'msgvault build-cache' }, { status: 503 });
+      }
+      return Response.json(exploreResponse({ rows: [entry(1)], total_count: 1 }));
+    });
+    const state = new ExploreState(window);
+    const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
+    try {
+      const pane = await screen.findByRole('complementary', { name: /^Reading pane/ });
+      await within(pane).findByText(/Cache missing\./);
+      await fireEvent.click(within(pane).getByRole('button', { name: 'Retry' }));
+      expect(await screen.findByRole('complementary', { name: 'Reading pane: Synthetic subject 1' })).toBeDefined();
+      expect(explores).toBe(2);
+    } finally {
+      rendered.unmount();
+      state.destroy();
+    }
+  });
+
+
   it('restores a later selected row with earlier focus geometry through Back and Forward', async () => {
     const initialState = {
       schemaVersion: 1, workspace: 'everything', query: '', searchMode: 'full_text', filters: [],
@@ -2119,7 +2167,7 @@ describe('EverythingWorkspace', () => {
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Restoration network failed.');
+    expect(await screen.findByText('Error code: unknown')).toBeDefined();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(state.current.activeRow).toBe('message:5000');
     expect(state.current.scrollAnchor).toEqual({ key: 'message:4990', offset: 3 });
@@ -2155,10 +2203,10 @@ describe('EverythingWorkspace', () => {
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Restoration network failed.');
+    expect(await screen.findByText('Error code: unknown')).toBeDefined();
     expect(state.current.activeRow).toBe('message:1200');
     expect(state.current.scrollAnchor).toEqual({ key: 'message:1190', offset: 3 });
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry restoration' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
     const grid = screen.getByRole('grid', { name: 'Messages results' }) as HTMLDivElement;
     await waitFor(() => expect(scrollBoxOf(grid).scrollTop).toBe(1189 * 36 + 3));
@@ -2665,10 +2713,10 @@ describe('EverythingWorkspace', () => {
     const state = new ExploreState(window);
     const rendered = render(AppShell, { client: createAPIClient(fetchFn), state });
 
-    expect((await screen.findByRole('alert')).textContent).toContain('Grouped restoration interrupted.');
+    expect(await screen.findByText('Error code: unknown')).toBeDefined();
     expect(state.current.activeRow).toBe('group:source:1200');
     expect(state.current.scrollAnchor).toEqual({ key: 'group:source:1190', offset: 3 });
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry restoration' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
     const grid = screen.getByRole('grid', { name: 'Messages grouped by source' }) as HTMLDivElement;
     await waitFor(() => expect(grid.getAttribute('aria-activedescendant')).toBe('everything-group-3Asource-3A1200'));
@@ -2828,7 +2876,7 @@ describe('EverythingWorkspace', () => {
     // Expanding another message moves the in-thread anchor. The anchor is
     // committed by replacement onto the pane's own history entry, so a
     // single Back closes the pane and restores the pre-open URL exactly.
-    await fireEvent.click(within(reading).getByRole('button', { name: 'Expand message 2 from alice@example.com' }));
+    await fireEvent.click(within(reading).getByRole('button', { expanded: false, name: /^alice@example\.com/ }));
     await waitFor(() => expect(state.current.conversationAnchor).toBe('2'));
     expect(within(reading).getByRole('button', { name: 'Collapse message 2 from alice@example.com' })).toBeDefined();
 
@@ -3058,10 +3106,35 @@ it.each([
   const view = render(AppShell, { client, state });
   try {
     await screen.findByText(message);
-    expect(screen.getByRole('button', { name: 'Open Settings' })).toBeDefined();
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry request' }));
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined();
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Settings' }));
+    await waitFor(() => expect(state.current.workspace).toBe('settings'));
+    state.commitNavigation({ workspace: 'everything' });
     await waitFor(() => expect(requests).toBe(2));
     await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+  } finally { view.unmount(); state.destroy(); }
+});
+
+it('says search by meaning is off once', async () => {
+  window.history.replaceState(null, '', '/');
+  let coverageAnswered = false;
+  const client = createAPIClient(async input => {
+    const path = new URL((input as Request).url).pathname;
+    if (path === '/api/v1/explore') return Response.json({ error: 'vector_not_enabled', message: 'Search is off' }, { status: 503 });
+    if (path.endsWith('/coverage')) {
+      coverageAnswered = true;
+      return Response.json({ status: 'disabled', eligible_count: 0, embedded_count: 0, percentage: 0, cache_revision: 'cache-1', actions: [] });
+    }
+    return Response.json(exploreResponse());
+  });
+  const state = new ExploreState(window);
+  state.replaceTransient({ query: 'example', searchMode: 'semantic' });
+  const view = render(AppShell, { client, state });
+  try {
+    await screen.findByText('Search by meaning is off.');
+    await waitFor(() => expect(coverageAnswered).toBe(true));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(screen.queryByText(/Semantic search is disabled/)).toBeNull();
   } finally { view.unmount(); state.destroy(); }
 });
 

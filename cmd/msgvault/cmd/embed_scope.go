@@ -242,13 +242,17 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 	if !cfg.Enabled || !cfg.Embeddings.LocalOnly {
 		return cfg, nil
 	}
-	dir, err := localEmbeddingsDir()
+	model := cfg.Embeddings.Model
+	dir, err := localEmbeddingsDirFor(ctx, model)
 	if err != nil {
 		return vector.Config{}, fmt.Errorf("local embedding directory: %w", err)
 	}
-	endpoint, err := localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: dir, SkipOllama: true})
+	endpoint, err := localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Model: model, SkipOllama: true})
 	if errors.Is(err, embedlocal.ErrNotFound) {
-		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Confirm: func(context.Context, int64) (bool, error) {
+		installation, installErr := embedlocal.Install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(context.Context, int64) (bool, error) {
+			if stockBuiltinNomic(cfg.Embeddings) {
+				return true, nil
+			}
 			return false, errLocalEmbeddingDownloadRequired
 		}})
 		if errors.Is(installErr, errLocalEmbeddingDownloadRequired) {
@@ -257,7 +261,7 @@ func resolveLocalVectorConfig(ctx context.Context, cfg vector.Config) (vector.Co
 		if installErr != nil {
 			return vector.Config{}, fmt.Errorf("install local embeddings: %w", installErr)
 		}
-		endpoint, err = localEmbeddingEndpoint(ctx, embedlocal.Options{DataDir: installation.DataDir, Executable: installation.Executable, SkipOllama: true})
+		endpoint, err = localEmbeddingEndpointRestarting(ctx, embedlocal.Options{DataDir: dir, Executable: installation.Executable, Model: model, SkipOllama: true})
 	}
 	if err != nil {
 		return vector.Config{}, fmt.Errorf("resolve local embeddings: %w", err)

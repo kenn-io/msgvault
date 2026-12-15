@@ -19,8 +19,10 @@ export interface JobItem {
 }
 const firstLine = (message: string | null | undefined, fallback: string): string => message?.split(/\r?\n/)[0]?.trim() || fallback;
 
-export function collectJobs(sources: readonly SourceStatus[], lanes: readonly OperationLaneStatus[]): JobItem[] {
+/** `importing` names the mail file the browser is importing, if any. */
+export function collectJobs(sources: readonly SourceStatus[], lanes: readonly OperationLaneStatus[], importing?: string): JobItem[] {
   const items: JobItem[] = [];
+  if (importing !== undefined) items.push({ id: 'mail-file-import', name: `Importing ${importing}`, state: 'running', detail: '', target: { kind: 'source' } });
   for (const source of sources) {
     const base = { id: `source:${source.id}`, name: source.display_name || source.identifier, target: { kind: 'source' as const } };
     if (syncRunning(source)) {

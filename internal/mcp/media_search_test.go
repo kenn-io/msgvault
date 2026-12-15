@@ -60,3 +60,23 @@ func TestMediaSearchMCPDaemonRoundTrip(t *testing.T) {
 	assert.True(searchMediaDefinition().availability(capabilitiesFor(ServeOptions{MediaSearcher: client})))
 	assert.False(searchMediaDefinition().availability(capabilitiesFor(ServeOptions{})))
 }
+
+func TestMediaSearchMCPOperationInProgress(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+
+	t.Parallel()
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal("/api/v1/media/search", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"operation_in_progress","message":"msgvault activity has been running for 9m26s"}`))
+	}))
+	t.Cleanup(daemon.Close)
+	client, err := daemonclient.New(daemonclient.Config{URL: daemon.URL, AllowInsecure: true, BusyWaitLimit: -1})
+	require.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	h := &handlers{mediaSearcher: client}
+	res := runToolExpectError(t, ToolSearchMedia, h.searchMedia, map[string]any{"query": "quarterly numbers"})
+	assert.Equal("operation_in_progress: msgvault activity has been running for 9m26s", resultText(t, res))
+}

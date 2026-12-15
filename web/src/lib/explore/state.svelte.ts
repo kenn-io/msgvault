@@ -30,7 +30,7 @@ import { isCalendarDate } from '../directory/dates';
 import { isGroupingDimension, validateGroupingChain } from '../grouping/catalog';
 import { canonicalFingerprint, hasValidSearchAuthority, predicateFingerprint } from './selection';
 import { parseAttachmentSelection } from './attachment-authority';
-import { parseRecordingSelection } from '../archive/recording-selection';
+import { parseRecordingSelection, recordingSelection } from '../archive/recording-selection';
 import { ARCHIVE_MEETING_HISTORY_KEY, parseArchiveMeetingHistory, type ArchiveMeetingHistory } from '../meetings/archive-selection';
 import { relationshipHistoryState } from '../relationships/reader-history';
 import {
@@ -39,11 +39,9 @@ import {
   type SettingsNavigationAuthority
 } from '../carddav/navigation';
 import {
-  availableSearchModeStorage,
   explicitSearchModeFromURL,
   rememberSearchMode,
-  resolveInitialSearchMode,
-  type SearchModeStorage
+  resolveInitialSearchMode
 } from '../search/modes';
 
 const STATE_PARAMETER = 'explore';
@@ -106,8 +104,13 @@ const RESTORATION_INVALIDATING_FIELDS = new Set<keyof ExploreURLState>([
   'operationStartedBefore',
   'operationStatus',
   'settingsAuthority',
-  'settingsCategory'
+  'settingsCategory',
+  'timelineTab',
+  'timelineDate',
+  'timelineWith',
+  'timelineAround'
 ]);
+const TIMELINE_REFERENCE_MAX = 512;
 const FILE_MIME_FAMILIES = new Set<FileMIMEFamily>([
   'image', 'pdf', 'audio', 'video', 'text', 'document', 'archive', 'other'
 ]);
@@ -201,6 +204,10 @@ export const defaultExploreURLState: ExploreURLState = {
   operationStatus: '',
   settingsAuthority: '',
   settingsCategory: 'overview',
+  timelineTab: 'day',
+  timelineDate: '',
+  timelineWith: '',
+  timelineAround: '',
   columns: [...DEFAULT_EXPLORE_COLUMNS],
   columnWidths: {},
   activeRow: null,
@@ -347,6 +354,12 @@ function directoryDay(value: unknown): string {
   return typeof value === 'string' && isCalendarDate(value) ? value : '';
 }
 
+function timelineReference(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  return trimmed.length <= TIMELINE_REFERENCE_MAX ? trimmed : '';
+}
+
 function operationDateBound(value: unknown): string {
   if (typeof value !== 'string' ||
     !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{0,8}[1-9])?Z$/.test(value)) return '';
@@ -418,12 +431,13 @@ function normalize(value: unknown): ExploreURLState {
   const presentation =
     value.presentation === 'table' ||
     value.presentation === 'timeline' ||
-    value.presentation === 'files'
+    value.presentation === 'files' ||
+    value.presentation === 'conversations'
       ? value.presentation
       : defaultExploreURLState.presentation;
   const legacyFacet: RelationshipFacet | undefined =
     value.workspace === 'people' || value.workspace === 'directory' ? 'people' : value.workspace === 'domains' ? 'domains' : undefined;
-  const workspace = value.workspace === 'everything' || value.workspace === 'settings' ||
+  const workspace = value.workspace === 'everything' || value.workspace === 'timeline' || value.workspace === 'settings' ||
     value.workspace === 'files' || value.workspace === 'relationships' ||
     value.workspace === 'sources' ||
     value.workspace === 'deletions'
@@ -536,6 +550,10 @@ function normalize(value: unknown): ExploreURLState {
     operationStatus,
     settingsAuthority,
     settingsCategory: settingsCategory(value.workspace === 'operations' ? 'overview' : value.settingsCategory, settingsAuthority),
+    timelineTab: value.timelineTab === 'person' || value.timelineTab === 'around' ? value.timelineTab : 'day',
+    timelineDate: directoryDay(value.timelineDate),
+    timelineWith: timelineReference(value.timelineWith),
+    timelineAround: timelineReference(value.timelineAround),
     columns: columns(value.columns),
     columnWidths: widths(value.columnWidths),
     activeRow:
@@ -584,7 +602,11 @@ const WORKSPACE_FIELDS: Partial<Record<keyof ExploreURLState, ReadonlyArray<Expl
   relationshipSaved: ['relationships'],
   relationshipSort: ['relationships'],
   settingsAuthority: ['settings'],
-  settingsCategory: ['settings']
+  settingsCategory: ['settings'],
+  timelineTab: ['timeline'],
+  timelineDate: ['timeline'],
+  timelineWith: ['timeline'],
+  timelineAround: ['timeline']
 };
 // Keyboard focus and scroll position live only in browser history.
 const SESSION_ONLY_FIELDS = new Set<keyof ExploreURLState>(['activeRow', 'scrollAnchor']);
@@ -635,6 +657,19 @@ export function parseExploreURLState(search: string): ExploreURLState {
   });
 }
 
+// A /messages/N link opens message N, whether the page loads at it or a host
+// app that embeds the page calls pushState to it and then dispatches popstate.
+export function rewriteMessagePath(browser: Pick<ExploreWindow, 'location' | 'history'>): void {
+  const messageID = Number(/^\/messages\/([1-9]\d*)\/?$/.exec(browser.location.pathname)?.[1]);
+  if (!messageID) return;
+  const search = new URLSearchParams(serializeExploreURLState({
+    ...defaultExploreURLState,
+    selectedRow: recordingSelection(messageID),
+  }));
+  search.delete('mode');
+  browser.history.replaceState(browser.history.state, '', `/?${search}${browser.location.hash}`);
+}
+
 export class ExploreState {
   current = $state<ExploreURLState>(freshDefaults());
   restorationEpoch = $state(1);
@@ -643,7 +678,6 @@ export class ExploreState {
   cancelHeldLeave?: () => void;
   private readonly browser: ExploreWindow;
   private readonly detached: boolean;
-  private readonly preferenceStorage: SearchModeStorage | null;
   private configuredDefaultSearchMode: ExploreSearchMode | undefined;
   private committed: ExploreURLState;
   private historyIndex: number;
@@ -712,22 +746,15 @@ export class ExploreState {
     this.browser.history.pushState(historyEntry(search, this.committed, this.historyIndex), '', `${pathname}${search}${hash}`);
   }
 
-  constructor(
-    browser: ExploreWindow | null = window,
-    preferenceStorage: SearchModeStorage | null = browser === globalThis.window
-      ? availableSearchModeStorage()
-      : null
-  ) {
+  constructor(browser: ExploreWindow | null = window) {
     this.detached = browser === null;
     if (browser === null) {
       this.browser = window;
-      this.preferenceStorage = null;
       this.historyIndex = 0;
       this.committed = normalize(this.current);
       return;
     }
     this.browser = browser;
-    this.preferenceStorage = preferenceStorage;
     this.historyIndex = browser.history.state?.exploreIndex ?? 0;
     browser.history.replaceState({ ...browser.history.state, exploreIndex: this.historyIndex }, '', browser.location.href);
     this.current = this.readURLState();
@@ -769,7 +796,6 @@ export class ExploreState {
     this.configuredDefaultSearchMode = mode;
     const resolved = resolveInitialSearchMode(
       explicitSearchModeFromURL(this.browser.location.search),
-      this.preferenceStorage,
       mode
     );
     if (resolved === this.current.searchMode) return;
@@ -802,7 +828,7 @@ export class ExploreState {
   }
 
   replaceSearchDraft(query: string, searchMode: ExploreSearchMode): void {
-	rememberSearchMode(searchMode, this.preferenceStorage);
+    if (!this.detached) rememberSearchMode(searchMode);
     this.pendingSearchPriorFocus ??= {
       activeRow: this.current.activeRow,
       scrollAnchor: this.current.scrollAnchor
@@ -813,7 +839,7 @@ export class ExploreState {
   }
 
   commitSearch(query: string, searchMode: ExploreSearchMode): void {
-	rememberSearchMode(searchMode, this.preferenceStorage);
+    if (!this.detached) rememberSearchMode(searchMode);
     this.navigate({ query, searchMode, selectedRow: null, conversationAnchor: null, activeRow: null, scrollAnchor: null }, 'push');
   }
 
@@ -839,7 +865,7 @@ export class ExploreState {
   }
 
   commitSearchIn(workspace: ExploreWorkspace, query: string, searchMode: ExploreSearchMode): void {
-    rememberSearchMode(searchMode, this.preferenceStorage);
+    if (!this.detached) rememberSearchMode(searchMode);
     this.navigate({
       workspace,
       query,
@@ -947,6 +973,7 @@ export class ExploreState {
   }
 
   private readURLState(): ExploreURLState {
+    rewriteMessagePath(this.browser);
     const history = this.browser.history.state;
     const parsed = isRecord(history) && history.exploreSearch === this.browser.location.search &&
       isRecord(history.exploreState)
@@ -954,7 +981,6 @@ export class ExploreState {
       : parseExploreURLState(this.browser.location.search);
     parsed.searchMode = resolveInitialSearchMode(
       explicitSearchModeFromURL(this.browser.location.search),
-      this.preferenceStorage,
       this.configuredDefaultSearchMode
     );
     return parsed;

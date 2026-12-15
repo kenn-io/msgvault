@@ -4,11 +4,12 @@ import { SvelteMap } from 'svelte/reactivity';
 import { getTaskIntegrationStatus } from '../../api/generated/api/api';
 import { conversationTaskStatusKey, type ConversationTaskStatus } from './task-status';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../../api/client';
 import { chooseSelectOption } from '../../../test/kit-ui';
 import TaskLinks from './TaskLinks.svelte';
+import { KataReadiness, kataReadinessKey } from '../../kata/kata-ready.svelte';
 
 function expectOneInitialTaskRead(requests: Request[]): void {
   expect(requests.filter(request => request.url.endsWith('/integrations/tasks/status'))).toHaveLength(1);
@@ -16,6 +17,13 @@ function expectOneInitialTaskRead(requests: Request[]): void {
 }
 
 describe('TaskLinks', () => {
+  afterEach(() => {
+    localStorage.setItem('msgvault.tasks.setup-notice-hidden', 'false');
+    window.dispatchEvent(Object.assign(new Event('storage'), {
+      key: 'msgvault.tasks.setup-notice-hidden', newValue: 'false', storageArea: localStorage
+    }));
+  });
+
   it('unlinks two tasks from the same message in sequence', async () => {
     let tasks = [{ id: 'one', title: 'First task' }, { id: 'two', title: 'Second task' }];
     const client = createAPIClient(async input => {
@@ -283,6 +291,55 @@ describe('TaskLinks', () => {
       expect(onsettings).toHaveBeenCalledOnce();
     }
   );
+
+  it.each([
+    ['unreachable', false],
+    ['disabled', true],
+    ['ready', false],
+  ])('shows the disabled notice in the list only when Kata is known to be off (%s)', async (kataState, shown) => {
+    const client = createAPIClient(async input => {
+      const url = (input as Request).url;
+      if (url.endsWith('/integrations/kata/status')) return Response.json({ state: kataState, project: 'example' });
+      if (url.endsWith('/status')) return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
+      return Response.json(taskLookup({ tasks: [{ id: 'cached', title: 'Cached task' }] }));
+    });
+    const readiness = new KataReadiness(client);
+    const context = new Map([[kataReadinessKey, readiness]]);
+    try {
+      if (kataState === 'ready') await waitFor(() => expect(readiness.ready).toBe(true));
+      const reader = render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic' }, context });
+      await screen.findByText('Cached task');
+      await waitFor(() => expect(readiness.absent).toBe(shown));
+      expect(screen.queryByText('Task integration is disabled.') !== null).toBe(shown);
+      if (kataState === 'ready') {
+        reader.unmount();
+        const dialog = render(TaskLinks, { props: { client, messageId: 42, title: 'Synthetic', mode: 'add' }, context });
+        expect(await screen.findByText('Task integration is disabled.')).toBeDefined();
+        dialog.unmount();
+      }
+    } finally { readiness.dispose(); }
+  });
+
+  it('keeps the setup notice hidden after remount when storage rejects writes', async () => {
+    const setItem = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new DOMException('full', 'QuotaExceededError'); });
+    try {
+      const client = createAPIClient(vi.fn(async (input) => {
+        const request = input instanceof Request ? input : new Request(input);
+        return request.url.endsWith('/integrations/tasks/status')
+          ? Response.json({ state: 'disabled', project: 'project', message: 'Task integration is disabled.' })
+          : Response.json(taskLookup({ tasks: [{ id: 'task-1', title: 'Cached task' }] }));
+      }));
+      const first = render(TaskLinks, { client, messageId: 42, title: 'Synthetic' });
+      await fireEvent.click(await screen.findByRole('button', { name: "Don't show again" }));
+      first.unmount();
+
+      render(TaskLinks, { client, messageId: 42, title: 'Synthetic' });
+      expect(await screen.findByText('Cached task')).toBeDefined();
+      expect(screen.queryByRole('button', { name: "Don't show again" })).toBeNull();
+    } finally {
+      setItem.mockRestore();
+    }
+  });
 
   it('hides the disabled setup notice in the reader once asked, and keeps failures and the add dialog', async () => {
     let integrationState = 'disabled';

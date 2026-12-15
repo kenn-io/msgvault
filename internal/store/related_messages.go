@@ -53,8 +53,12 @@ func relatedMessageTargetsQuery(ctx context.Context, tablePrefix string, placeho
 	return query, append(args, scopeArgs...)
 }
 
-// PopulateRelatedMessagesContext keeps links to live alternate messages in the same source.
+// PopulateRelatedMessagesContext resolves explicit import links as well as
+// live alternate representations of a meeting within the same source.
 func PopulateRelatedMessagesContext(ctx context.Context, db SQLReader, rebind func(string) string, lower func(string) string, tablePrefix string, messages []APIMessage) error {
+	if err := populateImportLinks(ctx, db, rebind, lower, tablePrefix, messages); err != nil {
+		return err
+	}
 	var args []any
 	var placeholders []string
 	for _, message := range messages {

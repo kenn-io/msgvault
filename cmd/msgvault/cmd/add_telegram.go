@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/msgvault/internal/clirun"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/telegramsync"
 )
 
@@ -176,7 +177,7 @@ func addTelegramAccount(cmd *cobra.Command, payload string, noDefaultIdentity bo
 			return fmt.Errorf("set Telegram source name: %w", err)
 		}
 		if !noDefaultIdentity {
-			confirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, identifier, identifier, "account-identifier", state.logger)
+			identityops.ConfirmDefaultIdentity(ctx, cmd.OutOrStdout(), s, source.ID, identifier, identifier, "account-identifier", state.logger)
 		}
 		if err := runPostSourceCreateMigrationsForInvocation(ctx, s, state); err != nil {
 			return fmt.Errorf("post-source-create migrations: %w", err)

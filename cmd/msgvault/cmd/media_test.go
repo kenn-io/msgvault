@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -150,3 +154,38 @@ func TestMediaSearchCLINumericGuards(t *testing.T) {
 		require.Error(t, command.ExecuteContext(t.Context()))
 	}
 }
+
+func TestMediaSearchCLIBusyCeilingReportsHolder(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		httpClient := &http.Client{
+			Transport: mediaBusyRoundTripper(func(_ *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusServiceUnavailable,
+					Header:     http.Header{"Content-Type": []string{"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":"operation_in_progress","message":"msgvault activity has been running for 9m26s"}`)),
+				}, nil
+			}),
+		}
+		command := newMediaCmd(func(context.Context) (*daemonclient.Client, func(), error) {
+			client, err := daemonclient.New(daemonclient.Config{
+				URL:           "http://127.0.0.1:8080",
+				AllowInsecure: true,
+				HTTPClient:    httpClient,
+				BusyWaitLimit: 5 * time.Second,
+			})
+			return client, func() {
+				if client != nil {
+					_ = client.Close()
+				}
+			}, err
+		})
+		command.SetArgs([]string{"search", "quartz"})
+		err := command.ExecuteContext(t.Context())
+		require.ErrorContains(t, err, "msgvault activity has been running for 9m26s")
+	})
+}
+
+type mediaBusyRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f mediaBusyRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

@@ -24,7 +24,6 @@ import (
 	"go.kenn.io/msgvault/internal/contentverify"
 	"go.kenn.io/msgvault/internal/deletion"
 	"go.kenn.io/msgvault/internal/export"
-	"go.kenn.io/msgvault/internal/httpretry"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/jsonexact"
 	"go.kenn.io/msgvault/internal/opserr"
@@ -395,6 +394,35 @@ type CLIDeleteDedupedExecute struct {
 	BackupPath string
 }
 
+type CLIDeletionPurgeRequest struct {
+	SourceID       int64
+	Labels         []string
+	MessageIDs     []int64
+	IncludeSynced  bool
+	NoBackup       bool
+	ExpectedTotal  *int64
+	ExpectedDigest string
+}
+
+type CLIDeletionPurgeSource = generated.CliDeletionPurgeSourceResponse
+
+type CLIDeletionPurgePlan struct {
+	Labels            []string                 `json:"labels,omitempty"`
+	Total             int64                    `json:"total"`
+	EstimatedBytes    int64                    `json:"estimated_bytes"`
+	MissingIDs        int64                    `json:"missing_ids,omitempty"`
+	SyncedActiveCount int64                    `json:"synced_active_count,omitempty"`
+	Sources           []CLIDeletionPurgeSource `json:"sources"`
+	Digest            string                   `json:"digest"`
+}
+
+type CLIDeletionPurgeExecute struct {
+	Deleted           int64  `json:"deleted"`
+	BackupPath        string `json:"backup_path,omitempty"`
+	RemovedLooseBlobs int    `json:"removed_loose_blobs"`
+	LooseSweepError   string `json:"loose_sweep_error,omitempty"`
+}
+
 type cliRebuildFTSEvent struct {
 	Type    string `json:"type"`
 	Done    int64  `json:"done,omitzero"`
@@ -411,9 +439,6 @@ type cliStreamEvent struct {
 
 const (
 	apiErrorCodeMessageNotFound = "message_not_found"
-	apiErrorCodeLegacyNotFound  = "not_found"
-	// apiErrorCodeRawMessageNotFound means the message exists without raw data.
-	apiErrorCodeRawMessageNotFound = "raw_message_not_found"
 )
 
 // InitCLIArchive runs setup-style startup work through the CLI-compatible API.
@@ -1299,6 +1324,36 @@ func (c *Client) ExecuteCLIDeleteDeduped(
 	return cliDeleteDedupedExecuteFromGenerated(resp.JSON200), nil
 }
 
+func (c *Client) PlanCLIDeletionPurge(
+	ctx context.Context,
+	req CLIDeletionPurgeRequest,
+) (*CLIDeletionPurgePlan, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.PlanCLIDeletionPurgeResp, error) {
+		return client.PlanCLIDeletionPurgeWithResponse(ctx, &generated.PlanCLIDeletionPurgeRequestOptions{
+			Body: cliDeletionPurgePlanBodyFromRequest(req),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliDeletionPurgePlanFromGenerated(resp.JSON200), nil
+}
+
+func (c *Client) ExecuteCLIDeletionPurge(
+	ctx context.Context,
+	req CLIDeletionPurgeRequest,
+) (*CLIDeletionPurgeExecute, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.ExecuteCLIDeletionPurgeResp, error) {
+		return client.ExecuteCLIDeletionPurgeWithResponse(ctx, &generated.ExecuteCLIDeletionPurgeRequestOptions{
+			Body: cliDeletionPurgeExecuteBodyFromRequest(req),
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliDeletionPurgeExecuteFromGenerated(resp.JSON200), nil
+}
+
 func (c *Client) RebuildCLIFTS(
 	ctx context.Context,
 	progress func(done, total int64),
@@ -1336,99 +1391,25 @@ func (c *Client) RebuildCLIFTS(
 }
 
 func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDetail, error) {
-	// Thread pages can exhaust a remote daemon's shared request burst.
-	policy := backoff.NewExponentialBackOff()
-	policy.InitialInterval = time.Second
-	policy.MaxInterval = 10 * time.Second
-	resp, err := backoff.Retry(ctx, func() (*generated.GetCLIMessageResp, error) {
-		var retryAfter string
-		resp, err := APIResponseWithNotFound(
-			c,
-			func(client *apiclient.Client) (*generated.GetCLIMessageResp, error) {
-				resp, err := client.GetCLIMessageWithResponse(ctx, &generated.GetCLIMessageRequestOptions{
-					Query: &generated.GetCLIMessageQuery{ID: id},
-				})
-				if resp != nil && resp.HTTPResponse != nil {
-					retryAfter = resp.HTTPResponse.Header.Get("Retry-After")
-				}
-				return resp, err
-			},
-			func(*generated.GetCLIMessageResp) error {
-				return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
-			},
-		)
-		if err == nil {
-			return resp, nil
-		}
-		apiErr, ok := errors.AsType[*APIError](err)
-		if !ok || apiErr.Status != http.StatusTooManyRequests {
-			return nil, backoff.Permanent(err)
-		}
-		if delay, ok := httpretry.ParseRetryAfter(retryAfter, 0, time.Now()); ok {
-			return nil, backoff.RetryAfter(delay, err)
-		}
-		return nil, err
-	}, backoff.WithBackOff(policy), backoff.WithMaxElapsedTime(time.Minute))
+	resp, err := APIResponseWithNotFound(
+		c,
+		func(client *apiclient.Client) (*generated.GetCLIMessageResp, error) {
+			return client.GetCLIMessageWithResponse(ctx, &generated.GetCLIMessageRequestOptions{
+				Query: &generated.GetCLIMessageQuery{ID: id},
+			})
+		},
+		func(*generated.GetCLIMessageResp) error {
+			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
+		},
+	)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, backoff.AsRetryError(err).LastErr
+		return nil, err
 	}
 	message := cliMessageDetailFromGenerated(resp.JSON200)
 	if message != nil {
 		message.WebURL = c.messageWebURL(ctx, message.ID)
 	}
 	return message, nil
-}
-
-func (c *Client) GetCLIMessageRaw(ctx context.Context, id string) ([]byte, string, error) {
-	resp, err := APIResponseWithNotFound(
-		c,
-		func(client *apiclient.Client) (*generated.GetCLIMessageRawResp, error) {
-			return client.GetCLIMessageRawWithResponse(ctx, &generated.GetCLIMessageRawRequestOptions{
-				Query: &generated.GetCLIMessageRawQuery{ID: id},
-			})
-		},
-		func(resp *generated.GetCLIMessageRawResp) error {
-			return handleCLIMessageRawNotFound(resp, id)
-		},
-	)
-	if err != nil {
-		return nil, "", err
-	}
-
-	sourceMessageID := ""
-	if resp.HTTPResponse != nil {
-		sourceMessageID = resp.HTTPResponse.Header.Get("X-Msgvault-Source-Message-Id")
-	}
-	return resp.Body, sourceMessageID, nil
-}
-
-func handleCLIMessageRawNotFound(resp *generated.GetCLIMessageRawResp, id string) error {
-	if resp == nil {
-		return fmt.Errorf("API error (%d)", http.StatusNotFound)
-	}
-	if resp.JSON404 != nil {
-		message := ""
-		if resp.JSON404.Message != nil {
-			message = *resp.JSON404.Message
-		}
-		if resp.JSON404.ErrorData == apiErrorCodeMessageNotFound ||
-			(resp.JSON404.ErrorData == apiErrorCodeLegacyNotFound && message == "Message not found") {
-			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
-		}
-		if resp.JSON404.ErrorData == apiErrorCodeRawMessageNotFound {
-			return fmt.Errorf("message %s: %w", id, ErrMessageRawNotFound)
-		}
-		if message != "" {
-			return fmt.Errorf("API error (%d): %s", http.StatusNotFound, message)
-		}
-	}
-	if len(resp.Body) == 0 {
-		return fmt.Errorf("API error (%d): ", http.StatusNotFound)
-	}
-	return fmt.Errorf("API error (%d): %s", http.StatusNotFound, string(resp.Body))
 }
 
 func (c *Client) GetCLIAttachment(ctx context.Context, contentHash string) ([]byte, error) {

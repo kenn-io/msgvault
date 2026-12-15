@@ -7,9 +7,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 	"uuid"
 
 	"go.kenn.io/msgvault/internal/identityindex"
@@ -152,9 +154,9 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 		},
 		dateParam:    func(value time.Time) any { return sqliteutil.TimestampKey(value) },
 		messageTypes: sqliteMessageTypeCondition,
-		candidates: func(ids []int64) (string, any) {
+		candidates: func(ids []int64) (string, []any) {
 			encoded, _ := json.Marshal(ids)
-			return "message_id IN (SELECT value FROM json_each(?))", string(encoded)
+			return "message_id IN (SELECT value FROM json_each(?))", []any{string(encoded)}
 		},
 	})
 	conditions = "NOT internally_deleted AND occurred_at IS NOT NULL AND (" + conditions + ")"
@@ -164,7 +166,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	fullConversations := `WITH full_conversations AS MATERIALIZED (
  SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
 ), `
-	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
+	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, true, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	// Projecting every message's provider state costs a pass over the whole
 	// archive, so count and paging use it only when a filter reads it, and the
 	// page hydration below projects just its own messages.
@@ -200,43 +202,70 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	if err != nil {
 		return nil, fmt.Errorf("page live entries: %w", err)
 	}
+	var pageKeys []liveExplorePageKey
 	var values []string
-	var pageArgs, anchors []any
+	var pageKeyArgs, anchors []any
 	for rows.Next() {
-		var key, kind string
-		var anchor, conversation sql.NullInt64
-		if err := rows.Scan(&key, &kind, &anchor, &conversation, &response.TotalCount); err != nil {
+		var item liveExplorePageKey
+		if err := rows.Scan(&item.entryKey, &item.entryKind, &item.anchorID, &item.conversationID, &response.TotalCount); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
+		item.position = len(pageKeys) + 1
+		pageKeys = append(pageKeys, item)
 		values = append(values, "(?, ?, ?, ?, ?)")
-		pageArgs = append(pageArgs, key, kind, anchor, conversation, len(values))
-		if anchor.Valid {
-			anchors = append(anchors, anchor.Int64)
+		pageKeyArgs = append(pageKeyArgs, item.entryKey, item.entryKind, item.anchorID, item.conversationID, item.position)
+		if item.anchorID.Valid {
+			anchors = append(anchors, item.anchorID.Int64)
 		}
 	}
 	err = errors.Join(rows.Err(), rows.Close())
 	if err != nil {
 		return nil, err
 	}
-	if len(values) == 0 {
+	if len(pageKeys) == 0 {
 		if err := e.queryRowContext(ctx, countSQL, args...).Scan(&response.TotalCount); err != nil {
 			return nil, fmt.Errorf("count live entries: %w", err)
 		}
 		return response, nil
 	}
-	pageArgs = append(pageArgs, args...)
-	pageArgs = append(pageArgs, args...)
-	pageArgs = append(pageArgs, response.TotalCount)
+	// Run member rollup, participant links, and page row hydration as separate
+	// queries inside the same read snapshot so SQLite does not re-expand
+	// entry_core across a deep CTE DAG and trip SQLITE_LIMIT_EXPR_DEPTH.
+	memberArgs := make([]any, 0, len(pageKeyArgs)+2*len(args))
+	memberArgs = append(memberArgs, pageKeyArgs...)
+	memberArgs = append(memberArgs, args...)
+	memberArgs = append(memberArgs, args...)
+	stats, err := e.loadLiveExploreStats(ctx, core, conditions, chat, values, memberArgs)
+	if err != nil {
+		return nil, fmt.Errorf("hydrate live entries: %w", err)
+	}
+	participants, err := e.loadLiveExploreParticipants(ctx, core, conditions, chat, values, memberArgs)
+	if err != nil {
+		return nil, fmt.Errorf("hydrate live entries: %w", err)
+	}
+	hydratedValues := make([]string, 0, len(pageKeys))
+	hydratedArgs := make([]any, 0, len(pageKeys)*4+len(anchors)+1)
+	for _, item := range pageKeys {
+		st, ok := stats[item.entryKey]
+		if !ok {
+			continue
+		}
+		hydratedValues = append(hydratedValues, "(?, ?, ?, ?)")
+		hydratedArgs = append(hydratedArgs, item.entryKey, item.entryKind, st.anchorID, item.position)
+	}
+	if len(hydratedValues) == 0 {
+		return response, nil
+	}
 	// Only conversation rows lack an anchor, and they have no provider state.
 	pageMailboxState := noMailboxStateSQL
 	if len(anchors) > 0 {
 		pageMailboxState = "SELECT * FROM (" + store.MailboxStateSelectSQL("") + ") state WHERE message_id IN (" +
 			strings.TrimSuffix(strings.Repeat("?,", len(anchors)), ",") + ")"
-		pageArgs = append(anchors, pageArgs...)
+		hydratedArgs = append(hydratedArgs, anchors...)
 	}
-	pageCore := fullConversations + "mailbox_state AS (" + pageMailboxState + "), " + entryCore
-	rows, err = e.queryContext(ctx, buildSQLiteExplorePageSQL(pageCore, conditions, chat, values), pageArgs...)
+	hydratedArgs = append(hydratedArgs, response.TotalCount)
+	rows, err = e.queryContext(ctx, buildSQLiteExplorePageSQL(pageMailboxState, hydratedValues), hydratedArgs...)
 	if err != nil {
 		return nil, fmt.Errorf("hydrate live entries: %w", err)
 	}
@@ -244,58 +273,210 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	if err := scanExploreRows(rows, response); err != nil {
 		return nil, err
 	}
+	for i := range response.Rows {
+		row := &response.Rows[i]
+		if st, ok := stats[row.Key]; ok {
+			row.MessageCount = st.messageCount
+			row.HasAttachments = st.hasAttachments
+			row.AttachmentCount = st.attachmentCount
+			row.AttachmentSize = st.attachmentSize
+			row.DeletedFromSource = st.deletedFromSource
+		}
+		if p, ok := participants[row.Key]; ok {
+			row.ParticipantIDs = p.ids
+			row.ParticipantLabels = p.labels
+			row.CounterpartLabel = p.counterpartLabel
+		}
+	}
 	return response, nil
+}
+
+type liveExplorePageKey struct {
+	entryKey       string
+	entryKind      string
+	anchorID       sql.NullInt64
+	conversationID sql.NullInt64
+	position       int
+}
+
+type liveExploreEntryStats struct {
+	anchorID          int64
+	messageCount      int64
+	hasAttachments    bool
+	deletedFromSource bool
+	attachmentCount   int64
+	attachmentSize    int64
+}
+
+type liveExploreEntryParticipants struct {
+	ids              []int64
+	labels           []string
+	counterpartFound bool
+	counterpartLabel string
+}
+
+func buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols string, values []string, materialized bool) string {
+	hint := "NOT MATERIALIZED"
+	if materialized {
+		hint = "MATERIALIZED"
+	}
+	return core + `, page_keys(entry_key, entry_kind, anchor_id, page_conversation_id, position) AS MATERIALIZED (
+ VALUES ` + strings.Join(values, ",") + `
+ ), members AS ` + hint + ` (
+ SELECT ` + selectCols + ` FROM page_keys p JOIN entry_core AS analytical_entries ON analytical_entries.message_id = p.anchor_id
+ WHERE p.entry_kind <> 'conversation' AND (` + conditions + `)
+ UNION ALL
+ SELECT ` + selectCols + ` FROM page_keys p JOIN entry_core AS analytical_entries ON analytical_entries.conversation_id = p.page_conversation_id
+ WHERE p.entry_kind = 'conversation' AND (` + conditions + `) AND (` + chat + `)
+ )`
+}
+
+func (e *LiveExploreEngine) loadLiveExploreStats(
+	ctx context.Context,
+	core, conditions, chat string,
+	values []string,
+	args []any,
+) (map[string]liveExploreEntryStats, error) {
+	const selectCols = `p.entry_key, analytical_entries.message_id, analytical_entries.occurred_at,
+  analytical_entries.has_attachments, analytical_entries.deleted_from_source,
+  (SELECT COUNT(*) FROM attachments a WHERE a.message_id = analytical_entries.message_id) AS attachment_count,
+  (SELECT COALESCE(SUM(a.size), 0) FROM attachments a WHERE a.message_id = analytical_entries.message_id) AS attachment_size`
+	query := buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols, values, false) + `
+ SELECT entry_key, message_id, message_count, has_attachments, deleted_from_source, attachment_count, attachment_size
+ FROM (
+  SELECT m.entry_key, m.message_id,
+   ROW_NUMBER() OVER (PARTITION BY m.entry_key ORDER BY ` + sqliteutil.TimestampKeyFunction + `(m.occurred_at) DESC, m.message_id DESC) AS rn,
+   COUNT(*) OVER (PARTITION BY m.entry_key) AS message_count,
+   MAX(m.has_attachments) OVER (PARTITION BY m.entry_key) AS has_attachments,
+   MAX(m.deleted_from_source) OVER (PARTITION BY m.entry_key) AS deleted_from_source,
+   COALESCE(SUM(m.attachment_count) OVER (PARTITION BY m.entry_key), 0) AS attachment_count,
+   COALESCE(SUM(m.attachment_size) OVER (PARTITION BY m.entry_key), 0) AS attachment_size
+  FROM members m
+ ) WHERE rn = 1`
+	rows, err := e.queryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	stats := make(map[string]liveExploreEntryStats, len(values))
+	for rows.Next() {
+		var key string
+		var st liveExploreEntryStats
+		if err := rows.Scan(
+			&key, &st.anchorID, &st.messageCount, &st.hasAttachments,
+			&st.deletedFromSource, &st.attachmentCount, &st.attachmentSize,
+		); err != nil {
+			return nil, err
+		}
+		stats[key] = st
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return stats, nil
+}
+
+func (e *LiveExploreEngine) loadLiveExploreParticipants(
+	ctx context.Context,
+	core, conditions, chat string,
+	values []string,
+	args []any,
+) (map[string]*liveExploreEntryParticipants, error) {
+	const selectCols = `p.entry_key, analytical_entries.message_id, analytical_entries.sender_id`
+	query := strings.Replace(buildSQLiteExploreMembersCTE(core, conditions, chat, selectCols, values, true), "WITH ", "WITH RECURSIVE ", 1) + `, links AS (
+  SELECT m.entry_key, mr.participant_id FROM members m JOIN message_recipients mr ON mr.message_id = m.message_id
+  UNION
+  SELECT entry_key, sender_id FROM members WHERE sender_id IS NOT NULL
+  UNION
+  SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN conversation_participants cp ON cp.conversation_id = p.page_conversation_id
+  WHERE p.entry_kind = 'conversation'
+ ), owners(id) AS (
+  ` + store.OwnerParticipantIDsSQL() + `
+ ), entry_owners(entry_key, id) AS (
+  SELECT p.entry_key, owners.id FROM page_keys p CROSS JOIN owners
+  WHERE p.entry_kind = 'conversation'
+  UNION
+  SELECT p.entry_key, m.sender_id
+  FROM page_keys p JOIN messages m ON m.conversation_id = p.page_conversation_id
+  WHERE p.entry_kind = 'conversation' AND m.is_from_me AND m.sender_id IS NOT NULL
+ ), owner_cluster(entry_key, id) AS (
+  SELECT entry_key, id FROM entry_owners
+  UNION
+  SELECT c.entry_key, CASE WHEN edge.participant_a = c.id THEN edge.participant_b ELSE edge.participant_a END
+  FROM owner_cluster c JOIN participant_links edge ON edge.participant_a = c.id OR edge.participant_b = c.id
+ )
+ SELECT l.entry_key, l.participant_id, person.id IS NOT NULL,
+  CASE WHEN person.id IS NOT NULL THEN ` + sqlAnalyticalEntriesParticipantLabel("person") + ` ELSE '' END,
+  EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key),
+  EXISTS (SELECT 1 FROM owner_cluster o WHERE o.entry_key = l.entry_key AND o.id = l.participant_id)
+ FROM links l
+ LEFT JOIN participants person ON person.id = l.participant_id
+ ORDER BY l.entry_key, l.participant_id`
+	rows, err := e.queryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	participants := make(map[string]*liveExploreEntryParticipants, len(values))
+	for rows.Next() {
+		var key, label string
+		var participantID int64
+		var hasPerson, ownerKnown, isOwner bool
+		if err := rows.Scan(&key, &participantID, &hasPerson, &label, &ownerKnown, &isOwner); err != nil {
+			return nil, err
+		}
+		entry := participants[key]
+		if entry == nil {
+			entry = &liveExploreEntryParticipants{
+				ids:    make([]int64, 0),
+				labels: make([]string, 0),
+			}
+			participants[key] = entry
+		}
+		entry.ids = append(entry.ids, participantID)
+		if hasPerson {
+			if !utf8.ValidString(label) {
+				label = string([]rune(label))
+			}
+			entry.labels = append(entry.labels, label)
+			if !entry.counterpartFound && ownerKnown && !isOwner {
+				entry.counterpartFound = true
+				entry.counterpartLabel = label
+			}
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for _, entry := range participants {
+		slices.Sort(entry.labels)
+		entry.labels = slices.Compact(entry.labels)
+	}
+	return participants, nil
 }
 
 // noMailboxStateSQL is an empty mailbox_state relation.
 const noMailboxStateSQL = "SELECT CAST(NULL AS INTEGER) AS message_id, CAST(NULL AS TEXT) AS inbox_state, CAST(NULL AS TEXT) AS read_state WHERE 0"
 
-func buildSQLiteExplorePageSQL(core, conditions, chat string, values []string) string {
+func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string {
 	// SQLite's bare grouped columns select one sender row, like DuckDB FIRST.
-	senders := strings.ReplaceAll(sqlPageSenderLabels("SELECT anchor_id FROM page WHERE entry_kind <> 'conversation'"), "FIRST(", "(")
-	return core + `, page_keys(entry_key, entry_kind, anchor_id, page_conversation_id, position) AS MATERIALIZED (
+	senders := strings.ReplaceAll(sqlPageSenderLabels("SELECT anchor_id FROM page"), "FIRST(", "(")
+	return `WITH page(entry_key, entry_kind, anchor_id, position) AS MATERIALIZED (
  VALUES ` + strings.Join(values, ",") + `
- ), members AS MATERIALIZED (
- SELECT p.entry_key, analytical_entries.* FROM page_keys p JOIN entry_core AS analytical_entries ON analytical_entries.message_id = p.anchor_id
- WHERE p.entry_kind <> 'conversation' AND (` + conditions + `)
- UNION ALL
- SELECT p.entry_key, analytical_entries.* FROM page_keys p JOIN entry_core AS analytical_entries ON analytical_entries.conversation_id = p.page_conversation_id
- WHERE p.entry_kind = 'conversation' AND (` + conditions + `) AND (` + chat + `)
- ), stats AS (
- SELECT entry_key, COUNT(*) AS message_count, MAX(has_attachments) AS has_attachments,
- MAX(deleted_from_source) AS deleted_from_source FROM members GROUP BY entry_key
- ), page AS MATERIALIZED (
- SELECT p.entry_key, p.entry_kind, p.position,
- (SELECT message_id FROM members m WHERE m.entry_key = p.entry_key
-  ORDER BY ` + sqliteutil.TimestampKeyFunction + `(occurred_at) DESC, message_id DESC LIMIT 1) AS anchor_id
- FROM page_keys p
- ), links AS (
- SELECT m.entry_key, mr.participant_id FROM members m JOIN message_recipients mr ON mr.message_id = m.message_id
- UNION
- SELECT entry_key, sender_id FROM members WHERE sender_id IS NOT NULL
- UNION
- SELECT p.entry_key, cp.participant_id FROM page_keys p JOIN conversation_participants cp ON cp.conversation_id = p.page_conversation_id
- WHERE p.entry_kind = 'conversation'
- ), page_senders AS (` + senders + `)
+ ), page_mailbox_state AS (` + pageMailboxState + `), page_senders AS (` + senders + `)
  SELECT p.entry_key, p.entry_kind, m.id, m.conversation_id, m.sent_at,
  m.source_id, COALESCE(s.source_type, ''), COALESCE(s.identifier, ''),
  COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''),
  CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(c.title, ''), 'Conversation')
  ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(c.title, ''), m.snippet, '') END,
  COALESCE(m.snippet, ''),
- (SELECT json_group_array(participant_id) FROM (SELECT participant_id FROM links WHERE entry_key = p.entry_key ORDER BY participant_id)),
- (SELECT json_group_array(label) FROM (SELECT ` + sqlAnalyticalEntriesParticipantLabel("person") + ` AS label
- FROM participants person WHERE person.id IN (SELECT participant_id FROM links WHERE entry_key = p.entry_key) GROUP BY label ORDER BY label)),
- NULL, stats.message_count, stats.has_attachments,
- (SELECT COUNT(*) FROM attachments a WHERE a.message_id IN (SELECT message_id FROM members WHERE entry_key = p.entry_key)),
- (SELECT COALESCE(SUM(size), 0) FROM attachments a WHERE a.message_id IN (SELECT message_id FROM members WHERE entry_key = p.entry_key)),
+ '[]', '[]', NULL, 0, 0, 0, 0,
  COALESCE(mailbox.inbox_state, 'unknown'), COALESCE(mailbox.read_state, 'unknown'),
- stats.deleted_from_source, ?, NULL, CASE WHEN p.entry_kind = 'conversation' THEN '' ELSE COALESCE(senders.sender_label, '') END
+ 0, ?, NULL, COALESCE(senders.sender_label, ''), ''
  FROM page p JOIN messages m ON m.id = p.anchor_id
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = m.conversation_id
- JOIN stats ON stats.entry_key = p.entry_key
  LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_id
- LEFT JOIN mailbox_state mailbox ON mailbox.message_id = p.anchor_id
+ LEFT JOIN page_mailbox_state mailbox ON mailbox.message_id = p.anchor_id
  ORDER BY p.position`
 }
 

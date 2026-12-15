@@ -33,6 +33,9 @@ var operationPolicies = map[string]OperationPolicy{
 	"mcpEventsUnsubscribe":       {},
 	"getMessageTags":             {},
 	"getPersonMessagingRoutes":   {},
+	"getDeliveryPolicy":          {},
+	"writeDeliveryPolicy":        {},
+	"getTimeline":                {AgentReadPermission: agentgrant.PermissionMessageRead},
 	"importMessage":              {},
 	"importMuesliRecording":      {},
 	"listCalendarEvents":         {AgentReadPermission: agentgrant.PermissionCalendarEventRead},
@@ -45,6 +48,8 @@ var operationPolicies = map[string]OperationPolicy{
 	"snoozeLoop":                 {},
 	"suggestFiles":               {},
 	"suggestPersonFiles":         {},
+	"listTelegramChats":          {},
+	"refreshTelegramChats":       {},
 	"updateMessageTags":          {},
 	"archiveMessage":             {Delegated: true},
 
@@ -96,8 +101,10 @@ var operationPolicies = map[string]OperationPolicy{
 	"removeCLICollectionSources": {RemoteCollectionsWrite: true},
 
 	"executeCLIDeleteDeduped": {},
+	"executeCLIDeletionPurge": {},
 	"planCLIDeduplicate":      {},
 	"planCLIDeleteDeduped":    {},
+	"planCLIDeletionPurge":    {},
 
 	"addCLIIdentity":        {},
 	"discoverCLIIdentities": {},
@@ -200,6 +207,7 @@ var operationPolicies = map[string]OperationPolicy{
 	"generatePersonBrief":      {},
 	"getPersonBrief":           {},
 	"getPersonBriefEnrollment": {},
+	"getPersonCard":            {},
 	"listPersonBriefVersions":  {},
 	"rejectPersonBrief":        {},
 	"setPersonBriefEnrollment": {},

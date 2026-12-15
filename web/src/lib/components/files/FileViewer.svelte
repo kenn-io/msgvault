@@ -1,11 +1,11 @@
 <script lang="ts">
   import { getFile as generatedGetFile, getFileContent as generatedGetFileContent } from '../../api/generated/api/api';
-  import { Button, EmptyState, IconButton, Menu, MenuContent, MenuItem, MenuTrigger, Modal, overlayScrollbars, Table, TableHeaderCell, appShortcuts } from '@kenn-io/kit-ui';
+  import { Button, EmptyState, IconButton, LoadError, Menu, MenuContent, MenuItem, MenuTrigger, Modal, overlayScrollbars, Table, TableHeaderCell, appShortcuts } from '@kenn-io/kit-ui';
   import { onDestroy, onMount, tick, untrack } from 'svelte';
   import type { APIClient } from '../../api/client';
   import type { FileMetadata, FileViewerTarget } from '../../explore/models';
   import type { PDFRenderHandle } from './FileViewer.browser.svelte';
-  import { isSupportedImageMIME, readBoundedStream, readStreamPrefix, validatedImageBlob } from './preview-bytes';
+  import { isSupportedImageMIME, PreviewLoadError, PreviewTooLargeError, readBoundedStream, readStreamPrefix, validatedImageBlob } from './preview-bytes';
   import Ellipsis from '@lucide/svelte/icons/ellipsis';
   import Minus from '@lucide/svelte/icons/minus';
   import Plus from '@lucide/svelte/icons/plus';
@@ -15,6 +15,8 @@
   import FileX from '@lucide/svelte/icons/file-x';
   import FileVolume from '@lucide/svelte/icons/file-volume';
   import { decodeText, parseDelimited } from './text-preview';
+  import { ExploreAPIError } from '../../explore/api';
+  import { loadFailureFrom, type LoadFailure } from '../../explore/loader.svelte';
   import { fileTypeLabel } from '../../explore/labels';
   import { isEmailMessageType } from '../../explore/models';
   import { kataReadiness } from '../../kata/kata-ready.svelte';
@@ -76,6 +78,10 @@
   const email = $derived(metadata ? isEmailMessageType(metadata.message_type) : false);
   let loading = $state(true);
   let error = $state('');
+  // How the metadata or content request failed.
+  let loadFailure = $state<LoadFailure>({ unreachable: false });
+  // Set when fetching failed, so a file the browser can't show offers no Retry.
+  let canRetry = $state(false);
   let imageURL = $state('');
   let audioURL = $state('');
   let activeObjectURL: string | undefined;
@@ -91,14 +97,19 @@
     const fileID = file.id;
     if (requestedFileID === fileID) return;
     requestedFileID = fileID;
-    untrack(() => cleanupPreview());
+    untrack(() => startLoad());
+  });
+  function startLoad(): void {
+    cleanupPreview();
     const currentGeneration = ++generation;
     controller = new AbortController();
     metadata = undefined;
     loading = true;
     error = '';
+    loadFailure = { unreachable: false };
+    canRetry = false;
     void loadMetadata(currentGeneration, controller.signal);
-  });
+  }
   $effect(() => {
     if (!metadata || metadata.content_state !== 'local_content' || !pdfHost || !isPDF(metadata)) return;
     const currentGeneration = generation;
@@ -127,6 +138,7 @@
     } catch (cause: unknown) {
       if (!signal.aborted && currentGeneration === generation) {
         error = cause instanceof Error ? cause.message : 'File metadata could not be loaded.';
+        loadFailure = { unreachable: cause instanceof TypeError };
         loading = false;
       }
       return;
@@ -138,6 +150,7 @@
         responseError && typeof responseError === 'object' && 'message' in responseError
           ? String(responseError.message)
           : 'File metadata could not be loaded.';
+      loadFailure = loadFailureFrom(new ExploreAPIError(metadataResponse.response.status, responseError));
       loading = false;
       return;
     }
@@ -161,19 +174,29 @@
     contentType: string | null;
     truncated: boolean;
   }> {
-    if (!truncate && value.size_bytes > maxBytes) throw new Error('This file is too large to preview.');
-    const { data, response } = await generatedGetFileContent(
-      { id: value.id },
-      {
-        ...client,
-        signal,
-      },
-    );
-    if (!response.ok || !(data instanceof ReadableStream)) throw new Error('Archived content could not be loaded.');
-    return {
-      ...(truncate ? await readStreamPrefix(data, signal, maxBytes) : { bytes: await readBoundedStream(data, response.headers, signal, maxBytes), truncated: false }),
-      contentType: response.headers.get('Content-Type'),
-    };
+    if (!truncate && value.size_bytes > maxBytes) throw new PreviewTooLargeError();
+    let status: number | undefined;
+    try {
+      const { data, error: responseError, response } = await generatedGetFileContent(
+        { id: value.id },
+        {
+          ...client,
+          signal,
+        },
+      );
+      if (!response.ok) status = response.status;
+      if (!response.ok || !(data instanceof ReadableStream)) throw new Error(responseError?.message || 'Archived content could not be loaded.');
+      return {
+        ...(truncate ? await readStreamPrefix(data, signal, maxBytes) : { bytes: await readBoundedStream(data, response.headers, signal, maxBytes), truncated: false }),
+        contentType: response.headers.get('Content-Type'),
+      };
+    } catch (cause) {
+      if (!signal.aborted) {
+        canRetry = !(cause instanceof PreviewTooLargeError);
+        loadFailure = { code: status, unreachable: cause instanceof TypeError };
+      }
+      throw cause;
+    }
   }
   async function loadText(value: FileMetadata, currentGeneration: number, signal: AbortSignal): Promise<void> {
     try {
@@ -219,15 +242,26 @@
       if (bytes.length < 5 || new TextDecoder('ascii').decode(bytes.subarray(0, 5)) !== '%PDF-') {
         throw new Error('PDF preview was rejected because the file signature is invalid.');
       }
-      const { renderPDF } = await import('./FileViewer.browser.svelte');
+      const { renderPDF } = await loadRenderer();
       if (signal.aborted || currentGeneration !== generation || host !== pdfHost) return;
       const handle = await renderPDF(bytes, host, signal);
       if (signal.aborted || currentGeneration !== generation) return;
       renderHandle = handle;
       pdfPages = handle.pages;
     } catch (loadError) {
-      if (!signal.aborted && currentGeneration === generation) error = errorMessage(loadError);
+      if (!signal.aborted && currentGeneration === generation) showPDFError(loadError);
     }
+  }
+  async function loadRenderer() {
+    try {
+      return await import('./FileViewer.browser.svelte');
+    } catch {
+      throw new PreviewLoadError();
+    }
+  }
+  function showPDFError(cause: unknown): void {
+    canRetry ||= cause instanceof PreviewLoadError;
+    error = errorMessage(cause);
   }
   // Navigates an anchor straight at the same-origin, session-authenticated
   // content endpoint so the browser streams the file to disk itself — no JS
@@ -280,6 +314,7 @@
   }
   function imageFailed(): void {
     revokePreviewURL();
+    canRetry = false;
     error = 'The browser could not decode this image preview.';
   }
   function isImage(value: FileMetadata): boolean {
@@ -387,9 +422,12 @@
     {/if}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable preview regions need keyboard access.) -->
     <div class="preview" onscroll={updatePDFPage} class:tabular={!!delimited} class:pdf={metadata && isPDF(metadata)}
-      class:centered={metadata && (error || metadata.content_state !== 'local_content' || ['image', 'audio', 'none'].includes(previewKind(metadata)))} role="region" aria-label={`File preview ${displayFilename}`} tabindex="0" {@attach overlayScrollbars({ host: viewerHost })}>
+      class:centered={metadata && !(error && canRetry) && (error || metadata.content_state !== 'local_content' || ['image', 'audio', 'none'].includes(previewKind(metadata)))} role="region" aria-label={`File preview ${displayFilename}`} tabindex="0" {@attach overlayScrollbars({ host: viewerHost })}>
       {#if loading}
         <p role="status">Loading file…</p>
+      {:else if error && (canRetry || !metadata)}
+        <LoadError title={loadFailure.explained ? error : "Can't load file"} message={error} code={loadFailure.code} unreachable={loadFailure.unreachable}
+          onretry={startLoad} align="top" />
       {:else if metadata}
         {#if metadata.content_state !== 'local_content'}
           <EmptyState title={unavailableDescription(metadata)}>
@@ -412,13 +450,13 @@
           {#if audioURL}
             <div class="audio-preview">
               <FileVolume size={48} />
-              <audio controls preload="metadata" src={audioURL} onerror={() => { error = "This browser can't play this audio."; }}></audio>
+              <audio controls preload="metadata" src={audioURL} onerror={() => { canRetry = false; error = "This browser can't play this audio."; }}></audio>
             </div>
           {:else}<p role="status">Loading preview…</p>{/if}
         {:else if text === undefined}
           <p role="status">Loading preview…</p>
         {:else if delimited}
-          <Table unsorted stickyHeader zebra ariaLabel="File contents">
+          <Table unsorted stickyHeader zebra aria-label="File contents">
             {#snippet header()}{#each delimited?.header ?? [] as cell}<TableHeaderCell><span title={cell}>{cell}</span></TableHeaderCell>{/each}{/snippet}
             {#each delimited.rows as row}<tr>{#each row as cell}<td title={cell}>{cell}</td>{/each}</tr>{/each}
           </Table>
@@ -436,7 +474,7 @@
           <pre>{text}</pre>
           {#if textTruncated}<p class="truncated">Showing the start of this file.</p>{/if}
         {/if}
-      {:else if error}<p class="error" role="alert">{error}</p>{/if}
+      {/if}
     </div>
   </div>
   {#snippet footer()}
@@ -540,13 +578,6 @@
     display: block;
     width: 100%;
     height: 100%;
-  }
-  .error {
-    padding: var(--pane-pad-y) var(--pane-pad-x);
-    border: 1px solid var(--border-muted);
-    border-radius: var(--radius-md);
-    margin-top: var(--space-3);
-    color: var(--accent-red);
   }
   .viewer-footer,
   .metadata,

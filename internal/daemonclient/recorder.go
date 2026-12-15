@@ -90,7 +90,7 @@ func sendRecorderRecording[T any](ctx context.Context, c *Client, path string, o
 		}
 		req.Body, _ = req.GetBody()
 		req.ContentLength = recording.Size
-		return doRequestWithRootContext(c.requestContext(), httpClientWithoutTimeout(c.httpClient), req, maxErrorBodyBytes)
+		return doRequestWithRootContext(c.requestContext(), httpClientWithoutTimeout(c.httpClient), req, maxErrorBodyBytes, c.credential)
 	}, func(resp *http.Response) (struct{}, error) {
 		if resp.StatusCode == http.StatusRequestEntityTooLarge {
 			return struct{}{}, meetingarchive.ErrRecordingTooLarge

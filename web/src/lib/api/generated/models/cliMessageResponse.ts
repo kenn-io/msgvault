@@ -7,6 +7,7 @@ import type { CliMessageAttachment } from "./cliMessageAttachment";
 import type { CliMessageResponseSenderClass } from "./cliMessageResponseSenderClass";
 import type { CliMessageResponseSenderClassBasis } from "./cliMessageResponseSenderClassBasis";
 import type { CliMessageResponseSenderRelationship } from "./cliMessageResponseSenderRelationship";
+import type { ImportedRecord } from "./importedRecord";
 import type { SenderAuthVerdict } from "./senderAuthVerdict";
 
 export interface CliMessageResponse {
@@ -23,7 +24,9 @@ export interface CliMessageResponse {
   has_attachments: boolean;
   hidden_text_present: boolean;
   id: number;
+  imported_records?: ImportedRecord[];
   labels: string[];
+  linked_message_ids?: number[];
   message_type?: string;
   /** @nullable */
   received_at: string | null;

@@ -472,7 +472,6 @@ func attachmentProducingCommand(args []string) bool {
 		"import-gvoice",
 		"import-imazing-csv",
 		"import-imessage",
-		"import-instagram",
 		importMboxCommand,
 		"import-messages",
 		"import-messenger",
@@ -480,7 +479,6 @@ func attachmentProducingCommand(args []string) bool {
 		"import-signal",
 		"import-slackdump",
 		"import-telegram",
-		"import-google-chat",
 		"import-x",
 		"import-synctech-sms",
 		"import-whatsapp":

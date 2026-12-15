@@ -100,7 +100,8 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 	mboxPath := filepath.Join(tmp, "export.mbox")
 	require.NoError(os.WriteFile(mboxPath, []byte(mbox.String()), 0600), "write mbox")
 
-	rootCmd.SetOut(io.Discard)
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(io.Discard)
 	rootCmd.SetArgs([]string{
 		"--home", tmp,
@@ -112,6 +113,7 @@ func TestImportMboxCmd_EndToEnd_MboxFile(t *testing.T) {
 		"--checkpoint-interval", "1",
 	})
 	require.NoError(rootCmd.ExecuteContext(t.Context()), "import-mbox")
+	require.Contains(stdout.String(), "Result: added=2 with_errors=false file=export.mbox\n")
 
 	st, err := store.Open(filepath.Join(tmp, "msgvault.db"))
 	require.NoError(err, "open store")
@@ -199,7 +201,8 @@ func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 	mboxPath := filepath.Join(tmp, "export.mbox")
 	require.NoError(t, os.WriteFile(mboxPath, []byte(mbox.String()), 0600), "write mbox")
 
-	rootCmd.SetOut(io.Discard)
+	var stdout bytes.Buffer
+	rootCmd.SetOut(&stdout)
 	rootCmd.SetErr(io.Discard)
 	rootCmd.SetArgs([]string{
 		"--home", tmp,
@@ -211,6 +214,7 @@ func TestImportMboxCmd_AttachmentFailureIsReported(t *testing.T) {
 	})
 
 	require.ErrorContains(t, rootCmd.ExecuteContext(t.Context()), "import completed with 1 errors")
+	assert.Contains(t, stdout.String(), "Import complete (with errors).\nResult: added=0 with_errors=true file=export.mbox\n")
 }
 
 func TestImportMboxCmd_ReturnsCanceledWhenContextCanceled(t *testing.T) {
@@ -503,4 +507,45 @@ func TestImportMboxCmd_RejectsZipWithRepeatedMemberPath(t *testing.T) {
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&count))
 	assert.Zero(t, count, "no member imports")
+}
+
+func TestImportMboxCmd_MissingFileIsNotFound(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	testCtx := withStoreResolverConfig(t, lifecycleTestConfig(tmp))
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(testCtx)
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+
+	err := importMboxCmd.RunE(cmd, []string{"archive@example.com", filepath.Join(tmp, "Downlods", "All mail.mbox")})
+	require.Error(err)
+	assert.True(strings.HasPrefix(err.Error(), `file not found: "All mail.mbox": `), err.Error())
+}
+
+func TestImportMboxCmd_TildeZip(t *testing.T) {
+	require := require.New(t)
+
+	markDaemonCLISubprocessForTest(t)
+	tmp := t.TempDir()
+	home := t.TempDir()
+	setTestHome(t, home)
+
+	name := "takeout-20261213T100000Z-001.zip"
+	require.NoError(os.Mkdir(filepath.Join(home, "Downloads"), 0o700))
+	writeZipFile(t, filepath.Join(home, "Downloads", name), map[string]string{
+		"Takeout/Mail/All mail.mbox": "From a@example.com Mon Jan 1 00:00:00 2024\n" +
+			"From: a@example.com\nSubject: hi\nMessage-ID: <one@example.com>\n\nbody\n",
+	})
+
+	var out bytes.Buffer
+	cmd := &cobra.Command{Use: "import-mbox"}
+	cmd.SetContext(withStoreResolverConfig(t, lifecycleTestConfig(tmp)))
+	cmd.SetOut(&out)
+	cmd.SetErr(io.Discard)
+
+	require.NoError(importMboxCmd.RunE(cmd, []string{"archive@example.com", "~/Downloads/" + name}))
+	assert.Contains(t, out.String(), "added=1")
 }

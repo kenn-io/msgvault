@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/gvoice"
+	"go.kenn.io/msgvault/internal/identityops"
 )
 
 var (
@@ -116,7 +117,7 @@ func runImportGvoice(cmd *cobra.Command, args []string) error {
 	// Auto-default-identity must run BEFORE the legacy migration
 	// retry — see comment in account_identity.go.
 	if !noDefaultIdentityImportGVoice && strings.HasPrefix(phone, "+") {
-		confirmDefaultIdentity(post, cmd.OutOrStdout(), s, src.ID, phone, phone, "phone-e164", state.logger)
+		identityops.ConfirmDefaultIdentity(post, cmd.OutOrStdout(), s, src.ID, phone, phone, "phone-e164", state.logger)
 	}
 	if err := runPostSourceCreateMigrationsForInvocation(post, s, state); err != nil {
 		return fmt.Errorf("post-source-create migrations: %w", err)

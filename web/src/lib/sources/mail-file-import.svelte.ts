@@ -1,6 +1,6 @@
 import type { APIClient } from '../api/client';
 import { CLIRunError } from '../api/cli-run';
-import { importMailFile } from './mail-file';
+import { importMailFile, mailFileNotFound, unquoteMailPath } from './mail-file';
 
 type State = 'idle' | 'running' | 'done' | 'failed' | 'stopped';
 
@@ -15,6 +15,8 @@ class MailFileImport {
   details = $state('');
   /** Bumped when an attempt ends, whatever its outcome, so Sources reloads what it changed. */
   ended = $state(0);
+  /** The file's name without its folder, from a quoted Windows or Unix path. */
+  fileName = $derived(unquoteMailPath(this.path.trim()).split(/[\\/]/).pop()!);
   #controller?: AbortController;
 
   async start(client: APIClient): Promise<void> {
@@ -33,7 +35,8 @@ class MailFileImport {
         this.output = err.stdout;
         this.details = err.stderr.trim();
       }
-      this.error = err instanceof Error ? err.message : String(err);
+      const message = err instanceof Error ? err.message : String(err);
+      this.error = mailFileNotFound(message) ?? message;
       this.state = controller.signal.aborted ? 'stopped' : 'failed';
     }
     this.ended++;

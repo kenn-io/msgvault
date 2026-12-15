@@ -96,11 +96,13 @@ func TestPolicyAppliesEffectiveSettings(t *testing.T) {
 	require.NoError(db.PingContext(t.Context()))
 	assert.DirExists(tempDir)
 	var threads, asyncThreads int
-	var preserveOrder bool
+	var preserveOrder, backgroundThreads bool
 	var spillDir string
 	require.NoError(db.QueryRowContext(t.Context(), `SELECT current_setting('threads'), current_setting('async_threads'),
-		current_setting('preserve_insertion_order'), current_setting('temp_directory')`).
-		Scan(&threads, &asyncThreads, &preserveOrder, &spillDir))
+		current_setting('preserve_insertion_order'), current_setting('temp_directory'),
+		current_setting('allocator_background_threads')`).
+		Scan(&threads, &asyncThreads, &preserveOrder, &spillDir, &backgroundThreads))
+	assert.True(backgroundThreads, "idle connections must release freed memory")
 	assert.Equal(policy.Threads, threads)
 	assert.Equal(policy.Threads, asyncThreads)
 	assert.False(preserveOrder, "exports must be able to stream unordered results")

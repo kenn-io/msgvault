@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -41,6 +42,9 @@ func TestBackupRestoreConflictAndPermissionRetry(t *testing.T) {
 	require.NoError(os.MkdirAll(tokens, 0o700))
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	require.NoError(err)
+	var pinner runtime.Pinner
+	pinner.Pin(user.User.Sid)
+	defer pinner.Unpin()
 	entries := []windows.EXPLICIT_ACCESS{{
 		AccessPermissions: fileutil.FileAllAccess, AccessMode: windows.SET_ACCESS,
 		Inheritance: windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE,
@@ -48,6 +52,7 @@ func TestBackupRestoreConflictAndPermissionRetry(t *testing.T) {
 	}}
 	everyone, err := windows.StringToSid("S-1-1-0")
 	require.NoError(err)
+	pinner.Pin(everyone)
 	entries = append(entries, windows.EXPLICIT_ACCESS{
 		AccessPermissions: windows.GENERIC_READ, AccessMode: windows.SET_ACCESS,
 		Inheritance: windows.OBJECT_INHERIT_ACE | windows.CONTAINER_INHERIT_ACE,

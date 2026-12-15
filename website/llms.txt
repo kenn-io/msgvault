@@ -51,7 +51,7 @@ Run `msgvault agent setup` to connect Claude Code and Codex.
 - [LinkedIn Export](https://msgvault.io/docs/usage/linkedin.md)
 - [Text Messages](https://msgvault.io/docs/usage/text-messages.md)
 - [TikTok Export](https://msgvault.io/docs/usage/tiktok-export.md): local DM and own-comment imports
-- [Calendars](https://msgvault.io/docs/usage/calendar.md): Google Calendar, and Microsoft 365 or Outlook.com calendars (Microsoft unreleased)
+- [Calendars](https://msgvault.io/docs/usage/calendar.md): Google Calendar, Microsoft 365 or Outlook.com, and CalDAV calendars (Microsoft and CalDAV unreleased)
 - [Microsoft Teams](https://msgvault.io/docs/usage/teams.md)
 - [Discord](https://msgvault.io/docs/usage/discord.md)
 - [Beeper](https://msgvault.io/docs/usage/beeper.md)
@@ -65,6 +65,8 @@ Run `msgvault agent setup` to connect Claude Code and Codex.
 - [Telegram](https://msgvault.io/docs/usage/telegram.md): `add-telegram`, `list-telegram-chats`, and `sync-telegram` for text messages from your own account
 - [Slack](https://msgvault.io/docs/usage/slack.md)
 - [Meeting Notes and Transcripts](https://msgvault.io/docs/usage/meetings.md)
+- [GitHub activity](https://msgvault.io/docs/usage/github.md): follow threads your account participates in
+- [Parcel deliveries](https://msgvault.io/docs/usage/parcel.md): archive delivery scans and link dispatch emails
 - [RSS, Atom and JSON Feeds](https://msgvault.io/docs/usage/feeds.md): follow feeds and archive each item once
 - [Messages from Any Source](https://msgvault.io/docs/usage/message-import.md): archive other messages through the import API or `import-messages` JSONL files
 

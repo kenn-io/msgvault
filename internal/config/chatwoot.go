@@ -53,6 +53,30 @@ func (s ChatwootSource) InboxIncluded(id int64) bool {
 	return id > 0 && !slices.Contains(s.ExcludeInboxes, id) && (len(s.Inboxes) == 0 || slices.Contains(s.Inboxes, id))
 }
 
+func (c *Config) chatwootInboxFilterReason(identifier string) string {
+	baseURL, accountID, inboxID, ok := chatwoot.ParseSourceIdentifier(identifier)
+	if !ok {
+		return ""
+	}
+	for _, src := range c.Chatwoot {
+		canonical, err := chatwoot.CanonicalURL(src.URL)
+		if err != nil {
+			canonical = src.URL
+		}
+		if canonical != baseURL || src.AccountID != accountID {
+			continue
+		}
+		if slices.Contains(src.ExcludeInboxes, inboxID) {
+			return SourceFilterExcludedByConfig
+		}
+		if len(src.Inboxes) > 0 && !slices.Contains(src.Inboxes, inboxID) {
+			return SourceFilterNotInAllowlist
+		}
+		return ""
+	}
+	return ""
+}
+
 func (c *Config) GetChatwootSource(identifier string) *ChatwootSource {
 	for _, src := range c.Chatwoot {
 		if strings.EqualFold(src.Identifier, identifier) {

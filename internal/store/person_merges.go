@@ -357,6 +357,11 @@ func (s *Store) mergePersonsOnce(
 			return err
 		}
 
+		restrictedMailboxes, err := s.endAbsorbedDeliveryPoliciesTx(ctx, tx, absorbed, request.Actor)
+		if err != nil {
+			return err
+		}
+
 		inferenceBefore, err := s.captureInferenceExportPeopleTx(ctx, tx, survivor.ID)
 		if err != nil {
 			return err
@@ -486,6 +491,9 @@ func (s *Store) mergePersonsOnce(
 			return fmt.Errorf("retire absorbed person UID: %w", err)
 		}
 		if err := s.bumpPersonRevisionsTx(ctx, tx, survivor.ID); err != nil {
+			return err
+		}
+		if err := s.mergeSurvivorDeliveryPoliciesTx(ctx, tx, survivor, request.Actor, restrictedMailboxes); err != nil {
 			return err
 		}
 		if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(

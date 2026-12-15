@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { recordingSelection } from './lib/archive/recording-selection';
-  import { defaultExploreURLState, serializeExploreURLState } from './lib/explore/state.svelte';
+  import { rewriteMessagePath } from './lib/explore/state.svelte';
   import { getSettings as generatedGetSettings } from './lib/api/generated/api/api';
   import { Button, showFlash } from '@kenn-io/kit-ui';
   import { startTelemetryReporting, stopTelemetryReporting } from './lib/telemetry/actions';
@@ -15,7 +14,7 @@
   import AppShell from './lib/components/shell/AppShell.svelte';
   import { startSessionReporting } from './lib/telemetry/session';
   import type { ExploreSearchMode } from './lib/explore/models';
-  import { availableSearchModeStorage, parseSearchMode, rememberSearchMode } from './lib/search/modes';
+  import { parseSearchMode, rememberSearchMode } from './lib/search/modes';
   import {
     createAppearancePreferences,
     mergeSavedAppearance,
@@ -35,15 +34,7 @@
   // svelte-ignore state_referenced_locally
   provideVisualReadiness(session.client);
   let oauthCallback = $state(false);
-  const messageID = Number(/^\/messages\/([1-9]\d*)\/?$/.exec(window.location.pathname)?.[1]);
-  if (messageID) {
-    const search = new URLSearchParams(serializeExploreURLState({
-      ...defaultExploreURLState,
-      selectedRow: recordingSelection(messageID),
-    }));
-    search.delete('mode');
-    window.history.replaceState(window.history.state, '', `/?${search}${window.location.hash}`);
-  }
+  rewriteMessagePath(window);
   let appearanceDefaults = $state<AppearanceDefaults>({ theme: 'system', density: 'compact' });
   let shellMounted = $derived(session.status !== undefined && session.authMode !== 'required');
   let searchModeDefault = $state<ExploreSearchMode | undefined>();
@@ -122,7 +113,7 @@
     const mode = parseSearchMode(saved.defaultSearchMode);
     // The open view keeps its mode and URL; tabs opened later without a mode
     // in their link read this browser's remembered mode first.
-    if (mode) rememberSearchMode(mode, availableSearchModeStorage());
+    if (mode) rememberSearchMode(mode);
   }
   async function logout(): Promise<void> {
     if (session.loading) return;

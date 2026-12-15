@@ -285,6 +285,7 @@ func startEmailPush(ctx context.Context, cfg *config.Config, st *store.Store, sc
 		return runtime, nil
 	}
 	run := func(ctx context.Context, src *store.Source) (*gmail.SyncSummary, error) {
+		defer queueActivityProjection(sched, state.logger)
 		ctx = withInvocation(ctx, state)
 		var summary *gmail.SyncSummary
 		err := runScheduledSource(ctx, maintenance, true, func(ctx context.Context) error {
@@ -335,6 +336,9 @@ func runIMAPPushListener(ctx context.Context, binding emailPushBinding, st *stor
 		if err != nil {
 			if errors.Is(err, errEmailPushBinding) {
 				logger.Info("email push source unavailable; polling fallback retained", "source_id", binding.sourceID)
+				return
+			}
+			if listenerCtx.Err() != nil {
 				return
 			}
 			if !retry(attempt) {

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -49,7 +48,7 @@ func TestParseSourceArchive(t *testing.T) {
 func TestSourceArchiveStampsCommit(t *testing.T) {
 	git := func(args ...string) string {
 		out, err := exec.CommandContext(t.Context(), "git", args...).Output()
-		if err != nil && os.Getenv("CI") == "" {
+		if err != nil && !runningInCI {
 			t.Skip("not in a Git checkout")
 		}
 		require.NoError(t, err, "git %s", strings.Join(args, " "))

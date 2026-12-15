@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -244,7 +245,9 @@ func TestRegisterActivityProjectionJobHonorsDisabledSchedule(t *testing.T) {
 
 	require.NoError(t, registerActivityProjectionJob(
 		sched, f.Store, activityConfig, slog.Default()))
-	assert.False(t, sched.IsJobScheduled(activityProjectionJob))
+	status := sched.JobStatus()
+	require.Len(t, status, 1)
+	assert.Equal(t, activityProjectionJob, status[0].Name)
 }
 
 func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {
@@ -340,4 +343,44 @@ func (g *projectionAdmissionTracker) BeginLabeledWorkContext(ctx context.Context
 		g.first.Do(func() { close(g.acquired); <-g.release })
 	}
 	return done, ok
+}
+
+func TestScheduledSourceQueuesActivityAfterPartialFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sched := scheduler.New(nil)
+		t.Cleanup(func() { <-sched.Stop().Done() })
+		runs := 0
+		require.NoError(t, sched.AddJob(scheduler.Job{Name: activityProjectionJob, Run: func(context.Context) error { runs++; return nil }}))
+		failure := errors.New("partial sync")
+		run := projectionAfterScheduledSource(sched, func(context.Context) error { return failure })
+		require.ErrorIs(t, run(t.Context()), failure)
+		synctest.Wait()
+		assert.Equal(t, 1, runs)
+	})
+}
+
+func TestCLICommandQueuesProjectionOnlyAfterWrites(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    int
+	}{{"logs", 0}, {importMboxCommand, 1}} {
+		t.Run(tc.command, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sched := scheduler.New(nil)
+				t.Cleanup(func() { <-sched.Stop().Done() })
+				runs := 0
+				require.NoError(t, sched.AddJob(scheduler.Job{Name: activityProjectionJob, Run: func(context.Context) error {
+					runs++
+					return nil
+				}}))
+				adapter := &storeAPIAdapter{embeddingsScheduler: sched}
+				require.NoError(t, adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{tc.command}}, nil,
+					func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+						return nil
+					}))
+				synctest.Wait()
+				assert.Equal(t, tc.want, runs)
+			})
+		})
+	}
 }

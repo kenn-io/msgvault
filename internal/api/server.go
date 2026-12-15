@@ -46,6 +46,7 @@ import (
 	"go.kenn.io/msgvault/internal/vector/hybrid"
 	"go.kenn.io/msgvault/internal/vector/visual"
 	webapp "go.kenn.io/msgvault/internal/web"
+	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -318,10 +319,15 @@ type Server struct {
 	startErr                  error
 	startOnce                 sync.Once
 	rateLimiter               *RateLimiter
+	authRateLimiter           *RateLimiter
 	changesRateLimiter        *RateLimiter
+	changesSlots              *semaphore.Weighted
 	changesScanBudget         int
 	mediaSearchRateLimiter    *RateLimiter
+	mediaSearchSlots          *semaphore.Weighted
 	visualCoverageRateLimiter *RateLimiter
+	visualCoverageSlots       *semaphore.Weighted
+	routeSlotWait             time.Duration
 	idleTracker               *IdleTracker
 	operationGate             OperationGate
 	archiveUpgradePendingFunc func() bool
@@ -412,12 +418,9 @@ type Server struct {
 	// visualAction prevents concurrent HTTP build/resume requests from both
 	// passing the active-run check before either worker records its run.
 	visualAction sync.Mutex
-	// visualCoverageScan serializes the archive-wide coverage scan behind
-	// GET /multimodal/status?coverage=1.
-	visualCoverageScan sync.Mutex
-	visualRetire       func(context.Context) error
-	vectorStatus       VectorStatus
-	vectorErr          string
+	visualRetire func(context.Context) error
+	vectorStatus VectorStatus
+	vectorErr    string
 	// vectorStaleLatch pins a stale status that refreshVectorStatusIfStale
 	// must not clear: set when the durable embedding scope drifts from the
 	// scope the installed components were initialized with. The active
@@ -449,10 +452,11 @@ type Server struct {
 	blobStore AttachmentBlobStore
 	// messageRecordings joins recordings with Docbank transcripts. Nil serves
 	// an empty list.
-	messageRecordings  *MessageRecordingReader
-	docbankAttachments *DocbankAttachmentReader
-	mcpEvents          *mcpevents.Service
-	failingSources     func() []syncalert.Source
+	messageRecordings        *MessageRecordingReader
+	docbankAttachments       *DocbankAttachmentReader
+	mcpEvents                *mcpevents.Service
+	syncAlerts               func() syncalert.Snapshot
+	onSourceLifecycleChanged func()
 	// remoteImages is the SSRF-hardened fetcher behind
 	// POST /api/v1/content/remote-image. Tests replace it to inject a fake
 	// resolver and dialer.
@@ -483,6 +487,7 @@ type Server struct {
 	taskIdentityResolver     TaskIdentityResolver
 	fastmailInventoryFactory provideridentity.Factory
 	gmailProfileAddress      func(context.Context, *store.Source) (string, error)
+	telegramChats            TelegramChats
 	// personBriefGenerator runs one manual, forced person brief through the
 	// daemon's people sweep worker. Nil in every process that does not own the
 	// worker, which makes POST /people/{id}/brief/generate report unavailable.
@@ -609,9 +614,13 @@ type ServerOptions struct {
 	// GET /api/v1/messages/{id}/recordings. Nil serves an empty list.
 	MessageRecordings  *MessageRecordingReader
 	DocbankAttachments *DocbankAttachmentReader
-	// FailingSources lists sources whose syncs keep failing, for /health and
-	// source status. Nil reports none.
-	FailingSources func() []syncalert.Source
+	// SyncAlerts returns failing and attention-requiring sources for /health
+	// and source status. Nil reports none.
+	SyncAlerts func() syncalert.Snapshot
+	// OnSourceLifecycleChanged is notified after account maintenance changes
+	// a source's schedulability (for example, history-only, accept-reanchor,
+	// or merge) so the daemon can refresh sync health promptly.
+	OnSourceLifecycleChanged func()
 	// RequestTimeout caps each request by adding a deadline to the request
 	// context. Zero defaults to 60s. The underlying http.Server's WriteTimeout
 	// is set to RequestTimeout + 5s so handlers that honor cancellation can
@@ -651,6 +660,9 @@ type ServerOptions struct {
 	GmailProfileAddress func(context.Context, *store.Source) (string, error)
 	// MCPEvents owns opt-in native MCP Events subscriptions and delivery.
 	MCPEvents *mcpevents.Service
+	// TelegramChats lists the chats of Telegram accounts for Settings.
+	// Nil makes the listing unavailable.
+	TelegramChats TelegramChats
 }
 
 // NewServer creates a new API server.
@@ -726,7 +738,8 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		blobStore:                opts.BlobStore,
 		messageRecordings:        opts.MessageRecordings,
 		docbankAttachments:       opts.DocbankAttachments,
-		failingSources:           opts.FailingSources,
+		syncAlerts:               opts.SyncAlerts,
+		onSourceLifecycleChanged: opts.OnSourceLifecycleChanged,
 		remoteImages:             remoteimage.NewFetcher(),
 		inlineCache:              newInlineParseCache(inlineCacheMaxEntries, inlineCacheMaxBytes),
 		spaHandler:               opts.SPAHandler,
@@ -749,6 +762,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		taskIdentityResolver:     opts.TaskIdentityResolver,
 		fastmailInventoryFactory: fastmailInventoryFactory,
 		gmailProfileAddress:      opts.GmailProfileAddress,
+		telegramChats:            opts.TelegramChats,
 		started:                  make(chan struct{}),
 		readSnapshotSlots:        make(chan struct{}, readSnapshotConcurrency),
 		mcpEvents:                opts.MCPEvents,
@@ -791,16 +805,27 @@ func (s *Server) mcpEventsEnabled() bool {
 
 // setupRouter configures the Huma API router and standard HTTP middleware.
 func (s *Server) setupRouter() http.Handler {
-	// Most trusted local traffic bypasses the general limiter, but the change
-	// feed takes SQLite's writer lock and therefore has its own non-bypassable
-	// budget.
-	s.rateLimiter = NewRateLimiter(10, 20)
+	// Most trusted local traffic bypasses the general limiter, while
+	// unauthenticated/failed-auth/login requests use the strict per-IP budget
+	// and authenticated callers use a separate per-credential budget. Route
+	// guards also apply per-credential pacing and server-wide concurrency caps.
+	ipRPS, ipBurst := s.cfg.Server.EffectiveRateLimit()
+	s.rateLimiter = NewRateLimiter(ipRPS, ipBurst)
+	if authRPS, authBurst, enabled := s.cfg.Server.EffectiveAuthRateLimit(); enabled {
+		s.authRateLimiter = NewRateLimiter(authRPS, authBurst)
+	}
 	s.changesRateLimiter = NewRateLimiter(
 		changeFeedRequestsPerSecond, changeFeedRequestBurst)
+	s.changesSlots = semaphore.NewWeighted(changeFeedConcurrency)
 	s.mediaSearchRateLimiter = NewRateLimiter(
 		mediaSearchRequestsPerSecond, mediaSearchRequestBurst)
+	s.mediaSearchSlots = semaphore.NewWeighted(mediaSearchConcurrency)
 	s.visualCoverageRateLimiter = NewRateLimiter(
 		visualCoverageScansPerSecond, visualCoverageScanBurst)
+	s.visualCoverageSlots = semaphore.NewWeighted(visualCoverageConcurrency)
+	if s.routeSlotWait <= 0 {
+		s.routeSlotWait = defaultRouteSlotWait
+	}
 
 	mux := http.NewServeMux()
 	api := s.setupHumaAPI(mux)
@@ -844,7 +869,7 @@ func (s *Server) setupRouter() http.Handler {
 	h = s.cardDAVUpgradePauseMiddleware(h)
 	h = s.csrfMiddleware(h)
 	h = s.requestSecurityMiddleware(h)
-	h = RateLimitMiddleware(s.rateLimiter, s.loopbackRateLimitExempt)(h)
+	h = s.generalRateLimitMiddleware(h)
 	h = CORSMiddleware(corsConfig)(h)
 	h = s.timeoutMiddleware(h)
 	next := h
@@ -1028,6 +1053,9 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	}
 	if s.rateLimiter != nil {
 		s.rateLimiter.Close()
+	}
+	if s.authRateLimiter != nil {
+		s.authRateLimiter.Close()
 	}
 	if s.changesRateLimiter != nil {
 		s.changesRateLimiter.Close()
@@ -1594,6 +1622,10 @@ func (w *trackingResponseWriter) WroteHeader() bool {
 // returns true in exactly those two cases, so it is reused here to avoid the
 // auth logic drifting. A valid remote client key is trusted the same way.
 func (s *Server) loopbackRateLimitExempt(r *http.Request) bool {
+	return s.loopbackRateLimitExemptWithAuth(r, s.requestAuthentication(r))
+}
+
+func (s *Server) loopbackRateLimitExemptWithAuth(r *http.Request, auth requestAuthentication) bool {
 	if r.Method == http.MethodPost && r.URL.Path == sessionLoginPath {
 		return false
 	}
@@ -1603,7 +1635,15 @@ func (s *Server) loopbackRateLimitExempt(r *http.Request) bool {
 		!ownerCredentialPresented(r) && !agentTokenPresented {
 		return true
 	}
-	return isLoopbackRequest(r) && (s.apiRequestAuthorized(r) || s.remoteClientRequest(r))
+	if !isLoopbackRequest(r) {
+		return false
+	}
+	switch auth.Mode {
+	case AuthModeLoopback, AuthModeAPIKey, AuthModeSession, AuthModeCaller, AuthModeRemoteClient:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) logUnauthorizedAPIRequest(r *http.Request) {
@@ -1669,8 +1709,9 @@ func (s *Server) handleDaemonIdentity(w http.ResponseWriter, r *http.Request) {
 // drift details can name configured account identifiers.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
+	alerts := s.syncAlertSnapshot()
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:          healthStatus(s.listFailingSources()),
+		Status:          healthStatus(alerts.Failing, alerts.Attention),
 		Vector:          s.vectorHealthPublic(),
 		Operation:       s.operationBusyHealth(),
 		AnalyticsEngine: s.analyticsModeForContext(r.Context()),
@@ -1684,10 +1725,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // operation labels that name configured account identifiers.
 func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Request) {
 	s.refreshVectorStatus(r.Context())
+	alerts := s.syncAlertSnapshot()
 	auth := s.requestAuthentication(r)
 	if auth.Mode == AuthModeDelegated || auth.Mode == AuthModeRemoteClient || sourcescope.Restricted(r.Context()) {
 		writeJSON(w, http.StatusOK, HealthResponse{
-			Status:           healthStatus(s.listFailingSources()),
+			Status:           healthStatus(alerts.Failing, alerts.Attention),
 			Vector:           s.vectorHealthPublic(),
 			Operation:        s.operationBusyHealth(),
 			AnalyticsEngine:  s.healthAnalyticsMode(r.Context()),
@@ -1695,14 +1737,14 @@ func (s *Server) handleAuthenticatedHealth(w http.ResponseWriter, r *http.Reques
 		})
 		return
 	}
-	failing := s.listFailingSources()
 	writeJSON(w, http.StatusOK, HealthResponse{
-		Status:           healthStatus(failing),
+		Status:           healthStatus(alerts.Failing, alerts.Attention),
 		Vector:           s.vectorHealth(),
 		Operation:        s.operationHealth(),
 		AnalyticsEngine:  s.analyticsModeForContext(r.Context()),
 		APISchemaVersion: APISchemaVersion,
-		FailingSources:   failingSourceHealth(failing),
+		FailingSources:   failingSourceHealth(alerts.Failing),
+		AttentionSources: attentionSourceHealth(alerts.Attention),
 	})
 }
 
@@ -1716,23 +1758,35 @@ func (s *Server) healthAnalyticsMode(ctx context.Context) string {
 	return s.analyticsModeForContext(ctx)
 }
 
-// Health statuses. A failing source degrades health but keeps HTTP 200, so
-// liveness checks built on /health stay green while the daemon serves.
+// Health statuses. Failing scheduled sources degrade health; unschedulable
+// sources awaiting operator action report needs_attention instead. Both keep
+// HTTP 200, so liveness checks built on /health stay green while the daemon
+// serves.
 const (
-	HealthStatusOK       = "ok"
-	HealthStatusDegraded = "degraded"
+	HealthStatusOK             = "ok"
+	HealthStatusNeedsAttention = "needs_attention"
+	HealthStatusDegraded       = "degraded"
 )
 
-func (s *Server) listFailingSources() []syncalert.Source {
-	if s.failingSources == nil {
-		return nil
+func (s *Server) syncAlertSnapshot() syncalert.Snapshot {
+	if s.syncAlerts == nil {
+		return syncalert.Snapshot{}
 	}
-	return s.failingSources()
+	return s.syncAlerts()
 }
 
-func healthStatus(failing []syncalert.Source) string {
+func (s *Server) pokeSyncAlerts() {
+	if s.onSourceLifecycleChanged != nil {
+		s.onSourceLifecycleChanged()
+	}
+}
+
+func healthStatus(failing []syncalert.Source, attention []syncalert.AttentionSource) string {
 	if len(failing) > 0 {
 		return HealthStatusDegraded
+	}
+	if len(attention) > 0 {
+		return HealthStatusNeedsAttention
 	}
 	return HealthStatusOK
 }
@@ -1749,6 +1803,32 @@ func failingSourceHealth(failing []syncalert.Source) []FailingSourceHealth {
 			ConsecutiveFailures: src.ConsecutiveFailures,
 			FailingSince:        src.FailingSince.UTC(),
 			LastError:           src.LastError,
+		}
+		if !src.LastSuccessAt.IsZero() {
+			item.LastSuccessAt = new(src.LastSuccessAt.UTC())
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func attentionSourceHealth(attention []syncalert.AttentionSource) []AttentionSourceHealth {
+	if len(attention) == 0 {
+		return nil
+	}
+	out := make([]AttentionSourceHealth, 0, len(attention))
+	for _, src := range attention {
+		item := AttentionSourceHealth{
+			SourceID:            src.SourceID,
+			SourceType:          src.SourceType,
+			Identifier:          src.Identifier,
+			Reason:              src.Reason,
+			Hint:                src.Hint,
+			ConsecutiveFailures: src.ConsecutiveFailures,
+			LastError:           src.LastError,
+		}
+		if !src.FailingSince.IsZero() {
+			item.FailingSince = new(src.FailingSince.UTC())
 		}
 		if !src.LastSuccessAt.IsZero() {
 			item.LastSuccessAt = new(src.LastSuccessAt.UTC())

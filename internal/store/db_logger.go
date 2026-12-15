@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 // SQLLogOptions controls the store-level SQL logging behaviour.
@@ -189,7 +192,7 @@ func (d *loggedDB) ExecContext(
 	start := time.Now()
 	var executor contextQuerier = d.DB
 	if tx := writableSnapshot(ctx, d.DB); tx != nil {
-		executor = tx.Tx
+		executor = tx.callerTransaction()
 	}
 	res, err := executor.ExecContext(ctx, query, args...)
 	elapsed := time.Since(start)
@@ -224,15 +227,35 @@ func (d *loggedDB) BeginTx(
 	return &loggedTx{Tx: tx, rebind: d.rebind, ctx: ctx}, nil
 }
 
+// BeginManualTx opens a transaction on a checked-out *sql.Conn so PostgreSQL
+// callers can pipeline statements via pgx.Batch on the same connection.
+func (d *loggedDB) BeginManualTx(ctx context.Context) (*loggedTx, error) {
+	conn, err := d.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return &loggedTx{
+		manualConn:     conn,
+		ownsManualConn: true,
+		rebind:         d.rebind,
+		ctx:            ctx,
+	}, nil
+}
+
 // loggedTx mirrors loggedDB for *sql.Tx: it embeds the raw
 // transaction and rebinds every query before dispatching. Store
 // code that previously took *sql.Tx takes *loggedTx instead.
 type loggedTx struct {
 	*sql.Tx
 
-	// manualConn is set only for a genuine manual-BEGIN transaction. Its owner
-	// retains sole responsibility for COMMIT/ROLLBACK and closing the connection.
-	manualConn *sql.Conn
+	// manualConn is set only for a genuine manual-BEGIN transaction. When
+	// ownsManualConn is true, Commit and Rollback finalize and close it.
+	manualConn     *sql.Conn
+	ownsManualConn bool
 
 	rebind func(string) string
 	// ctx is the context BeginTx received; Commit does its own database work
@@ -244,10 +267,6 @@ type loggedTx struct {
 	// evidenceErasePending records whether deleted-message evidence erasure was
 	// still pending before this transaction opened its snapshot.
 	evidenceErasePending bool
-	// isolateJoinedCalls runs each store call that joins this transaction in
-	// its own savepoint. PostgreSQL aborts the whole transaction on any failed
-	// statement, while SQLite needs to roll back earlier writes in a failed call.
-	isolateJoinedCalls bool
 	// accountCatalogChanged is set when this transaction wrote account
 	// attribution; Commit then bumps the catalog revision once.
 	accountCatalogChanged bool
@@ -268,6 +287,35 @@ func (t *loggedTx) callerTransaction() ConversationPolicyTx {
 	return t.Tx
 }
 
+// Rollback aborts the transaction and releases any owned manual connection.
+func (t *loggedTx) Rollback() error {
+	if t.manualConn != nil {
+		if !t.ownsManualConn {
+			return nil
+		}
+		t.ownsManualConn = false
+		_, rbErr := t.manualConn.ExecContext(context.WithoutCancel(t.ctx), "ROLLBACK")
+		closeErr := t.manualConn.Close()
+		return errors.Join(rbErr, closeErr)
+	}
+	return t.Tx.Rollback()
+}
+
+// withPGXConn exposes the underlying *pgx.Conn for a manual PostgreSQL
+// transaction so callers can send pipelined pgx.Batch requests on it.
+func (t *loggedTx) withPGXConn(fn func(*pgx.Conn) error) error {
+	if t.manualConn == nil {
+		return errors.New("pgx pipeline requires manual connection")
+	}
+	return t.manualConn.Raw(func(driverConn any) error {
+		sc, ok := driverConn.(*stdlib.Conn)
+		if !ok {
+			return errors.New("expected pgx stdlib connection")
+		}
+		return fn(sc.Conn())
+	})
+}
+
 // Exec rebinds before delegating. Transaction-scoped queries are
 // not individually logged — the per-tx duration from Store.withTx
 // gives enough signal.
@@ -275,31 +323,6 @@ func (t *loggedTx) Exec(
 	query string, args ...any,
 ) (sql.Result, error) {
 	return t.ExecContext(context.Background(), query, args...)
-}
-
-// inSavepoint runs fn in a savepoint when the transaction isolates joined
-// calls, rolling fn's writes back if it fails, and runs fn directly otherwise.
-func (t *loggedTx) inSavepoint(ctx context.Context, fn func() error) error {
-	if !t.isolateJoinedCalls {
-		return fn()
-	}
-	if _, err := t.Tx.ExecContext(ctx, `SAVEPOINT msgvault_call`); err != nil {
-		return fmt.Errorf("open call savepoint: %w", err)
-	}
-	if err := fn(); err != nil {
-		if _, rbErr := t.Tx.ExecContext(context.WithoutCancel(ctx), `ROLLBACK TO SAVEPOINT msgvault_call`); rbErr != nil {
-			if errors.Is(rbErr, sql.ErrTxDone) && t.ctx.Err() != nil {
-				return err
-			}
-			return errors.Join(err, fmt.Errorf("roll back call savepoint: %w", rbErr))
-		}
-		_, _ = t.Tx.ExecContext(context.WithoutCancel(ctx), `RELEASE SAVEPOINT msgvault_call`)
-		return err
-	}
-	if _, err := t.Tx.ExecContext(ctx, `RELEASE SAVEPOINT msgvault_call`); err != nil {
-		return fmt.Errorf("release call savepoint: %w", err)
-	}
-	return nil
 }
 
 // ExecContext rebinds before delegating.

@@ -18,7 +18,7 @@ type instagramCLIOptions struct {
 func newImportInstagramCmd() *cobra.Command {
 	var opts instagramCLIOptions
 	command := &cobra.Command{
-		Use:   "import-instagram --account <handle> --self-name <display-name> <export-dir>",
+		Use:   "instagram --account <handle> --self-name <display-name> <export-dir>",
 		Short: "Import Instagram inbox JSON from a Meta data export",
 		Long: `Import retained Instagram inbox chats and available media from an extracted
 Meta JSON account download.
@@ -32,8 +32,8 @@ Each run rereads the export, adding missing messages and media without deleting
 archived history.
 
 Examples:
-  msgvault import-instagram --account orbit.example --self-name "Nova Example" ./export
-  msgvault import-instagram --account orbit.example --self-name "Nova Example" --limit 100 ./export
+  msgvault import instagram --account orbit.example --self-name "Nova Example" ./export
+  msgvault import instagram --account orbit.example --self-name "Nova Example" --limit 100 ./export
 `,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -99,4 +99,4 @@ func runImportInstagram(cmd *cobra.Command, exportDir string, opts instagramCLIO
 	return errors.Join(importErr, err)
 }
 
-func init() { rootCmd.AddCommand(newImportInstagramCmd()) }
+func init() { importCmd.AddCommand(newImportInstagramCmd()) }

@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"runtime/debug"
 	"slices"
@@ -104,9 +105,10 @@ type Syncer struct {
 	successfulHookName string
 	successfulHook     SuccessfulSyncHook
 
-	acquisitionSyncID        int64
-	pendingAcquisitions      map[string]struct{}
-	pendingAttachmentRepairs map[string]materializationWork
+	acquisitionSyncID         int64
+	pendingAcquisitions       map[string]struct{}
+	pendingAttachmentRepairs  map[string]materializationWork
+	deferredAttachmentRepairs map[string]int
 
 	// failedRelocationGuards holds run-scoped protection for forced
 	// relocation targets that failed this run. It is set only on the scoped
@@ -530,6 +532,18 @@ func (s *Syncer) fullSyncRequestFingerprint() string {
 		version += ":refresh-labels:v1"
 	}
 	return fmt.Sprintf("%s:%x", version, sha256.Sum256([]byte(request)))
+}
+
+// CanResumeFullSync reports whether run was started by the same full-sync
+// request this Syncer makes, including its query and limit but ignoring
+// GmailSkipSpamTrash. A run with the other setting is not reused as a
+// checkpoint: the full sync starts its scan over.
+func (s *Syncer) CanResumeFullSync(run *store.SyncRun) bool {
+	opts := *s.opts
+	opts.GmailSkipSpamTrash = !opts.GmailSkipSpamTrash
+	other := Syncer{opts: &opts}
+	return checkpointMatchesRequest(run, s.fullSyncRequestFingerprint()) ||
+		checkpointMatchesRequest(run, other.fullSyncRequestFingerprint())
 }
 
 // failStoppedSync attempts to mark a stopped worker's run failed.
@@ -2014,6 +2028,15 @@ func (s *Syncer) prepareMessage(
 		}
 	}
 
+	rawSnippet := raw.Snippet
+	if s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail {
+		// Gmail's API returns snippet HTML-escaped (for example &#39;, &amp;).
+		// Unescape once before UTF-8 and NUL sanitization so the stored preview
+		// and MIME-recovery fallback subject are plain text.
+		rawSnippet = html.UnescapeString(rawSnippet)
+	}
+	snippet := textutil.ReplaceNUL(textutil.EnsureUTF8(rawSnippet))
+
 	// Parse MIME - on failure, salvage headers and store a placeholder body
 	// (threading override for IMAP happens after parsing below)
 	var parsed *mime.Message
@@ -2023,10 +2046,13 @@ func (s *Syncer) prepareMessage(
 		if parseErr != nil {
 			return nil, fmt.Errorf("strictly parse MIME message %s: %w", raw.ID, parseErr)
 		}
+		if parsed.Incomplete {
+			return nil, fmt.Errorf("strictly parse MIME message %s: parsed message is incomplete", raw.ID)
+		}
 	} else {
 		parsed, parseErr = mime.ParseWithRecovery(
 			raw.Raw,
-			extractSubjectFromSnippet(raw.Snippet),
+			extractSubjectFromSnippet(snippet),
 		)
 	}
 	if parseErr != nil {
@@ -2054,7 +2080,6 @@ func (s *Syncer) prepareMessage(
 	subject := textutil.EnsureUTF8(parsed.Subject)
 	bodyText := textutil.EnsureUTF8(parsed.GetBodyText())
 	bodyHTML := textutil.EnsureUTF8(parsed.BodyHTML)
-	snippet := textutil.ReplaceNUL(textutil.EnsureUTF8(raw.Snippet))
 
 	// Ensure participant names are valid UTF-8 before database insertion
 	ensureAddressUTF8(parsed.From)
@@ -2257,9 +2282,7 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 	// File I/O stays outside the RAW transaction. Gmail retains the expected
 	// count on failure; IMAP keeps its existing best-effort subset statistics.
 	var attachmentErr error
-	if gmailMaterialization && work&materializeMIME != 0 && data.mimeIncomplete {
-		attachmentErr = errors.New("saved message is incomplete and needs repair")
-	}
+	mimeIncomplete := gmailMaterialization && work&materializeMIME != 0 && data.mimeIncomplete
 	if work&materializeMIME != 0 && s.opts.AttachmentsDir == "" {
 		attachmentErr = errors.Join(attachmentErr, errors.New("set an attachments directory to finish saving files"))
 	}
@@ -2274,7 +2297,7 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 			}
 		}
 
-		if attachmentErr == nil {
+		if attachmentErr == nil && !mimeIncomplete {
 			attachmentErr = s.store.RecomputeMessageAttachmentStatsContext(postCommit, messageID)
 			if attachmentErr != nil && s.opts.SourceType == sourceTypeIMAP {
 				s.logger.Warn("failed to recompute attachment stats", "message", messageID, "error", attachmentErr)
@@ -2282,11 +2305,27 @@ func (s *Syncer) persistMessage(ctx context.Context, data *messageData, labelMap
 			}
 		}
 	}
+	if attachmentErr == nil && (s.opts.SourceType == "" || s.opts.SourceType == sourceTypeGmail) && (work&materializeMIME != 0 || !data.mimeIncomplete) {
+		var outcomeErr error
+		if mimeIncomplete {
+			outcomeErr = s.deferAttachmentRepair(postCommit, data.message.SourceMessageID)
+		} else {
+			outcomeErr = s.resolveAttachmentRepair(postCommit, data.message.SourceMessageID)
+		}
+		if outcomeErr != nil {
+			return messageID, &committedMessageError{messageID: messageID, err: outcomeErr}
+		}
+		if mimeIncomplete {
+			// Only the decode deferral remains. A later image error must
+			// not record the successful attachment writes as pending.
+			s.pendingAttachmentRepairs[data.message.SourceMessageID] &^= materializeMIME
+		}
+	}
 	if attachmentErr != nil {
 		attachmentErr = fmt.Errorf("%w: %w", errAttachmentMaterialization, attachmentErr)
 	}
 	if work&archiveRemoteImages != 0 {
-		imageErr := s.archiveMessageRemoteImages(ctx, messageID, data.bodyHTML, attachmentErr != nil)
+		imageErr := s.archiveMessageRemoteImages(ctx, messageID, data.bodyHTML, mimeIncomplete || attachmentErr != nil)
 		if gmailMaterialization {
 			attachmentErr = errors.Join(attachmentErr, imageErr)
 		}

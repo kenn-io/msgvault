@@ -139,6 +139,10 @@ type metadataMutation struct {
 }
 
 func New(options ClientOptions) (*Client, error) {
+	return newClient(options, true)
+}
+
+func newClient(options ClientOptions, requireLoopbackKey bool) (*Client, error) {
 	endpoint := strings.TrimSpace(options.Endpoint)
 	parsed, err := parseEndpoint(endpoint, options.TrustPrivateNetwork)
 	if err != nil {
@@ -146,7 +150,7 @@ func New(options ClientOptions) (*Client, error) {
 	}
 	u, kind, socketPath := parsed.url, parsed.kind, parsed.socketPath
 	key := strings.TrimSpace(options.APIKey)
-	if (kind == EndpointLoopbackHTTP || kind == EndpointPrivateHTTP) && key == "" {
+	if (kind == EndpointPrivateHTTP || (requireLoopbackKey && kind == EndpointLoopbackHTTP)) && key == "" {
 		return nil, ErrAuthenticationRequired
 	}
 

@@ -120,6 +120,9 @@ func outputMessageText(w io.Writer, msg *query.MessageDetail) error {
 	if msg.RelatedMessageID != nil {
 		_, _ = fmt.Fprintf(output, "Related message: %d (show-message %d)\n", *msg.RelatedMessageID, *msg.RelatedMessageID)
 	}
+	for _, id := range msg.LinkedMessageIDs {
+		_, _ = fmt.Fprintf(output, "Linked message: %d (show-message %d)\n", id, id)
+	}
 	_, _ = fmt.Fprintln(output, "───────────────────────────────────────────────────────────────────────────────")
 
 	// From
@@ -253,6 +256,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 	if msg.SenderAuth != nil {
 		output["sender_auth"] = msg.SenderAuth
 	}
+	if len(msg.ImportedRecords) != 0 {
+		output["imported_records"] = msg.ImportedRecords
+	}
 	if msg.SenderClass != "" {
 		output["sender_class"] = msg.SenderClass
 		output["sender_class_basis"] = msg.SenderClassBasis
@@ -262,6 +268,9 @@ func messageJSONValue(msg *query.MessageDetail) map[string]any {
 	}
 	if msg.RelatedMessageID != nil {
 		output["related_message_id"] = *msg.RelatedMessageID
+	}
+	if len(msg.LinkedMessageIDs) > 0 {
+		output["linked_message_ids"] = msg.LinkedMessageIDs
 	}
 	if msg.WebURL != "" {
 		output["web_url"] = msg.WebURL

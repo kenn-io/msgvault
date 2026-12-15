@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { textDraft } from '../../drafts';
   import { Button, overlayScrollbars, SegmentedControl, TextInput } from '@kenn-io/kit-ui';
   import { onDestroy, untrack } from 'svelte';
   import { createKataIssue, linkKataEvidence, prepareKataEvidence, listOpenKataIssues } from '../../api/generated/api/api';
@@ -23,8 +24,10 @@
   const kata = kataReadiness();
   let mode = $state<'create' | 'link'>('create');
   // The dialog is mounted per source, so props seed its editable state once.
-  let title = $state(untrack(() => defaultTitle));
-  let brief = $state(untrack(() => defaultBrief));
+  const titleDraft = textDraft('kata', String(untrack(() => selector.message_id)), 'title');
+  const briefDraft = textDraft('kata', String(untrack(() => selector.message_id)), 'description');
+  let title = $state(untrack(() => titleDraft.read(defaultTitle)));
+  let brief = $state(untrack(() => briefDraft.read(defaultBrief)));
   let selected = $state('');
   let start = $state(untrack(() => selector.start_rune ?? 0));
   // A message citation narrowed to text selected in the preview, in runes.
@@ -119,6 +122,8 @@
           throw new Error(errorMessage(failure, 'The issue this key filed was deleted in Kata or is not visible to this credential.'));
         }
         if (!data) throw new Error(errorMessage(failure, 'The issue may not have been created. Submit again to retry safely.'));
+        titleDraft.clear();
+        briefDraft.clear();
         receipt = data.issue;
         replayed = data.replayed;
       } else {
@@ -170,8 +175,8 @@
         {#snippet issueMode()}<SegmentedControl variant="borderless" ariaLabel="Issue" options={actionOptions} value={mode} disabled={busy} onchange={(value) => mode = value === 'link' ? 'link' : 'create'} />{/snippet}
         {#if modeLabel}<div class="issue-mode"><span>Issue</span>{@render issueMode()}</div>{:else}{@render issueMode()}{/if}
         {#if mode === 'create'}
-          <label>Issue title<TextInput ariaLabel="Issue title" bind:value={title} disabled={busy} autocomplete="off" block /></label>
-          <label>Description<textarea aria-label="Description" bind:value={brief} disabled={busy} rows="3" maxlength="2000"></textarea></label>
+          <label>Issue title<TextInput ariaLabel="Issue title" bind:value={() => title, (value) => { title = value; titleDraft.write(value); }} disabled={busy} autocomplete="off" block /></label>
+          <label>Description<textarea aria-label="Description" bind:value={() => brief, (value) => { brief = value; briefDraft.write(value); }} disabled={busy} rows="3" maxlength="2000"></textarea></label>
         {:else}
           <TaskIssuePicker load={loadIssues} noun="open issues" hint="Search by whole word. The list is capped at 25." empty="No open issues yet." project={kata?.project} disabled={busy} bind:selected />
         {/if}

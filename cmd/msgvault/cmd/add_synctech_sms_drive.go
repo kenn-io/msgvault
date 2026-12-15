@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/config"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/oauth"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/synctechsms"
@@ -201,7 +202,7 @@ func ensureConfiguredSynctechSMSSource(ctx context.Context, st *store.Store, src
 	if state == nil || state.logger == nil {
 		return nil, errors.New("invocation state is unavailable")
 	}
-	confirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, opts.OwnerPhone, "account-identifier", state.logger)
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, st, source.ID, src.Name, opts.OwnerPhone, "account-identifier", state.logger)
 	if err := runPostSourceCreateMigrationsForInvocation(ctx, st, state); err != nil {
 		return nil, fmt.Errorf("post-source-create migrations: %w", err)
 	}
