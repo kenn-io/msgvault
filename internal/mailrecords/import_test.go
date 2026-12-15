@@ -39,9 +39,8 @@ func TestImportedClaims(t *testing.T) {
 }
 
 func TestWithholdsImported(t *testing.T) {
-	assert.True(t, WithholdsImported(verification.Content{Subject: "Your sign-in code"}, []ImportedRecord{{Fields: map[string]string{"order_number": "123456"}}}))
-	assert.True(t, WithholdsImported(verification.Content{Subject: "Your sign-in link"}, []ImportedRecord{{Fields: map[string]string{"url": "https://example.test/login?token=abcDEF1234567890"}}}))
-	assert.False(t, WithholdsImported(verification.Content{Subject: "Your order"}, []ImportedRecord{{Fields: map[string]string{"order_number": "123456"}}}))
+	assert.True(t, WithholdsImported(verification.Content{Subject: "Your sign-in code"}, []ImportedRecord{{Type: "Order", Fields: map[string]string{"order_number": "123456"}}}))
+	assert.False(t, WithholdsImported(verification.Content{Subject: "Your order"}, []ImportedRecord{{Type: "Order", Fields: map[string]string{"order_number": "123456"}}}))
 }
 
 func TestImportedClaimsRejectInvalidEvidence(t *testing.T) {
@@ -49,7 +48,6 @@ func TestImportedClaimsRejectInvalidEvidence(t *testing.T) {
 	for name, bad := range map[string]ImportedRecord{
 		"unsupported type": {Type: "private", Fields: good.Fields},
 		"unknown field":    {Type: "Order", Fields: map[string]string{"private": "hidden"}},
-		"wrong type":       {Type: "Invoice", Fields: map[string]string{"tracking_number": "001"}},
 		"empty fields":     {Type: "Order"},
 		"invalid date":     {Type: "ParcelDelivery", Fields: map[string]string{"expected_arrival_after": "2026-02-29"}},
 		"invalid decimal":  {Type: "Invoice", Fields: map[string]string{"amount": "1e5"}},

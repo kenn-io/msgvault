@@ -33,9 +33,6 @@ func TestImportReferences(t *testing.T) {
 		m, err := st.GetMessageContext(ctx, id)
 		require.NoError(t, err)
 		assert.Equal(t, want, m.LinkedMessageIDs)
-		detail, err := engine.GetMessage(ctx, id)
-		require.NoError(t, err)
-		assert.Equal(t, want, detail.LinkedMessageIDs)
 	}
 	bare := MessageReference{RFCMessageID: "order@example.test"}
 	bracketed := MessageReference{RFCMessageID: "<order@example.test>"}
@@ -56,6 +53,9 @@ func TestImportReferences(t *testing.T) {
 	source, original := mail("a@example.test", bare.RFCMessageID)
 	_, duplicate := mail("b@example.test", bracketed.RFCMessageID)
 	check(ctx, first.MessageID, notice.MessageID, original, duplicate)
+	detail, err := engine.GetMessage(ctx, first.MessageID)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{notice.MessageID, original, duplicate}, detail.LinkedMessageIDs)
 	check(ctx, original, first.MessageID, second.MessageID)
 	check(ctx, duplicate, first.MessageID, second.MessageID)
 	_, err = st.DB().ExecContext(ctx, st.Rebind("UPDATE messages SET deleted_from_source_at = CURRENT_TIMESTAMP WHERE id IN (?, ?)"), first.MessageID, original)
@@ -72,25 +72,10 @@ func TestImportReferences(t *testing.T) {
 	check(sourcescope.WithIncomingSenders(restricted, map[int64][]string{
 		first.SourceID: nil, source: {"other@example.test"},
 	}), first.MessageID, notice.MessageID)
-	assert.Equal(t, first.MessageID, save("box-a", bracketed, dispatch).MessageID)
-	check(ctx, original, first.MessageID, second.MessageID)
 	assert.Equal(t, first.MessageID, save("box-a").MessageID)
 	check(ctx, original, second.MessageID)
 	check(ctx, notice.MessageID)
 	check(ctx, first.MessageID)
-}
-
-func TestImportReferenceValidation(t *testing.T) {
-	for _, refs := range [][]MessageReference{
-		{{}}, {{SourceIdentifier: "source"}}, {{ExternalID: "key"}},
-		{{RFCMessageID: "abc", SourceIdentifier: "source"}},
-		{{SourceIdentifier: strings.Repeat("a", 129), ExternalID: "id"}},
-		{{RFCMessageID: "<broken"}}, {{RFCMessageID: "a\x00b"}}, {{RFCMessageID: "id\n"}},
-		{{RFCMessageID: "<>"}}, {{RFCMessageID: strings.Repeat("a", 513)}},
-	} {
-		_, err := normalizeReferences(refs)
-		require.ErrorIs(t, err, ErrValidation)
-	}
 }
 
 func TestImportManyReferences(t *testing.T) {

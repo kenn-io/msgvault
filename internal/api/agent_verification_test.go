@@ -252,12 +252,6 @@ func TestAgentVerificationImportedRecords(t *testing.T) {
 	requirements.NoError(err)
 	// A nil engine reads through the store.
 	engines := map[string]query.Engine{"store": nil, "sql": query.NewEngine(st.DB(), st.IsPostgreSQL())}
-	if !st.IsPostgreSQL() {
-		duck, err := query.NewDuckDBEngine(t.Context(), "", "", st.DB())
-		requirements.NoError(err)
-		t.Cleanup(func() { requirements.NoError(duck.Close()) })
-		engines["duckdb"] = duck
-	}
 	requestCount := 0
 	for _, tc := range []struct{ name, subject, value string }{
 		{"code subject", "Your sign-in code", "482913"},

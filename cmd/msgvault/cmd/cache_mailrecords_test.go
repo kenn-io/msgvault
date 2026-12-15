@@ -115,6 +115,16 @@ func TestImportedRecordsCache(t *testing.T) {
 		rebuild()
 		assert.Equal(t, want, read())
 	}
+	// Attachment changes must reclassify imported records too.
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO attachments (message_id, filename, storage_path)
+		VALUES (?, 'Your sign-in verification code is 654321.pdf', 'cc/code')`, snapshot.MessageID)
+	require.NoError(t, err)
+	rebuild()
+	assert.Empty(t, read())
+	_, err = st.DB().ExecContext(ctx, `DELETE FROM attachments WHERE message_id = ?`, snapshot.MessageID)
+	require.NoError(t, err)
+	rebuild()
+	assert.Equal(t, want, read())
 	req.Message.Records = nil
 	_, err = writer.Write(ctx, req.Message)
 	require.NoError(t, err)

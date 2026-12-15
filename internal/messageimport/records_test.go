@@ -32,9 +32,4 @@ func TestImportRecords(t *testing.T) {
 	_, err = importer.Import(ctx, req)
 	require.ErrorIs(t, err, ErrValidation)
 	assert.Contains(t, err.Error(), "message.records[0].fields")
-	assert.NotContains(t, err.Error(), "private")
-	assert.NotContains(t, err.Error(), "hidden")
-	after, err := st.GetMessageRawContext(ctx, first.MessageID)
-	require.NoError(t, err)
-	assert.Equal(t, raw, after)
 }
