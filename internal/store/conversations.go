@@ -993,13 +993,16 @@ func (s *Store) PopulateMessageBodiesContext(ctx context.Context, messages []API
 	metadata := make(map[int64]APIMessage, len(ids))
 	// Saved speech is searchable, so it is classified with the body.
 	voice := make(map[int64]string)
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), COALESCE(m.metadata, ''), `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, COALESCE(m.subject, ''), COALESCE(m.snippet, ''), COALESCE(c.title, ''), m.metadata, `+voiceSearchSQL(s.IsPostgreSQL(), "m.id")+` FROM messages m LEFT JOIN conversations c ON c.id=m.conversation_id WHERE m.id IN (%s)`, func(rows *loggedRows) error {
 		var msg APIMessage
-		var rawMetadata, speech string
+		var rawMetadata sql.NullString
+		var speech string
 		if err := rows.Scan(&msg.ID, &msg.Subject, &msg.Snippet, &msg.ConversationTitle, &rawMetadata, &speech); err != nil {
 			return err
 		}
-		msg.ImportedRecords = mailrecords.ImportedFromMetadata(rawMetadata)
+		if rawMetadata.Valid {
+			msg.ImportedRecords = mailrecords.ImportedFromMetadata(rawMetadata.String)
+		}
 		metadata[msg.ID] = msg
 		if speech != "" {
 			voice[msg.ID] = speech
