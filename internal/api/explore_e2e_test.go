@@ -262,6 +262,20 @@ func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) 
 	assertions.Contains(unavailableBody.UnavailableActions, ExploreUnavailableAction{
 		Action: "open_in_source", Reason: "trusted_source_link_unavailable",
 	})
+
+	// A cache installed before its freshness check finishes may list changes
+	// made while the daemon was stopped, so a selection waits for the final one.
+	srv.SetProvisionalAnalyticsEngine(engine, AnalyticsModeDuckDB)
+	srv.SetAnalyticsInitializationActive(true)
+	provisional := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
+		"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
+	}`, explored.CacheRevision))
+	assertions.Equal(http.StatusServiceUnavailable, provisional.Code, provisional.Body.String())
+	srv.SetAnalyticsEngine(engine, AnalyticsModeDuckDB)
+	published := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
+		"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
+	}`, explored.CacheRevision))
+	assertions.Equal(http.StatusOK, published.Code, published.Body.String())
 }
 
 func TestExploreFullTextAndVisibleMatchCountsUseExactCandidates(t *testing.T) {

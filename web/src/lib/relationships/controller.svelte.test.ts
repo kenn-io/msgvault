@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../api/client';
 import type { DomainSummary, ExplorePredicate, PersonSummary } from '../explore/models';
-import { RelationshipsController } from './controller.svelte';
+import { CACHE_REFRESH_POLL_MS as POLL, RelationshipsController } from './controller.svelte';
 import type { RelationshipRow } from './models';
 
 const when = '2026-07-19T10:00:00Z';
@@ -378,7 +378,7 @@ describe('RelationshipsController while the daemon refreshes its cache', () => {
       archive.settled = true;
       archive.people = [relationshipRow(12, 'New')];
       archive.missing = false;
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(2 * POLL);
 
       expect(controller.listRows).toEqual([relationshipRow(12, 'New')]);
       expect(controller.detailMissing).toBe(false);
@@ -396,14 +396,14 @@ describe('RelationshipsController while the daemon refreshes its cache', () => {
     const controller = new RelationshipsController(createAPIClient(fetchFn), () => 'UTC');
     try {
       await controller.loadList({ filters: [], presentation: 'table' });
-      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(3 * POLL);
       archive.healthFails = false;
       archive.settled = true;
       archive.people = [relationshipRow(2, 'New')];
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(2 * POLL);
       expect(controller.listRows).toEqual([relationshipRow(2, 'New')]);
       const calls = paths.length;
-      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.advanceTimersByTimeAsync(10 * POLL);
       expect(paths).toHaveLength(calls);
     } finally {
       controller.destroy();
@@ -418,7 +418,7 @@ describe('RelationshipsController while the daemon refreshes its cache', () => {
     const controller = new RelationshipsController(createAPIClient(fetchFn), () => 'UTC');
     try {
       await controller.loadList({ filters: [], presentation: 'table' });
-      await vi.advanceTimersByTimeAsync(5_000);
+      await vi.advanceTimersByTimeAsync(5 * POLL);
       expect(paths).toEqual(['/api/v1/relationships']);
     } finally {
       controller.destroy();

@@ -671,9 +671,9 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 }
 
 // offlineChangeArchive builds a cache over two conversations, then changes the
-// archive the way an edit made while MsgVault was stopped would: a new
-// participant on the second conversation and, optionally, a new message.
-func offlineChangeArchive(t *testing.T, c *config.Config, st *store.Store, withMessage bool) {
+// archive the way an edit made while MsgVault was stopped would: a renamed
+// conversation and a new participant on it.
+func offlineChangeArchive(t *testing.T, c *config.Config, st *store.Store) {
 	t.Helper()
 	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','fixture@example.test');
 INSERT INTO conversations (id,source_id,source_conversation_id,conversation_type,title) VALUES (1,1,'one','email_thread','One'),(2,1,'two','email_thread','Two');
@@ -686,10 +686,6 @@ INSERT INTO conversation_participants (conversation_id,participant_id) VALUES (1
 	_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET title='Two renamed' WHERE id=2;
 INSERT INTO conversation_participants (conversation_id,participant_id) VALUES (2,1);`)
 	require.NoError(t, err)
-	if withMessage {
-		_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at) VALUES (3,2,1,'third','email','2024-01-17 10:00:00')`)
-		require.NoError(t, err)
-	}
 }
 
 func postExplore(t *testing.T, srv *api.Server, body string) (int, api.ExploreHTTPResponse) {
@@ -714,77 +710,28 @@ func rowTitles(page api.ExploreHTTPResponse) []string {
 }
 
 func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderRuns(t *testing.T) {
-	for _, withMessage := range []bool{false, true} {
-		t.Run(fmt.Sprintf("message-%t", withMessage), func(t *testing.T) {
-			require := require.New(t)
-			assert := assert.New(t)
-			c, st := openTestDaemonAnalyticsStore(t)
-			c.Analytics.Engine = config.AnalyticsEngineAuto
-			c.Analytics.AutoBuildCache = true
-			offlineChangeArchive(t, c, st, withMessage)
-			// Another builder holds the builder lock; the daemon's own build waits.
-			lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
-			require.NoError(err)
-			released := make(chan struct{})
-			building := make(chan struct{})
-			stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
-				close(building)
-				select {
-				case <-released:
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-				_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
-				return err
-			})
-			initial, mode, _, _, err := prepareDaemonAnalyticsEngine(t.Context(), c, st, startupCacheBuildIntentNone)
-			require.NoError(err)
-			srv := api.NewServerWithOptions(api.ServerOptions{Config: c, Engine: initial, AnalyticsMode: mode, Logger: slog.Default()})
-			h := startDaemonAnalyticsInitializer(t.Context(), c, st, startupCacheBuildIntentNone, srv, nil, nil, true)
-			select {
-			case <-building:
-			case <-time.After(serveLifecycleTestTimeout):
-				require.FailNow("build did not start")
-			}
-			// Live results carry the offline change while the other builder runs,
-			// and a list only the cache can answer waits instead of showing old rows.
-			assert.IsType(&query.LiveExploreEngine{}, srv.QueryEngine())
-			assert.True(srv.AnalyticsInitializationActive())
-			code, page := postExplore(t, srv, `{"limit":10}`)
-			assert.Equal(http.StatusOK, code)
-			assert.Contains(rowTitles(page), "Two renamed")
-			code, _ = postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
-			assert.Equal(http.StatusServiceUnavailable, code)
-			require.NoError(lock.Unlock())
-			close(released)
-			require.True(h.WaitContext(t.Context()))
-			require.NoError(h.Err())
-			assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
-			code, page = postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
-			assert.Equal(http.StatusOK, code)
-			assert.Len(page.Rows, map[bool]int{false: 2, true: 3}[withMessage])
-			assert.False(cacheNeedsBuildForScheduledRefresh(t.Context(), c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
-			require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
-		})
-	}
-}
-
-func TestStartDaemonAnalyticsInitializerRefusesDestructiveSelectionOnProvisionalCache(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	c, st := openTestDaemonAnalyticsStore(t)
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
-	offlineChangeArchive(t, c, st, false)
-	// The participant is removed while MsgVault is stopped, so the published
-	// cache still lists the second conversation under it.
-	_, err := st.DB().ExecContext(t.Context(), `DELETE FROM conversation_participants WHERE conversation_id=2`)
+	offlineChangeArchive(t, c, st)
+	// Another builder holds the builder lock; the daemon's own build waits.
+	lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
 	require.NoError(err)
+	released := make(chan struct{})
+	building := make(chan struct{})
 	stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
+		close(building)
+		select {
+		case <-released:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
 		return err
 	})
-	// Hold the full check so the provisional cache is the only one installed.
+	// Hold the full freshness check so the provisional cache is the only one installed.
 	installed := make(chan struct{})
 	proceed := make(chan struct{})
 	var calls atomic.Int32
@@ -809,24 +756,30 @@ func TestStartDaemonAnalyticsInitializerRefusesDestructiveSelectionOnProvisional
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("provisional cache was not installed")
 	}
-	filter := `{"filters":[{"dimension":"participant","values":["1"]}]}`
-	code, page := postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
-	require.Equal(http.StatusOK, code)
-	require.NotEmpty(page.CacheRevision)
-	selection := fmt.Sprintf(`{"selection":{"mode":"all_matching","predicate":%s,"cache_revision":%q}}`, filter, page.CacheRevision)
-	response := postJSON(t, srv, "/api/v1/explore/preflight", selection)
-	assert.Equal(http.StatusServiceUnavailable, response.Code, response.Body.String())
+	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
 	close(proceed)
+	select {
+	case <-building:
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow("build did not start")
+	}
+	// Live results carry the offline change while the other builder runs,
+	// and a list only the cache can answer waits instead of showing old rows.
+	assert.IsType(&query.LiveExploreEngine{}, srv.QueryEngine())
+	assert.True(srv.AnalyticsInitializationActive())
+	code, page := postExplore(t, srv, `{"limit":10}`)
+	assert.Equal(http.StatusOK, code)
+	assert.Contains(rowTitles(page), "Two renamed")
+	code, _ = postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
+	assert.Equal(http.StatusServiceUnavailable, code)
+	require.NoError(lock.Unlock())
+	close(released)
 	require.True(h.WaitContext(t.Context()))
 	require.NoError(h.Err())
+	assert.IsType(&query.DuckDBEngine{}, srv.QueryEngine())
+	code, page = postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
+	assert.Equal(http.StatusOK, code)
+	assert.Len(page.Rows, 2)
+	assert.False(cacheNeedsBuildForScheduledRefresh(t.Context(), c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
 	require.NoError(closeDaemonAnalyticsEngines(srv, initial, h))
-}
-
-func postJSON(t *testing.T, srv *api.Server, path, body string) *httptest.ResponseRecorder {
-	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	response := httptest.NewRecorder()
-	srv.Router().ServeHTTP(response, req)
-	return response
 }

@@ -46,7 +46,7 @@ const NO_PROGRESS_NOTICE = 'Pagination stopped because the next page made no row
 const REVISION_CHANGED_NOTICE = 'Results changed while loading another page. Reload this view.';
 export const END_PAUSE_NOTICE =
   'End paused loading to keep the table responsive; press End again to continue or refine the filters.';
-const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
+export const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
 
 function samePageAuthority(
   next: Pick<ExploreResult, 'cacheRevision' | 'searchProvenance' | 'candidateSnapshotId'>,

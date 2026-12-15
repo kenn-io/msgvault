@@ -95,7 +95,7 @@ interface RefreshWatch {
   timer?: ReturnType<typeof setTimeout>;
   stopped: boolean;
 }
-const CACHE_REFRESH_POLL_MS = 1_000;
+export const CACHE_REFRESH_POLL_MS = 1_000;
 const REPEATED_CURSOR_MESSAGE = 'Pagination stopped because the server repeated a cursor without progress.';
 /**
  * Data controller for the Relationships hub's left list (ranked/searched

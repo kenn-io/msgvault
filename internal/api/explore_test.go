@@ -118,7 +118,6 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	requirements.NoError(json.Unmarshal(response.Body.Bytes(), &page))
 	requirements.Len(page.Rows, 1)
 	assertions.Equal("Newest", page.Rows[0].Title)
-	assertions.Equal("pending", response.Header().Get(analyticsRefreshHeaderName))
 	assertions.Contains(page.Warnings[0], "while the analytical cache rebuilds")
 	requirements.NotEmpty(page.NextCursor)
 	srv.SetAnalyticsInitializationActive(false)
@@ -128,7 +127,6 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	requirements.NoError(json.Unmarshal(next.Body.Bytes(), &second))
 	requirements.Len(second.Rows, 1)
 	assertions.Equal("Older", second.Rows[0].Title)
-	assertions.Empty(next.Header().Get(analyticsRefreshHeaderName))
 	assertions.Equal(page.CacheRevision, second.CacheRevision)
 	assertions.Contains(second.Warnings[0], "then restart msgvault")
 
@@ -141,18 +139,24 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	assertions.Contains(changed.Body.String(), "archive_revision_changed")
 }
 
-func TestExploreMarksRefreshPendingWhileRebuildScheduled(t *testing.T) {
+func TestExploreMarksRefreshPendingWhileRebuildOutstanding(t *testing.T) {
 	t.Parallel()
 	srv, _, _ := liveExploreTestServer(t)
-	scheduled := true
+	scheduled := false
 	srv.analyticsRefreshPending = func() bool { return scheduled }
-	response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Equal(t, "pending", response.Header().Get(analyticsRefreshHeaderName))
+	refresh := func() string {
+		response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		return response.Header().Get(analyticsRefreshHeaderName)
+	}
+	assert.Empty(t, refresh())
+	scheduled = true
+	assert.Equal(t, "pending", refresh(), "a scheduled or running rebuild")
 	scheduled = false
-	response = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Empty(t, response.Header().Get(analyticsRefreshHeaderName))
+	srv.SetAnalyticsInitializationActive(true)
+	assert.Equal(t, "pending", refresh(), "initialization still active")
+	srv.SetAnalyticsInitializationActive(false)
+	assert.Empty(t, refresh())
 }
 
 func TestLiveExploreWarnings(t *testing.T) {
