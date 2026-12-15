@@ -47,7 +47,7 @@ export type ImportedMessage = (
      * @maxItems 20
      */
     records?: ImportedRecord[];
-    /** Mail Message-IDs or source type, identifier, and external ID to link in both directions */
+    /** Mail Message-IDs or source identifier and external ID of another import to link in both directions */
     related?: MessageImportReference[];
     sender: MessageImportSender;
     sent_at: string;
