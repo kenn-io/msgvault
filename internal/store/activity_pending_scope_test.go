@@ -1,26 +1,21 @@
 package store_test
 
 import (
-	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/sourcescope"
-	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
+	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
 func TestActivityPendingRespectsSourceAndSenderScope(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	source, id, err := testutil.CreateIndexedSourceMessage(t.Context(), st, "owner@example.test", "pending", "pending", "")
-	require.NoError(t, err)
+	f := storetest.New(t)
+	st, source := f.Store, f.Source
+	id := f.PersistEmail(storetest.EmailSpec{From: "allowed@example.test", Subject: "pending", SentAt: time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)})
 	msg, err := st.GetMessage(id)
-	require.NoError(t, err)
-	participant, err := st.EnsureParticipant("allowed@example.test", "", "example.test")
-	require.NoError(t, err)
-	_, err = st.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: source.ID, ConversationID: msg.ConversationID, SourceMessageID: msg.SourceMessageID, MessageType: "email", Subject: sql.NullString{String: msg.Subject, Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{participant}, EmailAddresses: []string{"allowed@example.test"}}}})
 	require.NoError(t, err)
 	for _, kind := range []string{"unscanned", "message", "conversation"} {
 		t.Run(kind, func(t *testing.T) {
