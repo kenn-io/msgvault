@@ -1,22 +1,186 @@
 package parcelsync
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	_ "time/tzdata"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
+
+// TestSyncResumesFetchedDeliveriesAfterYield covers the pass after a yield,
+// including one where a scheduler tick queued during the yield merged into it,
+// so the scheduler doesn't mark it a continuation.
+func TestSyncResumesFetchedDeliveriesAfterYield(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		continuation bool
+	}{
+		{"continuation", true},
+		{"tick merged into the follow-up", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			ctx, yield := jobctx.WithPreemption(t.Context())
+			requests := 0
+			syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
+				requests++
+				if requests == 1 {
+					yield()
+					_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2}]}`)
+					return
+				}
+				_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[]}`)
+			})
+			first, err := syncer.Sync(ctx)
+			require.NoError(t, err)
+			next := t.Context()
+			if tc.continuation {
+				next = jobctx.WithContinuation(next)
+			}
+			_, err = syncer.Sync(next)
+			require.NoError(t, err)
+			stored, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{"fedex:ABC123"})
+			require.NoError(t, err)
+			assert.NotZero(t, stored["fedex:ABC123"].ID, "a delivery must survive a yield even if Parcel no longer returns it")
+		})
+	}
+}
+
+// yieldAfterChecks raises its context's yield on the limit-th check for one.
+type yieldAfterChecks struct {
+	context.Context
+
+	checks, limit atomic.Int32
+	yield         func()
+}
+
+func (c *yieldAfterChecks) Value(key any) any {
+	if fmt.Sprintf("%T", key) == "jobctx.preemptionKey" && c.checks.Add(1) == c.limit.Load() {
+		c.yield()
+	}
+	return c.Context.Value(key)
+}
+
+// TestSyncFinishesMatchingMailAcrossYields yields every pass long before the
+// search for a delivery's mail could finish, so it completes only if each pass
+// resumes where the last stopped.
+func TestSyncFinishesMatchingMailAcrossYields(t *testing.T) {
+	const mails = 12
+	for _, tc := range []struct {
+		name     string
+		archived bool
+	}{
+		{"delivery Parcel returns", false},
+		{"archived delivery Parcel dropped", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := storetest.New(t)
+			deliveries := `{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[{"event":"first","date":"2026-12-01"}]}`
+			syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[%s]}`, deliveries)
+			})
+			var seeded Summary
+			if tc.archived {
+				var err error
+				seeded, err = syncer.Sync(t.Context())
+				require.NoError(t, err)
+				deliveries = ""
+			}
+			var want []int64
+			for i := range mails {
+				want = append(want, addMail(t, f, fmt.Sprintf("mail-%d", i), "Tracking ABC123", fmt.Sprintf("<mail-%d@example.test>", i)))
+			}
+			passes := 0
+			for ; passes < 3*mails; passes++ {
+				base, yield := jobctx.WithPreemption(t.Context())
+				base = jobctx.WithProgress(base)
+				if passes > 0 {
+					base = jobctx.WithContinuation(base)
+				}
+				ctx := &yieldAfterChecks{Context: base, yield: yield}
+				ctx.limit.Store(8)
+				summary, err := syncer.Sync(ctx)
+				require.NoError(t, err)
+				if seeded.SourceID == 0 {
+					seeded = summary
+				}
+				if !jobctx.PreemptionRequested(ctx) {
+					break
+				}
+				require.True(t, jobctx.HasProgress(ctx), "pass %d yielded without saving progress", passes)
+			}
+			require.Less(t, passes, 3*mails, "sync never finished")
+			require.Greater(t, passes, 1, "no pass yielded mid-match")
+			key := "fedex:ABC123"
+			ids := []string{key, scanID(key, event{Description: "first", Date: "2026-12-01"})}
+			stored, err := f.Store.StoredMessagesContext(t.Context(), seeded.SourceID, "message_json", ids)
+			require.NoError(t, err)
+			for _, id := range ids {
+				require.NotZero(t, stored[id].ID)
+				msg, err := f.Store.GetMessageContext(t.Context(), stored[id].ID)
+				require.NoError(t, err)
+				assert.ElementsMatch(t, want, msg.LinkedMessageIDs, id)
+			}
+			for _, id := range want {
+				mail, err := f.Store.GetMessageContext(t.Context(), id)
+				require.NoError(t, err)
+				assert.Contains(t, mail.LinkedMessageIDs, stored[key].ID)
+			}
+		})
+	}
+}
+
+// TestSyncCancelledDuringMailReadChecksThatMailAgain cancels a pass at each of
+// its early stop checks, one per run, so some cancellation lands while a mail is
+// being read. The resumed pass must still link every mail.
+func TestSyncCancelledDuringMailReadChecksThatMailAgain(t *testing.T) {
+	const mails = 4
+	for limit := int32(1); limit <= 3*mails; limit++ {
+		t.Run(fmt.Sprintf("cancelled at check %d", limit), func(t *testing.T) {
+			f := storetest.New(t)
+			syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2}]}`)
+			})
+			var want []int64
+			for i := range mails {
+				want = append(want, addMail(t, f, fmt.Sprintf("mail-%d", i), "Tracking ABC123", fmt.Sprintf("<mail-%d@example.test>", i)))
+			}
+			base, cancel := context.WithCancel(jobctx.WithProgress(t.Context()))
+			defer cancel()
+			ctx := &yieldAfterChecks{Context: base, yield: cancel}
+			ctx.limit.Store(limit)
+			cancelled, _ := syncer.Sync(ctx)
+			summary := cancelled
+			if cancelled.SourceID == 0 {
+				var err error
+				summary, err = syncer.Sync(t.Context())
+				require.NoError(t, err)
+			}
+			_, err := syncer.Sync(t.Context())
+			require.NoError(t, err)
+			stored, err := f.Store.StoredMessagesContext(t.Context(), summary.SourceID, "message_json", []string{"fedex:ABC123"})
+			require.NoError(t, err)
+			require.NotZero(t, stored["fedex:ABC123"].ID)
+			msg, err := f.Store.GetMessageContext(t.Context(), stored["fedex:ABC123"].ID)
+			require.NoError(t, err)
+			assert.ElementsMatch(t, want, msg.LinkedMessageIDs)
+		})
+	}
+}
 
 func newSyncer(t *testing.T, f *storetest.Fixture, handler http.HandlerFunc) *Syncer {
 	t.Helper()
@@ -164,7 +328,7 @@ func TestShipmentReferences(t *testing.T) {
 			if tc.deleted {
 				require.NoError(t, f.Store.MarkMessageDeleted(f.Source.ID, "mail"))
 			}
-			refs, err := shipmentReferences(t.Context(), f.Store, delivery{TrackingNumber: tc.tracking}, messageimport.ImportedMessage{})
+			refs, err := shipmentReferences(t.Context(), f.Store, delivery{TrackingNumber: tc.tracking}, messageimport.ImportedMessage{}, nil)
 			require.NoError(t, err)
 			if tc.want {
 				assert.Equal(t, []messageimport.MessageReference{{RFCMessageID: "mail@example.test"}}, refs)

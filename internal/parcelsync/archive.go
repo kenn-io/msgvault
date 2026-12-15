@@ -47,38 +47,44 @@ func normalizeTracking(tracking string) string {
 	}, tracking)
 }
 
-func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Source, run int64, deliveries []delivery, summary *Summary) error {
+func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Source, run int64, state *resumeState, summary *Summary) error {
 	writer := messageimport.NewWriter(st, source)
-	seen := make(map[string]bool)
 	var collected error
-	for _, item := range deliveries {
-		if err := ctx.Err(); err != nil {
+	for ; state.Next < len(state.Deliveries); state.Next++ {
+		if err := stopError(ctx); err != nil {
 			return errors.Join(collected, err)
 		}
-		if jobctx.PreemptionRequested(ctx) {
-			return errors.Join(collected, jobctx.ErrYieldedToWaiter)
-		}
-		item.CarrierCode = strings.ToLower(strings.TrimSpace(item.CarrierCode))
-		item.TrackingNumber = strings.TrimSpace(item.TrackingNumber)
-		if !carrierCodePattern.MatchString(item.CarrierCode) || item.TrackingNumber == "" || item.StatusCode == nil {
-			summary.Failed++
-			collected = errors.Join(collected, errors.New("delivery from Parcel lacks a carrier, tracking number or status"))
-			continue
-		}
-		key := packageKey(item.CarrierCode, item.TrackingNumber)
-		if seen[key] {
-			summary.Skipped++
-			continue
-		}
-		seen[key] = true
-		if err := s.archiveDelivery(ctx, st, writer, source.ID, run, key, item, summary); err != nil {
-			collected = errors.Join(collected, err)
+		err := s.archiveItem(ctx, st, writer, source.ID, run, state, state.Deliveries[state.Next], summary)
+		collected = errors.Join(collected, err)
+		if stopped(ctx, err) {
+			return collected
 		}
 	}
-	return errors.Join(collected, archiveAbsent(ctx, st, writer, source.ID, seen, summary))
+	return errors.Join(collected, archiveAbsent(ctx, st, writer, source.ID, state, summary))
 }
 
-func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID, run int64, key string, item delivery, summary *Summary) error {
+// archiveItem archives one delivery. A delivery interrupted by a yield stays
+// unseen, so the next pass archives it again.
+func (s *Syncer) archiveItem(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID, run int64, state *resumeState, item delivery, summary *Summary) error {
+	item.CarrierCode = strings.ToLower(strings.TrimSpace(item.CarrierCode))
+	item.TrackingNumber = strings.TrimSpace(item.TrackingNumber)
+	if !carrierCodePattern.MatchString(item.CarrierCode) || item.TrackingNumber == "" || item.StatusCode == nil {
+		summary.Failed++
+		return errors.New("delivery from Parcel lacks a carrier, tracking number or status")
+	}
+	key := packageKey(item.CarrierCode, item.TrackingNumber)
+	if state.Seen[key] {
+		summary.Skipped++
+		return nil
+	}
+	err := s.archiveDelivery(ctx, st, writer, sourceID, run, key, item, state.matching(key), summary)
+	if !stopped(ctx, err) {
+		state.Seen[key] = true
+	}
+	return err
+}
+
+func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID, run int64, key string, item delivery, match *matchState, summary *Summary) error {
 	observedAt := s.now().UTC().Truncate(time.Second)
 	var earliest time.Time
 	for _, scan := range item.Events {
@@ -112,7 +118,7 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 	if stored.SentAt.Valid {
 		current.SentAt = stored.SentAt.Time.UTC().Format(time.RFC3339Nano)
 	}
-	refs, linkErr := shipmentReferences(ctx, st, item, previous)
+	refs, linkErr := shipmentReferences(ctx, st, item, previous, match)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -162,39 +168,48 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 }
 
 // archiveAbsent links new mail to archived deliveries Parcel no longer returns.
-func archiveAbsent(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID int64, seen map[string]bool, summary *Summary) error {
+func archiveAbsent(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID int64, state *resumeState, summary *Summary) error {
 	var collected error
-	for afterID := int64(0); ; {
-		batch, err := st.ScanArchivedRawMessagesContext(ctx, sourceID, messageimport.RawFormat, afterID, 100)
+	for {
+		batch, err := st.ScanArchivedRawMessagesContext(ctx, sourceID, messageimport.RawFormat, state.AfterID, 100)
 		if err != nil || len(batch) == 0 {
 			return errors.Join(collected, err)
 		}
 		for _, row := range batch {
-			if err := ctx.Err(); err != nil {
+			if err := stopError(ctx); err != nil {
 				return errors.Join(collected, err)
 			}
-			if jobctx.PreemptionRequested(ctx) {
-				return errors.Join(collected, jobctx.ErrYieldedToWaiter)
+			err := archiveAbsentRow(ctx, st, writer, sourceID, row, state, summary)
+			collected = errors.Join(collected, err)
+			if stopped(ctx, err) {
+				return collected
 			}
-			afterID = row.MessageID
-			message, err := readStored(store.StoredMessage{ID: row.MessageID, Raw: row.RawData}, statusMessageType)
-			tracking, _ := message.Metadata["tracking_number"].(string)
-			if err != nil || tracking == "" || row.SourceMessageID != message.ExternalID || seen[message.ExternalID] {
-				continue
-			}
-			refs, err := shipmentReferences(ctx, st, delivery{TrackingNumber: tracking}, message)
-			if err == nil {
-				err = relink(ctx, writer, message, refs, summary)
-			}
-			if err == nil {
-				err = relinkScans(ctx, st, writer, sourceID, message.ExternalID, refs, map[int64]bool{row.MessageID: true}, summary)
-			}
-			if err != nil {
-				summary.Failed++
-				collected = errors.Join(collected, fmt.Errorf("archive Parcel delivery %s: %w", message.ExternalID, err))
-			}
+			state.AfterID = row.MessageID
 		}
 	}
+}
+
+func archiveAbsentRow(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID int64, row store.ArchivedRawMessage, state *resumeState, summary *Summary) error {
+	message, err := readStored(store.StoredMessage{ID: row.MessageID, Raw: row.RawData}, statusMessageType)
+	if err != nil {
+		return nil //nolint:nilerr // An archived row that isn't a readable Parcel delivery has nothing to relink.
+	}
+	tracking, _ := message.Metadata["tracking_number"].(string)
+	if tracking == "" || row.SourceMessageID != message.ExternalID || state.Seen[message.ExternalID] {
+		return nil
+	}
+	refs, err := shipmentReferences(ctx, st, delivery{TrackingNumber: tracking}, message, state.matching(message.ExternalID))
+	if err == nil {
+		err = relink(ctx, writer, message, refs, summary)
+	}
+	if err == nil {
+		err = relinkScans(ctx, st, writer, sourceID, message.ExternalID, refs, map[int64]bool{row.MessageID: true}, summary)
+	}
+	if err != nil {
+		summary.Failed++
+		return fmt.Errorf("archive Parcel delivery %s: %w", message.ExternalID, err)
+	}
+	return nil
 }
 
 // relinkScans refreshes archived scans Parcel omitted, so later dispatch mail

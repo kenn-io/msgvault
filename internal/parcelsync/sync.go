@@ -2,7 +2,6 @@ package parcelsync
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"go.kenn.io/msgvault/internal/apiimport"
@@ -43,41 +42,21 @@ func (s *Syncer) Sync(ctx context.Context) (summary Summary, retErr error) {
 		return summary, err
 	}
 	st := s.store.ScopedToSync(source.ID, run)
-	defer func() {
-		// Persist the run result and release its source lock after cancellation.
-		cleanup := context.WithoutCancel(ctx)
-		checkpoint := &store.Checkpoint{
-			MessagesProcessed: int64(summary.Added + summary.Updated + summary.Skipped + summary.Failed),
-			MessagesAdded:     int64(summary.Added),
-			MessagesUpdated:   int64(summary.Updated),
-			ErrorsCount:       int64(summary.Failed),
-		}
-		if ctx.Err() != nil {
-			retErr = errors.Join(retErr, ctx.Err(), st.InterruptSyncWithCheckpoint(cleanup, run, ctx.Err(), checkpoint))
-			return
-		}
-		if jobctx.PreemptionRequested(ctx) && jobctx.ErrorAfterYield(ctx, retErr) == nil {
-			retErr = st.PauseSyncWithCheckpoint(cleanup, run, checkpoint)
-			return
-		}
-		if retErr == nil {
-			retErr = st.UpdateSyncCheckpointContext(cleanup, run, checkpoint)
-		}
-		if retErr == nil {
-			retErr = st.CompleteSyncAndPreserveSourceCursorContext(cleanup, run, source.ID, "")
-			return
-		}
-		retErr = errors.Join(retErr, st.FailSyncWithCheckpointContext(cleanup, run, retErr.Error(), checkpoint))
-	}()
+	var state resumeState
+	defer func() { retErr = s.finish(ctx, st, run, source.ID, &state, summary, retErr) }()
 
+	if state, err = s.resume(ctx, source.ID); err != nil {
+		return summary, err
+	}
 	if jobctx.PreemptionRequested(ctx) {
 		return summary, nil
 	}
-	deliveries, err := s.client.recent(ctx)
-	if err != nil {
-		return summary, err
+	if !state.Fetched {
+		if err = s.fetch(ctx, &state); err != nil {
+			return summary, err
+		}
 	}
-	err = s.archive(ctx, st, source, run, deliveries, &summary)
+	err = s.archive(ctx, st, source, run, &state, &summary)
 	return summary, err
 }
 

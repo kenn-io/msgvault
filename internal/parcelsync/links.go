@@ -11,7 +11,6 @@ import (
 	"strings"
 	"unicode"
 
-	"go.kenn.io/msgvault/internal/jobctx"
 	"go.kenn.io/msgvault/internal/messageimport"
 	"go.kenn.io/msgvault/internal/mime"
 	"go.kenn.io/msgvault/internal/search"
@@ -66,8 +65,28 @@ func readStored(stored store.StoredMessage, kind string) (messageimport.Imported
 	return prior, nil
 }
 
-func shipmentReferences(ctx context.Context, st *store.Store, item delivery, prior messageimport.ImportedMessage) ([]messageimport.MessageReference, error) {
-	refs := prior.Related
+// mentionsTracking reports whether a message's subject or body matches pattern.
+func mentionsTracking(ctx context.Context, st *store.Store, id int64, pattern *regexp.Regexp) (bool, error) {
+	subject, err := st.GetMessageSubjectContext(ctx, id)
+	if err != nil || pattern.MatchString(subject) {
+		return err == nil, err
+	}
+	body, err := st.GetMessageBodyText(ctx, id)
+	return err == nil && pattern.MatchString(body), err
+}
+
+func shipmentReferences(ctx context.Context, st *store.Store, item delivery, prior messageimport.ImportedMessage, progress *matchState) ([]messageimport.MessageReference, error) {
+	refs := slices.Clone(prior.Related)
+	var after int64
+	if progress != nil {
+		refs = append(refs, missingRefs(refs, progress.Refs)...)
+		after = progress.After
+	}
+	save := func() {
+		if progress != nil {
+			progress.Refs = slices.Clone(refs)
+		}
+	}
 	tracking := normalizeTracking(item.TrackingNumber)
 	forms := []string{item.TrackingNumber}
 	if strings.ContainsFunc(item.TrackingNumber, unicode.IsSpace) {
@@ -86,6 +105,7 @@ func shipmentReferences(ctx context.Context, st *store.Store, item delivery, pri
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
+	ids = slices.DeleteFunc(ids, func(id int64) bool { return id <= after })
 	messageIDs, err := st.RFC822MessageIDsContext(ctx, ids)
 	if err != nil {
 		return refs, fmt.Errorf("read mail IDs for Parcel tracking %s: %w", tracking, err)
@@ -103,31 +123,30 @@ func shipmentReferences(ctx context.Context, st *store.Store, item delivery, pri
 	pattern := regexp.MustCompile(`(?i)(^|[^\pL\pN])(?:` + strings.Join(patterns, "|") + `)($|[^\pL\pN])`)
 	var collected error
 	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
+		if err := stopError(ctx); err != nil {
+			save()
 			return refs, errors.Join(collected, err)
 		}
-		if jobctx.PreemptionRequested(ctx) {
-			return refs, errors.Join(collected, jobctx.ErrYieldedToWaiter)
-		}
 		ref := mime.NormalizeMessageID(messageIDs[id])
-		if ref == "" || seen[ref] {
-			continue
-		}
-		subject, err := st.GetMessageSubjectContext(ctx, id)
-		if err == nil && !pattern.MatchString(subject) {
-			var body string
-			body, err = st.GetMessageBodyText(ctx, id)
-			if err == nil && !pattern.MatchString(body) {
-				continue
+		if ref != "" && !seen[ref] {
+			mentioned, err := mentionsTracking(ctx, st, id, pattern)
+			if ctx.Err() != nil {
+				// The read didn't finish, so this mail is still unchecked.
+				save()
+				return refs, errors.Join(collected, ctx.Err())
+			}
+			if err != nil {
+				collected = errors.Join(collected, fmt.Errorf("read mail for Parcel tracking %s: %w", tracking, err))
+			} else if mentioned {
+				refs = append(refs, messageimport.MessageReference{RFCMessageID: ref})
+				seen[ref] = true
 			}
 		}
-		if err != nil {
-			collected = errors.Join(collected, fmt.Errorf("read mail for Parcel tracking %s: %w", tracking, err))
-			continue
+		if progress != nil {
+			progress.After = id
 		}
-		refs = append(refs, messageimport.MessageReference{RFCMessageID: ref})
-		seen[ref] = true
 	}
+	save()
 	slices.SortFunc(refs, func(a, b messageimport.MessageReference) int {
 		if n := strings.Compare(a.RFCMessageID, b.RFCMessageID); n != 0 {
 			return n
