@@ -68,7 +68,15 @@ func activityState(ctx context.Context, st *store.Store, loc *time.Location) (un
 		return false, false, err
 	}
 	if transition.Active {
-		return false, false, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
+		initial, err := st.ActivityInitialTimezoneBuildContext(ctx, loc.String())
+		if err != nil {
+			return false, false, err
+		}
+		if !initial {
+			return false, false, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
+		}
+		pending, err = st.ActivityProjectionPendingContext(ctx)
+		return true, pending, err
 	}
 	if transition.Target != "" && transition.Target != loc.String() {
 		return false, false, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q", ErrActivityRebuildRequired, transition.Target, loc.String())
