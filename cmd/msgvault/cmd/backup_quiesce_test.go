@@ -195,6 +195,44 @@ func TestBackupQuiesceReportsBuilderLockHolderAndResumes(t *testing.T) {
 			done()
 		})
 	})
+
+	t.Run("pause refresher before waiting for initializer", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			started, finished, gateReleased := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			var runs atomic.Int32
+			refresher := newBackgroundCacheRefresher(t.Context(), func(ctx context.Context, _ string) error {
+				if runs.Add(1) == 1 {
+					close(started)
+					<-ctx.Done()
+					close(finished)
+				}
+				return nil
+			}, nil)
+			gate := api.NewSerialOperationGate()
+			done, ok := gate.BeginWorkContext(t.Context())
+			require.True(t, ok)
+			go func() {
+				defer close(gateReleased)
+				defer done()
+				select {
+				case <-finished:
+				case <-t.Context().Done():
+				}
+			}()
+			t.Cleanup(func() { _ = refresher.Shutdown(context.WithoutCancel(t.Context())); <-gateReleased })
+			require.True(t, refresher.Request("sync"))
+			<-started
+			jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { return nil })
+			quiesce := daemonBackupQuiesce(refresher, jobs, filepath.Join(t.TempDir(), "analytics"), gate)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			release, err := quiesce(ctx)
+			if release != nil {
+				defer release()
+			}
+			require.NoError(t, err)
+		})
+	})
 }
 
 // builderLockFree reports whether the builder lock is free by taking and
