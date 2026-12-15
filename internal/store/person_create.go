@@ -709,7 +709,7 @@ func (s *Store) seedPersonProfileTx(
 			// resolves to personID. Any other holder, curated or observed,
 			// leaves the email out and reports it.
 			single := []personCreateContactPoint{point}
-			formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, single)
+			formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, single, true)
 			if err != nil {
 				return nil, err
 			}

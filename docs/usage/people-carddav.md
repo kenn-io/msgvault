@@ -441,20 +441,25 @@ choose **More actions → Publish to address book**, and turn on
 across syncs, and later profile changes reconcile to the write target. Turning
 publication off removes the remote card while keeping the local profile.
 
-When you publish a promoted person to a new card, msgvault includes the
-primary email addresses and international phone numbers of the participants
-you saved with that person. Check them with `msgvault person publish 7 --preview`.
-Publishing sends those addresses to the selected address book. The card skips
-aliases, numbers without a `+` or `00` international prefix, addresses supported
-only by excluded conversations, and addresses saved on or bound to another
-profile. If you save an observed address as a profile field later, the saved
-field replaces it on the card.
+The first time you publish a promoted person to a new card, msgvault sends
+eligible primary email addresses and international phone numbers from the
+participants you linked manually. Turning on publication in the Web UI sends
+these addresses without a separate review. To check them first, run
+`msgvault person publish 7 --preview` before you publish.
 
-Sync does not add linked identities to existing cards, including cards published
-by earlier versions. Unlinking a participant or excluding a conversation does
-not retract an address already sent. Remove it from the remote card to retract
-it. Unpublishing deletes the remote card. Publishing again uses the identities
-linked at that time.
+msgvault skips aliases, automatic CardDAV bindings, numbers without a `+` or
+`00` international prefix, addresses supported only by excluded conversations,
+and addresses saved on or bound to another profile. Saving a profile field
+that publishes the same address replaces the participant's entry on the card.
+Removing that field later does not restore the entry. A remote edit, even a
+change to phone number formatting, can turn the entry into a saved contact
+field on sync.
+
+Sync does not add linked identities to existing cards or look them up again
+when recreating a remotely deleted card. Unlinking a participant or excluding
+a conversation does not retract an address already sent. Remove it from the
+remote card to retract it. Unpublishing deletes the remote card. Publishing
+again uses the identities linked at that time.
 
 When a card uses the person's display name, changing that display name updates
 the card on the next publish or sync. A formatted or structured profile name
