@@ -19,7 +19,7 @@
   import MessageCard from './MessageCard.svelte';
   import { gapLabel } from './mail-thread';
   import ChatThread from './ChatThread.svelte';
-  import { CHAT_MESSAGE_TYPES } from '../../explore/labels';
+  import { CHAT_BUBBLE_TYPES } from './chat-thread';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
   import { reportError, reportAction, reportWhenVisible } from '../../telemetry/actions';
 
@@ -171,7 +171,7 @@
   const anchorLoaded = $derived(messages.some((message) => message.id === activeAnchor));
   const loadedIDs = $derived(messages.map((message) => message.id));
   // A chat (WhatsApp, iMessage, SMS…) reads as bubbles; mail and meetings keep the cards.
-  const isChat = $derived(messages.length > 0 && messages.every((message) => CHAT_MESSAGE_TYPES.has(message.message_type ?? '')));
+  const isChat = $derived(messages.length > 0 && messages.every((message) => CHAT_BUBBLE_TYPES.has((message.message_type ?? '').toLowerCase())));
   function selectChatMessage(id: number): void {
     expanded.add(id);
     ensureBody(id);

@@ -177,7 +177,7 @@ describe('ConversationView', () => {
     expect(onOpenPerson).toHaveBeenNthCalledWith(2, 33);
   });
 
-  it.each([['mms', true], ['email', false]])('renders an sms and %s conversation as chat bubbles: %s', async (second, isChat) => {
+  it.each([['mms', true], ['slack', false], ['email', false]])('renders an sms and %s conversation as chat bubbles: %s', async (second, isChat) => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 2, messages: [message(1, 'sms'), message(2, second)], has_before: false, has_after: false, total: 2
     }));

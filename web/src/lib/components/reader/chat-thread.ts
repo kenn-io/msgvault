@@ -3,6 +3,12 @@ import LinkifyIt from 'linkify-it';
 import type { ArchiveMessageDetail } from '../../archive/types';
 import { browserTimeZone, dayHeading, localDate } from '../../timeline/format';
 
+// Bubbles suit apps that put your messages on the right; Explore's CHAT_MESSAGE_TYPES also includes left-aligned rooms.
+export const CHAT_BUBBLE_TYPES = new Set([
+  'whatsapp', 'imessage', 'sms', 'mms', 'rcs', 'signal', 'telegram', 'google_voice_text', 'google_chat',
+  'beeper', 'fbmessenger', 'facebook_messages', 'instagram', 'instagram_messages', 'line', 'x_dm', 'chatwoot',
+]);
+
 /** The identity a sender is grouped by: the participant when known, else the sender text. */
 export function senderKey(message: Pick<ArchiveMessageDetail, 'sender' | 'senderParticipantID'>): string {
   return message.senderParticipantID === undefined ? `name:${message.sender}` : `participant:${message.senderParticipantID}`;
