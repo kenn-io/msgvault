@@ -417,7 +417,8 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 	}
 	if metadata.String != "" {
 		data := bytes.TrimSpace([]byte(metadata.String))
-		if len(data) == 0 || data[0] != '{' || json.Unmarshal(data, &p.Discord) != nil {
+		readable := len(data) > 0 && data[0] == '{' && json.Unmarshal(data, &p.Discord) == nil
+		if !readable {
 			return p, false, nil
 		}
 	}
