@@ -1424,6 +1424,30 @@ func TestDuckDBEngine_ListsAggregateAndDrill(t *testing.T) {
 	assert.ElementsMatch([]string{"msg1", "msg2"}, targets)
 }
 
+func TestDuckDBSearchStoredAttachmentCount(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	b.AddSource("reader@example.test")
+	withFiles := b.AddMessage(MessageOpt{Subject: "Seaglass", HasAttachments: true})
+	// A partial import can record the count before individual attachment rows exist.
+	b.messages[0].AttachmentCount = 2
+	empty := b.AddMessage(MessageOpt{Subject: "Seaglass"})
+	engine := b.BuildEngine()
+
+	check := func(messages []MessageSummary) {
+		t.Helper()
+		require.Len(t, messages, 2)
+		counts := make(map[int64]int)
+		for _, message := range messages {
+			counts[message.ID] = message.AttachmentCount
+		}
+		assert.Equal(t, map[int64]int{withFiles: 2, empty: 0}, counts)
+	}
+	check(searchFast(t, engine, "seaglass", MessageFilter{}))
+	result, err := engine.SearchFastWithStats(t.Context(), search.Parse("seaglass"), "seaglass", MessageFilter{}, ViewNoStats, 10, 0)
+	require.NoError(t, err)
+	check(result.Messages)
+}
+
 // TestDuckDBEngine_SearchFast verifies SearchFast with various query types,
 // filters, and context filters using table-driven subtests.
 func TestDuckDBEngine_SearchFast(t *testing.T) {
@@ -4712,7 +4736,7 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 		`).
 		addEmptyTable("labels", "labels", "labels.parquet", labelsCols, `(1::BIGINT, 'x')`).
 		addEmptyTable("message_labels", "message_labels", "message_labels.parquet", messageLabelsCols, `(1::BIGINT, 1::BIGINT)`).
-		addEmptyTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 1::BIGINT, 100::BIGINT, 'x', '')`).
+		addTable("attachments", "attachments", "attachments.parquet", attachmentsCols, `(1::BIGINT, 2::BIGINT, 100::BIGINT, 'x', '')`).
 		addTable("conversations", "conversations", "conversations.parquet", conversationsCols, `
 			(100::BIGINT, 'thread100', '', 'email'),
 			(101::BIGINT, 'thread101', '', 'email')
@@ -4754,11 +4778,12 @@ func TestDuckDBEngine_StaleParquetSchema(t *testing.T) {
 	})
 
 	t.Run("SearchFast", func(t *testing.T) {
-		q := search.Parse("Stale Hello")
+		q := search.Parse("Stale Goodbye")
 		results, err := engine.SearchFast(ctx, q, MessageFilter{}, 100, 0)
 		require.NoError(t, err, "SearchFast with stale Parquet schema")
 		require.Len(t, results, 1)
-		assert.Equal(t, "Stale Hello", results[0].Subject)
+		assert.Equal(t, "Stale Goodbye", results[0].Subject)
+		assert.Equal(t, 1, results[0].AttachmentCount)
 	})
 
 	t.Run("SearchFastMessageTypeEmail", func(t *testing.T) {
