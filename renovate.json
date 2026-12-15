@@ -16,11 +16,6 @@
   },
   "packageRules": [
     {
-      "matchManagers": ["bun"],
-      "groupName": "Web dependencies",
-      "groupSlug": "web-dependencies"
-    },
-    {
       "matchManagers": ["dockerfile"],
       "groupName": "Dockerfile dependencies",
       "groupSlug": "dockerfile-dependencies"
