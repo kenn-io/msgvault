@@ -119,20 +119,25 @@ func TestChatDuplicatesSafety(t *testing.T) {
 	}{
 		{"exact", nil, true, false, 0},
 		{"different subject", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET subject='different' WHERE id=?`), a)
 			require.NoError(t, e)
 		}, false, false, 0},
 		{"declared missing attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET attachment_count=1 WHERE id=?`), a)
 			require.NoError(t, e)
 		}, false, true, 0},
 		{"beeper missing attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"id":"synthetic","attachments":[{}]}`), "beeper_json"))
 		}, false, true, 0},
 		{"unreadable beeper details", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{`), "beeper_json"))
 		}, false, true, 0},
 		{"complete beeper attachments", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
 			for _, id := range []int64{a, b} {
 				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic","attachments":[{"id":"file"}]}`), "beeper_json"))
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO attachments(message_id,storage_path,content_hash) VALUES (?, 'ab/example', 'same')`), id)
@@ -140,6 +145,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			}
 		}, true, false, 0},
 		{"different reply parents", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
 			for i, id := range []int64{a, b} {
 				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5+i)
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
