@@ -34,6 +34,7 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, engine.Close()) })
 		daemon := newStoreAPIDaemon(t, &cfg, st, engine)
+		// MCP's search_metadata uses daemonclient as its search backend.
 		client, err := daemonclient.NewEngine(daemonclient.Config{URL: daemon.URL, AllowInsecure: true})
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, client.Close()) })
@@ -109,11 +110,14 @@ func TestDaemonFastSearchDedupVisibility(t *testing.T) {
 	})
 	t.Run("undo above published boundary", func(t *testing.T) {
 		_, err := st.DB().ExecContext(ctx, `
-			INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type, sent_at, subject, rfc822_message_id)
-			VALUES (3, 1, 1, 'third', 'email', '2024-01-03', 'Cedar', '<shared@example.test>')`)
+			INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type,
+			                      sent_at, subject, rfc822_message_id, deleted_at, delete_batch_id)
+			VALUES (3, 1, 1, 'third', 'email',
+			        '2024-01-03', 'Cedar', '<shared@example.test>', '2024-01-04', 'new')`)
 		require.NoError(t, err)
-		_, err = st.MergeDuplicates(ctx, 1, []int64{3}, "new")
+		total, err := forced.SearchFastCount(ctx, q, query.MessageFilter{})
 		require.NoError(t, err)
+		require.EqualValues(t, 2, total)
 		restored, err := st.UndoDedup(ctx, "new")
 		require.NoError(t, err)
 		require.EqualValues(t, 1, restored)
