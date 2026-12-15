@@ -45,6 +45,7 @@ var _ query.TextEngine = (*Engine)(nil)
 var _ query.CollectionScopeLister = (*Engine)(nil)
 var _ query.CollectionScopeGetter = (*Engine)(nil)
 var _ query.MessageBodySearcher = (*Engine)(nil)
+var _ query.ConversationSearcher = (*Engine)(nil)
 var _ query.SemanticMessageSearcher = (*Engine)(nil)
 var _ query.DeletionTargetSearchResolver = (*Engine)(nil)
 var _ query.BoundedDeletionTargetSearchResolver = (*Engine)(nil)
@@ -528,7 +529,10 @@ func bodySearchSummariesFromGenerated(
 	msgs []generated.MessageSummary,
 	contexts []generated.BodySearchContext,
 ) ([]query.MessageSummary, error) {
-	result := messageSummariesFromGenerated(msgs)
+	return attachBodyContexts(messageSummariesFromGenerated(msgs), contexts)
+}
+
+func attachBodyContexts(result []query.MessageSummary, contexts []generated.BodySearchContext) ([]query.MessageSummary, error) {
 	byID := make(map[int64]int, len(result))
 	for i, message := range result {
 		if _, duplicate := byID[message.ID]; duplicate {
@@ -1084,6 +1088,19 @@ func (e *Engine) SearchDeepWithStats(
 // against older daemons that ignore the additive query parameter and would
 // otherwise return generic composite-search false positives.
 func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit, offset int) (*query.SearchFastResult, error) {
+	return e.searchMessageBodies(ctx, q, limit, offset, "")
+}
+
+// The CLI uses GetCLISearch directly. MCP only groups metadata and body searches.
+func (e *Engine) SearchConversations(context.Context, *search.Query, int, int) ([]query.ConversationHit, error) {
+	return nil, query.ErrConversationSearchUnavailable
+}
+
+func (e *Engine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*query.SearchFastResult, error) {
+	return e.searchMessageBodies(ctx, q, limit, offset, "conversation")
+}
+
+func (e *Engine) searchMessageBodies(ctx context.Context, q *search.Query, limit, offset int, groupBy string) (*query.SearchFastResult, error) {
 	if err := validateParsedSearchQuery(q); err != nil {
 		return nil, err
 	}
@@ -1103,6 +1120,7 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 		return nil, err
 	}
 	queryParams.Scope = optionalString("body")
+	queryParams.GroupBy = optionalString(groupBy)
 	queryParams.AccountScopes = encodedAccountScopes(scoped.AccountScopes)
 
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.DeepSearchResp, error) {
@@ -1113,6 +1131,23 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 	}
 	if resp.JSON200.Scope == nil || *resp.JSON200.Scope != "body" {
 		return nil, errors.New("daemon did not confirm body-only search scope; upgrade the daemon to API schema 1.3.0 or newer")
+	}
+	if groupBy != "" {
+		hits, err := e.store.conversationsFromGenerated(ctx, resp.JSON200.Conversations)
+		if err != nil {
+			return nil, err
+		}
+		rows := make([]query.MessageSummary, len(hits))
+		for i := range hits {
+			rows[i] = hits[i].MessageSummary
+		}
+		if _, err := attachBodyContexts(rows, resp.JSON200.BodyContexts); err != nil {
+			return nil, err
+		}
+		for i := range hits {
+			hits[i].MessageSummary = rows[i]
+		}
+		return &query.SearchFastResult{Conversations: hits, TotalCount: -1, IndexState: stringValue(resp.JSON200.IndexState)}, nil
 	}
 	messages, err := bodySearchSummariesFromGenerated(resp.JSON200.Messages, resp.JSON200.BodyContexts)
 	for i := range messages {
@@ -1158,6 +1193,15 @@ func emptyMetadataSearchResult(statsGroupBy query.ViewType) *query.SearchFastRes
 // total count, and aggregate stats in a single operation.
 func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, queryStr string,
 	filter query.MessageFilter, statsGroupBy query.ViewType, limit, offset int) (*query.SearchFastResult, error) {
+	return e.searchFast(ctx, q, queryStr, filter, statsGroupBy, limit, offset, "")
+}
+
+func (e *Engine) SearchFastConversations(ctx context.Context, q *search.Query, filter query.MessageFilter, limit, offset int) (*query.SearchFastResult, error) {
+	return e.searchFast(ctx, q, "", filter, query.ViewNoStats, limit, offset, "conversation")
+}
+
+func (e *Engine) searchFast(ctx context.Context, q *search.Query, queryStr string,
+	filter query.MessageFilter, statsGroupBy query.ViewType, limit, offset int, groupBy string) (*query.SearchFastResult, error) {
 	q, filter = hoistQueryScopes(q, filter)
 	if err := rejectQueryAccountScopes(q); err != nil {
 		return nil, err
@@ -1173,10 +1217,10 @@ func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, query
 		return emptyMetadataSearchResult(statsGroupBy), nil
 	}
 
+	params := fastSearchQuery(scopedQueryStr, filter, statsGroupBy, limit, offset)
+	params.GroupBy = optionalString(groupBy)
 	resp, err := APIResponse(e.store, func(client *apiclient.Client) (*generated.FastSearchResp, error) {
-		return client.FastSearchWithResponse(ctx, &generated.FastSearchRequestOptions{
-			Query: fastSearchQuery(scopedQueryStr, filter, statsGroupBy, limit, offset),
-		})
+		return client.FastSearchWithResponse(ctx, &generated.FastSearchRequestOptions{Query: params})
 	})
 	if err != nil {
 		return nil, err
@@ -1184,12 +1228,20 @@ func (e *Engine) SearchFastWithStats(ctx context.Context, q *search.Query, query
 	if err := requireAppliedSourceIDs(filter.SourceIDs, resp.JSON200.AppliedSourceIds, "fast-search"); err != nil {
 		return nil, err
 	}
+	var hits []query.ConversationHit
+	if groupBy != "" {
+		hits, err = e.store.conversationsFromGenerated(ctx, resp.JSON200.Conversations)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &query.SearchFastResult{
-		IndexState: stringValue(resp.JSON200.IndexState),
-		Messages:   e.store.messageSummariesWithURLs(ctx, resp.JSON200.Messages),
-		TotalCount: resp.JSON200.TotalCount,
-		Stats:      totalStatsFromGenerated(resp.JSON200.Stats),
-		Hints:      searchHintsFromGenerated(resp.JSON200.Hints),
+		Conversations: hits,
+		IndexState:    stringValue(resp.JSON200.IndexState),
+		Messages:      e.store.messageSummariesWithURLs(ctx, resp.JSON200.Messages),
+		TotalCount:    resp.JSON200.TotalCount,
+		Stats:         totalStatsFromGenerated(resp.JSON200.Stats),
+		Hints:         searchHintsFromGenerated(resp.JSON200.Hints),
 	}, nil
 }
 

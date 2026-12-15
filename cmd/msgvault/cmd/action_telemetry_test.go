@@ -72,12 +72,13 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 		},
 	} {
 		for _, outcome := range []struct {
-			name                                             string
-			indexState                                       string
-			fails, paused, outputFails, json, body, nonempty bool
+			name                                                      string
+			indexState                                                string
+			fails, paused, outputFails, json, body, nonempty, grouped bool
 		}{
 			{name: "success"},
 			{name: "nonempty", nonempty: true},
+			{name: "conversation", nonempty: true, grouped: true},
 			{name: "failure", fails: true},
 			{name: "building", indexState: "building"},
 			{name: "paused", paused: true},
@@ -89,7 +90,7 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 			if outcome.nonempty && action != "search" && action != "media" && action != "visual" && action != "vector" && action != "hybrid" {
 				continue
 			}
-			if outcome.indexState != "" && action != "search" {
+			if (outcome.indexState != "" || outcome.grouped) && action != "search" {
 				continue
 			}
 			if outcome.paused && action != "sync-omi" || outputFails && action != "show-message" {
@@ -130,6 +131,10 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 					}
 					switch action {
 					case "search":
+						if outcome.grouped {
+							_, _ = fmt.Fprintf(w, `{"results":[],"conversations":%s}`, results)
+							return
+						}
 						_, _ = fmt.Fprintf(w, `{"results":%s,"index_state":%q}`, results, outcome.indexState)
 					case "show-message":
 						_, _ = w.Write([]byte(`{"id":1,"message_type":"email"}`))
@@ -176,6 +181,9 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 					oldJSON, oldBody := showMessageJSON, showMessageBodyOnly
 					showMessageJSON, showMessageBodyOnly = outcome.json, outcome.body
 					t.Cleanup(func() { showMessageJSON, showMessageBodyOnly = oldJSON, oldBody })
+				}
+				if outcome.grouped {
+					searchGroupBy = "conversation"
 				}
 				err := run(cmd)
 				invocationFromCommand(cmd).sends.Wait(time.Second)

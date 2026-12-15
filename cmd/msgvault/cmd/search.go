@@ -19,6 +19,7 @@ import (
 const searchModeFTS = "fts"
 
 var (
+	searchGroupBy       string
 	searchLimit         int
 	searchOffset        int
 	searchJSON          bool
@@ -58,6 +59,9 @@ semantic page newest first; date filters restrict candidates before ranking.
 Add --snippet for bounded match context in tables. SQLite FTS uses index
 excerpts when available; other paths use stored previews. JSON includes the
 stored snippet, available match_snippet, and attachment names/counts.
+Use --group-by conversation in FTS mode for one row per conversation.
+Each row shows the newest match and its excerpt, the number of matches,
+and their senders and To/Cc recipients. Limit and offset count conversations.
 Use show-thread <message-id> to read a conversation chronologically.
 
 Supported operators:
@@ -99,6 +103,7 @@ filename: values use case-insensitive literal substring matching, including
 
 Examples:
   msgvault search from:alice@example.com has:attachment
+  msgvault search project --group-by conversation
   msgvault search subject:meeting after:2024-01-01
   msgvault search 'list:"<announce.example.org>"'
   msgvault search project report newer_than:30d
@@ -126,6 +131,12 @@ Examples:
 		// Validate mode before any scope work so we fail fast on a typo.
 		if searchMode != searchModeFTS && searchMode != "vector" && searchMode != "hybrid" {
 			return usageErr(cmd, fmt.Errorf("invalid --mode: %q (want fts|vector|hybrid)", searchMode))
+		}
+		if searchGroupBy != "" && searchGroupBy != "conversation" {
+			return usageErr(cmd, fmt.Errorf("invalid --group-by: %q (want conversation)", searchGroupBy))
+		}
+		if searchGroupBy != "" && searchMode != searchModeFTS {
+			return usageErr(cmd, errors.New("--group-by conversation requires --mode=fts"))
 		}
 		if searchMode != searchModeFTS && search.Parse(queryStr).IncludeCold {
 			return usageErr(cmd, errors.New("include:cold requires --mode=fts"))
@@ -248,6 +259,7 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 	}
 	resp, err := s.GetCLISearch(cmd.Context(), daemonclient.CLISearchRequest{
 		Query:          queryStr,
+		GroupBy:        searchGroupBy,
 		IncludeSnippet: searchJSON || searchShowSnippet,
 		Account:        searchAccount,
 		Collection:     searchCollection,
@@ -265,7 +277,11 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 		)
 		return query.HintRepairEncoding(fmt.Errorf("search: %w", err))
 	}
-	if searchOffset == 0 && strings.TrimSpace(queryStr) != "" && len(resp.Results) == 0 && resp.IndexState == "" {
+	resultCount, unit := len(resp.Results), "messages"
+	if searchGroupBy != "" {
+		resultCount, unit = len(resp.Conversations), "conversations"
+	}
+	if searchOffset == 0 && strings.TrimSpace(queryStr) != "" && resultCount == 0 && resp.IndexState == "" {
 		defer reportSuccessfulCLIAction(cmd, s, "search_empty", "search_type", "text", &result)
 	}
 
@@ -308,23 +324,29 @@ func runHTTPSearch(cmd *cobra.Command, queryStr string) (result error) {
 	logger.Info("search done",
 		"query_len", len(queryStr),
 		"has_account", hasAccount,
-		"results", len(resp.Results),
+		"results", resultCount,
 		"duration_ms", time.Since(started).Milliseconds(),
 	)
 
-	if len(resp.Results) == 0 && resp.HybridAvailable {
+	if resultCount == 0 && resp.HybridAvailable {
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "No full-text matches. Try --mode hybrid for an intent search with your active embeddings.")
 	}
 	if resp.HasMore {
 		defer func() {
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Hint: more messages match; use --offset %d for the next page\n", searchOffset+len(resp.Results))
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Hint: more %s match; use --offset %d for the next page\n", unit, searchOffset+resultCount)
 		}()
 	}
 	// JSON mode must stay machine-parseable even with zero results:
 	// emit an empty array, never prose.
+	if searchGroupBy != "" {
+		if searchJSON {
+			return outputConversationSearchJSON(resp.Conversations)
+		}
+		return writeConversationSearchTable(os.Stdout, resp.Conversations)
+	}
 	if searchJSON {
 		result = outputSearchResultsJSON(resp.Results)
-	} else if len(resp.Results) == 0 {
+	} else if resultCount == 0 {
 		_, result = fmt.Println("No messages found.")
 	} else {
 		result = outputSearchResultsTable(resp.Results)
@@ -395,48 +417,61 @@ func formatSummarySize(size int64) string {
 }
 
 func summaryFromDisplay(msg query.MessageSummary) string {
-	for _, value := range []string{msg.FromEmail, msg.FromName, msg.FromPhone} {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
+	return msg.SenderLabel()
 }
 
 func outputSearchResultsJSON(results []query.MessageSummary) error {
 	output := make([]map[string]any, len(results))
 	for i, msg := range results {
-		output[i] = map[string]any{
-			"id":                     msg.ID,
-			"source_message_id":      msg.SourceMessageID,
-			"conversation_id":        msg.ConversationID,
-			"source_conversation_id": msg.SourceConversationID,
-			"subject":                msg.Subject,
-			"snippet":                msg.Snippet,
-			"hidden_text_present":    msg.HiddenTextPresent,
-			"from_email":             msg.FromEmail,
-			"from_name":              msg.FromName,
-			"sent_at":                msg.SentAt.Format(time.RFC3339),
-			"size_estimate":          msg.SizeEstimate,
-			"has_attachments":        msg.HasAttachments,
-			"attachment_count":       msg.AttachmentCount,
-			"labels":                 msg.Labels,
-		}
-		if msg.AttachmentNames != nil {
-			output[i]["attachment_names"] = msg.AttachmentNames
-		}
-		if msg.MatchSnippet != "" {
-			output[i]["match_snippet"] = msg.MatchSnippet
-		}
-		if msg.WebURL != "" {
-			output[i]["web_url"] = msg.WebURL
-		}
-		if msg.DeletedAt != nil {
-			output[i]["deleted_from_source_at"] = msg.DeletedAt.UTC().Format(time.RFC3339)
-		}
+		output[i] = searchResultJSONRow(msg)
 	}
-
 	return printJSON(output)
+}
+
+func outputConversationSearchJSON(hits []query.ConversationHit) error {
+	output := make([]map[string]any, len(hits))
+	for i, hit := range hits {
+		row := searchResultJSONRow(hit.MessageSummary)
+		row["matched_count"] = hit.MatchedCount
+		row["participants"] = hit.Participants
+		if hit.ConversationTitle != "" {
+			row["conversation_title"] = hit.ConversationTitle
+		}
+		output[i] = row
+	}
+	return printJSON(output)
+}
+
+func searchResultJSONRow(msg query.MessageSummary) map[string]any {
+	row := map[string]any{
+		"id":                     msg.ID,
+		"source_message_id":      msg.SourceMessageID,
+		"conversation_id":        msg.ConversationID,
+		"source_conversation_id": msg.SourceConversationID,
+		"subject":                msg.Subject,
+		"snippet":                msg.Snippet,
+		"hidden_text_present":    msg.HiddenTextPresent,
+		"from_email":             msg.FromEmail,
+		"from_name":              msg.FromName,
+		"sent_at":                msg.SentAt.Format(time.RFC3339),
+		"size_estimate":          msg.SizeEstimate,
+		"has_attachments":        msg.HasAttachments,
+		"attachment_count":       msg.AttachmentCount,
+		"labels":                 msg.Labels,
+	}
+	if msg.AttachmentNames != nil {
+		row["attachment_names"] = msg.AttachmentNames
+	}
+	if msg.MatchSnippet != "" {
+		row["match_snippet"] = msg.MatchSnippet
+	}
+	if msg.WebURL != "" {
+		row["web_url"] = msg.WebURL
+	}
+	if msg.DeletedAt != nil {
+		row["deleted_from_source_at"] = msg.DeletedAt.UTC().Format(time.RFC3339)
+	}
+	return row
 }
 
 func init() {
@@ -444,6 +479,7 @@ func init() {
 	searchCmd.Flags().IntVarP(&searchLimit, "limit", "n", 50, "Maximum number of results")
 	searchCmd.Flags().IntVar(&searchOffset, "offset", 0, "Skip first N results")
 	searchCmd.Flags().BoolVar(&searchJSON, flagJSON, false, "Output as JSON")
+	searchCmd.Flags().StringVar(&searchGroupBy, "group-by", "", "Group matches by conversation (--mode fts only)")
 	searchCmd.Flags().StringVar(&searchSort, "sort", "", "Sort the vector/hybrid result page by date (newest first); default keeps relevance")
 	searchCmd.Flags().BoolVar(&searchShowSnippet, "snippet", false, "Include bounded match context (stored previews for semantic search)")
 	searchCmd.Flags().StringVar(&searchAccount, "account", "", "Limit results to a specific account (email address)")

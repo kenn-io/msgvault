@@ -687,12 +687,13 @@ type cliDeleteDedupedExecuteResponse struct {
 }
 
 type cliSearchResponse struct {
-	HasMore          bool                   `json:"has_more,omitzero"`
-	Hints            []query.SearchHint     `json:"hints,omitempty"`
-	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
-	Results          []query.MessageSummary `json:"results"`
-	ScopeLabel       string                 `json:"scope_label,omitempty"`
-	ScopeSourceCount int                    `json:"scope_source_count,omitzero"`
+	Conversations    []query.ConversationHit `json:"conversations,omitzero"`
+	HasMore          bool                    `json:"has_more,omitzero"`
+	Hints            []query.SearchHint      `json:"hints,omitempty"`
+	HybridAvailable  bool                    `json:"hybrid_available,omitzero"`
+	Results          []query.MessageSummary  `json:"results"`
+	ScopeLabel       string                  `json:"scope_label,omitempty"`
+	ScopeSourceCount int                     `json:"scope_source_count,omitzero"`
 	// IndexBuilt/IndexedMessages are only set by daemons that built the FTS
 	// index synchronously inside the request (pre-0.18); current daemons
 	// build in the background and report IndexState instead. Kept in the
@@ -2402,6 +2403,11 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	}
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
+	engine := s.queryEngineForContext(r.Context())
+	grouped, ok := conversationSearch(w, r, engine)
+	if !ok {
+		return
+	}
 	account := r.URL.Query().Get("account")
 	collection := r.URL.Query().Get("collection")
 
@@ -2489,7 +2495,13 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	if !scoped {
 		resp.IndexState = s.ensureCLISearchIndexAsync(cliStore, true)
 	}
-	results, err := s.queryEngineForContext(r.Context()).Search(r.Context(), parsed, limit+1, offset)
+	var results []query.MessageSummary
+	if grouped != nil {
+		resp.Conversations, err = grouped.SearchConversations(r.Context(), parsed, limit+1, offset)
+		results = representatives(resp.Conversations)
+	} else {
+		results, err = engine.Search(r.Context(), parsed, limit+1, offset)
+	}
 	if err != nil {
 		if s.writeIfContextError(w, err) {
 			return
@@ -2502,7 +2514,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	if resp.HasMore {
 		results = results[:limit]
 	}
-	if includeSnippet {
+	if includeSnippet || grouped != nil {
 		metadata, err := s.searchMetadata(r.Context(), resultIDs(results), parsed, true)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
@@ -2515,11 +2527,18 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !s.maskQuerySummaries(w, r, results) {
-		return
+	if grouped != nil {
+		resp.Conversations = resp.Conversations[:len(results)]
+		if !s.maskConversations(w, r, resp.Conversations, results) {
+			return
+		}
+		resp.Results = []query.MessageSummary{}
+	} else {
+		if !s.maskQuerySummaries(w, r, results) {
+			return
+		}
+		resp.Results = results
 	}
-	// Search leaves summary BodyText empty; /cli/message serves full bodies.
-	resp.Results = results
 	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
 		len(parsed.AccountAddrs) == 0 && len(parsed.ReceivedAddrs) == 0 &&
 		parsed.DeletionScope != search.DeletionScopeDeleted && parsed.DeletionScope != search.DeletionScopeAny {

@@ -159,6 +159,7 @@ func captureStderr(t *testing.T) func() string {
 }
 
 func resetSearchFlags() {
+	searchGroupBy = ""
 	searchShowSnippet = false
 	searchSort = ""
 	searchAccount = ""
@@ -1212,4 +1213,64 @@ func TestOutputSearchResultsJSONIncludesBrowserURL(t *testing.T) {
 	require.NoError(json.Unmarshal([]byte(done()), &result))
 	require.Len(result, 1)
 	assert.Equal("https://archive.example/messages/42", result[0]["web_url"])
+}
+
+func TestSearchCmdConversation(t *testing.T) {
+	defer resetSearchFlags()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/v1/health" {
+			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.122.0"}`))
+			return
+		}
+		assert.Equal(t, "/api/v1/cli/search", r.URL.Path)
+		assert.Equal(t, "conversation", r.URL.Query().Get("group_by"))
+		assert.Equal(t, "2", r.URL.Query().Get("offset"))
+		_, _ = w.Write([]byte(`{"results":[],"conversations":[{"id":42,"conversation_id":9,"source_conversation_id":"thread","subject":"Project","matched_count":12,"participants":["writer@example.org","reader@example.org"],"match_snippet":"estimated cost","sent_at":"2026-01-02T03:04:05Z"}],"has_more":true,"hybrid_available":true}`))
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &config.Config{HomeDir: t.TempDir()}
+	cfg.Data.DataDir = cfg.HomeDir
+	cfg.Remote.URL = srv.URL
+	cfg.Remote.AllowInsecure = true
+	root := newTestRootCmd()
+	root.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	root.AddCommand(searchCmd)
+	var stderr bytes.Buffer
+	root.SetErr(&stderr)
+	root.SetArgs([]string{"search", "--group-by", "conversation", "--offset", "2", "--json", "project"})
+	done := captureStdout(t)
+	err := root.Execute()
+	out := done()
+	require.NoError(t, err)
+	var rows []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &rows))
+	require.Len(t, rows, 1)
+	assert.Equal(t, float64(42), rows[0]["id"])
+	assert.Equal(t, "thread", rows[0]["source_conversation_id"])
+	assert.Equal(t, float64(12), rows[0]["matched_count"])
+	assert.Equal(t, []any{"writer@example.org", "reader@example.org"}, rows[0]["participants"])
+	assert.Equal(t, "estimated cost", rows[0]["match_snippet"])
+	assert.Contains(t, stderr.String(), "more conversations match; use --offset 3")
+	assert.NotContains(t, stderr.String(), "--mode hybrid")
+}
+
+func TestOutputConversationSearchJSONEmpty(t *testing.T) {
+	done := captureStdout(t)
+	require.NoError(t, outputConversationSearchJSON(nil))
+	assert.JSONEq(t, "[]", done())
+}
+
+func TestSearchCmdConversationUsageErrors(t *testing.T) {
+	for _, tc := range []struct{ value, mode string }{
+		{"subject", "fts"}, {"conversation", "hybrid"}, {"conversation", "vector"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			defer resetSearchFlags()
+			root := newTestRootCmd()
+			root.AddCommand(searchCmd)
+			root.SetArgs([]string{"search", "--group-by", tc.value, "--mode", tc.mode, "project"})
+			require.ErrorContains(t, root.Execute(), "--group-by")
+		})
+	}
 }

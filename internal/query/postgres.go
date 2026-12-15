@@ -91,6 +91,30 @@ func (e *pgEngine) GetDeletionTargetsByAggregateSearch(
 	return resolver.GetDeletionTargetsByAggregateSearch(ctx, searchQuery, filter, groupBy, key)
 }
 
+func (e *pgEngine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
+	searcher, ok := e.Engine.(ConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchBodyConversations(ctx, q, limit, offset)
+}
+
+func (e *pgEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
+	searcher, ok := e.Engine.(ConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchFastConversations(ctx, q, filter, limit, offset)
+}
+
+func (e *pgEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) ([]ConversationHit, error) {
+	searcher, ok := e.Engine.(ConversationSearcher)
+	if !ok {
+		return nil, ErrConversationSearchUnavailable
+	}
+	return searcher.SearchConversations(ctx, q, limit, offset)
+}
+
 // SearchMessageBodies forwards exact body-only search through the PostgreSQL
 // wrapper. pgEngine hides optional SQLite-only capabilities by default, so
 // capabilities implemented with PostgreSQL-safe SQL must be promoted

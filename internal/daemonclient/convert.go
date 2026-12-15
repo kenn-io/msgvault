@@ -1,7 +1,9 @@
 package daemonclient
 
 import (
+	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -1047,4 +1049,29 @@ func senderAuthFromGenerated(v *generated.SenderAuthVerdict) *senderauth.Verdict
 		return nil
 	}
 	return &senderauth.Verdict{Verified: v.Verified, Domain: stringValue(v.Domain), AuthservID: stringValue(v.AuthservID), SPF: stringValue(v.Spf), DKIM: stringValue(v.Dkim), DMARC: stringValue(v.Dmarc)}
+}
+
+func (c *Client) conversationsFromGenerated(ctx context.Context, rows []generated.ConversationHit) ([]query.ConversationHit, error) {
+	if rows == nil {
+		return nil, errors.New("daemon did not return grouped search results; upgrade the daemon to API schema 5.122.0 or newer")
+	}
+	hits := make([]query.ConversationHit, len(rows))
+	for i, row := range rows {
+		hits[i] = query.ConversationHit{
+			MatchedCount: row.MatchedCount,
+			Participants: row.Participants,
+			MessageSummary: query.MessageSummary{
+				ID: row.ID, SourceID: int64Value(row.SourceID), SourceMessageID: row.SourceMessageID,
+				ConversationID: row.ConversationID, SourceConversationID: row.SourceConversationID,
+				ConversationTitle: stringValue(row.ConversationTitle), MessageType: stringValue(row.MessageType),
+				Subject: row.Subject, Snippet: row.Snippet, MatchSnippet: stringValue(row.MatchSnippet),
+				FromEmail: row.FromEmail, FromName: row.FromName, FromPhone: stringValue(row.FromPhone),
+				SentAt: row.SentAt, DeletedAt: row.DeletedAt, SizeEstimate: row.SizeEstimate,
+				HasAttachments: row.HasAttachments, AttachmentCount: int(row.AttachmentCount),
+				AttachmentNames: row.AttachmentNames, HiddenTextPresent: row.HiddenTextPresent,
+				Labels: row.Labels, WebURL: c.messageWebURL(ctx, row.ID),
+			},
+		}
+	}
+	return hits, nil
 }

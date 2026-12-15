@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-15"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -2703,6 +2703,21 @@ include `remote_addr` and `query_shape`. The shape records recognized operator
 and parameter names, with `text` marking free text. It excludes query values
 and unknown operator names. `remote_addr` is the connected peer address;
 forwarded-address headers do not replace it.
+
+#### Group keyword matches by conversation
+
+API schema 5.122.0 accepts `group_by=conversation` on `GET /api/v1/search/fast`,
+`GET /api/v1/search/deep` with `scope=body`, and `GET /api/v1/cli/search`.
+Each endpoint applies its usual filters before grouping. Omit `group_by` for
+individual messages. Other groupings return `400 invalid_group_by`.
+
+`limit` and `offset` count conversations. The `conversations` array contains
+the newest matching message per conversation, newest first, with
+`matched_count` and distinct `participants` from matching senders and To/Cc
+recipients. The ordinary `messages` or `results` array is empty. Body search
+returns `body_contexts` for those message IDs. CLI search includes available
+match excerpts automatically. Grouped fast search returns `total_count: -1`
+and requires a positive page size with no `view_type`.
 
 ### Find archived chats {#find-archived-chats}
 

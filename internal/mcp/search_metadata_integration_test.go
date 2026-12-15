@@ -11,7 +11,9 @@ import (
 	"os"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/api"
@@ -259,6 +261,72 @@ func TestSearchMetadataSenderSearchRoundTrip(t *testing.T) {
 				ids = append(ids, row.ID)
 			}
 			assert.Equal(t, []int64{1}, ids)
+		})
+	}
+}
+
+func TestConversationSearchTools(t *testing.T) {
+	f := storetest.New(t)
+	const from = "author@example.org"
+	for i, message := range []struct{ thread, subject, body string }{
+		{"first", "project", "project update"},
+		{"second", "project", "project outline"},
+		{"second", "project", "other"},
+		{"second", "other", "project revised"},
+	} {
+		f.PersistEmail(storetest.EmailSpec{
+			Thread: message.thread, Subject: message.subject, Body: message.body,
+			From: from, To: []string{"reader@example.org"}, Bcc: []string{"hidden@example.org"},
+			SentAt: time.Unix(int64(i+100), 0).UTC(),
+		})
+	}
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	adapter := metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store)
+	embedded := NewEmbeddedReader(f.Store, "")
+	t.Cleanup(embedded.Close)
+	session := task5ConnectClient(t, ServeOptions{Engine: adapter}, false)
+	for _, name := range []string{ToolSearchMetadata, ToolSearchMessageBodies} {
+		t.Run(name, func(t *testing.T) {
+			for _, page := range []struct {
+				limit, offset, returned int
+				more                    bool
+			}{{1, 0, 1, true}, {1, 1, 1, false}, {50, 0, 2, false}, {50, 2, 0, false}} {
+				args := map[string]any{"query": "project", "group_by": "conversation", "limit": float64(page.limit), "offset": float64(page.offset)}
+				direct, structured, err := embedded.Call(t.Context(), []int64{f.Source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: name}}, args)
+				require.NoError(t, err)
+				direct.StructuredContent = structured
+				remote, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: name, Arguments: args})
+				require.NoError(t, err)
+				for _, response := range []*sdkmcp.CallToolResult{direct, remote} {
+					require.False(t, response.IsError, task5SDKResultText(response))
+					result := task5StructuredAs[paginatedResponse[keywordItem]](t, response)
+					assert.Equal(t, page.more, result.HasMore)
+					assert.Equal(t, page.returned, result.Returned)
+					assert.Equal(t, page.offset, result.Offset)
+					assert.Equal(t, int64(-1), result.Total)
+					require.Len(t, result.Data, page.returned)
+					if page.offset != 0 {
+						continue
+					}
+					hit := result.Data[0]
+					assert.Equal(t, int64(2), hit.MatchedCount)
+					assert.Equal(t, []string{from, "reader@example.org"}, hit.Participants)
+					assert.Equal(t, "second", hit.SourceConversationID)
+					assert.Positive(t, hit.ID)
+					if name == ToolSearchMessageBodies {
+						assert.Equal(t, "other", hit.Subject)
+						require.NotEmpty(t, hit.Matches)
+						assert.Contains(t, hit.Matches[0].Snippet, "revised")
+					} else {
+						assert.Equal(t, "project", hit.Subject)
+					}
+				}
+			}
+			bad, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: name, Arguments: map[string]any{"query": "project", "group_by": "subject"}})
+			require.NoError(t, err)
+			assert.True(t, bad.IsError)
 		})
 	}
 }

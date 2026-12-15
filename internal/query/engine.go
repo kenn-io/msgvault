@@ -280,11 +280,12 @@ type SearchHint struct {
 
 // SearchFastResult carries messages and index status, with optional totals and aggregate stats.
 type SearchFastResult struct {
-	IndexState string
-	Messages   []MessageSummary
-	TotalCount int64
-	Stats      *TotalStats
-	Hints      []SearchHint
+	Conversations []ConversationHit
+	IndexState    string
+	Messages      []MessageSummary
+	TotalCount    int64
+	Stats         *TotalStats
+	Hints         []SearchHint
 }
 
 // TotalStats provides overall database statistics.

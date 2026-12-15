@@ -2538,22 +2538,37 @@ func (e *SQLiteEngine) searchNewestFirst(ctx context.Context, q *search.Query, c
 // SearchMessageBodies performs exact body-only full-text search and uses the
 // active backend's native tokenizer to attach bounded context to every hit.
 func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
-	if q == nil || len(q.TextTerms) == 0 {
-		return nil, errors.New("message body search requires at least one free-text term")
-	}
-	if err := validateMessageBodyContextQuery(q.TextTerms); err != nil {
+	conditions, args, ftsJoin, err := e.bodySearchParts(ctx, q)
+	if err != nil {
 		return nil, err
 	}
+	results, err := e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	if err := e.attachMessageBodySearchContexts(ctx, results, q.TextTerms); err != nil {
+		return nil, fmt.Errorf("extract message body contexts: %w", err)
+	}
+	return &SearchFastResult{Messages: results}, nil
+}
+
+func (e *SQLiteEngine) bodySearchParts(ctx context.Context, q *search.Query) ([]string, []any, string, error) {
+	if q == nil || len(q.TextTerms) == 0 {
+		return nil, nil, "", errors.New("message body search requires at least one free-text term")
+	}
+	if err := validateMessageBodyContextQuery(q.TextTerms); err != nil {
+		return nil, nil, "", err
+	}
 	if !e.hasFTSTable(ctx) {
-		return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' with an FTS-enabled build", ErrMessageBodySearchUnavailable)
+		return nil, nil, "", fmt.Errorf("%w: run 'msgvault rebuild-fts' with an FTS-enabled build", ErrMessageBodySearchUnavailable)
 	}
 	if readinessSQL := e.dialect.FTSBodySearchReadinessSQL(); readinessSQL != "" {
 		var ready bool
 		if err := e.queryRowContext(ctx, readinessSQL).Scan(&ready); err != nil {
-			return nil, fmt.Errorf("check message body search index readiness: %w", err)
+			return nil, nil, "", fmt.Errorf("check message body search index readiness: %w", err)
 		}
 		if !ready {
-			return nil, fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill, then retry", ErrMessageBodySearchIndexStale)
+			return nil, nil, "", fmt.Errorf("%w: run 'msgvault rebuild-fts' or complete the FTS backfill, then retry", ErrMessageBodySearchIndexStale)
 		}
 	}
 
@@ -2578,14 +2593,7 @@ func (e *SQLiteEngine) SearchMessageBodies(ctx context.Context, q *search.Query,
 	if ftsJoin == "" {
 		ftsJoin = e.dialect.FTSJoin()
 	}
-	results, err := e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	if err := e.attachMessageBodySearchContexts(ctx, results, q.TextTerms); err != nil {
-		return nil, fmt.Errorf("extract message body contexts: %w", err)
-	}
-	return &SearchFastResult{Messages: results}, nil
+	return conditions, args, ftsJoin, nil
 }
 
 // buildMetadataSearchQueryParts builds the metadata-only predicate shared by
@@ -2773,12 +2781,17 @@ func (e *SQLiteEngine) SearchDeepWithStats(
 	return &SearchFastResult{Messages: results, TotalCount: count, Stats: stats}, nil
 }
 
-// SearchFast searches message metadata and merges MessageFilter context into
-// the query (drill-down filters, hide-deleted, etc.).
-func (e *SQLiteEngine) SearchFast(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) ([]MessageSummary, error) {
+func (e *SQLiteEngine) fastSearchParts(ctx context.Context, q *search.Query, filter MessageFilter) ([]string, []any, string) {
 	conditions, args, ftsJoin := e.buildFilteredMetadataSearchQueryParts(ctx, q, filter)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	return conditions, args, ftsJoin
+}
+
+// SearchFast searches message metadata and merges MessageFilter context into
+// the query (drill-down filters, hide-deleted, etc.).
+func (e *SQLiteEngine) SearchFast(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) ([]MessageSummary, error) {
+	conditions, args, ftsJoin := e.fastSearchParts(ctx, q, filter)
 	return e.executeSearchQuery(ctx, conditions, args, ftsJoin, limit, offset)
 }
 
@@ -3062,9 +3075,7 @@ func ParseTimePeriodBounds(period string) (after, before time.Time, ok bool) {
 // SearchFastCount returns the total count of messages matching a search query.
 // Uses the same query logic as SearchFast to ensure consistent counts.
 func (e *SQLiteEngine) SearchFastCount(ctx context.Context, q *search.Query, filter MessageFilter) (int64, error) {
-	conditions, args, ftsJoin := e.buildFilteredMetadataSearchQueryParts(ctx, q, filter)
-	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args, ftsJoin := e.fastSearchParts(ctx, q, filter)
 	return e.executeSearchCount(ctx, conditions, args, ftsJoin)
 }
 
@@ -3174,9 +3185,7 @@ func (e *SQLiteEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	conditions, args, ftsJoin := e.buildFilteredMetadataSearchQueryParts(ctx, q, filter)
-	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
-	conditions, args = e.appendIncomingScope(ctx, conditions, args)
+	conditions, args, ftsJoin := e.fastSearchParts(ctx, q, filter)
 	var (
 		results  []MessageSummary
 		count    int64

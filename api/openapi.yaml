@@ -3332,6 +3332,10 @@ components:
     CliSearchResponse:
       additionalProperties: true
       properties:
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
+          type: array
         has_more:
           type: boolean
         hints:
@@ -3667,6 +3671,103 @@ components:
       required:
         - state
         - evidence
+      type: object
+    ConversationHit:
+      additionalProperties: true
+      properties:
+        attachment_count:
+          format: int64
+          type: integer
+        attachment_names:
+          items:
+            type: string
+          type: array
+        bcc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        body_text:
+          type: string
+        cc:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        conversation_id:
+          format: int64
+          type: integer
+        conversation_title:
+          type: string
+        deleted_at:
+          format: date-time
+          type: string
+        from_email:
+          type: string
+        from_name:
+          type: string
+        from_phone:
+          type: string
+        has_attachments:
+          type: boolean
+        hidden_text_present:
+          type: boolean
+        id:
+          format: int64
+          type: integer
+        labels:
+          items:
+            type: string
+          type: array
+        match_snippet:
+          type: string
+        matched_count:
+          format: int64
+          type: integer
+        message_type:
+          type: string
+        participants:
+          items:
+            type: string
+          type: array
+        sent_at:
+          format: date-time
+          type: string
+        size_estimate:
+          format: int64
+          type: integer
+        snippet:
+          type: string
+        source_conversation_id:
+          type: string
+        source_id:
+          format: int64
+          type: integer
+        source_message_id:
+          type: string
+        subject:
+          type: string
+        to:
+          items:
+            $ref: "#/components/schemas/Address"
+          type: array
+        web_url:
+          type: string
+      required:
+        - matched_count
+        - participants
+        - hidden_text_present
+        - id
+        - source_message_id
+        - conversation_id
+        - source_conversation_id
+        - subject
+        - snippet
+        - from_email
+        - from_name
+        - sent_at
+        - size_estimate
+        - has_attachments
+        - attachment_count
+        - labels
       type: object
     ConversationParticipant:
       additionalProperties: true
@@ -4052,6 +4153,10 @@ components:
         body_contexts:
           items:
             $ref: "#/components/schemas/BodySearchContext"
+          type: array
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
           type: array
         count:
           format: int64
@@ -17072,6 +17177,10 @@ components:
             format: int64
             type: integer
           type: array
+        conversations:
+          items:
+            $ref: "#/components/schemas/ConversationHit"
+          type: array
         hints:
           items:
             $ref: "#/components/schemas/SearchHint"
@@ -19836,7 +19945,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.110.0
+  version: 5.122.0
 openapi: 3.1.0
 paths:
   /api/ping:
@@ -23876,6 +23985,11 @@ paths:
           name: include_snippet
           schema:
             type: boolean
+        - description: Group results by conversation
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
@@ -36355,6 +36469,11 @@ paths:
     get:
       operationId: deepSearch
       parameters:
+        - description: Group results by conversation (requires scope=body)
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
@@ -36574,6 +36693,11 @@ paths:
     get:
       operationId: fastSearch
       parameters:
+        - description: Group results by conversation
+          in: query
+          name: group_by
+          schema:
+            type: string
         - description: Search query; full text accepts standalone pipe-separated OR alternatives
           in: query
           name: q
