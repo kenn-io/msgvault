@@ -7754,11 +7754,11 @@ func (c *Client) GetCLIMessageWithResponse(ctx context.Context, options *GetCLIM
 			}
 		}
 		return out, nil
-	case 413:
-		out.JSON413 = new(GetCLIMessageErrorResponse)
+	case 409:
+		out.JSON409 = new(GetCLIMessageErrorResponse)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
-			if err := json.Unmarshal(bodyBytes, out.JSON413); err != nil {
+			if err := json.Unmarshal(bodyBytes, out.JSON409); err != nil {
 				return out, &runtime.ResponseDecodeError{
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
@@ -7770,8 +7770,24 @@ func (c *Client) GetCLIMessageWithResponse(ctx context.Context, options *GetCLIM
 			}
 		}
 		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
+	case 413:
+		out.JSON413 = new(GetCLIMessageErrorResponseJSON)
+		bodyBytes := resp.Content
+		if len(bodyBytes) > 0 {
+			if err := json.Unmarshal(bodyBytes, out.JSON413); err != nil {
+				return out, &runtime.ResponseDecodeError{
+					StatusCode:    resp.StatusCode,
+					ContentType:   resp.Headers.Get("Content-Type"),
+					ContentLength: len(bodyBytes),
+					TargetType:    "GetCLIMessageErrorResponseJSON",
+					Body:          bodyBytes,
+					Err:           err,
+				}
+			}
+		}
+		return out, runtime.NewClientAPIError(fmt.Errorf("API error (status %d)", resp.StatusCode), runtime.WithStatusCode(resp.StatusCode))
 	default:
-		out.JSONDefault = new(GetCLIMessageErrorResponseJSON)
+		out.JSONDefault = new(GetCLIMessageErrorResponseJSONDefault)
 		bodyBytes := resp.Content
 		if len(bodyBytes) > 0 {
 			if err := json.Unmarshal(bodyBytes, out.JSONDefault); err != nil {
@@ -7779,7 +7795,7 @@ func (c *Client) GetCLIMessageWithResponse(ctx context.Context, options *GetCLIM
 					StatusCode:    resp.StatusCode,
 					ContentType:   resp.Headers.Get("Content-Type"),
 					ContentLength: len(bodyBytes),
-					TargetType:    "GetCLIMessageErrorResponseJSON",
+					TargetType:    "GetCLIMessageErrorResponseJSONDefault",
 					Body:          bodyBytes,
 					Err:           err,
 				}

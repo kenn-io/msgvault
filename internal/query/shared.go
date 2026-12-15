@@ -517,6 +517,14 @@ func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindF
 	return raw, nil
 }
 
+func providerMessageFilter(sourceMessageID string, sourceIDs []int64) (string, []any) {
+	conditions, args := appendSourceFilter(
+		[]string{"m.source_message_id = ?", store.LiveMessagesWhere("m", false)},
+		[]any{sourceMessageID}, "m.", nil, sourceIDs,
+	)
+	return strings.Join(conditions, " AND "), args
+}
+
 // getMessageByQueryShared retrieves a full message detail by an arbitrary WHERE clause.
 // tablePrefix is "" for direct SQLite or "sqlite_db." for DuckDB's sqlite_scan.
 // rebind rewrites the ? placeholders for the driver in use; it is applied
@@ -548,12 +556,21 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		FROM %smessages m
 		LEFT JOIN %sconversations conv ON conv.id = m.conversation_id
 		WHERE %s
+		LIMIT 2
 	`, tablePrefix, tablePrefix, whereClause)
 
 	var msg MessageDetail
 	var sentAt, receivedAt, deletedAt sql.NullTime
 	var metadata sql.NullString
-	err := db.QueryRowContext(ctx, rebind(query), args...).Scan(
+	rows, err := db.QueryContext(ctx, rebind(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("get message: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	err = rows.Scan(
 		&msg.ID,
 		&msg.SourceID,
 		&msg.SourceMessageID,
@@ -574,11 +591,15 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		&deletedAt,
 		&metadata,
 	)
-	if err == sql.ErrNoRows {
-		return nil, nil //nolint:nilnil // Engine.GetMessage/GetMessageBySourceID use (nil, nil) for not-found; callers chain fallback lookups on the nil result
-	}
 	if err != nil {
-		return nil, fmt.Errorf("get message: %w", err)
+		return nil, fmt.Errorf("scan message: %w", err)
+	}
+	// Check uniqueness within the same visibility filters before loading any content.
+	if rows.Next() {
+		return nil, ErrAmbiguousReference
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate messages: %w", err)
 	}
 
 	msg.ImportedRecords = mailrecords.ImportedFromMetadata(metadata.String)
