@@ -47,6 +47,10 @@ type chatRow struct {
 	fromMe, archive          bool
 	kind, title              string
 }
+type chatInstant struct {
+	when   time.Time
+	fromMe bool
+}
 type chatBucket struct {
 	when   time.Time
 	fromMe bool
@@ -56,8 +60,8 @@ type chatAttachment struct {
 	Hash, Role, ContentID, Filename, MIME string
 }
 type chatPayload struct {
-	Text, HTML  string
-	Attachments []chatAttachment
+	Subject, Text, HTML string
+	Attachments         []chatAttachment
 }
 type chatPairKey struct{ archive, live int64 }
 
@@ -105,12 +109,8 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	type instantKey struct {
-		when   time.Time
-		fromMe bool
-	}
 	buckets := map[chatBucket][]chatRow{}
-	instants := map[instantKey][]chatRow{}
+	instants := map[chatInstant][]chatRow{}
 	selectedConversations := map[int64]bool{}
 	for k := range selected {
 		selectedConversations[k.archive] = true
@@ -127,21 +127,21 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 		}
 		return false
 	}
-	unknownSender := map[instantKey]bool{}
+	unknownSender := map[chatInstant]bool{}
 	for _, r := range all {
-		key := instantKey{r.sent.UTC().Round(0), r.fromMe}
+		key := chatInstant{r.sent.UTC().Round(0), r.fromMe}
 		instants[key] = append(instants[key], r)
 		if r.kind != string(MessageExportConversationDirectChat) && r.sender == 0 {
 			unknownSender[key] = true
 		}
 	}
-	relevantInstants := map[instantKey]bool{}
+	relevantInstants := map[chatInstant]bool{}
 	for key, rows := range instants {
 		relevantInstants[key] = relevant(rows)
 	}
 	senderKeys := map[int64]string{}
 	for _, r := range all {
-		if !relevantInstants[instantKey{r.sent.UTC().Round(0), r.fromMe}] {
+		if !relevantInstants[chatInstant{r.sent.UTC().Round(0), r.fromMe}] {
 			continue
 		}
 		key := ""
@@ -250,7 +250,7 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 		}
 	}
 	for key, bucket := range buckets {
-		if unknownSender[instantKey{key.when, key.fromMe}] {
+		if unknownSender[chatInstant{key.when, key.fromMe}] {
 			continue
 		}
 		if len(bucket) < 2 || !relevant(bucket) {
@@ -313,7 +313,12 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 				continue
 			}
 			p.Matched++
+			parentEvidence, parentsSafe, err := chatReplyEvidence(ctx, q, loser.id, survivor.id, instants)
+			if err != nil {
+				return nil, err
+			}
 			safe, err := chatDuplicateSafe(ctx, q, loser.id, survivor.id)
+			safe = safe && parentsSafe
 			if err != nil {
 				return nil, err
 			}
@@ -324,9 +329,9 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 				continue
 			}
 			evidence, err := json.Marshal(struct {
-				Payload, Sender, Timestamp string
-				FromMe                     bool
-			}{digest, key.sender, key.when.Format(time.RFC3339Nano), key.fromMe})
+				Payload, Sender, Timestamp, Parents string
+				FromMe                              bool
+			}{digest, key.sender, key.when.Format(time.RFC3339Nano), parentEvidence, key.fromMe})
 			if err != nil {
 				return nil, err
 			}
@@ -373,6 +378,10 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPayload, bool, error) {
 	var p chatPayload
 	var text, html sql.NullString
+	var count int
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0) FROM messages WHERE id=?`, id).Scan(&p.Subject, &count); err != nil {
+		return p, false, err
+	}
 	err := q.QueryRowContext(ctx, `SELECT body_text,body_html FROM message_bodies WHERE message_id=?`, id).Scan(&text, &html)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, false, err
@@ -398,7 +407,110 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return p, false, err
 	}
+	if count != len(p.Attachments) {
+		complete = false
+	}
+	var raw []byte
+	var format, compression sql.NullString
+	var encryption sql.NullInt64
+	err = q.QueryRowContext(ctx, `SELECT raw_data, raw_format, compression, encryption_version FROM message_raw WHERE message_id=?`, id).Scan(&raw, &format, &compression, &encryption)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return p, false, err
+	}
+	if err == nil && format.String == "beeper_json" {
+		if (compression.Valid && compression.String != "" && compression.String != "zlib") || (encryption.Valid && encryption.Int64 != 0) {
+			return p, false, nil
+		}
+		decoded, _, decodeErr := decodeMessageRawBounded(raw, compression, 16<<20, errors.New("beeper raw too large"))
+		var envelope struct {
+			Attachments []any `json:"attachments"`
+		}
+		if decodeErr != nil || len(bytes.TrimSpace(decoded)) == 0 || bytes.TrimSpace(decoded)[0] != '{' || json.Unmarshal(decoded, &envelope) != nil || len(envelope.Attachments) > len(p.Attachments) {
+			complete = false
+		}
+	}
 	return p, complete && (p.Text != "" || p.HTML != "" || len(p.Attachments) > 0), nil
+}
+
+// chatReplyEvidence only accepts directly comparable parents in their respective
+// conversations. Nested replies and uncertain parent payloads remain visible.
+func chatReplyEvidence(ctx context.Context, q chatQuerier, loser, survivor int64, instants map[chatInstant][]chatRow) (string, bool, error) {
+	var a, b sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT a.reply_to_message_id,b.reply_to_message_id FROM messages a JOIN messages b ON b.id=? WHERE a.id=?`, survivor, loser).Scan(&a, &b)
+	if err != nil {
+		return "", false, err
+	}
+	if !a.Valid && !b.Valid {
+		return "", true, nil
+	}
+	if !a.Valid || !b.Valid {
+		return "", false, nil
+	}
+	type parent struct {
+		id      int64
+		sent    sql.NullTime
+		from    bool
+		sender  int64
+		kind    string
+		payload chatPayload
+	}
+	parents := []parent{{id: a.Int64}, {id: b.Int64}}
+	for i, child := range []int64{loser, survivor} {
+		p := &parents[i]
+		var nested sql.NullInt64
+		var sameConversation bool
+		err := q.QueryRowContext(ctx, `SELECT p.sent_at,COALESCE(p.is_from_me,FALSE),COALESCE(p.sender_id,0),c.conversation_type,p.reply_to_message_id,p.conversation_id=child.conversation_id FROM messages p JOIN messages child ON child.id=? JOIN conversations c ON c.id=p.conversation_id WHERE p.id=? AND p.source_id=child.source_id AND p.deleted_at IS NULL AND p.deleted_from_source_at IS NULL`, child, p.id).Scan(&p.sent, &p.from, &p.sender, &p.kind, &nested, &sameConversation)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", false, nil
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if !p.sent.Valid || nested.Valid || !sameConversation {
+			return "", false, nil
+		}
+		var complete bool
+		p.payload, complete, err = chatMessagePayload(ctx, q, p.id)
+		if err != nil {
+			return "", false, err
+		}
+		if !complete {
+			return "", false, nil
+		}
+	}
+	x, y := parents[0], parents[1]
+	if !x.sent.Time.Equal(y.sent.Time) || x.from != y.from || x.kind != y.kind || (x.kind != string(MessageExportConversationDirectChat) && (x.sender == 0 || x.sender != y.sender)) {
+		return "", false, nil
+	}
+	// A competing parent at the same instant and direction is uncertain even
+	// when it sits outside the reviewed conversation pair.
+	seen := map[int64]bool{}
+	for _, row := range instants[chatInstant{x.sent.Time.UTC().Round(0), x.from}] {
+		seen[row.id] = true
+	}
+	if !seen[x.id] || !seen[y.id] || len(seen) != 2 {
+		return "", false, nil
+	}
+	left, err := json.Marshal(x.payload)
+	if err != nil {
+		return "", false, err
+	}
+	right, err := json.Marshal(y.payload)
+	if err != nil {
+		return "", false, err
+	}
+	if !bytes.Equal(left, right) {
+		return "", false, nil
+	}
+	evidence, err := json.Marshal(struct {
+		A, B    int64
+		Time    string
+		From    bool
+		Sender  int64
+		Kind    string
+		Payload chatPayload
+	}{x.id, y.id, x.sent.Time.UTC().Format(time.RFC3339Nano), x.from, x.sender, x.kind, x.payload})
+	return string(evidence), true, err
 }
 
 func chatDuplicateSafe(ctx context.Context, q chatQuerier, loser, survivor int64) (bool, error) {
