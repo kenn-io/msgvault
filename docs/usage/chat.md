@@ -902,13 +902,16 @@ new container even when its roster omits that participant. Look for
 `sender_only` in the route's `reasons`.
 
 Only incoming messages already archived in the new chat can identify a missing
-roster member. Chats with more recent messages appear first. When Beeper
-confirms a chat is gone, its roster route appears last with status `unresolved`
-and reason `chat_gone`. Other reasons explain missing metadata, incomplete
-membership, stale sources, and failures. Curated
-phone numbers, names, provider IDs, and unreviewed suggestions do not prove
-WhatsApp, and archive evidence neither authorizes sending nor confirms live
-reachability.
+roster member. When Beeper confirms a chat is gone, its roster route appears
+after current chats with status `unresolved` and reason `chat_gone`. Each group
+sorts by the archived `last_message_at` value, newest first. On SQLite, messages
+with different UTC offsets in the same chat can cause that value to point to
+an older message.
+
+Other reasons explain missing metadata, incomplete membership, stale sources,
+and failures. Curated phone numbers, names, provider IDs, and unreviewed
+suggestions do not prove WhatsApp, and archive evidence neither authorizes
+sending nor confirms live reachability.
 
 Follow each section's `has_more` and `next_after_id`, including on empty
 filtered route pages. Discovery never creates drafts, sends messages, accepts

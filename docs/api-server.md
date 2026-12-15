@@ -2998,8 +2998,11 @@ Both endpoints accept `limit` (default 20, range 1–100). Candidate pages use
 `next_after_id`, which you pass back as `after_conversation_id`,
 `after_contact_point_id`, `after_observation_id`, and `after_suggestion_id`.
 The route cursor visits current conversations first, then `chat_gone` routes,
-with the most recent archived message first in each group. Chats without a
-message timestamp come last in their group. Ties use ascending conversation ID.
+ordered by the archive's `last_message_at` timestamp, newest first within each
+group. Missing timestamps sort last. Ties use ascending conversation ID.
+SQLite compares timestamp text when computing this value. If messages in a
+chat use different UTC offsets, the stored value can refer to an older message.
+
 The cursor advances over inspected conversations, so a page can be empty with
 `has_more=true`. Keep following the cursor until exhausted. Optional `network`
 accepts a lowercase service name such as `whatsapp` or `discord`. Native
@@ -3010,6 +3013,8 @@ filter narrows the contact or suggestion sections.
 
 Restart if a chat disappears, reappears, or receives new messages between pages.
 Those changes can move routes across the cursor, skipping or repeating them.
+If the conversation named by `after_conversation_id` no longer exists in the
+archive, the API returns `400 invalid_contact_lookup`. Restart without the cursor.
 Also restart after a person or identity revision changes.
 Reconcile the first page when observations or rosters change, since those
 changes do not always advance the identity revision. Every response sets

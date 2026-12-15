@@ -431,17 +431,14 @@ func (s *Store) readMessagingRoutes(
 		err := tx.QueryRowContext(ctx, `SELECT `+rank+`, `+activity+`
  FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`,
 			q.AfterConversationID).Scan(&afterRank, &afterActivity)
-		switch {
-		case errors.Is(err, sql.ErrNoRows):
-			// A deleted cursor has no activity time. Fall back to its ID.
-			query += ` AND (` + rank + `, c.id) > (0, ?)`
-			args = append(args, q.AfterConversationID)
-		case err != nil:
-			return fmt.Errorf("read messaging route cursor: %w", err)
-		default:
-			query += ` AND (` + key + `) > (?, ?, ?)`
-			args = append(args, afterRank, afterActivity, q.AfterConversationID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: after_conversation_id no longer exists, restart paging", ErrInvalidContactLookup)
 		}
+		if err != nil {
+			return fmt.Errorf("read messaging route cursor: %w", err)
+		}
+		query += ` AND (` + key + `) > (?, ?, ?)`
+		args = append(args, afterRank, afterActivity, q.AfterConversationID)
 	}
 	if q.SourceID > 0 {
 		query += ` AND c.source_id=?`

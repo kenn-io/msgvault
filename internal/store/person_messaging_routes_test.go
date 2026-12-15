@@ -822,12 +822,10 @@ func TestMessagingRoutesActivityPaging(t *testing.T) {
 		q.AfterConversationID = page.Routes.NextAfterID
 	}
 
-	// If the cursor disappears, resume by ID as before, even for dated chats.
+	// An ID-only fallback would silently skip the older and undated chats.
 	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM conversations WHERE id=?`), newest)
 	require.NoError(t, err)
 	q.AfterConversationID = newest
-	page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
-	require.NoError(t, err)
-	require.Len(t, page.Routes.Items, 1)
-	assert.Equal(t, tied, page.Routes.Items[0].ConversationID)
+	_, err = st.GetPersonMessagingRoutesContext(t.Context(), q)
+	assert.ErrorIs(t, err, store.ErrInvalidContactLookup)
 }
