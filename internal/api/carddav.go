@@ -757,12 +757,14 @@ type CardDAVBookResponse struct {
 	WriteTarget        bool   `json:"write_target"`
 	Subscribed         bool   `json:"subscribed"`
 	LookupSource       bool   `json:"lookup_source"`
+	ChatHandles        bool   `json:"chat_handles,omitzero"`
 	NeedsFullReconcile bool   `json:"needs_full_reconcile"`
 }
 type CardDAVBooksResponse struct {
 	Books []CardDAVBookResponse `json:"books"`
 }
 type CardDAVBookRolesRequest struct {
+	ChatHandles  *bool `json:"chat_handles,omitzero" nullable:"false" doc:"Include linked public chat handles when publishing to this book. Omit to preserve the setting."`
 	WriteTarget  *bool `json:"write_target" nullable:"false"`
 	Subscribed   *bool `json:"subscribed" nullable:"false"`
 	LookupSource *bool `json:"lookup_source" nullable:"false"`
@@ -1479,7 +1481,7 @@ func setCardDAVRetryAfterHeader(w http.ResponseWriter, delay time.Duration) {
 }
 
 func bookResponse(b store.CardDAVAddressBook) CardDAVBookResponse {
-	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, NeedsFullReconcile: b.NeedsFullReconcile}
+	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, ChatHandles: b.IsChatHandles, NeedsFullReconcile: b.NeedsFullReconcile}
 }
 func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
@@ -1613,7 +1615,7 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
-	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource}
+	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource, ChatHandles: req.ChatHandles}
 	if e := req.Expected; e != nil {
 		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {
 			writeError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")

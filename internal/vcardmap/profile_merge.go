@@ -10,10 +10,20 @@ import (
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
+// ProjectOptions scopes public chat handles to the selected publication book.
+type ProjectOptions struct {
+	Version     vcard.Version
+	ChatHandles bool
+}
+
 // ProjectPersonEnvelope merges one semantic snapshot into an envelope and
 // returns a complete prepared vCard 4 value. The caller commits it with the
 // snapshot fingerprint through the store's revision-qualified API.
-func ProjectPersonEnvelope(
+func ProjectPersonEnvelope(snapshot store.PersonVCardSnapshot, envelope vcard.ResourceEnvelope) (vcard.ResourceEnvelope, error) {
+	return ProjectOptions{}.ProjectPersonEnvelope(snapshot, envelope)
+}
+
+func (opts ProjectOptions) ProjectPersonEnvelope(
 	snapshot store.PersonVCardSnapshot,
 	envelope vcard.ResourceEnvelope,
 ) (vcard.ResourceEnvelope, error) {
@@ -29,7 +39,7 @@ func ProjectPersonEnvelope(
 		}
 		envelope = canonical
 	}
-	desired, retained, err := projectPersonProperties(snapshot)
+	desired, retained, err := opts.projectPersonProperties(snapshot)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}

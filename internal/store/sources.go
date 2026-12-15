@@ -1151,6 +1151,9 @@ func reapplyAcceptedIdentityMatchesAfterSourceCleanupContext(
 func (s *Store) deleteSourceObservationIdentityCandidatesContext(
 	ctx context.Context, execer contextQuerier, sourceID int64,
 ) error {
+	if err := s.bumpChatHandleOwnersTx(ctx, execer, "SELECT participant_id FROM participant_contact_observations WHERE source_id = ?", sourceID); err != nil {
+		return err
+	}
 	// Automatically generated conflicts use participant endpoints so they can
 	// be reviewed as person-link candidates. Recompute their backing contact
 	// observations while the source rows still exist: remove a conflict only

@@ -331,7 +331,8 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		envelope.Href = envelope.SourceResourceUID
 		envelope.CanonicalPersonUID = person.VCardUID
 	}
-	prepared, err := vcardmap.ProjectPersonEnvelope(*snapshot, envelope)
+	opts := vcardmap.ProjectOptions{Version: version, ChatHandles: book.IsWriteTarget && book.IsChatHandles}
+	prepared, err := opts.ProjectPersonEnvelope(*snapshot, envelope)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, fmt.Errorf("project person for CardDAV publication: %w", err)
 	}

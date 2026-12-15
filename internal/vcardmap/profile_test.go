@@ -60,7 +60,7 @@ func TestProjectTemporalValuesUseVCardWireSyntax(t *testing.T) {
 		},
 	}
 
-	properties, _, err := projectPersonProperties(snapshot)
+	properties, _, err := ProjectOptions{}.projectPersonProperties(snapshot)
 	require.NoError(err)
 	assert.Equal("19850412",
 		projectedByOwner(t, properties, "person_dates", 1, "date").Property.RawValue)
@@ -80,7 +80,7 @@ func TestProjectPersonPropertiesPreservesDisplayNameWhitespaceInDerivedFN(t *tes
 		Person: store.Person{ID: 1, DisplayName: &displayName},
 	}}
 
-	properties, _, err := projectPersonProperties(snapshot)
+	properties, _, err := ProjectOptions{}.projectPersonProperties(snapshot)
 	require.NoError(err)
 	assert.Equal(" Alex ", projectedByOwner(t, properties, "persons", 1, "display_name").Property.RawValue)
 }
@@ -106,7 +106,7 @@ func TestPersonNotesProjectToVCard(t *testing.T) {
 	snapshot, err := st.LoadPersonVCardSnapshotContext(t.Context(), person.ID)
 	require.NoError(err)
 
-	properties, _, err := projectPersonProperties(*snapshot)
+	properties, _, err := ProjectOptions{}.projectPersonProperties(*snapshot)
 	require.NoError(err)
 	projected := projectedByOwner(
 		t, properties, "person_attribute_values", written.Value.ID, "value",
@@ -461,7 +461,7 @@ func TestProjectPersonPropertiesMapsExtendedNamesAddressesAndPlaces(t *testing.T
 		Addresses: []store.PersonAddress{postal, birth, death},
 	}}
 
-	properties, _, err := projectPersonProperties(snapshot)
+	properties, _, err := ProjectOptions{}.projectPersonProperties(snapshot)
 	require.NoError(err)
 	structuredProperty := projectedByOwner(t, properties, "person_names", structuredID, "structured")
 	assert.Equal("Example;Alice;Q;Dr.;PhD;Sample;Jr.", structuredProperty.Property.RawValue)
@@ -547,7 +547,7 @@ func TestProjectPersonPropertiesMapsEveryContactDateCategoryAndMediaKind(t *test
 		MediaData: []store.PersonVCardMediaData{{MediaID: 201, MediaType: "image/png", Data: []byte("png")}},
 	}
 
-	properties, _, err := projectPersonProperties(snapshot)
+	properties, _, err := ProjectOptions{}.projectPersonProperties(snapshot)
 	require.NoError(err)
 	for index, test := range contactCases {
 		projected := projectedByOwner(t, properties, "person_contact_points", int64(100+index), "original_value")
@@ -730,7 +730,7 @@ func TestProjectPersonPropertiesFallBackWhenURIFieldsAreNotURIs(t *testing.T) {
 		},
 	}}
 
-	properties, retained, err := projectPersonProperties(snapshot)
+	properties, retained, err := ProjectOptions{}.projectPersonProperties(snapshot)
 	require.NoError(err)
 	assert.Equal("tel:+12025550123",
 		projectedByOwner(t, properties, "person_contact_points", 100, "original_value").Property.RawValue,
@@ -889,7 +889,7 @@ func TestProjectPersonPropertiesCarriesUnstructuredPostalAddresses(t *testing.T)
 		},
 	}}
 
-	properties, retained, err := projectPersonProperties(snapshot)
+	properties, retained, err := ProjectOptions{}.projectPersonProperties(snapshot)
 	require.NoError(err)
 	freeText := projectedByOwner(t, properties, "person_addresses", 700, fieldValue)
 	assert.Equal(";;;;;;", freeText.Property.RawValue)

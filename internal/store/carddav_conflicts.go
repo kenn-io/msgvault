@@ -170,12 +170,12 @@ func (s *Store) lockCardDAVConflictResolutionBookTx(
 ) (CardDAVAddressBook, error) {
 	var book CardDAVAddressBook
 	err := tx.QueryRowContext(ctx, `SELECT id, account_id, canonical_url,
-		is_write_target, is_subscribed, is_lookup_source, sync_revision,
+		is_write_target, is_subscribed, is_lookup_source, chat_handles, sync_revision,
 		can_create, can_update, can_delete
 		FROM carddav_address_books WHERE id = ?`+
 		s.dialect.SelectForUpdate(), addressBookID).Scan(
 		&book.ID, &book.AccountID, &book.CanonicalURL,
-		&book.IsWriteTarget, &book.IsSubscribed, &book.IsLookupSource, &book.SyncRevision,
+		&book.IsWriteTarget, &book.IsSubscribed, &book.IsLookupSource, &book.IsChatHandles, &book.SyncRevision,
 		&book.CanCreate, &book.CanUpdate, &book.CanDelete)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CardDAVAddressBook{}, ErrCardDAVConflictStale

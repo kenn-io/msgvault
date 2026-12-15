@@ -607,6 +607,10 @@ const cardDAVImportedRowFilter = cardDAVImportedSourceFilter + ` AND active_unti
 
 func (s *Store) cardDAVRebaseDisplacesOwnerTx(ctx context.Context, tx *loggedTx, bookID, personID int64, href string, incoming vcard.ResourceEnvelope, dropped []vcard.NativeMapping) (bool, error) {
 	for _, mapping := range dropped {
+		// A remote-only deletion does not displace local chat evidence.
+		if mapping.Table == "participant_contact_observations" {
+			continue
+		}
 		// A generated scalar FN can be accepted from the address book. Typed
 		// profile names and every other local owner remain protected below.
 		if cardDAVScalarFullNameMapping(mapping, fmt.Sprintf("carddav:%d", bookID), personID) {

@@ -4,6 +4,8 @@
 import type { CardDAVBookRolesExpectation } from "./cardDAVBookRolesExpectation";
 
 export interface CardDAVBookRolesRequest {
+  /** Include linked public chat handles when publishing to this book. Omit to preserve the setting. */
+  chat_handles?: boolean;
   expected?: CardDAVBookRolesExpectation;
   lookup_source: boolean;
   subscribed: boolean;

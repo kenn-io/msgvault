@@ -1869,6 +1869,8 @@ components:
         account_id:
           format: int64
           type: integer
+        chat_handles:
+          type: boolean
         connection:
           type: string
         id:
@@ -1915,6 +1917,9 @@ components:
     CardDAVBookRolesRequest:
       additionalProperties: false
       properties:
+        chat_handles:
+          description: Include linked public chat handles when publishing to this book. Omit to preserve the setting.
+          type: boolean
         expected:
           $ref: "#/components/schemas/CardDAVBookRolesExpectation"
         lookup_source:
@@ -19509,7 +19514,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.110.0
+  version: 5.118.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:

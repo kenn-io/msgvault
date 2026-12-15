@@ -311,6 +311,41 @@ is none). If any of them changed since the client read them, the daemon makes
 no change and returns `409 carddav_roles_changed`. This needs API schema
 5.59.0 or newer.
 
+### Include public chat handles on published cards
+
+Chat handles are off by default. Run `msgvault carddav books` to check the
+book ID and roles. Repeat the book's current roles when you enable handles.
+For example, if book 3 is also a lookup source, run
+
+```bash
+msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --chat-handles
+```
+
+Omit `--lookup-source` if that role is off. Use `--chat-handles=false` with
+the same roles to stop sharing handles. Finish pending writes first. Omitting
+`--chat-handles` preserves the setting. Only the current write target can
+receive handles.
+
+API schema 5.118.0 adds the optional boolean `chat_handles` to
+`PATCH /api/v1/carddav/books/{id}`. Omitting it preserves the setting.
+Book responses omit the field when sharing is off.
+
+The next publish or sync includes current public usernames and profile links
+for linked participants with a recorded service. Preview a card with
+`msgvault person publish <id> --preview`. For chats with room policies,
+the observation needs support from a Full room. Scoped usernames, internal
+IDs and unclassified accounts stay private. A Signal username needs an exact
+match to a service-labelled Beeper identity when the observation lacks a
+service. A native provider ID alone cannot supply that label.
+
+On vCard 3 books such as iCloud, these handles and curated social profiles
+use Apple's `X-SOCIALPROFILE`. vCard 4 books use `SOCIALPROFILE`.
+Outlook hides these fields. msgvault tracks generated lines locally and
+updates or removes them as the evidence changes. Pulling the card back
+doesn't turn generated handles into contact points. If you delete a generated
+line remotely, the next publish can restore it. Simultaneous local and remote
+edits can still cause a conflict.
+
 ## Connect cards to archived identities
 
 After upgrading to a version with participant binding, the next CardDAV sync

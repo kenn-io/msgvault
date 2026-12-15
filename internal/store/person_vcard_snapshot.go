@@ -48,6 +48,7 @@ type PersonVCardEmployment struct {
 // same goes for the watermarks inside the aggregate; see
 // personVCardFingerprintView.
 type PersonVCardSnapshot struct {
+	ChatHandles                []PersonVCardChatHandle  `json:"chat_handles,omitzero"`
 	Profile                    PersonProfile            `json:"profile"`
 	MediaData                  []PersonVCardMediaData   `json:"media_data"`
 	Attributes                 []PersonVCardAttribute   `json:"attributes"`
@@ -149,12 +150,19 @@ func (s *Store) loadPersonVCardSnapshotTx(
 		return nil, err
 	}
 	snapshot := &PersonVCardSnapshot{Profile: *profile}
+	var chatHandles bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT vcard_projection_revision FROM persons WHERE id = ?`, personID,
-	).Scan(&snapshot.ProjectionRevision); err != nil {
+		`SELECT vcard_projection_revision, `+chatHandlesEnabledSQL+` FROM persons WHERE id = ?`, personID,
+	).Scan(&snapshot.ProjectionRevision, &chatHandles); err != nil {
 		return nil, fmt.Errorf(
 			"read person %d vCard projection revision: %w", personID, err,
 		)
+	}
+	if chatHandles {
+		snapshot.ChatHandles, err = loadPersonVCardChatHandlesTx(ctx, tx, profile)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if snapshot.MediaData, err = loadPersonVCardMediaDataTx(
 		ctx, tx, profile.Media,
@@ -369,11 +377,9 @@ func personVCardSnapshotFingerprint(snapshot *PersonVCardSnapshot) (string, erro
 
 // personVCardFingerprintView copies the snapshot with every field that is not
 // projection input zeroed. Revisions and timestamps are compare-and-swap
-// tokens and watermarks: the person record's move when a participant is
-// linked or a message is imported, which changes no card, and a render made
-// just before such a write must still commit rather than conflict and produce
-// an identical card. Definition presentation fields (label, description,
-// display order) are likewise never projected, and their edits do not bump
+// tokens and watermarks. When a participant link changes the published
+// handles, the handles themselves capture the change. Definition presentation
+// fields (label, description, display order) are never projected and do not bump
 // the projection revision. Everything else stays, including the value
 // envelopes' own timestamps: those change only through component writes that
 // do bump. The projection revision remains the lock; this is only what the
@@ -413,8 +419,8 @@ func personVCardFingerprintView(snapshot *PersonVCardSnapshot) PersonVCardSnapsh
 }
 
 // vcardFingerprintPerson keeps the person record fields a card projects:
-// its identity and display name. ParticipantIDs are the binding set, which a
-// participant link changes without touching the card.
+// its identity and display name. Only the projected handles matter here,
+// independently of how many participants supplied them.
 func vcardFingerprintPerson(person Person) Person {
 	return Person{ID: person.ID, VCardUID: person.VCardUID, DisplayName: person.DisplayName}
 }

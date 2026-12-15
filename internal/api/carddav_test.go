@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -1773,4 +1774,30 @@ func TestCardDAVExportsRejectedWhileArchiveUpgradePending(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.Router().ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+func TestCardDAVChatHandleRoles(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
+		BaseURL: "https://contacts.example/", Username: "alice", PrincipalURL: "https://contacts.example/principal/", HomeURL: "https://contacts.example/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://contacts.example/books/personal/", DisplayName: "Personal", CanCreate: new(true)}},
+	})
+	require.NoError(t, err)
+	svc := carddav.NewService(st, nil)
+	path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
+	for _, tc := range []struct {
+		field string
+		want  bool
+	}{
+		{`,"chat_handles":true`, true}, {"", true}, {`,"chat_handles":false`, false}, {"", false},
+	} {
+		resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, `{"write_target":true,"subscribed":true,"lookup_source":true`+tc.field+"}")
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var book CardDAVBookResponse
+		require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &book))
+		assert.Equal(t, tc.want, book.ChatHandles)
+		saved, err := svc.ListBooks(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, saved[0].IsChatHandles)
+	}
 }

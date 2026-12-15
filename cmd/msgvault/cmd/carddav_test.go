@@ -447,3 +447,24 @@ func TestCardDAVParticipantBindingCLIUsesDaemonAndPrintsCounts(t *testing.T) {
 		})
 	}
 }
+
+func TestCardDAVChatHandleFlag(t *testing.T) {
+	for _, flag := range []string{"--chat-handles", "--chat-handles=false"} {
+		t.Run(flag, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]bool
+				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+				assert.Equal(t, map[string]bool{"write_target": true, "subscribed": true, "lookup_source": false, "chat_handles": flag == "--chat-handles"}, body)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":9,"name":"Personal","url":"https://contacts.example/books/personal/","write_target":true,"subscribed":true,"lookup_source":false,"needs_full_reconcile":false}`))
+			}))
+			t.Cleanup(server.Close)
+			home := t.TempDir()
+			cmd := newCardDAVCmd()
+			cmd.SetContext(withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}}))
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetArgs([]string{"books", "set-role", "9", "--write-target", "--subscribed", flag})
+			require.NoError(t, cmd.Execute())
+		})
+	}
+}
