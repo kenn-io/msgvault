@@ -108,3 +108,37 @@ func TestDeduplicateChatCLIWithSyntheticArchive(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id=?`), ids[1]).Scan(&hidden))
 	assert.False(t, hidden)
 }
+
+func TestDeduplicateChatAmbiguousPreviewHasNoToken(t *testing.T) {
+	resetDeduplicateRoutingGlobals(t)
+	markDaemonCLISubprocessForTest(t)
+	dir := t.TempDir()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir, cfg.Data.DataDir, cfg.Data.DatabaseURL = dir, dir, ""
+	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	require.NoError(t, st.InitSchemaContext(t.Context()))
+	src, err := st.GetOrCreateSource("beeper", "synthetic-ambiguous")
+	require.NoError(t, err)
+	for _, room := range []string{"archive", "live", "competing"} {
+		conv, e := st.EnsureConversationWithTypeContext(t.Context(), src.ID, room, "direct_chat", room)
+		require.NoError(t, e)
+		id, e := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: room, MessageType: "beeper", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+		require.NoError(t, e)
+		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: "synthetic", Valid: true}, sql.NullString{}))
+		if room == "archive" {
+			_, e = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO source_merge_archive_only_messages(message_id) VALUES (?)`), id)
+			require.NoError(t, e)
+		}
+	}
+	require.NoError(t, st.Close())
+	cmd := newDeduplicateRoutingTestCommand()
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetArgs([]string{"--account", src.Identifier, "--across-conversations", "--dry-run"})
+	done := captureStdout(t)
+	err = cmd.Execute()
+	output := done()
+	require.NoError(t, err)
+	assert.Contains(t, output, "possible overlap 1 (needs review 1)")
+	assert.NotContains(t, output, "; --pair ")
+}

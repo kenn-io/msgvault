@@ -5581,8 +5581,11 @@ opt in to cross-source deduplication.
 | `-y`, `--yes` | Skip confirmation prompt |
 
 Chat mode requires one `--account` and `--dry-run` or `--yes`. Apply requires
-at least one token from a dry run; changed plans fail atomically. Ambiguous
-copies and unique historical evidence remain visible. Undo restores visibility;
+at least one token from a dry run. Tokens bind the rows to hide and their match
+evidence; changes to either fail the batch atomically. Renames and new unmatched
+messages do not invalidate a token. Possible overlaps needing review are not
+necessarily duplicates. Ambiguous copies and unique historical evidence remain
+visible. Undo restores visibility;
 `delete-deduped` permanently purges selected hidden rows. See
 [Deduplication](usage/deduplication.md) for details.
 
