@@ -342,7 +342,7 @@ func readMergedEvidence(ctx context.Context, q *loggedTx, r *mergedRow) error {
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	r.media = map[mergedMedia]int{}
 	for rows.Next() {
 		var m mergedMedia

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strconv"
 	"testing"
@@ -102,4 +103,33 @@ func TestBeeperMergedPreviewReasonCounts(t *testing.T) {
 	assert.Contains(t, out.String(), "payload_mismatch: 1 kept")
 	assert.Contains(t, out.String(), "... 6 more kept messages")
 	assert.NotContains(t, out.String(), "message 21,")
+}
+
+// failBeeperPreviewWrite fails a selected write to exercise each output path.
+type failBeeperPreviewWrite struct {
+	remaining int
+	err       error
+}
+
+func (w *failBeeperPreviewWrite) Write(p []byte) (int, error) {
+	if w.remaining == 0 {
+		return 0, w.err
+	}
+	w.remaining--
+	return len(p), nil
+}
+
+func TestBeeperMergedPreviewWriteErrors(t *testing.T) {
+	var report store.BeeperMergedCopies
+	for i := range 21 {
+		report.Keep = append(report.Keep, store.BeeperMergedCopy{MessageID: int64(i + 1), Account: "other", Reason: "owner_missing"})
+	}
+	writeErr := errors.New("write failed")
+	// Header, account, reason, 20 details, truncation, and footer.
+	for i := range 25 {
+		w := &failBeeperPreviewWrite{remaining: i, err: writeErr}
+		err := writeBeeperMergedPreview(w, report)
+		require.ErrorIs(t, err, writeErr)
+		assert.Contains(t, err.Error(), "write repair preview")
+	}
 }

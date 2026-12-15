@@ -99,11 +99,11 @@ func writeBeeperMergedPreview(out io.Writer, report store.BeeperMergedCopies) er
 	}
 	sort.Strings(accounts)
 	if _, err := fmt.Fprintf(out, "Preview: %d message(s) can be hidden.\n", len(report.Hide)); err != nil {
-		return err
+		return fmt.Errorf("write repair preview: %w", err)
 	}
 	for _, account := range accounts {
 		if _, err := fmt.Fprintf(out, "  %s: %d hide, %d keep\n", textutil.SanitizeTerminal(account), counts[account], kept[account]); err != nil {
-			return err
+			return fmt.Errorf("write repair preview: %w", err)
 		}
 	}
 	reasonNames := make([]string, 0, len(reasons))
@@ -113,19 +113,19 @@ func writeBeeperMergedPreview(out io.Writer, report store.BeeperMergedCopies) er
 	sort.Strings(reasonNames)
 	for _, reason := range reasonNames {
 		if _, err := fmt.Fprintf(out, "  %s: %d kept\n", reason, reasons[reason]); err != nil {
-			return err
+			return fmt.Errorf("write repair preview: %w", err)
 		}
 	}
 	const maxDetails = 20
 	for i, row := range report.Keep {
 		if i == maxDetails {
 			if _, err := fmt.Fprintf(out, "  ... %d more kept messages\n", len(report.Keep)-i); err != nil {
-				return err
+				return fmt.Errorf("write repair preview: %w", err)
 			}
 			break
 		}
 		if _, err := fmt.Fprintf(out, "  message %d, %s: %s\n", row.MessageID, textutil.SanitizeTerminal(row.Account), row.Reason); err != nil {
-			return err
+			return fmt.Errorf("write repair preview: %w", err)
 		}
 	}
 	if _, err := fmt.Fprintln(out, "Preview only. Use --yes to apply."); err != nil {
