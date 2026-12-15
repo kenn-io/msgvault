@@ -331,6 +331,16 @@ describe('TimelineWorkspace', () => {
     expect(screen.getByText("1 recurring calendar event couldn't be expanded, so meetings may be missing.")).toBeTruthy();
   });
 
+  it('refreshes an uninitialized timeline until imported activity appears', async () => {
+    let ready = false;
+    const { timeline } = setup(() => Response.json(ready ? golden() : only({ activity_uninitialized: true })));
+    await screen.findByText('Conversations will appear when activity has been indexed.');
+    expect(document.body.textContent).not.toContain('msgvault activity build');
+    ready = true;
+    await screen.findByText('Authored daily note', {}, { timeout: 12_000 });
+    expect(timeline()).toHaveLength(2);
+  }, 15_000);
+
   it('says so in a day with nothing beside days that have activity', async () => {
     setup(() => Response.json(only({ days: [golden().days![0]!, { date: '2026-10-21' }] })));
     const quiet = within(await screen.findByRole('region', { name: 'Wednesday, Oct 21' }));

@@ -341,3 +341,26 @@ func (g *projectionAdmissionTracker) BeginLabeledWorkContext(ctx context.Context
 	}
 	return done, ok
 }
+
+func TestImportQueuesActivityProjection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := storetest.New(t)
+		sched := scheduler.New(nil)
+		t.Cleanup(func() { <-sched.Stop().Done() })
+		require.NoError(t, registerActivityProjectionJob(sched, f.Store, config.ActivityConfig{
+			Timezone: "UTC", MaxDirectCounterparts: 25, BatchSize: 10, Schedule: "17 * * * *",
+		}, slog.New(slog.DiscardHandler)))
+		adapter := &storeAPIAdapter{store: f.Store, embeddingsScheduler: sched}
+		var messageID int64
+		err := adapter.runCLICommandWithRunner(t.Context(), api.CLIRunRequest{Args: []string{importMboxCommand, "mail.mbox"}}, nil,
+			func(context.Context, []string, map[string]string, string, func(string, string) error) error {
+				messageID = f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
+				return nil
+			})
+		require.NoError(t, err)
+		synctest.Wait()
+		var count int
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COUNT(*) FROM activity_events WHERE message_id = ?`), messageID).Scan(&count))
+		assert.Equal(t, 1, count)
+	})
+}

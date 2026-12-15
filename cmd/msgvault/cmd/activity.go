@@ -96,6 +96,18 @@ func runActivityBuildLocal(cmd *cobra.Command, backstop bool) error {
 	return nil
 }
 
+func queueActivityProjection(sched *scheduler.Scheduler, log *slog.Logger) {
+	if sched == nil || !sched.IsJobScheduled(activityProjectionJob) {
+		return
+	}
+	if _, err := sched.StartJob(activityProjectionJob, false); err != nil {
+		if log == nil {
+			log = slog.Default()
+		}
+		log.Warn("could not queue activity projection after import", "error", err)
+	}
+}
+
 func registerActivityProjectionJob(
 	sched *scheduler.Scheduler,
 	st *store.Store,

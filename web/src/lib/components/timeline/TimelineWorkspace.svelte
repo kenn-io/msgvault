@@ -85,7 +85,7 @@
     if (warnings > 0) {
       lines.push(`${warnings === 1 ? '1 recurring calendar event' : `${warnings} recurring calendar events`} couldn't be expanded, so meetings may be missing.`);
     }
-    if (result.activity_uninitialized) lines.push('Conversations are missing until the activity index is built. Run msgvault activity build.');
+    if (result.activity_uninitialized) lines.push('Conversations will appear when activity has been indexed.');
     if (result.omitted_sections?.length) {
       lines.push(`This access doesn't include ${result.omitted_sections.map((key) => OMITTED_SECTIONS[key] ?? key.replaceAll('_', ' ')).join(', ')}.`);
     }
@@ -134,6 +134,11 @@
   const searchPeople = bufferedCallback((query: string) => void controller.searchPeople(query), PEOPLE_SEARCH_DEBOUNCE_MS);
 
   onMount(() => { void controller.applyURLState(controller.urlState()); });
+  $effect(() => {
+    if (!result?.activity_uninitialized) return;
+    const timer = setTimeout(() => void controller.reload(), 10_000);
+    return () => clearTimeout(timer);
+  });
   onDestroy(() => {
     searchPeople.cancel();
     controller.cancel();

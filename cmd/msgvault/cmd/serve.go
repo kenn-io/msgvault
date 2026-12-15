@@ -1200,17 +1200,21 @@ func runServe(cmd *cobra.Command, args []string) error {
 		// client, but let daemon shutdown stop it before the store closes.
 		return daemonCacheRefreshError(ctx, rebuildCacheAfterScheduledSync(ctx, label))
 	}
+	refreshAfterImport := func(ctx context.Context, label string) error {
+		queueActivityProjection(sched, logger)
+		return refreshCacheAfterWrite(ctx, label)
+	}
 	meetingImporter := meetingimport.NewImporter(s, meetingimport.Hooks{
 		AfterSourceSetup: func() error {
 			return runPostSourceCreateMigrationsForInvocation(ctx, s, state)
 		},
-		RefreshCache: refreshCacheAfterWrite,
+		RefreshCache: refreshAfterImport,
 	}).WithLogger(logger)
 	messageImporter := messageimport.NewImporter(s, messageimport.Hooks{
 		AfterSourceSetup: func() error {
 			return runPostSourceCreateMigrationsForInvocation(ctx, s, state)
 		},
-		RefreshCache: refreshCacheAfterWrite,
+		RefreshCache: refreshAfterImport,
 	}).WithLogger(logger)
 	cacheJobs := newCacheBuildJobs(ctx, idleTracker, nil)
 	cacheJobs.logger = logger
@@ -3232,6 +3236,9 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 		return a.runCLIEmbeddingsBuild(ctx, req, emit)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
+	if len(req.Args) > 0 && strings.HasPrefix(req.Args[0], "import-") {
+		defer queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	if len(req.Args) >= 2 && req.Args[0] == "attachment" && req.Args[1] == "verify" {
 		command := a.newDaemonVerifyAttachmentsCmd(req.Args[2:], emit)
 		if err := command.ExecuteContext(ctx); err != nil {
