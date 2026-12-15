@@ -40,8 +40,9 @@ type PersonIdentifier struct {
 	ParticipantDisplayName string `json:"participant_display_name,omitempty"`
 }
 
-// observedIdentifiersJSONSQL projects cached evidence, keeping stored rows over
-// legacy values. Phone comparison strips formatting without guessing country codes.
+// observedIdentifiersJSONSQL keeps stored identifiers over matching fields on
+// the same participant. Strip phone formatting only for comparison: search and
+// copy use the archived spelling, including optional trunk prefixes like (0).
 func observedIdentifiersJSONSQL(participants, identifiers, memberFilter string) string {
 	phone := store.StrippedPhoneSQL("trim(coalesce(raw.phone_number, ''))")
 	storedPhone := store.StrippedPhoneSQL("trim(coalesce(pi.identifier_value, ''))")
@@ -56,12 +57,13 @@ func observedIdentifiersJSONSQL(participants, identifiers, memberFilter string) 
 		SELECT 'email', lower(trim(raw.email_address)), '', true, 'participants', try_cast(raw.id AS BIGINT)
 		FROM ` + participants + ` raw WHERE trim(coalesce(raw.email_address, '')) <> ''
 		AND NOT EXISTS (SELECT 1 FROM ` + identifiers + ` pi WHERE try_cast(pi.participant_id AS BIGINT) = try_cast(raw.id AS BIGINT)
-			AND pi.identifier_type = 'email' AND lower(trim(pi.identifier_value)) = lower(trim(raw.email_address)))
+			AND pi.identifier_type IN ('email','apple_id','imessage','synctech_sms')
+			AND lower(trim(pi.identifier_value)) = lower(trim(raw.email_address)))
 		UNION ALL
-		SELECT 'phone', ` + phone + `, CASE WHEN ` + phone + ` <> trim(raw.phone_number) THEN trim(raw.phone_number) ELSE '' END,
-			true, 'participants', try_cast(raw.id AS BIGINT)
+		SELECT 'phone', trim(raw.phone_number), '', true, 'participants', try_cast(raw.id AS BIGINT)
 		FROM ` + participants + ` raw WHERE trim(coalesce(raw.phone_number, '')) <> ''
 		AND NOT EXISTS (SELECT 1 FROM ` + identifiers + ` pi WHERE try_cast(pi.participant_id AS BIGINT) = try_cast(raw.id AS BIGINT)
+			AND pi.identifier_type IN (` + store.PhoneIdentifierTypesSQL + `)
 			AND ` + storedPhone + ` = ` + phone + `)
 	) obs WHERE ` + memberFilter + `) AS VARCHAR), '[]')`
 }

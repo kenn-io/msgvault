@@ -66,6 +66,25 @@ function baseProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('PersonAddresses', () => {
+  it('copies the archived phone spelling and hides only the saved profile’s duplicate', async () => {
+    const value = '+44 (0)20 7946 0018';
+    const detail = clusteredPerson();
+    detail.identifiers = [12, 34].map(participant_id => ({
+      type: 'phone', value, participant_id, is_primary: true, provenance: 'participants'
+    }));
+    const writeText = vi.fn(async () => undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    try {
+      render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'phone', normalized_value: '+442079460018' }] }));
+      const copy = screen.getByRole('button', { name: `Copy ${value}` });
+      expect(copy.textContent).toContain(value);
+      expect(screen.getByRole('button', { name: `Unlink ${value}` })).toBeDefined();
+      await fireEvent.click(copy);
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(value));
+    } finally { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard }); }
+  });
+
   it('shows archived linked email and suppresses a mixed-case saved email', async () => {
     const detail = clusteredPerson();
     detail.identifiers[0] = { ...detail.identifiers[0]!, value: 'Alice@EXAMPLE.com' };
