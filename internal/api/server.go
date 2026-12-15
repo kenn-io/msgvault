@@ -1111,7 +1111,7 @@ func (s *Server) analyticsEngineMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		state := s.analyticsState.Load()
 		ctx := context.WithValue(r.Context(), analyticsEngineContextKey{}, state)
-		s.stampAnalyticsEngine(w, ctx)
+		s.stampAnalyticsEngine(ctx, w)
 		if r.Header.Get(apiprotocol.AgentTokenHeader) != "" {
 			boundary := &readResponseWriter{ResponseWriter: w}
 			ctx = context.WithValue(ctx, readResponseKey{}, boundary)
@@ -1125,7 +1125,7 @@ func (s *Server) analyticsEngineMiddleware(next http.Handler) http.Handler {
 // it for the same caller. A view served now can be replaced once the engine
 // changes, so clients compare against this rather than the engine they see at
 // their next health check.
-func (s *Server) stampAnalyticsEngine(w http.ResponseWriter, ctx context.Context) {
+func (s *Server) stampAnalyticsEngine(ctx context.Context, w http.ResponseWriter) {
 	if mode := s.healthAnalyticsMode(ctx); mode != "" {
 		w.Header().Set(analyticsEngineHeaderName, mode)
 	}

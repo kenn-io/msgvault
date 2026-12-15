@@ -73,7 +73,7 @@ func (s *Server) Handler(authorize func(http.ResponseWriter, *http.Request, Oper
 				}
 				defer release()
 			}
-			s.stampAnalyticsEngine(w, r.Context())
+			s.stampAnalyticsEngine(r.Context(), w)
 			next(ctx)
 		}))).ServeHTTP(w, r)
 	})
