@@ -850,10 +850,12 @@ func TestTimelineRetriesAReadRefusedByARebuild(t *testing.T) {
 				}
 				next, poll := m.Update(msg)
 				require.NotNil(t, poll)
-				updated := next.(Model)
+				updated, ok := next.(Model)
+				require.True(t, ok)
 				next, load := updated.Update(poll())
 				require.NotNil(t, load)
-				updated = next.(Model)
+				updated, ok = next.(Model)
+				require.True(t, ok)
 				defer updated.cancelTimelineRequest()
 				if background {
 					assert.Equal(t, "2027-03-14", updated.timelineState.pending.Date)
@@ -879,9 +881,12 @@ func TestTimelineRefreshesAfterImport(t *testing.T) {
 				m.timelineState.request = timeline.Request{}
 				defer m.cancelTimelineRequest()
 				step := func(cmd tea.Cmd) tea.Cmd {
+					t.Helper()
 					require.NotNil(t, cmd)
 					next, following := m.Update(cmd())
-					m = next.(Model)
+					updated, ok := next.(Model)
+					require.True(t, ok)
+					m = updated
 					return following
 				}
 				poll := step(m.activateTimeline())

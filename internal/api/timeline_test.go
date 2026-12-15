@@ -466,13 +466,16 @@ func TestTimelineReadQueuesProjection(t *testing.T) {
 		setup  func(*testing.T, *storetest.Fixture)
 	}{
 		{"rebuild refused", http.StatusServiceUnavailable, func(t *testing.T, f *storetest.Fixture) {
+			t.Helper()
 			_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
 			require.NoError(t, err)
 		}},
 		{"uninitialized", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
+			t.Helper()
 			f.NewMessage().WithSourceMessageID("imported").WithSentAt(time.Now()).Create(t, f.Store)
 		}},
 		{"pending", http.StatusOK, func(t *testing.T, f *storetest.Fixture) {
+			t.Helper()
 			projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
 			require.NoError(t, err)
 			_, err = projector.RunOnce(t.Context())
