@@ -155,10 +155,10 @@ func (s *Store) activityCandidateColumns() string {
 
 const activityConversationExpandMessages = 1000
 
-// ExpandActivityConversationQueueContext expands one bounded chunk of dirty
-// conversations, so small ones fill a projection batch together. Each has its
-// own transaction, holding one marker at a time. The return value reports
-// whether a marker was claimed.
+// ExpandActivityConversationQueueContext expands one bounded chunk of a dirty
+// conversation. Identity coordination precedes marker and message queue locks
+// so expansion serializes with source removal before either touches the queues.
+// The return value reports whether a marker was claimed.
 func (s *Store) ExpandActivityConversationQueueContext(ctx context.Context, checkpoint func() error) (bool, error) {
 	var pending bool
 	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM activity_projection_conversation_queue)`).Scan(&pending); err != nil {
@@ -170,26 +170,9 @@ func (s *Store) ExpandActivityConversationQueueContext(ctx context.Context, chec
 	if err := checkpoint(); err != nil {
 		return false, err
 	}
-	expanded := false
-	for remaining := activityConversationExpandMessages; remaining > 0; {
-		claimed, count, err := s.expandNextActivityConversation(ctx, remaining)
-		if err != nil || !claimed {
-			return expanded, err
-		}
-		expanded = true
-		// An empty marker counts as one, which bounds the call.
-		remaining -= max(count, 1)
-	}
-	return expanded, nil
-}
-
-// expandNextActivityConversation requeues up to limit messages of one dirty
-// conversation. Identity coordination precedes marker and message queue locks
-// so expansion serializes with source removal before either touches the queues.
-func (s *Store) expandNextActivityConversation(ctx context.Context, limit int) (bool, int, error) {
-	claimed, count := false, 0
+	claimed := false
 	err := retryBusyWriteErr(ctx, s, "expand activity conversation queue", func() error {
-		claimed, count = false, 0
+		claimed = false
 		return s.withAttributionTxContext(ctx, attributionLock{}, func(tx *loggedTx) error {
 			skipLocked := ""
 			if s.IsPostgreSQL() {
@@ -209,10 +192,11 @@ func (s *Store) expandNextActivityConversation(ctx context.Context, limit int) (
 			rows, err := tx.QueryContext(ctx, s.dialect.Rebind(requeueActivityProjectionSQL(`
 				SELECT id, 1, CURRENT_TIMESTAMP FROM messages
 				WHERE conversation_id = ? AND id > ? ORDER BY id LIMIT ?
-			`)+` RETURNING message_id`), conversationID, afterID, limit)
+			`)+` RETURNING message_id`), conversationID, afterID, activityConversationExpandMessages)
 			if err != nil {
 				return fmt.Errorf("expand activity conversation: %w", err)
 			}
+			count := 0
 			for rows.Next() {
 				var id int64
 				if err := rows.Scan(&id); err != nil {
@@ -228,7 +212,7 @@ func (s *Store) expandNextActivityConversation(ctx context.Context, limit int) (
 			if err := rows.Err(); err != nil {
 				return fmt.Errorf("read expanded activity messages: %w", err)
 			}
-			if count < limit {
+			if count < activityConversationExpandMessages {
 				_, err = tx.ExecContext(ctx, s.dialect.Rebind(`DELETE FROM activity_projection_conversation_queue WHERE conversation_id = ?`), conversationID)
 			} else {
 				_, err = tx.ExecContext(ctx, s.dialect.Rebind(`UPDATE activity_projection_conversation_queue SET after_message_id = ? WHERE conversation_id = ?`), afterID, conversationID)
@@ -239,7 +223,7 @@ func (s *Store) expandNextActivityConversation(ctx context.Context, limit int) (
 			return nil
 		})
 	})
-	return claimed, count, err
+	return claimed, err
 }
 
 // LoadQueuedActivityCandidatesContext loads the next pending queue batch in
@@ -251,7 +235,19 @@ func (s *Store) LoadQueuedActivityCandidatesContext(
 	if limit <= 0 {
 		return []ActivityCandidate{}, nil
 	}
-	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(s.queuedActivityCandidatesQuery()), limit)
+	rows, err := s.db.QueryContext(ctx, s.dialect.Rebind(
+		activityCandidateStateCTE+`
+		SELECT `+s.activityCandidateColumns()+`,
+		       1 AS queue_exists, q.revision, q.processed_revision
+		FROM activity_projection_queue q
+		JOIN messages m ON m.id = q.message_id
+		LEFT JOIN sources src ON src.id = m.source_id
+		LEFT JOIN conversations c ON c.id = m.conversation_id
+		CROSS JOIN activity_current_state r
+		WHERE q.revision > q.processed_revision
+		ORDER BY m.id
+		LIMIT ?
+	`), limit)
 	if err != nil {
 		return nil, fmt.Errorf("load queued activity candidates: %w", err)
 	}
@@ -260,21 +256,6 @@ func (s *Store) LoadQueuedActivityCandidatesContext(
 		return nil, err
 	}
 	return s.attachActivityCounterpartsContext(ctx, candidates)
-}
-
-func (s *Store) queuedActivityCandidatesQuery() string {
-	return activityCandidateStateCTE + `
-		SELECT ` + s.activityCandidateColumns() + `,
-		       1 AS queue_exists, q.revision, q.processed_revision
-		FROM activity_projection_queue q
-		JOIN messages m ON m.id = q.message_id
-		LEFT JOIN sources src ON src.id = m.source_id
-		LEFT JOIN conversations c ON c.id = m.conversation_id
-		CROSS JOIN activity_current_state r
-		WHERE q.revision > q.processed_revision
-		ORDER BY q.message_id
-		LIMIT ?
-	`
 }
 
 // ScanForActivityProjectionContext provides a bounded, resumable backstop.

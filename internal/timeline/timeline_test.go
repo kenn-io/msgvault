@@ -1,7 +1,6 @@
 package timeline_test
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
@@ -1372,49 +1371,6 @@ func TestTimelineActiveTimezoneTransitionOmitsCommand(t *testing.T) {
 	assert.NotContains(t, err.Error(), "msgvault activity build")
 }
 
-func TestTimelineShowsPartialInitialActivity(t *testing.T) {
-	f := storetest.New(t)
-	day := time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
-	for i := range 3 {
-		f.NewMessage().WithSourceMessageID(fmt.Sprintf("initial-%d", i)).WithSubject(fmt.Sprintf("Message %d", i)).WithSentAt(day).Create(t, f.Store)
-	}
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC", BatchSize: 1, MaxBatches: 1})
-	require.NoError(t, err)
-	_, err = projector.RunOnce(t.Context())
-	require.ErrorIs(t, err, activity.ErrWorkRemaining)
-	src := timeline.Sources{Store: f.Store, Location: time.UTC, Clock: func() time.Time { return day }}
-	req := timeline.Request{Date: "2026-10-22", Scope: timeline.Scope{Owner: true}}
-	tl, err := timeline.Build(t.Context(), src, req)
-	require.NoError(t, err)
-	assert.True(t, tl.ActivityPending)
-	require.Len(t, tl.Days, 1)
-	require.NotEmpty(t, tl.Days[0].Bursts)
-
-	ny, err := time.LoadLocation("America/New_York")
-	require.NoError(t, err)
-	src.Location = ny
-	_, err = timeline.Build(t.Context(), src, req)
-	require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
-}
-
-func TestTimelineBlocksTimezoneRebuildsWithExistingActivity(t *testing.T) {
-	for _, legacy := range []bool{false, true} {
-		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
-			f, src, _, _, _, _ := seedTimelineArchive(t)
-			if legacy {
-				_, err := f.Store.DB().ExecContext(t.Context(), `DELETE FROM archive_metadata WHERE key IN ('activity_spine_timezone', 'activity_spine_timezone_generation')`)
-				require.NoError(t, err)
-			}
-			_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
-			require.NoError(t, err)
-			src.Location, err = time.LoadLocation("America/New_York")
-			require.NoError(t, err)
-			_, err = timeline.Build(t.Context(), src, timeline.Request{Date: "2026-10-22", Scope: timeline.Scope{Owner: true}})
-			require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
-		})
-	}
-}
-
 func TestTimelineReportsActivityPendingUntilProjected(t *testing.T) {
 	f := storetest.New(t)
 	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
@@ -1440,40 +1396,6 @@ func TestTimelineReportsActivityPendingUntilProjected(t *testing.T) {
 	_, err = projector.RunOnce(t.Context())
 	require.NoError(t, err)
 	assert.False(t, pending())
-}
-
-type countingLoopStore struct {
-	*store.Store
-
-	lists int
-}
-
-func (s *countingLoopStore) LoopMarksContext(ctx context.Context) (map[int64]store.LoopMark, error) {
-	s.lists++
-	return s.Store.LoopMarksContext(ctx)
-}
-
-// Unanswered questions don't depend on the date window, so falling back to the
-// latest activity must not look for them again.
-func TestTimelineDefaultDayListsOpenLoopsOnce(t *testing.T) {
-	assert, require := assert.New(t), require.New(t)
-	f := storetest.New(t)
-	sent := time.Date(2025, 3, 4, 12, 0, 0, 0, time.UTC)
-	f.NewMessage().WithSourceMessageID("old").WithSentAt(sent).Create(t, f.Store)
-	projector, err := activity.NewProjector(f.Store, activity.Options{Timezone: "UTC"})
-	require.NoError(err)
-	_, err = projector.RunOnce(t.Context())
-	require.NoError(err)
-
-	loopStore := &countingLoopStore{Store: f.Store}
-	tl, err := timeline.Build(t.Context(), timeline.Sources{
-		Store: f.Store, Loops: loopStore, Location: time.UTC,
-		Clock: func() time.Time { return time.Date(2026, 10, 22, 18, 0, 0, 0, time.UTC) },
-	}, timeline.Request{Scope: timeline.Scope{Owner: true}})
-	require.NoError(err)
-	require.Equal("2026-10-22", tl.Window.To)
-	require.NotEmpty(tl.History)
-	assert.Equal(1, loopStore.lists)
 }
 
 func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {

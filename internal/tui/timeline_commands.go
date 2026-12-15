@@ -89,6 +89,12 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 			}
 		}
 	}
+	if m.timelineState.err != nil && m.timelineState.result != nil && !m.timelineRefused() {
+		m.timelineState.pending = m.timelineState.request
+		m.timelineState.needsLoad = false
+		m.timelineState.poll++
+		return m, nil
+	}
 	return m.pollTimeline()
 }
 

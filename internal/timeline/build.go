@@ -68,15 +68,7 @@ func activityState(ctx context.Context, st *store.Store, loc *time.Location) (un
 		return false, false, err
 	}
 	if transition.Active {
-		initial, err := st.ActivityInitialTimezoneBuildContext(ctx, loc.String())
-		if err != nil {
-			return false, false, err
-		}
-		if !initial {
-			return false, false, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
-		}
-		pending, err = st.ActivityProjectionPendingContext(ctx)
-		return true, pending, err
+		return false, false, fmt.Errorf("%w: activity timezone rebuild to %q is in progress", ErrActivityRebuildRequired, transition.Target)
 	}
 	if transition.Target != "" && transition.Target != loc.String() {
 		return false, false, fmt.Errorf("%w: activity index timezone is %q, configured timezone is %q", ErrActivityRebuildRequired, transition.Target, loc.String())
@@ -117,7 +109,7 @@ func Build(ctx context.Context, src Sources, req Request) (*Timeline, error) {
 
 	switch mode {
 	case ModeDay:
-		if err := buildDefaultDay(ctx, src, req, loc, now, out); err != nil {
+		if err := buildLatestDay(ctx, src, req, loc, now, out); err != nil {
 			return nil, err
 		}
 	case ModeRelationship:
@@ -228,13 +220,6 @@ func resolveDateWindow(req Request, loc *time.Location, now time.Time) (string, 
 		}
 	}
 	return start.Format(time.DateOnly), end.Format(time.DateOnly), dates, nil
-}
-
-func buildDefaultDay(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
-	if err := buildLatestDay(ctx, src, req, loc, now, out); err != nil {
-		return err
-	}
-	return addOpenLoops(ctx, src, req.Scope, now, out)
 }
 
 // buildLatestDay adds older conversations when the default window has none.
@@ -448,6 +433,22 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 
 	notesByDay := make(map[string][]Entry, len(dates))
 	if req.Scope.Owner {
+		loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops}, now)
+		if err != nil {
+			return err
+		}
+		for _, l := range loopRes.Loops {
+			out.OpenLoops = append(out.OpenLoops, loopToEntry(l, req.Scope))
+		}
+		if loopRes.Truncated {
+			out.Truncated = true
+		}
+		if loopRes.CoverageIncomplete {
+			out.LoopsIncomplete = true
+		}
+		if loopRes.SkippedUnparseable > 0 {
+			out.LoopsSkippedUnparseable = loopRes.SkippedUnparseable
+		}
 		for _, d := range dates {
 			notes, err := src.Store.ListDailyNoteEntriesContext(ctx, d, maxNotesPerDay+1, 0)
 			if err != nil {
@@ -472,30 +473,6 @@ func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location,
 			continue
 		}
 		out.Days = append(out.Days, Day{Date: d, Meetings: m, Bursts: b, Notes: n})
-	}
-	return nil
-}
-
-// addOpenLoops lists unanswered questions, which don't depend on the date window.
-func addOpenLoops(ctx context.Context, src Sources, scope Scope, now time.Time, out *Timeline) error {
-	if !scope.Owner {
-		return nil
-	}
-	loopRes, err := loops.List(ctx, src.loopStore(), loops.Options{Limit: maxOpenLoops}, now)
-	if err != nil {
-		return err
-	}
-	for _, l := range loopRes.Loops {
-		out.OpenLoops = append(out.OpenLoops, loopToEntry(l, scope))
-	}
-	if loopRes.Truncated {
-		out.Truncated = true
-	}
-	if loopRes.CoverageIncomplete {
-		out.LoopsIncomplete = true
-	}
-	if loopRes.SkippedUnparseable > 0 {
-		out.LoopsSkippedUnparseable = loopRes.SkippedUnparseable
 	}
 	return nil
 }

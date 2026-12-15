@@ -906,6 +906,22 @@ func TestTimelineBackgroundRefreshFailureKeepsResults(t *testing.T) {
 	})
 }
 
+func TestTimelineFailedDateNavigationKeepsErrorAndStepsFromShownDate(t *testing.T) {
+	m := timelineModeModel()
+	m.timelineState.poll = 1
+	cmd := m.startTimelineRequest(timeline.Request{Mode: timeline.ModeDay, Date: "2027-03-13"}, true)
+	require.NotNil(t, cmd)
+	next, poll := m.Update(timelineLoadedMsg{requestID: m.timelineState.requestID, generation: m.presentationGeneration, err: errors.New("date unavailable")})
+	updated := next.(Model)
+	assert.Nil(t, poll)
+	assert.Contains(t, updated.renderTimelineView(), "date unavailable")
+	date, ok := updated.timelineStepBase(true)
+	assert.True(t, ok)
+	assert.Equal(t, "2027-03-14", date)
+	next, _ = updated.Update(timelineLoadedMsg{poll: 1, fetched: true, requestID: updated.timelineState.requestID, result: timelineModeFixture()})
+	assert.Contains(t, next.(Model).renderTimelineView(), "date unavailable")
+}
+
 func TestTimelineBackgroundRebuildRetriesCurrentView(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		m := timelineModeModel()

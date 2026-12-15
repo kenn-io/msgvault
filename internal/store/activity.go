@@ -17,7 +17,6 @@ const (
 	activityTimezoneKey           = "activity_spine_timezone"
 	activityTimezoneActiveKey     = "activity_spine_timezone_active"
 	activityTimezoneGenerationKey = "activity_spine_timezone_generation"
-	activityTimezoneInitialKey    = "activity_spine_timezone_initial"
 	activityDirectLimitKey        = "activity_spine_max_direct_counterparts"
 	activityDirectLimitActiveKey  = "activity_spine_max_direct_counterparts_active"
 	activityDirectLimitGenKey     = "activity_spine_max_direct_counterparts_generation"
@@ -515,21 +514,6 @@ func (s *Store) ActivityTimezoneTransitionContext(
 	return s.activityTimezoneTransitionQueryContext(ctx, s.db)
 }
 
-// ActivityInitialTimezoneBuildContext reports whether an active build started
-// with an empty activity index and targets the requested timezone.
-func (s *Store) ActivityInitialTimezoneBuildContext(ctx context.Context, target string) (bool, error) {
-	var initial bool
-	err := s.db.QueryRowContext(ctx, s.dialect.Rebind(`
-		SELECT EXISTS (SELECT 1 FROM archive_metadata initial
-			JOIN archive_metadata active ON active.key = ? AND active.value = initial.value
-			WHERE initial.key = ? AND initial.value = ?)
-	`), activityTimezoneActiveKey, activityTimezoneInitialKey, target).Scan(&initial)
-	if err != nil {
-		return false, fmt.Errorf("read initial activity timezone build: %w", err)
-	}
-	return initial, nil
-}
-
 // ClaimActivityTimezoneTransitionContext serializes transition claims behind
 // the identity mutation lock. An already-active transition is returned so a
 // differently configured worker can yield or help the persisted target.
@@ -566,17 +550,6 @@ func (s *Store) ClaimActivityTimezoneTransitionContext(
 			(current.Target == target && current.Generation > 0) {
 			result = current
 			return nil
-		}
-		if current.Target == "" && current.Generation == 0 {
-			var hasEvents bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM activity_events)`).Scan(&hasEvents); err != nil {
-				return fmt.Errorf("check initial activity index: %w", err)
-			}
-			if !hasEvents {
-				if err := setArchiveMetadataValueTx(ctx, tx, activityTimezoneInitialKey, target); err != nil {
-					return err
-				}
-			}
 		}
 		current.Active = true
 		current.Target = target
@@ -635,8 +608,8 @@ func (s *Store) CompleteActivityTimezoneTransitionContext(
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM archive_metadata WHERE key IN (?, ?)`,
-			activityTimezoneActiveKey, activityTimezoneInitialKey); err != nil {
+			`DELETE FROM archive_metadata WHERE key = ?`,
+			activityTimezoneActiveKey); err != nil {
 			return fmt.Errorf("clear active activity timezone: %w", err)
 		}
 		return nil

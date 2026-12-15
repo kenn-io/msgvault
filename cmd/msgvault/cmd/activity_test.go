@@ -249,8 +249,6 @@ func TestRegisterActivityProjectionJobHonorsDisabledSchedule(t *testing.T) {
 	require.NoError(t, sched.TriggerJob(activityProjectionJob))
 }
 
-const scheduledProjectionTestMaxBatches = 2
-
 func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {
 	f := newScheduledProjectionFixture(t)
 	synctest.Test(t, func(t *testing.T) {
@@ -258,7 +256,7 @@ func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {
 		waitIdle()
 		var count int
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM activity_events`).Scan(&count))
-		assert.Equal(t, 2*scheduledProjectionTestMaxBatches+3, count, "follow-up passes finish without another cron tick")
+		assert.Equal(t, 2*activityProjectionMaxBatches+3, count, "follow-up passes finish without another cron tick")
 	})
 }
 
@@ -267,7 +265,7 @@ func TestScheduledProjectionYieldsToSyncBetweenPasses(t *testing.T) {
 func newScheduledProjectionFixture(t *testing.T) *storetest.Fixture {
 	t.Helper()
 	f := storetest.New(t)
-	for i := range 2*scheduledProjectionTestMaxBatches + 3 {
+	for i := range 2*activityProjectionMaxBatches + 3 {
 		f.NewMessage().WithSourceMessageID(fmt.Sprintf("scheduled-projection-%d", i)).
 			WithSentAt(time.Date(2026, 10, 1, 12, i, 0, 0, time.UTC)).Create(t, f.Store)
 	}
@@ -299,9 +297,9 @@ func startScheduledProjectionWithQueuedSync(
 	release := func() { releaseOnce.Do(func() { close(gate.release) }) }
 	t.Cleanup(func() { release(); <-sched.Stop().Done() })
 	require.NoError(sched.AddAccount("short@example.com", "0 0 1 1 *"))
-	require.NoError(registerActivityProjectionJobWithLimit(sched, f.Store, config.ActivityConfig{
+	require.NoError(registerActivityProjectionJob(sched, f.Store, config.ActivityConfig{
 		Timezone: "UTC", BatchSize: 1, MaxDirectCounterparts: 25, Schedule: "0 0 1 1 *",
-	}, testDiscardLogger(), scheduledProjectionTestMaxBatches))
+	}, testDiscardLogger()))
 	_, startErr := sched.StartJob(activityProjectionJob, false)
 	require.NoError(startErr)
 	select {
@@ -317,7 +315,7 @@ func startScheduledProjectionWithQueuedSync(
 	select {
 	case result := <-syncObserved:
 		require.NoError(result.err)
-		assert.Equal(scheduledProjectionTestMaxBatches, result.count, "sync runs before the next projection pass")
+		assert.Equal(activityProjectionMaxBatches, result.count, "sync runs before the next projection pass")
 	case <-time.After(10 * time.Second):
 		require.FailNow("sync was starved behind projection")
 	}

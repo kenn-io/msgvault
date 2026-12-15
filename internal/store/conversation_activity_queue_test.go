@@ -3,7 +3,6 @@ package store_test
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -326,30 +325,4 @@ func TestConversationActivityExpansionWithSourceRemoval(t *testing.T) {
 	require.NoError(blocker.Rollback())
 	require.NoError(<-expandDone, "expansion must complete without a deadlock")
 	require.NoError(<-removeDone, "source removal must complete without a deadlock")
-}
-
-// Small conversations share one expansion. One conversation per call makes the
-// projector load tiny batches, and a bounded pass finishes only a few of them.
-func TestConversationActivityExpansionFillsACallFromSmallConversations(t *testing.T) {
-	require, assert := require.New(t), assert.New(t)
-	f := storetest.New(t)
-	member := f.EnsureParticipant("member@example.com", "Member", "example.com")
-	var ids, before []int64
-	for i := range 3 {
-		conversationID, err := f.Store.EnsureConversation(t.Context(), f.Source.ID,
-			fmt.Sprintf("small-%d", i), "Small")
-		require.NoError(err)
-		id := storetest.NewMessage(f.Source.ID, conversationID).
-			WithSourceMessageID(fmt.Sprintf("small-%d", i)).Create(t, f.Store)
-		require.NoError(f.Store.EnsureConversationParticipant(conversationID, member, "member"))
-		ids = append(ids, id)
-		before = append(before, activityQueueRevision(t, f.Store, id))
-	}
-
-	expanded, err := f.Store.ExpandActivityConversationQueueContext(t.Context(), func() error { return nil })
-	require.NoError(err)
-	assert.True(expanded)
-	for i, id := range ids {
-		assert.Equal(before[i]+1, activityQueueRevision(t, f.Store, id))
-	}
 }

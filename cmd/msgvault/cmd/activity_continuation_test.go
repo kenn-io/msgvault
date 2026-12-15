@@ -26,14 +26,14 @@ func TestScheduledProjectionDefersChangedIdentityChain(t *testing.T) {
 		waitIdle()
 		var count int
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM activity_events`).Scan(&count))
-		assert.Equal(2*scheduledProjectionTestMaxBatches, count, "accepted second pass commits more messages before deferring")
+		assert.Equal(2*activityProjectionMaxBatches, count, "accepted second pass commits more messages before deferring")
 		current, err := f.Store.ContactRevisionsContext(t.Context())
 		require.NoError(err)
 
 		require.NoError(sched.TriggerJob(activityProjectionJob))
 		waitIdle()
 		require.NoError(f.Store.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM activity_events`).Scan(&count))
-		assert.Equal(2*scheduledProjectionTestMaxBatches+3, count, "a later trigger drains the stable remainder")
+		assert.Equal(2*activityProjectionMaxBatches+3, count, "a later trigger drains the stable remainder")
 		reconciled, ok, err := f.Store.ActivityReconciledRevisionsContext(t.Context())
 		require.NoError(err)
 		assert.True(ok)
