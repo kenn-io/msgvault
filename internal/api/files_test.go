@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/attachmentstore"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/query/querytest"
@@ -939,17 +941,25 @@ func TestSavedMessageAndAttachmentReadsFollowDedupVisibility(t *testing.T) {
 	f := storetest.New(t)
 	keep := f.CreateMessage("keep")
 	id := f.CreateMessage("drop")
-	hash := strings.Repeat("ab", 32)
-	require.NoError(t, f.Store.UpsertAttachment(ctx, id, "drop.txt", "text/plain", "ab/"+hash, hash, 4))
+	cfg := &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}
+	content := []byte("drop")
+	hash := fmt.Sprintf("%x", sha256.Sum256(content))
+	seedAttachmentFile(t, cfg, hash, content)
+	require.NoError(t, f.Store.UpsertAttachment(ctx, id, "drop.txt", "text/plain", hash[:2]+"/"+hash, hash, len(content)))
 	require.NoError(t, f.Store.UpsertMessageRaw(id, rawMIMEWithInlineImage("logo", "image/png", []byte("logo"))))
 	attachmentID := apiSingleAttachmentID(t, f, id)
-	opts := ServerOptions{
-		Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
-		Store:  f.Store, Logger: testLogger(), BlobStore: fixedFileBlobStore{content: []byte("drop")},
-	}
-	fallback := NewServerWithOptions(opts).Router()
+	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), cfg.AttachmentsDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, blobs.Close()) })
+	probe := &countingFileBlobStore{}
+	opts := ServerOptions{Config: cfg, Store: f.Store, Logger: testLogger(), BlobStore: probe}
+	fallback := NewServerWithOptions(opts)
+	t.Cleanup(func() { assert.NoError(t, fallback.Shutdown(context.WithoutCancel(t.Context()))) })
+	opts.BlobStore = blobs
 	opts.Engine = query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
-	router := NewServerWithOptions(opts).Router()
+	srv := NewServerWithOptions(opts)
+	t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	router := srv.Router()
 	message := fmt.Sprintf("/api/v1/messages/%d", id)
 	check := func(want int) {
 		t.Helper()
@@ -957,19 +967,29 @@ func TestSavedMessageAndAttachmentReadsFollowDedupVisibility(t *testing.T) {
 			message, "/api/v1/cli/message?id=drop", inlineURL(id, "logo"),
 			fmt.Sprintf("/api/v1/attachments/%d", attachmentID),
 			"/api/v1/attachments/" + hash + "/content",
+			"/api/v1/cli/attachment?content_hash=" + hash,
+			"/api/v1/cli/attachment?content_hash=" + strings.ToUpper(hash),
 		} {
 			w := httptest.NewRecorder()
-			router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+			req.RemoteAddr = "127.0.0.1:4242"
+			router.ServeHTTP(w, req)
 			assert.Equal(t, want, w.Code, "%s: %s", path, w.Body)
 		}
 		w := httptest.NewRecorder()
-		fallback.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, message, nil))
+		fallback.Router().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, message, nil))
 		assert.Equal(t, want, w.Code, "store fallback: %s", w.Body)
 	}
 	check(http.StatusOK)
-	_, err := f.Store.MergeDuplicates(ctx, keep, []int64{id}, "batch")
+	_, err = f.Store.MergeDuplicates(ctx, keep, []int64{id}, "batch")
 	require.NoError(t, err)
 	check(http.StatusNotFound)
+
+	w := httptest.NewRecorder()
+	fallback.Router().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/cli/attachment?content_hash="+hash, nil))
+	assert.Equal(t, http.StatusNotFound, w.Code)
+	assert.Zero(t, probe.calls, "hidden bytes must not be opened")
+
 	_, err = f.Store.UndoDedup(ctx, "batch")
 	require.NoError(t, err)
 	check(http.StatusOK)
@@ -1005,7 +1025,17 @@ func TestFileEndpointsReturnNotFoundForDedupHiddenMessageAttachments(t *testing.
 	requirements.NoError(err)
 	requirements.Len(refs, 1)
 	assertions.Equal(survivorFileID, refs[0].ID)
-	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: f.Store, BlobStore: fixedFileBlobStore{content: []byte("shared content")}, Logger: testLogger()})
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
+		Store:  f.Store, Engine: engine, BlobStore: fixedFileBlobStore{content: []byte("shared content")}, Logger: testLogger(),
+	})
+	t.Cleanup(func() { assertions.NoError(srv.Shutdown(context.WithoutCancel(t.Context()))) })
+
+	shared := httptest.NewRecorder()
+	srv.Router().ServeHTTP(shared, httptest.NewRequestWithContext(t.Context(), http.MethodGet,
+		"/api/v1/cli/attachment?content_hash="+refs[0].ContentHash, nil))
+	requirements.Equal(http.StatusOK, shared.Code, shared.Body.String())
+	assertions.Equal("shared content", shared.Body.String())
 
 	metadata := httptest.NewRecorder()
 	srv.Router().ServeHTTP(metadata, httptest.NewRequestWithContext(
