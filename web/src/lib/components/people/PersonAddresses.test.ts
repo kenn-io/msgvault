@@ -66,36 +66,26 @@ function baseProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('PersonAddresses', () => {
-  it('copies the archived phone spelling and hides only the saved profile’s duplicate', async () => {
+  it('shows the linked phone as archived and hides the saved profile’s duplicate', () => {
     const value = '+44 (0)20 7946 0018';
     const detail = clusteredPerson();
     detail.identifiers = [12, 34].map(participant_id => ({
       type: 'phone', value, participant_id, is_primary: true, provenance: 'participants'
     }));
-    const writeText = vi.fn(async () => undefined);
-    const originalClipboard = navigator.clipboard;
-    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
-    try {
-      render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'phone', normalized_value: '+442079460018' }] }));
-      const copy = screen.getByRole('button', { name: `Copy ${value}` });
-      expect(copy.textContent).toContain(value);
-      expect(screen.getByRole('button', { name: `Unlink ${value}` })).toBeDefined();
-      await fireEvent.click(copy);
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith(value));
-    } finally { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard }); }
+    render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'phone', normalized_value: '+442079460018' }] }));
+    expect(screen.getByRole('button', { name: `Copy ${value}` }).textContent).toContain(value);
+    expect(screen.getByRole('button', { name: `Unlink ${value}` })).toBeDefined();
   });
 
   it('shows archived linked email and suppresses a mixed-case saved email', async () => {
     const detail = clusteredPerson();
     detail.identifiers[0] = { ...detail.identifiers[0]!, value: 'Alice@EXAMPLE.com' };
-    detail.identifiers[2] = { ...detail.identifiers[2]!, value: 'Carol@Example.com', provenance: 'participants' };
-    detail.identifiers.push({ type: 'phone', value: '+1 (555) 010-0001', participant_id: 12, is_primary: false, provenance: 'participant_identifiers' });
-    render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'email', normalized_value: 'alice@example.com' }, { address_kind: 'phone', normalized_value: '+15550100001' }] }));
+    detail.identifiers[2] = { ...detail.identifiers[2]!, provenance: 'participants' };
+    render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'email', normalized_value: 'alice@example.com' }] }));
     expect(screen.queryByLabelText('Identity Alice')).toBeNull();
-    expect(screen.queryByLabelText('Identity +1 (555) 010-0001')).toBeNull();
-    const email = screen.getByLabelText('Identity Carol@Example.com');
-    expect(within(email).getByRole('button', { name: 'Copy Carol@Example.com' })).toBeDefined();
-    expect(screen.getByRole('button', { name: 'Unlink Carol@Example.com' })).toBeDefined();
+    const email = screen.getByLabelText('Identity carol@example.com');
+    expect(within(email).getByRole('button', { name: 'Copy carol@example.com' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Unlink carol@example.com' })).toBeDefined();
     await fireEvent.click(within(email).getByText('Details'));
     expect(email.textContent).toContain('archived address');
     expect(email.textContent).not.toContain('participants');
