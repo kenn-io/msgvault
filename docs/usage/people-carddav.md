@@ -309,9 +309,14 @@ a match. Phone extensions and service-scoped handles are excluded.
 
 For Beeper iMessage conversations, a retained card can also match the exact
 phone number in a bridge ID such as `@_alex_imessagecloud_+12025550100:beeper.com`.
-This requires a current iMessage observation from a Full conversation on the
-same Beeper account. The embedded number cannot select an existing profile
-when a new card arrives.
+The archive must tie the ID to its original Beeper account and a current
+iMessage observation from a Full conversation. The embedded number cannot
+select an existing profile when a new card arrives.
+
+Changing a conversation to Cold leaves existing memberships in place until
+CardDAV checks them again. The next sync or `msgvault carddav bind-participants`
+removes automatic memberships that have lost their last supporting match.
+Manually confirmed memberships stay in place.
 
 Each match includes that participant's existing identity links. A saved person
 can cover several identity clusters; CardDAV does not create new links between
