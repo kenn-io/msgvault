@@ -297,13 +297,9 @@ func (s *Store) ActivityProjectionPendingContext(ctx context.Context) (bool, err
 	args = append(args, watermark)
 	args = append(args, scopeArgs...)
 	args = append(args, incomingArgs...)
-	conversation := `EXISTS (SELECT 1 FROM activity_projection_conversation_queue q JOIN messages m ON m.conversation_id = q.conversation_id WHERE m.id > q.after_message_id` + filter + `)`
-	if scope == "" && incoming == " AND 1=1" {
-		conversation = `EXISTS (SELECT 1 FROM activity_projection_conversation_queue)`
-	}
 	if err := s.db.QueryRowContext(ctx, s.dialect.Rebind(`
 		SELECT EXISTS (SELECT 1 FROM activity_projection_queue q JOIN messages m ON m.id = q.message_id WHERE q.revision > q.processed_revision`+filter+`)
-		    OR `+conversation+`
+		    OR EXISTS (SELECT 1 FROM activity_projection_conversation_queue q JOIN messages m ON m.conversation_id = q.conversation_id WHERE m.id > q.after_message_id`+filter+`)
 		    OR EXISTS (SELECT 1 FROM messages m WHERE m.id > ?`+filter+`)
 	`), args...).Scan(&pending); err != nil {
 		return false, fmt.Errorf("check pending activity projection: %w", err)
