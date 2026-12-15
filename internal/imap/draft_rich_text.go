@@ -119,7 +119,7 @@ func matchDraftText(plain, value string) (int, []int) {
 	start := -1
 	if value == "" {
 		start = 0
-	} else if strings.IndexAny(value, " \t\r\n") < 0 {
+	} else if !strings.ContainsAny(value, " \t\r\n") {
 		start = strings.Index(plain, value)
 	} else if strings.Trim(value, " \t\r\n") == "" {
 		start = strings.IndexAny(plain, " \t\r\n")
@@ -145,7 +145,7 @@ func matchDraftText(plain, value string) (int, []int) {
 		at := strings.Index(collapse(plain), collapse(value))
 		if at >= 0 {
 			start = 0
-			for n := 0; n < at; n++ {
+			for range at {
 				if isSpace(plain[start]) {
 					for start < len(plain) && isSpace(plain[start]) {
 						start++
