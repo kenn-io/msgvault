@@ -3,6 +3,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,10 +21,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/daemon"
 	"go.kenn.io/msgvault/internal/carddav"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vector"
 )
@@ -2455,5 +2459,42 @@ func TestSettingsPatchPreservesConversationPolicy(t *testing.T) {
 			assertions.Zero(after.Beeper.MaxParticipants)
 			assertions.Equal(180, after.ConversationPolicy.ActivityWindowDays)
 		}
+	}
+}
+
+func TestPatchSettingsLocalKata(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, patch string
+		available           bool
+		wantStatus          int
+	}{
+		{"unavailable", "", `{"updates":[{"key":"integrations.kata.enabled","value":{"boolean":true}}]}`, false, http.StatusUnprocessableEntity},
+		{"available", "", `{"updates":[{"key":"integrations.kata.enabled","value":{"boolean":true}}]}`, true, http.StatusOK},
+		{"unrelated change", "[integrations.kata]\nenabled = true\n", `{"updates":[{"key":"web.theme","value":{"string":"dark"}}]}`, false, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.available && runtime.GOOS == "windows" {
+				t.Skip("local discovery is unavailable on Windows")
+			}
+			home := t.TempDir()
+			t.Setenv("KATA_HOME", home)
+			t.Setenv("KATA_DSN", "")
+			t.Setenv("KATA_DB", "")
+			if tc.available {
+				fake := httptest.NewServer(daemon.NewPingHandler(daemon.PingHandlerOptions{Service: "kata"}))
+				t.Cleanup(fake.Close)
+				hash := sha256.Sum256([]byte(filepath.Join(home, "kata.db")))
+				dir := filepath.Join(home, "runtime", hex.EncodeToString(hash[:6]))
+				record := daemon.NewRuntimeRecord("kata", "", daemon.Endpoint{Network: "tcp", Address: strings.TrimPrefix(fake.URL, "http://")})
+				_, err := (daemon.RuntimeStore{Dir: dir}).Write(record)
+				require.NoError(t, err)
+			}
+			srv, _ := newSettingsTestServer(t, tc.config)
+			resp := patchSettings(t, srv, tc.patch)
+			require.Equal(t, tc.wantStatus, resp.Code, resp.Body.String())
+			if tc.wantStatus == http.StatusUnprocessableEntity {
+				assert.Contains(t, resp.Body.String(), taskclient.LocalKataMessage())
+			}
+		})
 	}
 }

@@ -266,9 +266,9 @@ var settingsMetadata = map[string]settingMetadata{
 	"integrations.tasks.default_project":      {"Default task project", "Project used when creating or looking up tasks.", ""},
 	"integrations.kata.enabled":               {"Kata person agendas", "Show live Kata tasks linked to people.", ""},
 	"integrations.kata.trust_private_network": {"Trust private network", "Allow plaintext HTTP, including the API key, on a network you trust.", ""},
-	"integrations.kata.endpoint":              {"Kata endpoint", "Where the Kata service listens. Required when enabled.", ""},
+	"integrations.kata.endpoint":              {"Kata endpoint", "Where Kata listens. Leave blank to use Kata on this computer (macOS and Linux).", ""},
 	"integrations.kata.api_key":               {"Kata API key", "Bearer key the daemon sends to Kata.", ""},
-	"integrations.kata.default_project":       {"Kata project", "Existing Kata project used for person agendas.", ""},
+	"integrations.kata.default_project":       {"Kata project", "Kata project used for person agendas.", ""},
 }
 
 // settingsValidation carries format and range rules. A hint says how to

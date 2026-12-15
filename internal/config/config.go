@@ -202,9 +202,6 @@ func (t *TaskIntegrationConfig) Validate(section string) error {
 	}
 	endpoint := strings.TrimSpace(t.Endpoint)
 	if endpoint == "" {
-		if section == "kata" && t.Enabled {
-			return errors.New("[integrations.kata] endpoint is required when enabled")
-		}
 		return nil
 	}
 	if err := taskclient.ValidateEndpoint(endpoint, section == "kata" && t.TrustPrivateNetwork); err != nil {

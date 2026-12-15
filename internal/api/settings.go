@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/providercredentials"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/taskclient"
 	"go.kenn.io/msgvault/internal/vector"
 )
 
@@ -637,6 +638,23 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
+	}
+	enabled, endpoint, touched := current.Integrations.Kata.Enabled, current.Integrations.Kata.Endpoint, false
+	for _, edit := range edits {
+		switch edit.Key {
+		case "integrations.kata.enabled":
+			enabled = edit.Value.(bool) //nolint:forcetypeassert // settingsEdits validates and converts the value.
+			touched = true
+		case "integrations.kata.endpoint":
+			endpoint = edit.Value.(string) //nolint:forcetypeassert // settingsEdits validates and converts the value.
+			touched = true
+		}
+	}
+	if touched && enabled && strings.TrimSpace(endpoint) == "" {
+		if _, err := taskclient.DiscoverLocalKata(r.Context()); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "validation_failed", taskclient.LocalKataMessage())
+			return
+		}
 	}
 	suppressionEdits, updatedCredentials, generatedSuppression, err :=
 		prepareFirstEnrichmentEnable(current, request.Updates, credentials)
