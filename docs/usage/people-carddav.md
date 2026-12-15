@@ -441,6 +441,18 @@ choose **More actions → Publish to address book**, and turn on
 across syncs, and later profile changes reconcile to the write target. Turning
 publication off removes the remote card while keeping the local profile.
 
+When you publish a promoted person to a new card, msgvault includes the
+primary email addresses and international phone numbers of the participants
+you saved with that person. Check them with `msgvault person publish 7 --preview`.
+The card skips aliases, addresses supported only by excluded conversations,
+and values saved on another profile. Observed addresses stay separate from
+saved profile fields. If you save the same address later, the saved field takes
+its place on the card.
+
+Sync keeps those initial addresses and does not add newly linked identities
+to an existing card. Unpublishing and creating a new card uses the identities
+linked at that time.
+
 When a card uses the person's display name, changing that display name updates
 the card on the next publish or sync. A formatted or structured profile name
 takes priority over the display label, including a formatted name imported from

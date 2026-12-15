@@ -34,6 +34,7 @@ const (
 )
 
 type CardDAVReviewArtifactFence struct {
+	InitialContactsHash  string                    `json:"initial_contacts_hash,omitzero"`
 	Kind                 CardDAVReviewArtifactKind `json:"kind"`
 	PersonID             int64                     `json:"person_id"`
 	BodySHA256           string                    `json:"body_sha256"`
@@ -51,6 +52,7 @@ type CardDAVReviewArtifactFence struct {
 }
 
 type CardDAVPublicationReviewSource struct {
+	InitialContacts        []CardDAVParticipantContact
 	Person                 Person
 	Snapshot               *PersonVCardSnapshot
 	Inference              CardDAVInferenceExportState
@@ -1175,6 +1177,12 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 		return nil, err
 	}
 	source.Resource = resource
+	if resource == nil && publication == nil && len(source.Person.ParticipantIDs) > 0 {
+		source.InitialContacts, err = s.initialCardDAVContactsTx(ctx, tx, personID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	href := ""
 	if resource != nil {
 		href = resource.Href
@@ -1270,6 +1278,12 @@ func CardDAVCurrentReviewFence(source *CardDAVPublicationReviewSource, body []by
 		PersonFingerprint: source.Snapshot.Fingerprint, InferenceRevision: source.Inference.InferenceRevision,
 		ConnectionGeneration: source.ConnectionGeneration, AddressBookID: source.Book.ID,
 		BookSyncRevision: source.Book.SyncRevision, Href: href,
+	}
+	if len(source.InitialContacts) != 0 {
+		// The prepare transaction checks the proposed body, so fence its
+		// observed inputs independently of the curated profile fingerprint.
+		contacts, _ := json.Marshal(source.InitialContacts, json.Deterministic(true))
+		fence.InitialContactsHash = CardDAVBodySHA256(contacts)
 	}
 	if source.Resource != nil {
 		revision, etag := source.Resource.MappingRevision, source.Resource.RemoteETag

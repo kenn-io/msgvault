@@ -1225,3 +1225,120 @@ func TestKeepLocalConflictResolutionRefusesStaleReviewRevisionWithoutRemoteWrite
 	assert.Equal(deletesBefore, fixture.deletes)
 	fixture.mu.Unlock()
 }
+
+func TestPublishPromotedPersonIncludesBoundContacts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	fixture := &mutationFixture{reportCurrent: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, _ := newPullService(t, server, false)
+	email, err := st.EnsureParticipant("alex@example.com", "Alex Example", "example.com")
+	require.NoError(t, err)
+	phone, err := st.EnsurePhoneParticipantContext(ctx, "+12025550100", "Alex Example")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantWithDisplayNameContext(ctx, email, nil)
+	require.NoError(t, err)
+	before, err := service.PreviewPublication(ctx, person.ID)
+	require.NoError(t, err)
+	_, err = st.LinkParticipants(email, phone)
+	require.NoError(t, err)
+	_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(ctx, email, nil)
+	require.NoError(t, err)
+	require.ErrorIs(t, service.PublishReviewedPerson(ctx, person.ID, before.ApprovalToken), store.ErrCardDAVReviewStale)
+	assert.Zero(t, fixture.puts)
+
+	initial, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(t, err)
+	preview, err := service.PreviewPublication(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Contains(t, preview.VCard, "EMAIL:alex@example.com\r\n")
+	assert.Contains(t, preview.VCard, "TEL:+12025550100\r\n")
+	require.NoError(t, service.PublishReviewedPerson(ctx, person.ID, preview.ApprovalToken))
+	assert.Equal(t, preview.VCard, string(fixture.body))
+	published, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Equal(t, initial.Fingerprint, published.Fingerprint)
+	assert.Empty(t, published.Profile.ContactPoints)
+
+	// A later link cannot extend an already published card during reconciliation.
+	later, err := st.EnsureParticipant("later@example.com", "", "example.com")
+	require.NoError(t, err)
+	_, err = st.LinkParticipants(email, later)
+	require.NoError(t, err)
+	_, _, err = st.CreatePersonFromParticipantWithDisplayNameContext(ctx, later, nil)
+	require.NoError(t, err)
+	require.NoError(t, service.ReconcilePublications(ctx))
+	assert.Equal(t, 1, fixture.puts)
+	assert.NotContains(t, string(fixture.body), "later@example.com")
+
+	// Pulling a separate remote edit must not turn the published observations
+	// into declared contact points.
+	edited := bytes.Replace(fixture.body, []byte("END:VCARD"), []byte("EMAIL:remote@example.com\r\nEND:VCARD"), 1)
+	fixture.setRemote(edited, `"remote-2"`)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	points, err := st.ListPersonContactPointsContext(ctx, person.ID, true)
+	require.NoError(t, err)
+	require.Len(t, points, 1)
+	assert.Equal(t, "remote@example.com", points[0].OriginalValue)
+
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "Alex@example.com",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, TypeTokens: []string{"work"}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.ReconcilePublications(ctx))
+	body := string(fixture.body)
+	assert.Equal(t, 1, strings.Count(strings.ToLower(body), "alex@example.com"))
+	assert.Contains(t, body, "EMAIL;TYPE=work:Alex@example.com")
+	assert.Contains(t, body, "TEL:+12025550100")
+	assert.NotContains(t, body, "later@example.com")
+
+	require.NoError(t, service.UnpublishPerson(ctx, person.ID))
+	require.NoError(t, service.PublishPerson(ctx, person.ID))
+	recreated := strings.ToLower(string(fixture.body))
+	assert.Equal(t, 1, strings.Count(recreated, "alex@example.com"))
+	assert.Equal(t, 1, strings.Count(recreated, "later@example.com"))
+	assert.Equal(t, 1, strings.Count(recreated, "+12025550100"))
+}
+
+func TestPublishedParticipantContactCanBeRemovedRemotely(t *testing.T) {
+	for _, name := range []string{"pull", "keep remote"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			fixture := &mutationFixture{reportCurrent: true, exactGet: true}
+			server := httptest.NewServer(fixture.handler(t))
+			t.Cleanup(server.Close)
+			service, st, _ := newPullService(t, server, false)
+			id, err := st.EnsurePhoneParticipantContext(ctx, "+12025550100", "Alex Example")
+			require.NoError(t, err)
+			person, _, err := st.CreatePersonFromParticipantContext(ctx, id)
+			require.NoError(t, err)
+			require.NoError(t, service.PublishPerson(ctx, person.ID))
+			edited := bytes.Replace(fixture.body, []byte("TEL:+12025550100\r\n"), nil, 1)
+			require.NotEqual(t, fixture.body, edited)
+			fixture.setRemote(edited, `"remote-2"`)
+			if name == "keep remote" {
+				addProjectedEmail(t, st, person.ID)
+			}
+			_, err = service.Sync(ctx, SyncOptions{Full: true})
+			require.NoError(t, err)
+			conflicts, err := service.ListConflicts(ctx)
+			require.NoError(t, err)
+			if name == "keep remote" {
+				require.Len(t, conflicts, 1)
+				require.NoError(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+			} else {
+				require.Empty(t, conflicts)
+			}
+			preview, err := service.PreviewPublication(ctx, person.ID)
+			require.NoError(t, err)
+			assert.NotContains(t, preview.VCard, "TEL:")
+			saved, err := st.GetPersonContext(ctx, person.ID)
+			require.NoError(t, err)
+			assert.Equal(t, []int64{id}, saved.ParticipantIDs)
+		})
+	}
+}
