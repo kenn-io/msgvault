@@ -158,3 +158,27 @@ func TestImportTapbacksRemovalBeforeOlderAddAcrossPages(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
 	assert.Zero(t, count)
 }
+
+func TestImportTapbacksMissingTargets(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ INSERT INTO message (guid, date, text) VALUES ('filtered', 700000000, 'hello');
+ INSERT INTO message (guid, date, associated_message_guid, associated_message_type) VALUES
+ ('filtered-target', 700000002, 'filtered', 2000), ('absent-target', 700000003, 'absent', 2000)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path, WithAfterDate(appleTimestampToTime(700000001)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Zero(t, summary.MessagesImported)
+	var messages, reactions int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+	assert.Zero(t, messages)
+	assert.Zero(t, reactions)
+}
