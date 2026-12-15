@@ -57,12 +57,12 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 	m.cancelTimelineRequest()
 	m.loading = false
 	m.timelineState.err = msg.err
+	current := m.timelineState.request
+	current.Format = "json"
 	if msg.err == nil {
 		if msg.result == nil {
 			m.timelineState.err = errors.New("timeline: empty response")
 		} else {
-			current := m.timelineState.request
-			current.Format = "json"
 			if m.timelineState.remember && m.timelineState.result != nil && !reflect.DeepEqual(m.timelineState.pending, current) {
 				m.timelineState.history = append(m.timelineState.history, timelineNavigation{
 					request: m.timelineState.request,
@@ -89,8 +89,6 @@ func (m Model) handleTimelineLoaded(msg timelineLoadedMsg) (tea.Model, tea.Cmd) 
 			}
 		}
 	}
-	current := m.timelineState.request
-	current.Format = "json"
 	if m.timelineState.err != nil && m.timelineState.result != nil && !m.timelineRefused() && !reflect.DeepEqual(m.timelineState.pending, current) {
 		m.timelineState.pending = m.timelineState.request
 		m.timelineState.needsLoad = false
