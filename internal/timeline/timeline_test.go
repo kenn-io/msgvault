@@ -140,6 +140,7 @@ func TestTimelinePartialPersonName(t *testing.T) {
 	assert.Equal(t, alicePerson.ID, ambiguous.Candidates[0].PersonID)
 	assert.Equal(t, alicia, ambiguous.Candidates[1].ParticipantID)
 
+	f.EnsureParticipant("alice.smith@example.test", "Alice Smith", "example.test")
 	for _, ref := range []string{fmt.Sprintf("person:%d", alicePerson.ID), fmt.Sprintf("participant:%d", alicia), "Alice"} {
 		request.With = ref
 		result, err := timeline.Build(t.Context(), src, request)
@@ -155,6 +156,21 @@ func TestTimelinePartialPersonName(t *testing.T) {
 	request.With = "ali%"
 	_, err = timeline.Build(t.Context(), src, request)
 	assert.ErrorIs(t, err, timeline.ErrUnknownReference)
+}
+
+func TestTimelinePartialUnicodePersonName(t *testing.T) {
+	f := storetest.New(t)
+	elodie := f.EnsureParticipant("elodie@example.test", "Élodie", "example.test")
+	elodiePerson, _, err := f.Store.CreatePersonFromParticipant(elodie)
+	require.NoError(t, err)
+	elona := f.EnsureParticipant("elona@example.test", "Élona", "example.test")
+
+	_, err = timeline.Build(t.Context(), timeline.Sources{Store: f.Store}, timeline.Request{With: "élo", Scope: timeline.Scope{Owner: true}})
+	var ambiguous *timeline.ErrAmbiguousReference
+	require.ErrorAs(t, err, &ambiguous)
+	require.Len(t, ambiguous.Candidates, 2)
+	assert.Equal(t, elodiePerson.ID, ambiguous.Candidates[0].PersonID)
+	assert.Equal(t, elona, ambiguous.Candidates[1].ParticipantID)
 }
 
 func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {

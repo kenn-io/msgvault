@@ -721,8 +721,11 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 			}
 			for _, partial := range []bool{false, true} {
 				match, query := "= LOWER(?)", value
+				personName, participantName := "LOWER(p.display_name)", "LOWER(pt.display_name)"
 				if partial {
-					match, query = `LIKE LOWER(?) ESCAPE '\'`, "%"+escapeLike(value)+"%"
+					match, query = `LIKE `+s.dialect.UnicodeLowerExpression("?")+` ESCAPE '\'`, "%"+escapeLike(value)+"%"
+					personName = s.dialect.UnicodeLowerExpression("p.display_name")
+					participantName = s.dialect.UnicodeLowerExpression("pt.display_name")
 				}
 				rows, err := tx.QueryContext(ctx, fmt.Sprintf(`
 				SELECT p.id, COALESCE(p.display_name, ''),
@@ -733,9 +736,9 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 				           WHERE pp.person_id = p.id
 				       ), '')
 				FROM persons p
-				WHERE LOWER(p.display_name) %s
+				WHERE %s %s
 				ORDER BY p.id
-				LIMIT ?`, match), query, limit)
+				LIMIT ?`, personName, match), query, limit)
 				if err != nil {
 					return fmt.Errorf("resolve person name: %w", err)
 				}
@@ -758,10 +761,10 @@ func (s *Store) ResolveTimelinePersonContext(ctx context.Context, kind, value st
 					SELECT pt.id, COALESCE(pt.display_name, ''),
 					       COALESCE(NULLIF(pt.email_address, ''), pt.phone_number, '')
 					FROM participants pt
-					WHERE LOWER(pt.display_name) %s
+					WHERE %s %s
 					  AND NOT EXISTS (SELECT 1 FROM person_participants pp WHERE pp.participant_id = pt.id)
 					ORDER BY pt.id
-					LIMIT ?`, match), query, limit-len(out))
+					LIMIT ?`, participantName, match), query, limit-len(out))
 					if err != nil {
 						return fmt.Errorf("resolve participant name: %w", err)
 					}
