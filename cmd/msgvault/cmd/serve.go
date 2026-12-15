@@ -2121,22 +2121,20 @@ func openDaemonAnalyticsEngineWithRebuild(
 
 	dbPath := c.DatabaseDSN()
 	analyticsDir := c.AnalyticsDir()
-	fullInspection := !(intent == startupCacheBuildIntentNone && c.Analytics.AutoBuildCache && daemonCacheRefresher != nil)
-	staleness, err := cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, fullInspection)
+	staleness, err := cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir)
 	if err != nil {
 		return nil, "", startupCacheBuildOutcomeNone, err
 	}
 	outcome := startupCacheBuildOutcomeNone
 	automaticBuild := intent == startupCacheBuildIntentNone &&
 		staleness.NeedsBuild && c.Analytics.AutoBuildCache
-	// A restart must not force a rebuild that the post-sync path is
-	// throttling. Recheck after the full inspection too: another builder may
-	// have published a newer generation between the two inspections.
-	deferThrottledBuild := func() bool {
-		remaining, throttle := scheduledCacheBuildDelay(
+	if automaticBuild {
+		// A restart must not force the full rebuild the post-sync path is
+		// throttling: serve the recent publication and refresh once the
+		// interval has elapsed.
+		if remaining, throttle := scheduledCacheBuildDelay(
 			staleness, c.Analytics.MinRebuildInterval, scheduledCacheBuildNow(),
-		)
-		if throttle {
+		); throttle {
 			logger.Info("serving existing analytics cache; rebuild deferred by min_rebuild_interval",
 				"published_at", staleness.PublishedAt,
 				"remaining", remaining.String(),
@@ -2144,21 +2142,8 @@ func openDaemonAnalyticsEngineWithRebuild(
 			if refresher := daemonCacheRefresher; refresher != nil {
 				refresher.RequestAfter(remaining, "startup")
 			}
+			automaticBuild = false
 		}
-		return throttle
-	}
-	if automaticBuild && deferThrottledBuild() {
-		automaticBuild = false
-	}
-	if automaticBuild && !fullInspection {
-		staleness, err = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, true)
-		if err != nil {
-			return nil, "", outcome, err
-		}
-		automaticBuild = staleness.NeedsBuild && !deferThrottledBuild()
-	}
-	if !fullInspection && !staleness.NeedsBuild {
-		daemonCacheRefresher.Request("startup")
 	}
 	shouldBuild := intent != startupCacheBuildIntentNone || automaticBuild
 	var automaticBuildErr error
@@ -2220,7 +2205,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 				"reason", reason,
 				"full_rebuild", fullBuild)
 		}
-		staleness, err = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, true)
+		staleness, err = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir)
 		if err != nil {
 			if intent != startupCacheBuildIntentNone {
 				outcome = startupCacheBuildOutcomeFailed

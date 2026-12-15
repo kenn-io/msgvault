@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Open the existing analytics cache sooner after a daemon restart when a cache refresh is already in progress.
+- Open a current analytics cache after restart without waiting for an in-process cache check or build to release the builder lock.

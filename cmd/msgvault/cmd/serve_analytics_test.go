@@ -670,178 +670,30 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 }
 
 func TestOpenDaemonAnalyticsEngineDoesNotWaitOnInProcessBuilderLock(t *testing.T) {
-	c, st := openTestDaemonAnalyticsStore(t)
-	c.Analytics.Engine = config.AnalyticsEngineAuto
-	c.Analytics.AutoBuildCache = true
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(t, err)
-	lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = lock.Unlock() })
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		engine, mode, _, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, st, startupCacheBuildIntentNone, nil)
-		if assert.NoError(t, err) {
-			assert.Equal(t, api.AnalyticsModeDuckDB, mode)
-			assert.NoError(t, engine.Close())
-		}
-	}()
-	select {
-	case <-done:
-	case <-time.After(serveLifecycleTestTimeout):
-		cancel()
-		<-done
-		require.FailNow(t, "startup waited for builder lock")
-	}
-}
-
-func TestOpenDaemonAnalyticsEngineDefersFullInspection(t *testing.T) {
-	for _, auto := range []bool{true, false} {
-		for _, refresherEnabled := range []bool{true, false} {
-			t.Run(fmt.Sprintf("auto-%t/refresher-%t", auto, refresherEnabled), func(t *testing.T) {
-				c, st := openTestDaemonAnalyticsStore(t)
-				c.Analytics.Engine = config.AnalyticsEngineAuto
-				c.Analytics.AutoBuildCache = auto
-				_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','fixture@example.test');
-INSERT INTO conversations (id,source_id,source_conversation_id,conversation_type,title) VALUES (1,1,'thread','email_thread','Before');
-INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at,subject,snippet) VALUES (1,1,1,'message','email','2024-01-15 10:00:00','Fixture','Preview');`)
-				require.NoError(t, err)
-				_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-				require.NoError(t, err)
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET title='After' WHERE id=1`)
-				require.NoError(t, err)
-				runs := make(chan string, 2)
-				old := daemonCacheRefresher
-				if refresherEnabled {
-					daemonCacheRefresher = newBackgroundCacheRefresher(t.Context(), func(_ context.Context, id string) error { runs <- id; return nil }, nil)
-					t.Cleanup(func() {
-						require.NoError(t, daemonCacheRefresher.Shutdown(context.WithoutCancel(t.Context())))
-						daemonCacheRefresher = old
-					})
-				} else {
-					daemonCacheRefresher = nil
-					t.Cleanup(func() { daemonCacheRefresher = old })
-				}
-				builds := 0
-				stubBuildCacheSubprocess(t, func(context.Context, bool) error { builds++; return errors.New("test build") })
-				engine, mode, _, err := openDaemonAnalyticsEngineWithRebuild(t.Context(), c, st, startupCacheBuildIntentNone, nil)
-				require.NoError(t, err)
-				require.NoError(t, engine.Close())
-				if auto && refresherEnabled {
-					assert.Equal(t, api.AnalyticsModeDuckDB, mode)
-					assert.Zero(t, builds)
-					select {
-					case id := <-runs:
-						assert.Equal(t, "startup", id)
-					case <-time.After(serveLifecycleTestTimeout):
-						require.FailNow(t, "refresh not requested")
-					}
-					assert.Empty(t, runs)
-				} else if auto {
-					assert.Equal(t, 1, builds)
-				} else {
-					assert.Zero(t, builds)
-					assert.Equal(t, api.AnalyticsModeSQLFallback, mode)
-				}
-			})
-		}
-	}
-}
-
-func TestOpenDaemonAnalyticsEngineBuilderLockPaths(t *testing.T) {
-	for _, scenario := range []string{"absent", "throttled", "explicit"} {
+	for _, scenario := range []string{"current", "throttled"} {
 		t.Run(scenario, func(t *testing.T) {
 			c, st := openTestDaemonAnalyticsStore(t)
 			c.Analytics.Engine = config.AnalyticsEngineAuto
 			c.Analytics.AutoBuildCache = true
-			intent := startupCacheBuildIntentNone
 			if scenario == "throttled" {
 				c.Analytics.MinRebuildInterval = 6 * time.Hour
 				publishStaleTestCache(t, c, st)
-			}
-			if scenario == "explicit" {
-				intent = startupCacheBuildIntentFull
+			} else {
+				_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+				require.NoError(t, err)
 			}
 			lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
 			require.NoError(t, err)
-			t.Cleanup(func() { _ = lock.Unlock() })
-			calls := 0
-			stubBuildCacheSubprocess(t, func(_ context.Context, full bool) error { calls++; assert.True(t, full); return errors.New("fixture") })
-			stubStartupCacheBuild(t, func(_ context.Context, got startupCacheBuildIntent) error {
-				calls++
-				assert.Equal(t, startupCacheBuildIntentFull, got)
-				return errors.New("fixture")
-			})
-			engine, mode, _, err := openDaemonAnalyticsEngineWithRebuild(t.Context(), c, st, intent, nil)
+			t.Cleanup(func() { require.NoError(t, lock.Unlock()) })
+			builds := 0
+			stubBuildCacheSubprocess(t, func(context.Context, bool) error { builds++; return errors.New("unexpected build") })
+			ctx, cancel := context.WithTimeout(t.Context(), serveLifecycleTestTimeout)
+			defer cancel()
+			engine, mode, _, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, st, startupCacheBuildIntentNone, nil)
 			require.NoError(t, err)
+			require.Equal(t, api.AnalyticsModeDuckDB, mode)
 			require.NoError(t, engine.Close())
-			if scenario == "throttled" {
-				assert.Zero(t, calls)
-				assert.Equal(t, api.AnalyticsModeDuckDB, mode)
-			} else {
-				assert.Equal(t, 1, calls)
-			}
+			assert.Zero(t, builds)
 		})
 	}
-}
-
-func TestOpenDaemonAnalyticsEnginePublicationLockCancellation(t *testing.T) {
-	c, st := openTestDaemonAnalyticsStore(t)
-	c.Analytics.Engine = config.AnalyticsEngineAuto
-	c.Analytics.AutoBuildCache = true
-	lock, err := cacheBuildFileLock(c.AnalyticsDir())
-	require.NoError(t, err)
-	require.NoError(t, lock.Lock())
-	t.Cleanup(func() { _ = lock.Unlock() })
-	builds := 0
-	stubBuildCacheSubprocess(t, func(context.Context, bool) error { builds++; return nil })
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() {
-		_, _, _, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, st, startupCacheBuildIntentNone, nil)
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		require.FailNow(t, "startup did not wait for publication lock", "%v", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	cancel()
-	select {
-	case err := <-done:
-		require.ErrorIs(t, err, context.Canceled)
-	case <-time.After(serveLifecycleTestTimeout):
-		require.FailNow(t, "cancellation did not stop inspection")
-	}
-	assert.Zero(t, builds)
-}
-
-func TestOpenDaemonAnalyticsEngineRequestsRefreshForCleanCache(t *testing.T) {
-	c, st := openTestDaemonAnalyticsStore(t)
-	c.Analytics.Engine = config.AnalyticsEngineAuto
-	c.Analytics.AutoBuildCache = true
-	_, err := buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
-	require.NoError(t, err)
-	runs := make(chan string, 2)
-	old := daemonCacheRefresher
-	refresher := newBackgroundCacheRefresher(t.Context(), func(_ context.Context, id string) error { runs <- id; return nil }, nil)
-	daemonCacheRefresher = refresher
-	t.Cleanup(func() {
-		require.NoError(t, refresher.Shutdown(context.WithoutCancel(t.Context())))
-		daemonCacheRefresher = old
-	})
-	engine, mode, _, err := openDaemonAnalyticsEngineWithRebuild(t.Context(), c, st, startupCacheBuildIntentNone, nil)
-	require.NoError(t, err)
-	require.Equal(t, api.AnalyticsModeDuckDB, mode)
-	require.NoError(t, engine.Close())
-	select {
-	case id := <-runs:
-		assert.Equal(t, "startup", id)
-	case <-time.After(serveLifecycleTestTimeout):
-		require.FailNow(t, "refresh not requested")
-	}
-	assert.Empty(t, runs)
 }
