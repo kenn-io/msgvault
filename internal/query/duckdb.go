@@ -3094,6 +3094,15 @@ func duckDBSenderCTEs(scope string) string {
 		)`
 }
 
+// Only legacy caches without a stored count need to count attachment rows.
+// Partial imports can have fewer rows than the message reports.
+func (e *DuckDBEngine) searchAttachmentCountExpr() string {
+	if e.hasCol(datasetMessages, "attachment_count") {
+		return "msg.attachment_count"
+	}
+	return "COALESCE((SELECT attachment_count FROM att WHERE att.message_id = msg.id), 0)"
+}
+
 // SearchFast searches message metadata in Parquet files (no body text).
 // This is much faster than FTS search for large archives.
 // Searches subject, snippet, and sender/recipient metadata (case-insensitive).
@@ -3159,7 +3168,7 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 			COALESCE(msg.size_estimate, 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
 			msg.hidden_text_present,
-			COALESCE(att.attachment_count, 0) as attachment_count,
+			`+e.searchAttachmentCountExpr()+` as attachment_count,
 			CAST(COALESCE(to_json(mlbl.labels), '[]') AS VARCHAR) as labels,
 			msg.deleted_from_source_at,
 			COALESCE(msg.message_type, '') as message_type,
@@ -3167,7 +3176,6 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		FROM msg
 		LEFT JOIN msg_sender ms ON ms.message_id = msg.id
 		LEFT JOIN direct_sender ds ON ds.message_id = msg.id
-		LEFT JOIN att ON att.message_id = msg.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = msg.id
 		LEFT JOIN conv c ON c.id = msg.conversation_id
 		WHERE %s
@@ -3361,7 +3369,7 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 			sm.size_estimate,
 			sm.has_attachments,
 			sm.hidden_text_present,
-			COALESCE(att.attachment_count, 0) as attachment_count,
+			sm.attachment_count,
 			CAST(COALESCE(to_json(mlbl.labels), '[]') AS VARCHAR) as labels,
 			sm.deleted_from_source_at,
 			COALESCE(sm.message_type, '') as message_type,
@@ -3370,7 +3378,6 @@ func (e *DuckDBEngine) searchPageFromCache(ctx context.Context, limit, offset in
 		JOIN page p ON p.id = sm.id
 		LEFT JOIN msg_sender ms ON ms.message_id = sm.id
 		LEFT JOIN direct_sender ds ON ds.message_id = sm.id
-		LEFT JOIN att ON att.message_id = sm.id
 		LEFT JOIN msg_labels mlbl ON mlbl.message_id = sm.id
 		LEFT JOIN conv c ON c.id = sm.conversation_id
 		ORDER BY sm.sent_at DESC, sm.id DESC
@@ -3582,6 +3589,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 			COALESCE(CAST(msg.size_estimate AS BIGINT), 0) as size_estimate,
 			COALESCE(msg.has_attachments, false) as has_attachments,
 			msg.hidden_text_present,
+			`+e.searchAttachmentCountExpr()+` as attachment_count,
 			msg.deleted_from_source_at,
 			CAST(msg.source_id AS BIGINT) as source_id,
 			COALESCE(msg.message_type, '') as message_type

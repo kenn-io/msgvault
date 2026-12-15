@@ -9738,10 +9738,7 @@ func TestHybridSearchAttachmentMetadataJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeJSON(w, http.StatusOK, hybridSearchItem{
-				MessageSummary:  MessageSummary{AttachmentCount: tc.count},
-				AttachmentNames: tc.names,
-			})
+			writeJSON(w, http.StatusOK, hybridSearchItem{AttachmentCount: tc.count, AttachmentNames: tc.names})
 			var got map[string]any
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 			assert.InDelta(t, float64(*tc.count), got["attachment_count"], 0)
