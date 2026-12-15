@@ -423,6 +423,7 @@
       relatedMessageId: message.related_message_id,
       fromMe: message.is_from_me,
       bodyOmitted: message.body_omitted,
+      linkedMessageIds: message.linked_message_ids,
       body: message.body,
       bodyHtml: message.body_html,
       attachments: (message.attachments ?? []).map((attachment) => ({

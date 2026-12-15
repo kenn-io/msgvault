@@ -66,6 +66,7 @@ export interface ArchiveMessageDetail extends ArchiveMessageSummary {
   ownerParticipantID?: number;
   /** The conversation window sent only a snippet; the body loads on demand. */
   bodyOmitted?: boolean;
+  linkedMessageIds?: number[];
   body: string;
   bodyHtml?: string;
   attachments: ArchiveAttachment[];

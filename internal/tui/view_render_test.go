@@ -1158,3 +1158,14 @@ func TestEmptyArchiveSourceSetup(t *testing.T) {
 		})
 	}
 }
+
+func TestDetailViewsShowLinkedMessages(t *testing.T) {
+	model := NewBuilder().WithSize(80, 24).Build()
+	detail := &query.MessageDetail{LinkedMessageIDs: []int64{7, 9}}
+	model.messageDetail = detail
+	model.meetingState.detail = detail
+	for _, lines := range [][]string{model.buildDetailLines(), model.meetingDetailLines()} {
+		assert.Contains(t, lines, "Linked message: 7")
+		assert.Contains(t, lines, "Linked message: 9")
+	}
+}

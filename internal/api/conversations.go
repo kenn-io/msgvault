@@ -193,6 +193,7 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		detail := MessageDetail{
 			RelatedMessageID: message.RelatedMessageID,
+			LinkedMessageIDs: message.LinkedMessageIDs,
 			TabTitle:         tabTitle,
 			MessageSummary:   toMessageSummary(message),
 			Body:             message.Body,
