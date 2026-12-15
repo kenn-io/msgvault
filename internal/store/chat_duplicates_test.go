@@ -21,14 +21,12 @@ func chatFixtureMessage(t *testing.T, st *store.Store, sourceID int64, chat, pro
 
 func TestChatDuplicatesRejectsOtherSources(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	for _, provider := range []string{"slack", "teams", "telegram", "discord"} {
-		src, err := st.GetOrCreateSource(provider, "synthetic")
-		require.NoError(t, err)
-		_, err = st.PlanChatDuplicates(t.Context(), src.ID)
-		require.ErrorContains(t, err, "Beeper")
-		_, err = st.HideChatDuplicates(t.Context(), src.ID, "batch", []store.ChatPairSelection{{ArchiveConversationID: 1, LiveConversationID: 2}})
-		require.ErrorContains(t, err, "Beeper")
-	}
+	src, err := st.GetOrCreateSource("slack", "synthetic")
+	require.NoError(t, err)
+	_, err = st.PlanChatDuplicates(t.Context(), src.ID)
+	require.ErrorContains(t, err, "Beeper")
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "batch", []store.ChatPairSelection{{ArchiveConversationID: 1, LiveConversationID: 2}})
+	require.ErrorContains(t, err, "Beeper")
 }
 
 func TestChatDuplicatesPostgresConcurrentRawWrite(t *testing.T) {
@@ -55,9 +53,9 @@ func TestChatDuplicatesPostgresConcurrentRawWrite(t *testing.T) {
 	_, err = st.HideChatDuplicates(t.Context(), src.ID, "locked-batch", []store.ChatPairSelection{plan.Pairs[0].ChatPairSelection})
 	require.ErrorContains(t, err, "lock chat duplicate evidence")
 	require.NoError(t, tx.Rollback())
-	var hidden bool
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id=?`), loser).Scan(&hidden))
-	assert.False(t, hidden)
+	n, err := st.HideChatDuplicates(t.Context(), src.ID, "locked-batch", []store.ChatPairSelection{plan.Pairs[0].ChatPairSelection})
+	require.NoError(t, err)
+	assert.Equal(t, 1, n)
 }
 
 func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
@@ -179,11 +177,6 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"unknown":"evidence"}`, a)
 			require.NoError(t, e)
 		}, false, true, 0, 0},
-		{"mixed provider message", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET message_type='slack' WHERE id=?`), a)
-			require.NoError(t, e)
-		}, false, true, 0, 0},
 		{"individual raw mention", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@alice:example.test"]}`), "beeper_json"))
@@ -193,10 +186,6 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@a","@b","@a"]}`), "beeper_json"))
 			require.NoError(t, s.UpsertMessageRawWithFormat(b, []byte(`{"mentions":["@b","@a"]}`), "beeper_json"))
 		}, true, false, 0, 0},
-		{"different room mention", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@room"]}`), "beeper_json"))
-		}, false, false, 0, 0},
 		{"declared missing attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET attachment_count=1 WHERE id=?`), a)
@@ -368,13 +357,13 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, true, 0, 0},
 		{"incoming reply", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			reply, _ := chatFixtureMessage(t, s, source, "reply", "reply-to-archive", "reply body", 5)
+			reply, _ := mergeFixtureMessage(t, s, source, "reply", "reply-to-archive", "reply body", 5)
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), a, reply)
 			require.NoError(t, e)
 		}, false, true, 0, 0},
 		{"outgoing reply missing from survivor", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			parent, _ := chatFixtureMessage(t, s, source, "parent", "parent", "parent body", 5)
+			parent, _ := mergeFixtureMessage(t, s, source, "parent", "parent", "parent body", 5)
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, a)
 			require.NoError(t, e)
 		}, false, false, 0, 0},

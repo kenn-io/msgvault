@@ -151,10 +151,13 @@ func TestDeduplicateChatAmbiguousPreviewHasNoToken(t *testing.T) {
 func TestDeduplicateChatRejectsOtherProviderBeforeBackup(t *testing.T) {
 	resetDeduplicateRoutingGlobals(t)
 	markDaemonCLISubprocessForTest(t)
-	cfg, src, _ := chatCLIArchiveFixture(t, []string{"archive", "live"})
+	dir := t.TempDir()
+	cfg := config.NewDefaultConfig()
+	cfg.HomeDir, cfg.Data.DataDir, cfg.Data.DatabaseURL = dir, dir, ""
 	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type='slack' WHERE id=?`), src.ID)
+	require.NoError(t, st.InitSchemaContext(t.Context()))
+	src, err := st.GetOrCreateSource("slack", "synthetic-chat")
 	require.NoError(t, err)
 	require.NoError(t, st.Close())
 	cmd := newDeduplicateRoutingTestCommand()
