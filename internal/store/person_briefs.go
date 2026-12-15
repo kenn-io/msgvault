@@ -753,3 +753,23 @@ func scanPersonBrief(row scanner) (PersonBrief, error) {
 	}
 	return brief, nil
 }
+
+func listPersonSweepBriefsTx(ctx context.Context, tx *loggedTx, personID, generationID int64) ([]peoplesweep.AttemptBrief, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+personBriefColumns+` FROM person_briefs
+		WHERE person_id = ? AND generation_id = ? ORDER BY version`, personID, generationID)
+	if err != nil {
+		return nil, fmt.Errorf("list person sweep briefs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var briefs []peoplesweep.AttemptBrief
+	for rows.Next() {
+		brief, err := scanPersonBrief(rows)
+		if err != nil {
+			return nil, err
+		}
+		briefs = append(briefs, peoplesweep.AttemptBrief{
+			Version: brief.Version, Status: brief.Status, GeneratedAt: brief.GeneratedAt,
+		})
+	}
+	return briefs, rows.Err()
+}

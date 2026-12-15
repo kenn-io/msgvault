@@ -467,7 +467,7 @@ func (s *Store) loadPersonFactGenerationTx(
 		return personFactLedgerGeneration{}, err
 	}
 	sort.Slice(claims, func(i, j int) bool { return claims[i].ClaimKey < claims[j].ClaimKey })
-	evidence, err := s.listPersonFactGenerationEvidenceTx(ctx, tx, personID, generation.ID)
+	evidence, err := s.listPersonFactGenerationEvidenceTx(ctx, tx, personID, "c.generation_id = ?", generation.ID)
 	if err != nil {
 		return personFactLedgerGeneration{}, err
 	}
@@ -679,15 +679,15 @@ func (s *Store) queryPersonFactEvidenceTx(
 func (s *Store) listPersonFactGenerationEvidenceTx(
 	ctx context.Context,
 	tx *loggedTx,
-	personID, generationID int64,
+	personID int64, claimPredicate string, claimArg any,
 ) ([]personfacts.Evidence, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT `+personFactEvidenceColumns+`
 		FROM person_fact_evidence e
-		WHERE e.person_id = ? AND EXISTS (
-			SELECT 1 FROM person_fact_claim_evidence ce
+		WHERE e.person_id = ? AND e.id IN (
+			SELECT ce.evidence_id FROM person_fact_claim_evidence ce
 			JOIN person_fact_claims c ON c.id = ce.claim_id
-			WHERE ce.evidence_id = e.id AND c.generation_id = ?)
-		ORDER BY e.evidence_key, e.id`, personID, generationID)
+			WHERE c.person_id = ? AND `+claimPredicate+`)
+		ORDER BY e.evidence_key, e.id`, personID, personID, claimArg)
 	if err != nil {
 		return nil, fmt.Errorf("list person fact generation evidence: %w", err)
 	}

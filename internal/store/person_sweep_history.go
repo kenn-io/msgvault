@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/peoplesweep"
+	"go.kenn.io/msgvault/internal/personfacts"
 )
 
 // RecoverPersonSweepRunsContext reclaims daemon-owned sweep leases through
@@ -163,10 +164,15 @@ func (s *Store) ListPersonSweepAttempts(
 	                 generation_key, seed_count, context_count, claim_count,
 	                 decision_count, projected_write_count, provider_request_id,
 	                 request_count, input_tokens,
-	                 output_tokens, estimated_cost_micro_usd, latency_milliseconds
+	                 output_tokens, estimated_cost_micro_usd, latency_milliseconds,
+	                 started_at, completed_at
 	          FROM person_sweep_attempts`
-	conditions := make([]string, 0, 3)
-	args := make([]any, 0, 4)
+	conditions := make([]string, 0, 4)
+	args := make([]any, 0, 5)
+	if filter.ID != "" {
+		conditions = append(conditions, "id = ?")
+		args = append(args, filter.ID)
+	}
 	if strings.TrimSpace(filter.RunID) != "" {
 		conditions = append(conditions, "run_id = ?")
 		args = append(args, filter.RunID)
@@ -184,7 +190,7 @@ func (s *Store) ListPersonSweepAttempts(
 	}
 	query += ` ORDER BY started_at DESC, id DESC LIMIT ?`
 	args = append(args, filter.Limit)
-	rows, err := s.db.QueryContext(ctx, s.Rebind(query), args...)
+	rows, err := ReadDBContext(ctx, s.db.DB).QueryContext(ctx, s.Rebind(query), args...)
 	if err != nil {
 		return nil, fmt.Errorf("list person sweep attempts: %w", err)
 	}
@@ -195,6 +201,8 @@ func (s *Store) ListPersonSweepAttempts(
 		var envelope string
 		var generationID sql.NullInt64
 		var latencyMS int64
+		var started requiredTimestamp
+		var completed nullableTimestamp
 		if err := rows.Scan(&attempt.ID, &attempt.RunID, &attempt.PersonID,
 			&attempt.Status, &attempt.FailureClass, &attempt.BriefFailureClass,
 			&envelope, &attempt.EnvelopeHash,
@@ -204,11 +212,16 @@ func (s *Store) ListPersonSweepAttempts(
 			&attempt.DecisionCount, &attempt.ProjectedWrites, &attempt.ProviderRequestID,
 			&attempt.Usage.Requests,
 			&attempt.Usage.InputTokens, &attempt.Usage.OutputTokens,
-			&attempt.Usage.EstimatedCostMicroUSD, &latencyMS); err != nil {
+			&attempt.Usage.EstimatedCostMicroUSD, &latencyMS, &started, &completed); err != nil {
 			return nil, fmt.Errorf("scan person sweep attempt: %w", err)
 		}
 		if err := json.Unmarshal([]byte(envelope), &attempt.CursorEnvelope); err != nil {
 			return nil, fmt.Errorf("decode person sweep cursor envelope: %w", err)
+		}
+		attempt.StartedAt = started.Time.UTC()
+		if completed.Valid {
+			value := completed.Time.UTC()
+			attempt.CompletedAt = &value
 		}
 		if generationID.Valid {
 			value := generationID.Int64
@@ -293,4 +306,166 @@ func (s *Store) PersonSweepOperationalStatus(
 		status.LastFailure = peoplesweep.FailureClass(workFailure)
 	}
 	return status, nil
+}
+
+// GetPersonSweepAttemptChangesContext reads only the generation explicitly
+// bound to this attempt. Status-only work can commit without binding one.
+func (s *Store) GetPersonSweepAttemptChangesContext(ctx context.Context, attemptID string) (*peoplesweep.AttemptChanges, error) {
+	if strings.TrimSpace(attemptID) == "" {
+		return nil, errors.New("person sweep attempt ID is required")
+	}
+	ctx, release, err := s.BeginReadSnapshotContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	attempts, err := s.ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{ID: attemptID, Limit: 1})
+	if err != nil {
+		return nil, err
+	}
+	if len(attempts) == 0 {
+		return nil, fmt.Errorf("person sweep attempt not found: %w", sql.ErrNoRows)
+	}
+	a := attempts[0]
+	out := &peoplesweep.AttemptChanges{
+		ID: a.ID, RunID: a.RunID, PersonID: a.PersonID, Status: a.Status,
+		StartedAt: a.StartedAt, CompletedAt: a.CompletedAt,
+		FailureClass: a.FailureClass, BriefFailureClass: a.BriefFailureClass,
+	}
+	out.WriteAttribution.ProjectedWriteCount = a.ProjectedWrites
+	out.WriteAttribution.PerRow = "unavailable"
+	out.WriteAttribution.Reason = "generation_replay_or_no_op"
+	out.WriteAttribution.StatusOnly = "unavailable"
+	out.WriteAttribution.BriefRetirements = "unavailable"
+	out.WriteAttribution.UnlinkedReason = "no_attempt_link"
+	if a.GenerationID == nil {
+		out.Generation.State = "unavailable"
+		out.Generation.Reason = "no_generation_bound"
+		return out, nil
+	}
+
+	snapshot, _ := ctx.Value(readSnapshotKey{}).(*readSnapshot)
+	if snapshot == nil || snapshot.tx == nil {
+		return nil, errors.New("person sweep read transaction unavailable")
+	}
+	tx := snapshot.tx
+	generation, err := s.loadPersonFactGenerationByIDTx(ctx, tx, *a.GenerationID)
+	if err != nil {
+		return nil, err
+	}
+	if generation.PersonID != a.PersonID {
+		out.Generation.State = "unavailable"
+		out.Generation.Reason = "generation_person_mismatch"
+		return out, nil
+	}
+	out.Generation.ID = a.GenerationID
+	out.Generation.State = "bound"
+	resolutions, err := s.listPersonFactGenerationResolutionsTx(ctx, tx, generation.ID)
+	if err != nil {
+		return nil, err
+	}
+	for _, resolution := range resolutions {
+		target := peoplesweep.AttemptTarget{TargetRef: resolution.Target}
+		for _, d := range resolution.Decisions {
+			decision, err := s.personSweepDecisionTx(ctx, tx, a.PersonID, d)
+			if err != nil {
+				return nil, err
+			}
+			target.Decisions = append(target.Decisions, decision)
+		}
+		out.Targets = append(out.Targets, target)
+	}
+	events, err := s.listPersonFactStatusEventsTx(ctx, tx, a.PersonID,
+		personfacts.EvidenceStatusFilter{}, "e.generation_id = ?", generation.ID, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, event := range events {
+		out.EvidenceStatusEvents = append(out.EvidenceStatusEvents, peoplesweep.AttemptEvidenceStatus{
+			EvidenceKey: event.EvidenceKey, SourceVersion: event.SourceVersion,
+			Supported: event.Supported, Reason: event.Reason,
+		})
+	}
+	out.Briefs, err = listPersonSweepBriefsTx(ctx, tx, a.PersonID, generation.ID)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s *Store) personSweepDecisionTx(ctx context.Context, tx *loggedTx, personID int64, d personfacts.Decision) (peoplesweep.AttemptDecision, error) {
+	out := peoplesweep.AttemptDecision{
+		ClaimKey: d.ClaimKey, Value: d.ClaimValue, Action: d.Action, Reason: d.Reason,
+		Outcome: d.Outcome, CompetingClaimKey: d.CompetingClaimKey,
+		Replaced: "unavailable", ReplacedReason: "no_predecessor_link",
+	}
+	if d.Projection != nil {
+		state, err := personSweepProjectionStateTx(ctx, tx, personID, *d.Projection, d.DecisionKey)
+		if err != nil {
+			return out, err
+		}
+		out.Projection = &peoplesweep.AttemptProjection{
+			ProjectionRef: *d.Projection, State: state,
+			SupersededBy: "unavailable", SupersededByReason: "no_successor_link",
+		}
+	}
+	if d.Action != personfacts.DecisionApplied || d.ClaimKey == "" {
+		return out, nil
+	}
+	// A resolution may reconsider a claim from an earlier generation.
+	evidence, err := s.listPersonFactGenerationEvidenceTx(ctx, tx, personID, "c.claim_key = ?", d.ClaimKey)
+	if err != nil {
+		return out, err
+	}
+	if err := s.hydratePersonFactEvidenceStatusTx(ctx, tx, evidence); err != nil {
+		return out, err
+	}
+	// An empty excerpt alone doesn't prove deletion. Check the cited
+	// message even when the ledger has already erased the quoted text.
+	deleted, err := s.findDeletedEvidenceIndices(ctx, tx.callerTransaction(), true, len(evidence), func(i int) (string, bool) {
+		in := evidence[i].Input
+		return in.SourceRef, in.SourceClass == personfacts.EvidenceArchive
+	})
+	if err != nil {
+		return out, err
+	}
+	for _, item := range evidence {
+		out.Evidence = append(out.Evidence, peoplesweep.AttemptEvidence{
+			Key: item.Key, EventTime: item.Input.EventTime, Supported: item.Supported,
+			Excerpt: item.Input.Excerpt,
+		})
+	}
+	for _, i := range deleted {
+		out.Evidence[i].Excerpt = ""
+		out.Evidence[i].ExcerptRemoved = true
+	}
+	return out, nil
+}
+
+func personSweepProjectionStateTx(ctx context.Context, tx *loggedTx, personID int64, ref personfacts.ProjectionRef, decisionKey string) (string, error) {
+	var current bool
+	var err error
+	switch ref.Kind {
+	case "person_attribute":
+		err = tx.QueryRowContext(ctx, `SELECT active_until IS NULL AND superseded_at IS NULL
+			FROM person_attribute_values WHERE person_id = ? AND id = ?`, personID, ref.RowID).Scan(&current)
+	case personFactProjectionKindEmployment:
+		// Ownership by some fact decision is insufficient. An employment can
+		// be revised in place, and its source must still name this decision.
+		err = tx.QueryRowContext(ctx, `SELECT COALESCE(source_ref, '') = ?
+			FROM employments WHERE person_id = ? AND id = ?`,
+			personFactDecisionSourceRefPrefix+decisionKey, personID, ref.RowID).Scan(&current)
+	default:
+		return "unavailable", nil
+	}
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "unavailable", nil
+	case err != nil:
+		return "", fmt.Errorf("read person sweep projection: %w", err)
+	case current:
+		return "current", nil
+	default:
+		return "changed", nil
+	}
 }

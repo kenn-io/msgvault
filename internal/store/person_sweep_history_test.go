@@ -546,3 +546,48 @@ func assertPersonSweepRunStillRunning(t *testing.T, f personSweepBudgetFixture) 
 	assert.Equal(t, "running", status)
 	assert.Nil(t, completedAt)
 }
+
+func TestPersonSweepShowDeletedEvidence(t *testing.T) {
+	f, worker, _ := newProjectionFreshnessSweep(t)
+	attempts, err := f.store.ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{Limit: 2})
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	require.NoError(t, f.store.RemoveSource(f.sourceID))
+	runFreshnessSweep(t, worker, f.alicePersonID)
+
+	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), attempts[0].ID)
+	require.NoError(t, err)
+	require.Len(t, got.Targets, 1)
+	require.Len(t, got.Targets[0].Decisions, 1)
+	evidence := got.Targets[0].Decisions[0].Evidence
+	require.Len(t, evidence, 1)
+	assert.True(t, evidence[0].ExcerptRemoved)
+	assert.False(t, evidence[0].Supported)
+	assert.Empty(t, got.EvidenceStatusEvents, "later support events belong to another generation")
+	data, err := json.Marshal(got)
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "I live in Lisbon")
+	assert.NotContains(t, string(data), "source_ref")
+	assert.NotContains(t, string(data), "person-sweep/v1:")
+}
+
+func TestPersonSweepShowFailedAfterStatusCommit(t *testing.T) {
+	f, worker, _ := newProjectionFreshnessSweep(t)
+	addFreshnessRetractionAndMessage(t, f, worker.Clock())
+	worker.Runner = failingFreshnessRunner{capturingSweepRunner: emptyFreshnessRunner()}
+	run, err := worker.Run(t.Context(), peoplesweep.RunRequest{
+		Kind: peoplesweep.RunManual, Mode: peoplesweep.RunIncremental, PersonID: f.alicePersonID, Limit: 1,
+	})
+	require.ErrorIs(t, err, errFreshnessProvider)
+	attempts, err := f.store.ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{RunID: run.RunID, Limit: 1})
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), attempts[0].ID)
+	require.NoError(t, err)
+	assert.Equal(t, peoplesweep.AttemptFailed, got.Status)
+	assert.Equal(t, 1, got.WriteAttribution.ProjectedWriteCount)
+	assert.Equal(t, "unavailable", got.WriteAttribution.StatusOnly)
+	assert.Equal(t, "no_generation_bound", got.Generation.Reason)
+	assert.Empty(t, got.Targets)
+	assert.Empty(t, got.EvidenceStatusEvents)
+}
