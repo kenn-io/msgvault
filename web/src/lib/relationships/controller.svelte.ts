@@ -17,8 +17,8 @@ import {
 } from '../api/generated/exploration/exploration';
 import type { APIClient } from '../api/client';
 import { requireCompletedCLIRun } from '../api/cli-run';
-import { health } from '../api/generated/system/system';
 import { refreshPending } from '../explore/api';
+import { watchCacheRefresh } from '../explore/refresh-watch';
 import type {
   DomainSummary,
   ExploreCacheUnavailable,
@@ -91,11 +91,6 @@ const RANKED_LIST_LIMIT = 200;
 const SEARCH_LIST_LIMIT = 500;
 const MIN_RELATIONSHIP_CALENDAR_YEAR = 1970;
 const DEFAULT_IDENTITY_SORT: IdentitySearchSort = { field: 'activity_count', direction: 'desc' };
-interface RefreshWatch {
-  timer?: ReturnType<typeof setTimeout>;
-  stopped: boolean;
-}
-export const CACHE_REFRESH_POLL_MS = 1_000;
 const REPEATED_CURSOR_MESSAGE = 'Pagination stopped because the server repeated a cursor without progress.';
 /**
  * Data controller for the Relationships hub's left list (ranked/searched
@@ -168,7 +163,7 @@ export class RelationshipsController {
   private listAbort: AbortController | undefined;
   private cacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
   private detailAbort: AbortController | undefined;
-  private refreshWatch: RefreshWatch | undefined;
+  private stopRefreshWatch: (() => void) | undefined;
   private detailCacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
   private listGeneration = 0;
   private detailGeneration = 0;
@@ -800,37 +795,15 @@ export class RelationshipsController {
    * may be replaced by the cache that finishes. Reload both once the refresh
    * ends or the engine serving them changes. */
   private watchCacheRefresh(response: Response): void {
-    if (this.refreshWatch || response.status === 503 || !refreshPending(response)) return;
-    const watch: RefreshWatch = { stopped: false };
-    this.refreshWatch = watch;
-    const poll = (engine: string | undefined, delay: number): void => {
-      watch.timer = setTimeout(() => {
-        void (async () => {
-          try {
-            const { data, response: res } = await health({ ...this.client, cache: 'no-store' });
-            if (watch.stopped) return;
-            if (!res.ok) throw new Error(`health ${res.status}`);
-            const current = data?.analytics_engine ?? '';
-            if (refreshPending(res) && (engine === undefined || current === engine)) {
-              poll(current, CACHE_REFRESH_POLL_MS);
-              return;
-            }
-          } catch {
-            if (!watch.stopped) poll(engine, CACHE_REFRESH_POLL_MS);
-            return;
-          }
-          this.refreshWatch = undefined;
-          await this.reconcilePersonMerge(this.personMergeContextSnapshot());
-        })();
-      }, delay);
-    };
-    poll(undefined, 0);
+    if (this.stopRefreshWatch || response.status === 503 || !refreshPending(response)) return;
+    this.stopRefreshWatch = watchCacheRefresh(this.client, async () => {
+      this.stopRefreshWatch = undefined;
+      await this.reconcilePersonMerge(this.personMergeContextSnapshot());
+    });
   }
   private stopCacheRefreshWatch(): void {
-    if (!this.refreshWatch) return;
-    this.refreshWatch.stopped = true;
-    clearTimeout(this.refreshWatch.timer);
-    this.refreshWatch = undefined;
+    this.stopRefreshWatch?.();
+    this.stopRefreshWatch = undefined;
   }
   private clearCacheBuildRetry(): void {
     if (this.cacheBuildRetry === undefined) return;

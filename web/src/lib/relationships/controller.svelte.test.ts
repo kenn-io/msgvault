@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createAPIClient } from '../api/client';
 import type { DomainSummary, ExplorePredicate, PersonSummary } from '../explore/models';
-import { CACHE_REFRESH_POLL_MS as POLL, RelationshipsController } from './controller.svelte';
+import { CACHE_REFRESH_POLL_MS as POLL } from '../explore/refresh-watch';
+import { RelationshipsController } from './controller.svelte';
 import type { RelationshipRow } from './models';
 
 const when = '2026-07-19T10:00:00Z';

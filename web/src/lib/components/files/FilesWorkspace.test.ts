@@ -416,6 +416,44 @@ describe('FilesWorkspace', () => {
     expect(fetchFn).toHaveBeenCalledOnce();
   });
 
+  it('replaces a list served by a provisional startup cache once the refresh ends', async () => {
+    vi.useFakeTimers();
+    const pending = { headers: { 'X-Msgvault-Analytics-Refresh': 'pending' } };
+    const archive = { settled: false, filename: 'old.pdf', health: 0 };
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      const init = archive.settled ? undefined : pending;
+      if (new URL(request.url, document.baseURI).pathname === '/health') {
+        archive.health += 1;
+        return Response.json({ status: 'ok', analytics_engine: 'duckdb' }, init);
+      }
+      const page = response();
+      page.files[0] = { ...page.files[0]!, filename: archive.filename };
+      return Response.json(page, init);
+    });
+    const rendered = render(FilesWorkspace, {
+      client: createAPIClient(fetchFn), predicate: { filters: [], presentation: 'table' },
+      sort: { field: 'occurred_at', direction: 'desc' }
+    });
+    try {
+      await vi.waitFor(() => expect(screen.getByText('old.pdf')).toBeDefined());
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(screen.getByText('old.pdf')).toBeDefined();
+
+      archive.settled = true;
+      archive.filename = 'new.pdf';
+      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.waitFor(() => expect(screen.getByText('new.pdf')).toBeDefined());
+      expect(screen.queryByText('old.pdf')).toBeNull();
+
+      const checks = archive.health;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(archive.health).toBe(checks);
+    } finally {
+      rendered.unmount();
+    }
+  });
+
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
