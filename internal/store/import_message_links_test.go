@@ -57,6 +57,7 @@ func TestImportLinksFollowHiddenCopies(t *testing.T) {
 
 type linkPlanReader struct {
 	SQLReader
+
 	details []string
 }
 
@@ -65,19 +66,22 @@ func (r *linkPlanReader) QueryContext(ctx context.Context, query string, args ..
 	if err != nil {
 		return nil, err
 	}
+	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
 		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-			_ = rows.Close()
 			return nil, err
 		}
 		r.details = append(r.details, detail)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	return r.SQLReader.QueryContext(ctx, query, args...)
+	return r.SQLReader.QueryContext(ctx, query, args...) //nolint:sqlclosecheck // The caller closes the returned rows.
 }
 
 func TestImportLinksQueryUsesIndexes(t *testing.T) {
