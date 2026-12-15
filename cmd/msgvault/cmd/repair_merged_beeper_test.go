@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/beeper"
 	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
@@ -67,7 +68,7 @@ func TestBeeperMergedRepairCommand(t *testing.T) {
 	out, err := run()
 	require.NoError(t, err)
 	assert.Contains(t, out, "other: 1")
-	assert.Contains(t, out, "owner: owner")
+	assert.NotContains(t, out, "owner: owner")
 	assert.Contains(t, out, "purge-deduped")
 	var live int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL`).Scan(&live))
@@ -116,4 +117,18 @@ func TestBeeperMergedRepairUsesDaemonRunner(t *testing.T) {
 	require.NoError(t, root.Execute())
 	assert.EqualValues(t, 1, requests.Load())
 	assert.Contains(t, out.String(), "done")
+}
+
+func TestBeeperMergedPreviewReasonCounts(t *testing.T) {
+	var report store.BeeperMergedCopies
+	for i := range 25 {
+		report.Keep = append(report.Keep, store.BeeperMergedCopy{MessageID: int64(i + 1), Account: "other", Reason: "owner_missing"})
+	}
+	report.Keep = append(report.Keep, store.BeeperMergedCopy{MessageID: 26, Account: "other", Reason: "payload_mismatch"})
+	var out bytes.Buffer
+	require.NoError(t, writeBeeperMergedPreview(&out, report))
+	assert.Contains(t, out.String(), "owner_missing: 25 kept")
+	assert.Contains(t, out.String(), "payload_mismatch: 1 kept")
+	assert.Contains(t, out.String(), "... 6 more kept messages")
+	assert.NotContains(t, out.String(), "message 21,")
 }

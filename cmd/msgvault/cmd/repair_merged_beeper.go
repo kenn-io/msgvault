@@ -88,11 +88,13 @@ interactive confirmation even with --yes.`,
 func writeBeeperMergedPreview(out io.Writer, report store.BeeperMergedCopies) error {
 	counts := map[string]int{}
 	kept := map[string]int{}
+	reasons := map[string]int{}
 	for _, row := range report.Hide {
 		counts[row.Account]++
 	}
 	for _, row := range report.Keep {
 		kept[row.Account]++
+		reasons[row.Reason]++
 		if _, ok := counts[row.Account]; !ok {
 			counts[row.Account] = 0
 		}
@@ -110,7 +112,24 @@ func writeBeeperMergedPreview(out io.Writer, report store.BeeperMergedCopies) er
 			return err
 		}
 	}
-	for _, row := range report.Keep {
+	reasonNames := make([]string, 0, len(reasons))
+	for reason := range reasons {
+		reasonNames = append(reasonNames, reason)
+	}
+	sort.Strings(reasonNames)
+	for _, reason := range reasonNames {
+		if _, err := fmt.Fprintf(out, "  %s: %d kept\n", reason, reasons[reason]); err != nil {
+			return err
+		}
+	}
+	const maxDetails = 20
+	for i, row := range report.Keep {
+		if i == maxDetails {
+			if _, err := fmt.Fprintf(out, "  ... %d more kept messages\n", len(report.Keep)-i); err != nil {
+				return err
+			}
+			break
+		}
 		if _, err := fmt.Fprintf(out, "  message %d, %s: %s\n", row.MessageID, textutil.SanitizeTerminal(row.Account), row.Reason); err != nil {
 			return err
 		}

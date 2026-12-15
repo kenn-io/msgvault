@@ -20,11 +20,10 @@ import (
 
 // BeeperMergedCopy identifies a candidate and explains its disposition.
 type BeeperMergedCopy struct {
-	MessageID           int64
-	ConversationID      int64
-	OwnerConversationID int64
-	Account             string
-	Reason              string
+	MessageID      int64
+	ConversationID int64
+	Account        string
+	Reason         string
 }
 
 // BeeperMergedCopies is a read-only report of cross-account candidates.
@@ -40,16 +39,15 @@ type mergedQuerier interface {
 
 type mergedRow struct {
 	BeeperMergedCopy
-	sourceID             int64
-	room, message        string
-	sent                 sql.NullTime
-	fromMe               bool
-	sender               sql.NullInt64
-	raw                  any
-	account, chat, rawID string
-	text, html           sql.NullString
-	media                map[mergedMedia]int
-	reason               string
+	room, message string
+	sent          sql.NullTime
+	fromMe        bool
+	sender        sql.NullInt64
+	raw           any
+	account       string
+	text, html    sql.NullString
+	media         map[mergedMedia]int
+	reason        string
 }
 
 type mergedMedia struct{ hash, filename, mime, role, contentID string }
@@ -88,8 +86,14 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 			return err
 		}
 		conversations := make(map[int64]bool)
-		for _, row := range report.Hide {
-			result, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP, delete_batch_id = ? WHERE id = ? AND deleted_at IS NULL`, batch, row.MessageID)
+		for start := 0; start < len(report.Hide); start += 256 {
+			end := min(start+256, len(report.Hide))
+			args := []any{batch}
+			for _, row := range report.Hide[start:end] {
+				args = append(args, row.MessageID)
+				conversations[row.ConversationID] = true
+			}
+			result, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at = CURRENT_TIMESTAMP, delete_batch_id = ? WHERE deleted_at IS NULL AND id IN (`+placeholders(end-start)+`)`, args...)
 			if err != nil {
 				return err
 			}
@@ -97,12 +101,10 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 			if err != nil {
 				return err
 			}
-			if n != 1 {
-				return fmt.Errorf("candidate %d changed during repair", row.MessageID)
+			if n != int64(end-start) {
+				return errors.New("archive changed during repair; rerun")
 			}
-			count++
-			conversations[row.ConversationID] = true
-			conversations[row.OwnerConversationID] = true
+			count += int(n)
 		}
 		for id := range conversations {
 			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", id); err != nil {
@@ -130,19 +132,18 @@ func (s *Store) UndoBeeperMergedCopies(ctx context.Context, batch string) (int, 
 	}
 	var count int
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id, conversation_id FROM messages WHERE delete_batch_id = ? AND deleted_at IS NOT NULL`, batch)
+		rows, err := tx.QueryContext(ctx, `UPDATE messages SET deleted_at = NULL, delete_batch_id = NULL WHERE deleted_at IS NOT NULL AND delete_batch_id = ? RETURNING conversation_id`, batch)
 		if err != nil {
 			return err
 		}
-		var ids []int64
 		conversations := make(map[int64]bool)
 		for rows.Next() {
-			var id, conv int64
-			if err := rows.Scan(&id, &conv); err != nil {
+			var conv int64
+			if err := rows.Scan(&conv); err != nil {
 				rows.Close()
 				return err
 			}
-			ids = append(ids, id)
+			count++
 			conversations[conv] = true
 		}
 		if err := rows.Err(); err != nil {
@@ -152,14 +153,8 @@ func (s *Store) UndoBeeperMergedCopies(ctx context.Context, batch string) (int, 
 		if err := rows.Close(); err != nil {
 			return err
 		}
-		if len(ids) == 0 {
+		if count == 0 {
 			return fmt.Errorf("no hidden messages found for batch %q", batch)
-		}
-		for _, id := range ids {
-			if _, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at = NULL, delete_batch_id = NULL WHERE id = ? AND delete_batch_id = ?`, id, batch); err != nil {
-				return err
-			}
-			count++
 		}
 		for id := range conversations {
 			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", id); err != nil {
@@ -179,7 +174,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 	groups := map[[2]string][]mergedRow{}
 	var last int64
 	for {
-		rows, err := q.QueryContext(ctx, `SELECT m.id,m.conversation_id,m.source_id,s.identifier,c.source_conversation_id,m.source_message_id,m.sent_at,m.sender_id,m.is_from_me
+		rows, err := q.QueryContext(ctx, `SELECT m.id,m.conversation_id,s.identifier,c.source_conversation_id,m.source_message_id,m.sent_at,m.sender_id,m.is_from_me
    FROM messages m JOIN sources s ON s.id=m.source_id JOIN conversations c ON c.id=m.conversation_id
    WHERE m.id > ? AND s.source_type='beeper' AND m.deleted_at IS NULL AND m.deleted_from_source_at IS NULL
    AND c.source_conversation_id IS NOT NULL AND c.source_conversation_id <> '' AND m.source_message_id IS NOT NULL AND m.source_message_id <> ''
@@ -197,7 +192,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 		var page []mergedRow
 		for rows.Next() {
 			var r mergedRow
-			if err := rows.Scan(&r.MessageID, &r.ConversationID, &r.sourceID, &r.Account, &r.room, &r.message, &r.sent, &r.sender, &r.fromMe); err != nil {
+			if err := rows.Scan(&r.MessageID, &r.ConversationID, &r.Account, &r.room, &r.message, &r.sent, &r.sender, &r.fromMe); err != nil {
 				rows.Close()
 				return report, err
 			}
@@ -219,33 +214,28 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 			groups[key] = append(groups[key], r)
 		}
 	}
-	for _, group := range groups {
+	for key, group := range groups {
+		delete(groups, key)
 		for i := range group {
 			if err := readMergedEvidence(ctx, q, &group[i]); err != nil {
 				return report, err
 			}
+		}
+		owners := make(map[string]*mergedRow, len(group))
+		for i := range group {
+			owners[group[i].Account] = &group[i]
 		}
 		for i := range group {
 			var err error
 			r := &group[i]
 			reason := r.reason
 			if reason == "" {
-				owners := 0
-				var owner *mergedRow
-				for j := range group {
-					other := &group[j]
-					if other.Account == r.account {
-						owners++
-						owner = other
-					}
-				}
+				owner := owners[r.account]
 				switch {
-				case owners == 0:
+				case owner == nil:
 					reason = "owner_missing"
-				case owners > 1:
-					reason = "owner_ambiguous"
 				case owner == r:
-					reason = "owner"
+					continue
 				case owner.reason != "":
 					reason = owner.reason
 				case !reflect.DeepEqual(owner.raw, r.raw):
@@ -263,14 +253,6 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 			}
 			entry := r.BeeperMergedCopy
 			entry.Reason = reason
-			if reason == "hide" {
-				for j := range group {
-					if group[j].Account == r.account {
-						entry.OwnerConversationID = group[j].ConversationID
-						break
-					}
-				}
-			}
 			if reason == "hide" {
 				report.Hide = append(report.Hide, entry)
 			} else {
@@ -322,17 +304,17 @@ func readMergedEvidence(ctx context.Context, q mergedQuerier, r *mergedRow) erro
 	}
 	r.raw = payload
 	r.account, _ = payload["accountID"].(string)
-	r.chat, _ = payload["chatID"].(string)
-	r.rawID, _ = payload["id"].(string)
+	chat, _ := payload["chatID"].(string)
+	rawID, _ := payload["id"].(string)
 	if r.account == "" {
 		r.reason = "account_missing"
 		return nil
 	}
-	if r.chat == "" || r.rawID == "" {
+	if chat == "" || rawID == "" {
 		r.reason = "raw_identity_missing"
 		return nil
 	}
-	if r.rawID != r.message {
+	if rawID != r.message {
 		r.reason = "message_id_mismatch"
 		return nil
 	}
