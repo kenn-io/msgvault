@@ -156,9 +156,10 @@ func (s *Server) getMessagesSummariesByIDs(ctx context.Context, ids []int64) ([]
 // because the feed needs the content_changed_at triggers and a commit-bound
 // reading, which only a store sitting on the migrated schema has: anything else
 // implementing MessageStore — the package's own test doubles today — leaves the
-// method off and the route answers 503 feature_unavailable rather than inventing
+// methods off and the route answers 503 feature_unavailable rather than inventing
 // a watermark.
 type ChangedMessageLister interface {
+	ChangeFeedBounds(ctx context.Context) (store.WatermarkBounds, error)
 	ListChangedMessages(
 		ctx context.Context, since store.ChangedMessagesCursor, limit int,
 	) (store.ChangedMessagePage, error)
@@ -171,11 +172,6 @@ type ChangedMessageLister interface {
 // file and so fails the build rather than a test run. An end-to-end test drives
 // the route through the adapter in cmd/msgvault/cmd/changes_api_e2e_test.go.
 var _ ChangedMessageLister = (*store.Store)(nil)
-
-// ChangeFeedBoundsReader provides the safe starting position without a page scan.
-type ChangeFeedBoundsReader interface {
-	ChangeFeedBounds(ctx context.Context) (store.WatermarkBounds, error)
-}
 
 // ArchiveIdentifier is an optional extension of MessageStore for stores that
 // can report the durable identity of the archive behind them.

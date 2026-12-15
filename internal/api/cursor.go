@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -196,7 +197,12 @@ func changesCursorError(detail string) error {
 // queryChangesStartNow validates the initial position separately from the
 // opaque cursor. Only an absent or empty cursor can start at the current bound.
 func queryChangesStartNow(r *http.Request) (bool, error) {
-	q := r.URL.Query()
+	// URL.Query silently drops malformed pairs, which can turn a resume or
+	// start=now request into a walk from the beginning.
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return false, newParamError("query", "message change query is malformed")
+	}
 	values, present := q["start"]
 	if !present {
 		return false, nil

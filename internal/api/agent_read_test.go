@@ -1260,6 +1260,34 @@ func TestAgentChangeFeedScopeAndCursor(t *testing.T) {
 	missing := get(one, "?person_id=999999999")
 	assertions.Equal(http.StatusForbidden, outside.Code)
 	assertions.Equal(outside.Body.String(), missing.Body.String())
+
+	t.Run("start now binds the person and granted sources", func(t *testing.T) {
+		filter := fmt.Sprintf("?person_id=%d", person.ID)
+		assert.Equal(t, http.StatusForbidden, get(one, filter+"&start=now").Code)
+		assert.Equal(t, http.StatusForbidden, get(one, fmt.Sprintf("?start=now&source_id=%d", b.ID)).Code)
+		require.NoError(t, st.ReplaceMessageRecipients(aID, "to", []int64{participant}, nil))
+		w := get(one, filter+"&start=now")
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var head ChangesResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &head))
+		require.NotEmpty(t, head.NextCursor)
+		assert.Empty(t, head.Messages)
+		resume := filter + "&cursor=" + url.QueryEscape(head.NextCursor)
+		assert.Equal(t, http.StatusBadRequest, get(wider, resume).Code)
+		assert.Equal(t, http.StatusBadRequest, get(one, "?cursor="+url.QueryEscape(head.NextCursor)).Code)
+
+		// Both changes match the person. Only one belongs to the grant.
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET sender_id = ? WHERE id IN (?, ?)"), participant, aID, bID)
+		require.NoError(t, err)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			w := get(same, resume)
+			require.Equal(c, http.StatusOK, w.Code, w.Body.String())
+			var page ChangesResponse
+			require.NoError(c, json.Unmarshal(w.Body.Bytes(), &page))
+			assert.Equal(c, []int64{aID}, changedIDs(page))
+		}, 5*time.Second, 10*time.Millisecond)
+	})
+
 	_, _, err = st.RemoveSourceSerialized(t.Context(), a.ID)
 	requirements.NoError(err)
 	replacement, replacementID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, a.Identifier, "replacement", "replacement feed", "")
@@ -1283,6 +1311,11 @@ func TestAgentChangeFeedScopeAndCursor(t *testing.T) {
 		assertions.Equal(tc.status, w.Code)
 		assertions.Contains(w.Body.String(), tc.code)
 	}
+	wrapped.beginErr = fmt.Errorf("%w: pg_read_all_stats", store.ErrChangeFeedBoundUnavailable)
+	assertChangesStartUnavailable(t, get(one, "?start=now"))
+	w := get(one, "")
+	assertions.Equal(http.StatusInternalServerError, w.Code)
+	assertions.Empty(w.Header().Get("Retry-After"))
 }
 
 func TestChangeFeedGrantDigestUsesStableSourceReferences(t *testing.T) {

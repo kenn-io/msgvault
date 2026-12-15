@@ -1641,7 +1641,7 @@ page.
 
 To follow new changes without walking the archive, make your first request
 with `GET /api/v1/messages/changes?start=now` (unreleased `main`). First check
-that `GET /api/v1/health` reports `api_schema_version` 5.116.0 or later.
+that `GET /api/v1/health` reports `api_schema_version` 5.116.0 or a later 5.x version.
 Older daemons ignore `start` and return archive history. The Go `pkg/client`
 and MCP `list_changes` check the version for you.
 
@@ -1870,12 +1870,14 @@ for when it stops tracking and what that means. A page never reaches
 `complete_through` because rows stamped at that exact instant are held back, so
 the newest changes arrive on the next poll.
 
-On a freshly started server, `complete_through` can be `null` because no bound
+On a freshly started SQLite server, `complete_through` can be `null` because no bound
 has been established yet. That happens when a writer beats every attempt to read
 the bound, and it resolves on the first quiet moment. Ordinary polls return no
 rows and leave your position unchanged. With `start=now`, the server returns
 `503 feature_unavailable` without a cursor. Wait for the interval in
-`Retry-After` and repeat the same `start=now` request.
+`Retry-After` and repeat the same `start=now` request. In Go, use
+`ListChangedMessagesWithResponse` to read the header from `HTTPResponse`
+when the call returns a 503 error.
 
 An empty page normally echoes your cursor. Filtered and grant-scoped polls
 can advance it to the commit bound. Another exception is a cursor standing
@@ -2087,8 +2089,9 @@ and some changes are outside what it can observe:
   writes the same message table; if it does and the feed stalls, grant the
   msgvault role `pg_read_all_stats`. When there is nothing to fall back to, such
   as a server that started while a hidden writer was already inside its
-  transaction, the endpoint returns `500` instead of a page and the server log
-  names the grant. It clears on its own when that transaction ends.
+  transaction, ordinary polls return `500`. A `start=now` request returns
+  `503 feature_unavailable` with `Retry-After`. The server log names the grant.
+  Both requests can succeed once the hidden transaction ends.
 * **PostgreSQL only:** A *prepared* transaction (two-phase commit) holds its
   locks without an owning session, so the feed cannot see when it began. One
   that wrote to the message table and then committed could publish its change
@@ -2214,12 +2217,14 @@ this feed invalidates them.
 
 | Status | `error` | Meaning |
 |---|---|---|
+| 400 | `invalid_query` | The query string is malformed. Check percent escapes and separate parameters with `&` |
 | 400 | `invalid_start` | Supply `start` once with `beginning` or `now`. Omit `start=now` when resuming a cursor |
 | 400 | `invalid_cursor`, `invalid_limit` | A parameter is present but could not be used. A cursor this API cannot use — damaged in transit, left over from an incompatible server version, or issued against a different archive — is rejected rather than read as the beginning of the archive; the message says which of those it was, and in each case the only repair is to restart the sync from the beginning. A hand-built cursor is *not* rejected on those grounds alone: the token is unauthenticated, so a well-formed one naming this archive is honoured (see [the cursor is opaque](#get-apiv1messageschanges)). An *empty* value (`?cursor=`) is read as absent, exactly like omitting the parameter, so `?cursor=&limit=10` starts from the beginning of the archive |
 | 401 | `unauthorized` | No API key, or one this server rejects. Every request to this endpoint is authenticated the same way the rest of the API is (see [Authentication](#authentication)) |
 | 429 | `rate_limit_exceeded` | The caller has outrun the [rate limit](#rate-limiting); `Retry-After` says how long to wait. Worth handling here more than anywhere else, because polling is what this endpoint is for. Polling faster does not make the feed advance sooner — `complete_through` moves with the database, not with your poll rate — and on SQLite it costs the importer write throughput |
-| 500 | `internal_error` | The watermark query failed. **PostgreSQL only:** this is also how the no-visibility-floor case above surfaces — a server that has never once read the bound while every writer of the message table was visible has no safe bound to report, so the endpoint refuses rather than returning a page that would step your cursor over an invisible writer's change. The server log names the `pg_read_all_stats` grant that fixes it; it also clears by itself when the foreign transaction ends |
-| 503 | `feature_unavailable`, `query_timeout` | `feature_unavailable`: the configured store cannot answer the watermark query, or cannot say which archive it is, so it cannot issue a cursor you could safely resume from. `query_timeout`: the request outran the server's per-request time limit. Both are retryable from the same cursor. (A request the caller abandoned is answered `query_canceled` on the same status, which by definition nobody is left to read.) |
+| 500 | `internal_error` | The watermark query failed. On PostgreSQL, ordinary polls also return this error when a hidden writer prevents the first safe reading. The server log names the `pg_read_all_stats` grant |
+| 503 | `feature_unavailable` | With `start=now`, a missing safe bound returns no cursor. Wait for `Retry-After` and repeat the same request. This code also covers stores that cannot answer the watermark query or identify their archive |
+| 503 | `query_timeout`, `query_canceled` | The query exceeded the server's time limit or the caller canceled it. Retry with the same cursor or starting position |
 | 503 | `analytical_cache_unavailable` | The committed analytics cache is unavailable, for example while `remove-account` or a repair command rebuilds it under `engine = "duckdb"`. Retry the request. |
 
 ---

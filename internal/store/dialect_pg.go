@@ -224,6 +224,10 @@ func (d *PostgreSQLDialect) ReadWatermarkBounds(
 	return WatermarkBounds{Now: now.UTC(), CommitBound: floored}, nil
 }
 
+// ErrChangeFeedBoundUnavailable means a hidden writer prevents the first
+// trustworthy reading of the change feed's commit bound.
+var ErrChangeFeedBoundUnavailable = errors.New("no safe change-feed bound")
+
 // visibilityFloor caps the bound at the last one computed while every backend
 // in the database was visible.
 //
@@ -279,13 +283,13 @@ func (d *PostgreSQLDialect) visibilityFloor(
 	}
 	if d.fullyVisibleAt.IsZero() {
 		return time.Time{}, fmt.Errorf(
-			"read change-feed watermark bounds: %d connection(s) belonging to another "+
+			"%w: %d connection(s) belonging to another "+
 				"PostgreSQL role are writing to `messages`, this role cannot see when "+
 				"their transactions began, and no earlier reading was taken while every "+
 				"writer was visible — so this page has no bound it can trust and serving "+
 				"it would skip their changes. It clears on its own when those "+
 				"transactions end; to stop it recurring, grant the role msgvault "+
-				"connects as membership of pg_read_all_stats", redacted)
+				"connects as membership of pg_read_all_stats", ErrChangeFeedBoundUnavailable, redacted)
 	}
 	return d.fullyVisibleBound, nil
 }

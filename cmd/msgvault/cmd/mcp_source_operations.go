@@ -158,9 +158,9 @@ func (b *daemonMCPOperations) executeSourceOperation(ctx context.Context, name s
 			// Check at the time of the request, only for this opt-in.
 			health, healthErr := b.client.Health(ctx)
 			if healthErr != nil {
-				return operationFailure("operation_failed", false), true, healthErr
+				return mcpRequestFailure(healthErr, false), true, healthErr
 			}
-			if health == nil || health.APISchemaVersion == nil || !daemonclient.APISchemaVersionAtLeast(*health.APISchemaVersion, apiprotocol.ChangesStartNowMinVersion) {
+			if health == nil || health.APISchemaVersion == nil || !apiprotocol.SupportsChangesStartNow(*health.APISchemaVersion) {
 				return operationFailure("operation_not_supported", false), true, nil
 			}
 		}
@@ -401,7 +401,7 @@ func (b *daemonMCPOperations) changesRefusal(code string) bool {
 		}
 	}
 	switch code {
-	case "invalid_start", "invalid_cursor", "invalid_person_id", "invalid_source_id", "invalid_conversation_id", "invalid_incoming_only", "invalid_limit", "person_not_found", "person_scope_empty", "person_scope_unavailable", "person_scope_failed", "person_binding_conflict", "rate_limit_exceeded", "feature_unavailable", "query_timeout", "query_canceled":
+	case "invalid_query", "invalid_start", "invalid_cursor", "invalid_person_id", "invalid_source_id", "invalid_conversation_id", "invalid_incoming_only", "invalid_limit", "person_not_found", "person_scope_empty", "person_scope_unavailable", "person_scope_failed", "person_binding_conflict", "rate_limit_exceeded", "feature_unavailable", "query_timeout", "query_canceled":
 		return true
 	default:
 		return false

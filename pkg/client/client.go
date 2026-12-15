@@ -77,8 +77,8 @@ func (c *Client) checkChangesStart(
 	if err != nil {
 		return fmt.Errorf("check API version for start=now: %w", err)
 	}
-	if health == nil || health.APISchemaVersion == nil || !apiprotocol.APISchemaVersionAtLeast(*health.APISchemaVersion, apiprotocol.ChangesStartNowMinVersion) {
-		return fmt.Errorf("start=now requires API schema %s or later", apiprotocol.ChangesStartNowMinVersion)
+	if health == nil || health.APISchemaVersion == nil || !apiprotocol.SupportsChangesStartNow(*health.APISchemaVersion) {
+		return fmt.Errorf("start=now requires API schema %s or a newer version of the same major", apiprotocol.ChangesStartNowMinVersion)
 	}
 	return nil
 }

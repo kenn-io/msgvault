@@ -380,6 +380,12 @@ func TestChangesEndpoint_InvalidStart(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, w.Code, query)
 		assert.Contains(t, w.Body.String(), "invalid_start")
 	}
+	for _, query := range []string{"start=now%ZZ", "start=now&cursor=%ZZ", "cursor=%ZZ", "start=now;cursor=bad"} {
+		w := doGet(t.Context(), srv, "/api/v1/messages/changes?"+query)
+		assert.Equal(t, http.StatusBadRequest, w.Code, query)
+		assert.Equal(t, "invalid_query", decodeErrorEnvelope(t, w).Error)
+		assert.NotContains(t, w.Body.String(), "next_cursor")
+	}
 }
 
 // TestChangesEndpoint_WalksEveryMessageExactlyOnce follows next_cursor the way
@@ -1142,10 +1148,40 @@ type failingChangedMessageLister struct {
 	err error
 }
 
+func (s *failingChangedMessageLister) ChangeFeedBounds(context.Context) (store.WatermarkBounds, error) {
+	return store.WatermarkBounds{}, s.err
+}
+
 func (s *failingChangedMessageLister) ListChangedMessages(
 	_ context.Context, _ store.ChangedMessagesCursor, _ int,
 ) (store.ChangedMessagePage, error) {
 	return store.ChangedMessagePage{}, s.err
+}
+
+func assertChangesStartUnavailable(t *testing.T, w *httptest.ResponseRecorder) {
+	t.Helper()
+	require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Equal(t, "feature_unavailable", decodeErrorEnvelope(t, w).Error)
+	assert.Equal(t, "1", w.Header().Get("Retry-After"))
+	assert.NotContains(t, w.Body.String(), "next_cursor")
+	assert.NotContains(t, w.Body.String(), "pg_read_all_stats")
+}
+
+func TestChangesEndpoint_StartNowMissingVisibilityFloor(t *testing.T) {
+	t.Parallel()
+	st := &failingChangedMessageLister{mockStore: &mockStore{}, err: fmt.Errorf("%w: pg_read_all_stats", store.ErrChangeFeedBoundUnavailable)}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
+	relaxChangeFeedRateLimit(t, srv)
+	const target = "/api/v1/messages/changes"
+	assertChangesStartUnavailable(t, doGet(t.Context(), srv, target+"?start=now"))
+
+	w := doGet(t.Context(), srv, target)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Empty(t, w.Header().Get("Retry-After"))
+	st.err = errors.New("bound query failed")
+	w = doGet(t.Context(), srv, target+"?start=now")
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Empty(t, w.Header().Get("Retry-After"))
 }
 
 // TestChangesEndpoint_StoreFailureIsA500WithTheDetailOnlyInTheLog pins where a
@@ -1236,6 +1272,10 @@ type unidentifiedChangedMessageLister struct {
 	*mockStore
 
 	page store.ChangedMessagePage
+}
+
+func (s *unidentifiedChangedMessageLister) ChangeFeedBounds(context.Context) (store.WatermarkBounds, error) {
+	return store.WatermarkBounds{Now: s.page.ServerTime, CommitBound: s.page.CompleteThrough}, nil
 }
 
 func (s *unidentifiedChangedMessageLister) ListChangedMessages(
@@ -1436,11 +1476,7 @@ func TestChangesEndpoint_NoBoundPublishesNull(t *testing.T) {
 	assert.JSONEq(`null`, string(raw["complete_through"]),
 		"no bound is a state, not the year-one instant")
 
-	w = doGet(t.Context(), srv, "/api/v1/messages/changes?start=now")
-	require.Equal(http.StatusServiceUnavailable, w.Code, w.Body.String())
-	assert.Equal("1", w.Header().Get("Retry-After"))
-	assert.Contains(w.Body.String(), "feature_unavailable")
-	assert.NotContains(w.Body.String(), "next_cursor")
+	assertChangesStartUnavailable(t, doGet(t.Context(), srv, "/api/v1/messages/changes?start=now"))
 }
 
 // seedSparseChangedMessages inserts the two shapes whose JSON is mostly holes:

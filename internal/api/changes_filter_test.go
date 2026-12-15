@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,11 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/agentgrant"
-	"go.kenn.io/msgvault/internal/apiprotocol"
-	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestChangesFilteredCursorPagination(t *testing.T) {
@@ -61,46 +56,6 @@ func TestChangesStartNowBindsFilter(t *testing.T) {
 	assert.Equal(t, 1, counted.calls)
 	assert.Equal(t, http.StatusBadRequest, doGet(t.Context(), srv, "/api/v1/messages/changes?start=now&source_id=0").Code)
 	assert.Equal(t, http.StatusNotFound, doGet(t.Context(), srv, "/api/v1/messages/changes?start=now&person_id=999999999").Code)
-}
-
-func TestChangesStartNowBindsGrant(t *testing.T) {
-	st := testutil.NewTestStore(t)
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{HomeDir: t.TempDir(), Data: config.DataConfig{DataDir: t.TempDir()},
-			Server: config.ServerConfig{APIKey: "owner-key", AgentAccess: true}},
-		Store: st, Logger: testLogger(),
-	})
-	// Cleanup runs after cancellation of the test context.
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	issue := func(identifier string) (string, int64) {
-		t.Helper()
-		src, _, err := testutil.CreateIndexedSourceMessage(t.Context(), st, identifier, "id", "subject", "")
-		require.NoError(t, err)
-		_, token, _, err := srv.agentGrants.Issue("feed", []agentgrant.Permission{agentgrant.PermissionSearchRead},
-			[]agentgrant.SourceRef{{ID: src.ID, Type: src.SourceType, Identifier: src.Identifier}}, time.Time{})
-		require.NoError(t, err)
-		return token, src.ID
-	}
-	one, _ := issue("first@example.test")
-	other, otherID := issue("second@example.test")
-	get := func(token, target string) *httptest.ResponseRecorder {
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
-		req.Header.Set(apiprotocol.AgentTokenHeader, token)
-		w := httptest.NewRecorder()
-		srv.Router().ServeHTTP(w, req)
-		return w
-	}
-	const target = "/api/v1/messages/changes?start=now"
-	w := get(one, target)
-	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var head ChangesResponse
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &head))
-	assert.Empty(t, head.Messages)
-	require.NotEmpty(t, head.NextCursor)
-	resume := changesTarget(head.NextCursor, 1)
-	assert.Equal(t, http.StatusOK, get(one, resume).Code)
-	assert.Equal(t, http.StatusBadRequest, get(other, resume).Code)
-	assert.Equal(t, http.StatusForbidden, get(one, fmt.Sprintf("%s&source_id=%d", target, otherID)).Code)
 }
 
 func TestChangesFilterMatchesAllDimensions(t *testing.T) {
@@ -210,7 +165,6 @@ type changesFilterTestStore interface {
 	MessageStore
 	ArchiveIdentifier
 	ChangedMessageLister
-	ChangeFeedBoundsReader
 	PersonProfileStore
 	ClusterLookupStore
 	IdentityLinkStore

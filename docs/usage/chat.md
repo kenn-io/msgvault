@@ -1186,9 +1186,14 @@ owner-only.
 On unreleased `main`, call `list_changes` with `{"start":"now"}` to skip the
 initial archive walk. Save the empty page's `next_cursor`. On the next call,
 send it as `cursor`, omit `start`, and repeat your filters. The default is
-`beginning`. The tool returns `operation_not_supported` for `now` on daemons
-older than API schema 5.116.0. See the [change feed](../api-server.md#get-apiv1messageschanges)
-for how the safe starting position works.
+`beginning`. The tool returns `operation_not_supported` for `now` unless the
+daemon reports API schema 5.116.0 or a later 5.x version.
+
+If the daemon has no safe starting position yet, `list_changes` returns
+`feature_unavailable` without a cursor. MCP omits the HTTP `Retry-After`
+header. Wait at least one second and retry with `start` set to `now` and the
+same filters. Omitting `start` would begin an archive walk. See the
+[change feed](../api-server.md#get-apiv1messageschanges) for details.
 
 | Tool | Use | Parameters |
 |---|---|---|

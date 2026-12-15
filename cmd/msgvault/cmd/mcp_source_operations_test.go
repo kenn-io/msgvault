@@ -705,6 +705,8 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 		status           int
 		delegated        bool
 	}{
+		{"malformed query", "invalid_query", "invalid_query", http.StatusBadRequest, false},
+		{"no safe bound", "feature_unavailable", "feature_unavailable", http.StatusServiceUnavailable, false},
 		{"owner invalid start", "invalid_start", "invalid_start", http.StatusBadRequest, false},
 		{"owner invalid cursor", "invalid_cursor", "invalid_cursor", http.StatusBadRequest, false},
 		{"owner rate limit", "rate_limit_exceeded", "rate_limit_exceeded", http.StatusTooManyRequests, false},
@@ -741,26 +743,30 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 }
 
 func TestListChangesStartNowRequiresSupport(t *testing.T) {
-	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/api/v1/health":
-			_, _ = w.Write([]byte(`{"status":"ok","api_schema_version":"5.115.0"}`))
-		case "/api/v1/messages/changes":
-			assert.Equal(t, "beginning", r.URL.Query().Get("start"))
-			_, _ = w.Write([]byte(`{"messages":[],"count":0,"has_more":false,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":null}`))
-		default:
-			assert.Fail(t, "unexpected request", r.URL.Path)
-		}
-	})
-	backend := &daemonMCPOperations{client: client, supported: []string{"list_changes"}}
-	result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now"})
-	require.NoError(t, err)
-	require.True(t, result.IsError)
-	assert.Equal(t, operationFailure("operation_not_supported", false), result)
-	result, err = backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "beginning"})
-	require.NoError(t, err)
-	assert.Equal(t, "first", operationOutput[generated.ChangesResponse](t, result).NextCursor)
+	for _, version := range []string{"5.115.0", "5.+116.0", "6.0.0"} {
+		t.Run(version, func(t *testing.T) {
+			client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/health":
+					_, _ = fmt.Fprintf(w, `{"status":"ok","api_schema_version":%q}`, version)
+				case "/api/v1/messages/changes":
+					assert.Equal(t, "beginning", r.URL.Query().Get("start"))
+					_, _ = w.Write([]byte(`{"messages":[],"count":0,"has_more":false,"next_cursor":"first","server_time":"2026-09-01T12:00:00Z","complete_through":null}`))
+				default:
+					assert.Fail(t, "unexpected request", r.URL.Path)
+				}
+			})
+			backend := &daemonMCPOperations{client: client, supported: []string{"list_changes"}}
+			result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now"})
+			require.NoError(t, err)
+			require.True(t, result.IsError)
+			assert.Equal(t, operationFailure("operation_not_supported", false), result)
+			result, err = backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "beginning"})
+			require.NoError(t, err)
+			assert.Equal(t, "first", operationOutput[generated.ChangesResponse](t, result).NextCursor)
+		})
+	}
 }
 
 func TestListChangesStartNowThroughAdapter(t *testing.T) {

@@ -4000,6 +4000,29 @@ type ChangesResponse struct {
 	CompleteThrough *string              `json:"complete_through" format:"date-time" nullable:"true" doc:"Instant the feed is complete through: every change committed strictly below it is reachable from this page's cursor. Null means no commit bound has been established yet; keep polling"`
 }
 
+var errChangesStartUnavailable = newAPIHTTPError(http.StatusServiceUnavailable, "feature_unavailable",
+	"The message change feed has no safe starting position yet")
+
+// Scoped reads can fail while capturing the bound before authorization.
+// Give them the same response as an owner reading the bound directly.
+func (s *Server) changeFeedQueryError(r *http.Request, err error) *apiHTTPError {
+	if apiErr := contextAPIHTTPError(err); apiErr != nil {
+		return apiErr
+	}
+	s.logger.Error("changed messages query failed", "error", err)
+	if errors.Is(err, store.ErrChangeFeedBoundUnavailable) && r.URL.Query().Get("start") == "now" {
+		return errChangesStartUnavailable
+	}
+	return newAPIHTTPError(http.StatusInternalServerError, "internal_error", "Message change query failed")
+}
+
+func writeChangesError(w http.ResponseWriter, err *apiHTTPError) {
+	if errors.Is(err, errChangesStartUnavailable) {
+		w.Header().Set("Retry-After", "1")
+	}
+	writeAPIHTTPError(w, err)
+}
+
 // handleMessageChanges returns messages whose content changed strictly after
 // the position the cursor encodes, in (content_changed_at, id) order.
 // GET /api/v1/messages/changes?cursor=<next_cursor of the previous page>&limit=100.
@@ -4039,7 +4062,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	if grant != nil {
 		release, apiErr := s.beginAgentRead(r, "listChangedMessages", grant, agentgrant.PermissionSearchRead)
 		if apiErr != nil {
-			writeAPIHTTPError(w, apiErr)
+			writeChangesError(w, apiErr)
 			return
 		}
 		defer release()
@@ -4096,14 +4119,8 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 
 	var page store.ChangedMessagePage
 	if startNow {
-		reader, ok := s.store.(ChangeFeedBoundsReader)
-		if !ok {
-			writeError(w, http.StatusServiceUnavailable, "feature_unavailable",
-				"The configured store cannot read the message change feed position")
-			return
-		}
 		var bounds store.WatermarkBounds
-		bounds, err = reader.ChangeFeedBounds(r.Context())
+		bounds, err = lister.ChangeFeedBounds(r.Context())
 		page.ServerTime, page.CompleteThrough = bounds.Now, bounds.CommitBound
 	} else {
 		// One extra row decides has_more without a count == limit false positive.
@@ -4114,11 +4131,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		page, err = lister.ListChangedMessages(r.Context(), since, readLimit)
 	}
 	if err != nil {
-		if s.writeIfContextError(w, err) {
-			return
-		}
-		s.logger.Error("changed messages query failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "internal_error", "Message change query failed")
+		writeChangesError(w, s.changeFeedQueryError(r, err))
 		return
 	}
 	if filter.PersonID != 0 {
@@ -4217,9 +4230,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	s.logIfChangeFeedStalled(page.ServerTime, page.CompleteThrough)
 	if startNow && page.CompleteThrough.IsZero() {
-		w.Header().Set("Retry-After", "1")
-		writeError(w, http.StatusServiceUnavailable, "feature_unavailable",
-			"The message change feed has no safe starting position yet")
+		writeChangesError(w, errChangesStartUnavailable)
 		return
 	}
 	var completeThrough *string
