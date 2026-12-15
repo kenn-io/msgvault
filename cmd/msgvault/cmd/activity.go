@@ -110,6 +110,13 @@ func queueActivityProjection(sched *scheduler.Scheduler, log *slog.Logger) {
 	}
 }
 
+func projectionAfterScheduledSource(sched *scheduler.Scheduler, run func(context.Context) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		defer queueActivityProjection(sched, nil)
+		return run(ctx)
+	}
+}
+
 // queueProjectionAfterCLI queues projection after a command that can add or
 // change messages. A failed import may still have written some.
 func (a *storeAPIAdapter) queueProjectionAfterCLI(args []string) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path/filepath"
@@ -364,6 +365,28 @@ func TestImportQueuesActivityProjection(t *testing.T) {
 		synctest.Wait()
 		var count int
 		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COUNT(*) FROM activity_events WHERE message_id = ?`), messageID).Scan(&count))
+		assert.Equal(t, 1, count)
+	})
+}
+
+func TestScheduledSourceQueuesActivityAfterPartialFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := storetest.New(t)
+		sched := scheduler.New(nil)
+		t.Cleanup(func() { <-sched.Stop().Done() })
+		require.NoError(t, registerActivityProjectionJob(sched, f.Store, config.ActivityConfig{
+			Timezone: "UTC", MaxDirectCounterparts: 25, BatchSize: 10,
+		}, testDiscardLogger()))
+		failure := errors.New("partial sync")
+		var id int64
+		run := projectionAfterScheduledSource(sched, func(context.Context) error {
+			id = f.NewMessage().WithSourceMessageID("scheduled-partial").WithSentAt(time.Now()).Create(t, f.Store)
+			return failure
+		})
+		require.ErrorIs(t, run(t.Context()), failure)
+		synctest.Wait()
+		var count int
+		require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind(`SELECT COUNT(*) FROM activity_events WHERE message_id = ?`), id).Scan(&count))
 		assert.Equal(t, 1, count)
 	})
 }
