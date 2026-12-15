@@ -502,19 +502,9 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		media: NewImporter(scoped, runtime), rosters: map[id.RoomID]int{},
 		mediaOpts: ImportOptions{NoMedia: opts.NoMedia, AttachmentsDir: opts.AttachmentsDir, MediaPolicy: opts.MediaPolicy, MediaMutation: opts.MediaMutation, Full: opts.Full},
 	}
-	retry := map[string]bool{}
-	for after := int64(0); ; {
-		items, listErr := scoped.ListMatrixRetryableAttachmentMessagesContext(ctx, source.ID, after, 100, attachmentpolicy.Policy{})
-		if listErr != nil {
-			return listErr
-		}
-		if len(items) == 0 {
-			break
-		}
-		for _, item := range items {
-			retry[item.SourceMessageID] = true
-			after = item.MessageID
-		}
+	retry, err := imp.retryableMedia(ctx)
+	if err != nil {
+		return err
 	}
 	messages, stored, err := bridgeMessagesToRevisit(ctx, scoped, source.ID, messages, since, retry)
 	if err != nil {
@@ -542,6 +532,27 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		return err
 	}
 	return scoped.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, source.ID, "")
+}
+
+func (imp *whatsAppBridgeImporter) retryableMedia(ctx context.Context) (map[string]bool, error) {
+	retry := map[string]bool{}
+	for after := int64(0); ; {
+		items, err := imp.store.ListMatrixRetryableAttachmentMessagesContext(ctx, imp.sourceID, after, 100, attachmentpolicy.Policy{})
+		if err != nil || len(items) == 0 {
+			return retry, err
+		}
+		for _, item := range items {
+			after = item.MessageID
+			conversation := attachmentpolicy.Conversation{Type: item.ConversationType, ParticipantCount: item.ParticipantCount}
+			eligible, err := imp.media.shouldRetryMedia(ctx, item.MessageID, conversation, imp.mediaOpts)
+			if err != nil {
+				return nil, err
+			}
+			if eligible {
+				retry[item.SourceMessageID] = true
+			}
+		}
+	}
 }
 
 func bridgeMessagesToRevisit(ctx context.Context, s *store.Store, sourceID int64, messages []bridgeMessage, since time.Time, retry map[string]bool) ([]bridgeMessage, map[string]store.StoredMessage, error) {

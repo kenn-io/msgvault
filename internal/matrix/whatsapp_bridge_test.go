@@ -638,12 +638,18 @@ func TestImportWhatsAppBridgeMedia(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, attachmentpolicy.StateSkipped, refs["matrix:mxc://example.org/photo"].State)
 	require.Zero(t, downloads.Load())
+	opts.NoMedia = false
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, fetches.Load(), "old skipped media is not fetched while the policy excludes it")
+	opts.NoMedia = true
 	opts.MediaPolicy.MaxParticipants = 3
 	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
 	require.NoError(t, err)
 	refs, err = st.MessageMatrixAttachments(t.Context(), ids["PHOTO"])
 	require.NoError(t, err)
-	require.Equal(t, attachmentpolicy.StatePending, refs["matrix:mxc://example.org/photo"].State)
+	require.Equal(t, attachmentpolicy.StateSkipped, refs["matrix:mxc://example.org/photo"].State)
+	require.EqualValues(t, 1, fetches.Load(), "old excluded media is not fetched with media disabled")
 	opts.NoMedia = false
 	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
 	require.NoError(t, err)
@@ -656,5 +662,5 @@ func TestImportWhatsAppBridgeMedia(t *testing.T) {
 	require.EqualValues(t, 1, downloads.Load())
 	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
 	require.NoError(t, err)
-	require.EqualValues(t, 3, fetches.Load(), "old stored media is not rewritten or fetched again")
+	require.EqualValues(t, 2, fetches.Load(), "old stored media is not rewritten or fetched again")
 }
