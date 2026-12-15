@@ -2122,7 +2122,13 @@ func openDaemonAnalyticsEngineWithRebuild(
 
 	dbPath := c.DatabaseDSN()
 	analyticsDir := c.AnalyticsDir()
-	staleness := cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir)
+	light := intent == startupCacheBuildIntentNone && c.Analytics.AutoBuildCache && daemonCacheRefresher != nil
+	staleness := cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, !light)
+	if light && staleness.NeedsBuild {
+		staleness = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, true)
+	} else if light {
+		daemonCacheRefresher.Request("startup")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", startupCacheBuildOutcomeNone, err
 	}
@@ -2206,7 +2212,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 				"reason", reason,
 				"full_rebuild", fullBuild)
 		}
-		staleness = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir)
+		staleness = cacheNeedsBuildForStartup(ctx, dbPath, analyticsDir, true)
 		if err := ctx.Err(); err != nil {
 			if intent != startupCacheBuildIntentNone {
 				outcome = startupCacheBuildOutcomeFailed

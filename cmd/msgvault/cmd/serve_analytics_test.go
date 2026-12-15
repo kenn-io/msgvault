@@ -668,3 +668,147 @@ func TestRunServeClearsUpgradeWarningBeforeCacheBuildCompletes(t *testing.T) {
 	require.NoError(t, json.UnmarshalRead(resp.Body, &page))
 	assert.Len(t, page.Rows, 51)
 }
+func TestOpenDaemonAnalyticsEngineDefersFullInspection(t *testing.T) {
+	for _, auto := range []bool{true, false} {
+		for _, refresherEnabled := range []bool{true, false} {
+			t.Run(fmt.Sprintf("auto-%t/refresher-%t", auto, refresherEnabled), func(t *testing.T) {
+				c, st := openTestDaemonAnalyticsStore(t)
+				c.Analytics.Engine = config.AnalyticsEngineAuto
+				c.Analytics.AutoBuildCache = auto
+				_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','fixture@example.test');
+INSERT INTO conversations (id,source_id,source_conversation_id,conversation_type,title) VALUES (1,1,'thread','email_thread','Before');
+INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at,subject,snippet) VALUES (1,1,1,'message','email','2024-01-15 10:00:00','Fixture','Preview');`)
+				require.NoError(t, err)
+				_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+				require.NoError(t, err)
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET title='After' WHERE id=1`)
+				require.NoError(t, err)
+				runs := make(chan string, 2)
+				old := daemonCacheRefresher
+				if refresherEnabled {
+					daemonCacheRefresher = newBackgroundCacheRefresher(t.Context(), func(_ context.Context, id string) error { runs <- id; return nil }, nil)
+					t.Cleanup(func() {
+						require.NoError(t, daemonCacheRefresher.Shutdown(context.WithoutCancel(t.Context())))
+						daemonCacheRefresher = old
+					})
+				} else {
+					daemonCacheRefresher = nil
+					t.Cleanup(func() { daemonCacheRefresher = old })
+				}
+				builds := 0
+				stubBuildCacheSubprocess(t, func(context.Context, bool) error { builds++; return errors.New("test build") })
+				engine, mode, _, err := openDaemonAnalyticsEngineWithRebuild(t.Context(), c, st, startupCacheBuildIntentNone, nil)
+				require.NoError(t, err)
+				require.NoError(t, engine.Close())
+				if auto && refresherEnabled {
+					assert.Equal(t, api.AnalyticsModeDuckDB, mode)
+					assert.Zero(t, builds)
+					select {
+					case id := <-runs:
+						assert.Equal(t, "startup", id)
+					case <-time.After(serveLifecycleTestTimeout):
+						require.FailNow(t, "refresh not requested")
+					}
+					assert.Empty(t, runs)
+				} else if auto {
+					assert.Equal(t, 1, builds)
+				} else {
+					assert.Zero(t, builds)
+					assert.Equal(t, api.AnalyticsModeSQLFallback, mode)
+				}
+			})
+		}
+	}
+}
+
+func TestOpenDaemonAnalyticsEngineChecksFullDriftBeforeBuild(t *testing.T) {
+	for _, rename := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rename-%t", rename), func(t *testing.T) {
+			c, st := openTestDaemonAnalyticsStore(t)
+			c.Analytics.Engine = config.AnalyticsEngineAuto
+			c.Analytics.AutoBuildCache = true
+			_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','fixture@example.test');
+INSERT INTO conversations (id,source_id,source_conversation_id,conversation_type,title) VALUES (1,1,'thread','email_thread','Before');
+INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at) VALUES (1,1,1,'first','email','2024-01-15 10:00:00');`)
+			require.NoError(t, err)
+			_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+			require.NoError(t, err)
+			_, err = st.DB().ExecContext(t.Context(), `INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at) VALUES (2,1,1,'second','email','2024-01-16 10:00:00');`)
+			require.NoError(t, err)
+			if rename {
+				_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET title='After' WHERE id=1`)
+				require.NoError(t, err)
+			}
+			old := daemonCacheRefresher
+			refresher := newBackgroundCacheRefresher(t.Context(), func(context.Context, string) error { return nil }, nil)
+			daemonCacheRefresher = refresher
+			t.Cleanup(func() {
+				require.NoError(t, refresher.Shutdown(context.WithoutCancel(t.Context())))
+				daemonCacheRefresher = old
+			})
+			calls := 0
+			stubBuildCacheSubprocess(t, func(ctx context.Context, full bool) error {
+				calls++
+				assert.Equal(t, rename, full)
+				_, err := buildCache(ctx, c.DatabaseDSN(), c.AnalyticsDir(), full)
+				return err
+			})
+			fired := false
+			engine, _, _, err := openDaemonAnalyticsEngineWithRebuild(t.Context(), c, st, startupCacheBuildIntentNone, func() { fired = true })
+			require.NoError(t, err)
+			require.NoError(t, engine.Close())
+			assert.Equal(t, 1, calls)
+			assert.Equal(t, rename, fired)
+		})
+	}
+}
+
+func TestOpenDaemonAnalyticsEngineRefreshesConversationDrift(t *testing.T) {
+	c, st := openTestDaemonAnalyticsStore(t)
+	c.Analytics.Engine = config.AnalyticsEngineAuto
+	c.Analytics.AutoBuildCache = true
+	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO sources (id,source_type,identifier) VALUES (1,'gmail','fixture@example.test');
+INSERT INTO conversations (id,source_id,source_conversation_id,conversation_type,title) VALUES (1,1,'thread','email_thread','Before');
+INSERT INTO messages (id,conversation_id,source_id,source_message_id,message_type,sent_at) VALUES (1,1,1,'first','email','2024-01-15 10:00:00');
+INSERT INTO participants (id,email_address,display_name) VALUES (1,'person@example.test','Person');`)
+	require.NoError(t, err)
+	_, err = buildCache(t.Context(), c.DatabaseDSN(), c.AnalyticsDir(), true)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE conversations SET title='After' WHERE id=1;
+INSERT INTO conversation_participants (conversation_id,participant_id) VALUES (1,1);`)
+	require.NoError(t, err)
+	oldBuild := runScheduledBuildCacheSubprocess
+	runScheduledBuildCacheSubprocess = func(ctx context.Context) error {
+		_, err := buildCacheScheduled(ctx, c.DatabaseDSN(), c.AnalyticsDir(), 0, time.Now)
+		return err
+	}
+	t.Cleanup(func() { runScheduledBuildCacheSubprocess = oldBuild })
+	ctx := testInvocationContext(t.Context(), c, invocationOptions{})
+	done := make(chan error, 1)
+	old := daemonCacheRefresher
+	refresher := newBackgroundCacheRefresher(ctx, func(ctx context.Context, id string) error {
+		err := rebuildCacheNow(ctx, id, nil)
+		done <- err
+		return err
+	}, nil)
+	daemonCacheRefresher = refresher
+	t.Cleanup(func() {
+		require.NoError(t, refresher.Shutdown(context.WithoutCancel(t.Context())))
+		daemonCacheRefresher = old
+	})
+	engine, _, _, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, st, startupCacheBuildIntentNone, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, engine.Close()) })
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(serveLifecycleTestTimeout):
+		require.FailNow(t, "refresh did not finish")
+	}
+	assert.False(t, cacheNeedsBuildForScheduledRefresh(ctx, c.DatabaseDSN(), c.AnalyticsDir()).NeedsBuild)
+	duck, ok := engine.(*query.DuckDBEngine)
+	require.True(t, ok)
+	result, err := duck.Explore(ctx, query.ExploreRequest{Context: query.Context{ParticipantIDs: []int64{1}}, Page: query.PageSpec{Limit: 10}})
+	require.NoError(t, err)
+	require.Len(t, result.Rows, 1)
+}
