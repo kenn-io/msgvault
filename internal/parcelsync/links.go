@@ -30,6 +30,13 @@ func readStored(stored store.StoredMessage, kind string) (messageimport.Imported
 		return prior, errUnreadableStored
 	}
 	for field := range prior.Metadata {
+		if field == "writer_version" {
+			version, ok := prior.Metadata[field].(float64)
+			if !ok || version != storedVersion {
+				return prior, errUnreadableStored
+			}
+			continue
+		}
 		switch kind {
 		case statusMessageType:
 			switch field {

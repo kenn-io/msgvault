@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -20,6 +21,8 @@ import (
 const (
 	statusMessageType = "parcel_delivery"
 	eventMessageType  = "parcel_event"
+	// Increment whenever the stored Parcel representation changes semantics.
+	storedVersion = 1
 )
 
 var carrierCodePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -97,6 +100,10 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 		return fmt.Errorf("read archived Parcel messages: %w", err)
 	}
 	stored := prior[key]
+	currentIDs := make(map[int64]bool, len(prior))
+	for _, message := range prior {
+		currentIDs[message.ID] = true
+	}
 	previous, err := readStored(stored, statusMessageType)
 	if err != nil {
 		summary.Failed++
@@ -119,6 +126,7 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 	}
 	current.Related = refs
 	result, err := writer.Write(ctx, current)
+	currentIDs[result.MessageID] = true
 	if err == nil || result.Changed {
 		countWrite(result, summary)
 	}
@@ -142,6 +150,7 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 				message.Related = refs
 				var result apiimport.Write
 				result, err = writer.Write(ctx, message)
+				currentIDs[result.MessageID] = true
 				if err == nil || result.Changed {
 					countWrite(result, summary)
 				}
@@ -150,6 +159,50 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 		if err != nil {
 			summary.Failed++
 			collected = errors.Join(collected, fmt.Errorf("archive Parcel scan %s: %w", id, err), st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "archive_error", ErrorMessage: err.Error()}))
+		}
+	}
+	// Parcel can omit previously returned events. Refresh their links from the
+	// archived representation so later dispatch mail is linked to every scan.
+	for afterID := int64(0); ; {
+		batch, err := st.ScanArchivedRawMessagesForConversation(ctx, sourceID, key, messageimport.RawFormat, afterID, 100)
+		if err != nil {
+			return errors.Join(collected, fmt.Errorf("read archived Parcel scans: %w", err))
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for _, row := range batch {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(collected, err)
+			}
+			if jobctx.PreemptionRequested(ctx) {
+				return errors.Join(collected, jobctx.ErrYieldedToWaiter)
+			}
+			afterID = row.MessageID
+			if currentIDs[row.MessageID] {
+				continue
+			}
+			message, err := readStored(store.StoredMessage{ID: row.MessageID, Raw: row.RawData}, eventMessageType)
+			if err == nil {
+				for _, ref := range refs {
+					if !slices.Contains(message.Related, ref) {
+						message.Related = append(message.Related, ref)
+					}
+				}
+				if message.Metadata == nil {
+					message.Metadata = make(map[string]any)
+				}
+				message.Metadata["writer_version"] = storedVersion
+				var result apiimport.Write
+				result, err = writer.Write(ctx, message)
+				if err == nil || result.Changed {
+					countWrite(result, summary)
+				}
+			}
+			if err != nil {
+				summary.Failed++
+				collected = errors.Join(collected, fmt.Errorf("archive Parcel scan %d: %w", row.MessageID, err))
+			}
 		}
 	}
 	return collected
@@ -193,7 +246,8 @@ func deliveryMessage(key string, item delivery, observedAt time.Time, loc *time.
 		Title:        title, BodyText: strings.Join(body, "\n"), SentAt: observedAt.Format(time.RFC3339Nano),
 		Records: []mailrecords.ImportedRecord{{Type: "ParcelDelivery", Fields: fields}},
 		Metadata: map[string]any{
-			"carrier": item.CarrierCode, "tracking_number": item.TrackingNumber,
+			"writer_version": storedVersion,
+			"carrier":        item.CarrierCode, "tracking_number": item.TrackingNumber,
 			"status_code": *item.StatusCode, "date_expected": item.DateExpected, "date_expected_end": item.DateExpectedEnd,
 			"timestamp_expected": item.TimestampExpected, "timestamp_expected_end": item.TimestampExpectedEnd,
 		},
@@ -221,7 +275,8 @@ func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.L
 		}, "\n")),
 		SentAt: when.UTC().Format(time.RFC3339Nano),
 		Metadata: map[string]any{
-			"carrier": fields["carrier"], "tracking_number": fields["tracking_number"],
+			"writer_version": storedVersion,
+			"carrier":        fields["carrier"], "tracking_number": fields["tracking_number"],
 			"date": scan.Date, "location": scan.Location, "additional": scan.Additional,
 		},
 	}, nil

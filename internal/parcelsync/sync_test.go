@@ -366,6 +366,62 @@ func TestSyncPreservesNewerScans(t *testing.T) {
 	}
 }
 
+func TestSyncLinksOmittedScanAndRefusesNewerWriter(t *testing.T) {
+	f := storetest.New(t)
+	events := `{"event":"first","date":"2026-12-01"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[%s]}]}`, events)
+	}))
+	defer server.Close()
+	client, err := NewClient("key")
+	require.NoError(t, err)
+	client.base = server.URL
+	syncer := NewSyncer(f.Store, client, "parcel@example.test")
+	first, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	key := "fedex:ABC123"
+	scan := scanID(key, event{Description: "first", Date: "2026-12-01"})
+	ids := []string{key, scan}
+	stored, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", ids)
+	require.NoError(t, err)
+	mail := f.NewMessage().WithSourceMessageID("late-mail").WithSubject("Tracking ABC123").Create(t, f.Store)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<late@example.test>", mail)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpsertFTS(mail, "Tracking ABC123", "", "", "", ""))
+	events = ""
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	for _, id := range ids {
+		msg, err := f.Store.GetMessageContext(t.Context(), stored[id].ID)
+		require.NoError(t, err)
+		assert.Contains(t, msg.LinkedMessageIDs, mail)
+	}
+	msg, err := f.Store.GetMessageContext(t.Context(), mail)
+	require.NoError(t, err)
+	assert.Contains(t, msg.LinkedMessageIDs, stored[scan].ID)
+	for _, id := range ids {
+		t.Run(id, func(t *testing.T) {
+			before, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{id})
+			require.NoError(t, err)
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal(before[id].Raw, &raw))
+			raw["metadata"].(map[string]any)["writer_version"] = storedVersion + 1
+			raw["body_text"] = "newer writer's detail"
+			future, err := json.Marshal(raw)
+			require.NoError(t, err)
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE message_raw SET raw_data = ?, compression = '' WHERE message_id = ?`), future, stored[id].ID)
+			require.NoError(t, err)
+			_, err = syncer.Sync(t.Context())
+			require.ErrorContains(t, err, "unreadable raw data")
+			after, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{id})
+			require.NoError(t, err)
+			assert.Equal(t, future, after[id].Raw)
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE message_raw SET raw_data = ?, compression = '' WHERE message_id = ?`), before[id].Raw, stored[id].ID)
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestSyncLetterOnlyTracking(t *testing.T) {
 	f := storetest.New(t)
 	var mail []int64
