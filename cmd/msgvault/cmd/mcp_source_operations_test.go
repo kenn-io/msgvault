@@ -742,6 +742,19 @@ func TestListChangesPreservesActionableRefusals(t *testing.T) {
 	}
 }
 
+func TestListChangesStartNowPreservesUnauthorized(t *testing.T) {
+	client := newMCPDaemonClient(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/health", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized","message":"Grant revoked"}`))
+	})
+	backend := &daemonMCPOperations{client: client, delegated: true, supported: []string{"list_changes"}}
+	result, err := backend.ExecuteOperation(t.Context(), "list_changes", map[string]any{"start": "now"})
+	require.NoError(t, err)
+	assert.Equal(t, operationFailure("unauthorized", false), result)
+}
+
 func TestListChangesStartNowRequiresSupport(t *testing.T) {
 	for _, version := range []string{"5.115.0", "5.+116.0", "6.0.0"} {
 		t.Run(version, func(t *testing.T) {

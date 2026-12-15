@@ -158,6 +158,9 @@ func (b *daemonMCPOperations) executeSourceOperation(ctx context.Context, name s
 			// Check at the time of the request, only for this opt-in.
 			health, healthErr := b.client.Health(ctx)
 			if healthErr != nil {
+				if apiErr, ok := errors.AsType[*daemonclient.APIError](healthErr); ok && apiErr.Status == http.StatusUnauthorized {
+					return operationFailure("unauthorized", false), true, nil
+				}
 				return mcpRequestFailure(healthErr, false), true, healthErr
 			}
 			if health == nil || health.APISchemaVersion == nil || !apiprotocol.SupportsChangesStartNow(*health.APISchemaVersion) {

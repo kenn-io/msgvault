@@ -1288,6 +1288,18 @@ func TestAgentChangeFeedScopeAndCursor(t *testing.T) {
 		}, 5*time.Second, 10*time.Millisecond)
 	})
 
+	t.Run("start now rejects NULL watermarks only in authorized sources", func(t *testing.T) {
+		_, err := st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET content_changed_at = NULL WHERE id = ?"), bID)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, get(one, "?start=now").Code)
+		for _, token := range []string{wider, "owner"} {
+			w := get(token, "?start=now")
+			require.Equal(t, http.StatusInternalServerError, w.Code)
+			assert.Equal(t, "internal_error", decodeErrorEnvelope(t, w).Error)
+			assert.NotContains(t, w.Body.String(), "next_cursor")
+		}
+	})
+
 	_, _, err = st.RemoveSourceSerialized(t.Context(), a.ID)
 	requirements.NoError(err)
 	replacement, replacementID, err := testutil.CreateIndexedSourceMessage(t.Context(), st, a.Identifier, "replacement", "replacement feed", "")
