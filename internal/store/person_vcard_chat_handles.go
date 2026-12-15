@@ -2,8 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -17,13 +19,13 @@ const chatHandlesEnabledSQL = `EXISTS (SELECT 1 FROM carddav_address_books
 // PersonVCardChatHandle keeps only the value to render and its local owner.
 // Neither provider keys nor room provenance belong on a published card.
 type PersonVCardChatHandle struct {
-	NormalizedValue string `json:"normalized_value"`
-	ObservationID   int64  `json:"observation_id"`
+	NormalizedValue string `json:"-"`
+	ObservationID   int64  `json:"-"`
 	Service         string `json:"service"`
 	Value           string `json:"value"`
 }
 
-func (h PersonVCardChatHandle) IdentityKey() string {
+func (h PersonVCardChatHandle) identityKey() string {
 	return addressIdentityKey(h.Service, "", "", h.NormalizedValue)
 }
 
@@ -41,7 +43,9 @@ func (h PersonVCardChatHandle) VCardProjection(version vcard.Version) (PersonCon
 	return projection, "SERVICE-TYPE"
 }
 
-func loadPersonVCardChatHandlesTx(ctx context.Context, tx *loggedTx, personID, bookID int64, href string) ([]PersonVCardChatHandle, error) {
+func loadPersonVCardChatHandlesTx(
+	ctx context.Context, tx *loggedTx, personID, bookID int64, href string, points []PersonContactPoint,
+) ([]PersonVCardChatHandle, error) {
 	var enabled bool
 	if err := tx.QueryRowContext(ctx, `SELECT is_write_target AND chat_handles
 		AND (? = '' OR EXISTS (
@@ -58,7 +62,7 @@ func loadPersonVCardChatHandlesTx(ctx context.Context, tx *loggedTx, personID, b
 	// normalizes phone numbers. Only an exact, classified anchor on the
 	// same participant can supply the label. Provider keys stay opaque.
 	rows, err := tx.QueryContext(ctx, `
-		SELECT o.id, o.address_kind, s.slug, o.original_value, o.normalized_value
+		SELECT o.id, o.address_kind, s.slug, o.original_value, o.normalized_value, o.normalization
 		FROM person_participants p
 		JOIN participant_contact_observations o ON o.participant_id = p.participant_id
 		LEFT JOIN participant_identifiers i ON o.service_id IS NULL AND o.address_kind = 'username'
@@ -77,20 +81,99 @@ func loadPersonVCardChatHandlesTx(ctx context.Context, tx *loggedTx, personID, b
 	for rows.Next() {
 		var handle PersonVCardChatHandle
 		var kind ContactAddressKind
-		if err := rows.Scan(&handle.ObservationID, &kind, &handle.Service, &handle.Value, &handle.NormalizedValue); err != nil {
+		var normalization string
+		if err := rows.Scan(&handle.ObservationID, &kind, &handle.Service, &handle.Value, &handle.NormalizedValue, &normalization); err != nil {
 			return nil, err
 		}
-		key := handle.IdentityKey()
-		if seen[key] || !publicChatHandle(kind, handle.Value) {
+		// Phone-first services can reduce different usernames to identical digits.
+		if kind == ContactAddressUsername && normalization == NormalizationPhoneE164 {
+			handle.NormalizedValue = strings.ToLower(handle.Value)
+		}
+		key := handle.identityKey()
+		if seen[key] || !publicChatHandle(kind, handle.Service, handle.Value) {
 			continue
 		}
 		seen[key] = true
 		handles = append(handles, handle)
 	}
-	return handles, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Suppress only curated values that render on this card. Do this before
+	// fingerprinting so a hidden handle cannot turn a remote edit into a conflict.
+	var version vcard.Version
+	for _, point := range points {
+		key := point.IdentityKey
+		if point.Normalization == NormalizationPhoneE164 && point.AddressKind == ContactAddressSocial {
+			key = contactPointIdentityKey(point.AddressKind, point.ServiceSlug, point.ScopeKind, point.ScopeValue, strings.ToLower(point.OriginalValue))
+		}
+		if !seen[key] {
+			continue
+		}
+		projection, ok := point.VCardProjection()
+		if !ok {
+			continue
+		}
+		if vcard.IsV4OnlyProperty(projection.Property) {
+			if version == "" {
+				version, err = chatHandleVersionTx(ctx, tx, personID, bookID, href)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if version == vcard.Version30 {
+				continue
+			}
+		}
+		delete(seen, key)
+	}
+	if len(seen) == len(handles) {
+		return handles, nil
+	}
+	if len(seen) == 0 {
+		return nil, nil
+	}
+	return slices.DeleteFunc(handles, func(h PersonVCardChatHandle) bool { return !seen[h.identityKey()] }), nil
 }
 
-func publicChatHandle(kind ContactAddressKind, value string) bool {
+func chatHandleVersionTx(ctx context.Context, tx *loggedTx, personID, bookID int64, href string) (vcard.Version, error) {
+	var versions []byte
+	var stored vcard.Version
+	err := tx.QueryRowContext(ctx, `SELECT supported_vcard_versions, COALESCE((
+		SELECT e.resource_metadata -> 'render' ->> 'stored_version'
+		FROM carddav_resources r JOIN vcard_resource_envelopes e
+		  ON e.source_ref = ? AND e.source_resource_uid = r.href
+		WHERE r.address_book_id = b.id AND r.person_id = ? AND (? = '' OR r.href = ?)
+		LIMIT 1), '') FROM carddav_address_books b WHERE b.id = ?`,
+		fmt.Sprintf("carddav:%d", bookID), personID, href, href, bookID).Scan(&versions, &stored)
+	if err != nil {
+		return "", err
+	}
+	var book CardDAVAddressBook
+	if err := json.Unmarshal(versions, &book.SupportedVCardVersions); err != nil {
+		return "", err
+	}
+	return book.PublicationVersion(stored), nil
+}
+
+// PublicationVersion preserves an existing card's format. New cards use v4
+// only when it is the sole advertised version.
+func (book CardDAVAddressBook) PublicationVersion(stored vcard.Version) vcard.Version {
+	if stored == vcard.Version30 || stored == vcard.Version40 {
+		return stored
+	}
+	if len(book.SupportedVCardVersions) == 0 {
+		return vcard.Version30
+	}
+	for _, version := range book.SupportedVCardVersions {
+		if version != string(vcard.Version40) {
+			return vcard.Version30
+		}
+	}
+	return vcard.Version40
+}
+
+func publicChatHandle(kind ContactAddressKind, service, value string) bool {
 	if value == "" || strings.IndexFunc(value, unicode.IsSpace) >= 0 || strings.IndexFunc(value, unicode.IsControl) >= 0 {
 		return false
 	}
@@ -101,7 +184,11 @@ func publicChatHandle(kind ContactAddressKind, value string) bool {
 	if strings.Contains(value, ":") || strings.HasPrefix(value, "!") {
 		return false
 	}
-	_, err := uuid.Parse(strings.TrimPrefix(value, "@"))
+	name := strings.TrimPrefix(value, "@")
+	if name == "" || (service == "telegram" && strings.Trim(name, "0123456789") == "") {
+		return false
+	}
+	_, err := uuid.Parse(name)
 	return err != nil
 }
 

@@ -3,6 +3,7 @@ package vcard
 import (
 	"encoding/json/v2"
 	"errors"
+	"strings"
 )
 
 var ErrResourceOwnershipMismatch = errors.New("vCard resource ownership cannot be matched unambiguously")
@@ -54,6 +55,13 @@ func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bo
 		}
 		k := key(prepared.RenderMetadata.StoredVersion, occurrence)
 		matches := canonicalBySemantic[k]
+		if len(matches) == 0 && mapping.Table == "participant_contact_observations" {
+			// Providers can add a group or spell out a default URI type. Only
+			// rebind a unique generated profile, never a lookalike in residue.
+			if index := uniqueChatProfile(canonical, occurrence.Property); index >= 0 && uniqueChatProfile(prepared, occurrence.Property) >= 0 {
+				matches = []int{index}
+			}
+		}
 		if len(matches) != preparedCount[k] {
 			if requireAll {
 				return ResourceEnvelope{}, ErrResourceOwnershipMismatch
@@ -72,4 +80,45 @@ func RebindResourceOwnership(prepared, canonical ResourceEnvelope, requireAll bo
 		return ResourceEnvelope{}, err
 	}
 	return canonical, nil
+}
+
+// SameChatProfile tolerates provider spelling changes only when comparing
+// generated profiles. Persisted semantic hashes retain their original rules.
+func SameChatProfile(a, b Property) bool {
+	if a.Name != b.Name || (a.Name != "SOCIALPROFILE" && a.Name != "X-SOCIALPROFILE") {
+		return false
+	}
+	return CompareSemanticProperties(chatProfileIdentity(a), chatProfileIdentity(b)) == 0
+}
+
+func chatProfileIdentity(property Property) SemanticProperty {
+	p := NormalizeSemanticProperty(Version40, property)
+	p.Group = ""
+	if p.Name == "SOCIALPROFILE" {
+		if p.ValueType == "" {
+			p.ValueType = valueTypeURI
+			p.RawValue = canonicalURI(p.RawValue)
+		}
+		for _, param := range p.Parameters {
+			if param.Name == "SERVICE-TYPE" {
+				for i, value := range param.Values {
+					param.Values[i] = strings.ToLower(value)
+				}
+			}
+		}
+	}
+	return p
+}
+
+func uniqueChatProfile(envelope ResourceEnvelope, want Property) int {
+	index := -1
+	for i, occurrence := range envelope.PropertyTree {
+		if SameChatProfile(occurrence.Property, want) {
+			if index >= 0 {
+				return -1
+			}
+			index = i
+		}
+	}
+	return index
 }

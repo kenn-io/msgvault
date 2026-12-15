@@ -240,6 +240,9 @@ func newCardDAVCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if chatHandles && (!writeTarget || !subscribed) {
+			return errors.New("--chat-handles requires --write-target and --subscribed")
+		}
 		client, _, err := OpenHTTPStore(cmd.Context())
 		if err != nil {
 			return err

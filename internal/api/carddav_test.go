@@ -1785,6 +1785,18 @@ func TestCardDAVChatHandleRoles(t *testing.T) {
 	require.NoError(t, err)
 	svc := carddav.NewService(st, nil)
 	path := fmt.Sprintf("/api/v1/carddav/books/%d", books[0].ID)
+	for _, body := range []string{
+		`{"write_target":true,"subscribed":true,"lookup_source":true,"chat_handles":null}`,
+		`{"write_target":false,"subscribed":false,"lookup_source":false,"chat_handles":true}`,
+		`{"write_target":true,"subscribed":false,"lookup_source":false,"chat_handles":true}`,
+	} {
+		resp := cardDAVRouteResponse(t, svc, http.MethodPatch, path, body)
+		require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+		assert.Contains(t, resp.Body.String(), "chat_handles")
+	}
+	saved, err := svc.ListBooks(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, books, saved)
 	for _, tc := range []struct {
 		field string
 		want  bool

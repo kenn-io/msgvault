@@ -102,7 +102,7 @@ func TestNonWriteConflictPreservesOrdinaryPublicationAcrossRecovery(t *testing.T
 			require.True(books[0].IsChatHandles)
 			assert.Contains(string(fixtures["/books/personal/"].body), "X-SOCIALPROFILE")
 			s := books[1]
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), s.ID, store.CardDAVBookRoles{IsSubscribed: true, ChatHandles: new(true)}, nil))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), s.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			books, err = st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
 			require.NoError(err)
 			s = books[1]
@@ -238,7 +238,7 @@ func TestLegacyNonWriteConflictRecoveryDoesNotEnrollPublication(t *testing.T) {
 
 func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 	t.Parallel()
-	for _, change := range []string{"inference", "book", "generation", "capability", "withdrawn handle"} {
+	for _, change := range []string{"inference", "book", "generation", "capability"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 			require := require.New(t)
@@ -252,13 +252,7 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 			require.NoError(err)
 			_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: account.ConnectionGeneration, SyncRevision: book.SyncRevision, Upserts: []store.CardDAVRemoteResource{{Href: book.CanonicalURL + "person.vcf", RemoteUID: "person", RemoteETag: `"base"`, RemoteBody: body, SemanticHash: hash}}})
 			require.NoError(err)
-			var participant, observation int64
-			roles := store.CardDAVBookRoles{IsSubscribed: true}
-			if change == "withdrawn handle" {
-				participant, observation = linkTelegramHandle(t, st, personID)
-				roles.IsWriteTarget, roles.ChatHandles = true, new(true)
-			}
-			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, roles, nil))
+			require.NoError(st.SetCardDAVBookRolesContext(t.Context(), book.ID, store.CardDAVBookRoles{IsSubscribed: true}, nil))
 			appendInferenceReviewNote(t, st, personID, "First inference")
 			mapping, err := st.GetCardDAVResourceForPersonContext(t.Context(), book.ID, personID)
 			require.NoError(err)
@@ -284,9 +278,6 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 			if change != "inference" {
 				wantErr := store.ErrCardDAVReviewStale
 				switch change {
-				case "withdrawn handle":
-					require.Contains(string(pending.OutgoingBody), "SERVICE-TYPE=telegram")
-					err = st.SupersedeParticipantObservationContext(t.Context(), participant, observation, nil)
 				case "book":
 					_, err = st.ApplyCardDAVSyncPlanContext(t.Context(), store.CardDAVSyncPlan{AddressBookID: book.ID, ConnectionGeneration: pending.ConnectionGeneration, SyncRevision: pending.BookSyncRevision, NextSyncToken: "advanced"})
 				case "generation":
@@ -321,7 +312,6 @@ func TestConflictOwnedAbsentCreateRecovery(t *testing.T) {
 				require.NoError(service.ResolveConflict(t.Context(), c.ID, ResolutionKeepLocal))
 				assert.Equal(1, fixture.puts)
 				assert.Contains(string(fixture.body), "New inference after captured intent")
-				assert.NotContains(string(fixture.body), "SERVICE-TYPE=telegram")
 				return
 			}
 			require.NoError(service.ResolveConflict(t.Context(), c.ID, ResolutionKeepLocal))

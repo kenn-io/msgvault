@@ -77,7 +77,7 @@ func (s *Store) ValidateCardDAVPendingCreateRetryContext(ctx context.Context, pe
 		if !current.HasExactBodyApproval() {
 			return ErrCardDAVInferenceReviewRequired
 		}
-		handles, err := loadPersonVCardChatHandlesTx(ctx, tx, current.PersonID, current.AddressBookID, current.Href)
+		handles, err := loadPersonVCardChatHandlesTx(ctx, tx, current.PersonID, current.AddressBookID, current.Href, nil)
 		if err != nil {
 			return err
 		}

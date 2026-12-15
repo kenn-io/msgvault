@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -168,7 +169,7 @@ func (s *Store) loadPersonVCardSnapshotTx(
 		)
 	}
 	if bookID != 0 {
-		snapshot.ChatHandles, err = loadPersonVCardChatHandlesTx(ctx, tx, personID, bookID, href)
+		snapshot.ChatHandles, err = loadPersonVCardChatHandlesTx(ctx, tx, personID, bookID, href, profile.ContactPoints)
 		if err != nil {
 			return nil, err
 		}
@@ -396,6 +397,15 @@ func personVCardSnapshotFingerprint(snapshot *PersonVCardSnapshot) (string, erro
 func personVCardFingerprintView(snapshot *PersonVCardSnapshot) PersonVCardSnapshot {
 	view := *snapshot
 	view.Fingerprint = ""
+	// Interchangeable observations can change ownership and row order
+	// without changing the set of published service/value pairs.
+	view.ChatHandles = slices.Clone(snapshot.ChatHandles)
+	slices.SortFunc(view.ChatHandles, func(a, b PersonVCardChatHandle) int {
+		if a.Service != b.Service {
+			return strings.Compare(a.Service, b.Service)
+		}
+		return strings.Compare(a.Value, b.Value)
+	})
 	view.Profile.Person = vcardFingerprintPerson(view.Profile.Person)
 	view.Employments = slices.Clone(view.Employments)
 	for i := range view.Employments {

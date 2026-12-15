@@ -494,17 +494,17 @@ func (s *Store) RecordContactObservationContext(
 				return err
 			}
 		}
+		eligible, err := fullObservationTx(ctx, tx, result.Observation.Envelope.ID)
+		if err != nil || !eligible {
+			return err
+		}
+
 		if !skipConversationSupport && input.ScopeKind == nil && input.ScopeValue == nil &&
 			(input.AddressKind == ContactAddressUsername || (input.AddressKind == ContactAddressURL && hasService)) {
 			if err := s.bumpParticipantPersonsVCardProjectionsTx(ctx, tx, participantID); err != nil {
 				return err
 			}
 		}
-		eligible, err := fullObservationTx(ctx, tx, result.Observation.Envelope.ID)
-		if err != nil || !eligible {
-			return err
-		}
-
 		result.CandidateIDs, err = s.recordObservationConflictsTx(ctx, tx, result.Observation, serviceID)
 		if err != nil {
 			return err

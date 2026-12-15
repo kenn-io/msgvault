@@ -90,7 +90,10 @@ func TestChatHandleEvidence(t *testing.T) {
 	classify(other)
 	record(full, other, "wrong.02", store.ContactAddressUsername, nil)
 	record(full, store.ProviderIdentityKey("signal", "service", "", "123"), "native.03", store.ContactAddressUsername, nil)
+	beforeCold := snapshot()
 	record(cold, anchor, "cold.04", store.ContactAddressUsername, nil)
+	assert.Equal(t, beforeCold.ProjectionRevision, snapshot().ProjectionRevision)
+	record(full, store.ProviderIdentityKey("telegram", "service", "", "123456789"), "123456789", store.ContactAddressUsername, new("telegram"))
 	record(full, anchor, "opaque", store.ContactAddressProviderIdentity, new("signal"))
 	for _, value := range []string{"8aeb54ce-5654-410d-a318-ed95dd866f32", "!room:bridge.example", "@alice:bridge.example", "two words"} {
 		record(full, anchor, value, store.ContactAddressUsername, nil)
@@ -135,7 +138,6 @@ func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
 		roles store.CardDAVBookRoles
 		want  [2]bool
 	}{
-		{1, store.CardDAVBookRoles{IsSubscribed: true, ChatHandles: new(true)}, [2]bool{}},
 		{0, optIn, [2]bool{true, false}},
 		{0, store.CardDAVBookRoles{IsSubscribed: true}, [2]bool{}},
 		{0, target, [2]bool{}},

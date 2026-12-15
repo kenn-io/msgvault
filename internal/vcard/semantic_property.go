@@ -31,7 +31,7 @@ func NormalizeSemanticProperty(version Version, property Property) SemanticPrope
 		for _, value := range parameter.Values {
 			decoded := value.Decoded
 			if parameter.Name == "TYPE" || parameter.Name == "ENCODING" ||
-				parameter.Name == "SERVICE-TYPE" || parameter.Name == "MEDIATYPE" {
+				parameter.Name == "VALUE" || parameter.Name == "MEDIATYPE" {
 				decoded = strings.ToLower(decoded)
 			}
 			values = append(values, decoded)

@@ -200,7 +200,7 @@ func (s *Store) ValidateCardDAVConflictCreateRetryContext(ctx context.Context, p
 		if !cardDAVConflictBookAllowsMutation(source.Book, CardDAVMutationCreate) {
 			return ErrCardDAVNoWriteTarget
 		}
-		return validateCardDAVRetryHandles(current.OutgoingEnvelopeMetadata, source.Snapshot.ChatHandles)
+		return nil
 	})
 }
 

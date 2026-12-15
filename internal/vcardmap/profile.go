@@ -340,10 +340,6 @@ func (opts ProjectOptions) projectContactPoints(
 	points := snapshot.Profile.ContactPoints
 	properties := make([]projectedProperty, 0, len(points))
 	retained := make([]retainedOwner, 0)
-	var rendered map[string]bool
-	if len(snapshot.ChatHandles) > 0 {
-		rendered = make(map[string]bool)
-	}
 	for _, point := range points {
 		projected, ok, err := projectContactPoint(point)
 		if err != nil {
@@ -351,18 +347,12 @@ func (opts ProjectOptions) projectContactPoints(
 		}
 		if ok {
 			properties = append(properties, projected)
-			if rendered != nil && (opts.Version != vcard.Version30 || !vcard.IsV4OnlyProperty(projected.Property.Name)) {
-				rendered[point.IdentityKey] = true
-			}
 		} else {
 			retained = append(retained,
 				retainInResource(ownerContactPoint.row(point.Envelope.ID), point.Envelope))
 		}
 	}
 	for _, handle := range snapshot.ChatHandles {
-		if rendered[handle.IdentityKey()] {
-			continue
-		}
 		projection, serviceParam := handle.VCardProjection(opts.Version)
 		property, err := contactProperty(projection, serviceParam, store.ValueEnvelope{})
 		if err != nil {

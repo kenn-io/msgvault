@@ -325,8 +325,9 @@ Omit `--lookup-source` if that role is off. Use `--chat-handles=false` with
 the same roles to stop sharing handles. Finish pending writes first. Omitting
 `--chat-handles` keeps the setting while the book remains the write target.
 Removing the role or switching targets clears consent on the former target.
-You must opt in again if you switch back. A book without the write-target
-role always has sharing off, even if you pass `--chat-handles`.
+You must opt in again if you switch back. Enabling handles requires both
+`--write-target` and `--subscribed`. If either is missing, the command leaves
+the book unchanged.
 
 API schema 5.118.0 adds the optional boolean `chat_handles` to
 `PATCH /api/v1/carddav/books/{id}` with the same rules. Book responses omit

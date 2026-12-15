@@ -1444,11 +1444,16 @@ func (s *Server) writeCardDAVOperationError(
 		writeError(w, http.StatusConflict, "carddav_roles_changed", "CardDAV address book roles changed; read the books again before retrying")
 	case errors.Is(err, store.ErrCardDAVReviewStale):
 		writeError(w, http.StatusConflict, "carddav_review_stale", "CardDAV publication review is stale; preview again before approving")
+	case errors.Is(err, store.ErrCardDAVChatHandlesTarget):
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles requires write_target and subscribed")
+	case errors.Is(err, store.ErrCardDAVWriteTargetSubscribed):
+		writeError(w, http.StatusConflict, "conflict", "Set subscribed to true for the write target")
+	case errors.Is(err, store.ErrCardDAVReadOnlyAddressBook):
+		writeError(w, http.StatusConflict, "conflict", "Check create, update and delete permissions on the write target")
+	case errors.Is(err, store.ErrCardDAVRoleChangePending):
+		writeError(w, http.StatusConflict, "conflict", "Check existing publications, pending writes and unresolved conflicts before changing roles")
 	case errors.Is(err, store.ErrCardDAVStalePlan),
 		errors.Is(err, store.ErrCardDAVSyncActive),
-		errors.Is(err, store.ErrCardDAVWriteTargetSubscribed),
-		errors.Is(err, store.ErrCardDAVReadOnlyAddressBook),
-		errors.Is(err, store.ErrCardDAVRoleChangePending),
 		errors.Is(err, store.ErrCardDAVPublicationMismatch),
 		errors.Is(err, store.ErrCardDAVResourceAmbiguous),
 		errors.Is(err, store.ErrCardDAVNoWriteTarget):
@@ -1608,7 +1613,12 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req CardDAVBookRolesRequest
-	if !decodeCardDAV(w, r, &req) {
+	fields, ok := decodeEntityRequestFields(w, r, &req, "CardDAV book roles")
+	if !ok {
+		return
+	}
+	if isJSONNull(fields["chat_handles"]) {
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles must be a boolean")
 		return
 	}
 	if req.WriteTarget == nil || req.Subscribed == nil || req.LookupSource == nil {

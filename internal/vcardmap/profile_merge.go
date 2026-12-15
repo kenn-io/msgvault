@@ -339,6 +339,9 @@ func projectedEdits(
 				return nil, err
 			}
 			original := occurrences[binding.identity.Key()].Property
+			if binding.property.Owner.Table == ownerChatHandle.table && vcard.SameChatProfile(identified, original) {
+				continue
+			}
 			property = withCarriedParameters(identified, original, binding.property.CarriedParameters)
 		}
 		edits = append(edits, vcard.PropertyEdit{

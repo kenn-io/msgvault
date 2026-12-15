@@ -103,6 +103,7 @@ type CardDAVBookRoleExpectation struct {
 
 var (
 	ErrCardDAVAddressBookNotFound     = errors.New("CardDAV address book not found")
+	ErrCardDAVChatHandlesTarget       = errors.New("chat handles require a subscribed CardDAV write target")
 	ErrCardDAVWriteTargetSubscribed   = errors.New("CardDAV write target must remain subscribed")
 	ErrCardDAVReadOnlyAddressBook     = errors.New("CardDAV address book is read-only")
 	ErrCardDAVRoleChangePending       = errors.New("CardDAV role change would strand remote ownership or intent")
@@ -552,6 +553,9 @@ func (s *Store) SetCardDAVBookRolesContext(
 	if bookID <= 0 {
 		return ErrCardDAVAddressBookNotFound
 	}
+	if roles.ChatHandles != nil && *roles.ChatHandles && (!roles.IsWriteTarget || !roles.IsSubscribed) {
+		return ErrCardDAVChatHandlesTarget
+	}
 	if roles.IsWriteTarget && !roles.IsSubscribed {
 		return ErrCardDAVWriteTargetSubscribed
 	}
@@ -626,7 +630,10 @@ func (s *Store) SetCardDAVBookRolesContext(
 			currentTarget != expected.WriteTargetBookID) {
 			return ErrCardDAVRolesChanged
 		}
-		if roles.IsWriteTarget && (cardDAVCapabilityDenied(canCreate) ||
+		// Lost permissions must not trap consent on a settled target. The
+		// pending-write guard below still applies before disabling sharing.
+		withdrawing := current.IsWriteTarget && currentHandles && roles.ChatHandles != nil && !*roles.ChatHandles
+		if roles.IsWriteTarget && !withdrawing && (cardDAVCapabilityDenied(canCreate) ||
 			cardDAVCapabilityDenied(canUpdate) || cardDAVCapabilityDenied(canDelete)) {
 			return ErrCardDAVReadOnlyAddressBook
 		}

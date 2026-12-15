@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -106,6 +105,10 @@ func (s *Service) reconcilePublications(ctx context.Context, skip map[int64]bool
 	return errors.Join(failures...)
 }
 
+// A withdrawn create still needs a fresh publication. Report that to a direct
+// caller, but let automatic recovery proceed with the rest of the sync.
+var errWithdrawnCreate = fmt.Errorf("%w: discarded withdrawn chat handles", store.ErrCardDAVReviewStale)
+
 func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64, pendingOnly bool) (bool, error) {
 	release, err := s.store.AcquireCardDAVPersonOperation(ctx, personID)
 	if err != nil {
@@ -122,7 +125,11 @@ func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64
 	if pendingOnly && publication.PendingOperation == "" {
 		return false, nil
 	}
-	return true, s.mutateUnlocked(ctx, Mutation{PersonID: personID, Desired: publication.Desired})
+	err = s.mutateUnlocked(ctx, Mutation{PersonID: personID, Desired: publication.Desired})
+	if errors.Is(err, errWithdrawnCreate) {
+		return true, nil
+	}
+	return true, err
 }
 
 func (s *Service) mutate(ctx context.Context, mutation Mutation) error {
@@ -280,15 +287,13 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 	person, book, resource, snapshot := source.Person, source.Book, source.Resource, source.Snapshot
 	var err error
 	var envelope vcard.ResourceEnvelope
-	version := publicationVersion(book.SupportedVCardVersions)
+	var stored vcard.Version
 	if resource != nil {
 		if source.Envelope == nil {
 			return vcard.ResourceEnvelope{}, store.ErrVCardResourceNotFound
 		}
 		envelope = source.Envelope.ResourceEnvelope
-		if envelope.RenderMetadata.StoredVersion == vcard.Version30 || envelope.RenderMetadata.StoredVersion == vcard.Version40 {
-			version = envelope.RenderMetadata.StoredVersion
-		}
+		stored = envelope.RenderMetadata.StoredVersion
 		envelope, err = adoptLegacyPublicationFullName(source, envelope)
 		if err != nil {
 			return vcard.ResourceEnvelope{}, err
@@ -311,6 +316,7 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		envelope.Href = envelope.SourceResourceUID
 		envelope.CanonicalPersonUID = person.VCardUID
 	}
+	version := book.PublicationVersion(stored)
 	opts := vcardmap.ProjectOptions{Version: version}
 	prepared, err := opts.ProjectPersonEnvelope(*snapshot, envelope)
 	if err != nil {
@@ -330,16 +336,6 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		}
 	}
 	return prepared.PrepareWireRender(version)
-}
-
-func publicationVersion(advertised []string) vcard.Version {
-	versions := slices.Clone(advertised)
-	slices.Sort(versions)
-	versions = slices.Compact(versions)
-	if len(versions) == 1 && versions[0] == string(vcard.Version40) {
-		return vcard.Version40
-	}
-	return vcard.Version30
 }
 
 func stripServerOwnedProperties(body []byte, version vcard.Version) ([]byte, error) {
@@ -532,7 +528,10 @@ func (s *Service) recoverCreate(ctx context.Context, pending *store.CardDAVPubli
 		if errors.Is(err, store.ErrCardDAVReviewStale) {
 			// Release the withdrawn bytes after canonical absence. Keep the
 			// desired publication so the next reconcile can render it afresh.
-			return errors.Join(err, s.store.RollbackCardDAVPublicationThrottleContext(ctx, pending, time.Time{}))
+			if rollbackErr := s.store.RollbackCardDAVPublicationThrottleContext(ctx, pending, time.Time{}); rollbackErr != nil {
+				return rollbackErr
+			}
+			return errWithdrawnCreate
 		}
 		return err
 	}

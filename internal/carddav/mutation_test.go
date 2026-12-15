@@ -6,14 +6,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
 func TestPublicationVersionUsesV4OnlyWhenItIsTheOnlyAdvertisedVersion(t *testing.T) {
 	t.Parallel()
-	assert.Equal(t, vcard.Version30, publicationVersion(nil))
-	assert.Equal(t, vcard.Version30, publicationVersion([]string{"3.0", "4.0"}))
-	assert.Equal(t, vcard.Version40, publicationVersion([]string{"4.0"}))
+	assert.Equal(t, vcard.Version30, store.CardDAVAddressBook{}.PublicationVersion(""))
+	assert.Equal(t, vcard.Version30, store.CardDAVAddressBook{SupportedVCardVersions: []string{"3.0", "4.0"}}.PublicationVersion(""))
+	assert.Equal(t, vcard.Version40, store.CardDAVAddressBook{SupportedVCardVersions: []string{"4.0"}}.PublicationVersion(""))
 }
 
 func TestPublicationHrefBuildsEscapedDirectCollectionChild(t *testing.T) {
