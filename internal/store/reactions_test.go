@@ -69,3 +69,26 @@ func TestReplaceReactionsRestoresRemovedReaction(t *testing.T) {
 	assert.Equal(known, createdAt.Time.UTC())
 	assert.False(removedAt.Valid, "a reaction in the current snapshot is active")
 }
+
+func TestReplaceReactionsAndMetadataRollback(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	source, err := st.GetOrCreateSource("inline", "fixture")
+	require.NoError(t, err)
+	conversationID, err := st.EnsureConversationWithType(source.ID, "chat:123", "group_chat", "Example group")
+	require.NoError(t, err)
+	id := insertStoreTestMessage(t, st, source.ID, conversationID, "message:1")
+	participantID, err := st.EnsureParticipantByIdentifier("inline", "example:user", "Example participant")
+	require.NoError(t, err)
+	original := sql.NullString{String: `{"unrelated":true}`, Valid: true}
+	require.NoError(t, st.SetMessageMetadata(id, original))
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_tapback BEFORE INSERT ON reactions BEGIN SELECT RAISE(ABORT, 'injected reaction failure'); END`)
+	require.NoError(t, err)
+	err = st.ReplaceReactionsAndMetadataContext(t.Context(), id, []store.ReactionRef{{ParticipantID: participantID, Type: "tapback", Value: "love"}}, sql.NullString{String: `{"evidence":true}`, Valid: true})
+	require.ErrorContains(t, err, "injected reaction failure")
+	metadata, err := st.GetMessageMetadataContext(t.Context(), id)
+	require.NoError(t, err)
+	assert.Equal(t, original, metadata)
+	reactions, err := st.MessageReactionsBatchContext(t.Context(), []int64{id})
+	require.NoError(t, err)
+	assert.Empty(t, reactions[id])
+}

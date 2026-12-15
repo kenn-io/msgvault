@@ -6,7 +6,8 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -162,7 +163,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		if err != nil {
 			return err
 		}
-		fields := map[string]json.RawMessage{}
+		fields := map[string]jsontext.Value{}
 		if metadata.Valid {
 			if err := json.Unmarshal([]byte(metadata.String), &fields); err != nil {
 				return fmt.Errorf("decode message metadata: %w", err)
@@ -178,25 +179,25 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				return fmt.Errorf("unsupported tapback evidence version %d", evidence.Version)
 			}
 			var envelope struct {
-				Events []map[string]json.RawMessage `json:"events"`
+				Events []map[string]jsontext.Value `json:"events"`
 			}
 			if err := json.Unmarshal(raw, &envelope); err != nil || len(envelope.Events) != len(evidence.Events) {
-				return fmt.Errorf("invalid tapback evidence events")
+				return errors.New("invalid tapback evidence events")
 			}
 			for i, event := range evidence.Events {
 				actor, present := envelope.Events[i]["actor"]
 				key, keyErr := hex.DecodeString(event.GUID)
 				if !present || string(actor) == "null" || keyErr != nil || len(key) != sha256.Size || event.RowID <= 0 || !isTapback(&event.Code) {
-					return fmt.Errorf("invalid tapback evidence event")
+					return errors.New("invalid tapback evidence event")
 				}
 				if event.Actor != "" {
 					key, err := hex.DecodeString(event.Actor)
 					if err != nil || len(key) != sha256.Size {
-						return fmt.Errorf("invalid tapback evidence actor")
+						return errors.New("invalid tapback evidence actor")
 					}
 				}
 				if event.Code == 2006 && event.Emoji == "" {
-					return fmt.Errorf("invalid tapback evidence emoji")
+					return errors.New("invalid tapback evidence emoji")
 				}
 			}
 		}
@@ -308,7 +309,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			return err
 		}
 		fields[tapbackMetadataKey] = raw
-		encoded, err := json.Marshal(fields)
+		encoded, err := json.Marshal(fields, json.Deterministic(true))
 		if err != nil {
 			return err
 		}
