@@ -44,7 +44,7 @@ func registerScheduledParcelJob(sched *scheduler.Scheduler, st *store.Store, sta
 	return sched.AddJob(scheduler.Job{
 		Name: job, Schedule: cfg.Schedule, Preemptible: true,
 		CooperativePreemption: true,
-		Run: invocationBoundJobRun(state, func(ctx context.Context) error {
+		Run: projectionAfterScheduledSource(sched, invocationBoundJobRun(state, func(ctx context.Context) error {
 			summary, err := configuredParcelSync(ctx, st, state)
 			if errors.Is(err, store.ErrSyncAlreadyActive) {
 				return err
@@ -56,7 +56,7 @@ func registerScheduledParcelJob(sched *scheduler.Scheduler, st *store.Store, sta
 			// A cancelled run can leave archived updates that the cache needs to pick up.
 			cacheErr := rebuildCacheAfterScheduledSync(context.WithoutCancel(ctx), job)
 			return errors.Join(err, migrationErr, cacheErr)
-		}),
+		})),
 	})
 }
 
