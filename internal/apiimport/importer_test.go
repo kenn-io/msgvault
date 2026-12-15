@@ -99,7 +99,7 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 		require.FailNow("import did not stop after cancellation")
 	}
 	require.Len(refreshed, 1)
-	assert.NoError(refreshed[0])
+	require.NoError(refreshed[0])
 
 	sources, err := st.ListSources("test_import")
 	require.NoError(err)

@@ -918,7 +918,9 @@ func TestTimelineBackgroundRefreshFailureKeepsResults(t *testing.T) {
 		next, _ = updated.Update(retry())
 		updated, ok = next.(Model)
 		require.True(t, ok)
-		assert.Len(t, updated.timelineBackend.(*timelineModeBackend).requests, 1)
+		backend, ok := updated.timelineBackend.(*timelineModeBackend)
+		require.True(t, ok)
+		assert.Len(t, backend.requests, 1)
 		assert.NoError(t, updated.timelineState.err)
 	})
 }
@@ -929,14 +931,17 @@ func TestTimelineFailedDateNavigationKeepsErrorAndStepsFromShownDate(t *testing.
 	cmd := m.startTimelineRequest(timeline.Request{Mode: timeline.ModeDay, Date: "2027-03-13"}, true)
 	require.NotNil(t, cmd)
 	next, poll := m.Update(timelineLoadedMsg{requestID: m.timelineState.requestID, generation: m.presentationGeneration, err: errors.New("date unavailable")})
-	updated := next.(Model)
+	updated, ok := next.(Model)
+	require.True(t, ok)
 	assert.Nil(t, poll)
 	assert.Contains(t, updated.renderTimelineView(), "date unavailable")
 	date, ok := updated.timelineStepBase(true)
 	assert.True(t, ok)
 	assert.Equal(t, "2027-03-14", date)
 	next, _ = updated.Update(timelineLoadedMsg{poll: 1, fetched: true, requestID: updated.timelineState.requestID, result: timelineModeFixture()})
-	assert.Contains(t, next.(Model).renderTimelineView(), "date unavailable")
+	updated, ok = next.(Model)
+	require.True(t, ok)
+	assert.Contains(t, updated.renderTimelineView(), "date unavailable")
 }
 
 func TestTimelineRestoredViewRestartsPolling(t *testing.T) {
