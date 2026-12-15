@@ -278,7 +278,7 @@ func (imp *Importer) Reanchor(ctx context.Context, opts ReanchorOptions) (*Reanc
 		report.CanApply = true
 	}
 
-	state, rekeys, goneConvIDs := buildReanchorState(report.Chats)
+	state, rekeys, goneConversations := buildReanchorState(report.Chats)
 	report.AnchorsArmed = len(state.Anchors)
 	report.MessagesRekeyed = int64(len(rekeys))
 
@@ -294,9 +294,9 @@ func (imp *Importer) Reanchor(ctx context.Context, opts ReanchorOptions) (*Reanc
 		return report, fmt.Errorf("marshal re-anchored sync state: %w", err)
 	}
 	applied, err := imp.store.ApplyBeeperReanchor(ctx, src.ID, store.BeeperReanchorApply{
-		Rekeys:              rekeys,
-		GoneConversationIDs: goneConvIDs,
-		SyncStateJSON:       blob,
+		Rekeys:            rekeys,
+		GoneConversations: goneConversations,
+		SyncStateJSON:     blob,
 	})
 	if err != nil {
 		return report, err
@@ -349,18 +349,20 @@ func (imp *Importer) planChatReanchor(
 			existsLive = false
 		case err != nil:
 			return report, fmt.Errorf("probe live beeper chat %q: %w", chatID, err)
+		default:
+			return report, fmt.Errorf("probe live beeper chat %q: mismatched chat ID", chatID)
 		}
 	}
 	merged := isMergeContainer(&liveChat)
 
 	if !existsLive {
+		report.chatState = &ChatState{Done: true, Gone: true, Merged: prevCS != nil && prevCS.Merged}
 		if hasResolution {
 			switch resolution.Kind {
 			case AnchorResolutionKeepHistory:
 				report.Status = ReanchorChatResolved
 				report.Action = "keep-history"
 				report.Reason = "operator confirmed preserving archived history for chat no longer at source"
-				report.chatState = &ChatState{Done: true, Gone: true}
 				return report, nil
 			case AnchorResolutionMessage:
 				return report, fmt.Errorf("chat %q no longer exists at Beeper; cannot bind live message %q", chatID, resolution.LiveMessageID)
@@ -372,7 +374,6 @@ func (imp *Importer) planChatReanchor(
 		report.Action = "preserve-history"
 		report.Reason = "chat no longer exists at source; archived history is preserved"
 		report.ResolutionHint = fmt.Sprintf("--anchor %s=keep-history", chatID)
-		report.chatState = &ChatState{Done: true, Gone: true}
 		return report, nil
 	}
 
@@ -1341,14 +1342,14 @@ func pluralWord(n int, singular, plural string) string {
 	return plural
 }
 
-func buildReanchorState(chats []ReanchorChatReport) (*SyncState, []store.BeeperMessageRekey, []int64) {
+func buildReanchorState(chats []ReanchorChatReport) (*SyncState, []store.BeeperMessageRekey, map[int64]bool) {
 	state := NewSyncState()
 	// Defer the next tail probe until the regular tail-scan interval so the
 	// immediate follow-up sync runs incrementalChat right away for completed
 	// chats while scheduled daily scans still probe cs.Oldest for older history.
 	state.LastTailScan = formatWatermark(time.Now())
 	var rekeys []store.BeeperMessageRekey
-	var goneConvIDs []int64
+	goneConversations := make(map[int64]bool)
 	seenMsg := make(map[int64]bool)
 	seenLive := make(map[string]bool)
 
@@ -1364,7 +1365,8 @@ func buildReanchorState(chats []ReanchorChatReport) (*SyncState, []store.BeeperM
 			cp := *ch.chatState
 			state.Chats[ch.ChatID] = &cp
 			if ch.chatState.Gone && ch.conversationID > 0 {
-				goneConvIDs = append(goneConvIDs, ch.conversationID)
+				goneConversations[ch.conversationID] = cp.Merged
+				cp.GoneMarked = true
 			}
 		}
 		for _, rk := range ch.rekeys {
@@ -1416,5 +1418,5 @@ func buildReanchorState(chats []ReanchorChatReport) (*SyncState, []store.BeeperM
 			cs.UnverifiedBackfillCursor = ""
 		}
 	}
-	return state, rekeys, goneConvIDs
+	return state, rekeys, goneConversations
 }

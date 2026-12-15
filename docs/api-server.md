@@ -2973,12 +2973,11 @@ the available proof:
 | `group_context` | A group or channel containing the person. Membership does not prove a direct endpoint. |
 | `merged_container` | A Beeper container. Its member chat IDs require independent route evidence; `missing_member_chat_ids` identifies missing or ambiguous archived members. |
 
-A merged Beeper chat can appear without a roster match when an undeleted
-incoming message comes from a participant bound to the person. An explicit
-departure prevents this fallback. If Beeper confirms the old container is gone,
-a current merged chat with that sender evidence on the same source and network
-replaces it in the results. An unknown old network allows a match on source alone.
-Without a replacement, the old roster route stays `unresolved`.
+A merged Beeper chat can appear with `sender_only` when an undeleted incoming
+message comes from a participant bound to the person but the roster omits them.
+An explicit departure prevents this fallback. A sender match does not verify
+the chat as a direct endpoint. When Beeper confirms a merged container is gone,
+its roster route stays visible as `unresolved` with the reason `chat_gone`.
 
 For Beeper, normal sync captures authoritative `Account.bridge.type` and the
 exact roster. Bridge types that correspond to a native importer use that
@@ -2994,9 +2993,10 @@ Both endpoints accept `limit` (default 20, range 1–100). Candidate pages use
 `after_id`, while each route section returns `items`, `has_more`, and
 `next_after_id`, which you pass back as `after_conversation_id`,
 `after_contact_point_id`, `after_observation_id`, and `after_suggestion_id`.
-Because the route cursor advances over inspected conversations, a
-network-filtered page can be empty with `has_more=true`; keep following it
-until exhausted. Optional `network` accepts a lowercase service name such as
+The route cursor visits current conversations first, then `chat_gone` routes,
+in ascending conversation ID order within each group. It advances over inspected
+conversations, so a page can be empty with `has_more=true`. Keep following the
+cursor until exhausted. Optional `network` accepts a lowercase service name such as
 `whatsapp` or `discord`. Native sources from other networks are skipped without
 consuming page items, whereas Beeper routes are filtered after reading their
 route metadata and unknown-network routes stay visible as unresolved. Optional

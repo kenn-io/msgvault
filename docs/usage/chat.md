@@ -898,10 +898,12 @@ routes for a person:
 stay `group_context`, and Beeper merged containers stay `merged_container` with
 member IDs that need independent evidence. After Beeper merges chats again,
 an incoming message from a participant bound to the person can identify the
-new container even when its roster omits that participant.
+new container even when its roster omits that participant. Look for
+`sender_only` in the route's `reasons`.
 
-`unresolved` and `reasons` explain
-missing metadata, incomplete membership, stale sources, and failures. Curated
+If Beeper confirms the old container is gone, its roster route appears last
+with status `unresolved` and reason `chat_gone`. Other reasons explain missing
+metadata, incomplete membership, stale sources, and failures. Curated
 phone numbers, names, provider IDs, and unreviewed suggestions do not prove
 WhatsApp, and archive evidence neither authorizes sending nor confirms live
 reachability.
