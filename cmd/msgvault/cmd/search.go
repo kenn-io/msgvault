@@ -60,8 +60,9 @@ Add --snippet for bounded match context in tables. SQLite FTS uses index
 excerpts when available; other paths use stored previews. JSON includes the
 stored snippet, available match_snippet, and attachment names/counts.
 Use --group-by conversation in FTS mode for one row per conversation.
-Each row shows the newest match and its excerpt, the number of matches,
-and their senders and To/Cc recipients. Limit and offset count conversations.
+Each row shows the newest matching date, the best match and its excerpt,
+the number of matches, and their senders and To/Cc recipients.
+Limit and offset count conversations.
 Use show-thread <message-id> to read a conversation chronologically.
 
 Supported operators:
@@ -433,6 +434,7 @@ func outputConversationSearchJSON(hits []query.ConversationHit) error {
 	for i, hit := range hits {
 		row := searchResultJSONRow(hit.MessageSummary)
 		row["matched_count"] = hit.MatchedCount
+		row["newest_match_at"] = hit.NewestMatchAt.Format(time.RFC3339)
 		row["participants"] = hit.Participants
 		if hit.ConversationTitle != "" {
 			row["conversation_title"] = hit.ConversationTitle

@@ -17,12 +17,13 @@ func TestConversationSearchPlanAndDuckDB(t *testing.T) {
 	e := env.Engine
 	q := search.Parse("body")
 	conditions, args, join := e.buildSearchQueryParts(t.Context(), q)
-	plan := dbtest.ExplainQueryPlan(t, e.db, e.conversationSearchSQL(join, strings.Join(conditions, " AND ")), append(args, 2, 0)...)
+	rank, args := e.conversationRank(t.Context(), join, q.TextTerms, args)
+	plan := dbtest.ExplainQueryPlan(t, e.db, e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank), append(args, 3, 0, 2, 2)...)
 	assert.Equal(t, 1, strings.Count(plan, "SCAN fts VIRTUAL TABLE INDEX"))
 	duck := &DuckDBEngine{sqliteEngine: e}
 	hits, err := duck.SearchConversations(t.Context(), q, 2, 0)
 	require.NoError(t, err)
-	assert.NotEmpty(t, hits)
+	assert.NotEmpty(t, hits.Conversations)
 	_, err = (&DuckDBEngine{}).SearchConversations(t.Context(), q, 2, 0)
 	require.ErrorIs(t, err, ErrConversationSearchUnavailable)
 }
@@ -42,49 +43,54 @@ func BenchmarkConversationSearch(b *testing.B) {
 	require.NoError(b, err)
 	e := NewSQLiteEngine(db)
 	q := search.Parse("subject:shared")
-	for _, grouped := range []bool{false, true} {
-		name := "messages"
-		if grouped {
-			name = "conversations"
+	b.Run("messages", func(b *testing.B) {
+		for b.Loop() {
+			rows, err := e.Search(b.Context(), q, 50, 0)
+			require.NoError(b, err)
+			require.Len(b, rows, 50)
 		}
+	})
+	for offset, name := range []string{"conversations", "after-long-thread"} {
 		b.Run(name, func(b *testing.B) {
 			for b.Loop() {
-				if grouped {
-					hits, err := e.SearchConversations(b.Context(), q, 50, 0)
-					require.NoError(b, err)
-					require.Len(b, hits, 50)
-					require.Equal(b, int64(50000), hits[0].MatchedCount)
-				} else {
-					rows, err := e.Search(b.Context(), q, 50, 0)
-					require.NoError(b, err)
-					require.Len(b, rows, 50)
-				}
+				result, err := e.SearchConversations(b.Context(), q, 50, offset)
+				require.NoError(b, err)
+				require.Len(b, result.Conversations, 50)
+				require.Equal(b, []int64{50000, 10}[offset], result.Conversations[0].MatchedCount)
 			}
 		})
 	}
 }
 
-func TestConversationSearchBeyondMessageWalk(t *testing.T) {
+func TestConversationSearchParticipantIdentities(t *testing.T) {
 	t.Parallel()
-	db := metadataSearchDB(t)
-	_, err := db.ExecContext(t.Context(), `
-		INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type)
-		VALUES(2,1,'second','email_thread'),(3,1,'third','email_thread');
-		INSERT INTO messages(conversation_id,source_id,message_type,source_message_id,subject,sent_at)
-		VALUES(2,1,'email','older','shared','2023-01-02'),(3,1,'email','oldest','shared','2023-01-01');
-		WITH RECURSIVE nums(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM nums WHERE n<1500)
-		INSERT INTO messages(conversation_id,source_id,message_type,source_message_id,subject,sent_at)
-		SELECT 1,1,'email','message-'||n,'shared','2024-01-01' FROM nums;`)
+	env := newTestEnv(t)
+	addMultiAuthorMessage(t.Context(), env, "Authors")
+	result, err := env.Engine.SearchConversations(t.Context(), search.Parse("from:author-b@example.com"), 1, 0)
 	require.NoError(t, err)
-	e := NewSQLiteEngine(db)
-	q := search.Parse("subject:shared")
-	first, err := e.SearchConversations(t.Context(), q, 2, 0)
+	require.Len(t, result.Conversations, 1)
+	assert.Equal(t, []string{"author-a@example.com", "author-b@example.com"}, result.Conversations[0].Participants)
+
+	var actors []int64
+	for range 22 {
+		actors = append(actors, env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Alex")}))
+	}
+	hidden := env.AddParticipant(dbtest.ParticipantOpts{Email: new("hidden@example.org")})
+	first := env.AddMessage(dbtest.MessageOpts{Subject: "Committee", ToIDs: actors, BccIDs: []int64{hidden}})
+	env.SetRecipientName(first, actors[0], "Former name")
+	second := env.AddMessage(dbtest.MessageOpts{Subject: "Committee", CcIDs: []int64{actors[0]}})
+	env.SetRecipientName(second, actors[0], "New name")
+	fallback := env.AddParticipant(dbtest.ParticipantOpts{Email: new("fallback@example.org")})
+	_, err = env.DB.ExecContext(t.Context(), "UPDATE messages SET sender_id=? WHERE id=?", fallback, second)
 	require.NoError(t, err)
-	require.Len(t, first, 2)
-	assert.Equal(t, int64(1500), first[0].MatchedCount)
-	assert.Equal(t, "older", first[1].SourceMessageID)
-	second, err := e.SearchConversations(t.Context(), q, 2, 2)
+	result, err = env.Engine.SearchConversations(t.Context(), search.Parse("subject:Committee"), 1, 0)
 	require.NoError(t, err)
-	require.Len(t, second, 1)
-	assert.Equal(t, "oldest", second[0].SourceMessageID)
+	require.Len(t, result.Conversations, 1)
+	hit := result.Conversations[0]
+	assert.Equal(t, int64(2), hit.MatchedCount)
+	require.Len(t, hit.Participants, len(actors)+1)
+	assert.Equal(t, "fallback@example.org", hit.Participants[0])
+	for _, label := range hit.Participants[1:] {
+		assert.Equal(t, "Alex", label)
+	}
 }

@@ -35,8 +35,8 @@ func writeConversationSearchTableWidth(out io.Writer, hits []query.ConversationH
 	rows := make([][]searchTableCell, 0, len(hits))
 	for _, hit := range hits {
 		date := "undated"
-		if !hit.SentAt.IsZero() {
-			date = hit.SentAt.Format("2006-01-02")
+		if !hit.NewestMatchAt.IsZero() {
+			date = hit.NewestMatchAt.Format("2006-01-02")
 		}
 		snippet := searchSnippetText(hit.MatchSnippet)
 		if snippet == "" {

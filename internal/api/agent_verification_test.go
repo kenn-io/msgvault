@@ -640,7 +640,9 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
 	const code = "Your verification code is 482913"
-	source, id, err := testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "code", code, code)
+	source, id, err := testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "code", code, code+" verification verification")
+	require.NoError(t, err)
+	_, _, err = testutil.CreateIndexedSourceMessage(ctx, st, "reader@example.test", "newer", "Routine update", "verification received")
 	require.NoError(t, err)
 	_, _, err = testutil.CreateIndexedSourceMessage(ctx, st, "outside@example.test", "other", "verification outside", "verification outside")
 	require.NoError(t, err)
@@ -660,21 +662,27 @@ func TestConversationSearchAgentScopeAndMasking(t *testing.T) {
 			srv.Router().ServeHTTP(w, req)
 			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 			var response struct {
-				Conversations []query.ConversationHit `json:"conversations"`
-				Contexts      []BodySearchContext     `json:"body_contexts"`
+				Conversations []ConversationHit   `json:"conversations"`
+				Contexts      []BodySearchContext `json:"body_contexts"`
 			}
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
 			require.Len(t, response.Conversations, 1)
 			hit := response.Conversations[0]
-			assert.Equal(t, id, hit.ID)
-			assert.Equal(t, int64(1), hit.MatchedCount)
-			assert.Equal(t, verification.Masked, hit.Subject)
-			assert.Equal(t, verification.Masked, hit.Snippet)
-			assert.Equal(t, verification.Masked, hit.MatchSnippet)
-			assert.Equal(t, verification.Masked, hit.ConversationTitle)
+			assert.Equal(t, id, hit.Message.ID)
+			if strings.Contains(path, "/fast") {
+				// Only the older subject matches metadata. Both bodies match.
+				assert.Equal(t, int64(1), hit.MatchedCount)
+			} else {
+				assert.Equal(t, int64(2), hit.MatchedCount)
+			}
+			assert.Equal(t, verification.Masked, hit.Message.Subject)
+			assert.Equal(t, verification.Masked, hit.Message.Snippet)
+			assert.Equal(t, verification.Masked, hit.Message.MatchSnippet)
+			assert.Equal(t, verification.Masked, hit.Message.ConversationTitle)
 			assert.NotContains(t, w.Body.String(), "482913")
 			if strings.Contains(path, "scope=body") {
 				require.Len(t, response.Contexts, 1)
+				assert.Equal(t, id, response.Contexts[0].MessageID)
 				assert.Equal(t, []string{verification.Masked}, response.Contexts[0].ContextSnippets)
 			}
 		})

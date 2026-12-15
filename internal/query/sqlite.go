@@ -197,8 +197,8 @@ func eligibleSenderAddressSQL(mrAlias, participantAlias string) string {
 
 // eligibleSenderEmailExpr prefers a relayed author's envelope address, as
 // identityindex.RelayAddressSubquery does, and otherwise an eligible email.
-func eligibleSenderEmailExpr(alias string) string {
-	return `COALESCE(` + identityindex.RelayAddressSubquery("m.id", "message_recipients") + `, NULLIF(` + eligibleParticipantEmailExpr(alias) + `, ''), '')`
+func eligibleSenderEmailExpr() string {
+	return `COALESCE(` + identityindex.RelayAddressSubquery("m.id", "message_recipients") + `, NULLIF(` + eligibleParticipantEmailExpr("p_sender") + `, ''), '')`
 }
 
 // eligibleRecipientNameExpr keeps per-message names first while checking the
@@ -1240,7 +1240,7 @@ func (e *SQLiteEngine) ListMessages(ctx context.Context, filter MessageFilter) (
 		WHERE %s
 		ORDER BY %s
 		LIMIT ? OFFSET ?
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
+	`, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, filterJoins, whereClause, orderBy)
 
 	args = append(args, limit, offset)
 
@@ -1386,7 +1386,7 @@ func (e *SQLiteEngine) fetchMessageSummariesByIDsInto(
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		WHERE m.id IN (%s) AND %s
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
+	`, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), sqliteSenderJoin, strings.Join(placeholders, ","), store.LiveMessagesWhere("m", true)+" AND "+store.FullMessageWhere("m"))
 
 	rows, err := e.queryContext(ctx, q, args...)
 	if err != nil {
@@ -2902,7 +2902,7 @@ func searchResultsSQL(pageSource, whereClause string) string {
 		%s
 		LEFT JOIN conversations conv ON conv.id = m.conversation_id
 		ORDER BY m.sent_at DESC, m.id DESC
-	`, eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
+	`, eligibleSenderEmailExpr(), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"), pageSource, whereClause, sqliteSenderJoin)
 }
 
 // MergeFilterIntoQuery combines a MessageFilter context with a search.Query.

@@ -1,6 +1,7 @@
 package query_test
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -13,12 +14,19 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
+type conversationEngine interface {
+	query.CompositeConversationSearcher
+	query.ConversationSearcher
+	query.OriginalMessageReader
+}
+
 func TestConversationSearchPagesAllMatches(t *testing.T) {
 	t.Parallel()
 	f := storetest.New(t)
 	ctx := t.Context()
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
-	grouped := engine.(query.ConversationSearcher)
+	grouped, ok := engine.(conversationEngine)
+	require.True(t, ok)
 	var newest []int64
 	for thread, count := range []int{9, 3, 1} {
 		for i := range count {
@@ -46,26 +54,26 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			var hits []query.ConversationHit
 			for _, offset := range []int{0, 2, 4} {
-				var page []query.ConversationHit
+				var result *query.SearchFastResult
+				var err error
 				switch scope {
 				case "composite":
-					got, err := grouped.SearchConversations(ctx, q, 2, offset)
-					require.NoError(t, err)
-					page = got
+					result, err = grouped.SearchConversations(ctx, q, 2, offset)
 				case "metadata":
-					got, err := grouped.SearchFastConversations(ctx, q, query.MessageFilter{}, 2, offset)
-					require.NoError(t, err)
-					page = got.Conversations
+					result, err = grouped.SearchFastConversations(ctx, q, query.MessageFilter{}, 2, offset)
 				case "body":
-					got, err := grouped.SearchBodyConversations(ctx, q, 2, offset)
-					require.NoError(t, err)
-					page = got.Conversations
+					result, err = grouped.SearchBodyConversations(ctx, q, 2, offset)
+				}
+				require.NoError(t, err)
+				assert.Equal(t, offset == 0, result.HasMore)
+				page := result.Conversations
+				require.Len(t, page, max(0, min(2, 3-offset)))
+				if scope == "body" {
 					for _, hit := range page {
 						require.NotEmpty(t, hit.BodyContextSnippets)
 						assert.Contains(t, hit.BodyContextSnippets[0], "project")
 					}
 				}
-				require.Len(t, page, max(0, min(2, 3-offset)))
 				hits = append(hits, page...)
 			}
 			for i, hit := range hits {
@@ -77,7 +85,7 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 				}
 				assert.Equal(t, want, hit.Participants)
 				assert.Empty(t, hit.Bcc)
-				thread, err := engine.(query.OriginalMessageReader).ListThread(ctx, query.ThreadQuery{MessageRef: query.MessageRef{ID: hit.ID}, All: true})
+				thread, err := grouped.ListThread(ctx, query.ThreadQuery{ID: hit.ID, All: true})
 				require.NoError(t, err)
 				assert.Equal(t, hit.ConversationID, thread.ConversationID)
 			}
@@ -86,7 +94,7 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 	scoped := sourcescope.WithSourceIDs(ctx, []int64{f.Source.ID + 1})
 	none, err := grouped.SearchConversations(scoped, q, 2, 0)
 	require.NoError(t, err)
-	assert.Empty(t, none)
+	assert.Empty(t, none.Conversations)
 }
 
 func TestConversationSearchNewestInstantAndScope(t *testing.T) {
@@ -94,7 +102,8 @@ func TestConversationSearchNewestInstantAndScope(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
-	grouped := engine.(query.ConversationSearcher)
+	grouped, ok := engine.(conversationEngine)
+	require.True(t, ok)
 	when := time.Date(2025, 1, 1, 12, 0, 0, 0, time.UTC)
 	add := func(thread, key string, at time.Time) int64 {
 		cid, err := f.Store.EnsureConversation(ctx, f.Source.ID, thread, thread)
@@ -114,23 +123,91 @@ func TestConversationSearchNewestInstantAndScope(t *testing.T) {
 	require.NoError(t, f.Store.MarkMessageDeletedContext(ctx, f.Source.ID, "deleted"))
 	q := search.Parse("subject:shared")
 	q.DeletionScope = search.DeletionScopeActive
-	hits, err := grouped.SearchConversations(ctx, q, 10, 0)
+	result, err := grouped.SearchConversations(ctx, q, 10, 0)
 	require.NoError(t, err)
+	hits := result.Conversations
 	require.Len(t, hits, 3)
 	assert.Equal(t, winner, hits[0].ID)
 	assert.Equal(t, int64(3), hits[0].MatchedCount)
 	assert.Equal(t, zeroID, hits[1].ID)
 	assert.Equal(t, nullID, hits[2].ID)
 	q.DeletionScope = search.DeletionScopeAny
-	hits, err = grouped.SearchConversations(ctx, q, 1, 0)
+	result, err = grouped.SearchConversations(ctx, q, 1, 0)
 	require.NoError(t, err)
+	hits = result.Conversations
 	require.Len(t, hits, 1)
 	assert.Equal(t, deleted, hits[0].ID)
 	assert.Equal(t, int64(4), hits[0].MatchedCount)
-	_, err = engine.(query.OriginalMessageReader).ListThread(ctx, query.ThreadQuery{MessageRef: query.MessageRef{ID: deleted}, All: true})
+	_, err = grouped.ListThread(ctx, query.ThreadQuery{ID: deleted, All: true})
 	require.NoError(t, err)
 	meta, err := grouped.SearchFastConversations(ctx, q, query.MessageFilter{HideDeletedFromSource: true}, 1, 0)
 	require.NoError(t, err)
 	require.Len(t, meta.Conversations, 1)
 	assert.Equal(t, winner, meta.Conversations[0].ID)
+}
+
+func TestConversationSearchRankAndNewestDate(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	grouped, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(conversationEngine)
+	require.True(t, ok)
+	add := func(thread, subject, body string, at int64) int64 {
+		return f.PersistEmail(storetest.EmailSpec{Thread: thread, Subject: subject, Body: body, From: "writer@example.org", SentAt: time.Unix(at, 0).UTC()})
+	}
+	best := add("first", "Budget proposal", "budget budget budget breakdown", 100)
+	other := add("second", "Budget", "budget outline", 200)
+	newest := add("first", "Reply", "budget received", 300)
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	q := search.Parse("budget")
+	for _, searchPage := range []func(context.Context, *search.Query, int, int) (*query.SearchFastResult, error){grouped.SearchConversations, grouped.SearchBodyConversations} {
+		result, err := searchPage(t.Context(), q, 1, 0)
+		require.NoError(t, err)
+		require.Len(t, result.Conversations, 1)
+		hit := result.Conversations[0]
+		assert.Equal(t, best, hit.ID)
+		assert.Equal(t, "Budget proposal", hit.Subject)
+		assert.Equal(t, int64(2), hit.MatchedCount)
+		assert.Equal(t, int64(100), hit.SentAt.Unix())
+		assert.Equal(t, int64(300), hit.NewestMatchAt.Unix())
+		assert.True(t, result.HasMore)
+		next, err := searchPage(t.Context(), q, 1, 1)
+		require.NoError(t, err)
+		require.Len(t, next.Conversations, 1)
+		assert.Equal(t, other, next.Conversations[0].ID)
+		assert.False(t, next.HasMore)
+	}
+	result, err := grouped.SearchConversations(t.Context(), search.ParseOR("budget | from:writer@example.org"), 1, 0)
+	require.NoError(t, err)
+	require.Len(t, result.Conversations, 1)
+	assert.Equal(t, newest, result.Conversations[0].ID)
+}
+
+func TestConversationSearchHonorsReadSnapshotDuringRethread(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	engine, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(query.CompositeConversationSearcher)
+	require.True(t, ok)
+	id := f.PersistEmail(storetest.EmailSpec{From: "author@example.org", Subject: "Proposal", SentAt: time.Unix(100, 0).UTC()})
+	other, err := f.Store.EnsureConversation(t.Context(), f.Source.ID, "other", "Other")
+	require.NoError(t, err)
+	snapshot, release, err := f.Store.BeginReadSnapshotContext(t.Context())
+	require.NoError(t, err)
+	defer release()
+	q := search.Parse("subject:Proposal")
+	check := func(ctx context.Context, want int64) {
+		t.Helper()
+		result, err := engine.SearchConversations(ctx, q, 1, 0)
+		require.NoError(t, err)
+		require.Len(t, result.Conversations, 1)
+		hit := result.Conversations[0]
+		assert.Equal(t, id, hit.ID)
+		assert.Equal(t, want, hit.ConversationID)
+	}
+	check(snapshot, f.ConvID)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind("UPDATE messages SET conversation_id=? WHERE id=?"), other, id)
+	require.NoError(t, err)
+	check(snapshot, f.ConvID)
+	release()
+	check(t.Context(), other)
 }

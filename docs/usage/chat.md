@@ -779,9 +779,11 @@ query:
 
 On newer `main` builds, pass `"group_by": "conversation"` to `search_metadata`
 or `search_message_bodies` to page by conversation. Both return `total = -1`.
-Use `has_more` to continue. Each row represents the newest match, with
-`matched_count` and `participants` for the matching messages in that tool’s
-scope. Participants include senders and To/Cc recipients and exclude Bcc.
+Use `has_more` to continue. Rows are ordered by `newest_match_at`.
+Metadata search returns the newest match. Body search returns the
+best-ranked match and uses recency to break ties. `matched_count` and
+`participants` cover only the matches in that tool’s scope. Participants
+include senders and To/Cc recipients and exclude Bcc.
 Metadata search shows the stored `snippet`, while body search supplies
 `matches` excerpts. Pass the row’s `id` to `list_thread`.
 

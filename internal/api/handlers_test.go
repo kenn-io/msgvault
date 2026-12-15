@@ -10052,7 +10052,7 @@ func TestConversationSearchHTTP(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
 	for i, account := range []string{"first@example.org", "second@example.org", "second@example.org"} {
-		_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, account, fmt.Sprint(i), "Budget", "a project estimate")
+		_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, account, strconv.Itoa(i), "Budget", "a project estimate")
 		require.NoError(t, err)
 	}
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{HomeDir: t.TempDir()}, Store: st, Engine: query.NewEngine(st.DB(), st.IsPostgreSQL()), Logger: testLogger()})
@@ -10066,21 +10066,30 @@ func TestConversationSearchHTTP(t *testing.T) {
 		w := doGet(ctx, srv, path+"&group_by=conversation&limit=1")
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var page struct {
-			Conversations []query.ConversationHit `json:"conversations"`
-			HasMore       bool                    `json:"has_more"`
-			Results       []query.MessageSummary  `json:"results"`
-			Messages      []query.MessageSummary  `json:"messages"`
+			Conversations []ConversationHit      `json:"conversations"`
+			HasMore       bool                   `json:"has_more"`
+			Results       []query.MessageSummary `json:"results"`
+			Messages      []query.MessageSummary `json:"messages"`
 		}
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
 		require.Len(t, page.Conversations, 1)
 		hit := page.Conversations[0]
 		assert.Equal(t, int64(2), hit.MatchedCount)
-		assert.Equal(t, "2", hit.SourceMessageID)
+		assert.Equal(t, "2", hit.Message.SourceMessageID)
+		assert.True(t, page.HasMore)
+		last := doGet(ctx, srv, path+"&group_by=conversation&limit=1&offset=1")
+		require.Equal(t, http.StatusOK, last.Code, last.Body.String())
+		var final struct {
+			HasMore       bool              `json:"has_more"`
+			Conversations []ConversationHit `json:"conversations"`
+		}
+		require.NoError(t, json.Unmarshal(last.Body.Bytes(), &final))
+		require.Len(t, final.Conversations, 1)
+		assert.False(t, final.HasMore)
 		if strings.Contains(path, "/cli/") {
-			assert.True(t, page.HasMore)
 			assert.Equal(t, []query.MessageSummary{}, page.Results)
 			if !st.IsPostgreSQL() {
-				assert.Contains(t, hit.MatchSnippet, "project")
+				assert.Contains(t, hit.Message.MatchSnippet, "project")
 			}
 		} else {
 			assert.Equal(t, []query.MessageSummary{}, page.Messages)

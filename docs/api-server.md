@@ -2712,9 +2712,15 @@ Each endpoint applies its usual filters before grouping. Omit `group_by` for
 individual messages. Other groupings return `400 invalid_group_by`.
 
 `limit` and `offset` count conversations. The `conversations` array contains
-the newest matching message per conversation, newest first, with
-`matched_count` and distinct `participants` from matching senders and To/Cc
-recipients. The ordinary `messages` or `results` array is empty. Body search
+one entry per conversation, ordered by `newest_match_at` descending. Each
+entry includes the best-ranked matching `message`, `matched_count`, and
+`participants` from matching senders and To/Cc recipients. Participants are
+distinct by identity. Bcc is excluded. Ties and searches without a relevance
+score use the newest match. The nested `message.sent_at` belongs to that
+message and can precede `newest_match_at`. Use `has_more` to page forward.
+An omitted `has_more` means the page is final.
+
+The ordinary `messages` or `results` array is empty. Body search
 returns `body_contexts` for those message IDs. CLI search includes available
 match excerpts automatically. Grouped fast search returns `total_count: -1`
 and requires a positive page size with no `view_type`.

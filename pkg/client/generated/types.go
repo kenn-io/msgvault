@@ -3466,85 +3466,24 @@ func (c ContextPassage) Validate() error {
 }
 
 type ConversationHit struct {
-	AttachmentCount      int64      `json:"attachment_count"`
-	AttachmentNames      []string   `json:"attachment_names,omitempty"`
-	Bcc                  []Address  `json:"bcc,omitempty"`
-	BodyText             *string    `json:"body_text,omitzero"`
-	Cc                   []Address  `json:"cc,omitempty"`
-	ConversationID       int64      `json:"conversation_id"`
-	ConversationTitle    *string    `json:"conversation_title,omitzero"`
-	DeletedAt            *time.Time `json:"deleted_at,omitempty"`
-	FromEmail            string     `json:"from_email" validate:"required"`
-	FromName             string     `json:"from_name" validate:"required"`
-	FromPhone            *string    `json:"from_phone,omitzero"`
-	HasAttachments       bool       `json:"has_attachments"`
-	HiddenTextPresent    bool       `json:"hidden_text_present"`
-	ID                   int64      `json:"id"`
-	Labels               []string   `json:"labels" validate:"required"`
-	MatchSnippet         *string    `json:"match_snippet,omitzero"`
-	MatchedCount         int64      `json:"matched_count"`
-	MessageType          *string    `json:"message_type,omitzero"`
-	Participants         []string   `json:"participants" validate:"required"`
-	SentAt               time.Time  `json:"sent_at" validate:"required"`
-	SizeEstimate         int64      `json:"size_estimate"`
-	Snippet              string     `json:"snippet" validate:"required"`
-	SourceConversationID string     `json:"source_conversation_id" validate:"required"`
-	SourceID             *int64     `json:"source_id,omitempty"`
-	SourceMessageID      string     `json:"source_message_id" validate:"required"`
-	Subject              string     `json:"subject" validate:"required"`
-	To                   []Address  `json:"to,omitempty"`
-	WebURL               *string    `json:"web_url,omitzero"`
+	MatchedCount  int64                  `json:"matched_count"`
+	Message       CLIQueryMessageSummary `json:"message"`
+	NewestMatchAt time.Time              `json:"newest_match_at" validate:"required"`
+	Participants  []string               `json:"participants" validate:"required"`
 }
 
 func (c ConversationHit) Validate() error {
 	var errors runtime.ValidationErrors
-	for i, item := range c.Bcc {
-		if v, ok := any(item).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append(fmt.Sprintf("Bcc[%d]", i), err)
-			}
+	if v, ok := any(c.Message).(runtime.Validator); ok {
+		if err := v.Validate(); err != nil {
+			errors = errors.Append("Message", err)
 		}
 	}
-	for i, item := range c.Cc {
-		if v, ok := any(item).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append(fmt.Sprintf("Cc[%d]", i), err)
-			}
-		}
-	}
-	if err := typesValidator.Var(c.FromEmail, "required"); err != nil {
-		errors = errors.Append("FromEmail", err)
-	}
-	if err := typesValidator.Var(c.FromName, "required"); err != nil {
-		errors = errors.Append("FromName", err)
-	}
-	if err := typesValidator.Var(c.Labels, "required"); err != nil {
-		errors = errors.Append("Labels", err)
+	if err := typesValidator.Var(c.NewestMatchAt, "required"); err != nil {
+		errors = errors.Append("NewestMatchAt", err)
 	}
 	if err := typesValidator.Var(c.Participants, "required"); err != nil {
 		errors = errors.Append("Participants", err)
-	}
-	if err := typesValidator.Var(c.SentAt, "required"); err != nil {
-		errors = errors.Append("SentAt", err)
-	}
-	if err := typesValidator.Var(c.Snippet, "required"); err != nil {
-		errors = errors.Append("Snippet", err)
-	}
-	if err := typesValidator.Var(c.SourceConversationID, "required"); err != nil {
-		errors = errors.Append("SourceConversationID", err)
-	}
-	if err := typesValidator.Var(c.SourceMessageID, "required"); err != nil {
-		errors = errors.Append("SourceMessageID", err)
-	}
-	if err := typesValidator.Var(c.Subject, "required"); err != nil {
-		errors = errors.Append("Subject", err)
-	}
-	for i, item := range c.To {
-		if v, ok := any(item).(runtime.Validator); ok {
-			if err := v.Validate(); err != nil {
-				errors = errors.Append(fmt.Sprintf("To[%d]", i), err)
-			}
-		}
 	}
 	if len(errors) == 0 {
 		return nil
@@ -16996,6 +16935,7 @@ func (s SearchErrorResponse) Error() string {
 type SearchFastResponse struct {
 	AppliedSourceIds []int64             `json:"applied_source_ids,omitempty"`
 	Conversations    []ConversationHit   `json:"conversations,omitempty"`
+	HasMore          *bool               `json:"has_more,omitempty"`
 	Hints            []SearchHint        `json:"hints,omitempty"`
 	IndexState       *string             `json:"index_state,omitzero"`
 	Messages         []MessageSummary    `json:"messages" validate:"required"`

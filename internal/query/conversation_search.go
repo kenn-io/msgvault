@@ -2,21 +2,26 @@ package query
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
+	"go.kenn.io/msgvault/internal/store"
 )
 
-// ConversationHit represents the newest matching message. Counts and
+// ConversationHit represents the best-ranked match. Dates, counts and
 // participants cover only the matching messages visible to this search.
 type ConversationHit struct {
 	MessageSummary
-	MatchedCount int64    `json:"matched_count"`
-	Participants []string `json:"participants"`
+
+	NewestMatchAt time.Time `json:"newest_match_at"`
+	MatchedCount  int64     `json:"matched_count"`
+	Participants  []string  `json:"participants"`
 }
 
 // SenderLabel picks the same address or display name as the search table.
@@ -35,28 +40,32 @@ func participantLabel(email, name, phone string) string {
 
 var ErrConversationSearchUnavailable = errors.New("conversation search requires a direct SQL engine")
 
-// ConversationSearcher groups each search's own filtered population before
-// pagination. Only metadata search takes an independent view filter.
+// CompositeConversationSearcher groups the CLI's composite keyword search.
+type CompositeConversationSearcher interface {
+	SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error)
+}
+
+// ConversationSearcher groups metadata and exact body searches before pagination.
 type ConversationSearcher interface {
-	SearchConversations(ctx context.Context, q *search.Query, limit, offset int) ([]ConversationHit, error)
 	SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error)
 	SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error)
 }
 
-func (e *SQLiteEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) ([]ConversationHit, error) {
+func (e *SQLiteEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
 	conditions, args, join := e.buildSearchQueryParts(ctx, q)
 	conditions, args = appendSourceFilter(conditions, args, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	return e.searchConversations(ctx, conditions, args, join, nil, limit, offset)
+	terms := q.TextTerms
+	if q.HasOR() {
+		// Branches match independently, with no shared FTS score.
+		terms = nil
+	}
+	return e.searchConversations(ctx, conditions, args, join, terms, false, limit, offset)
 }
 
 func (e *SQLiteEngine) SearchFastConversations(ctx context.Context, q *search.Query, filter MessageFilter, limit, offset int) (*SearchFastResult, error) {
 	conditions, args, join := e.fastSearchParts(ctx, q, filter)
-	hits, err := e.searchConversations(ctx, conditions, args, join, nil, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	return &SearchFastResult{Conversations: hits, TotalCount: -1}, nil
+	return e.searchConversations(ctx, conditions, args, join, nil, false, limit, offset)
 }
 
 func (e *SQLiteEngine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
@@ -64,82 +73,122 @@ func (e *SQLiteEngine) SearchBodyConversations(ctx context.Context, q *search.Qu
 	if err != nil {
 		return nil, err
 	}
-	hits, err := e.searchConversations(ctx, conditions, args, join, q.TextTerms, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	return &SearchFastResult{Conversations: hits, TotalCount: -1}, nil
+	return e.searchConversations(ctx, conditions, args, join, q.TextTerms, true, limit, offset)
 }
 
-// Rank narrow keys once. Join recipients only for the selected page so
-// multiple recipients never inflate a conversation's message count.
-func (e *SQLiteEngine) conversationSearchSQL(join, where string) string {
+// Use the store's ascending relevance expression. SQLite's MATCH binds the
+// score to the joined FTS cursor. PostgreSQL ranks the inline vector and
+// needs its own copy of the candidate query before the WHERE arguments.
+func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms []string, args []any) (string, []any) {
+	if join != "" {
+		_, _, rank, _ := (&store.SQLiteDialect{}).FTSSearchClause(false, terms)
+		return rank, args
+	}
+	if len(terms) != 0 && e.dialect.FTSJoin() == "" && e.hasFTSTable(ctx) {
+		d := &store.PostgreSQLDialect{}
+		if arg := d.BuildFTSArg(terms); arg != "" {
+			_, _, rank, _ := d.FTSSearchClause(false, terms)
+			return rank, append([]any{arg}, args...)
+		}
+	}
+	return "0", args
+}
+
+// Rank narrow keys once. The extra candidate only determines has_more.
+// Reduce all visible occurrences to one row per identity before formatting.
+func (e *SQLiteEngine) conversationSearchSQL(join, where, rank string) string {
+	representative := "id"
+	if rank != "0" {
+		representative = "FIRST_VALUE(id) OVER (PARTITION BY cid ORDER BY score, instant DESC NULLS LAST, id DESC)"
+	}
 	return fmt.Sprintf(`
 		WITH hits AS MATERIALIZED (
-			SELECT m.id, m.conversation_id AS cid, %s AS instant
+			SELECT m.id, m.conversation_id AS cid, %s AS instant, %s AS score
 			FROM messages m %s WHERE %s
 		), ranked AS MATERIALIZED (
 			SELECT id, cid, instant,
 				ROW_NUMBER() OVER (PARTITION BY cid ORDER BY instant DESC NULLS LAST, id DESC) AS rn,
+				%s AS rep,
 				COUNT(*) OVER (PARTITION BY cid) AS n
 			FROM hits
-		), page AS (
-			SELECT id, cid, instant, n FROM ranked WHERE rn = 1
+		), candidates AS (
+			SELECT id, cid, instant, rep, n FROM ranked WHERE rn = 1
 			ORDER BY instant DESC NULLS LAST, id DESC LIMIT ? OFFSET ?
+		), page AS MATERIALIZED (
+			SELECT *, COUNT(*) OVER () > ? AS more FROM candidates
+			ORDER BY instant DESC NULLS LAST, id DESC LIMIT ?
+		), selected AS MATERIALIZED (
+			SELECT r.cid, r.id, r.rn FROM ranked r JOIN page ON page.cid = r.cid
+		), occurrences AS (
+			SELECT s.cid, s.rn, mr.participant_id,
+				CASE mr.recipient_type WHEN 'from' THEN 0 WHEN 'to' THEN 1 ELSE 2 END AS role_order
+			FROM selected s JOIN message_recipients mr ON mr.message_id = s.id
+			WHERE mr.recipient_type IN ('from','to','cc')
+			UNION ALL
+			SELECT s.cid, s.rn, m.sender_id, 0
+			FROM selected s JOIN messages m ON m.id = s.id
+			WHERE m.sender_id IS NOT NULL AND NOT EXISTS (
+				SELECT 1 FROM message_recipients mr WHERE mr.message_id = s.id AND mr.recipient_type = 'from'
+			)
+		), actors AS (
+			SELECT cid, participant_id, MIN(rn) AS first_seen, MIN(role_order) AS priority
+			FROM occurrences GROUP BY cid, participant_id
 		)
-		SELECT page.id, page.n, %s, %s, %s, %s, %s, %s
-		FROM page
-		JOIN ranked r ON r.cid = page.cid
-		JOIN messages m ON m.id = r.id
-		%s
-		LEFT JOIN message_recipients mr ON mr.message_id = m.id AND mr.recipient_type IN ('to','cc')
-		LEFT JOIN participants p ON p.id = mr.participant_id
-		ORDER BY page.instant DESC NULLS LAST, page.id DESC, r.rn, mr.id`,
-		e.dialect.DateOrderExpression("m.sent_at"), join, where,
-		eligibleSenderEmailExpr("p_sender"), eligibleRecipientNameExpr("mr_from", "p_sender"), eligibleParticipantPhoneExpr("p_sender"),
-		eligibleParticipantEmailExpr("p"), eligibleRecipientNameExpr("mr", "p"), eligibleParticipantPhoneExpr("p"),
-		sqliteSenderJoin)
+		SELECT page.cid, page.rep, page.n, page.more, newest.sent_at, %s, %s
+		FROM page JOIN messages newest ON newest.id = page.id
+		LEFT JOIN actors a ON a.cid = page.cid
+		LEFT JOIN participants p ON p.id = a.participant_id
+		ORDER BY page.instant DESC NULLS LAST, page.id DESC, a.first_seen, a.priority, a.participant_id`,
+		e.dialect.DateOrderExpression("m.sent_at"), rank, join, where, representative,
+		eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
 }
 
-func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, bodyTerms []string, limit, offset int) ([]ConversationHit, error) {
-	rows, err := e.queryContext(ctx, e.conversationSearchSQL(join, strings.Join(conditions, " AND ")), append(args, limit, offset)...)
+func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, body bool, limit, offset int) (*SearchFastResult, error) {
+	rank, args := e.conversationRank(ctx, join, terms, args)
+	// Agent reads already own a snapshot. Keep owner and embedded reads
+	// consistent across aggregation, representative hydration and contexts too.
+	if store.ReadDBContext(ctx, e.db) == e.db {
+		tx, err := e.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+		if err != nil {
+			return nil, fmt.Errorf("begin conversation search: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		ctx = store.WithReadSnapshotContext(ctx, e.db, tx)
+	}
+	rows, err := e.queryContext(ctx, e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank), append(args, limit+1, offset, limit, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("group search by conversation: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	hits := []ConversationHit{}
-	seen := make(map[string]bool)
+	result := &SearchFastResult{Conversations: []ConversationHit{}, TotalCount: -1}
 	var ids []any
 	byID := make(map[int64]int)
 	for rows.Next() {
-		var id, count int64
-		var fromEmail, fromName, fromPhone, email, name, phone string
-		if err := rows.Scan(&id, &count, &fromEmail, &fromName, &fromPhone, &email, &name, &phone); err != nil {
+		var cid, id, count int64
+		var newest sql.NullTime
+		var email, name string
+		if err := rows.Scan(&cid, &id, &count, &result.HasMore, &newest, &email, &name); err != nil {
 			return nil, fmt.Errorf("scan conversation participants: %w", err)
 		}
 		if _, ok := byID[id]; !ok {
-			byID[id] = len(hits)
+			byID[id] = len(result.Conversations)
 			ids = append(ids, id)
-			hits = append(hits, ConversationHit{MatchedCount: count, Participants: []string{}})
-			clear(seen)
+			hit := ConversationHit{ConversationID: cid, NewestMatchAt: newest.Time, MatchedCount: count, Participants: []string{}}
+			result.Conversations = append(result.Conversations, hit)
 		}
-		hit := &hits[len(hits)-1]
-		for _, label := range []string{participantLabel(fromEmail, fromName, fromPhone), participantLabel(email, name, phone)} {
-			if label != "" && !seen[label] {
-				seen[label] = true
-				hit.Participants = append(hit.Participants, label)
-			}
+		if label := participantLabel(email, name, ""); label != "" {
+			hit := &result.Conversations[byID[id]]
+			hit.Participants = append(hit.Participants, label)
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	if len(ids) == 0 {
-		return hits, nil
+		return result, nil
 	}
-	// Local CLI pages can exceed the database parameter limit. Chunk only
-	// hydration, keeping the request-wide body context budget intact.
+	// Chunk large local pages without splitting the body context budget.
 	var representatives []MessageSummary
 	for chunk := range slices.Chunk(ids, inListChunkSize) {
 		where := "m.id IN (" + strings.Repeat("?,", len(chunk)-1) + "?)"
@@ -152,13 +201,17 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 		}
 		representatives = append(representatives, page...)
 	}
-	if len(bodyTerms) != 0 {
-		if err := e.attachMessageBodySearchContexts(ctx, representatives, bodyTerms); err != nil {
+	if body {
+		if err := e.attachMessageBodySearchContexts(ctx, representatives, terms); err != nil {
 			return nil, fmt.Errorf("extract message body contexts: %w", err)
 		}
 	}
 	for _, msg := range representatives {
-		hits[byID[msg.ID]].MessageSummary = msg
+		hit := &result.Conversations[byID[msg.ID]]
+		if hit.ConversationID != msg.ConversationID {
+			return nil, errors.New("conversation search results changed while loading the page")
+		}
+		hit.MessageSummary = msg
 	}
-	return hits, nil
+	return result, nil
 }

@@ -107,8 +107,8 @@ func (e *pgEngine) SearchFastConversations(ctx context.Context, q *search.Query,
 	return searcher.SearchFastConversations(ctx, q, filter, limit, offset)
 }
 
-func (e *pgEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) ([]ConversationHit, error) {
-	searcher, ok := e.Engine.(ConversationSearcher)
+func (e *pgEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
+	searcher, ok := e.Engine.(CompositeConversationSearcher)
 	if !ok {
 		return nil, ErrConversationSearchUnavailable
 	}

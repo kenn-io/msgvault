@@ -18,22 +18,19 @@ import (
 func conversationTestHits() []query.ConversationHit {
 	return []query.ConversationHit{
 		{
-			MessageSummary: query.MessageSummary{
-				ID:           9001,
-				SentAt:       time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
-				Subject:      "Budget " + strings.Repeat("review ", 20),
-				Snippet:      "stored snippet",
-				MatchSnippet: "Revised estimate " + strings.Repeat("details ", 30),
-			},
-			MatchedCount: 4242,
-			Participants: []string{"Alice " + strings.Repeat("Longname", 6), "Sam", "bob@example.com"},
+			ID:            9001,
+			SentAt:        time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC),
+			Subject:       "Budget " + strings.Repeat("review ", 20),
+			Snippet:       "stored snippet",
+			MatchSnippet:  "Revised estimate " + strings.Repeat("details ", 30),
+			NewestMatchAt: time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
+			MatchedCount:  4242,
+			Participants:  []string{"Alice " + strings.Repeat("Longname", 6), "Sam", "bob@example.com"},
 		},
 		{
-			MessageSummary: query.MessageSummary{
-				ID:      5,
-				Subject: "Lunch",
-				Snippet: "Tomorrow at noon",
-			},
+			ID:           5,
+			Subject:      "Lunch",
+			Snippet:      "Tomorrow at noon",
 			MatchedCount: 31337,
 			Participants: []string{"Carol"},
 		},
@@ -106,11 +103,9 @@ func TestConversationSearchTableNeverPanicsWhenNarrow(t *testing.T) {
 
 func TestConversationSearchTableStripsTerminalControls(t *testing.T) {
 	hits := []query.ConversationHit{{
-		MessageSummary: query.MessageSummary{
-			ID:           1,
-			Subject:      "\x1b[31mRed\x1b[0m\nsubject",
-			MatchSnippet: "line one\n\x1b]0;title\x07line two",
-		},
+		ID:           1,
+		Subject:      "\x1b[31mRed\x1b[0m\nsubject",
+		MatchSnippet: "line one\n\x1b]0;title\x07line two",
 		MatchedCount: 1,
 		Participants: []string{"\x1b[1mAlice\x1b[0m", " ", "Bob\tSmith"},
 	}}
@@ -127,7 +122,7 @@ func TestConversationSearchTableStripsTerminalControls(t *testing.T) {
 func TestConversationSearchTableEmptyParticipants(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, writeConversationSearchTableWidth(&out, []query.ConversationHit{
-		{MessageSummary: query.MessageSummary{ID: 7, Subject: "Hello"}, MatchedCount: 1},
+		{ID: 7, Subject: "Hello", MatchedCount: 1},
 	}, 0))
 	lines := strings.Split(out.String(), "\n")
 	require.GreaterOrEqual(t, len(lines), 3)

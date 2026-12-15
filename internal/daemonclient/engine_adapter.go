@@ -529,43 +529,43 @@ func bodySearchSummariesFromGenerated(
 	msgs []generated.MessageSummary,
 	contexts []generated.BodySearchContext,
 ) ([]query.MessageSummary, error) {
-	return attachBodyContexts(messageSummariesFromGenerated(msgs), contexts)
+	rows := messageSummariesFromGenerated(msgs)
+	if err := attachBodyContexts(rows, contexts, func(row *query.MessageSummary) *query.MessageSummary { return row }); err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
-func attachBodyContexts(result []query.MessageSummary, contexts []generated.BodySearchContext) ([]query.MessageSummary, error) {
-	byID := make(map[int64]int, len(result))
-	for i, message := range result {
-		if _, duplicate := byID[message.ID]; duplicate {
-			return nil, fmt.Errorf("daemon returned duplicate body-search message %d", message.ID)
+func attachBodyContexts[T any](rows []T, contexts []generated.BodySearchContext, summary func(*T) *query.MessageSummary) error {
+	byID := make(map[int64]*query.MessageSummary, len(rows))
+	for i := range rows {
+		msg := summary(&rows[i])
+		if _, duplicate := byID[msg.ID]; duplicate {
+			return fmt.Errorf("daemon returned duplicate body-search message %d", msg.ID)
 		}
-		byID[message.ID] = i
+		byID[msg.ID] = msg
 	}
-	seen := make(map[int64]struct{}, len(contexts))
 	for _, bodyContext := range contexts {
-		index, ok := byID[bodyContext.MessageID]
+		msg, ok := byID[bodyContext.MessageID]
 		if !ok {
-			return nil, fmt.Errorf("daemon returned body context for unknown message %d", bodyContext.MessageID)
+			return fmt.Errorf("daemon returned body context for unknown message %d", bodyContext.MessageID)
 		}
-		if _, duplicate := seen[bodyContext.MessageID]; duplicate {
-			return nil, fmt.Errorf("daemon returned duplicate body context for message %d", bodyContext.MessageID)
+		if msg == nil {
+			return fmt.Errorf("daemon returned duplicate body context for message %d", bodyContext.MessageID)
 		}
-		seen[bodyContext.MessageID] = struct{}{}
-		result[index].BodyContextSnippets = bodyContext.ContextSnippets
-		truncated := false
-		if bodyContext.ContextSnippetsTruncated != nil {
-			truncated = *bodyContext.ContextSnippetsTruncated
-		}
-		if len(bodyContext.ContextSnippets) == 0 && !truncated {
-			return nil, fmt.Errorf("daemon returned empty untruncated body context for message %d", bodyContext.MessageID)
-		}
-		result[index].BodyContextSnippetsTruncated = truncated
-	}
-	for _, message := range result {
-		if _, ok := seen[message.ID]; !ok {
-			return nil, fmt.Errorf("daemon omitted body context for message %d", message.ID)
+		byID[bodyContext.MessageID] = nil
+		msg.BodyContextSnippets = bodyContext.ContextSnippets
+		msg.BodyContextSnippetsTruncated = boolValue(bodyContext.ContextSnippetsTruncated)
+		if len(msg.BodyContextSnippets) == 0 && !msg.BodyContextSnippetsTruncated {
+			return fmt.Errorf("daemon returned empty untruncated body context for message %d", bodyContext.MessageID)
 		}
 	}
-	return result, nil
+	for id, msg := range byID {
+		if msg != nil {
+			return fmt.Errorf("daemon omitted body context for message %d", id)
+		}
+	}
+	return nil
 }
 
 func queryAttachmentFromGenerated(att *generated.AttachmentInfo) *query.AttachmentInfo {
@@ -1091,11 +1091,6 @@ func (e *Engine) SearchMessageBodies(ctx context.Context, q *search.Query, limit
 	return e.searchMessageBodies(ctx, q, limit, offset, "")
 }
 
-// The CLI uses GetCLISearch directly. MCP only groups metadata and body searches.
-func (e *Engine) SearchConversations(context.Context, *search.Query, int, int) ([]query.ConversationHit, error) {
-	return nil, query.ErrConversationSearchUnavailable
-}
-
 func (e *Engine) SearchBodyConversations(ctx context.Context, q *search.Query, limit, offset int) (*query.SearchFastResult, error) {
 	return e.searchMessageBodies(ctx, q, limit, offset, "conversation")
 }
@@ -1137,17 +1132,10 @@ func (e *Engine) searchMessageBodies(ctx context.Context, q *search.Query, limit
 		if err != nil {
 			return nil, err
 		}
-		rows := make([]query.MessageSummary, len(hits))
-		for i := range hits {
-			rows[i] = hits[i].MessageSummary
-		}
-		if _, err := attachBodyContexts(rows, resp.JSON200.BodyContexts); err != nil {
+		if err := attachBodyContexts(hits, resp.JSON200.BodyContexts, func(hit *query.ConversationHit) *query.MessageSummary { return &hit.MessageSummary }); err != nil {
 			return nil, err
 		}
-		for i := range hits {
-			hits[i].MessageSummary = rows[i]
-		}
-		return &query.SearchFastResult{Conversations: hits, TotalCount: -1, IndexState: stringValue(resp.JSON200.IndexState)}, nil
+		return &query.SearchFastResult{Conversations: hits, HasMore: resp.JSON200.HasMore, TotalCount: -1, IndexState: stringValue(resp.JSON200.IndexState)}, nil
 	}
 	messages, err := bodySearchSummariesFromGenerated(resp.JSON200.Messages, resp.JSON200.BodyContexts)
 	for i := range messages {
@@ -1237,6 +1225,7 @@ func (e *Engine) searchFast(ctx context.Context, q *search.Query, queryStr strin
 	}
 	return &query.SearchFastResult{
 		Conversations: hits,
+		HasMore:       boolValue(resp.JSON200.HasMore),
 		IndexState:    stringValue(resp.JSON200.IndexState),
 		Messages:      e.store.messageSummariesWithURLs(ctx, resp.JSON200.Messages),
 		TotalCount:    resp.JSON200.TotalCount,

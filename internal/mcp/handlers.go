@@ -759,8 +759,9 @@ type searchMessageItem struct {
 // Only the two keyword tools advertise the optional grouping fields. Keep
 // the legacy and semantic schemas on their original message item types.
 type conversationFields struct {
-	MatchedCount int64    `json:"matched_count,omitzero"`
-	Participants []string `json:"participants,omitzero"`
+	NewestMatchAt time.Time `json:"newest_match_at,omitzero"`
+	MatchedCount  int64     `json:"matched_count,omitzero"`
+	Participants  []string  `json:"participants,omitzero"`
 }
 
 type metadataItem struct {
@@ -843,15 +844,14 @@ func (h *handlers) metadataSearch(ctx context.Context, req toolRequest, grouped 
 	var filter query.MessageFilter
 	selection.applyToFilter(&filter)
 
-	// Fetch one extra row so unknown totals still support reliable pagination.
 	if grouped != nil {
-		result, err := grouped.SearchFastConversations(ctx, q, filter, limit+1, offset)
+		result, err := grouped.SearchFastConversations(ctx, q, filter, limit, offset)
 		if err != nil {
 			return nil, newInternalError("search metadata by conversation", err)
 		}
 		hits := result.Conversations
 		return jsonResult(metadataPage[query.ConversationHit]{
-			paginatedResponse: newPaginatedResponseNoTotal(hits[:min(len(hits), limit)], offset, len(hits) > limit),
+			paginatedResponse: newPaginatedResponseNoTotal(hits, offset, result.HasMore),
 			IndexState:        result.IndexState, Hints: result.Hints, Warnings: search.LiteralORWarnings(queryStr),
 		})
 	}
@@ -936,7 +936,7 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 	}
 	var result *query.SearchFastResult
 	if grouped != nil {
-		result, err = grouped.SearchBodyConversations(ctx, q, limit+1, offset)
+		result, err = grouped.SearchBodyConversations(ctx, q, limit, offset)
 	} else {
 		bodySearcher, ok := h.engine.(query.MessageBodySearcher)
 		if !ok {
@@ -957,6 +957,7 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 		if grouped != nil {
 			hit := result.Conversations[i]
 			item.MessageSummary = hit.MessageSummary
+			item.NewestMatchAt = hit.NewestMatchAt
 			item.MatchedCount, item.Participants = hit.MatchedCount, hit.Participants
 		} else {
 			item.MessageSummary = result.Messages[i]
@@ -976,7 +977,7 @@ func (h *handlers) searchMessageBodies(ctx context.Context, req toolRequest) (*t
 	}
 
 	return jsonResult(bodySearchPage[keywordItem]{
-		paginatedResponse: newPaginatedResponseNoTotal(data, offset, count > limit),
+		paginatedResponse: newPaginatedResponseNoTotal(data, offset, result.HasMore || count > limit),
 		Mode:              searchModeKeyword,
 		IndexState:        result.IndexState,
 	})

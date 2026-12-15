@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -270,7 +271,7 @@ func TestConversationSearchTools(t *testing.T) {
 	const from = "author@example.org"
 	for i, message := range []struct{ thread, subject, body string }{
 		{"first", "project", "project update"},
-		{"second", "project", "project outline"},
+		{"second", "project", "project project project outline"},
 		{"second", "project", "other"},
 		{"second", "other", "project revised"},
 	} {
@@ -316,10 +317,14 @@ func TestConversationSearchTools(t *testing.T) {
 					assert.Equal(t, "second", hit.SourceConversationID)
 					assert.Positive(t, hit.ID)
 					if name == ToolSearchMessageBodies {
-						assert.Equal(t, "other", hit.Subject)
+						assert.Equal(t, int64(103), hit.NewestMatchAt.Unix())
+						assert.Equal(t, int64(101), hit.SentAt.Unix())
+						assert.Equal(t, "project", hit.Subject)
 						require.NotEmpty(t, hit.Matches)
-						assert.Contains(t, hit.Matches[0].Snippet, "revised")
+						assert.Contains(t, hit.Matches[0].Snippet, "outline")
 					} else {
+						assert.Equal(t, int64(102), hit.NewestMatchAt.Unix())
+						assert.Equal(t, int64(102), hit.SentAt.Unix())
 						assert.Equal(t, "project", hit.Subject)
 					}
 				}
@@ -328,5 +333,30 @@ func TestConversationSearchTools(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, bad.IsError)
 		})
+	}
+}
+
+func TestConversationSearchBodyProbeBudget(t *testing.T) {
+	f := storetest.New(t)
+	for i := range 3 {
+		body := "needle"
+		if i == 2 {
+			// Fits the one-row scan budget, but not a three-way split with
+			// discarded MCP and HTTP probes.
+			body += " " + strings.Repeat(" ", 400*1024)
+		}
+		f.PersistEmail(storetest.EmailSpec{Thread: fmt.Sprintf("thread-%d", i), From: "writer@example.org", Body: body, SentAt: time.Unix(int64(i+100), 0).UTC()})
+	}
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	adapter := metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store)
+	for _, reader := range []query.Engine{engine, adapter} {
+		page := runTool[paginatedResponse[keywordItem]](t, ToolSearchMessageBodies, newTestHandlers(reader).searchMessageBodies, map[string]any{"query": "needle", "group_by": "conversation", "limit": float64(1)})
+		require.Len(t, page.Data, 1)
+		assert.True(t, page.HasMore)
+		assert.Equal(t, "thread-2", page.Data[0].SourceConversationID)
+		require.NotEmpty(t, page.Data[0].Matches)
+		assert.Contains(t, page.Data[0].Matches[0].Snippet, "needle")
 	}
 }

@@ -3678,99 +3678,23 @@ components:
       type: object
     ConversationHit:
       properties:
-        attachment_count:
-          format: int64
-          type: integer
-        attachment_names:
-          items:
-            type: string
-          type: array
-        bcc:
-          items:
-            $ref: "#/components/schemas/Address"
-          type: array
-        body_text:
-          type: string
-        cc:
-          items:
-            $ref: "#/components/schemas/Address"
-          type: array
-        conversation_id:
-          format: int64
-          type: integer
-        conversation_title:
-          type: string
-        deleted_at:
-          format: date-time
-          type: string
-        from_email:
-          type: string
-        from_name:
-          type: string
-        from_phone:
-          type: string
-        has_attachments:
-          type: boolean
-        hidden_text_present:
-          type: boolean
-        id:
-          format: int64
-          type: integer
-        labels:
-          items:
-            type: string
-          type: array
-        match_snippet:
-          type: string
         matched_count:
           format: int64
           type: integer
-        message_type:
+        message:
+          $ref: "#/components/schemas/CLIQueryMessageSummary"
+        newest_match_at:
+          format: date-time
           type: string
         participants:
           items:
             type: string
           type: array
-        sent_at:
-          format: date-time
-          type: string
-        size_estimate:
-          format: int64
-          type: integer
-        snippet:
-          type: string
-        source_conversation_id:
-          type: string
-        source_id:
-          format: int64
-          type: integer
-        source_message_id:
-          type: string
-        subject:
-          type: string
-        to:
-          items:
-            $ref: "#/components/schemas/Address"
-          type: array
-        web_url:
-          type: string
       required:
+        - message
+        - newest_match_at
         - matched_count
         - participants
-        - hidden_text_present
-        - id
-        - source_message_id
-        - conversation_id
-        - source_conversation_id
-        - subject
-        - snippet
-        - from_email
-        - from_name
-        - sent_at
-        - size_estimate
-        - has_attachments
-        - attachment_count
-        - labels
       type: object
     ConversationParticipant:
       properties:
@@ -16947,6 +16871,8 @@ components:
           items:
             $ref: "#/components/schemas/ConversationHit"
           type: array
+        has_more:
+          type: boolean
         hints:
           items:
             $ref: "#/components/schemas/SearchHint"

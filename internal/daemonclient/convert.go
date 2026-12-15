@@ -1057,20 +1057,11 @@ func (c *Client) conversationsFromGenerated(ctx context.Context, rows []generate
 	}
 	hits := make([]query.ConversationHit, len(rows))
 	for i, row := range rows {
+		msg := queryMessageSummaryFromGenerated(row.Message)
+		msg.WebURL = c.messageWebURL(ctx, msg.ID)
 		hits[i] = query.ConversationHit{
-			MatchedCount: row.MatchedCount,
-			Participants: row.Participants,
-			MessageSummary: query.MessageSummary{
-				ID: row.ID, SourceID: int64Value(row.SourceID), SourceMessageID: row.SourceMessageID,
-				ConversationID: row.ConversationID, SourceConversationID: row.SourceConversationID,
-				ConversationTitle: stringValue(row.ConversationTitle), MessageType: stringValue(row.MessageType),
-				Subject: row.Subject, Snippet: row.Snippet, MatchSnippet: stringValue(row.MatchSnippet),
-				FromEmail: row.FromEmail, FromName: row.FromName, FromPhone: stringValue(row.FromPhone),
-				SentAt: row.SentAt, DeletedAt: row.DeletedAt, SizeEstimate: row.SizeEstimate,
-				HasAttachments: row.HasAttachments, AttachmentCount: int(row.AttachmentCount),
-				AttachmentNames: row.AttachmentNames, HiddenTextPresent: row.HiddenTextPresent,
-				Labels: row.Labels, WebURL: c.messageWebURL(ctx, row.ID),
-			},
+			MessageSummary: msg, NewestMatchAt: row.NewestMatchAt,
+			MatchedCount: row.MatchedCount, Participants: row.Participants,
 		}
 	}
 	return hits, nil

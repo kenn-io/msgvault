@@ -358,20 +358,28 @@ type GmailIDsResponse struct {
 	AppliedSourceIDs []int64                `json:"applied_source_ids,omitempty"`
 }
 
+// ConversationHit keeps all message-level fields on the same representative.
+type ConversationHit struct {
+	Message       query.MessageSummary `json:"message"`
+	NewestMatchAt time.Time            `json:"newest_match_at"`
+	MatchedCount  int64                `json:"matched_count"`
+	Participants  []string             `json:"participants"`
+}
+
 type DeepSearchResponse struct {
-	Conversations []query.ConversationHit `json:"conversations,omitzero"`
-	Warnings      []string                `json:"warnings,omitempty"`
-	IndexState    string                  `json:"index_state,omitempty"`
-	Query         string                  `json:"query"`
-	Scope         string                  `json:"scope,omitempty"`
-	Messages      []MessageSummary        `json:"messages"`
-	BodyContexts  []BodySearchContext     `json:"body_contexts,omitempty"`
-	Count         int                     `json:"count"`
-	TotalCount    int64                   `json:"total_count"`
-	Stats         *TotalStatsResponse     `json:"stats,omitzero" nullable:"false"`
-	HasMore       bool                    `json:"has_more"`
-	Offset        int                     `json:"offset"`
-	Limit         int                     `json:"limit"`
+	Conversations []ConversationHit   `json:"conversations,omitzero"`
+	Warnings      []string            `json:"warnings,omitempty"`
+	IndexState    string              `json:"index_state,omitempty"`
+	Query         string              `json:"query"`
+	Scope         string              `json:"scope,omitempty"`
+	Messages      []MessageSummary    `json:"messages"`
+	BodyContexts  []BodySearchContext `json:"body_contexts,omitempty"`
+	Count         int                 `json:"count"`
+	TotalCount    int64               `json:"total_count"`
+	Stats         *TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
+	HasMore       bool                `json:"has_more"`
+	Offset        int                 `json:"offset"`
+	Limit         int                 `json:"limit"`
 }
 
 // BodySearchContext carries exact body-match excerpts separately from the
@@ -3065,15 +3073,16 @@ type TotalStatsResponse struct {
 
 // SearchFastResponse represents fast search results with stats.
 type SearchFastResponse struct {
-	Conversations    []query.ConversationHit `json:"conversations,omitzero"`
-	Warnings         []string                `json:"warnings,omitempty"`
-	IndexState       string                  `json:"index_state,omitempty"`
-	Query            string                  `json:"query"`
-	Messages         []MessageSummary        `json:"messages"`
-	TotalCount       int64                   `json:"total_count"`
-	Stats            *TotalStatsResponse     `json:"stats,omitzero" nullable:"false"`
-	AppliedSourceIDs []int64                 `json:"applied_source_ids,omitempty"`
-	Hints            []query.SearchHint      `json:"hints,omitempty"`
+	HasMore          bool                `json:"has_more,omitzero"`
+	Conversations    []ConversationHit   `json:"conversations,omitzero"`
+	Warnings         []string            `json:"warnings,omitempty"`
+	IndexState       string              `json:"index_state,omitempty"`
+	Query            string              `json:"query"`
+	Messages         []MessageSummary    `json:"messages"`
+	TotalCount       int64               `json:"total_count"`
+	Stats            *TotalStatsResponse `json:"stats,omitzero" nullable:"false"`
+	AppliedSourceIDs []int64             `json:"applied_source_ids,omitempty"`
+	Hints            []query.SearchHint  `json:"hints,omitempty"`
 }
 
 type TextConversationRow struct {
@@ -4798,19 +4807,20 @@ func normalizeSourceIDs(ids []int64) []int64 {
 }
 
 // conversationSearch validates the opt-in without changing ungrouped requests.
-func conversationSearch(w http.ResponseWriter, r *http.Request, engine query.Engine) (query.ConversationSearcher, bool) {
+func conversationSearch[T any](w http.ResponseWriter, r *http.Request, engine query.Engine) (T, bool) {
+	var none T
 	switch r.URL.Query().Get("group_by") {
 	case "":
-		return nil, true
+		return none, true
 	case "conversation":
-		if searcher, ok := engine.(query.ConversationSearcher); ok {
+		if searcher, ok := engine.(T); ok {
 			return searcher, true
 		}
 		writeError(w, http.StatusNotImplemented, "conversation_search_unavailable", "Query engine does not support conversation search")
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_group_by", "group_by must be conversation or omitted")
 	}
-	return nil, false
+	return none, false
 }
 
 func representatives(hits []query.ConversationHit) []query.MessageSummary {
@@ -4821,14 +4831,12 @@ func representatives(hits []query.ConversationHit) []query.MessageSummary {
 	return rows
 }
 
-func (s *Server) maskConversations(w http.ResponseWriter, r *http.Request, hits []query.ConversationHit, rows []query.MessageSummary) bool {
-	if !s.maskQuerySummaries(w, r, rows) {
-		return false
+func conversationHits(hits []query.ConversationHit, masked []query.MessageSummary) []ConversationHit {
+	rows := make([]ConversationHit, len(hits))
+	for i, hit := range hits {
+		rows[i] = ConversationHit{Message: masked[i], NewestMatchAt: hit.NewestMatchAt, MatchedCount: hit.MatchedCount, Participants: hit.Participants}
 	}
-	for i := range rows {
-		hits[i].MessageSummary = rows[i]
-	}
-	return true
+	return rows
 }
 
 // handleFastSearch performs fast metadata search (subject, sender, recipient).
@@ -4879,7 +4887,7 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	indexState := agentIndexState(r)
-	grouped, ok := conversationSearch(w, r, engine)
+	grouped, ok := conversationSearch[query.ConversationSearcher](w, r, engine)
 	if !ok {
 		return
 	}
@@ -4913,15 +4921,19 @@ func (s *Server) handleFastSearch(w http.ResponseWriter, r *http.Request) {
 		summaries[i] = toMessageSummaryFromQuery(m)
 	}
 
+	var conversations []ConversationHit
 	if grouped != nil {
-		if !s.maskConversations(w, r, result.Conversations, representatives(result.Conversations)) {
+		rows := representatives(result.Conversations)
+		if !s.maskQuerySummaries(w, r, rows) {
 			return
 		}
+		conversations = conversationHits(result.Conversations, rows)
 	} else if !s.maskMessageSummaries(w, r, summaries, nil) {
 		return
 	}
 	writeJSON(w, http.StatusOK, SearchFastResponse{
-		Conversations:    result.Conversations,
+		Conversations:    conversations,
+		HasMore:          result.HasMore,
 		Hints:            result.Hints,
 		Warnings:         search.LiteralORWarnings(queryStr),
 		IndexState:       indexState,
@@ -5002,7 +5014,7 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		limit = 100
 	}
 
-	grouped, ok := conversationSearch(w, r, engine)
+	grouped, ok := conversationSearch[query.ConversationSearcher](w, r, engine)
 	if !ok {
 		return
 	}
@@ -5013,7 +5025,8 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 
 	// Fetch one extra row to determine has_more accurately.
 	var messages []query.MessageSummary
-	var conversations []query.ConversationHit
+	var hits []query.ConversationHit
+	var hasMore bool
 	var totalCount int64
 	var stats *query.TotalStats
 	if scope == bodyScope {
@@ -5027,10 +5040,10 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		var result *query.SearchFastResult
 		if grouped != nil {
-			result, err = grouped.SearchBodyConversations(r.Context(), merged, limit+1, offset)
+			result, err = grouped.SearchBodyConversations(r.Context(), merged, limit, offset)
 			if err == nil {
-				conversations = result.Conversations
-				messages = representatives(conversations)
+				hits, hasMore = result.Conversations, result.HasMore
+				messages = representatives(hits)
 			}
 		} else {
 			bodySearcher, ok := engine.(query.MessageBodySearcher)
@@ -5079,8 +5092,8 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	hasMore := len(messages) > limit
-	if hasMore {
+	if len(messages) > limit {
+		hasMore = true
 		messages = messages[:limit]
 	}
 	if scope == bodyScope {
@@ -5094,11 +5107,12 @@ func (s *Server) handleDeepSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	summaries := []MessageSummary{}
+	var conversations []ConversationHit
 	if grouped != nil {
-		conversations = conversations[:len(messages)]
-		if !s.maskConversations(w, r, conversations, messages) {
+		if !s.maskQuerySummaries(w, r, messages) {
 			return
 		}
+		conversations = conversationHits(hits, messages)
 	} else {
 		summaries = make([]MessageSummary, len(messages))
 		for i, m := range messages {

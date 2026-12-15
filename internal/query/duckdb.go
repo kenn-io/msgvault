@@ -2889,7 +2889,7 @@ func (e *DuckDBEngine) SearchFastConversations(ctx context.Context, q *search.Qu
 	return searcher.SearchFastConversations(ctx, q, filter, limit, offset)
 }
 
-func (e *DuckDBEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) ([]ConversationHit, error) {
+func (e *DuckDBEngine) SearchConversations(ctx context.Context, q *search.Query, limit, offset int) (*SearchFastResult, error) {
 	searcher := e.sqliteEngine
 	if searcher == nil {
 		return nil, ErrConversationSearchUnavailable

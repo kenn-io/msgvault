@@ -687,13 +687,13 @@ type cliDeleteDedupedExecuteResponse struct {
 }
 
 type cliSearchResponse struct {
-	Conversations    []query.ConversationHit `json:"conversations,omitzero"`
-	HasMore          bool                    `json:"has_more,omitzero"`
-	Hints            []query.SearchHint      `json:"hints,omitempty"`
-	HybridAvailable  bool                    `json:"hybrid_available,omitzero"`
-	Results          []query.MessageSummary  `json:"results"`
-	ScopeLabel       string                  `json:"scope_label,omitempty"`
-	ScopeSourceCount int                     `json:"scope_source_count,omitzero"`
+	Conversations    []ConversationHit      `json:"conversations,omitzero"`
+	HasMore          bool                   `json:"has_more,omitzero"`
+	Hints            []query.SearchHint     `json:"hints,omitempty"`
+	HybridAvailable  bool                   `json:"hybrid_available,omitzero"`
+	Results          []query.MessageSummary `json:"results"`
+	ScopeLabel       string                 `json:"scope_label,omitempty"`
+	ScopeSourceCount int                    `json:"scope_source_count,omitzero"`
 	// IndexBuilt/IndexedMessages are only set by daemons that built the FTS
 	// index synchronously inside the request (pre-0.18); current daemons
 	// build in the background and report IndexState instead. Kept in the
@@ -2404,7 +2404,7 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 	cliStore = bindCLIStoreContext(r.Context(), cliStore)
 
 	engine := s.queryEngineForContext(r.Context())
-	grouped, ok := conversationSearch(w, r, engine)
+	grouped, ok := conversationSearch[query.CompositeConversationSearcher](w, r, engine)
 	if !ok {
 		return
 	}
@@ -2496,9 +2496,14 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		resp.IndexState = s.ensureCLISearchIndexAsync(cliStore, true)
 	}
 	var results []query.MessageSummary
+	var hits []query.ConversationHit
 	if grouped != nil {
-		resp.Conversations, err = grouped.SearchConversations(r.Context(), parsed, limit+1, offset)
-		results = representatives(resp.Conversations)
+		var result *query.SearchFastResult
+		result, err = grouped.SearchConversations(r.Context(), parsed, limit, offset)
+		if err == nil {
+			hits, resp.HasMore = result.Conversations, result.HasMore
+			results = representatives(hits)
+		}
 	} else {
 		results, err = engine.Search(r.Context(), parsed, limit+1, offset)
 	}
@@ -2510,8 +2515,8 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "search_failed", err.Error())
 		return
 	}
-	resp.HasMore = len(results) > limit
-	if resp.HasMore {
+	if len(results) > limit {
+		resp.HasMore = true
 		results = results[:limit]
 	}
 	if includeSnippet || grouped != nil {
@@ -2527,16 +2532,13 @@ func (s *Server) handleCLISearch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if !s.maskQuerySummaries(w, r, results) {
+		return
+	}
 	if grouped != nil {
-		resp.Conversations = resp.Conversations[:len(results)]
-		if !s.maskConversations(w, r, resp.Conversations, results) {
-			return
-		}
+		resp.Conversations = conversationHits(hits, results)
 		resp.Results = []query.MessageSummary{}
 	} else {
-		if !s.maskQuerySummaries(w, r, results) {
-			return
-		}
 		resp.Results = results
 	}
 	if !scoped && len(results) == 0 && offset == 0 && len(parsed.TextTerms) > 0 &&
