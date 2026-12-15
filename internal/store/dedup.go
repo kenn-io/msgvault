@@ -757,26 +757,43 @@ func (s *Store) StreamMessageRawContext(ctx context.Context, messageIDs []int64,
 // reversed — those changes are additive enrichment that leaves
 // survivors strictly better off.
 func (s *Store) UndoDedup(ctx context.Context, batchID string) (int64, error) {
-	var restored int64
+	var count int64
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		result, err := tx.ExecContext(ctx, `
-			UPDATE messages
-			SET deleted_at = NULL, delete_batch_id = NULL
-			WHERE delete_batch_id = ?
-		`, batchID)
+		rows, err := tx.QueryContext(ctx, `SELECT conversation_id FROM messages WHERE delete_batch_id=? AND conversation_id IS NOT NULL GROUP BY conversation_id`, batchID)
 		if err != nil {
 			return err
 		}
-		restored, err = result.RowsAffected()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE messages SET deleted_at=NULL, delete_batch_id=NULL WHERE delete_batch_id=?`, batchID)
 		if err != nil {
 			return err
 		}
-		return s.journalDedupChange(ctx, tx, restored)
+		count, err = result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", id); err != nil {
+				return err
+			}
+		}
+		return s.journalDedupChange(ctx, tx, count)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("undo dedup: %w", err)
 	}
-	return restored, nil
+	return count, nil
 }
 
 // DeleteDedupedBatch permanently deletes all hidden rows associated with a

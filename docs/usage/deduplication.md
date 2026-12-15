@@ -110,7 +110,9 @@ moved by `merge-account`. Preview one account first:
 msgvault deduplicate --account <name> --across-conversations --dry-run
 ```
 
-Review the conversation titles, match counts and unmatched counts. Apply only
+Review the conversation titles, exact match, unmatched and uncertain counts.
+Exact matches with unique history are reported as needing review and stay visible.
+Apply only
 reviewed pairs by copying their tokens from the preview; repeat `--pair` to
 select several pairs in one batch:
 

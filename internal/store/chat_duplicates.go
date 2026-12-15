@@ -26,9 +26,10 @@ type ChatPairSelection struct {
 }
 type ChatDuplicatePair struct {
 	ChatPairSelection
-	ArchiveTitle, LiveTitle                  string
-	Matched, ArchiveUnmatched, LiveUnmatched int
-	matches                                  []chatMatch
+	ArchiveTitle, LiveTitle                             string
+	Matched, Ambiguous, ArchiveUnmatched, LiveUnmatched int
+	ArchiveAmbiguous, LiveAmbiguous                     int
+	matches                                             []chatMatch
 }
 type ChatDuplicatePlan struct {
 	Pairs                       []ChatDuplicatePair
@@ -76,7 +77,7 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64) (*Ch
  c.conversation_type, COALESCE(c.title,''), m.deleted_from_source_at
  FROM messages m JOIN conversations c ON c.id=m.conversation_id
  WHERE m.source_id=? AND m.deleted_at IS NULL AND COALESCE(m.message_type,'') <> 'email'
- AND c.conversation_type IN ('direct_chat','group_chat','channel')`, sourceID)
+ AND c.conversation_type IN `+chatConversationTypesSQL, sourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -157,12 +158,21 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64) (*Ch
 		buckets[chatBucket{r.sent.UTC().Round(0), r.fromMe, key}] = append(buckets[chatBucket{r.sent.UTC().Round(0), r.fromMe, key}], r)
 	}
 	pairs := map[chatPairKey]*ChatDuplicatePair{}
+	reviewRows := map[int64]map[int64]bool{}
+	markReview := func(rows []chatRow) {
+		for _, r := range rows {
+			if reviewRows[r.conversation] == nil {
+				reviewRows[r.conversation] = map[int64]bool{}
+			}
+			reviewRows[r.conversation][r.id] = true
+		}
+	}
 	for key, bucket := range buckets {
 		if unknownSender[struct {
 			when   time.Time
 			fromMe bool
 		}{key.when, key.fromMe}] {
-			plan.NeedsReview += len(bucket)
+			markReview(bucket)
 			continue
 		}
 		if len(bucket) < 2 {
@@ -177,7 +187,6 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64) (*Ch
 				return nil, err
 			}
 			if !complete {
-				plan.NeedsReview++
 				uncertain = true
 				continue
 			}
@@ -190,12 +199,13 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64) (*Ch
 			byDigest[d] = append(byDigest[d], r)
 		}
 		if uncertain {
+			markReview(bucket)
 			continue
 		}
 		for digest, rs := range byDigest {
 			if len(rs) != 2 || rs[0].archive == rs[1].archive || rs[0].conversation == rs[1].conversation {
 				if len(rs) > 1 {
-					plan.NeedsReview += len(rs)
+					markReview(rs)
 				}
 				continue
 			}
@@ -203,19 +213,21 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64) (*Ch
 			if !loser.archive {
 				loser, survivor = survivor, loser
 			}
-			safe, err := chatDuplicateSafe(ctx, q, loser.id, survivor.id)
-			if err != nil {
-				return nil, err
-			}
-			if !safe {
-				plan.NeedsReview++
-				continue
-			}
 			k := chatPairKey{loser.conversation, survivor.conversation}
 			p := pairs[k]
 			if p == nil {
 				p = &ChatDuplicatePair{ChatPairSelection: ChatPairSelection{ArchiveConversationID: k.archive, LiveConversationID: k.live}, ArchiveTitle: loser.title, LiveTitle: survivor.title}
 				pairs[k] = p
+			}
+			p.Matched++
+			safe, err := chatDuplicateSafe(ctx, q, loser.id, survivor.id)
+			if err != nil {
+				return nil, err
+			}
+			if !safe {
+				p.Ambiguous++
+				markReview(rs)
+				continue
 			}
 			evidence, err := json.Marshal(struct {
 				Payload, Sender, Timestamp string
@@ -228,13 +240,18 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64) (*Ch
 			p.matches = append(p.matches, chatMatch{loser.id, survivor.id, hex.EncodeToString(evidenceHash[:])})
 		}
 	}
+	plan.NeedsReview = 0
+	for _, rows := range reviewRows {
+		plan.NeedsReview += len(rows)
+	}
 	for k, p := range pairs {
 		sort.Slice(p.matches, func(i, j int) bool { return p.matches[i].loser < p.matches[j].loser })
-		p.Matched = len(p.matches)
-		p.ArchiveUnmatched = counts[k.archive] - p.Matched
-		p.LiveUnmatched = counts[k.live] - p.Matched
+		p.ArchiveAmbiguous = len(reviewRows[k.archive])
+		p.LiveAmbiguous = len(reviewRows[k.live])
+		p.ArchiveUnmatched = counts[k.archive] - p.Matched - p.ArchiveAmbiguous + p.Ambiguous
+		p.LiveUnmatched = counts[k.live] - p.Matched - p.LiveAmbiguous + p.Ambiguous
 		h := sha256.New()
-		fmt.Fprintf(h, "%d:%d:%d:%d:%q:%q\n", k.archive, k.live, p.ArchiveUnmatched, p.LiveUnmatched, p.ArchiveTitle, p.LiveTitle)
+		fmt.Fprintf(h, "%d:%d\n", k.archive, k.live)
 		for _, m := range p.matches {
 			fmt.Fprintf(h, "%d:%d:%s\n", m.loser, m.survivor, m.digest)
 		}
@@ -302,25 +319,27 @@ func chatDuplicateSafe(ctx context.Context, q chatQuerier, loser, survivor int64
 	}
 	var raw []byte
 	var format, compression sql.NullString
-	err = q.QueryRowContext(ctx, `SELECT raw_data,raw_format,compression FROM message_raw WHERE message_id=?`, loser).Scan(&raw, &format, &compression)
+	var encryption sql.NullInt64
+	err = q.QueryRowContext(ctx, `SELECT raw_data,raw_format,compression,encryption_version FROM message_raw WHERE message_id=?`, loser).Scan(&raw, &format, &compression, &encryption)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
 	if err == nil && format.String == "mime" {
 		var other []byte
 		var otherFormat, otherCompression sql.NullString
-		err = q.QueryRowContext(ctx, `SELECT raw_data,raw_format,compression FROM message_raw WHERE message_id=?`, survivor).Scan(&other, &otherFormat, &otherCompression)
+		var otherEncryption sql.NullInt64
+		err = q.QueryRowContext(ctx, `SELECT raw_data,raw_format,compression,encryption_version FROM message_raw WHERE message_id=?`, survivor).Scan(&other, &otherFormat, &otherCompression, &otherEncryption)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
 		if err != nil {
 			return false, err
 		}
-		if string(raw) != string(other) || otherFormat.String != format.String || otherCompression.String != compression.String {
+		if string(raw) != string(other) || otherFormat.String != format.String || otherCompression != compression || otherEncryption != encryption {
 			return false, nil
 		}
 	}
-	return duplicateMergePreservesHistory(ctx, q, survivor, []int64{loser})
+	return duplicateMergeHistory(ctx, q, survivor, []int64{loser}, true)
 }
 
 // HideChatDuplicates revalidates every reviewed pair inside one transaction.
@@ -343,7 +362,7 @@ func (s *Store) HideChatDuplicates(ctx context.Context, sourceID int64, batchID 
 		for _, sel := range selections {
 			key := chatPairKey{sel.ArchiveConversationID, sel.LiveConversationID}
 			p, ok := current[key]
-			if !ok || seen[key] || sel.Fingerprint != p.Fingerprint {
+			if !ok || len(p.matches) == 0 || seen[key] || sel.Fingerprint != p.Fingerprint {
 				return errors.New("chat duplicate plan changed; rerun dry-run")
 			}
 			seen[key] = true
@@ -362,6 +381,11 @@ func (s *Store) HideChatDuplicates(ctx context.Context, sourceID int64, batchID 
 				return errors.New("chat duplicate plan changed; rerun dry-run")
 			}
 			count++
+		}
+		for key := range seen {
+			if err := s.recomputeConversationStatsWith(boundQuerier{ctx: ctx, q: tx}, "id = ?", key.archive); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
