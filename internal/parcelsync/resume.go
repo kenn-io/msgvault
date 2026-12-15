@@ -22,6 +22,7 @@ type resumeState struct {
 	Match      matchState      `json:"match"`
 	start      string
 	loaded     bool
+	done       bool
 }
 
 // matchState is how far the search for one delivery's mail got: the last mail
@@ -132,7 +133,7 @@ func (s *Syncer) finish(ctx context.Context, st *store.Store, run, sourceID int6
 		return st.CompleteSyncAndPreserveSourceCursorContext(cleanup, run, sourceID, "")
 	}
 	if state.loaded {
-		if state.Fetched && state.Next >= len(state.Deliveries) {
+		if state.done {
 			checkpoint.PageToken = (&resumeState{}).token()
 		} else {
 			checkpoint.PageToken = state.token()

@@ -60,7 +60,11 @@ func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Sou
 			return collected
 		}
 	}
-	return errors.Join(collected, archiveAbsent(ctx, st, writer, source.ID, state, summary))
+	absentErr := archiveAbsent(ctx, st, writer, source.ID, state, summary)
+	if !stopped(ctx, absentErr) {
+		state.done = true
+	}
+	return errors.Join(collected, absentErr)
 }
 
 // archiveItem archives one delivery. A delivery interrupted by a yield stays
