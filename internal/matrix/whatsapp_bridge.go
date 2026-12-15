@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
+	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
 	"maunium.net/go/mautrix"
@@ -424,7 +427,7 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 	sum := &WhatsAppBridgeSummary{}
 	var failures []error
 	for _, login := range snap.logins {
-		source, err := s.GetOrCreateSource(whatsAppSourceType, login.Phone)
+		source, err := whatsAppBridgeSource(ctx, s, login.Phone)
 		if err != nil {
 			return nil, fmt.Errorf("WhatsApp source %s: %w", login.Phone, err)
 		}
@@ -461,6 +464,17 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 		}
 	}
 	return sum, errors.Join(failures...)
+}
+
+// whatsAppBridgeSource returns the login's whatsapp source with its phone number
+// confirmed as the account's own identity, as import-whatsapp does.
+func whatsAppBridgeSource(ctx context.Context, s *store.Store, phone string) (*store.Source, error) {
+	source, err := s.GetOrCreateSource(whatsAppSourceType, phone)
+	if err != nil {
+		return nil, err
+	}
+	identityops.ConfirmDefaultIdentity(ctx, io.Discard, s, source.ID, phone, phone, "phone-e164", slog.Default())
+	return source, nil
 }
 
 func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Runtime, bridge *WhatsAppBridge, snap *bridgeSnapshot, login bridgeLogin, source *store.Source, messages []bridgeMessage, since time.Time, opts WhatsAppBridgeOptions, total *WhatsAppBridgeSummary) (err error) {
@@ -664,11 +678,9 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 			return fmt.Errorf("add WhatsApp sender: %w", err)
 		}
 	}
-	raw, err := json.Marshal(whatsAppBridgeRaw{
-		ChatJID: msg.ChatJID, SenderJID: msg.SenderJID, MessageID: msg.WAID, Event: evt, Edit: edit,
-	}, json.Deterministic(true))
+	raw, err := encodeBridgeRaw(msg, evt, edit)
 	if err != nil {
-		return fmt.Errorf("encode bridged event: %w", err)
+		return err
 	}
 	sentAt := sql.NullTime{Time: msg.Timestamp, Valid: !msg.Timestamp.IsZero()}
 	message := store.Message{
@@ -691,6 +703,10 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		PreserveLabels: true, Edited: edit != nil,
 		FTS: &store.FTSDoc{Body: body, FromAddr: fromAddr},
 	}
+	writeExtras, err := imp.prepareExtras(ctx, msg, convID, evt, edit)
+	if err != nil {
+		return err
+	}
 	if exists && existing.Matches(&message, raw) {
 		unchanged, err := imp.store.MessageContentMatchesContext(ctx, existing.ID, bodyText, *data.FTS)
 		if err != nil {
@@ -698,10 +714,7 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		}
 		if unchanged {
 			imp.sum.MessagesSkipped++
-			if err := imp.applyMedia(ctx, msg, existing.ID, convID, evt, edit); err != nil {
-				return err
-			}
-			if err := imp.replaceReactions(ctx, msg, existing.ID); err != nil {
+			if err := writeExtras(existing.ID); err != nil {
 				return err
 			}
 			return imp.linkReply(ctx, existing.ID, convID, content)
@@ -711,7 +724,7 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	if err != nil {
 		return fmt.Errorf("persist bridged message: %w", err)
 	}
-	if err := imp.applyMedia(ctx, msg, messageID, convID, evt, edit); err != nil {
+	if err := writeExtras(messageID); err != nil {
 		return err
 	}
 	if exists && existing.HasAttachments {
@@ -724,13 +737,46 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	} else {
 		imp.sum.MessagesAdded++
 	}
-	if err := imp.replaceReactions(ctx, msg, messageID); err != nil {
-		return err
-	}
 	return imp.linkReply(ctx, messageID, convID, content)
 }
 
-func (imp *whatsAppBridgeImporter) applyMedia(ctx context.Context, msg bridgeMessage, messageID, convID int64, evt, edit *event.Event) error {
+// encodeBridgeRaw drops unsigned, which the homeserver recomputes on every
+// fetch and would make an unchanged message look edited.
+func encodeBridgeRaw(msg bridgeMessage, evt, edit *event.Event) ([]byte, error) {
+	evt.Unsigned = event.Unsigned{}
+	if edit != nil {
+		edit.Unsigned = event.Unsigned{}
+	}
+	raw, err := json.Marshal(whatsAppBridgeRaw{
+		ChatJID: msg.ChatJID, SenderJID: msg.SenderJID, MessageID: msg.WAID, Event: evt, Edit: edit,
+	}, json.Deterministic(true))
+	if err != nil {
+		return nil, fmt.Errorf("encode bridged event: %w", err)
+	}
+	return raw, nil
+}
+
+// prepareExtras reads what a message's media and reactions need from the
+// homeserver and the bridge before the message is saved, so a failed read leaves
+// it unarchived for the next sync. It returns the write for the saved message.
+func (imp *whatsAppBridgeImporter) prepareExtras(ctx context.Context, msg bridgeMessage, convID int64, evt, edit *event.Event) (func(messageID int64) error, error) {
+	content, conversation, err := imp.mediaContext(ctx, msg, convID, evt, edit)
+	if err != nil {
+		return nil, err
+	}
+	reactions, err := imp.bridgeReactions(ctx, msg)
+	if err != nil {
+		return nil, err
+	}
+	return func(messageID int64) error {
+		if err := imp.media.applyMedia(ctx, messageID, content, evt.Type, conversation, imp.mediaOpts, &ImportSummary{}); err != nil {
+			return err
+		}
+		return imp.replaceReactions(ctx, messageID, reactions)
+	}, nil
+}
+
+func (imp *whatsAppBridgeImporter) mediaContext(ctx context.Context, msg bridgeMessage, convID int64, evt, edit *event.Event) (*event.MessageEventContent, attachmentpolicy.Conversation, error) {
 	content := mediaContent(evt)
 	if edit != nil {
 		content = mediaContent(edit).NewContent
@@ -743,18 +789,18 @@ func (imp *whatsAppBridgeImporter) applyMedia(ctx context.Context, msg bridgeMes
 			if !ok {
 				members, err := imp.client.Members(ctx, msg.RoomID, mautrix.ReqMembers{Membership: event.MembershipJoin})
 				if err != nil {
-					return fmt.Errorf("list Matrix room %s members: %w", msg.RoomID, err)
+					return nil, conversation, fmt.Errorf("list Matrix room %s members: %w", msg.RoomID, err)
 				}
 				count = len(members.Chunk)
 				imp.rosters[msg.RoomID] = count
 			}
 			conversation.ParticipantCount = count
 			if err := imp.store.SetConversationMemberCountContext(ctx, convID, count); err != nil {
-				return err
+				return nil, conversation, err
 			}
 		}
 	}
-	return imp.media.applyMedia(ctx, messageID, content, evt.Type, conversation, imp.mediaOpts, &ImportSummary{})
+	return content, conversation, nil
 }
 
 // latestEdit returns the newest valid replacement of evt, or nil.
@@ -876,15 +922,15 @@ func (imp *whatsAppBridgeImporter) recordDecryptError(err error) {
 	imp.sum.ErrorsCount++
 }
 
-func (imp *whatsAppBridgeImporter) replaceReactions(ctx context.Context, msg bridgeMessage, messageID int64) error {
-	var refs []store.ReactionRef
-	type reaction struct {
-		sender, emoji string
-		timestamp     int64
-	}
-	var reactions []reaction
+type bridgeReaction struct {
+	sender, emoji string
+	timestamp     int64
+}
+
+func (imp *whatsAppBridgeImporter) bridgeReactions(ctx context.Context, msg bridgeMessage) ([]bridgeReaction, error) {
+	var reactions []bridgeReaction
 	err := imp.bridge.each(ctx, `SELECT sender_id, emoji, timestamp FROM reaction WHERE room_id = ? AND room_receiver = ? AND message_id = ?`, []any{msg.ChatJID, msg.Receiver, msg.RawID}, func(rows *sql.Rows) error {
-		var r reaction
+		var r bridgeReaction
 		if err := rows.Scan(&r.sender, &r.emoji, &r.timestamp); err != nil {
 			return err
 		}
@@ -892,8 +938,13 @@ func (imp *whatsAppBridgeImporter) replaceReactions(ctx context.Context, msg bri
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("read bridge reactions: %w", err)
+		return nil, fmt.Errorf("read bridge reactions: %w", err)
 	}
+	return reactions, nil
+}
+
+func (imp *whatsAppBridgeImporter) replaceReactions(ctx context.Context, messageID int64, reactions []bridgeReaction) error {
+	var refs []store.ReactionRef
 	for _, r := range reactions {
 		sender := r.sender
 		if lid, ok := strings.CutPrefix(sender, "lid-"); ok {

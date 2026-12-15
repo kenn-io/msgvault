@@ -35,6 +35,8 @@ type AttachmentPolicyCandidate struct {
 	ThumbnailHash      string
 	ThumbnailPath      string
 	SourceAttachmentID string
+	// BridgeAccounts lists the Matrix accounts for bridged WhatsApp media.
+	BridgeAccounts []string
 }
 
 // AttachmentExclusion selects one occurrence and records its policy reason.
@@ -48,7 +50,7 @@ type AttachmentExclusion struct {
 // source and conversation context needed to apply current configuration.
 func (s *Store) ListAttachmentPolicyCandidates(ctx context.Context) ([]AttachmentPolicyCandidate, error) {
 	rows, err := s.db.QueryContext(ctx, s.Rebind(`
-		SELECT a.id, a.message_id, src.source_type, src.identifier,
+		SELECT a.id, a.message_id, CASE src.source_type WHEN 'whatsapp' THEN 'matrix' ELSE src.source_type END, src.identifier,
 		       c.conversation_type, COALESCE(c.participant_count, 0),
 		       COALESCE(CAST(c.metadata AS TEXT), ''), COALESCE(a.size, 0),
 		       COALESCE(a.content_hash, ''), a.storage_path,
@@ -60,7 +62,7 @@ func (s *Store) ListAttachmentPolicyCandidates(ctx context.Context) ([]Attachmen
 		JOIN messages m ON m.id = a.message_id
 		JOIN conversations c ON c.id = m.conversation_id
 		JOIN sources src ON src.id = m.source_id
-		WHERE src.source_type IN ('beeper', 'matrix', 'slack', 'slackdump', 'discord', 'teams', 'twilio', 'bland', 'chatwoot', 'inline', 'apple_messages')
+		WHERE (src.source_type IN ('beeper', 'matrix', 'slack', 'slackdump', 'discord', 'teams', 'twilio', 'bland', 'chatwoot', 'inline', 'apple_messages') OR (src.source_type = 'whatsapp' AND a.source_attachment_id LIKE 'matrix:%'))
 		  AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id)
 		  AND NOT EXISTS (SELECT 1 FROM source_merge_preserved_attachments spa WHERE spa.attachment_id = a.id)
 		  AND (COALESCE(a.attachment_state, '') IN (?, '')
@@ -115,6 +117,25 @@ func (s *Store) ListAttachmentPolicyCandidates(ctx context.Context) ([]Attachmen
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("list attachment policy candidates: %w", err)
 	}
+	return s.withBridgeAccounts(ctx, candidates)
+}
+
+// withBridgeAccounts names the Matrix accounts whose policies govern bridged
+// WhatsApp media, which is stored under a phone-number source.
+func (s *Store) withBridgeAccounts(ctx context.Context, candidates []AttachmentPolicyCandidate) ([]AttachmentPolicyCandidate, error) {
+	sources, err := s.ListSourcesContext(ctx, sourceTypeMatrix)
+	if err != nil {
+		return nil, fmt.Errorf("list Matrix accounts for bridged media: %w", err)
+	}
+	accounts := make([]string, 0, len(sources))
+	for _, source := range sources {
+		accounts = append(accounts, source.Identifier)
+	}
+	for i := range candidates {
+		if candidates[i].SourceType == sourceTypeMatrix && !strings.HasPrefix(candidates[i].SourceIdentifier, "@") {
+			candidates[i].BridgeAccounts = accounts
+		}
+	}
 	return candidates, nil
 }
 
@@ -125,7 +146,7 @@ func (s *Store) ExcludeAttachmentOccurrences(ctx context.Context, exclusions []A
 		return nil
 	}
 	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		messageIDs := make(map[int64]string)
+		messageIDs := make(map[int64]bool)
 		for _, exclusion := range exclusions {
 			if exclusion.AttachmentID <= 0 || exclusion.Reason == "" || exclusion.Reason == attachmentpolicy.SkipFetchFailure {
 				return fmt.Errorf("invalid attachment exclusion: id=%d reason=%q", exclusion.AttachmentID, exclusion.Reason)
@@ -167,10 +188,10 @@ func (s *Store) ExcludeAttachmentOccurrences(ctx context.Context, exclusions []A
 			if changed != 1 {
 				return fmt.Errorf("exclude attachment occurrence %d: changed %d rows", exclusion.AttachmentID, changed)
 			}
-			messageIDs[messageID] = sourceType
+			messageIDs[messageID] = sourceType == sourceTypeMatrix || strings.HasPrefix(sourceAttachmentID, "matrix:")
 		}
-		for messageID, sourceType := range messageIDs {
-			if sourceType == sourceTypeMatrix {
+		for messageID, matrixMedia := range messageIDs {
+			if matrixMedia {
 				if err := recomputeMessageSizeEstimateWith(boundQuerier{ctx: ctx, q: tx}, messageID); err != nil {
 					return err
 				}
