@@ -65,6 +65,10 @@ func newBackgroundCacheRefresher(
 func (r *backgroundCacheRefresher) Request(identifier string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.requestLocked(identifier)
+}
+
+func (r *backgroundCacheRefresher) requestLocked(identifier string) bool {
 	if r.closed {
 		return false
 	}
@@ -102,9 +106,9 @@ func (r *backgroundCacheRefresher) RequestAfter(delay time.Duration, identifier 
 		r.mu.Lock()
 		if r.delayed == timer {
 			r.delayed = nil
+			r.requestLocked(identifier)
 		}
 		r.mu.Unlock()
-		r.Request(identifier)
 	})
 	r.delayed = timer
 }

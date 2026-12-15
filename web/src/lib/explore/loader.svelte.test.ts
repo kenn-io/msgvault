@@ -383,10 +383,14 @@ describe('ExploreLoader', () => {
 
   describe('while the daemon prepares its analytical cache', () => {
     const pending = { headers: { 'X-Msgvault-Analytics-Refresh': 'pending' } };
-    // Serves `revision` and the rows for it; a request with limit 1 is the probe.
-    function serve(archive: { revision: string; rows: number[]; settled: boolean; probeFails?: boolean }) {
+    function serve(archive: { revision: string; rows: number[]; settled: boolean; probeFails?: boolean; engine?: string }) {
       const requests: Array<{ limit?: number; cursor?: string }> = [];
       const fetchFn = vi.fn<typeof fetch>(async (input) => {
+        if (new URL((input as Request).url).pathname === '/health') {
+          requests.push({});
+          if (archive.probeFails) throw new TypeError('network down');
+          return Response.json({ status: 'ok', analytics_engine: archive.engine ?? 'duckdb' }, archive.settled ? undefined : pending);
+        }
         const body = await (input as Request).clone().json() as { limit?: number; cursor?: string };
         requests.push(body);
         if (archive.probeFails && body.limit === 1) throw new TypeError('network down');
@@ -418,6 +422,7 @@ describe('ExploreLoader', () => {
         expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
         archive.revision = 'cache-2';
         archive.rows = [3, 4];
+        archive.settled = true;
         await vi.advanceTimersByTimeAsync(1_000);
         flushSync();
         await vi.advanceTimersByTimeAsync(0);
@@ -436,6 +441,7 @@ describe('ExploreLoader', () => {
         expect(loader.rows.map((row) => row.key)).toEqual(['message:1', 'message:2']);
         archive.revision = 'cache-2';
         archive.rows = [3, 4];
+        archive.settled = true;
         await vi.advanceTimersByTimeAsync(1_000);
         flushSync();
         await vi.advanceTimersByTimeAsync(0);
@@ -455,7 +461,7 @@ describe('ExploreLoader', () => {
         archive.settled = true;
         await vi.advanceTimersByTimeAsync(10_000);
         flushSync();
-        expect(requests.map((request) => request.limit)).toEqual([500, 1]);
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, 1]);
         expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
       } finally {
         close();
@@ -468,10 +474,11 @@ describe('ExploreLoader', () => {
       const { loader, close } = await open(fetchFn);
       try {
         await vi.advanceTimersByTimeAsync(2_000);
-        expect(requests.map((request) => request.limit)).toEqual([500, 1, 1]);
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined]);
         archive.probeFails = false;
         archive.revision = 'cache-2';
         archive.rows = [3, 4];
+        archive.settled = true;
         await vi.advanceTimersByTimeAsync(1_000);
         flushSync();
         await vi.advanceTimersByTimeAsync(0);
@@ -487,7 +494,25 @@ describe('ExploreLoader', () => {
       const { close } = await open(fetchFn);
       try {
         await vi.advanceTimersByTimeAsync(3_000);
-        expect(requests.map((request) => request.limit)).toEqual([500, 1, 1, 1]);
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, 1, undefined, undefined]);
+      } finally {
+        close();
+      }
+    });
+
+    it('reloads when the daemon switches to live results before the rebuild finishes', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false, engine: 'duckdb' };
+      const { fetchFn } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        await vi.advanceTimersByTimeAsync(1_000);
+        archive.engine = 'sqlite';
+        archive.revision = 'live-2';
+        archive.rows = [3, 4];
+        await vi.advanceTimersByTimeAsync(1_000);
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:3']);
       } finally {
         close();
       }

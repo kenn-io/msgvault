@@ -287,25 +287,28 @@ export class ExploreLoader {
   }
 
   /** While the daemon still prepares its analytical cache, the cache can
-   * replace what this view shows: probe the cache revision until the daemon
-   * reports it is done, and reload from the first page when the revision the
-   * view was built from has changed. A clean check changes nothing and never
-   * reloads. A failed probe is tried again at the next interval. */
-  private watchCacheRefresh(generation: number, controller: AbortController): void {
+   * replace what this view shows. Check the revision when the engine changes
+   * or the refresh finishes, and reload if the revision changed. */
+  private watchCacheRefresh(generation: number, controller: AbortController, engine?: string): void {
     this.clearCacheBuildRetry();
     this.cacheBuildRetry = setTimeout(() => {
       this.cacheBuildRetry = undefined;
       if (generation !== this.requestGeneration || controller.signal.aborted) return;
-      void this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal).then((probe) => {
+      void this.api.refreshStatus(controller.signal).then(async (status) => {
+        if (status.pending && engine !== undefined && status.engine === engine) {
+          if (generation === this.requestGeneration && !controller.signal.aborted) this.watchCacheRefresh(generation, controller, engine);
+          return;
+        }
+        const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
         if (generation !== this.requestGeneration || controller.signal.aborted) return;
         if (probe.status === 'unavailable' || probe.result.cacheRevision !== this.pageAuthority?.cacheRevision) {
           this.#retryRevision += 1;
         } else if (probe.refreshPending) {
-          this.watchCacheRefresh(generation, controller);
+          this.watchCacheRefresh(generation, controller, status.engine);
         }
-      }, () => {
+      }).catch(() => {
         if (generation !== this.requestGeneration || controller.signal.aborted) return;
-        this.watchCacheRefresh(generation, controller);
+        this.watchCacheRefresh(generation, controller, engine);
       });
     }, CACHE_BUILD_RETRY_DELAY_MS);
   }

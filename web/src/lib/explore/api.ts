@@ -1,4 +1,5 @@
 import { requireCompletedCLIRun } from '../api/cli-run';
+import { health } from '../api/generated/system/system';
 import { runCLI as generatedRunCLI } from '../api/generated/api/api';
 import {
   getDomainTimeline,
@@ -134,6 +135,7 @@ export class ExploreAPIError extends Error {
   }
 }
 export interface ExploreAPI {
+  refreshStatus(signal?: AbortSignal): Promise<{ pending: boolean; engine: string }>;
   explore(predicate: ExplorePredicate, signal?: AbortSignal): Promise<ExploreLoadResult>;
   groups(
     predicate: ExploreGroupsPredicate,
@@ -155,6 +157,11 @@ export interface ExploreAPI {
 export type TimelineScope = { kind: 'person'; id: number } | { kind: 'domain'; domain: string };
 export function createExploreAPI(client: APIClient, scope?: TimelineScope): ExploreAPI {
   return {
+    async refreshStatus(signal) {
+      const { data, response } = await health({ ...client, signal, cache: 'no-store' });
+      if (!response.ok) throw new ExploreAPIError(response.status, undefined);
+      return { pending: refreshPending(response), engine: data?.analytics_engine ?? '' };
+    },
     async explore(predicate, signal) {
       const options = { ...client, signal };
       for (let attempt = 1; ; attempt++) {

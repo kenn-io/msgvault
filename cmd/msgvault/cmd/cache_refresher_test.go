@@ -185,3 +185,61 @@ func TestRefresherOutstandingCoversDelayedRequest(t *testing.T) {
 		require.NoError(t, r.Shutdown(t.Context()))
 	})
 }
+
+func TestRefresherOutstandingWhileTimerStarts(t *testing.T) {
+	for range 1000 {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		r := newBackgroundCacheRefresher(t.Context(), func(context.Context, string) error {
+			close(started)
+			<-release
+			return nil
+		}, nil)
+		r.RequestAfter(time.Millisecond, "startup")
+		var missed atomic.Bool
+		var observers sync.WaitGroup
+		for range 8 {
+			observers.Go(func() {
+				for {
+					select {
+					case <-started:
+						return
+					default:
+						if !r.Outstanding() {
+							missed.Store(true)
+						}
+					}
+				}
+			})
+		}
+		<-started
+		observers.Wait()
+		close(release)
+		require.NoError(t, r.Shutdown(t.Context()))
+		if !assert.False(t, missed.Load(), "the delayed request remains outstanding as it starts") {
+			return
+		}
+	}
+}
+
+func TestRefresherSupersededTimerDoesNotStart(t *testing.T) {
+	var fires []func()
+	var runs atomic.Int32
+	r := newBackgroundCacheRefresher(t.Context(), func(context.Context, string) error {
+		runs.Add(1)
+		return nil
+	}, nil)
+	r.afterFunc = func(_ time.Duration, f func()) *time.Timer {
+		fires = append(fires, f)
+		timer := time.NewTimer(time.Hour)
+		t.Cleanup(func() { timer.Stop() })
+		return timer
+	}
+	r.RequestAfter(2*time.Hour, "later")
+	r.RequestAfter(time.Hour, "sooner")
+	fires[0]()
+	r.wg.Wait()
+	assert.Zero(t, runs.Load(), "a superseded timer must not start a rebuild")
+	require.True(t, r.Outstanding())
+	require.NoError(t, r.Shutdown(t.Context()))
+}
