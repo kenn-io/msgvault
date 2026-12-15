@@ -110,14 +110,16 @@
   let requestController: AbortController | undefined;
   const title = $derived(selection
     ? selection.kind === 'entry' ? selection.row.title || '(untitled)' : selection.kind === 'archive' ? messageTitle(selection.message.subject, selection.message.conversation_title) || '(untitled)' : selection.label
-    : parseRecordingSelection(targetKey) !== undefined ? 'Message' : targetKey || 'Selected result');
+    : /^conversation:[1-9]\d*$/.test(targetKey) ? anchorTitle || 'Conversation' : parseRecordingSelection(targetKey) !== undefined ? 'Message' : targetKey || 'Selected result');
   const showFiles = $derived(selection?.kind === 'group' &&
     (selection.dimension === 'participant' || selection.dimension === 'domain'));
   const conversationRow = $derived(selection?.kind === 'entry' && selection.row.conversation_id &&
     selection.row.anchor_message_id ? selection.row : undefined);
   const counterpartParticipantId = $derived(selection?.kind === 'entry' ? selection.row.counterpart_participant_id : undefined);
   const archiveMessage = $derived(selection?.kind === 'archive' ? selection.message : undefined);
-  const conversationID = $derived(archiveMessage?.conversation_id ?? conversationRow?.conversation_id);
+  const conversationRef = $derived(/^conversation:([1-9]\d*)$/.exec(targetKey));
+  const conversationRefID = $derived(conversationRef && Number.isSafeInteger(Number(conversationRef[1])) ? Number(conversationRef[1]) : undefined);
+  const conversationID = $derived(archiveMessage?.conversation_id ?? conversationRow?.conversation_id ?? (conversationAnchorId ? conversationRefID : undefined));
   // The thread opens immediately at the entry's own anchor; an explicit
   // anchor (in-thread navigation restored from the URL) overrides it.
   const threadAnchorId = $derived(conversationAnchorId ?? archiveMessage?.id ?? conversationRow?.anchor_message_id);

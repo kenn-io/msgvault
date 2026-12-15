@@ -15,6 +15,7 @@ import { LOAD_THROUGH_END_MAX_PAGES } from '../../explore/paging';
 import { sourceGroup } from '../../explore/fixtures.test-support';
 import { ExploreState, parseExploreURLState } from '../../explore/state.svelte';
 import AppShell from './AppShell.svelte';
+import { entries, golden } from '../../timeline/fixtures.test-support';
 
 vi.mock('../../telemetry/screen-views', () => ({ startScreenViewReporting: () => () => {} }));
 
@@ -60,6 +61,35 @@ async function snapshotFixture(request: Request, rows: Array<{ key: string; labe
 }
 
 describe('EverythingWorkspace', () => {
+  it('opens a Timeline conversation in the Messages reader', async () => {
+    window.history.replaceState(null, '', '/');
+    const item = { ...entries[1]!, open: [
+      { tool: 'list_messages', args: { conversation_id: 1 } },
+      { tool: 'get_message', args: { id: 1 } },
+    ] };
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.pathname === '/api/v1/timeline') return Response.json({ ...golden(), days: [], history: [item], upcoming: [], open_loops: [] });
+      if (url.pathname === '/api/v1/conversations/1') return Response.json({
+        id: 1, anchor_id: 1, messages: [{ id: 1, conversation_id: 1, subject: 'Imported mail', message_type: 'email', from: 'alice@example.com', to: ['bob@example.com'], sent_at: '2026-10-22T10:00:00Z', snippet: 'Hello', labels: [], has_attachments: false, size_bytes: 10, body: 'Hello', attachments: [] }], has_before: false, has_after: false, total: 1
+      });
+      return Response.json(exploreResponse());
+    });
+    const state = new ExploreState(window);
+    state.replaceTransient({ workspace: 'timeline' });
+    const view = render(AppShell, { client: createAPIClient(fetchFn), state });
+    try {
+      await fireEvent.click(await screen.findByRole('link', { name: 'Conversation' }));
+      expect(await screen.findByRole('button', { name: 'Collapse message 1 from alice@example.com' })).toBeTruthy();
+      expect(fetchFn.mock.calls.some(([input]) => {
+        const url = new URL((input as Request).url);
+        return url.pathname === '/api/v1/conversations/1' && url.searchParams.get('anchor') === '1';
+      })).toBe(true);
+    } finally {
+      view.unmount();
+      state.destroy();
+    }
+  });
   it('opens scoped Action items after choosing the canonical Meeting kind', async () => {
     window.history.replaceState(null, '', '/');
     const meetingRequests: Array<{ path: string; body: unknown }> = [];
