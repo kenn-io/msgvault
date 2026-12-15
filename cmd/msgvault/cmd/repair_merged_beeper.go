@@ -19,8 +19,8 @@ func newSyncBeeperRepairMergedCmd() *cobra.Command {
 		Long: `Preview duplicate copies using archived evidence. Use --yes to hide proven copies, or --undo <batch> to restore a repair.
 
 The separate purge-deduped operation permanently deletes all hidden duplicates,
-including these copies, and ends undo availability. It requires separate
-interactive confirmation even with --yes.`,
+including these copies, and ends undo availability. Purging with --all-hidden
+requires separate interactive confirmation even with --yes.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !isDaemonCLISubprocess() {

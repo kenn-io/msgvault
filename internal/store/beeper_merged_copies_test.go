@@ -132,7 +132,19 @@ func TestBeeperMergedCopiesRepair(t *testing.T) {
 	_, n, err = f.Store.ApplyBeeperMergedCopies(t.Context())
 	require.NoError(t, err)
 	assert.Zero(t, n)
+	exec(`UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP WHERE source_message_id='retained'`)
+	checkKeep("reply_target")
 	exec(`DELETE FROM messages WHERE source_message_id='retained'`)
+	// A copy with a resolved parent that the owner lacks must stay visible.
+	parentID := f.CreateMessage("parent")
+	exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, parentID, copyID)
+	checkKeep("reply_mismatch")
+	exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, parentID, id)
+	report, err = f.Store.PreviewBeeperMergedCopies(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Hide, 1)
+	exec(`UPDATE messages SET reply_to_message_id=NULL WHERE id IN (?,?)`, id, copyID)
+	exec(`DELETE FROM messages WHERE id=?`, parentID)
 
 	exec(`INSERT INTO labels (source_id,name) SELECT id,'important' FROM sources WHERE identifier='other'`)
 	exec(`INSERT INTO message_labels (message_id,label_id) SELECT ?,id FROM labels WHERE name='important'`, copyID)
@@ -229,31 +241,40 @@ func TestBeeperMergedCopiesPaging(t *testing.T) {
 	exec(`INSERT INTO participant_identifiers (participant_id,identifier_type,identifier_value) VALUES (?, 'beeper', '@sender:example.test')`, sender)
 	exec(`INSERT INTO sources (source_type,identifier) VALUES ('beeper','other')`)
 	exec(`INSERT INTO conversations (source_id,source_conversation_id,conversation_type) SELECT id,'container','direct_chat' FROM sources WHERE identifier='other'`)
-	// Two rows per message cross the 256-row page boundary.
-	for i := range 129 {
+	// Two rows per message cross several small page boundaries.
+	for i := range 5 {
 		msg := fmt.Sprintf("message-%03d", i)
 		exec(`INSERT INTO messages (source_id,conversation_id,source_message_id,message_type,sender_id) SELECT s.id,c.id,?,'signal',? FROM sources s JOIN conversations c ON c.source_id=s.id WHERE s.source_type='beeper'`, msg, sender)
 		raw := fmt.Sprintf(`{"id":%q,"accountID":"owner","chatID":"member","senderID":"@sender:example.test"}`, msg)
 		exec(`INSERT INTO message_raw (message_id,raw_data,raw_format,compression) SELECT id,?,'beeper_json','none' FROM messages WHERE source_message_id=?`, []byte(raw), msg)
 	}
-	report, err := f.Store.PreviewBeeperMergedCopies(t.Context())
+	report, err := f.Store.PreviewBeeperMergedCopiesPageForTest(t.Context(), 3)
 	require.NoError(t, err)
-	require.Len(t, report.Hide, 129)
+	require.Len(t, report.Hide, 5)
 	assert.Empty(t, report.Keep)
 	// A retained descendant keeps every candidate ancestor in the chain.
-	for i := 1; i < 129; i++ {
+	for i := 1; i < 4; i++ {
 		child := fmt.Sprintf("message-%03d", i)
 		parent := fmt.Sprintf("message-%03d", i-1)
-		exec(`UPDATE messages SET reply_to_message_id=(SELECT m.id FROM messages m JOIN sources s ON s.id=m.source_id WHERE s.identifier='other' AND m.source_message_id=?) WHERE source_message_id=? AND source_id=(SELECT id FROM sources WHERE identifier='other')`, parent, child)
+		exec(`UPDATE messages SET reply_to_message_id=(SELECT m.id FROM messages m JOIN sources s ON s.id=m.source_id WHERE s.identifier='other' AND m.source_message_id=?) WHERE source_message_id=?`, parent, child)
 	}
-	exec(`INSERT INTO loop_decisions(message_id,state) SELECT m.id,'done' FROM messages m JOIN sources s ON s.id=m.source_id WHERE s.identifier='other' AND m.source_message_id='message-128'`)
-	report, err = f.Store.PreviewBeeperMergedCopies(t.Context())
+	exec(`INSERT INTO messages (source_id,conversation_id,source_message_id,message_type,reply_to_message_id,deleted_from_source_at) SELECT m.source_id,m.conversation_id,'upstream-deleted','signal',m.id,CURRENT_TIMESTAMP FROM messages m JOIN sources s ON s.id=m.source_id WHERE s.identifier='other' AND m.source_message_id='message-003'`)
+	report, err = f.Store.PreviewBeeperMergedCopiesPageForTest(t.Context(), 3)
 	require.NoError(t, err)
-	assert.Empty(t, report.Hide)
-	require.Len(t, report.Keep, 129)
+	require.Len(t, report.Hide, 1)
+	require.Len(t, report.Keep, 4)
 	reasons := map[string]int{}
 	for _, row := range report.Keep {
 		reasons[row.Reason]++
 	}
-	assert.Equal(t, map[string]int{"loop_decision": 1, "reply_target": 128}, reasons)
+	assert.Equal(t, map[string]int{"reply_target": 4}, reasons)
+	batch, count, err := f.Store.ApplyBeeperMergedCopies(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
+	purged, err := f.Store.DeleteDedupedBatchContext(t.Context(), batch)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, purged)
+	var retained int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_message_id='upstream-deleted' AND reply_to_message_id IS NOT NULL`).Scan(&retained))
+	assert.Equal(t, 1, retained)
 }

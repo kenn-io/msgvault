@@ -56,7 +56,7 @@ func (s *Store) PreviewBeeperMergedCopies(ctx context.Context) (BeeperMergedCopi
 	var report BeeperMergedCopies
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
-		report, err = s.beeperMergedCopies(ctx, tx)
+		report, err = s.beeperMergedCopies(ctx, tx, 256)
 		return err
 	})
 	return report, err
@@ -80,7 +80,7 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 		_, err := tx.ExecContext(ctx, `UPDATE messages SET id=id WHERE 1=0`)
 		return err
 	}, func(tx *loggedTx) error {
-		report, err := s.beeperMergedCopies(ctx, tx)
+		report, err := s.beeperMergedCopies(ctx, tx, 256)
 		if err != nil {
 			return err
 		}
@@ -165,7 +165,7 @@ func (s *Store) UndoBeeperMergedCopies(ctx context.Context, batch string) (int, 
 	return count, nil
 }
 
-func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx) (BeeperMergedCopies, error) {
+func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx, pageSize int) (BeeperMergedCopies, error) {
 	var report BeeperMergedCopies
 	groups := map[[2]string][]mergedRow{}
 	var last int64
@@ -181,7 +181,7 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx) (BeeperMerg
     AND m2.deleted_at IS NULL AND m2.deleted_from_source_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM source_settings ss2 WHERE ss2.source_id=s2.id AND ss2.merged_into_source_id IS NOT NULL)
     AND NOT EXISTS (SELECT 1 FROM source_merge_archive_only_messages a2 WHERE a2.message_id=m2.id))
-   ORDER BY m.id LIMIT 256`, last)
+   ORDER BY m.id LIMIT ?`, last, pageSize)
 		if err != nil {
 			return report, err
 		}
@@ -426,6 +426,19 @@ type mergedJSONNumber string
 // writes can fail independently. Participant IDs are intentionally conservative;
 // different scoped IDs are kept unless their equality is established elsewhere.
 func compareMergedDependents(ctx context.Context, q *loggedTx, owner, copyID int64) (string, error) {
+	// A different or unresolved parent may be the only recorded reply link.
+	// Defer even equivalent-looking cross-account parents unless they are the
+	// same resolved row; raw payloads alone cannot prove the relationship.
+	var ownerParent, copyParent sql.NullInt64
+	if err := q.QueryRowContext(ctx, `SELECT reply_to_message_id FROM messages WHERE id=?`, owner).Scan(&ownerParent); err != nil {
+		return "", err
+	}
+	if err := q.QueryRowContext(ctx, `SELECT reply_to_message_id FROM messages WHERE id=?`, copyID).Scan(&copyParent); err != nil {
+		return "", err
+	}
+	if ownerParent != copyParent {
+		return "reply_mismatch", nil
+	}
 	var hasDecision bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM loop_decisions WHERE message_id=?)`, copyID).Scan(&hasDecision); err != nil {
 		return "", err
@@ -451,8 +464,8 @@ func compareMergedDependents(ctx context.Context, q *loggedTx, owner, copyID int
 	return "hide", nil
 }
 
-// A retained live reply must never point at a hidden parent. Removing one
-// candidate can retain its own parent, so compute the closure to a fixed point.
+// A retained reply, including one deleted upstream, must not point at a hidden
+// parent. Removing one candidate can retain its parent, so compute the closure.
 func guardMergedReplies(ctx context.Context, q *loggedTx, report *BeeperMergedCopies) error {
 	candidates := make(map[int64]BeeperMergedCopy, len(report.Hide))
 	for _, row := range report.Hide {
@@ -470,7 +483,7 @@ func guardMergedReplies(ctx context.Context, q *loggedTx, report *BeeperMergedCo
 		for i, id := range chunk {
 			args[i] = id
 		}
-		rows, err := q.QueryContext(ctx, `SELECT id,reply_to_message_id FROM messages WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL AND reply_to_message_id IN (`+placeholders(len(chunk))+`)`, args...)
+		rows, err := q.QueryContext(ctx, `SELECT id,reply_to_message_id FROM messages WHERE reply_to_message_id IN (`+placeholders(len(chunk))+`)`, args...)
 		if err != nil {
 			return err
 		}
