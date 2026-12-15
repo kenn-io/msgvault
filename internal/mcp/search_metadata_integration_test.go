@@ -262,3 +262,35 @@ func TestSearchMetadataSenderSearchRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func TestKeywordSearchAttachmentCountsThroughDaemon(t *testing.T) {
+	f := storetest.New(t)
+	want := make(map[int64]int)
+	for _, count := range []int{2, 0} {
+		id := f.NewMessage().WithSubject("Seaglass").WithAttachmentCount(count).Create(t, f.Store)
+		want[id] = count
+		require.NoError(t, f.Store.UpsertMessageBody(id, sql.NullString{String: "Seaglass sample.", Valid: true}, sql.NullString{}))
+	}
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	h := newTestHandlers(metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store))
+	for _, tc := range []struct {
+		name    string
+		handler toolHandler
+	}{
+		{ToolSearchMetadata, h.searchMetadata},
+		{ToolSearchMessageBodies, h.searchMessageBodies},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result := runTool[paginatedSearchMessages](t, tc.name, tc.handler, map[string]any{"query": "seaglass"})
+			require.Len(t, result.Data, len(want))
+			counts := make(map[int64]int)
+			for _, hit := range result.Data {
+				counts[hit.ID] = hit.AttachmentCount
+				assert.Equal(t, want[hit.ID] > 0, hit.HasAttachments)
+			}
+			assert.Equal(t, want, counts)
+		})
+	}
+}

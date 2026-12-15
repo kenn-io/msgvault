@@ -9311,6 +9311,9 @@ components:
     MessageDetail:
       additionalProperties: true
       properties:
+        attachment_count:
+          format: int64
+          type: integer
         attachments:
           items:
             $ref: "#/components/schemas/AttachmentInfo"
@@ -9749,6 +9752,9 @@ components:
     MessageSummary:
       additionalProperties: true
       properties:
+        attachment_count:
+          format: int64
+          type: integer
         bcc:
           items:
             type: string

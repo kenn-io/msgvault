@@ -5174,11 +5174,12 @@ func TestMessageSummaryNilSlices(t *testing.T) {
 	assert.Empty(labels, "expected empty 'labels' array")
 }
 
-func TestQueryMessageSummaryPreservesSourceID(t *testing.T) {
+func TestQueryMessageSummaryPreservesSourceIDAndZeroAttachmentCount(t *testing.T) {
 	t.Parallel()
 	summary := toMessageSummaryFromQuery(query.MessageSummary{ID: 1, SourceID: 42})
 
 	assert.Equal(t, int64(42), summary.SourceID)
+	assert.Equal(t, new(0), summary.AttachmentCount)
 }
 
 func TestMessageSummaryCcBccInResponse(t *testing.T) {
@@ -9737,7 +9738,10 @@ func TestHybridSearchAttachmentMetadataJSON(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			writeJSON(w, http.StatusOK, hybridSearchItem{AttachmentCount: tc.count, AttachmentNames: tc.names})
+			writeJSON(w, http.StatusOK, hybridSearchItem{
+				MessageSummary:  MessageSummary{AttachmentCount: tc.count},
+				AttachmentNames: tc.names,
+			})
 			var got map[string]any
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 			assert.InDelta(t, float64(*tc.count), got["attachment_count"], 0)
