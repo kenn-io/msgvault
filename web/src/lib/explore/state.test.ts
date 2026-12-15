@@ -1851,6 +1851,15 @@ it('keeps embedded person navigation detached from shell history', () => {
   state.destroy();
 });
 
+it('preserves a conversation scope alongside a source drill-down in the URL', () => {
+  const filters = [
+    { dimension: 'conversation_scope' as const, values: ['conversation:812', 'source:2'] },
+    { dimension: 'source' as const, values: ['1'] },
+  ];
+  const url = serializeExploreURLState({ ...defaultExploreURLState, filters });
+  expect(parseExploreURLState(url).filters).toEqual(filters);
+});
+
 it('round-trips provider Inbox Unread filters through the URL', () => {
   const filters = [
     { dimension: 'inbox_state' as const, values: ['inbox', 'unknown'] },

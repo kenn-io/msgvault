@@ -32,20 +32,21 @@ type listSavedViewsResponse struct {
 }
 
 type runSavedViewResponse struct {
-	SavedView              savedViewDefinition     `json:"saved_view"`
-	ResultKind             savedview.ResultKind    `json:"result_kind"`
-	Rows                   []query.EntryRow        `json:"rows,omitempty"`
-	Groups                 []query.ExploreGroupRow `json:"groups,omitempty"`
-	Files                  []query.ExploreFileFact `json:"files,omitempty"`
-	TotalCount             *int64                  `json:"total_count,omitzero"`
-	Returned               int                     `json:"returned"`
-	HasMore                bool                    `json:"has_more"`
-	NextCursor             string                  `json:"next_cursor,omitempty"`
-	CacheRevision          string                  `json:"cache_revision"`
-	SearchProvenance       query.SearchProvenance  `json:"search_provenance"`
-	CandidateSnapshotID    string                  `json:"candidate_snapshot_id,omitempty"`
-	CandidatePoolSaturated bool                    `json:"candidate_pool_saturated,omitzero"`
-	SearchDeletionScope    string                  `json:"search_deletion_scope,omitempty"`
+	SavedView              savedViewDefinition         `json:"saved_view"`
+	ResultKind             savedview.ResultKind        `json:"result_kind"`
+	Rows                   []query.EntryRow            `json:"rows,omitempty"`
+	Groups                 []query.ExploreGroupRow     `json:"groups,omitempty"`
+	Files                  []query.ExploreFileFact     `json:"files,omitempty"`
+	ScopeCounts            []query.SavedViewScopeCount `json:"scope_counts,omitempty"`
+	TotalCount             *int64                      `json:"total_count,omitzero"`
+	Returned               int                         `json:"returned"`
+	HasMore                bool                        `json:"has_more"`
+	NextCursor             string                      `json:"next_cursor,omitempty"`
+	CacheRevision          string                      `json:"cache_revision"`
+	SearchProvenance       query.SearchProvenance      `json:"search_provenance"`
+	CandidateSnapshotID    string                      `json:"candidate_snapshot_id,omitempty"`
+	CandidatePoolSaturated bool                        `json:"candidate_pool_saturated,omitzero"`
+	SearchDeletionScope    string                      `json:"search_deletion_scope,omitempty"`
 }
 
 type deleteSavedViewResponse struct {
@@ -182,7 +183,7 @@ func (h *handlers) runSavedView(ctx context.Context, req toolRequest) (*toolResu
 	return jsonResult(runSavedViewResponse{
 		SavedView: definition, ResultKind: page.ResultKind,
 		Rows: page.Rows, Groups: page.Groups, Files: page.Files,
-		TotalCount: page.TotalCount, Returned: page.Returned(),
+		ScopeCounts: page.ScopeCounts, TotalCount: page.TotalCount, Returned: page.Returned(),
 		HasMore: page.NextCursor != "", NextCursor: page.NextCursor,
 		CacheRevision: page.CacheRevision, SearchProvenance: page.SearchProvenance,
 		CandidateSnapshotID:    page.CandidateSnapshotID,
@@ -363,7 +364,7 @@ func savedViewStateArgument(
 
 func savedViewStateInputSchema() *jsonschema.Schema {
 	one := 1
-	filterValues := arraySchema(stringSchema("Exact values. IDs are decimal strings. inbox_state: inbox, outside, unknown. read_state: unread, read, unknown. Sync reports provider state separately from local read state. unknown means missing metadata."))
+	filterValues := arraySchema(stringSchema("Exact values. IDs are decimal strings. conversation_scope accepts source:<id> or conversation:<id> in one list. inbox_state: inbox, outside, unknown. read_state: unread, read, unknown. Sync reports provider state separately from local read state. unknown means missing metadata."))
 	filterValues.MinItems = &one
 	return closedObject(map[string]*jsonschema.Schema{
 		"query":       stringSchema("Optional full-text, semantic, or hybrid query"),

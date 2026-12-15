@@ -5654,6 +5654,7 @@ components:
             - account
             - inbox_state
             - read_state
+            - conversation_scope
           type: string
         values:
           items:
@@ -16771,6 +16772,10 @@ components:
           type: array
         saved_view:
           $ref: "#/components/schemas/SavedView"
+        scope_counts:
+          items:
+            $ref: "#/components/schemas/SavedViewScopeCount"
+          type: array
         search_deletion_scope:
           type: string
         search_provenance:
@@ -16828,6 +16833,7 @@ components:
             - inbox_state
             - read_state
             - source
+            - conversation_scope
             - identity
             - participant
             - domain
@@ -16855,6 +16861,18 @@ components:
         - field
         - operator
         - values
+      type: object
+    SavedViewScopeCount:
+      additionalProperties: true
+      properties:
+        count:
+          format: int64
+          type: integer
+        value:
+          type: string
+      required:
+        - value
+        - count
       type: object
     SavedViewSort:
       additionalProperties: false
@@ -19836,7 +19854,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.110.0
+  version: 5.119.0
 openapi: 3.1.0
 paths:
   /api/ping:

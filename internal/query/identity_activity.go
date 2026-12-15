@@ -12,7 +12,7 @@ import (
 
 func identityRequestIsUnfiltered(request ExploreRequest) bool {
 	context := request.Context
-	return len(context.SourceIDs) == 0 &&
+	return len(context.SourceIDs) == 0 && len(context.ConversationScope) == 0 &&
 		len(context.AccountScopes) == 0 &&
 		context.Identity == nil &&
 		len(context.ParticipantIDs) == 0 &&
@@ -325,6 +325,9 @@ func buildIdentityFactConditions(request ExploreRequest) (string, []any) {
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
 	}
 	appendIntGroup(request.Context.SourceIDs, "f.source_id = ?")
+	if scope := conversationScopeCondition(request.Context.ConversationScope, "f."); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	mailboxConditions, mailboxArgs := mailboxStateConditions(request.Context, "f.message_id")
 	conditions = append(conditions, mailboxConditions...)
 	args = append(args, mailboxArgs...)

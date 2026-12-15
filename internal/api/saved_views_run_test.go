@@ -75,6 +75,7 @@ func TestRunSavedViewExecutesEntriesWithTheExploreContract(t *testing.T) {
 
 	first, page := runSavedView(t, srv, view.ID, `{"limit":1}`)
 	requirements.Equal(http.StatusOK, first.Code, first.Body.String())
+	assertions.Empty(page.ScopeCounts)
 	assertions.Equal(view.ID, page.SavedView.ID)
 	assertions.JSONEq(string(view.CanonicalState), string(page.SavedView.CanonicalState))
 	assertions.Equal(string(savedview.ResultEntries), page.ResultKind)
@@ -117,6 +118,31 @@ func TestRunSavedViewPreservesVersionedPipeMeaning(t *testing.T) {
 	requirements.Len(page.Rows, 1)
 	requirements.NotNil(page.Rows[0].AnchorMessageID)
 	assertions.Equal(int64(1), *page.Rows[0].AnchorMessageID)
+}
+
+func TestRunSavedViewConversationScopeFullText(t *testing.T) {
+	t.Parallel()
+	st, engine := newExploreSearchFixture(t, []string{"alpha beta", "alpha", "gamma"})
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: st, SavedViewStore: st,
+		Engine: engine, Logger: testLogger(),
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	scoped := createRunTestView(t, st, "Scoped full text", `{"query":"alpha","search_mode":"full_text",
+		"filters":[{"field":"conversation_scope","operator":"in","values":["source:1","conversation:1"]}]}`)
+	response, page := runSavedView(t, srv, scoped.ID, `{"limit":1}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.NotNil(t, page.TotalCount)
+	assert.Equal(t, int64(2), *page.TotalCount)
+	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:1", Count: 2}, {Value: "source:1", Count: 2}}, page.ScopeCounts)
+
+	srv.lexicalCandidateCap = 1
+	response, page = runSavedView(t, srv, scoped.ID, `{}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.True(t, page.CandidatePoolSaturated)
+	assert.Nil(t, page.TotalCount)
+	assert.Empty(t, page.ScopeCounts)
 }
 
 func TestRunSavedViewExecutesGroupsAtTheFirstChainLevel(t *testing.T) {
@@ -274,7 +300,7 @@ func TestSavedViewLifecycleThroughDaemonClient(t *testing.T) {
 	description := "Quarterly review"
 	created, err := client.CreateSavedView(ctx, store.SavedViewInput{
 		Name: "Invoices", Description: &description, SchemaVersion: store.CurrentSavedViewSchemaVersion,
-		CanonicalState: json.RawMessage(`{"filters":[{"field":"source","operator":"in","values":["1"]}],"presentation":"table"}`),
+		CanonicalState: json.RawMessage(`{"filters":[{"field":"conversation_scope","operator":"in","values":["source:1","conversation:999"]}],"presentation":"table"}`),
 	})
 	requirements.NoError(err)
 	assertions.Equal(int64(1), created.Revision)
@@ -307,6 +333,7 @@ func TestSavedViewLifecycleThroughDaemonClient(t *testing.T) {
 	assertions.Equal("Receipts", page.View.Name)
 	assertions.Equal(savedview.ResultEntries, page.ResultKind)
 	assertions.Equal(2, page.Returned())
+	assertions.Equal([]query.SavedViewScopeCount{{Value: "conversation:999"}, {Value: "source:1", Count: 2}}, page.ScopeCounts)
 	requirements.NotNil(page.TotalCount)
 	assertions.Equal(int64(2), *page.TotalCount)
 	assertions.Equal("Newest", page.Rows[0].Title)
@@ -356,11 +383,95 @@ func TestRunSavedViewFilesDeclaresSemanticDeletionScope(t *testing.T) {
 	})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
-	view := createRunTestView(t, st, "Semantic files", `{"query":"alpha","search_mode":"semantic","presentation":"files"}`)
+	view := createRunTestView(t, st, "Semantic files", `{"query":"alpha","search_mode":"semantic","presentation":"files","filters":[{"field":"conversation_scope","operator":"eq","values":["conversation:101"]}]}`)
 
 	response, page := runSavedView(t, srv, view.ID, `{}`)
 	requirements.Equal(http.StatusOK, response.Code, response.Body.String())
 	assertions.Equal(string(savedview.ResultFiles), page.ResultKind)
 	assertions.Equal("active", page.SearchDeletionScope)
 	assertions.NotEmpty(page.CandidateSnapshotID)
+	assertions.Empty(page.ScopeCounts)
+}
+
+func TestRunSavedViewConversationScope(t *testing.T) {
+	t.Parallel()
+	srv, st := newSavedViewRunTestServer(t)
+	const scope = `{"field":"conversation_scope","operator":"in","values":["source:2","conversation:101","conversation:999","conversation:101"]}`
+	view := createRunTestView(t, st, "Mixed", `{"filters":[`+scope+`]}`)
+	want := []query.SavedViewScopeCount{{Value: "conversation:101", Count: 1}, {Value: "conversation:999"}, {Value: "source:2", Count: 1}}
+	first, page := runSavedView(t, srv, view.ID, `{"limit":1}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	assert.JSONEq(t, string(view.CanonicalState), string(page.SavedView.CanonicalState))
+	assert.Equal(t, want, page.ScopeCounts)
+	require.NotNil(t, page.TotalCount)
+	assert.Equal(t, int64(2), *page.TotalCount)
+	require.Len(t, page.Rows, 1)
+	assert.Equal(t, int64(1), page.Rows[0].SourceID)
+	assert.Equal(t, "archive-a@example.com", page.Rows[0].SourceIdentifier)
+	assert.Equal(t, "Older", page.Rows[0].Title)
+	require.NotEmpty(t, page.NextCursor)
+	second, next := runSavedView(t, srv, view.ID, `{"limit":1,"cursor":"`+page.NextCursor+`"}`)
+	require.Equal(t, http.StatusOK, second.Code, second.Body.String())
+	assert.NotContains(t, second.Body.String(), "scope_counts")
+	require.Len(t, next.Rows, 1)
+	assert.Equal(t, int64(2), next.Rows[0].SourceID)
+	assert.Equal(t, "archive-b@example.com", next.Rows[0].SourceIdentifier)
+	assert.Empty(t, next.NextCursor)
+
+	grouped := createRunTestView(t, st, "Grouped", `{"filters":[`+scope+`],"grouping":["source"]}`)
+	resp, groups := runSavedView(t, srv, grouped.ID, `{}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Equal(t, want, groups.ScopeCounts)
+	require.Len(t, groups.Groups, 2)
+	for _, group := range groups.Groups {
+		assert.Equal(t, int64(1), group.Count)
+	}
+
+	filesView := createRunTestView(t, st, "Files", `{"filters":[`+scope+`],"presentation":"files"}`)
+	resp, files := runSavedView(t, srv, filesView.ID, `{}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Equal(t, want, files.ScopeCounts)
+	require.Len(t, files.Files, 1)
+	assert.Equal(t, "older.txt", files.Files[0].Filename)
+
+	drill := createRunTestView(t, st, "Drill", `{"filters":[`+scope+`,{"field":"source","operator":"eq","values":["1"]}]}`)
+	resp, narrowed := runSavedView(t, srv, drill.ID, `{}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.Len(t, narrowed.Rows, 1)
+	assert.Equal(t, "Older", narrowed.Rows[0].Title)
+	want[2].Count = 0
+	assert.Equal(t, want, narrowed.ScopeCounts)
+}
+
+func TestRunSavedViewConversationScopeHidesColdAndDeletedRooms(t *testing.T) {
+	t.Parallel()
+	srv, st, _ := liveExploreTestServer(t)
+	srv.savedViewStore = st
+	_, err := st.DB().ExecContext(t.Context(), `INSERT INTO conversations(id,source_id,source_conversation_id,conversation_type,title)
+ VALUES(2,1,'private','group_chat','Hidden room'),(3,1,'removed','group_chat','Removed room');
+ INSERT INTO messages(source_id,source_message_id,conversation_id,message_type,snippet,sent_at,deleted_at)
+ VALUES(1,'secret',2,'slack','Secret content','2026-07-03',NULL),(1,'removed',3,'slack','Removed content','2026-07-04','2026-07-05')`)
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(t.Context(), 1, "private", "cold"))
+	view := createRunTestView(t, st, "Hidden IDs", `{"filters":[{"field":"conversation_scope","operator":"in","values":["conversation:2","conversation:3","conversation:4"]}]}`)
+	resp, page := runSavedView(t, srv, view.ID, `{}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Empty(t, page.Rows)
+	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:2"}, {Value: "conversation:3"}, {Value: "conversation:4"}}, page.ScopeCounts)
+	for _, text := range []string{"Hidden room", "Removed room", "Secret content", "Removed content"} {
+		assert.NotContains(t, resp.Body.String(), text)
+	}
+}
+
+func TestConversationScopeFilterValidation(t *testing.T) {
+	t.Parallel()
+	srv, _ := newSavedViewRunTestServer(t)
+	for _, filters := range []string{
+		`{"field":"conversation_scope","operator":"in","values":["source:1","conversation:0"]}`,
+		`{"field":"conversation_scope","operator":"eq","values":["source:1"]},{"field":"conversation_scope","operator":"eq","values":["conversation:103"]}`,
+	} {
+		resp := postExploreJSON(t, srv, savedViewsPath, `{"name":"Bad scope","schema_version":2,"canonical_state":{"filters":[`+filters+`]}}`)
+		assert.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+		assert.Contains(t, resp.Body.String(), "invalid_saved_view")
+	}
 }
