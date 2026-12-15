@@ -208,6 +208,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
 	sawTapback := false
+	newTargets := map[int64]bool{}
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -338,6 +339,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 				sawTapback = true
 				continue
 			}
+			_, wasStored := stored[strconv.FormatInt(msg.ROWID, 10)]
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
@@ -355,6 +357,9 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 					// Keep scanning later messages and report the count once the scan ends.
 					// importMessage has already persisted this message row.
 					imported++
+					if !wasStored {
+						newTargets[msg.ROWID] = true
+					}
 					// The first failure explains the run; the count covers the rest.
 					level := slog.LevelDebug
 					if summary.AttachmentFailures == 1 {
@@ -373,6 +378,9 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			}
 
 			imported++
+			if !wasStored {
+				newTargets[msg.ROWID] = true
+			}
 		}
 
 		if onProgress != nil {
@@ -380,7 +388,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		}
 	}
 
-	if err := c.flushTapbacks(ctx, s, sourceID, sawTapback, ownerPID, phoneCache, emailCache, summary); err != nil {
+	if err := c.flushTapbacks(ctx, s, sourceID, sawTapback, newTargets, ownerPID, phoneCache, emailCache, summary); err != nil {
 		return summary, err
 	}
 
@@ -420,12 +428,9 @@ func (c *Client) fetchPage(
 	ctx context.Context,
 	afterROWID int64,
 ) ([]messageRow, error) {
-	fields := []string{"NULL", "NULL", "NULL"}
+	assocType := "NULL"
 	if c.messageColumns["associated_message_guid"] && c.messageColumns["associated_message_type"] {
-		fields[0], fields[1] = "m.associated_message_guid", "m.associated_message_type"
-		if c.messageColumns["associated_message_emoji"] {
-			fields[2] = "m.associated_message_emoji"
-		}
+		assocType = "m.associated_message_type"
 	}
 	sqlQuery := `
 		SELECT
@@ -433,7 +438,7 @@ func (c *Client) fetchPage(
 			m.date, m.is_from_me, m.service,
 			m.cache_has_attachments,
 			h.id,
-			c.ROWID, c.guid, c.display_name, c.chat_identifier, ` + strings.Join(fields, ", ") + `
+			c.ROWID, c.guid, c.display_name, c.chat_identifier, ` + assocType + `
 		FROM message m
 		LEFT JOIN handle h ON h.ROWID = m.handle_id
 		LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -470,7 +475,7 @@ func (c *Client) fetchPage(
 			&msg.HasAttachments,
 			&msg.HandleID,
 			&msg.ChatROWID, &msg.ChatGUID, &msg.ChatDisplayName,
-			&msg.ChatIdentifier, &msg.AssocGUID, &msg.AssocType, &msg.AssocEmoji,
+			&msg.ChatIdentifier, &msg.AssocType,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}

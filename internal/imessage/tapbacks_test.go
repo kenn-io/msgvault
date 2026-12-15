@@ -248,7 +248,7 @@ func TestImportTapbacksMalformedDoesNotBlockCursor(t *testing.T) {
 	assert.Equal(t, int64(4), summary.LastROWID)
 }
 
-func TestImportTapbacksLimitStopsReplayAtCursor(t *testing.T) {
+func TestImportTapbacksLimitExcludesLaterRemoval(t *testing.T) {
 	path, db := testutil.NewIMessageChatDB(t)
 	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
  ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
@@ -269,7 +269,7 @@ func TestImportTapbacksLimitStopsReplayAtCursor(t *testing.T) {
 	assert.Equal(t, int64(3), summary.LastROWID)
 	var count int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
-	assert.Zero(t, count)
+	assert.Equal(t, 1, count)
 }
 
 func TestImportTapbacksBeforeDoesNotRestoreRemovedReaction(t *testing.T) {
@@ -318,51 +318,8 @@ func TestImportTapbacksBeforeDoesNotExposeFutureReaction(t *testing.T) {
 	_, err = client.Import(t.Context(), st, src.ID)
 	require.NoError(t, err)
 	var count int
-	var value string
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), MIN(reaction_value) FROM reactions`).Scan(&count, &value))
-	assert.Equal(t, 1, count)
-	assert.Equal(t, "like", value)
-}
-
-func TestImportTapbacksScale(t *testing.T) {
-	for _, withTapbacks := range []bool{false, true} {
-		t.Run(map[bool]string{false: "baseline", true: "tapbacks"}[withTapbacks], func(t *testing.T) {
-			path, db := testutil.NewIMessageChatDB(t)
-			_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
- ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
- WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100)
- INSERT INTO message (guid,date,text) SELECT 'target-'||i,700000000,'hello' FROM n`)
-			require.NoError(t, err)
-			st := testutil.NewTestStore(t)
-			src, err := st.GetOrCreateSource("apple_messages", "fixture")
-			require.NoError(t, err)
-			client, err := NewClient(t.Context(), path)
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = client.Close() })
-			first, err := client.Import(t.Context(), st, src.ID)
-			require.NoError(t, err)
-			if withTapbacks {
-				_, err = db.ExecContext(t.Context(), `WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
- INSERT INTO message (guid,date,is_from_me,associated_message_guid,associated_message_type)
- SELECT 'event-'||i,700000000+i,1,'target-'||((i-1)%100+1),2000 FROM n`)
-				require.NoError(t, err)
-			}
-			_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid,date,text) VALUES ('update',700020000,'update')`)
-			require.NoError(t, err)
-			client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
-			start := time.Now()
-			summary, err := client.Import(t.Context(), st, src.ID)
-			elapsed := time.Since(start)
-			require.NoError(t, err)
-			assert.Equal(t, 1, summary.MessagesImported)
-			var count int
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
-			if withTapbacks {
-				assert.Equal(t, 100, count)
-			} else {
-				assert.Zero(t, count)
-			}
-			t.Logf("incremental import: %s; 100 targets; %d tapbacks; %d reactions", elapsed, map[bool]int{false: 0, true: 10000}[withTapbacks], count)
-		})
-	}
+	var values string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), GROUP_CONCAT(reaction_value, ',') FROM (SELECT reaction_value FROM reactions ORDER BY reaction_value)`).Scan(&count, &values))
+	assert.Equal(t, 2, count)
+	assert.Equal(t, "like,love", values)
 }

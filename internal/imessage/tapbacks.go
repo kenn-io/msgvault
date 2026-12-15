@@ -48,7 +48,7 @@ func tapbackValue(code int64, emoji *string) (string, string, bool) {
 
 // flushTapbacks replays source history once, grouping events by normalized target.
 // Only senders observed in this run are authoritative; other archived reactions survive.
-func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, sawTapback bool, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
+func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, sawTapback bool, newTargets map[int64]bool, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
 	if !sawTapback {
 		return nil
 	}
@@ -135,6 +135,9 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			kind, value, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
 			removal := *event.AssocType >= 3000
 			if !valid && !(removal && kind == "emoji") {
+				if pending[event.ROWID] {
+					dropped["missing emoji"]++
+				}
 				continue
 			}
 			pid := ownerID
@@ -148,6 +151,9 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				}
 			}
 			if pid == 0 {
+				if pending[event.ROWID] {
+					dropped["unresolvable sender"]++
+				}
 				continue
 			}
 			st := states[pid]
@@ -155,9 +161,10 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				st = &state{}
 				states[pid] = st
 			}
-			// A later excluded event makes the archived sender state authoritative.
+			// Preserve existing state when later source history was excluded. A new
+			// target has no prior reaction state to protect.
 			if !eligible[event.ROWID] {
-				st.blocked = true
+				st.blocked = !newTargets[targetID.Int64]
 				continue
 			}
 			st.blocked = false
@@ -220,22 +227,6 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 				dropped["missing target GUID"]++
 			}
 			continue
-		}
-		if inRun {
-			kind, _, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
-			if !valid && !(*event.AssocType >= 3000 && kind == "emoji") {
-				dropped["missing emoji"]++
-				continue
-			} else if event.IsFromMe == 0 {
-				phone, email := "", ""
-				if event.HandleID != nil {
-					phone, email, _ = resolveHandle(*event.HandleID)
-				}
-				if phone == "" && email == "" {
-					dropped["unresolvable sender"]++
-					continue
-				}
-			}
 		}
 		if current != guid.String {
 			if err := flush(); err != nil {
