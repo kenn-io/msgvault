@@ -384,11 +384,12 @@ describe('ExploreLoader', () => {
   describe('while the daemon prepares its analytical cache', () => {
     const pending = { headers: { 'X-Msgvault-Analytics-Refresh': 'pending' } };
     // Serves `revision` and the rows for it; a request with limit 1 is the probe.
-    function serve(archive: { revision: string; rows: number[]; settled: boolean }) {
+    function serve(archive: { revision: string; rows: number[]; settled: boolean; probeFails?: boolean }) {
       const requests: Array<{ limit?: number; cursor?: string }> = [];
       const fetchFn = vi.fn<typeof fetch>(async (input) => {
         const body = await (input as Request).clone().json() as { limit?: number; cursor?: string };
         requests.push(body);
+        if (archive.probeFails && body.limit === 1) throw new TypeError('network down');
         const headers = archive.settled ? undefined : pending;
         if (body.cursor) {
           return Response.json(exploreResponse({ rows: [entry(archive.rows[1]!)], cache_revision: archive.revision }), headers);
@@ -456,6 +457,25 @@ describe('ExploreLoader', () => {
         flushSync();
         expect(requests.map((request) => request.limit)).toEqual([500, 1]);
         expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
+      } finally {
+        close();
+      }
+    });
+
+    it('keeps watching after a failed probe and reloads on a later publication', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false, probeFails: true };
+      const { fetchFn, requests } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(requests.map((request) => request.limit)).toEqual([500, 1, 1]);
+        archive.probeFails = false;
+        archive.revision = 'cache-2';
+        archive.rows = [3, 4];
+        await vi.advanceTimersByTimeAsync(1_000);
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:3']);
       } finally {
         close();
       }

@@ -290,7 +290,7 @@ export class ExploreLoader {
    * replace what this view shows: probe the cache revision until the daemon
    * reports it is done, and reload from the first page when the revision the
    * view was built from has changed. A clean check changes nothing and never
-   * reloads. */
+   * reloads. A failed probe is tried again at the next interval. */
   private watchCacheRefresh(generation: number, controller: AbortController): void {
     this.clearCacheBuildRetry();
     this.cacheBuildRetry = setTimeout(() => {
@@ -303,7 +303,10 @@ export class ExploreLoader {
         } else if (probe.refreshPending) {
           this.watchCacheRefresh(generation, controller);
         }
-      }, () => undefined);
+      }, () => {
+        if (generation !== this.requestGeneration || controller.signal.aborted) return;
+        this.watchCacheRefresh(generation, controller);
+      });
     }, CACHE_BUILD_RETRY_DELAY_MS);
   }
 
