@@ -20,7 +20,6 @@ import (
 // ConversationWindow is a bounded, stable slice of full message details.
 type ConversationWindow struct {
 	Messages       []APIMessage
-	AnchorID       int64
 	AnchorPosition int64
 	Total          int64
 }
@@ -198,7 +197,6 @@ func (s *Store) GetConversationWindow(
 // start and end optionally bound the window to messages with a timestamp
 // (COALESCE(sent_at, received_at, internal_date)) in the half-open range
 // [start, end); either or both may be nil to leave that side unbounded.
-// A zero anchor selects the latest visible message in the requested range.
 // When bounds are set, Total and AnchorPosition describe the bounded subset,
 // so before/after and the
 // caller-derived HasBefore/HasAfter are relative to the range rather than
@@ -218,26 +216,11 @@ func (s *Store) GetConversationWindowContext(
 	}
 	defer release()
 
-	if anchorID == 0 {
-		scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
-		rangeSQL, rangeArgs := conversationRangeClause(start, end)
-		args := append([]any{conversationID}, scopeArgs...)
-		args = append(args, rangeArgs...)
-		query := fmt.Sprintf(`SELECT m.id FROM messages m WHERE m.conversation_id = ? AND %s%s%s ORDER BY %s DESC NULLS LAST, m.id DESC LIMIT 1`, LiveMessagesWhere("m", false), scope, rangeSQL, conversationTimelineKey)
-		err := s.db.QueryRowContext(ctx, s.dialect.Rebind(query), args...).Scan(&anchorID)
-		if errors.Is(err, sql.ErrNoRows) {
-			return &ConversationWindow{Messages: []APIMessage{}}, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("select conversation anchor: %w", err)
-		}
-	}
-
 	inRange, exists, dated, err := s.anchorTimestampInRangeContext(ctx, conversationID, anchorID, start, end)
 	if err != nil {
 		return nil, err
 	}
-	window := &ConversationWindow{AnchorID: anchorID, Messages: []APIMessage{}}
+	window := &ConversationWindow{Messages: []APIMessage{}}
 	if !exists {
 		return window, nil
 	}

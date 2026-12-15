@@ -4,9 +4,9 @@
 
 export type GetConversationParams = {
   /**
-   * Selected message ID anchoring the chronological window; defaults to the latest message
+   * Selected message ID anchoring the chronological window
    */
-  anchor?: number;
+  anchor: number;
   /**
    * Messages before the anchor (default 25, max 50)
    */

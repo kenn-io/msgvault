@@ -1026,7 +1026,7 @@ func rawRouteParameters(operationID string) []*huma.Param {
 	case "getConversation":
 		return []*huma.Param{
 			pathIntegerParam("Conversation ID"),
-			queryIntegerParam("anchor", "Selected message ID anchoring the chronological window; defaults to the latest message"),
+			queryRequiredIntegerParam("anchor", "Selected message ID anchoring the chronological window"),
 			queryIntegerParam("before", "Messages before the anchor (default 25, max 50)"),
 			queryIntegerParam("after", "Messages after the anchor (default 25, max 50)"),
 			queryStringParam("start",

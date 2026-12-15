@@ -1608,7 +1608,7 @@ export const searchChats = (
  */
 export const getConversation = (
   { id }: GetConversationPathParameters,
-  params?: GetConversationParams,
+  params: GetConversationParams,
   options?: SecondParameter<typeof orvalFetch<ConversationResponse>>,
 ) => {
   return orvalFetch<ConversationResponse>(

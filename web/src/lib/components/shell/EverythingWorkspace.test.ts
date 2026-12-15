@@ -99,33 +99,6 @@ describe('EverythingWorkspace', () => {
     }
   });
 
-  it('opens a Timeline conversation without a message anchor', async () => {
-    window.history.replaceState(null, '', '/');
-    const item = { ...entries[1]!, open: [{ tool: 'list_messages', args: { conversation_id: 2 } }], burst: { ...entries[1]!.burst!, anchor_message_id: 0 } };
-    const fetchFn = vi.fn<typeof fetch>(async (input) => {
-      const url = new URL((input as Request).url);
-      if (url.pathname === '/api/v1/timeline') return Response.json({ ...golden(), days: [], history: [item], upcoming: [], open_loops: [] });
-      if (url.pathname === '/api/v1/conversations/2') return Response.json({
-        id: 2, anchor_id: 3, messages: [{ id: 3, conversation_id: 2, subject: 'Chat', tab_title: 'Chat', message_type: 'email', from: 'alice@example.com', to: [], sent_at: '2026-10-22T10:00:00Z', labels: [], body: 'Hello', attachments: [] }], has_before: false, has_after: false, total: 1,
-      });
-      return Response.json(exploreResponse());
-    });
-    const state = new ExploreState(window);
-    state.replaceTransient({ workspace: 'timeline' });
-    const view = render(AppShell, { client: createAPIClient(fetchFn), state });
-    try {
-      await fireEvent.click(await screen.findByRole('link', { name: 'A conversation preview' }));
-      expect(await screen.findByRole('button', { name: 'Collapse message 3 from alice@example.com' })).toBeTruthy();
-      expect(screen.getByRole('complementary', { name: 'Reading pane: Conversation' })).toBeTruthy();
-      const requests = fetchFn.mock.calls.map(([input]) => new URL((input as Request).url)).filter(url => url.pathname.startsWith('/api/v1/conversations/'));
-      expect(requests.map(url => url.pathname)).toEqual(['/api/v1/conversations/2']);
-      expect(requests[0]!.searchParams.has('anchor')).toBe(false);
-    } finally {
-      view.unmount();
-      state.destroy();
-    }
-  });
-
   it('opens scoped Action items after choosing the canonical Meeting kind', async () => {
     window.history.replaceState(null, '', '/');
     const meetingRequests: Array<{ path: string; body: unknown }> = [];

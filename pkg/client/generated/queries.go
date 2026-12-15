@@ -477,8 +477,8 @@ func (s SearchChatsQuery) Validate() error {
 }
 
 type GetConversationQuery struct {
-	// Anchor Selected message ID anchoring the chronological window; defaults to the latest message
-	Anchor *int64 `json:"anchor,omitempty"`
+	// Anchor Selected message ID anchoring the chronological window
+	Anchor int64 `json:"anchor"`
 
 	// Before Messages before the anchor (default 25, max 50)
 	Before *int64 `json:"before,omitempty"`

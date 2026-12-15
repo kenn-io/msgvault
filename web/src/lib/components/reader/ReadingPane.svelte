@@ -25,11 +25,6 @@
 
   export type ReadingPaneStatus = 'ready' | 'loading' | 'missing' | 'error' | 'unavailable';
 
-  export function parseConversationRef(key: string | null): number | undefined {
-    const match = /^conversation:([1-9]\d*)$/.exec(key ?? '');
-    const id = match ? Number(match[1]) : undefined;
-    return id !== undefined && Number.isSafeInteger(id) ? id : undefined;
-  }
 </script>
 
 <script lang="ts">
@@ -37,6 +32,7 @@
   import GroupOverview from './GroupOverview.svelte';
   import { groupedByLabel } from '../../explore/labels';
   import { messageTitle } from '../../archive/message-title';
+  import { parseArchiveSelection } from '../../archive/selection';
   import { parseRecordingSelection } from '../../archive/recording-selection';
   import { Button, EmptyState, IconButton, overlayScrollbars } from '@kenn-io/kit-ui';
   import X from '@lucide/svelte/icons/x';
@@ -113,7 +109,7 @@
   let bodyHost = $state<HTMLDivElement>();
   let requestGeneration = 0;
   let requestController: AbortController | undefined;
-  const conversationRefID = $derived(parseConversationRef(targetKey));
+  const conversationRefID = $derived(parseArchiveSelection(targetKey, 'conversation:'));
   const title = $derived(selection
     ? selection.kind === 'entry' ? selection.row.title || '(untitled)' : selection.kind === 'archive' ? messageTitle(selection.message.subject, selection.message.conversation_title) || '(untitled)' : selection.label
     : conversationRefID !== undefined ? anchorTitle || 'Conversation' : parseRecordingSelection(targetKey) !== undefined ? 'Message' : targetKey || 'Selected result');
@@ -127,6 +123,12 @@
   // The thread opens immediately at the entry's own anchor; an explicit
   // anchor (in-thread navigation restored from the URL) overrides it.
   const threadAnchorId = $derived(conversationAnchorId ?? archiveMessage?.id ?? conversationRow?.anchor_message_id);
+  let directTitleAnchorId = $state<number>();
+  $effect(() => {
+    const key = targetKey;
+    const id = conversationID;
+    directTitleAnchorId = key && id !== undefined ? untrack(() => threadAnchorId) : undefined;
+  });
   const metaStrip = $derived.by((): string => {
     if (!selection) return '';
     if (selection.kind === 'archive') return `${entryKindPresentation('', selection.message.message_type).name} · ${formatShortDate(selection.message.sent_at)}`;
@@ -232,7 +234,7 @@
   </header>
 
   <div class="pane-body" bind:this={bodyHost}>
-    {#if conversationID !== undefined}
+    {#if conversationID !== undefined && threadAnchorId !== undefined}
       <ConversationView
         {onOpenPerson}
         {onOpenSettings}
@@ -240,7 +242,7 @@
         {client}
         conversationId={conversationID}
         anchorId={threadAnchorId}
-        titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id}
+        titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id ?? directTitleAnchorId ?? threadAnchorId}
         bind:anchorTitle
         start={conversationStart}
         end={conversationEnd}
