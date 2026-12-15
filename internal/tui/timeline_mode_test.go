@@ -883,7 +883,7 @@ func TestTimelineRefreshesWhileActivityIsPending(t *testing.T) {
 func TestTimelinePicksUpAnImportStartedElsewhere(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)
-		backend := &timelineModeBackend{result: timelineModeFixture()}
+		backend := &timelineModeBackend{result: &timeline.Timeline{}}
 		m := timelineModeModel()
 		m.timelineBackend, m.timelineState.result = backend, nil
 		m.timelineState.request = timeline.Request{}
@@ -907,6 +907,14 @@ func TestTimelinePicksUpAnImportStartedElsewhere(t *testing.T) {
 		assert.Equal(time.Minute, time.Since(start))
 		assert.Len(m.timelineState.entries, 2)
 	})
+}
+
+func TestTimelineDoesNotPollPopulatedView(t *testing.T) {
+	m := timelineModeModel()
+	m.timelineState.result = timelineModeFixture()
+	m.rebuildTimelineRows()
+	_, poll := m.pollTimeline()
+	assert.Nil(t, poll)
 }
 
 func TestTimelineRefreshKeepsTheHighlightedRowWhenARefRepeats(t *testing.T) {

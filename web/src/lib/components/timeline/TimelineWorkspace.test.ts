@@ -375,6 +375,15 @@ describe('TimelineWorkspace', () => {
     vi.useRealTimers();
   });
 
+  it('does not poll a populated view once indexing is complete', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { timeline } = setup(() => Response.json(golden()));
+    await screen.findByText('Authored daily note');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(timeline()).toHaveLength(1);
+    vi.useRealTimers();
+  });
+
   it('does not scroll an Around view back to its entry when it rereads', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const scroll = vi.fn();
@@ -383,6 +392,7 @@ describe('TimelineWorkspace', () => {
     onTestFinished(() => { Element.prototype.scrollIntoView = original; });
     const around = () => Response.json(only({
       mode: 'anchor',
+      activity_pending: true,
       anchor: { ref: 'msg:14', kind: 'message', time: entries[2]!.time },
       history: [entries[1]!, { ...entries[2]!, anchor: true }],
     }));
@@ -390,7 +400,7 @@ describe('TimelineWorkspace', () => {
     controller.showAround('msg:14');
     await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
     const reads = timeline().length;
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(10_000);
     await waitFor(() => expect(timeline()).toHaveLength(reads + 1));
     await waitFor(() => expect(controller.loading).toBe(false));
     expect(scroll).toHaveBeenCalledTimes(1);

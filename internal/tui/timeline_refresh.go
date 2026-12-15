@@ -21,8 +21,7 @@ func (m Model) timelineRefused() bool {
 	return err != nil && strings.Contains(err.Error(), timeline.ErrActivityRebuildRequired.Error())
 }
 
-// timelineRefreshWait is short while the index is behind, and otherwise long
-// enough to notice an import started elsewhere.
+// timelineRefreshWait is short while the index is behind.
 func (m Model) timelineRefreshWait() time.Duration {
 	result := m.timelineState.result
 	if m.timelineRefused() || result != nil && (result.ActivityPending || result.ActivityUninitialized) {
@@ -35,6 +34,11 @@ func (m Model) timelineRefreshWait() time.Duration {
 // earlier one.
 func (m Model) pollTimeline() (tea.Model, tea.Cmd) {
 	m.timelineState.poll++
+	result := m.timelineState.result
+	if !m.timelineRefused() && result != nil && !result.ActivityPending && !result.ActivityUninitialized &&
+		(len(m.timelineState.entries) > 0 || result.Person != nil && (result.Person.Brief != nil && result.Person.Brief.Text != "" || len(result.Person.Agenda) > 0)) {
+		return m, nil
+	}
 	msg := timelineLoadedMsg{poll: m.timelineState.poll}
 	return m, tea.Tick(m.timelineRefreshWait(), func(time.Time) tea.Msg { return msg })
 }
