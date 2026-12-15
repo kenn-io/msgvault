@@ -3,7 +3,9 @@ package imessage
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,14 +51,13 @@ func tapbackValue(code int64, emoji *string) (string, string, bool) {
 	return "", "", false
 }
 
-// appliedTapback stores source keys and the minimum payload needed to replay an
-// event even after its message row disappears from chat.db. Actor is a handle
-// ROWID (zero denotes the owner), never an archive participant ID.
+// appliedTapback stores hashed source keys and the minimum event payload.
+// An empty actor denotes the owner.
 type appliedTapback struct {
 	GUID  string `json:"guid"`
 	RowID int64  `json:"rowid"`
 	Date  int64  `json:"date"`
-	Actor int64  `json:"actor"`
+	Actor string `json:"actor"`
 	Code  int64  `json:"code"`
 	Emoji string `json:"emoji,omitempty"`
 }
@@ -69,29 +70,33 @@ type tapbackEvidence struct {
 	Events  []appliedTapback `json:"events"`
 }
 
-type tapbackRow struct {
-	AssocGUID, AssocEmoji, HandleID *string
-	AssocType, HandleROWID          *int64
-	ROWID, Date                     int64
-	GUID                            string
-	IsFromMe                        int
+func tapbackHash(value string) string {
+	digest := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(digest[:])
 }
 
-func slimTapback(row messageRow) tapbackRow {
-	return tapbackRow{
-		AssocGUID: row.AssocGUID, AssocEmoji: row.AssocEmoji, HandleID: row.HandleID,
-		AssocType: row.AssocType, HandleROWID: row.HandleROWID, ROWID: row.ROWID,
-		Date: row.Date, GUID: row.GUID, IsFromMe: row.IsFromMe,
+func tapbackActor(handle string) string {
+	phone, email, name := resolveHandle(handle)
+	identity := "name:" + name
+	if phone != "" {
+		identity = "phone:" + phone
+	} else if email != "" {
+		identity = "email:" + email
 	}
+	return tapbackHash(identity)
 }
 
-func sameReactions(a, b []store.ReactionRef) bool {
+func sameReactions(a, b []store.ReactionRef, postgres bool) bool {
 	if len(a) != len(b) {
 		return false
 	}
 	for _, x := range a {
 		if !slices.ContainsFunc(b, func(y store.ReactionRef) bool {
-			return x.ParticipantID == y.ParticipantID && x.Type == y.Type && x.Value == y.Value && x.CreatedAt.Equal(y.CreatedAt)
+			created := y.CreatedAt
+			if postgres {
+				created = created.Truncate(time.Microsecond)
+			}
+			return x.ParticipantID == y.ParticipantID && x.Type == y.Type && x.Value == y.Value && x.CreatedAt.Equal(created)
 		}) {
 			return false
 		}
@@ -115,12 +120,11 @@ func tapbackTarget(guid string) string {
 
 // flushTapbacks merges only events selected by this run with previously applied
 // evidence, then projects each affected sender's complete ordered history.
-func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, selected []tapbackRow, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
-	groups := map[string][]tapbackRow{}
-	dropped := map[string]int{}
+func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int64, selected []messageRow, ownerID int64, phones, emails map[string]int64, summary *ImportSummary) error {
+	groups := map[string][]messageRow{}
 	for _, event := range selected {
 		if event.AssocGUID == nil || tapbackTarget(*event.AssocGUID) == "" {
-			dropped["missing target GUID"]++
+			summary.TapbacksDropped++
 			continue
 		}
 		target := tapbackTarget(*event.AssocGUID)
@@ -130,7 +134,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		var rowID int64
 		err := c.db.QueryRowContext(ctx, `SELECT ROWID FROM message WHERE guid = ? ORDER BY ROWID LIMIT 1`, target).Scan(&rowID)
 		if errors.Is(err, sql.ErrNoRows) {
-			dropped["target unavailable"] += len(events)
+			summary.TapbacksDropped += len(events)
 			continue
 		}
 		if err != nil {
@@ -143,7 +147,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		}
 		item, ok := items[sourceKey]
 		if !ok {
-			dropped["target unavailable"] += len(events)
+			summary.TapbacksDropped += len(events)
 			continue
 		}
 		matched, err := checkArchivedMessageGUID(rowID, target, item.Raw)
@@ -151,7 +155,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			return err
 		}
 		if !matched {
-			dropped["target unavailable"] += len(events)
+			summary.TapbacksDropped += len(events)
 			continue
 		}
 		metadata, err := s.GetMessageMetadataContext(ctx, item.ID)
@@ -173,6 +177,28 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			if evidence.Version != tapbackEvidenceVersion {
 				return fmt.Errorf("unsupported tapback evidence version %d", evidence.Version)
 			}
+			var envelope struct {
+				Events []map[string]json.RawMessage `json:"events"`
+			}
+			if err := json.Unmarshal(raw, &envelope); err != nil || len(envelope.Events) != len(evidence.Events) {
+				return fmt.Errorf("invalid tapback evidence events")
+			}
+			for i, event := range evidence.Events {
+				actor, present := envelope.Events[i]["actor"]
+				key, keyErr := hex.DecodeString(event.GUID)
+				if !present || string(actor) == "null" || keyErr != nil || len(key) != sha256.Size || event.RowID <= 0 || !isTapback(&event.Code) {
+					return fmt.Errorf("invalid tapback evidence event")
+				}
+				if event.Actor != "" {
+					key, err := hex.DecodeString(event.Actor)
+					if err != nil || len(key) != sha256.Size {
+						return fmt.Errorf("invalid tapback evidence actor")
+					}
+				}
+				if event.Code == 2006 && event.Emoji == "" {
+					return fmt.Errorf("invalid tapback evidence emoji")
+				}
+			}
 		}
 		applied := evidence.Events
 		changedEvidence := false
@@ -180,38 +206,39 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		for _, event := range applied {
 			seen[event.GUID] = true
 		}
-		affected := map[int64]int64{} // source actor -> resolved participant
+		affected := map[string]int64{} // source actor -> resolved participant
 		for _, event := range events {
 			kind, _, valid := tapbackValue(*event.AssocType, event.AssocEmoji)
 			if !valid && (*event.AssocType < 3000 || kind != "emoji") {
-				dropped["missing emoji"]++
+				summary.TapbacksDropped++
 				continue
 			}
-			actor, pid := int64(0), ownerID
+			actor, pid := "", ownerID
 			if event.IsFromMe == 0 {
-				if event.HandleROWID == nil || event.HandleID == nil {
-					dropped["unresolvable sender"]++
+				if event.HandleID == nil {
+					summary.TapbacksDropped++
 					continue
 				}
-				actor = *event.HandleROWID
+				actor = tapbackActor(*event.HandleID)
 				pid, err = c.resolveImportedParticipant(ctx, s, sourceID, *event.HandleID, phones, emails, summary)
 				if err != nil {
 					return err
 				}
 			}
 			if pid == 0 {
-				dropped["unresolvable sender"]++
+				summary.TapbacksDropped++
 				continue
 			}
 			affected[actor] = pid
-			if !seen[event.GUID] {
-				entry := appliedTapback{GUID: event.GUID, RowID: event.ROWID, Date: event.Date, Actor: actor, Code: *event.AssocType}
+			eventKey := tapbackHash(event.GUID)
+			if !seen[eventKey] {
+				entry := appliedTapback{GUID: eventKey, RowID: event.ROWID, Date: event.Date, Actor: actor, Code: *event.AssocType}
 				if event.AssocEmoji != nil {
 					entry.Emoji = *event.AssocEmoji
 				}
 				applied = append(applied, entry)
 				changedEvidence = true
-				seen[event.GUID] = true
+				seen[eventKey] = true
 			}
 		}
 		if len(affected) == 0 {
@@ -271,7 +298,7 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 		for _, reaction := range states {
 			desired = append(desired, *reaction)
 		}
-		reactionsChanged := !sameReactions(existing[item.ID], desired)
+		reactionsChanged := !sameReactions(existing[item.ID], desired, s.IsPostgreSQL())
 		if !changedEvidence && !reactionsChanged {
 			continue
 		}
@@ -295,11 +322,8 @@ func (c *Client) flushTapbacks(ctx context.Context, s *store.Store, sourceID int
 			return fmt.Errorf("save tapback projection: %w", err)
 		}
 	}
-	for _, count := range dropped {
-		summary.TapbacksDropped += count
-	}
 	if summary.TapbacksDropped > 0 {
-		c.logger.Warn("skipped iMessage tapbacks", "count", summary.TapbacksDropped, "reasons", dropped)
+		c.logger.Warn("skipped iMessage tapbacks", "count", summary.TapbacksDropped)
 	}
 	return nil
 }

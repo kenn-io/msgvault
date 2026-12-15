@@ -15,7 +15,6 @@ type UnreadableMessage struct {
 // joined with chat and handle info.
 type messageRow struct {
 	AssocGUID       *string
-	HandleROWID     *int64
 	AssocType       *int64
 	AssocEmoji      *string
 	ROWID           int64

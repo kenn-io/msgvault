@@ -146,11 +146,7 @@ func (c *Client) Close() error {
 
 // dateFilter uses the same per-row timestamp threshold as appleTimestampToTime.
 func (c *Client) dateFilter(col string) (string, []any) {
-	return dateFilter(col, c.afterDate, c.beforeDate)
-}
-
-func dateFilter(col string, after, before time.Time) (string, []any) {
-	if after.IsZero() && before.IsZero() {
+	if c.afterDate.IsZero() && c.beforeDate.IsZero() {
 		return "", nil
 	}
 	seconds := fmt.Sprintf("%[1]s BETWEEN %[2]d AND %[3]d AND %[1]s <> 0", col, appleMinSeconds+1, appleMaxSeconds)
@@ -160,7 +156,7 @@ func dateFilter(col string, after, before time.Time) (string, []any) {
 	for _, bound := range []struct {
 		date time.Time
 		op   string
-	}{{after, ">="}, {before, "<"}} {
+	}{{c.afterDate, ">="}, {c.beforeDate, "<"}} {
 		if bound.date.IsZero() {
 			continue
 		}
@@ -207,7 +203,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
-	var tapbacks []tapbackRow
+	var tapbacks []messageRow
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -335,7 +331,8 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 
 			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
 			if isTapback(msg.AssocType) {
-				tapbacks = append(tapbacks, slimTapback(msg))
+				msg.Text, msg.AttributedBody = nil, nil
+				tapbacks = append(tapbacks, msg)
 				continue
 			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
@@ -433,7 +430,7 @@ func (c *Client) fetchPage(
 			m.ROWID, m.guid, m.text, m.attributedBody,
 			m.date, m.is_from_me, m.service,
 			m.cache_has_attachments,
-			h.id, h.ROWID,
+			h.id,
 			c.ROWID, c.guid, c.display_name, c.chat_identifier, ` + assocType + `, ` + assocGUID + `, ` + assocEmoji + `
 		FROM message m
 		LEFT JOIN handle h ON h.ROWID = m.handle_id
@@ -469,7 +466,7 @@ func (c *Client) fetchPage(
 			&msg.ROWID, &msg.GUID, &msg.Text, &msg.AttributedBody,
 			&msg.Date, &msg.IsFromMe, &msg.Service,
 			&msg.HasAttachments,
-			&msg.HandleID, &msg.HandleROWID,
+			&msg.HandleID,
 			&msg.ChatROWID, &msg.ChatGUID, &msg.ChatDisplayName,
 			&msg.ChatIdentifier, &msg.AssocType, &msg.AssocGUID, &msg.AssocEmoji,
 		); err != nil {
