@@ -137,3 +137,34 @@ func TestPeopleBrowserDirectoryCadenceRoundTrip(t *testing.T) {
 	assert.False(*p.ReachOutContext.SignalsStale)
 	assert.Equal("B", p.ReachOutContext.SuggestedList)
 }
+
+func TestPeopleBrowserDirectoryLocation(t *testing.T) {
+	engine := newPeopleBrowserTestEngine(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/health" {
+			writePeopleBrowserJSON(t, w, http.StatusOK, `{"status":"ok","api_schema_version":"5.123.0"}`)
+			return
+		}
+		q := r.URL.Query()
+		assert.Equal(t, "0", q.Get("near_latitude"))
+		assert.Equal(t, "-79.383212345", q.Get("near_longitude"))
+		assert.Equal(t, "40", q.Get("radius_km"))
+		writePeopleBrowserJSON(t, w, http.StatusOK, `{"people":[{"id":7,"location_matches":[{"address_id":8,"locality":"Example","kind":"home","presence":"open","reason":"radius","source":"user","distance_km":0,"uncertainty_m":2,"conflicting":true,"recorded_at":"2020-03-01T00:00:00Z"}]}],"location_coverage":{"total":2,"matched":1,"no_coordinates":1},"location":{"near_latitude":0,"near_longitude":-79.383212345,"radius_km":40}}`)
+	}))
+	f := &store.DirectoryLocationFilter{NearLatitude: new(0.0), NearLongitude: new(-79.383212345), RadiusKM: new(40.0)}
+	page, err := engine.ListDirectoryPeople(t.Context(), store.DirectoryPeopleQuery{Location: f})
+	require.NoError(t, err)
+	assert.Equal(t, f, page.Location)
+	assert.Equal(t, &store.DirectoryLocationCoverage{Total: 2, Matched: 1, NoCoordinates: 1}, page.LocationCoverage)
+	require.Len(t, page.People, 1)
+	assert.Equal(t, []store.DirectoryLocationMatch{{AddressID: 8, Locality: "Example", Kind: "home", Presence: "open", Reason: "radius", Source: "user", DistanceKM: new(0.0), UncertaintyM: new(2.0), Conflicting: true, RecordedAt: time.Date(2020, 3, 1, 0, 0, 0, 0, time.UTC)}}, page.People[0].LocationMatches)
+}
+
+func TestPeopleBrowserDirectoryLocationRequiresSupport(t *testing.T) {
+	engine := newPeopleBrowserTestEngine(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/health", r.URL.Path)
+		writePeopleBrowserJSON(t, w, http.StatusOK, `{"status":"ok","api_schema_version":"5.122.0"}`)
+	}))
+	page, err := engine.ListDirectoryPeople(t.Context(), store.DirectoryPeopleQuery{Location: &store.DirectoryLocationFilter{Locality: "Toronto"}})
+	assert.ErrorContains(t, err, "5.123.0")
+	assert.Nil(t, page)
+}

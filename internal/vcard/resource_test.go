@@ -1253,3 +1253,13 @@ func TestResourceMetadataRejectsInconsistentOccurrences(t *testing.T) {
 			envelope.PropertyTree[2].Classification = HandlingPreserve
 		})
 }
+
+func TestParseGeoURI(t *testing.T) {
+	point, ok := ParseGeoURI("GEO:43.6500,-79.30,-12;crs=WGS84;u=3.5")
+	require.True(t, ok)
+	assert.Equal(t, GeoPoint{LatitudeText: "43.6500", LongitudeText: "-79.30", Latitude: 43.65, Longitude: -79.3, HasAltitude: true, UncertaintyM: new(3.5)}, point)
+	for _, value := range []string{"geo:0,0;crs=Moon", "geo:0,181", "geo:-91,0", "geo:0,0,", "geo:0,0,1,2", "geo:0,0;u=-1", "geo:0,0;u=1;u=2", "geo:NaN,0", "geo:0,1e2", "geo:0,0;", "geo:0,0;u=", "geo:0,+1"} {
+		_, valid := ParseGeoURI(value)
+		assert.False(t, valid, value)
+	}
+}

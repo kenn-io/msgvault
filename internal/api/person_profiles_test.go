@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/assert"
@@ -950,4 +951,45 @@ func personRequest(
 	response := httptest.NewRecorder()
 	srv.Router().ServeHTTP(response, req)
 	return response
+}
+
+func TestDirectoryPeopleHTTPLocation(t *testing.T) {
+	srv, st := newIdentityLinkTestServer(t)
+	p := createDirectoryHTTPPerson(t, st, "Alex Example", "alex@example.test", "friend", "Example Co", false)
+	start := time.Date(2020, 3, 31, 23, 59, 59, 0, time.UTC)
+	_, err := st.Store.AddPersonAddressContext(t.Context(), p.ID, store.PersonAddressInput{
+		AddressKind: store.PersonAddressPostal, Locality: new("Toronto"), Region: new("Ontario"), CountryCode: new("CA"),
+		StreetAddress: new("Private Road"), PostalCode: new("SECRET"), GeoURI: new("geo:43.65001,-79.39002"),
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser, ActiveFrom: &start, ActiveUntil: new(start.Add(time.Hour))},
+	})
+	require.NoError(t, err)
+	for _, params := range []string{"locality=Toronto&region=Ontario&country=CA", "near_latitude=43.65&near_longitude=-79.39&radius_km=1"} {
+		response := personRequest(t, srv, http.MethodGet, peoplePath+"/directory?"+params+"&present_from=2020-03-31&present_until=2020-03-31", nil, "")
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		var page DirectoryPeopleResponse
+		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &page))
+		require.Len(t, page.People, 1)
+		assert.Equal(t, p.ID, page.People[0].ID)
+		require.Len(t, page.People[0].LocationMatches, 1)
+		assert.Equal(t, "dated", page.People[0].LocationMatches[0].Presence)
+		assert.Equal(t, &store.DirectoryLocationCoverage{Total: 1, Matched: 1}, page.LocationCoverage)
+		assert.Nil(t, page.CadenceCoverage)
+		require.NotNil(t, page.Location)
+		assert.Equal(t, new(start.Add(time.Second-time.Nanosecond)), page.Location.PresentUntil)
+		for _, private := range []string{"Private Road", "SECRET", "43.65001", "79.39002"} {
+			assert.NotContains(t, response.Body.String(), private)
+		}
+	}
+	for _, params := range []string{
+		"locality=", "country=CA", "region=Ontario", "present_from=2020-03-01&present_until=2020-03-31",
+		"locality=Toronto&present_from=2020-03-01", "locality=Toronto&present_until=2020-03-31",
+		"locality=Toronto&present_from=2020-03-31&present_until=2020-03-01", "locality=Toronto&present_from=bad&present_until=bad",
+		"near_latitude=1&radius_km=2", "near_latitude=1&near_longitude=2", "near_latitude=0&near_longitude=0&radius_km=1&locality=Toronto",
+		"near_latitude=91&near_longitude=0&radius_km=1", "near_latitude=0&near_longitude=-181&radius_km=1",
+		"near_latitude=0&near_longitude=0&radius_km=0", "near_latitude=0&near_longitude=0&radius_km=20001",
+		"near_latitude=0&near_longitude=0&radius_km=NaN", "near_latitude=0&near_longitude=0&radius_km=bad",
+	} {
+		response := personRequest(t, srv, http.MethodGet, peoplePath+"/directory?"+params, nil, "")
+		assert.Equal(t, http.StatusBadRequest, response.Code, params)
+	}
 }

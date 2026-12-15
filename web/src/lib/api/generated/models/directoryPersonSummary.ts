@@ -3,6 +3,7 @@
  */
 import type { CardDAVBinding } from "./cardDAVBinding";
 import type { DirectoryCadence } from "./directoryCadence";
+import type { DirectoryLocationMatch } from "./directoryLocationMatch";
 import type { DirectoryReachOutContext } from "./directoryReachOutContext";
 
 export interface DirectoryPersonSummary {
@@ -14,6 +15,7 @@ export interface DirectoryPersonSummary {
   id: number;
   last_contact_at?: string;
   last_contact_channel?: string;
+  location_matches?: DirectoryLocationMatch[];
   organizations: string[];
   primary_channel?: string;
   reach_out_context?: DirectoryReachOutContext;

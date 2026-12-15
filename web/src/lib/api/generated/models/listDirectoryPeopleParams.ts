@@ -5,6 +5,44 @@ import type { ListDirectoryPeopleSort } from "./listDirectoryPeopleSort";
 
 export type ListDirectoryPeopleParams = {
   /**
+   * Exact saved locality without metro expansion
+   */
+  locality?: string;
+  /**
+   * Exact region with locality
+   */
+  region?: string;
+  /**
+   * Country code or name with locality
+   */
+  country?: string;
+  /**
+   * Circle center latitude with near_longitude and radius_km
+   * @minimum -90
+   * @maximum 90
+   */
+  near_latitude?: number;
+  /**
+   * Circle center longitude
+   * @minimum -180
+   * @maximum 180
+   */
+  near_longitude?: number;
+  /**
+   * Circle radius in kilometers
+   * @maximum 20000
+   * @exclusiveMinimum 0
+   */
+  radius_km?: number;
+  /**
+   * Inclusive start with present_until, RFC3339 or YYYY-MM-DD
+   */
+  present_from?: string;
+  /**
+   * Inclusive end, RFC3339 or whole UTC day
+   */
+  present_until?: string;
+  /**
    * Lexical query over person names, contact points, and organizations
    */
   q?: string;

@@ -409,6 +409,51 @@ msgvault person directory --last-contact-after 2026-06-01 --cursor "<next_cursor
 `person list` continues to show the full unpaginated profile collection, and its
 `--json` output remains an array of profiles.
 
+### Find people by saved location
+
+Use `person directory` or the read-only MCP tool `list_directory_people` with
+daemon API 5.123.0 or newer. For example, compare a city lookup with a
+40 km circle around central Toronto during a trip.
+
+```bash
+msgvault person directory --locality Toronto --region Ontario --country CA
+msgvault person directory --near 43.6532,-79.3832 --radius-km 40 \
+  --present-from 2027-03-12 --present-until 2027-03-16 --json
+```
+
+A locality matches the saved component after case and whitespace normalization.
+Include region and country to distinguish Toronto in Ontario from Toronto in
+Ohio. Country accepts a saved name or code. Abbreviations such as `ON` do
+not expand to `Ontario`. A city lookup never expands to its metro area.
+
+The circle uses your coordinates and the saved postal address's WGS-84 geo URI.
+It can include King City while keeping that locality in the result. Distance is
+approximate, measured horizontally in kilometers, with the boundary included.
+`uncertainty_m` reports the saved uncertainty when present. No addresses are
+geocoded and no profiles are updated. Results keep Directory order.
+
+Without dates, the lookup checks the address at the first page's evaluation
+time. Supply both bounds to find addresses active during any part of a trip.
+Use RFC3339 timestamps or dates in UTC. A date-only end includes the whole day.
+An undated start is open. An address with an end is marked `dated`, including
+a visit or a home with a future end. An address without an end is `open`.
+Neither confirms someone's physical presence.
+
+JSON returns the applied `location` and each person's `location_matches`.
+Each match gives the address ID, source, recording time, available active dates,
+locality details, kind (`home` or `other`) and reason (`locality` or `radius`).
+`conflicting` flags another overlapping home with different saved place
+components. Work addresses, employment, birth and death places, and observed
+contacts without saved profiles are excluded.
+
+`location_coverage` counts saved people after ordinary Directory filters,
+before cadence filtering and pagination. Compare `matched` with `total`.
+`past_only` counts people whose only matching evidence expired or was superseded.
+Other gaps include no eligible address (`no_address`), missing requested
+components (`no_locality`) or no usable coordinates (`no_coordinates`).
+The lookup scans all candidates, so use a name or organization filter when
+you can.
+
 ### Keep in touch with contact lists
 
 Use the [Web UI’s Keep in touch filter](../web-ui.md#people-and-domains) to find people to contact.

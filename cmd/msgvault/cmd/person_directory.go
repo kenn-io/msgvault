@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -10,10 +11,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/textutil"
-	apiclient "go.kenn.io/msgvault/pkg/client"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
 
@@ -25,20 +24,27 @@ func newPersonDirectoryCommand() *cobra.Command {
 	var organizationID, limit int64
 	command := &cobra.Command{
 		Use:   "directory",
-		Short: "Find saved people by name, address, or last contact",
+		Short: "Find saved people by name, address, location, or last contact",
 		Long: `Find durable people without semantic search or changing profiles.
 --query uses lexical matching over current curated names, contact points,
 and organizations. --address matches a literal, case-insensitive substring
 of current bound participant addresses and identifiers or curated contact
 points. Observed participants without a saved person are not returned.
-Filters combine to narrow the existing Directory page.`,
+Use --locality for an exact city or --near with --radius-km for a circle.
+No metro expansion or geocoding. Filters combine to narrow the Directory page.`,
 		Example: `  msgvault person directory --query "Alex Example"
-  msgvault person directory --address alex@example.test --json`,
+  msgvault person directory --address alex@example.test --json
+  msgvault person directory --locality Toronto --region Ontario --country CA
+  msgvault person directory --near 43.6532,-79.3832 --radius-km 40`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			query, err := personDirectoryQuery(cmd, after, before, sort, cursor, queryText, address)
 			if err != nil {
 				return err
+			}
+			location, err := personDirectoryLocation(cmd)
+			if err != nil {
+				return usageErr(cmd, err)
 			}
 			switch cadence {
 			case "", store.CadenceOverdue, "due", "no_list", store.CadenceUnknown:
@@ -74,14 +80,11 @@ Filters combine to narrow the existing Directory page.`,
 				return err
 			}
 			defer func() { _ = client.Close() }()
-			response, err := daemonclient.APIResponse(client,
-				func(api *apiclient.Client) (*generated.ListDirectoryPeopleResp, error) {
-					return api.ListDirectoryPeopleWithResponse(cmd.Context(), &generated.ListDirectoryPeopleRequestOptions{Query: query})
-				})
+			page, err := client.DirectoryPeople(cmd.Context(), *query, location)
 			if err != nil {
 				return err
 			}
-			return writePersonDirectoryPage(cmd, response.JSON200, jsonOutput)
+			return writePersonDirectoryPage(cmd, page, jsonOutput)
 		},
 	}
 	command.Flags().Int64Var(&limit, "limit", 50, "Rows per page, maximum 100")
@@ -91,6 +94,13 @@ Filters combine to narrow the existing Directory page.`,
 	command.Flags().StringVar(&contactState, "contact-state", "", "Archived contact state: active or inactive")
 	command.Flags().StringVar(&queryText, "query", "", "Lexical query over current curated names, contact points, and organizations")
 	command.Flags().StringVar(&address, "address", "", "Literal case-insensitive address or identifier substring (saved people only)")
+	command.Flags().String("locality", "", "Exact saved city or locality")
+	command.Flags().String("region", "", "Exact region with --locality")
+	command.Flags().String("country", "", "Country name or code with --locality")
+	command.Flags().String("near", "", "Circle center LAT,LON with --radius-km")
+	command.Flags().Float64("radius-km", 0, "Positive radius in km with --near (max 20000)")
+	command.Flags().String("present-from", "", "Window start with --present-until (YYYY-MM-DD or RFC3339)")
+	command.Flags().String("present-until", "", "Inclusive window end (whole UTC date or RFC3339)")
 	command.Flags().StringVar(&cadence, "cadence", "", "Filter: overdue, due, no_list, or unknown")
 	command.Flags().Int64Var(&dueWithinDays, "due-within-days", 0, "UTC days ahead for --cadence due (0..3660)")
 	command.Flags().StringVar(&after, "last-contact-after", "", "Contacted at or after this inclusive date (YYYY-MM-DD or RFC3339)")
@@ -99,6 +109,26 @@ Filters combine to narrow the existing Directory page.`,
 	command.Flags().StringVar(&cursor, "cursor", "", "Opaque cursor from the previous page")
 	command.Flags().BoolVar(&jsonOutput, flagJSON, false, "Output the Directory page as JSON")
 	return command
+}
+
+func personDirectoryLocation(cmd *cobra.Command) (*store.DirectoryLocationFilter, error) {
+	flags := cmd.Flags()
+	near, _ := flags.GetString("near")
+	lat, lon, ok := strings.Cut(near, ",")
+	if flags.Changed("near") && !ok {
+		return nil, errors.New("--near requires LAT,LON")
+	}
+	return store.ParseDirectoryLocation(func(key string) (string, bool) {
+		switch key {
+		case "near_latitude":
+			return lat, flags.Changed("near")
+		case "near_longitude":
+			return lon, flags.Changed("near")
+		default:
+			flag := flags.Lookup(strings.ReplaceAll(key, "_", "-"))
+			return flag.Value.String(), flag.Changed
+		}
+	})
 }
 
 func personDirectoryQuery(cmd *cobra.Command, after, before, sort, cursor, queryText, address string) (*generated.ListDirectoryPeopleQuery, error) {
@@ -138,7 +168,11 @@ func writePersonDirectoryPage(cmd *cobra.Command, page *generated.DirectoryPeopl
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout()), page, json.Deterministic(true))
 	}
 	writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(writer, "ID\tDISPLAY NAME\tLIST\tLAST CONTACT\tDUE\tSTATUS")
+	header := "ID\tDISPLAY NAME\tLIST\tLAST CONTACT\tDUE\tSTATUS"
+	if page.LocationCoverage != nil {
+		header += "\tLOCALITY\tDIST\tKIND\tPRESENCE"
+	}
+	_, _ = fmt.Fprintln(writer, header)
 	for _, person := range page.People {
 		list, due, status := "-", "-", store.CadenceUnknown
 		if cadence := person.Cadence; cadence != nil {
@@ -152,10 +186,34 @@ func writePersonDirectoryPage(cmd *cobra.Command, page *generated.DirectoryPeopl
 				status = textutil.SanitizeTerminal(cadence.Status)
 			}
 		}
-		_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%s\t%s\n", person.ID, personDisplayName(person.DisplayName), list, personDirectoryLastContact(person.LastContactAt), due, status)
+		row := fmt.Sprintf("%d\t%s\t%s\t%s\t%s\t%s", person.ID, personDisplayName(person.DisplayName), list, personDirectoryLastContact(person.LastContactAt), due, status)
+		if len(person.LocationMatches) == 0 {
+			_, _ = fmt.Fprintln(writer, row)
+		}
+		for _, match := range person.LocationMatches {
+			locality := optionalCLIString(match.Locality)
+			for _, component := range []string{pointerString(match.Region), cmp.Or(pointerString(match.CountryCode), pointerString(match.CountryName))} {
+				if component != "" {
+					locality += ", " + component
+				}
+			}
+			if match.Conflicting != nil && *match.Conflicting {
+				locality += " (conflict)"
+			}
+			distance := "-"
+			if match.DistanceKm != nil {
+				distance = fmt.Sprintf("%.1f km", *match.DistanceKm)
+			}
+			_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", row, textutil.SanitizeTerminal(locality), distance, textutil.SanitizeTerminal(match.Kind), textutil.SanitizeTerminal(match.Presence))
+		}
 	}
 	if err := writer.Flush(); err != nil {
 		return fmt.Errorf("write person directory: %w", err)
+	}
+	if c := page.LocationCoverage; c != nil {
+		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Location: %d of %d matched, %d missing coordinates, %d missing locality, %d without address, %d past only\n", c.Matched, c.Total, c.NoCoordinates, c.NoLocality, c.NoAddress, c.PastOnly); err != nil {
+			return err
+		}
 	}
 	if page.NextCursor != nil && *page.NextCursor != "" {
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "Next cursor: %s\n", textutil.SanitizeTerminal(*page.NextCursor)); err != nil {

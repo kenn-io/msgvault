@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -23,8 +24,16 @@ func listDirectoryPeopleDefinition(_ *handlers) toolDefinition {
 	sort.Default = jsontext.Value(`"last_contact_desc"`)
 	definition := readDefinition(
 		ToolListDirectoryPeople,
-		"List durable people from the Directory, with cadence filters and ordering by name, last contact, or due date. Search observed contacts separately with search_people.",
+		"List saved Directory people by contact, cadence or place. Exact locality never expands to a metro area. For nearby places supply a center and radius. No geocoding. Use search_people for observed contacts.",
 		closedObject(map[string]*jsonschema.Schema{
+			"locality":            stringSchema("Exact saved city or locality"),
+			"region":              stringSchema("Exact region with locality"),
+			"country":             stringSchema("Country name or code with locality"),
+			"near_latitude":       &jsonschema.Schema{Type: "number", Minimum: new(-90.0), Maximum: new(90.0), Description: "Center with near_longitude and radius_km"},
+			"near_longitude":      &jsonschema.Schema{Type: "number", Minimum: new(-180.0), Maximum: new(180.0)},
+			"radius_km":           &jsonschema.Schema{Type: "number", ExclusiveMinimum: new(0.0), Maximum: new(20000.0), Description: "Uses saved geo URIs only"},
+			"present_from":        stringSchema("Window start with present_until, RFC3339 or YYYY-MM-DD"),
+			"present_until":       stringSchema("Inclusive end, RFC3339 or whole UTC day"),
 			toolArgQuery:          stringSchema("Optional lexical query over durable person fields"),
 			"address":             stringSchema("Optional literal case-insensitive address or identifier substring. Sparse matches can scan all saved people."),
 			toolArgCursor:         stringSchema("Opaque cursor from the previous list_directory_people response"),
@@ -71,7 +80,15 @@ func (h *handlers) listDirectoryPeople(ctx context.Context, req toolRequest) (*t
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
+	location, err := store.ParseDirectoryLocation(func(key string) (string, bool) {
+		v, ok := args[key]
+		return fmt.Sprint(v), ok
+	})
+	if err != nil {
+		return toolErrorResult(err.Error()), nil
+	}
 	query := store.DirectoryPeopleQuery{
+		Location:          location,
 		OrganizationID:    organizationID,
 		Query:             stringArgument(args, toolArgQuery),
 		Address:           stringArgument(args, "address"),
@@ -139,6 +156,9 @@ func parseDirectoryDate(args map[string]any, key string) (time.Time, bool, error
 }
 
 func directoryDaemonError(err error) *toolResult {
+	if errors.Is(err, daemonclient.ErrDirectoryLocationUnsupported) {
+		return toolErrorResult(daemonclient.ErrDirectoryLocationUnsupported.Error())
+	}
 	var coded daemonAPIErrorCoder
 	if !errors.As(err, &coded) {
 		return nil

@@ -148,7 +148,7 @@ func (s *Store) hydrateDirectoryCadenceTx(ctx context.Context, tx *loggedTx, can
 	return nil
 }
 
-func (s *Store) directoryCadencePageTx(ctx context.Context, tx *loggedTx, query normalizedDirectoryPeopleQuery, after *directoryPeopleCursor) (*DirectoryPeoplePage, error) {
+func (s *Store) directoryFilteredPageTx(ctx context.Context, tx *loggedTx, query normalizedDirectoryPeopleQuery, after *directoryPeopleCursor) (*DirectoryPeoplePage, error) {
 	now := time.Now().UTC()
 	if after != nil {
 		var err error
@@ -166,9 +166,64 @@ func (s *Store) directoryCadencePageTx(ctx context.Context, tx *loggedTx, query 
 	if err != nil {
 		return nil, err
 	}
-	if err = s.hydrateDirectoryCadenceTx(ctx, tx, candidates, now); err != nil {
+	page := &DirectoryPeoplePage{People: []DirectoryPersonSummary{}, CadencePresets: contactcadence.Presets(), Location: query.location}
+	if query.location != nil {
+		page.LocationCoverage = &DirectoryLocationCoverage{}
+		candidates, err = query.location.filterTx(ctx, tx, candidates, now, page.LocationCoverage)
+		if err != nil {
+			return nil, err
+		}
+	}
+	eligible := candidates
+	if query.cadence != "" || directoryCadenceSort(query.sort) {
+		if err = s.hydrateDirectoryCadenceTx(ctx, tx, candidates, now); err != nil {
+			return nil, err
+		}
+		eligible, page.CadenceCoverage = filterDirectoryCadence(candidates, query, now)
+	}
+	if after != nil {
+		index := slices.IndexFunc(eligible, func(c directoryPersonCandidate) bool { return c.summary.ID == after.PersonID })
+		if index < 0 || after.Quality != eligible[index].quality || after.AnchorHash != directoryCadenceAnchorHash(eligible[index]) {
+			return nil, ErrInvalidDirectoryCursor
+		}
+		eligible = eligible[index+1:]
+	}
+
+	if len(eligible) > query.limit {
+		last := eligible[query.limit-1]
+		page.NextCursor, err = encodeDirectoryPeopleCursor(directoryPeopleCursor{Version: directoryCursorVersion, Fingerprint: query.fingerprint, Quality: last.quality, PersonID: last.summary.ID, AnchorHash: directoryCadenceAnchorHash(last), EvaluatedAt: now.Format(time.RFC3339Nano)})
+		if err != nil {
+			return nil, err
+		}
+		eligible = eligible[:query.limit]
+	}
+	if page.CadenceCoverage == nil {
+		if err = s.hydrateDirectoryCadenceTx(ctx, tx, eligible, now); err != nil {
+			return nil, err
+		}
+	}
+	if err = s.hydrateDirectoryPeopleTx(ctx, tx, eligible); err != nil {
 		return nil, err
 	}
+	for _, c := range eligible {
+		page.People = append(page.People, c.summary)
+	}
+	return page, nil
+}
+
+func directoryCadenceAnchorHash(c directoryPersonCandidate) string {
+	cadence := c.summary.Cadence
+	key := fmt.Sprintf("%s/%v/%t/", c.sortKey, cadence.FrequencyDays != nil, cadence.Stale)
+	if cadence.FrequencyDays != nil {
+		key += strconv.FormatInt(*cadence.FrequencyDays, 10)
+	}
+	if cadence.DueAt != nil {
+		key += "/" + directoryLastContactKey(*cadence.DueAt)
+	}
+	return directoryAnchorHash(key, c.orderName)
+}
+
+func filterDirectoryCadence(candidates []directoryPersonCandidate, query normalizedDirectoryPeopleQuery, now time.Time) ([]directoryPersonCandidate, *DirectoryCadenceCoverage) {
 	coverage := &DirectoryCadenceCoverage{Total: len(candidates)}
 	eligible := make([]directoryPersonCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
@@ -219,39 +274,5 @@ func (s *Store) directoryCadencePageTx(ctx context.Context, tx *loggedTx, query 
 			return 0
 		})
 	}
-	if after != nil {
-		index := slices.IndexFunc(eligible, func(c directoryPersonCandidate) bool { return c.summary.ID == after.PersonID })
-		if index < 0 || after.Quality != eligible[index].quality || after.AnchorHash != directoryCadenceAnchorHash(eligible[index]) {
-			return nil, ErrInvalidDirectoryCursor
-		}
-		eligible = eligible[index+1:]
-	}
-	page := &DirectoryPeoplePage{People: []DirectoryPersonSummary{}, CadencePresets: contactcadence.Presets(), CadenceCoverage: coverage}
-	if len(eligible) > query.limit {
-		last := eligible[query.limit-1]
-		page.NextCursor, err = encodeDirectoryPeopleCursor(directoryPeopleCursor{Version: directoryCursorVersion, Fingerprint: query.fingerprint, Quality: last.quality, PersonID: last.summary.ID, AnchorHash: directoryCadenceAnchorHash(last), EvaluatedAt: now.Format(time.RFC3339Nano)})
-		if err != nil {
-			return nil, err
-		}
-		eligible = eligible[:query.limit]
-	}
-	if err = s.hydrateDirectoryPeopleTx(ctx, tx, eligible); err != nil {
-		return nil, err
-	}
-	for _, c := range eligible {
-		page.People = append(page.People, c.summary)
-	}
-	return page, nil
-}
-
-func directoryCadenceAnchorHash(c directoryPersonCandidate) string {
-	cadence := c.summary.Cadence
-	key := fmt.Sprintf("%s/%v/%t/", c.sortKey, cadence.FrequencyDays != nil, cadence.Stale)
-	if cadence.FrequencyDays != nil {
-		key += strconv.FormatInt(*cadence.FrequencyDays, 10)
-	}
-	if cadence.DueAt != nil {
-		key += "/" + directoryLastContactKey(*cadence.DueAt)
-	}
-	return directoryAnchorHash(key, c.orderName)
+	return eligible, coverage
 }

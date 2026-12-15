@@ -505,3 +505,34 @@ func TestPersonDirectoryCadenceHumanColumns(t *testing.T) {
 	assert.Contains(output, "overdue")
 	assert.Regexp(`Cadence Example\s+A\s+`, output)
 }
+
+func TestPersonDirectoryLocation(t *testing.T) {
+	requests, ctx := personDirectoryTestResponse(t, http.StatusOK, `{"location":{"near_latitude":43.65,"near_longitude":-79.38,"radius_km":40},"location_coverage":{"total":3,"matched":1,"no_coordinates":2},"people":[{"id":7,"display_name":"Alex","location_matches":[{"locality":"King City","region":"Ontario","country_code":"CA","distance_km":33.1234,"kind":"home","presence":"open"}]}]}`)
+	output, err := runPersonDirectoryCommand(ctx, t, "--near", "43.65,-79.38", "--radius-km", "40", "--present-from", "2020-03-01", "--present-until", "2020-03-31")
+	require.NoError(t, err)
+	assert.Equal(t, url.Values{"sort": {"last_contact_desc"}, "near_latitude": {"43.65"}, "near_longitude": {"-79.38"}, "radius_km": {"40"}, "present_from": {"2020-03-01T00:00:00Z"}, "present_until": {"2020-03-31T23:59:59.999999999Z"}}, (<-requests).URL.Query())
+	for _, want := range []string{"LOCALITY", "DIST", "King City, Ontario, CA", "33.1 km", "2 missing coordinates"} {
+		assert.Contains(t, output, want)
+	}
+	_, err = runPersonDirectoryCommand(ctx, t, "--locality", "Toronto", "--region", "Ontario", "--country", "CA", "--json")
+	require.NoError(t, err)
+	assert.Equal(t, url.Values{"sort": {"last_contact_desc"}, "locality": {"Toronto"}, "region": {"Ontario"}, "country": {"CA"}}, (<-requests).URL.Query())
+	for _, args := range [][]string{{"--near", "0"}, {"--near", "0,0"}, {"--radius-km", "40"}, {"--locality", "Toronto", "--present-from", "2020-03-01"}, {"--near", "0,0", "--radius-km", "40", "--locality", "Toronto"}} {
+		_, err = runPersonDirectoryCommand(ctx, t, args...)
+		assert.Error(t, err, args)
+	}
+	assert.Empty(t, requests)
+}
+
+func TestPersonDirectoryLocationRejectsOldDaemon(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/health", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"ok","api_schema_version":"5.122.0"}`)
+	}))
+	t.Cleanup(server.Close)
+	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	out, err := runPersonDirectoryCommand(ctx, t, "--locality", "Toronto")
+	assert.ErrorContains(t, err, "5.123.0")
+	assert.Empty(t, out)
+}

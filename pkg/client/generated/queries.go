@@ -1019,6 +1019,30 @@ func (f FindContactCandidatesQuery) Validate() error {
 }
 
 type ListDirectoryPeopleQuery struct {
+	// Locality Exact saved locality without metro expansion
+	Locality *string `json:"locality,omitempty"`
+
+	// Region Exact region with locality
+	Region *string `json:"region,omitempty"`
+
+	// Country Country code or name with locality
+	Country *string `json:"country,omitempty"`
+
+	// NearLatitude Circle center latitude with near_longitude and radius_km
+	NearLatitude *float64 `json:"near_latitude,omitempty" validate:"omitempty,gte=-90,lte=90"`
+
+	// NearLongitude Circle center longitude
+	NearLongitude *float64 `json:"near_longitude,omitempty" validate:"omitempty,gte=-180,lte=180"`
+
+	// RadiusKm Circle radius in kilometers
+	RadiusKm *float64 `json:"radius_km,omitempty" validate:"omitempty,gt=0,lte=20000"`
+
+	// PresentFrom Inclusive start with present_until, RFC3339 or YYYY-MM-DD
+	PresentFrom *string `json:"present_from,omitempty"`
+
+	// PresentUntil Inclusive end, RFC3339 or whole UTC day
+	PresentUntil *string `json:"present_until,omitempty"`
+
 	// Q Lexical query over person names, contact points, and organizations
 	Q *string `json:"q,omitempty"`
 
@@ -1064,6 +1088,21 @@ type ListDirectoryPeopleQuery struct {
 
 func (l ListDirectoryPeopleQuery) Validate() error {
 	var errors runtime.ValidationErrors
+	if l.NearLatitude != nil {
+		if err := typesValidator.Var(l.NearLatitude, "omitempty,gte=-90,lte=90"); err != nil {
+			errors = errors.Append("NearLatitude", err)
+		}
+	}
+	if l.NearLongitude != nil {
+		if err := typesValidator.Var(l.NearLongitude, "omitempty,gte=-180,lte=180"); err != nil {
+			errors = errors.Append("NearLongitude", err)
+		}
+	}
+	if l.RadiusKm != nil {
+		if err := typesValidator.Var(l.RadiusKm, "omitempty,gt=0,lte=20000"); err != nil {
+			errors = errors.Append("RadiusKm", err)
+		}
+	}
 	if l.Sort != nil {
 		if v, ok := any(l.Sort).(runtime.Validator); ok {
 			if err := v.Validate(); err != nil {
