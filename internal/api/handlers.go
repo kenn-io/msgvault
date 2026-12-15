@@ -5333,7 +5333,7 @@ type archivedMessageRawReader interface {
 // MIME and remote images so that undo can restore them.
 func (s *Server) checkMessageVisibility(w http.ResponseWriter, r *http.Request, id int64) bool {
 	reader, ok := s.store.(interface {
-		MessageVisibleContext(context.Context, int64) (bool, error)
+		MessageVisibleContext(ctx context.Context, id int64) (bool, error)
 	})
 	if !ok {
 		return true
