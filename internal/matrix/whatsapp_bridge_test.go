@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 	"maunium.net/go/mautrix"
@@ -132,6 +134,9 @@ func TestImportWhatsAppBridgeWritesNativeWhatsAppMessages(t *testing.T) {
 	}
 	var fetches atomic.Int64
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"joined":{"@me:example.org":{},"@other:example.org":{}}}`))
+	})
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) {
 		fetches.Add(1)
 		if r.PathValue("event") == "$bad" {
@@ -589,4 +594,67 @@ func TestWhatsAppBridgeLinksOldReplyWhenTargetArrivesLater(t *testing.T) {
 	require.NotZero(t, ids["TARGET"])
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT reply_to_message_id FROM messages WHERE id = ?`), ids["REPLY"]).Scan(&reply))
 	assert.Equal(t, sql.NullInt64{Int64: ids["TARGET"], Valid: true}, reply)
+}
+
+func TestImportWhatsAppBridgeMedia(t *testing.T) {
+	const me = "@me:example.org"
+	f := newBridgeFixture(t)
+	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
+	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', '120363@g.us', '', '!group:example.org', 'Group'), ('whatsapp', '41711111111@s.whatsapp.net', '33600000001', '!excluded:example.org', '')`)
+	f.exec(t, `INSERT INTO user_portal VALUES ('whatsapp', ?, '33600000001', '120363@g.us', '')`, me)
+	f.message(t, "120363@g.us", "", "33611111111@s.whatsapp.net", "PHOTO", "$photo", time.Now().Add(-30*24*time.Hour), 0)
+	f.message(t, "41711111111@s.whatsapp.net", "33600000001", "41711111111@s.whatsapp.net", "EXCLUDED", "$excluded", time.Now(), 0)
+	var fetches, downloads atomic.Int64
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		assert.Equal(t, "$photo", r.PathValue("event"))
+		_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$photo","sender":"@sender:example.org","content":{"msgtype":"m.image","body":"photo.jpg","url":"mxc://example.org/photo"}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/joined_members", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"joined":{"@me:example.org":{},"@sender:example.org":{},"@third:example.org":{}}}`))
+	})
+	mux.HandleFunc("GET /_matrix/client/v1/media/download/example.org/photo", func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		_, _ = w.Write([]byte("photo bytes"))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	client, err := mautrix.NewClient(server.URL, id.UserID(me), "token")
+	require.NoError(t, err)
+	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = bridge.Close() })
+	st := testutil.NewTestStore(t)
+	opts := WhatsAppBridgeOptions{UserID: me, ExcludeRooms: []string{"!excluded:example.org"}, NoMedia: true, AttachmentsDir: t.TempDir(), MediaPolicy: attachmentpolicy.Policy{MaxParticipants: 2}}
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.NoError(t, err)
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
+	require.NoError(t, err)
+	ids, err := st.MessageExistsBatch(source.ID, []string{"PHOTO", "EXCLUDED"})
+	require.NoError(t, err)
+	require.NotContains(t, ids, "EXCLUDED")
+	refs, err := st.MessageMatrixAttachments(t.Context(), ids["PHOTO"])
+	require.NoError(t, err)
+	require.Equal(t, attachmentpolicy.StateSkipped, refs["matrix:mxc://example.org/photo"].State)
+	require.Zero(t, downloads.Load())
+	opts.MediaPolicy.MaxParticipants = 3
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.NoError(t, err)
+	refs, err = st.MessageMatrixAttachments(t.Context(), ids["PHOTO"])
+	require.NoError(t, err)
+	require.Equal(t, attachmentpolicy.StatePending, refs["matrix:mxc://example.org/photo"].State)
+	opts.NoMedia = false
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.NoError(t, err)
+	refs, err = st.MessageMatrixAttachments(t.Context(), ids["PHOTO"])
+	require.NoError(t, err)
+	require.Equal(t, attachmentpolicy.StateStored, refs["matrix:mxc://example.org/photo"].State)
+	file, err := os.ReadFile(filepath.Join(opts.AttachmentsDir, refs["matrix:mxc://example.org/photo"].StoragePath))
+	require.NoError(t, err)
+	require.Equal(t, "photo bytes", string(file))
+	require.EqualValues(t, 1, downloads.Load())
+	_, err = ImportWhatsAppBridge(t.Context(), st, &Runtime{Client: client}, bridge, opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, fetches.Load(), "old stored media is not rewritten or fetched again")
 }

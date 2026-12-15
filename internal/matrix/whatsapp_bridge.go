@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
 	"maunium.net/go/mautrix"
@@ -369,6 +370,10 @@ type WhatsAppBridgeOptions struct {
 	Full                bool
 	Rooms, ExcludeRooms []string
 	Progress            func(string)
+	NoMedia             bool
+	AttachmentsDir      string
+	MediaPolicy         attachmentpolicy.Policy
+	MediaMutation       func(context.Context, func() error) error
 }
 
 // WhatsAppBridgeSummary counts one bridge import across its logins.
@@ -396,6 +401,9 @@ type whatsAppBridgeImporter struct {
 	convs      map[string]int64
 	sum        *WhatsAppBridgeSummary
 	decryptErr error
+	media      *Importer
+	mediaOpts  ImportOptions
+	rosters    map[id.RoomID]int
 }
 
 // ImportWhatsAppBridge archives the bridged WhatsApp chats of opts.UserID
@@ -436,7 +444,7 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 				messages = append(messages, msg)
 			}
 		}
-		err = importWhatsAppBridgeLogin(ctx, s, runtime, bridge, snap, login, source, messages, since, sum)
+		err = importWhatsAppBridgeLogin(ctx, s, runtime, bridge, snap, login, source, messages, since, opts, sum)
 		switch {
 		case errors.Is(err, store.ErrSyncAlreadyActive):
 			sum.LoginsBusy++
@@ -455,7 +463,7 @@ func ImportWhatsAppBridge(ctx context.Context, s *store.Store, runtime *Runtime,
 	return sum, errors.Join(failures...)
 }
 
-func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Runtime, bridge *WhatsAppBridge, snap *bridgeSnapshot, login bridgeLogin, source *store.Source, messages []bridgeMessage, since time.Time, total *WhatsAppBridgeSummary) (err error) {
+func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Runtime, bridge *WhatsAppBridge, snap *bridgeSnapshot, login bridgeLogin, source *store.Source, messages []bridgeMessage, since time.Time, opts WhatsAppBridgeOptions, total *WhatsAppBridgeSummary) (err error) {
 	syncID, err := s.StartSyncContext(ctx, source.ID, WhatsAppBridgeSyncType)
 	if err != nil {
 		return err
@@ -491,8 +499,24 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		store: scoped, client: runtime.Client, runtime: runtime, bridge: bridge, snap: snap, login: login,
 		sourceID: source.ID, selfID: selfID, people: map[string]int64{login.Phone: selfID},
 		convs: map[string]int64{}, sum: sum,
+		media: NewImporter(scoped, runtime), rosters: map[id.RoomID]int{},
+		mediaOpts: ImportOptions{NoMedia: opts.NoMedia, AttachmentsDir: opts.AttachmentsDir, MediaPolicy: opts.MediaPolicy, MediaMutation: opts.MediaMutation, Full: opts.Full},
 	}
-	messages, stored, err := bridgeMessagesToRevisit(ctx, scoped, source.ID, messages, since)
+	retry := map[string]bool{}
+	for after := int64(0); ; {
+		items, listErr := scoped.ListMatrixRetryableAttachmentMessagesContext(ctx, source.ID, after, 100, attachmentpolicy.Policy{})
+		if listErr != nil {
+			return listErr
+		}
+		if len(items) == 0 {
+			break
+		}
+		for _, item := range items {
+			retry[item.SourceMessageID] = true
+			after = item.MessageID
+		}
+	}
+	messages, stored, err := bridgeMessagesToRevisit(ctx, scoped, source.ID, messages, since, retry)
 	if err != nil {
 		return err
 	}
@@ -520,7 +544,7 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 	return scoped.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, source.ID, "")
 }
 
-func bridgeMessagesToRevisit(ctx context.Context, s *store.Store, sourceID int64, messages []bridgeMessage, since time.Time) ([]bridgeMessage, map[string]store.StoredMessage, error) {
+func bridgeMessagesToRevisit(ctx context.Context, s *store.Store, sourceID int64, messages []bridgeMessage, since time.Time, retry map[string]bool) ([]bridgeMessage, map[string]store.StoredMessage, error) {
 	ids := make([]string, 0, len(messages))
 	for _, msg := range messages {
 		ids = append(ids, msg.WAID)
@@ -531,7 +555,7 @@ func bridgeMessagesToRevisit(ctx context.Context, s *store.Store, sourceID int64
 	}
 	messages = slices.DeleteFunc(messages, func(msg bridgeMessage) bool {
 		_, found := exists[msg.WAID]
-		return msg.Timestamp.Before(since) && found
+		return msg.Timestamp.Before(since) && found && !retry[msg.WAID]
 	})
 	ids = ids[:0]
 	for _, msg := range messages {
@@ -641,6 +665,11 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		MessageType: whatsAppSourceType, SentAt: sentAt, InternalDate: sentAt,
 		SenderID: senderID, IsFromMe: fromMe, Snippet: sql.NullString{String: snippet(body), Valid: body != ""},
 		SizeEstimate: int64(len(body)), ArchivedAt: time.Now(),
+		PreserveAttachmentStats: true,
+	}
+	if exists && existing.HasAttachments {
+		message.HasAttachments = true
+		message.SizeEstimate = existing.SizeEstimate
 	}
 	bodyText := sql.NullString{String: body, Valid: true}
 	fromAddr := senderPhone
@@ -659,6 +688,9 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		}
 		if unchanged {
 			imp.sum.MessagesSkipped++
+			if err := imp.applyMedia(ctx, msg, existing.ID, convID, evt, edit); err != nil {
+				return err
+			}
 			if err := imp.replaceReactions(ctx, msg, existing.ID); err != nil {
 				return err
 			}
@@ -669,6 +701,14 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	if err != nil {
 		return fmt.Errorf("persist bridged message: %w", err)
 	}
+	if err := imp.applyMedia(ctx, msg, messageID, convID, evt, edit); err != nil {
+		return err
+	}
+	if exists && existing.HasAttachments {
+		if err := imp.store.RecomputeMessageSizeEstimateContext(ctx, messageID); err != nil {
+			return err
+		}
+	}
 	if exists {
 		imp.sum.MessagesUpdated++
 	} else {
@@ -678,6 +718,33 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		return err
 	}
 	return imp.linkReply(ctx, messageID, convID, content)
+}
+
+func (imp *whatsAppBridgeImporter) applyMedia(ctx context.Context, msg bridgeMessage, messageID, convID int64, evt, edit *event.Event) error {
+	content := mediaContent(evt)
+	if edit != nil {
+		content = mediaContent(edit).NewContent
+	}
+	conversation := attachmentpolicy.Conversation{Type: "direct_chat"}
+	if strings.HasSuffix(imp.snap.canonicalChat(msg.ChatJID), "@g.us") {
+		conversation.Type = "group_chat"
+		if content.MsgType.IsMedia() {
+			count, ok := imp.rosters[msg.RoomID]
+			if !ok {
+				members, err := imp.client.JoinedMembers(ctx, msg.RoomID)
+				if err != nil {
+					return fmt.Errorf("list Matrix room %s members: %w", msg.RoomID, err)
+				}
+				count = len(members.Joined)
+				imp.rosters[msg.RoomID] = count
+			}
+			conversation.ParticipantCount = count
+			if err := imp.store.SetConversationMemberCountContext(ctx, convID, count); err != nil {
+				return err
+			}
+		}
+	}
+	return imp.media.applyMedia(ctx, messageID, content, evt.Type, conversation, imp.mediaOpts, &ImportSummary{})
 }
 
 // latestEdit returns the newest valid replacement of evt, or nil.

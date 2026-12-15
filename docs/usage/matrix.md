@@ -223,9 +223,8 @@ source that `import-whatsapp --phone` uses for that number:
 - Senders resolve to phone numbers through the bridge's LID map and carry
   `whatsapp` identifiers. A contact name from the linked phone only fills a
   blank display name.
-- Media messages are stored as a label and caption (for example
-  `[image] caption`). The bridge import does not download media, so the
-  `[matrix]` media settings do not apply to these messages.
+- Media messages retain their label, caption, and attachments, subject to the
+  `[matrix]` media settings.
 - Reactions are imported from the bridge.
 - Edits from the original sender replace the body; replies link to the
   message they quote.
