@@ -439,9 +439,6 @@ type cliStreamEvent struct {
 
 const (
 	apiErrorCodeMessageNotFound = "message_not_found"
-	apiErrorCodeLegacyNotFound  = "not_found"
-	// apiErrorCodeRawMessageNotFound means the message exists without raw data.
-	apiErrorCodeRawMessageNotFound = "raw_message_not_found"
 )
 
 // InitCLIArchive runs setup-style startup work through the CLI-compatible API.
@@ -1413,55 +1410,6 @@ func (c *Client) GetCLIMessage(ctx context.Context, id string) (*query.MessageDe
 		message.WebURL = c.messageWebURL(ctx, message.ID)
 	}
 	return message, nil
-}
-
-func (c *Client) GetCLIMessageRaw(ctx context.Context, id string) ([]byte, string, error) {
-	resp, err := APIResponseWithNotFound(
-		c,
-		func(client *apiclient.Client) (*generated.GetCLIMessageRawResp, error) {
-			return client.GetCLIMessageRawWithResponse(ctx, &generated.GetCLIMessageRawRequestOptions{
-				Query: &generated.GetCLIMessageRawQuery{ID: id},
-			})
-		},
-		func(resp *generated.GetCLIMessageRawResp) error {
-			return handleCLIMessageRawNotFound(resp, id)
-		},
-	)
-	if err != nil {
-		return nil, "", err
-	}
-
-	sourceMessageID := ""
-	if resp.HTTPResponse != nil {
-		sourceMessageID = resp.HTTPResponse.Header.Get("X-Msgvault-Source-Message-Id")
-	}
-	return resp.Body, sourceMessageID, nil
-}
-
-func handleCLIMessageRawNotFound(resp *generated.GetCLIMessageRawResp, id string) error {
-	if resp == nil {
-		return fmt.Errorf("API error (%d)", http.StatusNotFound)
-	}
-	if resp.JSON404 != nil {
-		message := ""
-		if resp.JSON404.Message != nil {
-			message = *resp.JSON404.Message
-		}
-		if resp.JSON404.ErrorData == apiErrorCodeMessageNotFound ||
-			(resp.JSON404.ErrorData == apiErrorCodeLegacyNotFound && message == "Message not found") {
-			return fmt.Errorf("message %s: %w", id, store.ErrMessageNotFound)
-		}
-		if resp.JSON404.ErrorData == apiErrorCodeRawMessageNotFound {
-			return fmt.Errorf("message %s: %w", id, ErrMessageRawNotFound)
-		}
-		if message != "" {
-			return fmt.Errorf("API error (%d): %s", http.StatusNotFound, message)
-		}
-	}
-	if len(resp.Body) == 0 {
-		return fmt.Errorf("API error (%d): ", http.StatusNotFound)
-	}
-	return fmt.Errorf("API error (%d): %s", http.StatusNotFound, string(resp.Body))
 }
 
 func (c *Client) GetCLIAttachment(ctx context.Context, contentHash string) ([]byte, error) {

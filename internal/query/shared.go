@@ -483,9 +483,9 @@ func extractBodyFromRawShared(ctx context.Context, db store.SQLReader, rebind re
 }
 
 // getMessageRawShared retrieves and decompresses raw MIME data for a message.
-// Returns nil, nil if no raw data is stored or if the message is an internal
-// deduplication loser (deleted_at). Source-deleted rows remain archive data and
-// are available to raw MIME consumers.
+// Returns nil, nil if no original MIME is stored or if the message is an
+// internal deduplication loser (deleted_at). Source-deleted rows remain archive
+// data and are available to raw MIME consumers.
 func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindFunc, tablePrefix string, messageID int64) ([]byte, error) {
 	var compressed []byte
 	var compression sql.NullString
@@ -497,7 +497,7 @@ func getMessageRawShared(ctx context.Context, db store.SQLReader, rebind rebindF
 		SELECT %s, mr.compression, %s
 		FROM %smessage_raw mr
 		JOIN %smessages m ON m.id = mr.message_id
-		WHERE mr.message_id = ? AND %s
+		WHERE mr.message_id = ? AND mr.raw_format = 'mime' AND %s
 	`, rawColumn, rawSize, tablePrefix, tablePrefix, store.LiveMessagesWhere("m", false))), messageID).Scan(&compressed, &compression, &storedBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

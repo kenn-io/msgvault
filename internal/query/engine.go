@@ -51,7 +51,7 @@ type Engine interface {
 	GetAttachmentsByHash(ctx context.Context, contentHash string) ([]AttachmentInfo, error)
 
 	// GetMessageRaw returns the decompressed raw MIME data for a message.
-	// Returns nil, nil if no raw data is stored for the given ID.
+	// Returns nil, nil if no original MIME is stored for the given ID.
 	GetMessageRaw(ctx context.Context, id int64) ([]byte, error)
 
 	// GetMessageSummariesByIDs returns summary-level rows (no body, no

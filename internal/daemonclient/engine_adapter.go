@@ -19,9 +19,6 @@ import (
 // ErrNotSupported is returned for operations not available through the daemon API.
 var ErrNotSupported = errors.New("operation not supported through daemon API")
 
-// ErrMessageRawNotFound means the daemon holds the message but no raw data.
-var ErrMessageRawNotFound = errors.New("message raw data not found")
-
 const (
 	apiValueCount   = "count"
 	apiValueLabels  = "labels"
