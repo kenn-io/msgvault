@@ -9,7 +9,49 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/sourcescope"
 )
+
+func TestImportLinksHideClaimsFromRestrictedSenders(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(filepath.Join(t.TempDir(), "sender-links.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	require.NoError(t, st.InitSchema())
+	src, err := st.GetOrCreateSource("message_import", "restricted")
+	require.NoError(t, err)
+	conv, err := st.EnsureConversation(ctx, src.ID, "orders", "Orders")
+	require.NoError(t, err)
+	put := func(id, address string) int64 {
+		message, err := st.UpsertMessage(&Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: id, MessageType: "order"})
+		require.NoError(t, err)
+		participant, err := st.EnsureParticipant(address, "", "example.test")
+		require.NoError(t, err)
+		_, err = st.DB().ExecContext(ctx, `INSERT INTO message_recipients(message_id,participant_id,recipient_type,email_address) VALUES (?,?,'from',?)`, message, participant, address)
+		require.NoError(t, err)
+		return message
+	}
+	live := put("live", "allowed@example.test")
+	peer := put("peer", "allowed@example.test")
+	hidden := put("hidden", "denied@example.test")
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO import_message_links(message_id,target_source,target_id) VALUES (?,?,?)`, hidden, "restricted", "peer")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET deleted_at=CURRENT_TIMESTAMP,delete_batch_id='test-batch' WHERE id=?`, hidden)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id,survivor_message_id) VALUES (?,?)`, hidden, live)
+	require.NoError(t, err)
+	for _, id := range []int64{live, peer} {
+		msg, err := st.GetMessageContext(ctx, id)
+		require.NoError(t, err)
+		require.Len(t, msg.LinkedMessageIDs, 1)
+	}
+	scoped := sourcescope.WithIncomingSenders(ctx, map[int64][]string{src.ID: {"allowed@example.test"}})
+	for _, id := range []int64{live, peer} {
+		msg, err := st.GetMessageContext(scoped, id)
+		require.NoError(t, err)
+		assert.Empty(t, msg.LinkedMessageIDs)
+	}
+}
 
 func TestImportLinksFollowHiddenCopies(t *testing.T) {
 	ctx := t.Context()
