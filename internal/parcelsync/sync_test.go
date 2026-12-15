@@ -1,17 +1,21 @@
 package parcelsync
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	_ "time/tzdata"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -215,4 +219,43 @@ func TestPostgresSearchBodyLimit(t *testing.T) {
 	msg, err := f.Store.GetMessageContext(t.Context(), stored["fedex:385900000000"].ID)
 	require.NoError(t, err)
 	assert.Empty(t, msg.LinkedMessageIDs)
+}
+
+func TestScheduledFollowupReadsParcelAgain(t *testing.T) {
+	f := storetest.New(t)
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := reads.Add(1)
+		started <- struct{}{}
+		if n == 1 {
+			<-release
+		}
+		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[]}`)
+	}))
+	defer server.Close()
+	client, err := NewClient("key")
+	require.NoError(t, err)
+	client.base = server.URL
+	syncer := NewSyncer(f.Store, client, "parcel@example.test")
+	sched := scheduler.New(func(context.Context, string) error { return nil })
+	defer func() { unblock(); <-sched.Stop().Done() }()
+	require.NoError(t, sched.AddJob(scheduler.Job{Name: "parcel", Schedule: "0 0 1 1 *", Run: func(ctx context.Context) error { _, err := syncer.Sync(ctx); return err }}))
+	disposition, err := sched.StartJob("parcel", true)
+	require.NoError(t, err)
+	assert.Equal(t, scheduler.JobStarted, disposition)
+	<-started
+	disposition, err = sched.StartJob("parcel", true)
+	require.NoError(t, err)
+	assert.Equal(t, scheduler.JobPending, disposition)
+	unblock()
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		require.FailNow(t, "follow-up did not read Parcel")
+	}
+	assert.Equal(t, int32(2), reads.Load())
 }
