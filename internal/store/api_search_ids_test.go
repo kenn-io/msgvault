@@ -75,6 +75,41 @@ func TestSearchMessageIDsQueryScopeAndTotal(t *testing.T) {
 	assert.ErrorIs(t, err, context.Canceled)
 }
 
+func TestSearchMessageIDsFTSDoesNotFallBack(t *testing.T) {
+	f := storetest.New(t)
+	id := f.NewMessage().WithSubject("parcel123456").Create(t, f.Store)
+	require.NoError(t, f.Store.UpsertFTS(id, "parcel123456", "", "", "", ""))
+	q := &search.Query{TextTerms: []string{"parcel123456"}}
+	ids, total, err := f.Store.SearchMessageIDsFTSContext(t.Context(), q, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{id}, ids)
+	assert.Equal(t, int64(1), total)
+	if f.Store.IsPostgreSQL() {
+		return
+	}
+	_, err = f.Store.DB().ExecContext(t.Context(), "DROP TABLE messages_fts")
+	require.NoError(t, err)
+	_, _, err = f.Store.SearchMessageIDsFTSContext(t.Context(), q, 10)
+	assert.Error(t, err)
+	ids, _, err = f.Store.SearchMessageIDsQueryContext(t.Context(), q, 10)
+	require.NoError(t, err)
+	assert.Equal(t, []int64{id}, ids)
+}
+
+func TestRFC822MessageIDsContext(t *testing.T) {
+	f := storetest.New(t)
+	mail := f.NewMessage().Create(t, f.Store)
+	chat := f.NewMessage().Create(t, f.Store)
+	missing := f.NewMessage().Create(t, f.Store)
+	_, err := f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET message_type = 'email', rfc822_message_id = '<mail@example.test>' WHERE id = ?`, mail)
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE messages SET message_type = 'sms', rfc822_message_id = '<chat@example.test>' WHERE id = ?`, chat)
+	require.NoError(t, err)
+	ids, err := f.Store.RFC822MessageIDsContext(t.Context(), []int64{mail, chat, missing})
+	require.NoError(t, err)
+	assert.Equal(t, map[int64]string{mail: "<mail@example.test>"}, ids)
+}
+
 func TestSearchMessageIDsQueryTiesAtCap(t *testing.T) {
 	f := storetest.New(t)
 	day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

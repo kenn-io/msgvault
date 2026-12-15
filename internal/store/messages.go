@@ -1246,6 +1246,25 @@ func (s *Store) GetMessageIDByRFC822ID(
 	return id, err
 }
 
+// RFC822MessageIDsContext returns the Message-IDs of current email copies.
+func (s *Store) RFC822MessageIDsContext(ctx context.Context, ids []int64) (map[int64]string, error) {
+	result := make(map[int64]string)
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, m.rfc822_message_id FROM messages m
+		WHERE m.id IN (%s) AND COALESCE(m.message_type, '') IN ('', 'email') AND m.rfc822_message_id IS NOT NULL
+		AND m.rfc822_message_id <> '' AND NOT EXISTS (
+			SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id
+		)`, func(rows *loggedRows) error {
+		var id int64
+		var messageID string
+		if err := rows.Scan(&id, &messageID); err != nil {
+			return err
+		}
+		result[id] = messageID
+		return nil
+	})
+	return result, err
+}
+
 // RejectArchiveOnlyDeletionTargetsContext prevents a staged provider deletion
 // from treating a namespaced history ID as a current provider ID after source
 // merge. Unknown IDs are left to the provider's normal not-found handling.
