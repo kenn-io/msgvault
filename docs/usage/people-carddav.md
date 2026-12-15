@@ -307,11 +307,13 @@ case. Phone matches require `+`, `00`, or a numeric `tel:` phone context before
 using the archive's phone normalization. Names never establish
 a match. Phone extensions and service-scoped handles are excluded.
 
-For Beeper iMessage conversations, a retained card can also match the exact
-phone number in a bridge ID such as `@_alex_imessagecloud_+12025550100:beeper.com`.
-The archive must tie the ID to its original Beeper account and a current
-iMessage observation from a Full conversation. The embedded number cannot
-select an existing profile when a new card arrives.
+If a Beeper participant has no explicit phone number, CardDAV can use the
+exact number in an iMessage bridge ID such as
+`@_alex_imessagecloud_+12025550100:beeper.com`. The archive must tie the ID
+to its original Beeper account and a current iMessage observation from a
+Full conversation. Once a card has a profile, even on its first sync,
+the embedded number can bind the participant to that profile. It cannot
+select an existing profile for a new card.
 
 Changing a conversation to Cold leaves existing memberships in place until
 CardDAV checks them again. The next sync or `msgvault carddav bind-participants`

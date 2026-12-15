@@ -299,18 +299,11 @@ func TestCardDAVParticipantBindingPhoneAdmission(t *testing.T) {
 	})
 }
 
-func TestCardDAVParticipantBindingBeeperIMessageCloud(t *testing.T) {
-	assert := Assert.New(t)
+func cardDAVBeeperObserver(t *testing.T, st *store.Store, source *store.Source, room int64) func(string, string, string, store.Provenance) int64 {
+	t.Helper()
 	require := Require.New(t)
 	ctx := t.Context()
-	st, account, book := newCardDAVResourceStore(t)
-	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "imessage:éxample")
-	require.NoError(err)
-	const roomID = "!synthetic:beeper.com"
-	room, err := st.EnsureConversation(ctx, source.ID, roomID, "Synthetic")
-	require.NoError(err)
-	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, roomID, conversationpolicy.Full))
-	observeAs := func(identifier, user, slug string, provenance store.Provenance) int64 {
+	return func(identifier, user, slug string, provenance store.Provenance) int64 {
 		t.Helper()
 		service, err := st.ResolveCommunicationServiceContext(ctx, slug)
 		require.NoError(err)
@@ -326,6 +319,54 @@ func TestCardDAVParticipantBindingBeeperIMessageCloud(t *testing.T) {
 		require.NoError(err)
 		return id
 	}
+}
+
+func TestCardDAVParticipantBindingBeeperIMessageCloudExplicitPhone(t *testing.T) {
+	assert := Assert.New(t)
+	require := Require.New(t)
+	ctx := t.Context()
+	st, account, book := newCardDAVResourceStore(t)
+	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "imessage:example")
+	require.NoError(err)
+	observe := cardDAVBeeperObserver(t, st, source, fullObservationTestRoom(t, st, source.ID))
+	const phone = "+12025550101"
+	const user = "@_alex_imessagecloud_+12025550100:beeper.com"
+	key := beeperidentity.Fallback(source.Identifier, user)
+	participant, err := st.EnsureParticipantByPhone(ctx, phone, "", "beeper")
+	require.NoError(err)
+	require.NoError(st.SetParticipantIdentifierContext(ctx, participant, "beeper", key))
+	require.Equal(participant, observe(key, user, "imessage", store.ProvenanceArchiveObservation))
+
+	// A phone stored only as an unscoped identifier also takes precedence.
+	const other = "@_sam_imessagecloud_+12025550100:beeper.com"
+	alias := observe(beeperidentity.Fallback(source.Identifier, other), other, "imessage", store.ProvenanceArchiveObservation)
+	require.NoError(st.SetParticipantIdentifierContext(ctx, alias, "phone", phone))
+	explicit := phoneCard(book, "explicit", phone)
+	embedded := phoneCard(book, "embedded", "+12025550100")
+	applyParticipantBindingCards(t, st, account, book, explicit)
+	want := []int64{participant, alias}
+	require.ElementsMatch(want, bindingCardPerson(t, st, book, explicit.Href).ParticipantIDs)
+
+	applyParticipantBindingCards(t, st, account, book, embedded)
+	assert.ElementsMatch(want, bindingCardPerson(t, st, book, explicit.Href).ParticipantIDs)
+	assert.Empty(bindingCardPerson(t, st, book, embedded.Href).ParticipantIDs)
+	preview, err := st.ReconcileCardDAVParticipantBindingsContext(ctx, store.CardDAVParticipantBindingOptions{DryRun: true})
+	require.NoError(err)
+	assert.Empty(preview.ConflictDetails)
+}
+
+func TestCardDAVParticipantBindingBeeperIMessageCloud(t *testing.T) {
+	assert := Assert.New(t)
+	require := Require.New(t)
+	ctx := t.Context()
+	st, account, book := newCardDAVResourceStore(t)
+	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "imessage:éxample")
+	require.NoError(err)
+	const roomID = "!synthetic:beeper.com"
+	room, err := st.EnsureConversation(ctx, source.ID, roomID, "Synthetic")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, roomID, conversationpolicy.Full))
+	observeAs := cardDAVBeeperObserver(t, st, source, room)
 
 	observe := func(identifier, user string) int64 {
 		t.Helper()
@@ -390,6 +431,13 @@ func TestCardDAVParticipantBindingBeeperIMessageCloud(t *testing.T) {
 		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("beeper:" + source.Identifier + ":" + user)},
 	})
 	require.NoError(err)
+	assert.Equal(before, previewQueries())
+
+	// Two verified bridge IDs on one participant can name the same phone.
+	const second = "@_alex2_imessagecloud_+12025550100:beeper.com"
+	secondKey := beeperidentity.Fallback(source.Identifier, second)
+	require.NoError(st.SetParticipantIdentifierContext(ctx, ghost, "beeper", secondKey))
+	require.Equal(ghost, observe(secondKey, second))
 	assert.Equal(before, previewQueries())
 
 	// A temporarily unreadable phone on the same card preserves both
