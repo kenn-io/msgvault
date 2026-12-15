@@ -193,9 +193,30 @@ func changesCursorError(detail string) error {
 	return newParamError("cursor", `query parameter "cursor" `+detail)
 }
 
-// queryChangesCursor reads the feed position from a request. An absent or empty
-// value is the start of the archive, matching how the rest of this API reads an
-// empty query value.
+// queryChangesStartNow validates the initial position separately from the
+// opaque cursor. Only an absent or empty cursor can start at the current bound.
+func queryChangesStartNow(r *http.Request) (bool, error) {
+	q := r.URL.Query()
+	values, present := q["start"]
+	if !present {
+		return false, nil
+	}
+	if len(values) != 1 || (values[0] != "beginning" && values[0] != "now") {
+		return false, newParamError("start", "start must be beginning or now")
+	}
+	if values[0] == "beginning" {
+		return false, nil
+	}
+	for _, cursor := range q["cursor"] {
+		if cursor != "" {
+			return false, newParamError("start", "start=now cannot be combined with a cursor")
+		}
+	}
+	return true, nil
+}
+
+// queryChangesCursor reads a resume position. An absent or empty cursor
+// leaves the initial position to the start parameter.
 func queryChangesCursor(r *http.Request) (changesPosition, error) {
 	raw := r.URL.Query().Get("cursor")
 	if raw == "" {

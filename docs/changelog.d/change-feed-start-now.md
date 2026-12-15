@@ -1,0 +1,5 @@
+### New features
+
+- Use `start=now` on the [message change feed](api-server.md#get-apiv1messageschanges)
+  or `{"start":"now"}` with MCP `list_changes` to follow new changes without
+  reading the archive first.

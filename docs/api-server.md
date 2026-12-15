@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-15"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -1639,6 +1639,19 @@ Poll it, re-read the rows it returns, and store the cursor it hands back. Unlike
 when it was sent, so ten-year-old mail imported today shows up in the very next
 page.
 
+To follow new changes without walking the archive, make your first request
+with `GET /api/v1/messages/changes?start=now` (unreleased `main`). First check
+that `GET /api/v1/health` reports `api_schema_version` 5.116.0 or later.
+Older daemons ignore `start` and return archive history. The Go `pkg/client`
+and MCP `list_changes` check the version for you.
+
+The response has `messages: []`, `count: 0`, and `has_more: false`. Save
+`next_cursor` and send it as `cursor` on later polls. Omit `start` and repeat
+the same filters. The cursor skips changes strictly before `complete_through`,
+the latest safe commit bound. An open writer can hold that bound behind the
+clock. Changes stamped exactly at the bound remain eligible once it advances.
+The usual grant, filter, and [restore rules](#delivery-contract) apply.
+
 Pass `person_id` to select messages sent by a person's currently linked
 identities, repeat `source_id` or `conversation_id` to select those sources or
 conversations, and set `incoming_only=true` to exclude owner-sent messages on a
@@ -1758,7 +1771,8 @@ change without the message reappearing. Refresh those on your own schedule.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
-| `cursor` | string | — | The `next_cursor` of the previous response, sent back verbatim. Omit — or send it empty — to start from the beginning of the archive |
+| `start` | string | `beginning` | Use `now` for an empty first page at the safe commit bound. A non-empty `cursor` conflicts with `now` |
+| `cursor` | string | — | The `next_cursor` of the previous response, sent back verbatim. Omit or send it empty to use `start` |
 | `limit` | int | `100` | Maximum rows to return; capped at 500. Values below 1 fall back to the default |
 
 > **Polling cost: the feed takes the SQLite write lock.** On SQLite, each
@@ -1776,8 +1790,8 @@ change without the message reappearing. Refresh those on your own schedule.
 
 **The cursor is opaque.** Store the `next_cursor` returned by a response and
 send it back unchanged; do not parse, construct, compare, or order cursors. What
-it encodes belongs to the server and may change without notice. Omit it, or send
-it empty, to start from the beginning of the archive.
+it encodes belongs to the server and may change without notice. Omitting both
+`cursor` and `start` starts from the beginning of the archive.
 
 The token is not authenticated. The server holds no secret and does not sign it,
 so it cannot distinguish a cursor it issued from a well-formed one you built
@@ -1858,12 +1872,14 @@ the newest changes arrive on the next poll.
 
 On a freshly started server, `complete_through` can be `null` because no bound
 has been established yet. That happens when a writer beats every attempt to read
-the bound, and it resolves on the first quiet moment. The page carries no rows
-and echoes your cursor unchanged, so it is safe to keep polling; once the bound
-is established, the feed delivers the archive from your cursor onward.
+the bound, and it resolves on the first quiet moment. Ordinary polls return no
+rows and leave your position unchanged. With `start=now`, the server returns
+`503 feature_unavailable` without a cursor. Wait for the interval in
+`Retry-After` and repeat the same `start=now` request.
 
-On an empty page, the response normally echoes your cursor. The exception is a
-cursor standing *above* the database clock: it matches nothing, and echoing it
+An empty page normally echoes your cursor. Filtered and grant-scoped polls
+can advance it to the commit bound. Another exception is a cursor standing
+*above* the database clock: it matches nothing, and echoing it
 would leave you polling a feed that reports "caught up" forever while the
 archive changes, so the response moves the cursor down to the start of
 `complete_through` instead. Using the start guarantees that a row stamped at that
@@ -2198,6 +2214,7 @@ this feed invalidates them.
 
 | Status | `error` | Meaning |
 |---|---|---|
+| 400 | `invalid_start` | Supply `start` once with `beginning` or `now`. Omit `start=now` when resuming a cursor |
 | 400 | `invalid_cursor`, `invalid_limit` | A parameter is present but could not be used. A cursor this API cannot use — damaged in transit, left over from an incompatible server version, or issued against a different archive — is rejected rather than read as the beginning of the archive; the message says which of those it was, and in each case the only repair is to restart the sync from the beginning. A hand-built cursor is *not* rejected on those grounds alone: the token is unauthenticated, so a well-formed one naming this archive is honoured (see [the cursor is opaque](#get-apiv1messageschanges)). An *empty* value (`?cursor=`) is read as absent, exactly like omitting the parameter, so `?cursor=&limit=10` starts from the beginning of the archive |
 | 401 | `unauthorized` | No API key, or one this server rejects. Every request to this endpoint is authenticated the same way the rest of the API is (see [Authentication](#authentication)) |
 | 429 | `rate_limit_exceeded` | The caller has outrun the [rate limit](#rate-limiting); `Retry-After` says how long to wait. Worth handling here more than anywhere else, because polling is what this endpoint is for. Polling faster does not make the feed advance sooner — `complete_through` moves with the database, not with your poll rate — and on SQLite it costs the importer write throughput |

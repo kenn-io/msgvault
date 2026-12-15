@@ -1,0 +1,1 @@
+Allow the message change feed to return a cursor at the safe commit bound with start=now.

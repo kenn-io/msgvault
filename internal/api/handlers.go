@@ -3981,9 +3981,8 @@ type ChangedMessageJSON struct {
 }
 
 // ChangesResponse is one page of the content-change feed. NextCursor is the
-// position to send back; an empty page echoes the requested cursor, so a
-// caught-up consumer can poll forever without replaying the archive — the
-// exception being a cursor above the database clock (see handleMessageChanges).
+// position to send back, even on empty pages. A start=now request, a scoped
+// or filtered poll, or clock recovery can move it without returning rows.
 // It is never empty, so it needs no `omitempty` to satisfy the generated
 // client's validator. JSON v2 always encodes Messages as an array, including
 // when the handler leaves the slice nil. CompleteThrough is a bound, never a cursor: while
@@ -4009,6 +4008,11 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	// Shape-validated before any capability check: a typo is a 400 on every
 	// backend. Which archive the cursor belongs to needs the store and is
 	// checked below, once the archive can be identified.
+	startNow, err := queryChangesStartNow(r)
+	if err != nil {
+		s.rejectBadParam(w, err)
+		return
+	}
 	position, err := queryChangesCursor(r)
 	if err != nil {
 		s.rejectBadParam(w, err)
@@ -4090,12 +4094,25 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// One extra row decides has_more without a count == limit false positive.
-	readLimit := limit + 1
-	if filter.hasSelectors() {
-		readLimit = s.changeFeedScanBudget() + 1
+	var page store.ChangedMessagePage
+	if startNow {
+		reader, ok := s.store.(ChangeFeedBoundsReader)
+		if !ok {
+			writeError(w, http.StatusServiceUnavailable, "feature_unavailable",
+				"The configured store cannot read the message change feed position")
+			return
+		}
+		var bounds store.WatermarkBounds
+		bounds, err = reader.ChangeFeedBounds(r.Context())
+		page.ServerTime, page.CompleteThrough = bounds.Now, bounds.CommitBound
+	} else {
+		// One extra row decides has_more without a count == limit false positive.
+		readLimit := limit + 1
+		if filter.hasSelectors() {
+			readLimit = s.changeFeedScanBudget() + 1
+		}
+		page, err = lister.ListChangedMessages(r.Context(), since, readLimit)
 	}
-	page, err := lister.ListChangedMessages(r.Context(), since, readLimit)
 	if err != nil {
 		if s.writeIfContextError(w, err) {
 			return
@@ -4143,7 +4160,7 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 	rows := page.Messages
 	hasMore := len(rows) > limit
 	var filteredNext store.ChangedMessagesCursor
-	if filter.hasSelectors() {
+	if !startNow && filter.hasSelectors() {
 		rows, filteredNext, hasMore = scanChangesWithBudget(page, since, filter, limit, s.changeFeedScanBudget())
 	} else if hasMore {
 		rows = rows[:limit]
@@ -4162,6 +4179,8 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 
 	next := since
 	switch {
+	case startNow:
+		next = store.ChangedMessagesFrom(page.CompleteThrough)
 	case filter.hasSelectors():
 		next = filteredNext
 	case len(rows) > 0:
@@ -4197,6 +4216,12 @@ func (s *Server) handleMessageChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logIfChangeFeedStalled(page.ServerTime, page.CompleteThrough)
+	if startNow && page.CompleteThrough.IsZero() {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusServiceUnavailable, "feature_unavailable",
+			"The message change feed has no safe starting position yet")
+		return
+	}
 	var completeThrough *string
 	if !page.CompleteThrough.IsZero() {
 		formatted := page.CompleteThrough.UTC().Format(changesTimeLayout)

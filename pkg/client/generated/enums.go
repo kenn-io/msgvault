@@ -3620,6 +3620,23 @@ func (i ImportHexRecordingQueryTrack) Validate() error {
 	}
 }
 
+type ListChangedMessagesQueryStart string
+
+const (
+	Beginning ListChangedMessagesQueryStart = "beginning"
+	Now       ListChangedMessagesQueryStart = "now"
+)
+
+// Validate checks if the ListChangedMessagesQueryStart value is valid
+func (l ListChangedMessagesQueryStart) Validate() error {
+	switch l {
+	case Beginning, Now:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid ListChangedMessagesQueryStart value, got: %v", l))
+	}
+}
+
 type ListOperationRunsQueryKind string
 
 const (

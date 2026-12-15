@@ -11,8 +11,6 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/cenkalti/backoff/v7"
@@ -529,39 +527,10 @@ func (c *Client) Health(ctx context.Context) (*generated.HealthResponse, error) 
 	return resp.JSON200, nil
 }
 
-func apiSchemaVersionAtLeast(version, minimum string) bool {
-	parse := func(raw string) ([3]int, bool) {
-		var parsed [3]int
-		parts := strings.Split(raw, ".")
-		if len(parts) != len(parsed) {
-			return parsed, false
-		}
-		for i, part := range parts {
-			value, err := strconv.Atoi(part)
-			if err != nil || value < 0 {
-				return parsed, false
-			}
-			parsed[i] = value
-		}
-		return parsed, true
-	}
-	got, gotOK := parse(version)
-	want, wantOK := parse(minimum)
-	if !gotOK || !wantOK {
-		return false
-	}
-	for i := range got {
-		if got[i] != want[i] {
-			return got[i] > want[i]
-		}
-	}
-	return true
-}
-
 // APISchemaVersionAtLeast reports whether version satisfies an additive API
 // contract minimum. Missing and malformed versions fail closed.
 func APISchemaVersionAtLeast(version, minimum string) bool {
-	return apiSchemaVersionAtLeast(version, minimum)
+	return apiprotocol.APISchemaVersionAtLeast(version, minimum)
 }
 
 func (c *Client) RunCLIVerify(

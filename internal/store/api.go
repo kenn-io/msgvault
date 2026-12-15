@@ -1927,6 +1927,18 @@ const changedMessagesBounds = `
 	ORDER BY content_changed_at, id
 	LIMIT ?`
 
+// ChangeFeedBounds reads the safe position without listing messages. Scoped
+// reads must use the bound captured before their authorization snapshot.
+func (s *Store) ChangeFeedBounds(ctx context.Context) (WatermarkBounds, error) {
+	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
+		if snapshot.bounds == nil {
+			return WatermarkBounds{}, errors.New("change feed snapshot has no captured bounds")
+		}
+		return *snapshot.bounds, nil
+	}
+	return s.dialect.ReadWatermarkBounds(ctx, s.db.DB)
+}
+
 // ListChangedMessages returns messages whose content changed at or after the
 // given cursor, in (content_changed_at, id) order, along with the database's
 // current clock reading.
@@ -1999,18 +2011,9 @@ func (s *Store) ListChangedMessages(
 	// PostgreSQL's bound read also verifies that `messages` resolves through the
 	// connection's search_path. Keep it ahead of the NULL preflight so a missing
 	// table produces that actionable diagnostic instead of a bare query error.
-	var bounds WatermarkBounds
-	var err error
-	if snapshot, ok := ctx.Value(readSnapshotKey{}).(*readSnapshot); ok && snapshot.db == s.db.DB {
-		if snapshot.bounds == nil {
-			return ChangedMessagePage{}, errors.New("change feed snapshot has no captured bounds")
-		}
-		bounds = *snapshot.bounds
-	} else {
-		bounds, err = s.dialect.ReadWatermarkBounds(ctx, s.db.DB)
-		if err != nil {
-			return ChangedMessagePage{}, err
-		}
+	bounds, err := s.ChangeFeedBounds(ctx)
+	if err != nil {
+		return ChangedMessagePage{}, err
 	}
 
 	// NULL watermarks are excluded by the range predicate and would otherwise

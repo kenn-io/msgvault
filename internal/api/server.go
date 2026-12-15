@@ -172,6 +172,11 @@ type ChangedMessageLister interface {
 // the route through the adapter in cmd/msgvault/cmd/changes_api_e2e_test.go.
 var _ ChangedMessageLister = (*store.Store)(nil)
 
+// ChangeFeedBoundsReader provides the safe starting position without a page scan.
+type ChangeFeedBoundsReader interface {
+	ChangeFeedBounds(ctx context.Context) (store.WatermarkBounds, error)
+}
+
 // ArchiveIdentifier is an optional extension of MessageStore for stores that
 // can report the durable identity of the archive behind them.
 //

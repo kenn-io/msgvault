@@ -330,6 +330,58 @@ func changedIDs(resp ChangesResponse) []int64 {
 	return ids
 }
 
+func TestChangesEndpoint_StartNow(t *testing.T) {
+	t.Parallel()
+	srv, st := newChangesServer(t)
+	atBound := seedChangedMessageAtID(t, st, -7)
+	history := seedMoreChangedMessages(t, st, "history", 1)
+	setChangesWatermark(t, st, "2020-01-01 00:00:00.000", atBound, history[0])
+	first := getChangesPage(t, srv, "/api/v1/messages/changes?start=beginning")
+	require.Equal(t, []int64{atBound, history[0]}, changedIDs(first))
+
+	head := getChangesPage(t, srv, "/api/v1/messages/changes?start=now&cursor=")
+	assert.NotNil(t, head.Messages)
+	assert.Empty(t, head.Messages)
+	assert.Zero(t, head.Count)
+	assert.False(t, head.HasMore)
+	bound, err := time.Parse(time.RFC3339Nano, changesCompleteThroughString(t, head))
+	require.NoError(t, err)
+	assert.Equal(t, changesInstantCursor(t, srv, bound), head.NextCursor)
+
+	// Even non-positive IDs at the exact bound must remain reachable.
+	setChangesWatermarkAt(t, st, bound, atBound)
+	later := seedMoreChangedMessages(t, st, "later", 1)
+	settleChangesClock(t, srv)
+	resumed := getChangesPage(t, srv, changesTarget(head.NextCursor, 10))
+	assert.Equal(t, []int64{atBound, later[0]}, changedIDs(resumed))
+}
+
+func TestChangesEndpoint_StartNowUsesBoundBeforeClock(t *testing.T) {
+	t.Parallel()
+	bound := time.Date(2026, 7, 26, 10, 0, 0, 0, time.UTC)
+	st := &stubChangedMessageLister{mockStore: &mockStore{}, page: store.ChangedMessagePage{
+		ServerTime: bound.Add(time.Minute), CompleteThrough: bound,
+	}}
+	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{}, Store: st, Logger: testLogger()})
+	relaxChangeFeedRateLimit(t, srv)
+	head := getChangesPage(t, srv, "/api/v1/messages/changes?start=now")
+	assert.Equal(t, changesInstantCursor(t, srv, bound), head.NextCursor)
+	assert.Equal(t, bound.Format(changesTimeLayout), changesCompleteThroughString(t, head))
+	assert.Equal(t, st.page.ServerTime.Format(changesTimeLayout), head.ServerTime)
+	assert.Zero(t, st.calls, "starting at the bound must not list messages")
+}
+
+func TestChangesEndpoint_InvalidStart(t *testing.T) {
+	t.Parallel()
+	srv, _ := newChangesServer(t)
+	cursor := getChangesPage(t, srv, changesTarget("", 1)).NextCursor
+	for _, query := range []string{"start=now&cursor=" + url.QueryEscape(cursor), "start=later", "start=", "start=beginning&start=now"} {
+		w := doGet(t.Context(), srv, "/api/v1/messages/changes?"+query)
+		assert.Equal(t, http.StatusBadRequest, w.Code, query)
+		assert.Contains(t, w.Body.String(), "invalid_start")
+	}
+}
+
 // TestChangesEndpoint_WalksEveryMessageExactlyOnce follows next_cursor the way
 // a client would, across a block sharing one watermark: five pages, no
 // duplicate and no skip. The final page is also the exact-boundary case: 25 rows
@@ -1070,6 +1122,10 @@ type stubChangedMessageLister struct {
 	calls int
 }
 
+func (s *stubChangedMessageLister) ChangeFeedBounds(context.Context) (store.WatermarkBounds, error) {
+	return store.WatermarkBounds{Now: s.page.ServerTime, CommitBound: s.page.CompleteThrough}, nil
+}
+
 func (s *stubChangedMessageLister) ListChangedMessages(
 	_ context.Context, _ store.ChangedMessagesCursor, _ int,
 ) (store.ChangedMessagePage, error) {
@@ -1379,6 +1435,12 @@ func TestChangesEndpoint_NoBoundPublishesNull(t *testing.T) {
 		"complete_through is required, so the no-bound state must still carry it")
 	assert.JSONEq(`null`, string(raw["complete_through"]),
 		"no bound is a state, not the year-one instant")
+
+	w = doGet(t.Context(), srv, "/api/v1/messages/changes?start=now")
+	require.Equal(http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Equal("1", w.Header().Get("Retry-After"))
+	assert.Contains(w.Body.String(), "feature_unavailable")
+	assert.NotContains(w.Body.String(), "next_cursor")
 }
 
 // seedSparseChangedMessages inserts the two shapes whose JSON is mostly holes:
