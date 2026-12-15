@@ -3398,11 +3398,7 @@ func pinSubsetLinks(ctx context.Context, tx *sql.Tx) error {
 			if l.owner != l.anchor || !selected[l.peer] {
 				continue
 			}
-			source, target := l.source, l.target
-			if l.owner != l.claimOwner {
-				source, target = "", ""
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO message_link_pins(message_id, linked_message_id, target_source, target_id) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, l.owner, l.peer, source, target); err != nil {
+			if err := pinImportLink(ctx, tx, d.Rebind, "src.", l.peer, l); err != nil {
 				return err
 			}
 		}

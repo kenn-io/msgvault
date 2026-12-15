@@ -1839,7 +1839,10 @@ CREATE TABLE IF NOT EXISTS message_link_pins (
     linked_message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
     target_source TEXT NOT NULL,
     target_id TEXT NOT NULL,
-    PRIMARY KEY (message_id, linked_message_id, target_source, target_id)
+    -- Read access of the claim's owner, which a purge or subset may remove.
+    claim_source_id INTEGER NOT NULL,
+    claim_from TEXT NOT NULL,
+    PRIMARY KEY (message_id, linked_message_id, target_source, target_id, claim_source_id, claim_from)
 );
 CREATE INDEX IF NOT EXISTS idx_message_link_pins_linked ON message_link_pins(linked_message_id);
 

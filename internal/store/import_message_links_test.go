@@ -14,7 +14,8 @@ import (
 
 func TestImportLinksHideClaimsFromRestrictedSenders(t *testing.T) {
 	ctx := t.Context()
-	st, err := Open(filepath.Join(t.TempDir(), "sender-links.db"))
+	path := filepath.Join(t.TempDir(), "sender-links.db")
+	st, err := Open(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 	require.NoError(t, st.InitSchema())
@@ -40,17 +41,46 @@ func TestImportLinksHideClaimsFromRestrictedSenders(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id,survivor_message_id) VALUES (?,?)`, hidden, live)
 	require.NoError(t, err)
-	for _, id := range []int64{live, peer} {
-		msg, err := st.GetMessageContext(ctx, id)
-		require.NoError(t, err)
-		require.Len(t, msg.LinkedMessageIDs, 1)
-	}
 	scoped := sourcescope.WithIncomingSenders(ctx, map[int64][]string{src.ID: {"allowed@example.test"}})
-	for _, id := range []int64{live, peer} {
-		msg, err := st.GetMessageContext(scoped, id)
-		require.NoError(t, err)
-		assert.Empty(t, msg.LinkedMessageIDs)
+	allowed := sourcescope.WithIncomingSenders(ctx, map[int64][]string{src.ID: {"allowed@example.test", "denied@example.test"}})
+	check := func(archive *Store) {
+		t.Helper()
+		for id, other := range map[int64]int64{live: peer, peer: live} {
+			msg, err := archive.GetMessageContext(scoped, id)
+			require.NoError(t, err)
+			assert.Empty(t, msg.LinkedMessageIDs)
+			for _, reader := range []context.Context{ctx, allowed} {
+				msg, err = archive.GetMessageContext(reader, id)
+				require.NoError(t, err)
+				assert.Equal(t, []int64{other}, msg.LinkedMessageIDs)
+			}
+		}
 	}
+	checkSubset := func() {
+		t.Helper()
+		dir := t.TempDir()
+		_, err := CopySubset(ctx, path, dir, 10, false)
+		require.NoError(t, err)
+		copied, err := Open(filepath.Join(dir, "msgvault.db"))
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, copied.Close()) })
+		check(copied)
+	}
+	check(st)
+	checkSubset()
+	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"test-batch"})
+	require.NoError(t, err)
+	check(st)
+	checkSubset()
+	// A later purge resolves the link from the earlier pin, not the deleted owner.
+	later := put("later", "allowed@example.test")
+	_, err = st.DB().ExecContext(ctx, `UPDATE messages SET deleted_at=CURRENT_TIMESTAMP,delete_batch_id='later-batch' WHERE id=?`, later)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO meeting_copy_survivors(message_id,survivor_message_id) VALUES (?,?)`, later, live)
+	require.NoError(t, err)
+	_, _, err = st.DeleteAllDedupedContext(ctx)
+	require.NoError(t, err)
+	check(st)
 }
 
 func TestImportLinksFollowHiddenCopies(t *testing.T) {

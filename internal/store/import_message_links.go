@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -38,6 +40,9 @@ func replaceMessageReferences(q querier, id int64, refs []MessageImportReference
 type resolvedImportLink struct {
 	anchor, peer, owner, claimOwner int64
 	source, target                  string
+	// Set only for pins, whose claim owner may no longer exist.
+	claimSource sql.NullInt64
+	claimFrom   sql.NullString
 }
 
 // importLinkOwnerScope applies read access to the claim's owner, which may be a
@@ -76,23 +81,23 @@ func resolveImportLinks(ctx context.Context, db SQLReader, rebind func(string) s
   FROM copies c JOIN %[1]smessages m ON m.id=c.id JOIN %[1]ssources s ON s.id=m.source_id
   UNION SELECT c.anchor, c.id, NULL, s.identifier, sm.original_message_id FROM copies c JOIN %[1]ssource_merge_messages sm ON sm.message_id=c.id JOIN %[1]ssources s ON s.id=sm.original_source_id AND s.source_type='message_import'
  ),
- raw(anchor, peer, owner, target_source, target_id) AS (
-  SELECT c.anchor, t.id, l.message_id, l.target_source, l.target_id FROM copies c CROSS JOIN %[1]simport_message_links l ON l.message_id=c.id AND l.target_source='' CROSS JOIN %[1]smessages t ON t.rfc822_message_id=l.target_id AND COALESCE(t.message_type,'') IN ('','email')
-  UNION SELECT c.anchor, t.id, l.message_id, l.target_source, l.target_id FROM copies c CROSS JOIN %[1]simport_message_links l ON l.message_id=c.id AND l.target_source<>'' CROSS JOIN %[1]ssources s ON s.identifier=l.target_source AND s.source_type='message_import' CROSS JOIN %[1]smessages t ON t.source_id=s.id AND t.source_message_id=l.target_id
-  UNION SELECT c.anchor, sm.message_id, l.message_id, l.target_source, l.target_id FROM copies c CROSS JOIN %[1]simport_message_links l ON l.message_id=c.id AND l.target_source<>'' CROSS JOIN %[1]ssources s ON s.identifier=l.target_source AND s.source_type='message_import' CROSS JOIN %[1]ssource_merge_messages sm ON sm.original_source_id=s.id AND sm.original_message_id=l.target_id
-  UNION SELECT n.anchor, l.message_id, l.message_id, l.target_source, l.target_id FROM names n CROSS JOIN %[1]simport_message_links l ON l.target_source='' AND l.target_id=n.rfc
-  UNION SELECT n.anchor, l.message_id, l.message_id, l.target_source, l.target_id FROM names n CROSS JOIN %[1]simport_message_links l ON l.target_source=n.source AND l.target_id=n.external
-  UNION SELECT c.anchor, p.linked_message_id, p.message_id, p.target_source, p.target_id FROM copies c CROSS JOIN %[1]smessage_link_pins p ON p.message_id=c.id
-  UNION SELECT c.anchor, p.message_id, p.message_id, p.target_source, p.target_id FROM copies c CROSS JOIN %[1]smessage_link_pins p ON p.linked_message_id=c.id
+ raw(anchor, peer, owner, target_source, target_id, claim_source_id, claim_from) AS (
+  SELECT c.anchor, t.id, l.message_id, l.target_source, l.target_id, CAST(NULL AS BIGINT), CAST(NULL AS TEXT) FROM copies c CROSS JOIN %[1]simport_message_links l ON l.message_id=c.id AND l.target_source='' CROSS JOIN %[1]smessages t ON t.rfc822_message_id=l.target_id AND COALESCE(t.message_type,'') IN ('','email')
+  UNION SELECT c.anchor, t.id, l.message_id, l.target_source, l.target_id, NULL, NULL FROM copies c CROSS JOIN %[1]simport_message_links l ON l.message_id=c.id AND l.target_source<>'' CROSS JOIN %[1]ssources s ON s.identifier=l.target_source AND s.source_type='message_import' CROSS JOIN %[1]smessages t ON t.source_id=s.id AND t.source_message_id=l.target_id
+  UNION SELECT c.anchor, sm.message_id, l.message_id, l.target_source, l.target_id, NULL, NULL FROM copies c CROSS JOIN %[1]simport_message_links l ON l.message_id=c.id AND l.target_source<>'' CROSS JOIN %[1]ssources s ON s.identifier=l.target_source AND s.source_type='message_import' CROSS JOIN %[1]ssource_merge_messages sm ON sm.original_source_id=s.id AND sm.original_message_id=l.target_id
+  UNION SELECT n.anchor, l.message_id, l.message_id, l.target_source, l.target_id, NULL, NULL FROM names n CROSS JOIN %[1]simport_message_links l ON l.target_source='' AND l.target_id=n.rfc
+  UNION SELECT n.anchor, l.message_id, l.message_id, l.target_source, l.target_id, NULL, NULL FROM names n CROSS JOIN %[1]simport_message_links l ON l.target_source=n.source AND l.target_id=n.external
+  UNION SELECT c.anchor, p.linked_message_id, p.message_id, p.target_source, p.target_id, p.claim_source_id, p.claim_from FROM copies c CROSS JOIN %[1]smessage_link_pins p ON p.message_id=c.id
+  UNION SELECT c.anchor, p.message_id, p.message_id, p.target_source, p.target_id, p.claim_source_id, p.claim_from FROM copies c CROSS JOIN %[1]smessage_link_pins p ON p.linked_message_id=c.id
  ),
- resolved(anchor, peer, owner, target_source, target_id) AS (
-  SELECT anchor, peer, owner, target_source, target_id FROM raw
-  UNION SELECT r.anchor, COALESCE(mc.survivor_message_id,sm.survivor_message_id), r.owner, r.target_source, r.target_id FROM resolved r CROSS JOIN %[1]smessages h ON h.id=r.peer AND h.deleted_at IS NOT NULL CROSS JOIN sides k ON k.n>0 LEFT JOIN %[1]smeeting_copy_survivors mc ON k.n=1 AND mc.message_id=h.id LEFT JOIN %[1]ssource_merge_messages sm ON k.n=2 AND sm.message_id=h.id WHERE COALESCE(mc.survivor_message_id,sm.survivor_message_id) IS NOT NULL
+ resolved(anchor, peer, owner, target_source, target_id, claim_source_id, claim_from) AS (
+  SELECT anchor, peer, owner, target_source, target_id, claim_source_id, claim_from FROM raw
+  UNION SELECT r.anchor, COALESCE(mc.survivor_message_id,sm.survivor_message_id), r.owner, r.target_source, r.target_id, r.claim_source_id, r.claim_from FROM resolved r CROSS JOIN %[1]smessages h ON h.id=r.peer AND h.deleted_at IS NOT NULL CROSS JOIN sides k ON k.n>0 LEFT JOIN %[1]smeeting_copy_survivors mc ON k.n=1 AND mc.message_id=h.id LEFT JOIN %[1]ssource_merge_messages sm ON k.n=2 AND sm.message_id=h.id WHERE COALESCE(mc.survivor_message_id,sm.survivor_message_id) IS NOT NULL
  ),
  pairs AS (
   SELECT r.*, CASE WHEN EXISTS (SELECT 1 FROM copies c WHERE c.anchor=r.anchor AND c.id=r.owner) THEN r.anchor ELSE r.peer END AS visible_owner FROM resolved r
  )
- SELECT p.anchor, m.id, p.visible_owner, p.owner, p.target_source, p.target_id FROM pairs p JOIN %[1]smessages m ON m.id=p.peer JOIN %[1]smessages owner ON owner.id=p.owner WHERE m.id<>p.anchor AND %[3]s %[4]s ORDER BY p.anchor,m.id`, prefix, placeholders, visible, ownerScope)
+ SELECT p.anchor, m.id, p.visible_owner, p.owner, p.target_source, p.target_id, p.claim_source_id, p.claim_from FROM pairs p JOIN %[1]smessages m ON m.id=p.peer JOIN %[1]smessages owner ON owner.id=p.owner WHERE m.id<>p.anchor AND %[3]s %[4]s ORDER BY p.anchor,m.id`, prefix, placeholders, visible, ownerScope)
 	// SQLite uses CROSS JOIN to preserve lookup order; PostgreSQL's CROSS JOIN
 	// and DuckDB do not accept an ON clause and choose their own join order.
 	if prefix != "" || rebind("?") != "?" {
@@ -111,8 +116,17 @@ func resolveImportLinks(ctx context.Context, db SQLReader, rebind func(string) s
 	var links []resolvedImportLink
 	for rows.Next() {
 		var l resolvedImportLink
-		if err := rows.Scan(&l.anchor, &l.peer, &l.owner, &l.claimOwner, &l.source, &l.target); err != nil {
+		if err := rows.Scan(&l.anchor, &l.peer, &l.owner, &l.claimOwner, &l.source, &l.target, &l.claimSource, &l.claimFrom); err != nil {
 			return nil, err
+		}
+		if l.claimSource.Valid {
+			var from []string
+			if err := json.Unmarshal([]byte(l.claimFrom.String), &from); err != nil {
+				return nil, fmt.Errorf("decode pinned link sender: %w", err)
+			}
+			if !sourcescope.Allows(ctx, l.claimSource.Int64, from) {
+				continue
+			}
 		}
 		links = append(links, l)
 	}
@@ -138,6 +152,51 @@ func populateImportLinks(ctx context.Context, db SQLReader, rebind func(string) 
 		}
 	}
 	return nil
+}
+
+type importLinkPinner interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// pinImportLink saves a resolved link with its claim owner's source and From
+// snapshot, so later reads can authorize it after that owner is gone.
+func pinImportLink(ctx context.Context, tx importLinkPinner, rebind func(string) string, prefix string, peer int64, l resolvedImportLink) error {
+	source, target := l.source, l.target
+	if l.owner != l.claimOwner {
+		source, target = "", ""
+	}
+	if !l.claimSource.Valid {
+		rows, err := tx.QueryContext(ctx, rebind(`SELECT m.source_id, r.id, COALESCE(r.email_address, '') FROM `+prefix+`messages m LEFT JOIN `+prefix+`message_recipients r ON r.message_id = m.id AND r.recipient_type = 'from' WHERE m.id = ? ORDER BY 3`), l.claimOwner)
+		if err != nil {
+			return fmt.Errorf("read link claim sender: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+		from := []string{}
+		for rows.Next() {
+			var recipient sql.NullInt64
+			var address string
+			if err := rows.Scan(&l.claimSource, &recipient, &address); err != nil {
+				return err
+			}
+			if recipient.Valid {
+				from = append(from, address)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		encoded, err := json.Marshal(from)
+		if err != nil {
+			return err
+		}
+		l.claimFrom.String = string(encoded)
+	}
+	_, err := tx.ExecContext(ctx, rebind(`INSERT INTO message_link_pins(message_id, linked_message_id, target_source, target_id, claim_source_id, claim_from) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`), l.owner, peer, source, target, l.claimSource.Int64, l.claimFrom.String)
+	return err
 }
 
 // preservePurgedImportLinks retains resolved pairs before hidden copies vanish.
@@ -183,11 +242,7 @@ func (s *Store) preservePurgedImportLinks(ctx context.Context, tx *loggedTx, pre
 			if l.owner != l.anchor {
 				peer = l.anchor
 			}
-			source, target := l.source, l.target
-			if l.owner != l.claimOwner {
-				source, target = "", ""
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO message_link_pins(message_id, linked_message_id, target_source, target_id) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, l.owner, peer, source, target); err != nil {
+			if err := pinImportLink(ctx, tx.callerTransaction(), s.Rebind, "", peer, l); err != nil {
 				return err
 			}
 		}
