@@ -184,13 +184,6 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET message_type='slack' WHERE id=?`), a)
 			require.NoError(t, e)
 		}, false, true, 0, 0},
-		{"foreign merge origin", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			other, e := s.GetOrCreateSource("slack", "synthetic-origin")
-			require.NoError(t, e)
-			_, e = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO source_merge_messages(message_id,original_source_id) VALUES (?,?)`), a, other.ID)
-			require.NoError(t, e)
-		}, false, true, 0, 0},
 		{"individual raw mention", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@alice:example.test"]}`), "beeper_json"))

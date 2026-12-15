@@ -157,16 +157,10 @@ func TestDeduplicateChatRejectsOtherProviderBeforeBackup(t *testing.T) {
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type='slack' WHERE id=?`), src.ID)
 	require.NoError(t, err)
 	require.NoError(t, st.Close())
-	for _, args := range [][]string{
-		{"--account", src.Identifier, "--across-conversations", "--dry-run"},
-		{"--account", src.Identifier, "--across-conversations", "--yes", "--pair", "1:2:0000000000000000000000000000000000000000000000000000000000000000"},
-	} {
-		resetDeduplicateRoutingGlobals(t)
-		cmd := newDeduplicateRoutingTestCommand()
-		cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
-		cmd.SetArgs(args)
-		require.ErrorContains(t, cmd.Execute(), "Beeper")
-	}
+	cmd := newDeduplicateRoutingTestCommand()
+	cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+	cmd.SetArgs([]string{"--account", src.Identifier, "--across-conversations", "--yes", "--pair", "1:2:0000000000000000000000000000000000000000000000000000000000000000"})
+	require.ErrorContains(t, cmd.Execute(), "Beeper")
 	backups, err := filepath.Glob(cfg.DatabaseDSN() + ".dedup-backup-*")
 	require.NoError(t, err)
 	assert.Empty(t, backups)

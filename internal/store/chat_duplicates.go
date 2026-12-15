@@ -401,12 +401,11 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 	var parent sql.NullInt64
 	var metadata sql.NullString
 	var messageType string
-	var foreignOrigin bool
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0), reply_to_message_id, metadata, message_type, EXISTS(SELECT 1 FROM source_merge_messages sm JOIN sources original ON original.id=sm.original_source_id WHERE sm.message_id=messages.id AND original.source_type <> 'beeper') FROM messages WHERE id=?`, id).Scan(&p.Subject, &count, &parent, &metadata, &messageType, &foreignOrigin); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0), reply_to_message_id, metadata, message_type FROM messages WHERE id=?`, id).Scan(&p.Subject, &count, &parent, &metadata, &messageType); err != nil {
 		return p, false, err
 	}
 	metadataValue := strings.TrimSpace(metadata.String)
-	if messageType != sourceTypeBeeper || foreignOrigin || (metadataValue != "" && metadataValue != "{}" && metadataValue != "null") {
+	if messageType != sourceTypeBeeper || (metadataValue != "" && metadataValue != "{}" && metadataValue != "null") {
 		return p, false, nil
 	}
 	err := q.QueryRowContext(ctx, `SELECT body_text,body_html FROM message_bodies WHERE message_id=?`, id).Scan(&text, &html)
@@ -550,7 +549,7 @@ func (s *Store) HideChatDuplicates(ctx context.Context, sourceID int64, batchID 
 		if s.IsPostgreSQL() {
 			// Sync writes evidence in separate tables, including direct body and raw
 			// upserts. Fail immediately on contention and hold them stable through commit.
-			_, err := tx.ExecContext(ctx, `LOCK TABLE sources, conversations, messages, message_bodies, message_raw, attachments, participant_identifiers, source_merge_messages, source_merge_archive_only_messages, reactions, message_recipients, loop_decisions, message_labels IN SHARE ROW EXCLUSIVE MODE NOWAIT`)
+			_, err := tx.ExecContext(ctx, `LOCK TABLE conversations, messages, message_bodies, message_raw, attachments, participant_identifiers, source_merge_archive_only_messages, reactions, message_recipients, loop_decisions, message_labels IN SHARE ROW EXCLUSIVE MODE NOWAIT`)
 			if err != nil {
 				return fmt.Errorf("lock chat duplicate evidence (retry after concurrent writes finish): %w", err)
 			}
