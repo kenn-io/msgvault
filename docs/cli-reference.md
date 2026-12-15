@@ -936,6 +936,10 @@ include a two-part `multipart/alternative` with plain text and HTML (including a
 part of `multipart/mixed` or `multipart/related`. An alternative containing a
 `multipart/mixed` part is unsupported. HTML-only drafts, edits that cannot be
 located safely, and unsupported MIME structures return `invalid_draft` before changing the provider draft.
+Editing a displayed link address that matches its destination is rejected; update
+the link in the mail client instead. An edit is also rejected if a nonempty
+attachment lacks a retained archive reference or was not stored, for example
+because it exceeded an attachment limit. The provider draft remains unchanged.
 
 `draft-get` reads retained archive content, including discarded drafts, without
 connecting to a provider or needing the source's draft mutation grant. For IMAP

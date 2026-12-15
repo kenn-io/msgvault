@@ -146,6 +146,25 @@ func TestRichDraftReplacementValidationAndParsedBody(t *testing.T) {
 	}
 }
 
+func TestRichDraftReplacementDropsStaleAuthenticationAndTraceHeaders(t *testing.T) {
+	raw := "From: sender@example.com\r\nTo: recipient@example.com\r\n" +
+		"dKiM-Signature: stale\r\n\tfolded-dkim\r\n" +
+		"ARC-Seal: stale\r\nARC-Message-Signature: stale\r\nARC-Authentication-Results: stale\r\n arc-folded\r\n" +
+		"Received: from example.test\r\n by example.test\r\n" +
+		"X-Custom: keep\r\n folded-custom\r\nX-ARC-Seal: keep\r\n" +
+		"Content-Type: multipart/alternative; boundary=a\r\n\r\n" +
+		"--a\r\nContent-Type: text/plain\r\n\r\nHello\r\n" +
+		"--a\r\nContent-Type: text/html\r\n\r\n<p>Hello</p>\r\n--a--\r\n"
+	draft, err := BuildIMAPDraftReplacement([]byte(raw), "Hi", time.Time{}, "new@example.com")
+	require.NoError(t, err)
+	for _, removed := range []string{"dKiM-Signature:", "\tfolded-dkim", "ARC-Seal:", "ARC-Message-Signature:", "ARC-Authentication-Results:", " arc-folded", "Received:", " by example.test"} {
+		require.NotContains(t, string(draft.Raw), "\r\n"+removed)
+	}
+	require.Contains(t, string(draft.Raw), "X-Custom: keep\r\n folded-custom\r\n")
+	require.Contains(t, string(draft.Raw), "X-ARC-Seal: keep\r\n")
+	require.Equal(t, "Hi", draft.Parsed.BodyText)
+}
+
 func TestRichDraftRejectsAmbiguousParagraphJoin(t *testing.T) {
 	for _, markup := range []string{
 		`<p class="one">First</p><p class="two">Second</p>`,
@@ -181,7 +200,7 @@ func TestMatchDraftTextRepeatedPrefixAndWhitespace(t *testing.T) {
 	matcher := newDraftTextMatcher("a   Hello world")
 	start, positions = matcher.match(2, " Hello world")
 	require.Equal(t, 0, start)
-	require.Equal(t, len("  Hello world")+1, len(positions))
+	require.Len(t, positions, len("  Hello world")+1)
 	_, err := editDraftHTML("<p>a b</p>", "a  b", "a b")
 	require.ErrorContains(t, err, "ambiguous whitespace")
 }
@@ -241,7 +260,7 @@ func BenchmarkRichDraftManyWhitespaceSpans(b *testing.B) {
 			markup := strings.Repeat("<span>one two </span>", n) + "<b>end</b>"
 			edited := strings.TrimSuffix(plain, "end") + "finish"
 			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
+			for range b.N {
 				if _, err := editDraftHTML(markup, plain, edited); err != nil {
 					b.Fatal(err)
 				}

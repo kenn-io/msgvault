@@ -93,11 +93,12 @@ func writeRichHeaders(out *bytes.Buffer, raw []byte, now time.Time, messageID, c
 		if strings.EqualFold(name, "MIME-Version") {
 			hasMIMEVersion = true
 		}
-		switch strings.ToLower(name) {
-		case "date", "message-id", "content-type", "content-transfer-encoding", "content-length", "content-md5":
+		lowerName := strings.ToLower(name)
+		switch lowerName {
+		case "date", "message-id", "content-type", "content-transfer-encoding", "content-length", "content-md5", "dkim-signature", "received":
 			skip = true
 		default:
-			skip = false
+			skip = strings.HasPrefix(lowerName, "arc-")
 		}
 		if !skip {
 			fmt.Fprintf(out, "%s\r\n", line)
