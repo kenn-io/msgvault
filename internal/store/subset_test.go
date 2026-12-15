@@ -6313,7 +6313,8 @@ func TestCopySubsetRetainsLinksToChainedSourceMerges(t *testing.T) {
 	require.NoError(t, err)
 	anchor, err := source.UpsertMessage(&Message{SourceID: other.ID, ConversationID: conv, SourceMessageID: "delivery", MessageType: "parcel_delivery"})
 	require.NoError(t, err)
-	_, err = source.DB().ExecContext(ctx, `INSERT INTO import_message_links (message_id, target_source, target_id) VALUES (?, ?, ?)`, anchor, "first-example", "original")
+	refs := []MessageImportReference{{SourceIdentifier: "first-example", ExternalID: "original"}}
+	_, err = source.PersistMessageContext(ctx, &MessagePersistData{Message: &Message{SourceID: other.ID, ConversationID: conv, SourceMessageID: "delivery", MessageType: "parcel_delivery"}, References: &refs})
 	require.NoError(t, err)
 	for _, pair := range [][2]int64{{first.ID, second.ID}, {second.ID, third.ID}} {
 		_, err = source.MergeSourcesContext(ctx, MergeSourcesRequest{FromSourceID: pair[0], IntoSourceID: pair[1]})

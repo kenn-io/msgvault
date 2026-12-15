@@ -22,18 +22,43 @@ func TestImportLinksBackendSurvivorAndPurge(t *testing.T) {
 		return n
 	}
 	owner, hidden, live := put("owner"), put("hidden"), put("live")
-	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO import_message_links(message_id,target_source,target_id) VALUES (?, ?, ?)`), owner, "backend-links", "hidden")
+	refs := []store.MessageImportReference{{SourceIdentifier: "backend-links", ExternalID: "hidden"}}
+	ownerMessage := &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "owner", MessageType: "order"}
+	_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{Message: ownerMessage, References: &refs})
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, st.Rebind(`UPDATE messages SET deleted_at=CURRENT_TIMESTAMP, delete_batch_id='backend-batch' WHERE id=?`), hidden)
+	_, err = st.MergeDuplicates(ctx, live, []int64{hidden}, "backend-batch")
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(ctx, st.Rebind(`INSERT INTO meeting_copy_survivors(message_id,survivor_message_id) VALUES (?, ?)`), hidden, live)
+	checkLink := func(id, want int64) {
+		t.Helper()
+		msg, err := st.GetMessageContext(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{want}, msg.LinkedMessageIDs)
+	}
+	checkLink(owner, live)
+	checkLink(live, owner)
+	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"backend-batch"})
+	require.NoError(t, err)
+	checkLink(owner, live)
+	checkLink(live, owner)
+	refs = []store.MessageImportReference{}
+	_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{Message: ownerMessage, References: &refs})
 	require.NoError(t, err)
 	msg, err := st.GetMessageContext(ctx, owner)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{live}, msg.LinkedMessageIDs)
-	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"backend-batch"})
-	require.NoError(t, err)
+	assert.Empty(t, msg.LinkedMessageIDs)
 	msg, err = st.GetMessageContext(ctx, live)
 	require.NoError(t, err)
-	assert.Equal(t, []int64{owner}, msg.LinkedMessageIDs)
+	assert.Empty(t, msg.LinkedMessageIDs)
+
+	a, b, c, chainOwner := put("a"), put("b"), put("c"), put("chain-owner")
+	_, err = st.MergeDuplicates(ctx, b, []int64{a}, "keep")
+	require.NoError(t, err)
+	_, err = st.MergeDuplicates(ctx, c, []int64{b}, "purge")
+	require.NoError(t, err)
+	_, err = st.DeleteDedupedBatchesContext(ctx, []string{"purge"})
+	require.NoError(t, err)
+	refs = []store.MessageImportReference{{SourceIdentifier: "backend-links", ExternalID: "a"}}
+	_, err = st.PersistMessageContext(ctx, &store.MessagePersistData{Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "chain-owner", MessageType: "order"}, References: &refs})
+	require.NoError(t, err)
+	checkLink(chainOwner, c)
 }
