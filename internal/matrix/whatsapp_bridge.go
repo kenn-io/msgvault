@@ -679,7 +679,6 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 		PreserveAttachmentStats: true,
 	}
 	if exists && existing.HasAttachments {
-		message.HasAttachments = true
 		message.SizeEstimate = existing.SizeEstimate
 	}
 	bodyText := sql.NullString{String: body, Valid: true}
