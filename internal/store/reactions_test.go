@@ -71,6 +71,7 @@ func TestReplaceReactionsRestoresRemovedReaction(t *testing.T) {
 }
 
 func TestReplaceReactionsAndMetadataRollback(t *testing.T) {
+	testutil.SkipIfPostgres(t, "SQLite trigger injection")
 	st := testutil.NewTestStore(t)
 	source, err := st.GetOrCreateSource("inline", "fixture")
 	require.NoError(t, err)
