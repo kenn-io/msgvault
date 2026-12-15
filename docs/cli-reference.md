@@ -4946,7 +4946,7 @@ book; see the [CardDAV guide](/docs/usage/people-carddav/).
 | `person publish <person-id> --preview` | Print the exact vCard and approval token as JSON without publishing |
 | `person publish <person-id> --approve <token>` | Approve reviewed changes; conflict previews also need explicit `keep_local` resolution |
 | `carddav books [--connection <name>]` | List discovered books, owning connection names and roles |
-| `carddav books set-role <book-id> [--write-target] [--subscribed] [--lookup-source] [--chat-handles]` | Repeat all current roles because omitted roles become false. [Chat handles](usage/people-carddav.md#include-public-chat-handles-on-published-cards) default to off. Omit the flag to keep the setting or use `--chat-handles=false` to disable it. |
+| `carddav books set-role <book-id> [--write-target] [--subscribed] [--lookup-source] [--chat-handles]` | Repeat all current roles because omitted roles become false. [Chat handles](usage/people-carddav.md#include-public-chat-handles-on-published-cards) default to off. Omit the flag to keep the setting on the current write target. Removing the write-target role or passing `--chat-handles=false` clears it. |
 | `carddav bind-participants [--dry-run] [--undo] [--json]` | Reconcile exact archived email/phone matches from retained subscribed cards; preview counts without writes, or undo only automatic memberships |
 | `carddav conflicts list` | List unresolved conflicts |
 | `carddav conflicts show <conflict-id>` | Compare bounded base, local, and remote summaries |

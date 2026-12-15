@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/google/uuid"
+	"go.kenn.io/msgvault/internal/vcard"
 )
 
 const chatHandlesEnabledSQL = `EXISTS (SELECT 1 FROM carddav_address_books
@@ -16,12 +17,25 @@ const chatHandlesEnabledSQL = `EXISTS (SELECT 1 FROM carddav_address_books
 // PersonVCardChatHandle keeps only the value to render and its local owner.
 // Neither provider keys nor room provenance belong on a published card.
 type PersonVCardChatHandle struct {
-	ObservationID int64  `json:"observation_id"`
-	Service       string `json:"service"`
-	Value         string `json:"value"`
+	NormalizedValue string `json:"normalized_value"`
+	ObservationID   int64  `json:"observation_id"`
+	Service         string `json:"service"`
+	Value           string `json:"value"`
 }
 
-func loadPersonVCardChatHandlesTx(ctx context.Context, tx *loggedTx, profile *PersonProfile) ([]PersonVCardChatHandle, error) {
+func (h PersonVCardChatHandle) IdentityKey() string {
+	return addressIdentityKey(h.Service, "", "", h.NormalizedValue)
+}
+
+func loadPersonVCardChatHandlesTx(ctx context.Context, tx *loggedTx, personID, bookID int64) ([]PersonVCardChatHandle, error) {
+	var enabled bool
+	if err := tx.QueryRowContext(ctx, `SELECT is_write_target AND chat_handles
+		FROM carddav_address_books WHERE id = ?`, bookID).Scan(&enabled); err != nil {
+		return nil, fmt.Errorf("read CardDAV chat handle consent: %w", err)
+	}
+	if !enabled {
+		return nil, nil
+	}
 	// Beeper can retain a username without a service when the service
 	// normalizes phone numbers. Only an exact, classified anchor on the
 	// same participant can supply the label. Provider keys stay opaque.
@@ -35,26 +49,20 @@ func loadPersonVCardChatHandlesTx(ctx context.Context, tx *loggedTx, profile *Pe
 		JOIN communication_services s ON s.id = COALESCE(o.service_id, i.service_id)
 		WHERE p.person_id = ? AND o.active_until IS NULL AND o.superseded_at IS NULL
 		  AND o.address_kind IN ('username','url') AND o.scope_kind IS NULL AND o.scope_value IS NULL
-		  AND `+FullObservationWhere("o")+` ORDER BY o.id`, profile.Person.ID)
+		  AND `+FullObservationWhere("o")+` ORDER BY o.id`, personID)
 	if err != nil {
 		return nil, fmt.Errorf("load public chat handles: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	seen := make(map[string]bool)
-	for _, point := range profile.ContactPoints {
-		if _, ok := point.VCardProjection(); ok {
-			seen[point.IdentityKey] = true
-		}
-	}
-	handles := make([]PersonVCardChatHandle, 0)
+	var handles []PersonVCardChatHandle
 	for rows.Next() {
 		var handle PersonVCardChatHandle
 		var kind ContactAddressKind
-		var normalized string
-		if err := rows.Scan(&handle.ObservationID, &kind, &handle.Service, &handle.Value, &normalized); err != nil {
+		if err := rows.Scan(&handle.ObservationID, &kind, &handle.Service, &handle.Value, &handle.NormalizedValue); err != nil {
 			return nil, err
 		}
-		key := addressIdentityKey(handle.Service, "", "", normalized)
+		key := handle.IdentityKey()
 		if seen[key] || !publicChatHandle(kind, handle.Value) {
 			continue
 		}
@@ -77,4 +85,49 @@ func publicChatHandle(kind ContactAddressKind, value string) bool {
 	}
 	_, err := uuid.Parse(strings.TrimPrefix(value, "@"))
 	return err != nil
+}
+
+// A retry sends frozen bytes. Only the observations behind generated lines
+// must still qualify. A later edit to another field cannot revoke approval.
+// The same Beeper anchor can be reclassified without changing its row ID.
+func validateCardDAVRetryHandles(metadata []byte, handles []PersonVCardChatHandle) error {
+	if len(metadata) == 0 {
+		return nil // Legacy intents predate generated handles.
+	}
+	envelope, err := vcard.UnmarshalResourceMetadata(metadata)
+	if err != nil {
+		return err
+	}
+	current := make(map[int64]PersonVCardChatHandle, len(handles))
+	for _, handle := range handles {
+		current[handle.ObservationID] = handle
+	}
+	owners := make(map[int]PersonVCardChatHandle)
+	for _, mapping := range envelope.NativeMappings {
+		if mapping.Table == "participant_contact_observations" {
+			handle, ok := current[mapping.RowID]
+			if !ok {
+				return ErrCardDAVReviewStale
+			}
+			owners[mapping.Identity.Ordinal] = handle
+		}
+	}
+	for _, occurrence := range envelope.PropertyTree {
+		handle, ok := owners[occurrence.Identity.Ordinal]
+		if !ok {
+			continue
+		}
+		serviceParam, value := "SERVICE-TYPE", handle.Value
+		if occurrence.Property.Name == "X-SOCIALPROFILE" {
+			serviceParam = "TYPE"
+			value = vcard.EscapeText(value)
+		} else if !vcard.IsURIValue(value) {
+			value = vcard.EscapeText(value)
+		}
+		service := occurrence.Property.ParametersNamed(serviceParam)
+		if occurrence.Property.RawValue != value || len(service) != 1 || len(service[0].Values) != 1 || service[0].Values[0].Decoded != handle.Service {
+			return ErrCardDAVReviewStale
+		}
+	}
+	return nil
 }

@@ -113,10 +113,18 @@ func (e *VCardProjectionConflictError) Unwrap() error {
 func (s *Store) LoadPersonVCardSnapshotContext(
 	ctx context.Context, personID int64,
 ) (*PersonVCardSnapshot, error) {
+	return s.LoadCardDAVPersonSnapshotContext(ctx, personID, 0)
+}
+
+// LoadCardDAVPersonSnapshotContext scopes observations and the fingerprint to
+// the destination. A zero book ID selects the ordinary person projection.
+func (s *Store) LoadCardDAVPersonSnapshotContext(
+	ctx context.Context, personID, bookID int64,
+) (*PersonVCardSnapshot, error) {
 	var snapshot *PersonVCardSnapshot
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		var err error
-		snapshot, err = s.loadPersonVCardSnapshotTx(ctx, tx, personID)
+		snapshot, err = s.loadPersonVCardSnapshotTx(ctx, tx, personID, bookID)
 		return err
 	})
 	return snapshot, err
@@ -129,7 +137,7 @@ func (s *Store) recheckPersonVCardProjectionTx(
 	if expectedFingerprint == "" {
 		return fmt.Errorf("%w: projection fingerprint is required", ErrVCardResourceInvalid)
 	}
-	current, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
+	current, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, 0)
 	if err != nil {
 		return err
 	}
@@ -143,23 +151,22 @@ func (s *Store) recheckPersonVCardProjectionTx(
 }
 
 func (s *Store) loadPersonVCardSnapshotTx(
-	ctx context.Context, tx *loggedTx, personID int64,
+	ctx context.Context, tx *loggedTx, personID, bookID int64,
 ) (*PersonVCardSnapshot, error) {
 	profile, err := s.getPersonProfileTx(ctx, tx, personID, true)
 	if err != nil {
 		return nil, err
 	}
 	snapshot := &PersonVCardSnapshot{Profile: *profile}
-	var chatHandles bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT vcard_projection_revision, `+chatHandlesEnabledSQL+` FROM persons WHERE id = ?`, personID,
-	).Scan(&snapshot.ProjectionRevision, &chatHandles); err != nil {
+		`SELECT vcard_projection_revision FROM persons WHERE id = ?`, personID,
+	).Scan(&snapshot.ProjectionRevision); err != nil {
 		return nil, fmt.Errorf(
 			"read person %d vCard projection revision: %w", personID, err,
 		)
 	}
-	if chatHandles {
-		snapshot.ChatHandles, err = loadPersonVCardChatHandlesTx(ctx, tx, profile)
+	if bookID != 0 {
+		snapshot.ChatHandles, err = loadPersonVCardChatHandlesTx(ctx, tx, personID, bookID)
 		if err != nil {
 			return nil, err
 		}

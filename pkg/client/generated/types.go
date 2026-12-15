@@ -1700,7 +1700,7 @@ func (c CardDAVBookRolesExpectation) Validate() error {
 }
 
 type CardDAVBookRolesRequest struct {
-	// ChatHandles Include linked public chat handles when publishing to this book. Omit to preserve the setting.
+	// ChatHandles Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false.
 	ChatHandles  *bool                        `json:"chat_handles,omitempty"`
 	Expected     *CardDAVBookRolesExpectation `json:"expected,omitempty"`
 	LookupSource bool                         `json:"lookup_source"`

@@ -252,7 +252,7 @@ func (s *Service) recordPublicationConflict(
 	localHash := pending.LocalHash
 	localTombstone := pending.PendingOperation == store.CardDAVMutationDelete
 	if !localTombstone && mapping.PersonID != nil {
-		snapshot, err := s.store.LoadPersonVCardSnapshotContext(ctx, *mapping.PersonID)
+		snapshot, err := s.store.LoadCardDAVPersonSnapshotContext(ctx, *mapping.PersonID, mapping.AddressBookID)
 		if err != nil {
 			return err
 		}
@@ -319,7 +319,7 @@ func (s *Service) prepareMappingConflict(
 	localHash := mapping.LocalHash
 	var localBody []byte
 	if mapping.PersonID != nil && !localTombstone {
-		snapshot, err := s.store.LoadPersonVCardSnapshotContext(ctx, *mapping.PersonID)
+		snapshot, err := s.store.LoadCardDAVPersonSnapshotContext(ctx, *mapping.PersonID, mapping.AddressBookID)
 		if err != nil {
 			return store.CardDAVConflictCapture{}, false, err
 		}

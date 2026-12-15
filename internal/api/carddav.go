@@ -764,7 +764,7 @@ type CardDAVBooksResponse struct {
 	Books []CardDAVBookResponse `json:"books"`
 }
 type CardDAVBookRolesRequest struct {
-	ChatHandles  *bool `json:"chat_handles,omitzero" nullable:"false" doc:"Include linked public chat handles when publishing to this book. Omit to preserve the setting."`
+	ChatHandles  *bool `json:"chat_handles,omitzero" nullable:"false" doc:"Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false."`
 	WriteTarget  *bool `json:"write_target" nullable:"false"`
 	Subscribed   *bool `json:"subscribed" nullable:"false"`
 	LookupSource *bool `json:"lookup_source" nullable:"false"`

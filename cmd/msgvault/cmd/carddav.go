@@ -260,7 +260,7 @@ func newCardDAVCmd() *cobra.Command {
 	setRole.Flags().BoolVar(&writeTarget, "write-target", false, "make this the subscribed publication target")
 	setRole.Flags().BoolVar(&subscribed, "subscribed", false, "import unbound cards and synchronize changes")
 	setRole.Flags().BoolVar(&lookup, "lookup-source", false, "retain cards for identity lookup")
-	setRole.Flags().BoolVar(&chatHandles, "chat-handles", false, "publish linked public chat handles on the write target (repeat the book's current roles)")
+	setRole.Flags().BoolVar(&chatHandles, "chat-handles", false, "publish linked public chat handles with --write-target --subscribed (repeat all roles, omitted roles become false)")
 	books.AddCommand(setRole)
 	conflicts := &cobra.Command{Use: "conflicts", Short: "Inspect and resolve CardDAV conflicts"}
 	conflicts.AddCommand(&cobra.Command{Use: cmdUseList, Short: "List unresolved CardDAV conflicts", Args: cobra.NoArgs, RunE: runCardDAVConflicts})

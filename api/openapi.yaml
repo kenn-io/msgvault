@@ -1929,7 +1929,7 @@ components:
       additionalProperties: false
       properties:
         chat_handles:
-          description: Include linked public chat handles when publishing to this book. Omit to preserve the setting.
+          description: Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false.
           type: boolean
         expected:
           $ref: "#/components/schemas/CardDAVBookRolesExpectation"

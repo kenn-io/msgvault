@@ -86,7 +86,7 @@ type CardDAVAddressBook struct {
 }
 
 type CardDAVBookRoles struct {
-	ChatHandles    *bool // nil preserves the book setting for older callers.
+	ChatHandles    *bool // nil preserves consent while the book remains the write target.
 	IsWriteTarget  bool
 	IsSubscribed   bool
 	IsLookupSource bool
@@ -174,11 +174,6 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 	}
 	if identityChanged {
 		for _, oldBook := range existing {
-			if oldBook.IsWriteTarget && oldBook.IsChatHandles {
-				if err := s.bumpAllVCardProjectionsTx(ctx, logged); err != nil {
-					return nil, nil, err
-				}
-			}
 			if err := s.dropCardDAVBookResourcesForIdentityChangeTx(ctx, logged, oldBook.ID); err != nil {
 				return nil, nil, fmt.Errorf("clean prior CardDAV connection book: %w", err)
 			}
@@ -358,11 +353,6 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 		}
 		if protected {
 			continue
-		}
-		if stale.IsWriteTarget && stale.IsChatHandles {
-			if err := s.bumpAllVCardProjectionsTx(ctx, logged); err != nil {
-				return nil, nil, err
-			}
 		}
 		if err := s.dropCardDAVBookResourcesTx(ctx, logged, stale.ID); err != nil {
 			return nil, nil, fmt.Errorf("clean unseen CardDAV address book: %w", err)
@@ -645,6 +635,7 @@ func (s *Store) SetCardDAVBookRolesContext(
 		if roles.ChatHandles != nil {
 			handles = *roles.ChatHandles
 		}
+		handles = handles && roles.IsWriteTarget
 		if currentHandles == handles && current.IsWriteTarget == roles.IsWriteTarget &&
 			current.IsSubscribed == roles.IsSubscribed && current.IsLookupSource == roles.IsLookupSource {
 			return nil
@@ -684,7 +675,7 @@ func (s *Store) SetCardDAVBookRolesContext(
 		}
 		if roles.IsWriteTarget && !current.IsWriteTarget {
 			if _, err := tx.ExecContext(ctx, `UPDATE carddav_address_books SET
-				is_write_target = FALSE, sync_revision = sync_revision + 1,
+				is_write_target = FALSE, chat_handles = FALSE, sync_revision = sync_revision + 1,
 				updated_at = `+s.dialect.Now()+`
 				WHERE is_write_target = TRUE AND id <> ?`, bookID); err != nil {
 				return fmt.Errorf("release previous CardDAV write target: %w", err)

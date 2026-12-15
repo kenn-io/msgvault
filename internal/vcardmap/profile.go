@@ -340,13 +340,20 @@ func (opts ProjectOptions) projectContactPoints(
 	points := snapshot.Profile.ContactPoints
 	properties := make([]projectedProperty, 0, len(points))
 	retained := make([]retainedOwner, 0)
+	var rendered map[string]bool
+	if opts.ChatHandles && len(snapshot.ChatHandles) > 0 {
+		rendered = make(map[string]bool)
+	}
 	for _, point := range points {
-		projected, ok, err := opts.projectContactPoint(point)
+		projected, ok, err := projectContactPoint(point)
 		if err != nil {
 			return nil, nil, err
 		}
 		if ok {
 			properties = append(properties, projected)
+			if rendered != nil && (opts.Version != vcard.Version30 || !vcard.IsV4OnlyProperty(projected.Property.Name)) {
+				rendered[point.IdentityKey] = true
+			}
 		} else {
 			retained = append(retained,
 				retainInResource(ownerContactPoint.row(point.Envelope.ID), point.Envelope))
@@ -354,41 +361,49 @@ func (opts ProjectOptions) projectContactPoints(
 	}
 	if opts.ChatHandles {
 		for _, handle := range snapshot.ChatHandles {
-			// Use the same text/URI rules as a curated social profile, but
-			// bind the occurrence to the observation, never a contact point.
-			projected, ok, err := opts.projectContactPoint(store.PersonContactPoint{
-				AddressKind: store.ContactAddressSocial, ServiceSlug: &handle.Service,
-				OriginalValue: handle.Value,
-			})
+			if rendered[handle.IdentityKey()] {
+				continue
+			}
+			projected, err := opts.projectChatHandle(handle)
 			if err != nil {
 				return nil, nil, err
 			}
-			if ok {
-				projected.Owner = ownerChatHandle.row(handle.ObservationID)
-				properties = append(properties, projected)
-			}
+			properties = append(properties, projected)
 		}
 	}
 	return properties, retained, nil
 }
 
-func (opts ProjectOptions) projectContactPoint(point store.PersonContactPoint) (projectedProperty, bool, error) {
+func (opts ProjectOptions) projectChatHandle(handle store.PersonVCardChatHandle) (projectedProperty, error) {
+	owner := ownerChatHandle.row(handle.ObservationID)
+	if opts.Version == vcard.Version30 {
+		property, err := vcard.NewProperty("", "X-SOCIALPROFILE", vcard.EscapeText(handle.Value))
+		if err != nil {
+			return projectedProperty{}, err
+		}
+		if err := appendOptionalParameter(&property, "type", &handle.Service); err != nil {
+			return projectedProperty{}, err
+		}
+		return projectedProperty{Owner: owner, Property: property, OwnedParameters: []string{"TYPE"}}, nil
+	}
+	projected, _, err := projectContactPoint(store.PersonContactPoint{
+		AddressKind: store.ContactAddressSocial, ServiceSlug: &handle.Service, OriginalValue: handle.Value,
+	})
+	projected.Owner = owner
+	projected.OwnedParameters = []string{"VALUE", "SERVICE-TYPE"}
+	return projected, err
+}
+
+func projectContactPoint(point store.PersonContactPoint) (projectedProperty, bool, error) {
 	projection, ok := point.VCardProjection()
 	if !ok {
 		return projectedProperty{}, false, nil
-	}
-	serviceParameter := "SERVICE-TYPE"
-	if opts.ChatHandles && opts.Version == vcard.Version30 && point.AddressKind == store.ContactAddressSocial {
-		projection.Property = "X-SOCIALPROFILE"
-		projection.Value = vcard.EscapeText(point.VCardValue())
-		projection.ValueType = nil
-		serviceParameter = "type"
 	}
 	property, err := newOwnedProperty(projection.Property, projection.Value, point.Envelope)
 	if err != nil {
 		return projectedProperty{}, false, err
 	}
-	if err := appendOptionalParameter(&property, serviceParameter, projection.ServiceType); err != nil {
+	if err := appendOptionalParameter(&property, "SERVICE-TYPE", projection.ServiceType); err != nil {
 		return projectedProperty{}, false, err
 	}
 	if err := appendOptionalParameter(&property, "VALUE", projection.ValueType); err != nil {

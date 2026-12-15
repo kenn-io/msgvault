@@ -1012,7 +1012,7 @@ func (s *Store) recordCardDAVConflictTx(
 	currentLocalHash := baseLocalHash
 	localTombstone := !personID.Valid
 	if personID.Valid {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID.Int64)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID.Int64, capture.AddressBookID)
 		if err != nil {
 			return nil, err
 		}

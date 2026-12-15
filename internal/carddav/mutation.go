@@ -270,7 +270,7 @@ func (s *Service) renderPublicationEnvelope(
 	ctx context.Context, person store.Person, book store.CardDAVAddressBook,
 	resource *store.CardDAVResource,
 ) (vcard.ResourceEnvelope, string, error) {
-	snapshot, err := s.store.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	snapshot, err := s.store.LoadCardDAVPersonSnapshotContext(ctx, person.ID, book.ID)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, "", err
 	}
@@ -548,6 +548,11 @@ func (s *Service) recoverCreate(ctx context.Context, pending *store.CardDAVPubli
 			// Canonical absence settles the ambiguous create. Release its stale
 			// or unavailable authorization so the conflict can be resolved again.
 			return errors.Join(err, s.store.RollbackCardDAVConflictLocalIntentContext(ctx, *pending))
+		}
+		if errors.Is(err, store.ErrCardDAVReviewStale) {
+			// Release the withdrawn bytes after canonical absence. Keep the
+			// desired publication so the next reconcile can render it afresh.
+			return errors.Join(err, s.store.RollbackCardDAVPublicationThrottleContext(ctx, pending, time.Time{}))
 		}
 		return err
 	}

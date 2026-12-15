@@ -1,6 +1,8 @@
 package carddav
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -82,11 +84,9 @@ func TestPublishChatHandles(t *testing.T) {
 	assert.NotContains(t, string(fixture.body), "SOCIALPROFILE")
 }
 
-func TestChatHandlesSignalAndVersion(t *testing.T) {
+func linkSignalHandle(t *testing.T, st *store.Store, personID int64) int64 {
+	t.Helper()
 	ctx := t.Context()
-	fixture := &mutationFixture{exactGet: true}
-	service, st, personID, book := seededMutationService(t, fixture)
-	pid, _ := linkTelegramHandle(t, st, personID)
 	anchor := beeperidentity.Fallback("fixture", "@alice:bridge.example")
 	signalPID, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", anchor, "Alice Example")
 	require.NoError(t, err)
@@ -105,7 +105,16 @@ func TestChatHandlesSignalAndVersion(t *testing.T) {
 		OriginalValue: "alice.01", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: &anchor},
 	})
 	require.NoError(t, err)
-	_, err = st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
+	return source.ID
+}
+
+func TestChatHandlesSignalAndVersion(t *testing.T) {
+	ctx := t.Context()
+	fixture := &mutationFixture{exactGet: true}
+	service, st, personID, book := seededMutationService(t, fixture)
+	pid, _ := linkTelegramHandle(t, st, personID)
+	linkSignalHandle(t, st, personID)
+	_, err := st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
 		AddressKind: store.ContactAddressURL, ServiceSlug: new("linkedin"),
 		OriginalValue: "https://profiles.example/alice",
 		Envelope:      store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
@@ -123,6 +132,11 @@ func TestChatHandlesSignalAndVersion(t *testing.T) {
 	}
 	addPoint(store.ContactAddressUsername, "telegram", "alice")
 	addPoint(store.ContactAddressSocial, "instagram", "alice")
+	_, err = st.AddPersonContactPointContext(ctx, personID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressSocial, ServiceSlug: new("slack"), OriginalValue: "workspace-only",
+		ScopeKind: new("workspace"), ScopeValue: new("team"), Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
 	off, err := service.PreviewPublication(ctx, personID)
 	require.NoError(t, err)
 	assert.NotContains(t, off.VCard, "SOCIALPROFILE")
@@ -132,9 +146,10 @@ func TestChatHandlesSignalAndVersion(t *testing.T) {
 	require.NoError(t, err)
 	body := strings.ToLower(preview.VCard)
 	assert.Contains(t, body, "x-socialprofile;type=signal:alice.01")
-	assert.Contains(t, body, "x-socialprofile;type=instagram:alice")
+	assert.NotContains(t, body, "instagram")
+	assert.NotContains(t, body, "workspace-only")
 	assert.Equal(t, 1, strings.Count(body, "x-socialprofile;type=telegram:alice"))
-	assert.NotContains(t, body, anchor)
+	assert.NotContains(t, body, "bridge.example")
 	src, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, personID)
 	require.NoError(t, err)
 	src.Book.SupportedVCardVersions = []string{"4.0"}
@@ -147,7 +162,14 @@ func TestChatHandlesSignalAndVersion(t *testing.T) {
 	preview, err = service.PreviewPublication(ctx, personID)
 	require.NoError(t, err)
 	assert.Equal(t, 1, strings.Count(strings.ToLower(preview.VCard), "type=telegram:"))
-	assert.Contains(t, preview.VCard, ":Alice\r\n")
+	assert.Contains(t, preview.VCard, "type=telegram:alice\r\n")
+	src, err = st.LoadCardDAVPublicationReviewSourceContext(ctx, personID)
+	require.NoError(t, err)
+	src.Book.SupportedVCardVersions = []string{"4.0"}
+	card, err = service.preparePublicationEnvelope(src)
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(card.StoredBody), "SERVICE-TYPE=telegram"))
+	assert.Contains(t, string(card.StoredBody), "SERVICE-TYPE=telegram;VALUE=text:Alice")
 	require.NoError(t, service.PublishPerson(ctx, personID))
 	roles.ChatHandles = new(false)
 	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
@@ -155,7 +177,7 @@ func TestChatHandlesSignalAndVersion(t *testing.T) {
 	assert.NotContains(t, string(fixture.body), "SOCIALPROFILE")
 	points, err := st.ListPersonContactPointsContext(ctx, personID, false)
 	require.NoError(t, err)
-	assert.Len(t, points, 3, "disabling handles must leave curated points intact")
+	assert.Len(t, points, 4, "disabling handles must leave curated points intact")
 }
 
 func TestChatHandlesCannotDisableDuringCreate(t *testing.T) {
@@ -178,4 +200,100 @@ func TestChatHandlesCannotDisableDuringCreate(t *testing.T) {
 	require.NoError(t, err)
 	roles.ChatHandles = new(false)
 	require.ErrorIs(t, service.SetBookRoles(ctx, book.ID, roles), store.ErrCardDAVRoleChangePending)
+}
+
+func TestChatHandlePendingCreateRetry(t *testing.T) {
+	for _, change := range []string{"demote", "reclassify", "unrelated"} {
+		t.Run(change, func(t *testing.T) {
+			ctx := t.Context()
+			fixture := &mutationFixture{putFailures: 1, exactGet: true}
+			service, st, personID, book := seededMutationService(t, fixture)
+			source := linkSignalHandle(t, st, personID)
+			linkTelegramHandle(t, st, personID)
+			require.NoError(t, service.SetBookRoles(ctx, book.ID, BookRoles{
+				WriteTarget: true, Subscribed: true, ChatHandles: new(true),
+			}))
+			require.Error(t, service.PublishPerson(ctx, personID))
+			pending, err := st.GetCardDAVPublicationContext(ctx, personID)
+			require.NoError(t, err)
+			require.Contains(t, string(pending.OutgoingBody), "type=signal:alice.01")
+			addProjectedEmail(t, st, personID)
+			if change == "unrelated" {
+				require.NoError(t, service.ReconcilePublications(ctx))
+				assert.Equal(t, pending.OutgoingBody, fixture.body)
+				return
+			}
+			if change == "demote" {
+				require.NoError(t, st.SetConversationPolicyOverride(ctx, source, "chat", conversationpolicy.Cold))
+			} else {
+				anchor := beeperidentity.Fallback("fixture", "@alice:bridge.example")
+				discord, err := st.ResolveCommunicationServiceContext(ctx, "discord")
+				require.NoError(t, err)
+				require.NoError(t, st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", anchor, &discord.ID, nil, nil))
+			}
+			require.ErrorIs(t, service.ReconcilePublications(ctx), store.ErrCardDAVReviewStale)
+			assert.Equal(t, 1, fixture.puts)
+			current, err := st.GetCardDAVPublicationContext(ctx, personID)
+			require.NoError(t, err)
+			assert.Empty(t, current.PendingOperation)
+			assert.Empty(t, current.OutgoingBody)
+			require.NoError(t, service.ReconcilePublications(ctx))
+			assert.Equal(t, 2, fixture.puts)
+			assert.NotContains(t, string(fixture.body), "type=signal:alice.01")
+			if change == "demote" {
+				assert.NotContains(t, string(fixture.body), "alice.01")
+			} else {
+				assert.Contains(t, string(fixture.body), "type=discord:alice.01")
+			}
+			assert.Contains(t, string(fixture.body), "type=telegram:alice")
+		})
+	}
+}
+
+func TestChatHandlesDoNotConflictWithSubscribedBookRename(t *testing.T) {
+	ctx := t.Context()
+	other := &mutationFixture{href: "/books/other/alice.vcf", body: conflictCard("alice", "Alice Example"), etag: `"base"`}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/books/other/") {
+			other.handler(t)(w, r)
+			return
+		}
+		writeDAVXML(t, w, syncResponse("", ""))
+	}))
+	t.Cleanup(server.Close)
+	service, st, target := newPullService(t, server, false)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
+		BaseURL: server.URL, Username: "alice", PrincipalURL: server.URL + "/principal/", HomeURL: server.URL + "/books/",
+		Books: []store.CardDAVDiscoveredBook{
+			{CanonicalURL: target.CanonicalURL, CanCreate: new(true)},
+			{CanonicalURL: server.URL + "/books/other/", SupportsMultiget: true},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.SetBookRoles(ctx, books[1].ID, BookRoles{Subscribed: true}))
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	resource, err := st.GetCardDAVResourceContext(ctx, books[1].ID, server.URL+other.href)
+	require.NoError(t, err)
+	require.NotNil(t, resource.PersonID)
+	linkTelegramHandle(t, st, *resource.PersonID)
+	require.NoError(t, service.SetBookRoles(ctx, target.ID, BookRoles{
+		WriteTarget: true, Subscribed: true, ChatHandles: new(true),
+	}))
+	preview, err := service.PreviewPublication(ctx, *resource.PersonID)
+	require.NoError(t, err)
+	require.Contains(t, preview.VCard, "type=telegram:alice")
+	other.setRemote(conflictCard("alice", "Alice Renamed"), `"rename"`)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, conflicts)
+	// An explicit participant binding protects the local display label.
+	// The subscribed book must still accept the remote rename.
+	renamed, err := st.GetCardDAVResourceContext(ctx, books[1].ID, resource.Href)
+	require.NoError(t, err)
+	assert.Equal(t, other.body, renamed.RemoteBody)
+	assert.Equal(t, resource.LocalHash, renamed.LocalHash)
+	assert.Zero(t, other.puts)
 }

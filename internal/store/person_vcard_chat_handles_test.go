@@ -8,13 +8,15 @@ import (
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/testutil"
 )
 
 func TestChatHandleEvidence(t *testing.T) {
 	ctx := t.Context()
 	st, source, full, cold, _ := policyObservationFixture(t)
-	anchor := beeperidentity.Fallback("signal-account", "@alice:bridge.example")
-	pid, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", anchor, "Alice Example")
+	const legacy = "@alice:bridge.example"
+	anchor := beeperidentity.Fallback("signal-account", legacy)
+	pid, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", legacy, "Alice Example")
 	require.NoError(t, err)
 	person, _, err := st.CreatePersonFromParticipantContext(ctx, pid)
 	require.NoError(t, err)
@@ -22,7 +24,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	require.NoError(t, err)
 	snapshot := func() *store.PersonVCardSnapshot {
 		t.Helper()
-		snap, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
+		snap, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID)
 		require.NoError(t, err)
 		return snap
 	}
@@ -44,7 +46,8 @@ func TestChatHandleEvidence(t *testing.T) {
 	roles := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, ChatHandles: new(true)}
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, roles, nil))
 	unclassified := snapshot()
-	assert.Empty(t, unclassified.ChatHandles)
+	assert.Nil(t, unclassified.ChatHandles)
+	assert.Equal(t, before.Fingerprint, unclassified.Fingerprint)
 	assert.Greater(t, unclassified.ProjectionRevision, off.ProjectionRevision)
 	signal, err := st.ResolveCommunicationServiceContext(ctx, "signal")
 	require.NoError(t, err)
@@ -52,14 +55,30 @@ func TestChatHandleEvidence(t *testing.T) {
 		t.Helper()
 		require.NoError(t, st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", key, &signal.ID, nil, nil))
 	}
-	classify(anchor)
+	classify(legacy)
 	classified := snapshot()
 	assert.Greater(t, classified.ProjectionRevision, unclassified.ProjectionRevision)
-	want := []store.PersonVCardChatHandle{{ObservationID: id, Service: "signal", Value: "alice.01"}}
-	assert.Equal(t, want, classified.ChatHandles)
-	other := beeperidentity.Fallback("signal-account", "@other:bridge.example")
-	_, err = st.EnsureParticipantByIdentifierContext(ctx, "beeper", other, "Other Example")
+	assert.Nil(t, classified.ChatHandles)
+	adoptedID, err := st.AdoptLegacyParticipantIdentifier(ctx, "beeper", legacy, anchor, beeperidentity.Prefix+":")
 	require.NoError(t, err)
+	require.Equal(t, pid, adoptedID)
+	adopted := snapshot()
+	assert.Greater(t, adopted.ProjectionRevision, classified.ProjectionRevision)
+	want := []store.PersonVCardChatHandle{{ObservationID: id, Service: "signal", Value: "alice.01", NormalizedValue: "alice.01"}}
+	assert.Equal(t, want, adopted.ChatHandles)
+	generic, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Nil(t, generic.ChatHandles)
+	assert.Equal(t, before.Fingerprint, generic.Fingerprint)
+	other := beeperidentity.Fallback("signal-account", "@other:bridge.example")
+	otherID, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", other, "Other Example")
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifierContext(ctx, otherID, "beeper", anchor))
+	moved := snapshot()
+	assert.Greater(t, moved.ProjectionRevision, adopted.ProjectionRevision)
+	assert.Empty(t, moved.ChatHandles)
+	require.NoError(t, st.SetParticipantIdentifierContext(ctx, pid, "beeper", anchor))
+	assert.Equal(t, want, snapshot().ChatHandles)
 	classify(other)
 	record(full, other, "wrong.02", store.ContactAddressUsername, nil)
 	record(full, store.ProviderIdentityKey("signal", "service", "", "123"), "native.03", store.ContactAddressUsername, nil)
@@ -81,7 +100,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	assert.Equal(t, want, snapshot().ChatHandles)
 	urlID := record(full, anchor, "https://profiles.example/alice", store.ContactAddressURL, new("linkedin"))
 	withURL := snapshot()
-	assert.Equal(t, append(want, store.PersonVCardChatHandle{ObservationID: urlID, Service: "linkedin", Value: "https://profiles.example/alice"}), withURL.ChatHandles)
+	assert.Equal(t, append(want, store.PersonVCardChatHandle{ObservationID: urlID, Service: "linkedin", Value: "https://profiles.example/alice", NormalizedValue: "https://profiles.example/alice"}), withURL.ChatHandles)
 	require.NoError(t, st.SupersedeParticipantObservationContext(ctx, pid, urlID, nil))
 	superseded := snapshot()
 	assert.Greater(t, superseded.ProjectionRevision, withURL.ProjectionRevision)
@@ -93,4 +112,81 @@ func TestChatHandleEvidence(t *testing.T) {
 	roles.ChatHandles = new(false)
 	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, roles, nil))
 	assert.Equal(t, before.Fingerprint, snapshot().Fingerprint)
+}
+
+func TestChatHandleConsentFollowsWriteTarget(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+	require.NoError(t, err)
+	target := store.CardDAVBookRoles{IsWriteTarget: true, IsSubscribed: true}
+	optIn := target
+	optIn.ChatHandles = new(true)
+	for _, tc := range []struct {
+		book  int
+		roles store.CardDAVBookRoles
+		want  [2]bool
+	}{
+		{1, store.CardDAVBookRoles{IsSubscribed: true, ChatHandles: new(true)}, [2]bool{}},
+		{0, optIn, [2]bool{true, false}},
+		{0, store.CardDAVBookRoles{IsSubscribed: true}, [2]bool{}},
+		{0, target, [2]bool{}},
+		{0, optIn, [2]bool{true, false}},
+		{1, target, [2]bool{}},
+		{0, target, [2]bool{}},
+	} {
+		require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[tc.book].ID, tc.roles, nil))
+		saved, err := st.ListCardDAVAddressBooksContext(ctx, store.AllCardDAVAccounts)
+		require.NoError(t, err)
+		require.Len(t, saved, 2)
+		assert.Equal(t, tc.want, [2]bool{saved[0].IsChatHandles, saved[1].IsChatHandles})
+	}
+}
+
+func TestChatHandleMergeAndPurge(t *testing.T) {
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	survivor, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", "synthetic-user", "Alice Example")
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, survivor)
+	require.NoError(t, err)
+	_, books, err := st.ReplaceCardDAVDiscoveryContext(ctx, cardDAVRoleDiscovery())
+	require.NoError(t, err)
+	require.NoError(t, st.SetCardDAVBookRolesContext(ctx, books[0].ID, store.CardDAVBookRoles{
+		IsWriteTarget: true, IsSubscribed: true, ChatHandles: new(true),
+	}, nil))
+	snapshot := func() *store.PersonVCardSnapshot {
+		t.Helper()
+		snap, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID)
+		require.NoError(t, err)
+		return snap
+	}
+	source, err := st.GetOrCreateSourceContext(ctx, "discord", "synthetic-server")
+	require.NoError(t, err)
+	absorbed, err := st.EnsureParticipantByIdentifierContext(ctx, "discord", "synthetic-user", "Alice Example")
+	require.NoError(t, err)
+	for _, item := range []struct {
+		name string
+		pid  int64
+		tier conversationpolicy.Tier
+	}{{"first", survivor, conversationpolicy.Cold}, {"second", absorbed, conversationpolicy.Full}} {
+		room, err := st.EnsureConversation(ctx, source.ID, item.name, item.name)
+		require.NoError(t, err)
+		require.NoError(t, st.SetConversationPolicyOverride(ctx, source.ID, item.name, item.tier))
+		_, err = st.RecordContactObservationContext(ctx, item.pid, store.ParticipantContactObservationInput{
+			SourceID: &source.ID, ConversationID: &room, AddressKind: store.ContactAddressUsername,
+			ServiceSlug: new("discord"), OriginalValue: "alice", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+		})
+		require.NoError(t, err)
+	}
+	before := snapshot()
+	require.Empty(t, before.ChatHandles)
+	require.NoError(t, st.MergeParticipantsContext(ctx, absorbed, survivor))
+	merged := snapshot()
+	assert.Greater(t, merged.ProjectionRevision, before.ProjectionRevision)
+	require.Len(t, merged.ChatHandles, 1)
+	require.NoError(t, st.PurgeChannelContext(ctx, source.ID, "second"))
+	purged := snapshot()
+	assert.Greater(t, purged.ProjectionRevision, merged.ProjectionRevision)
+	assert.Empty(t, purged.ChatHandles)
 }

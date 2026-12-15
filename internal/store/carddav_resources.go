@@ -287,7 +287,7 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 					return err
 				}
 				if resource.PersonID != nil {
-					snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+					snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID)
 					if err != nil {
 						return err
 					}
@@ -323,7 +323,7 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 			if resource.PersonID == nil {
 				continue
 			}
-			snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+			snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID)
 			if err != nil {
 				return err
 			}
@@ -429,7 +429,7 @@ func (s *Store) moveCardDAVResourceHrefTx(
 		return hashes, err
 	}
 	if resource.PersonID != nil {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID)
 		if err != nil {
 			return hashes, err
 		}
@@ -453,7 +453,7 @@ func (s *Store) moveCardDAVResourceHrefTx(
 		return hashes, err
 	}
 	if resource.PersonID != nil {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID)
 		if err != nil {
 			return hashes, err
 		}
@@ -518,7 +518,7 @@ func (s *Store) cardDAVResourceNeedsConflictTx(
 				return false, nil, err
 			}
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID)
 		if err != nil {
 			return false, nil, err
 		}
@@ -865,7 +865,7 @@ func (s *Store) applyCardDAVResourceTx(
 		localHash = current.LocalHash
 	}
 	if personID != nil {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *personID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *personID, book.ID)
 		if err != nil {
 			return false, false, fmt.Errorf("hash CardDAV-bound local person: %w", err)
 		}
@@ -1056,7 +1056,7 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 				}
 			}
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, candidate.RightID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, candidate.RightID, resource.AddressBookID)
 		if err != nil {
 			return fmt.Errorf("hash accepted CardDAV candidate person: %w", err)
 		}

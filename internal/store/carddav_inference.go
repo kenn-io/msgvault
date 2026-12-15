@@ -1124,15 +1124,11 @@ func (s *Store) LoadCardDAVPublicationReviewSourceContext(
 func (s *Store) loadCardDAVPublicationReviewSourceTx(
 	ctx context.Context, tx *loggedTx, personID int64,
 ) (*CardDAVPublicationReviewSource, error) {
-	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID)
-	if err != nil {
-		return nil, err
-	}
 	inference, err := s.getCardDAVInferenceExportStateTx(ctx, tx, personID)
 	if err != nil {
 		return nil, err
 	}
-	source := &CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Inference: inference}
+	source := &CardDAVPublicationReviewSource{Inference: inference}
 	publication, err := getCardDAVPublicationFrom(ctx, tx, personID, "")
 	if err != nil && !errors.Is(err, ErrCardDAVPublicationNotFound) {
 		return nil, err
@@ -1156,12 +1152,17 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 			break
 		}
 	}
+	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, source.Book.ID)
+	if err != nil {
+		return nil, err
+	}
 	if source.Book.ID == 0 {
 		if capturedBookID != 0 {
 			return nil, ErrCardDAVAddressBookNotFound
 		}
 		return nil, ErrCardDAVNoWriteTarget
 	}
+	source.Person, source.Snapshot = snapshot.Profile.Person, snapshot
 	account, err := getCardDAVAccountForBookFrom(ctx, tx.Tx, s.Rebind, source.Book.ID)
 	if err != nil {
 		return nil, err

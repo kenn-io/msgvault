@@ -323,12 +323,15 @@ msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --
 
 Omit `--lookup-source` if that role is off. Use `--chat-handles=false` with
 the same roles to stop sharing handles. Finish pending writes first. Omitting
-`--chat-handles` preserves the setting. Only the current write target can
-receive handles.
+`--chat-handles` keeps the setting while the book remains the write target.
+Removing the role or switching targets clears consent on the former target.
+You must opt in again if you switch back. A book without the write-target
+role always has sharing off, even if you pass `--chat-handles`.
 
 API schema 5.118.0 adds the optional boolean `chat_handles` to
-`PATCH /api/v1/carddav/books/{id}`. Omitting it preserves the setting.
-Book responses omit the field when sharing is off.
+`PATCH /api/v1/carddav/books/{id}` with the same rules. Book responses omit
+the field when sharing is off. Use the CLI or API to change this setting.
+The Web UI and MCP can still change roles.
 
 The next publish or sync includes current public usernames and profile links
 for linked participants with a recorded service. Preview a card with
@@ -338,13 +341,23 @@ IDs and unclassified accounts stay private. A Signal username needs an exact
 match to a service-labelled Beeper identity when the observation lacks a
 service. A native provider ID alone cannot supply that label.
 
-On vCard 3 books such as iCloud, these handles and curated social profiles
-use Apple's `X-SOCIALPROFILE`. vCard 4 books use `SOCIALPROFILE`.
-Outlook hides these fields. msgvault tracks generated lines locally and
-updates or removes them as the evidence changes. Pulling the card back
-doesn't turn generated handles into contact points. If you delete a generated
-line remotely, the next publish can restore it. Simultaneous local and remote
-edits can still cause a conflict.
+Discord and Instagram accounts need a recorded public handle and service.
+A display name or provider ID alone does not qualify. If a pending create
+has no remote card and a handle loses its last Full room, msgvault discards
+the stale request. The next reconciliation uses current evidence.
+
+On vCard 3 books such as iCloud, generated handles use
+`X-SOCIALPROFILE;type=signal:alice.01` or the corresponding service name.
+Apple Contacts display of plain usernames is unverified. vCard 4 books use
+`SOCIALPROFILE` with `SERVICE-TYPE`. Outlook hides these fields. Curated
+profiles and `IMPP` entries keep their existing behavior. A matching curated
+contact point suppresses a generated handle only if the card shows it.
+
+msgvault tracks generated lines locally. Pulling a card back doesn't turn
+them into contact points. A later publish can restore a line deleted remotely.
+A profile entered directly in the remote address book or rewritten by the
+provider can appear alongside the generated line. Simultaneous local and
+remote edits can still cause a conflict.
 
 ## Connect cards to archived identities
 

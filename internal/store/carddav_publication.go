@@ -191,7 +191,7 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 		if err != nil {
 			return err
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, plan.PersonID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, plan.PersonID, plan.AddressBookID)
 		if err != nil {
 			return err
 		}
@@ -646,7 +646,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 		if generation != current.ConnectionGeneration || bookRevision != current.BookSyncRevision {
 			return ErrCardDAVStalePlan
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, current.PersonID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, current.PersonID, current.AddressBookID)
 		if err != nil {
 			return err
 		}
