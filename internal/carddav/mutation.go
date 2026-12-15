@@ -336,7 +336,7 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		return vcard.ResourceEnvelope{}, fmt.Errorf("project person for CardDAV publication: %w", err)
 	}
 
-	edits := []vcard.PropertyEdit{}
+	edits := redundantParticipantContacts(prepared, snapshot.Profile.ContactPoints)
 	for _, occurrence := range prepared.PropertyTree {
 		if serverOwnedProperties[strings.ToUpper(occurrence.Property.Name)] {
 			edits = append(edits, vcard.PropertyEdit{Identity: occurrence.Identity, Delete: true})
@@ -344,6 +344,12 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 	}
 	if len(edits) > 0 {
 		prepared, err = prepared.MergeProperties(edits)
+		if err != nil {
+			return vcard.ResourceEnvelope{}, err
+		}
+	}
+	if len(source.InitialContacts) > 0 {
+		prepared, err = appendParticipantContacts(prepared, source.InitialContacts)
 		if err != nil {
 			return vcard.ResourceEnvelope{}, err
 		}

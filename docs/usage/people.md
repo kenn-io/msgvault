@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-14"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -309,6 +309,11 @@ msgvault person set-display-name 7 "Alex Example"
 
 You can edit or clear this saved name with `set-display-name`, and repeating
 promotion returns the same profile while preserving an edited or cleared name.
+
+To see which linked email addresses and phone numbers will appear on a new
+address-book card, run `msgvault person publish 7 --preview`. See
+[CardDAV publication](people-carddav.md#sync-and-publish-selected-people).
+
 Subscribed CardDAV cards also bind exact email and phone matches to their saved
 profiles on sync, including participants that arrive later. Preview the changes
 with `msgvault carddav bind-participants --dry-run`. See

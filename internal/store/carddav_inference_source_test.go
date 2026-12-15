@@ -3,9 +3,11 @@ package store_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -191,4 +193,88 @@ func TestCardDAVReviewSourceRejectsPublicationMissingCapturedBook(t *testing.T) 
 	require.NoError(t, err)
 	_, err = st.LoadCardDAVPublicationReviewSourceContext(t.Context(), id)
 	assert.ErrorIs(t, err, store.ErrCardDAVAddressBookNotFound)
+}
+
+func TestCardDAVInitialContactsFilterBoundAddresses(t *testing.T) {
+	ctx := t.Context()
+	st, _, _ := newCardDAVResourceStore(t)
+	owner := inferenceReviewPerson(t, st)
+	for _, input := range []store.PersonContactPointInput{
+		{AddressKind: store.ContactAddressEmail, OriginalValue: "held@example.test"},
+		{AddressKind: store.ContactAddressPhone, OriginalValue: "+1 (202) 555-0100", ServiceSlug: new("telegram")},
+	} {
+		input.Envelope.Source = store.ProvenanceUser
+		_, err := st.AddPersonContactPointContext(ctx, owner, input)
+		require.NoError(t, err)
+	}
+
+	primary, err := st.EnsureParticipant("alex@example.test", "Alex Example", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.SetParticipantIdentifier(primary, "email", "alias@example.test"))
+	for _, row := range []struct{ email, phone string }{
+		{"Alex@example.test", "+12025550101"},
+		{"held@example.test", "+1 (202) 555-0101"},
+		{"opaque-user", "+12025550100"},
+		{"saved@example.test", "service:12025550102"},
+	} {
+		var id int64
+		require.NoError(t, st.DB().QueryRowContext(ctx, st.Rebind(
+			`INSERT INTO participants (email_address, phone_number) VALUES (?, ?) RETURNING id`),
+			row.email, row.phone).Scan(&id))
+		_, err := st.LinkParticipants(primary, id)
+		require.NoError(t, err)
+	}
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, primary)
+	require.NoError(t, err)
+	_, err = st.AddPersonContactPointContext(ctx, person.ID, store.PersonContactPointInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "saved@example.test",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+	})
+	require.NoError(t, err)
+	automatic, err := st.EnsureParticipant("automatic@example.test", "Automatic Example", "example.test")
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx, st.Rebind(
+		`INSERT INTO person_participants (person_id, participant_id, carddav_owned) VALUES (?, ?, TRUE)`),
+		person.ID, automatic)
+	require.NoError(t, err)
+	source, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, person.ID)
+	require.NoError(t, err)
+	require.Len(t, source.InitialContacts, 2)
+	assert.Equal(t, "alex@example.test", source.InitialContacts[0].Value)
+	assert.Equal(t, "+12025550101", source.InitialContacts[1].Value)
+}
+
+func TestCardDAVInitialContactsCheckRoomSupportAtPrepare(t *testing.T) {
+	ctx := t.Context()
+	st, _, _ := newCardDAVResourceStore(t)
+	_, err := st.ConfigureConversationPolicy(ctx, conversationpolicy.RecommendedSettings(), time.Now())
+	require.NoError(t, err)
+	account, err := st.GetOrCreateSource("slack", "chat")
+	require.NoError(t, err)
+	room, err := st.EnsureConversation(ctx, account.ID, "room", "Room")
+	require.NoError(t, err)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, account.ID, "room", conversationpolicy.Full))
+	member, err := st.ResolveConversationParticipantContext(ctx, room, store.ConversationParticipantIdentity{
+		IdentifierType: "slack", IdentifierValue: "WORKSPACE:USER", Email: "chat@example.test",
+	})
+	require.NoError(t, err)
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, member.ParticipantID)
+	require.NoError(t, err)
+	before, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, person.ID)
+	require.NoError(t, err)
+	require.Len(t, before.InitialContacts, 1)
+	href := before.Book.CanonicalURL + person.VCardUID + ".vcf"
+	body := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alex Example\r\nEMAIL:chat@example.test\r\nEND:VCARD\r\n")
+	fence := store.CardDAVCurrentReviewFence(before, body, href)
+	require.NoError(t, st.SetConversationPolicyOverride(ctx, account.ID, "room", conversationpolicy.Cold))
+	after, err := st.LoadCardDAVPublicationReviewSourceContext(ctx, person.ID)
+	require.NoError(t, err)
+	assert.Empty(t, after.InitialContacts)
+	assert.Equal(t, before.Snapshot.Fingerprint, after.Snapshot.Fingerprint)
+	_, err = st.PrepareCardDAVPublicationContext(ctx, store.CardDAVPublicationPlan{
+		PersonID: person.ID, Desired: true, AddressBookID: before.Book.ID,
+		Href: href, OutgoingBody: body, OutgoingSemanticHash: "semantic",
+		LocalHash: before.Snapshot.Fingerprint, SourceFence: &fence,
+	})
+	assert.ErrorIs(t, err, store.ErrCardDAVStalePlan)
 }
