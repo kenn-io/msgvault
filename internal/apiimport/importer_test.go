@@ -52,7 +52,7 @@ func TestImporterUnchangedErrorReleasesSource(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
+func TestImporterCancellationAtCheckpointRefreshesCacheAndLeavesFailedSync(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
 	st := testutil.NewTestStore(t)
@@ -85,7 +85,7 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	select {
 	case <-checkpointStarted:
 	case err := <-done:
-		require.NoError(err, "import stopped before checkpoint")
+		require.FailNowf("import stopped before checkpoint", "import returned: %v", err)
 	case <-time.After(30 * time.Second):
 		require.FailNow("import did not reach checkpoint")
 	}

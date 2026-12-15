@@ -646,6 +646,7 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
+		assert.NotContains(t, err.Error(), "msgvault activity build")
 	})
 
 	t.Run("markdown renders loop responsibility and incomplete coverage warning", func(t *testing.T) {
@@ -1048,12 +1049,14 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
+		assert.NotContains(t, err.Error(), "msgvault activity build")
 
 		_, err = timeline.Build(t.Context(), freshSrc, timeline.Request{
 			Around: "conv:" + strconv.FormatInt(convID, 10),
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
+		assert.NotContains(t, err.Error(), "msgvault activity build")
 
 		// After initialization, genuinely missing references still return ErrUnknownReference.
 		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})

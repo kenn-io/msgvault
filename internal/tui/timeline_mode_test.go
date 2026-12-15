@@ -945,11 +945,16 @@ func TestTimelineFailedDateNavigationKeepsErrorAndStepsFromShownDate(t *testing.
 }
 
 func TestTimelineRestoredViewRestartsPolling(t *testing.T) {
-	m := timelineModeModel()
-	m.timelineState.history = []timelineNavigation{{result: timelineModeFixture()}}
-	m.timelineState.result = timelineModeFixture()
-	_, cmd := m.handleTimelineKeyPress(tea.KeyPressMsg{Code: tea.KeyEscape})
-	require.NotNil(t, cmd)
+	synctest.Test(t, func(t *testing.T) {
+		m := timelineModeModel()
+		m.timelineState.history = []timelineNavigation{{result: timelineModeFixture()}}
+		m.timelineState.result = timelineModeFixture()
+		_, cmd := m.handleTimelineKeyPress(tea.KeyPressMsg{Code: tea.KeyEscape})
+		require.NotNil(t, cmd)
+		msg, ok := cmd().(timelineLoadedMsg)
+		require.True(t, ok)
+		assert.NotZero(t, msg.poll)
+	})
 }
 
 func TestTimelineRefreshKeepsTheHighlightedRowWhenARefRepeats(t *testing.T) {
