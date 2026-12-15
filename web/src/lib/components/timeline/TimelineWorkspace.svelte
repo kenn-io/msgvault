@@ -385,7 +385,7 @@
               {#if result.mode === 'anchor'}
                 {@render rows(result.history, true)}
               {:else}
-                <DetailSection title="Activity">{@render rows(result.history, true)}</DetailSection>
+                <DetailSection title={result.mode === 'day' ? 'Older activity' : 'Activity'}>{@render rows(result.history, true)}</DetailSection>
               {/if}
             {/if}
           {/if}

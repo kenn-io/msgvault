@@ -120,7 +120,11 @@ func MarkdownWithEntries(tl *Timeline) (string, []RenderedEntry) {
 		}
 	}
 	if len(tl.History) > 0 {
-		b.WriteString("\n## Activity\n")
+		if tl.Mode == ModeDay {
+			b.WriteString("\n## Older activity\n")
+		} else {
+			b.WriteString("\n## Activity\n")
+		}
 		for _, e := range tl.History {
 			emit(e, true)
 		}

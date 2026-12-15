@@ -237,8 +237,7 @@ func buildDefaultDay(ctx context.Context, src Sources, req Request, loc *time.Lo
 	return addOpenLoops(ctx, src, req.Scope, now, out)
 }
 
-// buildLatestDay builds the requested window, or the latest one with activity
-// when an undated request finds no recent conversations.
+// buildLatestDay adds older conversations when the default window has none.
 func buildLatestDay(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
 	if err := buildDay(ctx, src, req, loc, now, out); err != nil {
 		return err
@@ -255,20 +254,17 @@ func buildLatestDay(ctx context.Context, src Sources, req Request, loc *time.Loc
 	if err != nil || date == "" || date >= out.Window.From {
 		return err
 	}
-	end, err := time.Parse(time.DateOnly, date)
+	page, err := src.Store.ListTimelineBurstsContext(ctx, store.TimelineBurstQuery{FromDate: date, ToDate: date, Descending: true, Limit: maxBurstsPerDay})
 	if err != nil {
-		return fmt.Errorf("parse latest activity date: %w", err)
-	}
-	req.From, req.To = end.AddDate(0, 0, -(DefaultDays-1)).Format(time.DateOnly), end.Format(time.DateOnly)
-	if today, parseErr := time.Parse(time.DateOnly, out.Window.To); parseErr == nil && !today.After(end.AddDate(0, 0, MaxDays-DefaultDays)) {
-		req.To = out.Window.To
-	}
-	upcoming := out.Upcoming
-	*out = Timeline{Mode: out.Mode, Timezone: out.Timezone, TimezoneIsDefault: out.TimezoneIsDefault, Now: out.Now, ActivityUninitialized: out.ActivityUninitialized, ActivityPending: out.ActivityPending}
-	if err := buildDay(ctx, src, req, loc, now, out); err != nil {
 		return err
 	}
-	out.Upcoming = upcoming
+	if err := maskBursts(ctx, src, page.Bursts); err != nil {
+		return err
+	}
+	out.Truncated = out.Truncated || page.Truncated
+	for _, burst := range page.Bursts {
+		out.History = append(out.History, burstToEntry(burst, req.Scope))
+	}
 	return nil
 }
 

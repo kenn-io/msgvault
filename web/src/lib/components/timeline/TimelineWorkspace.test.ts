@@ -61,6 +61,13 @@ describe('TimelineWorkspace', () => {
     expect(screen.getByRole('button', { name: /^Date/ }).textContent).toContain('Oct 22, 2026');
   });
 
+  it('shows older activity separately from recent days', async () => {
+    setup(() => Response.json({ ...golden(), history: [entries[1]!] }));
+    await screen.findByText('Authored daily note');
+    expect(screen.getByRole('heading', { name: 'Older activity' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Older activity' })).getByText('A conversation preview')).toBeTruthy();
+  });
+
   it('labels rows for people: no references, raw enums, or repeated dates', async () => {
     setup();
     await screen.findByText('Authored daily note');
