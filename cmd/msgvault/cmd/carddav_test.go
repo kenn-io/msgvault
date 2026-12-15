@@ -33,7 +33,8 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 	assertions := assert.New(t)
 	require := require.New(t)
 
-	requests := make([]string, 0, 8)
+	var requests []string
+	var roleUpdates []map[string]bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
@@ -51,7 +52,7 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 		case "PATCH /api/v1/carddav/books/9":
 			var body map[string]bool
 			assertions.NoError(json.NewDecoder(r.Body).Decode(&body))
-			assertions.Equal(map[string]bool{"write_target": true, "subscribed": true, "lookup_source": true}, body)
+			roleUpdates = append(roleUpdates, body)
 			_, _ = w.Write([]byte(`{"id":9,"name":"Personal","url":"https://contacts.example/books/personal/","write_target":true,"subscribed":true,"lookup_source":true,"needs_full_reconcile":false}`))
 		case "GET /api/v1/carddav/conflicts":
 			_, _ = w.Write([]byte(`{"conflicts":[]}`))
@@ -102,6 +103,8 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 	}{
 		{cmd: newCardDAVCmd(), args: []string{"books"}},
 		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--lookup-source"}},
+		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles"}},
+		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles=false"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "list"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "show", "7"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "resolve", "7", "keep_remote"}},
@@ -122,9 +125,16 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 		}
 	}
 
+	assertions.Equal([]map[string]bool{
+		{"write_target": true, "subscribed": true, "lookup_source": true},
+		{"write_target": true, "subscribed": true, "lookup_source": false, "chat_handles": true},
+		{"write_target": true, "subscribed": true, "lookup_source": false, "chat_handles": false},
+	}, roleUpdates)
 	assertions.Equal([]string{
 		"PUT /api/v1/carddav/account",
 		"GET /api/v1/carddav/books",
+		"PATCH /api/v1/carddav/books/9",
+		"PATCH /api/v1/carddav/books/9",
 		"PATCH /api/v1/carddav/books/9",
 		"GET /api/v1/carddav/conflicts",
 		"GET /api/v1/carddav/conflicts/7",
@@ -444,27 +454,6 @@ func TestCardDAVParticipantBindingCLIUsesDaemonAndPrintsCounts(t *testing.T) {
 			assert.Contains(out.String(), "CardDAV bindings (dry run): 2 cards scanned, 0 participants bound, 0 participants unbound, 2 conflicts")
 			assert.Contains(out.String(), "participant 7, people [1 2]: address shared by multiple people")
 			assert.Contains(out.String(), "participant 8, people [2 3]: participant already belongs to another person")
-		})
-	}
-}
-
-func TestCardDAVChatHandleFlag(t *testing.T) {
-	for _, flag := range []string{"--chat-handles", "--chat-handles=false"} {
-		t.Run(flag, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body map[string]bool
-				assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-				assert.Equal(t, map[string]bool{"write_target": true, "subscribed": true, "lookup_source": false, "chat_handles": flag == "--chat-handles"}, body)
-				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{"id":9,"name":"Personal","url":"https://contacts.example/books/personal/","write_target":true,"subscribed":true,"lookup_source":false,"needs_full_reconcile":false}`))
-			}))
-			t.Cleanup(server.Close)
-			home := t.TempDir()
-			cmd := newCardDAVCmd()
-			cmd.SetContext(withStoreResolverConfig(t, &config.Config{HomeDir: home, Data: config.DataConfig{DataDir: home}, Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}}))
-			cmd.SetOut(&bytes.Buffer{})
-			cmd.SetArgs([]string{"books", "set-role", "9", "--write-target", "--subscribed", flag})
-			require.NoError(t, cmd.Execute())
 		})
 	}
 }

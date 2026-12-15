@@ -589,7 +589,7 @@ func (s *Store) SetCardDAVBookRolesContext(
 			return fmt.Errorf("lock CardDAV address book roles: %w", err)
 		}
 		var currentTarget int64
-		var targetHandles, currentHandles bool
+		var currentHandles bool
 		for books.Next() {
 			var id int64
 			var target, handles bool
@@ -601,7 +601,6 @@ func (s *Store) SetCardDAVBookRolesContext(
 				currentHandles = handles
 			}
 			if target {
-				targetHandles = handles
 				currentTarget = id
 			}
 		}
@@ -713,11 +712,6 @@ func (s *Store) SetCardDAVBookRolesContext(
 			return fmt.Errorf("count CardDAV address book role update: %w", err)
 		} else if affected != 1 {
 			return ErrCardDAVAddressBookNotFound
-		}
-		if (current.IsWriteTarget || roles.IsWriteTarget) && targetHandles != (roles.IsWriteTarget && handles) {
-			if err := s.bumpAllVCardProjectionsTx(ctx, tx); err != nil {
-				return err
-			}
 		}
 		return s.cleanupCardDAVParticipantBindingsTx(ctx, tx)
 	})

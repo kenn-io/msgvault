@@ -252,7 +252,7 @@ func (s *Service) recordPublicationConflict(
 	localHash := pending.LocalHash
 	localTombstone := pending.PendingOperation == store.CardDAVMutationDelete
 	if !localTombstone && mapping.PersonID != nil {
-		snapshot, err := s.store.LoadCardDAVPersonSnapshotContext(ctx, *mapping.PersonID, mapping.AddressBookID)
+		snapshot, err := s.store.LoadCardDAVPersonSnapshotContext(ctx, *mapping.PersonID, mapping.AddressBookID, mapping.Href)
 		if err != nil {
 			return err
 		}
@@ -265,14 +265,11 @@ func (s *Service) recordPublicationConflict(
 			if !ok {
 				return store.ErrCardDAVStalePlan
 			}
-			person, err := s.store.GetPersonContext(ctx, *mapping.PersonID)
+			envelope, err := s.renderMappingEnvelope(ctx, snapshot, book, mapping)
 			if err != nil {
 				return err
 			}
-			localBody, localHash, err = s.renderPublicationCard(ctx, *person, book, mapping)
-			if err != nil {
-				return err
-			}
+			localBody, localHash = envelope.StoredBody, snapshot.Fingerprint
 		}
 	}
 	capture := store.CardDAVConflictCapture{
@@ -317,9 +314,10 @@ func (s *Service) prepareMappingConflict(
 	}
 	localTombstone := mapping.PersonID == nil || (existingConflict != nil && existingConflict.LocalTombstone)
 	localHash := mapping.LocalHash
-	var localBody []byte
+	var snapshot *store.PersonVCardSnapshot
 	if mapping.PersonID != nil && !localTombstone {
-		snapshot, err := s.store.LoadCardDAVPersonSnapshotContext(ctx, *mapping.PersonID, mapping.AddressBookID)
+		var err error
+		snapshot, err = s.store.LoadCardDAVPersonSnapshotContext(ctx, *mapping.PersonID, mapping.AddressBookID, mapping.Href)
 		if err != nil {
 			return store.CardDAVConflictCapture{}, false, err
 		}
@@ -341,17 +339,14 @@ func (s *Service) prepareMappingConflict(
 		return store.CardDAVConflictCapture{}, false, nil
 	}
 	var localEnvelope vcard.ResourceEnvelope
-	if mapping.PersonID != nil && !localTombstone {
-		person, err := s.store.GetPersonContext(ctx, *mapping.PersonID)
+	if snapshot != nil {
+		var err error
+		localEnvelope, err = s.renderMappingEnvelope(ctx, snapshot, book, &mapping)
 		if err != nil {
 			return store.CardDAVConflictCapture{}, false, err
 		}
-		localEnvelope, localHash, err = s.renderPublicationEnvelope(ctx, *person, book, &mapping)
-		if err != nil {
-			return store.CardDAVConflictCapture{}, false, err
-		}
-		localBody = localEnvelope.StoredBody
 	}
+	localBody := localEnvelope.StoredBody
 	if !unresolved && !localTombstone && !remoteTombstone {
 		localSemanticHash, err := SemanticHash(localBody)
 		if err != nil {

@@ -24,7 +24,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	require.NoError(t, err)
 	snapshot := func() *store.PersonVCardSnapshot {
 		t.Helper()
-		snap, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID)
+		snap, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
 		require.NoError(t, err)
 		return snap
 	}
@@ -48,7 +48,7 @@ func TestChatHandleEvidence(t *testing.T) {
 	unclassified := snapshot()
 	assert.Nil(t, unclassified.ChatHandles)
 	assert.Equal(t, before.Fingerprint, unclassified.Fingerprint)
-	assert.Greater(t, unclassified.ProjectionRevision, off.ProjectionRevision)
+	assert.Equal(t, off.ProjectionRevision, unclassified.ProjectionRevision)
 	signal, err := st.ResolveCommunicationServiceContext(ctx, "signal")
 	require.NoError(t, err)
 	classify := func(key string) {
@@ -66,10 +66,18 @@ func TestChatHandleEvidence(t *testing.T) {
 	assert.Greater(t, adopted.ProjectionRevision, classified.ProjectionRevision)
 	want := []store.PersonVCardChatHandle{{ObservationID: id, Service: "signal", Value: "alice.01", NormalizedValue: "alice.01"}}
 	assert.Equal(t, want, adopted.ChatHandles)
+	classify(anchor)
+	assert.Equal(t, id, record(full, anchor, "alice.01", store.ContactAddressUsername, nil))
+	assert.Equal(t, adopted.ProjectionRevision, snapshot().ProjectionRevision)
 	generic, err := st.LoadPersonVCardSnapshotContext(ctx, person.ID)
 	require.NoError(t, err)
 	assert.Nil(t, generic.ChatHandles)
 	assert.Equal(t, before.Fingerprint, generic.Fingerprint)
+	// A generic vCard commit must recheck the same handle-free fingerprint.
+	created, _, prepared := renderVCardEnvelope(t, st, person.ID,
+		[]byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Alice\r\nEND:VCARD\r\n"), "local", "Alice Example")
+	_, err = st.CommitVCardResourceEnvelopeContext(ctx, "book", "local", created.Revision, generic.Fingerprint, prepared)
+	require.NoError(t, err)
 	other := beeperidentity.Fallback("signal-account", "@other:bridge.example")
 	otherID, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", other, "Other Example")
 	require.NoError(t, err)
@@ -157,7 +165,7 @@ func TestChatHandleMergeAndPurge(t *testing.T) {
 	}, nil))
 	snapshot := func() *store.PersonVCardSnapshot {
 		t.Helper()
-		snap, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID)
+		snap, err := st.LoadCardDAVPersonSnapshotContext(ctx, person.ID, books[0].ID, "")
 		require.NoError(t, err)
 		return snap
 	}

@@ -10,10 +10,9 @@ import (
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
-// ProjectOptions scopes public chat handles to the selected publication book.
+// ProjectOptions selects the wire spelling of derived chat handles.
 type ProjectOptions struct {
-	Version     vcard.Version
-	ChatHandles bool
+	Version vcard.Version
 }
 
 // ProjectPersonEnvelope merges one semantic snapshot into an envelope and

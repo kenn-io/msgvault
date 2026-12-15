@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/telegram"
 )
 
 func linkTelegramHandle(t *testing.T, st *store.Store, personID int64) (int64, int64) {
@@ -22,20 +23,15 @@ func linkTelegramHandle(t *testing.T, st *store.Store, personID int64) (int64, i
 	require.NoError(t, err)
 	source, err := st.GetOrCreateSourceContext(ctx, "telegram", "telegram-fixture")
 	require.NoError(t, err)
-	observation, err := st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
-		SourceID: &source.ID, AddressKind: store.ContactAddressUsername, ServiceSlug: new("telegram"),
-		ProviderUserID: new(store.ProviderIdentityKey("telegram", "service", "", "12345")),
-		OriginalValue:  "alice", Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("user12345")},
-	})
-	require.NoError(t, err)
-	return pid, observation.Observation.Envelope.ID
+	require.NoError(t, telegram.RecordUsername(ctx, st, source.ID, "user12345", "alice"))
+	return pid, source.ID
 }
 
 func TestPublishChatHandles(t *testing.T) {
 	ctx := t.Context()
 	fixture := &mutationFixture{exactGet: true}
 	service, st, personID, book := seededMutationService(t, fixture)
-	pid, id := linkTelegramHandle(t, st, personID)
+	_, sourceID := linkTelegramHandle(t, st, personID)
 	roles := BookRoles{WriteTarget: true, Subscribed: true, LookupSource: true, ChatHandles: new(true)}
 	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
 	require.NoError(t, service.PublishPerson(ctx, personID))
@@ -69,12 +65,7 @@ func TestPublishChatHandles(t *testing.T) {
 	syncCard()
 	require.NoError(t, service.PublishPerson(ctx, personID))
 	assert.Contains(t, strings.ToLower(string(fixture.body)), line)
-	require.NoError(t, st.SupersedeParticipantObservationContext(ctx, pid, id, nil))
-	_, err := st.RecordContactObservationContext(ctx, pid, store.ParticipantContactObservationInput{
-		AddressKind: store.ContactAddressUsername, ServiceSlug: new("telegram"), OriginalValue: "renamed",
-		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
-	})
-	require.NoError(t, err)
+	require.NoError(t, telegram.RecordUsername(ctx, st, sourceID, "user12345", "renamed"))
 	require.NoError(t, service.ReconcilePublications(ctx))
 	assert.Equal(t, 1, strings.Count(string(fixture.body), "X-SOCIALPROFILE"))
 	assert.Contains(t, string(fixture.body), ":renamed")
@@ -296,4 +287,63 @@ func TestChatHandlesDoNotConflictWithSubscribedBookRename(t *testing.T) {
 	assert.Equal(t, other.body, renamed.RemoteBody)
 	assert.Equal(t, resource.LocalHash, renamed.LocalHash)
 	assert.Zero(t, other.puts)
+}
+
+func TestChatHandlesRequirePublicationInTarget(t *testing.T) {
+	ctx := t.Context()
+	fixture := &mutationFixture{body: conflictCard("alice", "Alice Example"), etag: `"base"`, exactGet: true}
+	server := httptest.NewServer(fixture.handler(t))
+	t.Cleanup(server.Close)
+	service, st, book := newPullService(t, server, false)
+	_, err := service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	mapping, err := st.GetCardDAVResourceContext(ctx, book.ID, book.CanonicalURL+"person.vcf")
+	require.NoError(t, err)
+	require.NotNil(t, mapping.PersonID)
+	personID := *mapping.PersonID
+	linkTelegramHandle(t, st, personID)
+	roles := BookRoles{WriteTarget: true, Subscribed: true, ChatHandles: new(true)}
+	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
+
+	fixture.setRemote(conflictCard("alice", "Alice Renamed"), `"renamed"`)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	conflicts, err := service.ListConflicts(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, conflicts)
+	renamed, err := st.GetCardDAVResourceContext(ctx, book.ID, mapping.Href)
+	require.NoError(t, err)
+	assert.Equal(t, mapping.LocalHash, renamed.LocalHash)
+	assert.Equal(t, fixture.body, renamed.RemoteBody)
+
+	addProjectedEmail(t, st, personID)
+	fixture.setRemote(conflictCard("alice", "Alice Changed"), `"changed"`)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	conflicts, err = service.ListConflicts(ctx)
+	require.NoError(t, err)
+	require.Len(t, conflicts, 1)
+	local, err := st.LoadPersonVCardSnapshotContext(ctx, personID)
+	require.NoError(t, err)
+	assert.Equal(t, local.Fingerprint, conflicts[0].LocalHash)
+	preview, err := service.PreviewConflictPublication(ctx, conflicts[0].ID)
+	require.NoError(t, err)
+	assert.NotContains(t, preview.VCard, "SOCIALPROFILE")
+	require.NoError(t, service.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepLocal))
+	assert.Contains(t, string(fixture.body), "alice.updated@example.test")
+	assert.NotContains(t, string(fixture.body), "SOCIALPROFILE")
+	_, err = st.GetCardDAVPublicationContext(ctx, personID)
+	require.ErrorIs(t, err, store.ErrCardDAVPublicationNotFound)
+
+	require.NoError(t, service.PublishPerson(ctx, personID))
+	require.Contains(t, string(fixture.body), "SERVICE-TYPE=telegram")
+	fixture.setRemote([]byte(strings.Replace(string(fixture.body), "SERVICE-TYPE=telegram", "SERVICE-TYPE=Telegram", 1)), `"recased"`)
+	_, err = service.Sync(ctx, SyncOptions{Full: true})
+	require.NoError(t, err)
+	require.NoError(t, service.ReconcilePublications(ctx))
+	assert.Equal(t, 1, strings.Count(string(fixture.body), "SOCIALPROFILE"))
+	roles.ChatHandles = new(false)
+	require.NoError(t, service.SetBookRoles(ctx, book.ID, roles))
+	require.NoError(t, service.ReconcilePublications(ctx))
+	assert.NotContains(t, string(fixture.body), "SOCIALPROFILE")
 }

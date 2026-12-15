@@ -1152,7 +1152,7 @@ func (s *Store) loadCardDAVPublicationReviewSourceTx(
 			break
 		}
 	}
-	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, source.Book.ID)
+	snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID, source.Book.ID, "")
 	if err != nil {
 		return nil, err
 	}

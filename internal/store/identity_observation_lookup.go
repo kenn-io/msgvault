@@ -129,9 +129,15 @@ func (s *Store) ClassifyParticipantIdentifierServiceContext(
 			UPDATE participant_identifiers
 			SET service_id = ?, scope_kind = ?, scope_value = ?
 			WHERE identifier_type = ? AND identifier_value = ?
+			  AND (service_id IS DISTINCT FROM ? OR scope_kind IS DISTINCT FROM ? OR scope_value IS DISTINCT FROM ?)
 			RETURNING participant_id
-		`, serviceID, scopeKind, scopeValue, identifierType, identifierValue).Scan(&participantID)
+		`, serviceID, scopeKind, scopeValue, identifierType, identifierValue, serviceID, scopeKind, scopeValue).Scan(&participantID)
 		if errors.Is(err, sql.ErrNoRows) {
+			// Unchanged classifications are common on repeat syncs.
+			_, exists, err := participantIdentifierTargetTx(ctx, tx, identifierType, identifierValue)
+			if err != nil || exists {
+				return err
+			}
 			return fmt.Errorf("%s %q: %w",
 				identifierType, identifierValue, ErrParticipantIdentifierNotFound)
 		}

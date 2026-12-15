@@ -253,47 +253,27 @@ func writeTarget(books []store.CardDAVAddressBook) (store.CardDAVAddressBook, bo
 	return store.CardDAVAddressBook{}, false
 }
 
-func (s *Service) renderPublicationCard(
-	ctx context.Context, person store.Person, book store.CardDAVAddressBook,
+// Render the same snapshot used for the mapping's conflict decision.
+func (s *Service) renderMappingEnvelope(
+	ctx context.Context, snapshot *store.PersonVCardSnapshot, book store.CardDAVAddressBook,
 	resource *store.CardDAVResource,
-) ([]byte, string, error) {
-	envelope, hash, err := s.renderPublicationEnvelope(ctx, person, book, resource)
+) (vcard.ResourceEnvelope, error) {
+	person := snapshot.Profile.Person
+	source := &store.CardDAVPublicationReviewSource{Person: person, Snapshot: snapshot, Book: book, Resource: resource}
+	var err error
+	source.Envelope, err = s.store.GetVCardResourceEnvelopeContext(ctx, fmt.Sprintf("carddav:%d", book.ID), resource.Href)
 	if err != nil {
-		return nil, "", err
+		return vcard.ResourceEnvelope{}, err
 	}
-	return envelope.StoredBody, hash, nil
-}
-
-// renderPublicationEnvelope returns the local card with its ownership
-// metadata and the person fingerprint it was rendered from.
-func (s *Service) renderPublicationEnvelope(
-	ctx context.Context, person store.Person, book store.CardDAVAddressBook,
-	resource *store.CardDAVResource,
-) (vcard.ResourceEnvelope, string, error) {
-	snapshot, err := s.store.LoadCardDAVPersonSnapshotContext(ctx, person.ID, book.ID)
+	source.Publication, err = s.store.GetCardDAVPublicationContext(ctx, person.ID)
+	if err != nil && !errors.Is(err, store.ErrCardDAVPublicationNotFound) {
+		return vcard.ResourceEnvelope{}, err
+	}
+	source.HasImportedNameHistory, err = s.store.HasCardDAVImportedNameHistoryContext(ctx, book.ID, person.ID, resource.Href)
 	if err != nil {
-		return vcard.ResourceEnvelope{}, "", err
+		return vcard.ResourceEnvelope{}, err
 	}
-	source := &store.CardDAVPublicationReviewSource{Person: snapshot.Profile.Person, Snapshot: snapshot, Book: book, Resource: resource}
-	if resource != nil {
-		source.Envelope, err = s.store.GetVCardResourceEnvelopeContext(ctx, fmt.Sprintf("carddav:%d", book.ID), resource.Href)
-		if err != nil {
-			return vcard.ResourceEnvelope{}, "", err
-		}
-		source.Publication, err = s.store.GetCardDAVPublicationContext(ctx, person.ID)
-		if err != nil && !errors.Is(err, store.ErrCardDAVPublicationNotFound) {
-			return vcard.ResourceEnvelope{}, "", err
-		}
-		source.HasImportedNameHistory, err = s.store.HasCardDAVImportedNameHistoryContext(ctx, book.ID, person.ID, resource.Href)
-		if err != nil {
-			return vcard.ResourceEnvelope{}, "", err
-		}
-	}
-	envelope, err := s.preparePublicationEnvelope(source)
-	if err != nil {
-		return vcard.ResourceEnvelope{}, "", err
-	}
-	return envelope, snapshot.Fingerprint, nil
+	return s.preparePublicationEnvelope(source)
 }
 
 func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationReviewSource) (vcard.ResourceEnvelope, error) {
@@ -331,7 +311,7 @@ func (s *Service) preparePublicationEnvelope(source *store.CardDAVPublicationRev
 		envelope.Href = envelope.SourceResourceUID
 		envelope.CanonicalPersonUID = person.VCardUID
 	}
-	opts := vcardmap.ProjectOptions{Version: version, ChatHandles: book.IsWriteTarget && book.IsChatHandles}
+	opts := vcardmap.ProjectOptions{Version: version}
 	prepared, err := opts.ProjectPersonEnvelope(*snapshot, envelope)
 	if err != nil {
 		return vcard.ResourceEnvelope{}, fmt.Errorf("project person for CardDAV publication: %w", err)

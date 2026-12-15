@@ -494,7 +494,8 @@ func (s *Store) RecordContactObservationContext(
 				return err
 			}
 		}
-		if !skipConversationSupport && (input.AddressKind == ContactAddressUsername || input.AddressKind == ContactAddressURL) {
+		if !skipConversationSupport && input.ScopeKind == nil && input.ScopeValue == nil &&
+			(input.AddressKind == ContactAddressUsername || (input.AddressKind == ContactAddressURL && hasService)) {
 			if err := s.bumpParticipantPersonsVCardProjectionsTx(ctx, tx, participantID); err != nil {
 				return err
 			}

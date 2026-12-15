@@ -191,7 +191,13 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 		if err != nil {
 			return err
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, plan.PersonID, plan.AddressBookID)
+		// Unpublishing clears desired before confirmation or conflict capture.
+		// Its tombstone must use the same handle-free fingerprint throughout.
+		var publishBookID int64
+		if plan.Desired {
+			publishBookID = plan.AddressBookID
+		}
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, plan.PersonID, publishBookID, "")
 		if err != nil {
 			return err
 		}
@@ -646,7 +652,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 		if generation != current.ConnectionGeneration || bookRevision != current.BookSyncRevision {
 			return ErrCardDAVStalePlan
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, current.PersonID, current.AddressBookID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, current.PersonID, current.AddressBookID, current.Href)
 		if err != nil {
 			return err
 		}

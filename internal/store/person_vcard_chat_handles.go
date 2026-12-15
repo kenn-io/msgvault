@@ -27,10 +27,28 @@ func (h PersonVCardChatHandle) IdentityKey() string {
 	return addressIdentityKey(h.Service, "", "", h.NormalizedValue)
 }
 
-func loadPersonVCardChatHandlesTx(ctx context.Context, tx *loggedTx, personID, bookID int64) ([]PersonVCardChatHandle, error) {
+// VCardProjection returns the wire value and service parameter shared by
+// publication and validation of a frozen create retry.
+func (h PersonVCardChatHandle) VCardProjection(version vcard.Version) (PersonContactPointVCardProjection, string) {
+	if version == vcard.Version30 {
+		return PersonContactPointVCardProjection{
+			Property: "X-SOCIALPROFILE", Value: vcard.EscapeText(h.Value), ServiceType: &h.Service,
+		}, "type"
+	}
+	projection, _ := (PersonContactPoint{
+		AddressKind: ContactAddressSocial, ServiceSlug: &h.Service, OriginalValue: h.Value,
+	}).VCardProjection()
+	return projection, "SERVICE-TYPE"
+}
+
+func loadPersonVCardChatHandlesTx(ctx context.Context, tx *loggedTx, personID, bookID int64, href string) ([]PersonVCardChatHandle, error) {
 	var enabled bool
 	if err := tx.QueryRowContext(ctx, `SELECT is_write_target AND chat_handles
-		FROM carddav_address_books WHERE id = ?`, bookID).Scan(&enabled); err != nil {
+		AND (? = '' OR EXISTS (
+			SELECT 1 FROM carddav_publications
+			WHERE person_id = ? AND address_book_id = b.id AND href = ? AND desired = TRUE
+		))
+		FROM carddav_address_books b WHERE b.id = ?`, href, personID, href, bookID).Scan(&enabled); err != nil {
 		return nil, fmt.Errorf("read CardDAV chat handle consent: %w", err)
 	}
 	if !enabled {
@@ -117,15 +135,10 @@ func validateCardDAVRetryHandles(metadata []byte, handles []PersonVCardChatHandl
 		if !ok {
 			continue
 		}
-		serviceParam, value := "SERVICE-TYPE", handle.Value
-		if occurrence.Property.Name == "X-SOCIALPROFILE" {
-			serviceParam = "TYPE"
-			value = vcard.EscapeText(value)
-		} else if !vcard.IsURIValue(value) {
-			value = vcard.EscapeText(value)
-		}
+		projection, serviceParam := handle.VCardProjection(envelope.RenderMetadata.StoredVersion)
 		service := occurrence.Property.ParametersNamed(serviceParam)
-		if occurrence.Property.RawValue != value || len(service) != 1 || len(service[0].Values) != 1 || service[0].Values[0].Decoded != handle.Service {
+		if occurrence.Property.Name != projection.Property || occurrence.Property.RawValue != projection.Value ||
+			len(service) != 1 || len(service[0].Values) != 1 || !strings.EqualFold(service[0].Values[0].Decoded, handle.Service) {
 			return ErrCardDAVReviewStale
 		}
 	}
