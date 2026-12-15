@@ -993,7 +993,8 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 				return id
 			}
 			primary := ensure(tc.address)
-			if tc.scenario == "merged" {
+			switch tc.scenario {
+			case "merged":
 				primaryAddress := "+12025550123"
 				if tc.kind == "email" {
 					primaryAddress = "peer@example.test"
@@ -1001,7 +1002,7 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 				alias := primary
 				primary = ensure(primaryAddress)
 				require.NoError(t, st.MergeParticipants(alias, primary))
-			} else if tc.scenario == "ambiguous" {
+			case "ambiguous":
 				other, err := st.EnsureParticipant("other@example.test", "", "example.test")
 				require.NoError(t, err)
 				require.NoError(t, st.SetParticipantIdentifierContext(t.Context(), other, "apple_id", tc.address))
@@ -1011,10 +1012,11 @@ func TestResolveParticipantExistingIdentity(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, primary, resolved)
 			var count int
-			if tc.scenario == "primary" {
+			switch tc.scenario {
+			case "primary":
 				require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT count(*) FROM participant_identifiers WHERE participant_id = ? AND identifier_type = ? AND identifier_value = ?`), primary, "imessage", tc.address).Scan(&count))
 				assert.Equal(t, 1, count)
-			} else if tc.scenario == "merged" {
+			case "merged":
 				column := "phone_number"
 				if tc.kind == "email" {
 					column = "email_address"
