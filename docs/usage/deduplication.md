@@ -110,7 +110,9 @@ moved by `merge-account`. Preview one account first:
 msgvault deduplicate --account <name> --across-conversations --dry-run
 ```
 
-Review the conversation titles, exact match, unmatched and uncertain counts.
+Review the conversation titles, possible overlap, unmatched and uncertain counts.
+Possible overlaps needing review are not proven duplicates and do not receive a
+token unless the pair also has actionable exact matches.
 Exact matches with unique history are reported as needing review and stay visible.
 Apply only
 reviewed pairs by copying their tokens from the preview; repeat `--pair` to
@@ -126,8 +128,10 @@ attachment occurrences. In group chats it also compares sender identity.
 Repeats, competing copies anywhere in the source, missing evidence, replies to
 the archive copy, differing mentions, unique reactions or loop decisions,
 and uncertain MIME or attachment content remain visible for review. Source-deleted
-messages are skipped. If a selected pair changes after preview, the whole batch
-fails; run the preview again. `--dry-run` never writes, even with `--yes`.
+messages are skipped. Each token binds the rows to hide and their match evidence.
+If that action or its evidence changes, the whole batch fails; run the preview
+again. Renames and new unmatched messages do not invalidate a token. `--dry-run`
+never writes, even with `--yes`.
 
 The command prints a batch ID for `msgvault deduplicate --undo <batch-id>`,
 which restores visibility. No loop decisions are copied. This command deletes

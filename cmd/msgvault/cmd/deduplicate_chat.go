@@ -64,13 +64,13 @@ func runDeduplicateChat(cmd *cobra.Command, st *store.Store, dbPath string, sour
 		matched := 0
 		for _, p := range plan.Pairs {
 			matched += p.Matched
-			fmt.Printf("Archive %d %q → live %d %q: exact %d (needs review %d), unmatched archive %d, live %d; uncertain archive %d, live %d", p.ArchiveConversationID, p.ArchiveTitle, p.LiveConversationID, p.LiveTitle, p.Matched, p.Ambiguous, p.ArchiveUnmatched, p.LiveUnmatched, p.ArchiveAmbiguous, p.LiveAmbiguous)
+			fmt.Printf("Archive %d %q → live %d %q: possible overlap %d (needs review %d), unmatched archive %d, live %d; uncertain archive %d, live %d", p.ArchiveConversationID, p.ArchiveTitle, p.LiveConversationID, p.LiveTitle, p.Matched, p.Ambiguous, p.ArchiveUnmatched, p.LiveUnmatched, p.ArchiveAmbiguous, p.LiveAmbiguous)
 			if p.Matched > p.Ambiguous {
 				fmt.Printf("; --pair %d:%d:%s", p.ArchiveConversationID, p.LiveConversationID, p.Fingerprint)
 			}
 			fmt.Println()
 		}
-		fmt.Printf("Exact matches: %d; messages needing review: %d; skipped deleted at source: %d\n", matched, plan.NeedsReview, plan.SkippedDeleted)
+		fmt.Printf("Possible overlaps: %d; messages needing review: %d; skipped deleted at source: %d\n", matched, plan.NeedsReview, plan.SkippedDeleted)
 		fmt.Println("Dry run complete. No changes made.")
 		return nil
 	}
