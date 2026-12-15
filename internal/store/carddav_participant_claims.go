@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 
+	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
@@ -172,6 +174,48 @@ func cardDAVParticipantAddresses(body []byte) (map[cardDAVParticipantAddress]str
 	return addresses, true, incomplete
 }
 
+var cardDAVIMessageCloudID = regexp.MustCompile(`^@_[a-z0-9][a-z0-9.-]*_imessagecloud_(\+[1-9][0-9]*):beeper\.com$`)
+
+// A ghost's phone can support a retained card, but must stay out of the
+// participant holder index used to select a person for a new card.
+func cardDAVIMessageCloudPhonesTx(ctx context.Context, tx *loggedTx, add func(int64, cardDAVParticipantAddress)) error {
+	rows, err := tx.QueryContext(ctx, `SELECT pi.participant_id, pi.identifier_value, src.identifier, o.source_ref
+ FROM participant_identifiers pi
+ JOIN communication_services service ON service.id = pi.service_id AND service.slug = 'imessage'
+ JOIN participant_contact_observations o ON o.participant_id = pi.participant_id AND o.service_id = pi.service_id
+ JOIN sources src ON src.id = o.source_id AND src.source_type = 'beeper'
+ WHERE pi.identifier_type = 'beeper' AND pi.identifier_value LIKE '%imessagecloud%'
+ AND pi.scope_kind IS NULL AND pi.scope_value IS NULL
+ AND o.scope_kind IS NULL AND o.scope_value IS NULL
+ AND o.source = 'archive_observation' AND o.source_ref IS NOT NULL
+ AND o.active_until IS NULL AND o.superseded_at IS NULL AND `+FullObservationWhere("o"))
+	if err != nil {
+		return fmt.Errorf("read Beeper iMessage observations for CardDAV binding: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id int64
+		var identifier, account, sourceRef string
+		if err := rows.Scan(&id, &identifier, &account, &sourceRef); err != nil {
+			return err
+		}
+		// Verify the exact legacy ID or rebuild the account-qualified key.
+		// Both the account and the Matrix user ID can contain colons.
+		user, ok := strings.CutPrefix(sourceRef, "beeper:"+account+":")
+		if !ok || account == "" || (identifier != user && identifier != beeperidentity.Fallback(account, user)) {
+			continue
+		}
+		match := cardDAVIMessageCloudID.FindStringSubmatch(user)
+		if match == nil {
+			continue
+		}
+		if key, ok := cardDAVParticipantAddressValue(ContactAddressPhone, match[1]); ok {
+			add(id, key)
+		}
+	}
+	return rows.Err()
+}
+
 func cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conflicted, common map[cardDAVParticipantAddress]cardDAVPersonSet) (map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64]cardDAVPersonSet, map[int64][]int64, map[int64]cardDAVUncertainKinds, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT id, 'email', email_address FROM participants WHERE email_address IS NOT NULL
  UNION ALL SELECT id, 'phone', phone_number FROM participants WHERE phone_number IS NOT NULL
@@ -184,21 +228,11 @@ func cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conf
 	defer func() { _ = rows.Close() }()
 	var candidates, disputedCandidates, commonCandidates []cardDAVAddressMatch
 	participantKinds := map[int64]cardDAVUncertainKinds{}
-	for rows.Next() {
-		var id int64
-		var kind, value string
-		if err := rows.Scan(&id, &kind, &value); err != nil {
-			return nil, nil, nil, nil, nil, err
-		}
-		key, ok := cardDAVParticipantAddressFromIdentifier(kind, value)
-		if !ok {
-			continue
-		}
-		addressKind := key.kind
+	add := func(id int64, key cardDAVParticipantAddress) {
 		if participantKinds[id] == nil {
 			participantKinds[id] = cardDAVUncertainKinds{}
 		}
-		participantKinds[id][addressKind] = true
+		participantKinds[id][key.kind] = true
 		if len(claims[key]) > 0 {
 			candidates = append(candidates, cardDAVAddressMatch{id, key})
 		}
@@ -209,7 +243,20 @@ func cardDAVParticipantMatchesTx(ctx context.Context, tx *loggedTx, claims, conf
 			commonCandidates = append(commonCandidates, cardDAVAddressMatch{id, key})
 		}
 	}
+	for rows.Next() {
+		var id int64
+		var kind, value string
+		if err := rows.Scan(&id, &kind, &value); err != nil {
+			return nil, nil, nil, nil, nil, err
+		}
+		if key, ok := cardDAVParticipantAddressFromIdentifier(kind, value); ok {
+			add(id, key)
+		}
+	}
 	if err := rows.Err(); err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	if err := cardDAVIMessageCloudPhonesTx(ctx, tx, add); err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
 	matched, shadowed := cardDAVMatchCandidates(claims, candidates)

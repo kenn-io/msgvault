@@ -6,6 +6,8 @@ import (
 
 	Assert "github.com/stretchr/testify/assert"   //nolint:importas // Keep constructors available in nested assertion scopes.
 	Require "github.com/stretchr/testify/require" //nolint:importas // Keep constructors available in nested assertion scopes.
+	"go.kenn.io/msgvault/internal/beeperidentity"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -294,6 +296,92 @@ func TestCardDAVParticipantBindingPhoneAdmission(t *testing.T) {
 		applyParticipantBindingCards(t, st, account, book, card)
 		require.Empty(bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
 	})
+}
+
+func TestCardDAVParticipantBindingBeeperIMessageCloud(t *testing.T) {
+	assert := Assert.New(t)
+	require := Require.New(t)
+	ctx := t.Context()
+	st, account, book := newCardDAVResourceStore(t)
+	source, err := st.GetOrCreateSourceContext(ctx, "beeper", "imessage:éxample")
+	require.NoError(err)
+	const roomID = "!synthetic:beeper.com"
+	room, err := st.EnsureConversation(ctx, source.ID, roomID, "Synthetic")
+	require.NoError(err)
+	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, roomID, conversationpolicy.Full))
+	service, err := st.ResolveCommunicationServiceContext(ctx, "imessage")
+	require.NoError(err)
+	observe := func(identifier, user string) int64 {
+		t.Helper()
+		id, err := st.EnsureParticipantByIdentifierContext(ctx, "beeper", identifier, "")
+		require.NoError(err)
+		require.NoError(st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", identifier, &service.ID, nil, nil))
+		key := beeperidentity.Fallback(source.Identifier, user)
+		_, err = st.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
+			SourceID: &source.ID, ConversationID: &room, ServiceSlug: &service.Slug,
+			AddressKind: store.ContactAddressProviderIdentity, OriginalValue: key, ProviderUserID: &key,
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation, SourceRef: new("beeper:" + source.Identifier + ":" + user)},
+		})
+		require.NoError(err)
+		return id
+	}
+
+	const user = "@_alex_imessagecloud_+12025550100:beeper.com"
+	ghost := observe(beeperidentity.Fallback(source.Identifier, user), user)
+	const legacy = "@_sam_imessagecloud_+12025550100:beeper.com"
+	raw := observe(legacy, legacy)
+	for _, invalid := range []string{
+		"@_alex_imessagecloud_+12025550100:beeper.com.example.test",
+		"@_alex_imessagecloud_2025550100:beeper.com",
+		"@_alex_imessagecloud_+12025550100;ext=1:beeper.com",
+		"@_alex_other_imessagecloud_+12025550100:beeper.com",
+		"@_alex_imessagecloud_+12025550101:beeper.com",
+	} {
+		observe(beeperidentity.Fallback(source.Identifier, invalid), invalid)
+	}
+	observe(beeperidentity.Fallback("another-account", user), user)
+	observe("beeper:1:"+source.Identifier+":"+beeperidentity.EncodePart(user), user)
+	observe("@_unrelated_imessagecloud_+12025550100:beeper.com", user)
+	const unobserved = "@_unobserved_imessagecloud_+12025550100:beeper.com"
+	_, err = st.EnsureParticipantByIdentifierContext(ctx, "beeper", unobserved, "")
+	require.NoError(err)
+	require.NoError(st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", unobserved, &service.ID, nil, nil))
+	const scoped = "@_scoped_imessagecloud_+12025550100:beeper.com"
+	observe(scoped, scoped)
+	require.NoError(st.ClassifyParticipantIdentifierServiceContext(ctx, "beeper", scoped, &service.ID, new("account"), &source.Identifier))
+
+	plain, err := st.EnsureParticipantByPhone(ctx, "+12025550100", "Example", "imessage")
+	require.NoError(err)
+	card := phoneCard(book, "cloud", "tel:+1-202-555-0100")
+	applyParticipantBindingCards(t, st, account, book, card)
+	require.ElementsMatch([]int64{ghost, raw, plain}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
+	require.True(bindingOwned(t, st, ghost))
+	var links int
+	require.NoError(st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM participant_links`).Scan(&links))
+	assert.Zero(links)
+	_, err = st.ReconcileCardDAVParticipantBindingsContext(ctx, store.CardDAVParticipantBindingOptions{Undo: true})
+	require.NoError(err)
+	assert.Empty(bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
+
+	// A manual ghost owner blocks binding without attracting the new card.
+	const manual = "@_manual_imessagecloud_+12025550102:beeper.com"
+	member := observe(manual, manual)
+	owner, _, err := st.CreatePersonFromParticipantContext(ctx, member)
+	require.NoError(err)
+	other := phoneCard(book, "other", "+12025550102")
+	applyParticipantBindingCards(t, st, account, book, other)
+	mapped := bindingCardPerson(t, st, book, other.Href)
+	assert.NotEqual(owner.ID, mapped.ID)
+	assert.Empty(mapped.ParticipantIDs)
+	preview, err := st.ReconcileCardDAVParticipantBindingsContext(ctx, store.CardDAVParticipantBindingOptions{DryRun: true})
+	require.NoError(err)
+	assert.Equal([]store.CardDAVParticipantBindingConflict{
+		{ParticipantID: member, PersonIDs: []int64{owner.ID, mapped.ID}, Reason: "existing_person"},
+	}, preview.ConflictDetails)
+
+	require.NoError(st.SetConversationPolicyOverride(ctx, source.ID, roomID, conversationpolicy.Cold))
+	applyParticipantBindingCards(t, st, account, book)
+	assert.Equal([]int64{plain}, bindingCardPerson(t, st, book, card.Href).ParticipantIDs)
 }
 
 func TestCardDAVParticipantBindingManualPromotionAndLinkConfirmOwnership(t *testing.T) {

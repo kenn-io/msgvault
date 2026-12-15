@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-02"
+last_edited: "2026-12-15"
 title: CardDAV Contacts
 description: Bring address-book contacts into msgvault, publish selected profiles, and resolve competing edits.
 ---
@@ -306,6 +306,12 @@ binds subscribed contacts to matching archived participants. Email matches ignor
 case. Phone matches require `+`, `00`, or a numeric `tel:` phone context before
 using the archive's phone normalization. Names never establish
 a match. Phone extensions and service-scoped handles are excluded.
+
+For Beeper iMessage conversations, a retained card can also match the exact
+phone number in a bridge ID such as `@_alex_imessagecloud_+12025550100:beeper.com`.
+This requires a current iMessage observation from a Full conversation on the
+same Beeper account. The embedded number cannot select an existing profile
+when a new card arrives.
 
 Each match includes that participant's existing identity links. A saved person
 can cover several identity clusters; CardDAV does not create new links between
