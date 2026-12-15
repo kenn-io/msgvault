@@ -1351,17 +1351,46 @@ func TestObservedEmailInSearchAndDetail(t *testing.T) {
 	}
 }
 
+func TestObservedEmailLinkedToChat(t *testing.T) {
+	b := NewTestDataBuilder(t)
+	source := b.AddSourceWithType("archive@example.com", "gmail")
+	email := b.AddParticipant("alice@example.com", "example.com", "Alice")
+	chat := b.AddPhoneParticipant("+12025550102", "Alice Chat")
+	b.AddParticipantIdentifier(chat, "whatsapp", "+12025550102", "Alice Chat", true)
+	b.LinkCluster(email, chat)
+	b.AddFrom(b.AddMessage(MessageOpt{SourceID: source}), email, "Alice")
+	engine := b.BuildEngine()
+	want := []PersonIdentifier{
+		{Type: "email", Value: "alice@example.com", IsPrimary: true, Provenance: "participants", ParticipantID: email},
+		{Type: "whatsapp", Value: "+12025550102", DisplayValue: "Alice Chat", IsPrimary: true, Provenance: "participant_identifiers", ParticipantID: chat},
+	}
+	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: "alice@example.com", Page: PageSpec{Limit: 25}})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 1)
+	assert.ElementsMatch(t, want, response.Rows[0].Identifiers)
+	for _, ctx := range []Context{{}, {SourceIDs: []int64{source}}} {
+		detail, err := engine.GetPerson(t.Context(), email, ctx, []int64{email, chat})
+		require.NoError(t, err)
+		require.NotNil(t, detail)
+		assert.ElementsMatch(t, want, detail.Identifiers)
+	}
+}
+
 func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
 	b := NewTestDataBuilder(t)
 	source := b.AddSourceWithType("archive@example.com", "gmail")
 	email := b.AddParticipant("Alice@example.com", "example.com", "Alice")
 	phone := b.AddPhoneParticipant("+1 (202) 555-0101", "Alice Chat")
 	other := b.AddPhoneParticipant("+12025550101", "Alice Other")
+	alias := b.AddParticipant("alias@example.com", "example.com", "Alice Alias")
 	b.AddParticipantIdentifier(email, "email", "alice@EXAMPLE.com", "Alice mail", false)
 	b.AddParticipantIdentifier(email, "whatsapp", "alice@example.com", "", false)
 	b.AddParticipantIdentifier(phone, "whatsapp", "+12025550101", "", true)
+	b.AddParticipantIdentifier(other, "username", "+1202.555.0101", "", false)
+	b.AddParticipantIdentifier(alias, "imessage", "Alias@example.com", "", true)
 	b.LinkCluster(email, phone)
 	b.LinkCluster(email, other)
+	b.LinkCluster(email, alias)
 	msg := b.AddMessage(MessageOpt{SourceID: source})
 	b.AddFrom(msg, email, "Alice")
 	engine := b.BuildEngine()
@@ -1370,13 +1399,15 @@ func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
 		{Type: "whatsapp", Value: "alice@example.com", Provenance: "participant_identifiers", ParticipantID: email},
 		{Type: "whatsapp", Value: "+12025550101", IsPrimary: true, Provenance: "participant_identifiers", ParticipantID: phone},
 		{Type: "phone", Value: "+12025550101", IsPrimary: true, Provenance: "participants", ParticipantID: other},
+		{Type: "username", Value: "+1202.555.0101", Provenance: "participant_identifiers", ParticipantID: other},
+		{Type: "imessage", Value: "Alias@example.com", IsPrimary: true, Provenance: "participant_identifiers", ParticipantID: alias},
 	}
 	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: "Alice", Page: PageSpec{Limit: 25}})
 	require.NoError(t, err)
 	require.Len(t, response.Rows, 1)
 	assert.ElementsMatch(t, want, response.Rows[0].Identifiers)
 	for _, ctx := range []Context{{}, {SourceIDs: []int64{source}}} {
-		detail, err := engine.GetPerson(t.Context(), email, ctx, []int64{email, phone, other})
+		detail, err := engine.GetPerson(t.Context(), email, ctx, []int64{email, phone, other, alias})
 		require.NoError(t, err)
 		require.NotNil(t, detail)
 		assert.ElementsMatch(t, want, detail.Identifiers)
@@ -1386,18 +1417,24 @@ func TestObservedAddressesDeduplicateWithinMember(t *testing.T) {
 func TestObservedFormattedPhones(t *testing.T) {
 	b := NewTestDataBuilder(t)
 	source := b.AddSourceWithType("archive@example.com", "gmail")
-	legacy := b.AddPhoneParticipant("+1 (202) 555-0102", "Legacy")
+	const formatted = "+44 (0)20 7946 0018"
+	legacy := b.AddPhoneParticipant("  "+formatted+"  ", "Legacy")
 	stored := b.AddPhoneParticipant("+1 (202) 555-0103", "Stored")
 	b.AddParticipantIdentifier(stored, "phone", "+12025550103", "", false)
 	b.LinkCluster(legacy, stored)
 	message := b.AddMessage(MessageOpt{SourceID: source})
 	b.AddFrom(message, legacy, "Legacy")
 	engine := b.BuildEngine()
+	want := []PersonIdentifier{
+		{Type: "phone", Value: formatted, IsPrimary: true, Provenance: "participants", ParticipantID: legacy},
+		{Type: "phone", Value: "+12025550103", Provenance: "participant_identifiers", ParticipantID: stored},
+	}
+	response, err := engine.SearchPeople(t.Context(), PersonSearchRequest{Query: formatted, Page: PageSpec{Limit: 25}})
+	require.NoError(t, err)
+	require.Len(t, response.Rows, 1)
+	assert.ElementsMatch(t, want, response.Rows[0].Identifiers)
 	detail, err := engine.GetPerson(t.Context(), legacy, Context{}, []int64{legacy, stored})
 	require.NoError(t, err)
 	require.NotNil(t, detail)
-	assert.ElementsMatch(t, []PersonIdentifier{
-		{Type: "phone", Value: "+12025550102", DisplayValue: "+1 (202) 555-0102", IsPrimary: true, Provenance: "participants", ParticipantID: legacy},
-		{Type: "phone", Value: "+12025550103", Provenance: "participant_identifiers", ParticipantID: stored},
-	}, detail.Identifiers)
+	assert.ElementsMatch(t, want, detail.Identifiers)
 }
