@@ -617,6 +617,10 @@ func (imp *whatsAppBridgeImporter) importMessage(ctx context.Context, msg bridge
 	if msg.EditCount > 0 {
 		previousErrors := imp.sum.ErrorsCount
 		edit, err = imp.latestEdit(ctx, evt)
+		if errors.Is(err, mautrix.MNotFound) || errors.Is(err, mautrix.MForbidden) {
+			imp.sum.ErrorsCount++
+			return nil
+		}
 		if err != nil {
 			return err
 		}

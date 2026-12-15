@@ -412,6 +412,68 @@ func TestWhatsAppBridgeEncryptedMessageAndEdit(t *testing.T) {
 	assert.Equal(t, "revised", body)
 }
 
+func TestWhatsAppBridgeSkipsInaccessibleEdits(t *testing.T) {
+	const me = "@me:example.org"
+	const chat = "33611111111@s.whatsapp.net"
+	f := newBridgeFixture(t)
+	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
+	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', ?, '33600000001', '!room:example.org', '')`, chat)
+	f.message(t, chat, "33600000001", chat, "EDITED", "$edited", time.Now().Add(-time.Minute), 1)
+	var status atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/relations/") {
+			if code := int(status.Load()); code != 0 {
+				w.WriteHeader(code)
+				switch code {
+				case http.StatusForbidden:
+					_, _ = w.Write([]byte(`{"errcode":"M_FORBIDDEN","error":"refused"}`))
+				case http.StatusNotFound:
+					_, _ = w.Write([]byte(`{"errcode":"M_NOT_FOUND","error":"missing"}`))
+				default:
+					_, _ = w.Write([]byte(`{"errcode":"M_UNKNOWN_TOKEN","error":"expired"}`))
+				}
+				return
+			}
+			_, _ = w.Write([]byte(`{"chunk":[{"type":"m.room.message","event_id":"$edit","sender":"@a:example.org","origin_server_ts":2,"content":{"msgtype":"m.text","body":"* revised","m.new_content":{"msgtype":"m.text","body":"revised"},"m.relates_to":{"rel_type":"m.replace","event_id":"$edited"}}}]}`))
+			return
+		}
+		eventID := "$edited"
+		if strings.HasSuffix(r.URL.Path, "/$later") {
+			eventID = "$later"
+		}
+		_, _ = fmt.Fprintf(w, `{"type":"m.room.message","event_id":%q,"sender":"@a:example.org","origin_server_ts":1,"content":{"msgtype":"m.text","body":"original"}}`, eventID)
+	}))
+	defer server.Close()
+	client, err := mautrix.NewClient(server.URL, me, "token")
+	require.NoError(t, err)
+	client.DefaultHTTPRetries = 0
+	st := testutil.NewTestStore(t)
+	bridge, err := OpenWhatsAppBridge(t.Context(), f.path)
+	require.NoError(t, err)
+	defer func() { _ = bridge.Close() }()
+	runtime := &Runtime{Client: client}
+	_, err = ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
+	require.NoError(t, err)
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), whatsAppSourceType, "+33600000001")
+	require.NoError(t, err)
+	f.message(t, chat, "33600000001", chat, "LATER", "$later", time.Now(), 0)
+	for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+		status.Store(int32(code))
+		sum, syncErr := ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
+		require.NoError(t, syncErr)
+		assert.Equal(t, int64(1), sum.ErrorsCount)
+		ids, lookupErr := st.MessageExistsBatchContext(t.Context(), source.ID, []string{"EDITED", "LATER"})
+		require.NoError(t, lookupErr)
+		require.NotZero(t, ids["LATER"])
+		body, bodyErr := st.GetMessageBodyText(t.Context(), ids["EDITED"])
+		require.NoError(t, bodyErr)
+		assert.Equal(t, "revised", body)
+	}
+	status.Store(http.StatusUnauthorized)
+	_, err = ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
+	require.Error(t, err)
+}
+
 func TestWhatsAppBridgeLinksOldReplyWhenTargetArrivesLater(t *testing.T) {
 	const me = "@me:example.org"
 	const chat = "33611111111@s.whatsapp.net"
@@ -419,8 +481,18 @@ func TestWhatsAppBridgeLinksOldReplyWhenTargetArrivesLater(t *testing.T) {
 	f.exec(t, `INSERT INTO user_login VALUES ('whatsapp', ?, '33600000001')`, me)
 	f.exec(t, `INSERT INTO portal VALUES ('whatsapp', ?, '33600000001', '!room:example.org', '')`, chat)
 	f.message(t, chat, "33600000001", chat, "REPLY", "$reply", time.Now().Add(-30*24*time.Hour), 0)
+	f.message(t, chat, "33600000001", chat, "DELETED", "$deleted", time.Now().Add(-25*24*time.Hour), 0)
+	var deleted atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /_matrix/client/v3/rooms/{room}/event/{event}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("event") == "$deleted" {
+			if deleted.Load() {
+				_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$deleted","sender":"@a:example.org","unsigned":{"redacted_because":{"event_id":"$redact","type":"m.room.redaction"}},"content":{}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$deleted","sender":"@a:example.org","content":{"msgtype":"m.text","body":"old"}}`))
+			}
+			return
+		}
 		if r.PathValue("event") == "$reply" {
 			_, _ = w.Write([]byte(`{"type":"m.room.message","event_id":"$reply","sender":"@a:example.org","content":{"msgtype":"m.text","body":"reply","m.relates_to":{"m.in_reply_to":{"event_id":"$target"}}}}`))
 			return
@@ -451,6 +523,8 @@ func TestWhatsAppBridgeLinksOldReplyWhenTargetArrivesLater(t *testing.T) {
 	assert.False(t, reply.Valid)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sync_runs SET started_at = ? WHERE source_id = ? AND sync_type = ?`), time.Now().Add(-20*24*time.Hour), source.ID, WhatsAppBridgeSyncType)
 	require.NoError(t, err)
+	f.exec(t, `DELETE FROM message WHERE mxid = '$deleted'`)
+	deleted.Store(true)
 	f.message(t, chat, "33600000001", chat, "GAP", "$gap", time.Now().Add(-15*24*time.Hour), 0)
 	f.exec(t, `INSERT INTO whatsmeow_lid_map VALUES ('222', '33622222222')`)
 	f.exec(t, `INSERT INTO reaction VALUES ('whatsapp', ?, '', ?, '👍', ?, '33600000001', ?), ('whatsapp', ?, '', ?, '👍', ?, '33600000001', ?)`, chat+":"+chat+":TARGET", "33611111111", chat, time.Now().UnixNano(), chat+":"+chat+":TARGET", "lid-222", chat, time.Now().UnixNano())
@@ -458,6 +532,9 @@ func TestWhatsAppBridgeLinksOldReplyWhenTargetArrivesLater(t *testing.T) {
 	sum, err := ImportWhatsAppBridge(t.Context(), st, runtime, bridge, WhatsAppBridgeOptions{UserID: me})
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), sum.MessagesAdded)
+	stored, err := st.StoredMessagesContext(t.Context(), source.ID, whatsAppBridgeRawFormat, []string{"DELETED"})
+	require.NoError(t, err)
+	assert.True(t, stored["DELETED"].DeletedFromSourceAt.Valid)
 	var reactionCount int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions WHERE removed_at IS NULL AND reaction_value = '👍'`).Scan(&reactionCount))
 	assert.Equal(t, 2, reactionCount)
