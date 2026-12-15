@@ -3,6 +3,7 @@ package parcelsync
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/scheduler"
+	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
@@ -78,6 +80,13 @@ func TestSyncDatesAndDispatchLinks(t *testing.T) {
 	require.NoError(t, err)
 	var times []time.Time
 	for _, scan := range scans {
+		scanMsg, err := f.Store.GetMessageContext(t.Context(), scan.ID)
+		require.NoError(t, err)
+		assert.Len(t, scanMsg.LinkedMessageIDs, 62)
+		assert.Contains(t, scanMsg.LinkedMessageIDs, matching)
+		mail, err := f.Store.GetMessageContext(t.Context(), matching)
+		require.NoError(t, err)
+		assert.Contains(t, mail.LinkedMessageIDs, scan.ID)
 		times = append(times, scan.SentAt.Time.UTC())
 	}
 	assert.ElementsMatch(t, []time.Time{time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC), time.Date(2026, 12, 3, 9, 40, 0, 0, time.UTC)}, times)
@@ -174,18 +183,22 @@ func TestSyncKeepsDeliveryWhenRawIsMissing(t *testing.T) {
 	next, err := syncer.Sync(t.Context())
 	require.ErrorContains(t, err, "unreadable raw data")
 	assert.Equal(t, 1, next.Failed)
-	assert.Equal(t, 1, next.Added)
+	assert.Zero(t, next.Added)
 	after, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
 	require.NoError(t, err)
 	assert.Equal(t, id, after[key].ID)
 	assert.Nil(t, after[key].Raw)
+	missingScan := scanID(key, event{Description: "scan", Date: "December 3, 2026 04:40"})
+	notWritten, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{missingScan})
+	require.NoError(t, err)
+	assert.Zero(t, notWritten[missingScan].ID)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO message_raw (message_id, raw_data, raw_format, compression) VALUES (?, ?, ?, ?)`), id, []byte("not json"), "message_json", "")
 	require.NoError(t, err)
 	scan = `{"event":"second scan","date":"December 4, 2026 04:40"}`
 	corrupt, err := syncer.Sync(t.Context())
 	require.ErrorContains(t, err, "unreadable raw data")
 	assert.Equal(t, 1, corrupt.Failed)
-	assert.Equal(t, 1, corrupt.Added)
+	assert.Zero(t, corrupt.Added)
 	after, err = f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("not json"), after[key].Raw)
@@ -305,4 +318,138 @@ func TestScheduledFollowupReadsParcelAgain(t *testing.T) {
 		require.FailNow(t, "follow-up did not read Parcel")
 	}
 	assert.Equal(t, int32(2), reads.Load())
+}
+
+func TestSyncPreservesNewerScans(t *testing.T) {
+	for _, kind := range []string{statusMessageType, eventMessageType} {
+		t.Run(kind, func(t *testing.T) {
+			f := storetest.New(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC","status_code":2,"events":[{"event":"first","date":"2026-12-01"},{"event":"second","date":"2026-12-02"}]}]}`)
+			}))
+			defer server.Close()
+			client, err := NewClient("key")
+			require.NoError(t, err)
+			client.base = server.URL
+			syncer := NewSyncer(f.Store, client, "parcel@example.test")
+			first, err := syncer.Sync(t.Context())
+			require.NoError(t, err)
+			key := "fedex:ABC"
+			a := scanID(key, event{Description: "first", Date: "2026-12-01"})
+			b := scanID(key, event{Description: "second", Date: "2026-12-02"})
+			ids := []string{key, a, b}
+			stored, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", ids)
+			require.NoError(t, err)
+			target := key
+			if kind == eventMessageType {
+				target = a
+			}
+			var raw map[string]any
+			require.NoError(t, json.Unmarshal(stored[target].Raw, &raw))
+			metadata := raw["metadata"].(map[string]any)
+			metadata["future_key"] = "preserve"
+			future, err := json.Marshal(raw)
+			require.NoError(t, err)
+			_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE message_raw SET raw_data = ?, compression = '' WHERE message_id = ?`), future, stored[target].ID)
+			require.NoError(t, err)
+			summary, err := syncer.Sync(t.Context())
+			require.ErrorContains(t, err, "unreadable raw data")
+			assert.Equal(t, 1, summary.Failed)
+			if kind == eventMessageType {
+				assert.ErrorContains(t, err, a)
+				assert.Equal(t, 2, summary.Skipped)
+			}
+			after, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", ids)
+			require.NoError(t, err)
+			assert.Equal(t, future, after[target].Raw)
+		})
+	}
+}
+
+func TestSyncLetterOnlyTracking(t *testing.T) {
+	f := storetest.New(t)
+	var mail []int64
+	for i, subject := range []string{"Tracking ABC", "Tracking ABCD"} {
+		id := f.NewMessage().WithSourceMessageID(fmt.Sprintf("mail-%d", i)).WithSubject(subject).Create(t, f.Store)
+		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), fmt.Sprintf("<mail-%d@example.test>", i), id)
+		require.NoError(t, err)
+		require.NoError(t, f.Store.UpsertFTS(id, subject, "", "", "", ""))
+		mail = append(mail, id)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC","status_code":2}]}`)
+	}))
+	defer server.Close()
+	client, err := NewClient("key")
+	require.NoError(t, err)
+	client.base = server.URL
+	summary, err := NewSyncer(f.Store, client, "parcel@example.test").Sync(t.Context())
+	require.NoError(t, err)
+	found, err := f.Store.StoredMessagesContext(t.Context(), summary.SourceID, "message_json", []string{"fedex:ABC"})
+	require.NoError(t, err)
+	msg, err := f.Store.GetMessageContext(t.Context(), found["fedex:ABC"].ID)
+	require.NoError(t, err)
+	assert.Contains(t, msg.LinkedMessageIDs, mail[0])
+	assert.NotContains(t, msg.LinkedMessageIDs, mail[1])
+}
+
+func TestSyncRestoresScanLinksWhenSearchFails(t *testing.T) {
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("the deferred-index setup uses SQLite")
+	}
+	mail := f.NewMessage().WithSourceMessageID("mail").WithSubject("Tracking 123456").Create(t, f.Store)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<mail@example.test>", mail)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpsertFTS(mail, "Tracking 123456", "", "", "", ""))
+	events := `{"event":"A","date":"2026-12-01"},{"event":"B","date":"2026-12-02"}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"123456","status_code":2,"events":[%s]}]}`, events)
+	}))
+	defer server.Close()
+	client, err := NewClient("key")
+	require.NoError(t, err)
+	client.base = server.URL
+	first, err := NewSyncer(f.Store, client, "parcel@example.test").Sync(t.Context())
+	require.NoError(t, err)
+	key := "fedex:123456"
+	a := scanID(key, event{Description: "A", Date: "2026-12-01"})
+	b := scanID(key, event{Description: "B", Date: "2026-12-02"})
+	c := scanID(key, event{Description: "C", Date: "2026-12-03"})
+	before, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key, a, b})
+	require.NoError(t, err)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(before[b].Raw, &raw))
+	delete(raw, "related")
+	unlinked, err := json.Marshal(raw)
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(t.Context(), `UPDATE message_raw SET raw_data = ?, compression = '' WHERE message_id = ?`, unlinked, before[b].ID)
+	require.NoError(t, err)
+	var seq int
+	var name, path string
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), `PRAGMA database_list`).Scan(&seq, &name, &path))
+	_, err = f.Store.DB().ExecContext(t.Context(), `INSERT INTO archive_metadata (key,value) VALUES ('fts_rebuild_required','1') ON CONFLICT(key) DO UPDATE SET value='1'`)
+	require.NoError(t, err)
+	reopened, err := store.OpenForTest(t.Context(), path)
+	require.NoError(t, err)
+	defer reopened.Close()
+	finish, err := reopened.PrepareSchemaForDaemonContext(t.Context())
+	require.NoError(t, err)
+	require.NotNil(t, finish)
+	events = `{"event":"B","date":"2026-12-02"},{"event":"C","date":"2026-12-03"}`
+	summary, err := NewSyncer(reopened, client, "parcel@example.test").Sync(t.Context())
+	require.ErrorContains(t, err, "full-text search is unavailable")
+	assert.Equal(t, 1, summary.Failed)
+	after, err := reopened.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key, a, b, c})
+	require.NoError(t, err)
+	assert.Equal(t, before[a].Raw, after[a].Raw)
+	var repaired map[string]any
+	require.NoError(t, json.Unmarshal(after[b].Raw, &repaired))
+	assert.NotEmpty(t, repaired["related"])
+	for _, id := range []string{key, b, c} {
+		require.NotZero(t, after[id].ID)
+		msg, err := reopened.GetMessageContext(t.Context(), after[id].ID)
+		require.NoError(t, err)
+		assert.Contains(t, msg.LinkedMessageIDs, mail)
+	}
 }

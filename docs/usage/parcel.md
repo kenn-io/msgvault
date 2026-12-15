@@ -4,7 +4,7 @@ title: Parcel deliveries
 
 # Archive Parcel deliveries
 
-The Parcel source reads recent deliveries and archives each carrier scan and the current delivery status. It links dispatch emails that contain the full tracking number to the delivery. Parcel Premium and an API key are required.
+The Parcel source reads recent deliveries and archives each carrier scan and the current delivery status. It links dispatch emails that contain the full tracking number to the delivery status and each scan. The number matches as Parcel returns it or without spaces; other spacing may not match. Messages written by a newer version that cannot be safely updated are left alone and reported. Parcel Premium and an API key are required.
 
 Save the key in an owner-only file and configure the daemon:
 
