@@ -603,6 +603,7 @@ func querySummaryFromAPIMessage(msg store.APIMessage) query.MessageSummary {
 		Snippet:              msg.Snippet,
 		Labels:               msg.Labels,
 		HasAttachments:       msg.HasAttachments,
+		AttachmentCount:      msg.AttachmentCount,
 		HiddenTextPresent:    msg.HiddenTextPresent,
 		SizeEstimate:         msg.SizeEstimate,
 	}
