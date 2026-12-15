@@ -969,6 +969,41 @@ func TestTimelineRestoredViewRestartsPolling(t *testing.T) {
 	})
 }
 
+func TestTimelineCanceledRebuildRetryRestartsPolling(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := timelineModeModel()
+		shown := m.timelineState.result
+		m.timelineState.poll = 1
+		next, poll := m.Update(timelineLoadedMsg{poll: 1, fetched: true, requestID: m.timelineState.requestID, err: timeline.ErrActivityRebuildRequired})
+		m, ok := next.(Model)
+		require.True(t, ok)
+		require.NotNil(t, poll)
+		next, retry := m.Update(poll())
+		m, ok = next.(Model)
+		require.True(t, ok)
+		require.NotNil(t, retry)
+		require.True(t, m.timelineState.loading)
+		late := retry()
+		m, poll = sendKey(t, m, keyEsc())
+		assert.Same(t, shown, m.timelineState.result)
+		require.NotNil(t, poll)
+		next, _ = m.Update(late)
+		m, ok = next.(Model)
+		require.True(t, ok)
+		assert.Same(t, shown, m.timelineState.result)
+		next, refresh := m.Update(poll())
+		m, ok = next.(Model)
+		require.True(t, ok)
+		require.NotNil(t, refresh)
+		next, _ = m.Update(refresh())
+		m, ok = next.(Model)
+		require.True(t, ok)
+		backend, ok := m.timelineBackend.(*timelineModeBackend)
+		require.True(t, ok)
+		assert.Same(t, backend.result, m.timelineState.result)
+	})
+}
+
 func TestTimelineRefreshKeepsTheHighlightedRowWhenARefRepeats(t *testing.T) {
 	message := timeline.Entry{
 		Kind: "message", Ref: "msg:7",
