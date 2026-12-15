@@ -1,6 +1,7 @@
 package explorecatalog
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -53,7 +54,7 @@ func ParseConversationScope(values []string) ([]ScopeValue, error) {
 		kind, raw, _ := strings.Cut(value, ":")
 		id, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || id < 1 || (kind != "source" && kind != "conversation") {
-			return nil, fmt.Errorf("conversation_scope requires source:<id> or conversation:<id> with a positive integer ID")
+			return nil, errors.New("conversation_scope requires source:<id> or conversation:<id> with a positive integer ID")
 		}
 		scope = append(scope, ScopeValue{Value: value, ID: id, IsSource: kind == "source"})
 	}

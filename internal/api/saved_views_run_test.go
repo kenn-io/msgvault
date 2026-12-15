@@ -122,20 +122,16 @@ func TestRunSavedViewPreservesVersionedPipeMeaning(t *testing.T) {
 
 func TestRunSavedViewConversationScopeFullText(t *testing.T) {
 	t.Parallel()
-	st, engine := newExploreSearchFixture(t, []string{"alpha beta", "alpha", "gamma"})
-	srv := NewServerWithOptions(ServerOptions{
-		Config: &config.Config{Server: config.ServerConfig{APIPort: 8080}}, Store: st, SavedViewStore: st,
-		Engine: engine, Logger: testLogger(),
-	})
-	// Cleanup runs after t.Context() is canceled.
-	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+	srv, st := newScopedFullTextServer(t)
 	scoped := createRunTestView(t, st, "Scoped full text", `{"query":"alpha","search_mode":"full_text",
-		"filters":[{"field":"conversation_scope","operator":"in","values":["source:1","conversation:1"]}]}`)
+		"filters":[{"field":"conversation_scope","operator":"in","values":["source:2","conversation:101","conversation:103"]}]}`)
 	response, page := runSavedView(t, srv, scoped.ID, `{"limit":1}`)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.NotNil(t, page.TotalCount)
 	assert.Equal(t, int64(2), *page.TotalCount)
-	assert.Equal(t, []query.SavedViewScopeCount{{Value: "conversation:1", Count: 2}, {Value: "source:1", Count: 2}}, page.ScopeCounts)
+	assert.Equal(t, []query.SavedViewScopeCount{
+		{Value: "conversation:101", Count: 1}, {Value: "conversation:103", Count: 1}, {Value: "source:2", Count: 1},
+	}, page.ScopeCounts)
 
 	srv.lexicalCandidateCap = 1
 	response, page = runSavedView(t, srv, scoped.ID, `{}`)
@@ -143,6 +139,20 @@ func TestRunSavedViewConversationScopeFullText(t *testing.T) {
 	assert.True(t, page.CandidatePoolSaturated)
 	assert.Nil(t, page.TotalCount)
 	assert.Empty(t, page.ScopeCounts)
+
+	// The oldest match is outside the unfiltered pool. Either pure scope
+	// must find it before the cap, with an exact count.
+	for _, selector := range []string{"source:2", "conversation:103"} {
+		view := createRunTestView(t, st, selector, `{"query":"alpha","search_mode":"full_text",
+			"filters":[{"field":"conversation_scope","operator":"in","values":["`+selector+`"]}]}`)
+		resp, exact := runSavedView(t, srv, view.ID, `{}`)
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		assert.False(t, exact.CandidatePoolSaturated)
+		require.Len(t, exact.Rows, 1)
+		require.NotNil(t, exact.Rows[0].AnchorMessageID)
+		assert.Equal(t, int64(3), *exact.Rows[0].AnchorMessageID)
+		assert.Equal(t, []query.SavedViewScopeCount{{Value: selector, Count: 1}}, exact.ScopeCounts)
+	}
 }
 
 func TestRunSavedViewExecutesGroupsAtTheFirstChainLevel(t *testing.T) {
@@ -467,6 +477,7 @@ func TestConversationScopeFilterValidation(t *testing.T) {
 	t.Parallel()
 	srv, _ := newSavedViewRunTestServer(t)
 	for _, filters := range []string{
+		`{"field":"conversation_scope","operator":"in","values":["source:1"," conversation:812 "]}`,
 		`{"field":"conversation_scope","operator":"in","values":["source:1","conversation:0"]}`,
 		`{"field":"conversation_scope","operator":"eq","values":["source:1"]},{"field":"conversation_scope","operator":"eq","values":["conversation:103"]}`,
 	} {

@@ -149,8 +149,12 @@ func validateSavedViewFilter(filter SavedViewFilter) error {
 		return errors.New(".values must not be empty")
 	}
 	for j, value := range filter.Values {
-		if strings.TrimSpace(value) == "" {
+		trimmed := strings.TrimSpace(value)
+		if trimmed == "" {
 			return fmt.Errorf(".values[%d] must not be empty", j)
+		}
+		if filter.Field == explorecatalog.FilterConversationScope && trimmed != value {
+			return fmt.Errorf(".values[%d] must not contain leading or trailing whitespace", j)
 		}
 	}
 	return nil

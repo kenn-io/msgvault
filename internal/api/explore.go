@@ -1570,41 +1570,16 @@ func (s *Server) resolveExploreSearch(ctx context.Context, w http.ResponseWriter
 	}, "", true
 }
 
-// applyLexicalFilterPushdown narrows the parsed search query with the
-// request filters the candidate resolvers evaluate natively — source,
-// message_type, mailing_list, after, and before — so the bounded candidate
-// cap applies
-// to the filtered population instead of truncating it before the filters
-// run. Both resolvers share it: the lexical resolver pushes the narrowed
-// query into SQLite FTS5, and the vector resolver builds its backend
-// filter from the narrowed query so semantic and hybrid candidates obey
-// identical intersection semantics. Participant, domain, and deletion
-// filters stay DuckDB-side: they need junction or derived data the
-// resolvers do not model, and re-applying every filter analytically keeps
-// deferred dimensions correct (pushdown only shrinks the candidate set,
-// never widens results).
-//
-// Pushed dimensions intersect with any equivalent operator already present
-// in the query text (in:, message_type:, list:, after:, before:). The candidate
-// set therefore never grows beyond what the parsed query alone would match. The
-// returned bool is false when such an intersection is empty, meaning the
-// combined predicate can match no messages and the resolver should skip
-// the index entirely.
+// applyLexicalFilterPushdown intersects supported filters with query operators
+// before the lexical and vector candidate caps. All filters still apply in
+// the analytical query. An empty intersection lets us skip the index.
 func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) bool {
-	// AccountIDs and ConversationIDs intersect. Leave their union in
-	// conversation_scope to the analytical predicate.
 	parsed.AccountScopes = append(parsed.AccountScopes, search.CloneAccountScopes(filters.AccountScopes)...)
-	if len(filters.SourceIDs) > 0 {
-		if len(parsed.AccountIDs) == 0 {
-			parsed.AccountIDs = slices.Clone(filters.SourceIDs)
-		} else {
-			parsed.AccountIDs = slices.DeleteFunc(slices.Clone(parsed.AccountIDs), func(id int64) bool {
-				return !slices.Contains(filters.SourceIDs, id)
-			})
-			if len(parsed.AccountIDs) == 0 {
-				return false
-			}
-		}
+	if len(filters.SourceIDs) > 0 && !intersectExploreIDs(&parsed.AccountIDs, filters.SourceIDs) {
+		return false
+	}
+	if !pushConversationScope(parsed, filters.ConversationScope) {
+		return false
 	}
 	if len(filters.MessageTypes) > 0 {
 		// The parser lowercases message_type: values and stored types are
@@ -1637,6 +1612,40 @@ func applyLexicalFilterPushdown(parsed *search.Query, filters query.Context) boo
 		parsed.BeforeDate = &bound
 	}
 	return true
+}
+
+func pushConversationScope(parsed *search.Query, scope []explorecatalog.ScopeValue) bool {
+	if len(scope) == 0 {
+		return true
+	}
+	ids := make([]int64, len(scope))
+	for i, item := range scope {
+		// Search ANDs source and conversation IDs. Only the analytical
+		// predicate can express the union in a mixed scope.
+		if item.IsSource != scope[0].IsSource {
+			return true
+		}
+		ids[i] = item.ID
+	}
+	if scope[0].IsSource {
+		return intersectExploreIDs(&parsed.AccountIDs, ids)
+	}
+	return intersectExploreIDs(&parsed.ConversationIDs, ids)
+}
+
+func intersectExploreIDs(parsed *[]int64, allowed []int64) bool {
+	// Only nil is unrestricted. An explicit empty conversation_id set
+	// already matches nothing and must stay empty.
+	if *parsed == nil {
+		*parsed = slices.Clone(allowed)
+	} else {
+		set := make(map[int64]bool, len(allowed))
+		for _, id := range allowed {
+			set[id] = true
+		}
+		*parsed = slices.DeleteFunc(slices.Clone(*parsed), func(id int64) bool { return !set[id] })
+	}
+	return len(*parsed) > 0
 }
 
 func requireCompleteCandidatePool(w http.ResponseWriter, spec query.SearchSpec) bool {

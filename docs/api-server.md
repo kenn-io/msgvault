@@ -3721,6 +3721,10 @@ the selected entries from that source. Entries retain their original
 accounts. The view leaves other history in place and infers no network.
 After a purge, a reused local ID can select different history.
 
+When a search mixes whole sources and individual conversations, Explore
+applies the candidate cap before filtering by that scope. If
+`candidate_pool_saturated` is true, narrow the query to avoid missing matches.
+
 Provider mailbox filters accept `inbox_state` values `inbox`, `outside`, or
 `unknown`, and `read_state` values `unread`, `read`, or `unknown`. Each dimension
 appears at most once. These are the provider facts last
