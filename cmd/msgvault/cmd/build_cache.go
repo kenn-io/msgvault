@@ -165,26 +165,33 @@ func lockCacheAndInvalidateSyncState(s *store.Store, analyticsDir string) (func(
 		return nil, err
 	}
 	defer releasePolicy()
-	readerLock, err := cacheBuildFileLock(analyticsDir)
-	if err != nil {
-		_ = builderLock.Unlock()
-		return nil, err
-	}
-	if err = readerLock.Lock(); err != nil {
-		_ = builderLock.Unlock()
-		return nil, fmt.Errorf("acquire cache publication lock: %w", err)
-	}
-	invalidateErr := invalidateSyncStateFile(query.CacheStatePath(analyticsDir))
-	unlockErr := readerLock.Unlock()
-	if err := errors.Join(
-		wrapError(invalidateErr, "invalidate analytics cache before mutation"),
-		wrapError(unlockErr, "unlock analytics cache"),
-	); err != nil {
+	if err := invalidateCacheWithPublicationLock(context.Background(), analyticsDir, func() error {
+		return invalidateSyncStateFile(query.CacheStatePath(analyticsDir))
+	}); err != nil {
 		return nil, errors.Join(err, wrapError(builderLock.Unlock(), "unlock cache builder lock"))
 	}
+
 	release := func() error { return wrapError(builderLock.Unlock(), "unlock cache builder lock") }
 
 	return release, nil
+}
+
+// invalidateCacheWithPublicationLock drains readers before invalidating the
+// commit marker. The caller holds the builder lock and any policy fence.
+func invalidateCacheWithPublicationLock(ctx context.Context, analyticsDir string, invalidate func() error) error {
+	lock, err := cacheBuildFileLock(analyticsDir)
+	if err != nil {
+		return err
+	}
+	locked, err := lock.TryLockContext(ctx, 50*time.Millisecond)
+	if err != nil {
+		return fmt.Errorf("acquire cache publication lock: %w", err)
+	}
+	if !locked {
+		return errors.New("cache publication lock not acquired")
+	}
+	return errors.Join(wrapError(invalidate(), "invalidate analytics cache before mutation"),
+		wrapError(lock.Unlock(), "unlock analytics cache"))
 }
 
 func wrapError(err error, message string) error {

@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -1166,52 +1167,62 @@ func TestBackupVerifyReportsBeforeFirstProgressEvent(t *testing.T) {
 }
 
 func TestBackupRestoreRebuildsAnalyticsForReplacement(t *testing.T) {
-	ctx := t.Context()
-	makeArchive := func(dir, subject string) []int64 {
-		t.Helper()
-		dbPath := filepath.Join(dir, "msgvault.db")
-		st := testutil.NewSQLiteTestStoreAt(t, dbPath)
-		source, err := st.GetOrCreateSource("gmail", "reader@example.test")
-		require.NoError(t, err)
-		conv, err := st.EnsureConversation(ctx, source.ID, "thread", "Thread")
-		require.NoError(t, err)
-		var ids []int64
-		for i := range 2 {
-			id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: strconv.Itoa(i), MessageType: store.MessageTypeEmail, Subject: sql.NullString{String: subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+	for _, separate := range []bool{false, true} {
+		t.Run(map[bool]string{false: "overwrite", true: "separate database without overwrite"}[separate], func(t *testing.T) {
+			ctx := t.Context()
+			makeArchive := func(dir, subject string) []int64 {
+				t.Helper()
+				dbPath := filepath.Join(dir, "msgvault.db")
+				st := testutil.NewSQLiteTestStoreAt(t, dbPath)
+				source, err := st.GetOrCreateSource("gmail", "reader@example.test")
+				require.NoError(t, err)
+				conv, err := st.EnsureConversation(ctx, source.ID, "thread", "Thread")
+				require.NoError(t, err)
+				var ids []int64
+				for i := range 2 {
+					id, err := st.UpsertMessage(&store.Message{SourceID: source.ID, ConversationID: conv, SourceMessageID: strconv.Itoa(i), MessageType: store.MessageTypeEmail, Subject: sql.NullString{String: subject, Valid: true}, SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
+					require.NoError(t, err)
+					ids = append(ids, id)
+				}
+				require.NoError(t, st.Close())
+				require.NoError(t, os.MkdirAll(filepath.Join(dir, "attachments"), 0700))
+				_, err = buildCache(ctx, dbPath, filepath.Join(dir, "analytics"), true)
+				require.NoError(t, err)
+				return ids
+			}
+			source, target := t.TempDir(), t.TempDir()
+			sourceIDs := makeArchive(source, "Daylily")
+			targetIDs := makeArchive(target, "Marigold")
+			require.Equal(t, sourceIDs, targetIDs)
+			repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
 			require.NoError(t, err)
-			ids = append(ids, id)
-		}
-		require.NoError(t, st.Close())
-		require.NoError(t, os.MkdirAll(filepath.Join(dir, "attachments"), 0700))
-		_, err = buildCache(ctx, dbPath, filepath.Join(dir, "analytics"), true)
-		require.NoError(t, err)
-		return ids
-	}
-	source, target := t.TempDir(), t.TempDir()
-	// The analytics tree may live outside the data directory via a symlink.
-	require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(target, "analytics")))
-	sourceIDs := makeArchive(source, "Daylily")
-	targetIDs := makeArchive(target, "Marigold")
-	require.Equal(t, sourceIDs, targetIDs)
-	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
-	require.NoError(t, err)
-	_, err = backup.Create(ctx, repo, backupapp.New("test"), backup.CreateOptions{DBPath: filepath.Join(source, "msgvault.db"), ContentDir: filepath.Join(source, "attachments"), DataDir: source})
-	require.NoError(t, err)
-	cfg := &config.Config{Data: config.DataConfig{DataDir: target}}
-	coordinator, _, err := backupRestoreTargetCoordinator(target, true, cfg)
-	require.NoError(t, err)
-	_, err = backup.Restore(ctx, repo, backupapp.New("test"), backup.RestoreOptions{TargetDir: target, Overwrite: true, TargetCoordinator: coordinator})
-	require.NoError(t, err)
-	dbPath, analytics := filepath.Join(target, "msgvault.db"), filepath.Join(target, "analytics")
-	_, err = buildCacheAuto(ctx, dbPath, analytics)
-	require.NoError(t, err)
-	engine, err := query.NewDuckDBEngine(ctx, analytics, dbPath, nil)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, engine.Close()) }()
-	for term, want := range map[string][]int64{"Daylily": sourceIDs, "Marigold": {}} {
-		rows, err := engine.SearchFast(ctx, search.Parse(term), query.MessageFilter{}, 10, 0)
-		require.NoError(t, err)
-		assert.Equal(t, want, summaryIDs(rows), term)
+			_, err = backup.Create(ctx, repo, backupapp.New("test"), backup.CreateOptions{DBPath: filepath.Join(source, "msgvault.db"), ContentDir: filepath.Join(source, "attachments"), DataDir: source})
+			require.NoError(t, err)
+			dataDir := target
+			if separate {
+				dataDir = target
+				target = t.TempDir()
+			}
+			cfg := &config.Config{Data: config.DataConfig{DataDir: dataDir}}
+			if separate {
+				cfg.Data.DatabaseURL = "file:" + filepath.Join(target, "msgvault.db")
+			}
+			coordinator, _, err := backupRestoreTargetCoordinator(target, !separate, cfg)
+			require.NoError(t, err)
+			_, err = backup.Restore(ctx, repo, backupapp.New("test"), backup.RestoreOptions{TargetDir: target, Overwrite: !separate, TargetCoordinator: coordinator})
+			require.NoError(t, err)
+			dbPath, analytics := filepath.Join(target, "msgvault.db"), filepath.Join(dataDir, "analytics")
+			_, err = buildCacheAuto(ctx, dbPath, analytics)
+			require.NoError(t, err)
+			engine, err := query.NewDuckDBEngine(ctx, analytics, dbPath, nil)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, engine.Close()) }()
+			for term, want := range map[string][]int64{"Daylily": sourceIDs, "Marigold": {}} {
+				rows, err := engine.SearchFast(ctx, search.Parse(term), query.MessageFilter{}, 10, 0)
+				require.NoError(t, err)
+				assert.Equal(t, want, summaryIDs(rows), term)
+			}
+		})
 	}
 }
 
@@ -1246,4 +1257,153 @@ func TestBackupRestoreInvalidatesAnalyticsBeforePublication(t *testing.T) {
 	readiness, err = query.InspectCacheReadiness(analytics)
 	require.NoError(t, err)
 	assert.NotEqual(t, query.CacheReady, readiness)
+}
+
+func TestRestoreCachePinnedPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		separate, overwrite, cache bool
+	}{
+		{"separate empty database", true, false, true},
+		{"unrelated overwrite", false, true, true},
+		{"unrelated empty cache", false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target, data := t.TempDir(), t.TempDir()
+			if tc.cache {
+				require.NoError(t, os.Mkdir(filepath.Join(target, "analytics"), 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(target, "analytics", "_last_sync.json"), []byte("old"), 0600))
+			}
+			cfg := &config.Config{Data: config.DataConfig{DataDir: data}}
+			if tc.separate {
+				require.NoError(t, os.Rename(filepath.Join(target, "analytics"), filepath.Join(data, "analytics")))
+				cfg.Data.DatabaseURL = "file:" + filepath.Join(target, "msgvault.db")
+			} else {
+				require.NoError(t, os.Mkdir(filepath.Join(data, "analytics"), 0700))
+				require.NoError(t, os.WriteFile(filepath.Join(data, "analytics", "_last_sync.json"), []byte("unrelated"), 0600))
+			}
+			coordinator, _, err := backupRestoreTargetCoordinator(target, tc.overwrite, cfg)
+			require.NoError(t, err)
+			root, err := os.OpenRoot(target)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, root.Close()) }()
+			lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
+			require.NoError(t, err)
+			require.NoError(t, lease.Release())
+			if tc.separate {
+				assert.NoFileExists(t, filepath.Join(data, "analytics", "_last_sync.json"))
+				assert.NoFileExists(t, filepath.Join(target, "analytics.builder.lock"))
+			} else {
+				content, err := os.ReadFile(filepath.Join(data, "analytics", "_last_sync.json"))
+				require.NoError(t, err)
+				assert.Equal(t, "unrelated", string(content))
+				if tc.cache {
+					assert.NoFileExists(t, filepath.Join(target, "analytics", "_last_sync.json"))
+				} else {
+					assert.NoFileExists(t, filepath.Join(target, "analytics.builder.lock"))
+					assert.NoFileExists(t, filepath.Join(target, "analytics.build.lock"))
+				}
+			}
+		})
+	}
+}
+
+func TestRestoreCacheRejectsEscapingSymlink(t *testing.T) {
+	target, external := t.TempDir(), t.TempDir()
+	marker := filepath.Join(external, "_last_sync.json")
+	require.NoError(t, os.WriteFile(marker, []byte("external"), 0600))
+	if err := os.Symlink(external, filepath.Join(target, "analytics")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cfg := &config.Config{Data: config.DataConfig{DataDir: target}}
+	coordinator, _, err := backupRestoreTargetCoordinator(target, true, cfg)
+	require.NoError(t, err)
+	root, err := os.OpenRoot(target)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
+	require.Error(t, err)
+	require.Nil(t, lease)
+	contents, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	assert.Equal(t, "external", string(contents))
+}
+
+func TestRestoreCacheRejectsReplacedTargetPath(t *testing.T) {
+	parent := t.TempDir()
+	target := filepath.Join(parent, "target")
+	require.NoError(t, os.MkdirAll(filepath.Join(target, "analytics"), 0700))
+	marker := filepath.Join("analytics", "_last_sync.json")
+	require.NoError(t, os.WriteFile(filepath.Join(target, marker), []byte("original"), 0600))
+	root, err := os.OpenRoot(target)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	require.NoError(t, os.Rename(target, filepath.Join(parent, "moved")))
+	require.NoError(t, os.MkdirAll(filepath.Join(target, "analytics"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(target, marker), []byte("replacement"), 0600))
+	lease := &daemonRestoreTargetLease{targetRoot: root}
+	require.Error(t, lease.invalidateRestoreCache(t.Context(), root))
+	require.NoError(t, lease.Release())
+	for path, want := range map[string]string{filepath.Join(target, marker): "replacement", filepath.Join(parent, "moved", marker): "original"} {
+		contents, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Equal(t, want, string(contents))
+	}
+}
+
+func TestRestoreFailureReleasesCacheLock(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	source := t.TempDir()
+	db := filepath.Join(source, "msgvault.db")
+	st := testutil.NewSQLiteTestStoreAt(t, db)
+	require.NoError(t, st.Close())
+	require.NoError(t, os.Mkdir(filepath.Join(source, "attachments"), 0700))
+	repo, err := backup.Init(filepath.Join(t.TempDir(), "repo"))
+	require.NoError(t, err)
+	_, err = backup.Create(t.Context(), repo, backupapp.New("test"), backup.CreateOptions{DBPath: db, ContentDir: filepath.Join(source, "attachments"), DataDir: source})
+	require.NoError(t, err)
+	target := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(target, "analytics"), 0700))
+	marker := filepath.Join(target, "analytics", "_last_sync.json")
+	require.NoError(t, os.WriteFile(marker, []byte("old"), 0600))
+	cfg := &config.Config{Data: config.DataConfig{DataDir: target}}
+	coordinator, _, err := backupRestoreTargetCoordinator(target, true, cfg)
+	require.NoError(t, err)
+	_, err = backup.Restore(ctx, repo, backupapp.New("test"), backup.RestoreOptions{TargetDir: target, Overwrite: true, TargetCoordinator: coordinator, Progress: func(event backup.ProgressEvent) {
+		if event.Stage == backup.ProgressStageRestoreDB {
+			cancel()
+		}
+	}})
+	require.Error(t, err)
+	assert.NoFileExists(t, marker)
+	lock, err := cacheBuilderFileLock(filepath.Join(target, "analytics"))
+	require.NoError(t, err)
+	locked, err := lock.TryLock()
+	require.NoError(t, err)
+	require.True(t, locked)
+	require.NoError(t, lock.Unlock())
+}
+
+func TestRestoreCacheReleasesFirstLockWhenSecondCacheFails(t *testing.T) {
+	target, data, external := t.TempDir(), t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(target, "analytics"), 0700))
+	if err := os.Symlink(external, filepath.Join(data, "analytics")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	cfg := &config.Config{Data: config.DataConfig{DataDir: data, DatabaseURL: "file:" + filepath.Join(target, "msgvault.db")}}
+	coordinator, _, err := backupRestoreTargetCoordinator(target, true, cfg)
+	require.NoError(t, err)
+	root, err := os.OpenRoot(target)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	lease, err := coordinator.AcquireRestoreTarget(t.Context(), root)
+	require.Error(t, err)
+	require.Nil(t, lease)
+	lock, err := cacheBuilderFileLock(filepath.Join(target, "analytics"))
+	require.NoError(t, err)
+	locked, err := lock.TryLock()
+	require.NoError(t, err)
+	require.True(t, locked)
+	require.NoError(t, lock.Unlock())
 }
