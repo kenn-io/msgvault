@@ -1,6 +1,7 @@
 package imap
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -157,6 +158,10 @@ func TestRichDraftRejectsAmbiguousParagraphJoin(t *testing.T) {
 }
 
 func TestMatchDraftTextRepeatedPrefixAndWhitespace(t *testing.T) {
+	matchDraftText := func(plain, value string) (int, []int) {
+		matcher := newDraftTextMatcher(plain)
+		return matcher.match(0, value)
+	}
 	repeated := strings.Repeat("a", 16000)
 	start, positions := matchDraftText(repeated+"b", repeated+"c")
 	require.Equal(t, -1, start)
@@ -173,6 +178,10 @@ func TestMatchDraftTextRepeatedPrefixAndWhitespace(t *testing.T) {
 	start, positions = matchDraftText("prefix\t  Hello\nworld!", " Hello world")
 	require.Equal(t, len("prefix"), start)
 	require.Equal(t, []int{0, -1, -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, positions)
+	matcher := newDraftTextMatcher("a   Hello world")
+	start, positions = matcher.match(2, " Hello world")
+	require.Equal(t, 0, start)
+	require.Equal(t, len("  Hello world")+1, len(positions))
 	_, err := editDraftHTML("<p>a b</p>", "a  b", "a b")
 	require.ErrorContains(t, err, "ambiguous whitespace")
 }
@@ -215,4 +224,28 @@ func TestRichDraftLinkAddressEdits(t *testing.T) {
 	got, err = editDraftHTML(markup, "Hello https://example.test/old", "Hi https://example.test/old")
 	require.NoError(t, err)
 	require.Equal(t, strings.Replace(markup, "Hello", "Hi", 1), got)
+}
+
+func TestRichDraftManyWhitespaceSpans(t *testing.T) {
+	plain := strings.Repeat("one  two ", 4000) + "end"
+	markup := strings.Repeat("<span>one two </span>", 4000) + "<b>end</b>"
+	got, err := editDraftHTML(markup, plain, strings.TrimSuffix(plain, "end")+"finish")
+	require.NoError(t, err)
+	require.Equal(t, strings.TrimSuffix(markup, "end</b>")+"finish</b>", got)
+}
+
+func BenchmarkRichDraftManyWhitespaceSpans(b *testing.B) {
+	for _, n := range []int{1000, 4000} {
+		b.Run(fmt.Sprintf("spans=%d", n), func(b *testing.B) {
+			plain := strings.Repeat("one  two ", n) + "end"
+			markup := strings.Repeat("<span>one two </span>", n) + "<b>end</b>"
+			edited := strings.TrimSuffix(plain, "end") + "finish"
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := editDraftHTML(markup, plain, edited); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
 }

@@ -109,11 +109,46 @@ func terminalDraftBreak(suffix string) (int, int, bool) {
 	}
 }
 
-// matchDraftText maps plain offsets to HTML token offsets, allowing client
+// draftTextMatcher collapses plain text once while retaining byte offsets.
+type draftTextMatcher struct {
+	plain, collapsed string
+	offsets          []int
+}
+
+func draftTextSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+func collapseDraftText(s string, offsets *[]int) string {
+	var out strings.Builder
+	out.Grow(len(s))
+	for i := 0; i < len(s); {
+		if offsets != nil {
+			*offsets = append(*offsets, i)
+		}
+		if draftTextSpace(s[i]) {
+			out.WriteByte(' ')
+			for i < len(s) && draftTextSpace(s[i]) {
+				i++
+			}
+		} else {
+			out.WriteByte(s[i])
+			i++
+		}
+	}
+	return out.String()
+}
+
+func newDraftTextMatcher(plain string) draftTextMatcher {
+	m := draftTextMatcher{plain: plain}
+	m.collapsed = collapseDraftText(plain, &m.offsets)
+	return m
+}
+
+// match maps plain offsets to HTML token offsets, allowing client
 // wrapping and differing runs of HTML whitespace. Interior offsets of unequal
 // runs are deliberately unmappable so edits there fail closed.
-func matchDraftText(plain, value string) (int, []int) {
-	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+func (m *draftTextMatcher) match(from int, value string) (int, []int) {
+	plain := m.plain[from:]
+	isSpace := draftTextSpace
 	if len(plain) == 0 {
 		return -1, nil
 	}
@@ -125,38 +160,18 @@ func matchDraftText(plain, value string) (int, []int) {
 	} else if strings.Trim(value, " \t\r\n") == "" {
 		start = strings.IndexAny(plain, " \t\r\n")
 	} else {
-		// Search once in collapsed text, then translate only the winning
-		// offset. This avoids allocating positions for every failed prefix.
-		collapse := func(s string) string {
-			var out strings.Builder
-			out.Grow(len(s))
-			for i := 0; i < len(s); {
-				if isSpace(s[i]) {
-					out.WriteByte(' ')
-					for i < len(s) && isSpace(s[i]) {
-						i++
-					}
-				} else {
-					out.WriteByte(s[i])
-					i++
-				}
-			}
-			return out.String()
+		// from may fall inside a whitespace run; it is then the start of that
+		// run in the remaining plain text.
+		first := sort.SearchInts(m.offsets, from)
+		if first > 0 && (first == len(m.offsets) || m.offsets[first] != from) {
+			first--
 		}
-		at := strings.Index(collapse(plain), collapse(value))
+		at := strings.Index(m.collapsed[first:], collapseDraftText(value, nil))
 		if at >= 0 {
-			start = 0
-			for range at {
-				if isSpace(plain[start]) {
-					for start < len(plain) && isSpace(plain[start]) {
-						start++
-					}
-				} else {
-					start++
-				}
-			}
+			start = max(m.offsets[first+at], from) - from
 		}
 	}
+
 	if start < 0 {
 		return -1, nil
 	}
@@ -177,12 +192,13 @@ func matchDraftText(plain, value string) (int, []int) {
 			}
 			for k := 1; k <= i-pi; k++ {
 				pos := -1
-				if ambiguousEdge && (j == len(value) || k < i-pi) {
-					// The newline may represent markup outside this text token.
-				} else if i-pi == j-pj {
-					pos = pj + k
-				} else if k == i-pi {
-					pos = j
+				// A newline at an edge may represent markup outside this token.
+				if !ambiguousEdge || (j != len(value) && k == i-pi) {
+					if i-pi == j-pj {
+						pos = pj + k
+					} else if k == i-pi {
+						pos = j
+					}
 				}
 				positions = append(positions, pos)
 			}
@@ -229,6 +245,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	var spans []draftTextSpan
 	tok := xhtml.NewTokenizer(strings.NewReader(original))
 	plainAt, htmlAt := 0, 0
+	matcher := newDraftTextMatcher(plain)
 	hidden := ""
 	emptyAt := -1
 	block := ""
@@ -319,7 +336,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					continue
 				}
 			}
-			offset, positions := matchDraftText(plain[plainAt:], value)
+			offset, positions := matcher.match(plainAt, value)
 			if offset < 0 {
 				if strings.TrimSpace(value) != "" {
 					return "", errors.New("draft text and HTML alternatives differ")
