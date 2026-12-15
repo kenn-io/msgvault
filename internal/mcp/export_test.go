@@ -281,6 +281,44 @@ func TestListThread(t *testing.T) {
 	}
 }
 
+func TestCachedDownloadsFollowDedupVisibility(t *testing.T) {
+	x := newExportFixture(t)
+	ctx := t.Context()
+	x.h.attachmentsDir = t.TempDir()
+	sum := sha256.Sum256(exportMIME)
+	hash := hex.EncodeToString(sum[:])
+	createAttachmentFixture(t, x.h.attachmentsDir, hash, exportMIME)
+	require.NoError(t, x.f.Store.UpsertAttachment(ctx, x.withRaw, "copy.txt", "text/plain", hash[:2]+"/"+hash, hash, len(exportMIME)))
+	msg, err := x.engine.GetMessage(ctx, x.withRaw)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	require.Len(t, msg.Attachments, 1)
+	attachment := map[string]any{"attachment_id": float64(msg.Attachments[0].ID), "length": float64(10)}
+	eml := map[string]any{"id": float64(x.withRaw), "length": float64(10)}
+	checkVisible := func() {
+		t.Helper()
+		assert.Equal(t, hash, runTool[exportChunkResp](t, ToolGetAttachment, x.h.getAttachment, attachment).SHA256)
+		assert.Equal(t, hash, runTool[exportChunkResp](t, ToolExportEML, x.h.exportEML, eml).SHA256)
+	}
+	checkVisible()
+	_, err = x.f.Store.MergeDuplicates(ctx, x.noRaw, []int64{x.withRaw}, "batch")
+	require.NoError(t, err)
+	for _, args := range []map[string]any{attachment, eml} {
+		args["offset"], args["sha256"] = float64(10), hash
+	}
+	assert.Contains(t, resultText(t, runToolExpectError(t, ToolGetAttachment, x.h.getAttachment, attachment)), "download expired")
+	assert.Contains(t, resultText(t, runToolExpectError(t, ToolExportEML, x.h.exportEML, eml)), "download expired")
+	for _, args := range []map[string]any{attachment, eml} {
+		delete(args, "offset")
+		delete(args, "sha256")
+	}
+	assert.Contains(t, resultText(t, runToolExpectError(t, ToolGetAttachment, x.h.getAttachment, attachment)), "attachment not found")
+	assert.Contains(t, resultText(t, runToolExpectError(t, ToolExportEML, x.h.exportEML, eml)), "message not found")
+	_, err = x.f.Store.UndoDedup(ctx, "batch")
+	require.NoError(t, err)
+	checkVisible()
+}
+
 func TestGetAttachmentChunks(t *testing.T) {
 	checks := assert.New(t)
 	must := require.New(t)

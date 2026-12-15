@@ -2142,17 +2142,15 @@ func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolRes
 				return nil, err
 			}
 			snapshot := &downloadSnapshot{data: payload.data, attachment: payload}
-			if h.delegatedOnly {
-				snapshot.validate = func(ctx context.Context) error {
-					current, err := h.engine.GetAttachment(ctx, id)
-					if err != nil {
-						return newInternalError("authorize attachment chunk", err)
-					}
-					if current == nil || current.ContentHash != payload.metadata.ContentHash {
-						return errDownloadExpired
-					}
-					return nil
+			snapshot.validate = func(ctx context.Context) error {
+				current, err := h.engine.GetAttachment(ctx, id)
+				if err != nil {
+					return newInternalError("authorize attachment chunk", err)
 				}
+				if current == nil || current.ContentHash != payload.metadata.ContentHash {
+					return errDownloadExpired
+				}
+				return nil
 			}
 			return snapshot, nil
 		})

@@ -933,6 +933,50 @@ func TestFileGroupsCursorBindsRequestAndCacheRevision(t *testing.T) {
 	assert.Contains(t, staleResponse.Body.String(), "archive_revision_changed")
 }
 
+func TestSavedMessageAndAttachmentReadsFollowDedupVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := storetest.New(t)
+	keep := f.CreateMessage("keep")
+	id := f.CreateMessage("drop")
+	hash := strings.Repeat("ab", 32)
+	require.NoError(t, f.Store.UpsertAttachment(ctx, id, "drop.txt", "text/plain", "ab/"+hash, hash, 4))
+	require.NoError(t, f.Store.UpsertMessageRaw(id, rawMIMEWithInlineImage("logo", "image/png", []byte("logo"))))
+	attachmentID := apiSingleAttachmentID(t, f, id)
+	opts := ServerOptions{
+		Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
+		Store:  f.Store, Logger: testLogger(), BlobStore: fixedFileBlobStore{content: []byte("drop")},
+	}
+	fallback := NewServerWithOptions(opts).Router()
+	opts.Engine = query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	router := NewServerWithOptions(opts).Router()
+	message := fmt.Sprintf("/api/v1/messages/%d", id)
+	check := func(want int) {
+		t.Helper()
+		for _, path := range []string{
+			message, "/api/v1/cli/message?id=drop", inlineURL(id, "logo"),
+			fmt.Sprintf("/api/v1/attachments/%d", attachmentID),
+			"/api/v1/attachments/" + hash + "/content",
+		} {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, path, nil))
+			assert.Equal(t, want, w.Code, "%s: %s", path, w.Body)
+		}
+		w := httptest.NewRecorder()
+		fallback.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, message, nil))
+		assert.Equal(t, want, w.Code, "store fallback: %s", w.Body)
+	}
+	check(http.StatusOK)
+	_, err := f.Store.MergeDuplicates(ctx, keep, []int64{id}, "batch")
+	require.NoError(t, err)
+	check(http.StatusNotFound)
+	_, err = f.Store.UndoDedup(ctx, "batch")
+	require.NoError(t, err)
+	check(http.StatusOK)
+	require.NoError(t, f.Store.MarkMessageDeletedContext(ctx, f.Source.ID, "drop"))
+	check(http.StatusOK)
+}
+
 // TestFileEndpointsReturnNotFoundForDedupHiddenMessageAttachments proves the
 // by-ID metadata and content endpoints cannot resolve an attachment whose
 // message was hidden by dedup (deleted_at set), while the surviving message's
@@ -956,6 +1000,11 @@ func TestFileEndpointsReturnNotFoundForDedupHiddenMessageAttachments(t *testing.
 	hiddenFileID := apiSingleAttachmentID(t, f, hiddenID)
 	_, err := f.Store.MergeDuplicates(t.Context(), survivorID, []int64{hiddenID}, "dedup-file-batch")
 	requirements.NoError(err)
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	refs, err := engine.GetAttachmentsByHash(t.Context(), strings.Repeat("ab", 32))
+	requirements.NoError(err)
+	requirements.Len(refs, 1)
+	assertions.Equal(survivorFileID, refs[0].ID)
 	srv := NewServerWithOptions(ServerOptions{Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}}, Store: f.Store, BlobStore: fixedFileBlobStore{content: []byte("shared content")}, Logger: testLogger()})
 
 	metadata := httptest.NewRecorder()

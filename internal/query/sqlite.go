@@ -1457,7 +1457,7 @@ func (e *SQLiteEngine) getMessageByQuery(ctx context.Context, whereClause string
 
 // GetAttachment retrieves attachment metadata by ID.
 func (e *SQLiteEngine) GetAttachment(ctx context.Context, id int64) (*AttachmentInfo, error) {
-	conditions, args := appendSourceFilter([]string{"a.id = ?"}, []any{id}, "m.", nil, sourcescope.IDs(ctx))
+	conditions, args := appendSourceFilter([]string{"a.id = ?", store.LiveMessagesWhere("m", false)}, []any{id}, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
 	var att AttachmentInfo
 	var sourceAttachmentID string
@@ -1494,7 +1494,8 @@ func (e *SQLiteEngine) GetAttachmentsByHash(ctx context.Context, contentHash str
 	rows, err := e.queryContext(ctx, `
 		SELECT a.id, a.message_id, COALESCE(m.source_id, 0), COALESCE(a.filename, ''), COALESCE(a.mime_type, ''), COALESCE(a.size, 0), COALESCE(a.content_hash, ''), COALESCE(a.storage_path, '')
 		FROM attachments a LEFT JOIN messages m ON m.id = a.message_id
-		WHERE (a.content_hash = ? OR (COALESCE(a.content_hash, '') = '' AND a.storage_path = ?)) AND `+predicate+`
+		WHERE (a.content_hash = ? OR (COALESCE(a.content_hash, '') = '' AND a.storage_path = ?))
+		  AND `+store.LiveMessagesWhere("m", false)+` AND `+predicate+`
 		ORDER BY a.id
 	`, args...)
 	if err != nil {

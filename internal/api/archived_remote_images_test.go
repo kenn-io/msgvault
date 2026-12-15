@@ -107,5 +107,11 @@ func TestArchivedRemoteImagesRenderOfflineAndAreMessageScoped(t *testing.T) {
 		srv.Router().ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/messages/%d/inline?cid=%s", id, cid), nil))
 		require.Equal(http.StatusOK, response.Code, response.Body.String())
 		assert.Equal(largeImage, response.Body.Bytes())
+
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind("UPDATE messages SET deleted_at = CURRENT_TIMESTAMP WHERE id = ?"), id)
+		require.NoError(err)
+		hidden := httptest.NewRecorder()
+		srv.Router().ServeHTTP(hidden, httptest.NewRequestWithContext(t.Context(), http.MethodGet, inlineURL(id, cid), nil))
+		assert.Equal(http.StatusNotFound, hidden.Code)
 	}
 }

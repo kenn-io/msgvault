@@ -2502,6 +2502,38 @@ func TestGetMessageRaw_FiltersInternallyDeleted(t *testing.T) {
 	assert.Nil(t, got, "internally deleted raw MIME")
 }
 
+func TestSavedIDsFollowDedupVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newTestEnv(t)
+	const id = int64(2)
+	msg, err := env.Engine.GetMessage(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	require.NotEmpty(t, msg.Attachments)
+	attachmentID := msg.Attachments[0].ID
+	check := func(visible bool) {
+		t.Helper()
+		byID, err := env.Engine.GetMessage(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, visible, byID != nil, "internal ID")
+		bySource, err := env.Engine.GetMessageBySourceID(ctx, msg.SourceMessageID, []int64{msg.SourceID})
+		require.NoError(t, err)
+		assert.Equal(t, visible, bySource != nil, "source ID")
+		att, err := env.Engine.GetAttachment(ctx, attachmentID)
+		require.NoError(t, err)
+		assert.Equal(t, visible, att != nil, "attachment ID")
+	}
+	check(true)
+	env.MarkDedupLoserByID(id)
+	check(false)
+	_, err = env.DB.ExecContext(ctx, "UPDATE messages SET deleted_at = NULL WHERE id = ?", id)
+	require.NoError(t, err)
+	check(true)
+	env.MarkDeletedByID(id)
+	check(true)
+}
+
 // TestGetMessage_PopulatesDeletedAt verifies that the engine's GetMessage
 // surfaces deleted_from_source_at via MessageDetail.DeletedAt so the API
 // can include it in detail responses.
