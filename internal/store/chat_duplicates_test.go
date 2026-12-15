@@ -71,13 +71,14 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection, pair.ChatPairSelection})
 	require.ErrorContains(t, err, "plan changed")
 	// A label added after review also invalidates the action atomically.
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO labels(id,name) VALUES (9876,'synthetic')`))
+	var labelID int64
+	err = st.DB().QueryRowContext(t.Context(), `INSERT INTO labels(name) VALUES ('synthetic') RETURNING id`).Scan(&labelID)
 	require.NoError(t, err)
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,9876)`), loser)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,?)`), loser, labelID)
 	require.NoError(t, err)
 	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
 	require.ErrorContains(t, err, "plan changed")
-	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_labels WHERE message_id=? AND label_id=9876`), loser)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_labels WHERE message_id=? AND label_id=?`), loser, labelID)
 	require.NoError(t, err)
 	var hidden int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE delete_batch_id=?`), "test-batch").Scan(&hidden))
@@ -267,17 +268,19 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, false, 0},
 		{"unique label", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO labels(id,name) VALUES (9876,'synthetic')`))
+			var labelID int64
+			e := s.DB().QueryRowContext(t.Context(), `INSERT INTO labels(name) VALUES ('synthetic') RETURNING id`).Scan(&labelID)
 			require.NoError(t, e)
-			_, e = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,9876)`), a)
+			_, e = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,?)`), a, labelID)
 			require.NoError(t, e)
 		}, false, false, 0},
 		{"shared label", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO labels(id,name) VALUES (9876,'synthetic')`))
+			var labelID int64
+			e := s.DB().QueryRowContext(t.Context(), `INSERT INTO labels(name) VALUES ('synthetic') RETURNING id`).Scan(&labelID)
 			require.NoError(t, e)
 			for _, id := range []int64{a, b} {
-				_, e = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,9876)`), id)
+				_, e = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,?)`), id, labelID)
 				require.NoError(t, e)
 			}
 		}, true, false, 0},
