@@ -72,6 +72,15 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	bad.Fingerprint = "stale"
 	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection, bad})
 	require.ErrorContains(t, err, "plan changed")
+	// A label added after review also invalidates the action atomically.
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO labels(id,name) VALUES (9876,'synthetic')`))
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,9876)`), loser)
+	require.NoError(t, err)
+	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
+	require.ErrorContains(t, err, "plan changed")
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM message_labels WHERE message_id=? AND label_id=9876`), loser)
+	require.NoError(t, err)
 	var hidden int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE delete_batch_id=?`), "test-batch").Scan(&hidden))
 	assert.Zero(t, hidden)
@@ -228,6 +237,22 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO loop_decisions(message_id,state) VALUES (?, 'done')`), a)
 			require.NoError(t, e)
 		}, false},
+		{"unique label", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO labels(id,name) VALUES (9876,'synthetic')`))
+			require.NoError(t, e)
+			_, e = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,9876)`), a)
+			require.NoError(t, e)
+		}, false},
+		{"shared label", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO labels(id,name) VALUES (9876,'synthetic')`))
+			require.NoError(t, e)
+			for _, id := range []int64{a, b} {
+				_, e = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO message_labels(message_id,label_id) VALUES (?,9876)`), id)
+				require.NoError(t, e)
+			}
+		}, true},
 		{"same loop decision", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			for _, id := range []int64{a, b} {
@@ -300,6 +325,41 @@ func TestChatDuplicatesSafety(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestChatDuplicateAmbiguityIsPairSpecific(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("beeper", "synthetic-pair-counts")
+	require.NoError(t, err)
+	for _, item := range []struct {
+		room, id, body string
+		minute         int
+		archive        bool
+	}{
+		{"archive", "a1", "exact", 0, true}, {"live-b", "b1", "exact", 0, false},
+		{"archive", "a2", "repeated", 1, true}, {"live-c", "c1", "repeated", 1, false}, {"live-c", "c2", "repeated", 1, false},
+	} {
+		id, conv := mergeFixtureMessage(t, st, src.ID, item.room, item.id, item.body, item.minute)
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), conv)
+		require.NoError(t, err)
+		if item.archive {
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO source_merge_archive_only_messages(message_id) VALUES (?)`), id)
+			require.NoError(t, err)
+		}
+	}
+	plan, err := st.PlanChatDuplicates(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.Len(t, plan.Pairs, 2)
+	for _, p := range plan.Pairs {
+		if p.Fingerprint != "" {
+			assert.Equal(t, 1, p.ArchiveUnmatched)
+			assert.Zero(t, p.ArchiveAmbiguous)
+		} else {
+			assert.Equal(t, 1, p.ArchiveUnmatched)
+			assert.Equal(t, 1, p.ArchiveAmbiguous)
+			assert.Equal(t, 2, p.LiveAmbiguous)
+		}
 	}
 }
 
