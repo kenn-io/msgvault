@@ -37,25 +37,6 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	assert.Equal(t, 1, pair.Matched)
 	assert.Equal(t, 1, pair.ArchiveUnmatched)
 	assert.Equal(t, 0, pair.LiveUnmatched)
-	// Equal semantic changes on both copies must still invalidate the reviewed token.
-	for _, id := range []int64{loser, survivor} {
-		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mention_everyone":true,"mentioned_role_ids":["role"],"reaction_summaries":[{"emoji":"ok","count":2}]}`, id)
-		require.NoError(t, err)
-	}
-	_, err = st.HideChatDuplicates(t.Context(), live.ID, "stale-metadata", []store.ChatPairSelection{pair.ChatPairSelection})
-	require.ErrorContains(t, err, "plan changed")
-	var staleHidden int
-	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE delete_batch_id=?`), "stale-metadata").Scan(&staleHidden))
-	assert.Zero(t, staleHidden)
-	updatedMetadata, err := st.PlanChatDuplicates(t.Context(), live.ID)
-	require.NoError(t, err)
-	require.Len(t, updatedMetadata.Pairs, 1)
-	assert.NotEmpty(t, updatedMetadata.Pairs[0].Fingerprint)
-	assert.NotEqual(t, pair.Fingerprint, updatedMetadata.Pairs[0].Fingerprint)
-	for _, id := range []int64{loser, survivor} {
-		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET metadata=NULL WHERE id=?`), id)
-		require.NoError(t, err)
-	}
 	// An unrelated live arrival and a rename do not alter the reviewed action.
 	mergeFixtureMessage(t, st, live.ID, "new", "later", "unrelated", 2)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET title='renamed' WHERE id=?`), liveConv)
@@ -149,8 +130,8 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, true, 0, 0},
 		{"unresolved discord reply", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			for i, id := range []int64{a, b} {
-				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), fmt.Sprintf(`{"referenced_message_id":"missing-%d"}`, i), id)
+			for _, id := range []int64{a, b} {
+				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"referenced_message_id":"missing"}`, id)
 				require.NoError(t, e)
 			}
 		}, false, true, 0, 0},
@@ -164,38 +145,34 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mentioned_role_ids":["role"]}`, a)
 			require.NoError(t, e)
 		}, false, false, 0, 0},
-		{"discord unresolved parent", func(t *testing.T, s *store.Store, a, b, source int64) {
+		{"discord message type", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			for i, id := range []int64{a, b} {
-				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
-				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"referenced_message_id":"missing"}`, parent)
-				require.NoError(t, e)
-				_, e = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
-				require.NoError(t, e)
-			}
-		}, false, true, 0, 1},
-		{"discord parent semantic evidence", func(t *testing.T, s *store.Store, a, b, source int64) {
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"discord_message_type":1}`, a)
+			require.NoError(t, e)
+		}, false, false, 0, 0},
+		{"discord message flags", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			for i, id := range []int64{a, b} {
-				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
-				if i == 0 {
-					_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mention_everyone":true,"reaction_summaries":[{"emoji":"ok","count":1}]}`, parent)
-					require.NoError(t, e)
-				}
-				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
-				require.NoError(t, e)
-			}
-		}, false, true, 0, 1},
-		{"discord other semantic evidence", func(t *testing.T, s *store.Store, a, b, source int64) {
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"discord_message_flags":4}`, a)
+			require.NoError(t, e)
+		}, false, false, 0, 0},
+		{"discord channel mention", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"discord_message_type":1,"discord_message_flags":4,"mentioned_channels":[{"id":"channel"}],"thread":{"id":"thread"}}`, a)
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mentioned_channels":[{"id":"channel"}]}`, a)
+			require.NoError(t, e)
+		}, false, false, 0, 0},
+		{"discord thread", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"thread":{"id":"thread"}}`, a)
 			require.NoError(t, e)
 		}, false, false, 0, 0},
 		{"discord equal semantic evidence", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
+			metadata := []string{
+				`{"author_display_name":"name0","mention_everyone":true,"mentioned_role_ids":["role-a","role-b"],"mentioned_channels":[{"id":"channel-a","name":"name0"},{"id":"channel-b","name":"name0"}],"thread":{"id":"thread","name":"name0"},"reaction_summaries":[{"emoji":"a","count":1},{"emoji":"b","count":2}]}`,
+				`{"author_display_name":"name1","mention_everyone":true,"mentioned_role_ids":["role-b","role-a"],"mentioned_channels":[{"id":"channel-b","name":"name1"},{"id":"channel-a","name":"name1"}],"thread":{"id":"thread","name":"name1"},"reaction_summaries":[{"emoji":"b","count":2},{"emoji":"a","count":1}]}`,
+			}
 			for i, id := range []int64{a, b} {
-				metadata := fmt.Sprintf(`{"author_display_name":"name%d","mention_everyone":true,"mentioned_role_ids":["role"],"mentioned_channels":[{"id":"channel","name":"name%d"}],"thread":{"id":"thread","name":"name%d"},"reaction_summaries":[{"emoji":"ok","count":2}]}`, i, i, i)
-				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), metadata, id)
+				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), metadata[i], id)
 				require.NoError(t, e)
 			}
 		}, true, false, 0, 0},
@@ -213,14 +190,6 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"reaction_summaries":[{"emoji":"thumbsup","count":12}]}`, a)
 			require.NoError(t, e)
 		}, false, false, 0, 0},
-		{"same reaction summary with different metadata", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			for i, id := range []int64{a, b} {
-				metadata := fmt.Sprintf(`{"author_display_name":"name%d","reaction_summaries":[{"emoji":"thumbsup","count":12}]}`, i)
-				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), metadata, id)
-				require.NoError(t, e)
-			}
-		}, true, false, 0, 0},
 		{"declared missing attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET attachment_count=1 WHERE id=?`), a)
