@@ -800,12 +800,12 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     SELECT m.conversation_id AS owner_conversation_id, NULL AS message_id, cn.canonical_id
     FROM messages m
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
-    WHERE m.is_from_me AND m.conversation_id IS NOT NULL
+    WHERE m.is_from_me AND m.conversation_id IN (SELECT conversation_id FROM page WHERE entry_kind = 'conversation')
     UNION ALL
     SELECT NULL AS owner_conversation_id, m.id AS message_id, cn.canonical_id
     FROM messages m
     JOIN canon cn ON cn.participant_id = m.owner_participant_id
-    WHERE m.is_from_me
+    WHERE m.is_from_me AND m.id IN (SELECT anchor_message_id FROM page WHERE entry_kind <> 'conversation')
 )
 SELECT
     p.entry_key,
@@ -922,7 +922,8 @@ WITH filtered AS (
 // while evaluating conditions so identity predicates keep their established
 // qualification without forcing participant-list aggregation.
 func buildExploreNarrowFilteredClassifiedCTE(conditions, candidateRankExpression string) string {
-	return "WITH " + buildNarrowAnalyticalEntriesCTE("entry_core") + `,
+	// The empty-domain fallback reads sender_domain.
+	return "WITH " + buildNarrowAnalyticalEntriesCTE("entry_core", strings.Contains(conditions, "sender_domain")) + `,
 filtered AS (
 	SELECT * FROM entry_core AS analytical_entries WHERE ` + conditions + `
 ), classified AS (

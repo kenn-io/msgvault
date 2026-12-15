@@ -1393,6 +1393,38 @@ func TestExploreCounterpartParticipantIDExcludesOwnerAndRooms(t *testing.T) {
 	}
 }
 
+func TestExploreCounterpartCorrectOnSmallPages(t *testing.T) {
+	t.Parallel()
+	b := NewTestDataBuilder(t)
+	source := b.AddSource("archive@example.com")
+	a := b.AddParticipant("a@example.com", "example.com", "A")
+	bID := b.AddParticipant("b@example.com", "example.com", "B")
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	first := b.AddMessage(MessageOpt{SourceID: source, Subject: "first", SentAt: base, IsFromMe: true, OwnerParticipantID: &a})
+	b.AddFrom(first, a, "A")
+	b.AddTo(first, bID, "B")
+	second := b.AddMessage(MessageOpt{SourceID: source, Subject: "second", SentAt: base.Add(time.Hour), IsFromMe: true, OwnerParticipantID: &bID})
+	b.AddFrom(second, bID, "B")
+	b.AddTo(second, a, "A")
+	b.AddMessage(MessageOpt{SourceID: source, Subject: "unrelated", SentAt: base.Add(2 * time.Hour)})
+	const conversation = int64(900)
+	b.AddMessage(MessageOpt{SourceID: source, ConversationID: conversation, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SentAt: base.Add(3 * time.Hour), SenderID: &a, IsFromMe: true, OwnerParticipantID: &a})
+	b.AddMessage(MessageOpt{SourceID: source, ConversationID: conversation, MessageType: messageTypeIMessage, ConversationType: "direct_chat", SentAt: base.Add(4 * time.Hour), SenderID: &bID})
+	b.AddConversationParticipant(conversation, a)
+	b.AddConversationParticipant(conversation, bID)
+	engine := b.BuildEngine()
+	want := []*int64{&bID, nil, &a, &bID}
+	for _, page := range []PageSpec{{Limit: 10}, {Limit: 1}, {Limit: 1, Offset: 1}, {Limit: 1, Offset: 2}, {Limit: 1, Offset: 3}} {
+		fast, legacy := runExploreBothPaths(t, engine, ExploreRequest{Page: page})
+		assert.Equal(t, legacy, fast)
+		end := min(page.Offset+page.Limit, len(want))
+		require.Len(t, fast.Rows, end-page.Offset)
+		for i, row := range fast.Rows {
+			assert.Equal(t, want[page.Offset+i], row.CounterpartParticipantID)
+		}
+	}
+}
+
 // TestExploreCounterpartParticipantIDNilWhenOwnerOnly verifies an entry whose
 // only participant is the owner (e.g. a self-addressed note) yields a nil
 // counterpart rather than falling back to the owner's own ID.
