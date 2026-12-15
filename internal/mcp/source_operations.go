@@ -29,9 +29,9 @@ func slackPolicyOutputSchema() *jsonschema.Schema {
 
 func sourceOperationalDefinitions() []operationalDefinition {
 	return []operationalDefinition{
-		newOperationalDefinition(ToolListChanges, "Read a resumable page of message changes, optionally scoped to a person, sources, conversations or incoming messages. A page can be empty while has_more is true. A filtered cursor only works with the same filters.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{
-			"start":            stringSchema("Without a cursor, start at the beginning (default) or use now for an empty page with a cursor at the safe commit bound. Omit start when resuming.", "beginning", "now"),
-			"cursor":           stringSchema("Cursor returned by the previous page"),
+		newOperationalDefinition(ToolListChanges, "Page through message changes. Empty pages can have has_more=true. Keep filters fixed.", OperationFamilySources, closedObject(map[string]*jsonschema.Schema{
+			"start":            stringSchema("Default beginning. now returns only a safe cursor. Omit on resume.", "beginning", "now"),
+			"cursor":           stringSchema("Previous cursor"),
 			toolArgLimit:       boundedIntegerSchema("Maximum matching messages", 1, 500),
 			"person_id":        safeIDSchema("Durable person ID"),
 			"source_ids":       {Type: schemaTypeArray, Items: safeIDSchema("Source ID")},
