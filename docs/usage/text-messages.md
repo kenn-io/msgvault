@@ -292,7 +292,7 @@ the run history and offers **Sync now**.
 !!! warning
     **Full Disk Access required.** macOS protects `~/Library/Messages/chat.db`. Before running this command, grant Full Disk Access to your terminal app in **System Settings > Privacy & Security > Full Disk Access**.
 
-This import is read-only and does not modify your iMessage database. New imports store tapbacks as reactions on their target messages.
+This import is read-only and does not modify your iMessage database. New imports store tapbacks as reactions on their target messages. Tapbacks whose targets are not archived or no longer exist in the source database are skipped; a later full import can recover targets that become available.
 
 msgvault copies eligible attachments referenced by `chat.db` into the archive
 from the `Attachments` and `StickerCache` folders under `~/Library/Messages`.

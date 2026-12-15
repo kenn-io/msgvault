@@ -7746,7 +7746,6 @@ type ReactionRef struct {
 	Type          string
 	Value         string
 	CreatedAt     time.Time
-	RemovedAt     time.Time
 }
 
 // ReplaceReactions replaces all reactions for a message atomically.
@@ -9325,21 +9324,18 @@ func (s *Store) ResolveDeferredMessageRepliesContext(ctx context.Context, source
 	}
 }
 
-// MessageReactionsBatchContext reads the complete reaction sets for messages.
+// MessageReactionsBatchContext reads active reactions for messages.
 func (s *Store) MessageReactionsBatchContext(ctx context.Context, ids []int64) (map[int64][]ReactionRef, error) {
 	result := make(map[int64][]ReactionRef, len(ids))
-	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at, removed_at FROM reactions WHERE message_id IN (%s)`, func(rows *loggedRows) error {
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT message_id, participant_id, reaction_type, reaction_value, created_at FROM reactions WHERE removed_at IS NULL AND message_id IN (%s)`, func(rows *loggedRows) error {
 		var id int64
 		var r ReactionRef
-		var created, removed sql.NullTime
-		if err := rows.Scan(&id, &r.ParticipantID, &r.Type, &r.Value, &created, &removed); err != nil {
+		var created sql.NullTime
+		if err := rows.Scan(&id, &r.ParticipantID, &r.Type, &r.Value, &created); err != nil {
 			return err
 		}
 		if created.Valid {
 			r.CreatedAt = created.Time
-		}
-		if removed.Valid {
-			r.RemovedAt = removed.Time
 		}
 		result[id] = append(result[id], r)
 		return nil
@@ -9348,21 +9344,4 @@ func (s *Store) MessageReactionsBatchContext(ctx context.Context, ids []int64) (
 		return nil, fmt.Errorf("load message reactions: %w", err)
 	}
 	return result, nil
-}
-
-// UpdateReactionsContext changes only the supplied reaction identities.
-func (s *Store) UpdateReactionsContext(ctx context.Context, messageID int64, add, remove []ReactionRef) error {
-	return s.withTxContext(ctx, func(tx *loggedTx) error {
-		for _, r := range remove {
-			if _, err := tx.ExecContext(ctx, reactionDeleteSQL, messageID, r.ParticipantID, r.Type, r.Value); err != nil {
-				return err
-			}
-		}
-		for _, r := range add {
-			if _, err := tx.ExecContext(ctx, reactionUpsertSQL, messageID, r.ParticipantID, r.Type, r.Value, sql.NullTime{Time: r.CreatedAt, Valid: !r.CreatedAt.IsZero()}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }

@@ -172,7 +172,7 @@ func (c *Client) dateFilter(col string) (string, []any) {
 func (c *Client) CountFilteredMessages(ctx context.Context) int64 {
 	sqlQuery := "SELECT COUNT(*) FROM message WHERE 1=1"
 	if err := c.prepareMessageColumns(ctx); err != nil {
-		return 0
+		c.logger.Warn("could not inspect iMessage columns for progress count", "error", err)
 	}
 	if c.messageColumns["associated_message_guid"] && c.messageColumns["associated_message_type"] {
 		sqlQuery += " AND (associated_message_type IS NULL OR associated_message_type NOT BETWEEN 2000 AND 2007 AND associated_message_type NOT BETWEEN 3000 AND 3007)"
@@ -203,12 +203,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 	if err := c.prepareMessageColumns(ctx); err != nil {
 		return summary, fmt.Errorf("read message schema: %w", err)
 	}
-	var tapbacks []messageRow
-	defer func() {
-		if err != nil && len(tapbacks) > 0 {
-			summary.LastROWID, summary.LastGUID = c.afterROWID, c.afterGUID
-		}
-	}()
+	sawTapback := false
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -336,7 +331,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 
 			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
 			if isTapback(msg.AssocType) {
-				tapbacks = append(tapbacks, messageRow{ROWID: msg.ROWID, Date: msg.Date, IsFromMe: msg.IsFromMe, HandleID: msg.HandleID, AssocGUID: msg.AssocGUID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji})
+				sawTapback = true
 				continue
 			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
@@ -381,7 +376,7 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		}
 	}
 
-	if err := c.flushTapbacks(ctx, s, sourceID, tapbacks, ownerPID, phoneCache, emailCache, summary); err != nil {
+	if err := c.flushTapbacks(ctx, s, sourceID, sawTapback, ownerPID, phoneCache, emailCache, summary); err != nil {
 		return summary, err
 	}
 

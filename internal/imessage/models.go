@@ -46,6 +46,8 @@ type ImportSummary struct {
 	// DatesCleared counts existing archived dates removed for invalid source timestamps.
 	DatesCleared int
 	Skipped      int
+	// TapbacksDropped counts malformed tapbacks without blocking cursor progress.
+	TapbacksDropped int
 	// AttachmentFailures counts imported messages whose attachment capture failed.
 	AttachmentFailures int
 	// AttachmentsUnavailable counts attachments whose file could not be read locally.
