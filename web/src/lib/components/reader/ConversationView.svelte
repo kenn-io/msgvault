@@ -32,6 +32,7 @@
     conversationId,
     anchorId,
     titleAnchorId,
+    loadMissingTitle = false,
     anchorTitle = $bindable(''),
     onAnchorChange = undefined,
     start = undefined,
@@ -48,6 +49,7 @@
     anchorId: number;
     /** Stable message ID whose title names the selected thread. */
     titleAnchorId: number;
+    loadMissingTitle?: boolean;
     /** Title of the selected message; empty until the window loads. */
     anchorTitle?: string;
     onAnchorChange?: (anchorId: number) => void;
@@ -121,17 +123,17 @@
     }
     const anchor = messages.find((message) => message.id === titleAnchorId) ??
       messages.find((message) => message.id === openedAnchorId);
-    if (anchor?.id === titleAnchorId && anchor.id !== windowAnchorId) {
+    if (windowAnchorId && titleAnchorId !== windowAnchorId && (anchor?.id === titleAnchorId || (loadMissingTitle && anchorId === windowAnchorId))) {
       const requestKey = `${key}:${windowAnchorId}`;
       if (requestKey !== titleRequestKey) {
         titleRequestKey = requestKey;
-        untrack(() => { void titleLoader.load(apiClient, anchor.id); });
+        untrack(() => { void titleLoader.load(apiClient, titleAnchorId); });
       }
       const detail = titleLoader.detail;
-      if (detail?.id === anchor.id) {
+      if (detail?.id === titleAnchorId) {
         openedTitle = detail.tab_title || '(untitled)';
         openedTitleId = detail.id;
-      } else if (openedTitleId !== anchor.id) openedTitle = '';
+      } else if (openedTitleId !== titleAnchorId) openedTitle = '';
     } else if (anchor?.id === windowAnchorId) {
       openedTitle = anchor.tab_title || '(untitled)';
       openedTitleId = anchor.id;

@@ -196,6 +196,7 @@ export interface ExploreURLState {
   selectedRow: string | null;
   inspectorPinned: boolean;
   conversationAnchor: string | null;
+  conversationTitleAnchor: string | null;
   scrollAnchor: ExploreScrollAnchor | null;
   selection?: never;
   [futureField: string]: unknown;

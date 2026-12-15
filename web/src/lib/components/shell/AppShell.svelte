@@ -1437,6 +1437,7 @@
             presentation: 'table',
             selectedRow: `conversation:${id}`,
             conversationAnchor: anchor ? String(anchor) : null,
+            conversationTitleAnchor: anchor ? String(anchor) : null,
             activeRow: null,
             scrollAnchor: null,
           })}

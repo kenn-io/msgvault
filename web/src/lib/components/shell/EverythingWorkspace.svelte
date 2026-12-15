@@ -957,6 +957,7 @@
             {conversationStart}
             {conversationEnd}
             {conversationAnchorId}
+            conversationTitleAnchorId={Number(exploreState.current.conversationTitleAnchor) || undefined}
             bind:anchorTitle={readingAnchorTitle}
             onConversationAnchorChange={changeConversationAnchor}
           />

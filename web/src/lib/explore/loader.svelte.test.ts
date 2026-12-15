@@ -685,8 +685,8 @@ describe('ExploreLoader', () => {
   });
 });
 
-it('excludes an archive reader marker while restoring the actual active and scroll rows', async () => {
-  window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', selectedRow: 'archive-meeting:42', activeRow: 'message:2', scrollAnchor: { key: 'message:2', offset: 4 } }))}`);
+it.each(['archive-meeting:42', 'conversation:42'])('excludes %s while restoring the actual active and scroll rows', async (selectedRow) => {
+  window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything', selectedRow, activeRow: 'message:2', scrollAnchor: { key: 'message:2', offset: 4 } }))}`);
   const requests: string[] = [];
   const fetchFn = vi.fn<typeof fetch>(async (input) => {
     const request = input instanceof Request ? input : new Request(input);
@@ -698,6 +698,6 @@ it('excludes an archive reader marker while restoring the actual active and scro
   const state = new ExploreState(window); const { loader, cleanup } = setup(fetchFn, state);
   await vi.waitFor(() => { expect(loader.loading).toBe(false); expect(loader.restoring).toBe(false); expect(loader.rows).toHaveLength(2); });
   expect(requests).toEqual(['first', 'page-2']);
-  expect(state.current.selectedRow).toBe('archive-meeting:42');
+  expect(state.current.selectedRow).toBe(selectedRow);
   cleanup(); state.destroy();
 });

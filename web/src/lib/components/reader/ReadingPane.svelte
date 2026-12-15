@@ -63,6 +63,7 @@
     back = false,
     onRetry = undefined,
     conversationAnchorId = undefined,
+    conversationTitleAnchorId = undefined,
     anchorTitle = $bindable(''),
     conversationStart = undefined,
     conversationEnd = undefined,
@@ -86,6 +87,7 @@
     /** Overrides the entry's own anchor when the reader navigated within the
      * thread (URL-carried, so Back/Forward restore the same message). */
     conversationAnchorId?: number;
+    conversationTitleAnchorId?: number;
     /** Title of the selected message once its conversation window has loaded. */
     anchorTitle?: string;
     /** Lower UTC bound (RFC3339, inclusive) restricting the conversation
@@ -242,7 +244,8 @@
         {client}
         conversationId={conversationID}
         anchorId={threadAnchorId}
-        titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id ?? directTitleAnchorId ?? threadAnchorId}
+        titleAnchorId={archiveMessage?.id ?? conversationRow?.anchor_message_id ?? conversationTitleAnchorId ?? directTitleAnchorId ?? threadAnchorId}
+        loadMissingTitle={conversationRefID !== undefined && conversationTitleAnchorId !== undefined}
         bind:anchorTitle
         start={conversationStart}
         end={conversationEnd}
