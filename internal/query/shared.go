@@ -648,7 +648,7 @@ func getMessageByQueryShared(ctx context.Context, db store.SQLReader, rebind reb
 		if bodyHTML.Valid {
 			msg.BodyHTML = bodyHTML.String
 		}
-	} else if err != sql.ErrNoRows {
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("get message body: %w", err)
 	}
 

@@ -179,7 +179,7 @@ func TestExportAttachments_AmbiguousMessage(t *testing.T) {
 	cmd.SetContext(fixture.ctx)
 	err := runExportAttachments(cmd, []string{"item-7"})
 	require.ErrorContains(t, err, "ambiguous")
-	assert.ErrorContains(t, err, "numeric message ID")
+	require.ErrorContains(t, err, "numeric message ID")
 	assert.Zero(t, fixture.attachmentRequests.Load())
 	assert.NoDirExists(t, exportAttachmentsOutput)
 }
