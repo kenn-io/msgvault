@@ -381,14 +381,16 @@ type WhatsAppBridgeOptions struct {
 
 // WhatsAppBridgeSummary counts one bridge import across its logins.
 type WhatsAppBridgeSummary struct {
-	Logins            int64
-	LoginsBusy        int64 // skipped because another import held the source
-	MessagesProcessed int64
-	MessagesAdded     int64
-	MessagesUpdated   int64
-	MessagesSkipped   int64
-	MessagesDeleted   int64
-	ErrorsCount       int64
+	Logins             int64
+	LoginsBusy         int64 // skipped because another import held the source
+	MessagesProcessed  int64
+	MessagesAdded      int64
+	MessagesUpdated    int64
+	MessagesSkipped    int64
+	MessagesDeleted    int64
+	ErrorsCount        int64
+	AttachmentsPending int64
+	AttachmentsFailed  int64
 }
 
 type whatsAppBridgeImporter struct {
@@ -516,11 +518,7 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 		media: NewImporter(scoped, runtime), rosters: map[id.RoomID]int{},
 		mediaOpts: ImportOptions{NoMedia: opts.NoMedia, AttachmentsDir: opts.AttachmentsDir, MediaPolicy: opts.MediaPolicy, MediaMutation: opts.MediaMutation, Full: opts.Full},
 	}
-	retry, err := imp.retryableMedia(ctx)
-	if err != nil {
-		return err
-	}
-	messages, stored, err := bridgeMessagesToRevisit(ctx, scoped, source.ID, messages, since, retry)
+	messages, stored, err := bridgeMessagesToRevisit(ctx, scoped, source.ID, messages, since)
 	if err != nil {
 		return err
 	}
@@ -536,6 +534,15 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 	if err := imp.reconcileMissing(ctx, since, snap.rooms); err != nil {
 		return err
 	}
+	if err := imp.retryArchivedMedia(ctx); err != nil {
+		return err
+	}
+	pending, failed, err := scoped.MatrixOutstandingMedia(ctx, source.ID, nil, nil)
+	if err != nil {
+		return err
+	}
+	total.AttachmentsPending += pending
+	total.AttachmentsFailed += failed
 	if err := scoped.RecomputeConversationStatsContext(ctx, source.ID); err != nil {
 		return fmt.Errorf("recompute WhatsApp conversation stats: %w", err)
 	}
@@ -548,28 +555,57 @@ func importWhatsAppBridgeLogin(ctx context.Context, s *store.Store, runtime *Run
 	return scoped.CompleteSyncAndPreserveSourceCursorContext(ctx, syncID, source.ID, "")
 }
 
-func (imp *whatsAppBridgeImporter) retryableMedia(ctx context.Context) (map[string]bool, error) {
-	retry := map[string]bool{}
+// retryArchivedMedia retries media from the saved event, as the Matrix importer
+// does, so it works after the bridge forgets the message or the event is redacted.
+func (imp *whatsAppBridgeImporter) retryArchivedMedia(ctx context.Context) error {
 	for after := int64(0); ; {
 		items, err := imp.store.ListMatrixRetryableAttachmentMessagesContext(ctx, imp.sourceID, after, 100, attachmentpolicy.Policy{})
 		if err != nil || len(items) == 0 {
-			return retry, err
+			return err
+		}
+		ids := make([]string, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, item.SourceMessageID)
+		}
+		stored, err := imp.store.StoredMessagesContext(ctx, imp.sourceID, whatsAppBridgeRawFormat, ids)
+		if err != nil {
+			return err
 		}
 		for _, item := range items {
 			after = item.MessageID
-			conversation := attachmentpolicy.Conversation{Type: item.ConversationType, ParticipantCount: item.ParticipantCount}
-			eligible, err := imp.media.shouldRetryMedia(ctx, item.MessageID, conversation, imp.mediaOpts)
-			if err != nil {
-				return nil, err
+			saved := stored[item.SourceMessageID]
+			var raw whatsAppBridgeRaw
+			if json.Unmarshal(saved.Raw, &raw) != nil || raw.Event == nil || !slices.Contains(imp.snap.rooms, raw.Event.RoomID.String()) || !parseContent(raw.Event) || (raw.Edit != nil && !parseContent(raw.Edit)) {
+				continue
 			}
-			if eligible {
-				retry[item.SourceMessageID] = true
+			content := mediaContent(raw.Event)
+			if raw.Edit != nil {
+				content = mediaContent(raw.Edit).NewContent
+			}
+			if content == nil {
+				continue
+			}
+			conversation := attachmentpolicy.Conversation{Type: item.ConversationType, ParticipantCount: item.ParticipantCount}
+			if imp.mediaOpts.MediaPolicy.MaxParticipants > 0 && !imp.mediaOpts.NoMedia {
+				// Recount members: a group may have shrunk below the limit since its media was skipped.
+				if _, conversation, err = imp.mediaContext(ctx, bridgeMessage{ChatJID: raw.ChatJID, RoomID: raw.Event.RoomID}, saved.ConversationID, raw.Event, raw.Edit); err != nil {
+					return err
+				}
+			}
+			retry, err := imp.media.shouldRetryMedia(ctx, item.MessageID, conversation, imp.mediaOpts)
+			if err != nil {
+				return err
+			}
+			if retry {
+				if err := imp.media.applyMedia(ctx, item.MessageID, content, raw.Event.Type, conversation, imp.mediaOpts, &ImportSummary{}); err != nil {
+					return err
+				}
 			}
 		}
 	}
 }
 
-func bridgeMessagesToRevisit(ctx context.Context, s *store.Store, sourceID int64, messages []bridgeMessage, since time.Time, retry map[string]bool) ([]bridgeMessage, map[string]store.StoredMessage, error) {
+func bridgeMessagesToRevisit(ctx context.Context, s *store.Store, sourceID int64, messages []bridgeMessage, since time.Time) ([]bridgeMessage, map[string]store.StoredMessage, error) {
 	ids := make([]string, 0, len(messages))
 	for _, msg := range messages {
 		ids = append(ids, msg.WAID)
@@ -580,7 +616,7 @@ func bridgeMessagesToRevisit(ctx context.Context, s *store.Store, sourceID int64
 	}
 	messages = slices.DeleteFunc(messages, func(msg bridgeMessage) bool {
 		_, found := exists[msg.WAID]
-		return msg.Timestamp.Before(since) && found && !retry[msg.WAID]
+		return msg.Timestamp.Before(since) && found
 	})
 	ids = ids[:0]
 	for _, msg := range messages {
