@@ -12,22 +12,68 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 )
 
+func chatFixtureMessage(t *testing.T, st *store.Store, sourceID int64, chat, providerID, body string, minute int) (int64, int64) {
+	t.Helper()
+	id, conversation := mergeFixtureMessage(t, st, sourceID, chat, providerID, body, minute)
+	require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
+	return id, conversation
+}
+
+func TestChatDuplicatesRejectsOtherSources(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	for _, provider := range []string{"slack", "teams", "telegram", "discord"} {
+		src, err := st.GetOrCreateSource(provider, "synthetic")
+		require.NoError(t, err)
+		_, err = st.PlanChatDuplicates(t.Context(), src.ID)
+		require.ErrorContains(t, err, "Beeper")
+		_, err = st.HideChatDuplicates(t.Context(), src.ID, "batch", []store.ChatPairSelection{{ArchiveConversationID: 1, LiveConversationID: 2}})
+		require.ErrorContains(t, err, "Beeper")
+	}
+}
+
+func TestChatDuplicatesPostgresConcurrentRawWrite(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	if !st.IsPostgreSQL() {
+		t.Skip("PostgreSQL locking regression")
+	}
+	src, err := st.GetOrCreateSource("beeper", "synthetic-lock")
+	require.NoError(t, err)
+	loser, old := chatFixtureMessage(t, st, src.ID, "old", "old", "same", 0)
+	survivor, live := chatFixtureMessage(t, st, src.ID, "live", "live", "same", 0)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id IN (?,?)`), old, live)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO source_merge_archive_only_messages(message_id) VALUES (?)`), loser)
+	require.NoError(t, err)
+	plan, err := st.PlanChatDuplicates(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.Len(t, plan.Pairs, 1)
+	tx, err := st.DB().BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(t.Context(), st.Rebind(`UPDATE message_raw SET raw_format=raw_format WHERE message_id=?`), survivor)
+	require.NoError(t, err)
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "locked-batch", []store.ChatPairSelection{plan.Pairs[0].ChatPairSelection})
+	require.ErrorContains(t, err, "lock chat duplicate evidence")
+	require.NoError(t, tx.Rollback())
+	var hidden bool
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id=?`), loser).Scan(&hidden))
+	assert.False(t, hidden)
+}
+
 func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	old, err := st.GetOrCreateSource("beeper", "old-synthetic")
 	require.NoError(t, err)
 	live, err := st.GetOrCreateSource("beeper", "live-synthetic")
 	require.NoError(t, err)
-	loser, oldConv := mergeFixtureMessage(t, st, old.ID, "old", "old-message", "synthetic body", 0)
-	require.NoError(t, st.UpsertMessageRawWithFormat(loser, []byte(`{"id":"synthetic"}`), "beeper_json"))
-	extra, _ := mergeFixtureMessage(t, st, old.ID, "old", "extra-message", "archive only", 1)
+	loser, oldConv := chatFixtureMessage(t, st, old.ID, "old", "old-message", "synthetic body", 0)
+	extra, _ := chatFixtureMessage(t, st, old.ID, "old", "extra-message", "archive only", 1)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), oldConv)
 	require.NoError(t, err)
 	merged, err := st.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: old.ID, IntoSourceID: live.ID})
 	require.NoError(t, err)
 	assert.Zero(t, merged.DuplicatesHidden)
-	survivor, liveConv := mergeFixtureMessage(t, st, live.ID, "new", "new-message", "synthetic body", 0)
-	require.NoError(t, st.UpsertMessageRawWithFormat(survivor, []byte(`{"id":"synthetic"}`), "beeper_json"))
+	survivor, liveConv := chatFixtureMessage(t, st, live.ID, "new", "new-message", "synthetic body", 0)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), liveConv)
 	require.NoError(t, err)
 	plan, err := st.PlanChatDuplicates(t.Context(), live.ID)
@@ -38,7 +84,7 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	assert.Equal(t, 1, pair.ArchiveUnmatched)
 	assert.Equal(t, 0, pair.LiveUnmatched)
 	// An unrelated live arrival and a rename do not alter the reviewed action.
-	mergeFixtureMessage(t, st, live.ID, "new", "later", "unrelated", 2)
+	chatFixtureMessage(t, st, live.ID, "new", "later", "unrelated", 2)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET title='renamed' WHERE id=?`), liveConv)
 	require.NoError(t, err)
 	updated, err := st.PlanChatDuplicates(t.Context(), live.ID)
@@ -128,67 +174,35 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			t.Helper()
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"linkedMessageID":"old-parent"}`), "beeper_json"))
 		}, false, true, 0, 0},
-		{"unresolved discord reply", func(t *testing.T, s *store.Store, a, b, source int64) {
+		{"unknown metadata", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			for _, id := range []int64{a, b} {
-				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"referenced_message_id":"missing"}`, id)
-				require.NoError(t, e)
-			}
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"unknown":"evidence"}`, a)
+			require.NoError(t, e)
 		}, false, true, 0, 0},
-		{"discord everyone mention", func(t *testing.T, s *store.Store, a, b, source int64) {
+		{"mixed provider message", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mention_everyone":true}`, a)
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET message_type='slack' WHERE id=?`), a)
 			require.NoError(t, e)
-		}, false, false, 0, 0},
-		{"discord role mention", func(t *testing.T, s *store.Store, a, b, source int64) {
+		}, false, true, 0, 0},
+		{"foreign merge origin", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mentioned_role_ids":["role"]}`, a)
+			other, e := s.GetOrCreateSource("slack", "synthetic-origin")
 			require.NoError(t, e)
-		}, false, false, 0, 0},
-		{"discord message type", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"discord_message_type":1}`, a)
+			_, e = s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO source_merge_messages(message_id,original_source_id) VALUES (?,?)`), a, other.ID)
 			require.NoError(t, e)
-		}, false, false, 0, 0},
-		{"discord message flags", func(t *testing.T, s *store.Store, a, b, source int64) {
+		}, false, true, 0, 0},
+		{"individual raw mention", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"discord_message_flags":4}`, a)
-			require.NoError(t, e)
+			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@alice:example.test"]}`), "beeper_json"))
 		}, false, false, 0, 0},
-		{"discord channel mention", func(t *testing.T, s *store.Store, a, b, source int64) {
+		{"same mentions reordered and repeated", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mentioned_channels":[{"id":"channel"}]}`, a)
-			require.NoError(t, e)
-		}, false, false, 0, 0},
-		{"discord thread", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"thread":{"id":"thread"}}`, a)
-			require.NoError(t, e)
-		}, false, false, 0, 0},
-		{"discord equal semantic evidence", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			metadata := []string{
-				`{"author_display_name":"name0","mention_everyone":true,"mentioned_role_ids":["role-a","role-b"],"mentioned_channels":[{"id":"channel-a","name":"name0"},{"id":"channel-b","name":"name0"}],"thread":{"id":"thread","name":"name0"},"reaction_summaries":[{"emoji":"a","count":1},{"emoji":"b","count":2}]}`,
-				`{"author_display_name":"name1","mention_everyone":true,"mentioned_role_ids":["role-b","role-a"],"mentioned_channels":[{"id":"channel-b","name":"name1"},{"id":"channel-a","name":"name1"}],"thread":{"id":"thread","name":"name1"},"reaction_summaries":[{"emoji":"b","count":2},{"emoji":"a","count":1}]}`,
-			}
-			for i, id := range []int64{a, b} {
-				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), metadata[i], id)
-				require.NoError(t, e)
-			}
+			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@a","@b","@a"]}`), "beeper_json"))
+			require.NoError(t, s.UpsertMessageRawWithFormat(b, []byte(`{"mentions":["@b","@a"]}`), "beeper_json"))
 		}, true, false, 0, 0},
-		{"unreadable metadata", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mention_everyone":"unknown"}`, a)
-			require.NoError(t, e)
-		}, false, true, 0, 0},
 		{"different room mention", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte(`{"mentions":["@room"]}`), "beeper_json"))
-		}, false, false, 0, 0},
-		{"missing reaction summary", func(t *testing.T, s *store.Store, a, b, source int64) {
-			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"reaction_summaries":[{"emoji":"thumbsup","count":12}]}`, a)
-			require.NoError(t, e)
 		}, false, false, 0, 0},
 		{"declared missing attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
@@ -234,7 +248,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		{"unresolved parent declaration", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			for i, id := range []int64{a, b} {
-				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
+				parent, _ := chatFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
 				require.NoError(t, s.UpsertMessageRawWithFormat(parent, []byte(`{"linkedMessageID":"missing"}`), "beeper_json"))
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
 				require.NoError(t, e)
@@ -243,7 +257,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		{"different parent room mention", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			for i, id := range []int64{a, b} {
-				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
+				parent, _ := chatFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
 				if i == 0 {
 					require.NoError(t, s.UpsertMessageRawWithFormat(parent, []byte(`{"mentions":["@room"]}`), "beeper_json"))
 				}
@@ -254,7 +268,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		{"different reply parent instants", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			for i, id := range []int64{a, b} {
-				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5+i)
+				parent, _ := chatFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5+i)
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
 				require.NoError(t, e)
 			}
@@ -270,8 +284,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, false, 0, 0},
 		{"third copy", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			id, c := mergeFixtureMessage(t, s, source, "third", "third", "synthetic body", 0)
-			require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
+			_, c := chatFixtureMessage(t, s, source, "third", "third", "synthetic body", 0)
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), c)
 			require.NoError(t, e)
 		}, false, true, 0, 0},
@@ -346,8 +359,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, false, 0, 0},
 		{"third attachment without stored bytes", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			third, c := mergeFixtureMessage(t, s, source, "third-media", "third-media", "synthetic body", 0)
-			require.NoError(t, s.UpsertMessageRawWithFormat(third, []byte(`{"id":"synthetic"}`), "beeper_json"))
+			third, c := chatFixtureMessage(t, s, source, "third-media", "third-media", "synthetic body", 0)
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), c)
 			require.NoError(t, e)
 			for i, id := range []int64{a, b, third} {
@@ -363,20 +375,20 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, false, true, 0, 0},
 		{"incoming reply", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			reply, _ := mergeFixtureMessage(t, s, source, "reply", "reply-to-archive", "reply body", 5)
+			reply, _ := chatFixtureMessage(t, s, source, "reply", "reply-to-archive", "reply body", 5)
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), a, reply)
 			require.NoError(t, e)
 		}, false, true, 0, 0},
 		{"outgoing reply missing from survivor", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			parent, _ := mergeFixtureMessage(t, s, source, "parent", "parent", "parent body", 5)
+			parent, _ := chatFixtureMessage(t, s, source, "parent", "parent", "parent body", 5)
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, a)
 			require.NoError(t, e)
 		}, false, false, 0, 0},
 		{"both copies have reply links", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			for i, id := range []int64{a, b} {
-				parent, _ := mergeFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
+				parent, _ := chatFixtureMessage(t, s, source, []string{"old", "new"}[i], fmt.Sprintf("parent-%d", i), "parent body", 5)
 				require.NoError(t, s.UpsertMessageRawWithFormat(id, []byte(fmt.Sprintf(`{"linkedMessageID":"parent-%d"}`, i)), "beeper_json"))
 				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), parent, id)
 				require.NoError(t, e)
@@ -432,10 +444,15 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			_, e = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET attachment_count=(SELECT COUNT(*) FROM attachments WHERE attachments.message_id=messages.id) WHERE id=?`), a)
 			require.NoError(t, e)
 		}, false, true, 0, 0},
-		{"mime only history", func(t *testing.T, s *store.Store, a, b, source int64) {
+		{"missing raw evidence", func(t *testing.T, s *store.Store, a, b, source int64) {
+			t.Helper()
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM message_raw WHERE message_id=?`), a)
+			require.NoError(t, e)
+		}, false, true, 0, 0},
+		{"foreign raw format", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			require.NoError(t, s.UpsertMessageRawWithFormat(a, []byte("From: a@example.test\r\n\r\nbody"), "mime"))
-		}, false, false, 0, 0},
+		}, false, true, 0, 0},
 		{"deleted at source", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET deleted_from_source_at=CURRENT_TIMESTAMP WHERE id=?`), a)
@@ -447,11 +464,8 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			st := testutil.NewTestStore(t)
 			src, err := st.GetOrCreateSource("beeper", "synthetic")
 			require.NoError(t, err)
-			loser, c1 := mergeFixtureMessage(t, st, src.ID, "old", "old", "synthetic body", 0)
-			survivor, c2 := mergeFixtureMessage(t, st, src.ID, "new", "new", "synthetic body", 0)
-			for _, id := range []int64{loser, survivor} {
-				require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
-			}
+			loser, c1 := chatFixtureMessage(t, st, src.ID, "old", "old", "synthetic body", 0)
+			survivor, c2 := chatFixtureMessage(t, st, src.ID, "new", "new", "synthetic body", 0)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id IN (?,?)`), c1, c2)
 			require.NoError(t, err)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO source_merge_archive_only_messages(message_id) VALUES (?)`), loser)
@@ -502,8 +516,7 @@ func TestChatDuplicateAmbiguityIsPairSpecific(t *testing.T) {
 		{"archive", "a1", "exact", 0, true}, {"live-b", "b1", "exact", 0, false},
 		{"archive", "a2", "repeated", 1, true}, {"live-c", "c1", "repeated", 1, false}, {"live-c", "c2", "repeated", 1, false},
 	} {
-		id, conv := mergeFixtureMessage(t, st, src.ID, item.room, item.id, item.body, item.minute)
-		require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
+		id, conv := chatFixtureMessage(t, st, src.ID, item.room, item.id, item.body, item.minute)
 		liveConversations[item.room] = conv
 		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), conv)
 		require.NoError(t, err)
@@ -539,8 +552,7 @@ func TestChatDuplicatesAnyStalePairRejectsBatch(t *testing.T) {
 	for i := range 2 {
 		for j := range 2 {
 			name := fmt.Sprintf("pair-%d-%d", i, j)
-			id, conv := mergeFixtureMessage(t, st, src.ID, name, name, fmt.Sprintf("body-%d", i), i)
-			require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
+			id, conv := chatFixtureMessage(t, st, src.ID, name, name, fmt.Sprintf("body-%d", i), i)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), conv)
 			require.NoError(t, err)
 			if j == 0 {
@@ -561,7 +573,7 @@ func TestChatDuplicatesAnyStalePairRejectsBatch(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE delete_batch_id=?`), "multi").Scan(&n))
 	assert.Zero(t, n)
 	// A competing copy outside both selected conversations invalidates the action.
-	third, thirdConv := mergeFixtureMessage(t, st, src.ID, "third-room", "third-copy", "body-0", 0)
+	third, thirdConv := chatFixtureMessage(t, st, src.ID, "third-room", "third-copy", "body-0", 0)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), thirdConv)
 	require.NoError(t, err)
 	_, err = st.HideChatDuplicates(t.Context(), src.ID, "multi", selections)
@@ -585,8 +597,7 @@ func TestChatDuplicateRepeatedOverlaps(t *testing.T) {
 		archive bool
 	}{{"archive", 2, true}, {"live", 3, false}} {
 		for i := range side.count {
-			id, conv := mergeFixtureMessage(t, st, src.ID, side.name, fmt.Sprintf("%s-%d", side.name, i), "repeated body", 0)
-			require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
+			id, conv := chatFixtureMessage(t, st, src.ID, side.name, fmt.Sprintf("%s-%d", side.name, i), "repeated body", 0)
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), conv)
 			require.NoError(t, err)
 			if side.archive {
@@ -617,10 +628,9 @@ func TestChatDuplicateReviewBindsSubjectAndReplyParents(t *testing.T) {
 	children := make([]int64, 2)
 	parents := make([]int64, 2)
 	for i, room := range []string{"old", "new"} {
-		children[i], _ = mergeFixtureMessage(t, st, src.ID, room, "child-"+room, "reply", 0)
-		parents[i], _ = mergeFixtureMessage(t, st, src.ID, room, "parent-"+room, "parent", 1)
+		children[i], _ = chatFixtureMessage(t, st, src.ID, room, "child-"+room, "reply", 0)
+		parents[i], _ = chatFixtureMessage(t, st, src.ID, room, "parent-"+room, "parent", 1)
 		for _, id := range []int64{children[i], parents[i]} {
-			require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
 			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=(SELECT conversation_id FROM messages WHERE id=?)`), id)
 			require.NoError(t, err)
 		}
@@ -652,8 +662,7 @@ func TestChatDuplicateReviewBindsSubjectAndReplyParents(t *testing.T) {
 	for _, id := range parents {
 		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: "parent", Valid: true}, sql.NullString{}))
 	}
-	replacement, _ := mergeFixtureMessage(t, st, src.ID, "new", "replacement-parent", "parent", 1)
-	require.NoError(t, st.UpsertMessageRawWithFormat(replacement, []byte(`{"id":"synthetic"}`), "beeper_json"))
+	replacement, _ := chatFixtureMessage(t, st, src.ID, "new", "replacement-parent", "parent", 1)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET reply_to_message_id=? WHERE id=?`), replacement, children[1])
 	require.NoError(t, err)
 	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sent_at=? WHERE id=?`), time.Date(2026, 1, 1, 0, 2, 0, 0, time.UTC), parents[1])

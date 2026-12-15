@@ -65,8 +65,7 @@ type chatAttachment struct {
 type chatPayload struct {
 	Subject, Text, HTML string
 	Attachments         []chatAttachment
-	RoomMention         bool
-	Discord             chatDiscordEvidence
+	Mentions            []string
 	BeeperReactions     []chatBeeperReaction
 }
 
@@ -76,32 +75,6 @@ type chatBeeperReaction struct {
 	Emoji         bool   `json:"emoji"`
 }
 
-type chatDiscordEvidence struct {
-	MessageType     int      `json:"discord_message_type"`
-	Flags           int      `json:"discord_message_flags"`
-	AuthorKind      string   `json:"author_kind"`
-	Automated       bool     `json:"automated"`
-	MentionEveryone bool     `json:"mention_everyone"`
-	RoleIDs         []string `json:"mentioned_role_ids"`
-	Channels        []struct {
-		ID      string `json:"id"`
-		GuildID string `json:"guild_id"`
-		Type    int    `json:"type"`
-	} `json:"mentioned_channels"`
-	ReferencedMessageID string `json:"referenced_message_id"`
-	ReferencedChannelID string `json:"referenced_channel_id"`
-	ReferencedGuildID   string `json:"referenced_guild_id"`
-	Thread              *struct {
-		ID              string `json:"id"`
-		ParentChannelID string `json:"parent_channel_id"`
-		Type            int    `json:"type"`
-	} `json:"thread"`
-	Reactions []struct {
-		Emoji   string `json:"emoji"`
-		EmojiID string `json:"emoji_id"`
-		Count   int    `json:"count"`
-	} `json:"reaction_summaries"`
-}
 type chatPairKey struct{ archive, live int64 }
 
 // PlanChatDuplicates finds source-wide unambiguous archive-to-live chat copies.
@@ -116,12 +89,19 @@ func (s *Store) PlanChatDuplicates(ctx context.Context, sourceID int64) (*ChatDu
 }
 
 func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, selected map[chatPairKey]bool) (*ChatDuplicatePlan, error) {
+	var sourceType string
+	if err := q.QueryRowContext(ctx, `SELECT source_type FROM sources WHERE id=?`, sourceID).Scan(&sourceType); err != nil {
+		return nil, err
+	}
+	if sourceType != "beeper" {
+		return nil, errors.New("across-conversation deduplication requires a Beeper source")
+	}
 	plan := &ChatDuplicatePlan{}
 	rows, err := q.QueryContext(ctx, `SELECT m.id, m.conversation_id, m.sent_at, COALESCE(m.is_from_me,FALSE),
  COALESCE(m.sender_id,0), EXISTS(SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id=m.id),
  c.conversation_type, COALESCE(c.title,''), m.deleted_from_source_at, m.reply_to_message_id
  FROM messages m JOIN conversations c ON c.id=m.conversation_id
- WHERE m.source_id=? AND m.deleted_at IS NULL AND COALESCE(m.message_type,'') <> 'email'
+ WHERE m.source_id=? AND m.deleted_at IS NULL
  AND c.conversation_type IN `+chatConversationTypesSQL, sourceID)
 	if err != nil {
 		return nil, err
@@ -420,46 +400,15 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 	var count int
 	var parent sql.NullInt64
 	var metadata sql.NullString
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0), reply_to_message_id, metadata FROM messages WHERE id=?`, id).Scan(&p.Subject, &count, &parent, &metadata); err != nil {
+	var messageType string
+	var foreignOrigin bool
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(subject,''), COALESCE(attachment_count,0), reply_to_message_id, metadata, message_type, EXISTS(SELECT 1 FROM source_merge_messages sm JOIN sources original ON original.id=sm.original_source_id WHERE sm.message_id=messages.id AND original.source_type <> 'beeper') FROM messages WHERE id=?`, id).Scan(&p.Subject, &count, &parent, &metadata, &messageType, &foreignOrigin); err != nil {
 		return p, false, err
 	}
-	if metadata.String != "" {
-		data := bytes.TrimSpace([]byte(metadata.String))
-		readable := len(data) > 0 && data[0] == '{' && json.Unmarshal(data, &p.Discord) == nil
-		if !readable {
-			return p, false, nil
-		}
-	}
-	if p.Discord.ReferencedMessageID != "" && !parent.Valid {
+	metadataValue := strings.TrimSpace(metadata.String)
+	if messageType != "beeper" || foreignOrigin || (metadataValue != "" && metadataValue != "{}" && metadataValue != "null") {
 		return p, false, nil
 	}
-	sort.Strings(p.Discord.RoleIDs)
-	slices.SortFunc(p.Discord.Channels, func(a, b struct {
-		ID      string `json:"id"`
-		GuildID string `json:"guild_id"`
-		Type    int    `json:"type"`
-	}) int {
-		if c := strings.Compare(a.ID, b.ID); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.GuildID, b.GuildID); c != 0 {
-			return c
-		}
-		return a.Type - b.Type
-	})
-	slices.SortFunc(p.Discord.Reactions, func(a, b struct {
-		Emoji   string `json:"emoji"`
-		EmojiID string `json:"emoji_id"`
-		Count   int    `json:"count"`
-	}) int {
-		if c := strings.Compare(a.EmojiID, b.EmojiID); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.Emoji, b.Emoji); c != 0 {
-			return c
-		}
-		return a.Count - b.Count
-	})
 	err := q.QueryRowContext(ctx, `SELECT body_text,body_html FROM message_bodies WHERE message_id=?`, id).Scan(&text, &html)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, false, err
@@ -486,39 +435,38 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 		return p, false, err
 	}
 	var raw []byte
-	var compression sql.NullString
+	var compression, format sql.NullString
 	var encryption sql.NullInt64
-	err = q.QueryRowContext(ctx, `SELECT raw_data, compression, encryption_version FROM message_raw WHERE message_id=? AND raw_format='beeper_json'`, id).Scan(&raw, &compression, &encryption)
+	err = q.QueryRowContext(ctx, `SELECT raw_data, compression, encryption_version, raw_format FROM message_raw WHERE message_id=?`, id).Scan(&raw, &compression, &encryption, &format)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, false, err
 	}
-	if err == nil {
-		if (compression.Valid && compression.String != "" && compression.String != "zlib") || (encryption.Valid && encryption.Int64 != 0) {
-			return p, false, nil
-		}
-		decoded, _, decodeErr := decodeMessageRawBounded(raw, compression, 16<<20, errors.New("beeper raw too large"))
-		var envelope struct {
-			Attachments     []any                `json:"attachments"`
-			LinkedMessageID string               `json:"linkedMessageID"`
-			Mentions        []string             `json:"mentions"`
-			Reactions       []chatBeeperReaction `json:"reactions"`
-		}
-		if decodeErr != nil || len(bytes.TrimSpace(decoded)) == 0 || bytes.TrimSpace(decoded)[0] != '{' || json.Unmarshal(decoded, &envelope) != nil || len(envelope.Attachments) > len(p.Attachments) {
-			complete = false
-		}
-		if envelope.LinkedMessageID != "" && !parent.Valid {
-			complete = false
-		}
-		p.RoomMention = slices.Contains(envelope.Mentions, "@room")
-		p.BeeperReactions = envelope.Reactions
-		slices.SortFunc(p.BeeperReactions, func(a, b chatBeeperReaction) int {
-			return cmp.Or(
-				strings.Compare(a.ParticipantID, b.ParticipantID),
-				strings.Compare(a.ReactionKey, b.ReactionKey),
-				cmp.Compare(boolInt(a.Emoji), boolInt(b.Emoji)),
-			)
-		})
+	if format.String != "beeper_json" || (compression.Valid && compression.String != "" && compression.String != "zlib") || (encryption.Valid && encryption.Int64 != 0) {
+		return p, false, nil
 	}
+	decoded, _, decodeErr := decodeMessageRawBounded(raw, compression, 16<<20, errors.New("beeper raw too large"))
+	var envelope struct {
+		Attachments     []any                `json:"attachments"`
+		LinkedMessageID string               `json:"linkedMessageID"`
+		Mentions        []string             `json:"mentions"`
+		Reactions       []chatBeeperReaction `json:"reactions"`
+	}
+	if decodeErr != nil || len(bytes.TrimSpace(decoded)) == 0 || bytes.TrimSpace(decoded)[0] != '{' || json.Unmarshal(decoded, &envelope) != nil || len(envelope.Attachments) > len(p.Attachments) {
+		complete = false
+	}
+	if envelope.LinkedMessageID != "" && !parent.Valid {
+		complete = false
+	}
+	slices.Sort(envelope.Mentions)
+	p.Mentions = slices.Compact(envelope.Mentions)
+	p.BeeperReactions = envelope.Reactions
+	slices.SortFunc(p.BeeperReactions, func(a, b chatBeeperReaction) int {
+		return cmp.Or(
+			strings.Compare(a.ParticipantID, b.ParticipantID),
+			strings.Compare(a.ReactionKey, b.ReactionKey),
+			cmp.Compare(boolInt(a.Emoji), boolInt(b.Emoji)),
+		)
+	})
 	return p, complete && count == len(p.Attachments) && (p.Text != "" || p.HTML != "" || len(p.Attachments) > 0), nil
 }
 
@@ -589,28 +537,6 @@ func chatDuplicateSafe(ctx context.Context, q chatQuerier, loser, survivor int64
 	if err != nil || unsafe {
 		return false, err
 	}
-	var raw []byte
-	var format, compression sql.NullString
-	var encryption sql.NullInt64
-	err = q.QueryRowContext(ctx, `SELECT raw_data,raw_format,compression,encryption_version FROM message_raw WHERE message_id=?`, loser).Scan(&raw, &format, &compression, &encryption)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	if err == nil && format.String == emailLinkageRawFormat {
-		var other []byte
-		var otherFormat, otherCompression sql.NullString
-		var otherEncryption sql.NullInt64
-		err = q.QueryRowContext(ctx, `SELECT raw_data,raw_format,compression,encryption_version FROM message_raw WHERE message_id=?`, survivor).Scan(&other, &otherFormat, &otherCompression, &otherEncryption)
-		if errors.Is(err, sql.ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if !bytes.Equal(raw, other) || otherFormat.String != format.String || otherCompression != compression || otherEncryption != encryption {
-			return false, nil
-		}
-	}
 	return duplicateMergeHistory(ctx, q, survivor, []int64{loser}, true)
 }
 
@@ -621,6 +547,14 @@ func (s *Store) HideChatDuplicates(ctx context.Context, sourceID int64, batchID 
 	}
 	count := 0
 	err := s.withAttributionTxContext(ctx, attributionLock{Sources: []int64{sourceID}}, func(tx *loggedTx) error {
+		if s.IsPostgreSQL() {
+			// Sync writes evidence in separate tables, including direct body and raw
+			// upserts. Fail immediately on contention and hold them stable through commit.
+			_, err := tx.ExecContext(ctx, `LOCK TABLE sources, conversations, messages, message_bodies, message_raw, attachments, participant_identifiers, source_merge_messages, source_merge_archive_only_messages, reactions, message_recipients, loop_decisions, message_labels IN SHARE ROW EXCLUSIVE MODE NOWAIT`)
+			if err != nil {
+				return fmt.Errorf("lock chat duplicate evidence (retry after concurrent writes finish): %w", err)
+			}
+		}
 		selected := map[chatPairKey]bool{}
 		for _, sel := range selections {
 			key := chatPairKey{sel.ArchiveConversationID, sel.LiveConversationID}

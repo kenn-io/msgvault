@@ -101,10 +101,11 @@ The unscoped form is the safest default. It processes each account independently
 
 This boundary protects sent-message provenance. If Alice's Sent copy and Bob's Inbox copy share one `Message-ID`, both must survive, and per-account scope guarantees they do.
 
-## Duplicate chats after an account merge
+## Duplicate Beeper chats after an account merge
 
-A later chat backfill can create new conversations containing messages already
-moved by `merge-account`. Preview one account first:
+A later Beeper backfill can create new conversations containing messages already
+moved by `merge-account`. This mode supports Beeper sources only. Preview one
+account first:
 
 ```bash
 msgvault deduplicate --account <name> --across-conversations --dry-run
@@ -128,14 +129,18 @@ attachment occurrences. In group chats it also compares sender identity. A reply
 matches only when both parents are visible, are not replies themselves, sit in
 their own conversations, and are identical; the parents are part of the review
 token. Messages whose declared or Beeper-listed attachments are not all stored,
-or whose Beeper details cannot be read, stay visible.
+or whose Beeper details cannot be read, stay visible. Mixed-provider rows, foreign
+raw formats, and unknown metadata stay visible. Raw individual and room mentions
+must match.
 Repeats, competing copies anywhere in the source, missing evidence, replies to
 the archive copy, differing mentions, unique labels, reactions or loop decisions,
 and uncertain MIME or attachment content remain visible for review. Source-deleted
 messages are skipped. Each token binds the rows to hide and their match evidence.
 If that action or its evidence changes, the whole batch fails; run the preview
 again. Renames and new unmatched messages do not invalidate a token. `--dry-run`
-never writes, even with `--yes`.
+never writes, even with `--yes`. On PostgreSQL, apply locks evidence tables and
+fails immediately if concurrent writers hold conflicting locks; retry after sync
+or other archive writes finish.
 
 The command prints a batch ID for `msgvault deduplicate --undo <batch-id>`,
 which restores visibility. No loop decisions are copied. This command deletes

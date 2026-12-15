@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"database/sql"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -83,6 +84,7 @@ func chatCLIArchiveFixture(t *testing.T, rooms []string) (*config.Config, *store
 		id, e := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: room, MessageType: "beeper", SentAt: sql.NullTime{Time: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), Valid: true}})
 		require.NoError(t, e)
 		require.NoError(t, st.UpsertMessageBody(id, sql.NullString{String: "synthetic chat", Valid: true}, sql.NullString{}))
+		require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte(`{"id":"synthetic"}`), "beeper_json"))
 		if i == 0 {
 			_, e = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO source_merge_archive_only_messages(message_id) VALUES (?)`), id)
 			require.NoError(t, e)
@@ -144,4 +146,28 @@ func TestDeduplicateChatAmbiguousPreviewHasNoToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, output, "possible overlap 1 (needs review 1)")
 	assert.NotContains(t, output, "; --pair ")
+}
+
+func TestDeduplicateChatRejectsOtherProviderBeforeBackup(t *testing.T) {
+	resetDeduplicateRoutingGlobals(t)
+	markDaemonCLISubprocessForTest(t)
+	cfg, src, _ := chatCLIArchiveFixture(t, []string{"archive", "live"})
+	st, err := store.OpenContext(t.Context(), cfg.DatabaseDSN())
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE sources SET source_type='slack' WHERE id=?`), src.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	for _, args := range [][]string{
+		{"--account", src.Identifier, "--across-conversations", "--dry-run"},
+		{"--account", src.Identifier, "--across-conversations", "--yes", "--pair", "1:2:0000000000000000000000000000000000000000000000000000000000000000"},
+	} {
+		resetDeduplicateRoutingGlobals(t)
+		cmd := newDeduplicateRoutingTestCommand()
+		cmd.SetContext(testInvocationContext(t.Context(), cfg, invocationOptions{}))
+		cmd.SetArgs(args)
+		require.ErrorContains(t, cmd.Execute(), "Beeper")
+	}
+	backups, err := filepath.Glob(cfg.DatabaseDSN() + ".dedup-backup-*")
+	require.NoError(t, err)
+	assert.Empty(t, backups)
 }
