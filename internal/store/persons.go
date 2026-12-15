@@ -642,33 +642,36 @@ func (s *Store) GetPersonByUIDContext(ctx context.Context, uid string) (*Person,
 func (s *Store) ListPersonUIDsContext(ctx context.Context, id int64) ([]string, error) {
 	var result []string
 	err := s.withTxContext(ctx, func(tx *loggedTx) error {
-		person, err := s.getPersonTx(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		result = append(result, person.VCardUID)
-		rows, err := tx.QueryContext(ctx, `SELECT retired_uid
+		var err error
+		result, err = listPersonUIDsTx(ctx, tx, id)
+		return err
+	})
+	return result, err
+}
+
+func listPersonUIDsTx(ctx context.Context, tx *loggedTx, id int64) ([]string, error) {
+	uid, err := vcardCanonicalUIDTx(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	result := []string{uid}
+	rows, err := tx.QueryContext(ctx, `SELECT retired_uid
 			FROM person_uid_aliases
 			WHERE surviving_person_id = ?
 			ORDER BY retired_uid`, id)
-		if err != nil {
-			return fmt.Errorf("list retired UIDs for person %d: %w", id, err)
-		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			var uid string
-			if err := rows.Scan(&uid); err != nil {
-				return fmt.Errorf("scan retired UID for person %d: %w", id, err)
-			}
-			result = append(result, uid)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("iterate retired UIDs for person %d: %w", id, err)
-		}
-		return nil
-	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("list retired UIDs for person %d: %w", id, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return nil, fmt.Errorf("scan retired UID for person %d: %w", id, err)
+		}
+		result = append(result, uid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate retired UIDs for person %d: %w", id, err)
 	}
 	return result, nil
 }

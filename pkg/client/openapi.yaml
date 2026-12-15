@@ -19156,6 +19156,97 @@ components:
         - speaker
         - text
       type: object
+    TriageExclusions:
+      properties:
+        exclusions:
+          items:
+            $ref: "#/components/schemas/TriageFeedback"
+          type: array
+      required:
+        - exclusions
+      type: object
+    TriageFeedback:
+      properties:
+        batch:
+          type: boolean
+        category:
+          type: string
+        conversation_id:
+          format: int64
+          type: integer
+        created_at:
+          format: date-time
+          type: string
+        id:
+          format: int64
+          type: integer
+        identifier:
+          type: string
+        identifier_type:
+          type: string
+        instructed:
+          type: boolean
+        outcome:
+          type: string
+        person_uid:
+          type: string
+        reconfirms_id:
+          format: int64
+          type: integer
+        rolled_back_at:
+          format: date-time
+          type: string
+        rolled_back_by:
+          format: int64
+          type: integer
+        rolled_back_ids:
+          items:
+            format: int64
+            type: integer
+          type: array
+        source:
+          type: string
+        state:
+          type: string
+      required:
+        - id
+        - identifier_type
+        - identifier
+        - category
+        - source
+        - batch
+        - instructed
+        - outcome
+        - created_at
+      type: object
+    TriageFeedbackInput:
+      additionalProperties: false
+      properties:
+        batch:
+          type: boolean
+        category:
+          type: string
+        conversation_id:
+          format: int64
+          type: integer
+        identifier:
+          type: string
+        identifier_type:
+          type: string
+        instructed:
+          type: boolean
+        reconfirm_id:
+          format: int64
+          type: integer
+        source:
+          enum:
+            - human
+            - agent
+            - rule
+          type: string
+      required:
+        - source
+      type: object
     TriggerSyncResponse:
       properties:
         disposition:
@@ -19509,7 +19600,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.110.0
+  version: 5.121.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -38854,6 +38945,171 @@ paths:
       summary: Read bounded activity by day, person, or anchor
       tags:
         - Timeline
+  /api/v1/triage-exclusions:
+    get:
+      operationId: listTriageExclusions
+      parameters:
+        - description: Shared category name
+          in: query
+          name: category
+          schema:
+            type: string
+        - description: Exact handle type, required with identifier
+          in: query
+          name: identifier_type
+          schema:
+            type: string
+        - description: Handle to resolve through current person bindings
+          in: query
+          name: identifier
+          schema:
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriageExclusions"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: List active and rolled-back triage exclusions
+      tags:
+        - API
+  /api/v1/triage-exclusions/{id}:
+    delete:
+      operationId: removeTriageExclusion
+      parameters:
+        - description: Active exclusion ID
+          in: path
+          name: id
+          required: true
+          schema:
+            format: int64
+            minimum: 1
+            type: integer
+      responses:
+        "204":
+          description: No Content
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          description: Error
+      security:
+        - apiKey: []
+      summary: Remove an active triage exclusion and retain its feedback
+      tags:
+        - API
+  /api/v1/triage-feedback:
+    post:
+      description: Owner only. Supply identifier_type, identifier and category, or reconfirm_id for a rolled-back exclusion. Only human or instructed agent corrections can exclude. Batch corrections are logged only. Ten corrections within 15 minutes undo exclusions learned in that sweep.
+      operationId: recordTriageFeedback
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TriageFeedbackInput"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriageFeedback"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+          description: Error
+      security:
+        - apiKey: []
+      summary: Record an explicit correction for a shared triage category
+      tags:
+        - API
   /health:
     get:
       operationId: health

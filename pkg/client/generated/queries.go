@@ -1920,3 +1920,14 @@ type GetTimelineQuery struct {
 	// Format Response encoding: json (default) or markdown
 	Format *string `json:"format,omitempty"`
 }
+
+type ListTriageExclusionsQuery struct {
+	// Category Shared category name
+	Category *string `json:"category,omitempty"`
+
+	// IdentifierType Exact handle type, required with identifier
+	IdentifierType *string `json:"identifier_type,omitempty"`
+
+	// Identifier Handle to resolve through current person bindings
+	Identifier *string `json:"identifier,omitempty"`
+}

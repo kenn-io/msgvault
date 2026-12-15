@@ -616,6 +616,38 @@ inspect the current tags before retrying. If the command returns
 `remote_accepted_local_failed`, the provider accepted and verified the change
 but local persistence failed, so sync the account.
 
+## triage-feedback
+
+Record a correction when a sender should be excluded from a shared category.
+Only explicit feedback teaches an exclusion. Removing provider tags, archiving
+chats and adding tags back leave these local records unchanged. msgvault does
+not map account labels to shared categories or automatically classify messages.
+
+```bash
+msgvault triage-feedback add --identifier-type email --identifier ann@example.com --category newsletters
+msgvault triage-feedback list --category newsletters
+msgvault triage-feedback remove 12
+msgvault triage-feedback reconfirm 14
+```
+
+Use an exact handle and its archive identifier type. Email addresses and
+categories are trimmed and lowercased. Use `phone` for a phone number. Other
+handles are trimmed and matched exactly. When a single person owns the handle,
+the exclusion follows that profile across channels. Otherwise it stays on that
+handle, even if you later bind it to a person.
+
+Pass `--conversation-id` to record the archive thread or chat. Use `--batch`
+to log a bulk correction without creating an exclusion. Ten corrections in
+the same category within 15 minutes trigger a sweep. The tenth creates no
+exclusion and reports the IDs of exclusions undone within that window.
+Earlier exclusions survive. Use `list` to see which correction triggered each
+rollback and when. Use `reconfirm` on a rolled-back ID to restore it, even
+during a sweep. Later sweeps leave explicit reconfirmations in place.
+Use `remove` on an active ID to stop excluding it and keep its history.
+
+Filter `list` by category, by `--identifier-type` and `--identifier` together,
+or by both. All four commands accept `--json`.
+
 ## message send
 
 Send text, one file, or both to an archived Beeper chat right away. Unlike

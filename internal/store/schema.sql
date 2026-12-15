@@ -4621,3 +4621,27 @@ CREATE TABLE IF NOT EXISTS delivery_policy_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_delivery_policy_audit_latest
     ON delivery_policy_audit(person_uid, scope, revision DESC);
+
+-- Keep correction history, including exclusions later removed or undone as bulk.
+CREATE TABLE IF NOT EXISTS triage_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_uid TEXT,
+    identifier_type TEXT NOT NULL,
+    identifier_value TEXT NOT NULL,
+    subject_key TEXT NOT NULL,
+    category TEXT NOT NULL,
+    source TEXT NOT NULL,
+    conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+    batch BOOLEAN NOT NULL,
+    instructed BOOLEAN NOT NULL,
+    outcome TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    removed_at TIMESTAMP,
+    rolled_back_at TIMESTAMP,
+    rolled_back_by BIGINT REFERENCES triage_feedback(id),
+    reconfirms_id BIGINT REFERENCES triage_feedback(id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_triage_active_exclusion
+    ON triage_feedback(subject_key, category) WHERE outcome = 'excluded' AND removed_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_triage_category_time ON triage_feedback(category, created_at);
+CREATE INDEX IF NOT EXISTS idx_triage_conversation ON triage_feedback(conversation_id) WHERE conversation_id IS NOT NULL;

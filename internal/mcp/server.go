@@ -163,6 +163,7 @@ type ServeOptions struct {
 	// KataLookup enables issue lookup and context reads.
 	KataLookup                bool
 	KataDocbank               bool
+	TriageFeedback            TriageFeedbackBackend
 	DeliveryPolicies          DeliveryPolicyBackend
 	AllowDeliveryPolicyWrites bool
 	// AllowProfileWrites exposes person promotion and Notes mutation tools.
@@ -580,6 +581,7 @@ func newMCPServerWithPolicy(
 		contactRoutesBackend: opts.ContactRoutesBackend,
 		chatDiscoveryBackend: opts.ChatDiscoveryBackend,
 		emailFamilyBackend:   opts.EmailFamilyBackend,
+		triageFeedback:       opts.TriageFeedback,
 		deliveryPolicies:     opts.DeliveryPolicies,
 	}
 	if deletionSelectionAvailable(opts) {

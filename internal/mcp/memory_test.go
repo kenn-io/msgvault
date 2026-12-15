@@ -80,6 +80,7 @@ func daemonProxyMemoryOptions() ServeOptions {
 		DraftCommands:        slices.Sorted(maps.Keys(stableDraftDefinitions)),
 		ChatDiscoveryBackend: struct{ ChatDiscoveryBackend }{},
 		Events:               struct{ EventsBackend }{},
+		TriageFeedback:       struct{ TriageFeedbackBackend }{},
 		DeliveryPolicies:     struct{ DeliveryPolicyBackend }{},
 		Operations:           struct{ OperationBackend }{},
 		OperationCapabilities: []string{
