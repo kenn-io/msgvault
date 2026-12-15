@@ -75,7 +75,7 @@ func (s *Syncer) archive(ctx context.Context, st *store.Store, source *store.Sou
 			collected = errors.Join(collected, err)
 		}
 	}
-	return collected
+	return errors.Join(collected, archiveAbsent(ctx, st, writer, source.ID, seen, summary))
 }
 
 func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID, run int64, key string, item delivery, summary *Summary) error {
@@ -144,7 +144,7 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 		id := scanID(key, scan)
 		_, err := readStored(prior[id], eventMessageType)
 		if err == nil {
-			message, dateErr := eventMessage(current, scan, s.loc)
+			message := eventMessage(current, scan, s.loc)
 			message.Related = refs
 			var result apiimport.Write
 			result, err = writer.Write(ctx, message)
@@ -152,22 +152,22 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 			if err == nil || result.Changed {
 				countWrite(result, summary)
 			}
-			err = errors.Join(err, dateErr)
 		}
 		if err != nil {
 			summary.Failed++
 			collected = errors.Join(collected, fmt.Errorf("archive Parcel scan %s: %w", id, err), st.RecordSyncRunItemContext(ctx, store.SyncRunItem{SyncRunID: run, SourceMessageID: id, Phase: "ingest", Status: store.SyncRunItemStatusError, ErrorKind: "archive_error", ErrorMessage: err.Error()}))
 		}
 	}
-	// Parcel can omit previously returned events. Refresh their links from the
-	// archived representation so later dispatch mail is linked to every scan.
+	return errors.Join(collected, relinkScans(ctx, st, writer, sourceID, key, refs, currentIDs, summary))
+}
+
+// archiveAbsent links new mail to archived deliveries Parcel no longer returns.
+func archiveAbsent(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID int64, seen map[string]bool, summary *Summary) error {
+	var collected error
 	for afterID := int64(0); ; {
-		batch, err := st.ScanArchivedRawMessagesForConversation(ctx, sourceID, key, messageimport.RawFormat, afterID, 100)
-		if err != nil {
-			return errors.Join(collected, fmt.Errorf("read archived Parcel scans: %w", err))
-		}
-		if len(batch) == 0 {
-			break
+		batch, err := st.ScanArchivedRawMessagesContext(ctx, sourceID, messageimport.RawFormat, afterID, 100)
+		if err != nil || len(batch) == 0 {
+			return errors.Join(collected, err)
 		}
 		for _, row := range batch {
 			if err := ctx.Err(); err != nil {
@@ -177,21 +177,52 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 				return errors.Join(collected, jobctx.ErrYieldedToWaiter)
 			}
 			afterID = row.MessageID
-			if currentIDs[row.MessageID] {
+			message, err := readStored(store.StoredMessage{ID: row.MessageID, Raw: row.RawData}, statusMessageType)
+			tracking, _ := message.Metadata["tracking_number"].(string)
+			if err != nil || tracking == "" || seen[message.ExternalID] {
+				continue
+			}
+			refs, err := shipmentReferences(ctx, st, delivery{TrackingNumber: tracking}, message)
+			if err == nil {
+				err = relink(ctx, writer, message, refs, summary)
+			}
+			if err == nil {
+				err = relinkScans(ctx, st, writer, sourceID, message.ExternalID, refs, map[int64]bool{row.MessageID: true}, summary)
+			}
+			if err != nil {
+				summary.Failed++
+				collected = errors.Join(collected, fmt.Errorf("archive Parcel delivery %s: %w", message.ExternalID, err))
+			}
+		}
+	}
+}
+
+// relinkScans refreshes archived scans Parcel omitted, so later dispatch mail
+// is linked to every scan.
+func relinkScans(ctx context.Context, st *store.Store, writer *messageimport.Writer, sourceID int64, key string, refs []messageimport.MessageReference, skip map[int64]bool, summary *Summary) error {
+	var collected error
+	for afterID := int64(0); ; {
+		batch, err := st.ScanArchivedRawMessagesForConversation(ctx, sourceID, key, messageimport.RawFormat, afterID, 100)
+		if err != nil {
+			return errors.Join(collected, fmt.Errorf("read archived Parcel scans: %w", err))
+		}
+		if len(batch) == 0 {
+			return collected
+		}
+		for _, row := range batch {
+			if err := ctx.Err(); err != nil {
+				return errors.Join(collected, err)
+			}
+			if jobctx.PreemptionRequested(ctx) {
+				return errors.Join(collected, jobctx.ErrYieldedToWaiter)
+			}
+			afterID = row.MessageID
+			if skip[row.MessageID] {
 				continue
 			}
 			message, err := readStored(store.StoredMessage{ID: row.MessageID, Raw: row.RawData}, eventMessageType)
 			if err == nil {
-				for _, ref := range refs {
-					if !slices.Contains(message.Related, ref) {
-						message.Related = append(message.Related, ref)
-					}
-				}
-				var result apiimport.Write
-				result, err = writer.Write(ctx, message)
-				if err == nil || result.Changed {
-					countWrite(result, summary)
-				}
+				err = relink(ctx, writer, message, refs, summary)
 			}
 			if err != nil {
 				summary.Failed++
@@ -199,7 +230,19 @@ func (s *Syncer) archiveDelivery(ctx context.Context, st *store.Store, writer *m
 			}
 		}
 	}
-	return collected
+}
+
+func relink(ctx context.Context, writer *messageimport.Writer, message messageimport.ImportedMessage, refs []messageimport.MessageReference, summary *Summary) error {
+	for _, ref := range refs {
+		if !slices.Contains(message.Related, ref) {
+			message.Related = append(message.Related, ref)
+		}
+	}
+	result, err := writer.Write(ctx, message)
+	if err == nil || result.Changed {
+		countWrite(result, summary)
+	}
+	return err
 }
 
 func deliveryMessage(key string, item delivery, observedAt time.Time, loc *time.Location) messageimport.ImportedMessage {
@@ -252,11 +295,10 @@ func scanID(key string, scan event) string {
 	return key + ":event:" + hashParts(scan.Date, scan.Description, scan.Location, scan.Additional)[:16]
 }
 
-func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.Location) (messageimport.ImportedMessage, error) {
+func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.Location) messageimport.ImportedMessage {
 	fields := current.Records[0].Fields
-	when, err := parseParcelTime(scan.Date, loc)
 	sentAt := current.SentAt
-	if err == nil {
+	if when, err := parseParcelTime(scan.Date, loc); err == nil {
 		sentAt = when.UTC().Format(time.RFC3339Nano)
 	}
 	return messageimport.ImportedMessage{
@@ -274,7 +316,7 @@ func eventMessage(current messageimport.ImportedMessage, scan event, loc *time.L
 			"carrier":        fields["carrier"], "tracking_number": fields["tracking_number"],
 			"date": scan.Date, "location": scan.Location, "additional": scan.Additional,
 		},
-	}, err
+	}
 }
 
 func parseParcelTime(value string, loc *time.Location) (time.Time, error) {
