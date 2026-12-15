@@ -33,6 +33,7 @@ func TestMergeAccountNoticeScope(t *testing.T) {
 	}{
 		{"id only", "beeper", []string{"--yes"}, true},
 		{"email", "gmail", []string{"--yes"}, false},
+		{"other chat", "slack", []string{"--yes"}, false},
 		{"preview", "beeper", []string{"--dry-run"}, false},
 		{"json", "beeper", []string{"--yes", "--json"}, false},
 	} {

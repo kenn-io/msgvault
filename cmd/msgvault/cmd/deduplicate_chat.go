@@ -53,6 +53,13 @@ func validateChatDeduplicateFlags() error {
 	return nil
 }
 func runDeduplicateChat(cmd *cobra.Command, st *store.Store, dbPath string, sourceID int64) error {
+	source, err := st.GetSourceByIDContext(cmd.Context(), sourceID)
+	if err != nil {
+		return err
+	}
+	if source.SourceType != "beeper" {
+		return errors.New("--across-conversations requires a Beeper source")
+	}
 	if dedupDryRun {
 		plan, err := st.PlanChatDuplicates(cmd.Context(), sourceID)
 		if err != nil {

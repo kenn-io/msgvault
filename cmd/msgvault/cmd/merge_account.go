@@ -7,7 +7,6 @@ import (
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/accountops"
-	mcpserver "go.kenn.io/msgvault/internal/mcp"
 	"go.kenn.io/msgvault/internal/textutil"
 	"go.kenn.io/msgvault/pkg/client/generated"
 )
@@ -58,9 +57,7 @@ func newMergeAccountCmd() *cobra.Command {
 					response, lookupErr := client.ListSourceStatusWithResponse(cmd.Context(), &generated.ListSourceStatusRequestOptions{})
 					if lookupErr == nil && response.JSON200 != nil {
 						for _, source := range response.JSON200.Sources {
-							families := &mcpserver.ArchiveFamilies{}
-							addMCPSourceFamilies(families, source.SourceType)
-							if source.ID != result.IntoSourceID || !families.Chat || source.SourceType == "gmail" {
+							if source.ID != result.IntoSourceID || source.SourceType != "beeper" {
 								continue
 							}
 							_, err = fmt.Fprintf(cmd.OutOrStdout(), "Later backfill can repeat merged chat history. Preview with: msgvault deduplicate --account %s --across-conversations --dry-run\n", shellQuoteBeeperArg(textutil.SanitizeTerminal(source.Identifier)))
