@@ -66,6 +66,12 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 	if err != nil {
 		return Request{}, RequestHashes{}, err
 	}
+	if profile.Kind == ProviderExa {
+		identity.PublicProfileURLs = slices.DeleteFunc(identity.PublicProfileURLs, func(value string) bool {
+			_, err := safeExaPublicURL(value)
+			return err != nil
+		})
+	}
 	if profile.Kind == ProviderExa && len(identity.PublicProfileURLs) > 0 &&
 		(identity.Name == "") != (identity.CurrentCompany == "") {
 		identity.Name = ""
@@ -90,11 +96,6 @@ func BuildRequest(input RequestInput, profile ProviderProfile) (Request, Request
 func validateRequestIdentityForProfile(identity Identity, profile ProviderProfile) error {
 	switch profile.Kind {
 	case ProviderExa:
-		for _, profileURL := range identity.PublicProfileURLs {
-			if _, err := safeExaPublicURL(profileURL); err != nil {
-				return err
-			}
-		}
 		hasPublicProfile := len(identity.PublicProfileURLs) > 0
 		switch profile.Mode {
 		case "people":

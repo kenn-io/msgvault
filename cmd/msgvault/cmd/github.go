@@ -13,12 +13,18 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-func configuredGitHubSync(ctx context.Context, cfg *config.Config, st *store.Store) (githubsync.Summary, error) {
+// newConfiguredGitHubClient authenticates with the daemon's configured GitHub
+// token ([github] token_file, token_env, or the default environment variable).
+func newConfiguredGitHubClient(cfg *config.Config) (*githubsync.Client, error) {
 	token, err := cfg.GitHubToken()
 	if err != nil {
-		return githubsync.Summary{}, err
+		return nil, err
 	}
-	client, err := githubsync.NewClient(token)
+	return githubsync.NewClient(token)
+}
+
+func configuredGitHubSync(ctx context.Context, cfg *config.Config, st *store.Store) (githubsync.Summary, error) {
+	client, err := newConfiguredGitHubClient(cfg)
 	if err != nil {
 		return githubsync.Summary{}, err
 	}

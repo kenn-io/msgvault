@@ -227,7 +227,7 @@ func (s *Store) CreateStandalonePersonContext(
 		).Scan(&id); err != nil {
 			return fmt.Errorf("create standalone person: %w", err)
 		}
-		if err := s.addStandalonePersonValuesTx(ctx, tx, id, input, points); err != nil {
+		if err := s.addStandalonePersonValuesTx(ctx, tx, id, input, points, standaloneValueOptions{}); err != nil {
 			return err
 		}
 		if err := s.bumpPersonDisplayNameRevisionContext(ctx, tx); err != nil {
@@ -248,6 +248,17 @@ func (s *Store) CreateStandalonePersonContext(
 	return person, nil
 }
 
+// standaloneValueOptions tailors how standalone values are stored. A seed from
+// an external profile records where each value came from and skips an
+// organization it cannot resolve instead of failing the whole card.
+type standaloneValueOptions struct {
+	sourceRef        *string
+	skipAmbiguousOrg bool
+	// skipName leaves out the inferred formatted-name row, for a display
+	// name the source did not supply.
+	skipName bool
+}
+
 // addStandalonePersonValuesTx stores the curated values under input.Source.
 // An inferred profile advances its export review revision whatever fields it
 // has, so CardDAV publishes the card only after exact-card approval. Its name
@@ -255,29 +266,31 @@ func (s *Store) CreateStandalonePersonContext(
 // row that owns its mirror so retirement and exact splits preserve provenance.
 func (s *Store) addStandalonePersonValuesTx(
 	ctx context.Context, tx *loggedTx, personID int64,
-	input PersonCreateInput, points []personCreateContactPoint,
+	input PersonCreateInput, points []personCreateContactPoint, opts standaloneValueOptions,
 ) error {
 	source := input.Source
 	if source == "" {
 		source = ProvenanceUser
 	}
-	if err := s.addStandalonePersonDetailsTx(ctx, tx, personID, input, source, points); err != nil {
+	if err := s.addStandalonePersonDetailsTx(ctx, tx, personID, input, source, points, opts); err != nil {
 		return err
 	}
 	if !provenanceIsInferred(source) {
 		return nil
 	}
-	name := strings.TrimSpace(input.Name)
-	nameRow, err := s.addPersonNameTx(ctx, tx, personID, PersonNameInput{
-		NameKind: PersonNameFormatted, Formatted: &name, OriginalValue: name,
-		Envelope: ValueEnvelopeInput{Source: source},
-	})
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE persons SET display_name_source_name_id = ? WHERE id = ?`,
-		nameRow.Envelope.ID, personID); err != nil {
-		return fmt.Errorf("record inferred display name owner for person %d: %w", personID, err)
+	if !opts.skipName {
+		name := strings.TrimSpace(input.Name)
+		nameRow, err := s.addPersonNameTx(ctx, tx, personID, PersonNameInput{
+			NameKind: PersonNameFormatted, Formatted: &name, OriginalValue: name,
+			Envelope: ValueEnvelopeInput{Source: source, SourceRef: opts.sourceRef},
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE persons SET display_name_source_name_id = ? WHERE id = ?`,
+			nameRow.Envelope.ID, personID); err != nil {
+			return fmt.Errorf("record inferred display name owner for person %d: %w", personID, err)
+		}
 	}
 	return s.advancePersonInferenceExportRevisionTx(ctx, tx, personID)
 }
@@ -285,9 +298,10 @@ func (s *Store) addStandalonePersonValuesTx(
 func (s *Store) addStandalonePersonDetailsTx(
 	ctx context.Context, tx *loggedTx, personID int64,
 	input PersonCreateInput, source Provenance, points []personCreateContactPoint,
+	opts standaloneValueOptions,
 ) error {
 	for _, point := range points {
-		envelope := ValueEnvelopeInput{Source: source}
+		envelope := ValueEnvelopeInput{Source: source, SourceRef: opts.sourceRef}
 		if point.typeToken != "" {
 			envelope.TypeTokens = []string{point.typeToken}
 		}
@@ -300,7 +314,7 @@ func (s *Store) addStandalonePersonDetailsTx(
 	if address := strings.TrimSpace(input.Address); address != "" {
 		if _, err := s.addPersonAddressTx(ctx, tx, personID, PersonAddressInput{
 			AddressKind: PersonAddressPostal, StreetAddress: &address, OriginalValue: address,
-			Envelope: ValueEnvelopeInput{Source: source},
+			Envelope: ValueEnvelopeInput{Source: source, SourceRef: opts.sourceRef},
 		}); err != nil {
 			return err
 		}
@@ -313,7 +327,7 @@ func (s *Store) addStandalonePersonDetailsTx(
 		if err := s.lockAttributeDefinitionCatalogTx(ctx, tx, false); err != nil {
 			return err
 		}
-		if err := s.createPersonEmploymentTx(ctx, tx, personID, org, input.Title, source); err != nil {
+		if err := s.createPersonEmploymentTx(ctx, tx, personID, org, input.Title, source, opts); err != nil {
 			return err
 		}
 	}
@@ -339,6 +353,7 @@ func (s *Store) addStandalonePersonDetailsTx(
 // and employment facts match.
 func (s *Store) createPersonEmploymentTx(
 	ctx context.Context, tx *loggedTx, personID int64, org, title string, source Provenance,
+	opts standaloneValueOptions,
 ) error {
 	ref := personfacts.OrganizationReference{Name: org}
 	prepared, err := s.preparePersonFactOrganizationTx(ctx, tx, ref)
@@ -350,13 +365,16 @@ func (s *Store) createPersonEmploymentTx(
 		return fmt.Errorf("resolve person organization: %w", err)
 	}
 	if status == OrganizationAmbiguous {
+		if opts.skipAmbiguousOrg {
+			return nil
+		}
 		return fmt.Errorf("%w: org %q matches several organizations; create the person "+
 			"without org, then run msgvault employment add --person <id> --organization <id>",
 			ErrPersonCreateInvalid, org)
 	}
 	input := EmploymentInput{
 		PersonID: personID, OrganizationID: organization.ID, Title: trimmedOrNil(&title),
-		IsCurrent: new(true), IsPrimary: new(true), Source: source,
+		IsCurrent: new(true), IsPrimary: new(true), Source: source, SourceRef: opts.sourceRef,
 	}
 	if _, err := s.addEmploymentTx(ctx, tx, input); err != nil {
 		return err
@@ -543,4 +561,170 @@ func (s *Store) findObservedContactParticipantTx(
 		return false, fmt.Errorf("check observed contact duplicates: %w", err)
 	}
 	return true, nil
+}
+
+// PersonProfileSeed is public profile data that seeds a new person's card as
+// inferred evidence. SourceRef names the page each value came from.
+type PersonProfileSeed struct {
+	Company, Blog, Email, SourceRef string
+}
+
+// CreatePersonFromParticipantSeedContext makes the person that owns the
+// participant (identifierType, identifierValue), creating the participant
+// when it is new, and seeds the card from seed. displayName is the profile's
+// name; the identifier value names the person when it is blank or unusable.
+// A participant cluster that already has a person is returned with no write,
+// and one split across people is a binding conflict. Everything commits or
+// rolls back together. Fields that fail the creation limits are dropped, and
+// an email another person or an unlinked participant holds is reported in
+// UnappliedContacts and never linked or bound.
+func (s *Store) CreatePersonFromParticipantSeedContext(
+	ctx context.Context, identifierType, identifierValue, displayName string, seed PersonProfileSeed,
+) (*Person, error) {
+	identifierType = strings.TrimSpace(identifierType)
+	identifierValue = strings.TrimSpace(identifierValue)
+	if identifierType == "" || identifierValue == "" {
+		return nil, errors.New("identifier type and value are required")
+	}
+	profileName := strings.TrimSpace(displayName)
+	if validatePersonNameText("display_name", profileName) != nil ||
+		utf8.RuneCountInString(profileName) > MaxPersonCreateNameLength {
+		profileName = ""
+	}
+	var person *Person
+	err := s.withAttributionTxContext(ctx, attributionLock{Exclusive: true}, func(tx *loggedTx) error {
+		participantID, found, err := participantIdentifierTargetTx(ctx, tx, identifierType, identifierValue)
+		if err != nil {
+			return err
+		}
+		newName := profileName
+		members := []int64{}
+		if found {
+			newName = "" // An existing participant keeps its own name.
+			edges, err := s.loadComponentEdgesTxContext(ctx, tx, participantID, participantID)
+			if err != nil {
+				return err
+			}
+			members = sortedComponentMembers(participantID, edges)
+			owners, err := personIDsForParticipantsTx(ctx, tx, members)
+			if err != nil {
+				return err
+			}
+			if len(owners) > 1 {
+				return newPersonBindingConflict(owners)
+			}
+			if len(owners) == 1 {
+				person, err = s.getPersonTx(ctx, tx, owners[0])
+				if err != nil {
+					return err
+				}
+				person.Ensure = &PersonEnsureInfo{
+					Status: PersonEnsureMatchedExisting, MatchBasis: []PersonMatchBasis{},
+					UnappliedContacts: []PersonUnappliedContact{},
+				}
+				return nil
+			}
+		}
+		participantID, err = s.ensureParticipantByIdentifierTx(ctx, tx, identifierType, identifierValue, newName)
+		if err != nil {
+			return err
+		}
+		if !found {
+			members = []int64{participantID}
+		}
+		personName := profileName
+		if personName == "" {
+			observed, err := observedPersonDisplayNameTx(ctx, tx, members)
+			if err != nil {
+				return err
+			}
+			if observed != nil {
+				personName = *observed
+			} else {
+				personName = identifierValue
+			}
+		}
+		promoted, _, err := s.createPersonFromComponentTx(ctx, tx, members, nil, &personName)
+		if err != nil {
+			return err
+		}
+		unapplied, err := s.seedPersonProfileTx(ctx, tx, promoted.ID, personName, profileName != "", seed)
+		if err != nil {
+			return err
+		}
+		if err := s.bumpPersonDisplayNameRevisionContext(ctx, tx); err != nil {
+			return err
+		}
+		person, err = s.getPersonTx(ctx, tx, promoted.ID)
+		if err != nil {
+			return err
+		}
+		person.Ensure = &PersonEnsureInfo{
+			Status: PersonEnsureCreated, MatchBasis: []PersonMatchBasis{}, UnappliedContacts: unapplied,
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return person, nil
+}
+
+// seedPersonProfileTx stores the seed under enrichment provenance, so the card
+// needs export approval. The name row is stored only when the profile supplied
+// the name. An email another person or an unlinked participant holds is left
+// out and returned, since an address on two cards would give CardDAV delivery
+// two holders for one endpoint. A company that matches no organization creates
+// one, as person create --org does; one that matches several is left out.
+func (s *Store) seedPersonProfileTx(
+	ctx context.Context, tx *loggedTx, personID int64, name string, nameFromProfile bool, seed PersonProfileSeed,
+) ([]PersonUnappliedContact, error) {
+	unapplied := []PersonUnappliedContact{}
+	input := PersonCreateInput{Name: name, Source: ProvenanceEnrichment}
+	if org := strings.TrimSpace(seed.Company); utf8.RuneCountInString(org) <= MaxPersonCreateOrgLength {
+		input.Org = org
+	}
+	var points []personCreateContactPoint
+	for _, field := range []struct {
+		kind  ContactAddressKind
+		value string
+	}{{ContactAddressEmail, seed.Email}, {ContactAddressURL, seed.SourceRef}, {ContactAddressURL, seed.Blog}} {
+		point, err := newPersonCreateContactPoint(field.kind, PersonCreateContact{Value: field.value})
+		if err != nil {
+			continue
+		}
+		if slices.ContainsFunc(points, func(existing personCreateContactPoint) bool {
+			return existing.kind == point.kind && existing.normalized == point.normalized
+		}) {
+			continue
+		}
+		if field.kind == ContactAddressEmail {
+			// The seed's own participants are already bound, so its own cluster
+			// resolves to personID. Any other holder, curated or observed,
+			// leaves the email out and reports it.
+			single := []personCreateContactPoint{point}
+			formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, single)
+			if err != nil {
+				return nil, err
+			}
+			matches, err := s.collectPersonContactMatchesTx(ctx, tx, single, formatted)
+			if err != nil {
+				return nil, err
+			}
+			held := len(matches.participants) > 0
+			for id := range matches.people {
+				held = held || id != personID
+			}
+			if held {
+				unapplied = append(unapplied, PersonUnappliedContact{Kind: point.kind, Value: point.value})
+				continue
+			}
+		}
+		points = append(points, point)
+	}
+	opts := standaloneValueOptions{skipAmbiguousOrg: true, skipName: !nameFromProfile}
+	if ref := strings.TrimSpace(seed.SourceRef); ref != "" {
+		opts.sourceRef = &ref
+	}
+	return unapplied, s.addStandalonePersonValuesTx(ctx, tx, personID, input, points, opts)
 }

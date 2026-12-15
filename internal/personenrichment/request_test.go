@@ -197,6 +197,29 @@ func TestBuildRequestEnforcesExaModeIdentityRequirements(t *testing.T) {
 	}
 }
 
+func TestBuildRequestSkipsUnsafeExaProfileURL(t *testing.T) {
+	target := requestTarget("attribute:bio", false)
+	for _, mode := range []string{"people", "deep"} {
+		t.Run(mode, func(t *testing.T) {
+			request, _, err := personenrichment.BuildRequest(personenrichment.RequestInput{
+				PersonID: 1,
+				PublicProfileURLs: []personenrichment.IdentityCandidate{
+					{StableID: 1, Value: "http://example.com/alice"},
+					{StableID: 2, Value: "https://github.com/alice"},
+				},
+				Catalog: personfacts.Catalog{Targets: []personfacts.TargetDescriptor{target}},
+				Trigger: personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "tracked:1"},
+			}, personenrichment.ProviderProfile{
+				Kind: personenrichment.ProviderExa, Mode: mode, Fingerprint: "profile",
+				AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL},
+				Targets:            []personfacts.TargetDescriptor{target},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"https://github.com/alice"}, request.Identity.PublicProfileURLs)
+		})
+	}
+}
+
 func TestBuildRequestRejectsUnsafeExaProfileURL(t *testing.T) {
 	target := requestTarget("attribute:bio", false)
 	_, _, err := personenrichment.BuildRequest(personenrichment.RequestInput{
@@ -209,7 +232,27 @@ func TestBuildRequestRejectsUnsafeExaProfileURL(t *testing.T) {
 		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierPublicProfileURL},
 		Targets:            []personfacts.TargetDescriptor{target},
 	})
-	require.ErrorContains(t, err, "unsafe Exa public URL")
+	require.ErrorContains(t, err, "public profile URL or name and current company")
+}
+
+func TestBuildRequestUsesNameAndCompanyWhenExaProfileURLIsUnsafe(t *testing.T) {
+	target := requestTarget("attribute:bio", false)
+	request, _, err := personenrichment.BuildRequest(personenrichment.RequestInput{
+		PersonID:          1,
+		Names:             []personenrichment.IdentityCandidate{{StableID: 1, Value: "Alice Example"}},
+		CurrentCompanies:  []personenrichment.IdentityCandidate{{StableID: 2, Value: "Example Labs"}},
+		PublicProfileURLs: []personenrichment.IdentityCandidate{{StableID: 3, Value: "http://example.com/alice"}},
+		Catalog:           personfacts.Catalog{Targets: []personfacts.TargetDescriptor{target}},
+		Trigger:           personenrichment.Trigger{Kind: personenrichment.TriggerTracked, Generation: "tracked:1"},
+	}, personenrichment.ProviderProfile{
+		Kind: personenrichment.ProviderExa, Mode: "people", Fingerprint: "profile",
+		AllowedIdentifiers: []personenrichment.IdentifierClass{personenrichment.IdentifierName, personenrichment.IdentifierCurrentCompany, personenrichment.IdentifierPublicProfileURL},
+		Targets:            []personfacts.TargetDescriptor{target},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, request.Identity.PublicProfileURLs)
+	assert.Equal(t, "alice example", request.Identity.Name)
+	assert.Equal(t, "example labs", request.Identity.CurrentCompany)
 }
 
 func TestBuildRequestOmitsIncompleteOptionalNamePairWhenExaUsesProfileURL(t *testing.T) {

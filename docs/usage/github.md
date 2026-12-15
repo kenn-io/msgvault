@@ -50,3 +50,36 @@ Each sync checks followed issues and pull requests with conditional requests,
 and refetches a discussion only when its `updatedAt` changes. An issue or pull
 request closed for more than 30 days, or a thread GitHub reports deleted or
 inaccessible, is no longer polled; your next activity on it follows it again.
+
+## Create a person from a GitHub profile
+
+`msgvault person create --github <login>` creates a person from the user's
+public GitHub profile. It binds the person to the `github` participant for the
+lowercase login and creates that participant when the archive has none.
+Existing and future threads and notification mail for that participant belong
+to the new person. The profile's name, company, blog, and public email are
+added as unapproved GitHub-sourced card values that cite
+`https://github.com/<login>`. To export them to your configured
+[CardDAV write target](people-carddav.md#sync-and-publish-selected-people), run
+`msgvault person publish <id> --preview` and then
+`msgvault person publish <id> --approve <token>` with the preview's approval
+token.
+The lookup uses the daemon's GitHub token, configured as above (`token_file`,
+`token_env`, or `MSGVAULT_GITHUB_TOKEN` in the daemon's environment). The
+lookup works with `[github] enabled` off and leaves scheduled sync settings
+unchanged. GitHub returns the public email only to an authenticated request.
+Without the token the command fails and sends nothing. Organization accounts
+are refused. An email that another person's card or an unlinked participant
+already holds is reported and left out. That email stays with its current
+holder, unlinked and unmerged. A blog that is a bare domain gets `https://`. A
+blog with another scheme, or one that is not a valid address, is left out. The
+company appears on the proposed card for approval. It reuses a
+matching organization, or creates one when none matches, as `--org` does. A
+company that matches several organizations is left out. Add it with
+`msgvault employment add --person <id> --organization <id>`. A profile with no
+name uses an observed name from the login's linked participants, else the
+login. See the
+[CLI reference](../cli-reference.md#person).
+
+After an account is renamed, `--github <new login>` creates a second person;
+join the two with `msgvault person merge`.

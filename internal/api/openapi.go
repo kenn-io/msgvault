@@ -497,8 +497,9 @@ import (
 // 5.102.0 adds owner-only local message purge planning and execution endpoints for CLI use.
 // 5.103.0 adds Telegram sync settings and Telegram chat lists, with usernames.
 // 5.104.0 adds conversation presentation and counterpart labels to explore.
-// 5.105.0 validates local Kata discovery when enabling it without an address.
-const APISchemaVersion = "5.105.0"
+// 5.105.0 admits person create --github through the generic CLI runner.
+// 5.106.0 validates local Kata discovery when enabling it without an address.
+const APISchemaVersion = "5.106.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.
