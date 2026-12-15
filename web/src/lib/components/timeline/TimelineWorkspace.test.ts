@@ -359,6 +359,23 @@ describe('TimelineWorkspace', () => {
     vi.useRealTimers();
   });
 
+  it('keeps retrying after a network error during an index rebuild', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let attempt = 0;
+    const { timeline } = setup(() => {
+      attempt++;
+      if (attempt === 1) return Response.json({ error: 'activity_rebuild_required' }, { status: 503 });
+      if (attempt === 2) throw new TypeError('network down');
+      return Response.json(golden());
+    });
+    await screen.findByText('Activity needs to be rebuilt. Try again shortly.');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await screen.findByText('network down');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(timeline()).toHaveLength(3);
+    await screen.findByText('Authored daily note');
+  });
+
   it('picks up mail imported elsewhere within a minute, unless the page is hidden', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let imported = false;

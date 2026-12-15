@@ -137,7 +137,7 @@
   onMount(() => { void controller.applyURLState(controller.urlState()); });
   const awaitingIndex = () => controller.error === REBUILD_MESSAGE || controller.result?.activity_pending || controller.result?.activity_uninitialized;
   $effect(() => {
-    const timer = setInterval(() => { if (!document.hidden && !controller.loading && !controller.candidates.length && (controller.result || awaitingIndex())) void controller.reload(); }, awaitingIndex() ? 10_000 : 60_000);
+    const timer = setInterval(() => { if (!document.hidden && !controller.loading && !controller.candidates.length && (controller.result || controller.error || awaitingIndex())) void controller.reload(); }, awaitingIndex() ? 10_000 : 60_000);
     return () => clearInterval(timer);
   });
   onDestroy(() => {
