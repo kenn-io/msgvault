@@ -326,7 +326,7 @@ func ImportMbox(
 
 	var pending []pendingMboxMessage
 	var pendingBytes int64
-	groupLabelIDs := make(map[string]int64)
+	headerLabelIDs := make(map[string]int64)
 
 	var msgSeq, readSeq int64
 
@@ -376,8 +376,19 @@ func ImportMbox(
 			log.Warn("existence check failed (any)", "error", err)
 		}
 
+		batchHeaderLabels := make([][]string, len(pending))
+		hasLabels := len(labelIDs) > 0
+		for i, p := range pending {
+			if groupFallback != "" {
+				batchHeaderLabels[i] = mime.ParseGoogleGroupsHeaders(p.Msg.Raw, groupFallback).Labels
+			} else {
+				batchHeaderLabels[i] = mime.ParseGmailLabels(p.Msg.Raw)
+			}
+			hasLabels = hasLabels || len(batchHeaderLabels[i]) > 0
+		}
+
 		var existingLabels map[int64][]int64
-		if len(labelIDs) > 0 || groupFallback != "" {
+		if hasLabels {
 			messageIDs := make([]int64, 0, len(existingWithRaw))
 			for _, id := range existingWithRaw {
 				messageIDs = append(messageIDs, id)
@@ -388,7 +399,7 @@ func ImportMbox(
 			}
 		}
 
-		for _, p := range pending {
+		for i, p := range pending {
 			if ctx.Err() != nil {
 				stopCancelled()
 				return true
@@ -399,19 +410,15 @@ func ImportMbox(
 			summary.BytesProcessed += int64(len(p.Msg.Raw))
 
 			messageLabelIDs := append([]int64(nil), labelIDs...)
-			var metadata mime.GoogleGroupsHeaders
-			if groupFallback != "" {
-				metadata = mime.ParseGoogleGroupsHeaders(p.Msg.Raw, groupFallback)
-			}
 			var labelErr error
-			for _, name := range metadata.Labels {
-				id, ok := groupLabelIDs[name]
+			for _, name := range batchHeaderLabels[i] {
+				id, ok := headerLabelIDs[name]
 				if !ok {
 					id, labelErr = st.EnsureLabel(ctx, src.ID, name, name, "user")
 					if labelErr != nil {
 						break
 					}
-					groupLabelIDs[name] = id
+					headerLabelIDs[name] = id
 				}
 				if !slices.Contains(messageLabelIDs, id) {
 					messageLabelIDs = append(messageLabelIDs, id)
@@ -420,7 +427,7 @@ func ImportMbox(
 			if labelErr != nil {
 				cp.ErrorsCount++
 				summary.Errors++
-				log.Warn("failed to store Google Groups labels", "error", labelErr)
+				log.Warn("failed to store message header labels", "error", labelErr)
 				if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, "mbox_ingest", p.Seq); err != nil {
 					runErr = fmt.Errorf("record mbox item: %w", err)
 					failSync(runErr.Error())
@@ -466,11 +473,19 @@ func ImportMbox(
 									stopCancelled()
 									return true
 								}
+								cp.ErrorsCount++
+								summary.Errors++
 								log.Warn("failed to add labels to existing message",
 									"source_message_id", p.SourceMsg, "error", err)
-							} else {
-								summary.LabelsUpdated++
+								if err := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, "mbox_ingest", p.Seq); err != nil {
+									runErr = fmt.Errorf("record mbox item: %w", err)
+									failSync(runErr.Error())
+									return true
+								}
+								checkpointBlocked, hardErrors = true, true
+								continue
 							}
+							summary.LabelsUpdated++
 						}
 					}
 				}
