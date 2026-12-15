@@ -227,7 +227,7 @@ test('People facet and person Back restore the list and close the reader', async
   await timeline.getByText('Team Chat').click();
   const reading = page.getByRole('complementary', { name: /Reading pane: Team Chat/ });
   await expect(reading).toBeVisible();
-  await expect(reading.getByRole('article', { name: 'Message 500 from Bob Example', exact: true })).toBeVisible();
+  await expect(reading.getByRole('button', { name: 'Collapse message 500 from Bob Example' })).toBeVisible();
   await expect(reading.getByText('Latest chat message')).toBeVisible();
 
   // Toggling the facet switches the ranked list to Domains without losing
