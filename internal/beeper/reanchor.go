@@ -356,13 +356,13 @@ func (imp *Importer) planChatReanchor(
 	merged := isMergeContainer(&liveChat)
 
 	if !existsLive {
-		report.chatState = &ChatState{Done: true, Gone: true}
 		if hasResolution {
 			switch resolution.Kind {
 			case AnchorResolutionKeepHistory:
 				report.Status = ReanchorChatResolved
 				report.Action = "keep-history"
 				report.Reason = "operator confirmed preserving archived history for chat no longer at source"
+				report.chatState = &ChatState{Done: true, Gone: true}
 				return report, nil
 			case AnchorResolutionMessage:
 				return report, fmt.Errorf("chat %q no longer exists at Beeper; cannot bind live message %q", chatID, resolution.LiveMessageID)
@@ -374,6 +374,7 @@ func (imp *Importer) planChatReanchor(
 		report.Action = "preserve-history"
 		report.Reason = "chat no longer exists at source; archived history is preserved"
 		report.ResolutionHint = fmt.Sprintf("--anchor %s=keep-history", chatID)
+		report.chatState = &ChatState{Done: true, Gone: true}
 		return report, nil
 	}
 
