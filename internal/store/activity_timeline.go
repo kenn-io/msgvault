@@ -88,6 +88,26 @@ type TimelinePersonCandidate struct {
 
 const maxTimelineBurstLimit = 200
 
+// LatestTimelineActivityDateContext finds the latest visible message activity on or before a date.
+func (s *Store) LatestTimelineActivityDateContext(ctx context.Context, before string) (string, error) {
+	if !IsValidLocalDate(before) {
+		return "", fmt.Errorf("%w: invalid date", ErrInvalidActivityRequest)
+	}
+	var date string
+	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
+		scope, args := sourceScopeClause(ctx, "ae.source_id")
+		args = append([]any{before}, args...)
+		err := tx.QueryRowContext(ctx, `SELECT ae.local_date FROM activity_events ae
+			WHERE ae.local_date <= ? AND ae.ref_kind = 'message' AND `+FullActivityEventWhere("ae")+scope+`
+			ORDER BY ae.local_date DESC LIMIT 1`, args...).Scan(&date)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+	return date, err
+}
+
 // timelineParticipantPredicate matches activity_events rows involving participantID
 // via message_recipients, sender_id fallback (when no 'from' recipient exists), or
 // conversation_participants fallback (when no direct to/cc/bcc recipients exist).

@@ -230,25 +230,41 @@ func buildDefaultDay(ctx context.Context, src Sources, req Request, loc *time.Lo
 }
 
 // buildLatestDay builds the requested window, or the latest one with activity
-// when an undated request finds nothing recent.
+// when an undated request finds no recent conversations.
 func buildLatestDay(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {
 	if err := buildDay(ctx, src, req, loc, now, out); err != nil {
 		return err
 	}
-	if req.Date != "" || req.From != "" || req.To != "" || req.Days != 0 || len(out.Days) != 0 || len(out.Upcoming) != 0 {
+	if req.Date != "" || req.From != "" || req.To != "" || req.Days != 0 {
 		return nil
 	}
-	page, err := src.Store.ListTimelineBurstsContext(ctx, store.TimelineBurstQuery{ToDate: out.Window.To, Descending: true, Limit: 1})
-	if err != nil || len(page.Bursts) == 0 {
+	for _, day := range out.Days {
+		if len(day.Bursts) > 0 {
+			return nil
+		}
+	}
+	date, err := src.Store.LatestTimelineActivityDateContext(ctx, out.Window.To)
+	if err != nil || date == "" || date >= out.Window.From {
 		return err
 	}
-	end, err := time.Parse(time.DateOnly, page.Bursts[0].LocalDate)
+	end, err := time.Parse(time.DateOnly, date)
 	if err != nil {
 		return fmt.Errorf("parse latest activity date: %w", err)
 	}
 	req.From, req.To = end.AddDate(0, 0, -(DefaultDays-1)).Format(time.DateOnly), end.Format(time.DateOnly)
-	*out = Timeline{Mode: out.Mode, Timezone: out.Timezone, TimezoneIsDefault: out.TimezoneIsDefault, Now: out.Now, ActivityUninitialized: out.ActivityUninitialized, ActivityPending: out.ActivityPending}
-	return buildDay(ctx, src, req, loc, now, out)
+	if len(out.Days) == 0 && len(out.Upcoming) == 0 {
+		*out = Timeline{Mode: out.Mode, Timezone: out.Timezone, TimezoneIsDefault: out.TimezoneIsDefault, Now: out.Now, ActivityUninitialized: out.ActivityUninitialized, ActivityPending: out.ActivityPending}
+		return buildDay(ctx, src, req, loc, now, out)
+	}
+	older := &Timeline{CalendarWarnings: slices.Clone(out.CalendarWarnings)}
+	if err := buildDay(ctx, src, req, loc, now, older); err != nil {
+		return err
+	}
+	out.Days = append(out.Days, older.Days...)
+	out.Window.From = older.Window.From
+	out.Truncated = out.Truncated || older.Truncated
+	out.CalendarWarnings = older.CalendarWarnings
+	return nil
 }
 
 func buildDay(ctx context.Context, src Sources, req Request, loc *time.Location, now time.Time, out *Timeline) error {

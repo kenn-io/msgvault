@@ -375,12 +375,15 @@ describe('TimelineWorkspace', () => {
     vi.useRealTimers();
   });
 
-  it('does not poll a populated view once indexing is complete', async () => {
+  it('picks up mail imported after a populated view opens', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { timeline } = setup(() => Response.json(golden()));
+    let imported = false;
+    const { timeline } = setup(() => Response.json(imported ? only({ days: [{ date: '2026-10-20' }] }) : golden()));
     await screen.findByText('Authored daily note');
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(timeline()).toHaveLength(1);
+    imported = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await screen.findByText('No activity');
+    expect(timeline()).toHaveLength(2);
     vi.useRealTimers();
   });
 

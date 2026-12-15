@@ -1431,3 +1431,19 @@ func TestTimelineDefaultDayListsOpenLoopsOnce(t *testing.T) {
 	require.Equal("2025-03-04", tl.Window.To)
 	assert.Equal(1, loopStore.lists)
 }
+
+func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
+	f, src, _, _, _, _ := seedTimelineArchive(t)
+	_, err := f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+		LocalDate: "2026-11-22", Body: "Recent note", Author: "owner",
+	})
+	require.NoError(t, err)
+	src.Clock = func() time.Time { return time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC) }
+	tl, err := timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
+	require.NoError(t, err)
+	require.Len(t, tl.Days, 2)
+	assert.Equal(t, "2026-11-22", tl.Days[0].Date)
+	assert.Len(t, tl.Days[0].Notes, 1)
+	assert.Equal(t, "2026-10-22", tl.Days[1].Date)
+	assert.Len(t, tl.Days[1].Bursts, 1)
+}

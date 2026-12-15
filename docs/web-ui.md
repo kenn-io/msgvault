@@ -327,7 +327,7 @@ dated list. Times are shown in the daemon's `[activity].timezone`, which is
 UTC until you set it. When that is not your browser's time zone, the page
 names the zone above the results.
 
-- **Day** opens on yesterday and today, with **Open loops** and **Upcoming**
+- **Day** opens on yesterday and today, with the latest older conversations if there are none in that window, plus **Open loops** and **Upcoming**
   meetings above them. Pick a date, step with **Previous day** and **Next
   day**, or select **Today** to return.
 - **Person** lists your saved people as you type. Press `Enter` to look the

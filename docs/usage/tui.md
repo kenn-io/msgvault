@@ -148,7 +148,7 @@ Press `:` to run `brief enroll`, `brief generate`, or `brief reject <reason>`. E
 
 ## Timeline
 
-Timeline mode shows the same day, person, and anchor views as [`msgvault timeline`](/docs/cli-reference/#timeline): meetings, conversations, open loops, and daily notes in one dated list. It opens on yesterday and today. The mode needs a daemon that serves the timeline API; with an older remote daemon, `m` skips it.
+Timeline mode shows the same day, person, and anchor views as [`msgvault timeline`](/docs/cli-reference/#timeline): meetings, conversations, open loops, and daily notes in one dated list. It opens on yesterday and today, and includes the latest older conversations if there are none in that window. The mode needs a daemon that serves the timeline API; with an older remote daemon, `m` skips it.
 
 | Key | Action |
 |---|---|
