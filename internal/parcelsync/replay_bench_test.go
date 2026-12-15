@@ -82,3 +82,49 @@ func BenchmarkParcelReplay(b *testing.B) {
 		b.StartTimer()
 	}
 }
+
+// BenchmarkParcelArchivedReplay measures a warm sync after deliveries leave the recent response.
+func BenchmarkParcelArchivedReplay(b *testing.B) {
+	st, err := store.OpenForTest(b.Context(), filepath.Join(b.TempDir(), "parcel-archived-replay.db"))
+	require.NoError(b, err)
+	b.Cleanup(func() { _ = st.Close() })
+	require.NoError(b, st.InitSchemaContext(b.Context()))
+	source, err := st.GetOrCreateSource("gmail", "user@example.test")
+	require.NoError(b, err)
+	conversation, err := st.EnsureConversation(b.Context(), source.ID, "mail", "Mail")
+	require.NoError(b, err)
+	tx, err := st.DB().BeginTx(b.Context(), nil)
+	require.NoError(b, err)
+	for i := range 11000 {
+		_, err = tx.ExecContext(b.Context(), `INSERT INTO messages (source_id, conversation_id, source_message_id, message_type, subject, rfc822_message_id) VALUES (?, ?, ?, 'email', ?, ?)`, source.ID, conversation, fmt.Sprintf("mail-%d", i), "ordinary mail", fmt.Sprintf("<mail-%d@example.test>", i))
+		require.NoError(b, err)
+	}
+	require.NoError(b, tx.Commit())
+	rows := make([]delivery, 1000)
+	for i := range rows {
+		status := 2
+		rows[i] = delivery{CarrierCode: "fedex", TrackingNumber: fmt.Sprintf("%012d", 385900000000+i), StatusCode: &status}
+		for j := range 5 {
+			rows[i].Events = append(rows[i].Events, event{Description: fmt.Sprintf("scan %d", j), Date: "December 3, 2026 04:40"})
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "deliveries": rows})
+	}))
+	defer server.Close()
+	client, err := NewClient("key")
+	require.NoError(b, err)
+	client.base = server.URL
+	syncer := NewSyncer(st, client, "parcel@example.test")
+	_, err = syncer.Sync(b.Context())
+	require.NoError(b, err)
+	rows = rows[:0]
+	_, err = syncer.Sync(b.Context())
+	require.NoError(b, err)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, err = syncer.Sync(b.Context())
+		require.NoError(b, err)
+	}
+}

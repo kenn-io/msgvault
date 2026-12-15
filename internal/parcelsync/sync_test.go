@@ -449,3 +449,37 @@ func TestSyncRestoresScanLinksWhenSearchFails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, after[key].Raw, strictAfter[key].Raw)
 }
+
+func TestSyncRetriesArchivedScanAfterPartialLinkFailure(t *testing.T) {
+	f := storetest.New(t)
+	if f.Store.IsPostgreSQL() {
+		t.Skip("failure injection uses a SQLite trigger")
+	}
+	deliveries := `{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[{"event":"first","date":"2026-12-01"}]}`
+	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[%s]}`, deliveries)
+	})
+	first, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	key := "fedex:ABC123"
+	scan := scanID(key, event{Description: "first", Date: "2026-12-01"})
+	stored, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key, scan})
+	require.NoError(t, err)
+	require.NotZero(t, stored[scan].ID)
+	mail := addMail(t, f, "late-mail", "Tracking ABC123", "<late@example.test>")
+	deliveries = ""
+	_, err = f.Store.DB().ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER fail_scan_link BEFORE UPDATE ON message_raw WHEN OLD.message_id = %d BEGIN SELECT RAISE(ABORT, 'scan write failed'); END`, stored[scan].ID))
+	require.NoError(t, err)
+	_, err = syncer.Sync(t.Context())
+	require.ErrorContains(t, err, "scan write failed")
+	message, err := f.Store.GetMessageContext(t.Context(), stored[key].ID)
+	require.NoError(t, err)
+	assert.Contains(t, message.LinkedMessageIDs, mail)
+	_, err = f.Store.DB().ExecContext(t.Context(), `DROP TRIGGER fail_scan_link`)
+	require.NoError(t, err)
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	message, err = f.Store.GetMessageContext(t.Context(), stored[scan].ID)
+	require.NoError(t, err)
+	assert.Contains(t, message.LinkedMessageIDs, mail)
+}
