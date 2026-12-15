@@ -116,6 +116,12 @@ func TestToolDiscoveryCalendar(t *testing.T) {
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			listed := toolsByName(t, rawListTools(t, mode.opts, mode.writes))
+			events, ok := listed[ToolListCalendarEvents]["description"].(string)
+			require.True(t, ok)
+			assert.Equal(t, listed[ToolGetMeetingRecord] != nil, strings.Contains(events, ToolGetMeetingRecord))
+			conflicts := listed["calendar_conflicts"]["description"]
+			assert.Contains(t, conflicts, "across calendars")
+			assert.Contains(t, conflicts, "calendar_freebusy")
 			guide := listed[mode.booking]["description"]
 			assert.Contains(t, guide, ToolListCalendarEvents)
 			if mode.booking == "calendar_create" {
@@ -130,9 +136,12 @@ func TestToolDiscoveryCalendar(t *testing.T) {
 				{"check whether I am free", "calendar_freebusy", "free/busy"},
 				{"am I free tomorrow?", "calendar_freebusy", "availability"},
 				{"check my availability", "calendar_freebusy", "live"},
+				{"check a proposed slot", "calendar_freebusy", "proposed"},
 				{"check for meeting conflicts", "calendar_conflicts", "meeting conflicts"},
-				{"would this meeting double-book me?", "calendar_conflicts", "proposed time"},
+				{"overlaps across calendars", "calendar_conflicts", "overlaps"},
+				{"would this meeting double-book me?", "calendar_freebusy", "proposed"},
 				{"book an appointment", mode.booking, mode.purpose},
+				{"book a slot", mode.booking, mode.purpose},
 				{"schedule a meeting", mode.booking, mode.purpose},
 				{"create a calendar event", mode.booking, mode.purpose},
 				{"add an event to my calendar", mode.booking, mode.purpose},
@@ -160,6 +169,18 @@ func TestToolDiscoveryCalendar(t *testing.T) {
 	require.Contains(t, names, "calendar_create")
 	require.Contains(t, names, ToolListCalendarEvents)
 	assert.Less(t, slices.Index(names, "calendar_create"), slices.Index(names, ToolListCalendarEvents))
+}
+
+func TestToolDiscoveryNonCalendarTasks(t *testing.T) {
+	full := daemonProxyMemoryOptions()
+	full.AllowCalendarWrites = true
+	for _, writes := range []bool{false, true} {
+		for _, query := range []string{"add a note to a person", "add a label"} {
+			for _, result := range searchToolsResponse(t, full, writes, query, 5).Results {
+				assert.NotContains(t, result.Name, "calendar", "%s (writes=%t)", query, writes)
+			}
+		}
+	}
 }
 
 func TestToolDiscoveryVisibilityMatchesToolsList(t *testing.T) {
@@ -245,6 +266,17 @@ func TestToolDiscoveryAppliesFreshArchiveFamilies(t *testing.T) {
 	response := searchToolsResponse(t, opts, true, "calendar", 20)
 	for _, result := range response.Results {
 		assertions.NotContains(result.Name, "calendar_")
+	}
+	for _, query := range []string{"book an appointment", "am I free?", "check whether I am free", "schedule a meeting"} {
+		response := searchToolsResponse(t, opts, true, query, 1)
+		require.Len(t, response.Results, 1)
+		assertions.Equal(ToolSearchTools, response.Results[0].Name, query)
+		assertions.Contains(response.Results[0].Description, "Calendar tools are not exposed in this session")
+	}
+	for _, query := range []string{"address book", "free storage"} {
+		for _, result := range searchToolsResponse(t, opts, true, query, 5).Results {
+			assertions.NotEqual(ToolSearchTools, result.Name, query)
+		}
 	}
 }
 

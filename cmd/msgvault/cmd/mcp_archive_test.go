@@ -281,13 +281,15 @@ func TestMCPArchiveDelegatedScope(t *testing.T) {
 	for _, tc := range []struct {
 		name, permission string
 		id               int64
+		writes           bool
 		booking          string
 	}{
-		{"mail grant", "calendar.read", mail.ID, ""},
-		{"search only", "search.read", calendar.ID, ""},
-		{"availability only", "calendar.read", calendar.ID, "calendar_freebusy"},
-		{"write only", "calendar.write", calendar.ID, "calendar_create"},
-		{"archive only", "calendar.event.read", ics.ID, "list_calendar_events"},
+		{"mail grant", "calendar.read", mail.ID, true, "search_tools"},
+		{"search only", "search.read", calendar.ID, true, "search_tools"},
+		{"availability only", "calendar.read", calendar.ID, true, "calendar_freebusy"},
+		{"write without opt-in", "calendar.write", calendar.ID, false, "search_tools"},
+		{"write only", "calendar.write", calendar.ID, true, "calendar_create"},
+		{"archive only", "calendar.event.read", ics.ID, true, "list_calendar_events"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require := require.New(t)
@@ -297,28 +299,32 @@ func TestMCPArchiveDelegatedScope(t *testing.T) {
 			t.Cleanup(func() { _ = client.Close() })
 			opts, err := delegatedMCPServeOptions(ctx, client)
 			require.NoError(err)
-			opts.AllowCalendarWrites = true
+			opts.AllowCalendarWrites = tc.writes
 			session, closeSession := archiveMCPSession(t, opts)
 			t.Cleanup(closeSession)
 			names := mcpDraftToolNames(t, session)
 			require.Contains(names, "search_tools")
 			assert.Equal(t, tc.permission == "search.read", slices.Contains(names, "search_metadata"))
 			assert.NotContains(t, names, "calendar_respond", "RSVP also requires invite permission")
-			result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: "search_tools", Arguments: map[string]any{"query": "book an appointment", "limit": 1}})
-			require.NoError(err)
-			require.False(result.IsError)
-			text := mcpDraftResultText(t, result)
-			if tc.booking != "" {
-				assert.Contains(t, text, `"name":"`+tc.booking+`"`)
-			}
-			for _, tool := range []string{"calendar_freebusy", "calendar_create", "list_calendar_events"} {
-				assert.Equal(t, tool == tc.booking, slices.Contains(names, tool), tool)
-				assert.Equal(t, tool == tc.booking, strings.Contains(text, tool), tool)
-			}
-			if tc.id == ics.ID {
-				assert.NotContains(t, text, "get_meeting_record")
-				assert.Contains(t, text, "Live availability is not exposed")
-				assert.Contains(t, text, "writes are not exposed in this session")
+			for _, query := range []string{"book an appointment", "book a slot"} {
+				result, err := session.CallTool(ctx, &sdkmcp.CallToolParams{Name: "search_tools", Arguments: map[string]any{"query": query, "limit": 1}})
+				require.NoError(err)
+				require.False(result.IsError)
+				text := mcpDraftResultText(t, result)
+				assert.Contains(t, text, `"name":"`+tc.booking+`"`, query)
+				for _, tool := range []string{"calendar_freebusy", "calendar_create", "list_calendar_events"} {
+					assert.Equal(t, tool == tc.booking, slices.Contains(names, tool), tool)
+					assert.Equal(t, tool == tc.booking, strings.Contains(text, tool), tool)
+				}
+				if tc.booking == "search_tools" {
+					assert.Contains(t, text, "Calendar tools are not exposed in this session")
+					assert.Contains(t, text, "#calendar-control")
+				}
+				if tc.id == ics.ID {
+					assert.NotContains(t, text, "get_meeting_record")
+					assert.Contains(t, text, "Live availability is not exposed")
+					assert.Contains(t, text, "writes are not exposed in this session")
+				}
 			}
 		})
 	}
@@ -362,8 +368,8 @@ func TestMCPArchiveCatalogBudgets(t *testing.T) {
 		kinds  []string
 		budget int
 	}{
-		{"mail only", []string{"mbox"}, 326_866},
-		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 391_546},
+		{"mail only", []string{"mbox"}, 326_941},
+		{"every source", []string{"gcal", "granola", "circleback", "pocket", "muesli", "notion_meetings", "meeting_import", "omi", "plaud", "twilio", "twenty", "chatwoot", "gmail", "imap", "beeper", "slack", "slackdump", "teams", "discord", "whatsapp", "telegram", "matrix", "apple_messages", "synctech_sms", "imazing_csv", "facebook_messenger", "google_voice", "inline", "mbox"}, 391_636},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert, require := assert.New(t), require.New(t)

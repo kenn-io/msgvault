@@ -119,7 +119,6 @@ type catalogToolHandler func(*handlers, context.Context, toolRequest) (*toolResu
 type toolDefinition struct {
 	name         string
 	description  string
-	searchTerms  []string
 	annotations  *sdkmcp.ToolAnnotations
 	availability func(catalogCapabilities) bool
 	security     toolSecurityClass

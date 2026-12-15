@@ -92,16 +92,18 @@ func (d toolDiscovery) visible(ctx context.Context) (map[string]toolDefinition, 
 func (d toolDiscovery) discoverTools(ctx context.Context, query string, limit int) (*toolResult, error) {
 	root := &cobra.Command{Use: "msgvault"}
 	byName, _ := d.visible(ctx)
+	booking := calendarBookingTool(byName)
 	for _, definition := range byName {
+		terms := calendarSearchTerms(definition.name, booking, query)
 		// Kit's shipped ranker accepts Cobra metadata. These private descriptors
 		// are never executed and have no links to the CLI or its lifecycle hooks.
 		// Index task phrases in both fields like the canonical name, so a
 		// matching input on another tool doesn't outweigh the task itself.
 		command := &cobra.Command{
-			Use: definition.name, Aliases: definition.searchTerms, Short: definition.description,
+			Use: definition.name, Aliases: terms, Short: definition.description,
 			Run: func(*cobra.Command, []string) {},
 		}
-		keywords := append([]string{definition.name}, definition.searchTerms...)
+		keywords := append([]string{definition.name}, terms...)
 		for name, input := range definition.inputSchema.Properties {
 			keywords = append(keywords, name+" "+input.Description)
 		}
