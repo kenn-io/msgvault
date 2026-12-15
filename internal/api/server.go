@@ -455,6 +455,7 @@ type Server struct {
 	messageRecordings        *MessageRecordingReader
 	docbankAttachments       *DocbankAttachmentReader
 	mcpEvents                *mcpevents.Service
+	analyticsRefreshPending  func() bool
 	syncAlerts               func() syncalert.Snapshot
 	onSourceLifecycleChanged func()
 	// remoteImages is the SSRF-hardened fetcher behind
@@ -639,6 +640,10 @@ type ServerOptions struct {
 	// the first request cannot mistake active initialization for a terminal
 	// SQL fallback.
 	AnalyticsInitializationActive bool
+	// AnalyticsRefreshPending reports that a cache rebuild is running or
+	// scheduled, so results served from the current cache may be replaced.
+	// Nil means none is ever scheduled.
+	AnalyticsRefreshPending func() bool
 	// SPAHandler overrides the embedded browser application handler. Nil uses
 	// internal/web.Handler and is the production default. Tests may inject a
 	// handler built over an in-memory filesystem.
@@ -766,6 +771,7 @@ func NewServerWithOptions(opts ServerOptions) *Server {
 		started:                  make(chan struct{}),
 		readSnapshotSlots:        make(chan struct{}, readSnapshotConcurrency),
 		mcpEvents:                opts.MCPEvents,
+		analyticsRefreshPending:  opts.AnalyticsRefreshPending,
 	}
 	s.analyticsState.Store(&analyticsEngineState{
 		engine: opts.Engine, mode: opts.AnalyticsMode,
@@ -877,7 +883,7 @@ func (s *Server) setupRouter() http.Handler {
 		if s.archiveUpgradePending() {
 			w.Header().Set(archiveUpgradeHeaderName, "pending")
 		}
-		if s.AnalyticsInitializationActive() {
+		if s.AnalyticsInitializationActive() || (s.analyticsRefreshPending != nil && s.analyticsRefreshPending()) {
 			w.Header().Set(analyticsRefreshHeaderName, "pending")
 		}
 		next.ServeHTTP(w, r)

@@ -165,3 +165,23 @@ func TestRefresherRequestAfterKeepsOnlyEarliestTimer(t *testing.T) {
 		require.NoError(r.Shutdown(t.Context()))
 	})
 }
+
+func TestRefresherOutstandingCoversDelayedRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		r := newBackgroundCacheRefresher(t.Context(), func(context.Context, string) error {
+			<-release
+			return nil
+		}, nil)
+		assert.False(t, r.Outstanding())
+		r.RequestAfter(time.Hour, "startup")
+		assert.True(t, r.Outstanding(), "a delayed rebuild keeps the cache replaceable")
+		time.Sleep(time.Hour + time.Second)
+		synctest.Wait()
+		assert.True(t, r.Outstanding(), "a running rebuild keeps the cache replaceable")
+		close(release)
+		synctest.Wait()
+		assert.False(t, r.Outstanding(), "nothing outstanding once the rebuild ends")
+		require.NoError(t, r.Shutdown(t.Context()))
+	})
+}

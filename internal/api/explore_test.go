@@ -141,6 +141,20 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	assertions.Contains(changed.Body.String(), "archive_revision_changed")
 }
 
+func TestExploreMarksRefreshPendingWhileRebuildScheduled(t *testing.T) {
+	t.Parallel()
+	srv, _, _ := liveExploreTestServer(t)
+	scheduled := true
+	srv.analyticsRefreshPending = func() bool { return scheduled }
+	response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Equal(t, "pending", response.Header().Get(analyticsRefreshHeaderName))
+	scheduled = false
+	response = postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	assert.Empty(t, response.Header().Get(analyticsRefreshHeaderName))
+}
+
 func TestLiveExploreWarnings(t *testing.T) {
 	srv, _, _ := liveExploreTestServer(t)
 	pending, failed := true, false

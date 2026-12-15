@@ -1333,6 +1333,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		DaemonVersion:                 Version,
 		AnalyticsMode:                 analyticsMode,
 		AnalyticsInitializationActive: analyticsAsync,
+		AnalyticsRefreshPending:       cacheRefresher.Outstanding,
 		IdleTracker:                   idleTracker,
 		OperationGate:                 operationGate,
 		ArchiveUpgradePending:         upgradePending.Load,

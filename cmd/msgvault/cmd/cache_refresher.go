@@ -109,6 +109,14 @@ func (r *backgroundCacheRefresher) RequestAfter(delay time.Duration, identifier 
 	r.delayed = timer
 }
 
+// Outstanding reports whether a rebuild is running or scheduled, including a
+// delayed request, so callers can tell the published cache may be replaced.
+func (r *backgroundCacheRefresher) Outstanding() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.closed && (r.running || r.pending || r.delayed != nil)
+}
+
 // Shutdown refuses new requests, cancels the running rebuild, and waits for
 // it to stop or for ctx to end.
 func (r *backgroundCacheRefresher) Shutdown(ctx context.Context) error {
