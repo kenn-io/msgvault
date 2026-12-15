@@ -45,9 +45,9 @@
     onOpenSettings?: () => void;
     onOpenMeeting?: (meeting: import('../../api/generated/models').MeetingRef) => void;
     conversationId: number;
-    anchorId: number;
+    anchorId?: number;
     /** Stable message ID whose title names the selected thread. */
-    titleAnchorId: number;
+    titleAnchorId?: number;
     /** Title of the selected message; empty until the window loads. */
     anchorTitle?: string;
     onAnchorChange?: (anchorId: number) => void;
@@ -115,13 +115,13 @@
       titleLoader.cancel();
       titleKey = key;
       titleRequestKey = '';
-      openedAnchorId = untrack(() => anchorId);
+      openedAnchorId = untrack(() => anchorId) ?? 0;
       openedTitle = '';
       openedTitleId = 0;
     }
     const anchor = messages.find((message) => message.id === titleAnchorId) ??
       messages.find((message) => message.id === openedAnchorId);
-    if (anchor?.id === titleAnchorId && anchor.id !== windowAnchorId) {
+    if (anchor && anchor.id === titleAnchorId && anchor.id !== windowAnchorId) {
       const requestKey = `${key}:${windowAnchorId}`;
       if (requestKey !== titleRequestKey) {
         titleRequestKey = requestKey;
@@ -189,7 +189,7 @@
     const requestedAnchor = anchorId;
     const requestedStart = start;
     const requestedEnd = end;
-    if (loadedWindow?.conversation === requestedConversation && loadedWindow.start === requestedStart && loadedWindow.end === requestedEnd && untrack(() => messages.some((message) => message.id === requestedAnchor))) {
+    if (requestedAnchor !== undefined && loadedWindow?.conversation === requestedConversation && loadedWindow.start === requestedStart && loadedWindow.end === requestedEnd && untrack(() => messages.some((message) => message.id === requestedAnchor))) {
       if (untrack(() => activeAnchor) !== requestedAnchor) void revealAnchor(requestedAnchor);
       activeAnchor = requestedAnchor;
       untrack(() => {
@@ -198,7 +198,7 @@
       });
       return;
     }
-    activeAnchor = requestedAnchor;
+    activeAnchor = requestedAnchor ?? 0;
     // The target differs from the loaded window (another conversation, other
     // bounds, or an anchor outside the slice), so the on-screen thread is
     // stale — drop it now so the loading state shows instead of the previous
@@ -218,7 +218,7 @@
 
   async function loadConversation(
     requestedConversation: number,
-    requestedAnchor: number,
+    requestedAnchor: number | undefined,
     requestedStart: string | undefined,
     requestedEnd: string | undefined,
   ): Promise<void> {

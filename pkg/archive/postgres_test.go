@@ -142,7 +142,7 @@ func TestPostgreSQLRuntimeAndReader(t *testing.T) {
 	assert.Equal(body, detail.Body)
 	thread, err := apiClient.GetConversation(t.Context(), &generated.GetConversationRequestOptions{
 		PathParams: &generated.GetConversationPath{ID: conversation},
-		Query:      &generated.GetConversationQuery{Anchor: id},
+		Query:      &generated.GetConversationQuery{Anchor: &id},
 	})
 	require.NoError(err)
 	require.Len(thread.Messages, 1)

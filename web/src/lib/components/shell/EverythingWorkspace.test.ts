@@ -69,9 +69,12 @@ describe('EverythingWorkspace', () => {
     ] };
     const fetchFn = vi.fn<typeof fetch>(async (input) => {
       const url = new URL((input as Request).url);
-      if (url.pathname === '/api/v1/timeline') return Response.json({ ...golden(), days: [], history: [item], upcoming: [], open_loops: [] });
+      if (url.pathname === '/api/v1/timeline') return Response.json({ ...golden(), days: [], history: [item, { ...item, ref: 'conv:9', open: [{ tool: 'list_messages', args: { conversation_id: 9 } }, { tool: 'get_message', args: { id: 9 } }] }], upcoming: [], open_loops: [] });
       if (url.pathname === '/api/v1/conversations/1') return Response.json({
-        id: 1, anchor_id: 1, messages: [{ id: 1, conversation_id: 1, subject: 'Imported mail', message_type: 'email', from: 'alice@example.com', to: ['bob@example.com'], sent_at: '2026-10-22T10:00:00Z', snippet: 'Hello', labels: [], has_attachments: false, size_bytes: 10, body: 'Hello', attachments: [] }], has_before: false, has_after: false, total: 1
+        id: 1, anchor_id: 1, messages: [
+          { id: 1, conversation_id: 1, subject: 'Imported mail', tab_title: 'Imported mail', message_type: 'email', from: 'alice@example.com', to: ['bob@example.com'], sent_at: '2026-10-22T10:00:00Z', snippet: 'Hello', labels: [], has_attachments: false, size_bytes: 10, body: 'Hello', attachments: [] },
+          { id: 2, conversation_id: 1, subject: 'Another message', tab_title: 'Another message', message_type: 'email', from: 'bob@example.com', to: ['alice@example.com'], sent_at: '2026-10-22T11:00:00Z', snippet: 'Reply', labels: [], has_attachments: false, size_bytes: 10, body: 'Reply', attachments: [] },
+        ], has_before: false, has_after: false, total: 2
       });
       return Response.json(exploreResponse());
     });
@@ -79,17 +82,50 @@ describe('EverythingWorkspace', () => {
     state.replaceTransient({ workspace: 'timeline' });
     const view = render(AppShell, { client: createAPIClient(fetchFn), state });
     try {
-      await fireEvent.click(await screen.findByRole('link', { name: 'Conversation' }));
+      await fireEvent.click((await screen.findAllByRole('link', { name: 'Conversation' }))[0]!);
       expect(await screen.findByRole('button', { name: 'Collapse message 1 from alice@example.com' })).toBeTruthy();
+      await waitFor(() => expect(document.title).toBe('Imported mail · Messages · msgvault'));
+      await fireEvent.click(screen.getByRole('button', { name: /bob@example.com.*Reply/ }));
+      expect(screen.getByRole('complementary', { name: 'Reading pane: Imported mail' })).toBeTruthy();
+      expect(document.title).toBe('Imported mail · Messages · msgvault');
       expect(fetchFn.mock.calls.some(([input]) => {
         const url = new URL((input as Request).url);
         return url.pathname === '/api/v1/conversations/1' && url.searchParams.get('anchor') === '1';
       })).toBe(true);
+      expect(fetchFn.mock.calls.some(([input]) => new URL((input as Request).url).pathname === '/api/v1/conversations/9')).toBe(false);
     } finally {
       view.unmount();
       state.destroy();
     }
   });
+
+  it('opens a Timeline conversation without a message anchor', async () => {
+    window.history.replaceState(null, '', '/');
+    const item = { ...entries[1]!, open: [{ tool: 'list_messages', args: { conversation_id: 2 } }], burst: { ...entries[1]!.burst!, anchor_message_id: 0 } };
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.pathname === '/api/v1/timeline') return Response.json({ ...golden(), days: [], history: [item], upcoming: [], open_loops: [] });
+      if (url.pathname === '/api/v1/conversations/2') return Response.json({
+        id: 2, anchor_id: 3, messages: [{ id: 3, conversation_id: 2, subject: 'Chat', tab_title: 'Chat', message_type: 'email', from: 'alice@example.com', to: [], sent_at: '2026-10-22T10:00:00Z', labels: [], body: 'Hello', attachments: [] }], has_before: false, has_after: false, total: 1,
+      });
+      return Response.json(exploreResponse());
+    });
+    const state = new ExploreState(window);
+    state.replaceTransient({ workspace: 'timeline' });
+    const view = render(AppShell, { client: createAPIClient(fetchFn), state });
+    try {
+      await fireEvent.click(await screen.findByRole('link', { name: 'A conversation preview' }));
+      expect(await screen.findByRole('button', { name: 'Collapse message 3 from alice@example.com' })).toBeTruthy();
+      expect(screen.getByRole('complementary', { name: 'Reading pane: Conversation' })).toBeTruthy();
+      const requests = fetchFn.mock.calls.map(([input]) => new URL((input as Request).url)).filter(url => url.pathname.startsWith('/api/v1/conversations/'));
+      expect(requests.map(url => url.pathname)).toEqual(['/api/v1/conversations/2']);
+      expect(requests[0]!.searchParams.has('anchor')).toBe(false);
+    } finally {
+      view.unmount();
+      state.destroy();
+    }
+  });
+
   it('opens scoped Action items after choosing the canonical Meeting kind', async () => {
     window.history.replaceState(null, '', '/');
     const meetingRequests: Array<{ path: string; body: unknown }> = [];

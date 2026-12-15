@@ -44,7 +44,7 @@
   import PersonTimeline from '../people/PersonTimeline.svelte';
   import SearchCoverage from '../search/SearchCoverage.svelte';
   import TranscriptHits from '../search/TranscriptHits.svelte';
-  import ReadingPane, { type ReadingPaneSelection, type ReadingPaneStatus } from '../reader/ReadingPane.svelte';
+  import ReadingPane, { parseConversationRef, type ReadingPaneSelection, type ReadingPaneStatus } from '../reader/ReadingPane.svelte';
   import { staleSearchMessage, type SearchCoverageAction } from '../../search/modes';
   import MessageMeetingSummary from '../meetings/MessageMeetingSummary.svelte';
   import {
@@ -291,7 +291,7 @@
   $effect(() => {
     const selected = readingSelection;
     readingTitle = selected?.kind === 'archive' ? selected.message.tab_title || '(untitled)' :
-      selected?.kind === 'entry' ? readingAnchorTitle : '';
+      selected?.kind === 'entry' || (!selected && parseConversationRef(readingTargetKey) !== undefined) ? readingAnchorTitle : '';
   });
 
   const readingPredicateFingerprint = $derived(predicateFingerprint(exploreState.predicate()));

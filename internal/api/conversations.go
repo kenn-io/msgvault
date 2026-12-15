@@ -132,8 +132,8 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 		s.rejectBadParam(w, err)
 		return
 	}
-	if !present || anchorID <= 0 {
-		writeError(w, http.StatusBadRequest, "missing_anchor", "Query parameter 'anchor' is required")
+	if present && anchorID <= 0 {
+		writeError(w, http.StatusBadRequest, "missing_anchor", "Query parameter 'anchor' must be positive")
 		return
 	}
 	before, err := conversationBound(r, "before")
@@ -184,6 +184,9 @@ func (s *Server) handleGetConversation(w http.ResponseWriter, r *http.Request) {
 	if window == nil || len(window.Messages) == 0 {
 		writeError(w, http.StatusNotFound, "conversation_anchor_not_found", "Anchor message is not in this conversation")
 		return
+	}
+	if anchorID == 0 {
+		anchorID = window.AnchorID
 	}
 	messages := make([]MessageDetail, 0, len(window.Messages))
 	for _, message := range window.Messages {

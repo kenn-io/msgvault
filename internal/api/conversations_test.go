@@ -55,6 +55,26 @@ func seedConversation(t *testing.T, messageType string, count int) (*Server, int
 	return srv, conversationID, ids
 }
 
+func TestConversationWindowWithoutAnchor(t *testing.T) {
+	t.Parallel()
+	srv, conversationID, ids := seedConversation(t, "email", 4)
+	for _, tc := range []struct {
+		query string
+		want  int64
+	}{
+		{"", ids[3]},
+		{"?end=2026-01-02T00:00:00Z", ids[1]},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, fmt.Sprintf("/api/v1/conversations/%d%s", conversationID, tc.query), nil)
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+		var response ConversationResponse
+		require.NoError(t, json.NewDecoder(w.Body).Decode(&response))
+		assert.Equal(t, tc.want, response.AnchorID)
+	}
+}
+
 func TestConversationWindowIsAnchoredBoundedAndChronological(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)
