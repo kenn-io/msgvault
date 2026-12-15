@@ -745,14 +745,10 @@ func orderTailsFirst(chats []chatVisit, state *SyncState) {
 }
 
 func (imp *Importer) markChatGone(ctx context.Context, sourceID int64, chatID string, cs *ChatState) error {
-	if cs.GoneMarked {
-		return nil
-	}
 	if err := imp.store.MarkSourceConversationMessagingRouteGoneContext(ctx, sourceID, chatID); err != nil {
 		return fmt.Errorf("mark missing Beeper chat %q: %w", chatID, err)
 	}
 	cs.Gone = true
-	cs.GoneMarked = true
 	return nil
 }
 
@@ -777,12 +773,12 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			return errBeeperEnumerationStopped
 		}
 		seen[ch.ID] = true
-		if cs := state.Chats[ch.ID]; cs != nil && (cs.Gone || cs.GoneMarked) {
-			if err := imp.store.ClearSourceConversationMessagingRouteGoneContext(ctx, sourceID, ch.ID); err != nil {
-				return fmt.Errorf("clear retirement for relisted Beeper chat %q: %w", ch.ID, err)
-			}
+		// Media backfill can observe a 404 independently of the checkpoint.
+		if err := imp.store.ClearSourceConversationMessagingRouteGoneContext(ctx, sourceID, ch.ID); err != nil {
+			return fmt.Errorf("clear retirement for relisted Beeper chat %q: %w", ch.ID, err)
+		}
+		if cs := state.Chats[ch.ID]; cs != nil {
 			cs.Gone = false
-			cs.GoneMarked = false
 		}
 		tailOnly := tailScan && !activityCutoff.IsZero() && !ch.LastActivity.After(activityCutoff)
 		if cs := state.Chats[ch.ID]; cs != nil && !cs.Done {

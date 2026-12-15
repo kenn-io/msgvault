@@ -146,9 +146,12 @@ func (s *Store) updateSourceConversationRouteContext(ctx context.Context, source
 		return errors.New("invalid source conversation route evidence identity")
 	}
 	var conversationID int64
-	err := s.DB().QueryRowContext(ctx, s.Rebind(
-		`SELECT id FROM conversations WHERE source_id=? AND source_conversation_id=?`,
-	), sourceID, providerChatID).Scan(&conversationID)
+	query := `SELECT id FROM conversations c WHERE source_id=? AND source_conversation_id=?`
+	if invalidation.relisted {
+		// Most listings need no metadata write or membership invalidation.
+		query += ` AND ` + s.routeFlagSQL("gone")
+	}
+	err := s.DB().QueryRowContext(ctx, s.Rebind(query), sourceID, providerChatID).Scan(&conversationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -182,7 +185,10 @@ func (inv routeInvalidation) apply(metadata map[string]jsontext.Value) (bool, er
 		return false, nil
 	}
 	changed := false
-	if inv.relisted && route["gone"] != nil {
+	if inv.relisted {
+		if route["gone"] == nil {
+			return false, nil
+		}
 		delete(route, "gone")
 		changed = true
 	}

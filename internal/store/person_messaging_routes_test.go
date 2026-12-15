@@ -795,3 +795,39 @@ func TestMessagingRoutesReadOnlyPendingSender(t *testing.T) {
 	require.Len(t, page.Routes.Items, 1)
 	assert.Contains(t, page.Routes.Items[0].Reasons, "sender_only")
 }
+
+func TestMessagingRoutesActivityPaging(t *testing.T) {
+	t.Parallel()
+	st := testutil.NewTestStore(t)
+	person, peer := messagingPerson(t, st, "activity")
+	add := func(chat, at string) int64 {
+		t.Helper()
+		_, id := messagingConversation(t, st, "signal", chat, "direct_chat", peer)
+		if at != "" {
+			_, err := st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET last_message_at=? WHERE id=?`), at, id)
+			require.NoError(t, err)
+		}
+		return id
+	}
+	empty := add("empty", "")
+	older := add("older", "2026-01-02T00:00:00+02:00")
+	newest := add("newest", "2026-01-01T23:00:00Z")
+	tied := add("tied", "2026-01-01T18:00:00-05:00")
+	q := store.PersonMessagingRouteQuery{PersonUID: person.VCardUID, Limit: 1}
+	for _, want := range []int64{newest, tied, older, empty} {
+		page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+		require.NoError(t, err)
+		require.Len(t, page.Routes.Items, 1)
+		require.Equal(t, want, page.Routes.Items[0].ConversationID)
+		q.AfterConversationID = page.Routes.NextAfterID
+	}
+
+	// If the cursor disappears, resume by ID as before, even for dated chats.
+	_, err := st.DB().ExecContext(t.Context(), st.Rebind(`DELETE FROM conversations WHERE id=?`), newest)
+	require.NoError(t, err)
+	q.AfterConversationID = newest
+	page, err := st.GetPersonMessagingRoutesContext(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, page.Routes.Items, 1)
+	assert.Equal(t, tied, page.Routes.Items[0].ConversationID)
+}

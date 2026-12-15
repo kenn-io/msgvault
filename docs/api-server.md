@@ -2996,18 +2996,19 @@ Both endpoints accept `limit` (default 20, range 1–100). Candidate pages use
 `next_after_id`, which you pass back as `after_conversation_id`,
 `after_contact_point_id`, `after_observation_id`, and `after_suggestion_id`.
 The route cursor visits current conversations first, then `chat_gone` routes,
-in ascending conversation ID order within each group. It advances over inspected
-conversations, so a page can be empty with `has_more=true`. Keep following the
-cursor until exhausted. Optional `network` accepts a lowercase service name such as
-`whatsapp` or `discord`. Native sources from other networks are skipped without
-consuming page items, whereas Beeper routes are filtered after reading their
-route metadata and unknown-network routes stay visible as unresolved. Optional
-`source_id` narrows route sources; neither filter narrows the contact or
-suggestion sections.
+with the most recent archived message first in each group. Chats without a
+message timestamp come last in their group. Ties use ascending conversation ID.
+The cursor advances over inspected conversations, so a page can be empty with
+`has_more=true`. Keep following the cursor until exhausted. Optional `network`
+accepts a lowercase service name such as `whatsapp` or `discord`. Native
+sources from other networks are skipped without consuming page items. Beeper
+routes are filtered after reading their route metadata. Unknown-network routes
+stay visible as unresolved. Optional `source_id` narrows route sources. Neither
+filter narrows the contact or suggestion sections.
 
-The cursor uses the conversation's current status. Restart if a chat disappears
-or reappears between pages, since routes can move across the cursor and be
-skipped or repeated. Also restart after a person or identity revision changes.
+Restart if a chat disappears, reappears, or receives new messages between pages.
+Those changes can move routes across the cursor, skipping or repeating them.
+Also restart after a person or identity revision changes.
 Reconcile the first page when observations or rosters change, since those
 changes do not always advance the identity revision. Every response sets
 `Cache-Control: no-store`. Invalid input returns `400 invalid_contact_lookup`,

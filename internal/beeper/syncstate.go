@@ -34,8 +34,6 @@ type ChatState struct {
 	// Gone records that Beeper reported this chat missing. Unfiltered scans
 	// skip it until a chat listing returns it again.
 	Gone bool `json:"gone,omitzero"`
-	// GoneMarked distinguishes older checkpoints that only recorded the 404 here.
-	GoneMarked bool `json:"gone_marked,omitzero"`
 	// Merged records that this chat was last seen as a Beeper merge container,
 	// so quiet-run anchor probes (which do not re-list the chat) still filter
 	// messages by accountID.
@@ -183,7 +181,6 @@ func (s *SyncState) Merge(other *SyncState) {
 		cs.PendingReplies = ocs.PendingReplies
 		cs.Done = ocs.Done
 		cs.Gone = ocs.Gone
-		cs.GoneMarked = ocs.GoneMarked
 		cs.Merged = ocs.Merged
 		cs.RosterRetryAfter = ocs.RosterRetryAfter
 		cs.RosterWork = ocs.RosterWork

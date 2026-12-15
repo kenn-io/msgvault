@@ -410,16 +410,14 @@ func (s *Store) readMessagingRoutes(
 	ctx context.Context, tx *loggedTx, q PersonMessagingRouteQuery, page *PersonMessagingRoutesPage, limit int,
 ) error {
 	// The public cursor remains a conversation ID. Recover its position in
-	// the two-part ordering from this snapshot, defaulting to current if lost.
-	rank := `CASE WHEN src.source_type='beeper' AND ` + s.routeFlagSQL("gone") + ` THEN 1 ELSE 0 END`
-	var afterRank int
-	if q.AfterConversationID > 0 {
-		err := tx.QueryRowContext(ctx, `SELECT `+rank+` FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`,
-			q.AfterConversationID).Scan(&afterRank)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("read messaging route cursor: %w", err)
-		}
+	// this snapshot. Negate Julian days so newer instants sort first and
+	// missing dates sort last, with the same ascending key for pagination.
+	activity := `COALESCE(-julianday(c.last_message_at), 0)`
+	if s.IsPostgreSQL() {
+		activity = `COALESCE(-EXTRACT(JULIAN FROM c.last_message_at AT TIME ZONE 'UTC')::double precision, 0)`
 	}
+	rank := `CASE WHEN src.source_type='beeper' AND ` + s.routeFlagSQL("gone") + ` THEN 1 ELSE 0 END`
+	key := rank + ", " + activity + ", c.id"
 	query := routeCandidatesSQL + s.messagingRouteSelectWithSenderSQL("candidate.by_sender") + `
  JOIN candidates candidate ON candidate.conversation_id=c.id
  WHERE ` + messagingRouteTypesSQL + `
@@ -428,8 +426,22 @@ func (s *Store) readMessagingRoutes(
  WHERE m.conversation_id=c.id AND m.source_id=c.source_id AND ` + s.inboundSenderSQL() + `)))`
 	args := []any{page.PersonID, page.PersonID, page.PersonID}
 	if q.AfterConversationID > 0 {
-		query += ` AND (` + rank + `, c.id) > (?, ?)`
-		args = append(args, afterRank, q.AfterConversationID)
+		var afterRank int
+		var afterActivity float64
+		err := tx.QueryRowContext(ctx, `SELECT `+rank+`, `+activity+`
+ FROM conversations c JOIN sources src ON src.id=c.source_id WHERE c.id=?`,
+			q.AfterConversationID).Scan(&afterRank, &afterActivity)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			// A deleted cursor has no activity time. Fall back to its ID.
+			query += ` AND (` + rank + `, c.id) > (0, ?)`
+			args = append(args, q.AfterConversationID)
+		case err != nil:
+			return fmt.Errorf("read messaging route cursor: %w", err)
+		default:
+			query += ` AND (` + key + `) > (?, ?, ?)`
+			args = append(args, afterRank, afterActivity, q.AfterConversationID)
+		}
 	}
 	if q.SourceID > 0 {
 		query += ` AND c.source_id=?`
@@ -455,7 +467,7 @@ func (s *Store) readMessagingRoutes(
 		query += ` AND (` + clause + `)`
 	}
 	// Bound the number of inspected rows as well as emitted rows.
-	query += ` ORDER BY ` + rank + `, c.id LIMIT ?`
+	query += ` ORDER BY ` + key + ` LIMIT ?`
 	args = append(args, limit+1)
 	archived, err := readContactLookupRows(ctx, tx, query, scanArchivedMessagingRoute, args...)
 	if err != nil {

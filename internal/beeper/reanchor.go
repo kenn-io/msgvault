@@ -1366,7 +1366,6 @@ func buildReanchorState(chats []ReanchorChatReport) (*SyncState, []store.BeeperM
 			state.Chats[ch.ChatID] = &cp
 			if ch.chatState.Gone && ch.conversationID > 0 {
 				goneConvIDs = append(goneConvIDs, ch.conversationID)
-				cp.GoneMarked = true
 			}
 		}
 		for _, rk := range ch.rekeys {
