@@ -72,6 +72,6 @@ func TestImportMaildirCommandArchivesMail(t *testing.T) {
 	assert.Equal("maildir", sourceType)
 	result, err := timeline.Build(t.Context(), timeline.Sources{Store: st, Location: time.UTC, Clock: func() time.Time { return time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC) }}, timeline.Request{Scope: timeline.Scope{Owner: true}})
 	require.NoError(err)
-	require.NotEmpty(result.Days)
-	assert.Equal("2026-10-01", result.Window.To)
+	require.Len(result.History, 1)
+	assert.Equal("2026-10-01", result.History[0].Time.Format(time.DateOnly))
 }
