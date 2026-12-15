@@ -630,19 +630,25 @@ msgvault triage-feedback remove 12
 msgvault triage-feedback reconfirm 14
 ```
 
-Use an exact handle and its archive identifier type. Email addresses and
-categories are trimmed and lowercased. Use `phone` for a phone number. Other
-handles are trimmed and matched exactly. When a single person owns the handle,
-the exclusion follows that profile across channels. Otherwise it stays on that
-handle, even if you later bind it to a person.
+Use an exact handle and its archive identifier type. msgvault trims and
+lowercases email addresses and category names. Use `phone` for a phone number
+and `telegram` with `@Ann` for a case-insensitive Telegram username. Opaque
+provider IDs keep their case. If the saved contacts and current archive
+evidence identify one person, the exclusion follows that profile across
+channels. Ambiguous or unbound handles keep their own exclusion, even if
+you later bind them to a person.
 
 Pass `--conversation-id` to record the archive thread or chat. Use `--batch`
-to log a bulk correction without creating an exclusion. Ten corrections in
-the same category within 15 minutes trigger a sweep. The tenth creates no
-exclusion and reports the IDs of exclusions undone within that window.
-Earlier exclusions survive. Use `list` to see which correction triggered each
-rollback and when. Use `reconfirm` on a rolled-back ID to restore it, even
-during a sweep. Later sweeps leave explicit reconfirmations in place.
+to log a bulk correction without creating an exclusion. Ten deliberate
+removals from the same category within 15 minutes trigger a sweep. Each
+removal by a human or an explicitly instructed agent counts, including
+repeats, batch entries and corrections whose exclusions you later removed.
+
+The tenth correction undoes exclusions learned in that window and reports
+their IDs. Earlier exclusions survive. Use `list` to inspect the rolled-back
+entries, including the triggering correction. Use `reconfirm` with any
+non-batch rolled-back ID to restore it, even during a sweep. Reconfirmations
+stay active through later sweeps and do not count toward the threshold.
 Use `remove` on an active ID to stop excluding it and keep its history.
 
 Filter `list` by category, by `--identifier-type` and `--identifier` together,

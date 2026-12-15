@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -300,6 +303,31 @@ func daemonCLIRunTestHandler(
 			_, _ = w.Write([]byte(event + "\n"))
 		}
 	}
+}
+
+// remoteCLIForTest runs the built binary against only the supplied test server.
+func remoteCLIForTest(t *testing.T, binary, url string) (func(...string) *exec.Cmd, func(...string) string) {
+	t.Helper()
+	home := t.TempDir()
+	configText := "[remote]\nurl = " + strconv.Quote(url) + "\nallow_insecure = true\n"
+	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(configText), 0600))
+	command := func(args ...string) *exec.Cmd {
+		t.Helper()
+		//nolint:gosec // The opt-in test operator supplies the built CLI.
+		cmd := exec.CommandContext(t.Context(), binary, append([]string{"--home", home}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USERPROFILE=" + home, "TMPDIR=" + home, "NO_COLOR=1"}
+		return cmd
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		cmd := command(args...)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		require.NoError(t, err, "CLI %v: %s", args, stderr.String())
+		return string(out)
+	}
+	return command, run
 }
 
 func configureRemoteDaemonForTest(t *testing.T, url string, configs ...*config.Config) context.Context {

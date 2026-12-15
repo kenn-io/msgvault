@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -30,23 +28,14 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 	daemon := httptest.NewServer(server.Router())
 	t.Cleanup(daemon.Close)
 	ctx := configureRemoteDaemonForTest(t, daemon.URL)
-	binary := os.Getenv("MSGVAULT_E2E_BINARY")
-	home := t.TempDir()
-	if binary != "" {
-		configText := "[remote]\nurl = " + strconv.Quote(daemon.URL) + "\nallow_insecure = true\n"
-		require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte(configText), 0600))
+	var runBinary func(...string) string
+	if binary := os.Getenv("MSGVAULT_E2E_BINARY"); binary != "" {
+		_, runBinary = remoteCLIForTest(t, binary, daemon.URL)
 	}
 	run := func(args ...string) string {
 		t.Helper()
-		if binary != "" {
-			//nolint:gosec // The opt-in test runner supplies the built CLI.
-			cmd := exec.CommandContext(ctx, binary, append([]string{"--home", home, "triage-feedback"}, args...)...)
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "USERPROFILE=" + home, "TMPDIR=" + home, "NO_COLOR=1"}
-			var stderr bytes.Buffer
-			cmd.Stderr = &stderr
-			out, err := cmd.Output()
-			require.NoError(t, err, stderr.String())
-			return string(out)
+		if runBinary != nil {
+			return runBinary(append([]string{"triage-feedback"}, args...)...)
 		}
 		command := newTriageFeedbackCommand()
 		var out bytes.Buffer
@@ -56,7 +45,7 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 		require.NoError(t, command.ExecuteContext(ctx), out.String())
 		return out.String()
 	}
-	var first store.TriageFeedback
+	var first, tenth store.TriageFeedback
 	for i := range 10 {
 		output := run("add", "--identifier-type", "email", "--identifier", fmt.Sprintf("user%d@example.com", i), "--category", "Updates", "--conversation-id", strconv.FormatInt(f.ConvID, 10), "--json")
 		var row store.TriageFeedback
@@ -68,6 +57,7 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 			assert.Equal(t, "excluded", row.Outcome)
 		}
 		if i == 9 {
+			tenth = row
 			assert.Equal(t, "sweep", row.Outcome)
 			assert.Contains(t, row.RolledBackIDs, first.ID)
 		}
@@ -77,11 +67,24 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 	assert.Contains(t, history, "rolled_back")
 	assert.Contains(t, history, "by 10 at")
 	assert.NotContains(t, history, "user1@example.com")
+	assert.Contains(t, run("list", "--category", "updates"), tenth.Identifier)
+	assert.Contains(t, run("reconfirm", strconv.FormatInt(tenth.ID, 10)), "excluded")
 	var restored store.TriageFeedback
 	require.NoError(t, json.Unmarshal([]byte(run("reconfirm", strconv.FormatInt(first.ID, 10), "--json")), &restored))
 	assert.Equal(t, &first.ID, restored.ReconfirmsID)
 	assert.Contains(t, run(args...), "active")
 	assert.Contains(t, run("remove", strconv.FormatInt(restored.ID, 10)), "Removed exclusion")
 	assert.NotContains(t, run(args...), "active")
-	assert.Contains(t, run("add", "--identifier-type", "telegram", "--identifier", "test-user", "--category", "updates", "--batch"), "batch")
+	assert.Contains(t, run("add", "--identifier-type", "telegram", "--identifier", "test-user", "--category", "other", "--batch"), "batch")
+}
+
+func TestTriageFeedbackInvalidID(t *testing.T) {
+	for _, args := range [][]string{{"remove", "0"}, {"reconfirm", "invalid"}} {
+		cmd := newTriageFeedbackCommand()
+		cmd.SetArgs(args)
+		cmd.SilenceUsage, cmd.SilenceErrors = true, true
+		err := cmd.ExecuteContext(t.Context())
+		require.Error(t, err)
+		assert.Equal(t, 2, ExitCode(err))
+	}
 }

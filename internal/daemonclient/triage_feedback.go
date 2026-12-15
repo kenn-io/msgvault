@@ -2,7 +2,7 @@ package daemonclient
 
 import (
 	"context"
-	"encoding/json/v2"
+	"errors"
 	"net/http"
 
 	"go.kenn.io/msgvault/internal/store"
@@ -23,11 +23,22 @@ func (c *Client) RecordTriageFeedback(ctx context.Context, in store.TriageFeedba
 	if err != nil {
 		return nil, err
 	}
-	var result store.TriageFeedback
-	if err := json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, err
+	if resp.JSON200 == nil || len(resp.Body) == 0 {
+		return nil, errors.New("triage feedback response was empty")
 	}
+	result := triageFeedback(*resp.JSON200)
 	return &result, nil
+}
+
+func triageFeedback(row generated.TriageFeedback) store.TriageFeedback {
+	return store.TriageFeedback{
+		ID: row.ID, IdentifierType: row.IdentifierType, Identifier: row.Identifier,
+		PersonUID: stringValue(row.PersonUID), Category: row.Category, Source: row.Source,
+		ConversationID: row.ConversationID, Batch: row.Batch, Instructed: row.Instructed,
+		State: stringValue(row.State), Outcome: row.Outcome, CreatedAt: row.CreatedAt,
+		RolledBackAt: row.RolledBackAt, RolledBackBy: row.RolledBackBy,
+		ReconfirmsID: row.ReconfirmsID, RolledBackIDs: row.RolledBackIds,
+	}
 }
 
 func (c *Client) ListTriageExclusions(ctx context.Context, filter store.TriageFilter) (*store.TriageExclusions, error) {
@@ -41,11 +52,14 @@ func (c *Client) ListTriageExclusions(ctx context.Context, filter store.TriageFi
 	if err != nil {
 		return nil, err
 	}
-	var result store.TriageExclusions
-	if err := json.Unmarshal(resp.Body, &result); err != nil {
-		return nil, err
+	if resp.JSON200 == nil || len(resp.Body) == 0 {
+		return nil, errors.New("triage exclusions response was empty")
 	}
-	return &result, nil
+	result := &store.TriageExclusions{Exclusions: make([]store.TriageFeedback, len(resp.JSON200.Exclusions))}
+	for i, row := range resp.JSON200.Exclusions {
+		result.Exclusions[i] = triageFeedback(row)
+	}
+	return result, nil
 }
 
 func (c *Client) RemoveTriageExclusion(ctx context.Context, id int64) error {

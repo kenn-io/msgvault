@@ -71,46 +71,55 @@ func triageCategory(raw string) (string, error) {
 
 // A phone may have only a service identifier. Never interpret an opaque
 // provider ID as a phone, or choose between conflicting person bindings.
-func triageSubject(ctx context.Context, tx *loggedTx, kind, raw string) (TriageFeedback, []string, error) {
+func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw string) (TriageFeedback, []string, error) {
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	addressKind := ContactAddressProviderIdentity
 	if kind == "email" || kind == PhoneIdentifierType {
 		addressKind = ContactAddressKind(kind)
 	}
-	value, err := NormalizeServiceValue(nil, addressKind, raw)
-	if err != nil || kind == "" || strings.Contains(kind, ":") || len(kind) > 128 || len(value) > 1024 ||
+	var service *CommunicationService
+	if addressKind == ContactAddressProviderIdentity && strings.HasPrefix(strings.TrimSpace(raw), "@") {
+		svc, err := getCommunicationServiceBySlugTx(ctx, tx, kind)
+		if err != nil && !errors.Is(err, ErrServiceNotFound) {
+			return TriageFeedback{}, nil, err
+		}
+		if svc != nil && svc.Normalization == NormalizationStripAtLower {
+			service, addressKind = svc, ContactAddressUsername
+		}
+	}
+	value, err := NormalizeServiceValue(service, addressKind, raw)
+	if err != nil || value == "" || kind == "" || strings.Contains(kind, ":") || len(kind) > 128 || len(value) > 1024 ||
 		strings.ContainsFunc(kind, unicode.IsControl) || strings.ContainsFunc(value, unicode.IsControl) || kind == "email" && !isExactMailbox(value) {
 		return TriageFeedback{}, nil, fmt.Errorf("%w: exact identifier type and value required", ErrInvalidTriageFeedback)
 	}
 	f := TriageFeedback{IdentifierType: kind, Identifier: value}
-	query := `SELECT participant_id FROM participant_identifiers WHERE identifier_type=? AND identifier_value=?`
-	args := []any{kind, value}
-	switch kind {
-	case PhoneIdentifierType:
-		query = `SELECT participant_id FROM participant_identifiers WHERE identifier_type IN ('phone',` + nativePhoneIdentifierTypes + `) AND identifier_value=?`
-		args = []any{value}
-	case "email":
-		query += ` UNION SELECT id FROM participants WHERE email_address=?`
-		args = append(args, value)
+	var id int64
+	if addressKind == ContactAddressProviderIdentity {
+		err := tx.QueryRowContext(ctx, `SELECT person_id FROM person_participants
+			WHERE participant_id = (SELECT participant_id FROM participant_identifiers
+				WHERE identifier_type=? AND identifier_value=?)`, kind, value).Scan(&id)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return f, nil, err
+		}
+	} else {
+		// Keep @user123 distinct from the opaque Telegram peer ID user123.
+		if addressKind == ContactAddressUsername {
+			f.Identifier = "@" + value
+		}
+		point := personCreateContactPoint{kind: addressKind, normalized: value, identifierType: kind}
+		people, participants, err := s.resolveContactMatchesTx(ctx, tx, point)
+		if err != nil {
+			return f, nil, err
+		}
+		if len(people) == 1 && len(participants) == 0 {
+			id = people[0]
+		}
 	}
-	rows, err := tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return f, nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	participants, err := scanInt64Rows(rows)
-	if err != nil {
-		return f, nil, err
-	}
-	ids, err := personIDsForParticipantsTx(ctx, tx, participants)
-	if err != nil {
-		return f, nil, err
-	}
-	keys := []string{"handle:" + kind + ":" + value}
-	if len(ids) != 1 {
+	keys := []string{"handle:" + kind + ":" + f.Identifier}
+	if id == 0 {
 		return f, keys, nil
 	}
-	uid, personKeys, err := triagePersonKeys(ctx, tx, ids[0])
+	uid, personKeys, err := triagePersonKeys(ctx, tx, id)
 	if err != nil {
 		return f, nil, err
 	}
@@ -141,7 +150,7 @@ func triageReconfirmation(ctx context.Context, tx *loggedTx, in TriageFeedbackIn
 	var key string
 	err := tx.QueryRowContext(ctx, `SELECT identifier_type, identifier_value, category,
 		conversation_id, COALESCE(person_uid,''), subject_key
-		FROM triage_feedback WHERE id=? AND outcome='rolled_back'`, *in.ReconfirmID).
+		FROM triage_feedback WHERE id=? AND outcome IN ('rolled_back','sweep') AND NOT batch`, *in.ReconfirmID).
 		Scan(&f.IdentifierType, &f.Identifier, &f.Category, &f.ConversationID, &f.PersonUID, &key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, nil, fmt.Errorf("%w: expected a rolled-back exclusion", ErrInvalidTriageFeedback)
@@ -183,7 +192,7 @@ func (s *Store) recordTriageFeedback(ctx context.Context, in TriageFeedbackInput
 				return err
 			}
 		} else {
-			f, keys, err = triageSubject(ctx, tx, in.IdentifierType, in.Identifier)
+			f, keys, err = s.triageSubject(ctx, tx, in.IdentifierType, in.Identifier)
 			if err != nil {
 				return err
 			}
@@ -244,24 +253,29 @@ func (s *Store) recordTriageFeedback(ctx context.Context, in TriageFeedbackInput
 const triageWindow = `category=? AND created_at>? AND created_at<=? AND reconfirms_id IS NULL`
 
 func triageOutcome(ctx context.Context, tx *loggedTx, f TriageFeedback, keys []string) (string, error) {
-	if f.Batch {
-		return "batch", nil
+	if f.Source == "rule" {
+		return "rule", nil
+	}
+	if f.Source == "agent" && !f.Instructed {
+		return "unconfirmed", nil
 	}
 	if f.ReconfirmsID == nil {
+		// Count deliberate removals, including repeats, batches and corrections
+		// whose exclusions were later removed. Only the preceding nine matter.
 		var count int
-		err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM triage_feedback WHERE `+triageWindow, f.Category, f.CreatedAt.Add(-TriageSweepWindow), f.CreatedAt).Scan(&count)
+		err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM (
+			SELECT 1 FROM triage_feedback WHERE `+triageWindow+`
+			AND (source='human' OR instructed) LIMIT ?) removals`,
+			f.Category, f.CreatedAt.Add(-TriageSweepWindow), f.CreatedAt, TriageSweepThreshold-1).Scan(&count)
 		if err != nil {
 			return "", err
 		}
 		if count+1 >= TriageSweepThreshold {
 			return "sweep", nil
 		}
-	}
-	if f.Source == "rule" {
-		return "rule", nil
-	}
-	if f.Source == "agent" && !f.Instructed {
-		return "unconfirmed", nil
+		if f.Batch {
+			return "batch", nil
+		}
 	}
 	clause, args := messageExportInClause("subject_key", keys)
 	var exists bool
@@ -282,9 +296,11 @@ func (s *Store) TriageExclusionsContext(ctx context.Context, filter TriageFilter
 	err := s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
 		query := `SELECT id, identifier_type, identifier_value, COALESCE(person_uid,''), category,
 			source, conversation_id, batch, instructed, outcome, created_at, rolled_back_at, rolled_back_by, reconfirms_id
-			FROM triage_feedback WHERE removed_at IS NULL AND `
+			FROM triage_feedback WHERE removed_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM person_uid_aliases
+				WHERE retired_uid=triage_feedback.person_uid AND surviving_person_id IS NULL) AND `
 		if filter.IncludeRolledBack {
-			query += `outcome IN ('excluded','rolled_back')`
+			query += `outcome IN ('excluded','rolled_back','sweep')`
 		} else {
 			query += `outcome='excluded'`
 		}
@@ -298,7 +314,7 @@ func (s *Store) TriageExclusionsContext(ctx context.Context, filter TriageFilter
 			args = append(args, category)
 		}
 		if filter.IdentifierType != "" || filter.Identifier != "" {
-			_, keys, err := triageSubject(ctx, tx, filter.IdentifierType, filter.Identifier)
+			_, keys, err := s.triageSubject(ctx, tx, filter.IdentifierType, filter.Identifier)
 			if err != nil {
 				return err
 			}
@@ -319,7 +335,11 @@ func (s *Store) TriageExclusionsContext(ctx context.Context, filter TriageFilter
 				return err
 			}
 			f.State = "active"
-			if f.Outcome == "rolled_back" {
+			if f.Outcome == "sweep" {
+				// The triggering correction was suppressed by its own sweep.
+				f.RolledBackAt, f.RolledBackBy = &f.CreatedAt, &f.ID
+			}
+			if f.RolledBackAt != nil {
 				f.State = "rolled_back"
 			}
 			result.Exclusions = append(result.Exclusions, f)

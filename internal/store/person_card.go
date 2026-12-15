@@ -68,23 +68,14 @@ func (s *Store) ResolveEmailMatchesContext(ctx context.Context, email string) (P
 	if err != nil {
 		return PersonEmailMatches{}, fmt.Errorf("normalize email: %w", err)
 	}
-	points := []personCreateContactPoint{{
-		kind:       ContactAddressEmail,
-		value:      email,
-		normalized: normalized,
-	}}
+	point := personCreateContactPoint{kind: ContactAddressEmail, value: email, normalized: normalized}
 	var result PersonEmailMatches
 	err = s.withReadSnapshotContext(ctx, func(tx *loggedTx) error {
-		formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points)
+		var err error
+		result.PersonIDs, result.ParticipantIDs, err = s.resolveContactMatchesTx(ctx, tx, point)
 		if err != nil {
 			return err
 		}
-		matches, err := s.collectPersonContactMatchesTx(ctx, tx, points, formatted)
-		if err != nil {
-			return err
-		}
-		result.PersonIDs = slices.Sorted(maps.Keys(matches.people))
-		result.ParticipantIDs = slices.Sorted(maps.Keys(matches.participants))
 		if len(result.PersonIDs)+len(result.ParticipantIDs) <= 1 {
 			return nil
 		}
@@ -120,6 +111,21 @@ func (s *Store) ResolveEmailMatchesContext(ctx context.Context, email string) (P
 		return PersonEmailMatches{}, err
 	}
 	return result, nil
+}
+
+// resolveContactMatchesTx returns saved people and unbound clusters separately
+// so callers can preserve ambiguity without loading candidate display names.
+func (s *Store) resolveContactMatchesTx(ctx context.Context, tx *loggedTx, point personCreateContactPoint) ([]int64, []int64, error) {
+	points := []personCreateContactPoint{point}
+	formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points)
+	if err != nil {
+		return nil, nil, err
+	}
+	matches, err := s.collectPersonContactMatchesTx(ctx, tx, points, formatted)
+	if err != nil {
+		return nil, nil, err
+	}
+	return slices.Sorted(maps.Keys(matches.people)), slices.Sorted(maps.Keys(matches.participants)), nil
 }
 
 // ListPersonRecentMeetingsContext returns bounded participated meeting transcripts

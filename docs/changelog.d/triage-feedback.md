@@ -1,3 +1,3 @@
 ### New features
 
-- Record explicit triage corrections with the CLI or MCP, inspect exclusions across a person's linked handles, and undo them. Bulk corrections trigger a visible rollback that you can review and reconfirm.
+- Record explicit feedback for a shared triage category with the CLI or MCP. Inspect exclusions across a person's linked handles and reconfirm corrections after a bulk rollback. Removing provider tags teaches nothing, and msgvault does not map account labels across channels.

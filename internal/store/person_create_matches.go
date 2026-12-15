@@ -98,14 +98,25 @@ func personCreateCuratedMatch(kind ContactAddressKind, value string) (string, []
 // personCreateObservedMatches selects each participant that holds value as its
 // primary address, an identifier, or a current contact observation, with the
 // representation that matched.
-func personCreateObservedMatches(kind ContactAddressKind, value string) (string, []any) {
+func personCreateObservedMatches(point personCreateContactPoint) (string, []any) {
+	kind, value := point.kind, point.normalized
+	if kind == ContactAddressUsername {
+		return `SELECT o.participant_id, 'observation' AS matched FROM participant_contact_observations o
+			WHERE o.address_kind = ? AND o.normalized_value = ?
+			  AND o.service_id = (SELECT id FROM communication_services WHERE slug = ?)
+			  AND o.active_until IS NULL AND o.superseded_at IS NULL`, []any{kind, value, point.identifierType}
+	}
+	identifier := `LOWER(identifier_value) = ?`
 	primary := `LOWER(email_address) = ?`
 	if kind == ContactAddressPhone {
 		primary = `phone_number = ?`
+		if point.identifierType == PhoneIdentifierType {
+			identifier = `identifier_type IN ('phone',` + nativePhoneIdentifierTypes + `) AND identifier_value = ?`
+		}
 	}
 	return `SELECT id AS participant_id, 'participant' AS matched FROM participants WHERE ` + primary + `
 		UNION
-		SELECT participant_id, 'identifier' FROM participant_identifiers WHERE LOWER(identifier_value) = ?
+		SELECT participant_id, 'identifier' FROM participant_identifiers WHERE ` + identifier + `
 		UNION
 		SELECT o.participant_id, 'observation' FROM participant_contact_observations o
 		WHERE o.address_kind = ? AND o.normalized_value = ?
@@ -153,7 +164,11 @@ func (s *Store) collectPersonContactMatchesTx(
 	}
 	for _, point := range points {
 		curatedSQL, curatedArgs := personCreateCuratedMatch(point.kind, point.normalized)
-		observedSQL, observedArgs := personCreateObservedMatches(point.kind, point.normalized)
+		if point.kind == ContactAddressUsername {
+			curatedSQL += ` AND c.service_id = (SELECT id FROM communication_services WHERE slug = ?)`
+			curatedArgs = append(curatedArgs, point.identifierType)
+		}
+		observedSQL, observedArgs := personCreateObservedMatches(point)
 		rows, err := tx.QueryContext(ctx, `
 			SELECT c.person_id, 0, 'contact_point' FROM person_contact_points c WHERE `+curatedSQL+`
 			UNION

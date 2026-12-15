@@ -37,12 +37,12 @@ func decodeToolArguments(req toolRequest, dst any) error {
 	return json.Unmarshal(data, dst)
 }
 
-func deliveryPolicyResult(value any, err error) (*toolResult, error) {
+func daemonToolResult(value any, err error) (*toolResult, error) {
 	if err != nil {
 		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
 	}
 	if value == nil {
-		return nil, newInternalError("delivery policy daemon response", errors.New("empty response"))
+		return nil, newInternalError("daemon response", errors.New("empty response"))
 	}
 	return jsonResult(value)
 }
@@ -53,7 +53,7 @@ func (h *handlers) getDeliveryPolicy(ctx context.Context, req toolRequest) (*too
 		return toolErrorResult("invalid_policy: " + store.ErrDeliveryPolicyInvalid.Error()), nil //nolint:nilerr // MCP tool errors are returned as error results.
 	}
 	state, err := h.deliveryPolicies.GetDeliveryPolicy(ctx, query)
-	return deliveryPolicyResult(state, err)
+	return daemonToolResult(state, err)
 }
 
 func (h *handlers) setDeliveryPolicy(ctx context.Context, req toolRequest) (*toolResult, error) {
@@ -88,5 +88,5 @@ func (h *handlers) writeDeliveryPolicy(ctx context.Context, req toolRequest, res
 	} else {
 		receipt, err = h.deliveryPolicies.SetDeliveryPolicy(ctx, write)
 	}
-	return deliveryPolicyResult(receipt, err)
+	return daemonToolResult(receipt, err)
 }

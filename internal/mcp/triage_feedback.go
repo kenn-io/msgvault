@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 
-	"go.kenn.io/msgvault/internal/daemonclient"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -58,7 +57,7 @@ func (h *handlers) recordTriageFeedback(ctx context.Context, req toolRequest) (*
 			return confirmationToolError(err)
 		}
 	}
-	return triageResult(h.triageFeedback.RecordTriageFeedback(ctx, store.TriageFeedbackInput{
+	return daemonToolResult(h.triageFeedback.RecordTriageFeedback(ctx, store.TriageFeedbackInput{
 		Source: "agent", Instructed: args.UserInstructed, IdentifierType: args.IdentifierType, Identifier: args.Identifier, Category: args.Category,
 		ConversationID: args.ConversationID, Batch: args.Batch, ReconfirmID: args.ReconfirmID,
 	}))
@@ -69,7 +68,7 @@ func (h *handlers) listTriageExclusions(ctx context.Context, req toolRequest) (*
 	if decodeToolArguments(req, &filter) != nil {
 		return toolErrorResult("Invalid triage filter"), nil
 	}
-	return triageResult(h.triageFeedback.ListTriageExclusions(ctx, filter))
+	return daemonToolResult(h.triageFeedback.ListTriageExclusions(ctx, filter))
 }
 
 func (h *handlers) removeTriageExclusion(ctx context.Context, req toolRequest) (*toolResult, error) {
@@ -80,12 +79,5 @@ func (h *handlers) removeTriageExclusion(ctx context.Context, req toolRequest) (
 	if err := req.confirmUserAction(ctx, fmt.Sprintf("Remove local triage exclusion %d?", args.ID)); err != nil {
 		return confirmationToolError(err)
 	}
-	return triageResult(args, h.triageFeedback.RemoveTriageExclusion(ctx, args.ID))
-}
-
-func triageResult(result any, err error) (*toolResult, error) {
-	if err != nil {
-		return toolErrorResult(daemonclient.SafeMCPError(err).Error()), nil
-	}
-	return jsonResult(result)
+	return daemonToolResult(args, h.triageFeedback.RemoveTriageExclusion(ctx, args.ID))
 }

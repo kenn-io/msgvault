@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"strconv"
 	"text/tabwriter"
@@ -50,11 +49,11 @@ func newTriageFeedbackCommand() *cobra.Command {
 		command.RunE = func(cmd *cobra.Command, args []string) error {
 			var id int64
 			if len(args) > 0 {
-				parsed, err := strconv.ParseInt(args[0], 10, 64)
-				if err != nil || parsed <= 0 {
-					return errors.New("expected a positive exclusion ID")
+				var err error
+				id, err = positivePersonCLIArg(cmd, args[0], "exclusion")
+				if err != nil {
+					return err
 				}
-				id = parsed
 			}
 			ctx := cmd.Context()
 			client, _, err := OpenHTTPStore(ctx)

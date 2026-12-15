@@ -5058,7 +5058,7 @@ export const removeTriageExclusion = (
   );
 };
 /**
- * Owner only. Supply identifier_type, identifier and category, or reconfirm_id for a rolled-back exclusion. Only human or instructed agent corrections can exclude. Batch corrections are logged only. Ten corrections within 15 minutes undo exclusions learned in that sweep.
+ * Owner only. Supply identifier_type, identifier and category, or reconfirm_id for a rolled-back exclusion. Only human or instructed agent removals count. Ten in the same category within 15 minutes undo exclusions learned in that window. Batch entries count but never create exclusions.
  * @summary Record an explicit correction for a shared triage category
  */
 export const recordTriageFeedback = (

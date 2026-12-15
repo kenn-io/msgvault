@@ -65,6 +65,71 @@ func TestTriageFeedbackExactHandle(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+func TestTriageExactContactOwners(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	id := matrixCuratedContact(f, store.ContactAddressEmail, "Saved@Example.com")
+	person, err := f.Store.GetPersonContext(ctx, id)
+	require.NoError(t, err)
+	row, err := f.Store.RecordTriageFeedbackContext(ctx, correction(" saved@example.com "))
+	require.NoError(t, err)
+	assert.Equal(t, person.VCardUID, row.PersonUID)
+
+	// A mixed-case identifier on a different profile makes ownership ambiguous.
+	participant, err := f.Store.EnsureParticipantByIdentifierContext(ctx, "email", "SAVED@example.com", "Existing Example")
+	require.NoError(t, err)
+	other, _, err := f.Store.CreatePersonFromParticipantContext(ctx, participant)
+	require.NoError(t, err)
+	assert.Empty(t, triageLookup(t, f.Store, "email", "saved@example.com"))
+	row, err = f.Store.RecordTriageFeedbackContext(ctx, correction("saved@example.com"))
+	require.NoError(t, err)
+	assert.Empty(t, row.PersonUID)
+
+	_, err = f.Store.RecordContactObservationContext(ctx, participant, store.ParticipantContactObservationInput{
+		AddressKind: store.ContactAddressEmail, OriginalValue: "Observed@Example.com",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	require.NoError(t, err)
+	assert.Empty(t, triageLookup(t, f.Store, "email", "observed@example.com"))
+	row, err = f.Store.RecordTriageFeedbackContext(ctx, correction("observed@example.com"))
+	require.NoError(t, err)
+	assert.Equal(t, other.VCardUID, row.PersonUID)
+}
+
+func TestTriageUsernameAndDeletedPerson(t *testing.T) {
+	f := storetest.New(t)
+	ctx := t.Context()
+	id := f.EnsureParticipant("ann@example.com", "Ann", "example.com")
+	person, _, err := f.Store.CreatePersonFromParticipantContext(ctx, id)
+	require.NoError(t, err)
+	obs, err := f.Store.RecordContactObservationContext(ctx, id, store.ParticipantContactObservationInput{
+		AddressKind: store.ContactAddressUsername, ServiceSlug: new("telegram"), OriginalValue: "Ann",
+		Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceArchiveObservation},
+	})
+	require.NoError(t, err)
+	in := store.TriageFeedbackInput{Source: "human", IdentifierType: "telegram", Identifier: " @ANN ", Category: "newsletters"}
+	row, err := f.Store.RecordTriageFeedbackContext(ctx, in)
+	require.NoError(t, err)
+	assert.Equal(t, person.VCardUID, row.PersonUID)
+	assert.Len(t, triageLookup(t, f.Store, "telegram", "@ann"), 1)
+	assert.Len(t, triageLookup(t, f.Store, "email", "ann@example.com"), 1)
+	assert.Empty(t, triageLookup(t, f.Store, "instagram", "@Ann"))
+	require.NoError(t, f.Store.SupersedeParticipantObservationContext(ctx, id, obs.Observation.Envelope.ID, nil))
+	assert.Empty(t, triageLookup(t, f.Store, "telegram", "@ann"))
+	person, err = f.Store.GetPersonContext(ctx, person.ID)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.DeletePersonContext(ctx, person.ID, person.Revision))
+	assert.Empty(t, triageLookup(t, f.Store, "", ""))
+	list, err := f.Store.TriageExclusionsContext(ctx, store.TriageFilter{IncludeRolledBack: true})
+	require.NoError(t, err)
+	assert.Empty(t, list.Exclusions)
+
+	row, err = f.Store.RecordTriageFeedbackContext(ctx, in)
+	require.NoError(t, err)
+	assert.Empty(t, row.PersonUID)
+	assert.Len(t, triageLookup(t, f.Store, "telegram", "@ann"), 1)
+}
+
 func TestTriagePersonMergeAndSplit(t *testing.T) {
 	ctx := t.Context()
 	f := newPersonSplitFixtureWithAbsorbedSetup(t, func(st *store.Store, person *store.Person) {
@@ -145,6 +210,58 @@ func TestTriageFeedbackSources(t *testing.T) {
 	}
 }
 
+func TestTriageSweepIgnoresAutomatedFeedback(t *testing.T) {
+	st := storetest.New(t).Store
+	ctx := t.Context()
+	record := func(in store.TriageFeedbackInput, outcome string) {
+		t.Helper()
+		row, err := st.RecordTriageFeedbackContext(ctx, in)
+		require.NoError(t, err)
+		assert.Equal(t, outcome, row.Outcome)
+	}
+	for i := range 5 {
+		record(correction(fmt.Sprintf("human%d@example.com", i)), "excluded")
+	}
+	noise := correction("automated@example.com")
+	noise.Source = "agent"
+	for range 5 {
+		record(noise, "unconfirmed")
+	}
+	assert.Len(t, triageLookup(t, st, "", ""), 5)
+	for i := range 4 {
+		record(correction(fmt.Sprintf("more%d@example.com", i)), "excluded")
+	}
+	record(noise, "unconfirmed")
+	noise.Batch = true
+	noise.Source = "rule"
+	record(noise, "rule")
+	assert.Len(t, triageLookup(t, st, "", ""), 9)
+	agent := correction("instructed@example.com")
+	agent.Source, agent.Instructed = "agent", true
+	record(agent, "sweep")
+	assert.Empty(t, triageLookup(t, st, "", ""))
+}
+
+func TestTriageSweepCountsRepeatedRemovals(t *testing.T) {
+	st := storetest.New(t).Store
+	ctx := t.Context()
+	in := correction("repeat@example.com")
+	first, err := st.RecordTriageFeedbackContext(ctx, in)
+	require.NoError(t, err)
+	require.NoError(t, st.RemoveTriageExclusionContext(ctx, first.ID))
+	for i := range 8 {
+		in.Batch = i == 0
+		_, err = st.RecordTriageFeedbackContext(ctx, in)
+		require.NoError(t, err)
+	}
+	assert.Len(t, triageLookup(t, st, "", ""), 1)
+	tenth, err := st.RecordTriageFeedbackContext(ctx, in)
+	require.NoError(t, err)
+	assert.Equal(t, "sweep", tenth.Outcome)
+	assert.Len(t, tenth.RolledBackIDs, 1)
+	assert.Empty(t, triageLookup(t, st, "", ""))
+}
+
 func TestTriageSweepRollbackAndReconfirm(t *testing.T) {
 	f := storetest.New(t)
 	ctx := t.Context()
@@ -176,13 +293,16 @@ func TestTriageSweepRollbackAndReconfirm(t *testing.T) {
 	assert.Equal(t, earlier.ID, active[0].ID)
 	history, err := f.Store.TriageExclusionsContext(ctx, store.TriageFilter{Category: "newsletters", IncludeRolledBack: true})
 	require.NoError(t, err)
-	require.Len(t, history.Exclusions, 10)
-	for _, row := range history.Exclusions[:9] {
+	require.Len(t, history.Exclusions, 11)
+	assert.Equal(t, tenth.ID, history.Exclusions[0].ID)
+	for _, row := range history.Exclusions[:10] {
 		assert.Equal(t, "rolled_back", row.State)
 		assert.Equal(t, &tenth.ID, row.RolledBackBy)
 		require.NotNil(t, row.RolledBackAt)
 		assert.True(t, row.RolledBackAt.Equal(at))
-		assert.Equal(t, &f.ConvID, row.ConversationID)
+		if row.ID != tenth.ID {
+			assert.Equal(t, &f.ConvID, row.ConversationID)
+		}
 	}
 	reconfirm := store.TriageFeedbackInput{Source: "agent", ReconfirmID: &ids[0]}
 	_, err = f.Store.RecordTriageFeedbackContext(ctx, reconfirm)
@@ -203,6 +323,11 @@ func TestTriageSweepRollbackAndReconfirm(t *testing.T) {
 	assert.Equal(t, restored.ID, all.Exclusions[0].ID)
 	assert.Equal(t, "another", all.Exclusions[1].Category)
 	assert.Equal(t, earlier.ID, all.Exclusions[2].ID)
+	for _, row := range history.Exclusions[:10] {
+		reconfirmed := record(store.TriageFeedbackInput{Source: "human", ReconfirmID: &row.ID}, at)
+		assert.Equal(t, row.Identifier, reconfirmed.Identifier)
+		assert.Len(t, triageLookup(t, f.Store, "email", row.Identifier), 1)
+	}
 }
 
 func TestTriageSweepBoundaryAndBatch(t *testing.T) {
@@ -218,12 +343,17 @@ func TestTriageSweepBoundaryAndBatch(t *testing.T) {
 		row, err := f.Store.RecordTriageFeedbackAt(t.Context(), in, when)
 		require.NoError(t, err)
 		if in.Batch {
-			assert.Equal(t, "batch", row.Outcome)
+			assert.Equal(t, "sweep", row.Outcome)
+			assert.Len(t, row.RolledBackIDs, 9)
+			_, err = f.Store.RecordTriageFeedbackContext(t.Context(), store.TriageFeedbackInput{Source: "human", ReconfirmID: &row.ID})
+			require.ErrorIs(t, err, store.ErrInvalidTriageFeedback)
 		} else {
 			assert.Equal(t, "excluded", row.Outcome)
 		}
 	}
-	assert.Len(t, triageLookup(t, f.Store, "", ""), 10)
+	active := triageLookup(t, f.Store, "", "")
+	require.Len(t, active, 1)
+	assert.Equal(t, "sender0@example.com", active[0].Identifier)
 }
 
 func TestTriageReconfirmationFollowsOriginalPerson(t *testing.T) {
