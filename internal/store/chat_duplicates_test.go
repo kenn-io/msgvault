@@ -201,7 +201,7 @@ func TestChatDuplicatesSafety(t *testing.T) {
 		}, true, false, 0, 0},
 		{"unreadable metadata", func(t *testing.T, s *store.Store, a, b, source int64) {
 			t.Helper()
-			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{`, a)
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET metadata=? WHERE id=?`), `{"mention_everyone":"unknown"}`, a)
 			require.NoError(t, e)
 		}, false, true, 0, 0},
 		{"different room mention", func(t *testing.T, s *store.Store, a, b, source int64) {
