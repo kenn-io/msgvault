@@ -34,43 +34,46 @@ type draftTextSpan struct {
 // markup or changing the style of the following text.
 func paragraphBreak(gap, leftBlock, rightBlock string) (start, end int, ok bool) {
 	tokens := xhtml.NewTokenizer(strings.NewReader(gap))
-	at := 0
-	closeStart, closeEnd := -1, -1
-	closeTag := ""
-	foundStart, foundEnd := -1, -1
+	type tagToken struct {
+		kind      xhtml.TokenType
+		name, raw string
+	}
+	var tags []tagToken
 	for {
 		kind := tokens.Next()
 		if kind == xhtml.ErrorToken {
+			if !errors.Is(tokens.Err(), io.EOF) {
+				return 0, 0, false
+			}
 			break
 		}
-		begin := at
-		at += len(tokens.Raw())
+		if kind == xhtml.TextToken && strings.TrimSpace(string(tokens.Text())) == "" {
+			continue
+		}
 		if kind != xhtml.StartTagToken && kind != xhtml.SelfClosingTagToken && kind != xhtml.EndTagToken {
-			continue
-		}
-		name, _ := tokens.TagName()
-		tag := string(name)
-		first, last := -1, -1
-		switch {
-		case tag == "br" && kind != xhtml.EndTagToken:
-			first, last = begin, at
-		case (tag == "p" || tag == "div") && kind == xhtml.EndTagToken:
-			closeStart, closeEnd, closeTag = begin, at, tag
-		case closeStart >= 0 && tag == closeTag && leftBlock == rightBlock && strings.TrimSpace(gap[closeEnd:begin]) == "":
-			first, last = closeStart, at
-			closeStart = -1
-		}
-		if first < 0 {
-			continue
-		}
-		if foundStart < 0 {
-			foundStart = first
-		} else if strings.TrimSpace(gap[foundEnd:first]) != "" {
 			return 0, 0, false
 		}
-		foundEnd = last
+		raw := string(tokens.Raw())
+		name, _ := tokens.TagName()
+		tags = append(tags, tagToken{kind, string(name), raw})
 	}
-	return foundStart, foundEnd, foundStart >= 0
+	if len(tags) == 0 {
+		return 0, 0, false
+	}
+	// Remove only a complete boundary. In particular, never discard ancestor
+	// wrappers or leave a paragraph boundary behind when removing a <br>.
+	if len(tags) == 2 && tags[0].kind == xhtml.EndTagToken &&
+		(tags[0].name == "p" || tags[0].name == "div") &&
+		tags[1].kind == xhtml.StartTagToken && tags[1].name == tags[0].name &&
+		leftBlock == rightBlock && tags[1].raw == rightBlock {
+		return 0, len(gap), true
+	}
+	for _, tag := range tags {
+		if tag.name != "br" || tag.kind == xhtml.EndTagToken {
+			return 0, 0, false
+		}
+	}
+	return 0, len(gap), true
 }
 
 // matchDraftText maps plain offsets to HTML token offsets, allowing client
@@ -202,6 +205,15 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			value := strings.ReplaceAll(decoded, "\u00a0", " ")
 			if value == "" {
 				continue
+			}
+			// Newline indentation around block elements is layout, not a
+			// visible space between inline elements.
+			if strings.TrimSpace(value) == "" && strings.ContainsAny(value, "\r\n") {
+				before := strings.TrimSpace(original[:start])
+				after := strings.TrimSpace(original[htmlAt:])
+				if strings.HasSuffix(before, "</p>") || strings.HasSuffix(before, "</div>") || strings.HasPrefix(after, "<p>") || strings.HasPrefix(after, "<p ") || strings.HasPrefix(after, "<div>") || strings.HasPrefix(after, "<div ") {
+					continue
+				}
 			}
 			offset, positions := matchDraftText(plain[plainAt:], value)
 			if offset < 0 {

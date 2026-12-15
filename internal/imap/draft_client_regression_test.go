@@ -29,10 +29,14 @@ func TestClientRichDraftPartsAndSafety(t *testing.T) {
 	require.Contains(t, string(got.Raw), "\r\nMTIzNA==\r\n")
 	require.Contains(t, string(got.Raw), "X-Custom: retained\r\n")
 	require.Contains(t, string(got.Raw), "In-Reply-To: <parent@example.com>\r\n")
+	// Both alternatives have two children; the related root contains a second
+	// explicit plain body alongside real HTML.
+	duplicate := headers + "Content-Type: multipart/alternative; boundary=outer\r\n\r\n--outer\r\nContent-Type: text/plain\r\n\r\nHello world\r\n--outer\r\nContent-Type: multipart/related; boundary=rel\r\n\r\n--rel\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n--inner\r\nContent-Type: text/plain\r\n\r\nHello world\r\n--inner\r\nContent-Type: text/html\r\n\r\n<p>Hello world</p>\r\n--inner--\r\n--rel\r\nContent-Type: image/png\r\nContent-ID: <pic>\r\n\r\nimage\r\n--rel--\r\n--outer--\r\n"
+	_, err = BuildIMAPDraftReplacement([]byte(duplicate), "Hello friend", now, "new@example.com")
+	require.ErrorContains(t, err, "multiple plain-text draft alternatives")
 	for name, raw := range map[string]string{
 		"mismatched alternatives": strings.Replace(mixed, "Hello world\r\n--a", "Different world\r\n--a", 1),
 		"body is a file":          strings.Replace(mixed, "Content-Type: text/plain; charset=utf-8", "Content-Type: text/plain; charset=utf-8; name=body.txt", 1),
-		"duplicate plain":         strings.Replace(mixed, "Content-Type: multipart/related; boundary=r", "Content-Type: text/plain", 1),
 		"unknown alternative":     strings.Replace(mixed, "Content-Type: multipart/related; boundary=r", "Content-Type: multipart/signed; boundary=r", 1),
 		"ambiguous sibling":       strings.Replace(mixed, "--m--", "--m\r\nContent-Type: text/html\r\n\r\n<p>stale</p>\r\n--m--", 1),
 		"top-level file":          strings.Replace(mixed, "MIME-Version: 1.0", "Content-Disposition: attachment; filename=message.eml\r\nMIME-Version: 1.0", 1),
@@ -49,6 +53,7 @@ func TestClientRichDraftTextEdits(t *testing.T) {
 		{"unicode and entities", "Héllo & team", "<div>Héllo &amp; <b>team</b></div>", "Héllo & friends", "<b>friends</b>"},
 		{"line breaks", "First\nSecond", "<div>First<br>Second</div>", "First\nThird", "<div>First<br>Third</div>"},
 		{"joined paragraphs", "First\nSecond", "<p>First</p><p>Second</p>", "First Second", "<p>First Second</p>"},
+		{"indented paragraphs", "First\nSecond", "<p>First</p>\n  <p>Second</p>", "First Second", "<p>First Second</p>"},
 		{"insert markup as text", "Hello", "<b>Hello</b>", "Hello <team>", "<b>Hello &lt;team&gt;</b>"},
 		{"empty replacement", "Hello", "<b>Hello</b>", "", "<b></b>"},
 	} {
@@ -82,6 +87,8 @@ func TestClientRichDraftEmptyThenEdit(t *testing.T) {
 
 func TestClientRichDraftWhitespaceAndDecorations(t *testing.T) {
 	for _, tc := range []struct{ name, plain, markup, edit, want string }{
+		{"leading indentation", "Hello world", "\n  <p>Hello world</p>", "Hello friend", "<p>Hello friend</p>"},
+		{"inline space", "Hello world", "<p><b>Hello</b> <i>world</i></p>", "Hello friend", "<i>friend</i>"},
 		{"wrapped", "Hello\nworld", "<p>Hello world</p>", "Hello\nfriend", "<p>Hello friend</p>"},
 		{"html whitespace", "Hello world", "<p>Hello  world</p>", "Hello friend", "<p>Hello  friend</p>"},
 		{"insert spaces", "Hello world", "<p>Hello world</p>", "Hello  world", "Hello &#160;world"},
@@ -125,6 +132,12 @@ func TestRichDraftReplacementValidationAndParsedBody(t *testing.T) {
 }
 
 func TestRichDraftRejectsAmbiguousParagraphJoin(t *testing.T) {
-	_, err := editDraftHTML(`<p class="one">First</p><p class="two">Second</p>`, "First\nSecond", "First Second")
-	require.Error(t, err)
+	for _, markup := range []string{
+		`<p class="one">First</p><p class="two">Second</p>`,
+		`<div class="one"><p>First</p></div><div class="two"><p>Second</p></div>`,
+		`<p class="one">First</p><br><p class="two">Second</p>`,
+	} {
+		_, err := editDraftHTML(markup, "First\nSecond", "First Second")
+		require.Error(t, err, markup)
+	}
 }
