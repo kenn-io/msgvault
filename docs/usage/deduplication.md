@@ -124,11 +124,11 @@ msgvault deduplicate --account <name> --across-conversations --yes --pair <archi
 
 The command hides only unambiguous exact matches from the archive-only side.
 It compares timestamps, effective direction, subject, full text and HTML, and all
-attachment occurrences. Messages stay visible when declared attachment counts
-differ from stored rows, or retained Beeper details indicate missing attachments
-or cannot be read. Replies are matched only when their parents can
-be directly and unambiguously compared; parent IDs and evidence are part of the
-review token. In group chats it also compares sender identity.
+attachment occurrences. In group chats it also compares sender identity. A reply
+matches only when both parents are visible, are not replies themselves, sit in
+their own conversations, and are identical; the parents are part of the review
+token. Messages whose declared or Beeper-listed attachments are not all stored,
+or whose Beeper details cannot be read, stay visible.
 Repeats, competing copies anywhere in the source, missing evidence, replies to
 the archive copy, differing mentions, unique labels, reactions or loop decisions,
 and uncertain MIME or attachment content remain visible for review. Source-deleted

@@ -43,6 +43,7 @@ type chatMatch struct {
 }
 type chatRow struct {
 	id, conversation, sender int64
+	parent                   sql.NullInt64
 	sent                     time.Time
 	fromMe, archive          bool
 	kind, title              string
@@ -80,7 +81,7 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 	plan := &ChatDuplicatePlan{}
 	rows, err := q.QueryContext(ctx, `SELECT m.id, m.conversation_id, m.sent_at, COALESCE(m.is_from_me,FALSE),
  COALESCE(m.sender_id,0), EXISTS(SELECT 1 FROM source_merge_archive_only_messages a WHERE a.message_id=m.id),
- c.conversation_type, COALESCE(c.title,''), m.deleted_from_source_at
+ c.conversation_type, COALESCE(c.title,''), m.deleted_from_source_at, m.reply_to_message_id
  FROM messages m JOIN conversations c ON c.id=m.conversation_id
  WHERE m.source_id=? AND m.deleted_at IS NULL AND COALESCE(m.message_type,'') <> 'email'
  AND c.conversation_type IN `+chatConversationTypesSQL, sourceID)
@@ -88,11 +89,12 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 		return nil, err
 	}
 	var all []chatRow
+	byID := map[int64]int{}
 	counts := map[int64]int{}
 	for rows.Next() {
 		var r chatRow
 		var sent, removed sql.NullTime
-		if err := rows.Scan(&r.id, &r.conversation, &sent, &r.fromMe, &r.sender, &r.archive, &r.kind, &r.title, &removed); err != nil {
+		if err := rows.Scan(&r.id, &r.conversation, &sent, &r.fromMe, &r.sender, &r.archive, &r.kind, &r.title, &removed, &r.parent); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
@@ -103,6 +105,7 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 		counts[r.conversation]++
 		if sent.Valid {
 			r.sent = sent.Time
+			byID[r.id] = len(all)
 			all = append(all, r)
 		}
 	}
@@ -313,12 +316,10 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 				continue
 			}
 			p.Matched++
-			parentEvidence, parentsSafe, err := chatReplyEvidence(ctx, q, loser.id, survivor.id, instants)
-			if err != nil {
-				return nil, err
+			parentEvidence, safe, err := chatReplyEvidence(ctx, q, loser, survivor, all, byID, instants)
+			if err == nil && safe {
+				safe, err = chatDuplicateSafe(ctx, q, loser.id, survivor.id)
 			}
-			safe, err := chatDuplicateSafe(ctx, q, loser.id, survivor.id)
-			safe = safe && parentsSafe
 			if err != nil {
 				return nil, err
 			}
@@ -407,17 +408,14 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return p, false, err
 	}
-	if count != len(p.Attachments) {
-		complete = false
-	}
 	var raw []byte
-	var format, compression sql.NullString
+	var compression sql.NullString
 	var encryption sql.NullInt64
-	err = q.QueryRowContext(ctx, `SELECT raw_data, raw_format, compression, encryption_version FROM message_raw WHERE message_id=?`, id).Scan(&raw, &format, &compression, &encryption)
+	err = q.QueryRowContext(ctx, `SELECT raw_data, compression, encryption_version FROM message_raw WHERE message_id=? AND raw_format='beeper_json'`, id).Scan(&raw, &compression, &encryption)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return p, false, err
 	}
-	if err == nil && format.String == "beeper_json" {
+	if err == nil {
 		if (compression.Valid && compression.String != "" && compression.String != "zlib") || (encryption.Valid && encryption.Int64 != 0) {
 			return p, false, nil
 		}
@@ -429,77 +427,42 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 			complete = false
 		}
 	}
-	return p, complete && (p.Text != "" || p.HTML != "" || len(p.Attachments) > 0), nil
+	return p, complete && count == len(p.Attachments) && (p.Text != "" || p.HTML != "" || len(p.Attachments) > 0), nil
 }
 
 // chatReplyEvidence only accepts directly comparable parents in their respective
 // conversations. Nested replies and uncertain parent payloads remain visible.
-func chatReplyEvidence(ctx context.Context, q chatQuerier, loser, survivor int64, instants map[chatInstant][]chatRow) (string, bool, error) {
-	var a, b sql.NullInt64
-	err := q.QueryRowContext(ctx, `SELECT a.reply_to_message_id,b.reply_to_message_id FROM messages a JOIN messages b ON b.id=? WHERE a.id=?`, survivor, loser).Scan(&a, &b)
-	if err != nil {
-		return "", false, err
-	}
-	if !a.Valid && !b.Valid {
+func chatReplyEvidence(ctx context.Context, q chatQuerier, loser, survivor chatRow, all []chatRow, byID map[int64]int, instants map[chatInstant][]chatRow) (string, bool, error) {
+	if !loser.parent.Valid && !survivor.parent.Valid {
 		return "", true, nil
 	}
-	if !a.Valid || !b.Valid {
+	xi, okX := byID[loser.parent.Int64]
+	yi, okY := byID[survivor.parent.Int64]
+	if !loser.parent.Valid || !survivor.parent.Valid || !okX || !okY {
 		return "", false, nil
 	}
-	type parent struct {
-		id      int64
-		sent    sql.NullTime
-		from    bool
-		sender  int64
-		kind    string
-		payload chatPayload
+	x, y := all[xi], all[yi]
+	// Parents must be visible, unnested, in their child's conversation, and the
+	// only two rows at their instant and direction anywhere in the source.
+	if x.parent.Valid || y.parent.Valid || x.conversation != loser.conversation || y.conversation != survivor.conversation ||
+		!x.sent.Equal(y.sent) || x.fromMe != y.fromMe || x.kind != y.kind ||
+		(x.kind != string(MessageExportConversationDirectChat) && (x.sender == 0 || x.sender != y.sender)) ||
+		len(instants[chatInstant{x.sent.UTC().Round(0), x.fromMe}]) != 2 {
+		return "", false, nil
 	}
-	parents := []parent{{id: a.Int64}, {id: b.Int64}}
-	for i, child := range []int64{loser, survivor} {
-		p := &parents[i]
-		var nested sql.NullInt64
-		var sameConversation bool
-		err := q.QueryRowContext(ctx, `SELECT p.sent_at,COALESCE(p.is_from_me,FALSE),COALESCE(p.sender_id,0),c.conversation_type,p.reply_to_message_id,p.conversation_id=child.conversation_id FROM messages p JOIN messages child ON child.id=? JOIN conversations c ON c.id=p.conversation_id WHERE p.id=? AND p.source_id=child.source_id AND p.deleted_at IS NULL AND p.deleted_from_source_at IS NULL`, child, p.id).Scan(&p.sent, &p.from, &p.sender, &p.kind, &nested, &sameConversation)
-		if errors.Is(err, sql.ErrNoRows) {
-			return "", false, nil
-		}
-		if err != nil {
+	var payloads [2]chatPayload
+	var encoded [2][]byte
+	for i, id := range []int64{x.id, y.id} {
+		payload, complete, err := chatMessagePayload(ctx, q, id)
+		if err != nil || !complete {
 			return "", false, err
 		}
-		if !p.sent.Valid || nested.Valid || !sameConversation {
-			return "", false, nil
-		}
-		var complete bool
-		p.payload, complete, err = chatMessagePayload(ctx, q, p.id)
-		if err != nil {
+		payloads[i] = payload
+		if encoded[i], err = json.Marshal(payload); err != nil {
 			return "", false, err
 		}
-		if !complete {
-			return "", false, nil
-		}
 	}
-	x, y := parents[0], parents[1]
-	if !x.sent.Time.Equal(y.sent.Time) || x.from != y.from || x.kind != y.kind || (x.kind != string(MessageExportConversationDirectChat) && (x.sender == 0 || x.sender != y.sender)) {
-		return "", false, nil
-	}
-	// A competing parent at the same instant and direction is uncertain even
-	// when it sits outside the reviewed conversation pair.
-	seen := map[int64]bool{}
-	for _, row := range instants[chatInstant{x.sent.Time.UTC().Round(0), x.from}] {
-		seen[row.id] = true
-	}
-	if !seen[x.id] || !seen[y.id] || len(seen) != 2 {
-		return "", false, nil
-	}
-	left, err := json.Marshal(x.payload)
-	if err != nil {
-		return "", false, err
-	}
-	right, err := json.Marshal(y.payload)
-	if err != nil {
-		return "", false, err
-	}
-	if !bytes.Equal(left, right) {
+	if !bytes.Equal(encoded[0], encoded[1]) {
 		return "", false, nil
 	}
 	evidence, err := json.Marshal(struct {
@@ -509,7 +472,7 @@ func chatReplyEvidence(ctx context.Context, q chatQuerier, loser, survivor int64
 		Sender  int64
 		Kind    string
 		Payload chatPayload
-	}{x.id, y.id, x.sent.Time.UTC().Format(time.RFC3339Nano), x.from, x.sender, x.kind, x.payload})
+	}{x.id, y.id, x.sent.UTC().Format(time.RFC3339Nano), x.fromMe, x.sender, x.kind, payloads[0]})
 	return string(evidence), true, err
 }
 
