@@ -3941,7 +3941,7 @@ msgvault search <query> [flags]
 | `--collection` | Limit results to all member accounts of a collection |
 | `--message-type` | Limit results to one or more message types, e.g. `email`, `teams`, `discord`, `calendar_event`, `sms`, or an imported type such as `feed_item` |
 | `--include-cold` | Include retained cold conversations; requires `--mode fts` (newer `main` builds). |
-| `--deletion-scope` | Source-deletion scope: `active` (default), `deleted`, or `any`. Non-active scopes require `--mode fts`. |
+| `--deletion-scope` | Source-deletion scope: `active`, `deleted`, or `any`. Defaults to `active`, or to `[search] default_deletion_scope` from `config.toml` in full-text mode. Non-active scopes require `--mode fts`. |
 | `--mode` | Search mode: `fts` (default), `vector`, or `hybrid`. `vector` and `hybrid` require vector search to be configured. |
 | `--explain` | Include per-signal scores (RRF, BM25, vector) in the output. Only applies to `--mode vector` and `--mode hybrid`. |
 | `--snippet` | Add a bounded match-context column. |
