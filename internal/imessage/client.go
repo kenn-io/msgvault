@@ -1011,10 +1011,18 @@ func (c *Client) resolveParticipant(
 		if pid, ok := phoneCache[phone]; ok {
 			return pid, nil
 		}
+		pid, found, err := s.PhoneParticipantMatchContext(ctx, phone)
+		if err != nil {
+			return 0, err
+		}
+		if found {
+			phoneCache[phone] = pid
+			return pid, nil
+		}
 		// Pass empty displayName: chat.db has no contact names, only handles.
 		// Leaving display_name NULL lets later imports (Gmail, Google Voice,
 		// WhatsApp --contacts, or import-contacts) populate the real name.
-		pid, err := s.EnsureParticipantByPhone(ctx, phone, "", "imessage")
+		pid, err = s.EnsureParticipantByPhone(ctx, phone, "", "imessage")
 		if err != nil {
 			return 0, fmt.Errorf("ensure participant by phone %s: %w", phone, err)
 		}
@@ -1027,13 +1035,21 @@ func (c *Client) resolveParticipant(
 		if pid, ok := emailCache[email]; ok {
 			return pid, nil
 		}
+		pid, found, err := s.EmailParticipantMatchContext(ctx, email)
+		if err != nil {
+			return 0, err
+		}
+		if found {
+			emailCache[email] = pid
+			return pid, nil
+		}
 		result, err := s.EnsureParticipantsBatch(ctx, []mime.Address{
 			{Email: email},
 		})
 		if err != nil {
 			return 0, fmt.Errorf("ensure participant by email %s: %w", email, err)
 		}
-		pid := result[email]
+		pid = result[email]
 		emailCache[email] = pid
 		summary.ParticipantsResolved++
 		return pid, nil
