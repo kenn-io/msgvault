@@ -26,6 +26,7 @@ func newDraftReplyCommand() *cobra.Command {
 	command.Flags().String("account", "", "destination source account or display name")
 	command.Flags().Int64("source-id", 0, "exact destination source ID")
 	addDraftLintFlags(command)
+	command.Flags().Bool(overrideReplyGatesFlag, false, "treat self-reply and addressing findings as warnings")
 	command.Flags().Bool("json", false, "emit one JSON result")
 	return command
 }

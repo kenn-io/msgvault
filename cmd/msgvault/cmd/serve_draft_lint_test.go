@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -252,7 +253,7 @@ func TestValidateOnlyReplyAllMatchesCreate(t *testing.T) {
 func TestDraftLintParsers(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
-	for _, flag := range []string{"strict", "validate-only"} {
+	for _, flag := range []string{"strict", "validate-only", "override-reply-gates"} {
 		for _, value := range []string{"", "=true", "=false", "=invalid", "duplicate"} {
 			flags := []string{"--" + flag + value}
 			if value == "duplicate" {
@@ -272,6 +273,8 @@ func TestDraftLintParsers(t *testing.T) {
 				want.Strict = enabled
 			case "validate-only":
 				want.ValidateOnly = enabled
+			case "override-reply-gates":
+				want.OverrideReplyGates = enabled
 			}
 			assert.Equal(want, parsed.draftLintOptions)
 		}
@@ -612,4 +615,234 @@ func TestDraftBeeperPreviewAndLint(t *testing.T) {
 		require.NoError(err)
 		assert.Equal(int64(1), after.Revision)
 	})
+}
+
+func addReplyThreadMessage(t *testing.T, f draftReplyFixture, from string) {
+	t.Helper()
+	ref, err := f.store.MessageConversation(t.Context(), f.parentID)
+	require.NoError(t, err)
+	sender, err := f.store.EnsureParticipant(from, "", "example.test")
+	require.NoError(t, err)
+	_, err = f.store.PersistMessageContext(t.Context(), &store.MessagePersistData{
+		Message: &store.Message{
+			SourceID: f.source.ID, SourceMessageID: "INBOX|" + from, ConversationID: ref.ConversationID,
+			MessageType: store.MessageTypeEmail, SenderID: sql.NullInt64{Int64: sender, Valid: true},
+			SentAt: sql.NullTime{Time: time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), Valid: true},
+		},
+		Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{from}}},
+	})
+	require.NoError(t, err)
+}
+
+func TestDraftReplyLatestMine(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	a := f.grantedAdapter()
+	require.NoError(t, f.store.AddAccountIdentity(f.source.ID, "alias@example.test", "manual"))
+	addReplyThreadMessage(t, f, "ALIAS@example.test")
+	events, err := f.run(t, a, "--body", "Thanks", "--strict", "--json")
+	require.EqualError(t, err, "draft_lint_failed")
+	assert.Contains(t, events[0].Data, "latest_message_is_mine")
+	events, err = f.run(t, a, "--body", "Thanks", "--validate-only", "--json")
+	require.NoError(t, err)
+	assert.Equal(t, false, lintObject(t, events)["valid"])
+	_, err = f.run(t, a, "--body", "Hi {{name}}", "--strict", "--override-reply-gates")
+	require.EqualError(t, err, "draft_lint_failed")
+	assertDraftRows(t, f.store)
+	events, err = f.run(t, a, "--body", "Thanks", "--strict", "--override-reply-gates", "--json")
+	require.NoError(t, err)
+	var receipt draftReplyOutput
+	require.NoError(t, json.Unmarshal([]byte(events[0].Data), &receipt))
+	assert.Equal(t, "created", receipt.Status)
+	require.NotEmpty(t, receipt.Warnings)
+	assert.Equal(t, "latest_message_is_mine", receipt.Warnings[0].Code)
+	assert.Equal(t, "warn", receipt.Warnings[0].Severity)
+}
+
+func TestDraftReplyPartialCheck(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		read     agentgrant.Permission
+		wantPart string
+	}{
+		{"write only", "", "who the message was addressed to"},
+		{"limited", agentgrant.PermissionMessageRead, "the newest message in the thread"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDraftReplyFixture(t)
+			a := f.grantedAdapter()
+			ref := draftSourceRef(f.source)
+			ref.SenderKeys = []string{store.NormalizeIdentifierForCompare(testutil.IMAPTestUsername)}
+			grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate}, Sources: []agentgrant.SourceRef{ref}}
+			if tc.read != "" {
+				grant.Permissions = append(grant.Permissions, tc.read)
+				grant.Sources[0].IncomingSenderKeys = []string{"sender@example.com", testutil.IMAPTestUsername}
+			}
+			addReplyThreadMessage(t, f, testutil.IMAPTestUsername)
+			refuse := func() string {
+				t.Helper()
+				events, err := f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--override-reply-gates", "--json")
+				require.EqualError(t, err, "draft_lint_failed")
+				require.Len(t, events, 1)
+				return events[0].Data
+			}
+			before := refuse()
+			addReplyThreadMessage(t, f, "hidden@example.test")
+			assert.Equal(t, before, refuse())
+			assert.Contains(t, before, tc.wantPart)
+			assert.NotContains(t, before, "@")
+			assert.NotContains(t, before, "Parent body")
+			assertDraftRows(t, f.store)
+
+			events, err := f.runAs(t, a, grant, "--body", "Thanks", "--json")
+			require.NoError(t, err)
+			var receipt draftReplyOutput
+			require.NoError(t, json.Unmarshal([]byte(events[0].Data), &receipt))
+			require.Equal(t, "created", receipt.Status)
+			warnings := receipt.Warnings
+			if tc.read != "" {
+				require.Len(t, warnings, 2)
+				assert.Equal(t, "latest_message_is_mine", warnings[0].Code)
+				warnings = warnings[1:]
+			}
+			require.Len(t, warnings, 1)
+			assert.Equal(t, "thread_check_partial", warnings[0].Code)
+			assert.Equal(t, "warn", warnings[0].Severity)
+			assert.Contains(t, warnings[0].Message, "partial")
+			assert.Contains(t, before, warnings[0].Message)
+
+			grant.Permissions = append(grant.Permissions, agentgrant.PermissionSearchRead)
+			grant.Sources[0].IncomingSenderKeys = nil
+			events, err = f.runAs(t, a, grant, "--body", "Thanks", "--strict", "--validate-only", "--json")
+			require.NoError(t, err)
+			assert.Equal(t, true, lintObject(t, events)["valid"])
+			assert.NotContains(t, events[0].Data, "thread_check_partial")
+		})
+	}
+}
+
+func TestDraftReplyUnverifiableThread(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	a := f.grantedAdapter()
+	thread, err := a.replyThreadLint(t.Context(), nil, nil, f.source.ID, 0, f.parentID)
+	require.NoError(t, err)
+	assert.Contains(t, thread.Partial, "the thread this message belongs to")
+
+	_, err = f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET sent_at = NULL WHERE id = ?"), f.parentID)
+	require.NoError(t, err)
+	events, err := f.run(t, a, "--body", "Thanks", "--strict")
+	require.EqualError(t, err, "draft_lint_failed")
+	assert.Contains(t, events[0].Data, "the newest message in the thread")
+	events, err = f.run(t, a, "--body", "Thanks", "--json")
+	require.NoError(t, err)
+	assert.Equal(t, "created", lintObject(t, events)["status"])
+	assert.Contains(t, events[0].Data, "thread_check_partial")
+}
+
+func TestGmailDraftReplyCcOnly(t *testing.T) {
+	f := newGmailDraftTestFixture(t)
+	require.NoError(t, f.store.AddAccountIdentity(f.source.ID, "SHOP@example.test", "manual"))
+	setDraftParentRecipient(t, f.store, f.parentID, "cc")
+	_, err := f.store.DB().ExecContext(t.Context(), f.store.Rebind("UPDATE messages SET sent_at = ? WHERE id = ?"), time.Now(), f.parentID)
+	require.NoError(t, err)
+	args := []string{"draft-reply", strconv.FormatInt(f.parentID, 10), "--from", f.source.Identifier, "--body", "Thanks", "--json", "--strict"}
+	events, err := lintRun(t, f.adapter, nil, args...)
+	require.EqualError(t, err, "draft_lint_failed")
+	assert.Contains(t, events[0].Data, "cc_only")
+	assert.Zero(t, f.client.listCalls)
+	assert.Zero(t, f.client.createCalls)
+	events, err = lintRun(t, f.adapter, nil, append(args, "--override-reply-gates")...)
+	require.NoError(t, err)
+	assert.Equal(t, "created", lintObject(t, events)["status"])
+	assert.Contains(t, events[0].Data, "cc_only")
+}
+
+func TestDraftChatReplyGates(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("slack", "T1:U1")
+	require.NoError(t, err)
+	id, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+	require.NoError(t, err)
+	target, err := st.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: id, SourceMessageID: "target", MessageType: "chat", SentAt: sql.NullTime{Time: time.Now(), Valid: true}})
+	require.NoError(t, err)
+	a := &storeAPIAdapter{store: st}
+	args := []string{"draft-compose", "--conversation", strconv.FormatInt(id, 10), "--body", "Thanks", "--json", "--strict"}
+	events, err := lintRun(t, a, nil, append(args, "--validate-only")...)
+	require.NoError(t, err)
+	assert.Equal(t, true, lintObject(t, events)["valid"])
+	_, err = lintRun(t, a, nil, append(args, "--override-reply-gates")...)
+	require.EqualError(t, err, "invalid_args")
+
+	args = append(args, "--reply-to", strconv.FormatInt(target, 10))
+	for _, preview := range []string{"--validate-only", "--validate-only=false"} {
+		grant := &agentgrant.Grant{Permissions: []agentgrant.Permission{agentgrant.PermissionDraftCreate, agentgrant.PermissionMessageRead}}
+		for _, ref := range []agentgrant.SourceRef{{Type: "slack", Identifier: "other"}, {Type: "slack", Identifier: src.Identifier, IncomingSenderKeys: []string{"allowed@example.test"}}} {
+			grant.Sources = []agentgrant.SourceRef{ref}
+			events, err = lintRun(t, a, grant, append(args, preview)...)
+			require.EqualError(t, err, "not_permitted")
+			assert.Empty(t, events)
+		}
+	}
+	events, err = lintRun(t, a, nil, append(args, "--validate-only")...)
+	require.NoError(t, err)
+	assert.Equal(t, false, lintObject(t, events)["valid"])
+	assert.Contains(t, events[0].Data, "not_addressed")
+	_, err = lintRun(t, a, nil, args...)
+	require.EqualError(t, err, "draft_lint_failed")
+	assertDraftRows(t, st)
+	events, err = lintRun(t, a, nil, append(args, "--override-reply-gates")...)
+	require.NoError(t, err)
+	assert.Equal(t, "created", lintObject(t, events)["status"])
+	assert.Contains(t, events[0].Data, "not_addressed")
+}
+
+func TestDraftReplyGatesThroughAgentCLI(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	server := mcpDraftTestDaemon(t, f.grantedAdapter(), nil)
+	addReplyThreadMessage(t, f, testutil.IMAPTestUsername)
+	for _, read := range []bool{false, true} {
+		permissions := []string{"draft.create"}
+		if read {
+			permissions = append(permissions, "message.read")
+		}
+		ctx := mcpDraftAgentContext(t, server, f.source.ID, permissions)
+		root := newTestRootCmd()
+		root.SetContext(ctx)
+		root.AddCommand(newDraftReplyCommand())
+		silenceUsageInRunE(root)
+		root.SetArgs([]string{"draft-reply", strconv.FormatInt(f.parentID, 10), "--body", "Follow up", "--strict", "--override-reply-gates", "--json"})
+		var stdout, stderr bytes.Buffer
+		root.SetOut(&stdout)
+		root.SetErr(&stderr)
+		err := root.ExecuteContext(ctx)
+		if !read {
+			require.Error(t, err)
+			assert.Empty(t, stdout.String())
+			assert.Contains(t, stderr.String(), "the newest message in the thread")
+			assert.NotContains(t, stderr.String(), "latest_message_is_mine")
+			assertDraftRows(t, f.store)
+			continue
+		}
+		require.NoError(t, err)
+		assert.Contains(t, stdout.String(), "latest_message_is_mine")
+		assert.Contains(t, stdout.String(), `"status":"created"`)
+	}
+}
+
+func TestDraftOverrideRequiresReply(t *testing.T) {
+	for _, to := range []string{"recipient@example.test", beeperDraftTestChat} {
+		_, err := parseDraftComposeArgs([]string{"draft-compose", "--source-id", "1", "--to", to, "--body", "Thanks", "--override-reply-gates"})
+		require.EqualError(t, err, "invalid_args")
+	}
+	_, err := parseDraftForwardArgs([]string{"draft-forward", "1", "--source-id", "1", "--to", "recipient@example.test", "--override-reply-gates"})
+	require.EqualError(t, err, "invalid_args")
+}
+
+func TestDraftReplyIgnoresUnsentDraft(t *testing.T) {
+	f := newDraftReplyFixture(t)
+	a := f.grantedAdapter()
+	_, err := f.run(t, a, "--body", "First draft", "--strict")
+	require.NoError(t, err)
+	events, err := f.run(t, a, "--body", "Another draft", "--strict", "--validate-only", "--json")
+	require.NoError(t, err)
+	assert.Equal(t, true, lintObject(t, events)["valid"])
 }

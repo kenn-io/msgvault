@@ -121,7 +121,7 @@ func parseDraftComposeArgs(args []string) (draftComposeIntent, error) {
 				}
 				intent.Bcc = append(intent.Bcc, value)
 			}
-		case "strict", "validate-only":
+		case "strict", "validate-only", overrideReplyGatesFlag:
 			if err := setDraftLintFlag(&intent.draftLintOptions, lintSeen, name, value, hasValue); err != nil {
 				return draftComposeIntent{}, err
 			}
@@ -137,6 +137,9 @@ func parseDraftComposeArgs(args []string) (draftComposeIntent, error) {
 		default:
 			return invalidDraftComposeArgs("unknown flag --%s", name)
 		}
+	}
+	if lintSeen[overrideReplyGatesFlag] && intent.ReplyTo == 0 {
+		return invalidDraftComposeArgs("--override-reply-gates requires a reply parent")
 	}
 	if intent.ConversationID != 0 {
 		if fromSet || accountSet || sourceIDSet || subjectSet || len(intent.To)+len(intent.Cc)+len(intent.Bcc) > 0 {

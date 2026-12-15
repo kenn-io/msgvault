@@ -70,6 +70,9 @@ var stableDraftDefinitions = func() map[string]toolDefinition {
 	}
 	for _, command := range []string{"draft-reply", "draft-compose", "draft-forward", "draft-edit"} {
 		definition := definitions[command]
+		if command == "draft-reply" || command == "draft-compose" {
+			definition.inputSchema.Properties["override_reply_gates"] = booleanSchema("Treat self-reply and addressing findings as warnings. Requires a reply parent. Strict still refuses partial checks.")
+		}
 		definition.inputSchema.Properties["strict"] = booleanSchema("Refuse writes on lint errors")
 		definition.inputSchema.Properties["validate_only"] = booleanSchema("Validate without writing")
 		definition.description += " With validate_only, writes nothing."
@@ -95,7 +98,7 @@ func draftToolHandler(command, positional string) catalogToolHandler {
 					return toolErrorResult(err.Error()), nil
 				}
 				values = []string{strconv.FormatInt(id, 10)}
-			case "all", "strict", "validate_only":
+			case "all", "strict", "validate_only", "override_reply_gates":
 				if enabled, _ := value.(bool); enabled {
 					values = []string{"true"}
 				}

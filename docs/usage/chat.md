@@ -123,8 +123,8 @@ cannot delete or recover them.
 
 | Tool | Command | Parameters |
 |---|---|---|
-| `draft_reply` | `draft-reply` | Required `message_id`, `body`; optional `from`, `all`, `account`, `source_id` |
-| `draft_compose` | `draft-compose` | `account`, `source_id`, `from`, `to`, `cc`, `bcc`, `subject`, `body`, `conversation`, `reply_to` |
+| `draft_reply` | `draft-reply` | Required `message_id`, `body`; optional `from`, `all`, `account`, `source_id`, `override_reply_gates` |
+| `draft_compose` | `draft-compose` | `account`, `source_id`, `from`, `to`, `cc`, `bcc`, `subject`, `body`, `conversation`, `reply_to`, `override_reply_gates` (requires `reply_to`) |
 | `draft_forward` | `draft-forward` | Required `message_id`; optional `from`, `to`, `cc`, `bcc`, `account`, `source_id`, `body` |
 | `draft_get` | `draft-get` | `draft_id` or `conversation` |
 | `draft_edit` | `draft-edit` | Required `draft_id`, `revision`, `body` |
@@ -208,9 +208,32 @@ Draft creation and edits check the submitted body and the computed envelope. Fin
 | `empty_body` | error | All; forwards may have an empty note |
 | `unresolved_placeholder` | error; `<UPPER>` and `{name}` are warnings | All |
 | `recipient_provenance` | warn | Email creation |
+| `latest_message_is_mine` | error | The newest visible message in the thread is yours, including an alias or source handle |
+| `cc_only` | error | Email lists you or an alias on Cc and none of your addresses on To |
+| `not_addressed` | error | A group or channel message neither mentions you nor replies to you in the visible history |
+| `thread_check_partial` | warn, or error with `strict` | The daemon could not verify the whole reply thread |
 
 Set `strict: true` (CLI `--strict`) to refuse writes when lint reports an error. Technical text such as `see <URL>` and `use {id}` stays advisory.
 Quoted email history does not trigger placeholder findings.
+
+The four thread checks apply to `draft_reply` and local chat `draft_compose`
+with `reply_to`. They skip unsent drafts. In a channel, the newest message
+comes from the selected thread. Other posts in the channel do not count.
+Ordinary compose, Beeper, forwards and edits keep their existing checks.
+
+For an intentional follow-up, set `override_reply_gates: true` (CLI
+`--override-reply-gates`). The first three reply findings remain visible as
+warnings. The override requires a reply parent and leaves body errors and
+`thread_check_partial` at their original severity.
+
+A grant with `message.read` or `search.read` checks messages visible on the
+parent source. An incoming-sender limit always makes the check partial.
+Without either read permission, the daemon skips the thread lookup.
+A missing thread also prevents a complete check. By default the daemon saves
+the draft and warns that the check was partial. With `strict: true` it refuses
+the write with `draft_lint_failed` and names what it could not verify, such
+as the newest message in the thread. The notice neither exposes message
+content nor indicates whether any messages were hidden.
 
 Set `validate_only: true` (`--validate-only`) to compute the envelope and lint without a provider call or write. The result includes `status: "validated"`, `valid`, `warnings`, and `recipients`. Email recipients contain `to`, `cc`, and `bcc` arrays; chat and Beeper return `recipients: null`. Beeper compose previews require the chat to be archived under the selected source. A blank Beeper body returns `valid: false` with `empty_body`. Beeper previews don't inspect the live composer, so a valid preview doesn't guarantee creation will succeed. Validation succeeds even when `valid` is false, and uses the command's existing permissions and destination checks. Recipient provenance is computed after creation and is absent from previews and refusals.
 

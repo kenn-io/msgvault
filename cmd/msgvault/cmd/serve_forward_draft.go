@@ -53,6 +53,8 @@ func parseDraftForwardArgs(args []string) (draftForwardIntent, error) {
 		switch {
 		case !isFlag:
 			positional = append(positional, args[i])
+		case name == overrideReplyGatesFlag:
+			return invalid("--override-reply-gates requires a reply parent")
 		case name == "subject":
 			return invalid("unknown flag --subject")
 		default:
