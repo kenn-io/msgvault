@@ -946,7 +946,8 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		require.Len(tl.Days[0].Notes, 1)
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "Manual note before activity build")
-		assert.Contains(md, "msgvault activity build")
+		assert.NotContains(md, "msgvault activity build")
+		assert.NotContains(timeline.Markdown(&timeline.Timeline{Timezone: "UTC", Days: []timeline.Day{{Date: "2026-10-22"}}}), "msgvault activity build")
 	})
 
 	t.Run("over ten upcoming meetings tomorrow caps at ten and sets Truncated", func(t *testing.T) {

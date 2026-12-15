@@ -135,7 +135,7 @@
 
   onMount(() => { void controller.applyURLState(controller.urlState()); });
   $effect(() => {
-    const timer = setInterval(() => { if (!controller.loading) void controller.reload(); }, 10_000);
+    const timer = setInterval(() => { if (!controller.loading && !controller.candidates.length) void controller.reload(); }, 10_000);
     return () => clearInterval(timer);
   });
   onDestroy(() => {
