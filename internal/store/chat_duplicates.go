@@ -93,7 +93,7 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 	if err := q.QueryRowContext(ctx, `SELECT source_type FROM sources WHERE id=?`, sourceID).Scan(&sourceType); err != nil {
 		return nil, err
 	}
-	if sourceType != "beeper" {
+	if sourceType != sourceTypeBeeper {
 		return nil, errors.New("across-conversation deduplication requires a Beeper source")
 	}
 	plan := &ChatDuplicatePlan{}
@@ -406,7 +406,7 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 		return p, false, err
 	}
 	metadataValue := strings.TrimSpace(metadata.String)
-	if messageType != "beeper" || foreignOrigin || (metadataValue != "" && metadataValue != "{}" && metadataValue != "null") {
+	if messageType != sourceTypeBeeper || foreignOrigin || (metadataValue != "" && metadataValue != "{}" && metadataValue != "null") {
 		return p, false, nil
 	}
 	err := q.QueryRowContext(ctx, `SELECT body_text,body_html FROM message_bodies WHERE message_id=?`, id).Scan(&text, &html)
