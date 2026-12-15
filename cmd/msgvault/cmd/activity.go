@@ -97,7 +97,7 @@ func runActivityBuildLocal(cmd *cobra.Command, backstop bool) error {
 }
 
 func queueActivityProjection(sched *scheduler.Scheduler, log *slog.Logger) {
-	if sched == nil || !sched.IsJobScheduled(activityProjectionJob) {
+	if sched == nil {
 		return
 	}
 	if _, err := sched.StartJob(activityProjectionJob, false); err != nil {
@@ -114,9 +114,6 @@ func registerActivityProjectionJob(
 	activityConfig config.ActivityConfig,
 	log *slog.Logger,
 ) error {
-	if activityConfig.Schedule == "" {
-		return nil
-	}
 	if log == nil {
 		log = slog.Default()
 	}

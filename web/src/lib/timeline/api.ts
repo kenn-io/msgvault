@@ -28,7 +28,7 @@ export async function readTimeline(
     : [];
   throw new TimelineRequestError(
     raw?.error === 'activity_rebuild_required'
-      ? 'Activity is being updated. Try again shortly.'
+      ? 'Activity needs to be rebuilt. Try again shortly.'
       : typeof raw?.message === 'string' && raw.message ? raw.message : `Could not load the timeline (${response.status}).`,
     response.status,
     candidates,

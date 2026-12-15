@@ -341,6 +341,19 @@ describe('TimelineWorkspace', () => {
     expect(timeline()).toHaveLength(2);
   }, 15_000);
 
+  it('retries an initial rebuild error and refreshes an initialized timeline', async () => {
+    let calls = 0;
+    const { timeline } = setup(() => {
+      calls++;
+      if (calls === 1) return Response.json({ error: 'activity_rebuild_required' }, { status: 503 });
+      return Response.json(calls === 2 ? only({}) : golden());
+    });
+    await screen.findByText('Activity needs to be rebuilt. Try again shortly.');
+    await screen.findByText('No activity', {}, { timeout: 12_000 });
+    await screen.findByText('Authored daily note', {}, { timeout: 12_000 });
+    expect(timeline()).toHaveLength(3);
+  }, 25_000);
+
   it('says so in a day with nothing beside days that have activity', async () => {
     setup(() => Response.json(only({ days: [golden().days![0]!, { date: '2026-10-21' }] })));
     const quiet = within(await screen.findByRole('region', { name: 'Wednesday, Oct 21' }));

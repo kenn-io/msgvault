@@ -349,7 +349,7 @@ func (s *Scheduler) AddAccountsFromConfig(cfg *config.Config) (int, []error) {
 }
 
 func (s *Scheduler) AddJob(job Job) error {
-	if job.Interval == 0 {
+	if job.Interval == 0 && job.Schedule != "" {
 		if err := ValidateCronExpr(job.Schedule); err != nil {
 			return err
 		}

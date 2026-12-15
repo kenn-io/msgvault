@@ -498,11 +498,14 @@ func runServe(cmd *cobra.Command, args []string) error {
 	// embed_gen = NULL by column default and the embed worker (registered
 	// by the background startVectorInit) discovers them on its next run, so
 	// the sync path no longer threads the vector features.
+	var sched *scheduler.Scheduler
 	syncFunc := func(ctx context.Context, email string) error {
 		ctx = withInvocation(ctx, state)
-		return runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
+		err := runScheduledSource(ctx, attachmentMaint, true, func(ctx context.Context) error {
 			return runScheduledSync(ctx, email, s, getOAuthMgr, state)
 		})
+		queueActivityProjection(sched, logger)
+		return err
 	}
 
 	// Create and configure scheduler
@@ -532,7 +535,8 @@ func runServe(cmd *cobra.Command, args []string) error {
 			<-walWatcherDone
 		}()
 	}
-	sched, mediaSched := newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
+	var mediaSched *scheduler.Scheduler
+	sched, mediaSched = newServeSchedulers(syncFunc, logger, idleTracker, operationGate, telemetryReporter.Capture)
 	sched.WithRunWrapper(state.syncAttempts.wrap)
 	sched.WithAccountPreemptionPolicy(func(identifier string) bool {
 		return scheduledSyncPreemptible(ctx, s, identifier, logger)
@@ -2754,6 +2758,9 @@ func (a *storeAPIAdapter) ImportMuesliRecording(ctx context.Context, upload mues
 		return false, errors.New("muesli recording import unavailable")
 	}
 	changed, err := muesli.NewImporter(a.store).ImportRecording(ctx, upload, a.config.AttachmentsDir(), input, maxBytes)
+	if changed {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	if changed && !upload.NoBuildCache {
 		refreshCtx := context.WithoutCancel(a.invocationContext(ctx))
 		if refreshErr := rebuildMuesliCacheAfterScheduledSync(refreshCtx, "muesli"); refreshErr != nil && a.logger != nil {
@@ -2769,6 +2776,9 @@ func (a *storeAPIAdapter) ImportMuesli(ctx context.Context, req muesli.RemoteReq
 		return muesli.RemoteResult{}, errors.New("muesli import unavailable")
 	}
 	result, err := muesli.NewImporter(a.store).ImportRemote(ctx, req)
+	if result.Changed {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	refreshCtx := context.WithoutCancel(a.invocationContext(ctx))
 	if req.Action == "refresh" && err == nil && req.BuildCache {
 		err = a.queueCacheRefreshAfterManualSync(true, req.NoBuildCache)
@@ -2788,6 +2798,9 @@ func (a *storeAPIAdapter) ImportHexRecording(ctx context.Context, upload hex.Rec
 		return false, errors.New("hex recording import unavailable")
 	}
 	changed, err := hex.NewImporter(a.store).ImportRecording(ctx, upload, a.config.AttachmentsDir(), input, maxBytes)
+	if changed {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	if changed && !upload.NoBuildCache {
 		refreshCtx := context.WithoutCancel(a.invocationContext(ctx))
 		if refreshErr := rebuildHexCacheAfterScheduledSync(refreshCtx, "hex"); refreshErr != nil && a.logger != nil {
@@ -2803,6 +2816,9 @@ func (a *storeAPIAdapter) ImportHex(ctx context.Context, req hex.RemoteRequest) 
 		return hex.RemoteResult{}, errors.New("hex import unavailable")
 	}
 	result, err := hex.NewImporter(a.store).ImportRemote(ctx, req)
+	if result.Changed {
+		queueActivityProjection(a.embeddingsScheduler, a.logger)
+	}
 	refreshCtx := context.WithoutCancel(a.invocationContext(ctx))
 	if req.Action == "refresh" && err == nil && req.BuildCache {
 		err = a.queueCacheRefreshAfterManualSync(true, req.NoBuildCache)
@@ -3000,6 +3016,7 @@ func (a *storeAPIAdapter) runCLISyncOperationWithRunner(
 	emit func(api.CLISyncEvent) error,
 	run cliSyncSubprocessRunner,
 ) error {
+	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
 	err := a.runCLISyncWithRunner(ctx, req, emit, run)
 	if err == nil && ctx.Err() != nil {
 		err = ctx.Err()
@@ -3232,13 +3249,11 @@ func (a *storeAPIAdapter) runCLICommandWithRunner(
 	emit func(api.CLIRunEvent) error,
 	run cliCommandSubprocessRunner,
 ) (runErr error) {
+	defer queueActivityProjection(a.embeddingsScheduler, a.logger)
 	if api.IsCLIRunEmbeddingsBuild(req.Args) {
 		return a.runCLIEmbeddingsBuild(ctx, req, emit)
 	}
 	req.Args = cligrammar.Legacy(req.Args)
-	if len(req.Args) > 0 && strings.HasPrefix(req.Args[0], "import-") {
-		defer queueActivityProjection(a.embeddingsScheduler, a.logger)
-	}
 	if len(req.Args) >= 2 && req.Args[0] == "attachment" && req.Args[1] == "verify" {
 		command := a.newDaemonVerifyAttachmentsCmd(req.Args[2:], emit)
 		if err := command.ExecuteContext(ctx); err != nil {

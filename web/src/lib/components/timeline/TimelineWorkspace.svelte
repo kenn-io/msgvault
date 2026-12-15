@@ -135,9 +135,8 @@
 
   onMount(() => { void controller.applyURLState(controller.urlState()); });
   $effect(() => {
-    if (!result?.activity_uninitialized) return;
-    const timer = setTimeout(() => void controller.reload(), 10_000);
-    return () => clearTimeout(timer);
+    const timer = setInterval(() => { if (!controller.loading) void controller.reload(); }, 10_000);
+    return () => clearInterval(timer);
   });
   onDestroy(() => {
     searchPeople.cancel();
