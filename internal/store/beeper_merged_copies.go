@@ -1,15 +1,14 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"reflect"
 	"sort"
 	"strings"
@@ -34,6 +33,7 @@ type BeeperMergedCopies struct {
 
 type mergedRow struct {
 	BeeperMergedCopy
+
 	room, message string
 	sent          sql.NullTime
 	fromMe        bool
@@ -66,7 +66,7 @@ func (s *Store) PreviewBeeperMergedCopies(ctx context.Context) (BeeperMergedCopi
 func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error) {
 	var token [12]byte
 	if _, err := rand.Read(token[:]); err != nil {
-		return "", 0, err
+		return "", 0, fmt.Errorf("generate repair batch token: %w", err)
 	}
 	batch := "beeper-merged-" + time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(token[:])
 	var count int
@@ -136,14 +136,14 @@ func (s *Store) UndoBeeperMergedCopies(ctx context.Context, batch string) (int, 
 		for rows.Next() {
 			var conv int64
 			if err := rows.Scan(&conv); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			count++
 			conversations[conv] = true
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		if err := rows.Close(); err != nil {
@@ -189,14 +189,14 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx) (BeeperMerg
 		for rows.Next() {
 			var r mergedRow
 			if err := rows.Scan(&r.MessageID, &r.ConversationID, &r.Account, &r.room, &r.message, &r.sent, &r.sender, &r.fromMe); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return report, err
 			}
 			page = append(page, r)
 			last = r.MessageID
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return report, err
 		}
 		if err := rows.Close(); err != nil {
@@ -290,14 +290,14 @@ func readMergedEvidence(ctx context.Context, q *loggedTx, r *mergedRow) error {
 		r.reason = "raw_invalid"
 		return nil
 	}
+	var fields map[string]jsontext.Value
+	err = json.Unmarshal(raw, &fields)
 	var payload map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	err = decoder.Decode(&payload)
-	if err == nil {
-		var extra any
-		if next := decoder.Decode(&extra); next != io.EOF {
-			err = errors.New("trailing JSON")
+	if err == nil && fields != nil {
+		var value any
+		value, err = mergedJSONValue(jsontext.Value(raw))
+		if err == nil {
+			payload, _ = value.(map[string]any)
 		}
 	}
 	if err != nil || payload == nil {
@@ -380,6 +380,48 @@ func readMergedEvidence(ctx context.Context, q *loggedTx, r *mergedRow) error {
 	return nil
 }
 
+// Preserve number literals exactly; decoding through float64 could equate distinct IDs.
+func mergedJSONValue(raw jsontext.Value) (any, error) {
+	switch raw.Kind() {
+	case '{':
+		var fields map[string]jsontext.Value
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, err
+		}
+		result := make(map[string]any, len(fields))
+		for key, field := range fields {
+			value, err := mergedJSONValue(field)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = value
+		}
+		return result, nil
+	case '[':
+		var fields []jsontext.Value
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, err
+		}
+		result := make([]any, len(fields))
+		for i, field := range fields {
+			value, err := mergedJSONValue(field)
+			if err != nil {
+				return nil, err
+			}
+			result[i] = value
+		}
+		return result, nil
+	case '0':
+		return mergedJSONNumber(string(raw)), nil
+	default:
+		var value any
+		err := json.Unmarshal(raw, &value)
+		return value, err
+	}
+}
+
+type mergedJSONNumber string
+
 // Compare stored dependent evidence as well as raw payloads: individual importer
 // writes can fail independently. Participant IDs are intentionally conservative;
 // different scoped IDs are kept unless their equality is established elsewhere.
@@ -435,7 +477,7 @@ func guardMergedReplies(ctx context.Context, q *loggedTx, report *BeeperMergedCo
 		for rows.Next() {
 			var child, parent int64
 			if err := rows.Scan(&child, &parent); err != nil {
-				rows.Close()
+				_ = rows.Close()
 				return err
 			}
 			if _, ok := candidates[child]; !ok {
@@ -445,7 +487,7 @@ func guardMergedReplies(ctx context.Context, q *loggedTx, report *BeeperMergedCo
 			}
 		}
 		if err := rows.Err(); err != nil {
-			rows.Close()
+			_ = rows.Close()
 			return err
 		}
 		if err := rows.Close(); err != nil {

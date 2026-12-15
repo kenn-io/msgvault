@@ -46,8 +46,10 @@ interactive confirmation even with --yes.`,
 				if err != nil {
 					return err
 				}
-				_, err = fmt.Fprintf(out, "Restored %d message(s).\n", count)
-				return err
+				if _, err = fmt.Fprintf(out, "Restored %d message(s).\n", count); err != nil {
+					return fmt.Errorf("write repair output: %w", err)
+				}
+				return nil
 			}
 			if apply {
 				batch, count, err := st.ApplyBeeperMergedCopies(ctx)
@@ -55,11 +57,11 @@ interactive confirmation even with --yes.`,
 					return err
 				}
 				if _, err = fmt.Fprintf(out, "Hidden %d message(s).\n", count); err != nil {
-					return err
+					return fmt.Errorf("write repair output: %w", err)
 				}
 				if batch != "" {
 					if _, err = fmt.Fprintf(out, "Undo with: msgvault sync-beeper repair-merged --undo %s\n", batch); err != nil {
-						return err
+						return fmt.Errorf("write repair output: %w", err)
 					}
 				}
 				return nil
@@ -126,6 +128,8 @@ func writeBeeperMergedPreview(out io.Writer, report store.BeeperMergedCopies) er
 			return err
 		}
 	}
-	_, err := fmt.Fprintln(out, "Preview only. Use --yes to apply.")
-	return err
+	if _, err := fmt.Fprintln(out, "Preview only. Use --yes to apply."); err != nil {
+		return fmt.Errorf("write repair preview: %w", err)
+	}
+	return nil
 }

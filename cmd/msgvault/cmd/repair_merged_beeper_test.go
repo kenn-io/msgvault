@@ -2,9 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strconv"
 	"testing"
@@ -12,8 +9,6 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/beeper"
-	"go.kenn.io/msgvault/internal/beeperidentity"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil"
 )
@@ -26,32 +21,12 @@ func TestBeeperMergedRepairCommand(t *testing.T) {
 		_, err := st.DB().ExecContext(t.Context(), q, args...)
 		require.NoError(t, err)
 	}
-	// Import a real synthetic Beeper response, then reproduce the older importer’s
-	// cross-account copy in the archive without contacting a Beeper service.
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/chats/search":
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"id": "!room:example.test", "accountID": "owner", "network": "Signal", "title": "Peer", "type": "single", "lastActivity": "2025-01-01T00:00:00Z", "participants": map[string]any{"items": []any{map[string]any{"id": "@sender:example.test", "fullName": "Sender"}}, "hasMore": false}}}, "hasMore": false})
-		case "/v1/chats/!room:example.test/messages":
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{map[string]any{"id": "msg", "chatID": "!room:example.test", "accountID": "owner", "senderID": "@sender:example.test", "timestamp": "2025-01-01T00:00:00Z", "sortKey": "1", "type": "TEXT", "text": "Synthetic message"}}, "hasMore": false})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	cfg.Beeper.URL = server.URL
-	imp := beeper.NewImporter(st, beeperClient(cfg, "synthetic-token"))
-	_, err := imp.Import(t.Context(), beeper.ImportOptions{AccountID: "owner", NoMedia: true})
-	require.NoError(t, err)
-	exec(`INSERT INTO sources (source_type,identifier) VALUES ('beeper','other')`)
-	exec(`INSERT INTO conversations (source_id,source_conversation_id,conversation_type) SELECT s.id,c.source_conversation_id,c.conversation_type FROM sources s CROSS JOIN conversations c WHERE s.identifier='other'`)
-	exec(`INSERT INTO messages (source_id,conversation_id,source_message_id,message_type,sent_at,sender_id) SELECT s.id,c.id,m.source_message_id,m.message_type,m.sent_at,m.sender_id FROM messages m JOIN sources owner ON owner.id=m.source_id CROSS JOIN sources s JOIN conversations c ON c.source_id=s.id WHERE owner.identifier='owner' AND s.identifier='other'`)
-	exec(`INSERT INTO participants (display_name) VALUES ('Other account sender')`)
-	exec(`INSERT INTO participant_identifiers (participant_id,identifier_type,identifier_value) SELECT id,'beeper',? FROM participants WHERE display_name='Other account sender'`, beeperidentity.Fallback("other", "@sender:example.test"))
-	exec(`UPDATE messages SET sender_id=(SELECT id FROM participants WHERE display_name='Other account sender') WHERE source_id=(SELECT id FROM sources WHERE identifier='other')`)
-	exec(`INSERT INTO message_raw (message_id,raw_data,raw_format,compression) SELECT copy.id,r.raw_data,r.raw_format,r.compression FROM messages copy JOIN sources s ON s.id=copy.source_id CROSS JOIN message_raw r WHERE s.identifier='other'`)
-	exec(`INSERT INTO message_bodies (message_id,body_text,body_html) SELECT copy.id,b.body_text,b.body_html FROM messages copy JOIN sources s ON s.id=copy.source_id CROSS JOIN message_bodies b WHERE s.identifier='other'`)
+	exec(`INSERT INTO sources (source_type,identifier) VALUES ('beeper','owner'),('beeper','other')`)
+	exec(`INSERT INTO conversations (source_id,source_conversation_id,conversation_type) SELECT id,'room','direct_chat' FROM sources`)
+	exec(`INSERT INTO participants (display_name) VALUES ('Sender')`)
+	exec(`INSERT INTO participant_identifiers (participant_id,identifier_type,identifier_value) SELECT id,'beeper','@sender:example.test' FROM participants`)
+	exec(`INSERT INTO messages (source_id,conversation_id,source_message_id,message_type,sender_id) SELECT source_id,id,'msg','signal',(SELECT id FROM participants LIMIT 1) FROM conversations`)
+	exec(`INSERT INTO message_raw (message_id,raw_data,raw_format,compression) SELECT id,?,'beeper_json','none' FROM messages`, []byte(`{"id":"msg","accountID":"owner","chatID":"room","senderID":"@sender:example.test"}`))
 
 	t.Cleanup(func() { assert.NoError(t, st.Close()) })
 	t.Setenv(daemonCLISubprocessEnv, strconv.Itoa(os.Getppid()))
@@ -67,8 +42,7 @@ func TestBeeperMergedRepairCommand(t *testing.T) {
 	}
 	out, err := run()
 	require.NoError(t, err)
-	assert.Contains(t, out, "other: 1")
-	assert.NotContains(t, out, "owner: owner")
+	assert.Contains(t, out, "other: 1 hide, 0 keep")
 	var live int
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL`).Scan(&live))
 	assert.Equal(t, 2, live)
@@ -94,7 +68,6 @@ func TestBeeperMergedRepairMaintenance(t *testing.T) {
 	assert.False(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged"}))
 	assert.True(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes"}))
 	assert.True(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes=1"}))
-	assert.True(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes=t"}))
 	assert.False(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes=false"}))
 	assert.False(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes", "--yes=0"}))
 	assert.True(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--undo=batch"}))

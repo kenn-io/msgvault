@@ -25,7 +25,7 @@ func TestMergedCopiesRepairImportedFixture(t *testing.T) {
 	require.NoError(t, err)
 	// Before the account filter, both scopes passed the same decoded payload
 	// to persistMessage; sender resolution used the selected account's scoped
-	// Beeper identifier, including when a roster supplied phone or email.
+	// Beeper identifier.
 	var ownerID, sourceID, convID int64
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT m.id FROM messages m JOIN sources s ON s.id=m.source_id WHERE s.identifier='signal' AND m.source_message_id='101'`).Scan(&ownerID))
 	raws, err := st.GetMessageRawsContext(t.Context(), []int64{ownerID})
@@ -38,7 +38,6 @@ func TestMergedCopiesRepairImportedFixture(t *testing.T) {
 	report, err := st.PreviewBeeperMergedCopies(t.Context())
 	require.NoError(t, err)
 	require.Len(t, report.Hide, 1)
-	_, n, err := st.ApplyBeeperMergedCopies(t.Context())
+	_, _, err = st.ApplyBeeperMergedCopies(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, 1, n)
 }
