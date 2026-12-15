@@ -1,0 +1,160 @@
+package imessage
+
+import (
+	"database/sql"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+func TestImportTapbacks(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ ALTER TABLE message ADD COLUMN associated_message_emoji TEXT;
+ INSERT INTO handle (id) VALUES ('peer@example.test');
+ INSERT INTO message (guid, date, text, handle_id) VALUES ('target', 700000000, 'hello', 1);
+ INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES
+ ('add', 700000001, 1, 'p:0/target', 2000), ('remove', 700000002, 1, 'p:0/target', 3000)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	assert.Equal(t, int64(1), client.CountFilteredMessages(t.Context()))
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.MessagesImported)
+	var messages, reactions int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messages))
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&reactions))
+	assert.Equal(t, 1, messages)
+	assert.Zero(t, reactions)
+}
+
+func TestImportTapbacksResumeAndOrdering(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ ALTER TABLE message ADD COLUMN associated_message_emoji TEXT;
+ INSERT INTO message (guid, date, text) VALUES ('target', 700000000, 'hello')`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.pageSize = 1
+	first, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid, date, associated_message_guid, associated_message_type, associated_message_emoji) VALUES
+ ('remove', 700000003, 'bp:target', 3000, NULL),
+ ('old-add', 700000001, 'p:0/target', 2000, NULL),
+ ('emoji-missing', 700000004, 'target', 2006, NULL),
+ ('emoji', 700000005, 'target', 2006, '🌟')`)
+	require.NoError(t, err)
+	client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+	summary, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	assert.Zero(t, summary.MessagesImported)
+	var kind, value string
+	var created time.Time
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT reaction_type, reaction_value, created_at FROM reactions`).Scan(&kind, &value, &created))
+	assert.Equal(t, "emoji", kind)
+	assert.Equal(t, "🌟", value)
+	assert.True(t, appleTimestampToTime(700000005).Equal(created))
+	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid, date, associated_message_guid, associated_message_type) VALUES ('old-remove', 700000002, 'target', 3006)`)
+	require.NoError(t, err)
+	client.ResumeAfter(t.Context(), summary.LastROWID, summary.LastGUID)
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
+	assert.Equal(t, 1, count)
+}
+
+func TestTapbackMapping(t *testing.T) {
+	emoji := "🌟"
+	for _, tc := range []struct {
+		code        int64
+		emoji       *string
+		kind, value string
+		ok          bool
+	}{
+		{2000, nil, "tapback", "love", true}, {2001, nil, "tapback", "like", true},
+		{2002, nil, "tapback", "dislike", true}, {2003, nil, "tapback", "laugh", true},
+		{2004, nil, "tapback", "emphasis", true}, {2005, nil, "tapback", "question", true},
+		{2006, &emoji, "emoji", "🌟", true}, {2006, nil, "emoji", "", false},
+		{2007, nil, "sticker", "sticker", true}, {3000, nil, "tapback", "love", true},
+	} {
+		kind, value, ok := tapbackValue(tc.code, tc.emoji)
+		assert.Equal(t, tc.kind, kind)
+		assert.Equal(t, tc.value, value)
+		assert.Equal(t, tc.ok, ok)
+	}
+	for _, tc := range []struct{ input, want string }{{"p:12/guid", "guid"}, {"bp:guid", "guid"}, {"guid", "guid"}, {"p:x/guid", "p:x/guid"}} {
+		assert.Equal(t, tc.want, tapbackTarget(tc.input))
+	}
+}
+
+func TestImportTapbacksPreservesOtherSenders(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ INSERT INTO handle (id) VALUES ('other@example.test');
+ INSERT INTO message (guid, date, text) VALUES ('target', 700000000, 'hello');
+ INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES
+ ('peer-love', 700000001, 1, 'target', 2000), ('other-like', 700000002, 2, 'target', 2001)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	first, err := client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE reactions SET removed_at = ? WHERE reaction_value = ?`, appleTimestampToTime(700000002), "like")
+	require.NoError(t, err)
+	_, err = db.ExecContext(t.Context(), `INSERT INTO message (guid, date, handle_id, associated_message_guid, associated_message_type) VALUES ('peer-remove', 700000003, 1, 'target', 3000)`)
+	require.NoError(t, err)
+	client.ResumeAfter(t.Context(), first.LastROWID, first.LastGUID)
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	var count int
+	var value string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), MIN(reaction_value) FROM reactions`).Scan(&count, &value))
+	assert.Equal(t, 1, count)
+	assert.Equal(t, "like", value)
+	var removed sql.NullTime
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT removed_at FROM reactions`).Scan(&removed))
+	assert.True(t, removed.Valid)
+}
+
+func TestImportTapbacksRemovalBeforeOlderAddAcrossPages(t *testing.T) {
+	path, db := testutil.NewIMessageChatDB(t)
+	_, err := db.ExecContext(t.Context(), `ALTER TABLE message ADD COLUMN associated_message_guid TEXT;
+ ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+ INSERT INTO message (guid, date, text) VALUES ('target', 700000000, 'hello');
+ INSERT INTO message (guid, date, associated_message_guid, associated_message_type) VALUES
+ ('remove', 700000003, 'target', 3000), ('older-add', 700000001, 'target', 2000)`)
+	require.NoError(t, err)
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(t, err)
+	client, err := NewClient(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+	client.pageSize = 1
+	_, err = client.Import(t.Context(), st, src.ID)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM reactions`).Scan(&count))
+	assert.Zero(t, count)
+}

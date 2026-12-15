@@ -40,6 +40,7 @@ type Client struct {
 	mediaPolicy       attachmentpolicy.Policy
 	attachmentQuery   string
 	participantCounts map[int64]int
+	messageColumns    map[string]bool
 	// afterFingerprint lets tests change chat.db between the fingerprint and the full check.
 	afterFingerprint func()
 }
@@ -170,6 +171,12 @@ func (c *Client) dateFilter(col string) (string, []any) {
 // the date filters, for progress reporting.
 func (c *Client) CountFilteredMessages(ctx context.Context) int64 {
 	sqlQuery := "SELECT COUNT(*) FROM message WHERE 1=1"
+	if err := c.prepareMessageColumns(ctx); err != nil {
+		return 0
+	}
+	if c.messageColumns["associated_message_guid"] && c.messageColumns["associated_message_type"] {
+		sqlQuery += " AND (associated_message_type IS NULL OR associated_message_type NOT BETWEEN 2000 AND 2007 AND associated_message_type NOT BETWEEN 3000 AND 3007)"
+	}
 	clause, args := c.dateFilter("date")
 	sqlQuery += clause
 
@@ -193,6 +200,15 @@ func (c *Client) Import(
 // ImportWithProgress reports cumulative progress after each page.
 func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceID int64, onProgress func(ImportSummary)) (summary *ImportSummary, err error) {
 	summary = &ImportSummary{LastROWID: c.afterROWID, LastGUID: c.afterGUID}
+	if err := c.prepareMessageColumns(ctx); err != nil {
+		return summary, fmt.Errorf("read message schema: %w", err)
+	}
+	var tapbacks []messageRow
+	defer func() {
+		if err != nil && len(tapbacks) > 0 {
+			summary.LastROWID, summary.LastGUID = c.afterROWID, c.afterGUID
+		}
+	}()
 	if err := c.prepareAttachments(ctx); err != nil {
 		return summary, fmt.Errorf("read attachment schema: %w", err)
 	}
@@ -319,6 +335,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 			}
 
 			summary.LastROWID, summary.LastGUID = msg.ROWID, msg.GUID
+			if isTapback(msg.AssocType) {
+				tapbacks = append(tapbacks, messageRow{ROWID: msg.ROWID, Date: msg.Date, IsFromMe: msg.IsFromMe, HandleID: msg.HandleID, AssocGUID: msg.AssocGUID, AssocType: msg.AssocType, AssocEmoji: msg.AssocEmoji})
+				continue
+			}
 			undecodedBefore, attachmentsBefore := summary.BodiesUndecoded, summary.AttachmentFailures
 			if err := c.importMessage(
 				ctx, s, sourceID, &msg, stored, labels,
@@ -361,6 +381,10 @@ func (c *Client) ImportWithProgress(ctx context.Context, s *store.Store, sourceI
 		}
 	}
 
+	if err := c.flushTapbacks(ctx, s, sourceID, tapbacks, ownerPID, phoneCache, emailCache, summary); err != nil {
+		return summary, err
+	}
+
 	if !identity.hasCursor && identity.hasDBFirst && identity.dbFirst.GUID != "" && summary.MessagesImported > 0 {
 		encoded, marshalErr := json.Marshal(SyncCursor{
 			Version:    CursorVersion,
@@ -397,13 +421,20 @@ func (c *Client) fetchPage(
 	ctx context.Context,
 	afterROWID int64,
 ) ([]messageRow, error) {
+	fields := []string{"NULL", "NULL", "NULL"}
+	if c.messageColumns["associated_message_guid"] && c.messageColumns["associated_message_type"] {
+		fields[0], fields[1] = "m.associated_message_guid", "m.associated_message_type"
+		if c.messageColumns["associated_message_emoji"] {
+			fields[2] = "m.associated_message_emoji"
+		}
+	}
 	sqlQuery := `
 		SELECT
 			m.ROWID, m.guid, m.text, m.attributedBody,
 			m.date, m.is_from_me, m.service,
 			m.cache_has_attachments,
 			h.id,
-			c.ROWID, c.guid, c.display_name, c.chat_identifier
+			c.ROWID, c.guid, c.display_name, c.chat_identifier, ` + strings.Join(fields, ", ") + `
 		FROM message m
 		LEFT JOIN handle h ON h.ROWID = m.handle_id
 		LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
@@ -440,7 +471,7 @@ func (c *Client) fetchPage(
 			&msg.HasAttachments,
 			&msg.HandleID,
 			&msg.ChatROWID, &msg.ChatGUID, &msg.ChatDisplayName,
-			&msg.ChatIdentifier,
+			&msg.ChatIdentifier, &msg.AssocGUID, &msg.AssocType, &msg.AssocEmoji,
 		); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
