@@ -1675,7 +1675,7 @@ func publishStaleTestCache(t *testing.T, c *config.Config, s *store.Store) {
 	require.NoError(t, err, "insert unpublished message")
 }
 
-func TestOpenDaemonAnalyticsEngineDefersThrottledStartupBuild(t *testing.T) {
+func TestOpenDaemonAnalyticsEngineServesThrottledCacheWhileBuilderLocked(t *testing.T) {
 	require := require.New(t)
 	assert := assert.New(t)
 	c, s := openTestDaemonAnalyticsStore(t)
@@ -1689,7 +1689,7 @@ func TestOpenDaemonAnalyticsEngineDefersThrottledStartupBuild(t *testing.T) {
 	var logs bytes.Buffer
 	state := testInvocationWithConfig(c)
 	state.logger = slog.New(slog.NewTextHandler(&logs, nil))
-	testCtx, cancel := context.WithTimeout(withInvocation(t.Context(), state), serveLifecycleTestTimeout)
+	testCtx, cancel := context.WithTimeout(withInvocation(t.Context(), state), 10*time.Second)
 	defer cancel()
 	builds := 0
 	stubBuildCacheSubprocess(t, func(context.Context, bool) error {

@@ -111,7 +111,7 @@ func TestBackupQuiesceStopsCacheRefreshHoldingReadTransaction(t *testing.T) {
 
 	jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { return nil })
 	coordinator := &quiesceFreezeCoordinator{
-		quiesce: daemonBackupQuiesce(refresher, jobs, filepath.Join(t.TempDir(), "analytics"), nil),
+		quiesce: daemonBackupQuiesce(refresher, jobs, filepath.Join(t.TempDir(), "analytics"), api.NewSerialOperationGate()),
 	}
 	session, err := backup.OpenFrozenSession(t.Context(), dbPath, coordinator)
 	require.NoError(err, "freeze must checkpoint once the daemon's reader stops")
@@ -126,7 +126,7 @@ func TestBackupQuiesceStopsCacheRefreshHoldingReadTransaction(t *testing.T) {
 	assert.Equal(int32(2), runs.Load())
 }
 
-func TestBackupQuiesceReportsBuilderLockHolderAndResumes(t *testing.T) {
+func TestBackupQuiesceOrderingAndGating(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require := require.New(t)
 		assert := assert.New(t)
@@ -145,7 +145,7 @@ func TestBackupQuiesceReportsBuilderLockHolderAndResumes(t *testing.T) {
 		}, nil)
 		t.Cleanup(func() { _ = refresher.Shutdown(context.WithoutCancel(t.Context())) })
 		jobs := newCacheBuildJobs(t.Context(), nil, func(context.Context, buildCacheMode) error { return nil })
-		quiesce := daemonBackupQuiesce(refresher, jobs, analyticsDir, nil)
+		quiesce := daemonBackupQuiesce(refresher, jobs, analyticsDir, api.NewSerialOperationGate())
 
 		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 		defer cancel()
@@ -177,13 +177,10 @@ func TestBackupQuiesceReportsBuilderLockHolderAndResumes(t *testing.T) {
 			quiesce := daemonBackupQuiesce(nil, jobs, filepath.Join(t.TempDir(), "analytics"), gate)
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			release, err := quiesce(ctx)
-			if release != nil {
-				release()
-			}
+			_, err := quiesce(ctx)
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			done()
-			release, err = quiesce(t.Context())
+			release, err := quiesce(t.Context())
 			require.NoError(t, err)
 			blocked, cancelBlocked := context.WithTimeout(t.Context(), time.Second)
 			defer cancelBlocked()
