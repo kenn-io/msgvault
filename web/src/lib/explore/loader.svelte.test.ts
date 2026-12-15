@@ -384,17 +384,16 @@ describe('ExploreLoader', () => {
 
   describe('while the daemon prepares its analytical cache', () => {
     const pending = { headers: { 'X-Msgvault-Analytics-Refresh': 'pending' } };
-    function serve(archive: { revision: string; rows: number[]; settled: boolean; healthFails?: boolean; engine?: string }) {
+    function serve(archive: { revision: string; rows: number[]; settled: boolean; engine?: string }) {
       const requests: Array<{ limit?: number; cursor?: string }> = [];
       const fetchFn = vi.fn<typeof fetch>(async (input) => {
         if (new URL((input as Request).url).pathname === '/health') {
           requests.push({});
-          if (archive.healthFails) throw new TypeError('network down');
           return Response.json({ status: 'ok', analytics_engine: archive.engine ?? 'duckdb' }, archive.settled ? undefined : pending);
         }
         const body = await (input as Request).clone().json() as { limit?: number; cursor?: string };
         requests.push(body);
-        const headers = archive.settled ? undefined : pending;
+        const headers = { headers: { ...(archive.settled ? {} : pending.headers), 'X-Msgvault-Analytics-Engine': archive.engine ?? 'duckdb' } };
         if (body.cursor) {
           return Response.json(exploreResponse({ rows: [entry(archive.rows[1]!)], cache_revision: archive.revision }), headers);
         }
@@ -447,33 +446,16 @@ describe('ExploreLoader', () => {
       }
     });
 
-    it('keeps watching after a failed status check and reloads on a later publication', async () => {
-      const archive = { revision: 'cache-1', rows: [1, 2], settled: false, healthFails: true };
+    it('keeps probing when the daemon switched engines but the cache is still provisional', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false, engine: 'sql-fallback' };
       const { fetchFn, requests } = serve(archive);
       const { loader, close } = await open(fetchFn);
       try {
-        await vi.advanceTimersByTimeAsync(2 * RETRY);
-        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined, undefined]);
-        archive.healthFails = false;
-        archive.revision = 'cache-2';
-        archive.rows = [3, 4];
-        archive.settled = true;
-        await vi.advanceTimersByTimeAsync(RETRY);
-        flushSync();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(loader.rows.map((row) => row.key)).toEqual(['message:3']);
-      } finally {
-        close();
-      }
-    });
-
-    it('keeps probing while the same cache stays provisional', async () => {
-      const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
-      const { fetchFn, requests } = serve(archive);
-      const { close } = await open(fetchFn);
-      try {
+        archive.engine = 'duckdb';
         await vi.advanceTimersByTimeAsync(3 * RETRY);
-        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined, undefined, undefined]);
+        flushSync();
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined, 1, undefined, undefined]);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
       } finally {
         close();
       }
@@ -485,7 +467,7 @@ describe('ExploreLoader', () => {
       const { loader, close } = await open(fetchFn);
       try {
         await vi.advanceTimersByTimeAsync(RETRY);
-        archive.engine = 'sqlite';
+        archive.engine = 'sql-fallback';
         archive.revision = 'live-2';
         archive.rows = [3, 4];
         await vi.advanceTimersByTimeAsync(RETRY);

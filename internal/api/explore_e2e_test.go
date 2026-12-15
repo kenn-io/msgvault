@@ -262,19 +262,33 @@ func TestExplorePreflightPinsRevisionAndExcludesCompletePredicate(t *testing.T) 
 	assertions.Contains(unavailableBody.UnavailableActions, ExploreUnavailableAction{
 		Action: "open_in_source", Reason: "trusted_source_link_unavailable",
 	})
+}
+
+func TestExplorePreflightWaitsForFinalCacheAfterProvisionalInstall(t *testing.T) {
+	t.Parallel()
+	assertions := assert.New(t)
+	requirements := require.New(t)
+	engine := newExploreDuckDBFixture(t)
+	srv := newTestServerWithEngine(t, engine)
+	explore := postExploreJSON(t, srv, "/api/v1/explore", `{"filters":[{"dimension":"source","values":["2"]}]}`)
+	requirements.Equal(http.StatusOK, explore.Code, explore.Body.String())
+	var explored struct {
+		CacheRevision string `json:"cache_revision"`
+	}
+	requirements.NoError(json.Unmarshal(explore.Body.Bytes(), &explored))
+	preflight := func() *httptest.ResponseRecorder {
+		return postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
+			"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
+		}`, explored.CacheRevision))
+	}
 
 	// A cache installed before its freshness check finishes may list changes
 	// made while the daemon was stopped, so a selection waits for the final one.
 	srv.SetProvisionalAnalyticsEngine(engine, AnalyticsModeDuckDB)
-	srv.SetAnalyticsInitializationActive(true)
-	provisional := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
-		"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
-	}`, explored.CacheRevision))
+	provisional := preflight()
 	assertions.Equal(http.StatusServiceUnavailable, provisional.Code, provisional.Body.String())
 	srv.SetAnalyticsEngine(engine, AnalyticsModeDuckDB)
-	published := postExploreJSON(t, srv, "/api/v1/explore/preflight", fmt.Sprintf(`{
-		"selection":{"mode":"all_matching","predicate":{"filters":[{"dimension":"source","values":["2"]}]},"cache_revision":%q}
-	}`, explored.CacheRevision))
+	published := preflight()
 	assertions.Equal(http.StatusOK, published.Code, published.Body.String())
 }
 

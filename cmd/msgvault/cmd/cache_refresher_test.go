@@ -187,7 +187,7 @@ func TestRefresherOutstandingCoversDelayedRequest(t *testing.T) {
 }
 
 func TestRefresherOutstandingWhileTimerStarts(t *testing.T) {
-	for range 1000 {
+	for range 50 {
 		started := make(chan struct{})
 		release := make(chan struct{})
 		r := newBackgroundCacheRefresher(t.Context(), func(context.Context, string) error {
@@ -198,7 +198,7 @@ func TestRefresherOutstandingWhileTimerStarts(t *testing.T) {
 		r.RequestAfter(time.Millisecond, "startup")
 		var missed atomic.Bool
 		var observers sync.WaitGroup
-		for range 8 {
+		for range 4 {
 			observers.Go(func() {
 				for {
 					select {

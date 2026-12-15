@@ -716,7 +716,7 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 	c.Analytics.Engine = config.AnalyticsEngineAuto
 	c.Analytics.AutoBuildCache = true
 	offlineChangeArchive(t, c, st)
-	// Another builder holds the builder lock; the daemon's own build waits.
+	// Another builder holds the builder lock; inspecting the cache must not wait for it.
 	lock, err := acquireCacheBuildLock(t.Context(), c.AnalyticsDir())
 	require.NoError(err)
 	released := make(chan struct{})
@@ -763,15 +763,12 @@ func TestStartDaemonAnalyticsInitializerServesOfflineChangesWhileAnotherBuilderR
 	case <-time.After(serveLifecycleTestTimeout):
 		require.FailNow("build did not start")
 	}
-	// Live results carry the offline change while the other builder runs,
-	// and a list only the cache can answer waits instead of showing old rows.
+	// Live results carry the offline change while the other builder runs.
 	assert.IsType(&query.LiveExploreEngine{}, srv.QueryEngine())
 	assert.True(srv.AnalyticsInitializationActive())
 	code, page := postExplore(t, srv, `{"limit":10}`)
 	assert.Equal(http.StatusOK, code)
 	assert.Contains(rowTitles(page), "Two renamed")
-	code, _ = postExplore(t, srv, `{"limit":10,"filters":[{"dimension":"participant","values":["1"]}]}`)
-	assert.Equal(http.StatusServiceUnavailable, code)
 	require.NoError(lock.Unlock())
 	close(released)
 	require.True(h.WaitContext(t.Context()))

@@ -139,7 +139,7 @@ func TestLiveExploreRebuildRecoveryAndPublication(t *testing.T) {
 	assertions.Contains(changed.Body.String(), "archive_revision_changed")
 }
 
-func TestExploreMarksRefreshPendingWhileRebuildOutstanding(t *testing.T) {
+func TestExploreMarksRefreshPendingAndNamesEngineWhileRebuildOutstanding(t *testing.T) {
 	t.Parallel()
 	srv, _, _ := liveExploreTestServer(t)
 	scheduled := false
@@ -147,6 +147,7 @@ func TestExploreMarksRefreshPendingWhileRebuildOutstanding(t *testing.T) {
 	refresh := func() string {
 		response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
 		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Equal(t, AnalyticsModeSQLFallback, response.Header().Get(analyticsEngineHeaderName))
 		return response.Header().Get(analyticsRefreshHeaderName)
 	}
 	assert.Empty(t, refresh())
@@ -157,14 +158,6 @@ func TestExploreMarksRefreshPendingWhileRebuildOutstanding(t *testing.T) {
 	assert.Equal(t, "pending", refresh(), "initialization still active")
 	srv.SetAnalyticsInitializationActive(false)
 	assert.Empty(t, refresh())
-}
-
-func TestExploreNamesTheEngineThatServedIt(t *testing.T) {
-	t.Parallel()
-	srv, _, _ := liveExploreTestServer(t)
-	response := postExploreJSON(t, srv, "/api/v1/explore", `{"limit":1}`)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	assert.Equal(t, AnalyticsModeSQLFallback, response.Header().Get(analyticsEngineHeaderName))
 }
 
 func TestLiveExploreWarnings(t *testing.T) {
