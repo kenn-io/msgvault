@@ -101,7 +101,7 @@ function normalizeFiles(data: ExploreFilesResponse): Extract<
     nextCursor: data.next_cursor,
   };
 }
-function refreshPending(response: Response): boolean {
+export function refreshPending(response: Response): boolean {
   return response.headers.get('X-Msgvault-Analytics-Refresh') === 'pending';
 }
 function messageFor(error: unknown, status: number): string {

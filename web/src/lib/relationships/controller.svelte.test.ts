@@ -338,6 +338,95 @@ describe('RelationshipsController.loadList', () => {
   });
 });
 
+describe('RelationshipsController while the daemon refreshes its cache', () => {
+  const pending = { headers: { 'X-Msgvault-Analytics-Refresh': 'pending' } };
+  function serve(archive: { settled: boolean; people: RelationshipRow[]; missing: boolean; healthFails?: boolean }) {
+    const paths: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const request = input instanceof Request ? input : new Request(input);
+      const path = pathOf(request);
+      paths.push(path);
+      const init = archive.settled ? undefined : pending;
+      if (path === '/health') {
+        if (archive.healthFails) throw new TypeError('network down');
+        return Response.json({ status: 'ok', analytics_engine: 'duckdb' }, init);
+      }
+      if (path === '/api/v1/relationships') {
+        return Response.json({ rows: archive.people, total_count: archive.people.length, cache_revision: 'cache-rel', identity_revision: 1 }, init);
+      }
+      if (path === '/api/v1/participants/12') {
+        return archive.missing
+          ? Response.json({ error: 'not_found', message: 'Participant not found' }, { status: 404, headers: init?.headers })
+          : Response.json(person(12), init);
+      }
+      throw new Error(`unexpected path ${path}`);
+    });
+    return { fetchFn, paths };
+  }
+
+  it('reloads the open list and a missing person once the refresh finishes', async () => {
+    vi.useFakeTimers();
+    const archive = { settled: false, people: [relationshipRow(1, 'Old')], missing: true };
+    const { fetchFn } = serve(archive);
+    const controller = new RelationshipsController(createAPIClient(fetchFn), () => 'UTC');
+    try {
+      await controller.loadList({ filters: [], presentation: 'table' });
+      await controller.openTarget('cluster:12', { filters: [], presentation: 'table' });
+      expect(controller.listRows).toEqual([relationshipRow(1, 'Old')]);
+      expect(controller.detailMissing).toBe(true);
+
+      archive.settled = true;
+      archive.people = [relationshipRow(12, 'New')];
+      archive.missing = false;
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      expect(controller.listRows).toEqual([relationshipRow(12, 'New')]);
+      expect(controller.detailMissing).toBe(false);
+      expect(controller.detail).toEqual(person(12));
+    } finally {
+      controller.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps watching after a failed status check and stops once settled', async () => {
+    vi.useFakeTimers();
+    const archive = { settled: false, people: [relationshipRow(1, 'Old')], missing: false, healthFails: true };
+    const { fetchFn, paths } = serve(archive);
+    const controller = new RelationshipsController(createAPIClient(fetchFn), () => 'UTC');
+    try {
+      await controller.loadList({ filters: [], presentation: 'table' });
+      await vi.advanceTimersByTimeAsync(3_000);
+      archive.healthFails = false;
+      archive.settled = true;
+      archive.people = [relationshipRow(2, 'New')];
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(controller.listRows).toEqual([relationshipRow(2, 'New')]);
+      const calls = paths.length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(paths).toHaveLength(calls);
+    } finally {
+      controller.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it('never checks a daemon that is not refreshing', async () => {
+    vi.useFakeTimers();
+    const archive = { settled: true, people: [relationshipRow(1, 'Old')], missing: false };
+    const { fetchFn, paths } = serve(archive);
+    const controller = new RelationshipsController(createAPIClient(fetchFn), () => 'UTC');
+    try {
+      await controller.loadList({ filters: [], presentation: 'table' });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(paths).toEqual(['/api/v1/relationships']);
+    } finally {
+      controller.destroy();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('RelationshipsController.loadMoreList', () => {
   it('keeps next_cursor/total_count from the first ranked page, appends deduped rows, and stops at the end', async () => {
     const requests: Request[] = [];
