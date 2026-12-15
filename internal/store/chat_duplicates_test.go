@@ -37,6 +37,31 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	assert.Equal(t, 1, pair.Matched)
 	assert.Equal(t, 1, pair.ArchiveUnmatched)
 	assert.Equal(t, 0, pair.LiveUnmatched)
+	// An unrelated live arrival and a rename do not alter the reviewed action.
+	mergeFixtureMessage(t, st, live.ID, "new", "later", "unrelated", 2)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET title='renamed' WHERE id=?`), liveConv)
+	require.NoError(t, err)
+	updated, err := st.PlanChatDuplicates(t.Context(), live.ID)
+	require.NoError(t, err)
+	require.Len(t, updated.Pairs, 1)
+	assert.Equal(t, pair.Fingerprint, updated.Pairs[0].Fingerprint)
+	assert.Equal(t, 1, updated.Pairs[0].LiveUnmatched)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet='latest' WHERE id=?`), loser)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET snippet='older', sent_at=? WHERE id=?`), time.Date(2025, 12, 31, 23, 59, 0, 0, time.UTC), extra)
+	require.NoError(t, err)
+	require.NoError(t, st.RecomputeConversationStatsForConversationContext(t.Context(), pair.ArchiveConversationID))
+	// Matching timestamps changed on both copies still invalidate the token.
+	for _, id := range []int64{loser, survivor} {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sent_at=? WHERE id=?`), time.Date(2026, 1, 1, 0, 3, 0, 0, time.UTC), id)
+		require.NoError(t, err)
+	}
+	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
+	require.ErrorContains(t, err, "plan changed")
+	for _, id := range []int64{loser, survivor} {
+		_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE messages SET sent_at=? WHERE id=?`), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), id)
+		require.NoError(t, err)
+	}
 	// A changed body invalidates the original review token.
 	require.NoError(t, st.UpsertMessageBody(survivor, sql.NullString{String: "changed", Valid: true}, sql.NullString{}))
 	_, err = st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
@@ -53,6 +78,12 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	n, err := st.HideChatDuplicates(t.Context(), live.ID, "test-batch", []store.ChatPairSelection{pair.ChatPairSelection})
 	require.NoError(t, err)
 	assert.Equal(t, 1, n)
+	var count int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT message_count FROM conversations WHERE id=?`), pair.ArchiveConversationID).Scan(&count))
+	assert.Equal(t, 1, count)
+	var preview string
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT last_message_preview FROM conversations WHERE id=?`), pair.ArchiveConversationID).Scan(&preview))
+	assert.Equal(t, "older", preview)
 	for _, id := range []int64{loser, survivor, extra} {
 		var h bool
 		require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT deleted_at IS NOT NULL FROM messages WHERE id=?`), id).Scan(&h))
@@ -64,6 +95,10 @@ func TestChatDuplicatesMergeBackfillAndUndo(t *testing.T) {
 	n64, err := st.UndoDedup(t.Context(), "test-batch")
 	require.NoError(t, err)
 	assert.EqualValues(t, 1, n64)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT message_count FROM conversations WHERE id=?`), pair.ArchiveConversationID).Scan(&count))
+	assert.Equal(t, 2, count)
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT last_message_preview FROM conversations WHERE id=?`), pair.ArchiveConversationID).Scan(&preview))
+	assert.Equal(t, "latest", preview)
 }
 
 func TestChatDuplicatesSafety(t *testing.T) {
@@ -99,6 +134,16 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			_, e = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET sender_id=? WHERE id=?`), p, b)
 			require.NoError(t, e)
 		}, false},
+		{"group missing sender", func(t *testing.T, s *store.Store, a, b, source int64) {
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversations SET conversation_type='group_chat' WHERE id IN (SELECT conversation_id FROM messages WHERE id IN (?,?))`), a, b)
+			require.NoError(t, e)
+			_, e = s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE messages SET sender_id=NULL WHERE id=?`), a)
+			require.NoError(t, e)
+		}, false},
+		{"canonical chat type", func(t *testing.T, s *store.Store, a, b, source int64) {
+			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`UPDATE conversations SET conversation_type='chat' WHERE id IN (SELECT conversation_id FROM messages WHERE id IN (?,?))`), a, b)
+			require.NoError(t, e)
+		}, true},
 		{"both live", func(t *testing.T, s *store.Store, a, b, source int64) {
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`DELETE FROM source_merge_archive_only_messages WHERE message_id=?`), a)
 			require.NoError(t, e)
@@ -159,6 +204,16 @@ func TestChatDuplicatesSafety(t *testing.T) {
 				require.NoError(t, e)
 			}
 		}, true},
+		{"unique stored attachment bytes", func(t *testing.T, s *store.Store, a, b, source int64) {
+			for i, id := range []int64{a, b} {
+				path := "ab/bytes"
+				if i == 1 {
+					path = ""
+				}
+				_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO attachments(message_id,storage_path,content_hash) VALUES (?, ?, 'same-hash')`), id, path)
+				require.NoError(t, e)
+			}
+		}, false},
 		{"hashless attachment", func(t *testing.T, s *store.Store, a, b, source int64) {
 			_, e := s.DB().ExecContext(t.Context(), s.Rebind(`INSERT INTO attachments(message_id,storage_path) VALUES (?, '')`), a)
 			require.NoError(t, e)
@@ -190,11 +245,56 @@ func TestChatDuplicatesSafety(t *testing.T) {
 			}
 			plan, err := st.PlanChatDuplicates(t.Context(), src.ID)
 			require.NoError(t, err)
+			if tc.name == "group missing sender" {
+				assert.Greater(t, plan.NeedsReview, 0)
+			}
 			if tc.want {
 				require.Len(t, plan.Pairs, 1)
 			} else {
-				assert.Empty(t, plan.Pairs)
+				for _, p := range plan.Pairs {
+					assert.Equal(t, p.Matched, p.Ambiguous)
+					assert.Equal(t, 0, p.ArchiveUnmatched)
+					assert.Equal(t, 0, p.LiveUnmatched)
+					assert.Equal(t, 1, p.ArchiveAmbiguous)
+					assert.Equal(t, 1, p.LiveAmbiguous)
+				}
 			}
 		})
 	}
+}
+
+func TestChatDuplicatesMultiplePairsAtomic(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("beeper", "synthetic-multiple")
+	require.NoError(t, err)
+	for i := 0; i < 2; i++ {
+		for j := 0; j < 2; j++ {
+			name := fmt.Sprintf("pair-%d-%d", i, j)
+			id, conv := mergeFixtureMessage(t, st, src.ID, name, name, fmt.Sprintf("body-%d", i), i)
+			require.NoError(t, st.UpsertMessageRawWithFormat(id, []byte("synthetic"), "beeper_json"))
+			_, err = st.DB().ExecContext(t.Context(), st.Rebind(`UPDATE conversations SET conversation_type='direct_chat' WHERE id=?`), conv)
+			require.NoError(t, err)
+			if j == 0 {
+				_, err = st.DB().ExecContext(t.Context(), st.Rebind(`INSERT INTO source_merge_archive_only_messages(message_id) VALUES (?)`), id)
+				require.NoError(t, err)
+			}
+		}
+	}
+	plan, err := st.PlanChatDuplicates(t.Context(), src.ID)
+	require.NoError(t, err)
+	require.Len(t, plan.Pairs, 2)
+	selections := []store.ChatPairSelection{plan.Pairs[0].ChatPairSelection, plan.Pairs[1].ChatPairSelection}
+	stale := selections[1]
+	stale.Fingerprint = "stale"
+	_, err = st.HideChatDuplicates(t.Context(), src.ID, "multi", []store.ChatPairSelection{selections[0], stale})
+	require.ErrorContains(t, err, "plan changed")
+	var n int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(`SELECT COUNT(*) FROM messages WHERE delete_batch_id=?`), "multi").Scan(&n))
+	assert.Zero(t, n)
+	n, err = st.HideChatDuplicates(t.Context(), src.ID, "multi", selections)
+	require.NoError(t, err)
+	assert.Equal(t, 2, n)
+	restored, err := st.UndoDedup(t.Context(), "multi")
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, restored)
 }

@@ -53,20 +53,24 @@ func validateChatDeduplicateFlags() error {
 	return nil
 }
 func runDeduplicateChat(cmd *cobra.Command, st *store.Store, dbPath string, sourceID int64) error {
-	plan, err := st.PlanChatDuplicates(cmd.Context(), sourceID)
-	if err != nil {
-		return fmt.Errorf("scan chat duplicates: %w", err)
-	}
-	if len(plan.Pairs) == 0 {
-		fmt.Println("No candidate conversation pairs.")
-	}
-	matched := 0
-	for _, p := range plan.Pairs {
-		matched += p.Matched
-		fmt.Printf("Archive %d %q → live %d %q: matched %d, unmatched archive %d, live %d; --pair %d:%d:%s\n", p.ArchiveConversationID, p.ArchiveTitle, p.LiveConversationID, p.LiveTitle, p.Matched, p.ArchiveUnmatched, p.LiveUnmatched, p.ArchiveConversationID, p.LiveConversationID, p.Fingerprint)
-	}
-	fmt.Printf("Matched: %d; needs review: %d; skipped deleted at source: %d\n", matched, plan.NeedsReview, plan.SkippedDeleted)
 	if dedupDryRun {
+		plan, err := st.PlanChatDuplicates(cmd.Context(), sourceID)
+		if err != nil {
+			return fmt.Errorf("scan chat duplicates: %w", err)
+		}
+		if len(plan.Pairs) == 0 {
+			fmt.Println("No candidate conversation pairs.")
+		}
+		matched := 0
+		for _, p := range plan.Pairs {
+			matched += p.Matched
+			fmt.Printf("Archive %d %q → live %d %q: exact %d (needs review %d), unmatched archive %d, live %d; uncertain archive %d, live %d", p.ArchiveConversationID, p.ArchiveTitle, p.LiveConversationID, p.LiveTitle, p.Matched, p.Ambiguous, p.ArchiveUnmatched, p.LiveUnmatched, p.ArchiveAmbiguous, p.LiveAmbiguous)
+			if p.Matched > p.Ambiguous {
+				fmt.Printf("; --pair %d:%d:%s", p.ArchiveConversationID, p.LiveConversationID, p.Fingerprint)
+			}
+			fmt.Println()
+		}
+		fmt.Printf("Exact matches: %d; messages needing review: %d; skipped deleted at source: %d\n", matched, plan.NeedsReview, plan.SkippedDeleted)
 		fmt.Println("Dry run complete. No changes made.")
 		return nil
 	}
