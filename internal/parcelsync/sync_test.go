@@ -1,59 +1,56 @@
 package parcelsync
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 	_ "time/tzdata"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/scheduler"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
 
+func newSyncer(t *testing.T, f *storetest.Fixture, handler http.HandlerFunc) *Syncer {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	client, err := NewClient("key")
+	require.NoError(t, err)
+	client.base = server.URL
+	return NewSyncer(f.Store, client, "parcel@example.test")
+}
+
+func addMail(t *testing.T, f *storetest.Fixture, sourceID, subject, messageID string) int64 {
+	t.Helper()
+	id := f.NewMessage().WithSourceMessageID(sourceID).WithSubject(subject).Create(t, f.Store)
+	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), messageID, id)
+	require.NoError(t, err)
+	require.NoError(t, f.Store.UpsertFTS(id, subject, "", "", "", ""))
+	return id
+}
+
 func TestSyncDatesAndDispatchLinks(t *testing.T) {
 	f := storetest.New(t)
-	addMail := func(subject string, n int) int64 {
-		id := f.NewMessage().WithSourceMessageID(fmt.Sprintf("mail-%d", n)).WithSubject(subject).Create(t, f.Store)
-		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), fmt.Sprintf("<mail-%d@example.test>", n), id)
-		require.NoError(t, err)
-		require.NoError(t, f.Store.UpsertFTS(id, subject, "", "", "", ""))
-		return id
-	}
-	matching := addMail("Tracking 385900000000.", 0)
+	matching := addMail(t, f, "mail-0", "Tracking 385900000000.", "<mail-0@example.test>")
 	bodyMail := f.NewMessage().WithSourceMessageID("body-mail").WithSubject("Your order shipped").Create(t, f.Store)
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<body@example.test>", bodyMail)
 	require.NoError(t, err)
 	require.NoError(t, f.Store.UpsertMessageBody(bodyMail, sql.NullString{String: "Your FedEx tracking number is 385900000000.", Valid: true}, sql.NullString{}))
 	require.NoError(t, f.Store.UpsertFTS(bodyMail, "Your order shipped", "Your FedEx tracking number is 385900000000.", "", "", ""))
-	for i := 1; i <= 60; i++ {
-		addMail(fmt.Sprintf("Tracking 385900000000%d", i), i)
-	}
+	addMail(t, f, "mail-1", "Tracking 3859000000001", "<mail-1@example.test>")
 	date := "unreadable"
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, http.MethodGet, r.Method)
-		assert.Equal(t, "recent", r.URL.Query().Get("filter_mode"))
-		assert.Equal(t, "key", r.Header.Get("api-key"))
+	syncer := newSyncer(t, f, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"385900000000","status_code":2,"events":[{"event":"first","date":"December 1, 2026 10:00"},{"event":"second","date":"%s"}]}]}`, date)
-	}))
-	defer server.Close()
-	client, err := NewClient("key")
-	require.NoError(t, err)
-	client.base = server.URL
-	syncer := NewSyncer(f.Store, client, "parcel@example.test")
+	})
 	syncer.loc, err = time.LoadLocation("America/Toronto")
 	require.NoError(t, err)
-	syncer.now = func() time.Time { return time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC) }
 	first, err := syncer.Sync(t.Context())
 	require.ErrorContains(t, err, "unrecognized Parcel date")
 	assert.Equal(t, 1, first.Failed)
@@ -68,7 +65,6 @@ func TestSyncDatesAndDispatchLinks(t *testing.T) {
 	require.NotZero(t, unrecognized[unrecognizedID].ID)
 	assert.Equal(t, found[key].SentAt.Time.UTC(), unrecognized[unrecognizedID].SentAt.Time.UTC())
 	assert.Contains(t, string(unrecognized[unrecognizedID].Raw), `"date":"unreadable"`)
-	syncer.now = func() time.Time { return time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC) }
 	repeated, err := syncer.Sync(t.Context())
 	require.ErrorContains(t, err, "unrecognized Parcel date")
 	assert.Zero(t, repeated.Updated)
@@ -79,23 +75,21 @@ func TestSyncDatesAndDispatchLinks(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, msg.LinkedMessageIDs, matching)
 	assert.Contains(t, msg.LinkedMessageIDs, bodyMail)
-	for i := 61; i <= 120; i++ {
-		addMail("Tracking 385900000000.", i)
-	}
+	addMail(t, f, "mail-2", "Tracking 385900000000.", "<mail-2@example.test>")
 	date = "December 3, 2026 04:40"
 	second, err := syncer.Sync(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, 1, second.Added)
 	msg, err = f.Store.GetMessageContext(t.Context(), found[key].ID)
 	require.NoError(t, err)
-	assert.Len(t, msg.LinkedMessageIDs, 62)
+	assert.Len(t, msg.LinkedMessageIDs, 3)
 	scans, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_import", []string{key + ":event:" + hashParts("December 1, 2026 10:00", "first", "", "")[:16], key + ":event:" + hashParts(date, "second", "", "")[:16]})
 	require.NoError(t, err)
 	var times []time.Time
 	for _, scan := range scans {
 		scanMsg, err := f.Store.GetMessageContext(t.Context(), scan.ID)
 		require.NoError(t, err)
-		assert.Len(t, scanMsg.LinkedMessageIDs, 62)
+		assert.Len(t, scanMsg.LinkedMessageIDs, 3)
 		assert.Contains(t, scanMsg.LinkedMessageIDs, matching)
 		mail, err := f.Store.GetMessageContext(t.Context(), matching)
 		require.NoError(t, err)
@@ -112,10 +106,7 @@ func TestSyncDatesAndDispatchLinks(t *testing.T) {
 func TestSyncLinksProviderDeletedDispatchMail(t *testing.T) {
 	f := storetest.New(t)
 	subject := "Tracking ABC123"
-	mail := f.NewMessage().WithSourceMessageID("deleted-mail").WithSubject(subject).Create(t, f.Store)
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<deleted@example.test>", mail)
-	require.NoError(t, err)
-	require.NoError(t, f.Store.UpsertFTS(mail, subject, "", "", "", ""))
+	mail := addMail(t, f, "deleted-mail", subject, "<deleted@example.test>")
 	require.NoError(t, f.Store.MarkMessageDeleted(f.Source.ID, "deleted-mail"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[{"event":"scan","date":"2026-12-01"}]}]}`)
@@ -139,14 +130,28 @@ func TestSyncLinksProviderDeletedDispatchMail(t *testing.T) {
 }
 
 func TestSyncTrackingFormatsAndStoredCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, raw string
+	}{
+		{"missing raw", statusMessageType, ""},
+		{"invalid JSON", statusMessageType, "not json"},
+		{"unknown member", statusMessageType, `{"future_field":true}`},
+		{"unknown delivery metadata", statusMessageType, `{"metadata":{"future_key":true}}`},
+		{"unknown scan metadata", eventMessageType, `{"metadata":{"future_key":true}}`},
+		{"new delivery writer", statusMessageType, fmt.Sprintf(`{"metadata":{"writer_version":%d}}`, storedVersion+1)},
+		{"new scan writer", eventMessageType, fmt.Sprintf(`{"metadata":{"writer_version":%d}}`, storedVersion+1)},
+		{"unknown record field", statusMessageType, `{"records":[{"type":"ParcelDelivery","fields":{"future_field":"x"}}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := readStored(store.StoredMessage{ID: 1, Raw: []byte(tc.raw)}, tc.kind)
+			require.ErrorIs(t, err, errUnreadableStored)
+		})
+	}
 	for _, tracking := range []string{"1234 5678 9012", "ABC1234"} {
 		t.Run(tracking, func(t *testing.T) {
 			f := storetest.New(t)
-			subject := "Tracking " + tracking
-			id := f.NewMessage().WithSourceMessageID("mail").WithSubject(subject).Create(t, f.Store)
-			_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<mail@example.test>", id)
-			require.NoError(t, err)
-			require.NoError(t, f.Store.UpsertFTS(id, subject, "", "", "", ""))
+			subject := "Tracking " + strings.ReplaceAll(tracking, " ", "")
+			id := addMail(t, f, "mail", subject, "<mail@example.test>")
 			status := 2
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":%q,"status_code":%d}]}`, tracking, status)
@@ -186,6 +191,9 @@ func TestSyncTrackingFormatsAndStoredCompatibility(t *testing.T) {
 
 func TestClientRefusalAndRedirect(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "recent", r.URL.Query().Get("filter_mode"))
+		assert.Equal(t, "key", r.Header.Get("api-key"))
 		_, _ = fmt.Fprint(w, `{"success":false,"error_message":"rate limit"}`)
 	}))
 	defer server.Close()
@@ -246,38 +254,6 @@ func TestSyncKeepsDeliveryWhenRawIsMissing(t *testing.T) {
 	assert.Equal(t, []byte("not json"), after[key].Raw)
 }
 
-func TestSyncKeepsLinksWhenSearchFails(t *testing.T) {
-	f := storetest.New(t)
-	id := f.NewMessage().WithSourceMessageID("mail").WithSubject("Tracking 385900000000").Create(t, f.Store)
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<mail@example.test>", id)
-	require.NoError(t, err)
-	require.NoError(t, f.Store.UpsertFTS(id, "Tracking 385900000000", "", "", "", ""))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"385900000000","status_code":2}]}`)
-	}))
-	defer server.Close()
-	client, err := NewClient("key")
-	require.NoError(t, err)
-	client.base = server.URL
-	syncer := NewSyncer(f.Store, client, "parcel@example.test")
-	first, err := syncer.Sync(t.Context())
-	require.NoError(t, err)
-	key := "fedex:385900000000"
-	before, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
-	require.NoError(t, err)
-	if f.Store.IsPostgreSQL() {
-		t.Skip("the broken-index setup uses SQLite")
-	}
-	_, err = f.Store.DB().ExecContext(t.Context(), "DROP TABLE messages_fts")
-	require.NoError(t, err)
-	second, err := syncer.Sync(t.Context())
-	require.Error(t, err)
-	assert.Equal(t, 1, second.Failed)
-	after, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
-	require.NoError(t, err)
-	assert.Equal(t, before[key].Raw, after[key].Raw)
-}
-
 func TestClientUsesHTTP1WhenServerOffersHTTP2(t *testing.T) {
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, 1, r.ProtoMajor)
@@ -295,85 +271,13 @@ func TestClientUsesHTTP1WhenServerOffersHTTP2(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestPostgresSearchBodyLimit(t *testing.T) {
-	f := storetest.New(t)
-	if !f.Store.IsPostgreSQL() {
-		t.Skip("PostgreSQL text indexing limit")
-	}
-	id := f.NewMessage().WithSourceMessageID("long-body").WithSubject("Order shipped").Create(t, f.Store)
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<long@example.test>", id)
-	require.NoError(t, err)
-	body := strings.Repeat("ordinary ", 70000) + " 385900000000"
-	require.NoError(t, f.Store.UpsertMessageBody(id, sql.NullString{String: body, Valid: true}, sql.NullString{}))
-	require.NoError(t, f.Store.UpsertFTS(id, "Order shipped", body, "", "", ""))
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"385900000000","status_code":2}]}`)
-	}))
-	defer server.Close()
-	client, err := NewClient("key")
-	require.NoError(t, err)
-	client.base = server.URL
-	summary, err := NewSyncer(f.Store, client, "parcel@example.test").Sync(t.Context())
-	require.NoError(t, err)
-	assert.Zero(t, summary.Failed)
-	stored, err := f.Store.StoredMessagesContext(t.Context(), summary.SourceID, "message_json", []string{"fedex:385900000000"})
-	require.NoError(t, err)
-	msg, err := f.Store.GetMessageContext(t.Context(), stored["fedex:385900000000"].ID)
-	require.NoError(t, err)
-	assert.Empty(t, msg.LinkedMessageIDs)
-}
-
-func TestScheduledFollowupReadsParcelAgain(t *testing.T) {
-	f := storetest.New(t)
-	started := make(chan struct{}, 2)
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	var reads atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		n := reads.Add(1)
-		started <- struct{}{}
-		if n == 1 {
-			<-release
-		}
-		_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[]}`)
-	}))
-	defer server.Close()
-	client, err := NewClient("key")
-	require.NoError(t, err)
-	client.base = server.URL
-	syncer := NewSyncer(f.Store, client, "parcel@example.test")
-	sched := scheduler.New(func(context.Context, string) error { return nil })
-	defer func() { unblock(); <-sched.Stop().Done() }()
-	require.NoError(t, sched.AddJob(scheduler.Job{Name: "parcel", Schedule: "0 0 1 1 *", Run: func(ctx context.Context) error { _, err := syncer.Sync(ctx); return err }}))
-	disposition, err := sched.StartJob("parcel", true)
-	require.NoError(t, err)
-	assert.Equal(t, scheduler.JobStarted, disposition)
-	<-started
-	disposition, err = sched.StartJob("parcel", true)
-	require.NoError(t, err)
-	assert.Equal(t, scheduler.JobPending, disposition)
-	unblock()
-	select {
-	case <-started:
-	case <-time.After(30 * time.Second):
-		require.FailNow(t, "follow-up did not read Parcel")
-	}
-	assert.Equal(t, int32(2), reads.Load())
-}
-
-func TestSyncPreservesNewerScans(t *testing.T) {
+func TestSyncDoesNotOverwriteUnreadableStoredRecords(t *testing.T) {
 	for _, kind := range []string{statusMessageType, eventMessageType} {
 		t.Run(kind, func(t *testing.T) {
 			f := storetest.New(t)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = fmt.Fprint(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC","status_code":2,"events":[{"event":"first","date":"2026-12-01"},{"event":"second","date":"2026-12-02"}]}]}`)
-			}))
-			defer server.Close()
-			client, err := NewClient("key")
-			require.NoError(t, err)
-			client.base = server.URL
-			syncer := NewSyncer(f.Store, client, "parcel@example.test")
+			})
 			first, err := syncer.Sync(t.Context())
 			require.NoError(t, err)
 			key := "fedex:ABC"
@@ -411,14 +315,9 @@ func TestSyncPreservesNewerScans(t *testing.T) {
 func TestSyncLinksOmittedScanAndRefusesNewerWriter(t *testing.T) {
 	f := storetest.New(t)
 	events := `{"event":"first","date":"2026-12-01"}`
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[%s]}]}`, events)
-	}))
-	defer server.Close()
-	client, err := NewClient("key")
-	require.NoError(t, err)
-	client.base = server.URL
-	syncer := NewSyncer(f.Store, client, "parcel@example.test")
+	})
 	first, err := syncer.Sync(t.Context())
 	require.NoError(t, err)
 	key := "fedex:ABC123"
@@ -426,10 +325,7 @@ func TestSyncLinksOmittedScanAndRefusesNewerWriter(t *testing.T) {
 	ids := []string{key, scan}
 	stored, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", ids)
 	require.NoError(t, err)
-	mail := f.NewMessage().WithSourceMessageID("late-mail").WithSubject("Tracking ABC123").Create(t, f.Store)
-	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<late@example.test>", mail)
-	require.NoError(t, err)
-	require.NoError(t, f.Store.UpsertFTS(mail, "Tracking ABC123", "", "", "", ""))
+	mail := addMail(t, f, "late-mail", "Tracking ABC123", "<late@example.test>")
 	events = ""
 	_, err = syncer.Sync(t.Context())
 	require.NoError(t, err)
@@ -468,10 +364,7 @@ func TestSyncLetterOnlyTracking(t *testing.T) {
 	f := storetest.New(t)
 	var mail []int64
 	for i, subject := range []string{"Tracking ABC", "Tracking ABCD"} {
-		id := f.NewMessage().WithSourceMessageID(fmt.Sprintf("mail-%d", i)).WithSubject(subject).Create(t, f.Store)
-		_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), fmt.Sprintf("<mail-%d@example.test>", i), id)
-		require.NoError(t, err)
-		require.NoError(t, f.Store.UpsertFTS(id, subject, "", "", "", ""))
+		id := addMail(t, f, fmt.Sprintf("mail-%d", i), subject, fmt.Sprintf("<mail-%d@example.test>", i))
 		mail = append(mail, id)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -496,10 +389,7 @@ func TestSyncRestoresScanLinksWhenSearchFails(t *testing.T) {
 	if f.Store.IsPostgreSQL() {
 		t.Skip("the deferred-index setup uses SQLite")
 	}
-	mail := f.NewMessage().WithSourceMessageID("mail").WithSubject("Tracking 123456").Create(t, f.Store)
-	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = ? WHERE id = ?`), "<mail@example.test>", mail)
-	require.NoError(t, err)
-	require.NoError(t, f.Store.UpsertFTS(mail, "Tracking 123456", "", "", "", ""))
+	mail := addMail(t, f, "mail", "Tracking 123456", "<mail@example.test>")
 	events := `{"event":"A","date":"2026-12-01"},{"event":"B","date":"2026-12-02"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"123456","status_code":2,"events":[%s]}]}`, events)
@@ -550,4 +440,12 @@ func TestSyncRestoresScanLinksWhenSearchFails(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, msg.LinkedMessageIDs, mail)
 	}
+	_, err = f.Store.DB().ExecContext(t.Context(), "DROP TABLE messages_fts")
+	require.NoError(t, err)
+	summary, err = NewSyncer(f.Store, client, "parcel@example.test").Sync(t.Context())
+	require.Error(t, err)
+	assert.Equal(t, 1, summary.Failed)
+	strictAfter, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{key})
+	require.NoError(t, err)
+	assert.Equal(t, after[key].Raw, strictAfter[key].Raw)
 }

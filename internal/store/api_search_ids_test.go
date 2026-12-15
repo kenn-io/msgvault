@@ -101,11 +101,17 @@ func TestRFC822MessageIDsContext(t *testing.T) {
 	mail := f.NewMessage().Create(t, f.Store)
 	chat := f.NewMessage().Create(t, f.Store)
 	missing := f.NewMessage().Create(t, f.Store)
+	archiveOnly := f.NewMessage().Create(t, f.Store)
 	_, err := f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = '<mail@example.test>' WHERE id = ?`), mail)
 	require.NoError(t, err)
+	// This synthetic row tests the type filter even if a non-email has an ID.
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'sms', rfc822_message_id = '<chat@example.test>' WHERE id = ?`), chat)
 	require.NoError(t, err)
-	ids, err := f.Store.RFC822MessageIDsContext(t.Context(), []int64{mail, chat, missing})
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE messages SET message_type = 'email', rfc822_message_id = '<archive@example.test>' WHERE id = ?`), archiveOnly)
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`INSERT INTO source_merge_archive_only_messages (message_id) VALUES (?)`), archiveOnly)
+	require.NoError(t, err)
+	ids, err := f.Store.RFC822MessageIDsContext(t.Context(), []int64{mail, chat, missing, archiveOnly})
 	require.NoError(t, err)
 	assert.Equal(t, map[int64]string{mail: "<mail@example.test>"}, ids)
 }
