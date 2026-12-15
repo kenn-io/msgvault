@@ -243,6 +243,15 @@
         };
       case 'addresses': {
         const street = streetAddress.trim();
+        // The editor cannot recompute a postal address's coordinates after a move.
+        const countryChanged = addressKind === 'postal' && countryName.trim() !== (currentAddress?.country_name ?? '').trim();
+        const postalChanged =
+          addressKind === 'postal' &&
+          (countryChanged ||
+            street !== (currentAddress?.street_address ?? '').trim() ||
+            locality.trim() !== (currentAddress?.locality ?? '').trim() ||
+            region.trim() !== (currentAddress?.region ?? '').trim() ||
+            postalCode.trim() !== (currentAddress?.postal_code ?? '').trim());
         return {
           addresses: {
             add: [
@@ -253,11 +262,11 @@
                   'extended_components',
                   'free_text',
                   'label',
-                  'geo_uri',
                   'timezone',
-                  'country_code',
                   'place_uri',
                 ]),
+                ...(postalChanged ? {} : keep(currentAddress, ['geo_uri'])),
+                ...(countryChanged ? {} : keep(currentAddress, ['country_code'])),
                 address_kind: addressKind,
                 ...(street
                   ? { original_value: street, street_address: street }

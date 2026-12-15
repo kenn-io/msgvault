@@ -124,6 +124,7 @@ func TestMCPListDirectoryPeopleMapsKnownErrors(t *testing.T) {
 	}{
 		{code: "invalid_cursor", want: "invalid_cursor: directory cursor is invalid"},
 		{code: "invalid_query", want: "invalid_query: directory query is invalid"},
+		{code: "ambiguous_locality", want: "Specify region or country"},
 		{code: "directory_projection_stale", want: "directory_projection_stale: directory data is refreshing"},
 	} {
 		t.Run(test.code, func(t *testing.T) {
@@ -266,4 +267,19 @@ func TestMCPListDirectoryPeopleLocationUnsupported(t *testing.T) {
 	result := rawCallTool(t, directoryToolOptions(backend), ToolListDirectoryPeople, map[string]any{"locality": "Toronto"})
 	assert.Equal(t, true, result["isError"])
 	assert.Contains(t, toolErrorTextFromResult(t, result), "5.123.0")
+}
+
+func TestMCPListDirectoryPeopleLocationTypes(t *testing.T) {
+	backend := &directoryPeopleBackend{}
+	h := &handlers{directoryBackend: backend}
+	for _, args := range []map[string]any{
+		{"locality": nil}, {"locality": true}, {"locality": 42.0},
+		{"locality": "Toronto", "region": []string{"Ontario"}},
+		{"near_latitude": 0.0, "near_longitude": 0.0, "radius_km": "40"},
+	} {
+		result, err := h.listDirectoryPeople(t.Context(), toolRequest{arguments: args})
+		require.NoError(t, err)
+		assert.True(t, result.isError, args)
+		assert.Zero(t, backend.query)
+	}
 }

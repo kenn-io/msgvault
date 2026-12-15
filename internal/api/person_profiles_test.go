@@ -953,6 +953,22 @@ func personRequest(
 	return response
 }
 
+func TestDirectoryPeopleHTTPAmbiguousLocality(t *testing.T) {
+	srv, st := newIdentityLinkTestServer(t)
+	p := createDirectoryHTTPPerson(t, st, "Alex Example", "alex@example.test", "friend", "Example Co", false)
+	for _, region := range []string{"Ontario", "Ohio"} {
+		_, err := st.Store.AddPersonAddressContext(t.Context(), p.ID, store.PersonAddressInput{
+			AddressKind: store.PersonAddressPostal, Locality: new("Toronto"), Region: &region,
+			StreetAddress: new("Private Road"), GeoURI: new("geo:43.65,-79.38"),
+			Envelope: store.ValueEnvelopeInput{Source: store.ProvenanceUser},
+		})
+		require.NoError(t, err)
+	}
+	response := personRequest(t, srv, http.MethodGet, peoplePath+"/directory?locality=Toronto&limit=1", nil, "")
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	assert.JSONEq(t, `{"error":"ambiguous_locality","message":"Multiple places match this locality. Specify region or country to narrow the search."}`, response.Body.String())
+}
+
 func TestDirectoryPeopleHTTPLocation(t *testing.T) {
 	srv, st := newIdentityLinkTestServer(t)
 	p := createDirectoryHTTPPerson(t, st, "Alex Example", "alex@example.test", "friend", "Example Co", false)

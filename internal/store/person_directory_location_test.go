@@ -30,7 +30,7 @@ func TestDirectoryLocation(t *testing.T) {
 		require.NoError(t, err)
 		return a
 	}
-	toronto := add("Alex", "Toronto", "geo:43.6532,-79.3832", home)
+	toronto := add("Alex", "Toronto", "geo:43.6532,-79.3832;foo=bar", home)
 	king := add("Blair", "King City", "geo:43.93,-79.53,15;u=20", home)
 	add("Casey", "Ottawa", "geo:45.42,-75.69", home)
 	old := add("Dev", "Toronto", "geo:43.65,-79.38", home)
@@ -50,9 +50,24 @@ func TestDirectoryLocation(t *testing.T) {
 	}
 	city := &store.DirectoryLocationFilter{Locality: "  ToRonTo "}
 	q := store.DirectoryPeopleQuery{Location: city}
+	for _, order := range []string{store.DirectoryPeopleSortName, store.DirectoryPeopleSortLastContactAsc, store.DirectoryPeopleSortLastContactDesc} {
+		for _, limit := range []int{1, 2, 100} {
+			result, err := st.DirectoryPeoplePageContext(ctx, store.DirectoryPeopleQuery{Location: city, Limit: limit, Sort: order})
+			assert.Nil(t, result)
+			assert.ErrorIs(t, err, store.ErrAmbiguousDirectoryLocality)
+			assert.ErrorIs(t, err, store.ErrInvalidDirectoryQuery)
+		}
+	}
+	city.Locality = "King City"
+	assert.Equal(t, []int64{king.PersonID}, directoryPersonIDs(page(q).People))
+	city.Locality = "Toronto"
+	assert.Equal(t, []int64{toronto.PersonID}, directoryPersonIDs(page(store.DirectoryPeopleQuery{Location: city, Query: "Alex"}).People))
+	city.Country = "US"
+	assert.Equal(t, []int64{ohio.PersonID}, directoryPersonIDs(page(q).People))
+	city.Country = "Canada"
 	all := page(q)
-	assert.Equal(t, []int64{toronto.PersonID, missing.PersonID, undated.PersonID, ohio.PersonID}, directoryPersonIDs(all.People))
-	assert.Equal(t, &store.DirectoryLocationCoverage{Total: 11, Matched: 4, PastOnly: 2, NoAddress: 2, NoLocality: 1}, all.LocationCoverage)
+	assert.Equal(t, []int64{toronto.PersonID, missing.PersonID, undated.PersonID}, directoryPersonIDs(all.People))
+	assert.Equal(t, &store.DirectoryLocationCoverage{Total: 11, Matched: 3, PastOnly: 2, NoAddress: 2, NoLocality: 1}, all.LocationCoverage)
 	assert.Nil(t, all.CadenceCoverage)
 	require.NotEmpty(t, all.People)
 	require.Len(t, all.People[0].LocationMatches, 1)
@@ -81,6 +96,12 @@ func TestDirectoryLocation(t *testing.T) {
 	assert.Equal(t, "other", trip.People[1].LocationMatches[0].Kind)
 	assert.Equal(t, 1, trip.LocationCoverage.PastOnly)
 
+	// A person with a known distant point and a second, unlocated
+	// address has been evaluated and is outside the circle.
+	_, err := st.AddPersonAddressContext(ctx, ohio.PersonID, store.PersonAddressInput{
+		AddressKind: store.PersonAddressPostal, Locality: new("Columbus"), Envelope: home,
+	})
+	require.NoError(t, err)
 	near := &store.DirectoryLocationFilter{NearLatitude: new(43.6532), NearLongitude: new(-79.3832), RadiusKM: new(40.0)}
 	q = store.DirectoryPeopleQuery{Location: near, Limit: 1}
 	first := page(q)
@@ -104,7 +125,7 @@ func TestDirectoryLocation(t *testing.T) {
 	require.NotNil(t, match.DistanceKM)
 	assert.InDelta(t, 33, *match.DistanceKM, 1)
 	near.RadiusKM = match.DistanceKM
-	_, err := st.DirectoryPeoplePageContext(ctx, q)
+	_, err = st.DirectoryPeoplePageContext(ctx, q)
 	assert.ErrorIs(t, err, store.ErrInvalidDirectoryCursor)
 	q.Cursor = ""
 	assert.Equal(t, 2, page(q).LocationCoverage.Matched)
@@ -121,6 +142,11 @@ func TestDirectoryLocation(t *testing.T) {
 	require.Len(t, combined.People, 1)
 	assert.Equal(t, &store.DirectoryCadenceCoverage{Total: 1, NoList: 1}, combined.CadenceCoverage)
 	assert.Equal(t, 1, combined.LocationCoverage.Total)
+
+	// The other Toronto no longer contributes a distinct region or country.
+	require.NoError(t, st.SupersedePersonAddressContext(ctx, ohio.PersonID, ohio.Envelope.ID, nil))
+	current := page(store.DirectoryPeopleQuery{Location: &store.DirectoryLocationFilter{Locality: "Toronto"}})
+	assert.Equal(t, []int64{toronto.PersonID, missing.PersonID, undated.PersonID}, directoryPersonIDs(current.People))
 }
 
 func TestDirectoryLocationActiveAndConflictingHomes(t *testing.T) {

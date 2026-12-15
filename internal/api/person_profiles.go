@@ -461,6 +461,8 @@ func (s *Server) writeDirectoryPeopleError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrInvalidDirectoryCursor):
 		writeError(w, http.StatusBadRequest, "invalid_cursor", "Directory cursor is invalid")
+	case errors.Is(err, store.ErrAmbiguousDirectoryLocality):
+		writeError(w, http.StatusBadRequest, "ambiguous_locality", "Multiple places match this locality. Specify region or country to narrow the search.")
 	case errors.Is(err, store.ErrInvalidDirectoryQuery):
 		writeError(w, http.StatusBadRequest, "invalid_query", "Directory query is invalid")
 	case errors.Is(err, store.ErrDirectoryProjectionStale):

@@ -140,10 +140,7 @@ func TestPeopleBrowserDirectoryCadenceRoundTrip(t *testing.T) {
 
 func TestPeopleBrowserDirectoryLocation(t *testing.T) {
 	engine := newPeopleBrowserTestEngine(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v1/health" {
-			writePeopleBrowserJSON(t, w, http.StatusOK, `{"status":"ok","api_schema_version":"5.123.0"}`)
-			return
-		}
+		assert.Equal(t, "/api/v1/people/directory", r.URL.Path)
 		q := r.URL.Query()
 		assert.Equal(t, "0", q.Get("near_latitude"))
 		assert.Equal(t, "-79.383212345", q.Get("near_longitude"))
@@ -161,8 +158,8 @@ func TestPeopleBrowserDirectoryLocation(t *testing.T) {
 
 func TestPeopleBrowserDirectoryLocationRequiresSupport(t *testing.T) {
 	engine := newPeopleBrowserTestEngine(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/health", r.URL.Path)
-		writePeopleBrowserJSON(t, w, http.StatusOK, `{"status":"ok","api_schema_version":"5.122.0"}`)
+		assert.Equal(t, "/api/v1/people/directory", r.URL.Path)
+		writePeopleBrowserJSON(t, w, http.StatusOK, `{"people":[{"id":7,"display_name":"Unfiltered"}]}`)
 	}))
 	page, err := engine.ListDirectoryPeople(t.Context(), store.DirectoryPeopleQuery{Location: &store.DirectoryLocationFilter{Locality: "Toronto"}})
 	assert.ErrorContains(t, err, "5.123.0")

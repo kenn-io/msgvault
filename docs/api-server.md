@@ -241,8 +241,10 @@ to owner-only `GET /api/v1/people/directory`. Supply `locality` with optional
 (greater than zero and at most 20,000). Either accepts paired `present_from`
 and `present_until` bounds in RFC3339 or `YYYY-MM-DD`, including the whole UTC
 end date. The response adds `location`, `location_coverage` and per-person
-`location_matches`. Older servers may ignore unknown parameters. Check the
-schema before sending a location query.
+`location_matches`. If matching localities span multiple regions or countries,
+the server returns HTTP 400 with `ambiguous_locality` before pagination. Retry
+with `region`, `country` or both. Older servers may ignore unknown parameters.
+Check the schema before sending a location query.
 
 Schema 5.88.0 adds `person_id`, `cadence`, and `last_contact_channel` to ranked
 relationship rows and adds `cadence` and `due_within_days` filters to

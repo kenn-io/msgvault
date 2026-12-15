@@ -231,16 +231,12 @@ func personDirectoryLastContact(value *time.Time) string {
 }
 
 func parsePersonSearchDate(value string) (*time.Time, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return nil, nil //nolint:nilnil // An omitted optional date has no value and no error.
+	parsed, err := store.ParseDirectoryDate(value, false)
+	if err != nil {
+		return nil, errors.New("must be YYYY-MM-DD or RFC3339")
 	}
-	for _, layout := range []string{"2006-01-02", time.RFC3339} {
-		parsed, err := time.Parse(layout, value)
-		if err == nil {
-			parsed = parsed.UTC()
-			return &parsed, nil
-		}
+	if parsed != nil {
+		*parsed = parsed.UTC()
 	}
-	return nil, errors.New("must be YYYY-MM-DD or RFC3339")
+	return parsed, nil
 }

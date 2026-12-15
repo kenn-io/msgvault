@@ -169,7 +169,7 @@ func (s *Store) directoryFilteredPageTx(ctx context.Context, tx *loggedTx, query
 	page := &DirectoryPeoplePage{People: []DirectoryPersonSummary{}, CadencePresets: contactcadence.Presets(), Location: query.location}
 	if query.location != nil {
 		page.LocationCoverage = &DirectoryLocationCoverage{}
-		candidates, err = query.location.filterTx(ctx, tx, candidates, now, page.LocationCoverage)
+		candidates, err = s.filterDirectoryLocationTx(ctx, tx, query.location, candidates, now, page.LocationCoverage)
 		if err != nil {
 			return nil, err
 		}

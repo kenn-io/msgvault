@@ -13,6 +13,9 @@ import (
 	"go.kenn.io/msgvault/internal/vcard"
 )
 
+// ErrAmbiguousDirectoryLocality never includes address data in the error.
+var ErrAmbiguousDirectoryLocality = fmt.Errorf("%w: ambiguous locality, specify region or country", ErrInvalidDirectoryQuery)
+
 // DirectoryLocationFilter selects exact postal components or a caller-defined circle.
 type DirectoryLocationFilter struct {
 	Locality      string     `json:"locality,omitempty"`
@@ -54,6 +57,27 @@ type DirectoryLocationCoverage struct {
 	PastOnly      int `json:"past_only"`
 }
 
+// ParseDirectoryDate accepts an optional RFC3339 instant or UTC date. Only a
+// date-only trip end includes the whole day. Contact bounds use midnight.
+func ParseDirectoryDate(raw string, endOfDay bool) (*time.Time, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil //nolint:nilnil // An omitted bound has no value.
+	}
+	layout := time.RFC3339
+	if len(raw) == len(time.DateOnly) {
+		layout = time.DateOnly
+	}
+	value, err := time.Parse(layout, raw)
+	if err != nil {
+		return nil, err
+	}
+	if endOfDay && layout == time.DateOnly {
+		value = value.Add(24*time.Hour - time.Nanosecond)
+	}
+	return &value, nil
+}
+
 // ParseDirectoryLocation shares parameter and date semantics across HTTP, CLI and MCP.
 // A supplied but empty parameter must not silently disable a filter.
 func ParseDirectoryLocation(lookup func(string) (string, bool)) (*DirectoryLocationFilter, error) {
@@ -92,18 +116,11 @@ func ParseDirectoryLocation(lookup func(string) (string, bool)) (*DirectoryLocat
 		{"present_from", &f.PresentFrom}, {"present_until", &f.PresentUntil},
 	} {
 		if raw, ok := lookup(field.name); ok {
-			raw = strings.TrimSpace(raw)
-			value, err := time.Parse(time.RFC3339, raw)
-			if err != nil {
-				value, err = time.Parse(time.DateOnly, raw)
-				if err != nil {
-					return nil, fmt.Errorf("%w: %s must be RFC3339 or YYYY-MM-DD", ErrInvalidDirectoryQuery, field.name)
-				}
-				if field.name == "present_until" {
-					value = value.Add(24*time.Hour - time.Nanosecond)
-				}
+			value, err := ParseDirectoryDate(raw, field.name == "present_until")
+			if err != nil || value == nil {
+				return nil, fmt.Errorf("%w: %s must be RFC3339 or YYYY-MM-DD", ErrInvalidDirectoryQuery, field.name)
 			}
-			*field.target = &value
+			*field.target = value
 		}
 	}
 	if f == (DirectoryLocationFilter{}) {
@@ -144,23 +161,35 @@ func directoryDistanceKM(lat, lon float64, point vcard.GeoPoint) float64 {
 	return 2 * 6371.0088 * math.Asin(math.Sqrt(min(1, h)))
 }
 
-func directoryAddressesTx(ctx context.Context, tx *loggedTx, chunk []directoryPersonCandidate) (map[int64][]*PersonAddress, error) {
-	ids := make([]any, len(chunk))
+func (s *Store) directoryAddressesTx(ctx context.Context, tx *loggedTx, chunk []directoryPersonCandidate) (map[int64][]*PersonAddress, error) {
+	ids := make([]int64, len(chunk))
 	for i, c := range chunk {
 		ids[i] = c.summary.ID
 	}
-	rows, err := tx.QueryContext(ctx, personAddressSelect+` WHERE address_kind='postal' AND person_id IN (`+directoryPlaceholders(len(ids))+`) ORDER BY person_id, ordinal, id`, ids...)
+	membership, args, err := s.meetingIDsMembership("person_id", ids)
+	if err != nil {
+		return nil, err
+	}
+	// History is needed for past_only. Leave street, free text and unrelated
+	// vCard fields out of the whole-directory scan.
+	rows, err := tx.QueryContext(ctx, `SELECT person_id, id, locality, region, country_code, country_name, geo_uri,
+		type_label, type_tokens, source, created_at, active_from, active_until, superseded_at
+		FROM person_addresses WHERE address_kind='postal' AND `+membership+` ORDER BY person_id, ordinal, id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read directory addresses: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	addresses := make(map[int64][]*PersonAddress, len(ids))
 	for rows.Next() {
-		address, err := scanPersonAddress(rows)
-		if err != nil {
+		var a PersonAddress
+		var tokens *string
+		e := &a.Envelope
+		if err := rows.Scan(&a.PersonID, &e.ID, &a.Locality, &a.Region, &a.CountryCode, &a.CountryName, &a.GeoURI,
+			&e.TypeLabel, &tokens, &e.Source, &e.CreatedAt, &e.ActiveFrom, &e.ActiveUntil, &e.SupersededAt); err != nil {
 			return nil, fmt.Errorf("scan directory address: %w", err)
 		}
-		addresses[address.PersonID] = append(addresses[address.PersonID], address)
+		e.TypeTokens = splitTypeTokens(tokens)
+		addresses[a.PersonID] = append(addresses[a.PersonID], &a)
 	}
 	return addresses, rows.Err()
 }
@@ -253,15 +282,41 @@ func (f DirectoryLocationFilter) evaluate(addresses []*PersonAddress, now time.T
 	return matches
 }
 
-func (f DirectoryLocationFilter) filterTx(ctx context.Context, tx *loggedTx, candidates []directoryPersonCandidate, now time.Time, coverage *DirectoryLocationCoverage) ([]directoryPersonCandidate, error) {
+// Compare only known components across eligible addresses. An absent
+// component cannot establish a second place or erase a previous conflict.
+type directoryLocality struct {
+	region, countryCode, countryName string
+}
+
+func (p *directoryLocality) accepts(matches []DirectoryLocationMatch) bool {
+	consistent := func(seen *string, raw string) bool {
+		value := normalizeDirectoryText(raw)
+		if *seen == "" {
+			*seen = value
+		}
+		return value == "" || value == *seen
+	}
+	for _, m := range matches {
+		if !consistent(&p.region, m.Region) || !consistent(&p.countryCode, m.CountryCode) || !consistent(&p.countryName, m.CountryName) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) filterDirectoryLocationTx(ctx context.Context, tx *loggedTx, f *DirectoryLocationFilter, candidates []directoryPersonCandidate, now time.Time, coverage *DirectoryLocationCoverage) ([]directoryPersonCandidate, error) {
 	filtered := candidates[:0]
-	for chunk := range slices.Chunk(candidates, 100) {
-		addresses, err := directoryAddressesTx(ctx, tx, chunk)
+	var place directoryLocality
+	for chunk := range slices.Chunk(candidates, 5000) {
+		addresses, err := s.directoryAddressesTx(ctx, tx, chunk)
 		if err != nil {
 			return nil, err
 		}
 		for _, c := range chunk {
 			c.summary.LocationMatches = f.evaluate(addresses[c.summary.ID], now, coverage)
+			if f.Locality != "" && !place.accepts(c.summary.LocationMatches) {
+				return nil, ErrAmbiguousDirectoryLocality
+			}
 			if len(c.summary.LocationMatches) > 0 {
 				filtered = append(filtered, c)
 			}

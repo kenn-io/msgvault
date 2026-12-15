@@ -6,6 +6,7 @@ import (
 	"math"
 	"mime"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -686,7 +687,7 @@ func v3GeoCoordinates(value string) (string, string, bool) {
 // reported as unconvertible rather than silently truncated.
 func geoURICoordinates(value string) (string, string, bool) {
 	geo, ok := ParseGeoURI(value)
-	if !ok || geo.HasAltitude || geo.UncertaintyM != nil {
+	if !ok || geo.HasAltitude || geo.UncertaintyM != nil || geo.HasExtensions {
 		return "", "", false
 	}
 	return geo.LatitudeText, geo.LongitudeText, true
@@ -699,7 +700,11 @@ type GeoPoint struct {
 	Latitude, Longitude         float64
 	UncertaintyM                *float64
 	HasAltitude                 bool
+	HasExtensions               bool
 }
+
+// RFC 5870 section 3.3 allows flag parameters and percent-encoded values.
+var geoExtension = regexp.MustCompile(`^[A-Za-z0-9-]+(=([A-Za-z0-9_.!~*'()\[\]:&+$-]|%[[:xdigit:]]{2})+)?$`)
 
 // ParseGeoURI accepts decimal WGS-84 geo URIs with optional altitude and uncertainty.
 func ParseGeoURI(value string) (GeoPoint, bool) {
@@ -728,16 +733,22 @@ func ParseGeoURI(value string) (GeoPoint, bool) {
 	if hasParams {
 		for i, param := range strings.Split(params, ";") {
 			name, raw, _ := strings.Cut(param, "=")
-			switch {
-			case i == 0 && strings.EqualFold(name, "crs") && strings.EqualFold(raw, "wgs84"):
-			case strings.EqualFold(name, "u") && point.UncertaintyM == nil:
+			switch strings.ToLower(name) {
+			case "crs":
+				if i != 0 || !strings.EqualFold(raw, "wgs84") {
+					return GeoPoint{}, false
+				}
+			case "u":
 				u, valid := geoDecimal(raw, math.MaxFloat64)
-				if !valid || strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "+") {
+				if point.HasExtensions || point.UncertaintyM != nil || !valid || strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "+") {
 					return GeoPoint{}, false
 				}
 				point.UncertaintyM = &u
 			default:
-				return GeoPoint{}, false
+				if !geoExtension.MatchString(param) {
+					return GeoPoint{}, false
+				}
+				point.HasExtensions = true
 			}
 		}
 	}

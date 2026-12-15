@@ -525,14 +525,19 @@ func TestPersonDirectoryLocation(t *testing.T) {
 }
 
 func TestPersonDirectoryLocationRejectsOldDaemon(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/api/v1/health", r.URL.Path)
+	healthRequests, ctx := remoteSchemaStub(t, func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"status":"ok","api_schema_version":"5.122.0"}`)
-	}))
-	t.Cleanup(server.Close)
-	ctx := withStoreResolverConfig(t, &config.Config{Remote: config.RemoteConfig{URL: server.URL, AllowInsecure: true}})
+	})
 	out, err := runPersonDirectoryCommand(ctx, t, "--locality", "Toronto")
-	assert.ErrorContains(t, err, "5.123.0")
+	assert.ErrorContains(t, err, "older than this CLI")
+	assert.Equal(t, int32(1), healthRequests.Load())
+	assert.Empty(t, out)
+}
+
+func TestPersonDirectoryAmbiguousLocality(t *testing.T) {
+	_, ctx := personDirectoryTestResponse(t, http.StatusBadRequest, `{"error":"ambiguous_locality","message":"Multiple places match this locality. Specify region or country to narrow the search."}`)
+	out, err := runPersonDirectoryCommand(ctx, t, "--locality", "Toronto")
+	assert.ErrorContains(t, err, "region or country")
 	assert.Empty(t, out)
 }

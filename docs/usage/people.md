@@ -422,15 +422,21 @@ msgvault person directory --near 43.6532,-79.3832 --radius-km 40 \
 ```
 
 A locality matches the saved component after case and whitespace normalization.
-Include region and country to distinguish Toronto in Ontario from Toronto in
-Ohio. Country accepts a saved name or code. Abbreviations such as `ON` do
-not expand to `Ontario`. A city lookup never expands to its metro area.
+If eligible Toronto addresses have different regions or countries, even a
+one-person page returns `ambiguous_locality`. Retry with `--region Ontario`
+or `--country CA` to exclude Toronto in Ohio. Supply both when needed.
+Country accepts a saved name or code. Missing components cannot distinguish
+places. Abbreviations such as `ON` do not expand to `Ontario`. A city lookup
+never expands to its metro area.
 
 The circle uses your coordinates and the saved postal address's WGS-84 geo URI.
 It can include King City while keeping that locality in the result. Distance is
 approximate, measured horizontally in kilometers, with the boundary included.
-`uncertainty_m` reports the saved uncertainty when present. No addresses are
-geocoded and no profiles are updated. Results keep Directory order.
+`uncertainty_m` reports the saved uncertainty when present. Repeated queries
+from different centers can reveal a saved point through the distances.
+No addresses are geocoded and no profiles are updated. Results keep Directory
+order. The Web UI drops saved coordinates when you change postal components.
+Existing and imported coordinates may still be outdated.
 
 Without dates, the lookup checks the address at the first page's evaluation
 time. Supply both bounds to find addresses active during any part of a trip.
@@ -451,8 +457,10 @@ before cadence filtering and pagination. Compare `matched` with `total`.
 `past_only` counts people whose only matching evidence expired or was superseded.
 Other gaps include no eligible address (`no_address`), missing requested
 components (`no_locality`) or no usable coordinates (`no_coordinates`).
-The lookup scans all candidates, so use a name or organization filter when
-you can.
+Subtract `matched` and these four counts from `total` to find how many people
+have a known location outside the filter. This includes someone with a distant
+point and another address missing coordinates. Each page scans all candidates,
+so use a name or organization filter when you can.
 
 ### Keep in touch with contact lists
 

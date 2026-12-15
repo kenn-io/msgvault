@@ -5,7 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -60,29 +60,30 @@ func listDirectoryPeopleDefinition(_ *handlers) toolDefinition {
 
 func (h *handlers) listDirectoryPeople(ctx context.Context, req toolRequest) (*toolResult, error) {
 	args := req.GetArguments()
-	afterValue, hasAfter, err := parseDirectoryDate(args, "last_contact_after")
+	after, err := parseDirectoryDate(args, "last_contact_after")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	beforeValue, hasBefore, err := parseDirectoryDate(args, "last_contact_before")
+	before, err := parseDirectoryDate(args, "last_contact_before")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
-	var after, before *time.Time
-	if hasAfter {
-		after = &afterValue
-	}
-	if hasBefore {
-		before = &beforeValue
-	}
-
 	organizationID, err := nonnegativeInt64Arg(args, "organization_id")
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
 	}
 	location, err := store.ParseDirectoryLocation(func(key string) (string, bool) {
 		v, ok := args[key]
-		return fmt.Sprint(v), ok
+		switch key {
+		case "near_latitude", "near_longitude", "radius_km":
+			if n, numeric := v.(float64); numeric {
+				return strconv.FormatFloat(n, 'g', -1, 64), true
+			}
+			return "", ok
+		default:
+			// A supplied non-string is invalid, just like an empty string.
+			return stringArgument(args, key), ok
+		}
 	})
 	if err != nil {
 		return toolErrorResult(err.Error()), nil
@@ -139,20 +140,12 @@ func stringArgument(args map[string]any, key string) string {
 	return value
 }
 
-func parseDirectoryDate(args map[string]any, key string) (time.Time, bool, error) {
-	value := strings.TrimSpace(stringArgument(args, key))
-	if value == "" {
-		return time.Time{}, false, nil
-	}
-	layout := time.RFC3339
-	if len(value) == len(time.DateOnly) {
-		layout = time.DateOnly
-	}
-	parsed, err := time.Parse(layout, value)
+func parseDirectoryDate(args map[string]any, key string) (*time.Time, error) {
+	parsed, err := store.ParseDirectoryDate(stringArgument(args, key), false)
 	if err != nil {
-		return time.Time{}, false, fmt.Errorf("%s must be RFC3339 or YYYY-MM-DD", key)
+		return nil, fmt.Errorf("%s must be RFC3339 or YYYY-MM-DD", key)
 	}
-	return parsed, true, nil
+	return parsed, nil
 }
 
 func directoryDaemonError(err error) *toolResult {
@@ -166,6 +159,8 @@ func directoryDaemonError(err error) *toolResult {
 	switch coded.APIErrorCode() {
 	case "invalid_cursor":
 		return toolErrorResult("invalid_cursor: directory cursor is invalid; restart the query")
+	case "ambiguous_locality":
+		return toolErrorResult("ambiguous_locality: multiple places match this locality. Specify region or country to narrow the search.")
 	case "invalid_query":
 		return toolErrorResult("invalid_query: directory query is invalid")
 	case "directory_projection_stale":

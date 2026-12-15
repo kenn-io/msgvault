@@ -108,25 +108,13 @@ func directoryInt(value *int64) *int {
 	return &n
 }
 
-const directoryLocationVersion = "5.123.0"
-
 // ErrDirectoryLocationUnsupported prevents a location filter from silently disappearing.
-var ErrDirectoryLocationUnsupported = errors.New("location filters require daemon API " + directoryLocationVersion + " or newer")
+var ErrDirectoryLocationUnsupported = errors.New("location filters require daemon API 5.123.0 or newer")
 
-// DirectoryPeople sends CLI and browser queries through the same version gate.
-// Older servers ignore unrecognized parameters, which would disclose unrelated people.
+// DirectoryPeople relies on the connection's schema check. Also require location
+// metadata in each filtered response in case a replacement daemon ignores the filter.
 func (c *Client) DirectoryPeople(ctx context.Context, q generated.ListDirectoryPeopleQuery, f *store.DirectoryLocationFilter) (*generated.DirectoryPeopleResponse, error) {
 	if f != nil {
-		if err := f.Validate(); err != nil {
-			return nil, err
-		}
-		health, err := c.Health(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if health == nil || health.APISchemaVersion == nil || !APISchemaVersionAtLeast(*health.APISchemaVersion, directoryLocationVersion) {
-			return nil, ErrDirectoryLocationUnsupported
-		}
 		q.Locality, q.Region, q.Country = optionalString(f.Locality), optionalString(f.Region), optionalString(f.Country)
 		q.NearLatitude, q.NearLongitude, q.RadiusKm = f.NearLatitude, f.NearLongitude, f.RadiusKM
 		q.PresentFrom, q.PresentUntil = optionalTimeRFC3339(f.PresentFrom), optionalTimeRFC3339(f.PresentUntil)
