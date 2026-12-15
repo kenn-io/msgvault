@@ -150,11 +150,7 @@ func (s *Store) CreateCollectionContext(
 		).Scan(&id)
 		if err != nil {
 			if s.dialect.IsConflictError(err) {
-				return fmt.Errorf(
-					"collection %q already exists: %w",
-					name,
-					ErrCollectionExists,
-				)
+				return collectionExistsError(name)
 			}
 			return fmt.Errorf("insert collection: %w", err)
 		}
@@ -359,6 +355,44 @@ func (s *Store) RemoveSourcesFromCollectionContext(
 		}
 		return nil
 	})
+}
+
+func collectionExistsError(name string) error {
+	return fmt.Errorf("collection %q already exists: %w", name, ErrCollectionExists)
+}
+
+func (s *Store) RenameCollectionContext(ctx context.Context, name, newName string) error {
+	name = strings.TrimSpace(name)
+	newName = strings.TrimSpace(newName)
+	if name == "" || newName == "" {
+		return errors.New("collection name is required")
+	}
+	if name == DefaultCollectionName {
+		return ErrCollectionImmutable
+	}
+	if name == newName || newName == DefaultCollectionName {
+		if _, err := s.getCollectionIDContext(ctx, name); err != nil {
+			return err
+		}
+		return collectionExistsError(newName)
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE collections SET name = ? WHERE name = ?`, newName, name,
+	)
+	if err != nil {
+		if s.dialect.IsConflictError(err) {
+			return collectionExistsError(newName)
+		}
+		return fmt.Errorf("rename collection: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rename collection: %w", err)
+	}
+	if n == 0 {
+		return ErrCollectionNotFound
+	}
+	return nil
 }
 
 // DeleteCollection drops the collection. Sources and messages untouched.

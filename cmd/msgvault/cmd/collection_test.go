@@ -314,7 +314,65 @@ func TestCollectionDeleteUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
 	assert.Equal("Deleted collection \"Team\".\n", stdout.String())
 }
 
+func runCollectionHTTPCommand(t *testing.T, server *httptest.Server, args ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	writeStatsHTTPDaemonRuntime(t, dir, server)
+	cfg := &config.Config{
+		HomeDir: dir,
+		Data:    config.DataConfig{DataDir: dir},
+		Remote:  config.RemoteConfig{URL: "http://configured-daemonclient.invalid"},
+	}
+	ctx := testInvocationContext(t.Context(), cfg, invocationOptions{useLocal: true})
+	cmd := cloneCommandDefinition(collectionCmd, "collection")
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs(args)
+	child, _, err := cmd.Find(args)
+	require.NoError(t, err)
+	if flag := child.Flags().Lookup(flagJSON); flag != nil {
+		previous := flag.Value.String()
+		t.Cleanup(func() { assert.NoError(t, flag.Value.Set(previous)) })
+	}
+	require.NoError(t, cmd.ExecuteContext(ctx))
+	assert.Empty(t, stderr.String())
+	return stdout.String()
+}
+
+func TestCollectionRenameUsesLocalDaemonHTTPAndPreservesOutput(t *testing.T) {
+	server, requests := collectionHTTPDaemon(t)
+	out := runCollectionHTTPCommand(t, server, "rename", "Team", " Archive ")
+	assert.Equal(t, "Renamed collection \"Team\" to \"Archive\".\n", out)
+	assert.Equal(t, int32(1), requests.Load())
+}
+
+func TestCollectionJSON(t *testing.T) {
+	server, requests := collectionHTTPDaemon(t)
+	const want = `{
+		"id":10, "name":"Team", "description":"Team mail", "created_at":"2024-01-02T03:04:05Z",
+		"source_ids":[7,8], "message_count":1234, "source_deleted_count":0,
+		"sources":[
+			{"id":7,"identifier":"alice@example.com","display_name":"Personal"},
+			{"id":8,"identifier":"bob@example.com"}
+		]
+	}`
+	assert.JSONEq(t, "["+want+"]", runCollectionHTTPCommand(t, server, "list", "--json"))
+	assert.JSONEq(t, want, runCollectionHTTPCommand(t, server, "show", "Team", "--json"))
+	assert.Equal(t, int32(2), requests.Load())
+}
+
+func TestCollectionListEmptyJSON(t *testing.T) {
+	server, _ := collectionHTTPDaemonWithList(t, true)
+	assert.JSONEq(t, "[]", runCollectionHTTPCommand(t, server, "list", "--json"))
+}
+
 func collectionHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	return collectionHTTPDaemonWithList(t, false)
+}
+
+func collectionHTTPDaemonWithList(t *testing.T, empty bool) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	requests := &atomic.Int32{}
 	mux := http.NewServeMux()
@@ -327,6 +385,10 @@ func collectionHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 		case http.MethodGet:
 			requests.Add(1)
 			w.Header().Set("Content-Type", "application/json")
+			if empty {
+				_, _ = w.Write([]byte(`{"collections":[]}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{
 				"collections": [{
 					"id": 10,
@@ -345,6 +407,16 @@ func collectionHTTPDaemon(t *testing.T) (*httptest.Server, *atomic.Int32) {
 					}]
 				}]
 			}`))
+		case http.MethodPatch:
+			var req collectionops.RenameRequest
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+				http.Error(w, "bad rename request", http.StatusBadRequest)
+				return
+			}
+			assert.Equal(t, collectionops.RenameRequest{Name: "Team", NewName: " Archive "}, req)
+			requests.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"Archive"}`))
 		case http.MethodPost:
 			var req struct {
 				Name     string   `json:"name"`

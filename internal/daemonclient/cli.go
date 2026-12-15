@@ -328,6 +328,7 @@ type CLICollectionSource struct {
 
 // CLICollectionCreateRequest creates a collection through the CLI API.
 type CLICollectionCreateRequest = collectionops.CreateRequest
+type CLICollectionRenameRequest = collectionops.RenameRequest
 
 // CLICollectionSourcesRequest adds or removes accounts from a CLI collection.
 type CLICollectionSourcesRequest = collectionops.SourcesRequest
@@ -1164,6 +1165,21 @@ func (c *Client) CreateCLICollection(
 				Name:     req.Name,
 				Accounts: req.Accounts,
 			},
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return cliCollectionMutationResultFromGenerated(resp.JSON200), nil
+}
+
+func (c *Client) RenameCLICollection(
+	ctx context.Context,
+	req CLICollectionRenameRequest,
+) (*CLICollectionMutationResult, error) {
+	resp, err := CLIResponse(c, func(client *apiclient.Client) (*generated.RenameCLICollectionResp, error) {
+		return client.RenameCLICollectionWithResponse(ctx, &generated.RenameCLICollectionRequestOptions{
+			Body: &generated.RenameCLICollectionBody{Name: req.Name, NewName: req.NewName},
 		})
 	})
 	if err != nil {

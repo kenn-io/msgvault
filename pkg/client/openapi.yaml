@@ -16415,6 +16415,17 @@ components:
         - identifier
         - removed
       type: object
+    RenameRequest:
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        new_name:
+          type: string
+      required:
+        - name
+        - new_name
+      type: object
     Result:
       properties:
         blockers:
@@ -19509,7 +19520,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.110.0
+  version: 5.114.0
 openapi: 3.0.3
 paths:
   /api/daemon/identity:
@@ -22310,6 +22321,56 @@ paths:
       summary: List collections for CLI output
       tags:
         - API
+    patch:
+      operationId: renameCLICollection
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RenameRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MutationResult"
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Not Found
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Unprocessable Entity
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Internal Server Error
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiHTTPError"
+          description: Service Unavailable
+      security:
+        - apiKey: []
+      summary: Rename a collection for CLI use
+      tags:
+        - CLI
     post:
       operationId: createCLICollection
       requestBody:

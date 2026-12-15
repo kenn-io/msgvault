@@ -56,6 +56,13 @@ var collectionRemoveCmd = &cobra.Command{
 	RunE:  runCollectionRemove,
 }
 
+var collectionRenameCmd = &cobra.Command{
+	Use:   "rename <name> <new-name>",
+	Short: "Rename a collection without changing its members",
+	Args:  cobra.ExactArgs(2),
+	RunE:  runCollectionRename,
+}
+
 var collectionDeleteCmd = &cobra.Command{
 	Use:   "delete <name>",
 	Short: "Delete a collection (sources and messages are untouched)",
@@ -108,6 +115,9 @@ func runCollectionList(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
+	if jsonOutput, _ := cmd.Flags().GetBool(flagJSON); jsonOutput {
+		return printJSONTo(cmd.OutOrStdout(), collections)
+	}
 	renderCollectionList(cmd.OutOrStdout(), collections)
 	return nil
 }
@@ -138,6 +148,9 @@ func runCollectionShow(cmd *cobra.Command, args []string) error {
 	coll, err := st.GetCLICollection(cmd.Context(), args[0])
 	if err != nil {
 		return err
+	}
+	if jsonOutput, _ := cmd.Flags().GetBool(flagJSON); jsonOutput {
+		return printJSONTo(cmd.OutOrStdout(), coll)
 	}
 	renderCollectionShow(cmd.OutOrStdout(), *coll)
 	return nil
@@ -223,6 +236,27 @@ func renderCollectionRemoveResult(out io.Writer, result collectionops.MutationRe
 		result.SourceCount, result.Name)
 }
 
+func runCollectionRename(cmd *cobra.Command, args []string) error {
+	st, _, err := OpenHTTPStore(cmd.Context())
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+
+	result, err := st.RenameCLICollection(cmd.Context(), daemonclient.CLICollectionRenameRequest{
+		Name: args[0], NewName: args[1],
+	})
+	if err != nil {
+		return err
+	}
+	renderCollectionRenameResult(cmd.OutOrStdout(), args[0], *result)
+	return nil
+}
+
+func renderCollectionRenameResult(out io.Writer, name string, result collectionops.MutationResult) {
+	_, _ = fmt.Fprintf(out, "Renamed collection %q to %q.\n", name, result.Name)
+}
+
 func runCollectionDelete(cmd *cobra.Command, args []string) error {
 	st, _, err := OpenHTTPStore(cmd.Context())
 	if err != nil {
@@ -260,7 +294,11 @@ func init() {
 	collectionCmd.AddCommand(collectionShowCmd)
 	collectionCmd.AddCommand(collectionAddCmd)
 	collectionCmd.AddCommand(collectionRemoveCmd)
+	collectionCmd.AddCommand(collectionRenameCmd)
 	collectionCmd.AddCommand(collectionDeleteCmd)
+
+	collectionListCmd.Flags().Bool(flagJSON, false, "Output as JSON")
+	collectionShowCmd.Flags().Bool(flagJSON, false, "Output as JSON")
 
 	collectionCreateCmd.Flags().StringVar(&collectionCreateAccounts,
 		"accounts", "", "Comma-separated account emails or source IDs")

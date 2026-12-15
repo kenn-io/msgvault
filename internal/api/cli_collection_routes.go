@@ -12,6 +12,10 @@ type cliCollectionCreateInput struct {
 	Body collectionops.CreateRequest
 }
 
+type cliCollectionRenameInput struct {
+	Body collectionops.RenameRequest
+}
+
 type cliCollectionSourcesInput struct {
 	Name string `path:"name" doc:"Collection name"`
 	Body collectionops.SourcesRequest
@@ -36,6 +40,22 @@ func (s *Server) registerCLICollectionHumaRoutes(api huma.API) {
 		Errors:           []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
 	}), func(ctx context.Context, input *cliCollectionCreateInput) (*cliCollectionMutationOutput, error) {
 		result, err := s.createCLICollection(ctx, input.Body)
+		if err != nil {
+			return nil, err
+		}
+		return &cliCollectionMutationOutput{Body: result}, nil
+	})
+
+	huma.Register(api, withAPIKeySecurity(huma.Operation{
+		OperationID:      "renameCLICollection",
+		Method:           http.MethodPatch,
+		Path:             "/cli/collections",
+		Tags:             []string{cliRouteTag},
+		Summary:          "Rename a collection for CLI use",
+		SkipValidateBody: true,
+		Errors:           []int{http.StatusBadRequest, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable},
+	}), func(ctx context.Context, input *cliCollectionRenameInput) (*cliCollectionMutationOutput, error) {
+		result, err := s.renameCLICollection(ctx, input.Body)
 		if err != nil {
 			return nil, err
 		}

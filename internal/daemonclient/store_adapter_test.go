@@ -1170,6 +1170,14 @@ func TestCLICollectionMutations(t *testing.T) {
 			assert.Equal(collectionName, req.Name, "create name")
 			assert.Equal([]string{"alice@example.com", "bob@example.com"}, req.Accounts, "create accounts")
 			_, _ = w.Write([]byte(`{"name":"Team/One","source_count":2}`))
+		case r.Method == http.MethodPatch && r.RequestURI == "/api/v1/cli/collections":
+			var req CLICollectionRenameRequest
+			if !assert.NoError(json.NewDecoder(r.Body).Decode(&req), "decode rename request") {
+				http.Error(w, "bad rename request", http.StatusBadRequest)
+				return
+			}
+			assert.Equal(CLICollectionRenameRequest{Name: "..", NewName: collectionName}, req)
+			_, _ = w.Write([]byte(`{"name":"Team/One"}`))
 		case r.Method == http.MethodPatch && r.RequestURI == "/api/v1/cli/collections/Team%2FOne/sources":
 			var req CLICollectionSourcesRequest
 			if !assert.NoError(json.NewDecoder(r.Body).Decode(&req), "decode add request") {
@@ -1204,6 +1212,12 @@ func TestCLICollectionMutations(t *testing.T) {
 
 	assert.Equal(collectionName, createResult.Name, "create result name")
 	assert.Equal(2, createResult.SourceCount, "create source count")
+
+	renameResult, err := s.RenameCLICollection(t.Context(), CLICollectionRenameRequest{
+		Name: "..", NewName: collectionName,
+	})
+	require.NoError(err)
+	assert.Equal(collectionName, renameResult.Name)
 
 	addResult, err := s.AddCLICollectionSources(t.Context(), collectionName, CLICollectionSourcesRequest{
 		Accounts: []string{"alice@example.com"},

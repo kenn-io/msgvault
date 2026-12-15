@@ -26,6 +26,7 @@ import type {
   RemoveCLICollectionSourcesPathParameters,
   RemoveRequest,
   RemoveResult,
+  RenameRequest,
   SourceMergeResult,
   SourcesRequest,
   UpdateRequest,
@@ -66,6 +67,23 @@ export const mergeCLIAccounts = (
       method: "POST",
       headers: { "Content-Type": "application/json" },
       data: mergeRequest,
+    },
+    options,
+  );
+};
+/**
+ * @summary Rename a collection for CLI use
+ */
+export const renameCLICollection = (
+  renameRequest: RenameRequest,
+  options?: SecondParameter<typeof orvalFetch<MutationResult>>,
+) => {
+  return orvalFetch<MutationResult>(
+    {
+      url: `/api/v1/cli/collections`,
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      data: renameRequest,
     },
     options,
   );

@@ -112,3 +112,14 @@ func TestResolveCollection(t *testing.T) {
 		assert.Equal(sharedName, scope.Collection.Name, "collection name")
 	})
 }
+
+func TestRenameRequiresBothNames(t *testing.T) {
+	for _, req := range []RenameRequest{
+		{Name: " ", NewName: "Work"},
+		{Name: "Team", NewName: " "},
+	} {
+		_, err := Rename(t.Context(), nil, req)
+		require.ErrorIs(t, err, ErrNameRequired)
+		assert.Equal(t, opserr.KindInvalid, opserr.KindOf(err))
+	}
+}
