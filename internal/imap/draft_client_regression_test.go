@@ -176,3 +176,43 @@ func TestMatchDraftTextRepeatedPrefixAndWhitespace(t *testing.T) {
 	_, err := editDraftHTML("<p>a b</p>", "a  b", "a b")
 	require.ErrorContains(t, err, "ambiguous whitespace")
 }
+
+func TestRichDraftRejectsAmbiguousEdgeBreaks(t *testing.T) {
+	for _, markup := range []string{
+		"<p>First </p><p>Second</p>",
+		"<p>First</p><p> Second</p>",
+		"<p>First <br>Second</p>",
+		"<p>First<br> Second</p>",
+	} {
+		t.Run(markup, func(t *testing.T) {
+			_, err := editDraftHTML(markup, "First\nSecond", "First Second")
+			require.Error(t, err)
+			got, err := editDraftHTML(markup, "First\nSecond", "First\nThird")
+			require.NoError(t, err)
+			require.Contains(t, got, "Third")
+		})
+	}
+	got, err := editDraftHTML("<p>Hello world</p>", "Hello\nworld", "Hello friend")
+	require.NoError(t, err)
+	require.Equal(t, "<p>Hello friend</p>", got)
+}
+
+func TestRichDraftLinkAddressEdits(t *testing.T) {
+	for _, markup := range []string{
+		`<a href="https://example.test/old">https://example.test/old</a>`,
+		`<a href="https://example.test/old"><b>https://example.test/</b><span>old</span></a>`,
+	} {
+		t.Run(markup, func(t *testing.T) {
+			_, err := editDraftHTML(markup, "https://example.test/old", "https://example.test/new")
+			require.ErrorContains(t, err, "link address")
+		})
+	}
+	markup := `<p>Hello <a href="https://example.test/old"><b>read</b> this</a></p>`
+	got, err := editDraftHTML(markup, "Hello read this <https://example.test/old>", "Hi read that <https://example.test/old>")
+	require.NoError(t, err)
+	require.Equal(t, `<p>Hi <a href="https://example.test/old"><b>read</b> that</a></p>`, got)
+	markup = `<p>Hello <a href="https://example.test/old"><b>https://example.test/</b><span>old</span></a></p>`
+	got, err = editDraftHTML(markup, "Hello https://example.test/old", "Hi https://example.test/old")
+	require.NoError(t, err)
+	require.Equal(t, strings.Replace(markup, "Hello", "Hi", 1), got)
+}

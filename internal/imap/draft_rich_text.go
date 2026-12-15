@@ -24,6 +24,7 @@ type draftTextSpan struct {
 	value              string
 	block              string
 	layout             bool
+	linkAddress        bool
 	nonBreakingSpaces  []int
 	positions          []int
 	edits              []udiff.Edit
@@ -170,9 +171,15 @@ func matchDraftText(plain, value string) (int, []int) {
 			for j < len(value) && isSpace(value[j]) {
 				j++
 			}
+			ambiguousEdge := (pj == 0 || j == len(value)) && strings.ContainsAny(plain[pi:i], "\r\n")
+			if ambiguousEdge && pj == 0 {
+				positions[len(positions)-1] = -1
+			}
 			for k := 1; k <= i-pi; k++ {
 				pos := -1
-				if i-pi == j-pj {
+				if ambiguousEdge && (j == len(value) || k < i-pi) {
+					// The newline may represent markup outside this text token.
+				} else if i-pi == j-pj {
 					pos = pj + k
 				} else if k == i-pi {
 					pos = j
@@ -225,6 +232,11 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	hidden := ""
 	emptyAt := -1
 	block := ""
+	var link *struct {
+		href  string
+		first int
+		text  strings.Builder
+	}
 	for {
 		kind := tok.Next()
 		if kind == xhtml.ErrorToken {
@@ -239,8 +251,25 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 		case xhtml.ErrorToken, xhtml.CommentToken, xhtml.DoctypeToken:
 			continue
 		case xhtml.StartTagToken, xhtml.SelfClosingTagToken:
-			name, _ := tok.TagName()
+			name, hasAttr := tok.TagName()
 			tag := string(name)
+			if hidden == "" && tag == "a" && kind == xhtml.StartTagToken {
+				if link != nil {
+					return "", errors.New("nested draft links are ambiguous")
+				}
+				link = &struct {
+					href  string
+					first int
+					text  strings.Builder
+				}{first: len(spans)}
+				for hasAttr {
+					key, value, more := tok.TagAttr()
+					if string(key) == "href" {
+						link.href = string(value)
+					}
+					hasAttr = more
+				}
+			}
 			if hidden == "" && (tag == "p" || tag == "div") {
 				block = original[start:htmlAt]
 			}
@@ -258,6 +287,14 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					emptyAt = start
 				}
 			}
+			if string(name) == "a" && link != nil {
+				if link.href != "" && strings.TrimSpace(link.text.String()) == link.href {
+					for i := link.first; i < len(spans); i++ {
+						spans[i].linkAddress = true
+					}
+				}
+				link = nil
+			}
 			if string(name) == hidden {
 				hidden = ""
 			}
@@ -266,6 +303,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				continue
 			}
 			decoded := string(tok.Text())
+			if link != nil {
+				link.text.WriteString(decoded)
+			}
 			value := strings.ReplaceAll(decoded, "\u00a0", " ")
 			if value == "" {
 				continue
@@ -308,6 +348,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			spans = append(spans, span)
 			plainAt = at + len(positions) - 1
 		}
+	}
+	if link != nil {
+		return "", errors.New("unclosed draft link")
 	}
 	// A final explicit <br> represents a real newline; otherwise a terminal
 	// newline may be the MIME serializer's CRLF and has no HTML counterpart.
@@ -352,6 +395,9 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				return "", errors.New("the plain and formatted versions differ at this edit")
 			}
 			span := &spans[i]
+			if span.linkAddress {
+				return "", errors.New("edit changes a link address")
+			}
 			end := min(edit.End, span.end)
 			newText := ""
 			if pos == edit.Start {
