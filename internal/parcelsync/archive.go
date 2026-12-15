@@ -179,7 +179,7 @@ func archiveAbsent(ctx context.Context, st *store.Store, writer *messageimport.W
 			afterID = row.MessageID
 			message, err := readStored(store.StoredMessage{ID: row.MessageID, Raw: row.RawData}, statusMessageType)
 			tracking, _ := message.Metadata["tracking_number"].(string)
-			if err != nil || tracking == "" || seen[message.ExternalID] {
+			if err != nil || tracking == "" || row.SourceMessageID != message.ExternalID || seen[message.ExternalID] {
 				continue
 			}
 			refs, err := shipmentReferences(ctx, st, delivery{TrackingNumber: tracking}, message)
@@ -221,7 +221,7 @@ func relinkScans(ctx context.Context, st *store.Store, writer *messageimport.Wri
 				continue
 			}
 			message, err := readStored(store.StoredMessage{ID: row.MessageID, Raw: row.RawData}, eventMessageType)
-			if err == nil {
+			if err == nil && row.SourceMessageID == message.ExternalID {
 				err = relink(ctx, writer, message, refs, summary)
 			}
 			if err != nil {

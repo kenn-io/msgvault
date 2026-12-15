@@ -96,7 +96,6 @@ func TestSyncRefreshesDispatchLinks(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, mail.LinkedMessageIDs, stored[id].ID)
 	}
-
 }
 
 func TestSyncIsIdempotent(t *testing.T) {
@@ -221,7 +220,7 @@ func TestClientRefusalAndRedirect(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assert.Equal(t, http.MethodGet, r.Method)
 		assert.Equal(t, "recent", r.URL.Query().Get("filter_mode"))
-		assert.Equal(t, "key", r.Header.Get("api-key"))
+		assert.Equal(t, "key", r.Header.Get("Api-Key"))
 		_, _ = fmt.Fprint(w, `{"success":false,"error_message":"rate limit"}`)
 	}))
 	defer server.Close()
@@ -283,8 +282,11 @@ func TestClientUsesHTTP1WhenServerOffersHTTP2(t *testing.T) {
 	client, err := NewClient("key")
 	require.NoError(t, err)
 	client.base = server.URL
-	transport := client.http.Transport.(*http.Transport)
-	transport.TLSClientConfig.RootCAs = server.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	transport, ok := client.http.Transport.(*http.Transport)
+	require.True(t, ok)
+	serverTransport, ok := server.Client().Transport.(*http.Transport)
+	require.True(t, ok)
+	transport.TLSClientConfig.RootCAs = serverTransport.TLSClientConfig.RootCAs
 	_, err = client.recent(t.Context())
 	require.NoError(t, err)
 }
@@ -301,14 +303,16 @@ func TestSyncDoesNotOverwriteUnreadableScan(t *testing.T) {
 	require.NoError(t, err)
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal(stored[a].Raw, &raw))
-	raw["metadata"].(map[string]any)["future_key"] = "preserve"
+	metadata, ok := raw["metadata"].(map[string]any)
+	require.True(t, ok)
+	metadata["future_key"] = "preserve"
 	future, err := json.Marshal(raw)
 	require.NoError(t, err)
 	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`UPDATE message_raw SET raw_data = ?, compression = '' WHERE message_id = ?`), future, stored[a].ID)
 	require.NoError(t, err)
 	summary, err := syncer.Sync(t.Context())
 	require.ErrorContains(t, err, "unreadable raw data")
-	assert.ErrorContains(t, err, a)
+	require.ErrorContains(t, err, a)
 	assert.Equal(t, 1, summary.Failed)
 	assert.Equal(t, 2, summary.Skipped)
 	after, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{a})
@@ -420,7 +424,7 @@ func TestSyncRestoresScanLinksWhenSearchFails(t *testing.T) {
 	require.NoError(t, err)
 	reopened, err := store.OpenForTest(t.Context(), path)
 	require.NoError(t, err)
-	defer reopened.Close()
+	defer func() { assert.NoError(t, reopened.Close()) }()
 	finish, err := reopened.PrepareSchemaForDaemonContext(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, finish)
@@ -482,4 +486,24 @@ func TestSyncRetriesArchivedScanAfterPartialLinkFailure(t *testing.T) {
 	message, err = f.Store.GetMessageContext(t.Context(), stored[scan].ID)
 	require.NoError(t, err)
 	assert.Contains(t, message.LinkedMessageIDs, mail)
+}
+
+func TestSyncDoesNotReplayMergedSourceCopies(t *testing.T) {
+	f := storetest.New(t)
+	response := `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"ABC123","status_code":2,"events":[{"event":"scan","date":"2026-12-01"}]}]}`
+	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, response) })
+	old, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	syncer.accountEmail = "other@example.test"
+	response = `{"success":true,"deliveries":[]}`
+	dest, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	_, err = f.Store.MergeSourcesContext(t.Context(), store.MergeSourcesRequest{FromSourceID: old.SourceID, IntoSourceID: dest.SourceID})
+	require.NoError(t, err)
+	addMail(t, f, "late", "Tracking ABC123", "<late@example.test>")
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	stored, err := f.Store.StoredMessagesContext(t.Context(), dest.SourceID, "message_json", []string{"fedex:ABC123"})
+	require.NoError(t, err)
+	assert.Zero(t, stored["fedex:ABC123"].ID)
 }

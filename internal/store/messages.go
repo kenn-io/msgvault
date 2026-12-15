@@ -8442,9 +8442,10 @@ func (s *Store) MessageMatrixAttachments(ctx context.Context, messageID int64) (
 // ArchivedRawMessage is one archived message paired with the verbatim provider
 // payload stored for it, decompressed.
 type ArchivedRawMessage struct {
-	MessageID      int64
-	ConversationID int64
-	RawData        []byte
+	MessageID       int64
+	ConversationID  int64
+	SourceMessageID string
+	RawData         []byte
 	// RawDecodeError reports a corrupt compressed payload separately from SQL errors.
 	RawDecodeError error
 	// BodyText is the currently stored plain-text body, so a caller
@@ -8520,7 +8521,7 @@ func (s *Store) archivedEmailScanSQL() string {
 
 // archivedRawScanSQL pages ScanArchivedRawMessagesContext. Its parameters are
 // the source, afterID, raw format, and limit.
-const archivedRawScanSQL = `SELECT m.id, m.conversation_id, ` + archivedRawColumns + `, COALESCE(b.body_text, ''), COALESCE(m.snippet, '')
+const archivedRawScanSQL = `SELECT m.id, m.conversation_id, COALESCE(m.source_message_id, ''), ` + archivedRawColumns + `, COALESCE(b.body_text, ''), COALESCE(m.snippet, '')
 		FROM messages m
 		LEFT JOIN message_bodies b ON b.message_id = m.id
 		WHERE m.source_id = ? AND m.id > ? AND ` + archivedRawFormatIs + `
@@ -8531,7 +8532,7 @@ const archivedRawScanSQL = `SELECT m.id, m.conversation_id, ` + archivedRawColum
 // ScanArchivedRawMessagesForConversation. Its parameters are the source, the
 // conversation's source and source_conversation_id, afterID, raw format, and
 // limit.
-const archivedRawConversationScanSQL = `SELECT m.id, m.conversation_id, ` + archivedRawColumns + `
+const archivedRawConversationScanSQL = `SELECT m.id, m.conversation_id, COALESCE(m.source_message_id, ''), ` + archivedRawColumns + `
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.source_id = ? AND c.source_id = ?
@@ -8565,7 +8566,7 @@ func (s *Store) ScanArchivedRawMessagesContext(ctx context.Context, sourceID int
 		var item ArchivedRawMessage
 		var raw []byte
 		var compression sql.NullString
-		if err := rows.Scan(&item.MessageID, &item.ConversationID, &raw, &compression, &item.BodyText, &item.Snippet); err != nil {
+		if err := rows.Scan(&item.MessageID, &item.ConversationID, &item.SourceMessageID, &raw, &compression, &item.BodyText, &item.Snippet); err != nil {
 			return nil, err
 		}
 		if item.RawData, err = decompressArchivedRaw(item.MessageID, raw, compression); err != nil {
@@ -8594,7 +8595,7 @@ func (s *Store) ScanArchivedRawMessagesForConversation(
 		var item ArchivedRawMessage
 		var raw []byte
 		var compression sql.NullString
-		if err := rows.Scan(&item.MessageID, &item.ConversationID, &raw, &compression); err != nil {
+		if err := rows.Scan(&item.MessageID, &item.ConversationID, &item.SourceMessageID, &raw, &compression); err != nil {
 			return nil, err
 		}
 		if item.RawData, err = decompressArchivedRaw(item.MessageID, raw, compression); err != nil {

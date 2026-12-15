@@ -28,8 +28,10 @@ func BenchmarkParcelReplay(b *testing.B) {
 	defer func() { _ = tx.Rollback() }()
 	message, err := tx.PrepareContext(b.Context(), `INSERT INTO messages (id, source_id, conversation_id, source_message_id, message_type, subject, rfc822_message_id) VALUES (?, ?, ?, ?, 'email', ?, ?)`)
 	require.NoError(b, err)
+	defer func() { _ = message.Close() }()
 	fts, err := tx.PrepareContext(b.Context(), `INSERT INTO messages_fts (rowid, message_id, subject, body, from_addr, to_addr, cc_addr) VALUES (?, ?, ?, '', '', '', '')`)
 	require.NoError(b, err)
+	defer func() { _ = fts.Close() }()
 	number := func(i int) string { return fmt.Sprintf("%012d", 385900000000+i) }
 	for i := range 130036 {
 		id := i + 1

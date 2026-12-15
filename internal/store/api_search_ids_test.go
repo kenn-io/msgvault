@@ -90,7 +90,7 @@ func TestSearchMessageIDsFTSDoesNotFallBack(t *testing.T) {
 	_, err = f.Store.DB().ExecContext(t.Context(), "DROP TABLE messages_fts")
 	require.NoError(t, err)
 	_, _, err = f.Store.SearchMessageIDsFTSContext(t.Context(), q, 10)
-	assert.Error(t, err)
+	require.Error(t, err)
 	ids, _, err = f.Store.SearchMessageIDsQueryContext(t.Context(), q, 10)
 	require.NoError(t, err)
 	assert.Equal(t, []int64{id}, ids)
