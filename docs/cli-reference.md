@@ -5585,7 +5585,7 @@ opt in to cross-source deduplication.
 | `--account` | Scope dedup to one account |
 | `--collection` | Dedup across every member account of a collection |
 | `--content-hash` | Also detect duplicates by normalized raw MIME content |
-| `--across-conversations` | Preview or hide reviewed archive-only chat duplicates within one account |
+| `--across-conversations` | Preview or hide reviewed archive-only chat duplicates within one account; uncertain attachments and reply parents stay visible |
 | `--pair <archive>:<live>:<fingerprint>` | Select a reviewed chat pair; repeatable |
 | `--prefer` | Comma-separated source type preference order |
 | `--undo <batch-id>` | Restore rows hidden by a previous dedup run; repeatable |
