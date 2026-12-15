@@ -313,6 +313,7 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 			cs.PendingReplies = previousChat.PendingReplies
 			cs.ReanchorBackfill = previousChat.ReanchorBackfill
 			cs.Merged = previousChat.Merged
+			cs.Gone = previousChat.Gone
 		}
 	}
 	if opts.stopRequested() {
@@ -747,7 +748,7 @@ func (imp *Importer) markChatGone(ctx context.Context, sourceID int64, chatID st
 	if cs.GoneMarked {
 		return nil
 	}
-	if err := imp.store.MarkSourceConversationMessagingRouteGoneContext(ctx, sourceID, chatID, cs.Merged); err != nil {
+	if err := imp.store.MarkSourceConversationMessagingRouteGoneContext(ctx, sourceID, chatID); err != nil {
 		return fmt.Errorf("mark missing Beeper chat %q: %w", chatID, err)
 	}
 	cs.Gone = true
@@ -776,7 +777,10 @@ func (imp *Importer) enumerateChats(ctx context.Context, syncID, sourceID int64,
 			return errBeeperEnumerationStopped
 		}
 		seen[ch.ID] = true
-		if cs := state.Chats[ch.ID]; cs != nil {
+		if cs := state.Chats[ch.ID]; cs != nil && (cs.Gone || cs.GoneMarked) {
+			if err := imp.store.ClearSourceConversationMessagingRouteGoneContext(ctx, sourceID, ch.ID); err != nil {
+				return fmt.Errorf("clear retirement for relisted Beeper chat %q: %w", ch.ID, err)
+			}
 			cs.Gone = false
 			cs.GoneMarked = false
 		}

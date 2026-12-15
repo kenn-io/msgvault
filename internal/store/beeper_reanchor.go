@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -49,9 +50,9 @@ type BeeperMessageRekey struct {
 // whose route evidence must be invalidated, and fresh sync state committed
 // atomically when re-anchoring a Beeper source.
 type BeeperReanchorApply struct {
-	Rekeys            []BeeperMessageRekey
-	GoneConversations map[int64]bool // conversation ID to last known merge-container flag
-	SyncStateJSON     string
+	Rekeys              []BeeperMessageRekey
+	GoneConversationIDs []int64
+	SyncStateJSON       string
 }
 
 // BeeperReanchorApplyResult reports the committed counts from ApplyBeeperReanchor.
@@ -612,7 +613,10 @@ func (s *Store) ApplyBeeperReanchor(
 		seenLive[rk.NewSourceMessageID] = struct{}{}
 	}
 
-	for convID := range req.GoneConversations {
+	goneConvIDs := slices.Clone(req.GoneConversationIDs)
+	slices.Sort(goneConvIDs)
+	goneConvIDs = slices.Compact(goneConvIDs)
+	for _, convID := range goneConvIDs {
 		if convID <= 0 {
 			return result, fmt.Errorf("invalid gone conversation ID %d in re-anchor plan", convID)
 		}
@@ -806,7 +810,7 @@ func (s *Store) ApplyBeeperReanchor(
 		// Step 3b: Invalidate saved messaging route evidence for conversations
 		// confirmed gone before clearing the re-anchor warning, since later
 		// syncs skip gone chats and would otherwise leave stale verified proof.
-		for convID, wasMerged := range req.GoneConversations {
+		for _, convID := range goneConvIDs {
 			var owned bool
 			if err := tx.QueryRowContext(ctx, `
 				SELECT EXISTS (SELECT 1 FROM conversations WHERE id = ? AND source_id = ?)
@@ -816,7 +820,7 @@ func (s *Store) ApplyBeeperReanchor(
 			if !owned {
 				return fmt.Errorf("gone conversation %d not found on source %d", convID, sourceID)
 			}
-			inv := routeInvalidation{gone: true, wasMerged: wasMerged}
+			inv := routeInvalidation{gone: true}
 			if err := s.updateConversationMetadataWith(boundQuerier{ctx: ctx, q: tx}, convID, false, inv.apply); err != nil {
 				return fmt.Errorf("invalidate route evidence for gone conversation %d: %w", convID, err)
 			}

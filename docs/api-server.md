@@ -2978,8 +2978,10 @@ the available proof:
 A merged Beeper chat can appear with `sender_only` when an undeleted incoming
 message comes from a participant bound to the person but the roster omits them.
 An explicit departure prevents this fallback. A sender match does not verify
-the chat as a direct endpoint. When Beeper confirms a merged container is gone,
-its roster route stays visible as `unresolved` with the reason `chat_gone`.
+the chat as a direct endpoint. Messages from the account owner do not qualify.
+When Beeper confirms a chat is gone, its roster route stays visible as
+`unresolved` with the reason `chat_gone`. Relisting clears that reason even
+before sync refreshes the roster.
 
 For Beeper, normal sync captures authoritative `Account.bridge.type` and the
 exact roster. Bridge types that correspond to a native importer use that
@@ -3005,9 +3007,11 @@ route metadata and unknown-network routes stay visible as unresolved. Optional
 `source_id` narrows route sources; neither filter narrows the contact or
 suggestion sections.
 
-Paging is live across requests, so restart after a person or identity revision
-changes and reconcile the first page when observations or rosters change, since
-not all of those changes advance the identity revision. Every response sets
+The cursor uses the conversation's current status. Restart if a chat disappears
+or reappears between pages, since routes can move across the cursor and be
+skipped or repeated. Also restart after a person or identity revision changes.
+Reconcile the first page when observations or rosters change, since those
+changes do not always advance the identity revision. Every response sets
 `Cache-Control: no-store`. Invalid input returns `400 invalid_contact_lookup`,
 unknown UIDs return `404 person_not_found`, retired tombstones return
 `410 person_uid_gone`, and unavailable storage or backends return
