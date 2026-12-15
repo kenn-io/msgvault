@@ -66,6 +66,22 @@ function baseProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('PersonAddresses', () => {
+  it('shows archived linked email and suppresses a mixed-case saved email', async () => {
+    const detail = clusteredPerson();
+    detail.identifiers[0] = { ...detail.identifiers[0]!, value: 'Alice@EXAMPLE.com' };
+    detail.identifiers[2] = { ...detail.identifiers[2]!, value: 'Carol@Example.com', provenance: 'participants' };
+    detail.identifiers.push({ type: 'phone', value: '+1 (555) 010-0001', participant_id: 12, is_primary: false, provenance: 'participant_identifiers' });
+    render(PersonAddresses, baseProps({ detail, listedInDetails: [{ address_kind: 'email', normalized_value: 'alice@example.com' }, { address_kind: 'phone', normalized_value: '+15550100001' }] }));
+    expect(screen.queryByLabelText('Identity Alice')).toBeNull();
+    expect(screen.queryByLabelText('Identity +1 (555) 010-0001')).toBeNull();
+    const email = screen.getByLabelText('Identity Carol@Example.com');
+    expect(within(email).getByRole('button', { name: 'Copy Carol@Example.com' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Unlink Carol@Example.com' })).toBeDefined();
+    await fireEvent.click(within(email).getByText('Details'));
+    expect(email.textContent).toContain('archived address');
+    expect(email.textContent).not.toContain('participants');
+  });
+
   it('shows each address and its source once when expanded', async () => {
     const detail = person();
     detail.identifiers.push({ ...detail.identifiers[1]!, value: '+15550100002', display_value: 'Work phone' });
