@@ -235,6 +235,7 @@ PG_SHIPPED_ONLY_PKGS := \
 	./internal/xarchive \
 	./pkg/archive \
 	./pkg/mcp \
+	./scripts \
 	./scripts/contextual-retrieval-eval \
 	./scripts/meeting-fixture \
 	./scripts/smoke-fixture

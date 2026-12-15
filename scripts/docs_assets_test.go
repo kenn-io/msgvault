@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/msgvault/internal/store"
 )
 
 var msgvaultStaticAssets = []string{
@@ -298,6 +300,169 @@ print(conn.scripts[0])
 	output, err := cmd.CombinedOutput()
 	require.NoError(err, string(output))
 	assert.Contains(t, string(output), "override schema marker")
+}
+
+func TestDocsScreenshotDemoDataFailsWithoutRepoSchema(t *testing.T) {
+	require := require.New(t)
+
+	tempDir := t.TempDir()
+	scriptCopy := filepath.Join(tempDir, "nested", "generate_demo_data.py")
+	require.NoError(os.MkdirAll(filepath.Dir(scriptCopy), 0o755))
+	content, err := os.ReadFile(filepath.Join("..", "docs", "screenshots", "generate_demo_data.py"))
+	require.NoError(err)
+	require.NoError(os.WriteFile(scriptCopy, content, 0o600))
+
+	emptyRepo := filepath.Join(tempDir, "empty-repo")
+	require.NoError(os.MkdirAll(emptyRepo, 0o755))
+
+	probe := `
+import importlib.util
+import os
+import pathlib
+import sqlite3
+import sys
+import types
+
+if sqlite3.sqlite_version_info < (3, 43, 0):
+    print(f"SKIP_OLD_SQLITE:{sqlite3.sqlite_version}")
+    sys.exit(0)
+
+class FakeFaker:
+    @staticmethod
+    def seed(value):
+        pass
+
+fake_module = types.ModuleType("faker")
+fake_module.Faker = FakeFaker
+sys.modules["faker"] = fake_module
+
+module_path = pathlib.Path(os.environ["GENERATE_DEMO_DATA_PATH"])
+spec = importlib.util.spec_from_file_location("generate_demo_data", module_path)
+module = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(module)
+
+conn = sqlite3.connect(":memory:")
+try:
+    module.load_schema(conn)
+except FileNotFoundError as exc:
+    print(f"MISSING_SCHEMA:{exc}")
+    sys.exit(0)
+raise AssertionError("expected FileNotFoundError when schema.sql is absent")
+`
+	cmd := exec.CommandContext(t.Context(), "python3", "-B", "-c", probe)
+	cmd.Env = append(
+		os.Environ(),
+		"MSGVAULT_REPO="+emptyRepo,
+		"GENERATE_DEMO_DATA_PATH="+scriptCopy,
+	)
+	output, err := cmd.CombinedOutput()
+	require.NoError(err, string(output))
+	assert.Contains(t, string(output), "MISSING_SCHEMA:")
+	assert.Contains(t, string(output), "schema.sql")
+}
+
+func TestDocsScreenshotDemoDataPassesDaemonUpgrade(t *testing.T) {
+	require := require.New(t)
+	assert := assert.New(t)
+
+	repoRoot, err := filepath.Abs("..")
+	require.NoError(err)
+	dbPath := filepath.Join(t.TempDir(), "msgvault.db")
+
+	probe := `
+import importlib.util
+import os
+import pathlib
+import sqlite3
+import sys
+import types
+
+if sqlite3.sqlite_version_info < (3, 43, 0):
+    print(f"SKIP_OLD_SQLITE:{sqlite3.sqlite_version}")
+    sys.exit(0)
+
+class FakeFaker:
+    def __init__(self):
+        self._n = 0
+
+    @staticmethod
+    def seed(value):
+        pass
+
+    def name(self):
+        self._n += 1
+        return f"Test User {self._n}"
+
+    def user_name(self):
+        self._n += 1
+        return f"user{self._n}"
+
+    def sentence(self, *args, **kwargs):
+        return "Test subject."
+
+    def paragraphs(self, *args, **kwargs):
+        return ["Test body."]
+
+fake_module = types.ModuleType("faker")
+fake_module.Faker = FakeFaker
+sys.modules["faker"] = fake_module
+
+module_path = pathlib.Path(os.environ["GENERATE_DEMO_DATA_PATH"])
+spec = importlib.util.spec_from_file_location("generate_demo_data", module_path)
+module = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(module)
+
+module.TARGET_MESSAGES = 5
+conn = sqlite3.connect(os.environ["DEMO_DB_PATH"])
+try:
+    conn.execute("PRAGMA journal_mode=WAL")
+    module.load_schema(conn)
+    module.populate(conn)
+    conn.commit()
+finally:
+    conn.close()
+`
+	cmd := exec.CommandContext(t.Context(), "python3", "-B", "-c", probe)
+	cmd.Env = append(
+		os.Environ(),
+		"MSGVAULT_REPO="+repoRoot,
+		"GENERATE_DEMO_DATA_PATH="+filepath.Join(repoRoot, "docs", "screenshots", "generate_demo_data.py"),
+		"DEMO_DB_PATH="+dbPath,
+	)
+	output, err := cmd.CombinedOutput()
+	require.NoError(err, string(output))
+	if rest, ok := strings.CutPrefix(string(output), "SKIP_OLD_SQLITE:"); ok {
+		version := strings.TrimSpace(rest)
+		if os.Getenv("CI") != "" {
+			require.FailNowf("CI host python3 sqlite3 is too old for schema.sql", "got SQLite %s, need >= 3.43.0", version)
+		}
+		t.Skipf("host python3 links SQLite %s (< 3.43.0 required for OCTET_LENGTH in schema.sql)", version)
+	}
+
+	st, err := store.OpenContext(t.Context(), dbPath)
+	require.NoError(err)
+	t.Cleanup(func() {
+		require.NoError(st.Close())
+	})
+
+	finishUpgrade, err := st.PrepareSchemaForDaemonContext(t.Context())
+	require.NoError(err)
+	if finishUpgrade != nil {
+		require.NoError(finishUpgrade(t.Context()))
+	}
+	require.NoError(st.ValidateSchemaContext(t.Context()))
+
+	indexed, err := st.BackfillFTSContext(t.Context(), nil)
+	require.NoError(err)
+	// 5 synthetic messages + 10 messages in DEMO_THREAD_MESSAGES.
+	assert.Equal(int64(15), indexed)
+
+	stats, err := st.GetStatsContext(t.Context())
+	require.NoError(err)
+	assert.Equal(int64(15), stats.MessageCount)
+	assert.Equal(int64(2), stats.SourceCount)
 }
 
 func installScript(t *testing.T, repo, scriptRel string) string {
