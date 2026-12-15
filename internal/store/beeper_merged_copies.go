@@ -50,7 +50,11 @@ type mergedRow struct {
 	reason        string
 }
 
-type mergedMedia struct{ hash, filename, mime, role, contentID string }
+type mergedMedia struct {
+	hash, filename, mime, role, contentID                                                               string
+	size, width, height, duration, encryption                                                           sql.NullInt64
+	mediaType, thumbnailHash, thumbnailPath, sourceID, metadata, state, skipReason, roleSource, partKey sql.NullString
+}
 
 // PreviewBeeperMergedCopies reads candidate evidence without changing the archive.
 func (s *Store) PreviewBeeperMergedCopies(ctx context.Context) (BeeperMergedCopies, error) {
@@ -75,7 +79,7 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 		// Fence all proof inputs before the transaction takes its snapshot. A
 		// concurrent writer must not invalidate the owner or add a live reply.
 		if s.IsPostgreSQL() {
-			_, err := tx.ExecContext(ctx, `LOCK TABLE messages, sources, conversations, source_settings, source_merge_archive_only_messages, message_raw, message_bodies, attachments, participant_identifiers, labels, message_labels, reactions, message_recipients IN SHARE ROW EXCLUSIVE MODE`)
+			_, err := tx.ExecContext(ctx, `LOCK TABLE messages, sources, conversations, source_settings, source_merge_archive_only_messages, message_raw, message_bodies, attachments, participant_identifiers, labels, message_labels, reactions, message_recipients, loop_decisions IN SHARE ROW EXCLUSIVE MODE`)
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE messages SET id=id WHERE 1=0`)
@@ -275,13 +279,19 @@ func sameMergedTime(a, b sql.NullTime) bool {
 func readMergedEvidence(ctx context.Context, q mergedQuerier, r *mergedRow) error {
 	var raw []byte
 	var compression sql.NullString
-	err := q.QueryRowContext(ctx, `SELECT raw_data,compression FROM message_raw WHERE message_id = ?`, r.MessageID).Scan(&raw, &compression)
+	var format string
+	var encryption sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT raw_data,raw_format,compression,encryption_version FROM message_raw WHERE message_id = ?`, r.MessageID).Scan(&raw, &format, &compression, &encryption)
 	if errors.Is(err, sql.ErrNoRows) {
 		r.reason = "raw_missing"
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if format != "beeper_json" || (compression.Valid && compression.String != "none" && compression.String != "zlib" && compression.String != "") || (encryption.Valid && encryption.Int64 != 0) {
+		r.reason = "raw_unsupported"
+		return nil
 	}
 	raw, err = decodeMessageRaw(raw, compression)
 	if err != nil {
@@ -336,7 +346,7 @@ func readMergedEvidence(ctx context.Context, q mergedQuerier, r *mergedRow) erro
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT COALESCE(content_hash,''),COALESCE(filename,''),COALESCE(mime_type,''),attachment_role,COALESCE(content_id,''),storage_path FROM attachments WHERE message_id = ?`, r.MessageID)
+	rows, err := q.QueryContext(ctx, `SELECT COALESCE(content_hash,''),COALESCE(filename,''),COALESCE(mime_type,''),attachment_role,COALESCE(content_id,''),storage_path,size,width,height,duration_ms,encryption_version,media_type,thumbnail_hash,thumbnail_path,source_attachment_id,CAST(attachment_metadata AS TEXT),attachment_state,attachment_skip_reason,role_source,source_part_key FROM attachments WHERE message_id = ?`, r.MessageID)
 	if err != nil {
 		return err
 	}
@@ -345,7 +355,7 @@ func readMergedEvidence(ctx context.Context, q mergedQuerier, r *mergedRow) erro
 	for rows.Next() {
 		var m mergedMedia
 		var path string
-		if err := rows.Scan(&m.hash, &m.filename, &m.mime, &m.role, &m.contentID, &path); err != nil {
+		if err := rows.Scan(&m.hash, &m.filename, &m.mime, &m.role, &m.contentID, &path, &m.size, &m.width, &m.height, &m.duration, &m.encryption, &m.mediaType, &m.thumbnailHash, &m.thumbnailPath, &m.sourceID, &m.metadata, &m.state, &m.skipReason, &m.roleSource, &m.partKey); err != nil {
 			return err
 		}
 		if strings.TrimSpace(m.hash) == "" {
@@ -382,6 +392,13 @@ func readMergedEvidence(ctx context.Context, q mergedQuerier, r *mergedRow) erro
 // writes can fail independently. Participant IDs are intentionally conservative;
 // different scoped IDs are kept unless their equality is established elsewhere.
 func compareMergedDependents(ctx context.Context, q mergedQuerier, owner, copyID int64) (string, error) {
+	var hasDecision bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM loop_decisions WHERE message_id=?)`, copyID).Scan(&hasDecision); err != nil {
+		return "", err
+	}
+	if hasDecision {
+		return "loop_decision", nil
+	}
 	checks := []struct{ reason, query string }{
 		{"labels_differ", `SELECT EXISTS (SELECT 1 FROM message_labels cm JOIN labels cl ON cl.id=cm.label_id WHERE cm.message_id=? AND NOT EXISTS (SELECT 1 FROM message_labels om JOIN labels ol ON ol.id=om.label_id WHERE om.message_id=? AND ol.name=cl.name))`},
 		{"reactions_mismatch", `SELECT EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?) OR EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?)`},
@@ -410,49 +427,53 @@ func guardMergedReplies(ctx context.Context, q mergedQuerier, report *BeeperMerg
 	for _, row := range report.Hide {
 		candidates[row.MessageID] = row
 	}
-	for {
-		ids := make([]int64, 0, len(candidates))
-		for id := range candidates {
-			ids = append(ids, id)
+	ids := make([]int64, 0, len(candidates))
+	for id := range candidates {
+		ids = append(ids, id)
+	}
+	parents := make(map[int64][]int64)
+	var queue []int64
+	for start := 0; start < len(ids); start += 500 {
+		chunk := ids[start:min(start+500, len(ids))]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
 		}
-		drop := map[int64]bool{}
-		for start := 0; start < len(ids); start += 500 {
-			chunk := ids[start:min(start+500, len(ids))]
-			args := make([]any, len(chunk))
-			for i, id := range chunk {
-				args[i] = id
-			}
-			rows, err := q.QueryContext(ctx, `SELECT id,reply_to_message_id FROM messages WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL AND reply_to_message_id IN (`+placeholders(len(chunk))+`)`, args...)
-			if err != nil {
-				return err
-			}
-			for rows.Next() {
-				var child, parent int64
-				if err := rows.Scan(&child, &parent); err != nil {
-					rows.Close()
-					return err
-				}
-				if _, ok := candidates[child]; !ok {
-					drop[parent] = true
-				}
-			}
-			if err := rows.Err(); err != nil {
+		rows, err := q.QueryContext(ctx, `SELECT id,reply_to_message_id FROM messages WHERE deleted_at IS NULL AND deleted_from_source_at IS NULL AND reply_to_message_id IN (`+placeholders(len(chunk))+`)`, args...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var child, parent int64
+			if err := rows.Scan(&child, &parent); err != nil {
 				rows.Close()
 				return err
 			}
-			if err := rows.Close(); err != nil {
-				return err
+			if _, ok := candidates[child]; !ok {
+				queue = append(queue, parent)
+			} else {
+				parents[child] = append(parents[child], parent)
 			}
 		}
-		if len(drop) == 0 {
-			break
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
-		for id := range drop {
-			row := candidates[id]
-			row.Reason = "reply_target"
-			report.Keep = append(report.Keep, row)
-			delete(candidates, id)
+		if err := rows.Close(); err != nil {
+			return err
 		}
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		row, ok := candidates[id]
+		if !ok {
+			continue
+		}
+		row.Reason = "reply_target"
+		report.Keep = append(report.Keep, row)
+		delete(candidates, id)
+		queue = append(queue, parents[id]...)
 	}
 	report.Hide = report.Hide[:0]
 	for _, row := range candidates {

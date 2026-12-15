@@ -99,6 +99,10 @@ func TestBeeperMergedRepairCommand(t *testing.T) {
 func TestBeeperMergedRepairMaintenance(t *testing.T) {
 	assert.False(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged"}))
 	assert.True(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes"}))
+	assert.True(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes=1"}))
+	assert.True(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes=t"}))
+	assert.False(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes=false"}))
+	assert.False(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--yes", "--yes=0"}))
 	assert.True(t, manualSyncCLICommand([]string{"sync-beeper", "repair-merged", "--undo=batch"}))
 	assert.False(t, attachmentProducingCommand([]string{"sync-beeper", "repair-merged", "--yes"}))
 }

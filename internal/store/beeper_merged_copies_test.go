@@ -103,6 +103,26 @@ func TestBeeperMergedCopiesRepair(t *testing.T) {
 		require.Empty(t, report.Hide)
 		require.Equal(t, reason, report.Keep[0].Reason)
 	}
+	for _, update := range []string{
+		`raw_format='other'`, `compression='future'`, `encryption_version=1`,
+	} {
+		exec(`UPDATE message_raw SET `+update+` WHERE message_id=?`, copyID)
+		checkKeep("raw_unsupported")
+		exec(`UPDATE message_raw SET raw_format='beeper_json',compression='none',encryption_version=0 WHERE message_id=?`, copyID)
+	}
+	exec(`INSERT INTO attachments (message_id,storage_path,content_hash,attachment_metadata,thumbnail_hash,thumbnail_path) VALUES (?, 'path', 'hash', '{"key":"value"}', 'thumb', 'thumb/path')`, copyID)
+	exec(`INSERT INTO attachments (message_id,storage_path,content_hash) VALUES (?, 'path', 'hash')`, id)
+	checkKeep("attachments_mismatch")
+	exec(`UPDATE attachments SET attachment_metadata=NULL WHERE message_id=?`, copyID)
+	checkKeep("attachments_mismatch")
+	exec(`UPDATE attachments SET thumbnail_hash=NULL,thumbnail_path=NULL WHERE message_id=?`, copyID)
+	report, err := f.Store.PreviewBeeperMergedCopies(t.Context())
+	require.NoError(t, err)
+	require.Len(t, report.Hide, 1)
+	exec(`DELETE FROM attachments WHERE message_id IN (?,?)`, id, copyID)
+	exec(`INSERT INTO loop_decisions(message_id,state) VALUES (?, 'done')`, copyID)
+	checkKeep("loop_decision")
+	exec(`DELETE FROM loop_decisions WHERE message_id=?`, copyID)
 	exec(`UPDATE messages SET reply_to_message_id=? WHERE id=?`, copyID, id)
 	checkKeep("reply_target")
 	_, n, err = f.Store.ApplyBeeperMergedCopies(t.Context())
@@ -129,6 +149,14 @@ func TestBeeperMergedCopiesRepair(t *testing.T) {
 	exec(`INSERT INTO message_recipients (message_id,participant_id,recipient_type) VALUES (?,?,'mention')`, id, other)
 	checkKeep("mentions_mismatch")
 	exec(`UPDATE message_recipients SET participant_id=? WHERE message_id=?`, sender, id)
+	// Scoped fallback identities cannot prove that two opaque IDs name the same actor.
+	exec(`INSERT INTO participant_identifiers (participant_id,identifier_type,identifier_value) VALUES (?, 'beeper', 'beeper:5:other:20:@sender:example.test')`, other)
+	exec(`UPDATE reactions SET participant_id=? WHERE message_id=?`, other, copyID)
+	checkKeep("reactions_mismatch")
+	exec(`UPDATE reactions SET participant_id=? WHERE message_id=?`, sender, copyID)
+	exec(`UPDATE message_recipients SET participant_id=? WHERE message_id=?`, other, copyID)
+	checkKeep("mentions_mismatch")
+	exec(`UPDATE message_recipients SET participant_id=? WHERE message_id=?`, sender, copyID)
 	_, err = f.Store.UndoBeeperMergedCopies(t.Context(), "beeper-merged-unknown")
 	require.Error(t, err)
 	if !f.Store.IsPostgreSQL() {
@@ -205,4 +233,18 @@ func TestBeeperMergedCopiesPaging(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.Hide, 129)
 	require.Empty(t, report.Keep)
+	// A retained descendant keeps every candidate ancestor in the chain.
+	for i := 1; i < 129; i++ {
+		child := fmt.Sprintf("message-%03d", i)
+		parent := fmt.Sprintf("message-%03d", i-1)
+		exec(`UPDATE messages SET reply_to_message_id=(SELECT m.id FROM messages m JOIN sources s ON s.id=m.source_id WHERE s.identifier='other' AND m.source_message_id=?) WHERE source_message_id=? AND source_id=(SELECT id FROM sources WHERE identifier='other')`, parent, child)
+	}
+	exec(`UPDATE messages SET reply_to_message_id=(SELECT m.id FROM messages m JOIN sources s ON s.id=m.source_id WHERE s.identifier='other' AND m.source_message_id='message-128') WHERE source_message_id='message-128' AND source_id=?`, f.Source.ID)
+	report, err = f.Store.PreviewBeeperMergedCopies(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, report.Hide)
+	require.Len(t, report.Keep, 129)
+	for _, row := range report.Keep {
+		require.Equal(t, "reply_target", row.Reason)
+	}
 }
