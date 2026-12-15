@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/conversationpolicy"
 	"go.kenn.io/msgvault/internal/peoplesweep"
 )
 
@@ -547,28 +548,36 @@ func assertPersonSweepRunStillRunning(t *testing.T, f personSweepBudgetFixture) 
 	assert.Nil(t, completedAt)
 }
 
-func TestPersonSweepShowDeletedEvidence(t *testing.T) {
+func TestPersonSweepShowWithheldEvidence(t *testing.T) {
 	f, worker, _ := newProjectionFreshnessSweep(t)
-	attempts, err := f.store.ListPersonSweepAttempts(t.Context(), peoplesweep.AttemptFilter{Limit: 2})
+	ctx := t.Context()
+	attempts, err := f.store.ListPersonSweepAttempts(ctx, peoplesweep.AttemptFilter{Limit: 2})
 	require.NoError(t, err)
 	require.Len(t, attempts, 1)
+	checkWithheld := func() {
+		t.Helper()
+		got, err := f.store.GetPersonSweepAttemptChangesContext(ctx, attempts[0].ID)
+		require.NoError(t, err)
+		require.Len(t, got.Targets, 1)
+		require.Len(t, got.Targets[0].Decisions, 1)
+		evidence := got.Targets[0].Decisions[0].Evidence
+		require.Len(t, evidence, 1)
+		assert.True(t, evidence[0].ExcerptRemoved)
+		assert.False(t, evidence[0].Supported)
+		assert.Empty(t, got.EvidenceStatusEvents, "later support events belong to another generation")
+		data, err := json.Marshal(got)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "I live in Lisbon")
+		assert.NotContains(t, string(data), "source_ref")
+		assert.NotContains(t, string(data), "person-sweep/v1:")
+	}
+	require.NoError(t, f.store.SetConversationPolicyOverride(ctx, f.sourceID, "person-sweep-chat", conversationpolicy.Cold))
+	checkWithheld()
+	require.NoError(t, f.store.SetConversationPolicyOverride(ctx, f.sourceID, "person-sweep-chat", conversationpolicy.Full))
 	require.NoError(t, f.store.RemoveSource(f.sourceID))
+	checkWithheld()
 	runFreshnessSweep(t, worker, f.alicePersonID)
-
-	got, err := f.store.GetPersonSweepAttemptChangesContext(t.Context(), attempts[0].ID)
-	require.NoError(t, err)
-	require.Len(t, got.Targets, 1)
-	require.Len(t, got.Targets[0].Decisions, 1)
-	evidence := got.Targets[0].Decisions[0].Evidence
-	require.Len(t, evidence, 1)
-	assert.True(t, evidence[0].ExcerptRemoved)
-	assert.False(t, evidence[0].Supported)
-	assert.Empty(t, got.EvidenceStatusEvents, "later support events belong to another generation")
-	data, err := json.Marshal(got)
-	require.NoError(t, err)
-	assert.NotContains(t, string(data), "I live in Lisbon")
-	assert.NotContains(t, string(data), "source_ref")
-	assert.NotContains(t, string(data), "person-sweep/v1:")
+	checkWithheld()
 }
 
 func TestPersonSweepShowFailedAfterStatusCommit(t *testing.T) {

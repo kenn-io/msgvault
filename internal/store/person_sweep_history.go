@@ -334,7 +334,7 @@ func (s *Store) GetPersonSweepAttemptChangesContext(ctx context.Context, attempt
 	}
 	out.WriteAttribution.ProjectedWriteCount = a.ProjectedWrites
 	out.WriteAttribution.PerRow = "unavailable"
-	out.WriteAttribution.Reason = "generation_replay_or_no_op"
+	out.WriteAttribution.Reason = "no_write_link"
 	out.WriteAttribution.StatusOnly = "unavailable"
 	out.WriteAttribution.BriefRetirements = "unavailable"
 	out.WriteAttribution.UnlinkedReason = "no_attempt_link"
@@ -400,20 +400,29 @@ func (s *Store) personSweepDecisionTx(ctx context.Context, tx *loggedTx, personI
 		Replaced: "unavailable", ReplacedReason: "no_predecessor_link",
 	}
 	if d.Projection != nil {
-		state, err := personSweepProjectionStateTx(ctx, tx, personID, *d.Projection, d.DecisionKey)
-		if err != nil {
-			return out, err
-		}
 		out.Projection = &peoplesweep.AttemptProjection{
-			ProjectionRef: *d.Projection, State: state,
+			ProjectionRef: *d.Projection, State: "unavailable",
 			SupersededBy: "unavailable", SupersededByReason: "no_successor_link",
 		}
+		if err := readPersonSweepProjectionTx(ctx, tx, personID, d.DecisionKey, &out); err != nil {
+			return out, err
+		}
 	}
-	if d.Action != personfacts.DecisionApplied || d.ClaimKey == "" {
+	if d.ClaimKey == "" {
 		return out, nil
 	}
 	// A resolution may reconsider a claim from an earlier generation.
-	evidence, err := s.listPersonFactGenerationEvidenceTx(ctx, tx, personID, "c.claim_key = ?", d.ClaimKey)
+	var claimID int64
+	err := tx.QueryRowContext(ctx, `SELECT id, COALESCE(CAST(normalized_value_json AS TEXT), '')
+		FROM person_fact_claims WHERE person_id = ? AND claim_key = ?`, personID, d.ClaimKey).
+		Scan(&claimID, &out.NormalizedValue)
+	if err != nil {
+		return out, fmt.Errorf("read person sweep claim: %w", err)
+	}
+	if d.Action != personfacts.DecisionApplied {
+		return out, nil
+	}
+	evidence, err := listPersonSweepClaimEvidenceTx(ctx, tx, personID, claimID)
 	if err != nil {
 		return out, err
 	}
@@ -430,42 +439,94 @@ func (s *Store) personSweepDecisionTx(ctx context.Context, tx *loggedTx, personI
 		return out, err
 	}
 	for _, item := range evidence {
-		out.Evidence = append(out.Evidence, peoplesweep.AttemptEvidence{
+		e := peoplesweep.AttemptEvidence{
 			Key: item.Key, EventTime: item.Input.EventTime, Supported: item.Supported,
-			Excerpt: item.Input.Excerpt,
-		})
+			ExcerptRemoved: item.PolicyExcluded,
+		}
+		if !item.PolicyExcluded {
+			e.Excerpt = item.Input.Excerpt
+		}
+		out.Evidence = append(out.Evidence, e)
 	}
+	// The source-deleted event may not be recorded until the next sweep.
 	for _, i := range deleted {
+		out.Evidence[i].Supported = false
 		out.Evidence[i].Excerpt = ""
 		out.Evidence[i].ExcerptRemoved = true
 	}
 	return out, nil
 }
 
-func personSweepProjectionStateTx(ctx context.Context, tx *loggedTx, personID int64, ref personfacts.ProjectionRef, decisionKey string) (string, error) {
-	var current bool
-	var err error
-	switch ref.Kind {
+func listPersonSweepClaimEvidenceTx(ctx context.Context, tx *loggedTx, personID, claimID int64) ([]personfacts.Evidence, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT `+personFactEvidenceColumns+`
+		FROM person_fact_claim_evidence ce
+		JOIN person_fact_evidence e ON e.id = ce.evidence_id
+		WHERE ce.claim_id = ? AND e.person_id = ?
+		ORDER BY e.evidence_key, e.id`, claimID, personID)
+	if err != nil {
+		return nil, fmt.Errorf("list person sweep claim evidence: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var evidence []personfacts.Evidence
+	for rows.Next() {
+		item, err := scanPersonFactEvidence(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan person sweep claim evidence: %w", err)
+		}
+		evidence = append(evidence, item)
+	}
+	return evidence, rows.Err()
+}
+
+func readPersonSweepProjectionTx(ctx context.Context, tx *loggedTx, personID int64, decisionKey string, out *peoplesweep.AttemptDecision) error {
+	p := out.Projection
+	switch p.Kind {
 	case "person_attribute":
-		err = tx.QueryRowContext(ctx, `SELECT active_until IS NULL AND superseded_at IS NULL
-			FROM person_attribute_values WHERE person_id = ? AND id = ?`, personID, ref.RowID).Scan(&current)
+		row, err := scanPersonAttributeValue(tx.QueryRowContext(ctx, `SELECT `+personAttributeValueColumns+`
+			FROM person_attribute_values v JOIN attribute_definitions d ON d.id = v.definition_id
+			WHERE v.person_id = ? AND v.id = ?`, personID, p.RowID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read person sweep attribute: %w", err)
+		}
+		switch {
+		case row.SupersededAt != nil:
+			p.State = "superseded"
+		case row.ActiveUntil != nil:
+			p.State = "changed"
+		default:
+			p.State = "current"
+		}
+		// Only a retirement points directly at the value that was closed.
+		if out.Outcome != nil && *out.Outcome == personfacts.OutcomeValueRetired && row.ActiveUntil != nil {
+			value, err := personFactAttributeValueJSON(row.Value)
+			if err != nil {
+				return err
+			}
+			out.Replaced, out.ReplacedReason = string(value), ""
+		}
 	case personFactProjectionKindEmployment:
-		// Ownership by some fact decision is insufficient. An employment can
-		// be revised in place, and its source must still name this decision.
-		err = tx.QueryRowContext(ctx, `SELECT COALESCE(source_ref, '') = ?
+		var matches bool
+		var revision int64
+		err := tx.QueryRowContext(ctx, `SELECT COALESCE(source_ref, '') = ?, revision
 			FROM employments WHERE person_id = ? AND id = ?`,
-			personFactDecisionSourceRefPrefix+decisionKey, personID, ref.RowID).Scan(&current)
-	default:
-		return "unavailable", nil
+			personFactDecisionSourceRefPrefix+decisionKey, personID, p.RowID).Scan(&matches, &revision)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read person sweep employment: %w", err)
+		}
+		// Owner edits can preserve the reference. The decision does not
+		// record which revision it wrote when revising an existing row.
+		switch {
+		case !matches:
+			p.State = "changed"
+		case revision == 1:
+			p.State = "current"
+		}
 	}
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return "unavailable", nil
-	case err != nil:
-		return "", fmt.Errorf("read person sweep projection: %w", err)
-	case current:
-		return "current", nil
-	default:
-		return "changed", nil
-	}
+	return nil
 }

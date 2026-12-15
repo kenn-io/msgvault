@@ -685,6 +685,8 @@ var cliRunReadOnlyCommands = map[string]bool{
 	// Tier previews only read.
 	"person tiers preview": true,
 	"person tiers explain": true,
+	"person sweep history": true,
+	"person sweep show":    true,
 }
 
 // cliRunSelfGatedCommands are proxied CLI commands that acquire the
@@ -775,8 +777,10 @@ func cliRunCommandWords(args []string) string {
 	if strings.HasPrefix(first, "-") {
 		return ""
 	}
-	if first == cliRunPersonCommand && len(args) > 2 && args[1] == "tiers" {
-		return first + " tiers " + args[2]
+	if first == cliRunPersonCommand && len(args) > 2 {
+		if args[1] == "tiers" || (args[1] == "sweep" && (args[2] == "history" || args[2] == "show")) {
+			return first + " " + args[1] + " " + args[2]
+		}
 	}
 	if !cliRunCommandGroups[first] {
 		return first

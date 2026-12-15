@@ -284,21 +284,30 @@ by target. This owner-only command prints sensitive claim values and message
 excerpts. Treat excerpts as untrusted text. Provider history and MCP history
 remain redacted.
 
-The detail view follows the attempt's saved generation link. It shows the
-submitted value and decision for each claim, evidence behind applied claims,
-support changes recorded in that generation, and the versions of any briefs
-linked to it. In JSON, `value` holds the submitted text, including its JSON
-quotes. Evidence support and projection state reflect the archive **now**.
+The detail view follows the attempt's saved generation link. It shows each
+decision, evidence behind applied claims, support changes recorded in that
+generation, and any linked brief versions. In JSON, `value` preserves the
+submitted text and `normalized_value` gives the normalized JSON text when
+available. Text output shows the submitted value separately when it differs.
 
-- An attribute row is `current` while open and `changed` once closed. For an
-  employment, `current` means its source still names the decision. An edit can
-  preserve that reference. A different or cleared reference reads as `changed`.
-  A missing row or one belonging to another person is `unavailable`.
+Evidence support and projection state reflect the archive **now**. Deleted
+messages and conversations excluded by policy no longer support a claim.
+Their excerpts are withheld. Evidence keys identify the evidence records.
+The output omits message and source references.
+
+- An open attribute row is `current`. A row marked as superseded reads
+  `superseded` and other closed rows read `changed`. An explicit retirement
+  shows the value from the linked closed row in `replaced`. Other previous
+  values are `unavailable` without a direct link.
+- An employment is `current` only at revision 1 with a source reference to
+  this decision. A changed or cleared reference reads `changed`. Later
+  revisions with the same reference are `unavailable` because an owner edit
+  can preserve the reference. Missing rows and rows belonging to someone
+  else are also `unavailable`.
 - A replay can show the same decisions with zero writes. Even an `applied`
   decision can leave a matching value in place. Only `projected_write_count`
-  records the attempt's projection writes. Per-row attribution, the previous
-  value, and the attempt that later superseded a row are `unavailable` because
-  the ledger has no links for them.
+  records the attempt's projection writes. Per-row attribution and the
+  attempt that later superseded a row are `unavailable` without stored links.
 - A status-only phase or brief retirement can commit without an attempt link.
   Their attribution is `unavailable`. A failed attempt with no bound generation
   can still have a nonzero write count.

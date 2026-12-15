@@ -389,13 +389,14 @@ type AttemptDecision struct {
 	ClaimKey string `json:"claim_key"`
 	// Keep the submitted text verbatim, even for invalid JSON rejected by the resolver.
 	Value             string                       `json:"value"`
+	NormalizedValue   string                       `json:"normalized_value,omitempty"`
 	Action            personfacts.DecisionAction   `json:"action"`
 	Reason            personfacts.DecisionReason   `json:"reason"`
 	Outcome           *personfacts.DecisionOutcome `json:"outcome"`
 	CompetingClaimKey string                       `json:"competing_claim_key,omitempty"`
 	Projection        *AttemptProjection           `json:"projection,omitzero"`
 	Replaced          string                       `json:"replaced"`
-	ReplacedReason    string                       `json:"replaced_reason"`
+	ReplacedReason    string                       `json:"replaced_reason,omitempty"`
 	Evidence          []AttemptEvidence            `json:"evidence,omitempty"`
 }
 

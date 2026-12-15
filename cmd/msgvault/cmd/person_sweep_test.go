@@ -286,7 +286,7 @@ func TestPersonSweepCommandsUseDaemonWriter(t *testing.T) {
 			return nil
 		},
 	}
-	for _, args := range [][]string{{"run", "--limit", "3"}, {"status", "--json"}, {"history", "--limit", "4"}, {"show", " attempt-1 ", "--json"}} {
+	for _, args := range [][]string{{"run", "--limit", "3"}, {"status", "--json"}, {"history", "--limit", "4"}, {"show", "attempt-1", "--json"}, {"show", " --help "}} {
 		_, err := executePersonSweepCommand(t, deps, args...)
 		require.NoError(t, err)
 	}
@@ -295,6 +295,7 @@ func TestPersonSweepCommandsUseDaemonWriter(t *testing.T) {
 		{"person", "sweep", "status", "--json"},
 		{"person", "sweep", "history", "--limit=4"},
 		{"person", "sweep", "show", "--json", "attempt-1"},
+		{"person", "sweep", "show", " --help "},
 	}, got)
 }
 
@@ -379,7 +380,7 @@ func TestPersonSweepShow(t *testing.T) {
 		Model: "fixture", ModelVersion: "v1", ResolvedAt: now,
 		Policy: personfacts.PolicyContext{ProviderPolicyFingerprint: "fixture"},
 		Claims: []personfacts.ProposedClaim{{
-			Target: target, Relation: personfacts.RelationSupport, SubmittedValue: json.RawMessage(`"chat"`),
+			Target: target, Relation: personfacts.RelationSupport, SubmittedValue: json.RawMessage(`"  chat  "`),
 			Origin: personfacts.OriginExtraction, Confidence: personfacts.ConfidenceInputs{ReportedScore: 900},
 			Evidence: []personfacts.EvidenceInput{{
 				PersonID: id, SourceClass: personfacts.EvidencePublic, Directness: personfacts.DirectSelf,
@@ -402,11 +403,13 @@ func TestPersonSweepShow(t *testing.T) {
 		 'program', 'catalog', 'provider', ?, ?, ?)`), id, generation.GenerationID, now, now.Add(time.Second))
 	must.NoError(err)
 
-	output, err := executePersonSweepCommand(t, deps, "show", "attempt-1")
+	output, err := executePersonSweepCommand(t, deps, "show", " attempt-1 ")
 	must.NoError(err)
 	checks.Contains(output, "Attempt attempt-1  Run run-1")
 	checks.Contains(output, "attribute:"+target.Key)
-	checks.Contains(output, `recorded applied "chat"`)
+	checks.Contains(output, `recorded applied "chat"  submitted: "  chat  "`)
+	checks.Contains(output, "supported now=true")
+	checks.NotContains(output, "replays or no-op")
 	checks.Contains(output, "replaced: unavailable")
 	checks.Contains(output, "Use chat please")
 	checks.NotContains(output, "\x1b")
@@ -418,7 +421,8 @@ func TestPersonSweepShow(t *testing.T) {
 	must.Len(changes.Targets, 1)
 	must.Len(changes.Targets[0].Decisions, 1)
 	decision := changes.Targets[0].Decisions[0]
-	checks.Equal(`"chat"`, decision.Value)
+	checks.Equal(`"  chat  "`, decision.Value)
+	checks.Equal(`"chat"`, decision.NormalizedValue)
 	must.Len(decision.Evidence, 1)
 	checks.Equal(excerpt, decision.Evidence[0].Excerpt)
 	checks.NotContains(output, "example.test")

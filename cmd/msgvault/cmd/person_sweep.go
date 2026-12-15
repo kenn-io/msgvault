@@ -470,7 +470,8 @@ func newPersonSweepShowCommand(deps personSweepCommandDeps) *cobra.Command {
 				deps = deps.bind(ctx)
 			}
 			if !deps.isDaemonSubprocess() {
-				return deps.proxy(command, []string{id}, nil)
+				// Trimming before the daemon parses args could turn an ID into a flag.
+				return deps.proxy(command, args, nil)
 			}
 			st, cleanup, err := deps.openReadStore(ctx)
 			if err != nil {
@@ -503,7 +504,7 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 		fmt.Fprintf(&b, "Brief failure: %s\n", a.BriefFailureClass)
 	}
 	writes := a.WriteAttribution
-	fmt.Fprintf(&b, "Writes: projected_write_count=%d  Per-row attribution: %s (replays or no-op decisions)\n",
+	fmt.Fprintf(&b, "Writes: projected_write_count=%d  Per-row attribution: %s\n",
 		writes.ProjectedWriteCount, writes.PerRow)
 	fmt.Fprintf(&b, "Status-only phase: %s  Brief retirements: %s (no attempt links)\n", writes.StatusOnly, writes.BriefRetirements)
 	if a.Generation.ID == nil {
@@ -525,19 +526,30 @@ func writePersonSweepChanges(w io.Writer, a *peoplesweep.AttemptChanges) error {
 			if d.Outcome != nil {
 				outcome = string(*d.Outcome)
 			}
-			fmt.Fprintf(&b, "  recorded %s %s  reason: %s  outcome: %s\n    claim: %s  competing: %s\n",
-				d.Action, clean(d.Value), d.Reason, outcome, clean(d.ClaimKey), dashIfEmpty(clean(d.CompetingClaimKey)))
+			fmt.Fprintf(&b, "  recorded %s", d.Action)
+			if d.NormalizedValue != "" {
+				fmt.Fprintf(&b, " %s", clean(d.NormalizedValue))
+			}
+			if d.Value != d.NormalizedValue {
+				fmt.Fprintf(&b, "  submitted: %s", clean(d.Value))
+			}
+			fmt.Fprintf(&b, "  reason: %s  outcome: %s\n    claim: %s  competing: %s\n",
+				d.Reason, outcome, clean(d.ClaimKey), dashIfEmpty(clean(d.CompetingClaimKey)))
 			if p := d.Projection; p != nil {
 				fmt.Fprintf(&b, "    %s row %d: %s  superseded by: %s (no successor link)\n",
 					clean(p.Kind), p.RowID, p.State, p.SupersededBy)
 			}
-			fmt.Fprintf(&b, "    replaced: %s (no predecessor link)\n", d.Replaced)
+			fmt.Fprintf(&b, "    replaced: %s", clean(d.Replaced))
+			if d.ReplacedReason != "" {
+				fmt.Fprintf(&b, " (%s)", strings.ReplaceAll(d.ReplacedReason, "_", " "))
+			}
+			b.WriteByte('\n')
 			for _, e := range d.Evidence {
 				excerpt := strconv.Quote(clean(e.Excerpt))
 				if e.ExcerptRemoved {
 					excerpt = "(excerpt removed)"
 				}
-				fmt.Fprintf(&b, "    evidence %s %s  supported=%t  %s\n", clean(e.Key), e.EventTime.Format(time.RFC3339), e.Supported, excerpt)
+				fmt.Fprintf(&b, "    evidence %s %s  supported now=%t  %s\n", clean(e.Key), e.EventTime.Format(time.RFC3339), e.Supported, excerpt)
 			}
 		}
 	}
