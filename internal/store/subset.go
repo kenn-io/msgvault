@@ -2584,7 +2584,7 @@ func copyVCardResourceEnvelopes(ctx context.Context, tx *sql.Tx) error {
 // on a table not listed here is left as it is: the projection leaves such
 // mappings alone too.
 var vcardMappingOwnerTables = map[string]struct{}{
-	"persons": {}, "person_names": {}, "person_contact_points": {},
+	"participants": {}, "persons": {}, "person_names": {}, "person_contact_points": {},
 	"person_addresses": {}, "person_dates": {}, "person_categories": {},
 	"person_media": {}, "person_attribute_values": {}, "employments": {},
 	personRelationshipsTableName: {}, "person_relationship_reviews": {},

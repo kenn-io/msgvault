@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 )
 
 // CardDAVParticipantContact is a primary address for a newly published card.
@@ -13,7 +14,9 @@ type CardDAVParticipantContact struct {
 	Value         string             `json:"value"`
 }
 
-func (s *Store) initialCardDAVContactsTx(ctx context.Context, tx *loggedTx, personID int64) ([]CardDAVParticipantContact, error) {
+func (s *Store) initialCardDAVContactsTx(
+	ctx context.Context, tx *loggedTx, personID int64, saved []PersonContactPoint,
+) ([]CardDAVParticipantContact, error) {
 	var members []ParticipantIdentityMember
 	const manual = `SELECT participant_id FROM person_participants WHERE person_id = ? AND NOT carddav_owned`
 	if err := s.readParticipantIdentityMembers(ctx, tx.callerTransaction(), &members, manual, []any{personID}, true); err != nil {
@@ -22,6 +25,12 @@ func (s *Store) initialCardDAVContactsTx(ctx context.Context, tx *loggedTx, pers
 
 	var points []personCreateContactPoint
 	owners := make(map[string]int64)
+	for _, point := range saved {
+		if value, ok := point.NormalizedVCardAddress(); ok {
+			// Reserve the exported address so no participant adds it again.
+			owners[serviceFormattedContactKey(point.AddressKind, value)] = 0
+		}
+	}
 	add := func(id int64, point personCreateContactPoint) {
 		key := serviceFormattedContactKey(point.kind, point.normalized)
 		if _, seen := owners[key]; !seen {
@@ -52,8 +61,7 @@ func (s *Store) initialCardDAVContactsTx(ctx context.Context, tx *loggedTx, pers
 	if err := holders.load(ctx, tx); err != nil {
 		return nil, err
 	}
-	// A saved point already renders on its own person's card. Never copy it
-	// onto another person's card either, even under a service-specific spelling.
+	// Respect other profiles' ownership even under a service-specific spelling.
 	formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points, false)
 	if err != nil {
 		return nil, err
@@ -62,12 +70,15 @@ func (s *Store) initialCardDAVContactsTx(ctx context.Context, tx *loggedTx, pers
 	for _, point := range points {
 		key := serviceFormattedContactKey(point.kind, point.normalized)
 		people := holders.people[cardDAVParticipantAddress{point.kind, point.normalized}]
-		if len(formatted.persons[key]) > 0 || len(people) > 1 || len(people) == 1 && people[0] != personID {
+		if slices.ContainsFunc(formatted.persons[key], func(owner contactOwner) bool { return owner.id != personID }) ||
+			slices.ContainsFunc(people, func(id int64) bool { return id != personID }) {
 			continue
 		}
 		where, args := personCreateCuratedMatch(point.kind, point.normalized)
 		var held bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_contact_points c WHERE `+where+`)`, args...).Scan(&held); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM person_contact_points c WHERE `+where+` AND c.person_id <> ?
+		)`, append(args, personID)...).Scan(&held); err != nil {
 			return nil, fmt.Errorf("check published contact owner: %w", err)
 		}
 		if !held {

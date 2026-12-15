@@ -21,10 +21,12 @@ const ResourceMetadataFormatVersion = 1
 
 // Readers of format 1 import participant-owned lines as saved contact points
 // on refresh. Require the newer reader only on cards carrying those lines.
+const participantMetadataVersion = 2
+
 func resourceMetadataVersion(mappings []NativeMapping) int {
 	for _, mapping := range mappings {
 		if mapping.Table == "participants" {
-			return 2
+			return participantMetadataVersion
 		}
 	}
 	return ResourceMetadataFormatVersion
@@ -70,7 +72,7 @@ func UnmarshalResourceMetadata(data []byte) (ResourceEnvelope, error) {
 	if err := decodeStrictJSON(data, &metadata); err != nil {
 		return ResourceEnvelope{}, fmt.Errorf("decode vCard resource metadata: %w", err)
 	}
-	if metadata.FormatVersion != resourceMetadataVersion(metadata.NativeMappings) {
+	if metadata.FormatVersion < resourceMetadataVersion(metadata.NativeMappings) || metadata.FormatVersion > participantMetadataVersion {
 		return ResourceEnvelope{}, fmt.Errorf(
 			"unsupported vCard resource metadata format %d. Use a msgvault version that supports this metadata format", metadata.FormatVersion,
 		)

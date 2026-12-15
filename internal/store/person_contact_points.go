@@ -108,6 +108,26 @@ func (p PersonContactPoint) VCardProjection() (PersonContactPointVCardProjection
 	return projection, true
 }
 
+// NormalizedVCardAddress returns the email or phone the card actually carries.
+// A saved URI may override the original value used for profile lookups.
+func (p PersonContactPoint) NormalizedVCardAddress() (string, bool) {
+	if p.AddressKind != ContactAddressEmail && p.AddressKind != ContactAddressPhone {
+		return "", false
+	}
+	projection, ok := p.VCardProjection()
+	if !ok {
+		return "", false
+	}
+	value, _, err := vcard.ContactPointValue(vcard.Version40, vcard.Property{
+		Name: projection.Property, RawValue: projection.Value,
+	})
+	if err != nil {
+		return "", false
+	}
+	normalized, err := NormalizeServiceValue(nil, p.AddressKind, value)
+	return normalized, err == nil
+}
+
 type PersonContactPointInput struct {
 	AddressKind   ContactAddressKind `json:"address_kind"`
 	ServiceSlug   *string            `json:"service_slug,omitzero" nullable:"false"`

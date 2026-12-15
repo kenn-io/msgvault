@@ -24,15 +24,19 @@ func appendParticipantContacts(envelope vcard.ResourceEnvelope, contacts []store
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}
-	// MergeProperties appends new occurrences in edit order.
-	added := merged.PropertyTree[len(merged.PropertyTree)-len(contacts):]
-	for i, contact := range contacts {
+	// New edits receive consecutive ordinals, regardless of tree position.
+	for _, occurrence := range merged.PropertyTree {
+		i := occurrence.Identity.Ordinal - envelope.NextOccurrenceOrdinal
+		if i < 0 {
+			continue
+		}
+		contact := contacts[i]
 		field := "email_address"
 		if contact.Kind == store.ContactAddressPhone {
 			field = "phone_number"
 		}
 		merged.NativeMappings = append(merged.NativeMappings, vcard.NativeMapping{
-			Identity:  added[i].Identity,
+			Identity:  occurrence.Identity,
 			SourceRef: envelope.SourceRef, Table: "participants", RowID: contact.ParticipantID,
 			Field: field, Kind: vcard.HandlingNative,
 		})
@@ -63,10 +67,7 @@ func redundantParticipantContacts(envelope vcard.ResourceEnvelope, points []stor
 	}
 	saved := make(map[address]bool)
 	for _, point := range points {
-		if point.AddressKind != store.ContactAddressEmail && point.AddressKind != store.ContactAddressPhone {
-			continue
-		}
-		if normalized, err := store.NormalizeServiceValue(nil, point.AddressKind, point.OriginalValue); err == nil {
+		if normalized, ok := point.NormalizedVCardAddress(); ok {
 			saved[address{point.AddressKind, normalized}] = true
 		}
 	}
