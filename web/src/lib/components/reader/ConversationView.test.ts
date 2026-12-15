@@ -10,7 +10,10 @@ import ConversationView from './ConversationView.svelte';
 const telemetryEvents: unknown[] = [];
 const telemetryRequests: Promise<void>[] = [];
 beforeEach(() => { telemetryEvents.length = 0; telemetryRequests.length = 0; });
-afterEach(() => { vi.useRealTimers(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+function mockOffsetTop(getter: (this: HTMLElement) => number) {
+  vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(getter);
+}
 const createAPIClient = (fetchFn: typeof fetch) => createCaptureClient(async (input, init) => {
   const path = new URL((input as Request).url).pathname;
   if (path === '/api/v1/integrations/tasks/status') return Response.json({ state: 'disabled', message: 'Task integration is disabled.' });
@@ -42,7 +45,7 @@ function omittedMessage(id: number) {
 }
 
 describe('ConversationView', () => {
-  it.each([{ type: 'email', hasGap: true }, { type: 'slack', hasGap: false }])('shows a gap between $type cards: $hasGap', async ({ type, hasGap }) => {
+  it.each([{ type: 'email', hasGap: true }, { type: 'calendar_event', hasGap: false }])('shows a gap between $type cards: $hasGap', async ({ type, hasGap }) => {
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 1, messages: [message(1, type), message(2, type)],
       has_before: false, has_after: false, total: 2
@@ -129,28 +132,129 @@ describe('ConversationView', () => {
     expect(url.searchParams.get('anchor')).toBe('2');
   });
 
-  it('shows owner messages as plain You and participant affordances from API identities', async () => {
+  it('opens chat and mail participants from API identities', async () => {
     const onOpenPerson = vi.fn();
     const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
       id: 7, anchor_id: 2,
       messages: [
-        { ...message(2, 'whatsapp'), from: '', from_participant_id: 11, is_from_me: true },
-        { ...message(3, 'whatsapp'), from: 'Chat sender', from_participant_id: 22, to: ['Chat recipient'], to_participants: [{ display: 'Chat recipient', participant_id: 33 }] }
+        { ...message(2, 'whatsapp'), from: '', from_participant_id: 11, is_from_me: true, to: ['You', 'Chat recipient'], to_participants: [{ display: 'You', participant_id: 11 }, { display: 'Chat recipient', participant_id: 33 }] },
+        { ...message(3, 'whatsapp'), from: 'Chat sender', from_participant_id: 22 }
       ],
       has_before: false, has_after: false, total: 2
     }));
-    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
+    const chat = render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
 
-    const anchorCard = await screen.findByRole('article', { name: 'Message 2' });
-    expect(anchorCard.textContent).toContain('You');
-    expect(within(anchorCard).queryByRole('button', { name: 'You' })).toBeNull();
-    expect(anchorCard.textContent).not.toContain('Unknown sender');
-    await fireEvent.click(screen.getByRole('button', { name: /Expand message 3/ }));
+    await screen.findByRole('article', { name: /^Message 2 from / });
+    expect(screen.getByRole('article', { name: /^Message 3 from / }).textContent).toContain('Body 3');
+    const header = screen.getByRole('banner');
+    await fireEvent.click(within(header).getByRole('button', { name: 'Chat sender' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(22);
+    expect(within(header).queryByRole('button', { name: 'You' })).toBeNull();
+    await fireEvent.click(within(header).getByRole('button', { name: 'Chat recipient' }));
+    expect(onOpenPerson).toHaveBeenCalledWith(33);
+    chat.unmount();
+    onOpenPerson.mockClear();
+
+    const mailFetch = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2,
+      messages: [
+        { ...message(2), from: '', from_participant_id: 11, is_from_me: true },
+        { ...message(3), from: 'Mail sender', from_participant_id: 22, to: ['Mail recipient'], to_participants: [{ display: 'Mail recipient', participant_id: 33 }] }
+      ],
+      has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(mailFetch), conversationId: 7, anchorId: 2, titleAnchorId: 2, onOpenPerson });
+
+    const ownCard = await screen.findByRole('article', { name: 'Message 2' });
+    expect(ownCard.textContent).toContain('You');
+    expect(within(ownCard).queryByRole('button', { name: 'You' })).toBeNull();
+    expect(ownCard.textContent).not.toContain('Unknown sender');
+    await fireEvent.click(screen.getByRole('button', { name: /Preview 3/ }));
     const incomingCard = screen.getByRole('article', { name: 'Message 3' });
-    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Chat sender' }));
+    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Mail sender' }));
     expect(onOpenPerson).toHaveBeenNthCalledWith(1, 22);
-    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Chat recipient' }));
+    await fireEvent.click(within(incomingCard).getByRole('button', { name: 'Mail recipient' }));
     expect(onOpenPerson).toHaveBeenNthCalledWith(2, 33);
+  });
+
+  it.each([['mms', true], ['slack', false], ['email', false]])('renders an sms and %s conversation as chat bubbles: %s', async (second, isChat) => {
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'sms'), message(2, second)], has_before: false, has_after: false, total: 2
+    }));
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    if (isChat) {
+      expect(await screen.findByRole('banner')).toBeTruthy();
+      expect(screen.getByRole('article', { name: /^Message 1 from / }).textContent).toContain('Body 1');
+      expect(screen.queryByRole('button', { name: /Expand message/ })).toBeNull();
+    } else {
+      expect(await screen.findByRole('button', { name: /Expand message 1/ })).toBeTruthy();
+      expect(screen.queryByRole('banner')).toBeNull();
+    }
+  });
+
+  it('retries a failed chat bubble body load', async () => {
+    let bodyRequests = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.pathname === '/api/v1/messages/2') {
+        bodyRequests += 1;
+        if (bodyRequests === 1) return Response.json({ error: 'internal_error', message: 'Failed to retrieve message' }, { status: 500 });
+        return Response.json({ ...message(2, 'whatsapp'), body: 'Recovered body 2', body_html: '' });
+      }
+      return Response.json({ id: 7, anchor_id: 2, messages: [{ ...omittedMessage(2), message_type: 'whatsapp' }], has_before: false, has_after: false, total: 1 });
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('Failed to retrieve message');
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByText('Recovered body 2');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('keeps the reading position when earlier messages join the first bubble run', async () => {
+    const chat = (id: number) => ({ ...message(id, 'whatsapp'), sent_at: `2026-01-05T12:0${id}:00Z` });
+    const fetchFn = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL((input as Request).url);
+      if (url.searchParams.get('before') === '25' && url.searchParams.get('after') === '0') {
+        return Response.json({ id: 7, anchor_id: 2, messages: [chat(1), chat(2)], has_before: false, has_after: false, total: 2 });
+      }
+      return Response.json({ id: 7, anchor_id: 2, messages: [chat(2)], has_before: true, has_after: false, total: 2 });
+    });
+    // Message 2 sits 50px lower once message 1 is above it; a detached element reports 0, as in a browser.
+    mockOffsetTop(function () {
+      if (!this.isConnected) return 0;
+      const id = Number(this.getAttribute('data-message-id') ?? 0);
+      return id * 100 + (id === 2 && document.querySelector('[data-message-id="1"]') ? 50 : 0);
+    });
+    render(ConversationView, { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 });
+    await screen.findByRole('article', { name: /^Message 2 from / });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+    scroller.scrollTop = 70;
+    await fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
+    await screen.findByRole('article', { name: /^Message 1 from / });
+    await waitFor(() => expect(scroller.scrollTop).toBe(120));
+  });
+
+  it('leaves the thread where it is when a clicked bubble becomes the anchor', async () => {
+    mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({
+      id: 7, anchor_id: 2, messages: [message(1, 'whatsapp'), message(2, 'whatsapp'), message(3, 'whatsapp')],
+      has_before: false, has_after: false, total: 3
+    }));
+    const props = { client: createAPIClient(fetchFn), conversationId: 7, anchorId: 2, titleAnchorId: 2 };
+    const onAnchorChange = vi.fn();
+    const rendered = render(ConversationView, { ...props, onAnchorChange });
+    const bubble = await screen.findByRole('article', { name: /^Message 3 from / });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+
+    scroller.scrollTop = 70;
+    await fireEvent.click(bubble);
+    expect(onAnchorChange).toHaveBeenCalledWith(3);
+    await rendered.rerender({ ...props, anchorId: 3, onAnchorChange });
+    await tick();
+    expect(scroller.scrollTop).toBe(70);
   });
 
   it('sends optional start/end bounds when scoping to a chat burst day', async () => {
@@ -296,41 +400,31 @@ describe('ConversationView', () => {
   it('scrolls the requested anchor into view on an anchor change within the loaded window', async () => {
     // jsdom reports offsetTop as 0 everywhere; derive it from the message id
     // so revealAnchor's scroll target is observable per card.
-    const offsetTopDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetTop')!;
-    Object.defineProperty(HTMLElement.prototype, 'offsetTop', {
-      configurable: true,
-      get(this: HTMLElement) {
-        return Number(this.getAttribute('data-message-id') ?? 0) * 100;
-      }
+    mockOffsetTop(function () { return Number(this.getAttribute('data-message-id') ?? 0) * 100; });
+    const fetchFn = vi.fn<typeof fetch>(async input => {
+      if (new URL((input as Request).url).pathname === '/api/v1/messages/3') return Response.json(message(3));
+      return Response.json({
+        id: 7, anchor_id: 2, messages: [message(1), message(2), message(3)],
+        has_before: false, has_after: false, total: 3
+      });
     });
-    try {
-      const fetchFn = vi.fn<typeof fetch>(async input => {
-        if (new URL((input as Request).url).pathname === '/api/v1/messages/3') return Response.json(message(3));
-        return Response.json({
-          id: 7, anchor_id: 2, messages: [message(1), message(2), message(3)],
-          has_before: false, has_after: false, total: 3
-        });
-      });
-      const client = createAPIClient(fetchFn);
-      const rendered = render(ConversationView, {
-        props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 }
-      });
-      await screen.findByRole('article', { name: 'Message 2' });
-      const scroller = screen.getByRole('region', { name: 'Conversation thread' });
-      await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
+    const client = createAPIClient(fetchFn);
+    const rendered = render(ConversationView, {
+      props: { client, conversationId: 7, anchorId: 2, titleAnchorId: 2 }
+    });
+    await screen.findByRole('article', { name: 'Message 2' });
+    const scroller = screen.getByRole('region', { name: 'Conversation thread' });
+    await waitFor(() => expect(scroller.scrollTop).toBe(2 * 100 - 8));
 
-      scroller.scrollTop = 0;
-      await rendered.rerender({ client, conversationId: 7, anchorId: 3, titleAnchorId: 3 });
+    scroller.scrollTop = 0;
+    await rendered.rerender({ client, conversationId: 7, anchorId: 3, titleAnchorId: 3 });
 
-      expect(await screen.findByRole('article', { name: 'Message 3' })).toBeTruthy();
-      await waitFor(() => expect(scroller.scrollTop).toBe(3 * 100 - 8));
-      await waitFor(() => expect(fetchFn.mock.calls.map(([input]) => new URL((input as Request).url).pathname)).toEqual([
-        '/api/v1/conversations/7',
-        '/api/v1/messages/3'
-      ]));
-    } finally {
-      Object.defineProperty(HTMLElement.prototype, 'offsetTop', offsetTopDescriptor);
-    }
+    expect(await screen.findByRole('article', { name: 'Message 3' })).toBeTruthy();
+    await waitFor(() => expect(scroller.scrollTop).toBe(3 * 100 - 8));
+    await waitFor(() => expect(fetchFn.mock.calls.map(([input]) => new URL((input as Request).url).pathname)).toEqual([
+      '/api/v1/conversations/7',
+      '/api/v1/messages/3'
+    ]));
   });
 
   it('refetches only when the requested anchor falls outside the loaded window', async () => {

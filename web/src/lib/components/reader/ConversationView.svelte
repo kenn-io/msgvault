@@ -18,6 +18,8 @@
   import { isEmailMessageType } from '../../explore/models';
   import MessageCard from './MessageCard.svelte';
   import { gapLabel } from './mail-thread';
+  import ChatThread from './ChatThread.svelte';
+  import { CHAT_BUBBLE_TYPES } from './chat-thread';
   import { conversationTaskStatusKey, type TaskStatusLoader, type ConversationTaskStatus } from '../tasks/task-status';
   import { reportError, reportAction, reportWhenVisible } from '../../telemetry/actions';
 
@@ -168,6 +170,15 @@
   let loadedWindow: { conversation: number; start?: string; end?: string } | undefined;
   const anchorLoaded = $derived(messages.some((message) => message.id === activeAnchor));
   const loadedIDs = $derived(messages.map((message) => message.id));
+  // A chat (WhatsApp, iMessage, SMS…) reads as bubbles; mail and meetings keep the cards.
+  const isChat = $derived(messages.length > 0 && messages.every((message) => CHAT_BUBBLE_TYPES.has((message.message_type ?? '').toLowerCase())));
+  function selectChatMessage(id: number): void {
+    expanded.add(id);
+    ensureBody(id);
+    if (id === activeAnchor) return;
+    activeAnchor = id;
+    onAnchorChange?.(id);
+  }
   $effect(() => { if (error) return reportError(() => apiClient, () => 'message'); });
 
   // Expansion is local: a new anchor that is already inside the loaded
@@ -179,12 +190,12 @@
     const requestedStart = start;
     const requestedEnd = end;
     if (loadedWindow?.conversation === requestedConversation && loadedWindow.start === requestedStart && loadedWindow.end === requestedEnd && untrack(() => messages.some((message) => message.id === requestedAnchor))) {
+      if (untrack(() => activeAnchor) !== requestedAnchor) void revealAnchor(requestedAnchor);
       activeAnchor = requestedAnchor;
       untrack(() => {
         expanded.add(requestedAnchor);
         ensureBody(requestedAnchor);
       });
-      void revealAnchor(requestedAnchor);
       return;
     }
     activeAnchor = requestedAnchor;
@@ -316,7 +327,9 @@
       total = data.total;
       await tick();
       if (requestGeneration !== generation || !scroller) return;
-      if (firstCard && offset !== undefined) scroller.scrollTop = firstCard.offsetTop - offset;
+      // Rendering can replace the edge element (a chat bubble moves into an earlier run), so measure it again.
+      const edgeCard = direction === 'before' ? cardFor(edge.id) : undefined;
+      if (edgeCard && offset !== undefined) scroller.scrollTop = edgeCard.offsetTop - offset;
       // The clicked button is gone once its end is reached; keep focus in the thread.
       if (focusedEdge && !focusedEdge.isConnected) scroller.focus({ preventScroll: true });
     } catch (requestError) {
@@ -401,12 +414,15 @@
       subject: message.subject,
       sender: message.is_from_me ? 'You' : message.from,
       senderParticipantID: message.is_from_me ? undefined : message.from_participant_id,
+      ownerParticipantID: message.is_from_me ? message.from_participant_id : undefined,
       recipientParticipants: message.to_participants?.map((recipient) => ({ display: recipient.display, participantID: recipient.participant_id })),
       recipients: message.to ?? [],
       sentAt: message.sent_at,
       snippet: message.snippet,
       messageType: message.message_type,
       relatedMessageId: message.related_message_id,
+      fromMe: message.is_from_me,
+      bodyOmitted: message.body_omitted,
       body: message.body,
       bodyHtml: message.body_html,
       attachments: (message.attachments ?? []).map((attachment) => ({
@@ -448,6 +464,23 @@
       onretry={() => void loadConversation(conversationId, anchorId, start, end)} align="top" />
   {:else}
     {#if hasBefore}{@render pageControl('before')}{/if}
+    {#if isChat}
+      <ChatThread
+        client={apiClient}
+        messages={messages.map(archiveDetail)}
+        activeId={activeAnchor}
+        bodyPending={(id) => loadingBodies.has(id)}
+        {bodyErrors}
+        {viewModes}
+        onViewModeChange={changeViewMode}
+        onSelect={selectChatMessage}
+        onOpenPerson={onOpenPerson ? (participantID, messageID) => {
+          onAnchorChange?.(messageID);
+          onOpenPerson?.(participantID);
+        } : undefined}
+        {onOpenSettings}
+      />
+    {:else}
     <div class="message-thread">
       {#each messages as message, index (message.id)}
         {@const pause = index > 0 && isEmailMessageType(message.message_type ?? '') && isEmailMessageType(messages[index - 1]!.message_type ?? '')
@@ -478,6 +511,7 @@
         />
       {/each}
     </div>
+    {/if}
     {#if hasAfter}{@render pageControl('after')}{/if}
     {#if !anchorLoaded}
       <p role="alert">The selected message is not available in this conversation window.</p>

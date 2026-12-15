@@ -4,7 +4,7 @@ test('call and meeting links round trip through the real archive', async ({ page
   await loginToMeetingArchive(page, daemon);
   const [callID, meetingID] = daemon.chatwoot;
   await page.goto(`${daemon.origin}/messages/${callID}`);
-  const call = page.getByRole('article', { name: `Message ${callID}`, exact: true });
+  const call = page.getByRole('article', { name: new RegExp(`^Message ${callID} from `) });
   await expect(call).toContainText('Voice call with Example Customer');
   await call.getByRole('link', { name: 'Open meeting', exact: true }).click();
   const meeting = page.getByRole('article', { name: `Message ${meetingID}`, exact: true });
