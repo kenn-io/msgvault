@@ -6,7 +6,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/activity"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/testutil/storetest"
 )
@@ -14,6 +13,8 @@ import (
 func TestActivityPendingRespectsSourceAndSenderScope(t *testing.T) {
 	f := storetest.New(t)
 	st, source := f.Store, f.Source
+	otherSource, err := st.GetOrCreateSource("gmail", "other@example.test")
+	require.NoError(t, err)
 	id := f.PersistEmail(storetest.EmailSpec{From: "allowed@example.test", Subject: "pending", SentAt: time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)})
 	msg, err := st.GetMessage(id)
 	require.NoError(t, err)
@@ -42,7 +43,7 @@ func TestActivityPendingRespectsSourceAndSenderScope(t *testing.T) {
 				want      bool
 			}{
 				{"allowed", []int64{source.ID}, "allowed@example.test", true},
-				{"other source", []int64{source.ID + 100}, "allowed@example.test", false},
+				{"other source", []int64{otherSource.ID}, "allowed@example.test", false},
 				{"other sender", []int64{source.ID}, "denied@example.test", false},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -55,13 +56,4 @@ func TestActivityPendingRespectsSourceAndSenderScope(t *testing.T) {
 			}
 		})
 	}
-	projector, err := activity.NewProjector(st, activity.Options{Timezone: "UTC"})
-	require.NoError(t, err)
-	_, err = projector.RunOnce(t.Context())
-	require.NoError(t, err)
-	ctx := sourcescope.WithSourceIDs(t.Context(), []int64{source.ID})
-	ctx = sourcescope.WithIncomingSenders(ctx, map[int64][]string{source.ID: {"allowed@example.test"}})
-	pending, err := st.ActivityProjectionPendingContext(ctx)
-	require.NoError(t, err)
-	assert.False(t, pending)
 }

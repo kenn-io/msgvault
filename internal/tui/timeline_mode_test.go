@@ -838,10 +838,13 @@ func TestTimelineRetriesAReadRefusedByARebuild(t *testing.T) {
 				var msg timelineLoadedMsg
 				if background {
 					m.timelineState.request = timeline.Request{Date: "2027-03-14"}
-					m.timelineState.pending = timeline.Request{Date: "2027-03-13"}
-					m.timelineState.remember = true
-					m.timelineState.poll = 1
-					msg = timelineLoadedMsg{poll: 1, fetched: true, requestID: m.timelineState.requestID, err: timeline.ErrActivityRebuildRequired}
+					cmd := m.startTimelineRequest(timeline.Request{Date: "2027-03-13"}, true)
+					require.NotNil(t, cmd)
+					next, _ := m.Update(timelineLoadedMsg{requestID: m.timelineState.requestID, generation: m.presentationGeneration, err: errors.New("date unavailable")})
+					m = next.(Model)
+					next, _ = m.pollTimeline()
+					m = next.(Model)
+					msg = timelineLoadedMsg{poll: m.timelineState.poll, fetched: true, requestID: m.timelineState.requestID, err: timeline.ErrActivityRebuildRequired}
 				} else {
 					m.timelineState.result = nil
 					m.timelineState.request = timeline.Request{}

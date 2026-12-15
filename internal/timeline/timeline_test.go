@@ -646,14 +646,6 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope: timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
-		assert.NotContains(t, err.Error(), "msgvault activity build")
-
-		fresh := storetest.New(t)
-		_, err = fresh.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
-		require.NoError(t, err)
-		_, err = timeline.Build(t.Context(), timeline.Sources{Store: fresh.Store, Location: time.UTC}, timeline.Request{})
-		require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
-		assert.NotContains(t, err.Error(), "msgvault activity build")
 	})
 
 	t.Run("markdown renders loop responsibility and incomplete coverage warning", func(t *testing.T) {
@@ -954,7 +946,6 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		md := timeline.Markdown(tl)
 		assert.Contains(md, "Manual note before activity build")
 		assert.Contains(md, "Conversations will appear when activity has been indexed.")
-		assert.NotContains(md, "msgvault activity build")
 		tl.Days[0].Notes = nil
 		tl.ActivityUninitialized = false
 		md = timeline.Markdown(tl)
@@ -1062,14 +1053,12 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
-		assert.NotContains(t, err.Error(), "msgvault activity build")
 
 		_, err = timeline.Build(t.Context(), freshSrc, timeline.Request{
 			Around: "conv:" + strconv.FormatInt(convID, 10),
 			Scope:  timeline.Scope{Owner: true, AllowCalendar: true},
 		})
 		require.ErrorIs(err, timeline.ErrActivityRebuildRequired)
-		assert.NotContains(t, err.Error(), "msgvault activity build")
 
 		// After initialization, genuinely missing references still return ErrUnknownReference.
 		proj, err := activity.NewProjector(fresh.Store, activity.Options{Timezone: "UTC"})

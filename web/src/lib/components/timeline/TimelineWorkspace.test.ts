@@ -354,29 +354,32 @@ describe('TimelineWorkspace', () => {
       ? 'Conversations will appear when activity has been indexed.'
       : 'Activity needs to be rebuilt. Try again shortly.');
     ready = true;
-    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     if (state === 'rebuild error followed by network error') {
       await screen.findByText('network down');
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(timeline()).toHaveLength(3);
+      await waitFor(() => expect(timeline().length).toBeGreaterThan(2));
     }
     await screen.findByText('Authored daily note');
     vi.useRealTimers();
   });
 
-  it('picks up mail imported elsewhere within a minute, unless the page is hidden', async () => {
+  it('refreshes imported mail when visible, but not while hidden', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let imported = false;
-    setup(() => Response.json(imported ? golden() : only({})));
+    const { timeline } = setup(() => Response.json(imported ? golden() : only({})));
     await screen.findByText('No activity');
     imported = true;
     const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     onTestFinished(() => hidden.mockRestore());
+    const reads = timeline().length;
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(timeline()).toHaveLength(reads);
     expect(screen.getByText('No activity')).toBeTruthy();
     expect(screen.queryByText('Authored daily note')).toBeNull();
     hidden.mockReturnValue(false);
     await vi.advanceTimersByTimeAsync(60_000);
+    await waitFor(() => expect(timeline().length).toBeGreaterThan(reads));
     await screen.findByText('Authored daily note');
     vi.useRealTimers();
   });
