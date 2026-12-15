@@ -367,3 +367,49 @@ func TestBackupProgressRenderer_IdleTickerRepaintsThrottledEvent(t *testing.T) {
 		require.Contains(out, "1/2", "idle ticker must repaint the throttled event's counts")
 	})
 }
+
+func TestBackupProgressRenderer_PlainHeartbeatAndCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		oldInterval, oldTick := backupProgressTickInterval, backupProgressElapsedTick
+		backupProgressTickInterval, backupProgressElapsedTick = 2*time.Second, time.Second
+		defer func() { backupProgressTickInterval, backupProgressElapsedTick = oldInterval, oldTick }()
+		var buf bytes.Buffer
+		r := newBackupProgressRenderer(&buf, progressModePlain)
+		defer func() { r.finish(); synctest.Wait() }()
+		r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Done: 1, Total: 3, BytesDone: 1024})
+		r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Done: 2, Total: 3, BytesDone: 2048})
+		synctest.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Contains(t, buf.String(), "verify: 2/3")
+		require.Contains(t, buf.String(), "2s")
+		before := buf.String()
+		synctest.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, before, buf.String(), "idle ticks must respect the render interval")
+		r.handle(backup.ProgressEvent{Stage: backup.ProgressStageVerify, Done: 3, Total: 3, Final: true})
+		before = buf.String()
+		synctest.Sleep(4 * time.Second)
+		synctest.Wait()
+		require.Equal(t, before, buf.String(), "final must stop heartbeats for the stage")
+		r.handle(backup.ProgressEvent{Stage: backup.ProgressStageIntegrityCheck, Total: 1})
+		synctest.Sleep(2 * time.Second)
+		synctest.Wait()
+		require.Contains(t, buf.String(), "SQLite check: in progress 2s")
+		require.NotContains(t, buf.String(), "SQLite check: 0/1")
+		r.finish()
+		before = buf.String()
+		synctest.Sleep(4 * time.Second)
+		synctest.Wait()
+		require.Equal(t, before, buf.String(), "finish must stop heartbeats")
+	})
+}
+
+func TestBackupProgressRenderer_IntegrityIndeterminateTTY(t *testing.T) {
+	var buf bytes.Buffer
+	r := newTestBackupProgressRenderer(t, &buf, progressModeTTY)
+	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageIntegrityCheck, Total: 1})
+	require.Contains(t, buf.String(), "in progress")
+	require.NotContains(t, buf.String(), "%")
+	r.handle(backup.ProgressEvent{Stage: backup.ProgressStageIntegrityCheck, Done: 1, Total: 1, Final: true})
+	require.Contains(t, buf.String(), "100%")
+}
