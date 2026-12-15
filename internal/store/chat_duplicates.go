@@ -66,6 +66,13 @@ type chatPayload struct {
 	Attachments         []chatAttachment
 	RoomMention         bool
 	Discord             chatDiscordEvidence
+	BeeperReactions     []chatBeeperReaction
+}
+
+type chatBeeperReaction struct {
+	ParticipantID string `json:"participantID"`
+	ReactionKey   string `json:"reactionKey"`
+	Emoji         bool   `json:"emoji"`
 }
 
 type chatDiscordEvidence struct {
@@ -490,9 +497,10 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 		}
 		decoded, _, decodeErr := decodeMessageRawBounded(raw, compression, 16<<20, errors.New("beeper raw too large"))
 		var envelope struct {
-			Attachments     []any    `json:"attachments"`
-			LinkedMessageID string   `json:"linkedMessageID"`
-			Mentions        []string `json:"mentions"`
+			Attachments     []any                `json:"attachments"`
+			LinkedMessageID string               `json:"linkedMessageID"`
+			Mentions        []string             `json:"mentions"`
+			Reactions       []chatBeeperReaction `json:"reactions"`
 		}
 		if decodeErr != nil || len(bytes.TrimSpace(decoded)) == 0 || bytes.TrimSpace(decoded)[0] != '{' || json.Unmarshal(decoded, &envelope) != nil || len(envelope.Attachments) > len(p.Attachments) {
 			complete = false
@@ -501,6 +509,22 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 			complete = false
 		}
 		p.RoomMention = slices.Contains(envelope.Mentions, "@room")
+		p.BeeperReactions = envelope.Reactions
+		slices.SortFunc(p.BeeperReactions, func(a, b chatBeeperReaction) int {
+			if c := strings.Compare(a.ParticipantID, b.ParticipantID); c != 0 {
+				return c
+			}
+			if c := strings.Compare(a.ReactionKey, b.ReactionKey); c != 0 {
+				return c
+			}
+			if a.Emoji != b.Emoji {
+				if !a.Emoji {
+					return -1
+				}
+				return 1
+			}
+			return 0
+		})
 	}
 	return p, complete && count == len(p.Attachments) && (p.Text != "" || p.HTML != "" || len(p.Attachments) > 0), nil
 }
