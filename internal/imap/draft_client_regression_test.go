@@ -155,3 +155,24 @@ func TestRichDraftRejectsAmbiguousParagraphJoin(t *testing.T) {
 		require.Error(t, err, markup)
 	}
 }
+
+func TestMatchDraftTextRepeatedPrefixAndWhitespace(t *testing.T) {
+	repeated := strings.Repeat("a", 16000)
+	start, positions := matchDraftText(repeated+"b", repeated+"c")
+	require.Equal(t, -1, start)
+	require.Nil(t, positions)
+	start, positions = matchDraftText(repeated+"b end", repeated+"c end")
+	require.Equal(t, -1, start)
+	require.Nil(t, positions)
+
+	start, positions = matchDraftText(repeated+"b \tend", repeated+"b end")
+	require.Equal(t, 0, start)
+	require.Equal(t, -1, positions[len(repeated)+2])
+	require.Equal(t, len(repeated)+2, positions[len(repeated)+3])
+
+	start, positions = matchDraftText("prefix\t  Hello\nworld!", " Hello world")
+	require.Equal(t, len("prefix"), start)
+	require.Equal(t, []int{0, -1, -1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, positions)
+	_, err := editDraftHTML("<p>a b</p>", "a  b", "a b")
+	require.ErrorContains(t, err, "ambiguous whitespace")
+}

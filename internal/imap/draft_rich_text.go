@@ -113,40 +113,79 @@ func terminalDraftBreak(suffix string) (int, int, bool) {
 // runs are deliberately unmappable so edits there fail closed.
 func matchDraftText(plain, value string) (int, []int) {
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
-	for start := range len(plain) {
-		i, j := start, 0
-		positions := []int{0}
-		for i < len(plain) && j < len(value) {
-			if isSpace(plain[i]) && isSpace(value[j]) {
-				pi, pj := i, j
-				for i < len(plain) && isSpace(plain[i]) {
+	if len(plain) == 0 {
+		return -1, nil
+	}
+	start := -1
+	if value == "" {
+		start = 0
+	} else if strings.IndexAny(value, " \t\r\n") < 0 {
+		start = strings.Index(plain, value)
+	} else if strings.Trim(value, " \t\r\n") == "" {
+		start = strings.IndexAny(plain, " \t\r\n")
+	} else {
+		// Search once in collapsed text, then translate only the winning
+		// offset. This avoids allocating positions for every failed prefix.
+		collapse := func(s string) string {
+			var out strings.Builder
+			out.Grow(len(s))
+			for i := 0; i < len(s); {
+				if isSpace(s[i]) {
+					out.WriteByte(' ')
+					for i < len(s) && isSpace(s[i]) {
+						i++
+					}
+				} else {
+					out.WriteByte(s[i])
 					i++
 				}
-				for j < len(value) && isSpace(value[j]) {
-					j++
-				}
-				for k := 1; k <= i-pi; k++ {
-					pos := -1
-					if i-pi == j-pj {
-						pos = pj + k
-					} else if k == i-pi {
-						pos = j
+			}
+			return out.String()
+		}
+		at := strings.Index(collapse(plain), collapse(value))
+		if at >= 0 {
+			start = 0
+			for n := 0; n < at; n++ {
+				if isSpace(plain[start]) {
+					for start < len(plain) && isSpace(plain[start]) {
+						start++
 					}
-					positions = append(positions, pos)
+				} else {
+					start++
 				}
-			} else if plain[i] == value[j] {
-				i++
-				j++
-				positions = append(positions, j)
-			} else {
-				break
 			}
 		}
-		if j == len(value) {
-			return start, positions
+	}
+	if start < 0 {
+		return -1, nil
+	}
+	i, j := start, 0
+	positions := []int{0}
+	for j < len(value) {
+		if isSpace(plain[i]) && isSpace(value[j]) {
+			pi, pj := i, j
+			for i < len(plain) && isSpace(plain[i]) {
+				i++
+			}
+			for j < len(value) && isSpace(value[j]) {
+				j++
+			}
+			for k := 1; k <= i-pi; k++ {
+				pos := -1
+				if i-pi == j-pj {
+					pos = pj + k
+				} else if k == i-pi {
+					pos = j
+				}
+				positions = append(positions, pos)
+			}
+		} else {
+			i++
+			j++
+			positions = append(positions, j)
 		}
 	}
-	return -1, nil
+	return start, positions
 }
 
 // Preserve significant inserted spaces in HTML, including at text-node edges.
