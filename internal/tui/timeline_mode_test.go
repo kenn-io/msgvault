@@ -860,6 +860,18 @@ func TestTimelineRetriesAReadRefusedByARebuild(t *testing.T) {
 				if background {
 					assert.Equal(t, "2027-03-14", updated.timelineState.pending.Date)
 					assert.False(t, updated.timelineState.remember)
+					next, poll = updated.Update(timelineLoadedMsg{requestID: updated.timelineState.requestID, generation: updated.presentationGeneration, err: errors.New("daemon unavailable")})
+					updated, ok = next.(Model)
+					require.True(t, ok)
+					require.NotNil(t, poll)
+					next, refresh := updated.Update(poll())
+					require.NotNil(t, refresh)
+					updated, ok = next.(Model)
+					require.True(t, ok)
+					next, _ = updated.Update(refresh())
+					updated, ok = next.(Model)
+					require.True(t, ok)
+					assert.NoError(t, updated.timelineState.err)
 				} else {
 					assert.True(t, updated.timelineState.loading)
 					assert.NoError(t, updated.timelineState.err)
@@ -921,35 +933,6 @@ func TestTimelineBackgroundRefreshFailureKeepsResults(t *testing.T) {
 		backend, ok := updated.timelineBackend.(*timelineModeBackend)
 		require.True(t, ok)
 		assert.Len(t, backend.requests, 1)
-		assert.NoError(t, updated.timelineState.err)
-	})
-}
-
-func TestTimelineRefusedRefreshRetryKeepsPollingAfterNetworkError(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		m := timelineModeModel()
-		m.timelineState.request = timeline.Request{Mode: timeline.ModeDay, Date: "2027-03-14"}
-		m.timelineState.poll = 1
-		next, poll := m.Update(timelineLoadedMsg{poll: 1, fetched: true, requestID: m.timelineState.requestID, err: timeline.ErrActivityRebuildRequired})
-		updated, ok := next.(Model)
-		require.True(t, ok)
-		require.NotNil(t, poll)
-		next, retry := updated.Update(poll())
-		updated, ok = next.(Model)
-		require.True(t, ok)
-		require.NotNil(t, retry)
-		defer updated.cancelTimelineRequest()
-		next, poll = updated.Update(timelineLoadedMsg{requestID: updated.timelineState.requestID, generation: updated.presentationGeneration, err: errors.New("daemon unavailable")})
-		updated, ok = next.(Model)
-		require.True(t, ok)
-		require.NotNil(t, poll)
-		next, refresh := updated.Update(poll())
-		require.NotNil(t, refresh)
-		updated, ok = next.(Model)
-		require.True(t, ok)
-		next, _ = updated.Update(refresh())
-		updated, ok = next.(Model)
-		require.True(t, ok)
 		assert.NoError(t, updated.timelineState.err)
 	})
 }

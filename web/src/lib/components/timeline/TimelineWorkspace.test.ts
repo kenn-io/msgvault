@@ -338,10 +338,13 @@ describe('TimelineWorkspace', () => {
     expect(screen.getByText("1 recurring calendar event couldn't be expanded, so meetings may be missing.")).toBeTruthy();
   });
 
-  it.each(['uninitialized', 'rebuild error'])('refreshes after %s until imported activity appears', async (state) => {
+  it.each(['uninitialized', 'rebuild error', 'rebuild error followed by network error'])('refreshes after %s until imported activity appears', async (state) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let ready = false;
-    setup(() => {
+    let attempt = 0;
+    const { timeline } = setup(() => {
+      attempt++;
+      if (state === 'rebuild error followed by network error' && attempt === 2) throw new TypeError('network down');
       if (ready) return Response.json(golden());
       return state === 'uninitialized'
         ? Response.json(only({ activity_uninitialized: true }))
@@ -352,25 +355,13 @@ describe('TimelineWorkspace', () => {
       : 'Activity needs to be rebuilt. Try again shortly.');
     ready = true;
     await vi.advanceTimersByTimeAsync(10_000);
+    if (state === 'rebuild error followed by network error') {
+      await screen.findByText('network down');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(timeline()).toHaveLength(3);
+    }
     await screen.findByText('Authored daily note');
     vi.useRealTimers();
-  });
-
-  it('keeps retrying after a network error during an index rebuild', async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    let attempt = 0;
-    const { timeline } = setup(() => {
-      attempt++;
-      if (attempt === 1) return Response.json({ error: 'activity_rebuild_required' }, { status: 503 });
-      if (attempt === 2) throw new TypeError('network down');
-      return Response.json(golden());
-    });
-    await screen.findByText('Activity needs to be rebuilt. Try again shortly.');
-    await vi.advanceTimersByTimeAsync(10_000);
-    await screen.findByText('network down');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(timeline()).toHaveLength(3);
-    await screen.findByText('Authored daily note');
   });
 
   it('picks up mail imported elsewhere within a minute, unless the page is hidden', async () => {

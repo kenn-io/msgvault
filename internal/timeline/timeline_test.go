@@ -647,6 +647,13 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		})
 		require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
 		assert.NotContains(t, err.Error(), "msgvault activity build")
+
+		fresh := storetest.New(t)
+		_, err = fresh.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
+		require.NoError(t, err)
+		_, err = timeline.Build(t.Context(), timeline.Sources{Store: fresh.Store, Location: time.UTC}, timeline.Request{})
+		require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
+		assert.NotContains(t, err.Error(), "msgvault activity build")
 	})
 
 	t.Run("markdown renders loop responsibility and incomplete coverage warning", func(t *testing.T) {
@@ -949,7 +956,10 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Contains(md, "Conversations will appear when activity has been indexed.")
 		assert.NotContains(md, "msgvault activity build")
 		tl.Days[0].Notes = nil
-		assert.Contains(timeline.Markdown(tl), "- (no projected activity)")
+		tl.ActivityUninitialized = false
+		md = timeline.Markdown(tl)
+		assert.Contains(md, "- (no projected activity)")
+		assert.NotContains(md, "Conversations will appear when activity has been indexed.")
 	})
 
 	t.Run("over ten upcoming meetings tomorrow caps at ten and sets Truncated", func(t *testing.T) {
@@ -1362,15 +1372,6 @@ func TestTimelineDayRelationshipAnchorAndCalendarPermission(t *testing.T) {
 		assert.Equal("2023-03-01", tl.History[2].Time.UTC().Format(time.DateOnly))
 		assert.Equal(timeline.Window{From: "2023-03-01", To: "2023-03-15"}, tl.Window)
 	})
-}
-
-func TestTimelineActiveTimezoneTransitionOmitsCommand(t *testing.T) {
-	f := storetest.New(t)
-	_, err := f.Store.ClaimActivityTimezoneTransitionContext(t.Context(), "America/New_York")
-	require.NoError(t, err)
-	_, err = timeline.Build(t.Context(), timeline.Sources{Store: f.Store, Location: time.UTC}, timeline.Request{})
-	require.ErrorIs(t, err, timeline.ErrActivityRebuildRequired)
-	assert.NotContains(t, err.Error(), "msgvault activity build")
 }
 
 func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
