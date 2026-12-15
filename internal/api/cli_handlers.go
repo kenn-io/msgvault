@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/deletion"
 	msgexport "go.kenn.io/msgvault/internal/export"
+	"go.kenn.io/msgvault/internal/githubsync"
 	"go.kenn.io/msgvault/internal/identityops"
 	imapclient "go.kenn.io/msgvault/internal/imap"
 	"go.kenn.io/msgvault/internal/opserr"
@@ -1465,6 +1466,9 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if len(req.Args) >= 2 && req.Args[0] == "person" && req.Args[1] == "create" {
+		s.refreshIdentityCacheState(r.Context())
+	}
 	if err := writeEvent(CLIRunEvent{Type: cliStreamEventTypeComplete}); err != nil {
 		s.logger.Error("failed to stream CLI run completion event", "error", err)
 	}
@@ -1772,6 +1776,8 @@ func cliRunCommandAllowed(args []string) bool {
 			return cliRunPersonEnrichmentAllowed(args[2:])
 		}
 		switch args[1] {
+		case "create":
+			return cliRunPersonCreateAllowed(args[2:])
 		case "provider":
 			return cliRunPersonProviderArgsAllowed(args[2], args[3:])
 		case "sweep":
@@ -1894,6 +1900,20 @@ func cliRunCommandAllowed(args []string) bool {
 	default:
 		return false
 	}
+}
+
+// cliRunPersonCreateAllowed admits only the GitHub profile seed of person
+// create. The daemon runs it because it holds the token and the caller cannot
+// supply the profile; every other create is a daemon REST request.
+func cliRunPersonCreateAllowed(args []string) bool {
+	flags := clirun.NewFlagSet()
+	login := flags.String("github", "", "")
+	ifExists := flags.String("if-exists", "", "")
+	flags.Bool("json", false, "")
+	if clirun.Parse(flags, args) != nil || flags.NArg() != 0 || !githubsync.ValidLogin(*login) {
+		return false
+	}
+	return *ifExists == "" || *ifExists == "error" || *ifExists == "return"
 }
 
 func cliRunPersonProviderArgsAllowed(operation string, args []string) bool {
