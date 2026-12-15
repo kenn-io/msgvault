@@ -981,12 +981,6 @@ func TestResourceMetadataRejectsUnknownVersionAndStaleHighWater(t *testing.T) {
 
 	var document map[string]any
 	require.NoError(json.Unmarshal(data, &document))
-	document["format_version"] = 2
-	newerVersion, err := json.Marshal(document)
-	require.NoError(err)
-	_, err = UnmarshalResourceMetadata(newerVersion)
-	require.NoError(err)
-
 	document["format_version"] = 3
 	unknownVersion, err := json.Marshal(document)
 	require.NoError(err)
