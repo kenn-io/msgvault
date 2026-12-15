@@ -12,11 +12,9 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
-// forwardDraftAttachmentWrites carries a generated forward's catalog rows onto
-// its replacement message. It returns nil for other drafts, which carry no
-// attachments.
+// forwardDraftAttachmentWrites carries retained catalog rows onto a replacement draft.
 func (a *storeAPIAdapter) forwardDraftAttachmentWrites(ctx context.Context, currentMessageID int64, replacement imaplib.ReplyDraft) ([]store.AttachmentWrite, error) {
-	if !imaplib.IsGeneratedForward(replacement.Raw) {
+	if replacement.Parsed == nil || len(replacement.Parsed.Attachments) == 0 {
 		return nil, nil
 	}
 	refs, err := a.store.MessageMIMEAttachmentsContext(ctx, currentMessageID)

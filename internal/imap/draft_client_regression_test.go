@@ -71,3 +71,32 @@ func TestClientRichDraftEmptyThenEdit(t *testing.T) {
 	require.Equal(t, "Again", edited.Parsed.BodyText)
 	require.Contains(t, edited.Parsed.BodyHTML, "<b>Again</b>")
 }
+
+func TestClientRichDraftWhitespaceAndDecorations(t *testing.T) {
+	for _, tc := range []struct{ name, plain, markup, edit, want string }{
+		{"wrapped", "Hello\nworld", "<p>Hello world</p>", "Hello\nfriend", "<p>Hello friend</p>"},
+		{"html whitespace", "Hello world", "<p>Hello  world</p>", "Hello friend", "<p>Hello  friend</p>"},
+		{"insert spaces", "Hello world", "<p>Hello world</p>", "Hello  world", "Hello &#160;world"},
+		{"leading spaces", "Hello", "<p>Hello</p>", "  Hello", "&#160;&#160;Hello"},
+		{"link and quote", "Hello link <https://example.test>\n> quoted", "<p>Hello <a href=\"https://example.test\">link</a></p><blockquote>quoted</blockquote>", "Hi link <https://example.test>\n> quoted", "<p>Hi <a href=\"https://example.test\">link</a></p><blockquote>quoted</blockquote>"},
+		{"trailing newline", "Hello\n", "<p>Hello</p>", "Hello\n\n", "Hello<br>"},
+		{"removed terminal newline", "Hello\n", "<p>Hello</p>", "Hello", "<p>Hello</p>"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+			require.NoError(t, err)
+			require.Contains(t, got, tc.want)
+		})
+	}
+	_, err := editDraftHTML("<p>Hello <a>link</a></p>", "Hello link <https://example.test>", "Hello link <https://other.test>")
+	require.Error(t, err)
+}
+
+func TestClientRichDraftFlowedBecomesFixed(t *testing.T) {
+	raw := []byte("From: sender@example.com\r\nTo: recipient@example.com\r\nContent-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: text/plain; format=flowed; delsp=yes\r\n\r\nHello world\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>Hello world</p>\r\n--a--\r\n")
+	draft, err := BuildIMAPDraftReplacement(raw, "Hello friend", time.Time{}, "new@example.com")
+	require.NoError(t, err)
+	require.NotContains(t, string(draft.Raw), "format=flowed")
+	require.NotContains(t, string(draft.Raw), "delsp=yes")
+	require.Contains(t, string(draft.Raw), "MIME-Version: 1.0")
+}

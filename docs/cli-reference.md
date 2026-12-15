@@ -928,9 +928,11 @@ options.
 
 In a draft created with `draft-forward`, `draft-edit --body` replaces your note
 and keeps the quoted text and attachments. A draft saved by a mail client with
-matching plain-text and HTML alternatives can also be edited; the edit updates
+plain-text and HTML alternatives can also be edited; the edit updates
 both alternatives and preserves unrelated formatting, inline images, and
-attachments. Drafts with mismatched alternatives or unsupported MIME structures
+attachments. Plain-only decorations such as link URLs and quote prefixes can be
+retained when the edit can be located safely in the HTML. HTML-only drafts,
+edits that cannot be located safely, and unsupported MIME structures
 return `invalid_draft` before changing the provider draft.
 
 `draft-get` reads retained archive content, including discarded drafts, without

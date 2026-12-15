@@ -24,6 +24,9 @@ type richDraftBody struct {
 
 // renderRichDraft edits the existing plain and HTML alternatives together.
 func renderRichDraft(envelope plainTextEnvelope, body string, now time.Time, currentRaw []byte, original io.Reader, mediaType string, params map[string]string, parsed *msgmime.Message) (ReplyDraft, error) {
+	if _, err := renderPlainTextDraft(envelope, body, now); err != nil {
+		return ReplyDraft{}, err
+	}
 	if parsed.BodyHTML == "" || params["boundary"] == "" {
 		return ReplyDraft{}, errors.New("draft replacement does not support a message without matching plain-text and HTML alternatives")
 	}
@@ -34,15 +37,11 @@ func renderRichDraft(envelope plainTextEnvelope, body string, now time.Time, cur
 	// Read the actual plain part. The envelope parser may synthesize text
 	// from HTML when the explicit plain alternative is empty.
 	probe := &richDraftBody{}
-	if err := probe.multipart(multipart.NewWriter(io.Discard), bytes.NewReader(source), mediaType, params["boundary"], params["start"], 0); err != nil {
+	if err := probe.multipart(nil, bytes.NewReader(source), mediaType, params["boundary"], params["start"], 0); err != nil {
 		return ReplyDraft{}, err
 	}
 	if !probe.foundPlain || !probe.foundHTML {
 		return ReplyDraft{}, errors.New("draft replacement does not support a message without matching plain-text and HTML alternatives")
-	}
-	normalize := func(s string) string { return strings.Join(strings.Fields(s), " ") }
-	if normalize(probe.originalPlain) != normalize(msgmime.StripHTML(parsed.BodyHTML)) {
-		return ReplyDraft{}, errors.New("draft text and HTML alternatives differ")
 	}
 	richHTML, err := editDraftHTML(parsed.BodyHTML, probe.originalPlain, body)
 	if err != nil {
@@ -59,10 +58,6 @@ func renderRichDraft(envelope plainTextEnvelope, body string, now time.Time, cur
 	if !update.foundPlain || !update.foundHTML {
 		return ReplyDraft{}, errors.New("draft replacement does not support a message without matching plain-text and HTML alternatives")
 	}
-	// Validate the envelope using the same rendering path as plain drafts.
-	if _, err := renderPlainTextDraft(envelope, body, now); err != nil {
-		return ReplyDraft{}, err
-	}
 	var raw bytes.Buffer
 	if err := writeRichHeaders(&raw, currentRaw, now, envelope.MessageID, mime.FormatMediaType(mediaType, params)); err != nil {
 		return ReplyDraft{}, err
@@ -71,9 +66,6 @@ func renderRichDraft(envelope plainTextEnvelope, body string, now time.Time, cur
 	parsedReplacement, err := msgmime.Parse(raw.Bytes())
 	if err != nil {
 		return ReplyDraft{}, fmt.Errorf("parse rich replacement: %w", err)
-	}
-	if normalize(msgmime.StripHTML(parsedReplacement.BodyHTML)) != normalize(body) {
-		return ReplyDraft{}, errors.New("draft edit cannot preserve matching alternatives")
 	}
 	// An empty plain part can make the MIME parser synthesize Markdown from
 	// the HTML. The replacement's plain part is the supplied text.
@@ -89,7 +81,8 @@ func writeRichHeaders(out *bytes.Buffer, raw []byte, now time.Time, messageID, c
 		return errors.New("draft has no header separator")
 	}
 	skip := false
-	for _, line := range strings.Split(head, "\n") {
+	hasMIMEVersion := false
+	for line := range strings.SplitSeq(head, "\n") {
 		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
 			if !skip {
 				fmt.Fprintf(out, "%s\r\n", line)
@@ -100,6 +93,9 @@ func writeRichHeaders(out *bytes.Buffer, raw []byte, now time.Time, messageID, c
 		if !ok {
 			return errors.New("invalid draft header")
 		}
+		if strings.EqualFold(name, "MIME-Version") {
+			hasMIMEVersion = true
+		}
 		switch strings.ToLower(name) {
 		case "date", "message-id", "content-type", "content-transfer-encoding", "content-length", "content-md5":
 			skip = true
@@ -109,6 +105,9 @@ func writeRichHeaders(out *bytes.Buffer, raw []byte, now time.Time, messageID, c
 		if !skip {
 			fmt.Fprintf(out, "%s\r\n", line)
 		}
+	}
+	if !hasMIMEVersion {
+		out.WriteString("MIME-Version: 1.0\r\n")
 	}
 	fmt.Fprintf(out, "Date: %s\r\nMessage-ID: <%s>\r\nContent-Type: %s\r\n\r\n", now.UTC().Format(time.RFC1123Z), messageID, contentType)
 	return nil
@@ -195,7 +194,9 @@ func (u *richDraftBody) multipart(w *multipart.Writer, src io.Reader, mediaType,
 			u.foundHTML = true
 			replacement = &u.formatted
 		}
-		if replacement != nil {
+		if replacement != nil && w != nil {
+			delete(params, "format")
+			delete(params, "delsp")
 			params["charset"] = "utf-8"
 			part.Header.Set("Content-Type", mime.FormatMediaType(typ, params))
 			part.Header.Set("Content-Transfer-Encoding", "quoted-printable")
@@ -217,12 +218,18 @@ func (u *richDraftBody) multipart(w *multipart.Writer, src io.Reader, mediaType,
 		oldBoundary := params["boundary"]
 		var subBody bytes.Buffer
 		if nested {
-			inner := multipart.NewWriter(&subBody)
-			params["boundary"] = inner.Boundary()
-			part.Header.Set("Content-Type", mime.FormatMediaType(typ, params))
+			var inner *multipart.Writer
+			if w != nil {
+				inner = multipart.NewWriter(&subBody)
+				params["boundary"] = inner.Boundary()
+				part.Header.Set("Content-Type", mime.FormatMediaType(typ, params))
+			}
 			if err := u.multipart(inner, part, typ, oldBoundary, params["start"], depth+1); err != nil {
 				return err
 			}
+		}
+		if w == nil {
+			continue
 		}
 		out, err := w.CreatePart(part.Header)
 		if err != nil {
@@ -246,8 +253,10 @@ func (u *richDraftBody) multipart(w *multipart.Writer, src io.Reader, mediaType,
 	if mediaType == "multipart/alternative" && count != 2 {
 		return errors.New("draft must have two alternatives")
 	}
-	if err := w.Close(); err != nil {
-		return fmt.Errorf("close rich draft MIME: %w", err)
+	if w != nil {
+		if err := w.Close(); err != nil {
+			return fmt.Errorf("close rich draft MIME: %w", err)
+		}
 	}
 	return nil
 }

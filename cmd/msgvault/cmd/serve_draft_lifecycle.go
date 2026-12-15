@@ -578,7 +578,11 @@ func (a *storeAPIAdapter) runCLIDraftLifecycle(
 			if err != nil {
 				return draftReplyError("draft_read_failed", err)
 			}
-			if current.BodyText != replacement.Parsed.BodyText {
+			replacementParsed, err := msgmime.Parse(replacement.Raw)
+			if err != nil {
+				return draftReplyError("invalid_draft", err)
+			}
+			if current.BodyText != replacementParsed.BodyText {
 				return draftReplyError("pending_operation", errors.New("retry must use the already published edit body"))
 			}
 		}
@@ -1375,7 +1379,8 @@ func draftLifecyclePersistData(
 		}
 		data := &store.MessagePersistData{
 			Message: message, BodyText: sql.NullString{String: parsed.BodyText, Valid: true},
-			RawMIME: replacement.Raw, RawFormat: "mime",
+			BodyHTML: sql.NullString{String: parsed.BodyHTML, Valid: parsed.BodyHTML != ""},
+			RawMIME:  replacement.Raw, RawFormat: "mime",
 			Recipients: []store.RecipientSet{
 				{Type: "from", ParticipantIDs: fromIDs, EmailAddresses: fromAddresses},
 				{Type: "to", ParticipantIDs: toIDs, EmailAddresses: toAddresses},

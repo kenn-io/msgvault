@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -24,6 +25,7 @@ type draftTextSpan struct {
 	block              string
 	layout             bool
 	nonBreakingSpaces  []int
+	positions          []int
 	edits              []udiff.Edit
 }
 
@@ -71,6 +73,73 @@ func paragraphBreak(gap, leftBlock, rightBlock string) (start, end int, ok bool)
 	return foundStart, foundEnd, foundStart >= 0
 }
 
+// matchDraftText maps plain offsets to HTML token offsets, allowing client
+// wrapping and differing runs of HTML whitespace. Interior offsets of unequal
+// runs are deliberately unmappable so edits there fail closed.
+func matchDraftText(plain, value string) (int, []int) {
+	isSpace := func(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+	for start := 0; start < len(plain); start++ {
+		i, j := start, 0
+		positions := []int{0}
+		for i < len(plain) && j < len(value) {
+			if isSpace(plain[i]) && isSpace(value[j]) {
+				pi, pj := i, j
+				for i < len(plain) && isSpace(plain[i]) {
+					i++
+				}
+				for j < len(value) && isSpace(value[j]) {
+					j++
+				}
+				for k := 1; k <= i-pi; k++ {
+					pos := -1
+					if i-pi == j-pj {
+						pos = pj + k
+					} else if k == i-pi {
+						pos = j
+					}
+					positions = append(positions, pos)
+				}
+			} else if plain[i] == value[j] {
+				i++
+				j++
+				positions = append(positions, j)
+			} else {
+				break
+			}
+		}
+		if j == len(value) {
+			return start, positions
+		}
+	}
+	return -1, nil
+}
+
+// Preserve significant inserted spaces in HTML, including at text-node edges.
+func draftHTMLText(value string, before, after byte) string {
+	var out strings.Builder
+	for i, r := range value {
+		switch r {
+		case ' ':
+			if (i == 0 && (before == 0 || before == ' ')) || (i > 0 && value[i-1] == ' ') || (i+1 < len(value) && value[i+1] == ' ') || (i+1 == len(value) && (after == 0 || after == ' ')) {
+				out.WriteString("&#160;")
+			} else {
+				out.WriteByte(' ')
+			}
+		case '\n':
+			out.WriteString("<br>")
+		default:
+			out.WriteString(html.EscapeString(string(r)))
+		}
+	}
+	return out.String()
+}
+
+var draftPlainDecorations = regexp.MustCompile(`(?m)<https?://[^>\s]+>|\[image: [^\]\r\n]*\]|^\s*>+ ?|^-- ?$`)
+
+func draftDecorationOnly(gap string) bool {
+	return strings.TrimSpace(draftPlainDecorations.ReplaceAllString(gap, "")) == ""
+}
+
 // Change only text tokens covered by an edit. Unchanged tags, attributes,
 // quotations and entities remain byte-identical in the decoded HTML.
 func editDraftHTML(original, plain, edited string) (string, error) {
@@ -79,13 +148,10 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	// Mail clients commonly serialize an extra terminal CRLF in the plain
 	// alternative. It has no corresponding HTML text node.
 	if strings.HasSuffix(plain, "\n") {
-		plain = strings.TrimRight(plain, "\n")
-		edited = strings.TrimRight(edited, "\n")
+		plain = strings.TrimSuffix(plain, "\n")
+		edited = strings.TrimSuffix(edited, "\n")
 	}
 	edits := udiff.Strings(plain, edited)
-	if len(edits) == 0 {
-		return original, nil
-	}
 	var spans []draftTextSpan
 	tok := xhtml.NewTokenizer(strings.NewReader(original))
 	plainAt, htmlAt := 0, 0
@@ -137,11 +203,17 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if value == "" {
 				continue
 			}
-			offset := strings.Index(plain[plainAt:], value)
+			offset, positions := matchDraftText(plain[plainAt:], value)
 			if offset < 0 {
+				if strings.TrimSpace(value) != "" {
+					return "", errors.New("draft text and HTML alternatives differ")
+				}
 				continue
 			}
 			at := plainAt + offset
+			if !draftDecorationOnly(plain[plainAt:at]) {
+				return "", errors.New("draft text and HTML alternatives differ")
+			}
 			if gap := plain[plainAt:at]; len(spans) > 0 && strings.Contains(gap, "\n") && strings.TrimSpace(gap) == "" {
 				prev := spans[len(spans)-1]
 				base := prev.htmlEnd
@@ -149,7 +221,7 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 					spans = append(spans, draftTextSpan{start: plainAt, end: at, htmlStart: base + a, htmlEnd: base + b, value: gap, layout: true})
 				}
 			}
-			span := draftTextSpan{start: at, end: at + len(value), htmlStart: start, htmlEnd: htmlAt, value: decoded, block: block}
+			span := draftTextSpan{start: at, end: at + len(positions) - 1, positions: positions, htmlStart: start, htmlEnd: htmlAt, value: decoded, block: block}
 			if decoded != value {
 				for offset, r := range decoded {
 					if r == '\u00a0' {
@@ -158,11 +230,17 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 				}
 			}
 			spans = append(spans, span)
-			plainAt = at + len(value)
+			plainAt = at + len(positions) - 1
 		}
 	}
+	if !draftDecorationOnly(plain[plainAt:]) {
+		return "", errors.New("draft text and HTML alternatives differ")
+	}
+	if len(edits) == 0 {
+		return original, nil
+	}
 	if plain == "" && emptyAt >= 0 && strings.TrimSpace(msgmime.StripHTML(original)) == "" {
-		return original[:emptyAt] + strings.ReplaceAll(html.EscapeString(edited), "\n", "<br>") + original[emptyAt:], nil
+		return original[:emptyAt] + draftHTMLText(edited, 0, 0) + original[emptyAt:], nil
 	}
 	for _, edit := range edits {
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > edit.Start })
@@ -201,17 +279,28 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 			if err != nil {
 				return "", fmt.Errorf("edit rich draft paragraph: %w", err)
 			}
-			result.WriteString(strings.ReplaceAll(html.EscapeString(value), "\n", "<br>"))
+			result.WriteString(draftHTMLText(value, 'x', 'x'))
 			last = span.htmlEnd
 			continue
 		}
 		pos := 0
 		for _, e := range span.edits {
-			// A nonbreaking space occupies two UTF-8 bytes in the HTML text.
-			start := e.Start + sort.SearchInts(span.nonBreakingSpaces, e.Start)
-			end := e.End + sort.SearchInts(span.nonBreakingSpaces, e.End)
+			// Translate offsets through wrapping and decoded nonbreaking spaces.
+			start, end := span.positions[e.Start], span.positions[e.End]
+			if start < 0 || end < 0 {
+				return "", errors.New("edit intersects ambiguous whitespace")
+			}
+			start += sort.SearchInts(span.nonBreakingSpaces, start)
+			end += sort.SearchInts(span.nonBreakingSpaces, end)
 			result.WriteString(html.EscapeString(span.value[pos:start]))
-			result.WriteString(strings.ReplaceAll(html.EscapeString(e.New), "\n", "<br>"))
+			var before, after byte
+			if start > 0 {
+				before = span.value[start-1]
+			}
+			if end < len(span.value) {
+				after = span.value[end]
+			}
+			result.WriteString(draftHTMLText(e.New, before, after))
 			pos = end
 		}
 		result.WriteString(html.EscapeString(span.value[pos:]))
