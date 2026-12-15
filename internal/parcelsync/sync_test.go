@@ -671,3 +671,50 @@ func TestSyncDoesNotReplayMergedSourceCopies(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, stored["fedex:ABC123"].ID)
 }
+
+func TestSyncRetiresCompletedSavedBatchOnPersistentError(t *testing.T) {
+	f := storetest.New(t)
+	fetches := 0
+	var onFetch func()
+	response := `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"BAD1","status_code":2}]}`
+	syncer := newSyncer(t, f, func(w http.ResponseWriter, _ *http.Request) {
+		fetches++
+		if onFetch != nil {
+			onFetch()
+		}
+		_, _ = fmt.Fprint(w, response)
+	})
+	first, err := syncer.Sync(t.Context())
+	require.NoError(t, err)
+	bad, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{"fedex:BAD1"})
+	require.NoError(t, err)
+	_, err = f.Store.DB().ExecContext(t.Context(), f.Store.Rebind(`DELETE FROM message_raw WHERE message_id = ?`), bad["fedex:BAD1"].ID)
+	require.NoError(t, err)
+
+	// Pause after fetching a batch that starts with the unreadable delivery and ends with a healthy one.
+	fetches = 0
+	response = `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"BAD1","status_code":2},{"carrier_code":"fedex","tracking_number":"GOOD2","status_code":2}]}`
+	pausedCtx, preempt := jobctx.WithPreemption(t.Context())
+	onFetch = preempt
+	_, err = syncer.Sync(pausedCtx)
+	onFetch = nil
+	require.NoError(t, err)
+	assert.Equal(t, 1, fetches)
+
+	// Resume finishes the saved batch with the persistent error on BAD1, archives GOOD2, and retires the batch.
+	response = `{"success":true,"deliveries":[{"carrier_code":"fedex","tracking_number":"NEW3","status_code":2}]}`
+	_, err = syncer.Sync(t.Context())
+	require.ErrorContains(t, err, "unreadable raw data")
+	assert.Equal(t, 1, fetches)
+	afterResume, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{"fedex:GOOD2"})
+	require.NoError(t, err)
+	assert.NotZero(t, afterResume["fedex:GOOD2"].ID)
+
+	// The next sync polls Parcel again and archives NEW3 instead of reloading the retired batch.
+	_, err = syncer.Sync(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 2, fetches)
+	afterNext, err := f.Store.StoredMessagesContext(t.Context(), first.SourceID, "message_json", []string{"fedex:NEW3"})
+	require.NoError(t, err)
+	assert.NotZero(t, afterNext["fedex:NEW3"].ID)
+}

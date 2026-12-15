@@ -21,6 +21,7 @@ type resumeState struct {
 	AfterID    int64           `json:"after_id"`
 	Match      matchState      `json:"match"`
 	start      string
+	loaded     bool
 }
 
 // matchState is how far the search for one delivery's mail got: the last mail
@@ -68,6 +69,7 @@ func (s *Syncer) resume(ctx context.Context, sourceID int64) (resumeState, error
 		state.Seen = map[string]bool{}
 	}
 	state.start = state.token()
+	state.loaded = true
 	return state, nil
 }
 
@@ -108,11 +110,15 @@ func (s *Syncer) finish(ctx context.Context, st *store.Store, run, sourceID int6
 		ErrorsCount:       int64(summary.Failed),
 	}
 	if ctx.Err() != nil {
-		checkpoint.PageToken = state.token()
+		if state.loaded {
+			checkpoint.PageToken = state.token()
+		}
 		return errors.Join(retErr, ctx.Err(), st.InterruptSyncWithCheckpoint(cleanup, run, ctx.Err(), checkpoint))
 	}
 	if jobctx.PreemptionRequested(ctx) && jobctx.ErrorAfterYield(ctx, retErr) == nil {
-		checkpoint.PageToken = state.token()
+		if state.loaded {
+			checkpoint.PageToken = state.token()
+		}
 		err := st.PauseSyncWithCheckpoint(cleanup, run, checkpoint)
 		if err == nil && checkpoint.PageToken != state.start {
 			jobctx.RecordProgress(ctx)
@@ -124,6 +130,13 @@ func (s *Syncer) finish(ctx context.Context, st *store.Store, run, sourceID int6
 	}
 	if retErr == nil {
 		return st.CompleteSyncAndPreserveSourceCursorContext(cleanup, run, sourceID, "")
+	}
+	if state.loaded {
+		if state.Fetched && state.Next >= len(state.Deliveries) {
+			checkpoint.PageToken = (&resumeState{}).token()
+		} else {
+			checkpoint.PageToken = state.token()
+		}
 	}
 	return errors.Join(retErr, st.FailSyncWithCheckpointContext(cleanup, run, retErr.Error(), checkpoint))
 }

@@ -75,7 +75,7 @@ var settingsGroups = []SettingGroup{
 			{ID: sourceTypeSlack, Label: "Slack"},
 			{ID: sourceTypeInline, Label: "Inline"},
 			{ID: "github", Label: "GitHub", Description: "Archive threads touched by your GitHub account."},
-			{ID: "parcel", Label: "Parcel", Description: "Archive delivery updates from Parcel."},
+			{ID: "parcel", Label: "Parcel", Description: "Set [parcel] account_email and an API key in config.toml (or MSGVAULT_PARCEL_API_KEY in the daemon environment) before you turn on sync. See docs/usage/parcel.md."},
 			{ID: sourceTypeTelegram, Label: "Telegram", Description: "Add an account with msgvault add-telegram before you turn on sync. Chosen broadcast channels always sync. In All chats except selected, the broadcast channels switch adds the other channels."},
 			{ID: feeds.SourceType, Label: "Feeds", Description: "Follow feeds with msgvault source feeds add."},
 			{ID: "carddav", Label: "CardDAV", Description: "Change these in the CardDAV account category."},
