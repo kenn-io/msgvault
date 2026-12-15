@@ -40,7 +40,9 @@ func TestImportedClaims(t *testing.T) {
 
 func TestWithholdsImported(t *testing.T) {
 	assert.True(t, WithholdsImported(verification.Content{Subject: "Your sign-in code"}, []ImportedRecord{{Type: "Order", Fields: map[string]string{"order_number": "123456"}}}))
+	assert.True(t, WithholdsImported(verification.Content{Title: "Imported update"}, []ImportedRecord{{Type: "Order", Fields: map[string]string{"merchant": "Your sign-in code", "order_number": "482910"}}}))
 	assert.False(t, WithholdsImported(verification.Content{Subject: "Your order"}, []ImportedRecord{{Type: "Order", Fields: map[string]string{"order_number": "123456"}}}))
+	assert.False(t, WithholdsImported(verification.Content{Title: "Hotel reservation"}, []ImportedRecord{{Type: "LodgingReservation", Fields: map[string]string{"hotel": "Grand Hotel", "confirmation_number": "987654"}}}))
 }
 
 func TestImportedClaimsRejectInvalidEvidence(t *testing.T) {

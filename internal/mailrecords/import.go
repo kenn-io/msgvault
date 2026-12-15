@@ -78,13 +78,13 @@ func WithholdsImported(content verification.Content, records []ImportedRecord) b
 	if len(records) == 0 {
 		return false // Analyze scans the whole message.
 	}
-	checker := verification.Analyze(content)
+	values := make([]string, len(content.Filenames), len(content.Filenames)+len(records))
+	copy(values, content.Filenames)
 	for _, record := range records {
 		for _, value := range record.Fields {
-			if checker.Withholds(value) {
-				return true
-			}
+			values = append(values, value)
 		}
 	}
-	return false
+	content.Filenames = values
+	return verification.Is(content)
 }
