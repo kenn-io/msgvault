@@ -113,7 +113,6 @@ func terminalDraftBreak(suffix string) (int, int, bool) {
 type draftTextMatcher struct {
 	plain, collapsed string
 	offsets          []int
-	collapse         func(string, *[]int) string
 }
 
 func draftTextSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
@@ -139,7 +138,7 @@ func collapseDraftText(s string, offsets *[]int) string {
 }
 
 func newDraftTextMatcher(plain string) draftTextMatcher {
-	m := draftTextMatcher{plain: plain, collapse: collapseDraftText}
+	m := draftTextMatcher{plain: plain}
 	m.collapsed = collapseDraftText(plain, &m.offsets)
 	return m
 }
@@ -167,7 +166,7 @@ func (m *draftTextMatcher) match(from int, value string) (int, []int) {
 		if first > 0 && (first == len(m.offsets) || m.offsets[first] != from) {
 			first--
 		}
-		at := strings.Index(m.collapsed[first:], m.collapse(value, nil))
+		at := strings.Index(m.collapsed[first:], collapseDraftText(value, nil))
 		if at >= 0 {
 			start = max(m.offsets[first+at], from) - from
 		}
@@ -403,6 +402,11 @@ func editDraftHTML(original, plain, edited string) (string, error) {
 	}
 	for _, edit := range edits {
 		i := sort.Search(len(spans), func(i int) bool { return spans[i].end > edit.Start })
+		// An insertion at the beginning of a displayed address may extend it,
+		// even when the preceding span is outside the link.
+		if edit.Start == edit.End && i < len(spans) && spans[i].start == edit.Start && spans[i].linkAddress {
+			return "", errors.New("edit changes a link address")
+		}
 		// An insertion at a boundary inherits the preceding text's style.
 		if edit.Start == edit.End && i > 0 && spans[i-1].end == edit.Start {
 			// A layout span belongs to the boundary, not the following text.

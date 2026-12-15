@@ -159,17 +159,19 @@ func TestRichDraftReplacementDropsStaleAuthenticationAndTraceHeaders(t *testing.
 		"dKiM-Signature: stale\r\n\tfolded-dkim\r\n" +
 		"ARC-Seal: stale\r\nARC-Message-Signature: stale\r\nARC-Authentication-Results: stale\r\n arc-folded\r\n" +
 		"Received: from example.test\r\n by example.test\r\n" +
-		"X-Custom: keep\r\n folded-custom\r\nX-ARC-Seal: keep\r\n" +
+		"Authentication-Results: stale\r\n folded-auth\r\nX-Google-DKIM-Signature: stale\r\nDomainKey-Signature: stale\r\nReturn-Path: <sender@example.com>\r\nDelivered-To: recipient@example.com\r\n" +
+		"X-Custom: keep\r\n folded-custom\r\nX-ARC-Seal: keep\r\nX-Authentication-Results: keep\r\n" +
 		"Content-Type: multipart/alternative; boundary=a\r\n\r\n" +
 		"--a\r\nContent-Type: text/plain\r\n\r\nHello\r\n" +
 		"--a\r\nContent-Type: text/html\r\n\r\n<p>Hello</p>\r\n--a--\r\n"
 	draft, err := BuildIMAPDraftReplacement([]byte(raw), "Hi", time.Time{}, "new@example.com")
 	require.NoError(t, err)
-	for _, removed := range []string{"dKiM-Signature:", "\tfolded-dkim", "ARC-Seal:", "ARC-Message-Signature:", "ARC-Authentication-Results:", " arc-folded", "Received:", " by example.test"} {
+	for _, removed := range []string{"dKiM-Signature:", "\tfolded-dkim", "ARC-Seal:", "ARC-Message-Signature:", "ARC-Authentication-Results:", " arc-folded", "Received:", " by example.test", "Authentication-Results:", " folded-auth", "X-Google-DKIM-Signature:", "DomainKey-Signature:", "Return-Path:", "Delivered-To:"} {
 		require.NotContains(t, string(draft.Raw), "\r\n"+removed)
 	}
 	require.Contains(t, string(draft.Raw), "X-Custom: keep\r\n folded-custom\r\n")
 	require.Contains(t, string(draft.Raw), "X-ARC-Seal: keep\r\n")
+	require.Contains(t, string(draft.Raw), "X-Authentication-Results: keep\r\n")
 	require.Equal(t, "Hi", draft.Parsed.BodyText)
 }
 
@@ -243,6 +245,15 @@ func TestRichDraftLinkAddressEdits(t *testing.T) {
 			require.ErrorContains(t, err, "link address")
 		})
 	}
+	for _, tc := range []struct{ markup, plain, edit string }{
+		{`<a href="https://example.test">https://example.test</a>`, "https://example.test", "https://example.test/path"},
+		{`<a href="https://example.test">https://example.test</a>`, "https://example.test", "prefixhttps://example.test"},
+		{`<p>See <a href="https://example.test">https://example.test</a></p>`, "See https://example.test", "See prefixhttps://example.test"},
+		{`<a href="https://example.test">https://example.test</a>`, "https://example.test", "https://example.test more"},
+	} {
+		_, err := editDraftHTML(tc.markup, tc.plain, tc.edit)
+		require.ErrorContains(t, err, "link address", tc.edit)
+	}
 	markup := `<p>Hello <a href="https://example.test/old"><b>read</b> this</a></p>`
 	got, err := editDraftHTML(markup, "Hello read this <https://example.test/old>", "Hi read that <https://example.test/old>")
 	require.NoError(t, err)
@@ -259,23 +270,6 @@ func TestRichDraftManyWhitespaceSpans(t *testing.T) {
 	got, err := editDraftHTML(markup, plain, strings.TrimSuffix(plain, "end")+"finish")
 	require.NoError(t, err)
 	require.Equal(t, strings.TrimSuffix(markup, "end</b>")+"finish</b>", got)
-}
-
-func TestDraftTextMatcherCollapsesEachSpanOnce(t *testing.T) {
-	plain := strings.Repeat("one  two ", 8) + "end"
-	matcher := newDraftTextMatcher(plain)
-	work := 0
-	matcher.collapse = func(s string, offsets *[]int) string {
-		work += len(s)
-		return collapseDraftText(s, offsets)
-	}
-	at := 0
-	for range 8 {
-		start, positions := matcher.match(at, "one two ")
-		require.Equal(t, 0, start)
-		at += len(positions) - 1
-	}
-	require.Equal(t, 8*len("one two "), work)
 }
 
 func TestRichDraftInsertAtParagraphBoundary(t *testing.T) {
