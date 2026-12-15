@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-11-23"
+last_edited: "2026-12-15"
 title: Web UI & API Server
 description: Daemon-served analytical Web UI and REST API for your msgvault archive, with optional background sync scheduling.
 ---
@@ -780,6 +780,20 @@ candidate again and make a fresh decision. Other conflicts keep their own error
 codes, including `person_merge_required` when separate profiles need a merge
 review. The older `.../{id}/accept` and `.../{id}/reject` routes are gone, so
 clients must use the reviewed routes with a token.
+
+Owners can post `{"dry_run":true}` to `POST /api/v1/identity/beeper-links` to
+[review Beeper bridge changes](usage/people.md#link-beeper-participants-across-bridges).
+The response includes `clusters`, `skipped`, link and membership counts, and
+a `review_token`. Participant rows give archive IDs and live Full message
+counts. A zero `person_id` means no saved person. Phone-based matches are
+excluded. Submit `{"review_token":"<token>"}` to apply. A changed preview
+returns HTTP 409 with `identity_match_review_stale`. A nonempty batch returns
+a positive `batch_id`.
+
+Submit `{"undo":true,"batch_id":7}` to undo batch 7. Add `"dry_run":true` to
+preview the withdrawal. The counts show links and memberships removed and
+links left unchanged (`kept`). Invalid combinations return HTTP 400 and
+unknown batches return HTTP 404.
 
 Identity scoring runs only when you request it. Call
 `GET /api/v1/identity/scoring/status` to check `ready`, `blocker`, credential

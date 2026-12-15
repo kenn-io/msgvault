@@ -3277,6 +3277,27 @@ CREATE INDEX IF NOT EXISTS idx_identity_match_candidates_value
     ON identity_match_candidates(basis, normalized_value)
     WHERE normalized_value IS NOT NULL;
 
+-- A reviewed Beeper batch owns only the candidates it created. Membership
+-- ownership ends on confirmation or deletion, even if the pair is reinserted.
+CREATE TABLE IF NOT EXISTS beeper_ghost_link_batches (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    undone_at TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS beeper_ghost_link_edges (
+    candidate_id BIGINT PRIMARY KEY REFERENCES identity_match_candidates(id) ON DELETE CASCADE,
+    batch_id BIGINT NOT NULL REFERENCES beeper_ghost_link_batches(id) ON DELETE CASCADE,
+    participant_a BIGINT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+    participant_b BIGINT NOT NULL REFERENCES participants(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_edges_batch ON beeper_ghost_link_edges(batch_id);
+CREATE TABLE IF NOT EXISTS beeper_ghost_link_members (
+    participant_id BIGINT PRIMARY KEY REFERENCES person_participants(participant_id) ON DELETE CASCADE,
+    person_id BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    candidate_id BIGINT NOT NULL REFERENCES beeper_ghost_link_edges(candidate_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_members_edge ON beeper_ghost_link_members(candidate_id);
+
 -- Scoring stores only a fingerprint and redacted outcome. The work row is a
 -- mutable lease/retry slot; the journal itself is append-only.
 CREATE TABLE IF NOT EXISTS person_match_judgment_work (

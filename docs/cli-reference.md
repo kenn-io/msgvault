@@ -4672,6 +4672,16 @@ review snapshot:
 | `identity matches show <id> [--json]` | Inspect evidence, blockers, and the current review token |
 | `identity matches accept <id> --review-token <token> [--notes-file <path> | --notes-stdin] [--json]` | Accept the reviewed suggestion and apply its participant link |
 | `identity matches reject <id> --review-token <token> [--notes-file <path> | --notes-stdin] [--json]` | Reject the reviewed suggestion while retaining its record |
+| `identity matches link-beeper --dry-run [--json]` | Preview same-network Beeper links and get a review token |
+| `identity matches link-beeper --review-token <token> [--json]` | Apply the reviewed groups and print the batch ID |
+| `identity matches link-beeper --undo --batch <id> [--dry-run] [--json]` | Preview or withdraw one batch |
+
+See [Beeper bridge changes](usage/people.md#link-beeper-participants-across-bridges)
+for supported networks and the phone exclusion. Skip counts distinguish
+`no_account`, `account_unproven`, `service_unverified`, `service_mismatch`,
+`native_id_disagrees`, `unsupported_network`, `unparsed` and `already_linked`.
+Groups marked `two_people`, `multiple_keys` or `declined` are excluded from
+apply. Undo reports `confirmed`, `other_evidence` and `already_gone`.
 
 Always inspect a match before deciding. If evidence or endpoints change, the
 review token becomes stale, and you must fetch the match again to get a fresh

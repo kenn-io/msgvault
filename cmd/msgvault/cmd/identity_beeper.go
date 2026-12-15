@@ -1,0 +1,109 @@
+package cmd
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/spf13/cobra"
+	"go.kenn.io/msgvault/internal/textutil"
+	"go.kenn.io/msgvault/pkg/client/generated"
+)
+
+func newLinkBeeperCommand() *cobra.Command {
+	var dryRun, undo, jsonOutput bool
+	var batch int64
+	var token string
+	cmd := &cobra.Command{
+		Use: "link-beeper", Short: "Review and link Beeper participants by network and stable provider ID", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			options := generated.BeeperGhostLinkOptions{DryRun: &dryRun, Undo: &undo}
+			switch {
+			case undo && batch <= 0:
+				return usageErr(cmd, errors.New("--undo requires a positive --batch"))
+			case !undo && cmd.Flags().Changed("batch"):
+				return usageErr(cmd, errors.New("--batch requires --undo"))
+			case (undo || dryRun) && cmd.Flags().Changed("review-token"):
+				return usageErr(cmd, errors.New("--review-token applies only to a new batch"))
+			case undo:
+				options.BatchID = &batch
+			case !dryRun && strings.TrimSpace(token) == "":
+				return usageErr(cmd, errors.New("preview with --dry-run, then apply with --review-token"))
+			case !dryRun:
+				options.ReviewToken = &token
+			}
+			client, _, err := OpenHTTPStore(cmd.Context())
+			if err != nil {
+				return err
+			}
+			defer func() { _ = client.Close() }()
+			result, err := client.LinkBeeperGhostParticipants(cmd.Context(), options)
+			if err != nil {
+				return err
+			}
+			if jsonOutput {
+				return writeIdentityMatchesJSON(cmd.OutOrStdout(), result)
+			}
+			return writeBeeperGhostLinks(cmd.OutOrStdout(), dryRun, undo, result)
+		},
+	}
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview changes without writing")
+	cmd.Flags().StringVar(&token, "review-token", "", "Apply the batch shown by this preview")
+	cmd.Flags().BoolVar(&undo, "undo", false, "Withdraw links and memberships still owned by a batch")
+	cmd.Flags().Int64Var(&batch, "batch", 0, "Batch ID to undo")
+	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Print the complete API response")
+	return cmd
+}
+
+func writeBeeperGhostLinks(w io.Writer, dryRun, undo bool, r *generated.BeeperGhostLinkResult) error {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	clean := textutil.SanitizeTerminal
+	if dryRun {
+		if _, err := fmt.Fprintln(tw, "Dry run. No changes written."); err != nil {
+			return err
+		}
+	}
+	for _, cluster := range r.Clusters {
+		status := ""
+		if cluster.Conflict != nil {
+			status = " (skipped, " + clean(*cluster.Conflict) + ")"
+		}
+		if _, err := fmt.Fprintf(tw, "%s · %d participants%s\nPARTICIPANT\tMESSAGES SENT\tSOURCES\tPERSON\tCOMPONENT\n",
+			clean(cluster.Network), len(cluster.Participants), status); err != nil {
+			return err
+		}
+		for _, p := range cluster.Participants {
+			person := "–"
+			if p.PersonID > 0 {
+				person = fmt.Sprint(p.PersonID)
+			}
+			if _, err := fmt.Fprintf(tw, "%d\t%d\t%v\t%s\t%d\n", p.ParticipantID, p.MessagesSent, p.SourceIds, person, p.ComponentID); err != nil {
+				return err
+			}
+		}
+	}
+	for _, item := range r.Skipped {
+		if _, err := fmt.Fprintf(tw, "Skipped %d %s\n", item.Count, strings.TrimSpace(clean(stringOrEmpty(item.Network))+" "+clean(item.Reason))); err != nil {
+			return err
+		}
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	var err error
+	switch {
+	case undo && dryRun:
+		_, err = fmt.Fprintf(w, "Batch %d · would remove %d links and %d memberships, leave %d links unchanged\n", r.BatchID, r.Links, r.Memberships, r.Kept)
+	case undo:
+		_, err = fmt.Fprintf(w, "Undid batch %d · removed %d links and %d memberships, left %d links unchanged\n", r.BatchID, r.Links, r.Memberships, r.Kept)
+	case r.Links == 0:
+		_, err = fmt.Fprintln(w, "No new links.")
+	case dryRun:
+		_, err = fmt.Fprintf(w, "Proposed %d links and %d memberships. Apply with --review-token %s\n", r.Links, r.Memberships, clean(stringOrEmpty(r.ReviewToken)))
+	default:
+		_, err = fmt.Fprintf(w, "Applied batch %d · %d links and %d memberships. Undo with --undo --batch %d\n", r.BatchID, r.Links, r.Memberships, r.BatchID)
+	}
+	return err
+}

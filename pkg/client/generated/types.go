@@ -779,6 +779,100 @@ func (b BasisTotals) Validate() error {
 	return runtime.ConvertValidatorError(typesValidator.Struct(b))
 }
 
+type BeeperGhostCluster struct {
+	Conflict     *string                  `json:"conflict,omitzero"`
+	Network      string                   `json:"network" validate:"required"`
+	Participants []BeeperGhostParticipant `json:"participants" validate:"required"`
+}
+
+func (b BeeperGhostCluster) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(b.Network, "required"); err != nil {
+		errors = errors.Append("Network", err)
+	}
+	if err := typesValidator.Var(b.Participants, "required"); err != nil {
+		errors = errors.Append("Participants", err)
+	}
+	for i, item := range b.Participants {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Participants[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type BeeperGhostLinkOptions struct {
+	BatchID     *int64  `json:"batch_id,omitempty"`
+	DryRun      *bool   `json:"dry_run,omitempty"`
+	ReviewToken *string `json:"review_token,omitzero"`
+	Undo        *bool   `json:"undo,omitempty"`
+}
+
+type BeeperGhostLinkResult struct {
+	BatchID     int64                `json:"batch_id"`
+	Clusters    []BeeperGhostCluster `json:"clusters" validate:"required"`
+	Kept        int64                `json:"kept"`
+	Links       int64                `json:"links"`
+	Memberships int64                `json:"memberships"`
+	ReviewToken *string              `json:"review_token,omitzero"`
+	Skipped     []BeeperGhostSkip    `json:"skipped" validate:"required"`
+}
+
+func (b BeeperGhostLinkResult) Validate() error {
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(b.Clusters, "required"); err != nil {
+		errors = errors.Append("Clusters", err)
+	}
+	for i, item := range b.Clusters {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Clusters[%d]", i), err)
+			}
+		}
+	}
+	if err := typesValidator.Var(b.Skipped, "required"); err != nil {
+		errors = errors.Append("Skipped", err)
+	}
+	for i, item := range b.Skipped {
+		if v, ok := any(item).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append(fmt.Sprintf("Skipped[%d]", i), err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
+}
+
+type BeeperGhostParticipant struct {
+	ComponentID   int64   `json:"component_id"`
+	MessagesSent  int64   `json:"messages_sent"`
+	ParticipantID int64   `json:"participant_id"`
+	PersonID      int64   `json:"person_id"`
+	SourceIds     []int64 `json:"source_ids" validate:"required"`
+}
+
+func (b BeeperGhostParticipant) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(b))
+}
+
+type BeeperGhostSkip struct {
+	Count   int64   `json:"count"`
+	Network *string `json:"network,omitzero"`
+	Reason  string  `json:"reason" validate:"required"`
+}
+
+func (b BeeperGhostSkip) Validate() error {
+	return runtime.ConvertValidatorError(typesValidator.Struct(b))
+}
+
 type BodySearchContext struct {
 	ContextSnippets          []string `json:"context_snippets,omitempty"`
 	ContextSnippetsTruncated *bool    `json:"context_snippets_truncated,omitempty"`

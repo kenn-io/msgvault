@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-08"
+last_edited: "2026-12-15"
 title: People and Profiles
 description: Find people across your archive, keep their details together, and understand your contact history.
 ---
@@ -248,6 +248,45 @@ Review notes are private profile data. Avoid putting unnecessary personal
 details in them. For the matching CLI and token-guarded API, see the
 [CLI reference](/docs/cli-reference/#identity-matches) and
 [API reference](/docs/api-server/#identity-match-review-and-scoring).
+
+### Link Beeper participants across bridges
+
+After moving a chat network to a different Beeper bridge, preview the old and
+new participants together. This local operation uses archived evidence and
+makes no provider or model calls.
+
+```bash
+msgvault identity matches link-beeper --dry-run
+msgvault identity matches link-beeper --review-token <token>
+```
+
+Check the messages sent, source IDs and saved person for each participant.
+Rows with the same component ID are already linked. A row with no source IDs
+is an existing peer that would come along with its component. The preview
+omits names, raw handles and provider IDs. If the reviewed groups change,
+preview again.
+
+Each side needs a current Full observation proving its own Beeper account
+and service. The network and stable provider ID must match exactly across
+accounts. Supported networks are X, Telegram, Discord, Messenger (including
+Facebook) and Signal (UUID only). Phone numbers and `imessagecloud` ghosts
+are outside this operation. Phone matching belongs to exact CardDAV binding
+with a retained card.
+
+A group with one saved person extends that person's membership. A group
+without a person stays a linked cluster. Separate saved people, ambiguous
+identities and declined matches stay untouched. Keep the batch ID to undo
+the links later.
+
+```bash
+msgvault identity matches link-beeper --undo --batch <id> --dry-run
+msgvault identity matches link-beeper --undo --batch <id>
+```
+
+Undo rejects the batch's own remaining system decisions. It preserves
+confirmed links and memberships, other accepted evidence and later edits.
+Repeating undo has no effect. To reverse a rejection, inspect and accept
+the individual match with its current review token.
 
 ## Optional identity scoring
 

@@ -501,7 +501,7 @@ import (
 // 5.106.0 validates local Kata discovery when enabling it without an address.
 // 5.107.0 adds activity_pending to Timeline responses.
 // 5.108.0 adds imported transactional records and related message links.
-const APISchemaVersion = "5.110.0"
+const APISchemaVersion = "5.125.0"
 
 // OpenAPIDocument builds the API schema from the same Huma route registration
 // used by the daemon. It binds no socket and needs no database.

@@ -510,70 +510,77 @@ func (s *Store) linkParticipantsContextGuardedOwned(
 			}
 			return ErrAlreadyLinked
 		}
-		var insertErr error
-		if ownerCandidateID > 0 {
-			_, insertErr = tx.ExecContext(ctx,
-				`INSERT INTO participant_links
-				 (participant_a, participant_b, identity_match_candidate_id)
-				 VALUES (?, ?, ?)`, lo, hi, ownerCandidateID)
-		} else {
-			_, insertErr = tx.ExecContext(ctx,
-				`INSERT INTO participant_links (participant_a, participant_b)
-				 VALUES (?, ?)`, lo, hi)
-		}
-		if insertErr != nil {
-			return fmt.Errorf("insert participant link: %w", insertErr)
-		}
-		if personID != 0 {
-			if err := extendActivePersonMergeLineageTx(
-				ctx, tx, personID, lo, hi, edges, !confirmMembership,
-			); err != nil {
-				return err
-			}
-			var changed bool
-			if confirmMembership {
-				changed, err = s.bindPersonParticipantsTx(ctx, tx, personID, unionMembers)
-			} else {
-				var owned bool
-				owned, err = cardDAVBindingOwnershipTx(ctx, tx, personID, unionMembers)
-				if err != nil {
-					return err
-				}
-				changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
-			}
-			if err != nil {
-				return err
-			}
-			if changed {
-				if !confirmMembership {
-					if err := s.advanceCardDAVAutomaticBindingBaselineTx(ctx, tx, personID); err != nil {
-						return err
-					}
-				}
-
-				if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
-					return err
-				}
-				if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
-					ctx, tx, personID,
-				); err != nil {
-					return err
-				}
-			}
-		}
-		revision, err = s.bumpIdentityRevisionContext(ctx, tx)
-		if err == nil {
-			linked = true
-			if personID != 0 {
-				err = s.publishPersonIdentityScopeChangesTx(ctx, tx, []int64{personID})
-			}
-		}
+		revision, err = s.insertParticipantLinkTx(ctx, tx, lo, hi, ownerCandidateID, confirmMembership, personID, unionMembers, edges)
+		linked = err == nil
 		if err == nil && afterLink != nil {
 			err = afterLink(ctx, tx)
 		}
 		return err
 	})
 	return revision, linked, err
+}
+
+// insertParticipantLinkTx joins two disjoint components under the identity lock.
+func (s *Store) insertParticipantLinkTx(ctx context.Context, tx *loggedTx, lo, hi, ownerCandidateID int64,
+	confirmMembership bool, personID int64, unionMembers []int64, edges []linkEdge,
+) (int64, error) {
+	var insertErr error
+	if ownerCandidateID > 0 {
+		_, insertErr = tx.ExecContext(ctx,
+			`INSERT INTO participant_links
+				 (participant_a, participant_b, identity_match_candidate_id)
+				 VALUES (?, ?, ?)`, lo, hi, ownerCandidateID)
+	} else {
+		_, insertErr = tx.ExecContext(ctx,
+			`INSERT INTO participant_links (participant_a, participant_b)
+				 VALUES (?, ?)`, lo, hi)
+	}
+	if insertErr != nil {
+		return 0, fmt.Errorf("insert participant link: %w", insertErr)
+	}
+	if personID != 0 {
+		if err := extendActivePersonMergeLineageTx(
+			ctx, tx, personID, lo, hi, edges, !confirmMembership,
+		); err != nil {
+			return 0, err
+		}
+		var changed bool
+		var err error
+		if confirmMembership {
+			changed, err = s.bindPersonParticipantsTx(ctx, tx, personID, unionMembers)
+		} else {
+			var owned bool
+			owned, err = cardDAVBindingOwnershipTx(ctx, tx, personID, unionMembers)
+			if err != nil {
+				return 0, err
+			}
+			changed, err = s.bindPersonParticipantsOwnedTx(ctx, tx, personID, unionMembers, owned)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if changed {
+			if !confirmMembership {
+				if err := s.advanceCardDAVAutomaticBindingBaselineTx(ctx, tx, personID); err != nil {
+					return 0, err
+				}
+			}
+
+			if err := s.bumpPersonRevisionsTx(ctx, tx, personID); err != nil {
+				return 0, err
+			}
+			if err := s.invalidatePersonEnrichmentIdentitiesAfterRevisionTx(
+				ctx, tx, personID,
+			); err != nil {
+				return 0, err
+			}
+		}
+	}
+	revision, err := s.bumpIdentityRevisionContext(ctx, tx)
+	if err == nil && personID != 0 {
+		err = s.publishPersonIdentityScopeChangesTx(ctx, tx, []int64{personID})
+	}
+	return revision, err
 }
 
 type activePersonMergeLineageState struct {

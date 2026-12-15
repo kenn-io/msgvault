@@ -1587,6 +1587,20 @@ type GetHealthResponse = HealthResponse
 
 type GetHealthErrorResponse = ErrorResponse
 
+type LinkBeeperGhostParticipantsResponse = BeeperGhostLinkResult
+
+type LinkBeeperGhostParticipantsErrorResponse = ErrorResponse
+
+type LinkBeeperGhostParticipantsErrorResponseJSON = ErrorResponse
+
+type LinkBeeperGhostParticipantsErrorResponseJSON409 = ErrorResponse
+
+type LinkBeeperGhostParticipantsErrorResponseJSON500 = ErrorResponse
+
+type LinkBeeperGhostParticipantsErrorResponseJSON503 = ErrorResponse
+
+type LinkBeeperGhostParticipantsErrorResponseJSONDefault = ErrorResponse
+
 type RefreshIdentityCacheResponse = IdentityLinkResponse
 
 type RefreshIdentityCacheErrorResponse = ErrorResponse
@@ -5935,6 +5949,19 @@ type GetHealthResp struct {
 	StatusCode   int
 	JSON200      *GetHealthResponse
 	JSONDefault  *GetHealthErrorResponse
+}
+
+type LinkBeeperGhostParticipantsResp struct {
+	HTTPResponse *http.Response
+	Body         []byte
+	StatusCode   int
+	JSON200      *LinkBeeperGhostParticipantsResponse
+	JSON400      *LinkBeeperGhostParticipantsErrorResponse
+	JSON404      *LinkBeeperGhostParticipantsErrorResponseJSON
+	JSON409      *LinkBeeperGhostParticipantsErrorResponseJSON409
+	JSON500      *LinkBeeperGhostParticipantsErrorResponseJSON500
+	JSON503      *LinkBeeperGhostParticipantsErrorResponseJSON503
+	JSONDefault  *LinkBeeperGhostParticipantsErrorResponseJSONDefault
 }
 
 type RefreshIdentityCacheResp struct {

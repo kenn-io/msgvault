@@ -255,6 +255,10 @@ func (s *Store) applyCardDAVParticipantBindingsTx(ctx context.Context, tx *logge
 		}
 		changed[binding.personID] = struct{}{}
 	}
+	return s.finishParticipantBindingChangesTx(ctx, tx, changed)
+}
+
+func (s *Store) finishParticipantBindingChangesTx(ctx context.Context, tx *loggedTx, changed cardDAVPersonSet) error {
 	if len(changed) == 0 {
 		return nil
 	}
@@ -287,6 +291,10 @@ func confirmCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, pers
 		return nil
 	}
 	args = append([]any{personID}, args...)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM beeper_ghost_link_members
+		WHERE person_id = ? AND participant_id IN (`+placeholders+`)`, args...); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `UPDATE person_participants SET carddav_owned = FALSE
   WHERE person_id = ? AND carddav_owned = TRUE AND participant_id IN (`+placeholders+`)`, args...)
 	return err
