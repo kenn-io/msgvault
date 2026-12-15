@@ -1,11 +1,9 @@
 package cmd
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"sort"
-	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/store"
@@ -25,12 +23,6 @@ including these copies, and ends undo availability. It requires separate
 interactive confirmation even with --yes.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if apply && cmd.Flags().Changed("undo") {
-				return usageErr(cmd, errors.New("--yes and --undo are mutually exclusive"))
-			}
-			if cmd.Flags().Changed("undo") && strings.TrimSpace(undo) == "" {
-				return usageErr(cmd, errors.New("--undo requires a batch"))
-			}
 			if !isDaemonCLISubprocess() {
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
@@ -39,7 +31,7 @@ interactive confirmation even with --yes.`,
 			var st *store.Store
 			var cleanup func()
 			var err error
-			if apply || undo != "" {
+			if apply || cmd.Flags().Changed("undo") {
 				st, cleanup, err = openWritableStoreAndInitForInvocation(ctx, state)
 			} else {
 				st, cleanup, err = openReadOnlyStoreForInvocation(ctx, state)
@@ -49,7 +41,7 @@ interactive confirmation even with --yes.`,
 			}
 			defer cleanup()
 			out := cmd.OutOrStdout()
-			if undo != "" {
+			if cmd.Flags().Changed("undo") {
 				count, err := st.UndoBeeperMergedCopies(ctx, undo)
 				if err != nil {
 					return err
@@ -70,8 +62,7 @@ interactive confirmation even with --yes.`,
 						return err
 					}
 				}
-				_, err = fmt.Fprintln(out, "The separate deletion purge-deduped --all-hidden operation permanently deletes all hidden duplicates and ends undo availability; it requires separate interactive confirmation even with --yes.")
-				return err
+				return nil
 			}
 			report, err := st.PreviewBeeperMergedCopies(ctx)
 			if err != nil {
@@ -82,6 +73,7 @@ interactive confirmation even with --yes.`,
 	}
 	cmd.Flags().BoolVar(&apply, "yes", false, "Hide proven copies (default: preview)")
 	cmd.Flags().StringVar(&undo, "undo", "", "Restore a repair batch")
+	cmd.MarkFlagsMutuallyExclusive("yes", "undo")
 	return cmd
 }
 
@@ -134,6 +126,6 @@ func writeBeeperMergedPreview(out io.Writer, report store.BeeperMergedCopies) er
 			return err
 		}
 	}
-	_, err := fmt.Fprintln(out, "Preview only. Use --yes to apply. The separate deletion purge-deduped --all-hidden operation permanently deletes all hidden duplicates and ends undo availability; it requires separate interactive confirmation even with --yes.")
+	_, err := fmt.Fprintln(out, "Preview only. Use --yes to apply.")
 	return err
 }

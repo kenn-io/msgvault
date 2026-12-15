@@ -32,11 +32,6 @@ type BeeperMergedCopies struct {
 	Keep []BeeperMergedCopy
 }
 
-type mergedQuerier interface {
-	contextStatementQuerier
-	QueryContext(context.Context, string, ...any) (*loggedRows, error)
-}
-
 type mergedRow struct {
 	BeeperMergedCopy
 	room, message string
@@ -75,7 +70,7 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 	}
 	batch := "beeper-merged-" + time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(token[:])
 	var count int
-	err := s.withTxLockedContext(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable}, func(tx *loggedTx) error {
+	err := s.withTxLockedContext(ctx, nil, func(tx *loggedTx) error {
 		// Fence all proof inputs before the transaction takes its snapshot. A
 		// concurrent writer must not invalidate the owner or add a live reply.
 		if s.IsPostgreSQL() {
@@ -118,9 +113,6 @@ func (s *Store) ApplyBeeperMergedCopies(ctx context.Context) (string, int, error
 		return nil
 	})
 	if err != nil {
-		if s.dialect.IsSerializationFailureError(err) {
-			return "", 0, fmt.Errorf("archive changed during repair; rerun: %w", err)
-		}
 		return "", 0, err
 	}
 	if count == 0 {
@@ -173,7 +165,7 @@ func (s *Store) UndoBeeperMergedCopies(ctx context.Context, batch string) (int, 
 	return count, nil
 }
 
-func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (BeeperMergedCopies, error) {
+func (s *Store) beeperMergedCopies(ctx context.Context, q *loggedTx) (BeeperMergedCopies, error) {
 	var report BeeperMergedCopies
 	groups := map[[2]string][]mergedRow{}
 	var last int64
@@ -232,14 +224,15 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 		for i := range group {
 			var err error
 			r := &group[i]
+			owner := owners[r.account]
+			if owner == r {
+				continue
+			}
 			reason := r.reason
 			if reason == "" {
-				owner := owners[r.account]
 				switch {
 				case owner == nil:
 					reason = "owner_missing"
-				case owner == r:
-					continue
 				case owner.reason != "":
 					reason = owner.reason
 				case !reflect.DeepEqual(owner.raw, r.raw):
@@ -267,7 +260,6 @@ func (s *Store) beeperMergedCopies(ctx context.Context, q mergedQuerier) (Beeper
 	if err := guardMergedReplies(ctx, q, &report); err != nil {
 		return report, err
 	}
-	sort.Slice(report.Hide, func(i, j int) bool { return report.Hide[i].MessageID < report.Hide[j].MessageID })
 	sort.Slice(report.Keep, func(i, j int) bool { return report.Keep[i].MessageID < report.Keep[j].MessageID })
 	return report, nil
 }
@@ -276,7 +268,7 @@ func sameMergedTime(a, b sql.NullTime) bool {
 	return a.Valid == b.Valid && (!a.Valid || a.Time.Equal(b.Time))
 }
 
-func readMergedEvidence(ctx context.Context, q mergedQuerier, r *mergedRow) error {
+func readMergedEvidence(ctx context.Context, q *loggedTx, r *mergedRow) error {
 	var raw []byte
 	var compression sql.NullString
 	var format string
@@ -391,7 +383,7 @@ func readMergedEvidence(ctx context.Context, q mergedQuerier, r *mergedRow) erro
 // Compare stored dependent evidence as well as raw payloads: individual importer
 // writes can fail independently. Participant IDs are intentionally conservative;
 // different scoped IDs are kept unless their equality is established elsewhere.
-func compareMergedDependents(ctx context.Context, q mergedQuerier, owner, copyID int64) (string, error) {
+func compareMergedDependents(ctx context.Context, q *loggedTx, owner, copyID int64) (string, error) {
 	var hasDecision bool
 	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM loop_decisions WHERE message_id=?)`, copyID).Scan(&hasDecision); err != nil {
 		return "", err
@@ -401,14 +393,11 @@ func compareMergedDependents(ctx context.Context, q mergedQuerier, owner, copyID
 	}
 	checks := []struct{ reason, query string }{
 		{"labels_differ", `SELECT EXISTS (SELECT 1 FROM message_labels cm JOIN labels cl ON cl.id=cm.label_id WHERE cm.message_id=? AND NOT EXISTS (SELECT 1 FROM message_labels om JOIN labels ol ON ol.id=om.label_id WHERE om.message_id=? AND ol.name=cl.name))`},
-		{"reactions_mismatch", `SELECT EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?) OR EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?)`},
-		{"mentions_mismatch", `SELECT EXISTS (SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id EXCEPT SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id) OR EXISTS (SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id EXCEPT SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id)`},
+		{"reactions_mismatch", `SELECT EXISTS (SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=? EXCEPT SELECT participant_id,reaction_type,reaction_value,removed_at FROM reactions WHERE message_id=?)`},
+		{"mentions_mismatch", `SELECT EXISTS (SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id EXCEPT SELECT participant_id,COUNT(*) FROM message_recipients WHERE message_id=? AND recipient_type='mention' GROUP BY participant_id)`},
 	}
-	for i, check := range checks {
+	for _, check := range checks {
 		args := []any{copyID, owner}
-		if i > 0 {
-			args = append(args, owner, copyID)
-		}
 		var differs bool
 		if err := q.QueryRowContext(ctx, check.query, args...).Scan(&differs); err != nil {
 			return "", err
@@ -422,7 +411,7 @@ func compareMergedDependents(ctx context.Context, q mergedQuerier, owner, copyID
 
 // A retained live reply must never point at a hidden parent. Removing one
 // candidate can retain its own parent, so compute the closure to a fixed point.
-func guardMergedReplies(ctx context.Context, q mergedQuerier, report *BeeperMergedCopies) error {
+func guardMergedReplies(ctx context.Context, q *loggedTx, report *BeeperMergedCopies) error {
 	candidates := make(map[int64]BeeperMergedCopy, len(report.Hide))
 	for _, row := range report.Hide {
 		candidates[row.MessageID] = row

@@ -2508,7 +2508,9 @@ Preview older cross-account merged-chat copies without changing the archive.
 The report counts copies eligible for hiding per account and lists retained
 candidates with their reasons. A copy is eligible only when the owning account
 has a matching live row and the archived payload, message content, sender and
-attachment evidence agree. Missing or conflicting evidence leaves rows visible.
+attachment evidence agree. Missing or conflicting evidence leaves rows visible,
+for example a copy of a message that was later edited, or reactions and mentions
+stored under a different account's participants.
 
 ```bash
 msgvault sync-beeper repair-merged
