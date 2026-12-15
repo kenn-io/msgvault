@@ -488,9 +488,6 @@ func (s *Store) readMessagingRoutes(
 		if err := evaluateMessagingRoute(ctx, tx, page.PersonID, page.CheckedAt, &item); err != nil {
 			return err
 		}
-		if item.bySender && item.route.EvidenceTruncated {
-			continue
-		}
 		if q.Network != "" && item.route.Network != "" && item.route.Network != q.Network {
 			continue
 		}

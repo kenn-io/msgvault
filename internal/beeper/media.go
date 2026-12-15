@@ -448,11 +448,6 @@ func (imp *Importer) refreshChatContext(
 		sum.Errors++
 		return &chatRefresh{err: gerr}, nil
 	}
-	if chat.ID == chatID {
-		if err := imp.store.ClearSourceConversationMessagingRouteGoneContext(ctx, sourceID, chatID); err != nil {
-			return nil, err
-		}
-	}
 	refresh := &chatRefresh{
 		conversationType: conversationType(chat.Type),
 		membership:       chatMembershipOf(chat, !chat.Participants.HasMore),
