@@ -1,3 +1,3 @@
 ### Bug fixes
 
-- Rebuild analytics after an overwrite restore so metadata searches use the restored archive.
+- Metadata searches now use the restored archive while analytics rebuilds, even when the database lives outside the archive home.

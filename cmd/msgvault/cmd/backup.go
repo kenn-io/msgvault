@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
@@ -23,6 +22,7 @@ import (
 	"go.kenn.io/msgvault/internal/backupapp"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/query"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -563,14 +563,14 @@ func acquireRestoreExclusionLocks(root *os.Root, dir string) (daemonLock *daemon
 // Invalidate before Kit can publish the database. A failed restore may leave
 // the old database with an invalidated cache, which can safely be rebuilt.
 func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, root *os.Root) error {
-	cacheRoot, err := root.OpenRoot("analytics")
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	const cache = "analytics"
+	// A first build stages beside analytics and creates it only at publication.
+	// Leave fresh targets empty only when there's no builder to wait for either.
+	if _, err := root.Lstat(cache); errors.Is(err, os.ErrNotExist) {
+		if _, err := root.Lstat(cacheBuilderLockPath(cache)); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 	}
-	if err != nil {
-		return fmt.Errorf("open pinned analytics directory: %w", err)
-	}
-	defer cacheRoot.Close()
 
 	pinnedInfo, err := root.Stat(".")
 	if err != nil {
@@ -586,8 +586,7 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 
 	// Lock files are siblings of analytics. Create them through the pinned
 	// root and verify the path-based flock acquired the same inodes.
-	names := []string{"analytics.builder.lock", "analytics.build.lock"}
-	for _, name := range names {
+	for _, name := range []string{cacheBuilderLockPath(cache), query.CacheBuildLockPath(cache)} {
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_RDWR, 0600)
 		if err != nil {
 			return fmt.Errorf("open pinned cache lock: %w", err)
@@ -596,48 +595,28 @@ func (l *daemonRestoreTargetLease) invalidateRestoreCache(ctx context.Context, r
 			return err
 		}
 	}
-	verifyLock := func(name string) error {
-		pinned, err := root.Stat(name)
-		if err != nil {
-			return err
-		}
-		pathInfo, err := os.Stat(filepath.Join(root.Name(), name))
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(pinned, pathInfo) {
-			return fmt.Errorf("restore cache lock %s changed", name)
-		}
-		return nil
-	}
-	builder := flock.New(filepath.Join(root.Name(), names[0]))
-	locked, err := builder.TryLockContext(ctx, 50*time.Millisecond)
+	analyticsDir := filepath.Join(root.Name(), cache)
+	builder, err := acquireCacheBuildLock(ctx, analyticsDir)
 	if err != nil {
-		return fmt.Errorf("acquire restore cache builder lock: %w", err)
-	}
-	if !locked {
-		return errors.New("restore cache builder lock not acquired")
-	}
-	l.cacheBuilders = append(l.cacheBuilders, builder)
-	if err := verifyLock(names[0]); err != nil {
 		return err
 	}
-	return invalidateCacheWithPublicationLock(ctx, filepath.Join(root.Name(), "analytics"), func() error {
-		if err := verifyLock(names[1]); err != nil {
-			return err
+	l.cacheBuilders = append(l.cacheBuilders, builder)
+	return invalidateCacheWithPublicationLock(ctx, analyticsDir, func(publication *flock.Flock) error {
+		for _, lock := range []*flock.Flock{builder, publication} {
+			name := filepath.Base(lock.Path())
+			pinned, err := root.Stat(name)
+			if err != nil {
+				return err
+			}
+			held, err := lock.Stat()
+			if err != nil {
+				return err
+			}
+			if !os.SameFile(pinned, held) {
+				return fmt.Errorf("restore cache lock %s changed", name)
+			}
 		}
-		pinnedCache, err := cacheRoot.Stat(".")
-		if err != nil {
-			return err
-		}
-		currentCache, err := root.Stat("analytics")
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(pinnedCache, currentCache) {
-			return errors.New("restore analytics directory changed")
-		}
-		err = cacheRoot.Remove("_last_sync.json")
+		err := root.Remove(query.CacheStatePath(cache))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil
 		}
