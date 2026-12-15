@@ -472,3 +472,26 @@ func TestTimelineReadQueuesStalledRebuild(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, rec.Code, rec.Body.String())
 	assert.Equal(t, []string{"activity-projection"}, sched.startedJobs)
 }
+
+func TestTimelineReadQueuesUninitializedArchive(t *testing.T) {
+	f := storetest.New(t)
+	src, err := f.Store.GetOrCreateSource("gmail", "owner@example.test")
+	require.NoError(t, err)
+	conversation, err := f.Store.EnsureConversation(t.Context(), src.ID, "thread", "Hello")
+	require.NoError(t, err)
+	_, err = f.Store.UpsertMessage(&store.Message{SourceID: src.ID, ConversationID: conversation, SourceMessageID: "message", MessageType: "email"})
+	require.NoError(t, err)
+	sched := newMockScheduler()
+	cfg := config.NewDefaultConfig()
+	cfg.Activity.Schedule = ""
+	cfg.Data.DataDir = t.TempDir()
+	srv := NewServerWithOptions(ServerOptions{Config: cfg, Store: f.Store, Scheduler: sched, Logger: testLogger()})
+	rec := httptest.NewRecorder()
+	srv.Router().ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/timeline", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var result timeline.Timeline
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+	assert.True(t, result.ActivityUninitialized)
+	assert.True(t, result.ActivityPending)
+	assert.Equal(t, []string{ActivityProjectionJob}, sched.startedJobs)
+}

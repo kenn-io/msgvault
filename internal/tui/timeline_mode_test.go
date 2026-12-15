@@ -880,6 +880,49 @@ func TestTimelineRefreshesWhileActivityIsPending(t *testing.T) {
 	})
 }
 
+func TestTimelineBackgroundRefreshFailureKeepsResults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := timelineModeModel()
+		m.timelineState.result.ActivityPending = true
+		shown := m.timelineState.result
+		m.timelineState.poll = 1
+		err := errors.New("daemon unavailable")
+		next, poll := m.Update(timelineLoadedMsg{poll: 1, fetched: true, requestID: m.timelineState.requestID, err: err})
+		updated, ok := next.(Model)
+		require.True(t, ok)
+		assert.Same(t, shown, updated.timelineState.result)
+		assert.Contains(t, updated.renderTimelineView(), "daemon unavailable")
+		require.NotNil(t, poll)
+		next, retry := updated.Update(poll())
+		require.NotNil(t, retry)
+		updated, ok = next.(Model)
+		require.True(t, ok)
+		assert.Equal(t, err, updated.timelineState.err)
+		assert.Empty(t, updated.timelineBackend.(*timelineModeBackend).requests)
+	})
+}
+
+func TestTimelineBackgroundRebuildRetriesCurrentView(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := timelineModeModel()
+		m.timelineState.request = timeline.Request{Date: "2027-03-14"}
+		m.timelineState.pending = timeline.Request{Date: "2027-03-13"}
+		m.timelineState.remember = true
+		m.timelineState.poll = 1
+		next, poll := m.Update(timelineLoadedMsg{poll: 1, fetched: true, requestID: m.timelineState.requestID, err: timeline.ErrActivityRebuildRequired})
+		updated, ok := next.(Model)
+		require.True(t, ok)
+		require.NotNil(t, poll)
+		next, load := updated.Update(poll())
+		updated, ok = next.(Model)
+		require.True(t, ok)
+		defer updated.cancelTimelineRequest()
+		require.NotNil(t, load)
+		assert.Equal(t, "2027-03-14", updated.timelineState.pending.Date)
+		assert.False(t, updated.timelineState.remember)
+	})
+}
+
 func TestTimelineRestoredPendingViewRestartsPolling(t *testing.T) {
 	m := timelineModeModel()
 	pending := timelineModeFixture()

@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -56,8 +57,18 @@ func (m Model) handleTimelineMsg(msg timelineLoadedMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.fetchTimelineRefresh(msg.poll)
 	}
-	if !busy && msg.requestID == m.timelineState.requestID && msg.err == nil && msg.result != nil {
-		m.applyTimelineRefresh(msg.result)
+	if !busy && msg.requestID == m.timelineState.requestID {
+		if msg.err != nil {
+			m.timelineState.err = msg.err
+			if m.timelineRefused() {
+				m.timelineState.pending = m.timelineState.request
+				m.timelineState.remember = false
+			}
+		} else if msg.result != nil {
+			m.applyTimelineRefresh(msg.result)
+		} else {
+			m.timelineState.err = errors.New("timeline: empty response")
+		}
 	}
 	return m.pollTimeline()
 }
