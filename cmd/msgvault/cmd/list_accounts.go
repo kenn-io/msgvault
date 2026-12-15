@@ -1,24 +1,33 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"os"
+	"slices"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/msgvault/internal/daemonclient"
+	"go.kenn.io/msgvault/internal/textutil"
 )
+
+const flagIncludeRetired = "include-retired"
 
 var listAccountsJSON bool
 
 var listAccountsCmd = &cobra.Command{
 	Use:   "list-accounts",
 	Short: "List archive accounts with type, message count, last sync",
-	Long: `List every account in the archive: email, chat, meeting, and file-import
-sources. JSON rows have id, email, type (gmail, imap, mbox, slack, ...),
+	Long: `List archived email, chat, meeting, and file-import sources.
+Accounts merged into another source are hidden by default. Use
+--include-retired to show them and their successors. Unmerged history-only
+accounts remain visible.
+
+JSON rows have id, email, type (gmail, imap, mbox, slack, ...),
 display_name, message_count, source_deleted_count, and last_sync.
 
 Pass email to --account or id to --source-id on other commands;
@@ -40,6 +49,11 @@ func listHTTPAccounts(cmd *cobra.Command) error {
 	accounts, err := s.GetCLIAccounts(cmd.Context())
 	if err != nil {
 		return fmt.Errorf("list accounts: %w", err)
+	}
+	if !invocationBoolFlag(cmd.Flags(), flagIncludeRetired) {
+		accounts = slices.DeleteFunc(accounts, func(a daemonclient.CLIAccount) bool {
+			return a.MergedIntoSourceID != 0
+		})
 	}
 	return outputAccountStats(daemonAccountsToStats(accounts))
 }
@@ -83,6 +97,10 @@ func outputAccountsTable(stats []accountStats) {
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "ID\tACCOUNT\tTYPE\tDISPLAY NAME\tMESSAGES\tLAST SYNC\tALIAS\tSTATE")
 
+	names := make(map[int64]string, len(stats))
+	for _, s := range stats {
+		names[s.ID] = cmp.Or(s.DisplayName, s.Email, s.Identifier)
+	}
 	for _, s := range stats {
 		displayName := s.DisplayName
 		if displayName == "" {
@@ -92,7 +110,7 @@ func outputAccountsTable(stats []accountStats) {
 		if s.LastSync != nil && !s.LastSync.IsZero() {
 			lastSync = s.LastSync.Format("2006-01-02 15:04")
 		}
-		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Email, s.Type, displayName, formatMessagesCell(s), lastSync, s.Alias, accountState(s))
+		_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.ID, s.Email, s.Type, displayName, formatMessagesCell(s), lastSync, s.Alias, accountState(s, names))
 	}
 
 	_ = w.Flush()
@@ -157,13 +175,17 @@ type accountStats struct {
 func init() {
 	rootCmd.AddCommand(listAccountsCmd)
 	listAccountsCmd.Flags().BoolVar(&listAccountsJSON, flagJSON, false, "Output as JSON")
+	listAccountsCmd.Flags().Bool(flagIncludeRetired, false, "Include accounts retired by a merge")
 }
 
 const accountStateActive = "active"
 
-func accountState(s accountStats) string {
-	if s.MergedIntoSourceID != 0 {
-		return fmt.Sprintf("merged into %d", s.MergedIntoSourceID)
+func accountState(s accountStats, names map[int64]string) string {
+	if id := s.MergedIntoSourceID; id != 0 {
+		if name := textutil.SanitizeTerminal(names[id]); name != "" {
+			return fmt.Sprintf("retired (merged into %s, ID %d)", name, id)
+		}
+		return fmt.Sprintf("retired (merged into ID %d)", id)
 	}
 	state := accountStateActive
 	if s.HistoryOnly {

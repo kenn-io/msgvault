@@ -17891,6 +17891,9 @@ components:
           type:
             - string
             - "null"
+        retired:
+          description: This source was merged into another source.
+          type: boolean
         schedule:
           type: string
         scheduled:
@@ -19836,7 +19839,7 @@ components:
       type: apiKey
 info:
   title: msgvault API
-  version: 5.110.0
+  version: 5.115.0
 openapi: 3.1.0
 paths:
   /api/ping:

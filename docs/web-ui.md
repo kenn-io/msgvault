@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-13"
+last_edited: "2026-12-15"
 title: Web UI
 description: Browse messages and files, maintain people, and monitor archive work from your browser.
 ---
@@ -650,6 +650,10 @@ Sources displays a table with **Source**, **Status**, **Last good sync**, and
 Queued, Cancelled, or Never synced. Contacts accounts appear in their own
 group. Sources stays usable while contacts status loads, and contacts-only runs
 keep polling.
+
+The Sources table and Account picker hide sources retired by a merge.
+Unmerged history-only sources stay visible. To inspect merge history, run
+[`msgvault account list --include-retired`](cli-reference.md#list-accounts).
 
 Select any source to open its panel and inspect its Schedule, Next sync, and
 attachment rules. Once a source fails three or more syncs in a row, its panel
