@@ -1195,25 +1195,20 @@ func (s *Server) AnalyticsMode() string {
 // daemon-owned engines remain live until HTTP shutdown and background workers
 // have stopped.
 func (s *Server) SetAnalyticsEngine(engine query.Engine, mode string) {
-	for {
-		current := s.currentAnalyticsState()
-		next := &analyticsEngineState{engine: engine, mode: mode}
-		if current != nil {
-			next.analyticsInitializationActive = current.analyticsInitializationActive
-		}
-		if s.analyticsState.CompareAndSwap(current, next) {
-			return
-		}
-	}
+	s.setAnalyticsEngine(engine, mode, false)
 }
 
 // SetProvisionalAnalyticsEngine installs a cache engine whose freshness check
 // has not finished. Lists may read it, but destructive selections wait for
 // SetAnalyticsEngine to replace it.
 func (s *Server) SetProvisionalAnalyticsEngine(engine query.Engine, mode string) {
+	s.setAnalyticsEngine(engine, mode, true)
+}
+
+func (s *Server) setAnalyticsEngine(engine query.Engine, mode string, provisional bool) {
 	for {
 		current := s.currentAnalyticsState()
-		next := &analyticsEngineState{engine: engine, mode: mode, provisional: true}
+		next := &analyticsEngineState{engine: engine, mode: mode, provisional: provisional}
 		if current != nil {
 			next.analyticsInitializationActive = current.analyticsInitializationActive
 		}

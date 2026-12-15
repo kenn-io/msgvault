@@ -14,6 +14,7 @@ import type {
 } from './models';
 import { createExploreAPI, ExploreAPIError, type ExploreAPI, type TimelineScope } from './api';
 import { parseAttachmentSelection } from './attachment-authority';
+import { watchCacheRefresh } from './refresh-watch';
 import { parseArchiveMeetingSelection } from '../meetings/archive-selection';
 import { parseRecordingSelection } from '../archive/recording-selection';
 import { parseGroupSelection } from './group-context';
@@ -46,7 +47,7 @@ const NO_PROGRESS_NOTICE = 'Pagination stopped because the next page made no row
 const REVISION_CHANGED_NOTICE = 'Results changed while loading another page. Reload this view.';
 export const END_PAUSE_NOTICE =
   'End paused loading to keep the table responsive; press End again to continue or refine the filters.';
-export const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
+const CACHE_BUILD_RETRY_DELAY_MS = 1_000;
 
 function samePageAuthority(
   next: Pick<ExploreResult, 'cacheRevision' | 'searchProvenance' | 'candidateSnapshotId'>,
@@ -106,6 +107,7 @@ export class ExploreLoader {
 
   private readonly state: ExploreState;
   private readonly api: ExploreAPI;
+  private readonly client: APIClient;
   private readonly callbacks: ExploreLoaderCallbacks;
   submitted = $state(false);
   private requestGeneration = 0;
@@ -122,10 +124,12 @@ export class ExploreLoader {
   private restorationCycleCompleted = false;
   private selectionFingerprint = '';
   private cacheBuildRetry: ReturnType<typeof setTimeout> | undefined;
+  private stopRefreshWatch: (() => void) | undefined;
   #retryRevision = $state(0);
 
   constructor(client: APIClient, state: ExploreState, callbacks: ExploreLoaderCallbacks, scope?: TimelineScope) {
     this.state = state;
+    this.client = client;
     this.api = createExploreAPI(client, scope);
     this.callbacks = callbacks;
 
@@ -287,30 +291,20 @@ export class ExploreLoader {
   }
 
   /** While the daemon still prepares its analytical cache, the cache can
-   * replace what this view shows. Check the revision when the engine changes
-   * or the refresh finishes, and reload if the revision changed. */
-  private watchCacheRefresh(generation: number, controller: AbortController, engine?: string): void {
+   * replace what this view shows. Once the refresh ends or the engine serving
+   * requests changes, reload if the cache revision changed. */
+  private watchCacheRefresh(generation: number, controller: AbortController): void {
     this.clearCacheBuildRetry();
-    this.cacheBuildRetry = setTimeout(() => {
-      this.cacheBuildRetry = undefined;
+    this.stopRefreshWatch = watchCacheRefresh(this.client, async () => {
       if (generation !== this.requestGeneration || controller.signal.aborted) return;
-      void this.api.refreshStatus(controller.signal).then(async (status) => {
-        if (status.pending && engine !== undefined && status.engine === engine) {
-          if (generation === this.requestGeneration && !controller.signal.aborted) this.watchCacheRefresh(generation, controller, engine);
-          return;
-        }
-        const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
-        if (generation !== this.requestGeneration || controller.signal.aborted) return;
-        if (probe.status === 'unavailable' || probe.result.cacheRevision !== this.pageAuthority?.cacheRevision) {
-          this.#retryRevision += 1;
-        } else if (probe.refreshPending) {
-          this.watchCacheRefresh(generation, controller, status.engine);
-        }
-      }).catch(() => {
-        if (generation !== this.requestGeneration || controller.signal.aborted) return;
-        this.watchCacheRefresh(generation, controller, engine);
-      });
-    }, CACHE_BUILD_RETRY_DELAY_MS);
+      const probe = await this.api.explore({ filters: [], presentation: 'table', limit: 1 }, controller.signal);
+      if (generation !== this.requestGeneration || controller.signal.aborted) return;
+      if (probe.status === 'unavailable' || probe.result.cacheRevision !== this.pageAuthority?.cacheRevision) {
+        this.#retryRevision += 1;
+      } else if (probe.refreshPending) {
+        this.watchCacheRefresh(generation, controller);
+      }
+    });
   }
 
   /** A deep-restoration walk behaves like one composite initial load: its
@@ -522,6 +516,8 @@ export class ExploreLoader {
   };
 
   private clearCacheBuildRetry(): void {
+    this.stopRefreshWatch?.();
+    this.stopRefreshWatch = undefined;
     if (this.cacheBuildRetry === undefined) return;
     clearTimeout(this.cacheBuildRetry);
     this.cacheBuildRetry = undefined;

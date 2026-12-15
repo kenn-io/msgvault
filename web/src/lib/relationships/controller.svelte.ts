@@ -771,7 +771,7 @@ export class RelationshipsController {
     return { ok: false, code: isErrorCode(error, 'identity_cache_unsupported') ? 'cache_unsupported' : isErrorCode(error, 'identity_cache_build_required') ? 'cache_build_required' : 'error', message };
   }
   destroy(): void {
-    this.stopCacheRefreshWatch();
+    this.stopRefreshWatch?.();
     this.clearCacheBuildRetry();
     this.clearDetailCacheBuildRetry();
     this.listAbort?.abort();
@@ -800,10 +800,6 @@ export class RelationshipsController {
       this.stopRefreshWatch = undefined;
       await this.reconcilePersonMerge(this.personMergeContextSnapshot());
     });
-  }
-  private stopCacheRefreshWatch(): void {
-    this.stopRefreshWatch?.();
-    this.stopRefreshWatch = undefined;
   }
   private clearCacheBuildRetry(): void {
     if (this.cacheBuildRetry === undefined) return;

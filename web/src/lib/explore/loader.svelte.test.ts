@@ -2,7 +2,8 @@ import { flushSync } from 'svelte';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createAPIClient } from '../api/client';
-import { CACHE_BUILD_RETRY_DELAY_MS as RETRY, ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
+import { ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
+import { CACHE_REFRESH_POLL_MS as RETRY } from './refresh-watch';
 import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
 import { ExploreState } from './state.svelte';
 
@@ -439,7 +440,7 @@ describe('ExploreLoader', () => {
         archive.settled = true;
         await vi.advanceTimersByTimeAsync(10 * RETRY);
         flushSync();
-        expect(requests.map((request) => request.limit)).toEqual([500, undefined, 1]);
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined, 1]);
         expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
       } finally {
         close();
@@ -452,7 +453,7 @@ describe('ExploreLoader', () => {
       const { loader, close } = await open(fetchFn);
       try {
         await vi.advanceTimersByTimeAsync(2 * RETRY);
-        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined]);
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined, undefined]);
         archive.healthFails = false;
         archive.revision = 'cache-2';
         archive.rows = [3, 4];
@@ -472,7 +473,7 @@ describe('ExploreLoader', () => {
       const { close } = await open(fetchFn);
       try {
         await vi.advanceTimersByTimeAsync(3 * RETRY);
-        expect(requests.map((request) => request.limit)).toEqual([500, undefined, 1, undefined, undefined]);
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined, undefined, undefined]);
       } finally {
         close();
       }
