@@ -894,7 +894,6 @@ func (s *Scheduler) runJob(name string, run func(context.Context) error) error {
 	delete(s.genericQueuedAt, name)
 	continuation := s.genericContinue[name]
 	delete(s.genericContinue, name)
-	manualRun := s.genericManual[name]
 	if ok {
 		s.genericStartedAt[name] = time.Now()
 	}
@@ -907,9 +906,6 @@ func (s *Scheduler) runJob(name string, run func(context.Context) error) error {
 	runCtx, endRun := s.jobContext(name, preemptible, cooperative, maxRuntime)
 	if continuation {
 		runCtx = jobctx.WithContinuation(runCtx)
-	}
-	if manualRun {
-		runCtx = jobctx.WithManual(runCtx)
 	}
 	err := s.wrapRun(run)(runCtx)
 	endRun()

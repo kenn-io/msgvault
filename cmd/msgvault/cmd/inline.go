@@ -393,7 +393,7 @@ func runConfiguredInlineSync(ctx context.Context, s *store.Store) error {
 		ids = append(ids, account.Identifier)
 		byID[account.Identifier] = account
 	}
-	return runScheduledAccountAttempts(ctx, sourceTypeInline, ids, scheduledInlineRotation,
+	return runScheduledAccountAttempts(ctx, sourceTypeInline, cancelingAccountPreemption, ids, scheduledInlineRotation,
 		func() bool { return jobctx.PreemptionRequested(ctx) },
 		func(id string) (bool, error) {
 			_, err := runInlineAccount(ctx, state, s, byID[id], false, false, false, 0)

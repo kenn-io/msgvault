@@ -56,7 +56,7 @@ func TestRunConfiguredInlineSyncRotatesAccountsAfterYield(t *testing.T) {
 				ctx, cancel := context.WithCancelCause(t.Context())
 				ctx, requestPreemption := jobctx.WithPreemption(ctx)
 				fixture.mu.Lock()
-				fixture.stop = func() { cancel(jobctx.ErrYieldedToWaiter) }
+				fixture.stop = func() { requestPreemption(); cancel(jobctx.ErrYieldedToWaiter) }
 				if cooperative {
 					fixture.stop = requestPreemption
 				}
@@ -131,7 +131,8 @@ func TestScheduledInlineContinuationResumesCancelledAccount(t *testing.T) {
 		sources = append(sources, source)
 	}
 	ctx, cancel := context.WithCancelCause(t.Context())
-	fixture.stop = func() { cancel(jobctx.ErrYieldedToWaiter) }
+	ctx, requestPreemption := jobctx.WithPreemption(ctx)
+	fixture.stop = func() { requestPreemption(); cancel(jobctx.ErrYieldedToWaiter) }
 	err := runConfiguredInlineSync(testInvocationContext(ctx, cfg, invocationOptions{}), st)
 	require.ErrorIs(t, err, context.Canceled)
 	fixture.mu.Lock()
@@ -161,8 +162,8 @@ func TestScheduledInlineSharesGateAndFinishesContinuation(t *testing.T) {
 	testScheduledInlineMergedTrigger(t, false, []int64{1, 2, 2})
 }
 
-func TestScheduledInlineManualRequestStartsFreshPass(t *testing.T) {
-	testScheduledInlineMergedTrigger(t, true, []int64{1, 2, 1, 2})
+func TestScheduledInlineManualRequestResumesOpenPass(t *testing.T) {
+	testScheduledInlineMergedTrigger(t, true, []int64{1, 2, 2})
 }
 
 func testScheduledInlineMergedTrigger(t *testing.T, manual bool, want []int64) {
@@ -175,7 +176,7 @@ func testScheduledInlineMergedTrigger(t *testing.T, manual bool, want []int64) {
 	cfg.HomeDir = t.TempDir()
 	cfg.Data.DataDir = cfg.HomeDir
 	cfg.Analytics.AutoBuildCache = false
-	fixture := &scheduledInlineFixture{blockUser: 2, blocked: make(chan struct{})}
+	fixture := &scheduledInlineFixture{blockUser: 2, blocked: make(chan struct{}), release: make(chan struct{})}
 	var sources []*store.Source
 	for _, id := range []int64{1, 2} {
 		account := fixture.account(t, cfg, id)
@@ -184,6 +185,7 @@ func testScheduledInlineMergedTrigger(t *testing.T, manual bool, want []int64) {
 		require.NoError(t, err)
 		sources = append(sources, source)
 	}
+	t.Cleanup(func() { close(fixture.release) })
 	gate := api.NewSerialOperationGate()
 	sched := scheduler.New(nil).WithWorkTracker(labelWorkTracker(gate, "scheduled sync")).WithLogger(testDiscardLogger())
 	t.Cleanup(func() { <-sched.Stop().Done() })
@@ -242,6 +244,7 @@ type scheduledInlineFixture struct {
 	stopUser    int64
 	blockUser   int64
 	blocked     chan struct{}
+	release     chan struct{}
 	blockOnce   sync.Once
 	attempted   []int64
 }
@@ -284,8 +287,12 @@ func (f *scheduledInlineFixture) account(t *testing.T, cfg *config.Config, userI
 						blocked := false
 						f.blockOnce.Do(func() { close(f.blocked); blocked = true })
 						if blocked {
-							<-ctx.Done()
-							return nil, ctx.Err()
+							select {
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							case <-f.release:
+								return nil, context.Canceled
+							}
 						}
 					}
 					if stop != nil {
