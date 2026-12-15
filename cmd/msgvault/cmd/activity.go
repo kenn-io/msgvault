@@ -125,6 +125,10 @@ func registerActivityProjectionJob(
 	activityConfig config.ActivityConfig,
 	log *slog.Logger,
 ) error {
+	return registerActivityProjectionJobWithLimit(sched, st, activityConfig, log, activityProjectionMaxBatches)
+}
+
+func registerActivityProjectionJobWithLimit(sched *scheduler.Scheduler, st *store.Store, activityConfig config.ActivityConfig, log *slog.Logger, maxBatches int) error {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -132,7 +136,7 @@ func registerActivityProjectionJob(
 		Timezone:              activityConfig.Timezone,
 		MaxDirectCounterparts: activityConfig.MaxDirectCounterparts,
 		BatchSize:             activityConfig.BatchSize,
-		MaxBatches:            activityProjectionMaxBatches,
+		MaxBatches:            maxBatches,
 		Log:                   log,
 	})
 	if err != nil {

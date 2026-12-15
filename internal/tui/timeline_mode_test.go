@@ -880,6 +880,19 @@ func TestTimelineRefreshesWhileActivityIsPending(t *testing.T) {
 	})
 }
 
+func TestTimelineRestoredPendingViewRestartsPolling(t *testing.T) {
+	m := timelineModeModel()
+	pending := timelineModeFixture()
+	pending.ActivityPending = true
+	m.timelineState.history = []timelineNavigation{{result: pending}}
+	m.timelineState.result = timelineModeFixture()
+	next, cmd := m.handleTimelineKeyPress(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.NotNil(t, cmd)
+	restored, ok := next.(Model)
+	require.True(t, ok)
+	assert.True(t, restored.timelineState.result.ActivityPending)
+}
+
 func TestTimelinePicksUpAnImportStartedElsewhere(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		require, assert := require.New(t), assert.New(t)

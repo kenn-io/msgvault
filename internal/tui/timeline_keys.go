@@ -69,7 +69,7 @@ func (m Model) handleTimelineKeyPress(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			return m, nil
 		}
 		m.popTimelineHistory()
-		return m, nil
+		return m.pollTimeline()
 	}
 	if msg.String() == "r" && m.timelineState.reader != timelineReaderNone && m.timelineState.err != nil {
 		return m.openTimelineReader(m.timelineState.reader, m.timelineState.readerID)
