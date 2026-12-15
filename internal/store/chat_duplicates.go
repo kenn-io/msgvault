@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -511,19 +512,11 @@ func chatMessagePayload(ctx context.Context, q chatQuerier, id int64) (chatPaylo
 		p.RoomMention = slices.Contains(envelope.Mentions, "@room")
 		p.BeeperReactions = envelope.Reactions
 		slices.SortFunc(p.BeeperReactions, func(a, b chatBeeperReaction) int {
-			if c := strings.Compare(a.ParticipantID, b.ParticipantID); c != 0 {
-				return c
-			}
-			if c := strings.Compare(a.ReactionKey, b.ReactionKey); c != 0 {
-				return c
-			}
-			if a.Emoji != b.Emoji {
-				if !a.Emoji {
-					return -1
-				}
-				return 1
-			}
-			return 0
+			return cmp.Or(
+				strings.Compare(a.ParticipantID, b.ParticipantID),
+				strings.Compare(a.ReactionKey, b.ReactionKey),
+				cmp.Compare(boolInt(a.Emoji), boolInt(b.Emoji)),
+			)
 		})
 	}
 	return p, complete && count == len(p.Attachments) && (p.Text != "" || p.HTML != "" || len(p.Attachments) > 0), nil
