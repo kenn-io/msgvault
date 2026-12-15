@@ -8730,6 +8730,48 @@ func TestHandleMessageInlineUsesArchiveAwareRawAuthority(t *testing.T) {
 	assert.Equal(t, "retained", response.Body.String())
 }
 
+func TestHandleMessageInline_EngineOnlyDedupVisibility(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := storetest.New(t)
+	id := f.CreateMessage("drop")
+	// A provider ID matching the hidden internal ID must not authorize its cached bytes.
+	keep := f.CreateMessage(strconv.FormatInt(id, 10))
+	image := []byte("logo")
+	require.NoError(t, f.Store.UpsertMessageRaw(id, rawMIMEWithInlineImage("logo", "image/png", image)))
+	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
+	var routers []http.Handler
+	// An embedder can expose just query.Engine, without the optional ID resolver.
+	for _, e := range []query.Engine{engine, struct{ query.Engine }{engine}} {
+		srv := NewServerWithOptions(ServerOptions{
+			Config: &config.Config{Data: config.DataConfig{DataDir: t.TempDir()}},
+			Engine: e, Logger: testLogger(),
+		})
+		t.Cleanup(func() { assert.NoError(t, srv.Shutdown(context.WithoutCancel(t.Context()))) })
+		routers = append(routers, srv.Router())
+	}
+	check := func(want int) {
+		t.Helper()
+		for _, router := range routers {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, inlineURL(id, "logo"), nil))
+			assert.Equal(t, want, w.Code, w.Body.String())
+			if want == http.StatusOK {
+				assert.Equal(t, image, w.Body.Bytes())
+			}
+		}
+	}
+	check(http.StatusOK)
+	_, err := f.Store.MergeDuplicates(ctx, keep, []int64{id}, "batch")
+	require.NoError(t, err)
+	check(http.StatusNotFound)
+	_, err = f.Store.UndoDedup(ctx, "batch")
+	require.NoError(t, err)
+	check(http.StatusOK)
+	require.NoError(t, f.Store.MarkMessageDeletedContext(ctx, f.Source.ID, "drop"))
+	check(http.StatusOK)
+}
+
 func TestHandleMessageInline_ImagePNG(t *testing.T) {
 	t.Parallel()
 	assert := assert.New(t)

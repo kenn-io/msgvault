@@ -947,7 +947,8 @@ func TestSavedMessageAndAttachmentReadsFollowDedupVisibility(t *testing.T) {
 	seedAttachmentFile(t, cfg, hash, content)
 	// Missing media on the visible message must never authorize another blob.
 	require.NoError(t, f.Store.UpsertAttachment(ctx, keep, "missing.png", "image/png", "", "", 0))
-	require.NoError(t, f.Store.UpsertAttachment(ctx, id, "drop.txt", "text/plain", hash[:2]+"/"+hash, hash, len(content)))
+	// Legacy rows can store an uppercase digest for a lowercase CAS path.
+	require.NoError(t, f.Store.UpsertAttachment(ctx, id, "drop.txt", "text/plain", hash[:2]+"/"+hash, strings.ToUpper(hash), len(content)))
 	require.NoError(t, f.Store.UpsertMessageRaw(id, rawMIMEWithInlineImage("logo", "image/png", []byte("logo"))))
 	attachmentID := apiSingleAttachmentID(t, f, id)
 	blobs, err := attachmentstore.New(store.NewPackCatalog(f.Store), cfg.AttachmentsDir())

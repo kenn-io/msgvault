@@ -2147,7 +2147,7 @@ func (h *handlers) getAttachment(ctx context.Context, req toolRequest) (*toolRes
 				if err != nil {
 					return newInternalError("authorize attachment chunk", err)
 				}
-				if current == nil || current.ContentHash != payload.metadata.ContentHash {
+				if current == nil || !store.AttachmentContentHashesEqual(current.ContentHash, payload.metadata.ContentHash) {
 					return errDownloadExpired
 				}
 				return nil

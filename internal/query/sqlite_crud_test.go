@@ -410,7 +410,7 @@ func TestGetAttachmentsByHashUsesDialectRebind(t *testing.T) {
 	require.NoError(err, "GetAttachmentsByHash")
 	require.Len(attachments, 1, "attachments")
 	require.NotEmpty(dialect.queries, "dialect Rebind calls")
-	assert.Contains(dialect.queries[len(dialect.queries)-1], "content_hash = $1", "rebound query")
+	assert.Contains(dialect.queries[len(dialect.queries)-1], "LOWER(a.content_hash) = $1", "rebound query")
 }
 
 func TestDuplicateCASAliasRetainsHashAcrossAttachmentQueries(t *testing.T) {
