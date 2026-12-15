@@ -98,6 +98,7 @@ type DuckDBEngine struct {
 	// InspectCacheReadiness performs.
 	cacheValidMu     sync.RWMutex
 	validatedMarker  []byte
+	validatedState   CacheSyncState
 	validatedStatSig string
 
 	// Search result cache: keeps the materialized temp table alive across
@@ -552,11 +553,7 @@ func (e *DuckDBEngine) validateLiveConversationPolicy(ctx context.Context) error
 	if err != nil {
 		return fmt.Errorf("read live conversation policy: %w", err)
 	}
-	state, err := ReadCacheSyncState(e.analyticsDir)
-	if err != nil {
-		return err
-	}
-	if state.ConversationPolicyRevision != live {
+	if e.validatedCacheState().ConversationPolicyRevision != live {
 		return &CacheUnavailableError{Readiness: CacheDrifted}
 	}
 	return nil
@@ -595,18 +592,25 @@ func (e *DuckDBEngine) validateCommittedCache(statSig string) error {
 		return nil
 	}
 	e.validatedMarker = nil
-	readiness, err := InspectCacheReadiness(e.analyticsDir)
+	state, stateErr := decodeCacheSyncState(marker, markerErr)
+	readiness, err := inspectCacheReadiness(e.analyticsDir, state, stateErr)
 	if err != nil {
 		return err
 	}
 	if readiness != CacheReady {
 		return &CacheUnavailableError{Readiness: readiness}
 	}
-	if markerErr == nil {
-		e.validatedMarker = marker
-		e.validatedStatSig = statSig
-	}
+	e.validatedMarker = marker
+	e.validatedState = state
+	e.validatedStatSig = statSig
 	return nil
+}
+
+// Callers hold the shared publication lock from validation through use.
+func (e *DuckDBEngine) validatedCacheState() CacheSyncState {
+	e.cacheValidMu.RLock()
+	defer e.cacheValidMu.RUnlock()
+	return e.validatedState
 }
 
 // cacheValidationHitLocked reports whether the observed marker bytes and stat
@@ -3100,16 +3104,9 @@ func (e *DuckDBEngine) acquireFastSearchSlot(ctx context.Context) (CacheSyncStat
 	if err != nil {
 		return CacheSyncState{}, nil, err
 	}
-	state, err := ReadCacheSyncState(e.analyticsDir)
-	if err != nil {
-		release()
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidCacheState) {
-			return CacheSyncState{}, nil, &CacheUnavailableError{Readiness: CacheInterrupted}
-		}
-		return CacheSyncState{}, nil, fmt.Errorf("read search cache revision: %w", err)
-	}
+	state := e.validatedCacheState()
 	if e.policyStore != nil {
-		changed, err := e.policyStore.CachedMessageFactsChanged(ctx, state.LastRelatedChangeSeq, state.LastMessageID)
+		changed, err := e.policyStore.CachedMessageFactsInvalidated(ctx, state.LastRelatedChangeSeq)
 		if err != nil {
 			release()
 			return CacheSyncState{}, nil, err

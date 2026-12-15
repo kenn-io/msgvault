@@ -186,7 +186,10 @@ func CacheStatePath(analyticsDir string) string {
 }
 
 func ReadCacheSyncState(analyticsDir string) (CacheSyncState, error) {
-	data, err := os.ReadFile(CacheStatePath(analyticsDir))
+	return decodeCacheSyncState(os.ReadFile(CacheStatePath(analyticsDir)))
+}
+
+func decodeCacheSyncState(data []byte, err error) (CacheSyncState, error) {
 	if err != nil {
 		return CacheSyncState{}, err
 	}
@@ -240,6 +243,11 @@ func InspectCacheMarkerReadiness(analyticsDir string) (CacheReadiness, error) {
 // use DuckDBEngine.validateCommittedCache, which memoizes this inspection and
 // reruns it only when the commit marker or the shard stat signature changes.
 func InspectCacheReadiness(analyticsDir string) (CacheReadiness, error) {
+	state, err := ReadCacheSyncState(analyticsDir)
+	return inspectCacheReadiness(analyticsDir, state, err)
+}
+
+func inspectCacheReadiness(analyticsDir string, state CacheSyncState, stateErr error) (CacheReadiness, error) {
 	info, err := os.Stat(analyticsDir)
 	switch {
 	case err == nil && !info.IsDir():
@@ -261,9 +269,8 @@ func InspectCacheReadiness(analyticsDir string) (CacheReadiness, error) {
 		complete = complete && hasParquet
 	}
 
-	state, err := ReadCacheSyncState(analyticsDir)
 	switch {
-	case err == nil:
+	case stateErr == nil:
 		if state.LastSyncAt.IsZero() {
 			return CacheInterrupted, nil
 		}
@@ -284,15 +291,15 @@ func InspectCacheReadiness(analyticsDir string) (CacheReadiness, error) {
 			return CacheDrifted, nil
 		}
 		return CacheReady, nil
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(stateErr, os.ErrNotExist):
 		if !anyParquet {
 			return CacheAbsent, nil
 		}
 		return CacheInterrupted, nil
-	case errors.Is(err, errInvalidCacheState):
+	case errors.Is(stateErr, errInvalidCacheState):
 		return CacheInterrupted, nil
 	default:
-		return "", fmt.Errorf("read analytics cache state: %w", err)
+		return "", fmt.Errorf("read analytics cache state: %w", stateErr)
 	}
 }
 

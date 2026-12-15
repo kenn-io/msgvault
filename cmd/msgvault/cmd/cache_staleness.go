@@ -92,16 +92,23 @@ func deletedSinceBuildCountSQL() string {
 		  AND ` + sentCacheExportMessageWhere("")
 }
 
-const coveredRelatedChangesSQLWithoutMailboxFilter = `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
-	FROM (` + store.CoveredCacheChangesSQL + `)`
-
+// Bound freshness work by the published message IDs, not by the number of
+// unpublished rows a sync has added. SQLite otherwise prefers the seq key.
 func coveredRelatedChangesSQL() string {
-	return coveredRelatedChangesSQLWithoutMailboxFilter + `
-		WHERE dataset <> 'mailbox_state' OR message_id = 0 OR EXISTS (
+	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
+		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
+		WHERE seq > ? AND message_id <= ?
+		  AND (dataset <> 'mailbox_state' OR message_id = 0 OR EXISTS (
 			SELECT 1 FROM messages m JOIN sources src ON src.id = m.source_id
 			WHERE m.id = message_id AND ` + exportableMessageWhere("m") + `
 			  AND (m.sent_at IS NOT NULL OR NOT (` + store.UnsentMessageSQL() + `))
-		)`
+		  ))`
+}
+
+func coveredRelatedChangesSQLWithoutMailboxFilter() string {
+	return `SELECT COUNT(*) > 0, COALESCE(MAX(dataset = 'message_facts'), 0)
+		FROM cache_related_change_journal INDEXED BY idx_cache_related_change_message
+		WHERE seq > ? AND message_id <= ?`
 }
 
 // Pending rows can become exportable below the committed ID boundary. A child
@@ -457,7 +464,7 @@ func cacheNeedsBuildLockedWithOptions(ctx context.Context, dbPath, analyticsDir 
 			// a covered mailbox change still needs a bounded child-data repair.
 			statement := coveredRelatedChangesSQL()
 			if indexedFirst && result.HasNew {
-				statement = coveredRelatedChangesSQLWithoutMailboxFilter
+				statement = coveredRelatedChangesSQLWithoutMailboxFilter()
 			}
 			err = db.DB().QueryRowContext(ctx, statement,
 				state.LastRelatedChangeSeq, state.LastMessageID).Scan(&coveredChanges, &messageFactsChanged)

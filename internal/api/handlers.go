@@ -4365,6 +4365,10 @@ func (s *Server) handleGmailIDsByFilter(w http.ResponseWriter, r *http.Request) 
 				targets, matched, err = resolver.GetDeletionTargetsBySearchBounded(
 					r.Context(), parsed, filter, query.DeletionSearchMode(searchMode), int(*maxResults),
 				)
+				if searchMode == string(query.DeletionSearchFast) && errors.Is(err, query.ErrCacheUnavailable) {
+					s.writeIfContextError(w, err)
+					return
+				}
 				break
 			}
 			resolver, ok := engine.(query.DeletionTargetSearchResolver)

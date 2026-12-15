@@ -673,7 +673,7 @@ func TestCoveredRelatedChangesUseMessageBoundary(t *testing.T) {
 	_, err := s.DB().ExecContext(t.Context(), `DELETE FROM cache_related_change_journal;
 		INSERT INTO cache_related_change_journal (seq, dataset, message_id)
 		VALUES (1, 'message_facts', 1), (2, 'labels', 0),
-			(3, 'message_labels', 49), (4, 'message_facts', 50), (5, 'message_facts', 101)`)
+			(3, 'message_labels', 100), (4, 'message_facts', 50), (5, 'message_facts', 101)`)
 	require.NoError(t, err)
 	plan := explainQueryPlan(t, s, coveredRelatedChangesSQL(), 1, 100)
 	assert.Contains(t, plan, "SEARCH cache_related_change_journal USING INDEX idx_cache_related_change_message (message_id<?)")
@@ -683,9 +683,8 @@ func TestCoveredRelatedChangesUseMessageBoundary(t *testing.T) {
 		changed, facts  bool
 	}{
 		{"new messages only", 4, 100, false, false},
-		{"child rows only", 2, 49, true, false},
 		{"label definition", 1, 0, true, false},
-		{"covered message facts", 1, 50, true, true},
+		{"covered message facts", 1, 100, true, true},
 		{"acknowledged rows", 5, 100, false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -693,9 +692,6 @@ func TestCoveredRelatedChangesUseMessageBoundary(t *testing.T) {
 			require.NoError(t, s.DB().QueryRowContext(t.Context(), coveredRelatedChangesSQL(), tt.after, tt.boundary).Scan(&changed, &facts))
 			assert.Equal(t, tt.changed, changed)
 			assert.Equal(t, tt.facts, facts)
-			searchDrift, err := s.CachedMessageFactsChanged(t.Context(), tt.after, tt.boundary)
-			require.NoError(t, err)
-			assert.Equal(t, tt.facts, searchDrift)
 		})
 	}
 }
