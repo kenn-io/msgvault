@@ -40,6 +40,14 @@ type resolvedImportLink struct {
 	source, target                  string
 }
 
+// importLinkOwnerScope applies read access to the claim's owner, which may be a
+// hidden copy that neither visible endpoint check covers.
+func importLinkOwnerScope(ctx context.Context, lower func(string) string) (string, []any) {
+	scope, args := sourceScopeClause(ctx, "owner.source_id")
+	incoming, incomingArgs := sourcescope.IncomingPredicate(ctx, "owner.id", "owner.source_id", lower)
+	return scope + " AND " + incoming, append(args, incomingArgs...)
+}
+
 func resolveImportLinks(ctx context.Context, db SQLReader, rebind func(string) string, lower func(string) string, prefix string, ids []int64) ([]resolvedImportLink, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -50,7 +58,7 @@ func resolveImportLinks(ctx context.Context, db SQLReader, rebind func(string) s
 	}
 	scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
 	incoming, incomingArgs := sourcescope.IncomingPredicate(ctx, "m.id", "m.source_id", lower)
-	ownerScope, ownerArgs := sourceScopeClause(ctx, "owner.source_id")
+	ownerScope, ownerArgs := importLinkOwnerScope(ctx, lower)
 	visible := LiveMessagesWhere("m", false) + scope + " AND " + incoming
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 	// Edges only apply while their owning copy is hidden; undoing dedup therefore
