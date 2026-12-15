@@ -419,13 +419,16 @@ publication off removes the remote card while keeping the local profile.
 When you publish a promoted person to a new card, msgvault includes the
 primary email addresses and international phone numbers of the participants
 you saved with that person. Check them with `msgvault person publish 7 --preview`.
-The card skips aliases, addresses supported only by excluded conversations,
-and values saved on another profile. Observed addresses stay separate from
-saved profile fields. If you save the same address later, the saved field takes
-its place on the card.
+Publishing sends those addresses to the selected address book. The card skips
+aliases, numbers without a `+` or `00` international prefix, addresses supported
+only by excluded conversations, and addresses saved on or bound to another
+profile. If you save an observed address as a profile field later, the saved
+field replaces it on the card.
 
-Sync keeps those initial addresses and does not add newly linked identities
-to an existing card. Unpublishing and creating a new card uses the identities
+Sync does not add linked identities to existing cards, including cards published
+by earlier versions. Unlinking a participant or excluding a conversation does
+not retract an address already sent. Remove it from the remote card to retract
+it. Unpublishing deletes the remote card. Publishing again uses the identities
 linked at that time.
 
 When a card uses the person's display name, changing that display name updates

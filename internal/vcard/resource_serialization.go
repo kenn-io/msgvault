@@ -14,10 +14,21 @@ import (
 	"unicode/utf8"
 )
 
-// ResourceMetadataFormatVersion identifies the persisted JSON contract for
+// ResourceMetadataFormatVersion identifies the base persisted JSON contract for
 // the normalized parts of a resource envelope. Raw and stored bytes, resource
 // identifiers, hashes, and the store revision live in ordinary table columns.
 const ResourceMetadataFormatVersion = 1
+
+// Readers of format 1 import participant-owned lines as saved contact points
+// on refresh. Require the newer reader only on cards carrying those lines.
+func resourceMetadataVersion(mappings []NativeMapping) int {
+	for _, mapping := range mappings {
+		if mapping.Table == "participants" {
+			return 2
+		}
+	}
+	return ResourceMetadataFormatVersion
+}
 
 // resourceMetadata is the versioned document MarshalResourceMetadata writes.
 // The nested types serialize through their own json tags, which are part of
@@ -38,7 +49,7 @@ func MarshalResourceMetadata(envelope ResourceEnvelope) ([]byte, error) {
 		return nil, err
 	}
 	data, err := json.Marshal(resourceMetadata{
-		FormatVersion:         ResourceMetadataFormatVersion,
+		FormatVersion:         resourceMetadataVersion(envelope.NativeMappings),
 		NextOccurrenceOrdinal: envelope.NextOccurrenceOrdinal,
 		PropertyTree:          envelope.PropertyTree,
 		NativeMappings:        envelope.NativeMappings,
@@ -59,7 +70,7 @@ func UnmarshalResourceMetadata(data []byte) (ResourceEnvelope, error) {
 	if err := decodeStrictJSON(data, &metadata); err != nil {
 		return ResourceEnvelope{}, fmt.Errorf("decode vCard resource metadata: %w", err)
 	}
-	if metadata.FormatVersion != ResourceMetadataFormatVersion {
+	if metadata.FormatVersion != resourceMetadataVersion(metadata.NativeMappings) {
 		return ResourceEnvelope{}, fmt.Errorf(
 			"unsupported vCard resource metadata format %d. Use a msgvault version that supports this metadata format", metadata.FormatVersion,
 		)

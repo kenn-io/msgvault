@@ -24,13 +24,15 @@ func appendParticipantContacts(envelope vcard.ResourceEnvelope, contacts []store
 	if err != nil {
 		return vcard.ResourceEnvelope{}, err
 	}
+	// MergeProperties appends new occurrences in edit order.
+	added := merged.PropertyTree[len(merged.PropertyTree)-len(contacts):]
 	for i, contact := range contacts {
 		field := "email_address"
 		if contact.Kind == store.ContactAddressPhone {
 			field = "phone_number"
 		}
 		merged.NativeMappings = append(merged.NativeMappings, vcard.NativeMapping{
-			Identity:  merged.PropertyTree[len(envelope.PropertyTree)+i].Identity,
+			Identity:  added[i].Identity,
 			SourceRef: envelope.SourceRef, Table: "participants", RowID: contact.ParticipantID,
 			Field: field, Kind: vcard.HandlingNative,
 		})

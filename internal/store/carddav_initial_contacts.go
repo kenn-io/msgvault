@@ -43,16 +43,26 @@ func (s *Store) initialCardDAVContactsTx(ctx context.Context, tx *loggedTx, pers
 		}
 	}
 
+	if len(points) == 0 {
+		return nil, nil
+	}
+	// Claiming an identifier of a participant bound elsewhere could displace
+	// that person's automatic binding on the next reconciliation.
+	var holders cardDAVParticipantHolders
+	if err := holders.load(ctx, tx); err != nil {
+		return nil, err
+	}
 	// A saved point already renders on its own person's card. Never copy it
 	// onto another person's card either, even under a service-specific spelling.
-	formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points)
+	formatted, err := s.loadServiceFormattedContactOwnersTx(ctx, tx, points, false)
 	if err != nil {
 		return nil, err
 	}
 	var contacts []CardDAVParticipantContact
 	for _, point := range points {
 		key := serviceFormattedContactKey(point.kind, point.normalized)
-		if len(formatted.persons[key]) > 0 {
+		people := holders.people[cardDAVParticipantAddress{point.kind, point.normalized}]
+		if len(formatted.persons[key]) > 0 || len(people) > 1 || len(people) == 1 && people[0] != personID {
 			continue
 		}
 		where, args := personCreateCuratedMatch(point.kind, point.normalized)
