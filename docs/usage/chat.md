@@ -50,9 +50,23 @@ Owner clients can call `list_message_collections` when the daemon advertises col
 
 ## Calendar control
 
+Ask [`search_tools`](#find-tools-for-a-task) a question such as “Am I free
+tomorrow?” or “Would this meeting double-book me?” The first calendar result
+summarizes the tools exposed in this session.
+
+- For live Google Calendar availability, use `calendar_freebusy` to see busy
+  periods. To check a proposed time for meeting conflicts, use
+  `calendar_conflicts`. Check each calendar's busy periods as well as the
+  overlaps between calendars. A single busy calendar can block the time even
+  when there are no overlaps.
+- For past or synced events, use `list_calendar_events` to read the archive.
+- To book an appointment, look for `calendar_create`. If writes are not
+  exposed in this session, discovery can suggest a live availability check.
+  Checking availability never reserves the time.
+
 Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. Pass an occurrence's `ref` to `get_meeting_record` for linked notes. Delegated grants require `calendar.event.read` and see only events from granted sources; without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
-With daemon API schema 3.1.0 or newer, you get seven calendar tools:
+With daemon API schema 3.1.0 or newer, MCP can expose seven live calendar tools:
 `calendar_create`, `calendar_update`, `calendar_delete`, `calendar_move`,
 `calendar_respond`, `calendar_freebusy`, and `calendar_conflicts`. Every tool
 requires `account`, and event mutations also require `calendar_id`.

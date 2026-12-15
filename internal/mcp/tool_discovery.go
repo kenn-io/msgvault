@@ -82,16 +82,34 @@ func discoverTools(definitions []toolDefinition, query string, limit int) (*tool
 	root := &cobra.Command{Use: "msgvault"}
 	byName := make(map[string]toolDefinition, len(definitions))
 	for _, definition := range definitions {
+		byName[definition.name] = definition
+	}
+	// For booking tasks, suggest checking availability if creation isn't exposed.
+	bookingTool := "calendar_create"
+	if _, ok := byName[bookingTool]; !ok {
+		bookingTool = "calendar_freebusy"
+	}
+	for _, definition := range definitions {
 		// Kit's shipped ranker accepts Cobra metadata. These private descriptors
 		// are never executed and have no links to the CLI or its lifecycle hooks.
 		command := &cobra.Command{Use: definition.name, Short: definition.description, Run: func(*cobra.Command, []string) {}}
 		keywords := []string{definition.name}
+		if definition.name == bookingTool {
+			command.Aliases = []string{"book_appointment", "schedule_meeting", "create_event"}
+			keywords = append(keywords, command.Aliases...)
+			keywords = append(keywords, "add")
+		}
+		switch definition.name {
+		case "calendar_freebusy":
+			keywords = append(keywords, "check free busy available availability")
+		case "calendar_conflicts":
+			keywords = append(keywords, "meeting conflicts double-book availability")
+		}
 		for name, input := range definition.inputSchema.Properties {
 			keywords = append(keywords, name+" "+input.Description)
 		}
 		clisearch.SetKeywords(command, keywords...)
 		root.AddCommand(command)
-		byName[definition.name] = definition
 	}
 	ranked := clisearch.Search(root, query, maxToolDiscoveryResults, clisearch.Options{})
 	response := toolDiscoveryResponse{
@@ -102,7 +120,31 @@ func discoverTools(definitions []toolDefinition, query string, limit int) (*tool
 		definition := byName[strings.TrimPrefix(match.Command, root.Name()+" ")]
 		response.Results = append(response.Results, discoveryResult(definition))
 	}
+	// Include the session overview once, after ranking, even with limit=1.
+	for i, result := range response.Results {
+		if result.Name == ToolListCalendarEvents || strings.HasPrefix(result.Name, "calendar_") {
+			response.Results[i].Description += calendarOverview(byName)
+			break
+		}
+	}
 	return jsonResult(response)
+}
+
+func calendarOverview(catalog map[string]toolDefinition) string {
+	var overview string
+	if _, ok := catalog["calendar_freebusy"]; ok {
+		overview += " calendar_freebusy checks live availability."
+	}
+	if _, ok := catalog["calendar_conflicts"]; ok {
+		overview += " calendar_conflicts shows overlapping busy periods."
+	}
+	if _, ok := catalog[ToolListCalendarEvents]; ok {
+		overview += " list_calendar_events reads the archive only."
+	}
+	if _, ok := catalog["calendar_create"]; ok {
+		return overview + " Live event writes such as calendar_create require write consent and user confirmation before execution."
+	}
+	return overview + " Calendar writes are not exposed in this session. See https://msgvault.io/docs/usage/chat/#calendar-control for opt-ins, consent, transport and confirmation requirements."
 }
 
 func discoveryResult(definition toolDefinition) toolDiscoveryResult {

@@ -101,6 +101,62 @@ func TestToolDiscoveryUsefulQueriesAndMetadataParity(t *testing.T) {
 	}
 }
 
+func TestToolDiscoveryCalendar(t *testing.T) {
+	full := daemonProxyMemoryOptions()
+	full.AllowCalendarWrites = true
+	readOnly := ServeOptions{Calendar: &calendarMCPFake{}, CalEvents: &calendarEventsTestBackend{}}
+	for _, mode := range []struct {
+		name, booking, purpose string
+		opts                   ServeOptions
+		writes                 bool
+	}{
+		{"read only", "calendar_freebusy", "free/busy", full, false},
+		{"no calendar opt-in", "calendar_freebusy", "free/busy", readOnly, true},
+		{"writes enabled", "calendar_create", "book an appointment", full, true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			listed := toolsByName(t, rawListTools(t, mode.opts, mode.writes))
+			for _, tc := range []struct{ query, want, purpose string }{
+				{"check whether I am free", "calendar_freebusy", "free/busy"},
+				{"am I free tomorrow?", "calendar_freebusy", "availability"},
+				{"check my availability", "calendar_freebusy", "live"},
+				{"check for meeting conflicts", "calendar_conflicts", "meeting conflicts"},
+				{"would this meeting double-book me?", "calendar_conflicts", "proposed time"},
+				{"book an appointment", mode.booking, mode.purpose},
+				{"schedule a meeting", mode.booking, mode.purpose},
+				{"create a calendar event", mode.booking, mode.purpose},
+				{"add an event to my calendar", mode.booking, mode.purpose},
+				{"list archived calendar events", ToolListCalendarEvents, "archived"},
+			} {
+				t.Run(tc.query, func(t *testing.T) {
+					response := searchToolsResponse(t, mode.opts, mode.writes, tc.query, 1)
+					require.Len(t, response.Results, 1)
+					top := response.Results[0]
+					require.Equal(t, tc.want, top.Name)
+					description, ok := listed[top.Name]["description"].(string)
+					require.True(t, ok)
+					assert.Contains(t, description[:min(90, len(description))], tc.purpose)
+					assert.Contains(t, description, "untrusted input")
+					assert.Contains(t, description, "authorization")
+					assert.True(t, strings.HasPrefix(top.Description, description))
+					assert.Contains(t, top.Description, "calendar_freebusy")
+					assert.Contains(t, top.Description, "calendar_conflicts")
+					assert.Contains(t, top.Description, ToolListCalendarEvents)
+					assert.Contains(t, top.Description, "consent")
+					assert.Contains(t, top.Description, "confirmation")
+					if mode.booking == "calendar_create" {
+						assert.Contains(t, top.Description, "calendar_create")
+					} else {
+						assert.NotContains(t, top.Description, "calendar_create")
+						assert.Contains(t, top.Description, "writes are not exposed in this session")
+						assert.Contains(t, top.Description, "#calendar-control")
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestToolDiscoveryVisibilityMatchesToolsList(t *testing.T) {
 	calendar := &calendarMCPFake{}
 	opts := ServeOptions{
@@ -155,8 +211,8 @@ func TestToolDiscoveryAppliesFreshArchiveFamilies(t *testing.T) {
 
 	calendar := &calendarMCPFake{}
 	probes := 0
-	families := &ArchiveFamilies{}
-	opts := ServeOptions{Calendar: calendar, AllowCalendarWrites: true,
+	families := &ArchiveFamilies{CalendarRecords: true}
+	opts := ServeOptions{Calendar: calendar, CalEvents: &calendarEventsTestBackend{}, AllowCalendarWrites: true,
 		DiscoverFamilies: func(context.Context) *ArchiveFamilies { probes++; return families },
 	}
 	for _, present := range []bool{false, true, false} {
@@ -167,10 +223,16 @@ func TestToolDiscoveryAppliesFreshArchiveFamilies(t *testing.T) {
 		response := searchToolsResponse(t, opts, true, "calendar", 20)
 		assertions.Equal(before+1, probes)
 		found := false
+		var descriptions []string
 		for _, result := range response.Results {
 			found = found || result.Name == "calendar_create"
+			descriptions = append(descriptions, result.Description)
 		}
 		assertions.Equal(present, found)
+		overview := strings.Join(descriptions, " ")
+		assertions.Contains(overview, ToolListCalendarEvents)
+		assertions.Equal(present, strings.Contains(overview, "calendar_freebusy"))
+		assertions.Equal(present, strings.Contains(overview, "calendar_create"))
 	}
 	// A broader dynamic snapshot cannot override the server's static family filter.
 	opts.Families = &ArchiveFamilies{}
@@ -284,9 +346,15 @@ func TestToolDiscoveryLegacyProtocolCatalog(t *testing.T) {
 	must.NoError(err)
 	must.NoError(json.Unmarshal(encoded, &response))
 	must.NotEmpty(response.Results)
+	var descriptions []string
 	for _, result := range response.Results {
 		assert.Contains(t, names, result.Name)
+		descriptions = append(descriptions, result.Description)
 	}
+	overview := strings.Join(descriptions, " ")
+	assert.Contains(t, overview, "writes are not exposed in this session")
+	assert.NotContains(t, overview, "calendar_create")
+	assert.NotContains(t, overview, ToolListCalendarEvents)
 }
 
 func TestToolDiscoveryStdioCatalogSnapshot(t *testing.T) {
