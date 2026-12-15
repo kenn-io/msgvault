@@ -232,12 +232,19 @@ func relinkScans(ctx context.Context, st *store.Store, writer *messageimport.Wri
 	}
 }
 
+// missingRefs returns the refs a stored message does not link yet.
+func missingRefs(related, refs []messageimport.MessageReference) []messageimport.MessageReference {
+	return slices.DeleteFunc(slices.Clone(refs), func(ref messageimport.MessageReference) bool {
+		return slices.Contains(related, ref)
+	})
+}
+
 func relink(ctx context.Context, writer *messageimport.Writer, message messageimport.ImportedMessage, refs []messageimport.MessageReference, summary *Summary) error {
-	for _, ref := range refs {
-		if !slices.Contains(message.Related, ref) {
-			message.Related = append(message.Related, ref)
-		}
+	missing := missingRefs(message.Related, refs)
+	if len(missing) == 0 {
+		return nil
 	}
+	message.Related = append(message.Related, missing...)
 	result, err := writer.Write(ctx, message)
 	if err == nil || result.Changed {
 		countWrite(result, summary)
