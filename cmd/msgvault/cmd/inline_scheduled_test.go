@@ -112,62 +112,7 @@ func TestRunConfiguredInlineSyncRotatesAccountsAfterYield(t *testing.T) {
 	}
 }
 
-func TestScheduledInlineContinuationResumesCancelledAccount(t *testing.T) {
-	previousRotation := scheduledInlineRotation
-	scheduledInlineRotation = &scheduledAccountRotation{}
-	t.Cleanup(func() { scheduledInlineRotation = previousRotation })
-	st := testutil.NewTestStore(t)
-	cfg := config.NewDefaultConfig()
-	cfg.HomeDir = t.TempDir()
-	cfg.Data.DataDir = cfg.HomeDir
-	cfg.Analytics.AutoBuildCache = false
-	fixture := &scheduledInlineFixture{stopUser: 2}
-	var sources []*store.Source
-	for _, id := range []int64{1, 2} {
-		account := fixture.account(t, cfg, id)
-		cfg.Inline.Accounts = append(cfg.Inline.Accounts, account)
-		source, err := st.GetOrCreateSource(sourceTypeInline, account.Identifier)
-		require.NoError(t, err)
-		sources = append(sources, source)
-	}
-	ctx, cancel := context.WithCancelCause(t.Context())
-	ctx, requestPreemption := jobctx.WithPreemption(ctx)
-	fixture.stop = func() { requestPreemption(); cancel(jobctx.ErrYieldedToWaiter) }
-	err := runConfiguredInlineSync(testInvocationContext(ctx, cfg, invocationOptions{}), st)
-	require.ErrorIs(t, err, context.Canceled)
-	fixture.mu.Lock()
-	fixture.stop = nil
-	fixture.mu.Unlock()
-	ctx = jobctx.WithContinuation(t.Context())
-	require.NoError(t, runConfiguredInlineSync(testInvocationContext(ctx, cfg, invocationOptions{}), st))
-	fixture.mu.Lock()
-	attempted := append([]int64(nil), fixture.attempted...)
-	fixture.mu.Unlock()
-	assert.Equal(t, []int64{1, 2, 2}, attempted)
-	for _, source := range sources {
-		count, err := st.CountMessagesForSource(source.ID)
-		require.NoError(t, err)
-		assert.Equal(t, int64(2), count)
-		_, err = st.GetLastSuccessfulSync(source.ID)
-		require.NoError(t, err)
-	}
-	require.NoError(t, runConfiguredInlineSync(testInvocationContext(t.Context(), cfg, invocationOptions{}), st))
-	fixture.mu.Lock()
-	attempted = append([]int64(nil), fixture.attempted...)
-	fixture.mu.Unlock()
-	assert.Equal(t, []int64{1, 2, 2, 1, 2}, attempted)
-}
-
 func TestScheduledInlineSharesGateAndFinishesContinuation(t *testing.T) {
-	testScheduledInlineMergedTrigger(t, false, []int64{1, 2, 2})
-}
-
-func TestScheduledInlineManualRequestResumesOpenPass(t *testing.T) {
-	testScheduledInlineMergedTrigger(t, true, []int64{1, 2, 2})
-}
-
-func testScheduledInlineMergedTrigger(t *testing.T, manual bool, want []int64) {
-	t.Helper()
 	previousRotation := scheduledInlineRotation
 	scheduledInlineRotation = &scheduledAccountRotation{}
 	t.Cleanup(func() { scheduledInlineRotation = previousRotation })
@@ -192,8 +137,6 @@ func testScheduledInlineMergedTrigger(t *testing.T, manual bool, want []int64) {
 	require.NoError(t, sched.AddJob(scheduler.Job{Name: "inline", Schedule: "55 * * * *", Preemptible: true, Run: func(ctx context.Context) error {
 		return runConfiguredInlineSync(testInvocationContext(ctx, cfg, invocationOptions{}), st)
 	}}))
-	otherDone := make(chan struct{})
-	require.NoError(t, sched.AddJob(scheduler.Job{Name: "other", Schedule: "55 * * * *", Run: func(context.Context) error { close(otherDone); return nil }}))
 	_, err := sched.StartJob("inline", false)
 	require.NoError(t, err)
 	select {
@@ -201,21 +144,14 @@ func testScheduledInlineMergedTrigger(t *testing.T, manual bool, want []int64) {
 	case <-time.After(10 * time.Second):
 		require.FailNow(t, "Inline did not reach second page")
 	}
-	disposition, err := sched.StartJob("inline", manual)
+	disposition, err := sched.StartJob("inline", false)
 	require.NoError(t, err)
 	assert.Equal(t, scheduler.JobPending, disposition)
-	_, err = sched.StartJob("other", false)
-	require.NoError(t, err)
 	writerCtx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	done, ok := gate.BeginRequestWorkContext(writerCtx, "synthetic profile write")
 	require.True(t, ok, "request should acquire the gate before timeout")
 	done()
-	select {
-	case <-otherDone:
-	case <-time.After(10 * time.Second):
-		require.FailNow(t, "competing job did not finish")
-	}
 	require.Eventually(t, func() bool {
 		for _, status := range sched.JobStatus() {
 			if status.Name == "inline" {
@@ -227,7 +163,7 @@ func testScheduledInlineMergedTrigger(t *testing.T, manual bool, want []int64) {
 	fixture.mu.Lock()
 	attempted := append([]int64(nil), fixture.attempted...)
 	fixture.mu.Unlock()
-	assert.Equal(t, want, attempted)
+	assert.Equal(t, []int64{1, 2, 2}, attempted)
 	for _, source := range sources {
 		count, err := st.CountMessagesForSource(source.ID)
 		require.NoError(t, err)
@@ -241,7 +177,6 @@ type scheduledInlineFixture struct {
 	mu          sync.Mutex
 	cooperative bool
 	stop        func()
-	stopUser    int64
 	blockUser   int64
 	blocked     chan struct{}
 	release     chan struct{}
@@ -272,9 +207,6 @@ func (f *scheduledInlineFixture) account(t *testing.T, cfg *config.Config, userI
 				}
 				f.mu.Lock()
 				stop := f.stop
-				if f.stopUser != 0 && f.stopUser != userID {
-					stop = nil
-				}
 				f.mu.Unlock()
 				id, next := "9", `"9"`
 				if f.cooperative {

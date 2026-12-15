@@ -158,62 +158,33 @@ func TestScheduledBeeperYieldFollowUpSkipsStoppedAccountUntilNextPass(t *testing
 	assert.Equal([]string{"large"}, next, "the next pass resumes the stopped account")
 }
 
-func TestScheduledBeeperSyncMergedIntoYieldFollowUpStartsNewPass(t *testing.T) {
-	assert := assert.New(t)
-	rotation := &scheduledAccountRotation{}
-	accounts := []string{"large", "small"}
-	visit := func(visited *[]string) func(string) (bool, error) {
-		return func(id string) (bool, error) {
-			*visited = append(*visited, id)
-			return id == "large", nil // large stops at a boundary on every turn
-		}
+func TestScheduledAccountSyncMergedIntoYieldFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sourceType string
+		policy     accountPreemptionPolicy
+		want       []string
+	}{
+		{name: "Beeper starts a new pass", sourceType: sourceTypeBeeper, policy: cooperativeAccountPreemption, want: []string{"small", "large"}},
+		{name: "Inline resumes the open pass", sourceType: sourceTypeInline, policy: cancelingAccountPreemption, want: []string{"small"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rotation := &scheduledAccountRotation{}
+			accounts := []string{"large", "small"}
+			var visited []string
+			visit := func(id string) (bool, error) {
+				visited = append(visited, id)
+				return id == "large", nil
+			}
+			ctx, requestPreemption := jobctx.WithPreemption(t.Context())
+			requestPreemption()
+			require.NoError(t, runScheduledAccountAttempts(ctx, tc.sourceType, tc.policy, accounts, rotation, nil, visit, func() error { return nil }))
+			assert.Equal(t, []string{"large"}, visited)
+			visited = nil
+			require.NoError(t, runScheduledAccountAttempts(t.Context(), tc.sourceType, tc.policy, accounts, rotation, nil, visit, func() error { return nil }))
+			assert.Equal(t, tc.want, visited)
+		})
 	}
-
-	ctx, requestPreemption := jobctx.WithPreemption(t.Context())
-	requestPreemption()
-	var first []string
-	require.NoError(t, runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil, visit(&first), func() error { return nil }))
-	assert.Equal([]string{"large"}, first)
-
-	// "Sync now" merged into the queued follow-up, so the run is no continuation.
-	var manual []string
-	require.NoError(t, runScheduledAccountAttempts(t.Context(), sourceTypeBeeper, cooperativeAccountPreemption, accounts, rotation, nil, visit(&manual), func() error { return nil }))
-	assert.Equal([]string{"small", "large"}, manual, "a requested sync reaches the account the yield interrupted")
-}
-
-func TestScheduledInlineTickMergedIntoYieldFollowUpResumesPass(t *testing.T) {
-	rotation := &scheduledAccountRotation{}
-	accounts := []string{"a", "b"}
-	var visited []string
-	attempt := func(id string) (bool, error) {
-		visited = append(visited, id)
-		return false, nil
-	}
-	ctx, request := jobctx.WithPreemption(t.Context())
-	request()
-	require.NoError(t, runScheduledAccountAttempts(ctx, sourceTypeInline, cancelingAccountPreemption, accounts, rotation, func() bool { return jobctx.PreemptionRequested(ctx) }, attempt, func() error { return nil }))
-	assert.Equal(t, []string{"a"}, visited)
-	visited = nil
-	err := runScheduledAccountAttempts(t.Context(), sourceTypeInline, cancelingAccountPreemption, accounts, rotation, nil, attempt, func() error { return nil })
-	require.NoError(t, err)
-	assert.Equal(t, []string{"b"}, visited)
-}
-
-func TestScheduledBeeperCancellationKeepsAccountUnvisited(t *testing.T) {
-	rotation := &scheduledAccountRotation{}
-	ctx, cancel := context.WithCancelCause(t.Context())
-	err := runScheduledAccountAttempts(ctx, sourceTypeBeeper, cooperativeAccountPreemption, []string{"a"}, rotation, nil, func(string) (bool, error) {
-		cancel(context.Canceled)
-		return false, nil
-	}, func() error { return nil })
-	require.ErrorIs(t, err, context.Canceled)
-	var visited []string
-	err = runScheduledAccountAttempts(jobctx.WithContinuation(t.Context()), sourceTypeBeeper, cooperativeAccountPreemption, []string{"a"}, rotation, nil, func(id string) (bool, error) {
-		visited = append(visited, id)
-		return false, nil
-	}, func() error { return nil })
-	require.NoError(t, err)
-	assert.Equal(t, []string{"a"}, visited)
 }
 
 // The scheduler can ask a run to yield after the run last checked, just as it
@@ -247,20 +218,23 @@ func TestScheduledBeeperYieldFollowUpAfterFinishedPassDefers(t *testing.T) {
 func TestScheduledAccountAttemptsCancellationAtPassEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		policy     accountPreemptionPolicy
+		accounts   []string
 		cause      error
 		attemptErr error
 		deferred   bool
 		next       []string
 	}{
-		{name: "finished at yield", cause: jobctx.ErrYieldedToWaiter, deferred: true},
-		{name: "cancelled at yield", cause: jobctx.ErrYieldedToWaiter, attemptErr: context.Canceled, next: []string{"a"}},
-		{name: "shutdown", cause: context.Canceled, next: []string{"a"}},
+		{name: "finished at yield", policy: cancelingAccountPreemption, accounts: []string{"a"}, cause: jobctx.ErrYieldedToWaiter, deferred: true},
+		{name: "cancelled at yield", policy: cancelingAccountPreemption, accounts: []string{"a"}, cause: jobctx.ErrYieldedToWaiter, attemptErr: context.Canceled, next: []string{"a"}},
+		{name: "shutdown", policy: cancelingAccountPreemption, accounts: []string{"a", "b"}, cause: context.Canceled, next: []string{"b"}},
+		{name: "cooperative cancellation", policy: cooperativeAccountPreemption, accounts: []string{"a", "b"}, cause: context.Canceled, next: []string{"b", "a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rotation := &scheduledAccountRotation{}
 			ctx, cancel := context.WithCancelCause(t.Context())
 			ctx, requestPreemption := jobctx.WithPreemption(ctx)
-			err := runScheduledAccountAttempts(ctx, sourceTypeInline, cancelingAccountPreemption, []string{"a"}, rotation, nil, func(string) (bool, error) {
+			err := runScheduledAccountAttempts(ctx, sourceTypeInline, tc.policy, tc.accounts, rotation, nil, func(string) (bool, error) {
 				if errors.Is(tc.cause, jobctx.ErrYieldedToWaiter) {
 					requestPreemption()
 				}
@@ -273,7 +247,7 @@ func TestScheduledAccountAttemptsCancellationAtPassEnd(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 			}
 			var visited []string
-			err = runScheduledAccountAttempts(jobctx.WithContinuation(t.Context()), sourceTypeInline, cancelingAccountPreemption, []string{"a"}, rotation, nil, func(id string) (bool, error) { visited = append(visited, id); return false, nil }, func() error { return nil })
+			err = runScheduledAccountAttempts(jobctx.WithContinuation(t.Context()), sourceTypeInline, tc.policy, tc.accounts, rotation, nil, func(id string) (bool, error) { visited = append(visited, id); return false, nil }, func() error { return nil })
 			if tc.deferred {
 				require.ErrorIs(t, err, scheduler.ErrDeferUntilNextTrigger)
 			} else {

@@ -13,7 +13,7 @@ func WithContinuation(ctx context.Context) context.Context {
 
 // Continuation reports whether the run under ctx only resumes earlier work.
 // Jobs that keep progress across a yield use it to tell a resumption from a
-// a new request; each job decides whether to resume an open pass.
+// new request; each job decides whether to resume an open pass.
 func Continuation(ctx context.Context) bool {
 	continuation, _ := ctx.Value(continuationKey{}).(bool)
 	return continuation

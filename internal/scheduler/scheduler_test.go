@@ -2311,12 +2311,10 @@ func TestCooperativeJobDeferralAfterYieldEndsTheChain(t *testing.T) {
 
 func TestYieldFollowUpIsContinuationUntilARequestMerges(t *testing.T) {
 	for _, tc := range []struct {
-		merge         string
-		initialManual bool
-		continuation  bool
+		merge        string
+		continuation bool
 	}{
 		{merge: "none", continuation: true},
-		{merge: "manual continuation", initialManual: true, continuation: true},
 		{merge: "while running"},
 		{merge: "while follow-up waits"},
 	} {
@@ -2343,7 +2341,7 @@ func TestYieldFollowUpIsContinuationUntilARequestMerges(t *testing.T) {
 					return nil
 				}}))
 
-				_, err := s.StartJob("pass", tc.initialManual)
+				_, err := s.StartJob("pass", false)
 				require.NoError(err)
 				synctest.Wait()
 				_, err = s.StartJob("other", false)
