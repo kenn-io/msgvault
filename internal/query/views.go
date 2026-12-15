@@ -574,24 +574,24 @@ func sqlAnalyticalEntriesParticipantLabel(alias string) string {
 // buildNarrowAnalyticalEntriesCTE renders the scalar part of
 // analytical_entries without its archive-wide participant-list aggregates.
 // Listing fast paths page or count this relation before enriching only the
-// returned rows with participant facts.
-func buildNarrowAnalyticalEntriesCTE(name string) string {
-	return buildScalarAnalyticalEntriesCTE(name, true)
+// returned rows with participant facts. Sender facts are optional.
+func buildNarrowAnalyticalEntriesCTE(name string, includeSenderFacts bool) string {
+	return buildScalarAnalyticalEntriesCTE(name, true, includeSenderFacts)
 }
 
 // buildNarrowFileEntriesCTE omits the per-message attachment summary because
 // Files joins the individual attachment rows and never consumes those totals.
 func buildNarrowFileEntriesCTE(name string) string {
-	return buildScalarAnalyticalEntriesCTE(name, false)
+	return buildScalarAnalyticalEntriesCTE(name, false, true)
 }
 
-func buildScalarAnalyticalEntriesCTE(name string, includeAttachmentSummary bool) string {
-	return buildScalarAnalyticalEntriesCTEWithSource(name, includeAttachmentSummary, "s.account_email", "m.archive_only", "")
+func buildScalarAnalyticalEntriesCTE(name string, includeAttachmentSummary, includeSenderFacts bool) string {
+	return buildScalarAnalyticalEntriesCTEWithSource(name, includeAttachmentSummary, includeSenderFacts, "s.account_email", "m.archive_only", "")
 }
 
 // A non-empty where filters the message rows. Cache datasets already exclude
 // Cold rooms, so only live SQLite reads pass the policy predicate.
-func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSummary bool, sourceIdentifier, archiveOnly, where string) string {
+func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSummary, includeSenderFacts bool, sourceIdentifier, archiveOnly, where string) string {
 	if where != "" {
 		where = `
 	WHERE ` + where
@@ -611,6 +611,16 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 		FROM attachments GROUP BY message_id
 	) att ON att.message_id = m.id`
 	}
+	senderColumns := `
+		''::VARCHAR AS sender_identifier,
+		''::VARCHAR AS sender_display,
+		''::VARCHAR AS sender_domain,`
+	if includeSenderFacts {
+		senderColumns = `
+		COALESCE(` + identityindex.RelayAddressSubquery("m.id", "message_recipients") + `, NULLIF(sender.email_address, ''), NULLIF(sender.phone_number, ''), ` + identityindex.ParticipantIdentifierExpr("sender", "") + `, '') AS sender_identifier,
+		` + sqlAnalyticalEntriesParticipantLabel("sender") + ` AS sender_display,
+		` + identityindex.RelaySenderDomainExpr(identityindex.RelayAddressSubquery("m.id", "message_recipients"), "sender.domain") + ` AS sender_domain,`
+	}
 	return name + ` AS NOT MATERIALIZED (
 	SELECT
 		m.id AS message_id,
@@ -627,9 +637,7 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 		COALESCE(m.message_type, '') AS message_type,
 		m.list_id,
 		m.sender_id,
-		COALESCE(` + identityindex.RelayAddressSubquery("m.id", "message_recipients") + `, NULLIF(sender.email_address, ''), NULLIF(sender.phone_number, ''), ` + identityindex.ParticipantIdentifierExpr("sender", "") + `, '') AS sender_identifier,
-		` + sqlAnalyticalEntriesParticipantLabel("sender") + ` AS sender_display,
-		` + identityindex.RelaySenderDomainExpr(identityindex.RelayAddressSubquery("m.id", "message_recipients"), "sender.domain") + ` AS sender_domain,
+` + senderColumns + `
 		m.sent_at AS occurred_at,
 		COALESCE(m.subject, '') AS subject,
 		COALESCE(m.snippet, '') AS snippet,

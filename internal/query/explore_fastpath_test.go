@@ -137,6 +137,10 @@ func TestExploreListingFastPathMatchesLegacy(t *testing.T) {
 		request ExploreRequest
 	}{
 		{name: "full listing", request: ExploreRequest{Page: PageSpec{Limit: 50}}},
+		{name: "first single row", request: ExploreRequest{Page: PageSpec{Limit: 1}}},
+		{name: "second single row", request: ExploreRequest{Page: PageSpec{Limit: 1, Offset: 1}}},
+		{name: "empty domain", request: ExploreRequest{Context: Context{Domains: []string{""}}, Page: PageSpec{Limit: 50}}},
+		{name: "identity sender", request: ExploreRequest{Context: Context{Identity: &IdentityPredicate{SourceID: ids.gmailSource, ParticipantIDs: []int64{ids.alice}, Direction: IdentityDirectionSender}}, Page: PageSpec{Limit: 50}}},
 		{name: "small page", request: ExploreRequest{Page: PageSpec{Limit: 3}}},
 		{name: "offset page", request: ExploreRequest{Page: PageSpec{Limit: 3, Offset: 2}}},
 		{name: "offset beyond end", request: ExploreRequest{Page: PageSpec{Limit: 3, Offset: 500}}},

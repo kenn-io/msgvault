@@ -166,7 +166,7 @@ func (e *LiveExploreEngine) Explore(ctx context.Context, request ExploreRequest)
 	fullConversations := `WITH full_conversations AS MATERIALIZED (
  SELECT allowed_conversation.id FROM conversations allowed_conversation WHERE ` + store.FullConversationWhere("allowed_conversation") + `
 ), `
-	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
+	entryCore := buildScalarAnalyticalEntriesCTEWithSource("entry_core", false, true, "s.identifier", "NOT ("+archiveOnlyDeletionTargetGuard+")", full)
 	// Projecting every message's provider state costs a pass over the whole
 	// archive, so count and paging use it only when a filter reads it, and the
 	// page hydration below projects just its own messages.
