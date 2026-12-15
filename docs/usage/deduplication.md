@@ -126,7 +126,7 @@ The command hides only unambiguous exact matches from the archive-only side.
 It compares timestamps, effective direction, full text and HTML, and all
 attachment occurrences. In group chats it also compares sender identity.
 Repeats, competing copies anywhere in the source, missing evidence, replies to
-the archive copy, differing mentions, unique reactions or loop decisions,
+the archive copy, differing mentions, unique labels, reactions or loop decisions,
 and uncertain MIME or attachment content remain visible for review. Source-deleted
 messages are skipped. Each token binds the rows to hide and their match evidence.
 If that action or its evidence changes, the whole batch fails; run the preview

@@ -191,6 +191,17 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 	}
 	pairs := map[chatPairKey]*ChatDuplicatePair{}
 	reviewRows := map[int64]map[int64]bool{}
+	pairReviewRows := map[chatPairKey]map[int64]bool{}
+	markPairReview := func(k chatPairKey, rows []chatRow) {
+		if pairReviewRows[k] == nil {
+			pairReviewRows[k] = map[int64]bool{}
+		}
+		for _, r := range rows {
+			if r.conversation == k.archive || r.conversation == k.live {
+				pairReviewRows[k][r.id] = true
+			}
+		}
+	}
 	markReview := func(rows []chatRow) {
 		for _, r := range rows {
 			if reviewRows[r.conversation] == nil {
@@ -231,6 +242,7 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 		for _, a := range archives {
 			for _, l := range lives {
 				if p := pairFor(a.row, l.row); p != nil {
+					markPairReview(chatPairKey{a.row.conversation, l.row.conversation}, rows)
 					n := min(a.count, l.count)
 					p.Matched += n
 					p.Ambiguous += n
@@ -255,6 +267,23 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 		}
 		if len(bucket) < 2 || !relevant(bucket) {
 			continue
+		}
+		if selected != nil {
+			archives, lives := map[int64]bool{}, map[int64]bool{}
+			for _, r := range bucket {
+				if r.archive {
+					archives[r.conversation] = true
+				} else {
+					lives[r.conversation] = true
+				}
+			}
+			needed := false
+			for pair := range selected {
+				needed = needed || (archives[pair.archive] && lives[pair.live])
+			}
+			if !needed {
+				continue
+			}
 		}
 		// Count all equivalent rows, including ineligible ones, before choosing a pair.
 		byDigest := map[string][]chatRow{}
@@ -303,6 +332,7 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 			if !safe {
 				p.Ambiguous++
 				markReview(rs)
+				markPairReview(chatPairKey{loser.conversation, survivor.conversation}, rs)
 				continue
 			}
 			evidence, err := json.Marshal(struct {
@@ -322,8 +352,13 @@ func planChatDuplicates(ctx context.Context, q chatQuerier, sourceID int64, sele
 	}
 	for k, p := range pairs {
 		sort.Slice(p.matches, func(i, j int) bool { return p.matches[i].loser < p.matches[j].loser })
-		p.ArchiveAmbiguous = len(reviewRows[k.archive])
-		p.LiveAmbiguous = len(reviewRows[k.live])
+		for id := range pairReviewRows[k] {
+			if reviewRows[k.archive][id] {
+				p.ArchiveAmbiguous++
+			} else {
+				p.LiveAmbiguous++
+			}
+		}
 		p.ArchiveUnmatched = counts[k.archive] - p.Matched - p.ArchiveAmbiguous + p.Ambiguous
 		p.LiveUnmatched = counts[k.live] - p.Matched - p.LiveAmbiguous + p.Ambiguous
 		if len(p.matches) == 0 {
@@ -387,6 +422,8 @@ func chatDuplicateSafe(ctx context.Context, q chatQuerier, loser, survivor int64
  EXISTS(SELECT 1 FROM messages a JOIN messages b ON b.id=? WHERE a.id=? AND a.reply_to_message_id IS NOT NULL AND b.reply_to_message_id IS NULL) OR
  EXISTS(SELECT 1 FROM loop_decisions l WHERE l.message_id=? AND NOT EXISTS
    (SELECT 1 FROM loop_decisions s WHERE s.message_id=? AND s.state=l.state AND (s.snoozed_until=l.snoozed_until OR (s.snoozed_until IS NULL AND l.snoozed_until IS NULL)))) OR
+ EXISTS(SELECT 1 FROM message_labels l WHERE l.message_id=? AND NOT EXISTS
+   (SELECT 1 FROM message_labels s WHERE s.message_id=? AND s.label_id=l.label_id)) OR
  EXISTS(SELECT 1 FROM reactions r WHERE r.message_id=? AND r.removed_at IS NULL AND NOT EXISTS
    (SELECT 1 FROM reactions s WHERE s.message_id=? AND s.removed_at IS NULL AND s.participant_id=r.participant_id AND s.reaction_type=r.reaction_type AND s.reaction_value=r.reaction_value)) OR
  EXISTS(SELECT 1 FROM message_recipients r WHERE r.message_id=? AND r.recipient_type='mention' AND
@@ -394,7 +431,7 @@ func chatDuplicateSafe(ctx context.Context, q chatQuerier, loser, survivor int64
    (SELECT COUNT(*) FROM message_recipients x WHERE x.message_id=? AND x.recipient_type='mention' AND x.participant_id=r.participant_id)) OR
  EXISTS(SELECT 1 FROM message_recipients r WHERE r.message_id=? AND r.recipient_type='mention' AND
    (SELECT COUNT(*) FROM message_recipients x WHERE x.message_id=r.message_id AND x.recipient_type='mention' AND x.participant_id=r.participant_id) <>
-   (SELECT COUNT(*) FROM message_recipients x WHERE x.message_id=? AND x.recipient_type='mention' AND x.participant_id=r.participant_id))`, loser, survivor, loser, loser, survivor, loser, survivor, loser, survivor, survivor, loser).Scan(&unsafe)
+   (SELECT COUNT(*) FROM message_recipients x WHERE x.message_id=? AND x.recipient_type='mention' AND x.participant_id=r.participant_id))`, loser, survivor, loser, loser, survivor, loser, survivor, loser, survivor, loser, survivor, survivor, loser).Scan(&unsafe)
 	if err != nil || unsafe {
 		return false, err
 	}
