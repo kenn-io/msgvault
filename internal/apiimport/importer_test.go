@@ -3,6 +3,7 @@ package apiimport
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
 	"log/slog"
 	"testing"
@@ -58,7 +59,11 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	checkpointStarted := make(chan struct{})
 	releaseCheckpoint := make(chan struct{})
-	importer := NewImporter(st, "test import", Hooks{})
+	refreshed := make(chan error, 1)
+	importer := NewImporter(st, "test import", Hooks{RefreshCache: func(ctx context.Context, _ string) error {
+		refreshed <- ctx.Err()
+		return nil
+	}})
 	importer.beforeCheckpoint = func() {
 		close(checkpointStarted)
 		<-releaseCheckpoint
@@ -71,8 +76,13 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 		_, importErr := importer.Import(ctx, Item{
 			Source:          Source{Type: "test_import", Identifier: "local", AccountEmail: "user@example.com"},
 			SourceMessageID: "item:42",
-			Write: func(context.Context, *store.Store, int64) (Write, error) {
-				return Write{MessageID: 1, Created: true, Changed: true}, nil
+			Write: func(ctx context.Context, st *store.Store, sourceID int64) (Write, error) {
+				conversationID, err := st.EnsureConversation(ctx, sourceID, "conversation:42", "Test")
+				if err != nil {
+					return Write{}, err
+				}
+				id, err := st.UpsertMessageContext(ctx, &store.Message{SourceID: sourceID, ConversationID: conversationID, SourceMessageID: "item:42", SentAt: sql.NullTime{Time: time.Now(), Valid: true}})
+				return Write{MessageID: id, Created: true, Changed: err == nil}, err
 			},
 		})
 		done <- importErr
@@ -80,6 +90,8 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 
 	select {
 	case <-checkpointStarted:
+	case err := <-done:
+		require.NoError(err, "import stopped before checkpoint")
 	case <-time.After(30 * time.Second):
 		require.FailNow("import did not reach checkpoint")
 	}
@@ -102,4 +114,10 @@ func TestImporterCancellationAtCheckpointLeavesFailedSync(t *testing.T) {
 	assert.Equal(int64(1), latest.MessagesProcessed)
 	assert.Equal(int64(1), latest.MessagesAdded)
 	assert.Contains(latest.ErrorMessage.String, context.Canceled.Error())
+	select {
+	case err := <-refreshed:
+		assert.NoError(err)
+	default:
+		assert.Fail("committed message did not trigger refresh")
+	}
 }

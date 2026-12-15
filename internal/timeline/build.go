@@ -261,7 +261,6 @@ func buildLatestDay(ctx context.Context, src Sources, req Request, loc *time.Loc
 		return err
 	}
 	out.Days = append(out.Days, older.Days...)
-	out.Window.From = older.Window.From
 	out.Truncated = out.Truncated || older.Truncated
 	out.CalendarWarnings = older.CalendarWarnings
 	return nil

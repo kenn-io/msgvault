@@ -1438,12 +1438,21 @@ func TestTimelineDefaultDayIncludesOlderMailWithRecentNote(t *testing.T) {
 		LocalDate: "2026-11-22", Body: "Recent note", Author: "owner",
 	})
 	require.NoError(t, err)
+	_, err = f.Store.CreateDailyNoteEntryContext(t.Context(), store.DailyNoteEntryInput{
+		LocalDate: "2026-11-05", Body: "Intermediate note", Author: "owner",
+	})
+	require.NoError(t, err)
 	src.Clock = func() time.Time { return time.Date(2026, 11, 22, 18, 0, 0, 0, time.UTC) }
 	tl, err := timeline.Build(t.Context(), src, timeline.Request{Scope: timeline.Scope{Owner: true, AllowCalendar: true}})
 	require.NoError(t, err)
+	assert.Equal(t, "2026-11-21", tl.Window.From)
 	require.Len(t, tl.Days, 2)
 	assert.Equal(t, "2026-11-22", tl.Days[0].Date)
 	assert.Len(t, tl.Days[0].Notes, 1)
 	assert.Equal(t, "2026-10-22", tl.Days[1].Date)
 	assert.Len(t, tl.Days[1].Bursts, 1)
+	previous, err := timeline.Build(t.Context(), src, timeline.Request{Date: "2026-11-05", Scope: timeline.Scope{Owner: true}})
+	require.NoError(t, err)
+	require.Len(t, previous.Days, 1)
+	assert.Len(t, previous.Days[0].Notes, 1)
 }
