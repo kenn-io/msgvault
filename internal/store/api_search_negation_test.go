@@ -162,7 +162,7 @@ func TestSearchMessagesQueryNegation(t *testing.T) {
 			assert.ElementsMatch(t, tc.wantIDs, got)
 			assert.Equal(t, int64(len(tc.wantIDs)), total)
 
-			ids, idTotal, err := st.searchMessageIDsQuery(t.Context(), q, 50, true)
+			ids, idTotal, err := st.searchMessageIDsQuery(t.Context(), q, 50, true, false)
 			require.NoError(err)
 			assert.ElementsMatch(t, tc.wantIDs, ids)
 			assert.Equal(t, int64(len(tc.wantIDs)), idTotal)

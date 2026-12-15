@@ -3202,9 +3202,18 @@ components:
         id:
           format: int64
           type: integer
+        imported_records:
+          items:
+            $ref: "#/components/schemas/ImportedRecord"
+          type: array
         labels:
           items:
             type: string
+          type: array
+        linked_message_ids:
+          items:
+            format: int64
+            type: integer
           type: array
         message_type:
           type: string
@@ -7923,6 +7932,17 @@ components:
         metadata:
           additionalProperties: {}
           type: object
+        records:
+          description: Transactional claims supplied by the importer
+          items:
+            $ref: "#/components/schemas/ImportedRecord"
+          maxItems: 20
+          type: array
+        related:
+          description: Mail Message-IDs or source identifier and external ID of another import to link in both directions
+          items:
+            $ref: "#/components/schemas/MessageImportReference"
+          type: array
         sender:
           $ref: "#/components/schemas/MessageImportSender"
         sent_at:
@@ -7942,6 +7962,28 @@ components:
         - conversation
         - sender
         - sent_at
+      type: object
+    ImportedRecord:
+      additionalProperties: false
+      properties:
+        fields:
+          additionalProperties:
+            type: string
+          description: Nonempty set of the type's allowed fields, with string values, including decimals and dates
+          minProperties: 1
+          type: object
+        type:
+          enum:
+            - Order
+            - ParcelDelivery
+            - Invoice
+            - FlightReservation
+            - LodgingReservation
+            - EventReservation
+          type: string
+      required:
+        - type
+        - fields
       type: object
     KataEvidenceLinkRequest:
       additionalProperties: false
@@ -9308,11 +9350,22 @@ components:
         id:
           format: int64
           type: integer
+        imported_records:
+          description: Explicit transactional claims supplied with an imported message
+          items:
+            $ref: "#/components/schemas/ImportedRecord"
+          type: array
         is_from_me:
           type: boolean
         labels:
           items:
             type: string
+          type: array
+        linked_message_ids:
+          description: Visible messages explicitly linked from either side of an import
+          items:
+            format: int64
+            type: integer
           type: array
         message_type:
           type: string
@@ -9403,6 +9456,63 @@ components:
           type: string
       required:
         - external_id
+      type: object
+    MessageImportReference:
+      additionalProperties: false
+      allOf:
+        - anyOf:
+            - properties:
+                rfc822_message_id:
+                  minLength: 1
+                  type: string
+              required:
+                - rfc822_message_id
+              type: object
+            - properties:
+                external_id:
+                  minLength: 1
+                  type: string
+                source_identifier:
+                  minLength: 1
+                  type: string
+              required:
+                - source_identifier
+                - external_id
+              type: object
+        - not:
+            anyOf:
+              - properties:
+                  rfc822_message_id:
+                    minLength: 1
+                    type: string
+                  source_identifier:
+                    minLength: 1
+                    type: string
+                required:
+                  - rfc822_message_id
+                  - source_identifier
+                type: object
+              - properties:
+                  external_id:
+                    minLength: 1
+                    type: string
+                  rfc822_message_id:
+                    minLength: 1
+                    type: string
+                required:
+                  - rfc822_message_id
+                  - external_id
+                type: object
+      properties:
+        external_id:
+          maxLength: 256
+          type: string
+        rfc822_message_id:
+          maxLength: 514
+          type: string
+        source_identifier:
+          maxLength: 128
+          type: string
       type: object
     MessageImportRequest:
       additionalProperties: false

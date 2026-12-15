@@ -6289,3 +6289,32 @@ func TestCopySubsetRepairsLegacyAttachmentsWithoutHash(t *testing.T) {
 	_, err = dst.ExecContext(t.Context(), `UPDATE attachments SET content_hash = NULL WHERE filename = 'alias'`)
 	assert.Error(err, "the copy reinstalls the guard")
 }
+
+func TestCopySubsetRetainsImportedLinks(t *testing.T) {
+	ctx := t.Context()
+	sourcePath := filepath.Join(t.TempDir(), "source", "msgvault.db")
+	source, err := Open(sourcePath)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	require.NoError(t, source.InitSchema())
+	src, err := source.GetOrCreateSource("message_import", "example")
+	require.NoError(t, err)
+	conv, err := source.EnsureConversation(ctx, src.ID, "room", "Example")
+	require.NoError(t, err)
+	target, err := source.UpsertMessage(&Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "target", MessageType: "order"})
+	require.NoError(t, err)
+	refs := []MessageImportReference{{SourceIdentifier: "example", ExternalID: "target"}}
+	anchor, err := source.PersistMessageContext(ctx, &MessagePersistData{Message: &Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: "anchor", MessageType: "order"}, References: &refs})
+	require.NoError(t, err)
+	dir := filepath.Join(t.TempDir(), "subset")
+	_, err = CopySubset(ctx, sourcePath, dir, 2, false)
+	require.NoError(t, err)
+	subset, err := Open(filepath.Join(dir, "msgvault.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, subset.Close()) })
+	for id, want := range map[int64]int64{anchor: target, target: anchor} {
+		linked, err := subset.GetMessageContext(ctx, id)
+		require.NoError(t, err)
+		assert.Equal(t, []int64{want}, linked.LinkedMessageIDs)
+	}
+}

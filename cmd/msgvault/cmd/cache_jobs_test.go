@@ -180,6 +180,8 @@ func TestManualSyncProbeDoesNotQueueCacheRefresh(t *testing.T) {
 	assert.True(manualSyncCLICommand([]string{"source", "instagram-comments", "sync"}))
 	assert.True(manualSyncCLICommand([]string{"source", "feeds", "sync"}))
 	assert.True(manualSyncCLICommand([]string{"source", "github", "sync"}))
+	assert.True(manualSyncCLICommand([]string{"source", "parcel", "sync"}))
+	assert.False(manualSyncCLICommand([]string{"source", "parcel", "other"}))
 	assert.True(manualSyncCLICommand([]string{"source", "feeds", "add", "https://example.com/feed.xml"}))
 	assert.False(manualSyncCLICommand([]string{"source", "feeds", "list"}))
 	assert.True(manualSyncCLICommand([]string{"source", "caldav", "sync", "work"}))

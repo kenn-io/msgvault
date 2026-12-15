@@ -192,10 +192,15 @@
                     </button>
                   {/if}
                 {/if}
-                {#if active && message.relatedMessageId}
-                  <a class="related" href={`/messages/${message.relatedMessageId}`}>
-                    Open meeting
-                  </a>
+                {#if active}
+                  {#if message.relatedMessageId}
+                    <a class="related" href={`/messages/${message.relatedMessageId}`}>
+                      Open meeting
+                    </a>
+                  {/if}
+                  {#each message.linkedMessageIds ?? [] as linkedID (linkedID)}
+                    <a class="related" href={`/messages/${linkedID}`}>Linked message {linkedID}</a>
+                  {/each}
                 {/if}
                 <time datetime={message.sentAt} data-mono>{clock(message.sentAt, browserTimeZone())}</time>
               </article>
@@ -412,7 +417,7 @@
   .extras :global(.recordings-error),
   .extras :global(.task-group) { padding-inline: 0; }
 
-  .related { font-size: var(--font-size-xs); }
+  .related { display: block; font-size: var(--font-size-xs); }
 
   .tools {
     display: flex;

@@ -112,6 +112,7 @@ type MessagePersistData struct {
 	Conversation              *ConversationPersistData
 	Delivery                  *MessageDeliveryEvidence
 	Metadata                  *sql.NullString
+	References                *[]MessageImportReference
 	BodyText                  sql.NullString
 	BodyHTML                  sql.NullString
 	RawMIME                   []byte
@@ -1245,6 +1246,25 @@ func (s *Store) GetMessageIDByRFC822ID(
 	return id, err
 }
 
+// RFC822MessageIDsContext returns the Message-IDs of current email copies.
+func (s *Store) RFC822MessageIDsContext(ctx context.Context, ids []int64) (map[int64]string, error) {
+	result := make(map[int64]string)
+	err := queryInChunksContext(ctx, s.db, ids, nil, `SELECT m.id, m.rfc822_message_id FROM messages m
+		WHERE m.id IN (%s) AND COALESCE(m.message_type, '') IN ('', 'email') AND m.rfc822_message_id IS NOT NULL
+		AND m.rfc822_message_id <> '' AND NOT EXISTS (
+			SELECT 1 FROM source_merge_archive_only_messages am WHERE am.message_id = m.id
+		)`, func(rows *loggedRows) error {
+		var id int64
+		var messageID string
+		if err := rows.Scan(&id, &messageID); err != nil {
+			return err
+		}
+		result[id] = messageID
+		return nil
+	})
+	return result, err
+}
+
 // RejectArchiveOnlyDeletionTargetsContext prevents a staged provider deletion
 // from treating a namespaced history ID as a current provider ID after source
 // merge. Unknown IDs are left to the provider's normal not-found handling.
@@ -2357,6 +2377,16 @@ func (s *Store) GetMessageBodyAndRawContext(ctx context.Context, messageID int64
 	return text, raw, err
 }
 
+// GetMessageSubjectContext reads the subject of one message.
+func (s *Store) GetMessageSubjectContext(ctx context.Context, messageID int64) (string, error) {
+	var subject sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT subject FROM messages WHERE id = ?`, messageID).Scan(&subject)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrMessageNotFound
+	}
+	return nullStringValue(subject), err
+}
+
 // GetMessageBodyText returns the archived plain-text body for one message.
 // A message without a body returns an empty string.
 func (s *Store) GetMessageBodyText(ctx context.Context, messageID int64) (string, error) {
@@ -3062,6 +3092,16 @@ func (s *Store) persistMessageWith(
 	if data.Metadata != nil {
 		if err := setMessageMetadataWith(q, s.dialect, messageID, *data.Metadata); err != nil {
 			return 0, fmt.Errorf("set metadata: %w", err)
+		}
+	}
+	if data.References != nil {
+		if s.dialect.DriverName() != postgresDriverName {
+			if _, err := q.Exec(`INSERT INTO cache_related_change_journal (dataset, message_id) VALUES ('message_records', ?)`, messageID); err != nil {
+				return 0, fmt.Errorf("journal imported records: %w", err)
+			}
+		}
+		if err := replaceMessageReferences(q, messageID, *data.References); err != nil {
+			return 0, fmt.Errorf("replace message references: %w", err)
 		}
 	}
 
@@ -8402,9 +8442,10 @@ func (s *Store) MessageMatrixAttachments(ctx context.Context, messageID int64) (
 // ArchivedRawMessage is one archived message paired with the verbatim provider
 // payload stored for it, decompressed.
 type ArchivedRawMessage struct {
-	MessageID      int64
-	ConversationID int64
-	RawData        []byte
+	MessageID       int64
+	ConversationID  int64
+	SourceMessageID string
+	RawData         []byte
 	// RawDecodeError reports a corrupt compressed payload separately from SQL errors.
 	RawDecodeError error
 	// BodyText is the currently stored plain-text body, so a caller
@@ -8480,7 +8521,7 @@ func (s *Store) archivedEmailScanSQL() string {
 
 // archivedRawScanSQL pages ScanArchivedRawMessagesContext. Its parameters are
 // the source, afterID, raw format, and limit.
-const archivedRawScanSQL = `SELECT m.id, m.conversation_id, ` + archivedRawColumns + `, COALESCE(b.body_text, ''), COALESCE(m.snippet, '')
+const archivedRawScanSQL = `SELECT m.id, m.conversation_id, COALESCE(m.source_message_id, ''), ` + archivedRawColumns + `, COALESCE(b.body_text, ''), COALESCE(m.snippet, '')
 		FROM messages m
 		LEFT JOIN message_bodies b ON b.message_id = m.id
 		WHERE m.source_id = ? AND m.id > ? AND ` + archivedRawFormatIs + `
@@ -8491,7 +8532,7 @@ const archivedRawScanSQL = `SELECT m.id, m.conversation_id, ` + archivedRawColum
 // ScanArchivedRawMessagesForConversation. Its parameters are the source, the
 // conversation's source and source_conversation_id, afterID, raw format, and
 // limit.
-const archivedRawConversationScanSQL = `SELECT m.id, m.conversation_id, ` + archivedRawColumns + `
+const archivedRawConversationScanSQL = `SELECT m.id, m.conversation_id, COALESCE(m.source_message_id, ''), ` + archivedRawColumns + `
 		FROM messages m
 		JOIN conversations c ON c.id = m.conversation_id
 		WHERE m.source_id = ? AND c.source_id = ?
@@ -8525,7 +8566,7 @@ func (s *Store) ScanArchivedRawMessagesContext(ctx context.Context, sourceID int
 		var item ArchivedRawMessage
 		var raw []byte
 		var compression sql.NullString
-		if err := rows.Scan(&item.MessageID, &item.ConversationID, &raw, &compression, &item.BodyText, &item.Snippet); err != nil {
+		if err := rows.Scan(&item.MessageID, &item.ConversationID, &item.SourceMessageID, &raw, &compression, &item.BodyText, &item.Snippet); err != nil {
 			return nil, err
 		}
 		if item.RawData, err = decompressArchivedRaw(item.MessageID, raw, compression); err != nil {
@@ -8554,7 +8595,7 @@ func (s *Store) ScanArchivedRawMessagesForConversation(
 		var item ArchivedRawMessage
 		var raw []byte
 		var compression sql.NullString
-		if err := rows.Scan(&item.MessageID, &item.ConversationID, &raw, &compression); err != nil {
+		if err := rows.Scan(&item.MessageID, &item.ConversationID, &item.SourceMessageID, &raw, &compression); err != nil {
 			return nil, err
 		}
 		if item.RawData, err = decompressArchivedRaw(item.MessageID, raw, compression); err != nil {

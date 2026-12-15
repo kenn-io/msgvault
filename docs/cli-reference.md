@@ -2243,6 +2243,10 @@ error. Run `add-chatwoot` again after you add new inboxes. See
 
 ---
 
+## source parcel sync
+
+Run `msgvault source parcel sync` to archive recent deliveries and carrier scans. See [Parcel deliveries](usage/parcel.md).
+
 ## source github sync
 
 Run `msgvault source github sync` to discover and follow GitHub threads your

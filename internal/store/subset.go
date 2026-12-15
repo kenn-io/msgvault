@@ -942,13 +942,15 @@ func copyData(ctx context.Context, db *sql.DB, tx *sql.Tx, rowCount int, options
 		return nil, fmt.Errorf("copy message_raw: %w", err)
 	}
 
-	present, err := sourceTableExists(ctx, tx, "email_link_keys")
-	if err != nil {
-		return nil, fmt.Errorf("check email_link_keys: %w", err)
-	}
-	if present {
-		if _, err := copyByName(ctx, tx, "email_link_keys", `message_id IN (SELECT id FROM selected_messages)`); err != nil {
-			return nil, fmt.Errorf("copy email_link_keys: %w", err)
+	for _, table := range []string{"email_link_keys", "import_message_links"} {
+		present, err := sourceTableExists(ctx, tx, table)
+		if err != nil {
+			return nil, fmt.Errorf("check %s: %w", table, err)
+		}
+		if present {
+			if _, err := copyByName(ctx, tx, table, `message_id IN (SELECT id FROM selected_messages)`); err != nil {
+				return nil, fmt.Errorf("copy %s: %w", table, err)
+			}
 		}
 	}
 
