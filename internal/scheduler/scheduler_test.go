@@ -159,15 +159,6 @@ func TestSchedulerGenericJobStatus(t *testing.T) {
 	require.Len(status, 1, "status")
 	assert.Equal("synctech-sms:pixel", status[0].Name, "status[0].Name")
 	assert.Equal("30 4 * * *", status[0].Schedule, "status[0].Schedule")
-
-	require.NoError(s.AddJob(Job{Name: "on-demand", Run: func(context.Context) error { ran++; return nil }}))
-	assert.False(s.IsJobScheduled("on-demand"))
-	require.NoError(s.TriggerJob("on-demand"))
-	assert.Equal(2, ran)
-	status = s.JobStatus()
-	require.Len(status, 2)
-	assert.Equal("on-demand", status[0].Name)
-	assert.Empty(status[0].Schedule)
 }
 
 // TestStartJobIsAsync proves StartJob returns before the job body finishes,

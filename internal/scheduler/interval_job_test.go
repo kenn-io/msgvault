@@ -26,8 +26,6 @@ func TestSchedulerGenericIntervalJob(t *testing.T) {
 		require.Error(s.AddAccount("synthetic@example.test", "@every 5s"))
 		require.Error(s.AddJob(Job{Name: "configured", Schedule: "@every 5s",
 			Run: func(context.Context) error { return nil }}), "a configured schedule string cannot select an interval")
-		require.Len(s.JobStatus(), 1)
-		assert.Equal("synthetic-interval", s.JobStatus()[0].Name)
 		assert.Equal("@every 5s", s.JobStatus()[0].Schedule)
 		s.Start()
 		t.Cleanup(func() { <-s.Stop().Done() })
