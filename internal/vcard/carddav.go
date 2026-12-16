@@ -41,9 +41,9 @@ func (envelope ResourceEnvelope) CardDAVSemanticHash() (string, error) {
 // MatchesCardDAVChatRewrite compares a fresh server response with the exact
 // outgoing hash after restoring only uniquely identifiable generated profiles.
 // The original response and its stored hash keep the provider's spelling.
-func (prepared ResourceEnvelope) MatchesCardDAVChatRewrite(body []byte, outgoingHash string) bool {
+func (envelope ResourceEnvelope) MatchesCardDAVChatRewrite(body []byte, outgoingHash string) bool {
 	generated := make(map[int]bool)
-	for _, mapping := range prepared.NativeMappings {
+	for _, mapping := range envelope.NativeMappings {
 		if mapping.Table == "participant_contact_observations" {
 			generated[mapping.Identity.Ordinal] = true
 		}
@@ -55,13 +55,13 @@ func (prepared ResourceEnvelope) MatchesCardDAVChatRewrite(body []byte, outgoing
 	if err != nil {
 		return false
 	}
-	for _, occurrence := range prepared.PropertyTree {
+	for _, occurrence := range envelope.PropertyTree {
 		if !generated[occurrence.Identity.Ordinal] {
 			continue
 		}
 		property := occurrence.Property
 		index := uniqueChatProfile(canonical, property)
-		if index < 0 || uniqueChatProfile(prepared, property) < 0 {
+		if index < 0 || uniqueChatProfile(envelope, property) < 0 {
 			return false
 		}
 		canonical.PropertyTree[index].Property = property
