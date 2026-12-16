@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/msgvault/internal/identityindex"
 	"go.kenn.io/msgvault/internal/search"
 	"go.kenn.io/msgvault/internal/sourcescope"
 	"go.kenn.io/msgvault/internal/store"
@@ -103,34 +104,41 @@ func (e *SQLiteEngine) conversationRank(ctx context.Context, join string, terms 
 	return "0", args
 }
 
-// A nonmatching envelope can confirm a merged address only if the caller
-// can read its message. Keep this in the recipient lookup: expanding another
-// CTE can exceed SQLite's cursor limit during metadata search.
-func (e *SQLiteEngine) conversationAddressScope(ctx context.Context) (string, []any) {
-	conditions, args := appendSourceFilter(nil, nil, "m.", nil, sourcescope.IDs(ctx))
+// Keep corroboration in the recipient lookup: expanding another CTE can
+// exceed SQLite's cursor limit during metadata search.
+func (e *SQLiteEngine) conversationEvidenceScope(ctx context.Context) (string, []any) {
+	conditions := []string{store.LiveMessagesWhere("m", false), store.FullMessageWhere("m")}
+	conditions, args := appendSourceFilter(conditions, nil, "m.", nil, sourcescope.IDs(ctx))
 	conditions, args = e.appendIncomingScope(ctx, conditions, args)
-	if len(conditions) == 0 {
-		return "", nil
-	}
 	return " AND EXISTS (SELECT 1 FROM messages m WHERE m.id = v.message_id AND " + strings.Join(conditions, " AND ") + ")", args
 }
 
-// Bcc history anywhere can make a participant fallback unsafe. Legacy
-// senders without Bcc history can still use their participant record.
-func conversationBccOnlyEmail(alias, scope string) string {
-	return fmt.Sprintf(`(EXISTS (
-		SELECT 1 FROM message_recipients b
-		WHERE b.participant_id = %[1]s.id AND b.recipient_type = 'bcc'
-	) AND NOT EXISTS (
+// A merge can copy either field independently. With Bcc history, require
+// the exact fallback value on a visible envelope, even outside the matches.
+func conversationVisibleField(alias, scope, match, value string) string {
+	return fmt.Sprintf(`CASE WHEN NOT EXISTS (
+		SELECT 1 FROM message_recipients b WHERE b.participant_id = %[1]s.id AND b.recipient_type = 'bcc'
+	) OR EXISTS (
 		SELECT 1 FROM message_recipients v
 		WHERE v.participant_id = %[1]s.id AND v.recipient_type IN ('from','to','cc')
-		  AND LOWER(TRIM(v.email_address)) = LOWER(TRIM(%[1]s.email_address))%[3]s
-	) AND NULLIF(TRIM(%[2]s), '') IS NOT NULL)`, alias, eligibleParticipantEmailExpr(alias), scope)
+		  AND %[2]s%[3]s
+	) THEN %[4]s END`, alias, match, scope, value)
+}
+
+func conversationParticipantFields(alias, scope string) (email, name string) {
+	email = conversationVisibleField(alias, scope, "LOWER(TRIM(v.email_address)) = LOWER(TRIM("+alias+".email_address))",
+		"NULLIF(TRIM("+eligibleParticipantEmailExpr(alias)+"), '')")
+	name = conversationVisibleField(alias, scope, "TRIM(v.display_name) = TRIM("+alias+".display_name)",
+		eligibleDisplayNameExpr(alias+".id", alias+".display_name"))
+	return email, name
 }
 
 // Rank narrow keys once. The extra candidate only determines has_more.
-// Keep relay envelopes distinct from a linked participant's personal address.
+// Join the three roles inline. Expanding another CTE after the metadata
+// predicates can exhaust SQLite's cursor limit.
+// A missing From row uses sender_id and preserves hits without participants.
 func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, scope string) string {
+	email, name := conversationParticipantFields("p", scope)
 	representative := "id"
 	if rank != "0" {
 		representative = "FIRST_VALUE(id) OVER (PARTITION BY cid ORDER BY score, instant DESC NULLS LAST, id DESC)"
@@ -151,65 +159,48 @@ func (e *SQLiteEngine) conversationSearchSQL(join, where, rank, scope string) st
 		), page AS MATERIALIZED (
 			SELECT *, COUNT(*) OVER () > ? AS more FROM candidates
 			ORDER BY instant DESC NULLS LAST, id DESC LIMIT ?
-		), selected AS MATERIALIZED (
-			SELECT r.cid, r.id, r.rn FROM ranked r JOIN page ON page.cid = r.cid
 		), occurrences AS (
-			SELECT s.cid, s.rn, mr.participant_id, mr.recipient_type = 'bcc' AS is_bcc,
-				CASE WHEN mr.recipient_type = 'from' AND mr.is_relayed THEN COALESCE(TRIM(mr.email_address), '') END AS relay_address,
+			SELECT page.id, page.instant, page.rep, page.n, page.more, r.rn, roles.priority,
+				COALESCE(mr.participant_id, m.sender_id) AS participant_id,
+				CASE WHEN roles.kind = 'from' AND mr.is_relayed THEN COALESCE(TRIM(mr.email_address), '') END AS relay_address,
 				CASE WHEN NULLIF(TRIM(mr.email_address), '') IS NOT NULL AND %s THEN TRIM(mr.email_address) END AS occurrence_address,
-				CASE WHEN NULLIF(TRIM(mr.display_name), '') IS NOT NULL AND %s THEN TRIM(mr.display_name) END AS occurrence_name,
-				CASE mr.recipient_type WHEN 'from' THEN 0 WHEN 'to' THEN 1 ELSE 2 END AS role_order
-			FROM selected s JOIN message_recipients mr ON mr.message_id = s.id
-			WHERE mr.recipient_type IN ('from','to','cc','bcc')
-			UNION ALL
-			SELECT s.cid, s.rn, m.sender_id, FALSE, NULL, NULL, NULL, 0
-			FROM selected s JOIN messages m ON m.id = s.id
-			WHERE m.sender_id IS NOT NULL AND NOT EXISTS (
-				SELECT 1 FROM message_recipients mr WHERE mr.message_id = s.id AND mr.recipient_type = 'from'
-			)
+				CASE WHEN NULLIF(TRIM(mr.display_name), '') IS NOT NULL AND %s THEN TRIM(mr.display_name) END AS occurrence_name
+			FROM page JOIN ranked r ON r.cid = page.cid JOIN messages m ON m.id = r.id
+			CROSS JOIN (SELECT 'from' AS kind, 0 AS priority UNION ALL SELECT 'to', 1 UNION ALL SELECT 'cc', 2) roles
+			LEFT JOIN message_recipients mr ON mr.message_id = r.id AND mr.recipient_type = roles.kind
+			WHERE roles.kind = 'from' OR mr.participant_id IS NOT NULL
 		), actors AS (
-			SELECT cid, participant_id, relay_address,
-				MIN(occurrence_address) FILTER (WHERE NOT is_bcc) AS occurrence_address,
-				MIN(occurrence_name) FILTER (WHERE NOT is_bcc) AS occurrence_name,
-				MIN(rn) FILTER (WHERE NOT is_bcc) AS first_seen, MIN(role_order) AS priority,
-				COUNT(*) FILTER (WHERE is_bcc) > 0 AS has_bcc
-			FROM occurrences GROUP BY cid, participant_id, relay_address
-			HAVING COUNT(*) FILTER (WHERE NOT is_bcc) > 0
+			SELECT id, instant, rep, n, more, participant_id, relay_address,
+				MIN(occurrence_address) AS occurrence_address, MIN(occurrence_name) AS occurrence_name,
+				MIN(rn) AS first_seen, MIN(priority) AS priority
+			FROM occurrences GROUP BY id, instant, rep, n, more, participant_id, relay_address
 		)
-		SELECT page.rep, page.n, page.more, newest.sent_at,
+		SELECT a.rep, a.n, a.more, newest.sent_at,
 			CASE WHEN a.relay_address IS NOT NULL THEN COALESCE(NULLIF(a.relay_address, ''), a.occurrence_name, '')
-				WHEN a.occurrence_address IS NOT NULL THEN a.occurrence_address
-				WHEN a.has_bcc OR %s THEN COALESCE(a.occurrence_name, '')
-				ELSE COALESCE(NULLIF(TRIM(%s), ''), NULLIF(%s, ''), a.occurrence_name, '') END
-		FROM page JOIN messages newest ON newest.id = page.id
-		LEFT JOIN actors a ON a.cid = page.cid
+				ELSE COALESCE(a.occurrence_address, %s, %s, NULLIF(%s, ''), %s, a.occurrence_name, '') END
+		FROM actors a JOIN messages newest ON newest.id = a.id
 		LEFT JOIN participants p ON p.id = a.participant_id
-		ORDER BY page.instant DESC NULLS LAST, page.id DESC, a.first_seen, a.priority, a.participant_id, a.relay_address`,
+		ORDER BY a.instant DESC NULLS LAST, a.id DESC, a.first_seen, a.priority, a.participant_id, a.relay_address`,
 		e.dialect.DateOrderExpression("m.sent_at"), rank, join, where, representative,
 		store.FullParticipantValueWhere("mr.participant_id", "'email'", "mr.email_address"),
 		store.FullParticipantNameWhere("mr.participant_id", "mr.display_name"),
-		conversationBccOnlyEmail("p", scope), eligibleParticipantEmailExpr("p"), eligibleParticipantNameExpr("p"))
+		email, name, eligibleParticipantPhoneExpr("p"), identityindex.ParticipantIdentifierExpr("p", ""))
 }
 
-// Both sender fields can fall back to the participant email. For a Bcc-only
-// address use only the representative's own visible From values instead.
 func conversationRepresentativesSQL(where, scope string) string {
-	hidden := conversationBccOnlyEmail("p_sender", scope)
-	email := fmt.Sprintf(`CASE WHEN %s THEN
-		CASE WHEN mr_from.is_relayed OR %s THEN COALESCE(TRIM(mr_from.email_address), '') ELSE '' END
-		ELSE %s END`, hidden, store.FullParticipantValueWhere("p_sender.id", "'email'", "mr_from.email_address"), eligibleSenderEmailExpr())
-	name := fmt.Sprintf(`CASE WHEN %s THEN
-		CASE WHEN %s THEN COALESCE(TRIM(mr_from.display_name), '') ELSE '' END
-		ELSE %s END`, hidden, store.FullParticipantNameWhere("p_sender.id", "mr_from.display_name"), eligibleRecipientNameExpr("mr_from", "p_sender"))
-	return searchResultsSQLWithSender("", where, email, name)
+	email, name := conversationParticipantFields("p_sender", scope)
+	sender := fmt.Sprintf(`COALESCE(%s, %s, CASE WHEN %s THEN TRIM(mr_from.email_address) END, '')`,
+		identityindex.RelayAddressSubquery("m.id", "message_recipients"), email,
+		store.FullParticipantValueWhere("p_sender.id", "'email'", "mr_from.email_address"))
+	return searchResultsSQLWithSender("", where, sender, recipientNameWithFallbacks("mr_from", "p_sender", name, email))
 }
 
 func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []string, args []any, join string, terms []string, body bool, limit, offset int) (*SearchFastResult, error) {
 	rank, args := e.conversationRank(ctx, join, terms, args, body)
-	scope, scopeArgs := e.conversationAddressScope(ctx)
+	scope, scopeArgs := e.conversationEvidenceScope(ctx)
 	query := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank, scope)
 	args = append(args, limit+1, offset, limit, limit)
-	rows, err := e.queryContext(ctx, query, append(args, scopeArgs...)...)
+	rows, err := e.queryContext(ctx, query, slices.Concat(args, scopeArgs, scopeArgs)...)
 	if err != nil {
 		return nil, fmt.Errorf("group search by conversation: %w", err)
 	}
@@ -245,8 +236,8 @@ func (e *SQLiteEngine) searchConversations(ctx context.Context, conditions []str
 	// Chunk large local pages without splitting the body context budget.
 	var representatives []MessageSummary
 	for chunk := range slices.Chunk(ids, inListChunkSize) {
-		// Both sender columns check the address scope before the page ID filter.
-		conditions, args := appendIDFilter(nil, slices.Concat(scopeArgs, scopeArgs), "m.id", nil, chunk)
+		// Sender email, then the name and email fallbacks, precede the ID filter.
+		conditions, args := appendIDFilter(nil, slices.Concat(scopeArgs, scopeArgs, scopeArgs), "m.id", nil, chunk)
 		query := conversationRepresentativesSQL(strings.Join(conditions, " AND "), scope)
 		page, err := e.readSearchResults(ctx, query, append(args, len(chunk), 0))
 		if err != nil {

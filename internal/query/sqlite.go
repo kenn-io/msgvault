@@ -174,12 +174,15 @@ type aggDimension struct {
 	whereExpr string // additional WHERE condition (e.g., key IS NOT NULL)
 }
 
+func eligibleDisplayNameExpr(id, value string) string {
+	return `CASE WHEN ` + store.FullParticipantNameWhere(id, value) + ` THEN NULLIF(TRIM(` + value + `), '') END`
+}
+
 // eligibleParticipantNameExpr applies conversation-policy eligibility to
 // every fallback stored on a shared participant row. A currently Full message
 // may share its participant with a Cold room whose roster supplied the name.
 func eligibleParticipantNameExpr(alias string) string {
-	displayName := `CASE WHEN ` + store.FullParticipantNameWhere(alias+`.id`, alias+`.display_name`) +
-		` THEN NULLIF(TRIM(` + alias + `.display_name), '') END`
+	displayName := eligibleDisplayNameExpr(alias+".id", alias+".display_name")
 	phone := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'phone'`, alias+`.phone_number`) +
 		` THEN NULLIF(` + alias + `.phone_number, '') END`
 	email := `CASE WHEN ` + store.FullParticipantValueWhere(alias+`.id`, `'email'`, alias+`.email_address`) +
@@ -206,15 +209,17 @@ func eligibleSenderEmailExpr() string {
 // It follows recipientNameExpr's order: a relayed author's envelope address
 // precedes the participant's email, and a numeric X ID is the last label.
 func eligibleRecipientNameExpr(mrAlias, participantAlias string) string {
-	messageName := `CASE WHEN ` + store.FullParticipantNameWhere(participantAlias+`.id`, mrAlias+`.display_name`) +
-		` THEN NULLIF(TRIM(` + mrAlias + `.display_name), '') END`
-	displayName := `CASE WHEN ` + store.FullParticipantNameWhere(participantAlias+`.id`, participantAlias+`.display_name`) +
-		` THEN NULLIF(TRIM(` + participantAlias + `.display_name), '') END`
+	displayName := eligibleDisplayNameExpr(participantAlias+".id", participantAlias+".display_name")
+	email := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'email'`, participantAlias+`.email_address`) +
+		` THEN NULLIF(` + participantAlias + `.email_address, '') END`
+	return recipientNameWithFallbacks(mrAlias, participantAlias, displayName, email)
+}
+
+func recipientNameWithFallbacks(mrAlias, participantAlias, displayName, email string) string {
+	messageName := eligibleDisplayNameExpr(participantAlias+".id", mrAlias+".display_name")
 	phone := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'phone'`, participantAlias+`.phone_number`) +
 		` THEN NULLIF(` + participantAlias + `.phone_number, '') END`
 	relayed := `CASE WHEN ` + mrAlias + `.is_relayed THEN NULLIF(` + mrAlias + `.email_address, '') END`
-	email := `CASE WHEN ` + store.FullParticipantValueWhere(participantAlias+`.id`, `'email'`, participantAlias+`.email_address`) +
-		` THEN NULLIF(` + participantAlias + `.email_address, '') END`
 	return `COALESCE(` + messageName + `, ` + displayName + `, ` + phone + `, ` + relayed + `, ` + email + `, ` + identityindex.ParticipantIdentifierExpr(participantAlias, "") + `, '')`
 }
 
