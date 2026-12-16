@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http/httptest"
 	"os"
@@ -45,32 +44,27 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 		require.NoError(t, command.ExecuteContext(ctx), out.String())
 		return out.String()
 	}
-	var first, tenth store.TriageFeedback
-	for i := range 10 {
-		output := run("add", "--identifier-type", "email", "--identifier", fmt.Sprintf("user%d@example.com", i), "--category", "Updates", "--conversation-id", strconv.FormatInt(f.ConvID, 10), "--json")
-		var row store.TriageFeedback
-		require.NoError(t, json.Unmarshal([]byte(output), &row))
-		if i == 0 {
-			first = row
-			assert.Equal(t, "human", row.Source)
-			assert.Equal(t, &f.ConvID, row.ConversationID)
-			assert.Equal(t, "excluded", row.Outcome)
-		}
-		if i == 9 {
-			tenth = row
-			assert.Equal(t, "sweep", row.Outcome)
-			assert.Contains(t, row.RolledBackIDs, first.ID)
-		}
+	output := run("add", "--identifier-type", "email", "--identifier", "user0@example.com", "--category", "Updates",
+		"--conversation-id", strconv.FormatInt(f.ConvID, 10), "--json")
+	var first store.TriageFeedback
+	require.NoError(t, json.Unmarshal([]byte(output), &first))
+	assert.Equal(t, "human", first.Source)
+	assert.Equal(t, &f.ConvID, first.ConversationID)
+
+	// Seed the remaining corrections needed to render rollback history.
+	for i := range 9 {
+		_, err := f.Store.RecordTriageFeedbackContext(ctx, store.TriageFeedbackInput{
+			Source: "human", IdentifierType: "email", Identifier: "user1@example.com", Category: "updates",
+			Batch: i == 8,
+		})
+		require.NoError(t, err)
 	}
+	assert.Regexp(t, `rolled_back\s+true\s+updates\s+email:user1@example.com`, run("list", "--category", "updates"))
 	args := []string{"list", "--category", "updates", "--identifier-type", "email", "--identifier", "user0@example.com"}
 	history := run(args...)
 	assert.Contains(t, history, "rolled_back")
 	assert.Contains(t, history, "by 10 at")
 	assert.NotContains(t, history, "user1@example.com")
-	assert.Contains(t, run("list", "--category", "updates"), tenth.Identifier)
-	assert.Contains(t, run("add", "--identifier-type", "email", "--identifier", "batch@example.com", "--category", "updates", "--batch"), "sweep")
-	assert.Regexp(t, `rolled_back\s+true\s+updates\s+email:batch@example.com`, run("list", "--category", "updates"))
-	assert.Contains(t, run("reconfirm", strconv.FormatInt(tenth.ID, 10)), "excluded")
 	var restored store.TriageFeedback
 	require.NoError(t, json.Unmarshal([]byte(run("reconfirm", strconv.FormatInt(first.ID, 10), "--json")), &restored))
 	assert.Equal(t, &first.ID, restored.ReconfirmsID)

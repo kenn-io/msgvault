@@ -626,8 +626,15 @@ not map account labels to shared categories or automatically classify messages.
 ```bash
 msgvault triage-feedback add --identifier-type email --identifier ann@example.com --category newsletters
 msgvault triage-feedback list --category newsletters
-msgvault triage-feedback remove 12
-msgvault triage-feedback reconfirm 14
+```
+
+Replace each placeholder with an ID you select from `list`. Choose an
+`active` row for removal or a `rolled_back` row with `BATCH` set to `false`
+for reconfirmation.
+
+```bash
+msgvault triage-feedback remove ACTIVE_ID
+msgvault triage-feedback reconfirm ROLLED_BACK_ID
 ```
 
 Use the exact, case-sensitive identifier type from the service catalog or

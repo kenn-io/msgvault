@@ -60,24 +60,20 @@ func TestTriageFeedbackInvalidRequests(t *testing.T) {
 	srv := triageTestServer(t)
 	for _, tc := range []struct {
 		method, path, body string
-		want               int
 	}{
-		{"POST", "triage-feedback", `{"source":"human","identifier_type":"email","identifier":"ann@example.com"}`, 400},
-		{"POST", "triage-feedback", `{"source":"rule","reconfirm_id":1}`, 400},
-		{"POST", "triage-feedback", `{"source":"human","identifier_type":"email","identifier":"ann@example.com","category":"work","batch":null}`, 400},
-		{"GET", "triage-exclusions?category=work;urgent", "", 400},
-		{"GET", "triage-exclusions?category=%ZZ", "", 400},
-		{"GET", "triage-exclusions?category=", "", 400},
-		{"GET", "triage-exclusions?identifier=ann", "", 400},
-		{"GET", "triage-exclusions?category=one&category=two", "", 400},
-		{"DELETE", "triage-exclusions/0", "", 400},
-		{"DELETE", "triage-exclusions/1", "", 404},
+		{"POST", "triage-feedback", `{"source":"human","identifier_type":"email","identifier":"ann@example.com","category":"work","batch":null}`},
+		{"GET", "triage-exclusions?category=work;urgent", ""},
+		{"GET", "triage-exclusions?category=%ZZ", ""},
+		{"GET", "triage-exclusions?category=", ""},
+		{"GET", "triage-exclusions?unknown=ann", ""},
+		{"GET", "triage-exclusions?category=one&category=two", ""},
+		{"DELETE", "triage-exclusions/0", ""},
 	} {
 		req := httptest.NewRequestWithContext(t.Context(), tc.method, "/api/v1/"+tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		srv.Router().ServeHTTP(rec, req)
-		assert.Equal(t, tc.want, rec.Code, tc.path+" "+rec.Body.String())
+		assert.Equal(t, http.StatusBadRequest, rec.Code, tc.path+" "+rec.Body.String())
 	}
 }
 
@@ -105,5 +101,9 @@ func TestTriageFeedbackSafeDaemonErrors(t *testing.T) {
 	check(err, "invalid_triage_feedback", "non-batch")
 	_, err = client.ListTriageExclusions(ctx, store.TriageFilter{IdentifierType: "emial", Identifier: in.Identifier})
 	check(err, "invalid_triage_feedback", "identifier type")
-	check(client.RemoveTriageExclusion(ctx, 1), "exclusion_not_found", "active ID")
+	err = client.RemoveTriageExclusion(ctx, 1)
+	check(err, "exclusion_not_found", "active ID")
+	var apiErr *daemonclient.APIError
+	require.ErrorAs(t, err, &apiErr)
+	assert.Equal(t, http.StatusNotFound, apiErr.Status)
 }

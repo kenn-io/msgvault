@@ -48,11 +48,9 @@ func TestTriageFeedbackToolConfirmation(t *testing.T) {
 	args := map[string]any{"identifier_type": "email", "identifier": "ann@example.com", "category": "Newsletters"}
 	result := rawCallTool(t, opts, ToolRecordTriageFeedback, args)
 	require.NotEqual(t, true, result["isError"], result)
-	assert.Contains(t, result["structuredContent"], "outcome")
-	logged, ok := result["structuredContent"].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "unconfirmed", logged["outcome"])
+	logged := toolStructuredContent(t, result)
 	assert.Equal(t, "agent", logged["source"])
+	assert.Equal(t, false, logged["instructed"])
 	args["user_instructed"] = true
 	result = confirmedCallTool(t, opts, ToolRecordTriageFeedback, args, false, func(prompt string) {
 		assert.Contains(t, prompt, "ann@example.com")
@@ -71,9 +69,19 @@ func TestTriageFeedbackToolConfirmation(t *testing.T) {
 	row := list.Exclusions[0]
 	assert.True(t, row.Instructed)
 	assert.Equal(t, "agent", row.Source)
+
+	// A rolled-back row in another category must be absent from this list.
+	other := store.TriageFeedbackInput{Source: "human", IdentifierType: "email", Identifier: "ann@example.com", Category: "updates"}
+	rolled, err := backend.RecordTriageFeedback(t.Context(), other)
+	require.NoError(t, err)
+	for range store.TriageSweepThreshold - 1 {
+		_, err = backend.RecordTriageFeedback(t.Context(), other)
+		require.NoError(t, err)
+	}
 	result = rawCallTool(t, opts, ToolListTriageExclusions, map[string]any{"category": "newsletters"})
 	require.NotEqual(t, true, result["isError"], result)
-	assert.Contains(t, result["structuredContent"], "exclusions")
+	listed := firstStructuredRow(t, toolStructuredContent(t, result), "exclusions")
+	assert.EqualValues(t, row.ID, listed["id"])
 	for _, filter := range []map[string]any{
 		{"category": ""}, {"identifier_type": "", "identifier": "", "category": "newsletters"},
 	} {
@@ -86,14 +94,13 @@ func TestTriageFeedbackToolConfirmation(t *testing.T) {
 		assert.Contains(t, prompt, "undo exclusions")
 	})
 	require.NotEqual(t, true, result["isError"], result)
-	batch, ok := result["structuredContent"].(map[string]any)
-	require.True(t, ok)
-	assert.Equal(t, "batch", batch["outcome"])
-	result = rawCallTool(t, opts, ToolRecordTriageFeedback, map[string]any{"reconfirm_id": row.ID})
+	assert.Equal(t, true, toolStructuredContent(t, result)["batch"])
+	result = rawCallTool(t, opts, ToolRecordTriageFeedback, map[string]any{"reconfirm_id": rolled.ID})
 	assert.Equal(t, true, result["isError"])
+	assert.Contains(t, toolErrorTextFromResult(t, result), "user_instructed")
 	result = confirmedCallTool(t, opts, ToolRemoveTriageExclusion, map[string]any{"id": row.ID}, true)
 	require.NotEqual(t, true, result["isError"], result)
-	list, err = backend.ListTriageExclusions(t.Context(), store.TriageFilter{})
+	list, err = backend.ListTriageExclusions(t.Context(), store.TriageFilter{Category: "newsletters"})
 	require.NoError(t, err)
 	assert.Empty(t, list.Exclusions)
 }
