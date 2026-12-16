@@ -225,8 +225,9 @@ message deleted at the provider still counts if the archive retains it.
 For example, a Teams reply you deleted upstream can still be your newest
 reply. The daemon follows reply links in Slack channels and DMs, Teams
 channels and ordinary Discord channels. If a Slack or Teams reply's parent
-was never archived, the daemon cannot follow the link and may miss other
-replies to the same message.
+was never archived, the daemon cannot follow the link and may miss sibling
+replies to the same message, even with `--strict`. A stored link to an
+unavailable parent makes the check partial.
 
 Discord system notices such as pins do not count. In an ordinary Discord
 channel, the daemon checks the parent references of every visible message
@@ -242,7 +243,8 @@ For email, the daemon checks Sent evidence and confirmed aliases. A grant
 can use aliases on the parent and sending accounts and on other accounts
 it can read without an incoming-sender limit. If the daemon cannot match
 your chat identity to a participant on the source, it reports a partial
-check and omits `not_addressed`.
+check and omits `not_addressed`. For Teams, the daemon needs a Teams ID
+linked to your account.
 
 Messages are ordered by sent time, falling back to received time and then
 the provider's internal date. If any visible message in the thread has

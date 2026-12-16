@@ -76,11 +76,11 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		return facts, err
 	}
 
-	self, err := resolveConversationPolicySourceSelfWith(ctx, s.db, sourceID, sourceType, identifier)
+	self, missing, err := s.draftThreadSelf(ctx, sourceID, sourceType, identifier)
 	if err != nil {
 		return DraftThreadFacts{}, err
 	}
-	facts.MissingIdentity = len(self.selfIDs) == 0
+	facts.MissingIdentity = missing
 	// Only the explicit mention and authors matter. A channel's membership
 	// list says nothing about who was addressed.
 	rows, err := s.db.QueryContext(ctx, `
@@ -113,6 +113,26 @@ func (s *Store) DraftThreadFactsContext(ctx context.Context, sourceID, conversat
 		}
 	}
 	return facts, rows.Err()
+}
+
+// draftThreadSelf resolves the source's self participants and reports whether
+// the chat identity is unusable. Participants are shared across sources by
+// address, so a Teams self counts only once it carries a Teams identifier. An
+// unbound sender holds only its object ID and would never match.
+func (s *Store) draftThreadSelf(ctx context.Context, sourceID int64, sourceType, identifier string) (conversationPolicySourceSelf, bool, error) {
+	self, err := resolveConversationPolicySourceSelfWith(ctx, s.db, sourceID, sourceType, identifier)
+	if err != nil || len(self.selfIDs) == 0 || sourceType != sourceTypeTeams {
+		return self, err != nil || len(self.selfIDs) == 0, err
+	}
+	var bound bool
+	err = s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM participant_identifiers
+		WHERE identifier_type = 'teams' AND participant_id IN (`+sqlPlaceholders(len(self.selfIDs))+`))`,
+		int64sToAny(self.selfIDs)...).Scan(&bound)
+	if err != nil {
+		return self, false, fmt.Errorf("read teams self binding: %w", err)
+	}
+	return self, !bound, nil
 }
 
 func (s *Store) draftEmailRoles(ctx context.Context, facts *DraftThreadFacts, sourceID, targetID, latestID int64, envelope *DraftReplyEnvelope) error {
@@ -185,6 +205,30 @@ func (s *Store) draftThreadMessageSQL(m string) string {
 	return s.liveMessageSQL(m, "src") + " AND (src.source_type <> 'discord' OR COALESCE(" + kind + ", '0') IN ('0','19','20','23'))"
 }
 
+// draftThreadGapSQL flags a linked parent that the scoped walk did not reach,
+// whether it is deleted, outside the grant, or missing. All three look the
+// same, so nothing about hidden messages leaks. A gap anywhere in the chain can
+// disconnect newer siblings. Discord also compares its referenced message ID
+// with the linked parent, including pre-merge IDs.
+func (s *Store) draftThreadGapSQL(sourceType string) string {
+	if sourceType != sourceTypeDiscord {
+		return `EXISTS (
+			SELECT 1 FROM thread t LEFT JOIN thread p ON p.id = t.parent
+			WHERE t.parent IS NOT NULL AND p.id IS NULL
+		)`
+	}
+	return `EXISTS (
+		SELECT 1 FROM thread t
+		JOIN messages child ON child.id = t.id
+		LEFT JOIN thread p ON p.id = t.parent
+		LEFT JOIN messages parent ON parent.id = p.id
+		LEFT JOIN source_merge_archive_only_messages original ON original.message_id = p.id
+		WHERE (t.parent IS NOT NULL AND p.id IS NULL)
+			OR NULLIF(` + s.draftThreadMetadataSQL("child", "referenced_message_id") + `, '') <>
+				COALESCE(NULLIF(original.original_source_message_id, ''), parent.source_message_id, '')
+	)`
+}
+
 func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversationID, targetID int64, sourceType string, linked bool) (int64, bool, bool, error) {
 	scope, senderArgs := s.incomingScopeClause(ctx, "m.id", "m.source_id")
 	where := "m.source_id = ? AND m.conversation_id = ? AND " + s.draftThreadMessageSQL("m") + scope
@@ -207,20 +251,7 @@ func (s *Store) latestDraftThreadMessage(ctx context.Context, sourceID, conversa
 		) `
 		args = append([]any{targetID}, args...)
 		where = "m.id IN (SELECT id FROM thread)"
-		if sourceType == sourceTypeDiscord {
-			// A gap anywhere in the chain can disconnect newer siblings. Match
-			// parents only within the scoped walk, including their pre-merge IDs.
-			incompleteSQL = `EXISTS (
-				SELECT 1 FROM thread t
-				JOIN messages child ON child.id = t.id
-				LEFT JOIN thread p ON p.id = t.parent
-				LEFT JOIN messages parent ON parent.id = p.id
-				LEFT JOIN source_merge_archive_only_messages original ON original.message_id = p.id
-				WHERE (t.parent IS NOT NULL AND p.id IS NULL)
-					OR NULLIF(` + s.draftThreadMetadataSQL("child", "referenced_message_id") + `, '') <>
-						COALESCE(NULLIF(original.original_source_message_id, ''), parent.source_message_id, '')
-			)`
-		}
+		incompleteSQL = s.draftThreadGapSQL(sourceType)
 	}
 	// An undated live message makes the newest message unverifiable. Sort
 	// those rows first to detect this without walking the thread twice.

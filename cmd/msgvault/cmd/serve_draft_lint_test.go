@@ -807,6 +807,74 @@ func TestDraftChatReplyGates(t *testing.T) {
 	assert.Contains(t, events[0].Data, "not_addressed")
 }
 
+func TestDraftThreadDeletedLinkedParent(t *testing.T) {
+	for _, tc := range []struct{ provider, account, owner, peer string }{
+		{"slack", "T1:U1", "T1:U1", "T1:U2"},
+		{"teams", "owner@example.test", "owner-id", "peer-id"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			ctx := t.Context()
+			st := testutil.NewTestStore(t)
+			src, err := st.GetOrCreateSource(tc.provider, tc.account)
+			require.NoError(t, err)
+			conv, err := st.EnsureConversationWithType(src.ID, "C1", "channel", "General")
+			require.NoError(t, err)
+			me, err := st.EnsureParticipantByIdentifier(tc.provider, tc.owner, "Owner")
+			require.NoError(t, err)
+			require.NoError(t, st.AddAccountIdentity(src.ID, tc.owner, "manual"))
+			peer, err := st.EnsureParticipantByIdentifier(tc.provider, tc.peer, "Peer")
+			require.NoError(t, err)
+			sent := time.Now().UTC()
+			add := func(key string, sender int64, at time.Time) int64 {
+				t.Helper()
+				id, err := st.UpsertMessage(&store.Message{
+					SourceID: src.ID, ConversationID: conv, SourceMessageID: key, MessageType: tc.provider,
+					SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: at, Valid: true},
+				})
+				require.NoError(t, err)
+				return id
+			}
+			root := add("root", peer, sent)
+			copyID := add("copy", peer, sent)
+			target := add("question", peer, sent.Add(time.Minute))
+			require.NoError(t, st.ReplaceMessageRecipientsContext(ctx, target, "mention", []int64{me}, []string{"Owner"}))
+			add("answer", me, sent.Add(2*time.Minute))
+			link := func() {
+				t.Helper()
+				require.NoError(t, st.SetReplyToContext(ctx, src.ID, "question", "root"))
+				require.NoError(t, st.SetReplyToContext(ctx, src.ID, "answer", "root"))
+			}
+			link()
+			a := &storeAPIAdapter{store: st}
+			args := []string{"draft-compose", "--conversation", strconv.FormatInt(conv, 10), "--reply-to", strconv.FormatInt(target, 10),
+				"--body", "Thanks", "--json"}
+			events, err := lintRun(t, a, nil, append(args, "--validate-only")...)
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			require.Contains(t, events[0].Data, "latest_message_is_mine")
+			require.NotContains(t, events[0].Data, "thread_check_partial")
+
+			// A later sync can link both live replies back to the original, soft-deleted root.
+			_, err = st.MergeDuplicates(ctx, copyID, []int64{root}, "dedup")
+			require.NoError(t, err)
+			link()
+			parent, err := st.GetMessageReplyToMessageIDContext(ctx, target)
+			require.NoError(t, err)
+			require.Equal(t, sql.NullInt64{Int64: root, Valid: true}, parent)
+			events, err = lintRun(t, a, nil, append(args, "--strict")...)
+			assert.EqualError(t, err, "draft_lint_failed")
+			require.Len(t, events, 1)
+			assert.Contains(t, events[0].Data, "thread_check_partial")
+			assertDraftRows(t, st)
+
+			events, err = lintRun(t, a, nil, args...)
+			require.NoError(t, err)
+			assert.Equal(t, "created", lintObject(t, events)["status"])
+			assert.Contains(t, events[0].Data, "thread_check_partial")
+		})
+	}
+}
+
 func TestDraftThreadDiscordUnresolvedParent(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	src, err := st.GetOrCreateSource("discord", "guild")
