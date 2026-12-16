@@ -94,6 +94,7 @@ done
   tar \
     --exclude './.venv' \
     --exclude './.vercel' \
+    --exclude './.vercelignore' \
     --exclude './.env' \
     --exclude './.env.*' \
     --exclude './.env*.local' \
