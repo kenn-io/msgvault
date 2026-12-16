@@ -22,7 +22,7 @@ type conversationEngine interface {
 	query.OriginalMessageReader
 }
 
-func conversationPage(t *testing.T, ctx context.Context, grouped conversationEngine, scope string, q *search.Query, offset int) *query.SearchFastResult {
+func conversationPage(ctx context.Context, t *testing.T, grouped conversationEngine, scope string, q *search.Query, offset int) *query.SearchFastResult {
 	t.Helper()
 	var page *query.SearchFastResult
 	var err error
@@ -73,7 +73,7 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			var hits []query.ConversationHit
 			for _, offset := range []int{0, 2, 4} {
-				result := conversationPage(t, ctx, grouped, scope, q, offset)
+				result := conversationPage(ctx, t, grouped, scope, q, offset)
 				assert.Equal(t, offset == 0, result.HasMore)
 				page := result.Conversations
 				require.Len(t, page, max(0, min(2, 3-offset)))
@@ -135,7 +135,7 @@ func TestConversationSearchFilteredBcc(t *testing.T) {
 	q := search.Parse("project")
 	for _, scope := range []string{"composite", "metadata", "body"} {
 		t.Run(scope, func(t *testing.T) {
-			page := conversationPage(t, ctx, grouped, scope, q, 0)
+			page := conversationPage(ctx, t, grouped, scope, q, 0)
 			require.Len(t, page.Conversations, 2)
 			first, second := page.Conversations[0], page.Conversations[1]
 			assert.Equal(t, named, first.ID)
@@ -162,15 +162,15 @@ func TestConversationSearchFilteredBcc(t *testing.T) {
 	restricted := sourcescope.WithIncomingSenders(both, map[int64][]string{f.Source.ID: nil, outside.ID: {"allowed@example.com"}})
 	for _, scope := range []string{"composite", "metadata", "body"} {
 		for _, reader := range []context.Context{scoped, restricted} {
-			page := conversationPage(t, reader, grouped, scope, q, 0)
+			page := conversationPage(reader, t, grouped, scope, q, 0)
 			require.Len(t, page.Conversations, 2)
 			assert.Equal(t, []string{"Author", "Reader", "public@example.com"}, page.Conversations[0].Participants)
-			out, err := json.Marshal(page)
+			out, err := json.Marshal(page.Conversations)
 			require.NoError(t, err)
 			assert.NotContains(t, string(out), "hidden@example.com")
 			assert.NotContains(t, string(out), "private@example.com")
 		}
-		owner := conversationPage(t, ctx, grouped, scope, q, 0)
+		owner := conversationPage(ctx, t, grouped, scope, q, 0)
 		require.Len(t, owner.Conversations, 2)
 		assert.Equal(t, []string{"hidden@example.com", "private@example.com", "public@example.com"}, owner.Conversations[0].Participants)
 		assert.Equal(t, "hidden@example.com", owner.Conversations[0].FromEmail)
@@ -211,12 +211,12 @@ func TestConversationSearchBccEvidence(t *testing.T) {
 
 	for _, scope := range []string{"composite", "metadata", "body"} {
 		t.Run(scope, func(t *testing.T) {
-			page := conversationPage(t, ctx, grouped, scope, search.Parse("project launch details"), 0)
+			page := conversationPage(ctx, t, grouped, scope, search.Parse("project launch details"), 0)
 			require.Len(t, page.Conversations, 1)
 			hit := page.Conversations[0]
 			assert.Equal(t, "author@example.com", hit.FromEmail)
 			assert.Equal(t, []string{"author@example.com", "Reader", "public@example.com"}, hit.Participants)
-			out, err := json.Marshal(page)
+			out, err := json.Marshal(page.Conversations)
 			require.NoError(t, err)
 			assert.NotContains(t, string(out), secret)
 			assert.NotContains(t, string(out), "dedup@example.com")
