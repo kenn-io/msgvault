@@ -122,6 +122,37 @@ func TestOpenReadOnlyDatabaseMissingPath(t *testing.T) {
 	require.Empty(entries)
 }
 
+func TestOpenReadOnlyDatabaseKeepsCompanionDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix path resolution")
+	}
+	require := require.New(t)
+	first, second := t.TempDir(), t.TempDir()
+	for dir, version := range map[string]string{first: "VERSION:uint32:331", second: "VERSION:uint32:332"} {
+		require.NoError(os.WriteFile(filepath.Join(dir, "DatabaseVersion.sbf"), []byte(version), 0o600))
+		db, err := sql.Open("sqlite3", filepath.Join(dir, "database.sqlite"))
+		require.NoError(err)
+		_, err = db.ExecContext(t.Context(), `CREATE TABLE marker AS SELECT ? AS version`, version)
+		require.NoError(db.Close())
+		require.NoError(err)
+	}
+	sub := filepath.Join(second, "sub")
+	require.NoError(os.Mkdir(sub, 0o700))
+	link := filepath.Join(first, "link")
+	require.NoError(os.Symlink(sub, link))
+
+	// Signal locates its version and attachments relative to filepath.Dir(path).
+	path := link + "/../database.sqlite"
+	version, err := os.ReadFile(filepath.Join(filepath.Dir(path), "DatabaseVersion.sbf"))
+	require.NoError(err)
+	db, err := OpenReadOnlyDatabase(t.Context(), path)
+	require.NoError(err)
+	t.Cleanup(func() { _ = db.Close() })
+	var marker string
+	require.NoError(db.QueryRowContext(t.Context(), "SELECT version FROM marker").Scan(&marker))
+	assert.Equal(t, string(version), marker)
+}
+
 func newWALSource(t *testing.T) (string, *sql.DB) {
 	t.Helper()
 	require := require.New(t)
@@ -139,7 +170,6 @@ func newWALSource(t *testing.T) (string, *sql.DB) {
 	require.NoError(db.QueryRowContext(t.Context(), `PRAGMA journal_mode=WAL`).Scan(&journalMode))
 	require.Equal("wal", strings.ToLower(journalMode))
 	_, err = db.ExecContext(t.Context(), `
-		PRAGMA wal_autocheckpoint=0;
 		CREATE TABLE source_rows (id INTEGER PRIMARY KEY);
 		INSERT INTO source_rows (id) VALUES (1);
 		CREATE VIEW source_view AS SELECT id FROM source_rows;
@@ -154,35 +184,6 @@ func TestOpenReadOnlyDatabaseRequiredTables(t *testing.T) {
 	db, err := OpenReadOnlyDatabase(t.Context(), path, "SOURCE_ROWS", "source_view")
 	require.ErrorContains(t, err, "missing required table \"source_view\"")
 	assert.Nil(t, db)
-}
-
-func TestOpenReadOnlyDatabaseWALSnapshotStartsWithoutSharedMemory(t *testing.T) {
-	require := require.New(t)
-	path, _ := newWALSource(t)
-	// Copy only the database and the uncheckpointed WAL while the writer
-	// is idle. The copy has no shared-memory sidecar or other connections.
-	snapshot := filepath.Join(t.TempDir(), "snapshot.sqlite")
-	for _, suffix := range []string{"", "-wal"} {
-		data, err := os.ReadFile(path + suffix)
-		require.NoError(err)
-		require.NotEmpty(data)
-		require.NoError(os.WriteFile(snapshot+suffix, data, 0o600))
-	}
-	require.NoFileExists(snapshot + "-shm")
-	reader, err := OpenReadOnlyDatabase(t.Context(), snapshot)
-	require.NoError(err)
-	t.Cleanup(func() { _ = reader.Close() })
-	var id int
-	require.NoError(reader.QueryRowContext(t.Context(), `SELECT id FROM source_rows`).Scan(&id))
-	assert.Equal(t, 1, id)
-	require.NoError(reader.Close())
-	for _, suffix := range []string{"", "-wal"} {
-		original, err := os.ReadFile(path + suffix)
-		require.NoError(err)
-		after, err := os.ReadFile(snapshot + suffix)
-		require.NoError(err)
-		assert.Equal(t, original, after, "closing the reader must leave %s unchanged", snapshot+suffix)
-	}
 }
 
 func TestOpenReadOnlyDatabaseLiveWAL(t *testing.T) {

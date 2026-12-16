@@ -81,10 +81,19 @@ func WithImessageLogger(l *slog.Logger) ClientOption {
 	return func(c *Client) { c.logger = l }
 }
 
+func openChatDB(ctx context.Context, dbPath string) (*sql.DB, error) {
+	// DatabaseDSN calls filepath.Abs, which would collapse link/.. before following the link.
+	resolved, err := filepath.EvalSymlinks(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	return sqliteutil.OpenReadOnlyDatabase(ctx, resolved,
+		"message", "handle", "chat", "chat_message_join", "chat_handle_join")
+}
+
 // NewClient opens a read-only connection to an iMessage chat.db file.
 func NewClient(ctx context.Context, dbPath string, opts ...ClientOption) (*Client, error) {
-	db, err := sqliteutil.OpenReadOnlyDatabase(ctx, dbPath,
-		"message", "handle", "chat", "chat_message_join", "chat_handle_join")
+	db, err := openChatDB(ctx, dbPath)
 	if err != nil {
 		if errors.Is(err, os.ErrPermission) || sqliteutil.IsSQLitePermissionError(err) {
 			return nil, fmt.Errorf("open chat.db: %w (check Full Disk Access permissions)", err)
