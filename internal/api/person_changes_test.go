@@ -83,6 +83,7 @@ func TestPersonChangesPagingAndStartNow(t *testing.T) {
 
 type recordingPersonChangeLister struct {
 	*store.Store
+
 	limit int
 }
 
