@@ -1,4 +1,4 @@
-import { listMailFiles as listMailFilesRequest, runCLI } from '../api/generated/api/api';
+import { listMailFiles as listMailFilesRequest, runCLI, cancelCLIRun } from '../api/generated/api/api';
 import type { MailFile } from '../api/generated/models/mailFile';
 import type { APIClient } from '../api/client';
 import { readCompletedCLIRun } from '../api/cli-run';
@@ -44,10 +44,17 @@ export function importSummary(stdout: string): string | undefined {
   return result[2] === 'true' ? `${sentence} The importer reported errors. See Details.` : sentence;
 }
 
-/** Aborting the signal stops the import; a rerun resumes it. */
-export async function importMailFile(client: APIClient, path: string, email: string, signal: AbortSignal): Promise<{ stdout: string; stderr: string }> {
+export async function cancelMailFileImport(client: APIClient, runId: string): Promise<boolean> {
+  const result = await cancelCLIRun({ id: runId }, client);
+  if (result.response.status === 404) return false;
+  if (!result.response.ok) throw new Error(result.error?.message || 'Could not stop the import');
+  return true;
+}
+
+/** Importing the same file again resumes from the checkpoint. */
+export async function importMailFile(client: APIClient, path: string, email: string, runId: string): Promise<{ stdout: string; stderr: string }> {
   const command = /\.pst$/i.test(unquoteMailPath(path)) ? 'import-pst' : 'import-mbox';
-  const result = await runCLI({ args: [command, '--', email, path] }, { ...client, signal });
+  const result = await runCLI({ args: [command, '--', email, path], run_id: runId }, client);
   if (!result.response.ok) throw new Error(result.error?.message || 'Could not import the file');
   return readCompletedCLIRun(result.data ?? '');
 }

@@ -377,7 +377,7 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 				retErr = errors.Join(retErr, fmt.Errorf("record sync progress: %w", err))
 			}
 		}
-		if retErr != nil && !attachmentImportOnly(retErr) {
+		if retErr != nil && !onlyErrorsOf(retErr, imessage.ErrAttachmentImport) {
 			if summary != nil {
 				retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(syncID, retErr.Error(), imessageCheckpoint(*summary)))
 			} else {
@@ -415,20 +415,20 @@ func recordUnreadable(ctx context.Context, s *store.Store, syncID int64, items [
 	}
 }
 
-// attachmentImportOnly excludes cancellation and archive failures joined with the warning.
-func attachmentImportOnly(err error) bool {
+// onlyErrorsOf reports whether every error joined in err is target, so other failures joined with it aren't excused.
+func onlyErrorsOf(err, target error) bool {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		for _, child := range joined.Unwrap() {
-			if !attachmentImportOnly(child) {
+			if !onlyErrorsOf(child, target) {
 				return false
 			}
 		}
 		return len(joined.Unwrap()) > 0
 	}
 	if wrapped := errors.Unwrap(err); wrapped != nil {
-		return attachmentImportOnly(wrapped)
+		return onlyErrorsOf(wrapped, target)
 	}
-	return errors.Is(err, imessage.ErrAttachmentImport)
+	return errors.Is(err, target)
 }
 
 func imessageCheckpoint(sum imessage.ImportSummary) *store.Checkpoint {

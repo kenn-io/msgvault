@@ -1,0 +1,103 @@
+package cmd
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/msgvault/internal/testutil"
+)
+
+func TestMailImportCancellationOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command *cobra.Command
+		restore func(*testing.T) func()
+	}{
+		{"mbox", importMboxCmd, saveImportMboxState},
+		{"pst", importPstCmd, saveImportPstState},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			markDaemonCLISubprocessForTest(t)
+			t.Cleanup(tc.restore(t))
+			t.Run("canceled during setup", func(t *testing.T) {
+				cfg := lifecycleTestConfig(t.TempDir())
+				testCtx := withStoreResolverConfig(t, cfg)
+				ctx, cancel := context.WithCancel(testCtx)
+				cancel()
+				command := &cobra.Command{Use: "import-" + tc.name}
+				command.SetContext(ctx)
+				command.SetOut(io.Discard)
+				command.SetErr(io.Discard)
+				err := tc.command.RunE(command, []string{"archive@example.com", filepath.Join(t.TempDir(), "archive."+tc.name)})
+				var interrupted *mailImportInterruptedError
+				require.ErrorAs(t, err, &interrupted)
+			})
+			tmp := t.TempDir()
+			cfg := lifecycleTestConfig(tmp)
+			testCtx := withStoreResolverConfig(t, cfg)
+			st := testutil.NewSQLiteTestStoreAt(t, cfg.DatabaseDSN())
+			_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_message BEFORE INSERT ON messages WHEN NEW.subject = 'test' BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
+			require.NoError(t, err)
+			require.NoError(t, st.Close())
+			var path string
+			if tc.name == "pst" {
+				path, err = filepath.Abs("../../../internal/pst/testdata/support.pst")
+				require.NoError(t, err)
+				importPstSourceType, importPstNoResume, importPstCheckpointInterval, importPstNoAttachments = "pst", true, 200, true
+			} else {
+				path = filepath.Join(tmp, "export.mbox")
+				require.NoError(t, os.WriteFile(path, []byte("From sender@example.com Mon Jan 1 00:00:00 2024\nFrom: sender@example.com\nTo: archive@example.com\nSubject: test\n\nBody\n"), 0o600))
+				importMboxSourceType, importMboxNoResume, importMboxCheckpointInterval, importMboxNoAttachments = "mbox", true, 1, true
+				importMboxLabels = nil
+			}
+			ctx, cancel := context.WithCancel(testCtx)
+			defer cancel()
+			invocationFromContext(testCtx).logger = slog.New(&cancelOnLogMessageHandler{Handler: slog.DiscardHandler, message: "failed to ingest message", cancel: cancel})
+			var stdout bytes.Buffer
+			command := &cobra.Command{Use: "import-" + tc.name}
+			command.SetContext(ctx)
+			command.SetOut(&stdout)
+			command.SetErr(io.Discard)
+			err = tc.command.RunE(command, []string{"archive@example.com", path})
+			require.ErrorIs(t, ctx.Err(), context.Canceled)
+			require.Error(t, err)
+			require.NotErrorIs(t, err, context.Canceled)
+		})
+	}
+}
+
+func TestMailImportMixedCancellationAndFailureExit(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		err         error
+		interrupted bool
+	}{
+		{"mixed", errors.Join(context.Canceled, errors.New("disk full")), false},
+		{"interrupted", &mailImportInterruptedError{}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := &cobra.Command{Use: "msgvault", SilenceUsage: true}
+			root.SetErr(io.Discard)
+			root.SetOut(io.Discard)
+			root.AddCommand(&cobra.Command{Use: "import-mbox", RunE: func(*cobra.Command, []string) error { return tc.err }})
+			root.SetArgs([]string{"import-mbox"})
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := executeRootContext(ctx, root)
+			require.Error(t, err)
+			if tc.interrupted {
+				require.Equal(t, ExitCodeInterrupted, ExitCode(err))
+			} else {
+				require.NotEqual(t, ExitCodeInterrupted, ExitCode(err))
+			}
+		})
+	}
+}

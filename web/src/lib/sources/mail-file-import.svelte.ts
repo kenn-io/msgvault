@@ -1,8 +1,9 @@
 import type { APIClient } from '../api/client';
 import { CLIRunError } from '../api/cli-run';
-import { importMailFile, mailFileNotFound, unquoteMailPath } from './mail-file';
+import { createBrowserRequestID } from '../api/request-id';
+import { cancelMailFileImport, importMailFile, mailFileNotFound, unquoteMailPath } from './mail-file';
 
-type State = 'idle' | 'running' | 'done' | 'failed' | 'stopped';
+type State = 'idle' | 'running' | 'stopping' | 'done' | 'failed' | 'stopped';
 
 /** One mail-file import for the page's lifetime, so leaving Sources or closing Add source keeps it running and shows it on return. */
 class MailFileImport {
@@ -17,16 +18,16 @@ class MailFileImport {
   ended = $state(0);
   /** The file's name without its folder, from a quoted Windows or Unix path. */
   fileName = $derived(unquoteMailPath(this.path.trim()).split(/[\\/]/).pop()!);
-  #controller?: AbortController;
+  #runId?: string;
 
   async start(client: APIClient): Promise<void> {
-    if (this.state === 'running') return;
-    const controller = new AbortController();
-    this.#controller = controller;
+    if (this.state === 'running' || this.state === 'stopping') return;
+    const runId = createBrowserRequestID();
+    this.#runId = runId;
     this.state = 'running';
     this.output = ''; this.error = ''; this.details = '';
     try {
-      const { stdout, stderr } = await importMailFile(client, this.path.trim(), this.email.trim(), controller.signal);
+      const { stdout, stderr } = await importMailFile(client, this.path.trim(), this.email.trim(), runId);
       this.output = stdout;
       this.details = stderr.trim();
       this.state = 'done';
@@ -37,14 +38,21 @@ class MailFileImport {
       }
       const message = err instanceof Error ? err.message : String(err);
       this.error = mailFileNotFound(message) ?? message;
-      this.state = controller.signal.aborted ? 'stopped' : 'failed';
+      // Cancel may have changed the state while the import was awaiting its result.
+      this.state = (this.state as State) === 'stopping' && err instanceof CLIRunError && err.interrupted ? 'stopped' : 'failed';
     }
     this.ended++;
   }
 
-  /** Stops the request; importing the same file again resumes from the importer's checkpoint. */
-  cancel(): void {
-    this.#controller?.abort();
+  /** Request cancellation until the import registers or finishes. */
+  async cancel(client: APIClient): Promise<void> {
+    if (this.state !== 'running' || !this.#runId) return;
+    const runId = this.#runId;
+    this.state = 'stopping';
+    while (this.state === 'stopping' && this.#runId === runId) {
+      if (await cancelMailFileImport(client, runId).catch(() => false)) return;
+      if (this.state === 'stopping' && this.#runId === runId) await new Promise(resolve => setTimeout(resolve, 1000));
+    }
   }
 
   dismiss(): void {

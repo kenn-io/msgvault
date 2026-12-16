@@ -62,6 +62,15 @@ func helperProcessCommand(ctx context.Context, mode string) *exec.Cmd {
 	return cmd
 }
 
+func TestDaemonImportCancellationRequiresRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	waitForDaemonImportCancellation(strings.NewReader(""), cancel)
+	require.NoError(t, ctx.Err(), "a closed pipe must not look like a requested stop")
+	waitForDaemonImportCancellation(strings.NewReader("\n"), cancel)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+}
+
 func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
 	emitErr := errors.New("stream closed")
 	for _, tc := range []struct {
@@ -72,6 +81,8 @@ func TestClassifyDaemonCLIWaitErrExitStatus(t *testing.T) {
 		{name: "other exit", mode: "exit3", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "paused", mode: "paused", command: "sync-omi", wantEvents: []string{"outcome=paused"}},
 		{name: "interrupted", mode: "interrupted", command: "sync-full", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
+		{name: "interrupted mbox", mode: "interrupted", command: "import-mbox", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
+		{name: "interrupted pst", mode: "interrupted", command: "import-pst", wantError: cliSubprocessExitSentinel, wantEvents: []string{"outcome=interrupted"}},
 		{name: "interrupted other command", mode: "interrupted", command: "sync-omi", wantError: cliSubprocessExitSentinel},
 		{name: "interrupted emit failure", mode: "interrupted", command: "sync-full", emitErr: emitErr},
 	} {

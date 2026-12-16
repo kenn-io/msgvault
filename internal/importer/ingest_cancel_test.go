@@ -23,6 +23,7 @@ func TestIngestRawMessage_CanceledAfterMessageCommitFinishesAttachmentAndSearch(
 		From("Sender Example <sender@example.test>").
 		To("owner@example.test").
 		Subject("Cancel after commit").
+		Header("In-Reply-To", "<parent@example.test>").
 		Body("postcommitimportneedle body.").
 		WithAttachment("report.bin", "application/octet-stream", []byte("attachment bytes")).
 		Bytes()
@@ -55,6 +56,9 @@ func TestIngestRawMessage_CanceledAfterMessageCommitFinishesAttachmentAndSearch(
 	).Scan(&messageID, &hasAttachments, &attachmentCount))
 	assert.True(hasAttachments, "has_attachments")
 	assert.Equal(1, attachmentCount, "attachment_count")
+	var metadata string
+	require.NoError(db.QueryRowContext(t.Context(), `SELECT metadata FROM messages WHERE id = ?`, messageID).Scan(&metadata))
+	assert.Contains(metadata, "parent@example.test", "reply header survives cancellation")
 
 	var storedAttachments int
 	require.NoError(db.QueryRowContext(t.Context(),

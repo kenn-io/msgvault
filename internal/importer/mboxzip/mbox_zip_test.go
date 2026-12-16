@@ -2,6 +2,9 @@ package mboxzip
 
 import (
 	"archive/zip"
+	"bytes"
+	"context"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -10,6 +13,60 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type cancelAfterRead struct {
+	io.Reader
+	cancel context.CancelFunc
+}
+
+type cancelDuringExtraction struct {
+	context.Context
+	cancel context.CancelFunc
+	dir    string
+}
+
+func (c cancelDuringExtraction) Err() error {
+	if files, _ := filepath.Glob(filepath.Join(c.dir, "*.tmp.*", "*.mbox")); len(files) != 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func (r cancelAfterRead) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	r.cancel()
+	return n, err
+}
+
+func TestCopyWithLimitStopsDuringCopy(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var out bytes.Buffer
+	source := cancelAfterRead{Reader: bytes.NewReader(bytes.Repeat([]byte("x"), 64*1024)), cancel: cancel}
+	_, err := CopyWithLimit(ctx, &out, source, 128*1024)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotEmpty(t, out.Bytes())
+	require.Less(t, out.Len(), 64*1024)
+
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "export.zip")
+	f, err := os.Create(zipPath)
+	require.NoError(t, err)
+	z := zip.NewWriter(f)
+	w, err := z.Create("mail.mbox")
+	require.NoError(t, err)
+	_, err = io.WriteString(w, validMbox)
+	require.NoError(t, err)
+	require.NoError(t, z.Close())
+	require.NoError(t, f.Close())
+	extractCtx, stop := context.WithCancel(t.Context())
+	defer stop()
+	_, err = ExtractMboxFromZip(cancelDuringExtraction{Context: extractCtx, cancel: stop, dir: dir}, zipPath, filepath.Join(dir, "cache"), nil)
+	require.ErrorIs(t, err, context.Canceled)
+	entries, err := filepath.Glob(filepath.Join(dir, "cache.tmp.*"))
+	require.NoError(t, err)
+	require.Empty(t, entries)
+}
 
 const validMbox = "From sender@example.com Mon Jan 1 12:00:00 2024\n" +
 	"From: sender@example.com\n" +
@@ -40,7 +97,7 @@ func TestResolveMboxExport_NoExtension(t *testing.T) {
 	p := filepath.Join(dir, "maildata")
 	require.NoError(os.WriteFile(p, []byte(validMbox), 0600))
 
-	files, err := ResolveMboxExport(p, dir, slog.Default())
+	files, err := ResolveMboxExport(t.Context(), p, dir, slog.Default())
 	require.NoError(err)
 	require.Len(files, 1)
 	abs, _ := filepath.Abs(p)
@@ -53,7 +110,7 @@ func TestResolveMboxExport_NonStandardExtension(t *testing.T) {
 	p := filepath.Join(dir, "archive.mail")
 	require.NoError(os.WriteFile(p, []byte(validMbox), 0600))
 
-	files, err := ResolveMboxExport(p, dir, slog.Default())
+	files, err := ResolveMboxExport(t.Context(), p, dir, slog.Default())
 	require.NoError(err)
 	require.Len(files, 1)
 	abs, _ := filepath.Abs(p)
@@ -68,7 +125,7 @@ func TestResolveMboxExport_StandardExtensionsStillWork(t *testing.T) {
 			p := filepath.Join(dir, "archive"+ext)
 			require.NoError(os.WriteFile(p, []byte(validMbox), 0600))
 
-			files, err := ResolveMboxExport(p, dir, slog.Default())
+			files, err := ResolveMboxExport(t.Context(), p, dir, slog.Default())
 			require.NoError(err)
 			require.Len(files, 1)
 			abs, _ := filepath.Abs(p)
@@ -92,7 +149,7 @@ func TestMboxMembersNameExtractedFiles(t *testing.T) {
 	require.NoError(t, zw.Close())
 	require.NoError(t, f.Close())
 
-	files, err := ResolveMboxExport(zipPath, filepath.Join(dir, "data"), slog.Default())
+	files, err := ResolveMboxExport(t.Context(), zipPath, filepath.Join(dir, "data"), slog.Default())
 	require.NoError(t, err)
 	members, err := MboxMembers(zipPath)
 	require.NoError(t, err)

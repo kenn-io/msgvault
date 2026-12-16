@@ -130,16 +130,37 @@ describe('SourcesWorkspace', () => {
       screen.getByText(stderr.trim());
     });
 
-    it('stops the import on Cancel and says how to resume', async () => {
-      let signal: AbortSignal | undefined;
+    it('waits for the importer to exit after Cancel', async () => {
+      let signal: AbortSignal | undefined, runId = 'unassigned';
+      const cancelled: string[] = [];
+      let finish!: (event: string) => void;
       const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { signal = request.signal; return openImportStream(request).response; }
+        if (url.pathname === '/api/v1/cli/run') {
+          signal = request.signal;
+          const stream = openImportStream(request); finish = stream.finish;
+          return request.clone().json().then(body => { runId = body.run_id; return stream.response; });
+        }
+        if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) {
+          cancelled.push(decodeURIComponent(url.pathname.split('/').pop()!));
+          if (cancelled.length === 1) return Response.json({ message: 'Not registered yet' }, { status: 404 });
+          return Response.json({ status: 'stopping' }, { status: 202 });
+        }
       });
       render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
       await startImport();
       await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      await screen.findByText('Stopping a.mbox…');
+      await waitFor(() => expect(cancelled).toHaveLength(2), { timeout: 3000 });
+      expect(runId).toEqual(expect.stringMatching(/.+/));
+      expect(cancelled).toEqual([runId, runId]);
+      expect(signal?.aborted).toBe(false);
+      expect(screen.queryByText('Stopped importing a.mbox. Import it again to resume.')).toBeNull();
+      expect((screen.getByRole('button', { name: /^Import$/ }) as HTMLButtonElement).disabled).toBe(true);
+      finish(`${JSON.stringify({ type: 'stdout', data: 'Import interrupted. Run again to resume.\nResult: added=1 with_errors=false file=a.mbox\nNot imported:\n  Skipped folder: Deleted Items\n' })}\n${JSON.stringify({ type: 'stderr', data: 'Skipped attachment warning\n' })}\n${JSON.stringify({ type: 'outcome', data: 'interrupted' })}\n${JSON.stringify({ type: 'failed', error: 'interrupted' })}`);
       await screen.findByText('Stopped importing a.mbox. Import it again to resume.');
-      expect(signal?.aborted).toBe(true);
+      await fireEvent.click(screen.getByText('Details'));
+      screen.getByText(/Skipped folder: Deleted Items/);
+      screen.getByText(/Skipped attachment warning/);
     });
 
     it('says what the import added and keeps what the importer printed under Details until dismissed', async () => {

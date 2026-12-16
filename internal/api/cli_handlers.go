@@ -527,6 +527,7 @@ type CLIRepairMessageEvent struct {
 }
 
 type CLIRunRequest struct {
+	RunID        string            `json:"run_id,omitempty"`
 	Args         []string          `json:"args"`
 	Env          map[string]string `json:"env,omitempty"`
 	Cwd          string            `json:"cwd,omitempty"`
@@ -1458,8 +1459,19 @@ func (s *Server) handleCLIRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	ctx := r.Context()
+	if req.RunID != "" {
+		var untrack func()
+		var ok bool
+		ctx, untrack, ok = s.trackCLIRun(ctx, req.RunID)
+		if !ok {
+			writeError(w, http.StatusConflict, "run_id_in_use", "Run ID is already in use")
+			return
+		}
+		defer untrack()
+	}
 	writeEvent := newCLINDJSONEventWriter[CLIRunEvent](w)
-	if err := runner.RunCLICommand(s.WithPublishedVectorConfig(r.Context()), req, writeEvent); err != nil {
+	if err := runner.RunCLICommand(s.WithPublishedVectorConfig(ctx), req, writeEvent); err != nil {
 		if coded, ok := errors.AsType[*CLIRunCodedError](err); ok {
 			s.logger.Error("failed to run CLI command", "command", req.Args[0], "error_code", coded.Code, "cause", coded.Err)
 		} else {
@@ -3990,4 +4002,41 @@ func resolveMissingCLICollectionScope(st CLIStore, input string, lookupErr error
 	}
 	collScope, err := collectionops.ResolveCollection(st, input)
 	return cliScope{Account: collectionops.Scope{Input: collScope.Input}, Collection: collScope.Collection}, err
+}
+
+func (s *Server) trackCLIRun(ctx context.Context, id string) (context.Context, func(), bool) {
+	s.cliRuns.mu.Lock()
+	defer s.cliRuns.mu.Unlock()
+	if s.cliRuns.m == nil {
+		s.cliRuns.m = make(map[string]context.CancelFunc)
+	}
+	if _, exists := s.cliRuns.m[id]; exists {
+		return ctx, nil, false
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	s.cliRuns.m[id] = cancel
+	return ctx, func() {
+		s.cliRuns.mu.Lock()
+		delete(s.cliRuns.m, id)
+		s.cliRuns.mu.Unlock()
+		cancel()
+	}, true
+}
+
+type cliRunStopResponse struct {
+	Status string `json:"status"`
+}
+
+func (s *Server) handleCancelCLIRun(w http.ResponseWriter, r *http.Request) {
+	s.cliRuns.mu.Lock()
+	cancel, ok := s.cliRuns.m[r.PathValue("id")]
+	if ok {
+		cancel()
+	}
+	s.cliRuns.mu.Unlock()
+	if !ok {
+		writeError(w, http.StatusNotFound, "run_not_found", "Run not found")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, cliRunStopResponse{Status: "stopping"})
 }

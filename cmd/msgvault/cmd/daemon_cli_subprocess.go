@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.kenn.io/kit/consolewindow"
@@ -20,6 +21,7 @@ import (
 )
 
 const daemonCLISubprocessEnv = "MSGVAULT_DAEMON_CLI_PARENT_PID"
+const daemonCLIImportCancelEnv = "MSGVAULT_DAEMON_CLI_CANCEL_STDIN"
 
 // ErrSyncPaused signals a sync that paused until a later run.
 var ErrSyncPaused = errors.New("sync paused")
@@ -53,6 +55,23 @@ func runDaemonCLISubprocessStreamWithEnv(
 	cmd, err := newDaemonCLISubprocessCommand(ctx, args, env, cwd)
 	if err != nil {
 		return err
+	}
+	if isMailImportCommand(args) {
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			return fmt.Errorf("open import cancellation pipe: %w", err)
+		}
+		defer func() { _ = input.Close() }()
+		cmd.Env = append(cmd.Env, daemonCLIImportCancelEnv+"=1")
+		cmd.Cancel = func() error {
+			if _, err := input.Write([]byte{'\n'}); err != nil {
+				if errors.Is(err, os.ErrClosed) || errors.Is(err, syscall.EPIPE) {
+					return os.ErrProcessDone
+				}
+				return fmt.Errorf("signal import cancellation: %w", err)
+			}
+			return nil
+		}
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -96,6 +115,13 @@ func runDaemonCLISubprocessStreamWithEnv(
 	return classifyDaemonCLIWaitErr(waitErr, args, emitLocked)
 }
 
+func waitForDaemonImportCancellation(input io.Reader, cancel context.CancelFunc) {
+	var request [1]byte
+	if n, _ := input.Read(request[:]); n == 1 && request[0] == '\n' {
+		cancel()
+	}
+}
+
 // cliSubprocessExitSentinel marks a daemon CLI subprocess that ran and exited
 // non-zero. It crosses the daemon→client boundary as a plain string (via the
 // NDJSON error event), so both the subprocess runner and the proxy client
@@ -115,7 +141,7 @@ func classifyDaemonCLIWaitErr(waitErr error, args []string, emit func(string, st
 	}
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) && exitErr.Exited() {
-		if exitErr.ExitCode() == ExitCodeInterrupted && len(args) > 0 && args[0] == "sync-full" {
+		if exitErr.ExitCode() == ExitCodeInterrupted && len(args) > 0 && (args[0] == "sync-full" || isMailImportCommand(args)) {
 			if emit != nil {
 				if err := emit("outcome", "interrupted"); err != nil {
 					return err
@@ -136,6 +162,10 @@ func classifyDaemonCLIWaitErr(waitErr error, args []string, emit func(string, st
 		return errors.New(cliSubprocessExitSentinel)
 	}
 	return fmt.Errorf("CLI subprocess %s: %w", strings.Join(api.RedactedCLIRunArgs(args), " "), waitErr)
+}
+
+func isMailImportCommand(args []string) bool {
+	return len(args) > 0 && (args[0] == "import-mbox" || args[0] == "import-pst")
 }
 
 func newDaemonCLISubprocessCommand(ctx context.Context, commandArgs []string, env map[string]string, cwd string) (*exec.Cmd, error) {

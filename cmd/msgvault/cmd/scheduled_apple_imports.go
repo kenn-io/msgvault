@@ -132,7 +132,7 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 			state.logger.Warn("could not save iMessage cursor", "error", marshalErr)
 		}
 	}
-	if attachmentImportOnly(err) {
+	if onlyErrorsOf(err, imessage.ErrAttachmentImport) {
 		state.logger.Warn("imessage attachment import warning", "error", err)
 	} else if err != nil {
 		return fmt.Errorf("imessage import: %w", err)

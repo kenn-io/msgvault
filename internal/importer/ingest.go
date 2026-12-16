@@ -57,6 +57,35 @@ type attachmentCompletionError struct{ error }
 
 type remoteImageCompletionError struct{ error }
 
+func (e *remoteImageCompletionError) Unwrap() error { return e.error }
+
+// A cancelled image fetch still needs a retry; other failures remain failures.
+func onlyCancellationOrImages(err error) bool {
+	if err == nil {
+		return false
+	}
+	//nolint:errorlint // Inspect each joined cause rather than matching any one cause.
+	switch e := err.(type) {
+	case *remoteImageCompletionError:
+		return true
+	case interface{ Unwrap() []error }:
+		causes := e.Unwrap()
+		if len(causes) == 0 {
+			return false
+		}
+		for _, cause := range causes {
+			if !onlyCancellationOrImages(cause) {
+				return false
+			}
+		}
+		return true
+	case interface{ Unwrap() error }:
+		return onlyCancellationOrImages(e.Unwrap())
+	default:
+		return errors.Is(err, context.Canceled)
+	}
+}
+
 // failureKind returns kind, extended with the content an earlier failure
 // of the same item left missing, so the item keeps needing that content
 // through later failures of other kinds. For example, an image failure
@@ -351,7 +380,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 		}
 	}
 
-	if err := st.RecordEmailHeadersContext(ctx, sourceID, messageID, "", parsed.InReplyTo); err != nil {
+	if err := st.RecordEmailHeadersContext(postCommit, sourceID, messageID, "", parsed.InReplyTo); err != nil {
 		// Keep the content failures, so a cancelled import still records them.
 		return errors.Join(fmt.Errorf("record email reply header: %w", err), completionErr)
 	}
@@ -359,7 +388,7 @@ func ingestRawMessageWithCompletion(ctx context.Context, st *store.Store,
 	if strict {
 		return errors.Join(emlxRetryable(completionErr), ctx.Err())
 	}
-	return nil
+	return ctx.Err()
 }
 
 func normalizeMessageID(id string) string {

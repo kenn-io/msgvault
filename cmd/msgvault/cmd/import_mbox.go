@@ -19,6 +19,11 @@ import (
 	"go.kenn.io/msgvault/internal/importer/mboxzip"
 )
 
+type mailImportInterruptedError struct{}
+
+func (*mailImportInterruptedError) Error() string { return context.Canceled.Error() }
+func (*mailImportInterruptedError) Unwrap() error { return context.Canceled }
+
 var (
 	importMboxSourceType         string
 	importMboxLabels             []string
@@ -56,7 +61,7 @@ Examples:
   msgvault import-mbox you@hey.com hey-export.zip --source-type hey --label hey
 `,
 	Args: cobra.ExactArgs(2),
-	RunE: func(cmd *cobra.Command, args []string) error {
+	RunE: func(cmd *cobra.Command, args []string) (runErr error) {
 		state := invocationFromCommand(cmd)
 		if state == nil || state.cfg == nil {
 			return errors.New("configuration is unavailable")
@@ -73,6 +78,11 @@ Examples:
 		// Handle Ctrl+C gracefully (save checkpoint and exit cleanly).
 		ctx, cancel := context.WithCancel(cmd.Context())
 		defer cancel()
+		defer func() {
+			if ctx.Err() != nil && onlyErrorsOf(runErr, context.Canceled) {
+				runErr = &mailImportInterruptedError{}
+			}
+		}()
 		sigChan := make(chan os.Signal, 2)
 		signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 		done := make(chan struct{})
@@ -124,7 +134,7 @@ Examples:
 			attachmentsDir = ""
 		}
 
-		mboxFiles, err := mboxzip.ResolveMboxExport(exportPath, cfg.Data.DataDir, logger)
+		mboxFiles, err := mboxzip.ResolveMboxExport(ctx, exportPath, cfg.Data.DataDir, logger)
 		if err != nil {
 			return inputNotFoundErr(exportPath, err)
 		}
@@ -265,11 +275,14 @@ Examples:
 
 		cacheErr := rebuildCacheAfterWrite(ctx, dbPath, state)
 
-		if ctx.Err() == nil && hadHardErrors {
+		if hadHardErrors {
 			return errors.Join(fmt.Errorf("import completed with %d errors", totalErrors), cacheErr)
 		}
+		if cacheErr != nil {
+			return cacheErr
+		}
 		if ctx.Err() != nil {
-			return errors.Join(context.Canceled, cacheErr)
+			return &mailImportInterruptedError{}
 		}
 		return cacheErr
 	},
