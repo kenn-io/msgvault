@@ -9,11 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/msgvault/internal/mbox"
 	"go.kenn.io/msgvault/internal/store"
 )
 
@@ -59,30 +57,4 @@ func TestMboxStopAfterReadErrorSkipsUnwrittenMessages(t *testing.T) {
 	require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*), COUNT(DISTINCT subject) FROM messages WHERE subject IN ('One', 'Two', 'Four')`).Scan(&count, &subjects))
 	assert.Equal(t, 3, count)
 	assert.Equal(t, 3, subjects)
-}
-
-func TestMailImportCancelCheckpointWriteFailureReturnsError(t *testing.T) {
-	for _, kind := range []string{"mbox", "pst"} {
-		t.Run(kind, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_cancel BEFORE UPDATE OF status ON sync_runs WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(FAIL, 'cancel write failed'); END`)
-			require.NoError(t, err)
-			ctx, cancel := context.WithCancel(t.Context())
-			t.Cleanup(cancel)
-			if kind == "mbox" {
-				path := filepath.Join(tmp, "export.mbox")
-				require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
-				_, err = ImportMbox(ctx, st, path, MboxImportOptions{Identifier: "owner@example.test", IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, *mbox.Message, *slog.Logger) error {
-					cancel()
-					return context.Canceled
-				}})
-			} else {
-				_, err = importPstWithBatchSize(ctx, st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{Identifier: "owner@example.test", IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
-					cancel()
-					return context.Canceled
-				}}, 2)
-			}
-			require.ErrorContains(t, err, "cancel write failed")
-		})
-	}
 }

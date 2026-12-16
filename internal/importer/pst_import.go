@@ -701,7 +701,7 @@ func importPstWithBatchSize(
 		labelID, ok := labelCache[entry.Path]
 		if !ok {
 			lid, err := st.EnsureLabel(ctx, src.ID, entry.Path, entry.Name, "user")
-			if err != nil {
+			if err != nil && ctx.Err() == nil {
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("ensure label failed", "path", entry.Path, "error", err)

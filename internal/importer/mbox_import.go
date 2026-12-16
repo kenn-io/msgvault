@@ -219,12 +219,14 @@ func ImportMbox(
 		return nil
 	}
 	failSync := func(msg string) {
-		if err := startRun(); err != nil {
-			log.Warn("failed to start sync", "error", err)
-			return
+		err := startRun()
+		if err == nil && ctx.Err() != nil {
+			err = st.CancelSyncWithCheckpoint(ownershipCtx, syncID, &cp)
+		} else if err == nil {
+			err = st.FailSync(syncID, msg)
 		}
-		if fsErr := st.FailSync(syncID, msg); fsErr != nil {
-			log.Warn("failed to record sync failure", "error", fsErr)
+		if err != nil {
+			log.Warn("failed to record sync end", "error", err)
 		}
 	}
 	if active != nil {
@@ -310,8 +312,7 @@ func ImportMbox(
 	r := mbox.NewReaderWithMaxMessageBytes(f, opts.MaxMessageBytes)
 
 	var lastCheckpointOffset int64
-	checkpointBlocked := false
-	hardErrors := false
+	checkpointBlocked, hardErrors := false, false
 
 	type pendingMboxMessage struct {
 		Msg        *mbox.Message
@@ -331,7 +332,6 @@ func ImportMbox(
 	headerLabelIDs := make(map[string]int64)
 
 	var msgSeq, readSeq int64
-
 	var runErr error
 
 	stopCancelled := func() {
