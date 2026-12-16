@@ -28,6 +28,7 @@ var concurrentlyBuiltIndexes = []struct{ index, table string }{
 	{"idx_participants_email_lower", "participants"},
 	{"idx_participant_identifiers_value_lower", "participant_identifiers"},
 	{"idx_person_match_scoring_contact_lookup", "participant_contact_observations"},
+	{"idx_observations_service_formatted", "participant_contact_observations"},
 	{"idx_beeper_media_occurrences_source", "beeper_media_occurrences"},
 	{"idx_message_recipients_email_from", "message_recipients"},
 	{"idx_calendar_events_ical_uid", "calendar_events"},

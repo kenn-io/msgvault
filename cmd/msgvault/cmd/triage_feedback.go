@@ -3,6 +3,7 @@ package cmd
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -55,6 +56,11 @@ func newTriageFeedbackCommand() *cobra.Command {
 					return err
 				}
 			}
+			for _, name := range []string{"category", "identifier-type", "identifier"} {
+				if cmd.Flags().Changed(name) && strings.TrimSpace(cmd.Flags().Lookup(name).Value.String()) == "" {
+					return usageErr(cmd, fmt.Errorf("--%s must not be empty", name))
+				}
+			}
 			ctx := cmd.Context()
 			client, _, err := OpenHTTPStore(ctx)
 			if err != nil {
@@ -80,7 +86,7 @@ func newTriageFeedbackCommand() *cobra.Command {
 				}
 				if !asJSON {
 					writer := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-					_, _ = fmt.Fprintln(writer, "ID\tSTATE\tCATEGORY\tHANDLE\tPERSON UID\tSOURCE\tCREATED\tCONVERSATION\tROLLBACK")
+					_, _ = fmt.Fprintln(writer, "ID\tSTATE\tBATCH\tCATEGORY\tHANDLE\tPERSON UID\tSOURCE\tCREATED\tCONVERSATION\tROLLBACK")
 					for _, row := range list.Exclusions {
 						conversation, rollback := "-", "-"
 						if row.ConversationID != nil {
@@ -89,7 +95,7 @@ func newTriageFeedbackCommand() *cobra.Command {
 						if row.RolledBackAt != nil && row.RolledBackBy != nil {
 							rollback = fmt.Sprintf("by %d at %s", *row.RolledBackBy, row.RolledBackAt.Format(time.RFC3339))
 						}
-						_, _ = fmt.Fprintf(writer, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", row.ID, row.State, textutil.SanitizeTerminal(row.Category), textutil.SanitizeTerminal(row.IdentifierType+":"+row.Identifier), textutil.SanitizeTerminal(row.PersonUID), row.Source, row.CreatedAt.Format(time.RFC3339), conversation, rollback)
+						_, _ = fmt.Fprintf(writer, "%d\t%s\t%t\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", row.ID, row.State, row.Batch, textutil.SanitizeTerminal(row.Category), textutil.SanitizeTerminal(row.IdentifierType+":"+row.Identifier), textutil.SanitizeTerminal(row.PersonUID), row.Source, row.CreatedAt.Format(time.RFC3339), conversation, rollback)
 					}
 					return writer.Flush()
 				}

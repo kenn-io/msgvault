@@ -30,6 +30,11 @@ func TestTriageFeedbackToolAccess(t *testing.T) {
 	assert.Contains(t, tools, ToolListTriageExclusions)
 	assert.NotContains(t, tools, ToolRecordTriageFeedback)
 	assert.NotContains(t, tools, ToolRemoveTriageExclusion)
+	writes := toolsByName(t, rawListTools(t, opts, true))
+	annotations, ok := writes[ToolRecordTriageFeedback]["annotations"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, true, annotations["destructiveHint"])
+	assert.Contains(t, writes[ToolRecordTriageFeedback]["description"], "15 minutes")
 	opts.DelegatedOnly = true
 	tools = toolsByName(t, rawListTools(t, opts, true))
 	for _, name := range []string{ToolRecordTriageFeedback, ToolListTriageExclusions, ToolRemoveTriageExclusion} {
@@ -52,6 +57,7 @@ func TestTriageFeedbackToolConfirmation(t *testing.T) {
 	result = confirmedCallTool(t, opts, ToolRecordTriageFeedback, args, false, func(prompt string) {
 		assert.Contains(t, prompt, "ann@example.com")
 		assert.Contains(t, prompt, "Newsletters")
+		assert.Contains(t, prompt, "undo exclusions")
 	})
 	require.Equal(t, true, result["isError"])
 	list, err := backend.ListTriageExclusions(t.Context(), store.TriageFilter{})
@@ -68,6 +74,21 @@ func TestTriageFeedbackToolConfirmation(t *testing.T) {
 	result = rawCallTool(t, opts, ToolListTriageExclusions, map[string]any{"category": "newsletters"})
 	require.NotEqual(t, true, result["isError"], result)
 	assert.Contains(t, result["structuredContent"], "exclusions")
+	for _, filter := range []map[string]any{
+		{"category": ""}, {"identifier_type": "", "identifier": "", "category": "newsletters"},
+	} {
+		result = rawCallTool(t, opts, ToolListTriageExclusions, filter)
+		assert.Equal(t, true, result["isError"])
+	}
+	args["batch"] = true
+	result = confirmedCallTool(t, opts, ToolRecordTriageFeedback, args, true, func(prompt string) {
+		assert.Contains(t, prompt, "without creating an exclusion")
+		assert.Contains(t, prompt, "undo exclusions")
+	})
+	require.NotEqual(t, true, result["isError"], result)
+	batch, ok := result["structuredContent"].(map[string]any)
+	require.True(t, ok)
+	assert.Equal(t, "batch", batch["outcome"])
 	result = rawCallTool(t, opts, ToolRecordTriageFeedback, map[string]any{"reconfirm_id": row.ID})
 	assert.Equal(t, true, result["isError"])
 	result = confirmedCallTool(t, opts, ToolRemoveTriageExclusion, map[string]any{"id": row.ID}, true)

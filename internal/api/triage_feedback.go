@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"go.kenn.io/msgvault/internal/store"
@@ -51,14 +53,26 @@ func (s *Server) handleTriageFeedback(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
 		var in store.TriageFeedbackInput
-		if !decodeEntityRequest(w, r, &in, "triage feedback") {
+		fields, ok := decodeEntityRequestFields(w, r, &in, "triage feedback")
+		if !ok {
 			return
+		}
+		for _, field := range fields {
+			if isJSONNull(field) {
+				writeError(w, http.StatusBadRequest, "bad_request", "Omit unused triage fields instead of sending null")
+				return
+			}
 		}
 		result, err = backend.RecordTriageFeedbackContext(r.Context(), in)
 	case http.MethodGet:
 		filter := store.TriageFilter{IncludeRolledBack: true}
-		for name, values := range r.URL.Query() {
-			if len(values) != 1 || values[0] == "" {
+		query, parseErr := url.ParseQuery(r.URL.RawQuery)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", "Malformed triage filters")
+			return
+		}
+		for name, values := range query {
+			if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
 				writeError(w, http.StatusBadRequest, "bad_request", "Expected a single nonempty filter value")
 				return
 			}
@@ -90,6 +104,12 @@ func (s *Server) handleTriageFeedback(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
+	case errors.Is(err, store.ErrInvalidTriageCategory):
+		writeError(w, http.StatusBadRequest, "invalid_triage_category", err.Error())
+	case errors.Is(err, store.ErrUnknownTriageConversation):
+		writeError(w, http.StatusBadRequest, "unknown_triage_conversation", err.Error())
+	case errors.Is(err, store.ErrInvalidTriageReconfirmation):
+		writeError(w, http.StatusBadRequest, "invalid_triage_reconfirmation", err.Error())
 	case errors.Is(err, store.ErrInvalidTriageFeedback):
 		writeError(w, http.StatusBadRequest, "invalid_triage_feedback", err.Error())
 	case errors.Is(err, store.ErrTriageExclusionNotFound):

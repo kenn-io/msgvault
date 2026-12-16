@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"strings"
 
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -34,14 +35,19 @@ type triageExclusionID struct {
 	ID int64 `json:"id"`
 }
 
+const triageSweepWarning = "Ten corrections by humans or instructed agents in the same category within 15 minutes undo exclusions learned in that window."
+
 var stableTriageFeedbackDefinitions = []toolDefinition{
-	writeDefinition(ToolRecordTriageFeedback, "Log an agent correction with identifier_type, identifier and shared category. Only set user_instructed on explicit user instruction (requires confirmation). Use reconfirm_id alone with user_instructed to restore a rolled-back exclusion. Batch corrections never exclude.", outputSchemaFor[triageFeedbackArgs](), outputSchemaFor[store.TriageFeedback](), (*handlers).recordTriageFeedback),
+	destructiveWriteDefinition(ToolRecordTriageFeedback, "Log an agent correction with identifier_type, identifier and shared category. Only set user_instructed on explicit user instruction (requires confirmation). Use reconfirm_id alone with user_instructed to restore a rolled-back exclusion. Instructed batch corrections count but never create exclusions. "+triageSweepWarning, outputSchemaFor[triageFeedbackArgs](), outputSchemaFor[store.TriageFeedback](), (*handlers).recordTriageFeedback),
 	readDefinition(ToolListTriageExclusions, "Inspect active and rolled-back triage exclusions. Filter by category or by identifier_type and identifier together.", outputSchemaFor[store.TriageFilter](), outputSchemaFor[store.TriageExclusions](), (*handlers).listTriageExclusions),
 	destructiveWriteDefinition(ToolRemoveTriageExclusion, "Remove an active local triage exclusion by ID after confirmation. Feedback history is retained.", outputSchemaFor[triageExclusionID](), outputSchemaFor[triageExclusionID](), (*handlers).removeTriageExclusion),
 }
 
 func (h *handlers) recordTriageFeedback(ctx context.Context, req toolRequest) (*toolResult, error) {
 	var args triageFeedbackArgs
+	if batch, supplied := req.GetArguments()["batch"]; supplied && batch == nil {
+		return toolErrorResult("batch must be a boolean"), nil
+	}
 	if decodeToolArguments(req, &args) != nil {
 		return toolErrorResult("Invalid triage correction"), nil
 	}
@@ -53,7 +59,13 @@ func (h *handlers) recordTriageFeedback(ctx context.Context, req toolRequest) (*
 		if err != nil {
 			return nil, err
 		}
-		if err := req.confirmUserAction(ctx, "Confirm this triage correction and its exclusion: "+string(details)); err != nil {
+		prompt := "Record this correction and exclude the sender unless it triggers a sweep? " + triageSweepWarning
+		if args.Batch {
+			prompt = "Log this batch correction without creating an exclusion? It counts toward a sweep. " + triageSweepWarning
+		} else if args.ReconfirmID != nil {
+			prompt = "Restore this exclusion and protect it from future sweeps?"
+		}
+		if err := req.confirmUserAction(ctx, prompt+" "+string(details)); err != nil {
 			return confirmationToolError(err)
 		}
 	}
@@ -64,6 +76,11 @@ func (h *handlers) recordTriageFeedback(ctx context.Context, req toolRequest) (*
 }
 
 func (h *handlers) listTriageExclusions(ctx context.Context, req toolRequest) (*toolResult, error) {
+	for _, value := range req.GetArguments() {
+		if text, ok := value.(string); !ok || strings.TrimSpace(text) == "" {
+			return toolErrorResult("Expected nonempty triage filters"), nil
+		}
+	}
 	var filter store.TriageFilter
 	if decodeToolArguments(req, &filter) != nil {
 		return toolErrorResult("Invalid triage filter"), nil

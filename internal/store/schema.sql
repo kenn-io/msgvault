@@ -3180,6 +3180,14 @@ CREATE TABLE IF NOT EXISTS person_contact_points (
 CREATE INDEX IF NOT EXISTS idx_person_contact_points_current_lookup
     ON person_contact_points(address_kind, service_id, scope_kind, scope_value, normalized_value)
     WHERE active_until IS NULL AND superseded_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_person_contact_points_phone
+    ON person_contact_points(normalized_value)
+    WHERE address_kind = 'phone' AND active_until IS NULL AND superseded_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_person_contact_points_service_formatted
+    ON person_contact_points(address_kind, normalized_value)
+    WHERE active_until IS NULL AND superseded_at IS NULL
+      AND ((address_kind = 'email' AND normalization = 'none')
+        OR (address_kind = 'phone' AND normalization NOT IN ('phone_e164','by_address_kind')));
 CREATE INDEX IF NOT EXISTS idx_person_contact_points_email_mailbox
     ON person_contact_points(normalized_value)
     WHERE address_kind = 'email' AND active_until IS NULL AND superseded_at IS NULL;
@@ -3420,6 +3428,11 @@ CREATE INDEX IF NOT EXISTS idx_participant_observations_current_lookup
 CREATE INDEX IF NOT EXISTS idx_person_match_scoring_contact_lookup
     ON participant_contact_observations(address_kind, normalized_value, participant_id)
     WHERE active_until IS NULL AND superseded_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_observations_service_formatted
+    ON participant_contact_observations(address_kind, normalized_value)
+    WHERE active_until IS NULL AND superseded_at IS NULL
+      AND ((address_kind = 'email' AND normalization = 'none')
+        OR (address_kind = 'phone' AND normalization NOT IN ('phone_e164','by_address_kind')));
 CREATE INDEX IF NOT EXISTS idx_participant_observations_participant
     ON participant_contact_observations(participant_id);
 CREATE INDEX IF NOT EXISTS idx_participant_observations_source
@@ -4643,5 +4656,7 @@ CREATE TABLE IF NOT EXISTS triage_feedback (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_triage_active_exclusion
     ON triage_feedback(subject_key, category) WHERE outcome = 'excluded' AND removed_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_triage_person_history ON triage_feedback(person_uid)
+    WHERE removed_at IS NULL AND NOT batch AND outcome IN ('excluded','rolled_back','sweep');
 CREATE INDEX IF NOT EXISTS idx_triage_category_time ON triage_feedback(category, created_at);
 CREATE INDEX IF NOT EXISTS idx_triage_conversation ON triage_feedback(conversation_id) WHERE conversation_id IS NOT NULL;

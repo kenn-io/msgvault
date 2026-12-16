@@ -630,10 +630,17 @@ msgvault triage-feedback remove 12
 msgvault triage-feedback reconfirm 14
 ```
 
-Use an exact handle and its archive identifier type. msgvault trims and
-lowercases email addresses, GitHub and Reddit logins, and category names.
-Use `phone` for a phone number and `telegram` with `@Ann` for a case-insensitive
-Telegram username. Opaque provider IDs keep their case.
+Use the exact, case-sensitive identifier type from the service catalog or
+archive. Custom relay types must already occur in the archive. Display
+names and keys derived from them cannot identify a sender.
+
+- Use `email` with a single mailbox, or `phone` with an international number
+  starting with `+` or `00`. Spaces, parentheses, periods and hyphens are allowed.
+- Use `telegram` with `@Ann` for a username. Email addresses, GitHub and Reddit
+  logins, Telegram usernames and category names are trimmed and lowercased.
+- Opaque provider IDs keep their case. For a service that requires a scope,
+  use the full provider ID, such as a Slack workspace and user ID joined
+  by `:`. An unscoped username cannot identify a workspace member.
 
 When saved contacts and eligible archive evidence identify one person, the
 exclusion follows that profile across channels. A value seen only in a Cold
@@ -651,11 +658,12 @@ repeats, batch entries and corrections whose exclusions you later removed.
 
 The tenth correction undoes exclusions learned in that window and reports
 their IDs. Earlier exclusions survive. Use `list` to inspect the rolled-back
-entries, including the triggering correction. Use `reconfirm` with any
-non-batch rolled-back ID to restore it, even during a sweep. If you already
-added the exclusion again, reconfirming replaces that ordinary add with a
-new active ID. Reconfirmations survive later sweeps and do not count toward
-the threshold. The ordinary add still counts.
+entries, including the triggering correction. Use `reconfirm` with a
+rolled-back ID whose `BATCH` column is `false` to restore it, even during
+a sweep. Reconfirming replaces an ordinary add for the same original
+person or handle. Independent exclusions on merged profiles survive.
+Reconfirmations survive later sweeps and do not count toward the threshold.
+The ordinary add still counts.
 Use `remove` on an active ID to stop excluding it and keep its history.
 
 Only `active` rows apply. The `list` command also shows sweep history.

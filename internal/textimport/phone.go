@@ -7,6 +7,40 @@ import (
 	"unicode"
 )
 
+// NormalizeInternationalPhone validates user-supplied numbers without
+// inferring a country or dropping non-formatting characters. Errors describe
+// the rule without including the supplied number.
+func NormalizeInternationalPhone(value string) (string, error) {
+	// "+44 (0)20 …" marks a trunk zero that is dialed only nationally.
+	value = strings.ReplaceAll(strings.TrimSpace(value), "(0)", "")
+	var digits strings.Builder
+	for i, r := range value {
+		switch {
+		case r >= '0' && r <= '9':
+			digits.WriteRune(r)
+		case r == '+' && i == 0:
+		case r == ' ' || r == '-' || r == '.' || r == '(' || r == ')':
+		default:
+			return "", errors.New("must contain only digits and phone formatting")
+		}
+	}
+	number := digits.String()
+	switch {
+	case strings.HasPrefix(value, "+"):
+	case strings.HasPrefix(number, "00"):
+		number = number[2:]
+	default:
+		return "", errors.New("must be an international number starting with + or 00")
+	}
+	if strings.HasPrefix(number, "0") {
+		return "", errors.New("must start with a country code")
+	}
+	if len(number) < 7 || len(number) > 15 {
+		return "", errors.New("must have 7 to 15 digits")
+	}
+	return "+" + number, nil
+}
+
 // NormalizePhone normalizes a phone number to E.164 format.
 // Returns an error for inputs that are not phone numbers (emails,
 // short codes, system identifiers).

@@ -68,6 +68,8 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 	assert.Contains(t, history, "by 10 at")
 	assert.NotContains(t, history, "user1@example.com")
 	assert.Contains(t, run("list", "--category", "updates"), tenth.Identifier)
+	assert.Contains(t, run("add", "--identifier-type", "email", "--identifier", "batch@example.com", "--category", "updates", "--batch"), "sweep")
+	assert.Regexp(t, `rolled_back\s+true\s+updates\s+email:batch@example.com`, run("list", "--category", "updates"))
 	assert.Contains(t, run("reconfirm", strconv.FormatInt(tenth.ID, 10)), "excluded")
 	var restored store.TriageFeedback
 	require.NoError(t, json.Unmarshal([]byte(run("reconfirm", strconv.FormatInt(first.ID, 10), "--json")), &restored))
@@ -78,8 +80,13 @@ func TestTriageFeedbackThroughDaemonAdapter(t *testing.T) {
 	assert.Contains(t, run("add", "--identifier-type", "telegram", "--identifier", "test-user", "--category", "other", "--batch"), "batch")
 }
 
-func TestTriageFeedbackInvalidID(t *testing.T) {
-	for _, args := range [][]string{{"remove", "0"}, {"reconfirm", "invalid"}} {
+func TestTriageFeedbackInvalidArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"remove", "0"}, {"reconfirm", "invalid"},
+		{"list", "--category", ""},
+		{"list", "--identifier-type", "", "--identifier", "", "--category", "newsletters"},
+		{"list", "--identifier-type", "email", "--identifier", " "},
+	} {
 		cmd := newTriageFeedbackCommand()
 		cmd.SetArgs(args)
 		cmd.SilenceUsage, cmd.SilenceErrors = true, true

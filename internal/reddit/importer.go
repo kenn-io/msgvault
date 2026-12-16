@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/msgvault/internal/store"
+	"go.kenn.io/msgvault/internal/textimport"
 	"go.kenn.io/msgvault/internal/textutil"
 )
 
@@ -134,7 +135,7 @@ func importBatch(ctx context.Context, st *store.Store, sourceID int64, owner, ow
 		case "chat":
 			convType = "chat"
 			body = c["message"]
-			sender = displayHandle(c["username"])
+			sender = textimport.RedditHandle(c["username"])
 			date = c["created_at"]
 			if c["channel_url"] != "" {
 				conv = "chat:channel:" + c["channel_url"]
@@ -144,8 +145,8 @@ func importBatch(ctx context.Context, st *store.Store, sourceID int64, owner, ow
 			}
 		case "pm":
 			convType = "chat"
-			sender = displayHandle(c["from"])
-			to = displayHandle(c["to"])
+			sender = textimport.RedditHandle(c["from"])
+			to = textimport.RedditHandle(c["to"])
 			subject = c["subject"]
 			title = subject
 			conv = "pm:item:" + c["id"]

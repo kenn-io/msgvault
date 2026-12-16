@@ -994,7 +994,8 @@ for exact matching, the ten-correction sweep and how to undo a decision.
 
 - `POST /api/v1/triage-feedback` takes `identifier_type`, `identifier`, `category`
   and `source` (`human`, `agent` or `rule`). Optional fields are `conversation_id`,
-  `batch` and, for agents, `instructed`. Rules and uninstructed agents only
+  `batch` and, for agents, `instructed`. Omit unused fields. An explicit
+  `null` returns 400. Rules and uninstructed agents only
   log feedback. Ten removals by humans or instructed agents from the same
   category within 15 minutes trigger a sweep. Repeated corrections and
   batch entries count even if you later remove or replace an exclusion.
@@ -1002,10 +1003,14 @@ for exact matching, the ten-correction sweep and how to undo a decision.
   `outcome` and any `rolled_back_ids`. To restore a non-batch correction, send its ID as
   `reconfirm_id` with a human or instructed agent source in place of the
   handle and category. Reconfirmation preserves the original person or
-  handle scope, replaces an ordinary active exclusion and survives later
-  sweeps. It does not count as another removal.
+  handle scope, replaces only an ordinary exclusion on that original
+  subject and survives later sweeps. It does not count as another removal.
+  A 400 response distinguishes `invalid_triage_category`,
+  `unknown_triage_conversation`, `invalid_triage_reconfirmation` and
+  other `invalid_triage_feedback` errors.
 - `GET /api/v1/triage-exclusions` lists active exclusions and sweep history.
   Optional filters are `category` and the pair `identifier_type` and `identifier`.
+  Malformed, repeated or empty filters return 400.
   For a decision, use only entries in `exclusions` with `state=active`. The
   store lookup returns only active rows by default. The API, CLI and MCP
   lists also include `state=rolled_back` rows with `rolled_back_by` and

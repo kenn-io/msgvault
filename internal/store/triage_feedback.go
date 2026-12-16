@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"go.kenn.io/msgvault/internal/textimport"
 )
 
 const (
@@ -16,8 +18,11 @@ const (
 )
 
 var (
-	ErrInvalidTriageFeedback   = errors.New("invalid triage feedback")
-	ErrTriageExclusionNotFound = errors.New("active triage exclusion not found")
+	ErrInvalidTriageFeedback       = errors.New("invalid triage feedback")
+	ErrInvalidTriageCategory       = fmt.Errorf("%w: shared category must be 1–256 bytes without control characters", ErrInvalidTriageFeedback)
+	ErrUnknownTriageConversation   = fmt.Errorf("%w: unknown conversation", ErrInvalidTriageFeedback)
+	ErrInvalidTriageReconfirmation = fmt.Errorf("%w: expected a rolled-back exclusion", ErrInvalidTriageFeedback)
+	ErrTriageExclusionNotFound     = errors.New("active triage exclusion not found")
 )
 
 type TriageFilter struct {
@@ -64,37 +69,98 @@ type TriageExclusions struct {
 func triageCategory(raw string) (string, error) {
 	name := strings.ToLower(strings.TrimSpace(raw))
 	if name == "" || len(name) > 256 || strings.ContainsFunc(name, unicode.IsControl) {
-		return "", fmt.Errorf("%w: shared category must be 1–256 bytes without control characters", ErrInvalidTriageFeedback)
+		return "", ErrInvalidTriageCategory
 	}
 	return name, nil
 }
 
-// A phone may have only a service identifier. Never interpret an opaque
-// provider ID as a phone, or choose between conflicting person bindings.
+func triageAddress(kind ContactAddressKind, raw string) (string, error) {
+	if kind == ContactAddressPhone {
+		return textimport.NormalizeInternationalPhone(raw)
+	}
+	value, err := NormalizeServiceValue(nil, kind, raw)
+	if err != nil || !isExactMailbox(value) {
+		return "", errors.New("must be one exact mailbox")
+	}
+	return value, nil
+}
+
+// Archive identifier types include case-sensitive, user-defined relay names.
+// Never turn an unknown type or a name-derived import key into a fallback.
+func triageIdentifier(ctx context.Context, tx *loggedTx, kind, raw string) (ContactAddressKind, string, error) {
+	invalid := fmt.Errorf("%w: exact identifier type and value required", ErrInvalidTriageFeedback)
+	raw = strings.TrimSpace(raw)
+	if kind == "" || len(kind) > 128 || strings.Contains(kind, ":") || strings.ContainsFunc(kind, unicode.IsControl) ||
+		raw == "" || len(raw) > 1024 || strings.ContainsFunc(raw, unicode.IsControl) {
+		return "", "", invalid
+	}
+	switch kind {
+	case string(ContactAddressDisplayName), "whatsapp_txt", "linkedin_export_name":
+		return "", "", invalid
+	case "message_import":
+		if strings.HasPrefix(raw, "name:") || strings.HasPrefix(raw, "name-sha256:") {
+			return "", "", invalid
+		}
+	case "imazing_csv":
+		if strings.HasPrefix(raw, "synthetic:") {
+			return "", "", invalid
+		}
+	case "email", PhoneIdentifierType:
+		value, err := triageAddress(ContactAddressKind(kind), raw)
+		if err != nil {
+			return "", "", fmt.Errorf("%w: %s %s", ErrInvalidTriageFeedback, kind, err)
+		}
+		return ContactAddressKind(kind), value, nil
+	case "github":
+		login := strings.TrimPrefix(raw, "@")
+		if login == "" || strings.ContainsFunc(login, func(r rune) bool { return r > unicode.MaxASCII || unicode.IsSpace(r) }) {
+			return "", "", invalid
+		}
+		return ContactAddressProviderIdentity, strings.ToLower(login), nil
+	}
+
+	svc, err := getCommunicationServiceBySlugTx(ctx, tx, kind)
+	if errors.Is(err, ErrServiceNotFound) {
+		var known bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM participant_identifiers WHERE identifier_type=?)`, kind).Scan(&known); err != nil {
+			return "", "", err
+		}
+		if !known {
+			return "", "", fmt.Errorf("%w: unknown archive identifier type", ErrInvalidTriageFeedback)
+		}
+		return ContactAddressProviderIdentity, raw, nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	// Scope is part of a username. Only a complete provider key (such as
+	// a Matrix ID with its server) can carry it through this interface.
+	atHandle := strings.HasPrefix(raw, "@")
+	if svc.ScopePolicy == ScopePolicyRequired && (atHandle || svc.Normalization == NormalizationStripAtLower) {
+		if classified, ok := classifyParticipantIdentifier(kind, raw); ok && classified.ScopeValue != nil {
+			return ContactAddressProviderIdentity, raw, nil
+		}
+		return "", "", fmt.Errorf("%w: a scoped username requires a complete provider identifier", ErrInvalidTriageFeedback)
+	}
+	// Reddit imports logins directly. Telegram and similar services keep
+	// @usernames separate from case-sensitive peer IDs.
+	if kind == "reddit" {
+		raw = textimport.RedditHandle(strings.TrimPrefix(raw, "@"))
+	} else if !atHandle || svc.Normalization != NormalizationStripAtLower {
+		return ContactAddressProviderIdentity, raw, nil
+	}
+	value, err := NormalizeServiceValue(svc, ContactAddressUsername, raw)
+	if err != nil || value == "" || strings.ContainsFunc(value, unicode.IsSpace) || strings.HasPrefix(value, "@") {
+		return "", "", invalid
+	}
+	return ContactAddressUsername, value, nil
+}
+
 func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw string) (TriageFeedback, []string, error) {
-	kind = strings.ToLower(strings.TrimSpace(kind))
-	addressKind := ContactAddressProviderIdentity
-	if kind == "email" || kind == PhoneIdentifierType {
-		addressKind = ContactAddressKind(kind)
-	}
-	var service *CommunicationService
-	// Reddit and GitHub import logins as lowercase participant identifiers.
-	// Telegram stores @usernames separately from opaque peer IDs.
-	if kind == "reddit" || kind == "github" {
-		raw = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
-	} else if addressKind == ContactAddressProviderIdentity && strings.HasPrefix(strings.TrimSpace(raw), "@") {
-		svc, err := getCommunicationServiceBySlugTx(ctx, tx, kind)
-		if err != nil && !errors.Is(err, ErrServiceNotFound) {
-			return TriageFeedback{}, nil, err
-		}
-		if svc != nil && svc.Normalization == NormalizationStripAtLower {
-			service, addressKind = svc, ContactAddressUsername
-		}
-	}
-	value, err := NormalizeServiceValue(service, addressKind, raw)
-	if err != nil || value == "" || kind == "" || strings.Contains(kind, ":") || len(kind) > 128 || len(value) > 1024 ||
-		strings.ContainsFunc(kind, unicode.IsControl) || strings.ContainsFunc(value, unicode.IsControl) || kind == "email" && !isExactMailbox(value) {
-		return TriageFeedback{}, nil, fmt.Errorf("%w: exact identifier type and value required", ErrInvalidTriageFeedback)
+	kind = strings.TrimSpace(kind)
+	addressKind, value, err := triageIdentifier(ctx, tx, kind, raw)
+	if err != nil {
+		return TriageFeedback{}, nil, err
 	}
 	f := TriageFeedback{IdentifierType: kind, Identifier: value}
 	var id int64
@@ -106,7 +172,7 @@ func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw strin
 			return f, nil, err
 		}
 	} else {
-		if addressKind == ContactAddressUsername {
+		if addressKind == ContactAddressUsername && kind != "reddit" {
 			f.Identifier = "@" + value
 		}
 		id, err = s.triageContactOwner(ctx, tx, addressKind, kind, value)
@@ -126,42 +192,59 @@ func (s *Store) triageSubject(ctx context.Context, tx *loggedTx, kind, raw strin
 	return f, append(keys, personKeys...), nil
 }
 
-// Resolve only direct bindings of eligible matches. A curated contact can
-// account for an unbound observation, but never overrides a conflicting owner.
-func (s *Store) triageContactOwner(ctx context.Context, tx *loggedTx, kind ContactAddressKind, service, value string) (int64, error) {
-	contact := `address_kind=? AND active_until IS NULL AND superseded_at IS NULL AND `
+// Keep this predicate in sync with the partial indexes for service-formatted contacts.
+const serviceFormattedTriageContact = `((address_kind = 'email' AND normalization = 'none')
+        OR (address_kind = 'phone' AND normalization NOT IN ('phone_e164','by_address_kind')))`
+
+func (s *Store) triageContactOwnerQuery(kind ContactAddressKind, service, value string) (string, []any) {
+	const current = `address_kind=? AND active_until IS NULL AND superseded_at IS NULL AND `
+	contact := current + `normalized_value=?`
 	args := []any{kind, value}
-	switch kind {
-	case ContactAddressUsername:
-		contact += `normalized_value=? AND service_id=(SELECT id FROM communication_services WHERE slug=?)`
+	if kind == ContactAddressUsername {
+		contact += ` AND service_id=(SELECT id FROM communication_services WHERE slug=?)
+			AND scope_kind IS NULL AND scope_value IS NULL`
 		args = append(args, service)
-	case ContactAddressEmail:
-		// Matrix preserves case. SQLite LOWER only folds ASCII.
-		contact += `(normalized_value=? OR (normalization='none' AND
-			(LOWER(normalized_value)=? OR LENGTH(normalized_value)<>OCTET_LENGTH(normalized_value))))`
-		args = append(args, value)
-	case ContactAddressPhone:
-		// Services such as Telegram can keep a phone as typed.
-		contact += `(normalized_value=? OR normalization NOT IN ('phone_e164','by_address_kind'))`
 	}
-	observed := `SELECT o.participant_id, o.normalized_value FROM participant_contact_observations o
-		WHERE ` + contact + ` AND ` + FullObservationWhere("o")
+	const saved = `SELECT person_id, TRUE, normalized_value FROM person_contact_points WHERE `
+	const observation = `SELECT o.participant_id, o.normalized_value FROM participant_contact_observations o WHERE `
+	eligible := ` AND ` + FullObservationWhere("o")
+	curatedSQL := saved + contact
+	observed := observation + contact + eligible
+	if kind != ContactAddressUsername {
+		// Keep the exact lookup indexed. Only service-specific spellings
+		// (Matrix email case, formatted Telegram phones) need a second pass.
+		formatted := current + serviceFormattedTriageContact + ` AND normalized_value<>?`
+		curatedSQL += ` UNION ALL ` + saved + formatted
+		observed += ` UNION ALL ` + observation + formatted + eligible
+		args = append(args, kind, value)
+	}
 	args = append(args, args...)
 	if kind != ContactAddressUsername {
 		primary := `LOWER(p.email_address)=? AND ` + FullParticipantValueWhere("p.id", "'email'", "p.email_address")
-		identifier := `i.identifier_type='email' AND LOWER(i.identifier_value)=?`
+		identifier := `i.identifier_type IN ('email','apple_id','imessage','synctech_sms') AND LOWER(i.identifier_value)=?`
 		if kind == ContactAddressPhone {
 			primary = `p.phone_number=? AND ` + FullParticipantValueWhere("p.id", "'phone'", "p.phone_number")
 			identifier = `i.identifier_type IN ('phone',` + nativePhoneIdentifierTypes + `) AND i.identifier_value=?`
 		}
 		observed += ` UNION ALL SELECT p.id, NULL FROM participants p WHERE ` + primary + `
 			UNION ALL SELECT i.participant_id, NULL FROM participant_identifiers i
-			WHERE ` + identifier + ` AND ` + s.fullParticipantIdentifierWhere("i")
+			WHERE ` + identifier + ` AND i.scope_kind IS NULL AND i.scope_value IS NULL AND ` + s.fullParticipantIdentifierWhere("i")
 		args = append(args, value, value)
+	} else if service == "reddit" {
+		observed += ` UNION ALL SELECT i.participant_id, NULL FROM participant_identifiers i
+			WHERE i.identifier_type='reddit' AND i.identifier_value=? AND ` + s.fullParticipantIdentifierWhere("i")
+		args = append(args, value)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT person_id, TRUE, normalized_value FROM person_contact_points WHERE `+contact+`
-		UNION ALL SELECT pp.person_id, FALSE, matches.normalized_value FROM (`+observed+`) matches
-		LEFT JOIN person_participants pp ON pp.participant_id=matches.participant_id`, args...)
+	return curatedSQL + `
+		UNION ALL SELECT pp.person_id, FALSE, matches.normalized_value FROM (` + observed + `) matches
+		LEFT JOIN person_participants pp ON pp.participant_id=matches.participant_id`, args
+}
+
+// Resolve only direct bindings of eligible matches. A curated contact can
+// account for an unbound observation, but never overrides a conflicting owner.
+func (s *Store) triageContactOwner(ctx context.Context, tx *loggedTx, kind ContactAddressKind, service, value string) (int64, error) {
+	query, args := s.triageContactOwnerQuery(kind, service, value)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -176,7 +259,8 @@ func (s *Store) triageContactOwner(ctx context.Context, tx *loggedTx, kind Conta
 			return 0, err
 		}
 		if stored.Valid && stored.String != value {
-			if canonical, err := NormalizeServiceValue(nil, kind, stored.String); err != nil || canonical != value {
+			canonical, err := triageAddress(kind, stored.String)
+			if err != nil || canonical != value {
 				continue
 			}
 		}
@@ -208,7 +292,7 @@ func triagePersonKeys(ctx context.Context, tx *loggedTx, id int64) (string, []st
 }
 
 // A reconfirmation restores the original subject, even if the handle has
-// changed hands. Check for active exclusions under all of its current aliases.
+// changed hands. A merged profile may have independent decisions on other UIDs.
 func triageReconfirmation(ctx context.Context, tx *loggedTx, in TriageFeedbackInput) (TriageFeedback, []string, error) {
 	f := TriageFeedback{ReconfirmsID: in.ReconfirmID}
 	if in.Batch || (in.Source != "human" && !in.Instructed) || in.Identifier != "" ||
@@ -221,7 +305,7 @@ func triageReconfirmation(ctx context.Context, tx *loggedTx, in TriageFeedbackIn
 		FROM triage_feedback WHERE id=? AND outcome IN ('rolled_back','sweep') AND NOT batch`, *in.ReconfirmID).
 		Scan(&f.IdentifierType, &f.Identifier, &f.Category, &f.ConversationID, &f.PersonUID, &key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return f, nil, fmt.Errorf("%w: expected a rolled-back exclusion", ErrInvalidTriageFeedback)
+		return f, nil, ErrInvalidTriageReconfirmation
 	}
 	if err != nil || f.PersonUID == "" {
 		return f, []string{key}, err
@@ -229,13 +313,9 @@ func triageReconfirmation(ctx context.Context, tx *loggedTx, in TriageFeedbackIn
 	var person PersonMessagingRoutesPage
 	err = resolveMessagingPersonTx(ctx, tx, f.PersonUID, &person)
 	if errors.Is(err, ErrPersonUIDGone) || errors.Is(err, ErrPersonNotFound) {
-		return f, nil, fmt.Errorf("%w: original person no longer exists", ErrInvalidTriageFeedback)
+		return f, nil, fmt.Errorf("%w: original person no longer exists", ErrInvalidTriageReconfirmation)
 	}
-	if err != nil {
-		return f, nil, err
-	}
-	_, keys, err := triagePersonKeys(ctx, tx, person.PersonID)
-	return f, keys, err
+	return f, []string{key}, err
 }
 
 func (s *Store) RecordTriageFeedbackContext(ctx context.Context, in TriageFeedbackInput) (*TriageFeedback, error) {
@@ -278,7 +358,7 @@ func (s *Store) recordTriageFeedback(ctx context.Context, in TriageFeedbackInput
 					return err
 				}
 				if !exists {
-					return fmt.Errorf("%w: unknown conversation", ErrInvalidTriageFeedback)
+					return ErrUnknownTriageConversation
 				}
 			}
 		}
@@ -288,15 +368,11 @@ func (s *Store) recordTriageFeedback(ctx context.Context, in TriageFeedbackInput
 		if err != nil {
 			return err
 		}
-		subjectKey := keys[0]
-		if f.PersonUID != "" {
-			subjectKey = "person:" + f.PersonUID
-		}
 		err = tx.QueryRowContext(ctx, `INSERT INTO triage_feedback
 			(person_uid, identifier_type, identifier_value, subject_key, category, source,
 			 conversation_id, batch, instructed, outcome, created_at, reconfirms_id)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-			nullIfEmpty(f.PersonUID), f.IdentifierType, f.Identifier, subjectKey, f.Category, f.Source,
+			nullIfEmpty(f.PersonUID), f.IdentifierType, f.Identifier, keys[0], f.Category, f.Source,
 			f.ConversationID, f.Batch, f.Instructed, f.Outcome, f.CreatedAt, f.ReconfirmsID).Scan(&f.ID)
 		if err != nil || f.Outcome != "sweep" {
 			return err
