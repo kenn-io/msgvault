@@ -1367,6 +1367,8 @@ func TestBeeperGhostLinksImporterEvidence(t *testing.T) {
 	const signalID = "00abcdef-0000-4000-8000-000000000001"
 	for _, tc := range []struct{ network, native, old, current string }{
 		{"X", "123", "@twitter_123:beeper.com", "@sh-twitter_123:beeper.local"},
+		{"Telegram", "123", "@telegram_123:beeper.com", "@sh-telegram_123:beeper.local"},
+		{"Messenger", "123", "@facebookgo_123:beeper.com", "@sh-meta_123:beeper.local"},
 		{"Opaque bridge", "123", "@discordgo_123:beeper.com", "@sh-discord_123:beeper.local"},
 		{"Signal", signalID, "@_example_signal_" + signalID + ":beeper.com", "@sh-signal_" + signalID + ":beeper.local"},
 	} {

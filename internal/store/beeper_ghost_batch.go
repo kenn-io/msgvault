@@ -292,8 +292,6 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	pending := map[int64]bool{}
 	groups := map[int64][]int64{}
 	dependents := map[int64]cardDAVParticipantBinding{}
-	// A CardDAV-only assignment can outlive its original exact match while
-	// the component stays joined. Recheck both sides against current cards.
 	err := queryInChunksContext(ctx, tx, slices.Sorted(maps.Keys(affected)), []any{result.BatchID},
 		`SELECT member.id,COALESCE(p.person_id,0),m.participant_id IS NOT NULL,COALESCE(p.carddav_owned,FALSE),
 			EXISTS (SELECT 1 FROM participant_links l JOIN beeper_ghost_link_edges e ON e.candidate_id=l.identity_match_candidate_id
@@ -310,26 +308,25 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			id, person := binding.participantID, binding.personID
 			root := ghostComponent(remaining, id)
 			pending[root] = pending[root] || live
+			// Even an unassigned peer can supply the group's exact card match.
+			groups[root] = append(groups[root], id)
 			if person == 0 {
 				return nil
 			}
 			people[person] = struct{}{}
-			if binding.dependent || binding.owned {
-				groups[root] = append(groups[root], id)
+			anchored[root] = anchored[root] || (!binding.dependent && !binding.owned)
+			if binding.dependent {
 				dependents[id] = binding
-			} else {
-				anchored[root] = true
 			}
 			return nil
 		})
 	if err != nil {
 		return err
 	}
-	// A surviving link can still be withdrawn by a later batch. Keep tracking
-	// its dependents until their component loses its last independent binding.
+	// Only groups with existing assignments and no manual anchor need review.
 	released := map[int64][]int64{}
 	for root, group := range groups {
-		if anchored[root] {
+		if hasAnchor, assigned := anchored[root]; !assigned || hasAnchor {
 			continue
 		}
 		for _, id := range group {
@@ -340,6 +337,13 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	if err != nil {
 		return err
 	}
+	// A card may have moved to the other side of the split. Only CardDAV
+	// can withdraw an existing automatic binding outside the batch ledger.
+	for _, binding := range plan.remove {
+		if _, tracked := dependents[binding.participantID]; !tracked {
+			dependents[binding.participantID] = binding
+		}
+	}
 	// Undo may change ownership of an existing binding, never move it to
 	// another person or run a general reconciliation.
 	supported := map[int64]bool{}
@@ -348,7 +352,11 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			supported[binding.participantID] = true
 		}
 	}
-	result.Memberships += len(released) - len(supported)
+	for id := range dependents {
+		if released[id] != nil && !supported[id] {
+			result.Memberships++
+		}
+	}
 	if dryRun {
 		return nil
 	}
