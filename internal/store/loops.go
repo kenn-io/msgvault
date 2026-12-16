@@ -192,6 +192,14 @@ func (s *Store) loopConversationHeads(ctx context.Context, q LoopQuery) ([]LoopC
 	return heads, rows.Err()
 }
 
+const loopRoomTypes = "('email_thread', 'direct_chat')"
+
+// A direct successor cannot make questions or participants from a group
+// room part of a direct chat. Apply the same rule on every page.
+func loopRoomsSQL(terminalIDs string) string {
+	return conversationRoomsSQL("requested.id", terminalIDs) + " AND room.conversation_type IN " + loopRoomTypes
+}
+
 func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 	// A Cold terminal supplies the grouping ID, never the chat type.
 	kind := "CASE WHEN " + GroupRoomVisibleSQL("c") + " THEN c.conversation_type ELSE room.conversation_type END"
@@ -200,7 +208,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 		JOIN conversations room ON room.id=m.conversation_id AND ` + GroupRoomVisibleSQL("room") + `
 		JOIN conversations c ON c.id = ` + ConversationGroupSQL("room.id") + `
 		JOIN sources src ON src.id = m.source_id
-		WHERE ` + kind + ` IN ('email_thread', 'direct_chat')
+		WHERE room.conversation_type IN ` + loopRoomTypes + ` AND ` + kind + ` IN ` + loopRoomTypes + `
 			AND (m.list_id IS NULL OR m.list_id = '') AND ` + s.loopLiveMessageSQL("m", "src")
 	var args []any
 	if q.ConversationID > 0 {
@@ -209,7 +217,7 @@ func (s *Store) loopConversationQuery(q LoopQuery) (string, []any) {
 	}
 	if q.PersonID > 0 {
 		query += ` AND EXISTS (SELECT 1 FROM person_participants pp WHERE pp.person_id = ? AND EXISTS (
-        SELECT 1 FROM conversations member_room WHERE member_room.id IN (` + ConversationMembersSQL("c.id") + `) AND (
+        SELECT 1 FROM (` + loopRoomsSQL("c.id") + `) member_room WHERE (
 			EXISTS (SELECT 1 FROM messages pm WHERE pm.conversation_id = member_room.id AND pm.sender_id = pp.participant_id)
 			OR EXISTS (SELECT 1 FROM message_recipients pr JOIN messages pm ON pm.id = pr.message_id
 				WHERE pm.conversation_id = member_room.id AND pr.participant_id = pp.participant_id)
@@ -235,7 +243,7 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 			SELECT m.id, rooms.group_id AS conversation_id,
                 ROW_NUMBER() OVER (PARTITION BY rooms.group_id ORDER BY `+s.loopTimeKey("m.sent_at")+` DESC, m.id DESC) AS rn
 			FROM messages m JOIN sources src ON src.id = m.source_id
-			JOIN (`+conversationRoomsSQL("requested.id", "%s")+`) rooms ON rooms.id=m.conversation_id WHERE  `+strings.ReplaceAll(s.loopLiveMessageSQL("m", "src"), "%", "%%")+`
+			JOIN (`+loopRoomsSQL("%s")+`) rooms ON rooms.id=m.conversation_id WHERE `+strings.ReplaceAll(s.loopLiveMessageSQL("m", "src"), "%", "%%")+`
 		) w WHERE rn <= `+strconv.Itoa(loopFirstMessages),
 		func(rows *loggedRows) error {
 			var r windowRow
@@ -281,7 +289,7 @@ func (s *Store) loopChunk(ctx context.Context, chunk []LoopConversation, owners 
 	err = queryInChunksContext(ctx, s.db, directIDs, nil,
 		`SELECT rooms.group_id, cp.participant_id, COALESCE(pp.person_id,0)
    FROM conversation_participants cp LEFT JOIN person_participants pp ON pp.participant_id = cp.participant_id
-   JOIN (`+conversationRoomsSQL("requested.id", "%s")+`) rooms ON rooms.id=cp.conversation_id`, func(rows *loggedRows) error {
+   JOIN (`+loopRoomsSQL("%s")+`) rooms ON rooms.id=cp.conversation_id`, func(rows *loggedRows) error {
 			var conversationID, participantID, personID int64
 			if err := rows.Scan(&conversationID, &participantID, &personID); err != nil {
 				return err
@@ -386,7 +394,7 @@ func (s *Store) loopMessagePageQuery(conversationID, after int64, limit int) (st
 	timestamp := s.loopTimeKey("m.sent_at")
 	cursor := s.loopTimeKey("(SELECT sent_at FROM messages WHERE id = ?)")
 	query := `SELECT m.id FROM messages m JOIN sources src ON src.id = m.source_id
-		WHERE m.conversation_id IN (` + ConversationMembersSQL("?") + `) AND ` + s.loopLiveMessageSQL("m", "src") + `
+		WHERE m.conversation_id IN (SELECT id FROM (` + loopRoomsSQL("?") + `) rooms) AND ` + s.loopLiveMessageSQL("m", "src") + `
 			AND (` + timestamp + ` < ` + cursor + `
 				OR (` + timestamp + ` = ` + cursor + ` AND m.id < ?))
 		ORDER BY ` + timestamp + ` DESC, m.id DESC LIMIT ?`

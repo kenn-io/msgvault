@@ -35,10 +35,10 @@ Messages stay in their original rooms. No copies are hidden.`,
 				}
 				req.Pairs = append(req.Pairs, store.BeeperReplacementPair{OldID: old, NewID: next})
 			}
-			if err := req.Validate(); err != nil {
-				return usageErr(cmd, err)
-			}
 			if !isDaemonCLISubprocess() {
+				if err := req.Validate(); err != nil {
+					return usageErr(cmd, err)
+				}
 				return runDaemonCLICommandHTTPFromCobra(cmd, args)
 			}
 			// Link maintenance needs no provider or policy initialization.

@@ -472,7 +472,7 @@ func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string 
  SELECT p.entry_key, p.entry_kind, m.id, ` + store.ConversationGroupSQL("m.conversation_id") + `, m.sent_at,
  m.source_id, COALESCE(s.source_type, ''), COALESCE(s.identifier, ''),
  COALESCE(m.message_type, ''), COALESCE(c.conversation_type, ''),
- CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(c.title, ''), 'Conversation')
+ CASE WHEN p.entry_kind = 'conversation' THEN COALESCE(NULLIF(COALESCE(c.title, room.title), ''), 'Conversation')
  ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(c.title, ''), m.snippet, '') END,
  COALESCE(m.snippet, ''),
  '[]', '[]', NULL, 0, 0, 0, 0,
@@ -480,6 +480,7 @@ func buildSQLiteExplorePageSQL(pageMailboxState string, values []string) string 
  0, ?, NULL, COALESCE(senders.sender_label, ''), ''
  FROM page p JOIN messages m ON m.id = p.anchor_id
  JOIN sources s ON s.id = m.source_id LEFT JOIN conversations c ON c.id = ` + store.ConversationGroupSQL("m.conversation_id") + ` AND ` + store.FullConversationWhere("c") + `
+ LEFT JOIN conversations room ON room.id = m.conversation_id AND ` + store.FullConversationWhere("room") + `
  LEFT JOIN page_senders senders ON senders.sender_message_id = p.anchor_id
  LEFT JOIN page_mailbox_state mailbox ON mailbox.message_id = p.anchor_id
  ORDER BY p.position`

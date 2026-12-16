@@ -609,10 +609,13 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 	groupID := "COALESCE(room.group_id,m.conversation_id)"
 	roomJoin := "LEFT JOIN conversations room ON room.id=m.conversation_id"
 	visible := "c.group_visible"
+	title := "COALESCE(c.title, room.title, '')"
 	if where != "" {
 		// Live Explore materializes eligible physical room IDs before grouping.
 		roomJoin = "LEFT JOIN full_conversations room ON room.id=m.conversation_id"
 		visible = "c.id IN (SELECT id FROM full_conversations)"
+		// Live Explore fetches display titles only for the selected page.
+		title = "COALESCE(c.title, '')"
 		where = `
 	WHERE ` + where
 	}
@@ -649,7 +652,7 @@ func buildScalarAnalyticalEntriesCTEWithSource(name string, includeAttachmentSum
 		` + groupID + ` AS conversation_id,
         COALESCE(c.source_conversation_id, '') AS source_conversation_id,
 		COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
-		COALESCE(c.title, '') AS conversation_title,
+		` + title + ` AS conversation_title,
 		COALESCE(m.message_type, '') AS message_type,
 		m.list_id,
 		m.sender_id,
@@ -715,7 +718,7 @@ SELECT
     COALESCE(room.group_id,m.conversation_id) AS conversation_id,
     COALESCE(c.source_conversation_id, '') AS source_conversation_id,
     COALESCE(CAST(c.conversation_type AS VARCHAR), '') AS conversation_type,
-    COALESCE(c.title, '') AS conversation_title,
+    COALESCE(c.title, room.title, '') AS conversation_title,
     COALESCE(m.message_type, '') AS message_type,
     m.list_id,
     m.sender_id,
@@ -861,7 +864,7 @@ CREATE OR REPLACE VIEW v_threads AS
 SELECT
     room.group_id AS conversation_id,
     c.source_conversation_id,
-    c.title AS conversation_title,
+    COALESCE(c.title, arg_max(room.title, struct_pack(sent_at := m.sent_at, id := m.id))) AS conversation_title,
     c.conversation_type,
     COUNT(DISTINCT m.id) AS message_count,
     MIN(m.sent_at) AS first_message_at,

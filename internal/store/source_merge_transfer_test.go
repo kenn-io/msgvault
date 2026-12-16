@@ -744,8 +744,7 @@ func TestMergeSourcesBeeperReplacements(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// A disjoint source can be merged into a linked destination. Collapsing
-	// a shared Matrix room onto an endpoint still requires an explicit undo.
+	// A disjoint source can be merged into a linked destination.
 	_, err = st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: other.ID, IntoSourceID: src.ID, DryRun: true})
 	require.NoError(t, err)
 	disjoint, err := st.GetOrCreateSourceContext(ctx, "beeper", "disjoint")
@@ -761,11 +760,24 @@ func TestMergeSourcesBeeperReplacements(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, links.Pairs, 2)
 
-	seedReplacementRoom(t, st, other.ID, "!third:example.test")
-	for _, merge := range []store.MergeSourcesRequest{{FromSourceID: src.ID, IntoSourceID: other.ID, DryRun: true}, {FromSourceID: other.ID, IntoSourceID: src.ID}} {
-		_, err := st.MergeSourcesContext(ctx, merge)
+	incoming, _ := mergeFixtureMessage(t, st, other.ID, "third", "incoming", "Earlier history", 1)
+	for _, dryRun := range []bool{true, false} {
+		_, err := st.MergeSourcesContext(ctx, store.MergeSourcesRequest{FromSourceID: src.ID, IntoSourceID: other.ID, DryRun: dryRun})
 		require.ErrorIs(t, err, store.ErrSourceMergeInvalid)
 		require.ErrorContains(t, err, "--undo")
+	}
+	// A matching Matrix room keeps its destination ID and links across retries.
+	merge := store.MergeSourcesRequest{FromSourceID: other.ID, IntoSourceID: src.ID, DryRun: true}
+	_, err = st.MergeSourcesContext(ctx, merge)
+	require.NoError(t, err)
+	merge.DryRun = false
+	for _, retry := range []bool{false, true} {
+		result, err := st.MergeSourcesContext(ctx, merge)
+		require.NoError(t, err)
+		assert.Equal(t, retry, result.AlreadyMerged)
+		window, err := st.GetConversationWindowContext(ctx, a, incoming, 10, 10, nil, nil)
+		require.NoError(t, err)
+		assert.EqualValues(t, 4, window.Total)
 	}
 }
 

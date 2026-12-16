@@ -17,12 +17,7 @@ import (
 
 func seedReplacementRoom(t *testing.T, st *store.Store, src int64, key string) (int64, int64) {
 	t.Helper()
-	ctx := t.Context()
-	id, err := st.EnsureConversationWithTypeContext(ctx, src, key, "direct_chat", key)
-	require.NoError(t, err)
-	msg, err := st.UpsertMessageContext(ctx, &store.Message{SourceID: src, ConversationID: id, SourceMessageID: key, MessageType: "beeper", SentAt: sql.NullTime{Valid: true, Time: time.Now().UTC()}})
-	require.NoError(t, err)
-	return id, msg
+	return seedDiscoveryChat(t, st, src, key, "direct_chat", time.Unix(100, 0))
 }
 
 func TestBeeperReplacementChain(t *testing.T) {
@@ -199,15 +194,63 @@ func TestBeeperReplacementDiscoveryAndLoops(t *testing.T) {
 					assert.Equal(t, []string{"earlier"}, row.MatchedTokens)
 				}
 			}
+			// Neither a Full nor a Cold direct successor makes a group question personal.
+			var heads []int64
+			for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{ConversationID: next}) {
+				require.NoError(t, err)
+				heads = append(heads, conv.ConversationID)
+			}
+			assert.Empty(t, heads)
 		}
-		// The Cold terminal's type cannot turn the visible group into a direct chat.
-		var heads []int64
-		for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{ConversationID: next}) {
-			require.NoError(t, err)
-			heads = append(heads, conv.ConversationID)
-		}
-		assert.Empty(t, heads)
 	})
+}
+
+func TestBeeperReplacementDirectLoopPages(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSourceContext(ctx, "beeper", "fixture")
+	require.NoError(t, err)
+	old, _ := seedDiscoveryChat(t, st, src.ID, "Group", "group_chat", time.Unix(100, 0))
+	next, first := seedDiscoveryChat(t, st, src.ID, "Direct", "direct_chat", time.Unix(200, 0))
+	_, err = st.BeeperReplacementsContext(ctx, store.BeeperReplacementRequest{
+		SourceID: src.ID, Apply: true, Pairs: []store.BeeperReplacementPair{{OldID: old, NewID: next}},
+	})
+	require.NoError(t, err)
+	// Group messages bracket the initial four-message window and the older page.
+	want := []int64{first}
+	for i, room := range []int64{next, next, next, next, old} {
+		at := time.Unix(int64(300+i), 0).UTC()
+		id, err := st.UpsertMessageContext(ctx, &store.Message{
+			SourceID: src.ID, ConversationID: room, SourceMessageID: at.String(), MessageType: "beeper",
+			SentAt: sql.NullTime{Time: at, Valid: true}, Snippet: sql.NullString{String: "Can you help?", Valid: true},
+		})
+		require.NoError(t, err)
+		if room == next {
+			want = append([]int64{id}, want...)
+		}
+	}
+	var got []int64
+	for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{}) {
+		require.NoError(t, err)
+		assert.Equal(t, next, conv.ConversationID)
+		for msg, err := range conv.Walk() {
+			require.NoError(t, err)
+			got = append(got, msg.ID)
+		}
+	}
+	assert.Equal(t, want, got)
+	member, err := st.EnsureParticipantContext(ctx, "member@example.test", "Taylor", "example.test")
+	require.NoError(t, err)
+	require.NoError(t, st.EnsureConversationParticipantContext(ctx, old, member, "member"))
+	person, _, err := st.CreatePersonFromParticipantContext(ctx, member)
+	require.NoError(t, err)
+	var heads []int64
+	for conv, err := range st.LoopConversationsContext(ctx, store.LoopQuery{PersonID: person.ID}) {
+		require.NoError(t, err)
+		heads = append(heads, conv.ConversationID)
+	}
+	assert.Empty(t, heads, "group membership cannot select a direct loop")
 }
 
 func TestBeeperReplacementTimelineRoster(t *testing.T) {

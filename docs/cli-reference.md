@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-15"
+last_edited: "2026-12-16"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -6940,8 +6940,8 @@ msgvault merge-account --from-source-id 42 --into-source-id 43 --yes
 | `--json` | Output the merge report as JSON |
 
 Remove [replacement links](#sync-beeper-replacements) in the retiring Beeper
-source with `--undo --yes`. In the destination, remove links only if an incoming
-room would merge into a linked room.
+source with `--undo --yes` before merging. Destination links stay in place,
+including when an incoming Matrix room matches a linked room.
 
 Both sources must share the same source type and be idle, and known conflicting
 Beeper networks cannot merge. Pending provider drafts on the historical source

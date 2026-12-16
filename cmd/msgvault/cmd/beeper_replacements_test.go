@@ -22,9 +22,14 @@ func TestBeeperReplacementsDaemon(t *testing.T) {
 	server, requests := newDaemonCLIRunnerTestServer(t, func(req daemonCLIRunTestRequest) {
 		assert.Equal(t, []string{"sync-beeper", "replacements", "--json", "--pair=1=2", "--pair=2=3", "--source-id=7", "--yes"}, req.Args)
 	}, `{"type":"complete"}`)
-	root := &cobra.Command{Use: "msgvault"}
+	root := &cobra.Command{Use: "msgvault", SilenceErrors: true}
 	root.AddCommand(newSyncBeeperCmd())
-	root.SetContext(configureRemoteDaemonForTest(t, server.URL))
+	root.SetContext(configureRemoteDaemonForTest(t, server.URL, lifecycleTestConfig(t.TempDir())))
+	root.SetArgs([]string{"sync-beeper", "replacements"})
+	var usage *cliError
+	require.ErrorAs(t, root.Execute(), &usage)
+	assert.Equal(t, "usage", usage.Kind)
+	assert.Zero(t, requests.Load())
 	root.SetArgs([]string{"sync-beeper", "replacements", "--source-id", "7", "--pair", "1=2", "--pair", "2=3", "--json", "--yes"})
 	require.NoError(t, root.Execute())
 	assert.EqualValues(t, 1, requests.Load())
@@ -215,6 +220,12 @@ func TestBeeperReplacementCache(t *testing.T) {
 		threads, err := cached.QuerySQL(ctx, "SELECT conversation_id, message_count FROM v_threads ORDER BY conversation_id")
 		require.NoError(t, err)
 		assert.Equal(t, [][]any{{int64(3), int64(2)}, {int64(4), int64(1)}}, threads.Rows)
+		rooms, err := cached.QuerySQL(ctx, `SELECT t.conversation_id, m.conversation_id
+			FROM messages m JOIN conversations r ON r.id = m.conversation_id
+			JOIN v_threads t ON t.conversation_id = r.group_id
+			WHERE m.message_type = 'beeper' ORDER BY m.id`)
+		require.NoError(t, err)
+		assert.Equal(t, [][]any{{int64(3), int64(1)}, {int64(3), int64(3)}, {int64(4), int64(4)}}, rooms.Rows)
 	})
 	t.Run("conversation pages", func(t *testing.T) {
 		for offset, id := range []int64{3, 4} {
@@ -394,8 +405,19 @@ func TestBeeperReplacementCacheVisibility(t *testing.T) {
 	timeline, err := cached.RelationshipTimeline(ctx, query.RelationshipTimelineRequest{CanonicalID: 1})
 	require.NoError(t, err)
 	require.Len(t, timeline.Rows, 1)
-	assert.NotEqual(t, "Private", timeline.Rows[0].Title)
+	assert.Equal(t, "Public", timeline.Rows[0].Title)
 	assert.Equal(t, "retained full", timeline.Rows[0].Preview)
+	explore := query.NewLiveExploreEngine(st.DB(), cfg.DatabaseDSN())
+	t.Cleanup(func() { assert.NoError(t, explore.Close()) })
+	for _, engine := range []query.EntryExplorer{explore, cached} {
+		page, err := engine.Explore(ctx, query.ExploreRequest{})
+		require.NoError(t, err)
+		require.Len(t, page.Rows, 1)
+		assert.Equal(t, "Public", page.Rows[0].Title)
+	}
+	threads, err := cached.QuerySQL(ctx, "SELECT conversation_title FROM v_threads")
+	require.NoError(t, err)
+	assert.Equal(t, [][]any{{"Public"}}, threads.Rows)
 	require.NoError(t, st.SetConversationPolicyOverride(ctx, 1, "empty", "cold"))
 	_, err = buildCacheScheduled(ctx, cfg.DatabaseDSN(), cfg.AnalyticsDir(), time.Hour, time.Now)
 	require.NoError(t, err)

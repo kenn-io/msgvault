@@ -439,19 +439,15 @@ func buildSourceMergePlan(ctx context.Context, tx *loggedTx, from, into int64, r
 		c.destination = c.id
 		if sourceType == "beeper" && stableMergeConversationID(c.providerID.String) {
 			var metadata sql.NullString
-			var linked bool
-			err := tx.QueryRowContext(ctx, `SELECT c.id, CAST(c.metadata AS TEXT),
-				EXISTS (SELECT 1 FROM conversation_replacements r WHERE r.conversation_id=c.id OR r.terminal_id=c.id)
+			err := tx.QueryRowContext(ctx, `SELECT c.id, CAST(c.metadata AS TEXT)
 				FROM conversations c WHERE c.source_id = ? AND (c.source_conversation_id = ? OR EXISTS (
 					SELECT 1 FROM source_merge_conversations smc WHERE smc.conversation_id = c.id AND smc.original_conversation_id = ?))
 				ORDER BY CASE WHEN c.source_conversation_id = ? THEN 0 ELSE 1 END, c.id LIMIT 1`,
-				into, c.providerID.String, c.providerID.String, c.providerID.String).Scan(&c.destination, &metadata, &linked)
+				into, c.providerID.String, c.providerID.String, c.providerID.String).Scan(&c.destination, &metadata)
 			if errors.Is(err, sql.ErrNoRows) {
 				c.destination = c.id
 			} else if err != nil {
 				return plan, err
-			} else if linked {
-				return plan, invalidSourceMerge(fmt.Sprintf("remove Beeper room links with sync-beeper replacements --undo before merging into conversation %d", c.destination))
 			}
 			// A shared chat ID with conflicting recorded network identity cannot be consolidated.
 			var left, right map[string]any

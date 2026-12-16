@@ -734,7 +734,7 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
         COALESCE(m.message_type, '') AS message_type,
         COALESCE(c.conversation_type, '') AS conversation_type,
         CASE WHEN k.entry_kind = 'conversation'
-            THEN COALESCE(NULLIF(c.title, ''), 'Conversation')
+            THEN COALESCE(NULLIF(COALESCE(c.title, room.title), ''), 'Conversation')
             ELSE COALESCE(NULLIF(m.subject, ''), NULLIF(c.title, ''), m.snippet, '')
         END AS title,
         COALESCE(m.snippet, '') AS preview,
@@ -743,6 +743,7 @@ func buildExploreFastListingSQL(conditions, candidateRankExpression, clustersGlo
     JOIN messages m ON m.id = k.anchor_message_id
     JOIN sources s ON s.id = m.source_id
     LEFT JOIN conversations c ON c.id = k.conversation_id AND c.group_visible
+    LEFT JOIN conversations room ON room.id = m.conversation_id AND room.group_visible
 ), membership AS (
     SELECT source_id, conversation_id, message_id
     FROM %s
@@ -1007,7 +1008,7 @@ func exploreLogicalEntriesCTE(withParticipantLists bool) string {
         arg_max(message_type, struct_pack(occurred_at := occurred_at, message_id := message_id)) AS message_type,
 		arg_max(list_id, struct_pack(occurred_at := occurred_at, message_id := message_id)) AS list_id,
         arg_max(conversation_type, struct_pack(occurred_at := occurred_at, message_id := message_id)) AS conversation_type,
-        COALESCE(NULLIF(MAX(conversation_title), ''), 'Conversation') AS title,
+        COALESCE(NULLIF(arg_max(conversation_title, struct_pack(occurred_at := occurred_at, message_id := message_id)), ''), 'Conversation') AS title,
         arg_max(snippet, struct_pack(occurred_at := occurred_at, message_id := message_id)) AS preview,` + conversationLists + `
 		arg_min(message_id, struct_pack(candidate_rank := candidate_rank, message_id := message_id))
 			FILTER (WHERE candidate_rank IS NOT NULL) AS strongest_matched_message_id,
