@@ -18,7 +18,13 @@ type beeperBatchStore struct {
 }
 
 func (s *beeperBatchStore) LinkBeeperGhostParticipantsContext(_ context.Context, opts store.BeeperGhostLinkOptions) (*store.BeeperGhostLinkResult, error) {
+	if err := opts.Validate(); err != nil {
+		return nil, err
+	}
 	s.options = append(s.options, opts)
+	if opts.ReviewToken == "empty" {
+		return &store.BeeperGhostLinkResult{}, nil
+	}
 	if opts.ReviewToken == "stale" {
 		return nil, store.ErrIdentityMatchReviewStale
 	}
@@ -48,6 +54,7 @@ func TestBeeperGhostLinksHTTP(t *testing.T) {
 	}
 	assert.Empty(t, st.options)
 	call(`{"dry_run":true}`, http.StatusOK)
+	call(`{"review_token":"empty"}`, http.StatusOK)
 	call(`{"review_token":"stale"}`, http.StatusConflict)
 	call(`{"undo":true,"batch_id":99}`, http.StatusNotFound)
 	assert.Zero(t, st.refreshCalls)

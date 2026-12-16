@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -893,10 +895,14 @@ func (s *Store) rejectSystemAcceptedIdentityMatchTxContext(
 	if changed == 0 {
 		return nil
 	}
-	if err := s.reapplyAcceptedIdentityMatchAfterRejectionTxContext(
-		ctx, tx, candidateID, leftID, rightID, originalEdges,
-	); err != nil {
-		return err
+	// A replacement owner preserves connectivity. For a single-edge
+	// component the direct pair lookup already exhausted all alternatives.
+	if replacementID == 0 && len(originalEdges) > 1 {
+		if err := s.reapplyAcceptedIdentityMatchAfterRejectionTxContext(
+			ctx, tx, candidateID, leftID, rightID, originalEdges,
+		); err != nil {
+			return err
+		}
 	}
 	if _, err := s.bumpIdentityRevisionContext(ctx, tx); err != nil {
 		return fmt.Errorf("bump identity revision after identity match rejection: %w", err)
@@ -921,68 +927,56 @@ func (s *Store) reapplyAcceptedIdentityMatchAfterRejectionTxContext(
 	}
 	originalClusters := clustersFromEdges(originalEdges)
 	currentClusters := clustersFromEdges(currentEdges)
-	rows, err := tx.QueryContext(ctx, `SELECT id, left_id, right_id, decided_by
-		FROM identity_match_candidates
-		WHERE id <> ? AND state = ?
-		  AND left_kind = ? AND right_kind = ?
-		ORDER BY CASE WHEN decided_by = 'user' THEN 0 ELSE 1 END, id`,
-		rejectedCandidateID, IdentityMatchStateAccepted,
-		IdentityMatchParticipant, IdentityMatchParticipant,
-	)
-	if err != nil {
-		return fmt.Errorf("list accepted identity matches after rejection: %w", err)
-	}
-	type acceptedPair struct {
-		id, left, right int64
-		decidedBy       sql.NullString
-	}
-	accepted := make([]acceptedPair, 0)
-	for rows.Next() {
-		var candidate acceptedPair
-		if err := rows.Scan(
-			&candidate.id, &candidate.left, &candidate.right, &candidate.decidedBy,
-		); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("scan accepted identity match after rejection: %w", err)
-		}
-		accepted = append(accepted, candidate)
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return fmt.Errorf("iterate accepted identity matches after rejection: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return fmt.Errorf("close accepted identity matches after rejection: %w", err)
-	}
-
-	for _, candidate := range accepted {
-		originalLeft, leftWasLinked := originalClusters[candidate.left]
-		originalRight, rightWasLinked := originalClusters[candidate.right]
-		if !leftWasLinked || !rightWasLinked || originalLeft != originalRight {
-			continue
-		}
-		currentLeft, leftStillLinked := currentClusters[candidate.left]
-		currentRight, rightStillLinked := currentClusters[candidate.right]
-		if leftStillLinked && rightStillLinked && currentLeft == currentRight {
-			continue
-		}
-		lo, hi := normalizeEdge(candidate.left, candidate.right)
-		if candidate.decidedBy.String == string(ProvenanceUser) {
-			_, err = tx.ExecContext(ctx, `INSERT INTO participant_links
-				(participant_a, participant_b) VALUES (?, ?)`, lo, hi)
-		} else {
-			_, err = tx.ExecContext(ctx, `INSERT INTO participant_links
-				(participant_a, participant_b, identity_match_candidate_id)
-				VALUES (?, ?, ?)`, lo, hi, candidate.id)
-		}
+	// Both endpoints must belong to the old component. Restrict the indexed
+	// left endpoint in chunks to stay below backend parameter limits, then
+	// choose the first crossing assertion across all chunks (user, then ID).
+	var replacement, lo, hi int64
+	var manual bool
+	for chunk := range slices.Chunk(slices.Sorted(maps.Keys(originalClusters)), 500) {
+		args := []any{rejectedCandidateID, IdentityMatchStateAccepted, IdentityMatchParticipant, IdentityMatchParticipant}
+		rows, err := tx.QueryContext(ctx, `SELECT id, left_id, right_id, decided_by
+			FROM identity_match_candidates
+			WHERE id <> ? AND state = ? AND left_kind = ? AND right_kind = ?
+			  AND left_id IN (`+placeholders(len(chunk))+`)`, append(args, int64sToAny(chunk)...)...)
 		if err != nil {
-			return fmt.Errorf("reapply accepted identity match %d after rejection: %w",
-				candidate.id, err)
+			return fmt.Errorf("list accepted identity matches after rejection: %w", err)
 		}
-		// Removing one edge from the link forest creates exactly two components;
-		// the first accepted assertion crossing that split restores the original
-		// connectivity, so no further candidate can require a new edge.
+		for rows.Next() {
+			var id, left, right int64
+			var decidedBy sql.NullString
+			if err := rows.Scan(&id, &left, &right, &decidedBy); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("scan accepted identity match after rejection: %w", err)
+			}
+			if originalClusters[left] != originalClusters[right] ||
+				(currentClusters[left] != 0 && currentClusters[left] == currentClusters[right]) {
+				continue
+			}
+			user := decidedBy.String == string(ProvenanceUser)
+			if replacement == 0 || (user && !manual) || (user == manual && id < replacement) {
+				replacement, manual = id, user
+				lo, hi = normalizeEdge(left, right)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("iterate accepted identity matches after rejection: %w", err)
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+	}
+	if replacement == 0 {
 		return nil
+	}
+	var owner any = replacement
+	if manual {
+		owner = nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO participant_links
+		(participant_a, participant_b, identity_match_candidate_id)
+		VALUES (?, ?, ?)`, lo, hi, owner); err != nil {
+		return fmt.Errorf("reapply accepted identity match %d after rejection: %w", replacement, err)
 	}
 	return nil
 }
@@ -1289,6 +1283,11 @@ func (s *Store) collapseIdentityMatchCandidateMergeGroupTx(
 		}
 	}
 
+	if winner.LeftKind == IdentityMatchParticipant && winner.Basis == IdentityMatchStableProviderID {
+		if err := mergeGhostCandidateOwnershipTx(ctx, tx, group); err != nil {
+			return fmt.Errorf("merge Beeper batch ownership: %w", err)
+		}
+	}
 	for _, loser := range group[1:] {
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO identity_match_candidate_sources

@@ -52,8 +52,8 @@ func (s *Store) applyBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, resul
 		if _, err := tx.ExecContext(ctx, `UPDATE identity_match_candidates SET application_pending=FALSE WHERE id=?`, candidate.ID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_edges(candidate_id,batch_id,participant_a,participant_b) VALUES(?,?,?,?)`,
-			candidate.ID, result.BatchID, link.A, link.B); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_edges(candidate_id,batch_id) VALUES(?,?)`,
+			candidate.ID, result.BatchID); err != nil {
 			return err
 		}
 		if person == 0 {
@@ -73,6 +73,45 @@ func (s *Store) applyBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, resul
 	return nil
 }
 
+// A batch may follow a redirect only when it owns every acceptance being
+// collapsed. A separate acceptance must survive undo, even if its ID loses.
+func mergeGhostCandidateOwnershipTx(ctx context.Context, tx *loggedTx, group []identityMatchCandidateMergeRow) error {
+	var accepted []int64
+	for _, c := range group {
+		if c.State == IdentityMatchStateAccepted {
+			accepted = append(accepted, c.ID)
+		}
+	}
+	if len(accepted) == 0 {
+		return nil
+	}
+	winner := group[0].ID
+	marks, args := sortedIDPlaceholders(accepted)
+	var count, batches int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*), COUNT(DISTINCT batch_id)
+		FROM beeper_ghost_link_edges WHERE candidate_id IN (`+marks+`)`, args...).Scan(&count, &batches); err != nil {
+		return err
+	}
+	if count != len(accepted) || batches != 1 {
+		_, err := tx.ExecContext(ctx, "DELETE FROM beeper_ghost_link_edges WHERE candidate_id=?", winner)
+		return err
+	}
+	if accepted[0] != winner {
+		if _, err := tx.ExecContext(ctx, `UPDATE beeper_ghost_link_edges SET candidate_id=?
+			WHERE candidate_id=? AND NOT EXISTS (
+				SELECT 1 FROM beeper_ghost_link_edges WHERE candidate_id=?
+			)`, winner, accepted[0], winner); err != nil {
+			return err
+		}
+	}
+	if count > 1 {
+		_, err := tx.ExecContext(ctx, `UPDATE beeper_ghost_link_members SET candidate_id=?
+			WHERE candidate_id IN (`+marks+`)`, append([]any{winner}, args...)...)
+		return err
+	}
+	return nil
+}
+
 type ghostWithdrawal struct {
 	candidate int64
 	edge      linkEdge
@@ -82,14 +121,13 @@ type ghostWithdrawal struct {
 // Only an unchanged system candidate still owning its original edge can be
 // withdrawn. A deleted/recreated link has a different owner (or none).
 func ghostWithdrawals(ctx context.Context, tx *loggedTx, batch int64) ([]ghostWithdrawal, error) {
-	return readContactLookupRows(ctx, tx, `SELECT e.candidate_id,e.participant_a,e.participant_b,
+	return readContactLookupRows(ctx, tx, `SELECT e.candidate_id,c.left_id,c.right_id,
 		CASE WHEN l.participant_a IS NULL THEN 'already_gone'
 		 WHEN l.identity_match_candidate_id IS NULL OR c.decided_by='user' THEN 'confirmed'
-		 WHEN l.identity_match_candidate_id<>e.candidate_id OR c.state<>'accepted'
-		  OR c.left_id<>e.participant_a OR c.right_id<>e.participant_b THEN 'other_evidence'
+		 WHEN l.identity_match_candidate_id<>e.candidate_id OR c.state<>'accepted' THEN 'other_evidence'
 		 ELSE '' END
 		FROM beeper_ghost_link_edges e JOIN identity_match_candidates c ON c.id=e.candidate_id
-		LEFT JOIN participant_links l ON l.participant_a=e.participant_a AND l.participant_b=e.participant_b
+		LEFT JOIN participant_links l ON l.participant_a=c.left_id AND l.participant_b=c.right_id
 		WHERE e.batch_id=? ORDER BY e.candidate_id DESC`, func(row scanner) (*ghostWithdrawal, error) {
 		var item ghostWithdrawal
 		err := row.Scan(&item.candidate, &item.edge.a, &item.edge.b, &item.reason)
@@ -198,8 +236,9 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT m.participant_id,m.person_id,m.candidate_id,e.participant_a,e.participant_b
-		FROM beeper_ghost_link_members m JOIN beeper_ghost_link_edges e ON e.candidate_id=m.candidate_id WHERE e.batch_id=?`, result.BatchID)
+	rows, err := tx.QueryContext(ctx, `SELECT m.participant_id,m.person_id,m.candidate_id,c.left_id,c.right_id
+		FROM beeper_ghost_link_members m JOIN beeper_ghost_link_edges e ON e.candidate_id=m.candidate_id
+		JOIN identity_match_candidates c ON c.id=e.candidate_id WHERE e.batch_id=?`, result.BatchID)
 	if err != nil {
 		return err
 	}
@@ -240,6 +279,14 @@ func (s *Store) releaseGhostMembersTx(ctx context.Context, tx *loggedTx, result 
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM person_participants WHERE participant_id=? AND person_id=?", id, bound[id]); err != nil {
+			return err
+		}
+		// The batch extended the active merge lineage when it bound this
+		// previously unbound participant. Preserve completed splits.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM person_merge_participants
+			WHERE participant_id=? AND split_id IS NULL AND merge_id IN (
+				SELECT id FROM person_merges WHERE current_person_id=?
+			)`, id, bound[id]); err != nil {
 			return err
 		}
 		changed[bound[id]] = struct{}{}

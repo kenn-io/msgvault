@@ -77,14 +77,14 @@ func ParseGhost(userID string) (network, id string, ok bool) {
 	case "facebookgo", "sh-meta":
 		network = "messenger"
 	case "signal", "sh-signal":
-		if len(id) != 36 || uuid.Validate(id) != nil {
+		if len(id) != 36 || uuid.Validate(id) != nil || id == uuid.Nil.String() {
 			return "signal", "", false
 		}
 		return "signal", strings.ToLower(id), true
 	default:
 		return "", "", false
 	}
-	if id == "" || strings.Trim(id, "0123456789") != "" {
+	if strings.TrimLeft(id, "0") == "" || strings.Trim(id, "0123456789") != "" {
 		return network, "", false
 	}
 	return network, id, true

@@ -56,8 +56,11 @@ func (a *ghostAnchor) agrees(provider string) bool {
 }
 
 // Match the Beeper branch of fullParticipantIdentifierWhere, retaining the
-// actual sources and native keys. A source merge moves room support but leaves
-// the account in source_ref. Only follow recorded Beeper-to-Beeper merges.
+// actual sources and native keys. Signal username normalization retries
+// without service or scope, retaining the account-qualified provider key.
+// The classified anchor, source reference and provider must still agree.
+// A source merge moves room support but leaves the account in source_ref.
+// Only follow recorded Beeper-to-Beeper merges.
 func readGhostAnchors(ctx context.Context, tx *loggedTx) ([]ghostAnchor, error) {
 	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE accounts(origin,account,source_id) AS (
 		SELECT id,identifier,id FROM sources WHERE source_type='beeper'
@@ -68,7 +71,10 @@ func readGhostAnchors(ctx context.Context, tx *loggedTx) ([]ghostAnchor, error) 
 	)
 	SELECT pi.id,pi.participant_id,pi.identifier_value,COALESCE(cs.slug,''),
 		COALESCE(a.origin,0),COALESCE(a.account,''),COALESCE(o.source_ref,''),COALESCE(o.provider_user_id,''),
-		CASE WHEN o.service_id=pi.service_id
+		CASE WHEN cs.slug='signal' AND o.address_kind='username'
+		 AND o.service_id IS NULL AND o.scope_kind IS NULL AND o.scope_value IS NULL
+		 AND COALESCE(o.provider_user_id,'')<>'' THEN true
+		 WHEN o.service_id=pi.service_id
 		 AND (o.scope_kind=pi.scope_kind OR (o.scope_kind IS NULL AND pi.scope_kind IS NULL))
 		 AND (o.scope_value=pi.scope_value OR (o.scope_value IS NULL AND pi.scope_value IS NULL))
 		 THEN true ELSE false END
@@ -152,26 +158,44 @@ func ghostComponent(components map[int64]int64, id int64) int64 {
 	return id
 }
 
-func ghostDeclines(ctx context.Context, tx *loggedTx, components map[int64]int64) (map[linkEdge]bool, map[string]bool, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT left_id,right_id,COALESCE(normalized_value,'')
+type ghostDecisions struct {
+	declined map[int64][]int64
+	keys     map[string]bool
+	existing map[ghostLink]bool
+}
+
+func readGhostDecisions(ctx context.Context, tx *loggedTx, components map[int64]int64) (ghostDecisions, error) {
+	// A generated username collision can simply reflect two different
+	// account scopes. Promoted conflicts and explicit decisions still veto.
+	rows, err := tx.QueryContext(ctx, `SELECT left_id,right_id,COALESCE(normalized_value,''),
+		state IN ('rejected','conflict')
 	FROM identity_match_candidates WHERE left_kind='participant' AND right_kind='participant'
-	AND state IN ('rejected','conflict')`)
+	AND (state='rejected' OR (state='conflict' AND
+		(COALESCE(observation_conflict_origin,'')<>'generated' OR decided_by='user'))
+		OR (basis='stable_provider_id' AND service_id IS NULL AND scope_kind IS NULL
+			AND scope_value IS NULL AND normalized_value LIKE 'provider:%'))`)
+	d := ghostDecisions{declined: map[int64][]int64{}, keys: map[string]bool{}, existing: map[ghostLink]bool{}}
 	if err != nil {
-		return nil, nil, err
+		return d, err
 	}
 	defer func() { _ = rows.Close() }()
-	pairs, keys := map[linkEdge]bool{}, map[string]bool{}
 	for rows.Next() {
-		var a, b int64
-		var key string
-		if err := rows.Scan(&a, &b, &key); err != nil {
-			return nil, nil, err
+		var link ghostLink
+		var declined bool
+		if err := rows.Scan(&link.A, &link.B, &link.Key, &declined); err != nil {
+			return d, err
 		}
-		lo, hi := normalizeEdge(ghostComponent(components, a), ghostComponent(components, b))
-		pairs[linkEdge{lo, hi}] = true
-		keys[key] = true
+		if declined {
+			left, right := ghostComponent(components, link.A), ghostComponent(components, link.B)
+			if left != right {
+				d.declined[left] = append(d.declined[left], right)
+			}
+			d.keys[link.Key] = true
+		} else {
+			d.existing[link] = true
+		}
 	}
-	return pairs, keys, rows.Err()
+	return d, rows.Err()
 }
 
 func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult) ([]ghostLink, error) {
@@ -189,24 +213,27 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 	if err != nil {
 		return nil, err
 	}
-	declined, declinedKeys, err := ghostDeclines(ctx, tx, components)
+	decisions, err := readGhostDecisions(ctx, tx, components)
 	if err != nil {
 		return nil, err
 	}
 
-	// An existing link can bridge two otherwise disjoint groups. Apply the
-	// multiple-key veto to the whole component before planning any edge.
+	// A peer on another network is not a competing provider identity.
+	type componentNetwork struct {
+		root    int64
+		network string
+	}
 	groups := map[string]map[int64][]int64{}
 	networks := map[string]string{}
-	firstKey := map[int64]string{}
-	multiple := map[int64]bool{}
+	firstKey := map[componentNetwork]string{}
+	multiple := map[componentNetwork]bool{}
 	for _, a := range anchors {
 		if reason := a.check(); reason != "" {
 			result.skip(a.network, reason)
 			continue
 		}
 		key := ProviderIdentityKey(a.network, "network", "", a.native)
-		root := ghostComponent(components, a.participant)
+		root := componentNetwork{ghostComponent(components, a.participant), a.network}
 		if firstKey[root] != "" && firstKey[root] != key {
 			multiple[root] = true
 		}
@@ -218,7 +245,17 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		groups[key][a.participant] = append(groups[key][a.participant], a.sources...)
 	}
 
-	var plan []ghostLink
+	// One component may participate in exact matches on two networks.
+	// Detect competing person assignments before selecting either proposal.
+	type proposal struct {
+		index           int
+		key             string
+		representatives []int64
+		memberships     int
+	}
+	var proposals []proposal
+	proposedPerson := map[int64]int64{}
+	competing := map[int64]bool{}
 	var countIDs []int64
 	for _, key := range slices.Sorted(maps.Keys(groups)) {
 		group := groups[key]
@@ -235,14 +272,8 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			if roots[root] {
 				continue
 			}
-			if multiple[root] {
+			if multiple[componentNetwork{root, cluster.Network}] {
 				cluster.Conflict = "multiple_keys"
-			}
-			for other := range roots {
-				lo, hi := normalizeEdge(root, other)
-				if declined[linkEdge{lo, hi}] || declinedKeys[key] {
-					cluster.Conflict = "declined"
-				}
 			}
 			roots[root] = true
 			representatives = append(representatives, id)
@@ -253,6 +284,16 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		if len(roots) == 1 {
 			result.skip(cluster.Network, "already_linked")
 			continue
+		}
+		for root := range roots {
+			for _, other := range decisions.declined[root] {
+				if roots[other] {
+					cluster.Conflict = "declined"
+				}
+			}
+		}
+		if decisions.keys[key] {
+			cluster.Conflict = "declined"
 		}
 		// Include existing peers in the review. Joining their component can
 		// attach them to a person even when they have no Beeper identifier.
@@ -270,6 +311,11 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 			})
 			countIDs = append(countIDs, id)
 		}
+		for _, id := range representatives[1:] {
+			if decisions.existing[ghostLink{representatives[0], id, key}] {
+				cluster.Conflict = "existing_candidate"
+			}
+		}
 		if len(people) > 1 {
 			cluster.Conflict = "two_people"
 		}
@@ -277,8 +323,16 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		if cluster.Conflict != "" {
 			continue
 		}
-		if len(people) > 0 {
-			result.Memberships += unbound
+		if len(people) == 0 {
+			unbound = 0
+		}
+		for person := range people {
+			for root := range roots {
+				if prior := proposedPerson[root]; prior != 0 && prior != person {
+					competing[root] = true
+				}
+				proposedPerson[root] = person
+			}
 			// Join the covering person first. Each later edge then owns
 			// just the new component it attaches, even if the person has
 			// the highest participant ID in a multi-way match.
@@ -291,16 +345,39 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 				}
 			}
 		}
-		for _, id := range representatives[1:] {
-			plan = append(plan, ghostLink{representatives[0], id, key})
+		proposals = append(proposals, proposal{len(result.Clusters) - 1, key, representatives, unbound})
+	}
+
+	// Overlapping joins would change the reviewed components during apply.
+	// Defer the second join until it can be reviewed with its new peers.
+	planned := map[int64]bool{}
+	var plan []ghostLink
+	for _, p := range proposals {
+		cluster := &result.Clusters[p.index]
+		for _, id := range p.representatives {
+			root := ghostComponent(components, id)
+			if competing[root] {
+				cluster.Conflict = "two_people"
+				break
+			}
+			if planned[root] {
+				cluster.Conflict = "overlapping_cluster"
+			}
+		}
+		if cluster.Conflict != "" {
+			continue
+		}
+		result.Memberships += p.memberships
+		for _, id := range p.representatives {
+			planned[ghostComponent(components, id)] = true
+		}
+		for _, id := range p.representatives[1:] {
+			plan = append(plan, ghostLink{p.representatives[0], id, p.key})
 		}
 	}
 	result.Links = len(plan)
-	if err := countGhostMessages(ctx, tx, result, countIDs); err != nil {
-		return nil, err
-	}
-	// Bind the hidden network keys as well as every displayed participant,
-	// component, source, membership and count to the reviewed request.
+	// Bind the hidden keys and reviewed identities before adding live
+	// message counts. New messages alone do not change a decision.
 	h := sha256.New()
 	if err := hashIdentityMatchValue(h, plan); err != nil {
 		return nil, err
@@ -309,7 +386,7 @@ func (s *Store) planBeeperGhostLinksTx(ctx context.Context, tx *loggedTx, result
 		return nil, err
 	}
 	result.ReviewToken = hex.EncodeToString(h.Sum(nil))
-	return plan, nil
+	return plan, countGhostMessages(ctx, tx, result, countIDs)
 }
 
 func countGhostMessages(ctx context.Context, tx *loggedTx, result *BeeperGhostLinkResult, ids []int64) error {

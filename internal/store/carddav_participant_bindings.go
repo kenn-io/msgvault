@@ -295,6 +295,10 @@ func confirmCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx, pers
 		WHERE person_id = ? AND participant_id IN (`+placeholders+`)`, args...); err != nil {
 		return err
 	}
+	return clearCardDAVBindingOwnershipTx(ctx, tx, placeholders, args)
+}
+
+func clearCardDAVBindingOwnershipTx(ctx context.Context, tx *loggedTx, placeholders string, args []any) error {
 	_, err := tx.ExecContext(ctx, `UPDATE person_participants SET carddav_owned = FALSE
   WHERE person_id = ? AND carddav_owned = TRUE AND participant_id IN (`+placeholders+`)`, args...)
 	return err

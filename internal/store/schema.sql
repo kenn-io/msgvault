@@ -3485,15 +3485,14 @@ CREATE TABLE IF NOT EXISTS beeper_ghost_link_batches (
 );
 CREATE TABLE IF NOT EXISTS beeper_ghost_link_edges (
     candidate_id INTEGER PRIMARY KEY REFERENCES identity_match_candidates(id) ON DELETE CASCADE,
-    batch_id INTEGER NOT NULL REFERENCES beeper_ghost_link_batches(id) ON DELETE CASCADE,
-    participant_a INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
-    participant_b INTEGER NOT NULL REFERENCES participants(id) ON DELETE CASCADE
+    batch_id INTEGER NOT NULL REFERENCES beeper_ghost_link_batches(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_edges_batch ON beeper_ghost_link_edges(batch_id);
 CREATE TABLE IF NOT EXISTS beeper_ghost_link_members (
     participant_id INTEGER PRIMARY KEY REFERENCES person_participants(participant_id) ON DELETE CASCADE,
-    person_id INTEGER NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
-    candidate_id INTEGER NOT NULL REFERENCES beeper_ghost_link_edges(candidate_id) ON DELETE CASCADE
+    -- Snapshot of the original binding. Never redirect undo to a merged person.
+    person_id INTEGER NOT NULL,
+    candidate_id INTEGER NOT NULL REFERENCES beeper_ghost_link_edges(candidate_id) ON DELETE CASCADE ON UPDATE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_beeper_ghost_link_members_edge ON beeper_ghost_link_members(candidate_id);
 

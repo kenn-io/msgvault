@@ -1010,10 +1010,20 @@ func (s *Store) PersonForParticipantsContext(
 // must have resolved personID via personForClusterUnionTx, which rejects
 // merges that would combine two different persons.
 func (s *Store) mergePersonBindingsTx(
-	ctx context.Context, tx *loggedTx, personID, absorbed int64, members []int64,
+	ctx context.Context, tx *loggedTx, personID, absorbed, survivor int64, members []int64,
 ) (bool, error) {
 	owned, err := cardDAVBindingOwnershipTx(ctx, tx, personID, members)
 	if err != nil {
+		return false, err
+	}
+	// An importer upgrading a bare participant is not user confirmation.
+	// Carry the batch's claim only onto a previously unbound survivor.
+	var batchCandidate int64
+	var survivorBound bool
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE((
+		SELECT candidate_id FROM beeper_ghost_link_members WHERE participant_id=? AND person_id=?
+		),0), EXISTS (SELECT 1 FROM person_participants WHERE participant_id=?)`,
+		absorbed, personID, survivor).Scan(&batchCandidate, &survivorBound); err != nil {
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx,
@@ -1032,11 +1042,25 @@ func (s *Store) mergePersonBindingsTx(
 		}
 	}
 	filled, err := s.bindPersonParticipantsOwnedTx(ctx, tx, personID, survivors, owned)
-	if err == nil && !owned {
-		err = confirmCardDAVParticipantBindingsTx(ctx, tx, personID, survivors)
-	}
 	if err != nil {
 		return false, err
+	}
+	if !owned {
+		marks, args := sortedIDPlaceholders(survivors)
+		if err := clearCardDAVBindingOwnershipTx(ctx, tx, marks, append([]any{personID}, args...)); err != nil {
+			return false, err
+		}
+	}
+	if batchCandidate != 0 && !survivorBound {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO beeper_ghost_link_members(candidate_id,person_id,participant_id)
+			VALUES(?,?,?)`, batchCandidate, personID, survivor); err != nil {
+			return false, err
+		}
+	} else if removed > 0 && batchCandidate == 0 && survivorBound {
+		// A non-batch binding on the absorbed participant is independent support.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM beeper_ghost_link_members WHERE participant_id=?`, survivor); err != nil {
+			return false, err
+		}
 	}
 	if removed > 0 {
 		if err := s.markContactStateDirtyTx(ctx, tx, personID); err != nil {

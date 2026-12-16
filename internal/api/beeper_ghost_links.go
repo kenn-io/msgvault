@@ -27,16 +27,16 @@ func (s *Server) handleBeeperGhostLinks(w http.ResponseWriter, r *http.Request) 
 	if !decodeIdentityMatchJSON(w, r, &options) {
 		return
 	}
-	if err := options.Validate(); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
-		return
-	}
 	links, ok := s.store.(beeperGhostLinkStore)
 	if !ok {
 		writeError(w, http.StatusServiceUnavailable, "beeper_links_unavailable", "Beeper linking is unavailable")
 		return
 	}
 	result, err := links.LinkBeeperGhostParticipantsContext(r.Context(), options)
+	if errors.Is(err, store.ErrBeeperLinkOptions) {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	if errors.Is(err, store.ErrBeeperBatchNotFound) {
 		writeError(w, http.StatusNotFound, "beeper_batch_not_found", err.Error())
 		return
@@ -45,7 +45,7 @@ func (s *Server) handleBeeperGhostLinks(w http.ResponseWriter, r *http.Request) 
 		s.writeIdentityMatchError(w, err)
 		return
 	}
-	if !options.DryRun {
+	if !options.DryRun && (result.Links > 0 || result.Memberships > 0) {
 		s.refreshIdentityCacheState(r.Context())
 	}
 	w.Header().Set("Cache-Control", "no-store")

@@ -40,7 +40,7 @@ func TestParseGhost(t *testing.T) {
 			assert.Equal(t, strings.ToLower(tc.id), id)
 		}
 	}
-	for _, bad := range []string{"twitter_1:a", "@twitter_1", "@twitter_1:", "@twitter_:a", "@sh-twitter_x:a", "@twitter_1_2:a", "@_a_sh-twitter_1:a", "@__signal_" + signal + ":a", "@signal_123:a", "@sh-signal_+12025550100:a", "@signal_" + strings.ReplaceAll(signal, "-", "") + ":a", "@_a_imessagecloud_12025550100:a", "@instagram_12:a", "@twitter_1:bad server"} {
+	for _, bad := range []string{"@twitter_0:a", "@sh-telegram_000:a", "@signal_00000000-0000-0000-0000-000000000000:a", "twitter_1:a", "@twitter_1", "@twitter_1:", "@twitter_:a", "@sh-twitter_x:a", "@twitter_1_2:a", "@_a_sh-twitter_1:a", "@__signal_" + signal + ":a", "@signal_123:a", "@sh-signal_+12025550100:a", "@signal_" + strings.ReplaceAll(signal, "-", "") + ":a", "@_a_imessagecloud_12025550100:a", "@instagram_12:a", "@twitter_1:bad server"} {
 		_, id, ok := ParseGhost(bad)
 		assert.False(t, ok, bad)
 		assert.Empty(t, id)
