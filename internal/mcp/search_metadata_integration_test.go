@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -348,24 +347,14 @@ func TestConversationSearchTools(t *testing.T) {
 
 func TestConversationSearchAdapterBodyProbeBudget(t *testing.T) {
 	f := storetest.New(t)
-	for i := range 2 {
-		body := "needle"
-		if i == 1 {
-			// An extra probe at either the MCP or HTTP layer would put
-			// the match beyond the resulting half-budget scan.
-			body = "start" + strings.Repeat(" ", 600*1024) + "needle"
-		}
-		f.PersistEmail(storetest.EmailSpec{Thread: fmt.Sprintf("thread-%d", i), From: "writer@example.org", Body: body, SentAt: time.Unix(int64(i+100), 0).UTC()})
-	}
-	_, err := f.Store.BackfillFTS(nil)
-	require.NoError(t, err)
+	f.PersistBodySearchProbe()
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	adapter := metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store)
 	page := runTool[paginatedResponse[keywordItem]](t, ToolSearchMessageBodies, newTestHandlers(adapter).searchMessageBodies,
 		map[string]any{"query": "needle", "group_by": "conversation", "limit": float64(1)})
 	require.Len(t, page.Data, 1)
 	assert.True(t, page.HasMore)
-	assert.Equal(t, "thread-1", page.Data[0].SourceConversationID)
+	assert.Equal(t, "newer", page.Data[0].SourceConversationID)
 	require.NotEmpty(t, page.Data[0].Matches)
 	assert.Contains(t, page.Data[0].Matches[0].Snippet, "needle")
 }

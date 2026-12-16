@@ -74,6 +74,33 @@ func TestConversationSearchTableFixedColumnsAtEveryWidth(t *testing.T) {
 	assert.True(t, strings.HasSuffix(out.String(), "\n\nShowing 1 conversation\n"), "%q", out.String())
 }
 
+func TestConversationSearchTableShowsStateOnlyWhenNeeded(t *testing.T) {
+	hits := conversationTestHits()
+	for _, width := range []int{0, 80, 20} {
+		t.Run(strconv.Itoa(width), func(t *testing.T) {
+			var out bytes.Buffer
+			require.NoError(t, writeConversationSearchTableWidth(&out, hits, width))
+			assert.NotContains(t, out.String(), "STATE")
+
+			// User labels never count; only system labels reach the column.
+			hits[0].Labels = []string{"INBOX", "Project", "SENT"}
+			hits[1].Labels = []string{"TRASH", "DRAFT"}
+			out.Reset()
+			require.NoError(t, writeConversationSearchTableWidth(&out, hits, width))
+			assert.NotContains(t, out.String(), "INBOX")
+			assert.NotContains(t, out.String(), "Project")
+			lines := strings.Split(out.String(), "\n")
+			require.GreaterOrEqual(t, len(lines), 6)
+			assert.Equal(t, []string{"ID", "DATE", "WITH", "SUBJECT", "MATCHES", "STATE", "SNIPPET"}, strings.Fields(lines[0]))
+			assertTableColumn(t, lines[0], "STATE", lines[2], "SENT")
+			assertTableColumn(t, lines[0], "STATE", lines[3], "DRAFT,TRASH")
+			assertTableColumn(t, lines[0], "MATCHES", lines[3], "31337")
+			assert.True(t, strings.HasSuffix(out.String(), "\nShowing 2 conversations\n"), "%q", out.String())
+			hits[0].Labels, hits[1].Labels = nil, nil
+		})
+	}
+}
+
 func TestConversationSearchTableWidthZeroKeepsCellsComplete(t *testing.T) {
 	hits := conversationTestHits()
 	var out bytes.Buffer
