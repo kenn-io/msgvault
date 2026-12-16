@@ -11,6 +11,8 @@ import (
 	"go.kenn.io/msgvault/internal/store"
 )
 
+var errAnchorFormat = fmt.Errorf("%w: Enter a date in YYYY-MM-DD format, for example 2026-12-15, or an entry reference like msg:123.", ErrInvalidRequest)
+
 type personRef struct {
 	kind  string // "person" | "participant" | "email" | "name"
 	value string
@@ -70,7 +72,7 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 	}
 	prefix, rest, ok := strings.Cut(trimmed, ":")
 	if !ok {
-		return anchorRef{}, fmt.Errorf("%w: Enter a date in YYYY-MM-DD format, for example 2026-12-15, or an entry reference like msg:123.", ErrInvalidRequest)
+		return anchorRef{}, errAnchorFormat
 	}
 	switch strings.ToLower(prefix) {
 	case "msg", "conv":
@@ -86,6 +88,6 @@ func parseAnchorRef(raw string, loc *time.Location) (anchorRef, error) {
 		}
 		return anchorRef{kind: "evt", id: parsed.MessageID, raw: trimmed}, nil
 	default:
-		return anchorRef{}, fmt.Errorf("%w: unsupported --around prefix %q", ErrInvalidRequest, prefix)
+		return anchorRef{}, errAnchorFormat
 	}
 }
