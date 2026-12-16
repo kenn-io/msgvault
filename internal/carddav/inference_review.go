@@ -167,14 +167,14 @@ func (s *Service) publishCurrentUnlocked(ctx context.Context, mutation Mutation,
 		if plan.AddressBookID != autoPublishBookID {
 			return store.ErrCardDAVPublicationChanged
 		}
-		// Skip legacy group mappings before preparation can adopt the card
-		// or leave a desired update behind after a rejected write.
-		if r := source.Resource; r != nil {
-			if _, err := parseRemoteResource(r.Href, r.RemoteETag, r.RemoteBody); errors.Is(err, ErrGroupCard) {
-				return err
-			}
-		}
 		plan.AutoPublish = true
+	}
+	// Check the fenced remote body before a semantic no-op can adopt a
+	// legacy group or an update can leave a pending intent.
+	if r := source.Resource; r != nil {
+		if _, err := parseRemotePersonCard(r.RemoteBody); errors.Is(err, ErrGroupCard) {
+			return err
+		}
 	}
 	var prepared *store.CardDAVPublication
 	if token == "" {
@@ -197,7 +197,6 @@ func (s *Service) publishCurrentUnlocked(ctx context.Context, mutation Mutation,
 		}
 		return nil
 	}
-	prepared.DeferBindingCleanup = plan.AutoPublish
 	return s.executeMutation(ctx, prepared)
 }
 

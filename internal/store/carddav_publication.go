@@ -20,6 +20,7 @@ const (
 var (
 	ErrCardDAVPublicationNotFound = errors.New("CardDAV publication not found")
 	ErrCardDAVPublicationPending  = errors.New("CardDAV publication mutation is pending")
+	ErrCardDAVPublicationHeld     = errors.New("CardDAV publication held for conflict or identity review")
 	ErrCardDAVPublicationChanged  = errors.New("CardDAV publication changed since it was read")
 	ErrCardDAVPublicationMismatch = errors.New("CardDAV canonical resource does not match publication intent")
 	ErrCardDAVResourceAmbiguous   = errors.New("multiple CardDAV resources are mapped to this person")
@@ -57,9 +58,6 @@ type CardDAVPublicationPlan struct {
 }
 
 type CardDAVPublication struct {
-	// The policy sweep cleans up once after all its commits. A pending
-	// operation recovered on a later run uses normal per-write cleanup.
-	DeferBindingCleanup       bool
 	ConflictOwned             bool
 	OutgoingEnvelopeMetadata  []byte
 	ApprovedBodySHA256        *string
@@ -172,12 +170,13 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 			return fmt.Errorf("lock CardDAV publication account: %w", err)
 		}
 		var bookRevision int64
+		var policy string
 		var canCreate, canUpdate, canDelete sql.NullBool
-		if err := tx.QueryRowContext(ctx, `SELECT sync_revision, can_create, can_update, can_delete
+		if err := tx.QueryRowContext(ctx, `SELECT sync_revision, publish_policy, can_create, can_update, can_delete
 			FROM carddav_address_books
 			WHERE id = ? AND is_write_target = TRUE AND is_subscribed = TRUE`+
 			s.dialect.SelectForUpdate(), plan.AddressBookID).Scan(
-			&bookRevision, &canCreate, &canUpdate, &canDelete,
+			&bookRevision, &policy, &canCreate, &canUpdate, &canDelete,
 		); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrCardDAVNoWriteTarget
@@ -203,6 +202,17 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 			if !eligible {
 				prepared = &CardDAVPublication{PersonID: plan.PersonID, Noop: true}
 				return nil
+			}
+		} else if plan.Desired && !plan.ExplicitPublish && policy == "all" {
+			// A source-book conflict can arise after enrollment without
+			// changing the target's review fence.
+			var held bool
+			if err := tx.QueryRowContext(ctx, `SELECT (`+cardDAVPublicationHeld+`)
+				FROM persons p WHERE p.id = ?`, plan.PersonID).Scan(&held); err != nil {
+				return err
+			}
+			if held {
+				return ErrCardDAVPublicationHeld
 			}
 		}
 		inference, err := s.getCardDAVInferenceExportStateTx(ctx, tx, plan.PersonID)
@@ -825,7 +835,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 		if err := s.resolvePublicationConflictAuditTx(ctx, tx, pending); err != nil {
 			return err
 		}
-		if pending.ResolutionConflictID == 0 && !pending.DeferBindingCleanup {
+		if pending.ResolutionConflictID == 0 {
 			return s.cleanupCardDAVParticipantBindingsTx(ctx, tx)
 		}
 		return nil

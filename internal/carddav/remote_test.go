@@ -23,6 +23,7 @@ type memoryRemote struct {
 	cards   map[string][]byte
 	etags   map[string]string
 	version int
+	pullErr error
 	puts    int
 	// writeErr, when set, fails every write before it is sent.
 	writeErr error
@@ -45,6 +46,9 @@ func (m *memoryRemote) Discover(context.Context, string) (Discovery, error) { re
 func (m *memoryRemote) Pull(
 	_ context.Context, _ store.CardDAVAddressBook, _ string, _ *Budget,
 ) (store.CardDAVSyncPlan, error) {
+	if m.pullErr != nil {
+		return store.CardDAVSyncPlan{}, m.pullErr
+	}
 	plan := store.CardDAVSyncPlan{ReplaceAll: true, NextSyncToken: strconv.Itoa(m.version)}
 	for href, body := range m.cards {
 		resource, err := parseRemoteResource(href, m.etags[href], body)

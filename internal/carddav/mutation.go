@@ -48,7 +48,7 @@ func (s *Service) ReconcilePublications(ctx context.Context) error {
 	if err := s.recoverPendingConflictMutations(ctx); err != nil {
 		return err
 	}
-	return s.reconcilePublications(ctx, nil, false)
+	return s.reconcilePublications(ctx, nil, false, nil)
 }
 
 // recoverPendingPublications resolves only ambiguous in-flight mutations.
@@ -60,10 +60,10 @@ func (s *Service) recoverPendingPublications(ctx context.Context) (map[int64]boo
 	if err := s.recoverPendingConflictMutations(ctx); err != nil {
 		return recovered, err
 	}
-	return recovered, s.reconcilePublications(ctx, recovered, true)
+	return recovered, s.reconcilePublications(ctx, recovered, true, nil)
 }
 
-func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64]bool, pendingOnly bool) error {
+func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64]bool, pendingOnly bool, result *SyncResult) error {
 	ids, err := s.scopedPublicationIDs(ctx)
 	if err != nil {
 		return err
@@ -80,7 +80,11 @@ func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64
 		if isGlobalSyncFailure(ctx, err) {
 			return err
 		}
-		if publicationNeedsReview(err) || (pendingOnly && errors.Is(err, ErrGroupCard)) {
+		if publicationNeedsReview(err) || (pendingOnly && errors.Is(err, ErrGroupCard)) ||
+			(result != nil && publicationMappingBlocked(err)) {
+			if result != nil {
+				result.PublicationHeld++
+			}
 			continue
 		}
 		if err != nil {
@@ -90,23 +94,15 @@ func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64
 	return errors.Join(failures...)
 }
 
-func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddressBook, result *SyncResult) (retErr error) {
+func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddressBook, result *SyncResult) error {
 	ids, held, err := s.store.ListCardDAVAutoPublishPersonIDsContext(ctx, book.AccountID)
 	if err != nil {
 		return err
 	}
-	result.PublicationHeld = held
+	result.PublicationHeld += held
 	if len(ids) == 0 {
 		return nil
 	}
-	defer func() {
-		if result.AutoPublished > 0 {
-			// Committed writes still need cleanup if a later write timed out.
-			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.operationTimeout())
-			defer cancel()
-			retErr = errors.Join(retErr, s.store.CleanupCardDAVParticipantBindingsContext(cleanupCtx))
-		}
-	}()
 	// Each successful pull advances this revision. Rotate so a slow or
 	// review-blocked prefix cannot consume every short sync window.
 	start := int(book.SyncRevision % int64(len(ids)))
@@ -126,7 +122,7 @@ func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddress
 			result.AutoPublished++
 		case isGlobalSyncFailure(ctx, err):
 			return err
-		case publicationNeedsReview(err), errors.Is(err, ErrGroupCard), errors.Is(err, store.ErrCardDAVResourceAmbiguous):
+		case publicationNeedsReview(err), publicationMappingBlocked(err):
 			result.PublicationHeld++
 		case errors.Is(err, store.ErrCardDAVNoWriteTarget), errors.Is(err, store.ErrPersonNotFound), errors.Is(err, store.ErrCardDAVPublicationChanged):
 			continue
@@ -138,7 +134,12 @@ func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddress
 }
 
 func publicationNeedsReview(err error) bool {
-	return errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired)
+	return errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired) ||
+		errors.Is(err, store.ErrCardDAVPublicationHeld)
+}
+
+func publicationMappingBlocked(err error) bool {
+	return errors.Is(err, ErrGroupCard) || errors.Is(err, store.ErrCardDAVResourceAmbiguous)
 }
 
 func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64, pendingOnly bool) (bool, error) {
@@ -496,13 +497,14 @@ func (s *Service) executeMutation(ctx context.Context, pending *store.CardDAVPub
 		}
 		return err
 	}
-	if pending.PendingOperation == store.CardDAVMutationUpdate || pending.PendingOperation == store.CardDAVMutationDelete {
+	// Ordinary updates already checked the fenced source before preparation.
+	if (conflictScoped && pending.PendingOperation == store.CardDAVMutationUpdate) || pending.PendingOperation == store.CardDAVMutationDelete {
 		resource, err := s.store.GetCardDAVResourceContext(ctx, pending.AddressBookID, pending.Href)
 		if err != nil && !errors.Is(err, store.ErrCardDAVResourceNotFound) {
 			return err
 		}
 		if err == nil && len(resource.RemoteBody) > 0 {
-			_, parseErr := parseRemoteResource(resource.Href, resource.RemoteETag, resource.RemoteBody)
+			_, parseErr := parseRemotePersonCard(resource.RemoteBody)
 			if errors.Is(parseErr, ErrGroupCard) {
 				return ErrGroupCard
 			}

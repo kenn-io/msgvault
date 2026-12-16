@@ -332,12 +332,14 @@ People imported from another book can appear twice on devices showing both.
 After a successful pull of the target, sync publishes eligible people,
 including anyone created or promoted since the last run. Large directories
 can take several runs. If the sync window runs short, the run reports
-incomplete publication and the next sync continues with the remaining people.
+`partial` with `safety_limit`. The next sync continues with the remaining people.
 People waiting for inferred-fact review or conflict
 resolution stay on hold. This includes unresolved edits in another book
 and people who might match the same card. Sync also skips groups and
 ambiguous mappings. `msgvault sync-carddav` reports how many people it
-newly published or adopted and how many it held for review.
+newly published or adopted and how many it held for review. These counts
+appear in the live sync response only. Run history keeps the status and
+error code.
 
 Unpublishing someone or accepting a remote deletion in a conflict keeps
 them off that book until you explicitly publish them again. This applies

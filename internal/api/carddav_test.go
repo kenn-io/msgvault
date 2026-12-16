@@ -1694,6 +1694,19 @@ func TestCardDAVPublicationStateRouteRequiresAuthAndReturnsState(t *testing.T) {
 	assert.NotContains(authorized.Body.String(), "href")
 }
 
+func TestCardDAVUnpublishUnknownPersonWithTarget(t *testing.T) {
+	t.Parallel()
+	cfg, st, _ := savedCardDAVFixture(t)
+	client, err := carddav.NewClient(carddav.ClientOptions{CredentialOrigin: mustURL(t, cfg.CardDAV.BaseURL)})
+	require.NoError(t, err)
+	books, err := st.ListCardDAVAddressBooksContext(t.Context(), store.AllCardDAVAccounts)
+	require.NoError(t, err)
+	require.Len(t, books, 1)
+	require.True(t, books[0].IsWriteTarget)
+	resp := cardDAVRouteResponse(t, carddav.NewService(st, client), http.MethodDelete, "/api/v1/carddav/publications/999999", "")
+	assert.Equal(t, http.StatusNotFound, resp.Code, resp.Body.String())
+}
+
 func TestCardDAVUnpublishReturnsDesiredFalseWhenPublicationIsGone(t *testing.T) {
 	t.Parallel()
 	resp := cardDAVRouteResponse(t, cardDAVErrorFixture{
