@@ -9,6 +9,7 @@ import (
 // until they have enough usable entries.
 type ReplyMessages struct {
 	Channel           ActivityChannel
+	Pending           bool
 	Key               string
 	History, Examples []TimelineMessage
 }
@@ -74,17 +75,31 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 			return err
 		}
 		if len(rows) == 0 {
-			return ErrMessageNotFound
+			scope, scopeArgs := sourceScopeClause(ctx, "m.source_id")
+			var pending bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM messages m
+				JOIN sources src ON src.id=m.source_id
+				JOIN activity_projection_queue q ON q.message_id=m.id
+				WHERE m.conversation_id=? AND q.revision>q.processed_revision AND `+FullMessageWhere("m")+scope+` AND `+LiveMessagesWhere("m", true)+
+				` AND NOT `+s.activityUnsentSQL()+` AND NOT COALESCE(m.hidden_text_present, FALSE))`,
+				append([]any{conversationID}, scopeArgs...)...).Scan(&pending)
+			if err != nil {
+				return err
+			}
+			if !pending {
+				return ErrMessageNotFound
+			}
+			result.Pending = true
+			return nil
 		}
 		current := rows[0]
 		result.Channel = current.Channel
 		if current.Channel != ChannelEmail && current.Channel != ChannelChat {
 			return nil
 		}
-		base += ` AND ae.ref_kind='message' AND ae.conversation_id<>?
+		base += ` AND ae.ref_kind='message'
 			AND (ae.direction IN ('inbound','outbound') OR
 			     (ae.direction='observed' AND ae.channel='chat' AND m.source_is_from_me=FALSE AND m.sender_id IS NOT NULL))`
-		args = append(args, conversationID)
 		key, predicate, values := current.audiencePredicate()
 		result.Key = key
 		if predicate == "" {
@@ -93,13 +108,14 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 		base += " AND " + predicate
 		args = append(args, values...)
 
-		// Limit after ranking, so a busy conversation occupies one history
-		// slot. A separate message pool can supply several examples per day.
-		history := `WITH eligible AS (` + base + `), ranked AS (
-			SELECT eligible.*, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY occurred_at DESC, message_id DESC) AS rn FROM eligible)
-			SELECT ` + columns + ` FROM ranked r WHERE r.rn=1
-			ORDER BY r.occurred_at DESC, r.message_id DESC LIMIT 50`
-		rows, err = s.replyRows(ctx, tx, history, args...)
+		// Bound both the number of conversations and fallback messages per
+		// conversation; callers choose the first usable body in each.
+		history := `WITH eligible AS (` + base + ` AND ae.conversation_id<>?), ranked AS (
+			SELECT eligible.*, ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY occurred_at DESC, message_id DESC) AS rn FROM eligible),
+			chosen AS (SELECT conversation_id FROM ranked WHERE rn=1 ORDER BY occurred_at DESC, message_id DESC LIMIT 50)
+			SELECT ` + columns + ` FROM ranked r WHERE r.rn<=10 AND r.conversation_id IN (SELECT conversation_id FROM chosen)
+			ORDER BY r.occurred_at DESC, r.message_id DESC`
+		rows, err = s.replyRows(ctx, tx, history, append(append([]any{}, args...), conversationID)...)
 		if err != nil {
 			return err
 		}
@@ -116,9 +132,9 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 			SELECT ` + columns + ` FROM turns r
 			JOIN eligible p ON p.message_id=COALESCE(r.reply_to_message_id, r.previous_id)
 				AND p.conversation_id=r.conversation_id AND p.direction IN ('inbound','observed') AND p.occurred_at<=r.occurred_at
-			WHERE r.direction='outbound'` + parentFilter + `
+			WHERE r.direction='outbound' AND (r.occurred_at<? OR (r.occurred_at=? AND r.message_id<?))` + parentFilter + `
 			ORDER BY r.occurred_at DESC, r.message_id DESC LIMIT 50`
-		rows, err = s.replyRows(ctx, tx, examples, append(args, current.Channel)...)
+		rows, err = s.replyRows(ctx, tx, examples, append(append([]any{}, args...), current.Channel, current.OccurredAt, current.OccurredAt, current.ID)...)
 		if err != nil {
 			return err
 		}
@@ -133,8 +149,10 @@ func (r replyRow) audiencePredicate() (string, string, []any) {
 		if len(r.Counterparts) == 0 && (r.kind == "email_thread" || r.kind == "direct_chat") {
 			return "", "", nil
 		}
-		// (source_id, source_conversation_id) is unique. A channel
-		// cannot match another conversation after excluding itself.
+		// A channel is its own audience even when its roster has one member.
+		if r.kind == "channel" && r.Channel == ChannelChat {
+			return "group", "c.id=?", []any{r.ConversationID}
+		}
 		if !r.completeGroup() {
 			return "group", "", nil
 		}
@@ -183,6 +201,11 @@ func (r replyRow) groupPredicate() (string, []any) {
 		args = []any{r.ID, r.ID, r.ID, r.ID}
 		column, kind = "m.id", "c.conversation_type='email_thread'"
 	}
+	if r.Channel == ChannelEmail && len(r.Counterparts) > 0 {
+		id := r.Counterparts[0].ParticipantID
+		kind += ` AND (m.sender_id=? OR m.id IN (SELECT mr.message_id FROM message_recipients mr WHERE mr.participant_id=? AND mr.recipient_type IN ('from','to','cc','bcc')))`
+		args = append([]any{id, id}, args...)
+	}
 	return kind + " AND NOT EXISTS (" + set("?") + " EXCEPT " + set(column) +
 		") AND NOT EXISTS (" + set(column) + " EXCEPT " + set("?") + ")", args
 }
@@ -193,6 +216,10 @@ func (r replyRow) matching(rows []replyRow) []TimelineMessage {
 		if r.direct() {
 			if !candidate.direct() || candidate.Counterparts[0].PersonID != r.Counterparts[0].PersonID ||
 				candidate.Counterparts[0].ParticipantID != r.Counterparts[0].ParticipantID {
+				continue
+			}
+		} else if r.kind == "channel" {
+			if candidate.kind != "channel" || candidate.ConversationID != r.ConversationID {
 				continue
 			}
 		} else if !candidate.completeGroup() {

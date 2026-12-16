@@ -148,7 +148,7 @@ func TestReplyContextGroups(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, f.Store.AddAccountIdentity(src.ID, owner, "manual"))
 	current := replyChat(t, f, src, "current", "group_chat", at, me, a, b)
-	equal := replyChat(t, f, src, "equal", "group_chat", at, me, b, a)
+	equal := replyChat(t, f, src, "equal", "group_chat", at.Add(-time.Minute), me, b, a)
 	replyChat(t, f, src, "subset", "group_chat", at, me, a)
 	replyChat(t, f, src, "superset", "group_chat", at, me, a, b, c)
 	replyChat(t, f, src, "different", "group_chat", at, me, a, c)
@@ -163,8 +163,8 @@ func TestReplyContextGroups(t *testing.T) {
 	currentMail := f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner, other}, Body: "current", SentAt: at})
 	// Some archives keep the sender only in messages.sender_id.
 	require.NoError(t, f.Store.ReplaceMessageRecipients(currentMail, "from", nil, nil))
-	f.PersistEmail(storetest.EmailSpec{Thread: "same", From: other, To: []string{peer, owner}, Body: "same", SentAt: at})
-	f.PersistEmail(storetest.EmailSpec{Thread: "same", From: owner, To: []string{other, peer}, Body: "email response", SentAt: at.Add(time.Minute)})
+	f.PersistEmail(storetest.EmailSpec{Thread: "same", From: other, To: []string{peer, owner}, Body: "same", SentAt: at.Add(-2 * time.Minute)})
+	f.PersistEmail(storetest.EmailSpec{Thread: "same", From: owner, To: []string{other, peer}, Body: "email response", SentAt: at.Add(-time.Minute)})
 	f.PersistEmail(storetest.EmailSpec{Thread: "subset", From: peer, To: []string{owner}, Body: "subset", SentAt: at})
 	f.PersistEmail(storetest.EmailSpec{Thread: "superset", From: peer, To: []string{owner, other}, Bcc: []string{"third@example.com"}, Body: "superset", SentAt: at})
 
@@ -258,7 +258,7 @@ func TestReplyContextVisibility(t *testing.T) {
 	incoming := func(thread string) int64 {
 		return f.PersistEmail(storetest.EmailSpec{Thread: thread, From: peer, To: []string{owner}, Body: "question", SentAt: at})
 	}
-	current := incoming("")
+	current := f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "question", SentAt: at.Add(time.Hour)})
 	var ids []int64
 	for i, body := range []string{"dedup", "source deleted", "draft", "hidden", "password: Example123!", "\n> only quote", "allowed"} {
 		thread := fmt.Sprintf("previous-%d", i)
@@ -276,7 +276,7 @@ func TestReplyContextVisibility(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, out.Reply.Examples, 1)
 	assert.Equal(t, "allowed", out.Reply.Examples[0].Text.Text)
-	require.Len(t, out.History, 5)
+	require.Len(t, out.History, 7)
 	assert.Equal(t, "allowed", out.History[0].Message.Snippet.Text)
 	for _, entry := range out.History[1:] {
 		assert.Equal(t, "question", entry.Message.Snippet.Text)
@@ -326,4 +326,53 @@ func TestReplyContextEmpty(t *testing.T) {
 	assert.True(t, out.ActivityPending)
 	assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
 	assert.Equal(t, "activity_pending", out.Reply.ExamplesReason)
+}
+
+func TestReplyContextReviewRegressions(t *testing.T) {
+	f := storetest.New(t)
+	at := time.Date(2026, 1, 10, 12, 0, 0, 0, time.UTC)
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "question", SentAt: at})
+	f.PersistEmail(storetest.EmailSpec{From: owner, To: []string{peer}, Body: "prior reply", SentAt: at.Add(time.Minute)})
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{owner}, Body: "anchor", SentAt: at.Add(2 * time.Minute)})
+	f.PersistEmail(storetest.EmailSpec{Thread: "future", From: peer, To: []string{owner}, Body: "future question", SentAt: at.Add(3 * time.Minute)})
+	f.PersistEmail(storetest.EmailSpec{Thread: "future", From: owner, To: []string{peer}, Body: "future reply", SentAt: at.Add(4 * time.Minute)})
+	f.PersistEmail(storetest.EmailSpec{Thread: "older", From: peer, To: []string{owner}, Body: "usable history", SentAt: at})
+	f.PersistEmail(storetest.EmailSpec{Thread: "older", From: peer, To: []string{owner}, Body: "\n> quoted only", SentAt: at.Add(time.Minute)})
+	me := f.EnsureParticipant(owner, "", "example.com")
+	a := f.EnsureParticipant(peer, "", "example.com")
+	src, err := f.Store.GetOrCreateSource("teams", "test-team-review")
+	require.NoError(t, err)
+	require.NoError(t, f.Store.AddAccountIdentity(src.ID, owner, "manual"))
+	channel := replyChat(t, f, src, "review-channel", "channel", at, me, a)
+	replyChat(t, f, src, "other-review-channel", "channel", at, me, a)
+	// Make the latest channel message an inbound anchor, leaving the prior reply usable.
+	_, err = f.Store.PersistMessageContext(t.Context(), &store.MessagePersistData{Message: &store.Message{SourceID: src.ID, ConversationID: channel, SourceMessageID: "channel-anchor", MessageType: "teams", SenderID: sql.NullInt64{Int64: a, Valid: true}, SentAt: sql.NullTime{Time: at.Add(time.Minute), Valid: true}}, Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{a}}, {Type: "to", ParticipantIDs: []int64{me}}}, BodyText: sql.NullString{String: "anchor", Valid: true}})
+	require.NoError(t, err)
+	archive := projectReplies(t, f)
+	out, err := timeline.Build(t.Context(), archive, replyRequest(f.ConvID))
+	require.NoError(t, err)
+	if assert.Len(t, out.History, 2) {
+		assert.Equal(t, "usable history", out.History[1].Message.Snippet.Text)
+	}
+	if assert.Len(t, out.Reply.Examples, 1) {
+		assert.Equal(t, "prior reply", out.Reply.Examples[0].Text.Text)
+	}
+	out, err = timeline.Build(t.Context(), archive, replyRequest(channel))
+	require.NoError(t, err)
+	assert.Empty(t, out.History)
+	if assert.Len(t, out.Reply.Examples, 1) {
+		assert.Equal(t, "review-channel response", out.Reply.Examples[0].Text.Text)
+	}
+	pending := f.PersistEmail(storetest.EmailSpec{Thread: "unindexed", From: peer, To: []string{owner}, Body: "pending", SentAt: at})
+	var pendingConv int64
+	require.NoError(t, f.Store.DB().QueryRowContext(t.Context(), f.Store.Rebind("SELECT conversation_id FROM messages WHERE id=?"), pending).Scan(&pendingConv))
+	out, err = timeline.Build(t.Context(), archive, replyRequest(pendingConv))
+	if !assert.NoError(t, err) {
+		return
+	}
+	assert.Equal(t, "activity_pending", out.Reply.HistoryReason)
+	assert.Equal(t, "activity_pending", out.Reply.ExamplesReason)
+	scoped := sourcescope.WithSourceIDs(t.Context(), []int64{src.ID})
+	_, err = timeline.Build(scoped, archive, replyRequest(pendingConv))
+	assert.ErrorIs(t, err, timeline.ErrUnknownReference)
 }

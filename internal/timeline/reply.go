@@ -29,6 +29,11 @@ func buildReply(ctx context.Context, src Sources, req Request, loc *time.Locatio
 	if err != nil {
 		return err
 	}
+	if messages.Pending {
+		out.ActivityPending = true
+		out.Reply = &ReplyContext{ConversationID: ref.id, Examples: []ReplyExample{}, HistoryReason: "activity_pending", ExamplesReason: "activity_pending"}
+		return nil
+	}
 	reply := &ReplyContext{
 		ConversationID: ref.id, Channel: string(messages.Channel),
 		Key: messages.Key, Examples: []ReplyExample{},
@@ -43,7 +48,11 @@ func buildReply(ctx context.Context, src Sources, req Request, loc *time.Locatio
 		return nil
 	}
 
+	seen := make(map[int64]bool)
 	for _, m := range messages.History {
+		if seen[m.ConversationID] {
+			continue
+		}
 		text, err := replyText(ctx, src.Store, m.ID)
 		if err != nil {
 			return err
@@ -51,6 +60,7 @@ func buildReply(ctx context.Context, src Sources, req Request, loc *time.Locatio
 		if text == "" {
 			continue
 		}
+		seen[m.ConversationID] = true
 		m.Snippet = text
 		out.History = append(out.History, messageToEntry(m, req.Scope, false))
 		if len(out.History) == 10 {

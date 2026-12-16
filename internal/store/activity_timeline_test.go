@@ -637,7 +637,7 @@ func TestReplyMessagesParentAndAudience(t *testing.T) {
 		require.NoError(t, f.Store.SetMessageReplyContext(t.Context(), id, parent))
 		return id
 	}
-	incoming("", peer)
+	f.PersistEmail(storetest.EmailSpec{From: peer, To: []string{storetest.OwnerAddress}, SentAt: at.Add(time.Hour)})
 	// The sender, not another person who used this same thread, must
 	// match the draft. An explicit parent takes precedence over adjacency.
 	unrelated := incoming("mixed", other)
