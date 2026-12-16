@@ -20,11 +20,6 @@ class MailFileImport {
   fileName = $derived(unquoteMailPath(this.path.trim()).split(/[\\/]/).pop()!);
   #runId?: string;
 
-  #finish(state: State): void {
-    this.state = state;
-    this.ended++;
-  }
-
   async start(client: APIClient): Promise<void> {
     if (this.state === 'running' || this.state === 'stopping') return;
     const runId = createBrowserRequestID();
@@ -35,21 +30,20 @@ class MailFileImport {
       const { stdout, stderr } = await importMailFile(client, this.path.trim(), this.email.trim(), runId);
       this.output = stdout;
       this.details = stderr.trim();
-      this.#finish('done');
+      this.state = 'done';
     } catch (err) {
       if (err instanceof CLIRunError) {
         this.output = err.stdout;
         this.details = err.stderr.trim();
       }
-      if (err instanceof CLIRunError && err.interrupted) {
-        this.error = '';
-        this.#finish('stopped');
-      } else {
+      if (err instanceof CLIRunError && err.interrupted) this.state = 'stopped';
+      else {
         const message = err instanceof Error ? err.message : String(err);
         this.error = mailFileNotFound(message) ?? message;
-        this.#finish('failed');
+        this.state = 'failed';
       }
     }
+    this.ended++;
   }
 
   /** Request cancellation until the import registers or finishes. */
@@ -57,15 +51,11 @@ class MailFileImport {
     if (this.state !== 'running' || !this.#runId) return;
     const runId = this.#runId;
     this.state = 'stopping';
-    this.error = '';
     while (this.state === 'stopping' && this.#runId === runId) {
       try {
         if (await cancelMailFileImport(client, runId)) return;
-      } catch (err) {
-        if (this.state === 'stopping' && this.#runId === runId) {
-          this.state = 'running';
-          this.error = `Could not cancel import: ${err instanceof Error ? err.message : String(err)}`;
-        }
+      } catch {
+        if (this.state === 'stopping' && this.#runId === runId) this.state = 'running';
         return;
       }
       if (this.state === 'stopping' && this.#runId === runId) await new Promise(resolve => setTimeout(resolve, 1000));
