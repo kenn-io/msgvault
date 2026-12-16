@@ -421,19 +421,51 @@ func (r *run) tokens(ctx context.Context, recipientID int64, direct bool) ([]str
 	}
 	recipient := r.recipients[recipientID]
 	tokens := recipientIDs(recipient, "", "pni:", "tel:")
-	if recipient.ACI != "" {
-		aliases, err := r.authorTokenAliases(ctx, recipient.ACI)
-		if err != nil {
-			return nil, err
-		}
-		for _, alias := range aliases {
-			if !slices.Contains(tokens, alias) {
-				tokens = append(tokens, alias)
-			}
+	aliases, err := r.recipientAliases(ctx, recipient)
+	if err != nil {
+		return nil, err
+	}
+	for _, alias := range aliases {
+		if !slices.Contains(tokens, alias) {
+			tokens = append(tokens, alias)
 		}
 	}
 	r.authorTokens[recipientID] = tokens
 	return tokens, nil
+}
+
+// recipientAliases only follows a PNI back to an ACI for a PNI-only group
+// author. A phone number can belong to a different participant.
+func (r *run) recipientAliases(ctx context.Context, recipient sigRecipient) ([]string, error) {
+	if recipient.ACI != "" {
+		return r.authorTokenAliases(ctx, recipient.ACI)
+	}
+	if recipient.PNI == "" || recipient.E164 != "" {
+		return nil, nil
+	}
+	pid, _, err := r.imp.store.ParticipantByIdentifierContext(ctx, PNIIdentifierType, recipient.PNI)
+	if err != nil {
+		return nil, fmt.Errorf("look up Signal PNI: %w", err)
+	}
+	if pid == 0 {
+		return nil, nil
+	}
+	identity, err := r.imp.store.GetParticipantIdentityContext(ctx, []int64{pid})
+	if err != nil {
+		return nil, fmt.Errorf("read Signal PNI identity: %w", err)
+	}
+	var acis []string
+	for _, identifier := range identity.Identifiers {
+		if identifier.Type != ACIIdentifierType {
+			continue
+		}
+		aci := normalizeACI(identifier.Value)
+		if aci == "" || len(acis) != 0 {
+			return nil, nil // no unambiguous archived ACI
+		}
+		acis = append(acis, aci)
+	}
+	return acis, nil
 }
 
 func (r *run) directChatTitle(recipientID int64) string {
@@ -632,12 +664,13 @@ func (r *run) skipThread(ctx context.Context, thread sigThread) error {
 
 // pendingMessage is a message row that passed the filters, with its ID.
 type pendingMessage struct {
-	row      sigMessage
-	chatID   string
-	id       string
-	aliases  []string // older IDs the archive may hold the message under
-	rootID   int64
-	senderID int64
+	row       sigMessage
+	chatID    string
+	id        string
+	aliases   []string // older IDs the archive may hold the message under
+	rekeyFrom string   // archived ID the write replaces with id in its transaction
+	rootID    int64
+	senderID  int64
 }
 
 func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvID string, messages []sigMessage, conversation store.ConversationPersistData, members []int64) (int64, error) {
@@ -705,10 +738,7 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 			break
 		}
 		rowAttachments := attachments[p.row.RowID]
-		archivedID, isExisting, err := r.resolveArchivedID(ctx, existing, &p)
-		if err != nil {
-			return added, err
-		}
+		archivedID, isExisting := r.resolveArchivedID(ctx, existing, &p)
 		if p.row.RemoteDeleted != 0 && !isExisting {
 			r.summary.MessagesSkipped++
 			continue
@@ -720,15 +750,7 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 		messageID, err := r.writeMessage(ctx, conversationID, archivedID, conversation, members, p, rowAttachments,
 			reactionsRead, rowReactions, mentions[p.row.RowID])
 		if messageID != 0 {
-			if isExisting {
-				r.summary.MessagesUpdated++
-			} else {
-				// Pre-191 backups can repeat a message; a later copy is an update.
-				existing[p.id] = messageID
-				r.written++
-				r.summary.MessagesAdded++
-				added++
-			}
+			added += r.recordWrite(existing, p, messageID, isExisting)
 		}
 		if err != nil {
 			if ctx.Err() != nil {
@@ -742,31 +764,83 @@ func (r *run) importBatch(ctx context.Context, conversationID int64, sourceConvI
 	return added, nil
 }
 
-// resolveArchivedID finds p in the archive and moves a live message's alias
-// to its preferred ID. An unsend only updates the existing row.
-func (r *run) resolveArchivedID(ctx context.Context, existing map[string]int64, p *pendingMessage) (int64, bool, error) {
+// resolveArchivedID keeps the archived key on unsend. Only a live write
+// can upgrade a phone or PNI key, in the same transaction as the restore.
+func (r *run) resolveArchivedID(ctx context.Context, existing map[string]int64, p *pendingMessage) (int64, bool) {
 	preferredID := p.id
 	archivedID, isExisting := keepArchivedID(existing, p)
 	if !isExisting || p.id == preferredID {
-		return archivedID, isExisting, nil
+		return archivedID, isExisting
 	}
 	if p.row.RemoteDeleted != 0 {
 		// A former group member may appear only on the unsend. Bind their
 		// identifiers for ACI-only reruns, keeping the key for older backups.
-		_, _, err := r.participant(ctx, p.senderID)
-		return archivedID, true, err
+		// A failure is already counted; the unsend itself still applies.
+		_, _, _ = r.participant(ctx, p.senderID)
+		return archivedID, true
 	}
-	rekeyed, err := r.imp.store.RekeyMessageSourceID(ctx, archivedID, p.id, preferredID)
+	_, token, _, _ := parseGroupMessageID(p.id)
+	if strings.HasPrefix(token, "tel:") || (strings.HasPrefix(token, "pni:") && r.recipients[p.senderID].ACI != "") {
+		p.rekeyFrom, p.id = p.id, preferredID
+	}
+	return archivedID, true
+}
+
+// recordWrite counts a committed write and returns 1 for a new message. A
+// committed rekey moves the message to its preferred ID in existing.
+func (r *run) recordWrite(existing map[string]int64, p pendingMessage, messageID int64, isExisting bool) int64 {
+	if isExisting {
+		r.summary.MessagesUpdated++
+		if p.rekeyFrom != "" {
+			delete(existing, p.rekeyFrom)
+			existing[p.id] = messageID
+		}
+		return 0
+	}
+	// Pre-191 backups can repeat a message; a later copy is an update.
+	existing[p.id] = messageID
+	r.written++
+	r.summary.MessagesAdded++
+	return 1
+}
+
+// persistMessage rolls back any key change if the live message or its
+// deletion mark cannot be updated.
+func (r *run) persistMessage(ctx context.Context, archivedID int64, p pendingMessage, data *store.MessagePersistData) (int64, error) {
+	st := r.imp.store
+	if archivedID == 0 {
+		return st.PersistMessageContext(ctx, data)
+	}
+	var messageID int64
+	err := st.WithSourceWriteTxContext(ctx, r.sourceID, func(ctx context.Context) error {
+		if err := r.rekeyArchived(ctx, archivedID, p); err != nil {
+			return err
+		}
+		var err error
+		if messageID, err = st.PersistMessageContext(ctx, data); err != nil {
+			return err
+		}
+		if err := st.ClearMessageDeletedFromSourceContext(ctx, r.sourceID, p.id); err != nil {
+			return fmt.Errorf("clear Signal message deletion: %w", err)
+		}
+		return nil
+	})
+	return messageID, err
+}
+
+// rekeyArchived runs inside the live message's transaction.
+func (r *run) rekeyArchived(ctx context.Context, archivedID int64, p pendingMessage) error {
+	if p.rekeyFrom == "" {
+		return nil
+	}
+	rekeyed, err := r.imp.store.RekeyMessageSourceID(ctx, archivedID, p.rekeyFrom, p.id)
 	if err != nil {
-		return 0, false, err
+		return err
 	}
 	if !rekeyed {
-		return 0, false, fmt.Errorf("message %s changed; run the import again", p.id)
+		return fmt.Errorf("message %s changed; run the import again", p.rekeyFrom)
 	}
-	delete(existing, p.id)
-	existing[preferredID] = archivedID
-	p.id = preferredID
-	return archivedID, true, nil
+	return nil
 }
 
 // keepArchivedID resolves p to the ID the archive already holds it under,
@@ -952,22 +1026,7 @@ func (r *run) writeMessage(
 		}
 		data.Reactions = &refs
 	}
-	var messageID int64
-	if archivedID == 0 {
-		messageID, err = st.PersistMessageContext(ctx, &data)
-	} else {
-		err = st.WithSourceWriteTxContext(ctx, r.sourceID, func(ctx context.Context) error {
-			var err error
-			messageID, err = st.PersistMessageContext(ctx, &data)
-			if err != nil {
-				return err
-			}
-			if err := st.ClearMessageDeletedFromSourceContext(ctx, r.sourceID, p.id); err != nil {
-				return fmt.Errorf("clear Signal message deletion: %w", err)
-			}
-			return nil
-		})
-	}
+	messageID, err := r.persistMessage(ctx, archivedID, p, &data)
 	if err != nil {
 		return 0, err
 	}
