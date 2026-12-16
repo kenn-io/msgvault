@@ -1709,10 +1709,27 @@ type CardDAVBookRolesExpectation struct {
 
 	// WriteTargetBookID Current write-target book ID, or 0 when there is none
 	WriteTargetBookID int64 `json:"write_target_book_id" validate:"gte=0"`
+
+	// WriteTargetPublishPolicy Policy of the current write target. Omission assumes manual.
+	WriteTargetPublishPolicy *CardDAVBookRolesExpectationWriteTargetPublishPolicy `json:"write_target_publish_policy,omitempty"`
 }
 
 func (c CardDAVBookRolesExpectation) Validate() error {
-	return runtime.ConvertValidatorError(typesValidator.Struct(c))
+	var errors runtime.ValidationErrors
+	if err := typesValidator.Var(c.WriteTargetBookID, "gte=0"); err != nil {
+		errors = errors.Append("WriteTargetBookID", err)
+	}
+	if c.WriteTargetPublishPolicy != nil {
+		if v, ok := any(c.WriteTargetPublishPolicy).(runtime.Validator); ok {
+			if err := v.Validate(); err != nil {
+				errors = errors.Append("WriteTargetPublishPolicy", err)
+			}
+		}
+	}
+	if len(errors) == 0 {
+		return nil
+	}
+	return errors
 }
 
 type CardDAVBookRolesRequest struct {
@@ -18168,14 +18185,20 @@ func (s Summary) Validate() error {
 }
 
 type SyncResult struct {
+	// AutoPublished People newly published or adopted under the all policy.
+	AutoPublished *int64 `json:"auto_published,omitempty"`
+
 	// BindingConflicts CardDAV binding conflicts archive-wide at this run.
 	BindingConflicts *int64                  `json:"binding_conflicts,omitempty"`
 	Books            int64                   `json:"books"`
 	Connections      []ConnectionSyncOutcome `json:"connections,omitempty"`
 	Created          int64                   `json:"created"`
-	Removed          int64                   `json:"removed"`
-	Status           *SyncResultStatus       `json:"status,omitempty"`
-	Updated          int64                   `json:"updated"`
+
+	// PublicationHeld People skipped for review, conflicts, groups or ambiguous mappings.
+	PublicationHeld *int64            `json:"publication_held,omitempty"`
+	Removed         int64             `json:"removed"`
+	Status          *SyncResultStatus `json:"status,omitempty"`
+	Updated         int64             `json:"updated"`
 }
 
 func (s SyncResult) Validate() error {

@@ -1795,6 +1795,8 @@ func TestCardDAVBookPublishPolicy(t *testing.T) {
 		{true, "", "manual"},
 		{true, `,"publish_policy":"all"`, "all"},
 		{true, "", "all"},
+		{true, fmt.Sprintf(`,"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":"all"}`, books[0].ID), "all"},
+		{true, fmt.Sprintf(`,"expected":{"subscribed":true,"lookup_source":true,"write_target_book_id":%d,"write_target_publish_policy":""}`, books[0].ID), ""},
 		{true, `,"publish_policy":"curated"`, ""},
 		{true, `,"publish_policy":""`, ""},
 		{true, `,"publish_policy":null`, ""},

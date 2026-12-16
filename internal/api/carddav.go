@@ -773,9 +773,10 @@ type CardDAVBookRolesRequest struct {
 	Expected *CardDAVBookRolesExpectation `json:"expected,omitempty" nullable:"false"`
 }
 type CardDAVBookRolesExpectation struct {
-	Subscribed        *bool  `json:"subscribed" nullable:"false"`
-	LookupSource      *bool  `json:"lookup_source" nullable:"false"`
-	WriteTargetBookID *int64 `json:"write_target_book_id" nullable:"false" minimum:"0" doc:"Current write-target book ID, or 0 when there is none"`
+	Subscribed               *bool   `json:"subscribed" nullable:"false"`
+	LookupSource             *bool   `json:"lookup_source" nullable:"false"`
+	WriteTargetPublishPolicy *string `json:"write_target_publish_policy,omitempty" nullable:"false" enum:"manual,all" doc:"Policy of the current write target. Omission assumes manual."`
+	WriteTargetBookID        *int64  `json:"write_target_book_id" nullable:"false" minimum:"0" doc:"Current write-target book ID, or 0 when there is none"`
 }
 type CardDAVPublicationResponse struct {
 	PersonID         int64                               `json:"person_id" minimum:"1"`
@@ -1624,17 +1625,16 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
-	if p := req.PublishPolicy; p != nil && *p != "manual" && *p != "all" {
-		writeError(w, http.StatusBadRequest, "bad_request", store.ErrCardDAVInvalidPublishPolicy.Error())
-		return
-	}
 	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource, PublishPolicy: req.PublishPolicy}
 	if e := req.Expected; e != nil {
 		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {
 			writeError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")
 			return
 		}
-		roles.Expected = &store.CardDAVBookRoleExpectation{IsSubscribed: *e.Subscribed, IsLookupSource: *e.LookupSource, WriteTargetBookID: *e.WriteTargetBookID}
+		roles.Expected = &store.CardDAVBookRoleExpectation{
+			IsSubscribed: *e.Subscribed, IsLookupSource: *e.LookupSource,
+			WriteTargetBookID: *e.WriteTargetBookID, WriteTargetPublishPolicy: e.WriteTargetPublishPolicy,
+		}
 	}
 	defer s.refreshCardDAVIdentityChanges(r.Context())()
 	if err = svc.SetBookRoles(r.Context(), id, roles); err != nil {

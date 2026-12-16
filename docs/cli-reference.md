@@ -4962,7 +4962,8 @@ when no connection is enabled fails as unavailable. Aggregate sync prints counts
 codes per connection and exits nonzero on partial or failed runs. Book IDs,
 publication commands, and conflict commands are global, while network requests
 use the owning connection's credentials.
-Sync reports binding conflicts archive-wide at the time of the run, including
+Under `all`, sync reports new publications and holds when either count is nonzero.
+It also reports binding conflicts archive-wide at the time of the run, including
 conflicts from other connections.
 
 Directory and integrations can also use the

@@ -18,16 +18,17 @@ import (
 type Mutation struct {
 	// autoPublishBookID pins new automatic publications to the book just pulled.
 	autoPublishBookID int64
+	explicitPublish   bool
 	PersonID          int64
 	Desired           bool
-	// ExpectedAddressBookID, when nonzero, refuses a mutation with
+	// ExpectedAddressBookID, when nonzero, refuses an unpublication with
 	// ErrCardDAVPublicationChanged unless the publication and the book it
-	// would write to are both that book.
+	// would delete from are both that book.
 	ExpectedAddressBookID int64
 }
 
 func (s *Service) PublishPerson(ctx context.Context, personID int64) error {
-	return s.mutate(ctx, Mutation{PersonID: personID, Desired: true})
+	return s.mutate(ctx, Mutation{PersonID: personID, Desired: true, explicitPublish: true})
 }
 
 func (s *Service) UnpublishPerson(ctx context.Context, personID int64) error {
@@ -47,7 +48,7 @@ func (s *Service) ReconcilePublications(ctx context.Context) error {
 	if err := s.recoverPendingConflictMutations(ctx); err != nil {
 		return err
 	}
-	return s.reconcilePublications(ctx, nil)
+	return s.reconcilePublications(ctx, nil, false)
 }
 
 // recoverPendingPublications resolves only ambiguous in-flight mutations.
@@ -55,50 +56,31 @@ func (s *Service) ReconcilePublications(ctx context.Context) error {
 // lost is not mistaken for a new remote edit. Settled desired publications
 // remain in the normal post-pull reconciliation phase.
 func (s *Service) recoverPendingPublications(ctx context.Context) (map[int64]bool, error) {
-	ids, err := s.scopedPublicationIDs(ctx)
-	if err != nil {
-		return nil, err
-	}
 	recovered := make(map[int64]bool)
-	var failures []error
 	if err := s.recoverPendingConflictMutations(ctx); err != nil {
 		return recovered, err
 	}
-	for _, personID := range ids {
-		attempted, err := s.reconcilePersonPublication(ctx, personID, true)
-		if attempted {
-			recovered[personID] = true
-		}
-
-		if isGlobalSyncFailure(ctx, err) || retryStatus(err) != nil {
-			return recovered, err
-		}
-		if errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired) || errors.Is(err, ErrGroupCard) {
-			continue
-		}
-		if err != nil {
-			failures = append(failures, fmt.Errorf("reconcile CardDAV publication for person %d: %w", personID, err))
-		}
-	}
-	return recovered, errors.Join(failures...)
+	return recovered, s.reconcilePublications(ctx, recovered, true)
 }
 
-func (s *Service) reconcilePublications(ctx context.Context, skip map[int64]bool) error {
+func (s *Service) reconcilePublications(ctx context.Context, recovered map[int64]bool, pendingOnly bool) error {
 	ids, err := s.scopedPublicationIDs(ctx)
 	if err != nil {
 		return err
 	}
 	var failures []error
 	for _, personID := range ids {
-		if skip[personID] {
+		if recovered[personID] {
 			continue
 		}
-		_, err := s.reconcilePersonPublication(ctx, personID, false)
-
-		if isGlobalSyncFailure(ctx, err) || retryStatus(err) != nil {
+		attempted, err := s.reconcilePersonPublication(ctx, personID, pendingOnly)
+		if pendingOnly && attempted {
+			recovered[personID] = true
+		}
+		if isGlobalSyncFailure(ctx, err) {
 			return err
 		}
-		if errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired) {
+		if publicationNeedsReview(err) || (pendingOnly && errors.Is(err, ErrGroupCard)) {
 			continue
 		}
 		if err != nil {
@@ -108,31 +90,55 @@ func (s *Service) reconcilePublications(ctx context.Context, skip map[int64]bool
 	return errors.Join(failures...)
 }
 
-func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddressBook) error {
-	ids, err := s.store.ListCardDAVAutoPublishPersonIDsContext(ctx, book.AccountID)
+func (s *Service) publishByPolicy(ctx context.Context, book store.CardDAVAddressBook, result *SyncResult) (retErr error) {
+	ids, held, err := s.store.ListCardDAVAutoPublishPersonIDsContext(ctx, book.AccountID)
 	if err != nil {
 		return err
 	}
-	var failures []error
-	for _, id := range ids {
-		// Leave room for a final write and canonical read. The next sync
-		// picks up anyone who still has no publication.
-		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < time.Minute {
-			break
+	result.PublicationHeld = held
+	if len(ids) == 0 {
+		return nil
+	}
+	defer func() {
+		if result.AutoPublished > 0 {
+			// Committed writes still need cleanup if a later write timed out.
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.operationTimeout())
+			defer cancel()
+			retErr = errors.Join(retErr, s.store.CleanupCardDAVParticipantBindingsContext(cleanupCtx))
 		}
+	}()
+	// Each successful pull advances this revision. Rotate so a slow or
+	// review-blocked prefix cannot consume every short sync window.
+	start := int(book.SyncRevision % int64(len(ids)))
+	deadline, limited := ctx.Deadline()
+	if limited {
+		deadline = deadline.Add(-min(time.Minute, time.Until(deadline)/5))
+	}
+	var failures []error
+	for i := range ids {
+		if limited && !time.Now().Before(deadline) {
+			return errors.Join(append(failures, errPublicationIncomplete)...)
+		}
+		id := ids[(start+i)%len(ids)]
 		err := s.mutate(ctx, Mutation{PersonID: id, Desired: true, autoPublishBookID: book.ID})
 		switch {
-		case isGlobalSyncFailure(ctx, err), retryStatus(err) != nil:
+		case err == nil:
+			result.AutoPublished++
+		case isGlobalSyncFailure(ctx, err):
 			return err
-		case errors.Is(err, ErrCardDAVConflictPending), errors.Is(err, store.ErrCardDAVInferenceReviewRequired),
-			errors.Is(err, ErrGroupCard), errors.Is(err, store.ErrCardDAVResourceAmbiguous),
-			errors.Is(err, store.ErrCardDAVNoWriteTarget), errors.Is(err, store.ErrPersonNotFound):
+		case publicationNeedsReview(err), errors.Is(err, ErrGroupCard), errors.Is(err, store.ErrCardDAVResourceAmbiguous):
+			result.PublicationHeld++
+		case errors.Is(err, store.ErrCardDAVNoWriteTarget), errors.Is(err, store.ErrPersonNotFound), errors.Is(err, store.ErrCardDAVPublicationChanged):
 			continue
-		case err != nil:
+		default:
 			failures = append(failures, fmt.Errorf("publish CardDAV person %d: %w", id, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+func publicationNeedsReview(err error) bool {
+	return errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired)
 }
 
 func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64, pendingOnly bool) (bool, error) {
@@ -151,9 +157,7 @@ func (s *Service) reconcilePersonPublication(ctx context.Context, personID int64
 	if pendingOnly && publication.PendingOperation == "" {
 		return false, nil
 	}
-	return true, s.mutateUnlocked(ctx, Mutation{
-		PersonID: personID, Desired: publication.Desired, ExpectedAddressBookID: publication.AddressBookID,
-	})
+	return true, s.mutateUnlocked(ctx, Mutation{PersonID: personID, Desired: publication.Desired})
 }
 
 func (s *Service) mutate(ctx context.Context, mutation Mutation) error {
@@ -177,8 +181,11 @@ func (s *Service) mutateUnlocked(ctx context.Context, mutation Mutation) error {
 	if bookID := mutation.autoPublishBookID; bookID != 0 {
 		// Never recover or replace an intent created since the candidate scan.
 		eligible, err := s.store.CardDAVAutoPublishEligibleContext(operationCtx, bookID, mutation.PersonID)
-		if err != nil || !eligible {
+		if err != nil {
 			return err
+		}
+		if !eligible {
+			return store.ErrCardDAVPublicationChanged
 		}
 		if err := s.checkRetry(operationCtx); err != nil {
 			return err
@@ -759,10 +766,10 @@ func (s *Service) recoverPendingConflictMutations(ctx context.Context) error {
 			continue
 		}
 		err := s.ResolveConflict(ctx, conflict.ID, ResolutionKeepLocal)
-		if isGlobalSyncFailure(ctx, err) || retryStatus(err) != nil {
+		if isGlobalSyncFailure(ctx, err) {
 			return err
 		}
-		if errors.Is(err, ErrCardDAVConflictPending) || errors.Is(err, store.ErrCardDAVInferenceReviewRequired) || errors.Is(err, ErrGroupCard) {
+		if publicationNeedsReview(err) || errors.Is(err, ErrGroupCard) {
 			continue
 		}
 		if err != nil {

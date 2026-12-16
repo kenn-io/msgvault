@@ -210,6 +210,24 @@ func (c CardDAVBookResponsePublishPolicy) Validate() error {
 	}
 }
 
+// CardDAVBookRolesExpectationWriteTargetPublishPolicy Policy of the current write target. Omission assumes manual.
+type CardDAVBookRolesExpectationWriteTargetPublishPolicy string
+
+const (
+	CardDAVBookRolesExpectationWriteTargetPublishPolicyAll    CardDAVBookRolesExpectationWriteTargetPublishPolicy = "all"
+	CardDAVBookRolesExpectationWriteTargetPublishPolicyManual CardDAVBookRolesExpectationWriteTargetPublishPolicy = "manual"
+)
+
+// Validate checks if the CardDAVBookRolesExpectationWriteTargetPublishPolicy value is valid
+func (c CardDAVBookRolesExpectationWriteTargetPublishPolicy) Validate() error {
+	switch c {
+	case CardDAVBookRolesExpectationWriteTargetPublishPolicyAll, CardDAVBookRolesExpectationWriteTargetPublishPolicyManual:
+		return nil
+	default:
+		return runtime.NewValidationErrorsFromString("Enum", fmt.Sprintf("must be a valid CardDAVBookRolesExpectationWriteTargetPublishPolicy value, got: %v", c))
+	}
+}
+
 // CardDAVBookRolesRequestPublishPolicy Omit to retain the write target’s policy. Switching targets resets the previous book to manual.
 type CardDAVBookRolesRequestPublishPolicy string
 

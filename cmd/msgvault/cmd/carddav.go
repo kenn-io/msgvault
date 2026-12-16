@@ -207,6 +207,16 @@ func newSyncCardDAVCmd() *cobra.Command {
 			return err
 		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "CardDAV sync: %d books, %d created, %d updated, %d removed\n", resp.JSON200.Books, resp.JSON200.Created, resp.JSON200.Updated, resp.JSON200.Removed)
+		if r := resp.JSON200; r.AutoPublished != nil || r.PublicationHeld != nil {
+			var published, held int64
+			if r.AutoPublished != nil {
+				published = *r.AutoPublished
+			}
+			if r.PublicationHeld != nil {
+				held = *r.PublicationHeld
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Automatic publication: %d published, %d held\n", published, held)
+		}
 		if resp.JSON200.BindingConflicts != nil && *resp.JSON200.BindingConflicts > 0 {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", *resp.JSON200.BindingConflicts)
 		}
@@ -265,7 +275,7 @@ func newCardDAVCmd() *cobra.Command {
 	setRole.Flags().BoolVar(&writeTarget, "write-target", false, "make this the subscribed publication target")
 	setRole.Flags().BoolVar(&subscribed, "subscribed", false, "import unbound cards and synchronize changes")
 	setRole.Flags().BoolVar(&lookup, "lookup-source", false, "retain cards for identity lookup")
-	setRole.Flags().StringVar(&publishPolicy, "publish-policy", "", "manual or all (publish every eligible person on sync, including Private Notes)")
+	setRole.Flags().StringVar(&publishPolicy, "publish-policy", "", "manual or all (publish every eligible person on sync, including Private Notes and people removed before this feature)")
 	books.AddCommand(setRole)
 	conflicts := &cobra.Command{Use: "conflicts", Short: "Inspect and resolve CardDAV conflicts"}
 	conflicts.AddCommand(&cobra.Command{Use: cmdUseList, Short: "List unresolved CardDAV conflicts", Args: cobra.NoArgs, RunE: runCardDAVConflicts})

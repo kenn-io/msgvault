@@ -39,7 +39,9 @@ func (e *CardDAVRetryAfterError) Unwrap() error { return ErrCardDAVRetryAfter }
 
 type CardDAVPublicationPlan struct {
 	// AutoPublish only enrolls a still-eligible person in AddressBookID.
-	AutoPublish              bool
+	AutoPublish bool
+	// Only an explicit publish or review approval revokes an opt-out.
+	ExplicitPublish          bool
 	SourceFence              *CardDAVReviewArtifactFence
 	OutgoingEnvelopeMetadata []byte
 	PersonID                 int64
@@ -55,6 +57,9 @@ type CardDAVPublicationPlan struct {
 }
 
 type CardDAVPublication struct {
+	// The policy sweep cleans up once after all its commits. A pending
+	// operation recovered on a later run uses normal per-write cleanup.
+	DeferBindingCleanup       bool
 	ConflictOwned             bool
 	OutgoingEnvelopeMetadata  []byte
 	ApprovedBodySHA256        *string
@@ -273,7 +278,7 @@ func (s *Store) prepareCardDAVPublicationTx(ctx context.Context, tx *loggedTx, p
 		} else if plan.Desired && inference.ReviewRequired(generation, plan.AddressBookID) {
 			return ErrCardDAVInferenceReviewRequired
 		}
-		if plan.Desired && !plan.AutoPublish && plan.ExpectedAddressBookID == 0 {
+		if plan.Desired && plan.ExplicitPublish {
 			if _, err := tx.ExecContext(ctx, `DELETE FROM carddav_publication_optouts
 				WHERE address_book_id = ? AND person_id = ?`, plan.AddressBookID, plan.PersonID); err != nil {
 				return fmt.Errorf("clear CardDAV publication opt-out: %w", err)
@@ -820,7 +825,7 @@ func (s *Store) CommitCardDAVPublicationContext(
 		if err := s.resolvePublicationConflictAuditTx(ctx, tx, pending); err != nil {
 			return err
 		}
-		if pending.ResolutionConflictID == 0 {
+		if pending.ResolutionConflictID == 0 && !pending.DeferBindingCleanup {
 			return s.cleanupCardDAVParticipantBindingsTx(ctx, tx)
 		}
 		return nil
@@ -1022,19 +1027,50 @@ func recordCardDAVPublishOptOutTx(ctx context.Context, tx *loggedTx, bookID, per
 }
 
 func copyCardDAVPublishOptOutsTx(ctx context.Context, tx *loggedTx, fromID, toID int64) error {
-	_, err := tx.ExecContext(ctx, `INSERT INTO carddav_publication_optouts (address_book_id, person_id, created_at)
-		SELECT address_book_id, ?, created_at FROM carddav_publication_optouts
+	_, err := tx.ExecContext(ctx, `INSERT INTO carddav_publication_optouts (address_book_id, person_id)
+		SELECT address_book_id, ? FROM carddav_publication_optouts
 		WHERE person_id = ? ON CONFLICT DO NOTHING`, toID, fromID)
 	return err
 }
 
-const cardDAVAutoPublishCandidates = `SELECT p.id FROM persons p CROSS JOIN carddav_address_books b
+const cardDAVAutoPublishCandidates = ` FROM persons p CROSS JOIN carddav_address_books b
 	WHERE b.is_write_target = TRUE AND b.is_subscribed = TRUE AND b.publish_policy = 'all'
 	AND NOT EXISTS (SELECT 1 FROM carddav_publications WHERE person_id = p.id)
 	AND NOT EXISTS (SELECT 1 FROM carddav_publication_optouts WHERE address_book_id = b.id AND person_id = p.id)`
 
-func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, error) {
-	return s.listCardDAVPersonIDs(ctx, cardDAVAutoPublishCandidates+` AND b.account_id = ? ORDER BY p.id`, accountID)
+// A competing edit can come from a different book. An ambiguous imported
+// card has candidates instead of a person mapping until someone resolves it.
+const cardDAVPublicationHeld = `EXISTS (
+    SELECT 1 FROM carddav_resources r JOIN carddav_conflicts c
+    ON c.address_book_id = r.address_book_id AND c.href = r.href
+    WHERE r.person_id = p.id AND c.status = 'unresolved'
+) OR EXISTS (
+    SELECT 1 FROM identity_match_candidates
+    WHERE left_kind = 'carddav_resource' AND right_kind = 'person' AND right_id = p.id
+    AND state IN ('candidate', 'conflict') AND decided_at IS NULL
+)`
+
+func (s *Store) ListCardDAVAutoPublishPersonIDsContext(ctx context.Context, accountID int64) ([]int64, int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT p.id, (`+cardDAVPublicationHeld+`)`+cardDAVAutoPublishCandidates+` AND b.account_id = ? ORDER BY p.id`, accountID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []int64
+	held := 0
+	for rows.Next() {
+		var id int64
+		var blocked bool
+		if err := rows.Scan(&id, &blocked); err != nil {
+			return nil, 0, err
+		}
+		if blocked {
+			held++
+		} else {
+			ids = append(ids, id)
+		}
+	}
+	return ids, held, rows.Err()
 }
 
 func (s *Store) CardDAVAutoPublishEligibleContext(ctx context.Context, bookID, personID int64) (bool, error) {
@@ -1043,8 +1079,8 @@ func (s *Store) CardDAVAutoPublishEligibleContext(ctx context.Context, bookID, p
 
 func cardDAVAutoPublishEligible(ctx context.Context, q contextRowQuerier, bookID, personID int64) (bool, error) {
 	var eligible bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS (`+cardDAVAutoPublishCandidates+`
-		AND b.id = ? AND p.id = ?)`, bookID, personID).Scan(&eligible)
+	err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1`+cardDAVAutoPublishCandidates+`
+		AND b.id = ? AND p.id = ? AND NOT (`+cardDAVPublicationHeld+`))`, bookID, personID).Scan(&eligible)
 	return eligible, err
 }
 
@@ -1060,11 +1096,7 @@ func (s *Store) ListCardDAVPublicationPersonIDsContext(ctx context.Context, acco
     SELECT 1 FROM carddav_address_books WHERE account_id = ? AND is_write_target = TRUE AND is_subscribed = TRUE))`
 		args = append(args, accountID, accountID)
 	}
-	return s.listCardDAVPersonIDs(ctx, query+` ORDER BY person_id`, args...)
-}
-
-func (s *Store) listCardDAVPersonIDs(ctx context.Context, query string, args ...any) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	rows, err := s.db.QueryContext(ctx, query+` ORDER BY person_id`, args...)
 	if err != nil {
 		return nil, err
 	}

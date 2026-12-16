@@ -347,6 +347,8 @@ func (c *CardDAVController) Sync(ctx context.Context, req CardDAVSyncRequest) (c
 		total.Created += result.Created
 		total.Updated += result.Updated
 		total.Removed += result.Removed
+		total.AutoPublished += result.AutoPublished
+		total.PublicationHeld += result.PublicationHeld
 		if outcome.RunID != nil {
 			// Each run previews global binding state, so the last one is final.
 			total.BindingConflicts = result.BindingConflicts

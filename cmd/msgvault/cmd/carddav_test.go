@@ -3,7 +3,6 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -257,7 +256,6 @@ func TestSyncCardDAVUsesTheDaemonServiceRoute(t *testing.T) {
 	assertions := assert.New(t)
 
 	var full bool
-	conflicts := 2
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertions.Equal(http.MethodPost, r.Method)
 		assertions.Equal("/api/v1/carddav/sync", r.URL.Path)
@@ -267,7 +265,11 @@ func TestSyncCardDAVUsesTheDaemonServiceRoute(t *testing.T) {
 		assertions.NoError(json.NewDecoder(r.Body).Decode(&body))
 		full = body.Full
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"books":1,"created":2,"updated":3,"removed":4,"binding_conflicts":%d}`, conflicts)
+		if full {
+			_, _ = w.Write([]byte(`{"books":1,"created":2,"updated":3,"removed":4,"binding_conflicts":2,"auto_published":5,"publication_held":1}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"books":1,"created":2,"updated":3,"removed":4}`))
 	}))
 	t.Cleanup(server.Close)
 
@@ -284,8 +286,7 @@ func TestSyncCardDAVUsesTheDaemonServiceRoute(t *testing.T) {
 	cmd.SetArgs([]string{"--full"})
 	require.NoError(t, cmd.Execute())
 	assertions.True(full)
-	assertions.Equal("CardDAV sync: 1 books, 2 created, 3 updated, 4 removed\n2 CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", stdout.String())
-	conflicts = 0
+	assertions.Equal("CardDAV sync: 1 books, 2 created, 3 updated, 4 removed\nAutomatic publication: 5 published, 1 held\n2 CardDAV binding conflicts archive-wide at this run. Run msgvault carddav bind-participants --dry-run for details.\n", stdout.String())
 	stdout.Reset()
 	cmd = newSyncCardDAVCmd()
 	cmd.SetContext(testCtx)

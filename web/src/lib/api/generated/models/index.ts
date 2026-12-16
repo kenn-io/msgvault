@@ -86,6 +86,7 @@ export * from "./cardDAVBinding";
 export * from "./cardDAVBookResponse";
 export * from "./cardDAVBookResponsePublishPolicy";
 export * from "./cardDAVBookRolesExpectation";
+export * from "./cardDAVBookRolesExpectationWriteTargetPublishPolicy";
 export * from "./cardDAVBookRolesRequest";
 export * from "./cardDAVBookRolesRequestPublishPolicy";
 export * from "./cardDAVBooksResponse";

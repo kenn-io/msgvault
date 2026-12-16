@@ -11,16 +11,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
-	"go.kenn.io/msgvault/internal/testutil"
 )
 
 type policyRemote struct {
 	*memoryRemote
 	pullErr error
-}
-
-func (r *policyRemote) Limits() (time.Duration, int64) {
-	return 5 * time.Minute, defaultOperationBytes
 }
 
 func (r *policyRemote) Pull(ctx context.Context, book store.CardDAVAddressBook, token string, budget *Budget) (store.CardDAVSyncPlan, error) {
@@ -32,14 +27,9 @@ func (r *policyRemote) Pull(ctx context.Context, book store.CardDAVAddressBook, 
 
 func newPolicyService(t *testing.T) (*Service, *policyRemote, store.CardDAVAddressBook) {
 	t.Helper()
-	st := testutil.NewTestStore(t)
-	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
-		BaseURL: "https://memory.test", Username: "alice", PrincipalURL: "https://memory.test/principal/", HomeURL: "https://memory.test/books/",
-		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://memory.test/books/personal/", DisplayName: "Personal", CanCreate: new(true)}},
-	})
-	require.NoError(t, err)
+	st, book := memoryBook(t)
 	remote := &policyRemote{memoryRemote: newMemoryRemote()}
-	return NewRemoteService(st, remote), remote, books[0]
+	return NewRemoteService(st, remote), remote, book
 }
 
 func setPublishPolicy(t *testing.T, svc *Service, bookID int64, policy string) {
@@ -75,8 +65,10 @@ func TestPublishPolicySyncNewPeople(t *testing.T) {
 	blocked := policyPerson(t, svc.store, "Needs review")
 	appendInferenceReviewNote(t, svc.store, blocked.ID, "Inferred detail")
 	bob := policyPerson(t, svc.store, "Bob")
-	_, err = svc.Sync(ctx, SyncOptions{})
+	result, err := svc.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
+	assert.Equal(t, 1, result.AutoPublished)
+	assert.Equal(t, 1, result.PublicationHeld)
 	assert.Equal(t, 2, remote.puts)
 	assert.Contains(t, remote.cards, book.CanonicalURL+bob.VCardUID)
 	assert.NotContains(t, remote.cards, book.CanonicalURL+blocked.VCardUID)
@@ -176,29 +168,39 @@ func TestPublishPolicyStopsOnPullFailureAndRetryGate(t *testing.T) {
 	assert.Equal(t, 1, remote.failed)
 }
 
-func TestPublishPolicyStopsBeforeDeadline(t *testing.T) {
+func TestPublishPolicyProgressUnderRepeatedShortDeadlines(t *testing.T) {
 	svc, remote, book := newPolicyService(t)
 	setPublishPolicy(t, svc, book.ID, "all")
-	person := policyPerson(t, svc.store, "Review")
-	appendInferenceReviewNote(t, svc.store, person.ID, "Needs approval")
-	policyPerson(t, svc.store, "Alice")
+	blocked := policyPerson(t, svc.store, "Review")
+	appendInferenceReviewNote(t, svc.store, blocked.ID, "Needs approval")
+	eligible := policyPerson(t, svc.store, "Alice")
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Minute+time.Second)
-		defer cancel()
-		// Waiting on the review-blocked person uses up the remaining margin.
-		release, err := svc.store.AcquireCardDAVPersonOperation(ctx, person.ID)
-		require.NoError(t, err)
-		defer release()
-		done := make(chan error, 1)
-		go func() { done <- svc.publishByPolicy(ctx, book) }()
-		synctest.Wait()
-		time.Sleep(2 * time.Second)
-		release()
-		require.NoError(t, <-done)
-		assert.Zero(t, remote.puts)
+		for i := range 2 {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			// The blocked candidate uses the available time in both runs.
+			book.SyncRevision = int64(i)
+			release, err := svc.store.AcquireCardDAVPersonOperation(ctx, blocked.ID)
+			require.NoError(t, err)
+			defer release()
+			done := make(chan error, 1)
+			var result SyncResult
+			go func() { done <- svc.publishByPolicy(ctx, book, &result) }()
+			synctest.Wait()
+			time.Sleep(9 * time.Second)
+			release()
+			err = <-done
+			if i == 0 {
+				require.ErrorIs(t, err, errPublicationIncomplete)
+				assert.Zero(t, remote.puts)
+			} else {
+				require.NoError(t, err)
+				assert.Contains(t, remote.cards, book.CanonicalURL+eligible.VCardUID)
+				assert.Equal(t, 1, result.AutoPublished)
+			}
+			assert.Equal(t, 1, result.PublicationHeld)
+		}
 	})
-	require.NoError(t, svc.publishByPolicy(t.Context(), book))
-	assert.Equal(t, 1, remote.puts)
 }
 
 func TestPublishPolicyStaleCandidate(t *testing.T) {
@@ -210,7 +212,7 @@ func TestPublishPolicyStaleCandidate(t *testing.T) {
 			_, plan, err := svc.currentPublicationPlan(t.Context(), person.ID)
 			require.NoError(t, err)
 			plan.AutoPublish = true
-			ids, err := svc.store.ListCardDAVAutoPublishPersonIDsContext(t.Context(), book.AccountID)
+			ids, _, err := svc.store.ListCardDAVAutoPublishPersonIDsContext(t.Context(), book.AccountID)
 			require.NoError(t, err)
 			require.Equal(t, []int64{person.ID}, ids)
 			synctest.Test(t, func(t *testing.T) {
@@ -250,7 +252,7 @@ func TestPublishPolicyStaleCandidate(t *testing.T) {
 				}
 				puts := remote.puts
 				release()
-				require.NoError(t, <-done)
+				require.ErrorIs(t, <-done, store.ErrCardDAVPublicationChanged)
 				assert.Equal(t, puts, remote.puts)
 			})
 
@@ -294,11 +296,26 @@ func TestPublishPolicySkipsAmbiguousAndGroupCards(t *testing.T) {
 	_, err = svc.store.DB().ExecContext(ctx, svc.store.Rebind(`UPDATE carddav_resources SET remote_body = ? WHERE href = ?`), group, groupHref)
 	require.NoError(t, err)
 	setPublishPolicy(t, svc, book.ID, "all")
-	require.NoError(t, svc.publishByPolicy(ctx, book))
+	require.NoError(t, svc.publishByPolicy(ctx, book, &SyncResult{}))
 	assert.Zero(t, remote.puts)
 	ids, err := svc.store.ListCardDAVPublicationPersonIDsContext(ctx, book.AccountID)
 	require.NoError(t, err)
 	assert.Empty(t, ids)
+}
+
+func policySource(t *testing.T, svc *Service) (*Service, *policyRemote, store.CardDAVAddressBook) {
+	t.Helper()
+	ctx := t.Context()
+	account, books, err := svc.store.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
+		ConnectionName: "work", BaseURL: "https://work.test", Username: "alice",
+		PrincipalURL: "https://work.test/principal/", HomeURL: "https://work.test/books/",
+		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://work.test/books/contacts/", CanCreate: new(true)}},
+	})
+	require.NoError(t, err)
+	other := &policyRemote{memoryRemote: newMemoryRemote()}
+	source := NewRemoteService(svc.store, other).ForConnection("work", account.ConnectionGeneration)
+	require.NoError(t, source.SetBookRoles(ctx, books[0].ID, BookRoles{Subscribed: true, LookupSource: true}))
+	return source, other, books[0]
 }
 
 func TestPublishPolicyOnlyRunsForTargetConnection(t *testing.T) {
@@ -306,15 +323,118 @@ func TestPublishPolicyOnlyRunsForTargetConnection(t *testing.T) {
 	svc, remote, book := newPolicyService(t)
 	setPublishPolicy(t, svc, book.ID, "all")
 	policyPerson(t, svc.store, "Alice")
-	account, _, err := svc.store.ReplaceCardDAVDiscoveryContext(ctx, store.CardDAVDiscoveryInput{
-		ConnectionName: "work", BaseURL: "https://work.test", Username: "alice",
-		PrincipalURL: "https://work.test/principal/", HomeURL: "https://work.test/books/",
-		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://work.test/books/contacts/", CanCreate: new(true)}},
-	})
-	require.NoError(t, err)
-	other := &policyRemote{memoryRemote: newMemoryRemote()}
-	_, err = NewRemoteService(svc.store, other).ForConnection("work", account.ConnectionGeneration).Sync(ctx, SyncOptions{})
+	source, other, _ := policySource(t, svc)
+	_, err := source.Sync(ctx, SyncOptions{})
 	require.NoError(t, err)
 	assert.Zero(t, other.puts)
 	assert.Zero(t, remote.puts)
+}
+
+func TestPublishPolicyHoldsAmbiguousIdentity(t *testing.T) {
+	ctx := t.Context()
+	svc, remote, book := newPolicyService(t)
+	setPublishPolicy(t, svc, book.ID, "all")
+	first := policyPerson(t, svc.store, "First")
+	second := policyPerson(t, svc.store, "Second")
+	addProjectedEmail(t, svc.store, first.ID)
+	addProjectedEmail(t, svc.store, second.ID)
+	_, plan, err := svc.currentPublicationPlan(ctx, first.ID)
+	require.NoError(t, err)
+	plan.AutoPublish = true
+	remote.set(book.CanonicalURL+"shared", conflictCardWithEmail("shared", "Shared", "alice.updated@example.test"))
+	result, err := svc.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 2, result.PublicationHeld)
+	assert.Zero(t, remote.puts)
+	prepared, err := svc.store.PrepareCardDAVPublicationContext(ctx, plan)
+	require.NoError(t, err)
+	assert.True(t, prepared.Noop, "an ambiguity discovered after rendering must still block the write")
+}
+
+func TestPublishPolicyHoldsConflictInAnotherBook(t *testing.T) {
+	ctx := t.Context()
+	svc, remote, book := newPolicyService(t)
+	setPublishPolicy(t, svc, book.ID, "all")
+	source, other, work := policySource(t, svc)
+	href := work.CanonicalURL + "alice"
+	other.set(href, conflictCard("alice", "Alice"))
+	_, err := source.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
+	require.NoError(t, err)
+	require.NotNil(t, resource.PersonID)
+	id := *resource.PersonID
+	addProjectedEmail(t, svc.store, id)
+	_, plan, err := svc.currentPublicationPlan(ctx, id)
+	require.NoError(t, err)
+	plan.AutoPublish = true
+
+	require.NoError(t, other.Delete(ctx, href, other.etags[href]))
+	_, err = source.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	conflicts, err := source.ListConflicts(ctx)
+	require.NoError(t, err)
+	require.Len(t, conflicts, 1)
+	prepared, err := svc.store.PrepareCardDAVPublicationContext(ctx, plan)
+	require.NoError(t, err)
+	assert.True(t, prepared.Noop)
+	result, err := svc.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.PublicationHeld)
+	assert.Empty(t, remote.cards)
+
+	require.NoError(t, source.ResolveConflict(ctx, conflicts[0].ID, ResolutionKeepRemote))
+	_, err = svc.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, remote.puts, "accepting deletion opts out only in the source book")
+}
+
+func TestPublishPolicyOptOutSurvivesSourceUnsubscribe(t *testing.T) {
+	ctx := t.Context()
+	svc, remote, book := newPolicyService(t)
+	source, other, work := policySource(t, svc)
+	href := work.CanonicalURL + "alice"
+	other.set(href, conflictCard("10000000-0000-4000-8000-000000000001", "Alice"))
+	_, err := source.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	resource, err := svc.store.GetCardDAVResourceContext(ctx, work.ID, href)
+	require.NoError(t, err)
+	require.NotNil(t, resource.PersonID)
+	id := *resource.PersonID
+	require.NoError(t, svc.UnpublishPerson(ctx, id))
+	require.NoError(t, source.SetBookRoles(ctx, work.ID, BookRoles{}))
+	_, err = svc.store.GetPersonContext(ctx, id)
+	require.NoError(t, err)
+	require.NoError(t, source.SetBookRoles(ctx, work.ID, BookRoles{Subscribed: true, LookupSource: true}))
+	_, err = source.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	setPublishPolicy(t, svc, book.ID, "all")
+	_, err = svc.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, remote.cards)
+	require.NoError(t, svc.PublishPerson(ctx, id))
+	assert.Equal(t, 1, remote.puts)
+}
+
+func TestPublishPolicyCleansUpDisputedBindings(t *testing.T) {
+	ctx := t.Context()
+	svc, remote, book := newPolicyService(t)
+	email := "alice.updated@example.test"
+	participant, err := svc.store.EnsureParticipantContext(ctx, email, "Alice", "example.test")
+	require.NoError(t, err)
+	remote.set(book.CanonicalURL+"alice", conflictCardWithEmail("alice", "Alice", email))
+	_, err = svc.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	owner, err := svc.store.PersonForParticipantsContext(ctx, []int64{participant})
+	require.NoError(t, err)
+	require.NotNil(t, owner)
+	require.NoError(t, svc.UnpublishPerson(ctx, owner.ID))
+	addProjectedEmail(t, svc.store, policyPerson(t, svc.store, "Other").ID)
+	setPublishPolicy(t, svc, book.ID, "all")
+	result, err := svc.Sync(ctx, SyncOptions{})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.AutoPublished)
+	owner, err = svc.store.PersonForParticipantsContext(ctx, []int64{participant})
+	require.NoError(t, err)
+	assert.Nil(t, owner, "a competing card must release the automatic binding")
 }

@@ -105,7 +105,7 @@ func (s *Service) PublishReviewedPerson(ctx context.Context, personID int64, tok
 	if source.Conflict != nil {
 		return s.approveConflictPublicationUnlocked(operationCtx, source.Conflict.ID, token)
 	}
-	return s.publishCurrentUnlocked(operationCtx, Mutation{PersonID: personID, Desired: true}, token)
+	return s.publishCurrentUnlocked(operationCtx, Mutation{PersonID: personID, Desired: true, explicitPublish: true}, token)
 }
 
 func (s *Service) currentPublicationPlan(ctx context.Context, personID int64) (*store.CardDAVPublicationReviewSource, store.CardDAVPublicationPlan, error) {
@@ -162,10 +162,10 @@ func (s *Service) publishCurrentUnlocked(ctx context.Context, mutation Mutation,
 		}
 		return err
 	}
-	plan.ExpectedAddressBookID = mutation.ExpectedAddressBookID
+	plan.ExplicitPublish = mutation.explicitPublish
 	if autoPublishBookID := mutation.autoPublishBookID; autoPublishBookID != 0 {
 		if plan.AddressBookID != autoPublishBookID {
-			return nil
+			return store.ErrCardDAVPublicationChanged
 		}
 		// Skip legacy group mappings before preparation can adopt the card
 		// or leave a desired update behind after a rejected write.
@@ -192,8 +192,12 @@ func (s *Service) publishCurrentUnlocked(ctx context.Context, mutation Mutation,
 		return err
 	}
 	if prepared.Noop {
+		if plan.AutoPublish && !prepared.Desired {
+			return store.ErrCardDAVPublicationChanged
+		}
 		return nil
 	}
+	prepared.DeferBindingCleanup = plan.AutoPublish
 	return s.executeMutation(ctx, prepared)
 }
 

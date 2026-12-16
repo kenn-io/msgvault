@@ -16,10 +16,11 @@ import (
 )
 
 var (
-	ErrTruncatedSnapshot  = errors.New("CardDAV snapshot was truncated")
-	ErrSyncTokenCycle     = errors.New("CardDAV sync token continuation cycle")
-	ErrIncompleteMultiget = errors.New("CardDAV multiget response was incomplete")
-	ErrGroupCard          = errors.New("CardDAV resource is a contact group, not a person")
+	errPublicationIncomplete = errors.New("CardDAV automatic publication did not finish in this sync window")
+	ErrTruncatedSnapshot     = errors.New("CardDAV snapshot was truncated")
+	ErrSyncTokenCycle        = errors.New("CardDAV sync token continuation cycle")
+	ErrIncompleteMultiget    = errors.New("CardDAV multiget response was incomplete")
+	ErrGroupCard             = errors.New("CardDAV resource is a contact group, not a person")
 )
 
 const (
@@ -56,6 +57,8 @@ type SyncResult struct {
 	Created          int                     `json:"created"`
 	Updated          int                     `json:"updated"`
 	Removed          int                     `json:"removed"`
+	AutoPublished    int                     `json:"auto_published,omitzero" doc:"People newly published or adopted under the all policy."`
+	PublicationHeld  int                     `json:"publication_held,omitzero" doc:"People skipped for review, conflicts, groups or ambiguous mappings."`
 	BindingConflicts *int                    `json:"binding_conflicts,omitempty" doc:"CardDAV binding conflicts archive-wide at this run."`
 	Status           string                  `json:"status,omitempty" enum:"succeeded,partial,failed"`
 	Connections      []ConnectionSyncOutcome `json:"connections,omitempty"`
@@ -173,14 +176,14 @@ func (s *Service) sync(ctx context.Context, options SyncOptions) (SyncResult, er
 		total.Updated += applied.Updated
 		total.Removed += applied.Removed
 	}
-	if err := s.reconcilePublications(operationCtx, recovered); err != nil {
+	if err := s.reconcilePublications(operationCtx, recovered, false); err != nil {
 		failures = append(failures, err)
 		if isGlobalSyncFailure(operationCtx, err) {
 			return total, errors.Join(failures...)
 		}
 	}
 	if pulledTarget.ID != 0 {
-		if err := s.publishByPolicy(operationCtx, pulledTarget); err != nil {
+		if err := s.publishByPolicy(operationCtx, pulledTarget, &total); err != nil {
 			failures = append(failures, err)
 			if isGlobalSyncFailure(operationCtx, err) {
 				return total, errors.Join(failures...)
@@ -268,6 +271,9 @@ func cardDAVSyncPublicFailure(err error) (string, string) {
 	}
 	if errors.Is(err, ErrOperationLimit) || errors.Is(err, ErrResponseLimit) {
 		return "safety_limit", "CardDAV sync exceeded its safety limits."
+	}
+	if errors.Is(err, errPublicationIncomplete) {
+		return "sync_failed", errPublicationIncomplete.Error()
 	}
 	return "sync_failed", "CardDAV sync failed."
 }

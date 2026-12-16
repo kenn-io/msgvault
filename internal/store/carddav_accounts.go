@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -93,12 +94,13 @@ type CardDAVBookRoles struct {
 }
 
 // CardDAVBookRoleExpectation is the state a role change was approved against:
-// the book's subscription and lookup roles, and the write-target book ID, or
-// zero when there is none.
+// the book's subscription and lookup roles and the current target and policy.
+// Older approvals assume manual, the only policy they could have observed.
 type CardDAVBookRoleExpectation struct {
-	IsSubscribed      bool
-	IsLookupSource    bool
-	WriteTargetBookID int64
+	IsSubscribed             bool
+	IsLookupSource           bool
+	WriteTargetBookID        int64
+	WriteTargetPublishPolicy *string
 }
 
 var (
@@ -555,14 +557,17 @@ func (s *Store) SetCardDAVBookRolesContext(
 	if bookID <= 0 {
 		return ErrCardDAVAddressBookNotFound
 	}
-	switch roles.PublishPolicy {
-	case "", "manual":
-	case "all":
-		if !roles.IsWriteTarget || !roles.IsSubscribed {
-			return ErrCardDAVPublishPolicyNeedsWriteTarget
+	expectedPolicy := "manual"
+	if expected != nil && expected.WriteTargetPublishPolicy != nil {
+		expectedPolicy = *expected.WriteTargetPublishPolicy
+	}
+	for _, policy := range []string{cmp.Or(roles.PublishPolicy, "manual"), expectedPolicy} {
+		if policy != "manual" && policy != "all" {
+			return ErrCardDAVInvalidPublishPolicy
 		}
-	default:
-		return ErrCardDAVInvalidPublishPolicy
+	}
+	if roles.PublishPolicy == "all" && (!roles.IsWriteTarget || !roles.IsSubscribed) {
+		return ErrCardDAVPublishPolicyNeedsWriteTarget
 	}
 	if roles.IsWriteTarget && !roles.IsSubscribed {
 		return ErrCardDAVWriteTargetSubscribed
@@ -594,22 +599,24 @@ func (s *Store) SetCardDAVBookRolesContext(
 		if err := errors.Join(accounts.Err(), accounts.Close()); err != nil {
 			return fmt.Errorf("close CardDAV account role locks: %w", err)
 		}
-		books, err := tx.QueryContext(ctx, `SELECT id, is_write_target FROM carddav_address_books
+		books, err := tx.QueryContext(ctx, `SELECT id, is_write_target, publish_policy FROM carddav_address_books
 			WHERE id = ? OR (? AND is_write_target = TRUE)
 			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, lockTarget)
 		if err != nil {
 			return fmt.Errorf("lock CardDAV address book roles: %w", err)
 		}
 		var currentTarget int64
+		targetPolicy := "manual"
 		for books.Next() {
 			var id int64
 			var target bool
-			if err := books.Scan(&id, &target); err != nil {
+			var policy string
+			if err := books.Scan(&id, &target, &policy); err != nil {
 				_ = books.Close()
 				return fmt.Errorf("read CardDAV address book role lock: %w", err)
 			}
 			if target {
-				currentTarget = id
+				currentTarget, targetPolicy = id, policy
 			}
 		}
 		if err := errors.Join(books.Err(), books.Close()); err != nil {
@@ -631,7 +638,8 @@ func (s *Store) SetCardDAVBookRolesContext(
 		}
 		if expected != nil && (current.IsSubscribed != expected.IsSubscribed ||
 			current.IsLookupSource != expected.IsLookupSource ||
-			currentTarget != expected.WriteTargetBookID) {
+			currentTarget != expected.WriteTargetBookID ||
+			targetPolicy != expectedPolicy) {
 			return ErrCardDAVRolesChanged
 		}
 		if roles.IsWriteTarget && (cardDAVCapabilityDenied(canCreate) ||

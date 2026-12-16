@@ -307,9 +307,10 @@ rejects incompatible role changes until you resolve those dependencies.
 An API client can send `expected` with
 `PATCH /api/v1/carddav/books/{id}`: the book's current `subscribed` and
 `lookup_source` roles and the current `write_target_book_id` (`0` when there
-is none). If any of them changed since the client read them, the daemon makes
-no change and returns `409 carddav_roles_changed`. This needs API schema
-5.59.0 or newer.
+is none). From API schema 5.129.0, include the current target's
+`write_target_publish_policy` too. Omitting it assumes `manual`. If the
+roles, target or policy changed, the daemon returns `409 carddav_roles_changed`
+without applying the request.
 
 ### Publish everyone on sync
 
@@ -330,19 +331,26 @@ People imported from another book can appear twice on devices showing both.
 
 After a successful pull of the target, sync publishes eligible people,
 including anyone created or promoted since the last run. Large directories
-can take several runs. People waiting for inferred-fact review or conflict
-resolution stay on hold. Sync also skips groups and ambiguous mappings.
+can take several runs. If the sync window runs short, the run reports
+incomplete publication and the next sync continues with the remaining people.
+People waiting for inferred-fact review or conflict
+resolution stay on hold. This includes unresolved edits in another book
+and people who might match the same card. Sync also skips groups and
+ambiguous mappings. `msgvault sync-carddav` reports how many people it
+newly published or adopted and how many it held for review.
 
 Unpublishing someone or accepting a remote deletion in a conflict keeps
 them off that book until you explicitly publish them again. This applies
-even under `manual`. Earlier versions kept no record of removals. A remote
-deletion without a conflict can be recreated on sync.
+even under `manual`. Earlier versions kept no record of removals, so enabling
+`all` can bring those people back. A remote deletion without a conflict
+can be recreated on sync.
 
 To stop adding people automatically, repeat the command with
 `--publish-policy manual`. Existing publications keep syncing. Remove them
 individually with `msgvault person unpublish <person-id>`. Omitting the policy
 preserves it on the current target. Moving the target resets the old book
-to `manual`.
+to `manual`. Use the CLI to check or change the policy. Web settings
+show only the three roles.
 
 ## Connect cards to archived identities
 
@@ -678,5 +686,7 @@ Typed local profile names remain protected.
 You cannot merge a saved person who has an active CardDAV publication with
 another profile. Unpublish both people and settle pending work before the
 [merge](/docs/usage/people/#merge-duplicate-profiles-and-reverse-a-merge).
-The survivor inherits both people's opt-outs. Splitting a merge keeps
+The survivor inherits both people's opt-outs. Even under `all`, the survivor
+of a merge of previously published people stays opted out until you run
+`msgvault person publish <id>`. Splitting a merge keeps
 those opt-outs on both profiles. Publish each person you want back in the book.

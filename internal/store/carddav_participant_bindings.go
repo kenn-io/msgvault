@@ -77,6 +77,17 @@ func (s *Store) reconcileCardDAVParticipantBindingsTx(ctx context.Context, tx *l
 	return s.applyCardDAVParticipantBindingsTx(ctx, tx, plan)
 }
 
+// CleanupCardDAVParticipantBindingsContext removes unsupported automatic
+// memberships after a batch of publications without creating new bindings.
+func (s *Store) CleanupCardDAVParticipantBindingsContext(ctx context.Context) error {
+	return s.withTxContext(ctx, func(tx *loggedTx) error {
+		if err := s.lockIdentityMutationTxContext(ctx, tx); err != nil {
+			return err
+		}
+		return s.cleanupCardDAVParticipantBindingsTx(ctx, tx)
+	})
+}
+
 func (s *Store) cleanupCardDAVParticipantBindingsTx(ctx context.Context, tx *loggedTx) error {
 	var owned bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM person_participants WHERE carddav_owned = TRUE)`).Scan(&owned); err != nil {

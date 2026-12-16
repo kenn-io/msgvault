@@ -17,8 +17,8 @@ func (s *Store) personHasUserOwnedStateTx(
 	return s.personHasUserOwnedStateScopeTx(ctx, tx, personID, baselineRevision, true)
 }
 
-// personHasUserEditedStateTx is personHasUserOwnedStateTx without delivery
-// policies, which gate sending without freezing source-owned contact fields.
+// personHasUserEditedStateTx is personHasUserOwnedStateTx without delivery and
+// publication decisions, which must not freeze source-owned contact fields.
 func (s *Store) personHasUserEditedStateTx(
 	ctx context.Context, tx *loggedTx, personID, baselineRevision int64,
 ) (bool, error) {
@@ -26,11 +26,13 @@ func (s *Store) personHasUserEditedStateTx(
 }
 
 func (s *Store) personHasUserOwnedStateScopeTx(
-	ctx context.Context, tx *loggedTx, personID, baselineRevision int64, countDeliveryPolicy bool,
+	ctx context.Context, tx *loggedTx, personID, baselineRevision int64, countPolicies bool,
 ) (bool, error) {
-	deliveryPolicyClause := ""
-	if countDeliveryPolicy {
-		deliveryPolicyClause = `
+	policyClause := ""
+	if countPolicies {
+		policyClause = `
+			OR EXISTS (SELECT 1 FROM carddav_publication_optouts
+				WHERE person_id = persons.id)
 			OR EXISTS (SELECT 1 FROM delivery_policies
 				WHERE person_id = persons.id)`
 	}
@@ -79,7 +81,7 @@ func (s *Store) personHasUserOwnedStateScopeTx(
 			OR EXISTS (SELECT 1 FROM person_attribute_values
 				WHERE source = 'user' AND person_id = persons.id)
 			OR EXISTS (SELECT 1 FROM daily_note_entry_persons
-				WHERE person_id = persons.id)`+deliveryPolicyClause+`
+				WHERE person_id = persons.id)`+policyClause+`
 			OR EXISTS (
 				SELECT 1 FROM identity_match_candidates candidate
 				WHERE (

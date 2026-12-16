@@ -1205,7 +1205,6 @@ CREATE TABLE IF NOT EXISTS carddav_resources (
 CREATE TABLE IF NOT EXISTS carddav_publication_optouts (
     address_book_id BIGINT NOT NULL REFERENCES carddav_address_books(id) ON DELETE CASCADE,
     person_id       BIGINT NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (address_book_id, person_id)
 );
 

@@ -97,19 +97,24 @@ func (m *memoryRemote) CreateHref(collectionURL, uid string) (string, error) {
 
 func (m *memoryRemote) Limits() (time.Duration, int64) { return time.Minute, defaultOperationBytes }
 
-func TestServiceSyncsAndPublishesThroughAnyRemote(t *testing.T) {
-	t.Parallel()
-	assert := assert.New(t)
-	require := require.New(t)
-
+func memoryBook(t *testing.T) (*store.Store, store.CardDAVAddressBook) {
+	t.Helper()
 	st := testutil.NewTestStore(t)
 	allowed := true
 	_, books, err := st.ReplaceCardDAVDiscoveryContext(t.Context(), store.CardDAVDiscoveryInput{
 		BaseURL: "https://memory.test", Username: "alice", PrincipalURL: "https://memory.test/principal/", HomeURL: "https://memory.test/books/",
 		Books: []store.CardDAVDiscoveredBook{{CanonicalURL: "https://memory.test/books/personal/", DisplayName: "Personal", CanCreate: &allowed}},
 	})
-	require.NoError(err)
-	book := books[0]
+	require.NoError(t, err)
+	return st, books[0]
+}
+
+func TestServiceSyncsAndPublishesThroughAnyRemote(t *testing.T) {
+	t.Parallel()
+	assert := assert.New(t)
+	require := require.New(t)
+
+	st, book := memoryBook(t)
 	remote := newMemoryRemote()
 	remote.set(book.CanonicalURL+"bob", []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:bob\r\nFN:Bob Remote\r\nEMAIL:bob@example.test\r\nEND:VCARD\r\n"))
 	service := NewRemoteService(st, remote)

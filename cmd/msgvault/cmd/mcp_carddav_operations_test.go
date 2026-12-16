@@ -194,8 +194,17 @@ func TestCardDAVRoleApprovalRefusesChangedRoles(t *testing.T) {
 		return result
 	}
 
+	result := update(true, true, true, func() {
+		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), defaultBook, store.CardDAVBookRoles{
+			IsWriteTarget: true, IsSubscribed: true, IsLookupSource: true, PublishPolicy: "all",
+		}, nil))
+	})
+	assertLoopRefusal(t, result, "carddav_roles_changed", false)
+	assert.True(book(defaultBook).IsWriteTarget)
+	assert.Equal("all", book(defaultBook).PublishPolicy)
+
 	// Work stays off the target, but the target it was shown is released first.
-	result := update(false, false, true, func() {
+	result = update(false, false, true, func() {
 		require.NoError(st.SetCardDAVBookRolesContext(t.Context(), defaultBook, store.CardDAVBookRoles{IsSubscribed: true, IsLookupSource: true}, nil))
 	})
 	assertLoopRefusal(t, result, "carddav_roles_changed", false)

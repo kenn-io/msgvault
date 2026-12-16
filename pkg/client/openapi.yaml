@@ -1918,6 +1918,15 @@ components:
           format: int64
           minimum: 0
           type: integer
+        write_target_publish_policy:
+          description: Policy of the current write target. Omission assumes manual.
+          enum:
+            - manual
+            - all
+          type: string
+          x-enum-names:
+            - CardDAVBookRolesExpectationWriteTargetPublishPolicyManual
+            - CardDAVBookRolesExpectationWriteTargetPublishPolicyAll
       required:
         - subscribed
         - lookup_source
@@ -18031,6 +18040,10 @@ components:
       type: object
     SyncResult:
       properties:
+        auto_published:
+          description: People newly published or adopted under the all policy.
+          format: int64
+          type: integer
         binding_conflicts:
           description: CardDAV binding conflicts archive-wide at this run.
           format: int64
@@ -18043,6 +18056,10 @@ components:
             $ref: "#/components/schemas/ConnectionSyncOutcome"
           type: array
         created:
+          format: int64
+          type: integer
+        publication_held:
+          description: People skipped for review, conflicts, groups or ambiguous mappings.
           format: int64
           type: integer
         removed:
