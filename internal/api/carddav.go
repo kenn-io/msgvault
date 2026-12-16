@@ -1595,6 +1595,16 @@ func (s *Server) rejectCardDAVDuringArchiveUpgrade(w http.ResponseWriter) bool {
 	return true
 }
 
+func cardDAVRoleErrorMessage(err error) string {
+	if refusal, ok := errors.AsType[*store.CardDAVRoleError](err); ok {
+		return refusal.Error()
+	}
+	if errors.Is(err, store.ErrCardDAVWriteTargetSubscribed) {
+		return store.ErrCardDAVWriteTargetSubscribed.Error()
+	}
+	return "CardDAV role update failed"
+}
+
 func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) {
 	svc := s.cardDAVService(w)
 	if svc == nil {
@@ -1623,7 +1633,7 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 	}
 	defer s.refreshCardDAVIdentityChanges(r.Context())()
 	if err = svc.SetBookRoles(r.Context(), id, roles); err != nil {
-		s.writeCardDAVOperationError(w, err, "CardDAV role update failed")
+		s.writeCardDAVOperationError(w, err, cardDAVRoleErrorMessage(err))
 		return
 	}
 	books, err := svc.ListBooks(r.Context())

@@ -109,6 +109,15 @@ var (
 	ErrCardDAVIdentityChangeOwned     = errors.New("CardDAV identity change blocked by owned remote state")
 )
 
+// CardDAVRoleError describes a role refusal using only public, fixed text.
+type CardDAVRoleError struct {
+	cause   error
+	message string
+}
+
+func (e *CardDAVRoleError) Error() string { return e.message }
+func (e *CardDAVRoleError) Unwrap() error { return e.cause }
+
 // ReplaceCardDAVDiscoveryContext atomically replaces the complete discovery
 // snapshot. Existing role choices survive rediscovery; deliberately ignored
 // books and books with unresolved remote-first work also survive a temporary
@@ -344,10 +353,12 @@ func (s *Store) ReplaceCardDAVDiscoveryContext(
 		if ignored {
 			continue
 		}
-		protected, err := cardDAVBookHasProtectedStateTx(ctx, logged, stale.ID,
-			cardDAVProtectedStateScope{IncludeAllConflicts: true})
-		if err != nil {
-			return nil, nil, err
+		var protected bool
+		if err := logged.QueryRowContext(ctx, `SELECT
+			EXISTS (SELECT 1 FROM carddav_publications WHERE address_book_id = ?)
+			OR EXISTS (SELECT 1 FROM carddav_conflicts WHERE address_book_id = ?)`,
+			stale.ID, stale.ID).Scan(&protected); err != nil {
+			return nil, nil, fmt.Errorf("check CardDAV address book protected state: %w", err)
 		}
 		if protected {
 			continue
@@ -415,33 +426,67 @@ func cardDAVConnectionChangeBlocker(
 	return nil
 }
 
-type cardDAVProtectedStateScope struct {
-	IncludeCurrentWriteTarget  bool
-	IncludeUnresolvedConflicts bool
-	IncludeAllConflicts        bool
+func checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete sql.NullBool) error {
+	var missing []string
+	if cardDAVCapabilityDenied(canCreate) {
+		missing = append(missing, "DAV:bind")
+	}
+	if cardDAVCapabilityDenied(canUpdate) {
+		missing = append(missing, "DAV:write-content")
+	}
+	if cardDAVCapabilityDenied(canDelete) {
+		missing = append(missing, "DAV:unbind")
+	}
+	if len(missing) > 0 {
+		return &CardDAVRoleError{
+			cause:   ErrCardDAVReadOnlyAddressBook,
+			message: ErrCardDAVReadOnlyAddressBook.Error() + ": server does not grant " + strings.Join(missing, ", "),
+		}
+	}
+	return nil
 }
 
-func cardDAVBookHasProtectedStateTx(
-	ctx context.Context, tx *loggedTx, bookID int64, scope cardDAVProtectedStateScope,
-) (bool, error) {
-	var protected bool
+func checkCardDAVRoleChangeTx(
+	ctx context.Context, tx *loggedTx, bookID int64, includeCurrentWriteTarget bool,
+) error {
+	var settledPublications, pendingPublications, conflicts, pendingConflictWork bool
 	if err := tx.QueryRowContext(ctx, `WITH affected_books AS (
 		SELECT id FROM carddav_address_books
 		WHERE id = ? OR (? AND is_write_target = TRUE)
 	)
 	SELECT
 		EXISTS (SELECT 1 FROM carddav_publications
-			WHERE address_book_id IN (SELECT id FROM affected_books))
-		OR EXISTS (SELECT 1 FROM carddav_conflicts
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NULL),
+		EXISTS (SELECT 1 FROM carddav_publications
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND pending_operation IS NOT NULL),
+		EXISTS (SELECT 1 FROM carddav_conflicts
+			WHERE address_book_id IN (SELECT id FROM affected_books) AND status = 'unresolved'),
+		EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books)
-			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL
-			       OR (? AND status = 'unresolved') OR ?))`,
-		bookID, scope.IncludeCurrentWriteTarget, scope.IncludeUnresolvedConflicts,
-		scope.IncludeAllConflicts,
-	).Scan(&protected); err != nil {
-		return false, fmt.Errorf("check CardDAV address book protected state: %w", err)
+			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL))`,
+		bookID, includeCurrentWriteTarget).Scan(&settledPublications, &pendingPublications, &conflicts, &pendingConflictWork); err != nil {
+		return fmt.Errorf("check CardDAV address book protected state: %w", err)
 	}
-	return protected, nil
+	var reasons []string
+	if pendingPublications {
+		reasons = append(reasons, "pending publications")
+	}
+	if settledPublications {
+		reasons = append(reasons, "existing publications")
+	}
+	if pendingConflictWork {
+		reasons = append(reasons, "pending conflict operations")
+	}
+	if conflicts {
+		reasons = append(reasons, "unresolved conflicts")
+	}
+	if len(reasons) > 0 {
+		return &CardDAVRoleError{
+			cause:   ErrCardDAVRoleChangePending,
+			message: "CardDAV role change blocked by " + strings.Join(reasons, " and "),
+		}
+	}
+	return nil
 }
 
 func lockCardDAVDiscoveryReplacement(
@@ -618,34 +663,20 @@ func (s *Store) SetCardDAVBookRolesContext(
 			currentTarget != expected.WriteTargetBookID) {
 			return ErrCardDAVRolesChanged
 		}
-		if roles.IsWriteTarget && (cardDAVCapabilityDenied(canCreate) ||
-			cardDAVCapabilityDenied(canUpdate) || cardDAVCapabilityDenied(canDelete)) {
-			return ErrCardDAVReadOnlyAddressBook
+		if roles.IsWriteTarget {
+			if err := checkCardDAVWritePrivileges(canCreate, canUpdate, canDelete); err != nil {
+				return err
+			}
 		}
 		if current == roles {
 			return nil
 		}
-		protectedScope := cardDAVProtectedStateScope{}
-		checkProtectedState := false
-		if current.IsWriteTarget != roles.IsWriteTarget {
-			checkProtectedState = true
-			protectedScope.IncludeCurrentWriteTarget = true
-			protectedScope.IncludeUnresolvedConflicts = true
-		}
+		changesWriteTarget := current.IsWriteTarget != roles.IsWriteTarget
 		removesMaterializedMappings := (current.IsSubscribed && !roles.IsSubscribed) ||
 			(current.IsLookupSource && !roles.IsSubscribed && !roles.IsLookupSource)
-		if removesMaterializedMappings {
-			checkProtectedState = true
-			protectedScope.IncludeUnresolvedConflicts = true
-		}
-		if checkProtectedState {
-			protected, err := cardDAVBookHasProtectedStateTx(ctx, tx, bookID,
-				protectedScope)
-			if err != nil {
+		if changesWriteTarget || removesMaterializedMappings {
+			if err := checkCardDAVRoleChangeTx(ctx, tx, bookID, changesWriteTarget); err != nil {
 				return err
-			}
-			if protected {
-				return ErrCardDAVRoleChangePending
 			}
 		}
 
