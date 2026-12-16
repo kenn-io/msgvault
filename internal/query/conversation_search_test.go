@@ -86,9 +86,10 @@ func TestConversationSearchPagesAllMatches(t *testing.T) {
 				assert.Equal(t, newest[i], hit.ID)
 				assert.Equal(t, []int64{9, 3, 1}[i], hit.MatchedCount)
 				want := []string{"author@example.com", "reader@example.com"}
-				if i == 0 {
+				switch i {
+				case 0:
 					want = append(want, "copy@example.com")
-				} else if i == 2 {
+				case 2:
 					want[1] = "Reader"
 				}
 				assert.Equal(t, want, hit.Participants)
