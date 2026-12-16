@@ -9,13 +9,16 @@ import (
 )
 
 // Messages stores original UTF-16 ranges and edit histories by decimal part index.
+// The rp indexes and lo/le ranges must be plist integers. A summary with
+// decimal strings in those fields is ignored.
 type revisions struct {
 	Parts map[string]struct {
 		Location *int `plist:"lo"`
 		Length   *int `plist:"le"`
 	} `plist:"otr"`
 	Edits map[string][]struct {
-		Text []byte `plist:"t"`
+		// Validate only the latest surviving edit so bad history can't hide a retraction.
+		Text any `plist:"t"`
 	} `plist:"ec"`
 	RetractedParts []int `plist:"rp"`
 
@@ -74,22 +77,29 @@ func (r revisions) current(original string) (string, bool) {
 		}
 		key := strconv.Itoa(i)
 		part, ok := r.Parts[key]
-		if !ok {
+		if !ok || part.Location == nil || part.Length == nil {
 			return "", false
 		}
-		if events := r.Edits[key]; len(events) > 0 {
-			text, decoded := extractAttributedBodyTextWithStatus(events[len(events)-1].Text)
+		start, length := *part.Location, *part.Length
+		if start < 0 || length < 0 {
+			return "", false
+		}
+		if events, edited := r.Edits[key]; edited {
+			if len(events) == 0 {
+				return "", false
+			}
+			data, ok := events[len(events)-1].Text.([]byte)
+			if !ok {
+				return "", false
+			}
+			text, decoded := extractAttributedBodyTextWithStatus(data)
 			if !decoded {
 				return "", false
 			}
 			body.WriteString(text)
 			continue
 		}
-		if part.Location == nil || part.Length == nil {
-			return "", false
-		}
-		start, length := *part.Location, *part.Length
-		if start < 0 || start > len(units) || length < 0 || length > len(units)-start {
+		if start > len(units) || length > len(units)-start {
 			return "", false
 		}
 		if splitsPair(start) || splitsPair(start+length) {

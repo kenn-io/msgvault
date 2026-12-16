@@ -10,7 +10,7 @@ import (
 )
 
 type originalParts map[string]map[string]int
-type editHistory map[string][]map[string][]byte
+type editHistory map[string][]map[string]any
 
 func revisionBlob(t *testing.T, parts originalParts, edits editHistory, retracted ...int) []byte {
 	t.Helper()
@@ -28,7 +28,7 @@ func revisionBlob(t *testing.T, parts originalParts, edits editHistory, retracte
 
 func TestParseRevisions(t *testing.T) {
 	parts := originalParts{"0": {"lo": 0, "le": 2}, "1": {"lo": 2, "le": 3}}
-	latest := editHistory{"1": {{"t": makeStreamtypedBlob("first")}, {"t": makeAttributedBodyBlob("last")}}}
+	latest := editHistory{"1": {{"t": makeStreamtypedBlob("first")}, {"t": map[string]any{}}, {"t": makeAttributedBodyBlob("last")}}}
 	broken := editHistory{"0": {{"t": []byte("invalid")}}}
 	for _, tc := range []struct {
 		name                   string
@@ -73,10 +73,14 @@ func TestParseRevisions(t *testing.T) {
 }
 
 func TestCurrentTextRejectsInvalidParts(t *testing.T) {
+	edit := editHistory{"0": {{"t": makeStreamtypedBlob("x")}}}
 	for name, blob := range map[string][]byte{
-		"missing part": revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}, "2": {"lo": 1, "le": 1}}, nil, 0),
-		"unknown edit": revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}}, editHistory{"1": {{"t": makeStreamtypedBlob("x")}}}),
-		"invalid edit": revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}}, editHistory{"0": {{"t": []byte("broken")}}}),
+		"missing part":            revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}, "2": {"lo": 1, "le": 1}}, nil, 0),
+		"unknown edit":            revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}}, editHistory{"1": {{"t": makeStreamtypedBlob("x")}}}),
+		"invalid edit":            revisionBlob(t, originalParts{"0": {"lo": 0, "le": 1}}, editHistory{"0": {{"t": []byte("broken")}}}),
+		"missing edited location": revisionBlob(t, originalParts{"0": {"le": 1}}, edit),
+		"missing edited length":   revisionBlob(t, originalParts{"0": {"lo": 0}}, edit),
+		"negative edited length":  revisionBlob(t, originalParts{"0": {"lo": 0, "le": -1}}, edit),
 	} {
 		t.Run(name, func(t *testing.T) {
 			body, ok := parseRevisions(blob).current("ab")

@@ -568,6 +568,9 @@ func (c *Client) importMessage(
 	case len(msg.AttributedBody) > 0 && (msg.Text == nil || edited && body == ""):
 		// The attributed body is already current. Original offsets don't apply.
 		body, decoded = extractAttributedBodyTextWithStatus(msg.AttributedBody)
+		if !decoded && rev.changed() {
+			body, decoded = rev.current("")
+		}
 	case rev.changed():
 		body, decoded = rev.current(body)
 	case edited:
