@@ -3,16 +3,11 @@ package importer
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/store"
 )
@@ -79,48 +74,4 @@ func TestImportPstThenImportAnotherFile(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestImportPstCancelDuringFolderLabel(t *testing.T) {
-	st := openTestStorePst(t)
-	st.DB().SetMaxOpenConns(1)
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	conn, err := st.DB().Conn(t.Context())
-	require.NoError(t, err)
-	reached := false
-	require.NoError(t, conn.Raw(func(raw any) error {
-		sqlite, ok := raw.(*sqlite3.SQLiteConn)
-		if !ok {
-			return fmt.Errorf("unexpected SQLite connection type %T", raw)
-		}
-		sqlite.RegisterAuthorizer(func(action int, table, _, _ string) int {
-			if action == sqlite3.SQLITE_INSERT && table == "labels" {
-				var pcs [64]uintptr
-				frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs[:])])
-				for {
-					frame, more := frames.Next()
-					if strings.Contains(frame.Function, "EnsureLabel") {
-						reached = true
-						cancel()
-						break
-					}
-					if !more {
-						break
-					}
-				}
-			}
-			return sqlite3.SQLITE_OK
-		})
-		return nil
-	}))
-	require.NoError(t, conn.Close())
-	opts := PstImportOptions{Identifier: "reader@example.com"}
-	summary, err := ImportPst(ctx, st, filepath.Join(pstTestdataDir, "support.pst"), opts)
-	require.NoError(t, err)
-	require.True(t, reached)
-	require.ErrorIs(t, ctx.Err(), context.Canceled)
-	assert.Zero(t, summary.Errors)
-	_, err = ImportPst(t.Context(), st, filepath.Join(pstTestdataDir, "32-bit.pst"), opts)
-	assert.NoError(t, err)
 }

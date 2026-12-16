@@ -69,31 +69,6 @@ func TestImportPst_SupportPST(t *testing.T) {
 	assert.Equal(17, withSnippet, "all 17 messages should have non-empty snippets")
 }
 
-func TestImportPst_CheckpointsOncePerMessageAtBatchBoundary(t *testing.T) {
-	st := openIntegrationStore(t)
-	_, err := st.DB().ExecContext(t.Context(), `CREATE TABLE checkpoint_writes (cursor TEXT);
-		CREATE TRIGGER record_checkpoint AFTER UPDATE OF cursor_before ON sync_runs
-		WHEN NEW.status = 'running' AND NEW.cursor_before IS NOT NULL
-		BEGIN INSERT INTO checkpoint_writes VALUES (NEW.cursor_before); END`)
-	require.NoError(t, err)
-
-	for _, name := range []string{"new messages", "existing messages"} {
-		t.Run(name, func(t *testing.T) {
-			_, err := st.DB().ExecContext(t.Context(), `DELETE FROM checkpoint_writes`)
-			require.NoError(t, err)
-			summary, err := importPstWithBatchSize(t.Context(), st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{
-				Identifier: "owner@example.test", NoResume: true, CheckpointInterval: 1,
-			}, 1)
-			require.NoError(t, err)
-			require.EqualValues(t, 17, summary.MessagesProcessed)
-			var duplicates int
-			err = st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM (SELECT cursor FROM checkpoint_writes GROUP BY cursor HAVING COUNT(*) > 1)`).Scan(&duplicates)
-			require.NoError(t, err)
-			assert.Zero(t, duplicates, "each checkpoint should be written once")
-		})
-	}
-}
-
 func TestImportPst_SearchFolderResume(t *testing.T) {
 	assert := assert.New(t)
 	require := require.New(t)
@@ -265,57 +240,57 @@ func TestImportPst_SupportPST_Idempotent(t *testing.T) {
 	assert.Equal(int64(0), second.MessagesAdded, "second import: added")
 }
 
-func TestImportPst_DoesNotCheckpointPastRepairFailure(t *testing.T) {
-	for _, kind := range []string{"header", "label"} {
-		t.Run(kind, func(t *testing.T) {
-			st := openIntegrationStore(t)
-			path := filepath.Join(pstTestdataDir, "support.pst")
-			opts := PstImportOptions{Identifier: "owner@example.test", CheckpointInterval: 1}
-			first, err := ImportPst(t.Context(), st, path, opts)
-			require.NoError(t, err)
-			require.Zero(t, first.Errors)
-			var failedID int64
-			var expected int
-			if kind == "header" {
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT id FROM messages WHERE source_id = ? AND rfc822_message_id IS NOT NULL AND rfc822_message_id <> '' ORDER BY id LIMIT 1`, first.SourceID).Scan(&failedID))
-				var later int
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages WHERE source_id = ? AND id > ?`, first.SourceID, failedID).Scan(&later))
-				require.GreaterOrEqual(t, later, 2)
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET metadata = '{' WHERE id = ?`, failedID)
-			} else {
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&expected))
-				require.Positive(t, expected)
-				_, err = st.DB().ExecContext(t.Context(), `DELETE FROM message_labels`)
-				require.NoError(t, err)
-				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_labels BEFORE INSERT ON message_labels BEGIN SELECT RAISE(FAIL, 'label failure'); END`)
-			}
-			require.NoError(t, err)
-			opts.NoResume = true
-			failed, err := importPstWithBatchSize(t.Context(), st, path, opts, 2)
-			require.NoError(t, err)
-			require.True(t, failed.HardErrors)
-			require.Positive(t, failed.Errors)
-			if kind == "header" {
-				_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET metadata = NULL WHERE id = ?`, failedID)
-			} else {
-				_, err = st.DB().ExecContext(t.Context(), `DROP TRIGGER reject_labels`)
-			}
-			require.NoError(t, err)
-			opts.NoResume = false
-			resumed, err := ImportPst(t.Context(), st, path, opts)
-			require.NoError(t, err)
-			require.True(t, resumed.WasResumed)
-			if kind == "header" {
-				var metadata string
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COALESCE(metadata, '') FROM messages WHERE id = ?`, failedID).Scan(&metadata))
-				assert.Contains(t, metadata, `"pst_thread_key"`)
-			} else {
-				var count int
-				require.NoError(t, st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM message_labels`).Scan(&count))
-				require.Equal(t, expected, count)
-			}
-		})
-	}
+func TestImportPst_DoesNotCheckpointPastHeaderRepairFailure(t *testing.T) {
+	assert := assert.New(t)
+	require := require.New(t)
+	st := openIntegrationStore(t)
+	pstPath := filepath.Join(pstTestdataDir, "support.pst")
+	first, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
+		Identifier: "owner@example.test",
+		NoResume:   true,
+	})
+	require.NoError(err)
+	require.Zero(first.Errors)
+
+	var failedID int64
+	require.NoError(st.DB().QueryRowContext(t.Context(), `
+		SELECT id FROM messages
+		WHERE source_id = ? AND rfc822_message_id IS NOT NULL AND rfc822_message_id <> ''
+		ORDER BY id LIMIT 1
+	`, first.SourceID).Scan(&failedID))
+	var laterMessages int
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
+		`SELECT COUNT(*) FROM messages WHERE source_id = ? AND id > ?`, first.SourceID, failedID,
+	).Scan(&laterMessages))
+	require.GreaterOrEqual(laterMessages, 2, "the failed repair must have a later batch")
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET metadata = '{' WHERE id = ?`, failedID)
+	require.NoError(err)
+
+	failed, err := importPstWithBatchSize(t.Context(), st, pstPath, PstImportOptions{
+		Identifier:         "owner@example.test",
+		NoResume:           true,
+		CheckpointInterval: 1,
+	}, 2)
+	require.NoError(err)
+	require.True(failed.HardErrors)
+	require.Equal(int64(1), failed.Errors)
+
+	_, err = st.DB().ExecContext(t.Context(), `UPDATE messages SET metadata = NULL WHERE id = ?`, failedID)
+	require.NoError(err)
+	resumed, err := ImportPst(t.Context(), st, pstPath, PstImportOptions{
+		Identifier:         "owner@example.test",
+		CheckpointInterval: 1,
+	})
+	require.NoError(err)
+	require.True(resumed.WasResumed)
+
+	var metadata string
+	require.NoError(st.DB().QueryRowContext(
+		t.Context(),
+		`SELECT COALESCE(metadata, '') FROM messages WHERE id = ?`, failedID,
+	).Scan(&metadata))
+	assert.Contains(metadata, `"pst_thread_key"`)
 }
 
 // TestImportPst_SupportPST_CrossFolderLabels verifies that duplicate messages
@@ -392,7 +367,6 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 		{"inside a batch", 2, 1, false},
 		{"between batches", 1, 1, false},
 		{"during ingest", 2, 2, true},
-		{"after last message", 1, 17, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			st := openIntegrationStore(t)
@@ -417,16 +391,9 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 			}, tc.batchSize)
 			require.NoError(t, err)
 			require.Equal(t, tc.cancelAt, calls)
-			want := tc.cancelAt
-			if tc.cancelDuring {
-				want--
-			}
-			require.EqualValues(t, want, interrupted.MessagesProcessed)
 			run, err := st.GetLatestSync(interrupted.SourceID)
 			require.NoError(t, err)
 			assert.Equal(t, store.SyncStatusCancelled, run.Status)
-			assert.EqualValues(t, want, run.MessagesProcessed)
-			assert.EqualValues(t, want, run.MessagesAdded)
 			require.NotEmpty(t, run.CursorBefore.String)
 			if tc.cancelDuring {
 				var cursor pstCheckpoint

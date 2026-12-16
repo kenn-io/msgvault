@@ -7,12 +7,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mbox"
@@ -85,86 +83,6 @@ func TestMailImportCancelCheckpointWriteFailureReturnsError(t *testing.T) {
 				}}, 2)
 			}
 			require.ErrorContains(t, err, "cancel write failed")
-		})
-	}
-}
-
-func TestImportMboxCancellationInjection(t *testing.T) {
-	for _, point := range []string{"label insert", "label select", "final flush", "final checkpoint"} {
-		t.Run(point, func(t *testing.T) {
-			st, tmp := openTestStore(t)
-			path := filepath.Join(tmp, "export.mbox")
-			require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
-			ctx, cancel := context.WithCancel(t.Context())
-			t.Cleanup(cancel)
-			opts := MboxImportOptions{Identifier: "owner@example.test", CheckpointInterval: 200}
-			if strings.HasPrefix(point, "label") {
-				st.DB().SetMaxOpenConns(1)
-				src, err := st.GetOrCreateSource("mbox", "owner@example.test")
-				require.NoError(t, err)
-				id, err := st.StartSync(src.ID, "import-mbox")
-				require.NoError(t, err)
-				require.NoError(t, saveMboxCheckpoint(st, id, path, path, &store.Checkpoint{}))
-				require.NoError(t, st.FailSync(id, "worker stopped"))
-				conn, err := st.DB().Conn(t.Context())
-				require.NoError(t, err)
-				reached := false
-				require.NoError(t, conn.Raw(func(raw any) error {
-					connection, ok := raw.(*sqlite3.SQLiteConn)
-					if !ok {
-						return fmt.Errorf("unexpected SQLite connection type %T", raw)
-					}
-					connection.RegisterAuthorizer(func(action int, table, _, _ string) int {
-						if table == "labels" && ((point == "label insert" && action == sqlite3.SQLITE_INSERT) || (point == "label select" && action == sqlite3.SQLITE_READ)) {
-							var pcs [64]uintptr
-							frames := runtime.CallersFrames(pcs[:runtime.Callers(0, pcs[:])])
-							for {
-								frame, more := frames.Next()
-								if strings.Contains(frame.Function, "EnsureLabel") {
-									reached = true
-									cancel()
-									break
-								}
-								if !more {
-									break
-								}
-							}
-						}
-						return sqlite3.SQLITE_OK
-					})
-					return nil
-				}))
-				require.NoError(t, conn.Close())
-				opts.Labels = []string{"Imported"}
-				defer func() { require.True(t, reached) }()
-			} else if point == "final flush" {
-				opts.IngestFunc = func(ctx context.Context, st *store.Store, sourceID int64, identifier, attachmentsDir string, labelIDs []int64, sourceMsgID, rawHash string, msg *mbox.Message, log *slog.Logger) error {
-					err := ingestRawEmail(ctx, st, sourceID, identifier, attachmentsDir, labelIDs, sourceMsgID, rawHash, msg, log)
-					cancel()
-					return err
-				}
-			} else {
-				_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_final_checkpoint BEFORE UPDATE OF cursor_before ON sync_runs WHEN NEW.status = 'running' AND NEW.messages_processed = 1 BEGIN SELECT RAISE(FAIL, 'checkpoint failed'); END`)
-				require.NoError(t, err)
-				opts.Logger = slog.New(&cancelOnLogMessageHandler{msg: "failed to save checkpoint", cancel: cancel, next: slog.NewTextHandler(io.Discard, nil)}) //nolint:sloglint
-			}
-			summary, err := ImportMbox(ctx, st, path, opts)
-			require.NoError(t, err)
-			require.ErrorIs(t, ctx.Err(), context.Canceled)
-			if strings.HasPrefix(point, "label") {
-				require.True(t, summary.WasResumed)
-			}
-			run, err := st.GetLatestSync(summary.SourceID)
-			require.NoError(t, err)
-			assert.Equal(t, store.SyncStatusCancelled, run.Status)
-			if !strings.HasPrefix(point, "label") {
-				assert.EqualValues(t, 1, run.MessagesProcessed)
-				if point == "final checkpoint" {
-					assert.EqualValues(t, 1, summary.Errors)
-				} else {
-					assert.Zero(t, summary.Errors)
-				}
-			}
 		})
 	}
 }

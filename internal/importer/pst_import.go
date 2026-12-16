@@ -284,7 +284,6 @@ func importPstWithBatchSize(
 		return nil, fmt.Errorf("start sync: %w", err)
 	}
 	st = st.ScopedToSync(src.ID, syncID)
-	var savedCp store.Checkpoint
 	interrupted := false
 
 	failSync := func(msg string) {
@@ -325,19 +324,14 @@ func importPstWithBatchSize(
 	reported, resolved := make(map[string]bool), make(map[string]bool)
 	defer func() {
 		if interrupted {
-			final := cp
-			if checkpointBlocked {
-				final = savedCp
-				final.ErrorsCount = cp.ErrorsCount
-			}
 			var cursor pstCheckpoint
-			if err := json.Unmarshal([]byte(final.PageToken), &cursor); err == nil {
+			if err := json.Unmarshal([]byte(cp.PageToken), &cursor); err == nil {
 				cursor.Cancelled = true
 				if token, err := json.Marshal(cursor, json.Deterministic(true)); err == nil {
-					final.PageToken = string(token)
+					cp.PageToken = string(token)
 				}
 			}
-			if err := st.CancelSyncWithCheckpoint(ownershipCtx, syncID, &final); err != nil && !errors.Is(err, store.ErrSyncRunSuperseded) {
+			if err := st.CancelSyncWithCheckpoint(ownershipCtx, syncID, &cp); err != nil && !errors.Is(err, store.ErrSyncRunSuperseded) {
 				retErr = errors.Join(retErr, fmt.Errorf("save cancellation checkpoint: %w", err))
 			}
 		}
@@ -385,7 +379,6 @@ func importPstWithBatchSize(
 			log.Warn("failed to save initial checkpoint", "error", err)
 		}
 	}
-	savedCp = cp
 
 	// Open PST file.
 	pstFile, err := pstreader.Open(absPath)
@@ -478,18 +471,15 @@ func importPstWithBatchSize(
 		currentMsgIdx int64
 	)
 
-	saveCp := func(fi int, fp string, mi int64) bool {
+	saveCp := func(fi int, fp string, mi int64) {
 		if checkpointBlocked {
-			return false
+			return
 		}
 		if err := savePstCheckpoint(st, syncID, cpFile, archiveID, fi, fp, mi, &cp); err != nil {
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)
-			return false
 		}
-		savedCp = cp
-		return true
 	}
 
 	flushPending := func() (stop bool) {
@@ -514,7 +504,6 @@ func importPstWithBatchSize(
 			ids[i] = p.SourceMsgID
 		}
 
-		lastSaved := false
 		existingWithRaw, errWithRaw := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
 		if errWithRaw != nil && (ctx.Err() == nil || !errors.Is(errWithRaw, ctx.Err())) {
 			cp.ErrorsCount++
@@ -541,7 +530,6 @@ func importPstWithBatchSize(
 				stopAt(i)
 				return true
 			}
-			lastSaved = false
 
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
@@ -550,12 +538,6 @@ func importPstWithBatchSize(
 			existingID, exists := existingWithRaw[p.SourceMsgID]
 			if errWithRaw != nil {
 				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsgID})
-				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-					cp.MessagesProcessed--
-					summary.MessagesProcessed--
-					stopAt(i)
-					return true
-				}
 				if err == nil {
 					existingID, exists = one[p.SourceMsgID]
 				}
@@ -569,8 +551,6 @@ func importPstWithBatchSize(
 				}
 				if err := recordPstMessageHeadersByID(ctx, st, src.ID, existingID, p.Raw); err != nil {
 					if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-						cp.MessagesProcessed--
-						summary.MessagesProcessed--
 						stopAt(i)
 						return true
 					}
@@ -587,16 +567,11 @@ func importPstWithBatchSize(
 					// checkpoint at this message, so a resume never revisits it.
 					// Restore its folder label even after a cancel.
 					if err := st.AddMessageLabels(context.WithoutCancel(ctx), existingID, []int64{p.LabelID}); err != nil {
-						cp.ErrorsCount++
-						summary.Errors++
-						checkpointBlocked = true
-						hardErrors = true
 						log.Warn("add labels to existing message", "error", err)
-						continue
 					}
 				}
 				if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-					lastSaved = saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
+					saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
 				}
 				continue
 			}
@@ -670,8 +645,6 @@ func importPstWithBatchSize(
 			}
 			if err != nil {
 				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
-					cp.MessagesProcessed--
-					summary.MessagesProcessed--
 					stopAt(i)
 					return true
 				}
@@ -707,13 +680,8 @@ func importPstWithBatchSize(
 			}
 
 			if cp.MessagesProcessed%int64(opts.CheckpointInterval) == 0 {
-				lastSaved = saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
+				saveCp(p.FolderIndex, p.FolderPath, p.MsgIndex)
 			}
-		}
-
-		if !lastSaved {
-			lastProcessed := pending[len(pending)-1]
-			saveCp(lastProcessed.FolderIndex, lastProcessed.FolderPath, lastProcessed.MsgIndex)
 		}
 
 		clear(pending)
@@ -747,7 +715,7 @@ func importPstWithBatchSize(
 		labelID, ok := labelCache[entry.Path]
 		if !ok {
 			lid, err := st.EnsureLabel(ctx, src.ID, entry.Path, entry.Name, "user")
-			if err != nil && ctx.Err() == nil {
+			if err != nil {
 				cp.ErrorsCount++
 				summary.Errors++
 				log.Warn("ensure label failed", "path", entry.Path, "error", err)

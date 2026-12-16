@@ -274,6 +274,23 @@ func ImportMbox(
 		return st.RecordSyncRunItemContext(ownershipCtx, item)
 	}
 
+	// Ensure labels (once). Deduplicate to avoid PK violations.
+	var labelIDs []int64
+	seen := make(map[string]bool)
+	for _, lbl := range opts.Labels {
+		lbl = strings.TrimSpace(lbl)
+		if lbl == "" || seen[lbl] {
+			continue
+		}
+		seen[lbl] = true
+		labelID, err := st.EnsureLabel(ctx, src.ID, lbl, lbl, "user")
+		if err != nil {
+			failSync(err.Error())
+			return nil, fmt.Errorf("ensure label %q: %w", lbl, err)
+		}
+		labelIDs = append(labelIDs, labelID)
+	}
+
 	// Open the file.
 	f, err := os.Open(absPath)
 	if err != nil {
@@ -338,27 +355,6 @@ func ImportMbox(
 				runErr = errors.Join(runErr, fmt.Errorf("save cancellation checkpoint: %w", err))
 			}
 		}
-	}
-
-	// Ensure labels (once). Deduplicate to avoid PK violations.
-	var labelIDs []int64
-	seen := make(map[string]bool)
-	for _, lbl := range opts.Labels {
-		lbl = strings.TrimSpace(lbl)
-		if lbl == "" || seen[lbl] {
-			continue
-		}
-		seen[lbl] = true
-		labelID, err := st.EnsureLabel(ctx, src.ID, lbl, lbl, "user")
-		if err != nil {
-			if ctx.Err() != nil {
-				stopCancelled()
-				return summary, runErr
-			}
-			failSync(err.Error())
-			return nil, fmt.Errorf("ensure label %q: %w", lbl, err)
-		}
-		labelIDs = append(labelIDs, labelID)
 	}
 
 	// flushPending writes the buffered batch and returns true when the
@@ -434,11 +430,6 @@ func ImportMbox(
 			cp.MessagesProcessed++
 			summary.MessagesProcessed++
 			summary.BytesProcessed += int64(len(p.Msg.Raw))
-			undoProcessed := func() {
-				cp.MessagesProcessed--
-				summary.MessagesProcessed--
-				summary.BytesProcessed -= int64(len(p.Msg.Raw))
-			}
 
 			messageLabelIDs := append([]int64(nil), labelIDs...)
 			var labelErr error
@@ -457,7 +448,6 @@ func ImportMbox(
 			}
 			if labelErr != nil {
 				if errors.Is(labelErr, context.Canceled) && ctx.Err() != nil {
-					undoProcessed()
 					stopCancelled()
 					return true
 				}
@@ -478,11 +468,6 @@ func ImportMbox(
 				_, exists = existingWithRaw[p.SourceMsg]
 			} else {
 				one, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, []string{p.SourceMsg})
-				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-					undoProcessed()
-					stopCancelled()
-					return true
-				}
 				if err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
@@ -511,7 +496,6 @@ func ImportMbox(
 								// A cancelled label write must not move the offset
 								// past this message; the next run retries it.
 								if ctx.Err() != nil {
-									undoProcessed()
 									stopCancelled()
 									return true
 								}
@@ -551,11 +535,6 @@ func ImportMbox(
 				_, alreadyExists = existingAny[p.SourceMsg]
 			} else {
 				one, err := st.MessageExistsBatchContext(ctx, src.ID, []string{p.SourceMsg})
-				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-					undoProcessed()
-					stopCancelled()
-					return true
-				}
 				if err != nil {
 					cp.ErrorsCount++
 					summary.Errors++
@@ -588,7 +567,6 @@ func ImportMbox(
 						}
 						checkpointBlocked = true
 					}
-					undoProcessed()
 					stopCancelled()
 					return true
 				}
@@ -713,10 +691,6 @@ func ImportMbox(
 	if flushPending() {
 		return summary, runErr
 	}
-	if ctx.Err() != nil {
-		stopCancelled()
-		return summary, runErr
-	}
 	// A read of the whole file with no errors settles its earlier failures,
 	// once the storage their missing content needs is on.
 	if summary.Errors == 0 {
@@ -752,10 +726,6 @@ func ImportMbox(
 		cp.ErrorsCount++
 		summary.Errors++
 		log.Warn("failed to save checkpoint", "error", err)
-	}
-	if ctx.Err() != nil {
-		stopCancelled()
-		return summary, runErr
 	}
 
 	if hardErrors {
