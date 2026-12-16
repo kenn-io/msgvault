@@ -42,12 +42,12 @@ type convScope struct {
 	cs              *ConvState
 	toRecipients    []messageRecipient
 	membershipReady bool
-	// filesHandledExternally lets the offline Slackdump importer preserve the
-	// shared message mapping while replacing file rows from exported bytes.
-	filesHandledExternally bool
-	mediaQueue             *[]pageMedia
-	batchProcessed         *[]string
-	budgetUsed             int
+	// Offline exports supply their own files and cannot prove that a
+	// deleted message is live again.
+	slackdump      bool
+	mediaQueue     *[]pageMedia
+	batchProcessed *[]string
+	budgetUsed     int
 	// channelUnreadable is set when a reply fetch finds the conversation
 	// unreadable. A walk that sees it must stop without certifying
 	// coverage, because the threads it queued were dropped unfetched.
@@ -1366,7 +1366,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		existing[p.data.Message.SourceMessageID] = messageID
 	}
 
-	if !cc.filesHandledExternally && (len(m.Files) > 0 || p.wasExisting) {
+	if !cc.slackdump && (len(m.Files) > 0 || p.wasExisting) {
 		if err := imp.stageOrPersistMessageFiles(ctx, cc, messageID, m, sum); err != nil {
 			return err
 		}
@@ -1390,7 +1390,7 @@ func (imp *Importer) processMessageWithExisting(ctx context.Context, cc *convSco
 		if err := imp.store.MarkMessageDeletedContext(ctx, cc.sourceID, p.data.Message.SourceMessageID); err != nil {
 			return fmt.Errorf("mark Slack message deleted: %w", err)
 		}
-	} else if p.wasExisting {
+	} else if p.wasExisting && !cc.slackdump {
 		if err := imp.store.ClearMessageDeletedFromSourceContext(ctx, cc.sourceID, p.data.Message.SourceMessageID); err != nil {
 			return fmt.Errorf("clear Slack message tombstone: %w", err)
 		}

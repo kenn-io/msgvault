@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"sort"
@@ -172,13 +173,13 @@ func ImportSlackdump(
 		var replyLinks [][2]string
 		before := summary.MessagesProcessed
 		cc := &convScope{
-			channelID:              conversation.ID,
-			convID:                 conversationID,
-			sourceID:               source.ID,
-			syncID:                 syncID,
-			opts:                   importer.opts,
-			toRecipients:           toRecipients,
-			filesHandledExternally: true,
+			channelID:    conversation.ID,
+			convID:       conversationID,
+			sourceID:     source.ID,
+			syncID:       syncID,
+			opts:         importer.opts,
+			toRecipients: toRecipients,
+			slackdump:    true,
 		}
 		cc.opts.MediaConversation = attachmentpolicy.Conversation{
 			Type:             conversationType(conversation),
@@ -189,33 +190,15 @@ func ImportSlackdump(
 			if message.ThreadTS != "" && message.ThreadTS != message.TS {
 				replyLinks = append(replyLinks, [2]string{message.TS, message.ThreadTS})
 			}
-			if err = ctx.Err(); err != nil {
+			if err := ctx.Err(); err != nil {
 				return err
 			}
-			// Resolve every user the message names before writing it, as a
-			// live page does, so a later resolution that merges an earlier
-			// one cannot leave the earlier user's retired ID in the message.
-			if err = importer.res.resolvePage(ctx, conversationID, []Message{*message}); err != nil {
-				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
-			}
-			err = importer.processMessage(ctx, cc, message, &summary.ImportSummary)
-			importer.res.page = nil
+			messageID, err := importer.processSlackdumpMessage(ctx, cc, message, &summary.ImportSummary)
 			if err != nil {
 				return fmt.Errorf("import Slackdump conversation %s: %w", conversation.ID, err)
 			}
-			if message.Type == "message" && message.TS != "" {
-				var messageIDs map[string]int64
-				messageIDs, err = scopedStore.MessageExistsBatchContext(ctx, source.ID, []string{
-					sourceMessageID(conversation.ID, message.TS),
-				})
-				if err != nil {
-					return fmt.Errorf("find imported Slackdump message: %w", err)
-				}
-				messageID := messageIDs[sourceMessageID(conversation.ID, message.TS)]
-				if messageID == 0 {
-					return fmt.Errorf("imported Slackdump message %s was not persisted", sourceMessageID(conversation.ID, message.TS))
-				}
-				if err = persistSlackdumpAttachments(
+			if messageID != 0 {
+				if err := persistSlackdumpAttachments(
 					ctx,
 					scopedStore,
 					export,
@@ -285,6 +268,55 @@ func ImportSlackdump(
 		return summary, err
 	}
 	return summary, nil
+}
+
+func (imp *Importer) processSlackdumpMessage(ctx context.Context, cc *convScope, m *Message, sum *ImportSummary) (int64, error) {
+	if m.Type != "message" || m.TS == "" {
+		return 0, nil
+	}
+	smid := sourceMessageID(cc.channelID, m.TS)
+	stored, err := imp.store.StoredMessagesContext(ctx, cc.sourceID, "slack_json", []string{smid})
+	if err != nil {
+		return 0, err
+	}
+	existing := make(map[string]int64, 1)
+	if prior, ok := stored[smid]; ok {
+		existing[smid] = prior.ID
+		// Tombstones still need to mark the message deleted. An older
+		// snapshot can supply files and thread links even when its text,
+		// reactions and raw JSON must not replace the archived edit.
+		if m.Subtype != "tombstone" && slackdumpHasNewerEdit(prior.Raw, m.Edited) {
+			imp.recordProcessedMessage(cc, smid, true, sum)
+			return prior.ID, nil
+		}
+	}
+	// Resolve every user before writing, as a live page does, so a later
+	// merge cannot leave an earlier user's retired ID in the message.
+	if err := imp.res.resolvePage(ctx, cc.convID, []Message{*m}); err != nil {
+		return 0, err
+	}
+	err = imp.processMessageWithExisting(ctx, cc, m, existing, sum)
+	imp.res.page = nil
+	if err != nil {
+		return 0, err
+	}
+	if existing[smid] == 0 {
+		return 0, fmt.Errorf("imported Slackdump message %s was not persisted", smid)
+	}
+	return existing[smid], nil
+}
+
+func slackdumpHasNewerEdit(raw []byte, incoming *Edited) bool {
+	// A missing raw snapshot can be left by an interrupted import. Only
+	// a known later edit should prevent a retry from completing the row.
+	var stored struct {
+		Edited Edited `json:"edited"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &stored) != nil {
+		return false
+	}
+	edited := tsTime(stored.Edited.TS)
+	return !edited.IsZero() && (incoming == nil || edited.After(tsTime(incoming.TS)))
 }
 
 func resolveSlackdumpIdentity(users []User, identity string) (User, error) {
