@@ -250,7 +250,7 @@ it('shows a failed mailbox\'s advice on its own line below the error', async () 
   const alert = await screen.findByRole('alert');
   expect(Array.from(alert.querySelectorAll('p'), p => p.textContent)).toEqual([
     'connection test failed: first record does not look like a TLS handshake',
-    'Check that the Security choice and port match your mail server\'s settings',
+    'Check that the Security choice and port match your mail server\'s settings.',
   ]);
 });
 
