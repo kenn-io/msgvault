@@ -312,7 +312,8 @@ func ImportMbox(
 	r := mbox.NewReaderWithMaxMessageBytes(f, opts.MaxMessageBytes)
 
 	var lastCheckpointOffset int64
-	checkpointBlocked, hardErrors := false, false
+	checkpointBlocked := false
+	hardErrors := false
 
 	type pendingMboxMessage struct {
 		Msg        *mbox.Message
@@ -332,6 +333,7 @@ func ImportMbox(
 	headerLabelIDs := make(map[string]int64)
 
 	var msgSeq, readSeq int64
+
 	var runErr error
 
 	stopCancelled := func() {
