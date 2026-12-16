@@ -6,7 +6,6 @@ const pending = new Set<(event: string) => void>();
 
 export async function resetMailFileImport() {
   for (const finish of pending) finish('{"type":"failed","error":"test cleanup"}');
-  if (mailFileImport.lost) mailFileImport.dismiss();
   await waitFor(() => expect(['running', 'stopping']).not.toContain(mailFileImport.state));
   mailFileImport.dismiss();
   mailFileImport.path = '';

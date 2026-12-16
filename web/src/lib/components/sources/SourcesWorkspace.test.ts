@@ -163,67 +163,6 @@ describe('SourcesWorkspace', () => {
       screen.getByText(/Skipped attachment warning/);
     });
 
-    it('keeps Cancel and shows why when the stop request fails', async () => {
-      const fetchFn = api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') return openImportStream(request).response;
-        if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) return Response.json({ message: 'Cannot stop the import' }, { status: 500 });
-      });
-      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
-      await startImport();
-      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
-      // The failed stop shows in the notice itself, in the error tone, with no Details to open.
-      await screen.findByText("Couldn't stop importing a.mbox. It's still running.");
-      screen.getByText('Cannot stop the import');
-      expect(screen.queryByText('Details')).toBeNull();
-      expect(screen.queryByText('Importing a.mbox… a large file can take a while')).toBeNull();
-      expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false);
-    });
-
-    describe('when the page loses contact with the import', () => {
-      let stopRequests = 0;
-      let finish!: (event: string) => void;
-      const lostFetch = (statuses: number[]) => api([], (url, request) => {
-        if (url.pathname === '/api/v1/cli/run') { const stream = openImportStream(request); finish = stream.finish; return stream.response; }
-        if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) {
-          stopRequests++;
-          const status = statuses[Math.min(stopRequests, statuses.length) - 1];
-          return Response.json({ status: 'stopping' }, { status });
-        }
-      });
-      afterEach(() => { stopRequests = 0; });
-
-      it('says the import may still be running and offers Stop import', async () => {
-        render(SourcesWorkspace, { client: createAPIClient(lostFetch([404])) });
-        await startImport();
-        await screen.findByText('Importing a.mbox… a large file can take a while');
-        finish('');
-        await screen.findByText('Lost contact with the import of a.mbox. It may still be running.');
-        expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
-        expect(screen.queryByText(/The operation did not complete/)).toBeNull();
-        expect((screen.getByRole('button', { name: 'Stop import' }) as HTMLButtonElement).disabled).toBe(false);
-      });
-
-      it('allows dismissal when no running import is found', async () => {
-        render(SourcesWorkspace, { client: createAPIClient(lostFetch([404])) });
-        await startImport();
-        await screen.findByText('Importing a.mbox… a large file can take a while');
-        finish('');
-        await fireEvent.click(await screen.findByRole('button', { name: 'Stop import' }));
-        await screen.findByText("This page can't confirm whether importing a.mbox stopped. Check Sources before importing again.");
-        await fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
-        expect(screen.queryByText(/can't confirm whether importing/)).toBeNull();
-      });
-
-      it('says it cannot confirm the stop when contact is lost while stopping', async () => {
-        render(SourcesWorkspace, { client: createAPIClient(lostFetch([404])) });
-        await startImport();
-        await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
-        await screen.findByText('Stopping a.mbox…');
-        finish('');
-        await screen.findByText("Stopping a.mbox… lost contact with the import, so this page can't confirm it stopped.");
-      });
-    });
-
     it('says what the import added and keeps what the importer printed under Details until dismissed', async () => {
       const fetchFn = api([], (url) => {
         if (url.pathname === '/api/v1/cli/run') return new Response('{"type":"stdout","data":"Import complete.\\nResult: added=3 with_errors=false file=a.mbox\\n  Added:          3 messages\\n  Skipped:        2 messages\\n"}\n{"type":"stderr","data":"Skipped message 7: larger than 128 MiB\\n"}\n{"type":"complete"}\n');

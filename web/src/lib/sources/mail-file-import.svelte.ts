@@ -1,9 +1,9 @@
 import type { APIClient } from '../api/client';
-import { CLIRunError, CLIRunLost } from '../api/cli-run';
+import { CLIRunError } from '../api/cli-run';
 import { createBrowserRequestID } from '../api/request-id';
 import { cancelMailFileImport, importMailFile, mailFileNotFound, unquoteMailPath } from './mail-file';
 
-type State = 'idle' | 'running' | 'stopping' | 'done' | 'failed' | 'stopped' | 'unconfirmed';
+type State = 'idle' | 'running' | 'stopping' | 'done' | 'failed' | 'stopped';
 
 /** One mail-file import for the page's lifetime, so leaving Sources or closing Add source keeps it running and shows it on return. */
 class MailFileImport {
@@ -13,19 +13,15 @@ class MailFileImport {
   /** What the importer printed, also when it failed; `details` holds its warnings and errors. */
   output = $state('');
   error = $state('');
-  lost = $state(false);
   details = $state('');
   /** Bumped when an attempt ends, whatever its outcome, so Sources reloads what it changed. */
   ended = $state(0);
   /** The file's name without its folder, from a quoted Windows or Unix path. */
   fileName = $derived(unquoteMailPath(this.path.trim()).split(/[\\/]/).pop()!);
   #runId?: string;
-  #stopAccepted = false;
 
   #finish(state: State): void {
     this.state = state;
-    this.lost = false;
-    this.#stopAccepted = false;
     this.ended++;
   }
 
@@ -33,8 +29,6 @@ class MailFileImport {
     if (this.state === 'running' || this.state === 'stopping') return;
     const runId = createBrowserRequestID();
     this.#runId = runId;
-    this.lost = false;
-    this.#stopAccepted = false;
     this.state = 'running';
     this.output = ''; this.error = ''; this.details = '';
     try {
@@ -43,16 +37,11 @@ class MailFileImport {
       this.details = stderr.trim();
       this.#finish('done');
     } catch (err) {
-      if (err instanceof CLIRunLost) {
-        if (this.#stopAccepted) this.#finish('unconfirmed');
-        else this.lost = true;
-        return;
-      }
       if (err instanceof CLIRunError) {
         this.output = err.stdout;
         this.details = err.stderr.trim();
       }
-      if (err instanceof CLIRunError && err.interrupted) {
+      if (err instanceof CLIRunError && err.interrupted && (this.state as State) === 'stopping') {
         this.error = '';
         this.#finish('stopped');
       } else {
@@ -71,20 +60,9 @@ class MailFileImport {
     this.error = '';
     while (this.state === 'stopping' && this.#runId === runId) {
       try {
-        if (await cancelMailFileImport(client, runId)) {
-          if (this.state === 'stopping' && this.#runId === runId) {
-            this.#stopAccepted = true;
-            if (this.lost) this.#finish('unconfirmed');
-          }
-          return;
-        }
-        if (this.lost && this.state === 'stopping' && this.#runId === runId) {
-          this.#finish('unconfirmed');
-          return;
-        }
-      } catch (err) {
+        if (await cancelMailFileImport(client, runId)) return;
+      } catch {
         if (this.state === 'stopping' && this.#runId === runId) {
-          this.error = err instanceof Error ? err.message : String(err);
           this.state = 'running';
         }
         return;
@@ -94,7 +72,7 @@ class MailFileImport {
   }
 
   dismiss(): void {
-    this.state = 'idle'; this.output = ''; this.error = ''; this.details = ''; this.lost = false; this.#stopAccepted = false;
+    this.state = 'idle'; this.output = ''; this.error = ''; this.details = '';
   }
 }
 

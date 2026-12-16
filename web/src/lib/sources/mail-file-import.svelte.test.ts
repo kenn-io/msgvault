@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { APIClient } from '../api/client';
-import { CLIRunError, CLIRunLost } from '../api/cli-run';
+import { CLIRunError } from '../api/cli-run';
 import { mailFileImport } from './mail-file-import.svelte';
 import { cancelMailFileImport, importMailFile } from './mail-file';
 
@@ -26,54 +26,15 @@ function pendingImport() {
 }
 
 describe('mail file cancellation', () => {
-  it('keeps stopping after a lost stream until the stop is accepted', async () => {
-    vi.useFakeTimers();
-    const reject = pendingImport();
-    vi.mocked(cancelMailFileImport).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-    const started = mailFileImport.start(client);
-    const stopping = mailFileImport.cancel(client);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(cancelMailFileImport).toHaveBeenCalledTimes(1);
-    reject(new CLIRunLost('Lost contact'));
-    await started;
-    expect(mailFileImport.state).toBe('stopping');
-    expect(mailFileImport.lost).toBe(true);
-    await vi.advanceTimersToNextTimerAsync();
-    await stopping;
-    expect(cancelMailFileImport).toHaveBeenCalledTimes(2);
-    expect(mailFileImport.state).toBe('unconfirmed');
-  });
-
-  it('allows another import after a lost stream and a 404', async () => {
-    const reject = pendingImport();
-    vi.mocked(cancelMailFileImport).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-    const started = mailFileImport.start(client);
-    reject(new CLIRunLost('Lost contact'));
-    await started;
-    expect(mailFileImport.state).toBe('running');
-    expect(mailFileImport.lost).toBe(true);
-    await mailFileImport.cancel(client);
-    expect(mailFileImport.state).toBe('unconfirmed');
-    mailFileImport.dismiss();
-    expect(mailFileImport.state).toBe('idle');
-  });
-
-  it('reports an unconfirmed stop when the stream is lost after acceptance', async () => {
-    const reject = pendingImport();
-    vi.mocked(cancelMailFileImport).mockResolvedValue(true);
-    const started = mailFileImport.start(client);
-    await mailFileImport.cancel(client);
-    reject(new CLIRunLost('Lost contact'));
-    await started;
-    expect(mailFileImport.state).toBe('unconfirmed');
-  });
   it('reports a confirmed interruption after the stop response is lost', async () => {
     const reject = pendingImport();
     vi.mocked(cancelMailFileImport).mockRejectedValue(new Error('Connection lost'));
     const started = mailFileImport.start(client);
     await mailFileImport.cancel(client);
     expect(mailFileImport.state).toBe('running');
-    expect(mailFileImport.error).toBe('Connection lost');
+    expect(mailFileImport.error).toBe('');
+    vi.mocked(cancelMailFileImport).mockResolvedValue(true);
+    await mailFileImport.cancel(client);
     reject(new CLIRunError('interrupted', 'Partial progress', 'Stopped', true));
     await started;
     expect(mailFileImport.state).toBe('stopped');

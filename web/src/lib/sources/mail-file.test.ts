@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { importMailFile, importSummary, mailFileExamplePath, mailFileNotFound } from './mail-file';
-import { CLIRunLost } from '../api/cli-run';
 import type { APIClient } from '../api/client';
 import { runCLI } from '../api/generated/api/api';
 
@@ -9,14 +8,6 @@ const client = {} as APIClient;
 const stream = (...events: object[]) => events.map(event => JSON.stringify(event)).join('\n');
 
 describe('importMailFile', () => {
-  it('distinguishes a lost response from a daemon rejection', async () => {
-    vi.mocked(runCLI).mockRejectedValueOnce(new Error('connection lost'));
-    await expect(importMailFile(client, 'mail.mbox', 'reader@example.com', 'run-1')).rejects.toBeInstanceOf(CLIRunLost);
-    vi.mocked(runCLI).mockResolvedValueOnce({ response: { ok: false }, error: { message: 'not allowed' } } as never);
-    await expect(importMailFile(client, 'mail.mbox', 'reader@example.com', 'run-1')).rejects.toThrow('not allowed');
-    vi.mocked(runCLI).mockResolvedValueOnce({ response: { ok: true }, data: stream({ type: 'stdout', data: 'started' }) } as never);
-    await expect(importMailFile(client, 'mail.mbox', 'reader@example.com', 'run-1')).rejects.toBeInstanceOf(CLIRunLost);
-  });
   it.each([['mail.mbox', 'import-mbox'], ['mail.PST', 'import-pst'], ['"C:\\mail\\a.pst"', 'import-pst']])('runs the importer for %s', async (path, command) => {
     const summary = '  Skipped: 2 messages\n  Errors: 0\n';
     vi.mocked(runCLI).mockResolvedValue({ response: { ok: true }, data: stream({ type: 'stdout', data: summary }, { type: 'stderr', data: 'Skipped attachment: unreadable\n' }, { type: 'complete' }) } as never);
