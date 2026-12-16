@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-07"
+last_edited: "2026-12-16"
 title: MCP Server
 description: Expose your email, chat, calendar, and meeting archive to AI assistants over MCP.
 ---
@@ -46,11 +46,11 @@ never deletes archive messages.
 
 ## Message collections
 
-On unreleased `main`, owner clients can call `list_message_collections` when the daemon advertises collection discovery and membership lookup. Pass a collection name to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `get_message`, `list_messages`, or `aggregate` to restrict that read to its current sources. Do not combine `collection` with `account`; an empty `collection` value is refused. An empty collection matches no messages. Body search requires at most one source; a collection with multiple sources is refused. Semantic search includes every source in a collection. Other reads, including similar-message, thread, domain and in-message searches, do not accept a collection scope.
+Owner clients can call `list_message_collections` when the daemon advertises collection discovery and membership lookup. Pass a collection name to `search_metadata`, `search_messages`, `search_message_bodies`, `semantic_search_messages`, `get_message`, `list_messages`, or `aggregate` to restrict that read to its current sources. Do not combine `collection` with `account`; an empty `collection` value is refused. An empty collection matches no messages. Body search requires at most one source; a collection with multiple sources is refused. Semantic search includes every source in a collection. Other reads, including similar-message, thread, domain and in-message searches, do not accept a collection scope.
 
 ## Calendar control
 
-Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google and Microsoft 365/Outlook.com calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. Pass an occurrence's `ref` to `get_meeting_record` for linked notes. Delegated grants require `calendar.event.read` and see only events from granted sources; without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
+Use `list_calendar_events` with RFC3339 `from` and `to` bounds to list archived calendar occurrences (from synced Google, Microsoft 365/Outlook.com, and CalDAV calendars, imported `.ics` files, and email invitations) without contacting an upstream provider. Pass an occurrence's `ref` to `get_meeting_record` for linked notes. Delegated grants require `calendar.event.read` and see only events from granted sources; without `verification.read`, subjects and attendee fields carrying verification codes (including codes identified from the event description or inherited series) are masked while unrelated meeting titles stay visible.
 
 With daemon API schema 3.1.0 or newer, you get seven calendar tools:
 `calendar_create`, `calendar_update`, `calendar_delete`, `calendar_move`,
@@ -685,7 +685,7 @@ The MCP server exposes these tools to connected AI clients:
 | `list_directory_people` | List durable Directory people with filtering and last-contact ordering when the daemon supports API schema 2.13.0 or newer. `organization_id` selects current employment at an active canonical organization; unknown, merged or retired IDs return no people. `address` requires API schema 3.29.0 or newer and matches a literal, case-insensitive substring of current bound participant addresses and identifiers or curated contact points on saved people. Sparse or absent address matches can scan all saved people; combine a known `query` to narrow candidates. `last_contact_after` and `last_contact_before` accept inclusive RFC3339 timestamps or `YYYY-MM-DD` dates (midnight UTC). Pages default to 50 rows and are capped at 100. Sort defaults to `last_contact_desc`; allowed values are `last_contact_desc`, `last_contact_asc`, `name`, `most_overdue`, and `next_due`. Cadence filters require API schema 5.18.0 or newer; see [contact lists](people.md#keep-in-touch-with-contact-lists). Rows include identity, revision, contact state, last contact time, primary channel, categories, and organizations; API schema 3.10.0 or newer also provides the vCard UID and CardDAV bindings. Older daemons return empty values for those fields. `next_cursor` is opaque and belongs to the same filter set. `search_people` remains the separate observed-contact and profile search on older compatible daemons. | `query`, `address`, `cursor`, `limit`, `sort`, `last_contact_after`, `last_contact_before`, `contact_state`, `category`, `organization`, `organization_id`, `primary_channel`, `cadence`, `due_within_days` |
 | `list_relationships` | List ranked observed relationships, strongest first, with the saved person ID, contact-list cadence, and last-contact channel when the counterpart is a saved person. Unsaved contacts stay in the ranking without cadence. `cadence` (`overdue`, `due`, `no_list`, `unknown`) keeps only saved people and filters the full ranking before paging; `due_within_days` (0–3660) applies only with `cadence=due`. `show_all` includes inbound-only relationships. Pages default to 50 rows and are capped at 500. See [contact lists](people.md#keep-in-touch-with-contact-lists). | `cadence`, `due_within_days`, `show_all`, `cursor`, `limit` |
 
-On unreleased `main`, owner sessions can use `list_carddav_connections`,
+Owner sessions can use `list_carddav_connections`,
 `list_carddav_books`, `list_carddav_runs`, `list_carddav_conflicts` and
 `get_carddav_conflict` to inspect configured CardDAV state. Books and runs
 accept an optional exact `connection`; runs also accept `limit` (1–100) and
@@ -1316,7 +1316,7 @@ before retrying.
 
 ## People sweep
 
-On unreleased `main`, owner sessions can read `get_people_sweep_status` and `list_people_sweep_history` without enabling writes. These tools need daemon API schema 5.55.0 or newer; older daemons hide them. Status reports the configured `provider`, its `provider_fingerprint`, and the `work_batch_size` that caps a run. History accepts an optional configured `provider`, `person_id`, and `limit` from 1 to 200. Maintenance can refuse either read with `operation_in_progress`; retry later.
+Owner sessions can read `get_people_sweep_status` and `list_people_sweep_history` without enabling writes. These tools need daemon API schema 5.55.0 or newer; older daemons hide them. Status reports the configured `provider`, its `provider_fingerprint`, and the `work_batch_size` that caps a run. History accepts an optional configured `provider`, `person_id`, and `limit` from 1 to 200. Maintenance can refuse either read with `operation_in_progress`; retry later.
 
 For `run_people_sweep`, standalone `msgvault mcp` needs `--allow-sweep-writes`; standalone HTTP also needs `--http-allow-writes`. For the daemon's `/mcp/writes` endpoint, use `msgvault serve --mcp-allow-sweep-writes --mcp-allow-writes`. Both HTTP paths require protocol `2026-07-28` or newer.
 
@@ -1324,7 +1324,7 @@ Each run requires `provider_fingerprint` from status and a `limit` from 1 to `wo
 
 ## Person facts
 
-On unreleased `main`, an owner-connected assistant can read fact claims and pins, and change pins and tracking. Delegated sessions get none of these tools. A tool appears only when the daemon offers its route.
+An owner-connected assistant can read fact claims and pins, and change pins and tracking. Delegated sessions get none of these tools. A tool appears only when the daemon offers its route.
 
 Use `list_person_fact_claims`, `list_person_fact_pins`, `set_person_fact_pin`, and `set_person_tracking` for these operations.
 
@@ -1337,7 +1337,7 @@ Use `list_person_fact_claims`, `list_person_fact_pins`, `set_person_fact_pin`, a
 
 ## Write controls
 
-On unreleased `main`, owner sessions can read person attributes and definitions
+Owner sessions can read person attributes and definitions
 with `list_person_attributes`, `list_attribute_definitions`, and
 `get_attribute_definition`, and with `--allow-attribute-writes` can request
 approved changes with `set_person_attribute`, `clear_person_attribute`,
@@ -1360,6 +1360,8 @@ Enable only the write categories your assistant session needs:
 | Saved-profile merges, merge review decisions, and splits (`merge_person`, `decide_person_merge_candidate`, `split_person_merge`) | `--allow-person-merges` | `--http-allow-writes --allow-person-merges`, protocol `2026-07-28` or newer |
 | People sweep runs | `--allow-sweep-writes` | `--http-allow-writes --allow-sweep-writes` |
 | Structured person profile patches | `--allow-curated-writes` | `--http-allow-writes --allow-curated-writes` |
+| Person relationships and relationship types | `--allow-relationship-writes` | `--http-allow-writes --allow-relationship-writes` |
+| Contact delivery policies | `--allow-delivery-policy-writes` | `--http-allow-writes --allow-delivery-policy-writes` |
 | Person attributes and attribute definitions | `--allow-attribute-writes` | `--http-allow-writes --allow-attribute-writes` |
 | Person brief enrollment | `--allow-brief-writes` | `--http-allow-writes --allow-brief-writes` |
 | Person fact pins and tracking | `--allow-person-fact-writes` | `--http-allow-writes --allow-person-fact-writes` |
@@ -1371,7 +1373,7 @@ Enable only the write categories your assistant session needs:
 | Calendar events | `--allow-calendar-writes` | `--http-allow-writes --allow-calendar-writes` |
 | Kata issues and evidence links | `--allow-kata-writes` | `--http-allow-writes --allow-kata-writes` |
 
-On unreleased `main`, `get_enrichment_policy` reads existing provider enabled states, numeric limits, the settings ETag, and restart state. `update_enrichment_policy` accepts that exact ETag and changes only enabled state or numeric limits after approval. Provider setup remains operator-managed. After editing, restart the daemon. For an enabled provider under globally enabled enrichment, inspect `msgvault person enrichment profiles --json`, review the resulting policy, and use `msgvault person enrichment consent <fingerprint>` if that exact fingerprint lacks active consent. Enabling a provider does not enable global enrichment. Request caps affect the fingerprint, but changing a disabled provider's caps does not register a new profile. Retry and enabled-state changes alone do not change the fingerprint.
+`get_enrichment_policy` reads existing provider enabled states, numeric limits, the settings ETag, and restart state. `update_enrichment_policy` accepts that exact ETag and changes only enabled state or numeric limits after approval. Provider setup remains operator-managed. After editing, restart the daemon. For an enabled provider under globally enabled enrichment, inspect `msgvault person enrichment profiles --json`, review the resulting policy, and use `msgvault person enrichment consent <fingerprint>` if that exact fingerprint lacks active consent. Enabling a provider does not enable global enrichment. Request caps affect the fingerprint, but changing a disabled provider's caps does not register a new profile. Retry and enabled-state changes alone do not change the fingerprint.
 
 An edit proceeds only when the daemon response lets msgvault reconstruct the existing provider policy; otherwise it is refused. Exa reconstruction requires credential metadata from successful native credential-endpoint validation, which proves its omitted poll endpoint is empty. Missing metadata or a contradictory nonempty poll endpoint causes refusal; other required policy fields must also be reconstructable. SixtyFour edits require both endpoints to be available. A native update can remove a previously stored credential bound to a different origin. If a write reports `operation_may_have_completed: true`, read the policy again before retrying.
 
@@ -1507,13 +1509,15 @@ msgvault mcp --http 8080
 | `--http-token-env` | — | Name the variable holding the inbound bearer key; file takes priority. Requires `--http`. |
 | `--http-allow-writes` | `false` | Expose write-class tools over HTTP. Identity review, scoring, person merges, CardDAV writes, profile writes, and other write tools still need their separate flags. |
 | `--allow-profile-writes` | `false` | Expose person promotion, display-name edits, and private Notes writes. HTTP also requires `--http-allow-writes`. |
-| `--allow-sweep-writes` | `false` | On unreleased `main`, expose approved people sweep runs. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-sweep-writes` | `false` | Expose approved people sweep runs. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-relationship-writes` | `false` | Expose approved person relationship and relationship type writes. Each call requires client confirmation; HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-delivery-policy-writes` | `false` | Expose owner-authorized contact delivery policy writes with client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-attribute-writes` | `false` | Expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-brief-writes` | `false` | Expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-fact-writes` | `false` | Expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-enrichment-settings-writes` | `false` | On unreleased `main`, expose approved edits to existing enrichment provider enabled state and numeric limits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-enrichment-settings-writes` | `false` | Expose approved edits to existing enrichment provider enabled state and numeric limits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Grants no tools; HTTP writes still require `--http-allow-writes`. |
 | `--allow-import-writes` | `false` | Expose bounded historical import creation with per-call confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-source-writes` | `false` | Expose source sync and Slack selection writes. Each call requires confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |

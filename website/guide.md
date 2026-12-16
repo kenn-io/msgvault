@@ -5,7 +5,7 @@ back up your archive. What msgvault saves depends on each source's access rules
 and your media settings, and optional hosted processing sends selected data to
 the providers you configure.
 
-Check the [0.26.0 changelog](/docs/changelog/#0260) for new features and
+Check the [0.28.0 changelog](/docs/changelog/#0280) for new features and
 upgrade steps.
 
 1. [Capture](#capture)

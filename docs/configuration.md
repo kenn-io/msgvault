@@ -1736,7 +1736,7 @@ each account first with `msgvault add-calendar`, then add one entry per OAuth
 account. `msgvault serve` runs each entry on its cron schedule. The first run
 performs a full sync and registers calendars, and later runs are incremental.
 
-An entry whose `email` was added with `add-calendar --microsoft` also syncs that mailbox's registered Microsoft calendars on the same schedule (unreleased). The other keys, such as `calendars` and `oauth_app`, apply only to Google calendars. See [Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom-unreleased).
+An entry whose `email` was added with `add-calendar --microsoft` also syncs that mailbox's registered Microsoft calendars on the same schedule. The other keys, such as `calendars` and `oauth_app`, apply only to Google calendars. See [Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom).
 
 ```toml
 [[gcal]]
@@ -1810,7 +1810,7 @@ whatsapp_bridge_db = ""           # mautrix-whatsapp database; empty = off
 
 ### `[telegram]`
 
-Not in the latest release yet. Choose the chats that
+Choose the chats that
 [`sync-telegram`](/docs/usage/telegram/) downloads and when the daemon syncs
 them. This block applies to every account added with `msgvault add-telegram`;
 never put credentials in `config.toml`.
@@ -2566,7 +2566,7 @@ recreating it automatically.
 
 Add top-level `[[caldav]]` entries on the daemon host to archive CalDAV
 calendars read-only. Register each account with `msgvault source caldav add
-<name>`. See [CalDAV calendars](/docs/usage/calendar/#caldav-calendars-unreleased).
+<name>`. See [CalDAV calendars](/docs/usage/calendar/#caldav-calendars).
 
 ```toml
 [[caldav]]

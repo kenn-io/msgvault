@@ -1,10 +1,8 @@
 ---
-last_edited: "2026-12-07"
+last_edited: "2026-12-16"
 title: Telegram
 description: Sync text messages from your own Telegram account.
 ---
-
-Not in the latest release yet.
 
 Sync text messages from your own Telegram account into the archive, without
 an export and without a bridge. msgvault signs in as a separate session and
