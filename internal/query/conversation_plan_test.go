@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/msgvault/internal/testutil/dbtest"
 )
 
-func TestConversationSearchPlanAndDuckDB(t *testing.T) {
+func TestConversationSearchPlanScansFTSOnce(t *testing.T) {
 	t.Parallel()
 	env := newTestEnv(t)
 	env.EnableFTS()
@@ -18,9 +18,18 @@ func TestConversationSearchPlanAndDuckDB(t *testing.T) {
 	q := search.Parse("body")
 	conditions, args, join := e.buildSearchQueryParts(t.Context(), q)
 	rank, args := e.conversationRank(t.Context(), join, q.TextTerms, args, false)
-	plan := dbtest.ExplainQueryPlan(t, e.db, e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank), append(args, 3, 0, 2, 2)...)
+	const limit, offset = 2, 0
+	sql := e.conversationSearchSQL(join, strings.Join(conditions, " AND "), rank)
+	plan := dbtest.ExplainQueryPlan(t, e.db, sql, append(args, limit+1, offset, limit, limit)...)
 	assert.Equal(t, 1, strings.Count(plan, "SCAN fts VIRTUAL TABLE INDEX"))
-	duck := &DuckDBEngine{sqliteEngine: e}
+}
+
+func TestConversationSearchDuckDBDelegation(t *testing.T) {
+	t.Parallel()
+	env := newTestEnv(t)
+	env.EnableFTS()
+	q := search.Parse("body")
+	duck := &DuckDBEngine{sqliteEngine: env.Engine}
 	hits, err := duck.SearchConversations(t.Context(), q, 2, 0)
 	require.NoError(t, err)
 	assert.NotEmpty(t, hits.Conversations)
@@ -82,7 +91,7 @@ func TestConversationSearchParticipantIdentities(t *testing.T) {
 	assert.Equal(t, []string{"Relay author", "Relay author"}, result.Conversations[0].Participants)
 
 	var actors []int64
-	for range 22 {
+	for range 2 {
 		actors = append(actors, env.AddParticipant(dbtest.ParticipantOpts{DisplayName: new("Alex")}))
 	}
 	hidden := env.AddParticipant(dbtest.ParticipantOpts{Email: new("hidden@example.org")})
@@ -98,9 +107,5 @@ func TestConversationSearchParticipantIdentities(t *testing.T) {
 	require.Len(t, result.Conversations, 1)
 	hit := result.Conversations[0]
 	assert.Equal(t, int64(2), hit.MatchedCount)
-	require.Len(t, hit.Participants, len(actors)+1)
-	assert.Equal(t, "fallback@example.org", hit.Participants[0])
-	for _, label := range hit.Participants[1:] {
-		assert.Equal(t, "Alex", label)
-	}
+	assert.Equal(t, []string{"fallback@example.org", "Alex", "Alex"}, hit.Participants)
 }

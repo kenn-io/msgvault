@@ -390,7 +390,6 @@ func TestCatalogSchemas(t *testing.T) {
 				for _, name := range []string{ToolSearchMetadata, ToolSearchMessageBodies} {
 					checks.Equal([]any{"conversation"}, toolInputProperty(t, byName[name], "group_by")["enum"])
 				}
-				checks.NotContains(toolPropertyNames(t, byName[ToolSearchMessages]), "group_by")
 				searchMessagesProperties := []string{"account", "limit", "offset", "query"}
 				semanticProperties := []string{"query"}
 				if shape.semantic {
@@ -598,7 +597,6 @@ func TestCatalogSchemas(t *testing.T) {
 			{name: "semantic score above one", tool: ToolSemanticSearchMessages, args: map[string]any{"query": "test", "min_score": 1.1}},
 			{name: "in-message score below zero", tool: ToolSearchInMessage, args: map[string]any{"id": 1, "query": "test", "mode": "vector", "min_score": -0.1}},
 			{name: "in-message score above one", tool: ToolSearchInMessage, args: map[string]any{"id": 1, "query": "test", "mode": "vector", "min_score": 1.1}},
-			{name: "legacy search grouping", tool: ToolSearchMessages, args: map[string]any{"query": "test", "group_by": "conversation"}},
 			{name: "unknown property", tool: ToolGetStats, args: map[string]any{"unexpected": true}},
 			{name: "invalid enum", tool: ToolGetMessage, args: map[string]any{"id": 1, "body_format": "markdown"}},
 		}

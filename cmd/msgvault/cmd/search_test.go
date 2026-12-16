@@ -1264,15 +1264,18 @@ func TestOutputConversationSearchJSONEmpty(t *testing.T) {
 }
 
 func TestSearchCmdConversationUsageErrors(t *testing.T) {
-	for _, tc := range []struct{ value, mode string }{
-		{"", "fts"}, {"subject", "fts"}, {"conversation", "hybrid"}, {"conversation", "vector"},
+	for _, tc := range []struct{ name, value, mode, want string }{
+		{"empty group", "", "fts", "invalid --group-by"},
+		{"unknown group", "subject", "fts", "invalid --group-by"},
+		{"hybrid mode", "conversation", "hybrid", "requires --mode=fts"},
+		{"vector mode", "conversation", "vector", "requires --mode=fts"},
 	} {
-		t.Run(tc.mode, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			defer resetSearchFlags()
 			root := newTestRootCmd()
 			root.AddCommand(searchCmd)
 			root.SetArgs([]string{"search", "--group-by=" + tc.value, "--mode", tc.mode, "project"})
-			require.ErrorContains(t, root.Execute(), "--group-by")
+			require.ErrorContains(t, root.Execute(), tc.want)
 		})
 	}
 }

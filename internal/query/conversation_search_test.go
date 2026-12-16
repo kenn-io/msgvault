@@ -3,6 +3,7 @@ package query_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -183,6 +184,28 @@ func TestConversationSearchRankAndNewestDate(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, result.Conversations, 1)
 	assert.Equal(t, bodyWinner, result.Conversations[0].ID)
+}
+
+func TestConversationSearchBodyProbeBudget(t *testing.T) {
+	t.Parallel()
+	f := storetest.New(t)
+	// The match fits the one-row budget but falls outside half of it if
+	// the extra conversation used for has_more also gets an excerpt.
+	body := "start" + strings.Repeat(" ", 600*1024) + "needle"
+	id := f.PersistEmail(storetest.EmailSpec{Thread: "newer", From: "writer@example.org", Body: body, SentAt: time.Unix(200, 0).UTC()})
+	f.PersistEmail(storetest.EmailSpec{Thread: "older", From: "writer@example.org", Body: "needle", SentAt: time.Unix(100, 0).UTC()})
+	_, err := f.Store.BackfillFTS(nil)
+	require.NoError(t, err)
+	grouped, ok := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL()).(query.ConversationSearcher)
+	require.True(t, ok)
+	page, err := grouped.SearchBodyConversations(t.Context(), search.Parse("needle"), 1, 0)
+	require.NoError(t, err)
+	require.Len(t, page.Conversations, 1)
+	assert.True(t, page.HasMore)
+	hit := page.Conversations[0]
+	assert.Equal(t, id, hit.ID)
+	require.NotEmpty(t, hit.BodyContextSnippets)
+	assert.Contains(t, hit.BodyContextSnippets[0], "needle")
 }
 
 func TestConversationSearchHonorsReadSnapshotDuringRethread(t *testing.T) {

@@ -132,10 +132,7 @@ func TestCLIActionOwnersReportSuccessAndSuppressHooksAndFailures(t *testing.T) {
 					switch action {
 					case "search":
 						if outcome.grouped {
-							if outcome.nonempty {
-								results = `[{"message":{"id":1,"subject":"Synthetic result"},"matched_count":1,"participants":[]}]`
-							}
-							_, _ = fmt.Fprintf(w, `{"results":[],"conversations":%s}`, results)
+							_, _ = w.Write([]byte(`{"results":[],"conversations":[{"message":{"id":1,"subject":"Synthetic result"},"matched_count":1,"participants":[]}]}`))
 							return
 						}
 						_, _ = fmt.Fprintf(w, `{"results":%s,"index_state":%q}`, results, outcome.indexState)

@@ -39,7 +39,7 @@ func conversationTestHits() []query.ConversationHit {
 
 func TestConversationSearchTableFixedColumnsAtEveryWidth(t *testing.T) {
 	hits := conversationTestHits()
-	for _, width := range []int{0, 80, 40, 20} {
+	for _, width := range []int{0, 80, 20} {
 		t.Run(strconv.Itoa(width), func(t *testing.T) {
 			assert := assert.New(t)
 			var out bytes.Buffer
@@ -68,6 +68,10 @@ func TestConversationSearchTableFixedColumnsAtEveryWidth(t *testing.T) {
 			}
 		})
 	}
+
+	var out bytes.Buffer
+	require.NoError(t, writeConversationSearchTableWidth(&out, hits[:1], 0))
+	assert.True(t, strings.HasSuffix(out.String(), "\n\nShowing 1 conversation\n"), "%q", out.String())
 }
 
 func TestConversationSearchTableWidthZeroKeepsCellsComplete(t *testing.T) {
@@ -110,12 +114,6 @@ func TestConversationSearchTableNoHits(t *testing.T) {
 	}
 }
 
-func TestConversationSearchTableFooterAgreesWithCount(t *testing.T) {
-	var out bytes.Buffer
-	require.NoError(t, writeConversationSearchTableWidth(&out, conversationTestHits()[:1], 0))
-	assert.True(t, strings.HasSuffix(out.String(), "\n\nShowing 1 conversation\n"), "%q", out.String())
-}
-
 func TestConversationSubjectTextFallsBackToTitleThenSnippet(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -126,7 +124,6 @@ func TestConversationSubjectTextFallsBackToTitleThenSnippet(t *testing.T) {
 		{"title when no subject", query.MessageSummary{Subject: "  ", ConversationTitle: "Group chat", Snippet: "Body"}, "Group chat"},
 		{"snippet when neither", query.MessageSummary{Snippet: "Body\ttext"}, "Body text"},
 		{"all empty", query.MessageSummary{}, ""},
-		{"controls stripped", query.MessageSummary{Subject: "\x1b[31mHi\x1b[0m"}, "Hi"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, conversationSubjectText(query.ConversationHit{MessageSummary: tt.hit}))

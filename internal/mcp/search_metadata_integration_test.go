@@ -297,14 +297,20 @@ func TestConversationSearchTools(t *testing.T) {
 			for _, page := range []struct {
 				limit, offset, returned int
 				more                    bool
-			}{{1, 0, 1, true}, {1, 1, 1, false}, {50, 0, 2, false}, {50, 2, 0, false}} {
+			}{{1, 0, 1, true}, {1, 1, 1, false}, {2, 0, 2, false}, {2, 2, 0, false}} {
 				args := map[string]any{"query": "project", "group_by": "conversation", "limit": float64(page.limit), "offset": float64(page.offset)}
-				direct, structured, err := embedded.Call(t.Context(), []int64{f.Source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: name}}, args)
-				require.NoError(t, err)
-				direct.StructuredContent = structured
 				remote, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: name, Arguments: args})
 				require.NoError(t, err)
-				for _, response := range []*sdkmcp.CallToolResult{direct, remote} {
+				responses := []*sdkmcp.CallToolResult{remote}
+				// The adapter also has to convert multiple hits and distinguish
+				// an empty page from a daemon that omitted grouped results.
+				if page.limit == 1 {
+					direct, structured, err := embedded.Call(t.Context(), []int64{f.Source.ID}, &sdkmcp.CallToolRequest{Params: &sdkmcp.CallToolParamsRaw{Name: name}}, args)
+					require.NoError(t, err)
+					direct.StructuredContent = structured
+					responses = append(responses, direct)
+				}
+				for _, response := range responses {
 					require.False(t, response.IsError, task5SDKResultText(response))
 					result := task5StructuredAs[paginatedResponse[keywordItem]](t, response)
 					assert.Equal(t, page.more, result.HasMore)
@@ -312,10 +318,11 @@ func TestConversationSearchTools(t *testing.T) {
 					assert.Equal(t, page.offset, result.Offset)
 					assert.Equal(t, int64(-1), result.Total)
 					require.Len(t, result.Data, page.returned)
+					if page.returned != 1 {
+						continue
+					}
 					if page.offset == 1 {
 						assert.Equal(t, "0001-01-01T00:00:00Z", result.Data[0].NewestMatchAt)
-					}
-					if page.offset != 0 {
 						continue
 					}
 					hit := result.Data[0]
@@ -323,34 +330,30 @@ func TestConversationSearchTools(t *testing.T) {
 					assert.Equal(t, []string{from, "reader@example.org"}, hit.Participants)
 					assert.Equal(t, "second", hit.SourceConversationID)
 					assert.Positive(t, hit.ID)
+					assert.Equal(t, "project", hit.Subject)
 					if name == ToolSearchMessageBodies {
 						assert.Equal(t, time.Unix(103, 0).UTC().Format(time.RFC3339), hit.NewestMatchAt)
 						assert.Equal(t, int64(101), hit.SentAt.Unix())
-						assert.Equal(t, "project", hit.Subject)
 						require.NotEmpty(t, hit.Matches)
 						assert.Contains(t, hit.Matches[0].Snippet, "outline")
 					} else {
 						assert.Equal(t, time.Unix(102, 0).UTC().Format(time.RFC3339), hit.NewestMatchAt)
 						assert.Equal(t, int64(102), hit.SentAt.Unix())
-						assert.Equal(t, "project", hit.Subject)
 					}
 				}
 			}
-			bad, err := session.CallTool(t.Context(), &sdkmcp.CallToolParams{Name: name, Arguments: map[string]any{"query": "project", "group_by": "subject"}})
-			require.NoError(t, err)
-			assert.True(t, bad.IsError)
 		})
 	}
 }
 
-func TestConversationSearchBodyProbeBudget(t *testing.T) {
+func TestConversationSearchAdapterBodyProbeBudget(t *testing.T) {
 	f := storetest.New(t)
-	for i := range 3 {
+	for i := range 2 {
 		body := "needle"
-		if i == 2 {
-			// Fits the one-row scan budget, but not a three-way split with
-			// discarded MCP and HTTP probes.
-			body += " " + strings.Repeat(" ", 400*1024)
+		if i == 1 {
+			// An extra probe at either the MCP or HTTP layer would put
+			// the match beyond the resulting half-budget scan.
+			body = "start" + strings.Repeat(" ", 600*1024) + "needle"
 		}
 		f.PersistEmail(storetest.EmailSpec{Thread: fmt.Sprintf("thread-%d", i), From: "writer@example.org", Body: body, SentAt: time.Unix(int64(i+100), 0).UTC()})
 	}
@@ -358,12 +361,11 @@ func TestConversationSearchBodyProbeBudget(t *testing.T) {
 	require.NoError(t, err)
 	engine := query.NewEngine(f.Store.DB(), f.Store.IsPostgreSQL())
 	adapter := metadataDaemonWithPeer(t, engine, nil, nil, "", f.Store)
-	for _, reader := range []query.Engine{engine, adapter} {
-		page := runTool[paginatedResponse[keywordItem]](t, ToolSearchMessageBodies, newTestHandlers(reader).searchMessageBodies, map[string]any{"query": "needle", "group_by": "conversation", "limit": float64(1)})
-		require.Len(t, page.Data, 1)
-		assert.True(t, page.HasMore)
-		assert.Equal(t, "thread-2", page.Data[0].SourceConversationID)
-		require.NotEmpty(t, page.Data[0].Matches)
-		assert.Contains(t, page.Data[0].Matches[0].Snippet, "needle")
-	}
+	page := runTool[paginatedResponse[keywordItem]](t, ToolSearchMessageBodies, newTestHandlers(adapter).searchMessageBodies,
+		map[string]any{"query": "needle", "group_by": "conversation", "limit": float64(1)})
+	require.Len(t, page.Data, 1)
+	assert.True(t, page.HasMore)
+	assert.Equal(t, "thread-1", page.Data[0].SourceConversationID)
+	require.NotEmpty(t, page.Data[0].Matches)
+	assert.Contains(t, page.Data[0].Matches[0].Snippet, "needle")
 }

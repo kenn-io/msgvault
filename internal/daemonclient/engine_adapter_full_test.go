@@ -2105,7 +2105,11 @@ func TestBodySearchSummariesFromGeneratedRejectsInvalidCompanions(t *testing.T) 
 		contexts []generated.BodySearchContext
 		want     string
 	}{
-		{name: "missing", want: "omitted body context for message 42"},
+		{
+			name:     "missing second context",
+			contexts: []generated.BodySearchContext{{MessageID: 42, ContextSnippets: []string{"first"}}},
+			want:     "omitted body context for message 7",
+		},
 		{
 			name: "unknown message",
 			contexts: []generated.BodySearchContext{{

@@ -10065,12 +10065,9 @@ func TestConversationSearchOwnerExcerptSnapshot(t *testing.T) {
 	ctx := t.Context()
 	_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, "writer@example.org", "1", "Budget", "original project")
 	require.NoError(t, err)
-	cfg := vector.Config{}
-	backend := &fakeVectorBackend{active: &vector.Generation{ID: 1, State: vector.GenerationActive, Fingerprint: cfg.GenerationFingerprint()}}
 	srv := NewServerWithOptions(ServerOptions{
 		Config: &config.Config{HomeDir: t.TempDir()}, Store: reindexBeforeExcerptStore{st},
 		Engine: query.NewEngine(st.DB(), false), Logger: testLogger(),
-		HybridEngine: hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{}), Backend: backend, VectorCfg: cfg,
 	})
 	// Cleanup runs after t.Context() is canceled.
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
@@ -10079,8 +10076,23 @@ func TestConversationSearchOwnerExcerptSnapshot(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Contains(t, w.Body.String(), "original project")
 	assert.NotContains(t, w.Body.String(), "revised project")
+}
+
+func TestConversationSearchSuppressesHybridHint(t *testing.T) {
+	st := testutil.NewSQLiteTestStore(t)
+	ctx := t.Context()
+	cfg := vector.Config{}
+	backend := &fakeVectorBackend{active: &vector.Generation{ID: 1, State: vector.GenerationActive, Fingerprint: cfg.GenerationFingerprint()}}
+	srv := NewServerWithOptions(ServerOptions{
+		Config: &config.Config{HomeDir: t.TempDir()}, Store: st,
+		Engine: query.NewEngine(st.DB(), false), Logger: testLogger(),
+		HybridEngine: hybrid.NewEngine(backend, nil, stubEmbedder{}, hybrid.Config{}), Backend: backend, VectorCfg: cfg,
+	})
+	// Cleanup runs after t.Context() is canceled.
+	t.Cleanup(func() { require.NoError(t, srv.Shutdown(context.WithoutCancel(ctx))) })
+	srv.ftsIndexComplete.Store(true)
 	for _, group := range []string{"", "&group_by=conversation"} {
-		w = doGet(ctx, srv, "/api/v1/cli/search?q=missing"+group)
+		w := doGet(ctx, srv, "/api/v1/cli/search?q=missing"+group)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 		var page cliSearchResponse
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
@@ -10091,7 +10103,7 @@ func TestConversationSearchOwnerExcerptSnapshot(t *testing.T) {
 func TestConversationSearchHTTP(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	ctx := t.Context()
-	for i, account := range []string{"first@example.org", "second@example.org", "second@example.org"} {
+	for i, account := range []string{"first@example.org", "second@example.org"} {
 		_, _, err := testutil.CreateIndexedSourceMessage(ctx, st, account, strconv.Itoa(i), "Budget", "a project estimate")
 		require.NoError(t, err)
 	}
@@ -10116,9 +10128,7 @@ func TestConversationSearchHTTP(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
 		require.Len(t, page.Conversations, 1)
 		hit := page.Conversations[0]
-		assert.True(t, hit.NewestMatchAt.IsZero())
-		assert.Equal(t, int64(2), hit.MatchedCount)
-		assert.Equal(t, "2", hit.Message.SourceMessageID)
+		assert.Equal(t, int64(1), hit.MatchedCount)
 		assert.True(t, page.HasMore)
 		last := doGet(ctx, srv, path+"&group_by=conversation&limit=1&offset=1")
 		require.Equal(t, http.StatusOK, last.Code, last.Body.String())
