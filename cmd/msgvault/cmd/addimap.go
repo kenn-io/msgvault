@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
@@ -96,6 +97,10 @@ Examples:
 				if opErr, ok := errors.AsType[*net.OpError](err); ok && opErr.Op == "dial" {
 					return withHint(fmt.Errorf("couldn't reach mail server %s: %w", imapCfg.Addr(), err),
 						"check the server name and port")
+				}
+				if recordErr, ok := errors.AsType[tls.RecordHeaderError](err); imapCfg.TLS && ok && recordErr.Conn != nil {
+					return withHint(fmt.Errorf("connection test failed: %w", err),
+						"check that the Security choice and port match your mail server's settings")
 				}
 				return fmt.Errorf("connection test failed: %w", err)
 			}
