@@ -76,6 +76,7 @@ type CardDAVAddressBook struct {
 	CanUpdate              *bool
 	CanDelete              *bool
 	IsWriteTarget          bool
+	IsChatHandles          bool
 	IsSubscribed           bool
 	IsLookupSource         bool
 	SyncToken              string
@@ -85,6 +86,7 @@ type CardDAVAddressBook struct {
 }
 
 type CardDAVBookRoles struct {
+	ChatHandles    *bool // nil preserves consent while the book remains the write target.
 	IsWriteTarget  bool
 	IsSubscribed   bool
 	IsLookupSource bool
@@ -101,6 +103,7 @@ type CardDAVBookRoleExpectation struct {
 
 var (
 	ErrCardDAVAddressBookNotFound     = errors.New("CardDAV address book not found")
+	ErrCardDAVChatHandlesTarget       = errors.New("chat handles require a subscribed CardDAV write target")
 	ErrCardDAVWriteTargetSubscribed   = errors.New("CardDAV write target must remain subscribed")
 	ErrCardDAVReadOnlyAddressBook     = errors.New("CardDAV address book is read-only")
 	ErrCardDAVRoleChangePending       = errors.New("CardDAV role change would strand remote ownership or intent")
@@ -419,6 +422,7 @@ type cardDAVProtectedStateScope struct {
 	IncludeCurrentWriteTarget  bool
 	IncludeUnresolvedConflicts bool
 	IncludeAllConflicts        bool
+	PendingPublicationsOnly    bool
 }
 
 func cardDAVBookHasProtectedStateTx(
@@ -431,12 +435,13 @@ func cardDAVBookHasProtectedStateTx(
 	)
 	SELECT
 		EXISTS (SELECT 1 FROM carddav_publications
-			WHERE address_book_id IN (SELECT id FROM affected_books))
+			WHERE address_book_id IN (SELECT id FROM affected_books)
+			  AND (NOT ? OR pending_operation IS NOT NULL))
 		OR EXISTS (SELECT 1 FROM carddav_conflicts
 			WHERE address_book_id IN (SELECT id FROM affected_books)
 			  AND (pending_operation IS NOT NULL OR local_mutation_intent IS NOT NULL
 			       OR (? AND status = 'unresolved') OR ?))`,
-		bookID, scope.IncludeCurrentWriteTarget, scope.IncludeUnresolvedConflicts,
+		bookID, scope.IncludeCurrentWriteTarget, scope.PendingPublicationsOnly, scope.IncludeUnresolvedConflicts,
 		scope.IncludeAllConflicts,
 	).Scan(&protected); err != nil {
 		return false, fmt.Errorf("check CardDAV address book protected state: %w", err)
@@ -548,6 +553,9 @@ func (s *Store) SetCardDAVBookRolesContext(
 	if bookID <= 0 {
 		return ErrCardDAVAddressBookNotFound
 	}
+	if roles.ChatHandles != nil && *roles.ChatHandles && !roles.IsWriteTarget {
+		return ErrCardDAVChatHandlesTarget
+	}
 	if roles.IsWriteTarget && !roles.IsSubscribed {
 		return ErrCardDAVWriteTargetSubscribed
 	}
@@ -578,19 +586,23 @@ func (s *Store) SetCardDAVBookRolesContext(
 		if err := errors.Join(accounts.Err(), accounts.Close()); err != nil {
 			return fmt.Errorf("close CardDAV account role locks: %w", err)
 		}
-		books, err := tx.QueryContext(ctx, `SELECT id, is_write_target FROM carddav_address_books
+		books, err := tx.QueryContext(ctx, `SELECT id, is_write_target, chat_handles FROM carddav_address_books
 			WHERE id = ? OR (? AND is_write_target = TRUE)
 			ORDER BY id`+s.dialect.SelectForUpdate(), bookID, lockTarget)
 		if err != nil {
 			return fmt.Errorf("lock CardDAV address book roles: %w", err)
 		}
 		var currentTarget int64
+		var currentHandles bool
 		for books.Next() {
 			var id int64
-			var target bool
-			if err := books.Scan(&id, &target); err != nil {
+			var target, handles bool
+			if err := books.Scan(&id, &target, &handles); err != nil {
 				_ = books.Close()
 				return fmt.Errorf("read CardDAV address book role lock: %w", err)
+			}
+			if id == bookID {
+				currentHandles = handles
 			}
 			if target {
 				currentTarget = id
@@ -618,11 +630,20 @@ func (s *Store) SetCardDAVBookRolesContext(
 			currentTarget != expected.WriteTargetBookID) {
 			return ErrCardDAVRolesChanged
 		}
-		if roles.IsWriteTarget && (cardDAVCapabilityDenied(canCreate) ||
+		// Lost permissions must not trap consent on a settled target. The
+		// pending-write guard below still applies before disabling sharing.
+		withdrawing := current.IsWriteTarget && currentHandles && roles.ChatHandles != nil && !*roles.ChatHandles
+		if roles.IsWriteTarget && !withdrawing && (cardDAVCapabilityDenied(canCreate) ||
 			cardDAVCapabilityDenied(canUpdate) || cardDAVCapabilityDenied(canDelete)) {
 			return ErrCardDAVReadOnlyAddressBook
 		}
-		if current == roles {
+		handles := currentHandles
+		if roles.ChatHandles != nil {
+			handles = *roles.ChatHandles
+		}
+		handles = handles && roles.IsWriteTarget
+		if currentHandles == handles && current.IsWriteTarget == roles.IsWriteTarget &&
+			current.IsSubscribed == roles.IsSubscribed && current.IsLookupSource == roles.IsLookupSource {
 			return nil
 		}
 		protectedScope := cardDAVProtectedStateScope{}
@@ -637,6 +658,12 @@ func (s *Store) SetCardDAVBookRolesContext(
 		if removesMaterializedMappings {
 			checkProtectedState = true
 			protectedScope.IncludeUnresolvedConflicts = true
+		}
+		// Recovery can replay a frozen body. Never disable sharing while
+		// that body could still be sent, but allow settled publications.
+		if !checkProtectedState && currentHandles && !handles {
+			checkProtectedState = true
+			protectedScope.PendingPublicationsOnly = true
 		}
 		if checkProtectedState {
 			protected, err := cardDAVBookHasProtectedStateTx(ctx, tx, bookID,
@@ -654,7 +681,7 @@ func (s *Store) SetCardDAVBookRolesContext(
 		}
 		if roles.IsWriteTarget && !current.IsWriteTarget {
 			if _, err := tx.ExecContext(ctx, `UPDATE carddav_address_books SET
-				is_write_target = FALSE, sync_revision = sync_revision + 1,
+				is_write_target = FALSE, chat_handles = FALSE, sync_revision = sync_revision + 1,
 				updated_at = `+s.dialect.Now()+`
 				WHERE is_write_target = TRUE AND id <> ?`, bookID); err != nil {
 				return fmt.Errorf("release previous CardDAV write target: %w", err)
@@ -676,14 +703,14 @@ func (s *Store) SetCardDAVBookRolesContext(
 		}
 
 		result, err := tx.ExecContext(ctx, `UPDATE carddav_address_books SET
-			is_write_target = ?, is_subscribed = ?, is_lookup_source = ?,
+			is_write_target = ?, is_subscribed = ?, is_lookup_source = ?, chat_handles = ?,
 			needs_full_reconcile = CASE
 				WHEN ? THEN FALSE
 				WHEN ? THEN TRUE
 				ELSE needs_full_reconcile
 			END, sync_revision = sync_revision + 1,
 			updated_at = `+s.dialect.Now()+` WHERE id = ?`,
-			roles.IsWriteTarget, roles.IsSubscribed, roles.IsLookupSource,
+			roles.IsWriteTarget, roles.IsSubscribed, roles.IsLookupSource, handles,
 			!roles.IsSubscribed && !roles.IsLookupSource, widened, bookID)
 		if err != nil {
 			return fmt.Errorf("set CardDAV address book roles: %w", err)
@@ -764,7 +791,7 @@ func listCardDAVBooksFrom(
 		SELECT id, account_id, canonical_url, discovery_alias_url, display_name,
 		       discovery_index, supports_sync_collection, supports_multiget,
 		       supported_vcard_versions, can_create, can_update, can_delete,
-		       is_write_target, is_subscribed, is_lookup_source,
+		       is_write_target, is_subscribed, is_lookup_source, chat_handles,
 		       sync_token, sync_revision, needs_full_reconcile, last_seen_revision
 		FROM carddav_address_books`+predicate+`
 		ORDER BY discovery_index, id`), args...)
@@ -781,7 +808,7 @@ func listCardDAVBooksFrom(
 			&book.ID, &book.AccountID, &book.CanonicalURL, &alias, &book.DisplayName,
 			&book.DiscoveryIndex, &book.SupportsSyncCollection, &book.SupportsMultiget,
 			&versions, &book.CanCreate, &book.CanUpdate, &book.CanDelete,
-			&book.IsWriteTarget, &book.IsSubscribed, &book.IsLookupSource,
+			&book.IsWriteTarget, &book.IsSubscribed, &book.IsLookupSource, &book.IsChatHandles,
 			&book.SyncToken, &book.SyncRevision, &book.NeedsFullReconcile, &book.LastSeenRevision,
 		); err != nil {
 			return nil, fmt.Errorf("scan CardDAV address book: %w", err)

@@ -33,7 +33,8 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 	assertions := assert.New(t)
 	require := require.New(t)
 
-	requests := make([]string, 0, 8)
+	var requests []string
+	var roleUpdates []map[string]bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
@@ -51,7 +52,7 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 		case "PATCH /api/v1/carddav/books/9":
 			var body map[string]bool
 			assertions.NoError(json.NewDecoder(r.Body).Decode(&body))
-			assertions.Equal(map[string]bool{"write_target": true, "subscribed": true, "lookup_source": true}, body)
+			roleUpdates = append(roleUpdates, body)
 			_, _ = w.Write([]byte(`{"id":9,"name":"Personal","url":"https://contacts.example/books/personal/","write_target":true,"subscribed":true,"lookup_source":true,"needs_full_reconcile":false}`))
 		case "GET /api/v1/carddav/conflicts":
 			_, _ = w.Write([]byte(`{"conflicts":[]}`))
@@ -96,12 +97,20 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 	require.NoError(add.Execute())
 	os.Stdin = originalStdin
 
+	invalid := newCardDAVCmd()
+	invalid.SetContext(testCtx)
+	invalid.SetErr(&bytes.Buffer{})
+	invalid.SetArgs([]string{"books", "set-role", "9", "--chat-handles"})
+	require.ErrorContains(invalid.Execute(), "--write-target and --subscribed")
+
 	for _, invocation := range []struct {
 		cmd  *cobra.Command
 		args []string
 	}{
 		{cmd: newCardDAVCmd(), args: []string{"books"}},
 		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--lookup-source"}},
+		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles"}},
+		{cmd: newCardDAVCmd(), args: []string{"books", "set-role", "9", "--write-target", "--subscribed", "--chat-handles=false"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "list"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "show", "7"}},
 		{cmd: newCardDAVCmd(), args: []string{"conflicts", "resolve", "7", "keep_remote"}},
@@ -122,9 +131,16 @@ func TestCardDAVCLIProductionRoutes(t *testing.T) {
 		}
 	}
 
+	assertions.Equal([]map[string]bool{
+		{"write_target": true, "subscribed": true, "lookup_source": true},
+		{"write_target": true, "subscribed": true, "lookup_source": false, "chat_handles": true},
+		{"write_target": true, "subscribed": true, "lookup_source": false, "chat_handles": false},
+	}, roleUpdates)
 	assertions.Equal([]string{
 		"PUT /api/v1/carddav/account",
 		"GET /api/v1/carddav/books",
+		"PATCH /api/v1/carddav/books/9",
+		"PATCH /api/v1/carddav/books/9",
 		"PATCH /api/v1/carddav/books/9",
 		"GET /api/v1/carddav/conflicts",
 		"GET /api/v1/carddav/conflicts/7",

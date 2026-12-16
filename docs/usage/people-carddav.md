@@ -311,6 +311,55 @@ is none). If any of them changed since the client read them, the daemon makes
 no change and returns `409 carddav_roles_changed`. This needs API schema
 5.59.0 or newer.
 
+### Include public chat handles on published cards
+
+Chat handles are off by default. Run `msgvault carddav books` to check the
+book ID and roles. Repeat the book's current roles when you enable handles.
+For example, if book 3 is also a lookup source, run
+
+```bash
+msgvault carddav books set-role 3 --write-target --subscribed --lookup-source --chat-handles
+```
+
+Omit `--lookup-source` if that role is off. Use `--chat-handles=false` with
+the same roles to stop sharing handles. Finish pending writes first. Omitting
+`--chat-handles` keeps the setting while the book remains the write target.
+Removing the role or switching targets clears consent on the former target.
+You must opt in again if you switch back. Enabling handles requires both
+`--write-target` and `--subscribed`. If either is missing, the command leaves
+the book unchanged.
+
+API schema 5.118.0 adds the optional boolean `chat_handles` to
+`PATCH /api/v1/carddav/books/{id}` with the same rules. Book responses omit
+the field when sharing is off. Use the CLI or API to change this setting.
+The Web UI and MCP can still change roles.
+
+The next publish or sync includes current public usernames and profile links
+for linked participants with a recorded service. Preview a card with
+`msgvault person publish <id> --preview`. For chats with room policies,
+the observation needs support from a Full room. Scoped usernames, internal
+IDs and unclassified accounts stay private. A Signal username needs an exact
+match to a service-labelled Beeper identity when the observation lacks a
+service. A native provider ID alone cannot supply that label.
+
+Discord and Instagram accounts need a recorded public handle and service.
+A display name or provider ID alone does not qualify. If a pending create
+has no remote card and a handle loses its last Full room, msgvault discards
+the stale request. The next reconciliation uses current evidence.
+
+On vCard 3 books such as iCloud, generated handles use
+`X-SOCIALPROFILE;type=signal:alice.01` or the corresponding service name.
+Apple Contacts display of plain usernames is unverified. vCard 4 books use
+`SOCIALPROFILE` with `SERVICE-TYPE`. Outlook hides these fields. Curated
+profiles and `IMPP` entries keep their existing behavior. A matching curated
+contact point suppresses a generated handle only if the card shows it.
+
+msgvault tracks generated lines locally. Pulling a card back doesn't turn
+them into contact points. A later publish can restore a line deleted remotely.
+A profile entered directly in the remote address book or rewritten by the
+provider can appear alongside the generated line. Simultaneous local and
+remote edits can still cause a conflict.
+
 ## Connect cards to archived identities
 
 After upgrading to a version with participant binding, the next CardDAV sync

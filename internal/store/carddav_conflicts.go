@@ -170,12 +170,12 @@ func (s *Store) lockCardDAVConflictResolutionBookTx(
 ) (CardDAVAddressBook, error) {
 	var book CardDAVAddressBook
 	err := tx.QueryRowContext(ctx, `SELECT id, account_id, canonical_url,
-		is_write_target, is_subscribed, is_lookup_source, sync_revision,
+		is_write_target, is_subscribed, is_lookup_source, chat_handles, sync_revision,
 		can_create, can_update, can_delete
 		FROM carddav_address_books WHERE id = ?`+
 		s.dialect.SelectForUpdate(), addressBookID).Scan(
 		&book.ID, &book.AccountID, &book.CanonicalURL,
-		&book.IsWriteTarget, &book.IsSubscribed, &book.IsLookupSource, &book.SyncRevision,
+		&book.IsWriteTarget, &book.IsSubscribed, &book.IsLookupSource, &book.IsChatHandles, &book.SyncRevision,
 		&book.CanCreate, &book.CanUpdate, &book.CanDelete)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CardDAVAddressBook{}, ErrCardDAVConflictStale
@@ -1012,7 +1012,7 @@ func (s *Store) recordCardDAVConflictTx(
 	currentLocalHash := baseLocalHash
 	localTombstone := !personID.Valid
 	if personID.Valid {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID.Int64)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, personID.Int64, capture.AddressBookID, capture.Href)
 		if err != nil {
 			return nil, err
 		}
@@ -1403,13 +1403,8 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 					return fmt.Errorf("accept remote ownership of cleared imported display name: %w", err)
 				}
 			}
-			_, changed, err := s.applyCardDAVResourceTx(ctx, tx, book, input.Remote, false, preparedEnvelope, cardDAVRebaseAcceptRemote, &cardDAVParticipantHolders{})
-			if err != nil {
-				return err
-			}
-			if !changed {
-				return ErrCardDAVConflictStale
-			}
+			// Restore publishing before applyCardDAVResourceTx hashes the local
+			// projection so it includes the book's enabled chat handles.
 			if publicationPersonID != nil {
 				if _, err := tx.ExecContext(ctx, `UPDATE carddav_publications SET
 					desired = TRUE, pending_operation = NULL, outgoing_body = NULL,
@@ -1423,6 +1418,13 @@ func (s *Store) ResolveCardDAVConflictRemoteContext(
 					*publicationPersonID, conflict.AddressBookID, conflict.Href); err != nil {
 					return fmt.Errorf("retain CardDAV remote publication choice: %w", err)
 				}
+			}
+			_, changed, err := s.applyCardDAVResourceTx(ctx, tx, book, input.Remote, false, preparedEnvelope, cardDAVRebaseAcceptRemote, &cardDAVParticipantHolders{})
+			if err != nil {
+				return err
+			}
+			if !changed {
+				return ErrCardDAVConflictStale
 			}
 		}
 		resolved, err = s.resolveCardDAVConflictAuditTx(ctx, tx, s.dialect, conflict.ID,

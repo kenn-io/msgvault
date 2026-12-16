@@ -757,12 +757,14 @@ type CardDAVBookResponse struct {
 	WriteTarget        bool   `json:"write_target"`
 	Subscribed         bool   `json:"subscribed"`
 	LookupSource       bool   `json:"lookup_source"`
+	ChatHandles        bool   `json:"chat_handles,omitzero"`
 	NeedsFullReconcile bool   `json:"needs_full_reconcile"`
 }
 type CardDAVBooksResponse struct {
 	Books []CardDAVBookResponse `json:"books"`
 }
 type CardDAVBookRolesRequest struct {
+	ChatHandles  *bool `json:"chat_handles,omitzero" nullable:"false" doc:"Include linked public chat handles on the write target. Omit to keep the setting while this book remains the target. Other books always store false."`
 	WriteTarget  *bool `json:"write_target" nullable:"false"`
 	Subscribed   *bool `json:"subscribed" nullable:"false"`
 	LookupSource *bool `json:"lookup_source" nullable:"false"`
@@ -1442,11 +1444,16 @@ func (s *Server) writeCardDAVOperationError(
 		writeError(w, http.StatusConflict, "carddav_roles_changed", "CardDAV address book roles changed; read the books again before retrying")
 	case errors.Is(err, store.ErrCardDAVReviewStale):
 		writeError(w, http.StatusConflict, "carddav_review_stale", "CardDAV publication review is stale; preview again before approving")
+	case errors.Is(err, store.ErrCardDAVChatHandlesTarget):
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles requires write_target and subscribed")
+	case errors.Is(err, store.ErrCardDAVWriteTargetSubscribed):
+		writeError(w, http.StatusConflict, "conflict", "Set subscribed to true for the write target")
+	case errors.Is(err, store.ErrCardDAVReadOnlyAddressBook):
+		writeError(w, http.StatusConflict, "conflict", "Check create, update and delete permissions on the write target")
+	case errors.Is(err, store.ErrCardDAVRoleChangePending):
+		writeError(w, http.StatusConflict, "conflict", "Check existing publications, pending writes and unresolved conflicts before changing roles")
 	case errors.Is(err, store.ErrCardDAVStalePlan),
 		errors.Is(err, store.ErrCardDAVSyncActive),
-		errors.Is(err, store.ErrCardDAVWriteTargetSubscribed),
-		errors.Is(err, store.ErrCardDAVReadOnlyAddressBook),
-		errors.Is(err, store.ErrCardDAVRoleChangePending),
 		errors.Is(err, store.ErrCardDAVPublicationMismatch),
 		errors.Is(err, store.ErrCardDAVResourceAmbiguous),
 		errors.Is(err, store.ErrCardDAVNoWriteTarget):
@@ -1479,7 +1486,7 @@ func setCardDAVRetryAfterHeader(w http.ResponseWriter, delay time.Duration) {
 }
 
 func bookResponse(b store.CardDAVAddressBook) CardDAVBookResponse {
-	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, NeedsFullReconcile: b.NeedsFullReconcile}
+	return CardDAVBookResponse{ID: b.ID, AccountID: b.AccountID, Name: b.DisplayName, URL: b.CanonicalURL, WriteTarget: b.IsWriteTarget, Subscribed: b.IsSubscribed, LookupSource: b.IsLookupSource, ChatHandles: b.IsChatHandles, NeedsFullReconcile: b.NeedsFullReconcile}
 }
 func (s *Server) handleCardDAVBooks(w http.ResponseWriter, r *http.Request) {
 	if s.cardDAV == nil {
@@ -1606,14 +1613,19 @@ func (s *Server) handleCardDAVBookRoles(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var req CardDAVBookRolesRequest
-	if !decodeCardDAV(w, r, &req) {
+	fields, ok := decodeEntityRequestFields(w, r, &req, "CardDAV book roles")
+	if !ok {
+		return
+	}
+	if isJSONNull(fields["chat_handles"]) {
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_handles must be a boolean")
 		return
 	}
 	if req.WriteTarget == nil || req.Subscribed == nil || req.LookupSource == nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "write_target, subscribed, and lookup_source are required")
 		return
 	}
-	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource}
+	roles := carddav.BookRoles{WriteTarget: *req.WriteTarget, Subscribed: *req.Subscribed, LookupSource: *req.LookupSource, ChatHandles: req.ChatHandles}
 	if e := req.Expected; e != nil {
 		if e.Subscribed == nil || e.LookupSource == nil || e.WriteTargetBookID == nil || *e.WriteTargetBookID < 0 {
 			writeError(w, http.StatusBadRequest, "bad_request", "expected needs subscribed, lookup_source, and a write_target_book_id of 0 or more")

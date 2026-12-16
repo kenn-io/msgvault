@@ -192,7 +192,7 @@ func (s *Store) rewriteObservationsForMergeTx(
 		SET participant_id = ? WHERE participant_id = ?`, survivorID, absorbedID); err != nil {
 		return fmt.Errorf("repoint merged participant observations: %w", err)
 	}
-	return nil
+	return s.bumpParticipantPersonsVCardProjectionsTx(ctx, tx, survivorID)
 }
 
 func (s *Store) RecordContactObservationContext(
@@ -499,6 +499,12 @@ func (s *Store) RecordContactObservationContext(
 			return err
 		}
 
+		if !skipConversationSupport && input.ScopeKind == nil && input.ScopeValue == nil &&
+			(input.AddressKind == ContactAddressUsername || (input.AddressKind == ContactAddressURL && hasService)) {
+			if err := s.bumpParticipantPersonsVCardProjectionsTx(ctx, tx, participantID); err != nil {
+				return err
+			}
+		}
 		result.CandidateIDs, err = s.recordObservationConflictsTx(ctx, tx, result.Observation, serviceID)
 		if err != nil {
 			return err
@@ -944,6 +950,9 @@ func (s *Store) supersedeParticipantObservationTxContext(
 		return ErrProfileValueNotFound
 	}
 	if err := s.reconcileCurrentObservationIdentityMatchesTxContext(ctx, tx); err != nil {
+		return err
+	}
+	if err := s.bumpParticipantPersonsVCardProjectionsTx(ctx, tx, participantID); err != nil {
 		return err
 	}
 	return s.bumpParticipantIdentifierRevision(ctx, tx)

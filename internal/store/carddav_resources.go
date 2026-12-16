@@ -287,7 +287,7 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 					return err
 				}
 				if resource.PersonID != nil {
-					snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+					snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID, resource.Href)
 					if err != nil {
 						return err
 					}
@@ -323,7 +323,7 @@ func (s *Store) ApplyCardDAVSyncPlanContext(
 			if resource.PersonID == nil {
 				continue
 			}
-			snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+			snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID, resource.Href)
 			if err != nil {
 				return err
 			}
@@ -429,7 +429,7 @@ func (s *Store) moveCardDAVResourceHrefTx(
 		return hashes, err
 	}
 	if resource.PersonID != nil {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID, resource.Href)
 		if err != nil {
 			return hashes, err
 		}
@@ -452,21 +452,6 @@ func (s *Store) moveCardDAVResourceHrefTx(
 	); err != nil {
 		return hashes, err
 	}
-	if resource.PersonID != nil {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
-		if err != nil {
-			return hashes, err
-		}
-		hashes.currentAfter = snapshot.Fingerprint
-		if hashes.currentBefore == hashes.baseBefore {
-			hashes.baseAfter = snapshot.Fingerprint
-			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources
-				SET local_hash = ?, updated_at = `+s.dialect.Now()+` WHERE id = ?`,
-				snapshot.Fingerprint, resource.ID); err != nil {
-				return hashes, fmt.Errorf("rebase moved CardDAV resource local hash: %w", err)
-			}
-		}
-	}
 	if _, err := tx.ExecContext(ctx, `UPDATE vcard_resource_envelopes SET
 		source_resource_uid = ?, href = ?, revision = revision + 1,
 		updated_at = `+s.dialect.Now()+`
@@ -483,6 +468,23 @@ func (s *Store) moveCardDAVResourceHrefTx(
 		s.dialect.Now()+` WHERE address_book_id = ? AND href = ?`,
 		input.Href, bookID, input.PreviousHref); err != nil {
 		return hashes, fmt.Errorf("move CardDAV conflict href: %w", err)
+	}
+	// The snapshot uses the publication href for consent and the envelope
+	// href for the stored vCard version. Both must follow the resource first.
+	if resource.PersonID != nil {
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, bookID, input.Href)
+		if err != nil {
+			return hashes, err
+		}
+		hashes.currentAfter = snapshot.Fingerprint
+		if hashes.currentBefore == hashes.baseBefore {
+			hashes.baseAfter = snapshot.Fingerprint
+			if _, err := tx.ExecContext(ctx, `UPDATE carddav_resources
+				SET local_hash = ?, updated_at = `+s.dialect.Now()+` WHERE id = ?`,
+				snapshot.Fingerprint, resource.ID); err != nil {
+				return hashes, fmt.Errorf("rebase moved CardDAV resource local hash: %w", err)
+			}
+		}
 	}
 	return hashes, nil
 }
@@ -518,7 +520,7 @@ func (s *Store) cardDAVResourceNeedsConflictTx(
 				return false, nil, err
 			}
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *resource.PersonID, resource.AddressBookID, resource.Href)
 		if err != nil {
 			return false, nil, err
 		}
@@ -607,6 +609,10 @@ const cardDAVImportedRowFilter = cardDAVImportedSourceFilter + ` AND active_unti
 
 func (s *Store) cardDAVRebaseDisplacesOwnerTx(ctx context.Context, tx *loggedTx, bookID, personID int64, href string, incoming vcard.ResourceEnvelope, dropped []vcard.NativeMapping) (bool, error) {
 	for _, mapping := range dropped {
+		// A remote-only deletion does not displace local chat evidence.
+		if mapping.Table == "participant_contact_observations" {
+			continue
+		}
 		// A generated scalar FN can be accepted from the address book. Typed
 		// profile names and every other local owner remain protected below.
 		if cardDAVScalarFullNameMapping(mapping, fmt.Sprintf("carddav:%d", bookID), personID) {
@@ -861,7 +867,7 @@ func (s *Store) applyCardDAVResourceTx(
 		localHash = current.LocalHash
 	}
 	if personID != nil {
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *personID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, *personID, book.ID, input.Href)
 		if err != nil {
 			return false, false, fmt.Errorf("hash CardDAV-bound local person: %w", err)
 		}
@@ -1052,7 +1058,7 @@ func (s *Store) acceptCardDAVIdentityMatchCandidateReviewedContext(
 				}
 			}
 		}
-		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, candidate.RightID)
+		snapshot, err := s.loadPersonVCardSnapshotTx(ctx, tx, candidate.RightID, resource.AddressBookID, resource.Href)
 		if err != nil {
 			return fmt.Errorf("hash accepted CardDAV candidate person: %w", err)
 		}

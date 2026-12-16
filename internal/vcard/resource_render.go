@@ -430,7 +430,7 @@ func (r *propertyRender) omittedFromV3View() bool {
 	}
 	name := strings.ToUpper(r.property.Name)
 	switch {
-	case isV4OnlyProperty(name):
+	case IsV4OnlyProperty(name):
 		return true
 	case name == "BDAY" || name == "REV":
 		return r.valueType == valueTypeText
@@ -963,7 +963,8 @@ var v4OnlyParameters = map[string]struct{}{
 	"JSCOMPS": {},
 }
 
-func isV4OnlyProperty(name string) bool {
+// IsV4OnlyProperty reports whether the vCard 3 view omits this property by name.
+func IsV4OnlyProperty(name string) bool {
 	_, ok := v4OnlyProperties[strings.ToUpper(strings.TrimSpace(name))]
 	return ok
 }
