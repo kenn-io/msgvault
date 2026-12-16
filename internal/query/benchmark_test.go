@@ -18,7 +18,6 @@ import (
 const (
 	benchChatMessageCount = 100_000
 	benchAuxMessageCount  = 4
-	benchMessageCount     = benchChatMessageCount + benchAuxMessageCount
 )
 
 // buildBenchData generates a mixed 100K+-message Parquet dataset directly via
@@ -29,7 +28,13 @@ const (
 // rate.
 func buildBenchData(tb testing.TB) *DuckDBEngine {
 	tb.Helper()
+	return buildBenchDataWithChatCount(tb, benchChatMessageCount)
+}
+
+func buildBenchDataWithChatCount(tb testing.TB, chatCount int64) *DuckDBEngine {
+	tb.Helper()
 	requirements := require.New(tb)
+	messageCount := chatCount + benchAuxMessageCount
 
 	tmpDir := tb.TempDir()
 
@@ -39,7 +44,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 	requirements.NoError(err, "open duckdb")
 	defer func() { _ = db.Close() }()
 
-	// Seed tables as DuckDB views, then COPY to Parquet.
+	// Seed DuckDB tables, then COPY to Parquet.
 	seedSQL := fmt.Sprintf(`
 		-- Sources
 		CREATE TABLE bench_sources AS
@@ -105,7 +110,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 			('Customer feedback analysis report')
 		) AS t(template);
 
-		-- 100K chat fragments plus mixed durable archive items.
+		-- Chat fragments spread across 100 conversations, followed by one item of each other kind.
 		CREATE TABLE bench_messages AS
 		SELECT
 			i::BIGINT AS id,
@@ -208,7 +213,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 		SELECT id AS conversation_id, (((id - 200) %% 500) + 1)::BIGINT AS participant_id
 		FROM bench_conversations
 		WHERE id BETWEEN 200 AND 299;
-	`, benchChatMessageCount, benchChatMessageCount, benchChatMessageCount, benchMessageCount)
+	`, chatCount, chatCount, chatCount, messageCount)
 
 	_, err = db.ExecContext(tb.Context(), seedSQL)
 	requirements.NoError(err, "seed bench data")
@@ -285,7 +290,7 @@ func buildBenchData(tb testing.TB) *DuckDBEngine {
 	fingerprint, err := CacheDatasetFingerprint(tmpDir)
 	requirements.NoError(err, "fingerprint benchmark cache")
 	state, err := json.Marshal(CacheSyncState{
-		LastMessageID:                       benchMessageCount,
+		LastMessageID:                       messageCount,
 		LastSyncAt:                          time.Date(2026, 1, 3, 12, 0, 0, 0, time.UTC),
 		PublishedAt:                         time.Date(2026, 1, 3, 12, 1, 0, 0, time.UTC),
 		SchemaVersion:                       CacheSchemaVersion,

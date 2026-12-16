@@ -144,6 +144,10 @@ func (s *Store) loopTimeKey(expression string) string {
 // retains the small head rows, then hydrates messages in bounded chunks. Each
 // conversation walks messages newest first on demand.
 func (s *Store) LoopConversationsContext(ctx context.Context, q LoopQuery) iter.Seq2[LoopConversation, error] {
+	return s.loopConversations(ctx, q, loopChunkConversations)
+}
+
+func (s *Store) loopConversations(ctx context.Context, q LoopQuery, batch int) iter.Seq2[LoopConversation, error] {
 	return func(yield func(LoopConversation, error) bool) {
 		owners, err := s.loopOwnerIdentities(ctx)
 		var heads []LoopConversation
@@ -154,9 +158,8 @@ func (s *Store) LoopConversationsContext(ctx context.Context, q LoopQuery) iter.
 			yield(LoopConversation{}, err)
 			return
 		}
-		for start := 0; start < len(heads); start += loopChunkConversations {
-			end := min(start+loopChunkConversations, len(heads))
-			chunk, err := s.loopChunk(ctx, heads[start:end], owners)
+		for page := range slices.Chunk(heads, max(batch, 1)) {
+			chunk, err := s.loopChunk(ctx, page, owners)
 			if err != nil {
 				yield(LoopConversation{}, err)
 				return
