@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +19,21 @@ import (
 	"go.kenn.io/msgvault/internal/testutil"
 	"go.kenn.io/msgvault/internal/vcard"
 )
+
+func TestWriteAttachmentOmissionSummary(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	writeAttachmentOmissionSummary(&stdout, &stderr, 3)
+	assert.Equal(t, "Attachment files omitted: 3\n", stdout.String())
+	assert.Contains(t, stderr.String(), "WARNING: 3 attachment file(s), including thumbnails")
+	assert.Contains(t, stderr.String(), "`msgvault export attachments` may fail for missing files")
+
+	stdout.Reset()
+	stderr.Reset()
+	writeAttachmentOmissionSummary(&stdout, &stderr, 0)
+	assert.Empty(t, stdout.String())
+	assert.Empty(t, stderr.String())
+}
 
 // TestCreateSubsetVCardResourcesRequireFlag runs the command against a real
 // archive holding a native vCard body that names a person outside the subset,
@@ -52,6 +70,13 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 	require.NoError(err)
 	require.NoError(st.ReplaceMessageRecipients(
 		messageID, "from", []int64{senderID}, []string{"Bob"}))
+	content := []byte("file")
+	hash := fmt.Sprintf("%x", sha256.Sum256(content))
+	attachmentDir := filepath.Join(dataDir, "attachments", hash[:2])
+	require.NoError(os.MkdirAll(attachmentDir, 0o700))
+	require.NoError(os.WriteFile(filepath.Join(attachmentDir, hash), content, 0o600))
+	require.NoError(st.UpsertAttachment(ctx, messageID, "file.txt", "text/plain",
+		hash[:2]+"/"+hash, hash, len(content)))
 	person, _, err := st.CreatePersonFromParticipant(senderID)
 	require.NoError(err)
 	raw := []byte("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Bob Example\r\n" +
@@ -97,6 +122,8 @@ func TestCreateSubsetVCardResourcesRequireFlag(t *testing.T) {
 	})
 	assert.NotContains(profilesStderr, "--include-vcard-resources",
 		"an unset opt-in must not warn about vCard bodies")
+	assert.Contains(profilesStderr, "WARNING: 1 attachment file(s), including thumbnails",
+		"the command must report the omitted attachment count")
 	profiles := openSubset(subsetOutput)
 	_, err = profiles.GetVCardResourceEnvelopeContext(ctx, "address-book", "source-bob")
 	require.ErrorIs(err, store.ErrVCardResourceNotFound,
