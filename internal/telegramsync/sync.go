@@ -267,9 +267,9 @@ func recordPause(ctx context.Context, st *store.Store, sourceID int64, pause *Fl
 	}
 	syncID, err := st.StartSyncContext(ctx, sourceID, SyncType)
 	if err != nil {
-		return summary, err
+		return summary, storageError(err)
 	}
-	return summary, st.ScopedToSync(sourceID, syncID).PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, cp)
+	return summary, storageError(st.ScopedToSync(sourceID, syncID).PauseSyncWithCheckpoint(context.WithoutCancel(ctx), syncID, cp))
 }
 
 func chatLabel(d Dialog) string {
