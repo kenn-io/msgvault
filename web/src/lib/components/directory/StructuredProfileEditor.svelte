@@ -105,15 +105,12 @@
   let submitting = $state(false);
   let validationError = $state<string | null>(null);
   let formElement = $state<HTMLFormElement>();
-  // The saved addresses as they were when Save was pressed. A successful PATCH
-  // replaces the live profile with a response that already holds the new row, so
-  // the duplicate check reads this snapshot while the request is in flight.
-  let submittedAddresses = $state.raw<GeneratedPersonAddress[] | null>(null);
   const duplicateOf = $derived.by(() => {
-    if (section !== 'addresses' || addressKind !== 'postal') return undefined;
-    const saved = submitting && submittedAddresses ? submittedAddresses : (controller.structuredProfile?.addresses ?? []);
+    if (section !== 'addresses' || submitting) return undefined;
     const draft = patch().addresses?.add?.[0];
-    return draft ? findSavedPostalDuplicate(draft, saved, initialCurrent?.envelope.id) : undefined;
+    return draft
+      ? findSavedPostalDuplicate(draft, controller.structuredProfile?.addresses ?? [], initialCurrent?.envelope.id)
+      : undefined;
   });
   const duplicateHint = $derived(
     duplicateOf
@@ -346,7 +343,6 @@
         return;
       }
     }
-    submittedAddresses = controller.structuredProfile?.addresses ?? [];
     submitting = true;
     try {
       const result = await controller.patchProfile(body);
@@ -463,7 +459,7 @@
       <label>Postal code<TextInput bind:value={postalCode} ariaLabel="Postal code" block disabled={submitting} /></label
       >
       <label>Country<TextInput bind:value={countryName} ariaLabel="Country" block disabled={submitting} /></label>
-      {#if duplicateHint}<p id="{uid}-duplicate" class="field-hint duplicate-hint" role="status">{duplicateHint}</p>{/if}
+      <p id="{uid}-duplicate" class={['field-hint', 'duplicate-hint', !duplicateHint && 'kit-sr-only']} role="status">{duplicateHint ?? ''}</p>
     {:else if section === 'dates'}
       <label
         >Date kind

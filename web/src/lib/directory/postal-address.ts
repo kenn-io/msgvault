@@ -1,10 +1,15 @@
 import type { PersonAddress, PersonAddressInputRequest } from '../api/generated/models';
 
 export function postalAddressText(address: PersonAddress): string {
+  return [...postalComponents(address), address.extended_components].filter(Boolean).join(', ')
+    || address.free_text || address.original_value;
+}
+
+function postalComponents(address: PersonAddressInputRequest) {
   return [
     address.post_office_box, address.extended_address, address.street_address, address.locality,
-    address.region, address.postal_code, address.country_name, address.extended_components,
-  ].filter(Boolean).join(', ') || address.free_text || address.original_value;
+    address.region, address.postal_code, address.country_name,
+  ];
 }
 
 const suffixes = new Map([
@@ -14,56 +19,78 @@ const suffixes = new Map([
 const unitWords = new Set(['apt', 'apartment', 'unit', 'suite', 'ste', '#']);
 
 function foldText(value = ''): string {
-  // Marks such as Japanese dakuten distinguish letters. Only fold Latin accents.
-  return value.normalize('NFKD').replace(/(\p{Script=Latin})\p{M}+/gu, '$1').normalize('NFC')
-    .toLowerCase().replace(/\p{Pd}/gu, '-').replace(/[‘’ʼ]/gu, "'");
+  return value.normalize('NFC').toLowerCase().replace(/\p{Pd}/gu, '-').replace(/[‘’ʼ]/gu, "'");
 }
 
 function tokens(value?: string): string[] {
   // Keep number separators, including in street numbers like 12-14 and 12/3.
-  return foldText(value).split(/[\s,;、]+/u)
+  return foldText(value).replace(/#/g, ' # ').split(/[\s,;、]+/u)
     .map(word => word.replace(/^[^\p{L}\p{M}\p{N}#/-]+|[^\p{L}\p{M}\p{N}#/-]+$/gu, ''))
-    .flatMap(word => word.startsWith('#') ? ['#', word.slice(1)] : [word])
     .filter(Boolean);
 }
 
 function takeUnit(words: string[], start: number): string {
-  const group = words.slice(start);
-  const value = group.at(-1);
+  const size = words[start + 1] === '#' ? 3 : 2;
+  const value = words[start + size - 1];
   if (!value || unitWords.has(value)) return '';
-  if (group.length !== 2 && !(group.length === 3 && group[1] === '#')) return '';
-  words.splice(start);
+  words.splice(start, size);
   return value;
+}
+
+function expandSuffix(words: string[], length = words.length) {
+  const suffix = suffixes.get(words[length - 1]);
+  if (suffix) words[length - 1] = suffix;
+}
+
+// An alternate line may restate the street, unit, or full address. Check the
+// identifier beside its designator, even if it also occurs as a house number.
+function corroborates(text: string, street: string[], unit: string, place: string[]): boolean {
+  const words = tokens(text);
+  const start = words.findIndex(word => unitWords.has(word));
+  if (start >= 0) {
+    if (!unit || takeUnit(words, start) !== unit) return false;
+    if (!words.length) return true;
+  } else if (!words.some(word => /\p{N}/u.test(word))) {
+    return true; // Descriptive labels such as "Home".
+  }
+  expandSuffix(words, street.length);
+  const line = words.join(' ');
+  return line === street.join(' ') || line === [...street, ...place].join(' ');
 }
 
 function postalKey(address: PersonAddressInputRequest): string | undefined {
   if (address.address_kind !== 'postal') return;
-  const street = tokens(address.street_address);
-  const extended = tokens(address.extended_address);
-  const fields = [address.post_office_box, address.locality, address.region, address.postal_code, address.country_name]
-    .map(tokens);
-  // Labels and free text can carry a unit or floor missing from the structured fields.
-  if (address.label || address.free_text) {
-    const known = new Set([...street, ...extended, ...fields.flat(), ...tokens(address.extended_components)]);
-    for (const word of [...tokens(address.label), ...tokens(address.free_text)]) {
-      if ((unitWords.has(word) || /\p{N}/u.test(word)) && !known.has(word)) return;
-    }
-  }
+  const components = postalComponents(address);
+  const [box, extended, street, ...place] = components.map(tokens);
 
   // Lift a single trailing unit, or a unit occupying the entire extended field.
-  // Leave ambiguous groups in their original fields for literal comparison.
   const streetUnit = street.findIndex(word => unitWords.has(word));
   const extendedUnit = extended.findIndex(word => unitWords.has(word));
   let unit = '';
-  if (streetUnit >= 0 && extendedUnit < 0) unit = takeUnit(street, streetUnit);
-  if (streetUnit < 0 && extendedUnit === 0) unit = takeUnit(extended, 0);
+  if (streetUnit >= 0) {
+    unit = takeUnit(street, streetUnit);
+    if (!unit || street.length !== streetUnit || extendedUnit >= 0) return;
+  } else if (extendedUnit >= 0) {
+    unit = takeUnit(extended, extendedUnit);
+    if (!unit || extended.length) return;
+  }
   if (!street.some(word => /[\p{L}\p{N}]/u.test(word))) return;
-  const last = street.length - 1;
-  street[last] = suffixes.get(street[last]) ?? street[last];
+  expandSuffix(street);
+
+  // The editor copies the street. The store defaults to seven positional fields.
+  const original = address.original_value;
+  const lines = [address.label, address.free_text];
+  if (original && original !== address.street_address && original !== components.join(';')) {
+    if (original.includes(';')) return;
+    lines.push(original);
+  }
+  for (const line of lines) {
+    if (line && !corroborates(line, street, unit, place.flat())) return;
+  }
 
   // vCard extended components are positional, including empty slots and escapes.
   return JSON.stringify([
-    street, unit, extended, ...fields, address.country_code?.trim().toUpperCase() ?? '',
+    box, extended, street, unit, ...place,
     foldText(address.extended_components).trim().replace(/\s+/g, ' '),
   ]);
 }
@@ -75,5 +102,9 @@ export function findSavedPostalDuplicate(
 ): PersonAddress | undefined {
   const key = postalKey(draft);
   if (!key) return;
-  return saved.find(row => row.envelope.id !== excludeID && postalKey(row) === key);
+  const code = draft.country_code?.trim().toUpperCase();
+  return saved.find(row => {
+    const savedCode = row.country_code?.trim().toUpperCase();
+    return row.envelope.id !== excludeID && (!code || !savedCode || code === savedCode) && postalKey(row) === key;
+  });
 }
