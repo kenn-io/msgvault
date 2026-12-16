@@ -11,7 +11,7 @@ look up a person's history, and work from a browser, terminal, or AI assistant.
 msgvault is usable through the CLI, browser application, terminal interface,
 HTTP API, MCP server, and bundled agent skills. It is alpha software — back up
 your data.
-[See what changed in 0.26.0 and read the upgrade notes](/docs/changelog/#0260).
+[See what changed in 0.28.0 and read the upgrade notes](/docs/changelog/#0280).
 
 ## Install
 
@@ -50,18 +50,18 @@ attachments alongside the records you browse.
 - **Mail** — Gmail, IMAP, and Microsoft 365 sync; MBOX, Maildir, Apple Mail, PST, and
   EML imports.
 - **Chat** — Matrix, Slack, Teams, Discord, Inline, Chatwoot, Facebook Page
-  and Instagram inboxes, Telegram (builds from `main`), and chats available
-  through Beeper Desktop; WhatsApp, Signal (builds from `main`), iMessage,
-  Telegram, LINE (builds from `main`), Reddit (builds from `main`), X, Discord,
-  Google Voice, Messenger, LinkedIn, TikTok, and SMS imports.
+  and Instagram inboxes, Telegram, and chats available through Beeper Desktop;
+  WhatsApp, Signal, iMessage, Telegram, LINE, Reddit, Google Chat, Instagram,
+  WeeChat IRC, X, Discord, Google Voice, Messenger, LinkedIn, TikTok, and SMS
+  imports.
 - **Meetings** — Granola, Plaud, Pocket, Circleback, Omi, Twenty, Twilio,
-  Bland, Notion AI Meeting Notes, Muesli, and Hex (builds from `main`) in the same
-  searchable record.
-- **Social and feeds** — Facebook Page and Instagram comments, RSS, Atom, and
-  JSON feeds, and messages from any other source through the import API.
-- **Calendar** — Google Calendar and Microsoft 365 or Outlook.com calendars
-  (Microsoft builds from `main`), read-only, plus invitations found in archived
-  email and imported .ics files.
+  Bland, Notion AI Meeting Notes, Muesli, and Hex in the same searchable record.
+- **Social and feeds** — Facebook Page and Instagram comments, GitHub activity,
+  Parcel deliveries, RSS, Atom, and JSON feeds, and messages from any other
+  source through the import API.
+- **Calendar** — Google Calendar, Microsoft 365 or Outlook.com, and CalDAV
+  calendars, read-only, plus invitations found in archived email and imported
+  .ics files.
 - **Contacts** — import contacts from a CardDAV address book and choose which
   saved profiles to sync back.
 
@@ -95,7 +95,7 @@ have not heard from recently.
 
 ## Browse your archive
 
-Use the sidebar to open Messages, People, Files, and Sources. Press `/` to
+Use the sidebar to open Messages, Timeline, People, Files, and Sources. Press `/` to
 search from any page. Save the current view from Messages or Files, or share
 its URL with someone who has access to your archive. Use Back and Forward to
 return to earlier views.

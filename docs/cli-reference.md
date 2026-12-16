@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-14"
+last_edited: "2026-12-16"
 title: CLI Reference
 description: Complete command reference for all msgvault commands.
 ---
@@ -744,7 +744,7 @@ confirmed response, the archive stores the Gmail draft with its `DRAFT` label.
 ## Draft lint and validation
 
 All four draft write commands (`draft-reply`, `draft-compose`, `draft-forward`,
-and `draft-edit`) accept these options on unreleased `main`:
+and `draft-edit`) accept these options:
 
 | Option | Behavior |
 |---|---|
@@ -2259,7 +2259,7 @@ account has participated in. Configure the token and schedule as described in
 
 Discover the calendars of a configured [`[[caldav]]`](configuration.md#caldav-sources)
 account and register one source per calendar. No events are read, and the
-server is never written. See [CalDAV calendars](usage/calendar.md#caldav-calendars-unreleased).
+server is never written. See [CalDAV calendars](usage/calendar.md#caldav-calendars).
 
 ```bash
 msgvault source caldav add work
@@ -2802,7 +2802,7 @@ msgvault add-calendar <email> [flags]
 | `--all-calendars` | Include reader/freeBusyReader (subscribed, holiday) calendars |
 | `--min-access-role` | Minimum access role: `owner`, `writer`, or `reader` |
 | `--calendars` | Comma-separated calendar IDs to register |
-| `--microsoft` | Archive the calendars a Microsoft 365 or Outlook.com mailbox owns through Microsoft Graph, read-only (unreleased). Uses the default `[microsoft]` app; `--headless` signs in with a device code. See [Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom-unreleased) |
+| `--microsoft` | Archive the calendars a Microsoft 365 or Outlook.com mailbox owns through Microsoft Graph, read-only. Uses the default `[microsoft]` app; `--headless` signs in with a device code. See [Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom) |
 
 ---
 
@@ -2817,8 +2817,8 @@ become eligible for semantic search when the embedding worker runs. Cancelled
 events stay in the archive marked cancelled and are never deleted. Sync is
 read-only.
 For an account added with `add-calendar --microsoft`, each run reads every
-event of its registered Microsoft calendars (unreleased); see
-[Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom-unreleased).
+event of its registered Microsoft calendars; see
+[Microsoft calendars](usage/calendar.md#microsoft-365-and-outlookcom).
 
 ```bash
 msgvault sync-calendar <name|email> [flags]
@@ -3228,7 +3228,7 @@ See [Text Messages](/docs/usage/text-messages/) for usage examples.
 
 ## import-signal
 
-Not in the latest release yet. Import a Signal Android backup that
+Import a Signal Android backup that
 signalbackup-tools decrypted into a directory. Pass the directory or its
 `database.sqlite` file.
 
@@ -3387,7 +3387,7 @@ stored as links. Reuse the same identifier when importing newer exports. See
 
 ## import-reddit
 
-Unreleased: import an extracted Reddit account-data CSV directory.
+Import an extracted Reddit account-data CSV directory.
 
 ```bash
 msgvault import-reddit <export-dir>
@@ -3407,7 +3407,7 @@ and unknown-value and media coverage.
 
 ## add-telegram
 
-Not in the latest release yet. Sign in to your own Telegram account and add it
+Sign in to your own Telegram account and add it
 as a `telegram_sync` source. See [Telegram](usage/telegram.md).
 
 ```bash
@@ -3428,7 +3428,7 @@ and logs out the old one; another account adds another source.
 
 ## list-telegram-chats
 
-Not in the latest release yet. Print the chats of one or all Telegram accounts.
+Print the chats of one or all Telegram accounts.
 
 ```bash
 msgvault list-telegram-chats
@@ -3443,7 +3443,7 @@ for Saved Messages, `group`, or `channel`), and `TITLE`. `KEY` is the value for
 
 ## sync-telegram
 
-Not in the latest release yet. Download new text messages from every
+Download new text messages from every
 Telegram account added with `add-telegram`. To sync on a schedule, set
 [`[telegram]`](configuration.md#telegram) `enabled` and `schedule`.
 
@@ -3467,7 +3467,7 @@ interrupted runs and skipped chats.
 
 ## import signal-export
 
-Available on `main`, unreleased. Import standard messages and available media
+Import standard messages and available media
 from a native Signal readable directory (`metadata.json` version 1,
 `main.jsonl`, optional `files/`):
 
@@ -3535,7 +3535,7 @@ for the line format.
 
 ## import-line
 
-Available on `main`, unreleased. Import LINE chats from the message store in an unencrypted iPhone backup.
+Import LINE chats from the message store in an unencrypted iPhone backup.
 
 ```bash
 msgvault import-line <path>
@@ -3556,9 +3556,9 @@ Text messages, senders, and replies are archived; media, stickers, calls, and sy
 
 ## import google-chat
 
-Import explicitly supplied, extracted Google Chat Takeout parts. **Unreleased
-on main.** Tested variants use English, UTC-suffixed dates from redacted public
-2024 samples; see the coverage limits below.
+Import explicitly supplied, extracted Google Chat Takeout parts. Tested variants
+use English, UTC-suffixed dates from redacted public 2024 samples; see the
+coverage limits below.
 
 ```bash
 msgvault import google-chat --me owner@example.com <part-dir>...
@@ -3579,7 +3579,7 @@ layouts, finite limits, exact media matching and export coverage restrictions.
 ## import instagram
 
 Import retained personal Instagram inbox JSON and available media from an
-extracted Meta account download (unreleased on `main`).
+extracted Meta account download.
 
 ```bash
 msgvault import instagram --account <handle> --self-name "<export display name>" <export-dir>
@@ -4384,7 +4384,7 @@ complete.
 
 ## diagnose-gmail-inventory
 
-Not in the latest release yet. Compare Gmail message IDs with one archived
+Compare Gmail message IDs with one archived
 account through the selected daemon:
 
 ```bash
@@ -4495,8 +4495,6 @@ themselves cause a nonzero exit status.
 ---
 
 ## attachment verify
-
-Not in the latest release yet.
 
 Check a bounded page of retained attachment content and thumbnails:
 
@@ -5721,8 +5719,6 @@ under `[activity]`.
 
 ## doctor
 
-Not in the latest release yet.
-
 Run read-only health checks on the archive. Each check is a subcommand.
 
 ### doctor fts
@@ -6333,13 +6329,15 @@ msgvault mcp [flags]
 | `--allow-identity-decisions` | `false` | Expose identity match review decision tools (`accept_identity_match`, `reject_identity_match`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-identity-scoring` | `false` | Expose optional identity match scoring (`score_identity_matches`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-person-merges` | `false` | Expose confirmed saved-profile merges (`merge_person`), merge review decisions (`decide_person_merge_candidate`), and splits (`split_person_merge`). HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-sweep-writes` | `false` | On unreleased `main`, expose approved people sweep runs. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-sweep-writes` | `false` | Expose approved people sweep runs. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-curated-writes` | `false` | Expose atomic structured person profile patches. Each call requires explicit client confirmation; the client is responsible for obtaining user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-attribute-writes` | `false` | On unreleased `main`, expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-brief-writes` | `false` | On unreleased `main`, expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-relationship-writes` | `false` | Expose approved person relationship and relationship type writes. Each call requires client confirmation; HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-delivery-policy-writes` | `false` | Expose owner-authorized contact delivery policy writes with client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-attribute-writes` | `false` | Expose person attribute and definition writes that require client confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-brief-writes` | `false` | Expose approved person brief enrollment changes. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
+| `--allow-person-fact-writes` | `false` | Expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-loop-writes` | `false` | Expose open-loop done, snooze, and reopen decisions. Each call requires approval. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
-| `--allow-enrichment-settings-writes` | `false` | On unreleased `main`, expose approved existing enrichment provider policy edits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. See [write controls](usage/chat.md#write-controls). |
+| `--allow-enrichment-settings-writes` | `false` | Expose approved existing enrichment provider policy edits. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. See [write controls](usage/chat.md#write-controls). |
 | `--confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Grants no tools; HTTP writes still require `--http-allow-writes`. |
 | `--allow-import-writes` | `false` | Expose bounded historical import creation with per-call confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
 | `--allow-source-writes` | `false` | Expose source sync and Slack selection writes. Each call requires confirmation. HTTP also requires `--http-allow-writes` and protocol `2026-07-28` or newer. |
@@ -6516,12 +6514,14 @@ owner bearer key; native MCP never allows keyless access.
 | `--mcp-allow-carddav-writes` | `false` | Enable confirmed CardDAV publication, sync, book-role, conflict-resolution and unpublication calls. |
 | `--mcp-allow-calendar-writes` | `false` | Enable calendar mutations. |
 | `--mcp-allow-kata-writes` | `false` | Enable Kata issue creation and evidence linking. |
-| `--mcp-allow-sweep-writes` | `false` | On unreleased `main`, enable approved people sweep runs. |
-| `--mcp-allow-attribute-writes` | `false` | On unreleased `main`, enable person attribute and definition writes that require client confirmation. |
-| `--mcp-allow-brief-writes` | `false` | On unreleased `main`, enable approved person brief enrollment changes. |
-| `--mcp-allow-person-fact-writes` | `false` | On unreleased `main`, expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. |
+| `--mcp-allow-sweep-writes` | `false` | Enable approved people sweep runs. |
+| `--mcp-allow-relationship-writes` | `false` | Enable approved person relationship and relationship type writes. |
+| `--mcp-allow-delivery-policy-writes` | `false` | Enable owner-authorized contact delivery policy writes with client confirmation. |
+| `--mcp-allow-attribute-writes` | `false` | Enable person attribute and definition writes that require client confirmation. |
+| `--mcp-allow-brief-writes` | `false` | Enable approved person brief enrollment changes. |
+| `--mcp-allow-person-fact-writes` | `false` | Expose person fact pin and tracking writes. Each call requires client confirmation; the client must obtain user approval. |
 | `--mcp-allow-loop-writes` | `false` | Enable approved open-loop done, snooze, and reopen decisions. |
-| `--mcp-allow-enrichment-settings-writes` | `false` | On unreleased `main`, enable approved existing enrichment provider policy edits. |
+| `--mcp-allow-enrichment-settings-writes` | `false` | Enable approved existing enrichment provider policy edits. |
 | `--mcp-confirm-sensitive-drafts` | `false` | Require client confirmation before creating or editing drafts with detected sensitive content. Writes still require `--mcp-allow-writes`. |
 | `--mcp-allow-import-writes` | `false` | Enable confirmed bounded historical import creation. |
 | `--mcp-allow-source-writes` | `false` | Enable confirmed source synchronization and policy writes. |
@@ -7830,7 +7830,7 @@ for supported layouts, evidence, limits, and replay behavior.
 
 ## import weechat
 
-Available on `main`, unreleased. Import IRC channels and private messages from a WeeChat logger directory.
+Import IRC channels and private messages from a WeeChat logger directory.
 
 ```bash
 msgvault import weechat <log-dir> --me <nick>

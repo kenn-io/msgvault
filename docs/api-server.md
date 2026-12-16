@@ -3192,7 +3192,7 @@ oversized scope must be narrowed. Neither case widens the request.
 **Endpoints:** `POST /api/v1/import/hex` and
 `POST /api/v1/import/hex/recording`
 
-Available in builds from `main` (API schema 5.56.0). Prefer the native
+Requires API schema 5.56.0 or newer. Prefer the native
 [Hex commands](cli-reference.md#sync-hex) for local discovery, scheduled rescans
 and upload receipts. Both endpoints require owner credentials; delegated agents
 and read-only remote keys cannot import meetings or audio.

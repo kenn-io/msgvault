@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-12-05"
+last_edited: "2026-12-16"
 title: Text Messages
 description: Import chats and texts from common exports, and browse synchronized Teams and Discord conversations in msgvault.
 ---
@@ -21,13 +21,13 @@ In the [Web UI](/docs/web-ui/), chats appear grouped into conversations under
 | [iMessage](#import-imessage) | macOS `chat.db` |
 | [iMazing Messages](#import-imazing-csv) | CSV export root or `csv/` directory |
 | [Google Voice](#import-gvoice) | Google Takeout Voice directory |
-| [Google Chat Takeout](#import-google-chat) | Extracted Takeout parts; explicit owner email (unreleased on `main`) |
-| [Reddit](#import-reddit) | Extracted account-data CSV export (unreleased) |
+| [Google Chat Takeout](#import-google-chat) | Extracted Takeout parts; explicit owner email |
+| [Reddit](#import-reddit) | Extracted account-data CSV export |
 | [Telegram](#import-telegram) | Telegram Desktop Machine-readable JSON export |
-| [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup (unreleased on `main`) |
+| [LINE](#import-line) | `Line.sqlite` from an unencrypted iPhone backup |
 | [X DMs](#import-x) | Extracted X account archive |
-| [Instagram](#import-instagram) | Extracted account inbox JSON download (unreleased on `main`) |
-| [IRC](#import-weechat) | WeeChat logger directory (unreleased on `main`) |
+| [Instagram](#import-instagram) | Extracted account inbox JSON download |
+| [IRC](#import-weechat) | WeeChat logger directory |
 | [Facebook Messenger](#import-messenger) | Download Your Information export |
 | [SMS Backup & Restore](#import-synctech-sms) | XML backup |
 | [Slackdump](/docs/usage/slack/#import-a-slackdump-export) | Export directory or ZIP |
@@ -509,7 +509,7 @@ msgvault import-gvoice ~/Downloads/Takeout/Voice \
 ## import instagram
 
 Import retained Instagram chats and available media from an extracted account
-JSON download (unreleased on `main`). This personal export import is separate
+JSON download. This personal export import is separate
 from [professional account comment sync](instagram-comments.md) and
 [Meta inbox sync](meta-messages.md).
 
@@ -731,7 +731,7 @@ to cap how many messages one run adds.
 
 ## import-reddit
 
-Unreleased: import an extracted Reddit account-data export to search Chat,
+Import an extracted Reddit account-data export to search Chat,
 legacy private messages, and your own posts and comments:
 
 ```bash
@@ -785,7 +785,7 @@ rather than a real user export.
 
 ## import-line
 
-Available on `main`, unreleased. LINE keeps its iPhone history in a Core Data store, `Line.sqlite`, that an unencrypted iPhone backup includes. Make the backup with Finder (macOS), the Apple Devices app (Windows), or `idevicebackup2` with encryption turned off, then point the import at the backup directory, the one that holds `Manifest.db`:
+LINE keeps its iPhone history in a Core Data store, `Line.sqlite`, that an unencrypted iPhone backup includes. Make the backup with Finder (macOS), the Apple Devices app (Windows), or `idevicebackup2` with encryption turned off, then point the import at the backup directory, the one that holds `Manifest.db`:
 
 ```bash
 msgvault import-line "$HOME/Library/Application Support/MobileSync/Backup/<device>"
@@ -809,7 +809,7 @@ Encrypted backups are not supported; decrypt or re-make the backup without a pas
 
 ## import google-chat
 
-**Unreleased on main.** Tested evidence covers redacted public 2024 personal-account
+Tested evidence covers redacted public 2024 personal-account
 exports with English, UTC-suffixed dates: a two-person DM, Space records, thread
 IDs and exact attachment filenames. Export provenance is inferred from producer
 fingerprints; the publishers edited their samples. The Space folder name and
@@ -932,7 +932,7 @@ skip recording the source account as a default identity, pass
 
 ## import weechat
 
-Available on `main`, unreleased. Use `import weechat` to import IRC channels and private messages from the logs
+Use `import weechat` to import IRC channels and private messages from the logs
 that [WeeChat](https://weechat.org/)'s logger plugin writes:
 
 ```bash
@@ -982,7 +982,7 @@ including when you later pass a different `--timezone`.
 
 ## import signal-export
 
-Available on `main`, unreleased. Import a native Signal readable export
+Import a native Signal readable export
 directory containing `metadata.json` (version 1), `main.jsonl`, and optional
 `files/` media:
 

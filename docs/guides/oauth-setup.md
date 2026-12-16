@@ -787,11 +787,11 @@ to hide the extra copies, and pass `--undo` to reverse it.
 
 ### Microsoft Graph Calendars
 
-To archive the mailbox's calendars (unreleased), add the delegated permissions
+To archive the mailbox's calendars, add the delegated permissions
 `Calendars.Read` and `MailboxSettings.Read` to the default `[microsoft]` app,
 then run `msgvault add-calendar you@example.com --microsoft`. The token is saved
 under `tokens/mscalendar_<email>.json`. See
-[Microsoft calendars](/docs/usage/calendar/#microsoft-365-and-outlookcom-unreleased).
+[Microsoft calendars](/docs/usage/calendar/#microsoft-365-and-outlookcom).
 
 ### Sync Your Email
 

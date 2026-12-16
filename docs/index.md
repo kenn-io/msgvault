@@ -1,5 +1,5 @@
 ---
-last_edited: "2026-10-02"
+last_edited: "2026-12-16"
 title: Documentation
 description: Set up your archive, find messages and files, maintain people, and operate msgvault.
 ---
@@ -12,7 +12,7 @@ your archive from the browser, terminal, CLI, or an agent.
 
 <p class="hero-actions">
   <a class="md-button md-button--primary" href="/docs/setup/">Get started</a>
-  <a class="md-button" href="/docs/changelog/#0260">Changelog</a>
+  <a class="md-button" href="/docs/changelog/#0280">Changelog</a>
 </p>
 
 ## Start an archive

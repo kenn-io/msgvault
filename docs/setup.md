@@ -556,7 +556,7 @@ run a calendar sync:
 msgvault add-calendar you@gmail.com
 msgvault sync-calendar you@gmail.com
 
-# Microsoft 365 or Outlook.com (unreleased on main)
+# Microsoft 365 or Outlook.com
 msgvault add-calendar you@example.com --microsoft
 msgvault sync-calendar you@example.com
 ```

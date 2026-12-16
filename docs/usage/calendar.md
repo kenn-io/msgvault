@@ -1,12 +1,12 @@
 ---
-last_edited: "2026-12-11"
+last_edited: "2026-12-16"
 title: Calendars
 description: Archive Google Calendar, Microsoft 365, and CalDAV calendar events alongside your email, with full-text and semantic search over meetings, organizers, and attendees.
 ---
 
 Archive your Google Calendar events, the calendars of a
-[Microsoft 365 or Outlook.com mailbox](#microsoft-365-and-outlookcom-unreleased),
-and [CalDAV calendars](#caldav-calendars-unreleased) into the same local
+[Microsoft 365 or Outlook.com mailbox](#microsoft-365-and-outlookcom),
+and [CalDAV calendars](#caldav-calendars) into the same local
 database as your email.
 You can search events by keyword, and semantically when vector search is
 enabled. Organizers and attendees join the same contact graph as the people you
@@ -18,8 +18,8 @@ events if you opt in to write consent and source permissions.
 
 ## List archived events
 
-You can list archived events across Google Calendar and Microsoft 365/Outlook.com
-calendar syncs, imported iCalendar files, and invitations extracted from archived
+You can list archived events across Google Calendar, Microsoft 365/Outlook.com,
+and CalDAV calendar syncs, imported iCalendar files, and invitations extracted from archived
 email. To import an iCalendar
 file, run `msgvault import-ics calendar.ics --identifier personal-calendar`;
 see the [import reference](../cli-reference.md#import-ics) for details.
@@ -108,7 +108,7 @@ read.
 | `--headless` | Print headless-server setup instructions instead of opening a browser |
 | `--write` | Also request `calendar.events` for event control; source write permissions are still required |
 
-## Microsoft 365 and Outlook.com (unreleased)
+## Microsoft 365 and Outlook.com
 
 msgvault can also archive the calendars of a Microsoft 365 or Outlook.com
 mailbox through Microsoft Graph. Sync is read-only.
@@ -166,7 +166,7 @@ events marked deleted.
   `email`, `enabled = true`, and a `schedule`. See
   [Scheduled sync](#scheduled-sync-daemon).
 
-## CalDAV calendars (unreleased)
+## CalDAV calendars
 
 msgvault can archive the calendars of a CalDAV account, such as Fastmail,
 Nextcloud, or a self-hosted server. Sync is read-only. Discovery stays on the

@@ -1246,7 +1246,7 @@ msgvault add-hex recorder
 msgvault sync-hex recorder
 ```
 
-This integration is available on `main`. In remote mode, the recorder sends
+In remote mode, the recorder sends
 selected JSON evidence over the authenticated daemon connection. Source paths
 stay on the recorder. Same-host mode reads the folders on the daemon's host.
 Use Hex's authoritative meeting store, rather than its Documents Markdown exports.
