@@ -125,6 +125,12 @@ func TestDecodeHTMLBody(t *testing.T) {
 		{"no code page", 0, text, text},
 		{"unknown code page", 12345, "<p>Gr\xfc\xdfe, caf\xe9</p>", text},
 		{"trailing NUL", 65001, "<p>Body</p>\x00", "<p>Body</p>"},
+		{"trailing NUL in a code page", 1252, "<p>caf\xe9</p>\x00", "<p>café</p>"},
+		{"UTF-16LE", 1200, "<\x00p\x00>\x00\xe9\x00", "<p>é"},
+		{"UTF-16LE with trailing NUL", 1200, "<\x00p\x00>\x00\x00\x00", "<p>"},
+		{"UTF-16LE ending in a zero low byte", 1200, "<\x00p\x00>\x00\x00\x4e", "<p>\u4e00"},
+		{"UTF-16BE", 1201, "\x00<\x00p\x00>\x4e\x00", "<p>\u4e00"},
+		{"UTF-16BE with trailing NUL", 1201, "\x00<\x00p\x00>\x00\x00", "<p>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, decodeHTMLBody([]byte(tc.data), tc.codepage))

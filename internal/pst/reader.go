@@ -337,20 +337,24 @@ func htmlBody(msg *pstlib.Message, props *properties.Message) string {
 // decodeHTMLBody converts an HTML body from a Windows code page to UTF-8.
 // Bodies with no usable code page go through charset detection.
 func decodeHTMLBody(data []byte, codepage int32) string {
-	data = bytes.TrimRight(data, "\x00")
 	name := pstlib.CodePageIdentifierToEncoding[int(codepage)]
 	switch codepage {
 	case 932:
 		name = "shift_jis" // go-pst lists it as ISO-2022-JP
+	case 1200: // go-pst lists neither UTF-16 code page
+		name = "utf-16le"
+	case 1201:
+		name = "utf-16be"
 	case 20127, 65001:
 		name = "" // keep valid UTF-8 as is, detect anything else
 	}
 	if enc, err := htmlindex.Get(name); err == nil && enc != encoding.Replacement {
 		if decoded, err := enc.NewDecoder().Bytes(data); err == nil {
-			return string(decoded)
+			// Trim after decoding: a UTF-16 character can end in a zero byte.
+			return string(bytes.TrimRight(decoded, "\x00"))
 		}
 	}
-	return textutil.EnsureUTF8(string(data))
+	return textutil.EnsureUTF8(string(bytes.TrimRight(data, "\x00")))
 }
 
 var errAttachmentTooLarge = errors.New("attachment exceeds size limit")
