@@ -32,6 +32,7 @@ type fakeMediaServer struct {
 	files    map[int64][]byte
 	fileErr  map[int64]error
 	getFiles int
+	selfName string
 }
 
 func newFakeMediaServer(t *testing.T, messages ...tg.MessageClass) *fakeMediaServer {
@@ -54,7 +55,7 @@ func (f *fakeMediaServer) invoke(input bin.Encoder) (bin.Encoder, error) {
 	users := []tg.UserClass{&tg.User{ID: 11, FirstName: "Ada"}}
 	switch req := input.(type) {
 	case *tg.UsersGetUsersRequest:
-		return &tg.UserClassVector{Elems: []tg.UserClass{&tg.User{ID: 42, Self: true, FirstName: "Me"}}}, nil
+		return &tg.UserClassVector{Elems: []tg.UserClass{&tg.User{ID: 42, Self: true, FirstName: "Me", Username: f.selfName}}}, nil
 	case *tg.MessagesGetDialogsRequest:
 		return &tg.MessagesDialogs{
 			Dialogs:  []tg.DialogClass{&tg.Dialog{Peer: &tg.PeerUser{UserID: 11}, TopMessage: f.top()}},
@@ -321,18 +322,28 @@ func TestContactVCardEscapesValues(t *testing.T) {
 }
 
 func TestSyncDatabaseErrorStopsSync(t *testing.T) {
-	for _, op := range []string{"INSERT", "UPDATE"} {
-		t.Run(op, func(t *testing.T) {
+	tests := []struct {
+		name, table, op, sqliteWhen, pgWhen, selfName string
+	}{
+		{name: "attachment insert", table: "attachments", op: "INSERT"},
+		{name: "attachment update", table: "attachments", op: "UPDATE"},
+		{name: "owner username", table: "participant_contact_observations", op: "INSERT", selfName: "me"},
+		{name: "source cursor", table: "sources", op: "UPDATE",
+			sqliteWhen: "WHEN NEW.sync_cursor IS NOT OLD.sync_cursor", pgWhen: "WHEN (NEW.sync_cursor IS DISTINCT FROM OLD.sync_cursor)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			st, sourceID := newSyncStore(t)
 			server := newFakeMediaServer(t, mediaMessage(1, documentMedia(5)))
 			server.files[documentID] = []byte("%PDF-")
+			server.selfName = tt.selfName
 			if st.IsPostgreSQL() {
-				_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_attachment_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$`)
+				_, err := st.DB().ExecContext(t.Context(), `CREATE FUNCTION fail_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'disk full'; END $$`)
 				require.NoError(t, err)
-				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment_write BEFORE `+op+` ON attachments FOR EACH ROW EXECUTE FUNCTION fail_attachment_write()`)
+				_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_write BEFORE `+tt.op+` ON `+tt.table+` FOR EACH ROW `+tt.pgWhen+` EXECUTE FUNCTION fail_write()`)
 				require.NoError(t, err)
 			} else {
-				_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_attachment_write BEFORE `+op+` ON attachments BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
+				_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER fail_write BEFORE `+tt.op+` ON `+tt.table+` `+tt.sqliteWhen+` BEGIN SELECT RAISE(FAIL, 'disk full'); END`)
 				require.NoError(t, err)
 			}
 
