@@ -334,6 +334,37 @@ func TestImportPreservesArchivedBodyWhenAttributedBodyCannotBeDecoded(t *testing
 	assert.Contains(logs.String(), `level=WARN msg="failed to decode attributed body" rowid=1 archived_text_kept=true`)
 }
 
+func TestImportUTF16AttributedBody(t *testing.T) {
+	assert, require := assert.New(t), require.New(t)
+	ctx := t.Context()
+	path, db := testutil.NewIMessageChatDB(t)
+	// An eight-byte length counts the BOM and the surrogate pair in "Go🚀".
+	valid := []byte(streamtypedPrefix + "\x83\x0a\x00\x00\x00\x00\x00\x00\x00" +
+		"\xff\xfeG\x00o\x00\x3d\xd8\x80\xde\x86")
+	invalid := makeStreamtypedBlob("\xfe\xff\xdc\x00")
+	_, err := db.ExecContext(ctx, `INSERT INTO message (date, service, attributedBody)
+		VALUES (725760000, 'iMessage', ?), (725760001, 'iMessage', ?)`, valid, invalid)
+	require.NoError(err)
+	client, err := NewClient(ctx, path)
+	require.NoError(err)
+	t.Cleanup(func() { _ = client.Close() })
+	st := testutil.NewTestStore(t)
+	src, err := st.GetOrCreateSource("apple_messages", "fixture")
+	require.NoError(err)
+
+	summary, err := client.Import(ctx, st, src.ID)
+	require.NoError(err)
+	assert.Equal(2, summary.MessagesImported)
+	assert.Equal(1, summary.BodiesUndecoded)
+	require.Len(summary.Unreadable, 1)
+	assert.Equal(int64(2), summary.Unreadable[0].RowID)
+	var id int64
+	require.NoError(st.DB().QueryRowContext(ctx, st.Rebind(`SELECT id FROM messages WHERE source_id = ? AND source_message_id = '1'`), src.ID).Scan(&id))
+	body, err := st.GetMessageBodyText(ctx, id)
+	require.NoError(err)
+	assert.Equal("Go🚀", body)
+}
+
 func TestImportRepairsTruncatedLongAttributedBody(t *testing.T) {
 	assert, require := assert.New(t), require.New(t)
 	ctx := t.Context()
