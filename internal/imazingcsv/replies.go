@@ -27,7 +27,7 @@ func resolveReplies(
 	sourceIdentifier, timezone string,
 	owner participantIdentity,
 	plans []*plannedMessage,
-	includeArchived bool,
+	retainedConversations map[string]struct{},
 ) (linked, unresolved int, err error) {
 	messageIDsWithoutEvidence := make([]int64, 0, len(plans))
 	for _, plan := range plans {
@@ -58,26 +58,23 @@ func resolveReplies(
 	}
 	evidenceConversations := make([]string, 0, len(withEvidence))
 	for _, key := range conversationOrder {
-		if withEvidence[key] {
+		if _, retained := retainedConversations[key]; retained && withEvidence[key] {
 			evidenceConversations = append(evidenceConversations, key)
+		}
+	}
+	if len(evidenceConversations) > 0 {
+		archivedConversations, err = loadArchivedReplyPlans(
+			ctx, st, sourceID, sourceIdentifier, timezone, owner, evidenceConversations, conversations,
+		)
+		if err != nil {
+			return linked, unresolved, err
 		}
 	}
 	for _, key := range conversationOrder {
 		if !withEvidence[key] {
 			continue
 		}
-		index := newReplyCandidateIndex(conversations[key])
-		if includeArchived {
-			if archivedConversations == nil {
-				archivedConversations, err = loadArchivedReplyPlans(
-					ctx, st, sourceID, sourceIdentifier, timezone, owner, evidenceConversations,
-				)
-				if err != nil {
-					return linked, unresolved, err
-				}
-			}
-			index = newReplyCandidateIndex(archivedConversations[key])
-		}
+		index := newReplyCandidateIndex(append(conversations[key], archivedConversations[key]...))
 		for _, child := range conversations[key] {
 			if err := ctx.Err(); err != nil {
 				return linked, unresolved, err
@@ -116,6 +113,14 @@ func resolveReplies(
 	return linked, unresolved, nil
 }
 
+func currentMessageIDs(plans []*plannedMessage) map[int64]bool {
+	ids := make(map[int64]bool, len(plans))
+	for _, plan := range plans {
+		ids[plan.messageID] = true
+	}
+	return ids
+}
+
 func loadArchivedReplyPlans(
 	ctx context.Context,
 	st *store.Store,
@@ -123,6 +128,7 @@ func loadArchivedReplyPlans(
 	sourceIdentifier, timezone string,
 	owner participantIdentity,
 	conversationKeys []string,
+	current map[string][]*plannedMessage,
 ) (map[string][]*plannedMessage, error) {
 	loc, err := time.LoadLocation(timezone)
 	if err != nil {
@@ -132,15 +138,13 @@ func loadArchivedReplyPlans(
 	blanks := make(map[int64]*Row)
 	const pageSize = 1000
 	for _, scopedKey := range conversationKeys {
+		present := currentMessageIDs(current[scopedKey])
 		var afterID int64
 		for {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			archived, err := st.ScanArchivedRawMessagesForConversation(
-				ctx,
-				sourceID, scopedKey, RawFormat, afterID, pageSize,
-			)
+			archived, err := st.ScanArchivedRawMessagesForConversation(ctx, sourceID, scopedKey, RawFormat, afterID, pageSize)
 			if err != nil {
 				return nil, fmt.Errorf("scan archived iMazing CSV reply candidates: %w", err)
 			}
@@ -148,6 +152,10 @@ func loadArchivedReplyPlans(
 				break
 			}
 			for _, item := range archived {
+				afterID = item.MessageID
+				if present[item.MessageID] {
+					continue
+				}
 				var raw map[string]string
 				if err := json.Unmarshal(item.RawData, &raw); err != nil {
 					return nil, fmt.Errorf("decode archived iMazing CSV message %d: %w", item.MessageID, err)
@@ -175,14 +183,33 @@ func loadArchivedReplyPlans(
 				}
 				plan := &plannedMessage{row: row, sender: sender, messageID: item.MessageID}
 				conversations[chatKey] = append(conversations[chatKey], plan)
-				if row.Text == "" {
-					blanks[item.MessageID] = &plan.row
-				}
-				afterID = item.MessageID
+			}
+		}
+		collectBlankReplyParents(blanks, conversations[scopedKey], current[scopedKey])
+	}
+	return conversations, reconcileMessageText(ctx, st, blanks)
+}
+
+// Only look up missing text for retained messages whose date and sender
+// could match a current reply. Current rows already have their effective text.
+func collectBlankReplyParents(blanks map[int64]*Row, archived, current []*plannedMessage) {
+	var missing []*plannedMessage
+	for _, plan := range archived {
+		if nonBlankText(plan.row.Text) == "" {
+			missing = append(missing, plan)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	index := newReplyCandidateIndex(missing)
+	for _, child := range current {
+		if child.row.ReplyingTo != "" {
+			for _, candidate := range index.candidates(child) {
+				blanks[candidate.messageID] = &candidate.row
 			}
 		}
 	}
-	return conversations, reconcileMessageText(ctx, st, blanks)
 }
 
 func normalizeArchivedReplyRow(raw map[string]string, loc *time.Location) (Row, error) {

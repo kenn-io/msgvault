@@ -273,7 +273,7 @@ func normalizeRow(values []string, indexes map[string]int, originals []string, f
 		Status:         value("status"),
 		ReplyingTo:     rawValue("replying to"),
 		Subject:        rawValue("subject"),
-		Text:           nonBlankText(rawValue("text")),
+		Text:           rawValue("text"),
 		Edited:         edited,
 		Attachment:     value("attachment"),
 		AttachmentType: value("attachment type"),

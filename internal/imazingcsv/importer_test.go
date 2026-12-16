@@ -870,6 +870,40 @@ func TestImporterEquivalentDateSpellingKeepsOneMessage(t *testing.T) {
 	assert.Equal(int64(1), latest.MessagesUpdated, "the re-spelled row is an update, not an addition")
 }
 
+func TestImporterFirstTextIsNotAnEdit(t *testing.T) {
+	st := testutil.NewTestStore(t)
+	importer := NewImporter(st, Options{Owner: "+15550000001", Timezone: "UTC"})
+	empty := []string{"Chat", "2024-06-01 12:00:00", "", "", "iMessage", "Outgoing", "", "", "", "", "", "", "", ""}
+	spaces := slices.Clone(empty)
+	spaces[1], spaces[11] = "2024-06-01 12:01:00", "  \t "
+	root := newTestExport(t, [][]string{empty, spaces})
+	_, err := importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, "+15550000001")
+	require.NoError(t, err)
+	ids := messageRowIDs(t, st, source.ID)
+	require.Len(t, ids, 2)
+	body, err := st.GetMessageBodyText(t.Context(), ids[1])
+	require.NoError(t, err)
+	assert.Equal(t, spaces[11], body)
+	var snippet sql.NullString
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		"SELECT snippet FROM messages WHERE id = ?"), ids[1]).Scan(&snippet))
+	assert.Equal(t, sql.NullString{String: spaces[11], Valid: true}, snippet)
+
+	empty[11], spaces[11] = "first body", "second body"
+	writeTestCSV(t, filepath.Join(root, "csv", "messages.csv"), [][]string{empty, spaces})
+	_, err = importer.ImportPath(t.Context(), root)
+	require.NoError(t, err)
+	assert.Equal(t, ids, messageRowIDs(t, st, source.ID))
+	assert.Equal(t, ids[0], messageIDByBody(t, st, empty[11]))
+	assert.Equal(t, ids[1], messageIDByBody(t, st, spaces[11]))
+	var edited int
+	require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
+		"SELECT COUNT(*) FROM messages WHERE source_id = ? AND is_edited"), source.ID).Scan(&edited))
+	assert.Zero(t, edited)
+}
+
 func TestImporterReconcilesArchivedText(t *testing.T) {
 	st := testutil.NewTestStore(t)
 	const owner = "+15550000001"
@@ -945,17 +979,67 @@ func TestImporterReorderedDuplicatesKeepEditDateEvidence(t *testing.T) {
 	ids := messageRowIDs(t, st, source.ID)
 	require.Len(t, ids, 2)
 
-	for _, rows := range []string{edited + plain, edited, plain + edited} {
+	for _, rows := range []string{edited + plain, edited, plain + plain, plain + edited} {
 		writeTestFile(t, path, header+rows)
 		_, err = importer.ImportPath(t.Context(), dir)
 		require.NoError(t, err)
 		assert.Equal(t, ids, messageRowIDs(t, st, source.ID))
-		for i, id := range ids {
-			var marked bool
-			require.NoError(t, st.DB().QueryRowContext(t.Context(), st.Rebind(
-				"SELECT is_edited FROM messages WHERE id = ?"), id).Scan(&marked))
-			assert.Equal(t, i == 1, marked)
+		assertOnlyEditedMessage(t, st, source.ID, ids[1])
+	}
+}
+
+func assertOnlyEditedMessage(t *testing.T, st *store.Store, sourceID, want int64) {
+	t.Helper()
+	records, err := st.SourceMessageMetadata(t.Context(), sourceID)
+	require.NoError(t, err)
+	var edited []int64
+	for _, record := range records {
+		if record.Edited {
+			edited = append(edited, record.ID)
 		}
+	}
+	assert.Equal(t, []int64{want}, edited)
+}
+
+func TestImporterWildcardDuplicatesKeepEditDateEvidence(t *testing.T) {
+	const header = "Chat Session,Message Date,Service,Type,Text,Status,Edited Date\n"
+	const row = "Chat,2024-06-01 12:00:00,iMessage,Outgoing,ping,"
+	const date = "2024-06-01 12:01:00\n"
+	const plain, edited = row + ",\n", row + "," + date
+	for _, tt := range []struct{ name, rows string }{
+		{"plain first", plain + edited},
+		{"edited first", edited + plain},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st := testutil.NewTestStore(t)
+			const owner = "+15550000001"
+			importer := NewImporter(st, Options{Owner: owner, Timezone: "UTC"})
+			dir := t.TempDir()
+			path := filepath.Join(dir, "messages.csv")
+			writeTestFile(t, path, header+row+"Delivered,"+date)
+			_, err := importer.ImportPath(t.Context(), dir)
+			require.NoError(t, err)
+			source, err := st.GetSourceByTypeAndIdentifier(t.Context(), SourceType, owner)
+			require.NoError(t, err)
+			id := messageIDByBody(t, st, "ping")
+			label, err := st.EnsureLabel(t.Context(), source.ID, "saved", "Saved", "user")
+			require.NoError(t, err)
+			_, err = st.ReconcileMessageLabels(t.Context(), id, []int64{label}, false)
+			require.NoError(t, err)
+
+			for _, rows := range []string{tt.rows, tt.rows, plain + plain} {
+				writeTestFile(t, path, header+rows)
+				_, err = importer.ImportPath(t.Context(), dir)
+				require.NoError(t, err)
+				archived := archivedDuplicateEvidence(t, st, source.ID)
+				require.Len(t, archived, 2)
+				assertOnlyEditedMessage(t, st, source.ID, id)
+				assert.Equal(t, 1, messageLabelCount(t, st, id, label))
+				if rows == plain+plain {
+					assert.Equal(t, 2, archived[0].record, "without edit dates, identical rows keep CSV order")
+				}
+			}
+		})
 	}
 }
 
@@ -1168,9 +1252,8 @@ func TestImporterEditedDuplicateDoesNotOverwriteEvidenceDistinctArchive(t *testi
 	_, err = st.ReconcileMessageLabels(t.Context(), firstMessageID, []int64{labelID}, false)
 	require.NoError(err)
 
-	edited := append([]string(nil), second...)
-	edited[11] = "edited second body"
-	writeTestCSV(t, filepath.Join(exportDir, "csv", "messages.csv"), [][]string{edited})
+	writeTestFile(t, filepath.Join(exportDir, "csv", "messages.csv"), testHeader+",Edited Date\n"+
+		"Alice,2024-06-01 12:00:00,,,iMessage,Outgoing,,,,,,edited second body,,,2024-06-01 12:01:00\n")
 	_, err = importer.ImportPath(t.Context(), exportDir)
 	require.NoError(err)
 
@@ -1178,6 +1261,7 @@ func TestImporterEditedDuplicateDoesNotOverwriteEvidenceDistinctArchive(t *testi
 	assert.Equal(secondMessageID, messageIDByBody(t, st, "second body"))
 	assert.Equal(1, messageLabelCount(t, st, firstMessageID, labelID))
 	editedMessageID := messageIDByBody(t, st, "edited second body")
+	assertOnlyEditedMessage(t, st, source.ID, editedMessageID)
 	assert.NotEqual(firstMessageID, editedMessageID)
 	assert.NotEqual(secondMessageID, editedMessageID)
 }

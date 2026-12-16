@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"database/sql"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,17 +12,25 @@ import (
 
 func TestMessageBodyTextBatch(t *testing.T) {
 	f := storetest.New(t)
-	first, second, empty := f.CreateMessage("first"), f.CreateMessage("second"), f.CreateMessage("empty")
-	require.NoError(t, f.Store.UpsertMessageBody(first, sql.NullString{String: " first ", Valid: true}, sql.NullString{}))
-	require.NoError(t, f.Store.UpsertMessageBody(second, sql.NullString{String: "second", Valid: true}, sql.NullString{}))
-	require.NoError(t, f.Store.UpsertMessageBody(empty, sql.NullString{}, sql.NullString{}))
-
+	ids, want := createBatchBodies(f)
 	texts := make(map[int64]string)
-	err := f.Store.ScanMessageBodyTextBatch(t.Context(), []int64{second, empty, first}, func(id int64, text string) {
+	err := f.Store.ScanMessageBodyTextBatch(t.Context(), ids, func(id int64, text string) {
 		texts[id] = text
 	})
 	require.NoError(t, err)
-	assert.Equal(t, map[int64]string{first: " first ", second: "second"}, texts)
+	assert.Equal(t, want, texts)
+}
+
+func createBatchBodies(f *storetest.Fixture) ([]int64, map[int64]string) {
+	f.T.Helper()
+	ids := f.CreateMessages(502) // Cross the 500-ID query boundary.
+	want := make(map[int64]string)
+	for _, id := range ids[1:] {
+		want[id] = fmt.Sprintf(" body %d ", id)
+		require.NoError(f.T, f.Store.UpsertMessageBody(id, sql.NullString{String: want[id], Valid: true}, sql.NullString{}))
+	}
+	require.NoError(f.T, f.Store.UpsertMessageBody(ids[0], sql.NullString{}, sql.NullString{}))
+	return ids, want
 }
 
 func TestGetMessageBodyAndRawContext_BlankPlainTextUsesHTML(t *testing.T) {
