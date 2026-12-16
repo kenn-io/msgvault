@@ -182,7 +182,16 @@ func TestAddIMAPConnectionFailureHint(t *testing.T) {
 				return
 			}
 			_, _ = fmt.Fprintf(conn, "%s OK begin TLS\r\n", strings.Fields(line)[0])
+			// Drain the ClientHello so closing the socket does not discard the response.
+			var header [5]byte
+			if _, err := io.ReadFull(conn, header[:]); err != nil {
+				return
+			}
+			if _, err := io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint16(header[3:]))); err != nil {
+				return
+			}
 			_, _ = fmt.Fprint(conn, "plain text instead of TLS\r\n")
+			_, _ = io.Copy(io.Discard, conn)
 		}()
 		startTLSHost, startTLSPort, err := net.SplitHostPort(startTLSListener.Addr().String())
 		require.NoError(t, err)
