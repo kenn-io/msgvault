@@ -27,7 +27,7 @@ func TestDraftThreadDiscordAuthoredTypes(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, st.SetMessageReplyContext(t.Context(), reply, root))
 	// Cover the current type range, including gaps and unknown values.
-	for kind := range 64 {
+	for kind := range 256 {
 		metadata, err := json.Marshal(buildMessageMetadata(&Message{Type: kind}))
 		require.NoError(t, err)
 		require.NoError(t, st.SetMessageMetadataContext(t.Context(), reply, sql.NullString{String: string(metadata), Valid: true}))

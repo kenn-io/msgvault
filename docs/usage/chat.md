@@ -224,11 +224,15 @@ The daemon skips unsent drafts and messages deleted from the archive. A
 message deleted at the provider still counts if the archive retains it.
 For example, a Teams reply you deleted upstream can still be your newest
 reply. The daemon follows reply links in Slack channels and DMs, Teams
-channels and ordinary Discord channels. Discord system notices such as
-pins do not count. In an ordinary Discord channel, the daemon checks the
-parent references of every visible message in the reply chain. A single
-unverified link makes the check partial. A Discord thread or forum post
-is its own conversation, so even posts without a reply link count.
+channels and ordinary Discord channels. If a Slack or Teams reply's parent
+was never archived, the daemon cannot follow the link and may miss other
+replies to the same message.
+
+Discord system notices such as pins do not count. In an ordinary Discord
+channel, the daemon checks the parent references of every visible message
+in the reply chain. A single unverified link makes the check partial.
+A Discord thread or forum post is its own conversation, so even posts
+without a reply link count.
 
 Email and other chats use the archived conversation on the parent source.
 For IMAP, a reply without a `References` header can land in a different

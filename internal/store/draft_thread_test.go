@@ -154,9 +154,9 @@ func TestDraftThreadDiscord(t *testing.T) {
 
 func TestDraftThreadChatFromEnvelope(t *testing.T) {
 	st := testutil.NewTestStore(t)
-	src, err := st.GetOrCreateSource("google_chat", "self@example.test")
+	src, err := st.GetOrCreateSource("slack", "T1:U1")
 	require.NoError(t, err)
-	conv, err := st.EnsureConversationWithType(src.ID, "space-1", "group_chat", "General")
+	conv, err := st.EnsureConversationWithType(src.ID, "G1", "group_chat", "General")
 	require.NoError(t, err)
 	me, err := st.EnsureParticipant("self@example.test", "Self", "example.test")
 	require.NoError(t, err)
@@ -166,7 +166,7 @@ func TestDraftThreadChatFromEnvelope(t *testing.T) {
 	add := func(key string, sender int64, from string, native bool) int64 {
 		t.Helper()
 		id, err := st.PersistMessageContext(t.Context(), &store.MessagePersistData{
-			Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: key, MessageType: store.MessageTypeGoogleChat,
+			Message: &store.Message{SourceID: src.ID, ConversationID: conv, SourceMessageID: key, MessageType: "slack",
 				SenderID: sql.NullInt64{Int64: sender, Valid: true}, SentAt: sql.NullTime{Time: loopNow, Valid: true}, IsFromMe: native},
 			Recipients: []store.RecipientSet{{Type: "from", ParticipantIDs: []int64{sender}, EmailAddresses: []string{from}}},
 		})
