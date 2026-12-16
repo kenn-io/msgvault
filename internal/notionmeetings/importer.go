@@ -147,18 +147,6 @@ func (s syncState) validate() error {
 	return nil
 }
 
-// decodeCursor parses and validates a saved cursor.
-func decodeCursor(raw string) (syncState, error) {
-	var state syncState
-	if err := json.Unmarshal([]byte(raw), &state); err != nil {
-		return syncState{}, fmt.Errorf("decode: %w", err)
-	}
-	if err := state.validate(); err != nil {
-		return syncState{}, fmt.Errorf("validate: %w", err)
-	}
-	return state, nil
-}
-
 func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *ImportSummary, retErr error) {
 	if imp == nil || imp.store == nil || imp.client == nil {
 		return nil, errors.New("notion meeting importer is unavailable")
@@ -178,8 +166,11 @@ func (imp *Importer) Import(ctx context.Context, opts ImportOptions) (sum *Impor
 	state := syncState{Version: syncStateVersion, Known: map[string]knownMeeting{}}
 	previous, err := imp.store.GetLastSuccessfulSyncContext(ctx, source.ID)
 	if err == nil && previous.CursorAfter.Valid && previous.CursorAfter.String != "" {
-		if state, err = decodeCursor(previous.CursorAfter.String); err != nil {
-			return sum, fmt.Errorf("previous Notion sync cursor: %w", err)
+		if err := json.Unmarshal([]byte(previous.CursorAfter.String), &state); err != nil {
+			return sum, fmt.Errorf("decode previous Notion sync cursor: %w", err)
+		}
+		if err := state.validate(); err != nil {
+			return sum, fmt.Errorf("validate previous Notion sync cursor: %w", err)
 		}
 	} else if err != nil && !errors.Is(err, store.ErrSyncRunNotFound) {
 		return sum, fmt.Errorf("load previous Notion sync cursor: %w", err)
@@ -627,9 +618,12 @@ func (imp *Importer) loadPendingState(ctx context.Context, sourceID int64, state
 		return "", err
 	}
 	page := previous.CursorBefore.String
-	pending, err := decodeCursor(page)
-	if err != nil {
-		return "", fmt.Errorf("pending Notion sync state: %w", err)
+	var pending syncState
+	if err := json.Unmarshal([]byte(page), &pending); err != nil {
+		return "", fmt.Errorf("decode pending Notion sync state: %w", err)
+	}
+	if err := pending.validate(); err != nil {
+		return "", fmt.Errorf("validate pending Notion sync state: %w", err)
 	}
 	state.Pending = pending.Pending
 	state.TranscriptRetryUntil = pending.TranscriptRetryUntil

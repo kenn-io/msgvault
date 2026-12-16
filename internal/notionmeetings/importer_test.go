@@ -944,7 +944,7 @@ func TestImporterPreservesVersionTwoCheckpointOnFailure(t *testing.T) {
 	require.NoError(t, err)
 	run, err := st.StartSync(sourceRecord.ID, SourceType)
 	require.NoError(t, err)
-	require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: `{"version":2,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}],"transcript_retry_until":{"meeting-1":"2026-08-31T12:00:00Z"}}`}))
+	require.NoError(t, st.FailSyncWithCheckpoint(run, "interrupted", &store.Checkpoint{PageToken: `{"version":2,"known":{},"pending":[{"block_id":"meeting-1","next_attempt_at":"2026-08-29T18:00:00Z","retry_until":"2026-08-31T12:00:00Z"}]}`}))
 	source.queryErr = errors.New("query failed")
 	_, err = imp.Import(t.Context(), ImportOptions{Identifier: "work"})
 	require.ErrorContains(t, err, "query failed")
