@@ -345,6 +345,7 @@ func ImportMbox(
 			}
 		}
 		if err := saveMboxCheckpoint(st, syncID, cpFile, ident, &cp, true); err != nil {
+			runErr = fmt.Errorf("save cancellation checkpoint: %w", err)
 			cp.ErrorsCount++
 			summary.Errors++
 			log.Warn("failed to save checkpoint", "error", err)

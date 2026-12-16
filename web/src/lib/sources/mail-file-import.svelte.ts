@@ -41,7 +41,7 @@ class MailFileImport {
         this.output = err.stdout;
         this.details = err.stderr.trim();
       }
-      if (err instanceof CLIRunError && err.interrupted && (this.state as State) === 'stopping') {
+      if (err instanceof CLIRunError && err.interrupted) {
         this.error = '';
         this.#finish('stopped');
       } else {

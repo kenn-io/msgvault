@@ -338,6 +338,7 @@ func importPstWithBatchSize(
 		}
 		if err != nil {
 			log.Warn("failed to save cancelled checkpoint", "error", err)
+			retErr = errors.Join(retErr, fmt.Errorf("save cancellation checkpoint: %w", err))
 		}
 	}()
 	// A retry saves archived messages again, which can move a reply out of a

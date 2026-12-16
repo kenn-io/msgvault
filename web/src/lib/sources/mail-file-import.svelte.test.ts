@@ -33,8 +33,6 @@ describe('mail file cancellation', () => {
     await mailFileImport.cancel(client);
     expect(mailFileImport.state).toBe('running');
     expect(mailFileImport.error).toBe('');
-    vi.mocked(cancelMailFileImport).mockResolvedValue(true);
-    await mailFileImport.cancel(client);
     reject(new CLIRunError('interrupted', 'Partial progress', 'Stopped', true));
     await started;
     expect(mailFileImport.state).toBe('stopped');
