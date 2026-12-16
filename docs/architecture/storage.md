@@ -475,7 +475,10 @@ aggregate views never trigger a build mid-session. With
 `auto_build_cache = true` (the default), a stale or missing cache is built in
 the background after HTTP is ready. In `engine = "auto"`, aggregate views use
 live SQL while that work runs and switch to DuckDB after the cache is ready and
-opens successfully; a failed build or open keeps live SQL. In
+opens successfully; a failed build or open keeps live SQL. After a restart with
+a usable cache, the daemon opens it first, then checks for changes made while it
+was stopped; if it finds any, live SQL serves until the rebuild finishes, and open
+Web UI lists reload when the cache changes. In
 `engine = "duckdb"`, analytics remain unavailable until the required cache is
 ready, with no SQL fallback. In auto mode, Messages serves live archive rows during a full rebuild and switches to the published cache when it opens. If no usable cache is produced, the live rows stay available with recovery steps. Other cache-dependent Web UI views report that preparation is in progress and retry
 until the cache becomes ready; terminal unavailable states retain the explicit

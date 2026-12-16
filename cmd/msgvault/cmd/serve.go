@@ -389,6 +389,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 	defer cancel()
 	idleTracker := newDaemonIdleTracker(cfg, cancel, logger)
 	operationGate := api.NewSerialOperationGate()
+	analyticsInitGate := api.NewSerialOperationGate()
 	var upgradePending, upgradeFailed atomic.Bool
 	var upgradeRelease func()
 	upgradeReady := make(chan struct{})
@@ -1278,7 +1279,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		},
 		CacheBuildStatusReader: cacheJobs.status,
 		TelegramChats:          newTelegramChats(s, cfg.TokensDir(), daemonTelegramDialogsLister),
-		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir()),
+		BackupQuiesce:          daemonBackupQuiesce(cacheRefresher, cacheJobs, cfg.AnalyticsDir(), analyticsInitGate),
 		ShutdownToken:          ownership.shutdownToken,
 		ShutdownFunc:           cancel,
 		RestartFunc: func(ctx context.Context) error {
@@ -1348,6 +1349,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		DaemonVersion:                 Version,
 		AnalyticsMode:                 analyticsMode,
 		AnalyticsInitializationActive: analyticsAsync,
+		AnalyticsRefreshPending:       cacheRefresher.Outstanding,
 		IdleTracker:                   idleTracker,
 		OperationGate:                 operationGate,
 		ArchiveUpgradePending:         upgradePending.Load,
@@ -1490,7 +1492,7 @@ func runServe(cmd *cobra.Command, args []string) error {
 		if analyticsAsync {
 			analyticsInit = startDaemonAnalyticsInitializer(
 				ctx, cfg, s, startupCacheIntent, apiServer, ownership,
-				afterArchiveUpgrade{ready: policyReady, work: daemonAnalyticsCacheWorkTracker(idleTracker)}, finishUpgrade != nil,
+				afterArchiveUpgrade{ready: policyReady, work: daemonAnalyticsCacheWorkTracker(idleTracker, analyticsInitGate)}, finishUpgrade != nil,
 			)
 		} else {
 			analyticsInit = completedDaemonAnalyticsInitHandle()
@@ -2098,7 +2100,7 @@ func openDaemonAnalyticsEngine(
 	s *store.Store,
 	intent startupCacheBuildIntent,
 ) (query.Engine, string, startupCacheBuildOutcome, error) {
-	return openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, nil)
+	return openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, nil, nil)
 }
 
 func openDaemonAnalyticsEngineWithRebuild(
@@ -2107,6 +2109,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 	s *store.Store,
 	intent startupCacheBuildIntent,
 	onFullRebuild func(),
+	onProvisional func(query.Engine),
 ) (query.Engine, string, startupCacheBuildOutcome, error) {
 	if c == nil || s == nil {
 		return nil, "", startupCacheBuildOutcomeNone,
@@ -2137,7 +2140,23 @@ func openDaemonAnalyticsEngineWithRebuild(
 
 	dbPath := c.DatabaseDSN()
 	analyticsDir := c.AnalyticsDir()
-	staleness := cacheNeedsBuildContext(ctx, dbPath, analyticsDir)
+	// A clean light check installs the published cache before the archive-wide
+	// hashes run, so the first cache-backed list does not wait for them.
+	light := intent == startupCacheBuildIntentNone && engineMode == config.AnalyticsEngineAuto &&
+		c.Analytics.AutoBuildCache && onProvisional != nil
+	staleness := inspectStartupCacheForRun(ctx, dbPath, analyticsDir, !light)
+	var provisional query.Engine
+	if light {
+		if !staleness.NeedsBuild && staleness.HasUsablePublication {
+			if duckEngine, err := openDaemonDuckDBEngineForRun(ctx, c, s); err == nil {
+				provisional = duckEngine
+				onProvisional(duckEngine)
+			}
+		}
+		// The shared publication lock excludes only publication, so this check
+		// never waits for a builder.
+		staleness = inspectStartupCacheForRun(ctx, dbPath, analyticsDir, true)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, "", startupCacheBuildOutcomeNone, err
 	}
@@ -2177,7 +2196,9 @@ func openDaemonAnalyticsEngineWithRebuild(
 			"reason", reason,
 			"full_rebuild", fullBuild)
 
-		if fullBuild && engineMode == config.AnalyticsEngineAuto && onFullRebuild != nil {
+		// A provisional cache lacks the changes this build will publish, so
+		// current results come from the live engine until it finishes.
+		if (fullBuild || provisional != nil) && engineMode == config.AnalyticsEngineAuto && onFullRebuild != nil {
 			onFullRebuild()
 		}
 
@@ -2221,7 +2242,7 @@ func openDaemonAnalyticsEngineWithRebuild(
 				"reason", reason,
 				"full_rebuild", fullBuild)
 		}
-		staleness = cacheNeedsBuildContext(ctx, dbPath, analyticsDir)
+		staleness = inspectStartupCacheForRun(ctx, dbPath, analyticsDir, true)
 		if err := ctx.Err(); err != nil {
 			if intent != startupCacheBuildIntentNone {
 				outcome = startupCacheBuildOutcomeFailed
@@ -2242,7 +2263,11 @@ func openDaemonAnalyticsEngineWithRebuild(
 		if err := ctx.Err(); err != nil {
 			return nil, "", outcome, err
 		}
-		duckEngine, err := openDaemonDuckDBEngineForRun(ctx, c, s)
+		duckEngine := provisional
+		var err error
+		if duckEngine == nil {
+			duckEngine, err = openDaemonDuckDBEngineForRun(ctx, c, s)
+		}
 		if err != nil {
 			if intent != startupCacheBuildIntentNone {
 				outcome = startupCacheBuildOutcomeFailed
@@ -2302,6 +2327,8 @@ func openDaemonAnalyticsEngineWithRebuild(
 }
 
 var openDaemonDuckDBEngineForRun = openDaemonDuckDBEngine
+
+var inspectStartupCacheForRun = cacheNeedsBuildForStartup
 
 func openDaemonDuckDBEngine(ctx context.Context, c *config.Config, s *store.Store) (*query.DuckDBEngine, error) {
 	return openDuckDBEngineWithOptions(ctx, c, s, daemonDuckDBOptions)

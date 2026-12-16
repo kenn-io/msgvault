@@ -26,6 +26,10 @@ type daemonAnalyticsInitHandle struct {
 	err        error
 	swapped    bool
 	liveEngine *query.LiveExploreEngine
+	// provisional is the cache engine installed before the full freshness
+	// check; the initializer's goroutine sets it and shutdown reads it after
+	// the goroutine has exited.
+	provisional query.Engine
 }
 
 func newDaemonAnalyticsInitHandle() *daemonAnalyticsInitHandle {
@@ -194,11 +198,11 @@ func prepareDaemonAnalyticsEngine(
 }
 
 // daemonAnalyticsCacheWorkTracker keeps cache initialization alive across
-// daemon idle checks. Cache concurrency is enforced by the cache builder and
-// reader locks, pinned snapshots, and publication checks, not the archive
-// mutation gate.
-func daemonAnalyticsCacheWorkTracker(idleTracker scheduler.WorkTracker) scheduler.WorkTracker {
-	return combineWorkTrackers(idleTracker)
+// daemon idle checks and excludes backup freezes while it reads the archive.
+// Cache concurrency is enforced separately by the cache locks and publication
+// checks, not the archive mutation gate.
+func daemonAnalyticsCacheWorkTracker(idleTracker, initializerGate scheduler.WorkTracker) scheduler.WorkTracker {
+	return combineWorkTrackers(idleTracker, initializerGate)
 }
 
 func newDaemonAnalyticsCacheActivator(c *config.Config, s *store.Store, server *api.Server, ready, upgradeReady <-chan struct{}, initializer **daemonAnalyticsInitHandle) func(context.Context) error {
@@ -284,11 +288,15 @@ func startDaemonAnalyticsInitializer(
 		engine, mode, outcome, err := openDaemonAnalyticsEngineWithRebuild(ctx, c, s, intent, func() {
 			if h.liveEngine == nil {
 				h.liveEngine = newDaemonLiveExploreEngine(s, c.DatabaseDSN())
-				apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
 			}
+			apiServer.SetAnalyticsEngine(h.liveEngine, api.AnalyticsModeSQLFallback)
+		}, func(provisional query.Engine) {
+			h.provisional = provisional
+			apiServer.SetProvisionalAnalyticsEngine(provisional, api.AnalyticsModeDuckDB)
 		})
 		if ctx.Err() != nil {
-			if engine != nil {
+			// Shutdown closes the provisional engine with the API's engines.
+			if engine != nil && engine != h.provisional {
 				_ = engine.Close()
 			}
 			return
@@ -355,7 +363,9 @@ func closeDaemonAnalyticsEngines(
 		}
 	}
 	var errs []error
+	var current query.Engine
 	if apiServer != nil {
+		current = apiServer.QueryEngine()
 		if err := apiServer.CloseAnalyticsEngine(); err != nil {
 			errs = append(errs, fmt.Errorf("close analytics engine: %w", err))
 		}
@@ -363,6 +373,12 @@ func closeDaemonAnalyticsEngines(
 	if initializer != nil && initializer.Swapped() && initialEngine != nil {
 		if err := initialEngine.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close initial analytics engine: %w", err))
+		}
+	}
+	// A provisional engine the live engine replaced is no longer current.
+	if initializer != nil && initializer.provisional != nil && initializer.provisional != current {
+		if err := initializer.provisional.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close provisional analytics engine: %w", err))
 		}
 	}
 	if initializer != nil && initializer.Swapped() && initializer.liveEngine != nil {

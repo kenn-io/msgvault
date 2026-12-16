@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createAPIClient } from '../api/client';
 import { ExploreLoader, type ExploreLoaderCallbacks } from './loader.svelte';
+import { CACHE_REFRESH_POLL_MS as RETRY } from './refresh-watch';
 import { LOAD_THROUGH_END_MAX_PAGES } from './paging';
 import { ExploreState } from './state.svelte';
 
@@ -379,6 +380,104 @@ describe('ExploreLoader', () => {
       state.destroy();
       vi.useRealTimers();
     }
+  });
+
+  describe('while the daemon prepares its analytical cache', () => {
+    const pending = { headers: { 'X-Msgvault-Analytics-Refresh': 'pending' } };
+    function serve(archive: { revision: string; rows: number[]; settled: boolean; engine?: string }) {
+      const requests: Array<{ limit?: number; cursor?: string }> = [];
+      const fetchFn = vi.fn<typeof fetch>(async (input) => {
+        if (new URL((input as Request).url).pathname === '/health') {
+          requests.push({});
+          return Response.json({ status: 'ok', analytics_engine: archive.engine ?? 'duckdb' }, archive.settled ? undefined : pending);
+        }
+        const body = await (input as Request).clone().json() as { limit?: number; cursor?: string };
+        requests.push(body);
+        const headers = { headers: { ...(archive.settled ? {} : pending.headers), 'X-Msgvault-Analytics-Engine': archive.engine ?? 'duckdb' } };
+        if (body.cursor) {
+          return Response.json(exploreResponse({ rows: [entry(archive.rows[1]!)], cache_revision: archive.revision }), headers);
+        }
+        const rows = body.limit === 1 ? [] : [entry(archive.rows[0]!)];
+        return Response.json(exploreResponse({
+          rows, cache_revision: archive.revision, next_cursor: body.limit === 1 ? undefined : 'cursor-1'
+        }), headers);
+      });
+      return { fetchFn, requests };
+    }
+    async function open(fetchFn: typeof fetch) {
+      vi.useFakeTimers();
+      window.history.replaceState(null, '', `/?explore=${encodeURIComponent(JSON.stringify({ workspace: 'everything' }))}`);
+      const state = new ExploreState(window);
+      const { loader, cleanup } = setup(fetchFn, state);
+      await vi.advanceTimersByTimeAsync(0);
+      return { loader, close: () => { cleanup(); state.destroy(); vi.useRealTimers(); } };
+    }
+
+    it('reloads the open list when a new cache is published', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
+      const { fetchFn } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
+        archive.revision = 'cache-2';
+        archive.rows = [3, 4];
+        archive.settled = true;
+        await vi.advanceTimersByTimeAsync(RETRY);
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:3']);
+      } finally {
+        close();
+      }
+    });
+
+    it('stops probing without reloading once the daemon finishes with the same cache', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false };
+      const { fetchFn, requests } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        archive.settled = true;
+        await vi.advanceTimersByTimeAsync(10 * RETRY);
+        flushSync();
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined, 1]);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
+      } finally {
+        close();
+      }
+    });
+
+    it('keeps probing when the daemon switched engines but the cache is still provisional', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false, engine: 'sql-fallback' };
+      const { fetchFn, requests } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        archive.engine = 'duckdb';
+        await vi.advanceTimersByTimeAsync(3 * RETRY);
+        flushSync();
+        expect(requests.map((request) => request.limit)).toEqual([500, undefined, undefined, 1, undefined, undefined]);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:1']);
+      } finally {
+        close();
+      }
+    });
+
+    it('reloads when the daemon switches to live results before the rebuild finishes', async () => {
+      const archive = { revision: 'cache-1', rows: [1, 2], settled: false, engine: 'duckdb' };
+      const { fetchFn } = serve(archive);
+      const { loader, close } = await open(fetchFn);
+      try {
+        await vi.advanceTimersByTimeAsync(RETRY);
+        archive.engine = 'sql-fallback';
+        archive.revision = 'live-2';
+        archive.rows = [3, 4];
+        await vi.advanceTimersByTimeAsync(RETRY);
+        flushSync();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(loader.rows.map((row) => row.key)).toEqual(['message:3']);
+      } finally {
+        close();
+      }
+    });
   });
 
   it('keeps loaded groups and retries the same grouped cursor after a failure', async () => {

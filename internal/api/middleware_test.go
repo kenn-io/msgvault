@@ -217,13 +217,13 @@ func TestCORSExposeHeaders(t *testing.T) {
 			name:           "exact origin exposes ETag",
 			allowedOrigins: []string{"http://dashboard.example"},
 			origin:         "http://dashboard.example",
-			wantExposed:    "ETag, X-New-Person-ETag, X-Msgvault-Archive-Upgrade",
+			wantExposed:    "ETag, X-New-Person-ETag, X-Msgvault-Archive-Upgrade, X-Msgvault-Analytics-Refresh, X-Msgvault-Analytics-Engine",
 		},
 		{
 			name:           "wildcard origin exposes ETag",
 			allowedOrigins: []string{"*"},
 			origin:         "http://localhost:3000",
-			wantExposed:    "ETag, X-New-Person-ETag, X-Msgvault-Archive-Upgrade",
+			wantExposed:    "ETag, X-New-Person-ETag, X-Msgvault-Archive-Upgrade, X-Msgvault-Analytics-Refresh, X-Msgvault-Analytics-Engine",
 		},
 		{
 			name:           "unlisted origin gets no expose header",

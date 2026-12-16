@@ -178,6 +178,16 @@ func cacheStalenessFailure(ctx context.Context, reason string) cacheStaleness {
 	}
 }
 
+// cacheNeedsBuildForStartup inspects the published cache without waiting for a builder.
+// A light inspection skips archive-wide hashes that the background refresher checks.
+func cacheNeedsBuildForStartup(ctx context.Context, dbPath, analyticsDir string, full bool) cacheStaleness {
+	result, err := inspectCacheForQuery(ctx, dbPath, analyticsDir, full, false)
+	if err != nil {
+		return cacheStalenessFailure(ctx, "cannot inspect analytics cache")
+	}
+	return result
+}
+
 // cacheNeedsBuildForQuery inspects the committed publication without waiting
 // for a builder that is staging the next generation. The shared lock excludes
 // only the brief publication step and destructive cache maintenance.
