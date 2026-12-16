@@ -98,6 +98,7 @@ type DuckDBEngine struct {
 	// InspectCacheReadiness performs.
 	cacheValidMu     sync.RWMutex
 	validatedMarker  []byte
+	validatedState   CacheSyncState
 	validatedStatSig string
 
 	// Search result cache: keeps the materialized temp table alive across
@@ -552,11 +553,7 @@ func (e *DuckDBEngine) validateLiveConversationPolicy(ctx context.Context) error
 	if err != nil {
 		return fmt.Errorf("read live conversation policy: %w", err)
 	}
-	state, err := ReadCacheSyncState(e.analyticsDir)
-	if err != nil {
-		return err
-	}
-	if state.ConversationPolicyRevision != live {
+	if e.validatedCacheState().ConversationPolicyRevision != live {
 		return &CacheUnavailableError{Readiness: CacheDrifted}
 	}
 	return nil
@@ -595,18 +592,25 @@ func (e *DuckDBEngine) validateCommittedCache(statSig string) error {
 		return nil
 	}
 	e.validatedMarker = nil
-	readiness, err := InspectCacheReadiness(e.analyticsDir)
+	state, stateErr := decodeCacheSyncState(marker, markerErr)
+	readiness, err := inspectCacheReadiness(e.analyticsDir, state, stateErr)
 	if err != nil {
 		return err
 	}
 	if readiness != CacheReady {
 		return &CacheUnavailableError{Readiness: readiness}
 	}
-	if markerErr == nil {
-		e.validatedMarker = marker
-		e.validatedStatSig = statSig
-	}
+	e.validatedMarker = marker
+	e.validatedState = state
+	e.validatedStatSig = statSig
 	return nil
+}
+
+// Callers hold the shared publication lock from validation through use.
+func (e *DuckDBEngine) validatedCacheState() CacheSyncState {
+	e.cacheValidMu.RLock()
+	defer e.cacheValidMu.RUnlock()
+	return e.validatedState
 }
 
 // cacheValidationHitLocked reports whether the observed marker bytes and stat
@@ -3092,6 +3096,29 @@ func duckDBSenderCTEs(scope string) string {
 		)`
 }
 
+// acquireFastSearchSlot checks the live journal under the publication lock
+// before either scanning Parquet or reusing a materialized search. A dedup hide
+// or undo changes the matching population without changing the Parquet revision.
+func (e *DuckDBEngine) acquireFastSearchSlot(ctx context.Context) (CacheSyncState, func(), error) {
+	release, err := e.acquireQuerySlot(ctx)
+	if err != nil {
+		return CacheSyncState{}, nil, err
+	}
+	state := e.validatedCacheState()
+	if e.policyStore != nil {
+		changed, err := e.policyStore.CachedMessageFactsInvalidated(ctx, state.LastRelatedChangeSeq)
+		if err != nil {
+			release()
+			return CacheSyncState{}, nil, err
+		}
+		if changed {
+			release()
+			return CacheSyncState{}, nil, &CacheUnavailableError{Readiness: CacheDrifted}
+		}
+	}
+	return state, release, nil
+}
+
 // SearchFast searches message metadata in Parquet files (no body text).
 // This is much faster than FTS search for large archives.
 // Searches subject, snippet, and sender/recipient metadata (case-insensitive).
@@ -3101,8 +3128,11 @@ func (e *DuckDBEngine) SearchFast(ctx context.Context, q *search.Query, filter M
 		return e.sqliteEngine.SearchFast(ctx, q, filter, limit, offset)
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	_, release, err := e.acquireFastSearchSlot(ctx)
 	if err != nil {
+		if e.useLiveSQL(err) {
+			return e.sqliteEngine.SearchFast(ctx, q, filter, limit, offset)
+		}
 		return nil, err
 	}
 	defer release()
@@ -3236,8 +3266,11 @@ func (e *DuckDBEngine) SearchFastCount(ctx context.Context, q *search.Query, fil
 		return e.sqliteEngine.SearchFastCount(ctx, q, filter)
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	_, release, err := e.acquireFastSearchSlot(ctx)
 	if err != nil {
+		if e.useLiveSQL(err) {
+			return e.sqliteEngine.SearchFastCount(ctx, q, filter)
+		}
 		return 0, err
 	}
 	defer release()
@@ -3505,7 +3538,7 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 		return e.sqliteEngine.SearchFastWithStats(ctx, q, queryStr, filter, statsGroupBy, limit, offset)
 	}
 
-	release, err := e.acquireQuerySlot(ctx)
+	state, release, err := e.acquireFastSearchSlot(ctx)
 	if err != nil {
 		if e.useLiveSQL(err) {
 			return e.sqliteEngine.SearchFastWithStats(ctx, q, queryStr, filter, statsGroupBy, limit, offset)
@@ -3529,13 +3562,6 @@ func (e *DuckDBEngine) SearchFastWithStats(ctx context.Context, q *search.Query,
 	// slot acquired the cache read lock, and the lock is held until release,
 	// so it decides whether the already materialized temp table still
 	// represents the current Parquet data.
-	state, err := ReadCacheSyncState(e.analyticsDir)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errInvalidCacheState) {
-		return nil, &CacheUnavailableError{Readiness: CacheInterrupted}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read search cache revision: %w", err)
-	}
 	cacheKey := searchCacheKeyFor(conditions, args, e.currentCacheFingerprint()+"|"+state.Revision())
 	if cacheKey == e.searchCacheKey && e.searchCacheTable != "" {
 		// Retry stats if a previous attempt failed (transient error).

@@ -1,0 +1,1 @@
+Return HTTP 503 for GET /api/v1/messages/gmail-ids when bounded fast search cannot access the analytics cache.
