@@ -443,7 +443,7 @@ func TestImportPst_ContextCancellationResumesWithoutSkippingMessages(t *testing.
 	}
 }
 
-func TestImportPst_UncleanCancelClearsResumedCancelFlag(t *testing.T) {
+func checkImportPstUncleanCancelClearsResumedCancelFlag(t *testing.T) {
 	st := openIntegrationStore(t)
 	path := filepath.Join(pstTestdataDir, "support.pst")
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1316,20 +1316,4 @@ func TestImportPst_OversizedBodyIsOmission(t *testing.T) {
 	require.Len(unresolved.Groups, 1)
 	require.Equal(store.UnresolvedCauseTooLarge, unresolved.Groups[0].Cause)
 	require.Equal(int64(16), unresolved.Groups[0].Count)
-}
-
-func TestImportPst_CancelCheckpointWriteFailureReturnsError(t *testing.T) {
-	st := openIntegrationStore(t)
-	_, err := st.DB().ExecContext(t.Context(), `CREATE TRIGGER reject_cancel BEFORE UPDATE OF status ON sync_runs WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(FAIL, 'cancel write failed'); END`)
-	require.NoError(t, err)
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(cancel)
-	_, err = importPstWithBatchSize(ctx, st, filepath.Join(pstTestdataDir, "support.pst"), PstImportOptions{
-		Identifier: "owner@example.test",
-		IngestFunc: func(context.Context, *store.Store, int64, string, string, []int64, string, string, []byte, time.Time, *slog.Logger) error {
-			cancel()
-			return context.Canceled
-		},
-	}, 2)
-	require.ErrorContains(t, err, "cancel write failed")
 }

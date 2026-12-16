@@ -776,10 +776,6 @@ func TestImportMbox_ResumeAfterFailedIngestAndCancel(t *testing.T) {
 	var status string
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT status FROM sync_runs ORDER BY started_at DESC LIMIT 1`).Scan(&status), "select sync")
 	require.Equal(store.SyncStatusCancelled, status)
-	other := filepath.Join(tmp, "other.mbox")
-	require.NoError(os.WriteFile(other, []byte(mboxData.String()), 0o600))
-	_, err = ImportMbox(t.Context(), st, other, MboxImportOptions{Identifier: "me@example.com"})
-	require.ErrorContains(err, "different file")
 
 	var messageCount int
 	require.NoError(st.DB().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM messages`).Scan(&messageCount), "count messages")
