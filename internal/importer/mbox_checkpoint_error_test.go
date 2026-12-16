@@ -10,11 +10,48 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/msgvault/internal/mbox"
 	"go.kenn.io/msgvault/internal/store"
 )
+
+func TestImportMbox_CancelDuringLabelSetup(t *testing.T) {
+	st, tmp := openTestStore(t)
+	st.DB().SetMaxOpenConns(1)
+	path := filepath.Join(tmp, "export.mbox")
+	require.NoError(t, os.WriteFile(path, []byte("From a@example.com Mon Jan 1 00:00:00 2024\nSubject: One\n\nBody\n"), 0o600))
+	src, err := st.GetOrCreateSource("mbox", "owner@example.test")
+	require.NoError(t, err)
+	id, err := st.StartSync(src.ID, "import-mbox")
+	require.NoError(t, err)
+	require.NoError(t, st.UpdateSyncCheckpoint(id, &store.Checkpoint{PageToken: fmt.Sprintf(`{"file":%q}`, path)}))
+	require.NoError(t, st.FailSync(id, "worker stopped"))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	conn, err := st.DB().Conn(t.Context())
+	require.NoError(t, err)
+	err = conn.Raw(func(driverConn any) error {
+		return driverConn.(*sqlite3.SQLiteConn).RegisterFunc("cancel_label_insert", func() int {
+			cancel()
+			return 0
+		}, false)
+	})
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	_, err = st.DB().ExecContext(t.Context(), `CREATE TRIGGER cancel_label BEFORE INSERT ON labels BEGIN SELECT cancel_label_insert(); END`)
+	require.NoError(t, err)
+
+	summary, err := ImportMbox(ctx, st, path, MboxImportOptions{Identifier: "owner@example.test", Labels: []string{"Imported"}})
+	require.NoError(t, err)
+	require.True(t, summary.WasResumed)
+	require.ErrorIs(t, ctx.Err(), context.Canceled)
+	run, err := st.GetLatestSync(src.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.SyncStatusCancelled, run.Status)
+}
 
 // Two good messages are pending when an oversized message triggers a read error.
 // Stopping at that point must not lose the pending messages on resume.

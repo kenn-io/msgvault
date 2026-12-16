@@ -274,23 +274,6 @@ func ImportMbox(
 		return st.RecordSyncRunItemContext(ownershipCtx, item)
 	}
 
-	// Ensure labels (once). Deduplicate to avoid PK violations.
-	var labelIDs []int64
-	seen := make(map[string]bool)
-	for _, lbl := range opts.Labels {
-		lbl = strings.TrimSpace(lbl)
-		if lbl == "" || seen[lbl] {
-			continue
-		}
-		seen[lbl] = true
-		labelID, err := st.EnsureLabel(ctx, src.ID, lbl, lbl, "user")
-		if err != nil {
-			failSync(err.Error())
-			return nil, fmt.Errorf("ensure label %q: %w", lbl, err)
-		}
-		labelIDs = append(labelIDs, labelID)
-	}
-
 	// Open the file.
 	f, err := os.Open(absPath)
 	if err != nil {
@@ -357,6 +340,27 @@ func ImportMbox(
 		}
 	}
 
+	// Ensure labels (once). Deduplicate to avoid PK violations.
+	var labelIDs []int64
+	seen := make(map[string]bool)
+	for _, lbl := range opts.Labels {
+		lbl = strings.TrimSpace(lbl)
+		if lbl == "" || seen[lbl] {
+			continue
+		}
+		seen[lbl] = true
+		labelID, err := st.EnsureLabel(ctx, src.ID, lbl, lbl, "user")
+		if err != nil {
+			if ctx.Err() != nil {
+				stopCancelled()
+				return summary, runErr
+			}
+			failSync(err.Error())
+			return nil, fmt.Errorf("ensure label %q: %w", lbl, err)
+		}
+		labelIDs = append(labelIDs, labelID)
+	}
+
 	// flushPending writes the buffered batch and returns true when the
 	// context was cancelled mid-flush so the caller can stop. Per-batch
 	// errors are recorded on the summary and logged, never propagated.
@@ -375,10 +379,6 @@ func ImportMbox(
 		}
 
 		existingWithRaw, err := st.MessageExistsWithRawBatchContext(ctx, src.ID, ids)
-		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-			stopCancelled()
-			return true
-		}
 		batchOK := err == nil
 		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
 			cp.ErrorsCount++
@@ -391,10 +391,6 @@ func ImportMbox(
 		}
 
 		existingAny, err := st.MessageExistsBatchContext(ctx, src.ID, ids)
-		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
-			stopCancelled()
-			return true
-		}
 		anyOK := err == nil
 		if err != nil && (ctx.Err() == nil || !errors.Is(err, ctx.Err())) {
 			cp.ErrorsCount++
