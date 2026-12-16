@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/msgvault/internal/attachmentpolicy"
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/imessage"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/vcard"
 )
@@ -377,7 +378,7 @@ func importImessageRecorded(ctx context.Context, s *store.Store, client *imessag
 				retErr = errors.Join(retErr, fmt.Errorf("record sync progress: %w", err))
 			}
 		}
-		if retErr != nil && !onlyErrorsOf(retErr, imessage.ErrAttachmentImport) {
+		if retErr != nil && !importer.OnlyErrorsOf(retErr, imessage.ErrAttachmentImport) {
 			if summary != nil {
 				retErr = errors.Join(retErr, scoped.FailSyncWithCheckpoint(syncID, retErr.Error(), imessageCheckpoint(*summary)))
 			} else {
@@ -413,22 +414,6 @@ func recordUnreadable(ctx context.Context, s *store.Store, syncID int64, items [
 			slog.WarnContext(ctx, "failed to record unreadable message", "error", err)
 		}
 	}
-}
-
-// onlyErrorsOf reports whether every error joined in err is target, so other failures joined with it aren't excused.
-func onlyErrorsOf(err, target error) bool {
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, child := range joined.Unwrap() {
-			if !onlyErrorsOf(child, target) {
-				return false
-			}
-		}
-		return len(joined.Unwrap()) > 0
-	}
-	if wrapped := errors.Unwrap(err); wrapped != nil {
-		return onlyErrorsOf(wrapped, target)
-	}
-	return errors.Is(err, target)
 }
 
 func imessageCheckpoint(sum imessage.ImportSummary) *store.Checkpoint {

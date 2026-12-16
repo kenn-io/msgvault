@@ -553,7 +553,7 @@ func ImportMbox(
 				err = ingestFn(ctx, st, src.ID, opts.Identifier, opts.AttachmentsDir, messageLabelIDs, p.SourceMsg, p.RawHash, p.Msg, log)
 			}
 			if err != nil {
-				if errors.Is(err, context.Canceled) && ctx.Err() != nil && onlyCancellation(err) {
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 					if _, missingImages := errors.AsType[*remoteImageCompletionError](err); missingImages {
 						if recordErr := recordItem(itemPrefix+strconv.FormatInt(p.Seq, 10), store.SyncRunItemStatusError, importErrorKind("mbox", err), p.Seq); recordErr != nil {
 							runErr = fmt.Errorf("record mbox item: %w", recordErr)

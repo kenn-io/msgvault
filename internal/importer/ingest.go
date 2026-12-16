@@ -59,29 +59,20 @@ type remoteImageCompletionError struct{ error }
 
 func (e *remoteImageCompletionError) Unwrap() error { return e.error }
 
-// A cancelled image fetch still needs a retry; other failures remain failures.
-func onlyCancellation(err error) bool {
-	if err == nil {
-		return false
-	}
-	//nolint:errorlint // Inspect each joined cause rather than matching any one cause.
-	switch e := err.(type) {
-	case interface{ Unwrap() []error }:
-		causes := e.Unwrap()
-		if len(causes) == 0 {
-			return false
-		}
-		for _, cause := range causes {
-			if !onlyCancellation(cause) {
+// OnlyErrorsOf reports whether every leaf in err matches target.
+func OnlyErrorsOf(err, target error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, child := range joined.Unwrap() {
+			if !OnlyErrorsOf(child, target) {
 				return false
 			}
 		}
-		return true
-	case interface{ Unwrap() error }:
-		return onlyCancellation(e.Unwrap())
-	default:
-		return errors.Is(err, context.Canceled)
+		return len(joined.Unwrap()) > 0
 	}
+	if wrapped := errors.Unwrap(err); wrapped != nil {
+		return OnlyErrorsOf(wrapped, target)
+	}
+	return errors.Is(err, target)
 }
 
 // failureKind returns kind, extended with the content an earlier failure

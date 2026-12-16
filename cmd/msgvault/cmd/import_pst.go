@@ -61,7 +61,7 @@ Examples:
 		ctx, cancel := context.WithCancel(cmd.Context())
 		defer cancel()
 		defer func() {
-			if ctx.Err() != nil && onlyErrorsOf(runErr, context.Canceled) {
+			if ctx.Err() != nil && importer.OnlyErrorsOf(runErr, context.Canceled) {
 				runErr = &mailImportInterruptedError{}
 			}
 		}()

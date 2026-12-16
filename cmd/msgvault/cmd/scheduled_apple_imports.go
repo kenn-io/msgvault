@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/msgvault/internal/config"
 	"go.kenn.io/msgvault/internal/identityops"
 	"go.kenn.io/msgvault/internal/imessage"
+	"go.kenn.io/msgvault/internal/importer"
 	"go.kenn.io/msgvault/internal/store"
 	"go.kenn.io/msgvault/internal/whatsapp"
 )
@@ -132,7 +133,7 @@ func runScheduledIMessage(ctx context.Context, s *store.Store, cfg config.IMessa
 			state.logger.Warn("could not save iMessage cursor", "error", marshalErr)
 		}
 	}
-	if onlyErrorsOf(err, imessage.ErrAttachmentImport) {
+	if importer.OnlyErrorsOf(err, imessage.ErrAttachmentImport) {
 		state.logger.Warn("imessage attachment import warning", "error", err)
 	} else if err != nil {
 		return fmt.Errorf("imessage import: %w", err)

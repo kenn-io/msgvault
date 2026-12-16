@@ -130,6 +130,18 @@ describe('SourcesWorkspace', () => {
       screen.getByText(stderr.trim());
     });
 
+    it('shows a failed cancellation while the import continues', async () => {
+      const fetchFn = api([], (url, request) => {
+        if (url.pathname === '/api/v1/cli/run') return openImportStream(request).response;
+        if (request.method === 'DELETE' && url.pathname.startsWith('/api/v1/cli/runs/')) throw new Error('Connection lost');
+      });
+      render(SourcesWorkspace, { client: createAPIClient(fetchFn) });
+      await startImport();
+      await fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+      await screen.findByText('Could not cancel import: Connection lost');
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeDefined();
+    });
+
     it('waits for the importer to exit after Cancel', async () => {
       let signal: AbortSignal | undefined, runId = 'unassigned';
       const cancelled: string[] = [];

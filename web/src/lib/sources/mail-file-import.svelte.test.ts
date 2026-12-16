@@ -32,7 +32,7 @@ describe('mail file cancellation', () => {
     const started = mailFileImport.start(client);
     await mailFileImport.cancel(client);
     expect(mailFileImport.state).toBe('running');
-    expect(mailFileImport.error).toBe('');
+    expect(mailFileImport.error).toBe('Could not cancel import: Connection lost');
     reject(new CLIRunError('interrupted', 'Partial progress', 'Stopped', true));
     await started;
     expect(mailFileImport.state).toBe('stopped');

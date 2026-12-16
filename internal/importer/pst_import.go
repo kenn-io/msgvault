@@ -648,7 +648,7 @@ func importPstWithBatchSize(
 				settleSaving()
 			}
 			if err != nil {
-				if errors.Is(err, context.Canceled) && ctx.Err() != nil && onlyCancellation(err) {
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil && OnlyErrorsOf(err, context.Canceled) {
 					stopAt(i)
 					return true
 				}

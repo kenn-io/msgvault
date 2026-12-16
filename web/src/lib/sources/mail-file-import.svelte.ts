@@ -61,9 +61,10 @@ class MailFileImport {
     while (this.state === 'stopping' && this.#runId === runId) {
       try {
         if (await cancelMailFileImport(client, runId)) return;
-      } catch {
+      } catch (err) {
         if (this.state === 'stopping' && this.#runId === runId) {
           this.state = 'running';
+          this.error = `Could not cancel import: ${err instanceof Error ? err.message : String(err)}`;
         }
         return;
       }
