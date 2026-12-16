@@ -382,9 +382,6 @@ func (s *Store) deliveryStateTx(ctx context.Context, tx *loggedTx, q DeliveryPol
 	if err != nil {
 		return nil, "", err
 	}
-	if source := cache.source; source != nil {
-		state.SourceID = source.SourceID
-	}
 	var override, stored DeliveryPolicy
 	var hasOverride, hasDefault bool
 	var boundPoint sql.NullInt64

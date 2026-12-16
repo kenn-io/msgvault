@@ -5239,22 +5239,15 @@ uses the first one that applies to the recipient.
    including `www`.
 4. One source account, selected by `--source-id`. The default is `draft_only`.
 
-When you merge people, the surviving profile keeps both people's explicit
-`draft_only` restrictions. If you split the profile, both profiles keep those
-restrictions. The new profile inherits no approvals.
-
 When checking a send, msgvault can allow an email address through a domain
 or account rule only if it is saved and declared for exactly one person.
 A non-ASCII host needs address or person approval. So does an address with another
-IDNA spelling in saved contacts or that person's address rules. For example,
-if both `peer@bücher.test` and `peer@xn--bcher-kva.test` are saved, neither
-inherits `send_allowed` from a domain or account. An address rule covers only
-its own spelling. Stale approvals still block sending. msgvault has no email
-sender.
+IDNA spelling in saved contacts or that person's address rules. An address rule
+covers only its own spelling. Stale approvals still block sending. msgvault has
+no email sender.
 
 [Direct Beeper chats](#message-send) use only the person and account rules
 and still require the provider grant. Clearing a rule restores inheritance.
-Use `--json` to see the before and after states and the audit receipt for a change.
 
 ---
 

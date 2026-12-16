@@ -116,20 +116,16 @@ func newPersonDeliveryPolicyCommand(operation string) *cobra.Command {
 			row := fmt.Sprintf("%s\t%d\t%s\t%s\t%s", target,
 				state.Revision, textutil.SanitizeTerminal(stored),
 				textutil.SanitizeTerminal(string(state.EffectivePolicy)), textutil.SanitizeTerminal(source))
-			reasonText, known := map[string]string{
-				"draft_required":            "",
-				"explicit_approval":         "",
-				"explicit_person_default":   "",
-				"explicit_domain_default":   "",
-				"explicit_source_default":   "",
-				"source_off":                "Account sending is off",
-				"source_retired":            "Account was merged into another",
+			reasonText := map[string]string{
 				"detached_endpoint":         "Address no longer saved",
 				"ambiguous_endpoint":        "Address shared by multiple people",
 				"binding_changed":           "Address changed; approve again",
 				"approval_predates_address": "Address added after approval",
+				"source_off":                "Account sending is off",
+				"source_retired":            "Account was merged into another",
 			}[state.Reason]
-			if !known {
+			if reasonText == "" && state.Reason != "" && state.Reason != "draft_required" && state.Reason != "explicit_approval" && state.Reason != "explicit_person_default" &&
+				state.Reason != "explicit_domain_default" && state.Reason != "explicit_source_default" {
 				reasonText = state.Reason
 			}
 			if reasonText != "" {

@@ -34,10 +34,7 @@ func decodeDeliveryToolArgs(req toolRequest, dst any) error {
 	// Check presence before the daemon client omits zero-valued selectors.
 	count := 0
 	for _, key := range []string{"person_uid", toolArgSourceID, "domain"} {
-		if value, present := args[key]; present {
-			if value == nil || value == "" || value == float64(0) {
-				return store.ErrDeliveryPolicyInvalid
-			}
+		if _, present := args[key]; present {
 			count++
 		}
 	}

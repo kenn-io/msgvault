@@ -314,7 +314,6 @@ notifications without preventing guest or invitation state from changing. Pass
 `--send-updates all` or `externalOnly` to send notifications. If an affected
 calendar's [delivery policy](../cli-reference.md#person-delivery-policies) is
 `off`, msgvault refuses the entire write for either notification mode.
-You can still use `none` for a silent change.
 
 Guest changes, RSVPs, and edits, deletes, or moves of events with guests require
 `invite_calendars` as well as `write_calendars`. Moving an event also checks
