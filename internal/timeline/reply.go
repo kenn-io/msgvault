@@ -31,7 +31,7 @@ func buildReply(ctx context.Context, src Sources, req Request, loc *time.Locatio
 	}
 	if messages.Pending {
 		out.ActivityPending = true
-		out.Reply = &ReplyContext{ConversationID: ref.id, Examples: []ReplyExample{}, HistoryReason: "activity_pending", ExamplesReason: "activity_pending"}
+		out.Reply = &ReplyContext{ConversationID: ref.id, Channel: "unknown", Examples: []ReplyExample{}, HistoryReason: "activity_pending", ExamplesReason: "activity_pending"}
 		return nil
 	}
 	reply := &ReplyContext{
@@ -90,6 +90,12 @@ func buildReply(ctx context.Context, src Sources, req Request, loc *time.Locatio
 	}
 	if messages.Key == "group" && len(out.History) == 0 && len(reply.Examples) == 0 {
 		reply.HistoryReason, reply.ExamplesReason = "no_group_history", "no_group_history"
+	}
+	if len(out.History) < 10 && messages.HistoryLimited {
+		reply.HistoryReason = "candidate_limit"
+	}
+	if len(reply.Examples) < 3 && messages.ExamplesLimited {
+		reply.ExamplesReason = "candidate_limit"
 	}
 	if out.ActivityPending {
 		if reply.HistoryReason != "" {

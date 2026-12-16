@@ -8,10 +8,11 @@ import (
 // ReplyMessages holds bounded metadata only. Callers fetch bodies individually
 // until they have enough usable entries.
 type ReplyMessages struct {
-	Channel           ActivityChannel
-	Pending           bool
-	Key               string
-	History, Examples []TimelineMessage
+	Channel                         ActivityChannel
+	Pending                         bool
+	HistoryLimited, ExamplesLimited bool
+	Key                             string
+	History, Examples               []TimelineMessage
 }
 
 type replyRow struct {
@@ -119,6 +120,14 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 		if err != nil {
 			return err
 		}
+		counts := make(map[int64]int)
+		for _, row := range rows {
+			counts[row.ConversationID]++
+			if counts[row.ConversationID] >= 10 {
+				result.HistoryLimited = true
+			}
+		}
+		result.HistoryLimited = result.HistoryLimited || len(counts) >= 50
 		result.History = current.matching(rows)
 
 		// Prefer an explicit parent. Without a link, require the previous
@@ -132,12 +141,13 @@ func (s *Store) ListReplyMessagesContext(ctx context.Context, conversationID int
 			SELECT ` + columns + ` FROM turns r
 			JOIN eligible p ON p.message_id=COALESCE(r.reply_to_message_id, r.previous_id)
 				AND p.conversation_id=r.conversation_id AND p.direction IN ('inbound','observed') AND p.occurred_at<=r.occurred_at
-			WHERE r.direction='outbound' AND (r.occurred_at<? OR (r.occurred_at=? AND r.message_id<?))` + parentFilter + `
+			WHERE r.direction='outbound' AND (r.conversation_id<>? OR r.occurred_at<? OR (r.occurred_at=? AND r.message_id<?))` + parentFilter + `
 			ORDER BY r.occurred_at DESC, r.message_id DESC LIMIT 50`
-		rows, err = s.replyRows(ctx, tx, examples, append(append([]any{}, args...), current.Channel, current.OccurredAt, current.OccurredAt, current.ID)...)
+		rows, err = s.replyRows(ctx, tx, examples, append(append([]any{}, args...), current.Channel, conversationID, current.OccurredAt, current.OccurredAt, current.ID)...)
 		if err != nil {
 			return err
 		}
+		result.ExamplesLimited = len(rows) >= 50
 		result.Examples = current.matching(rows)
 		return nil
 	})
