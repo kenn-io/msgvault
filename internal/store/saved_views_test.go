@@ -138,6 +138,7 @@ func TestSavedViewsValidateCanonicalStateBeforePersistence(t *testing.T) {
 		{name: "null filters", version: 1, state: `{"filters":null}`, wantErr: store.ErrSavedViewInvalidState},
 		{name: "null filter values", version: 1, state: `{"filters":[{"field":"source_id","operator":"eq","values":null}]}`, wantErr: store.ErrSavedViewInvalidState},
 		{name: "null filter value element", version: 1, state: `{"filters":[{"field":"source_id","operator":"eq","values":[null]}]}`, wantErr: store.ErrSavedViewInvalidState},
+		{name: "padded scope selector", version: 2, state: `{"filters":[{"field":"conversation_scope","operator":"in","values":["source:2\t"]}]}`, wantErr: store.ErrSavedViewInvalidState},
 		{name: "null presentation", version: 1, state: `{"presentation":null}`, wantErr: store.ErrSavedViewInvalidState},
 		{name: "null canonical state", version: 1, state: `null`, wantErr: store.ErrSavedViewInvalidState},
 		{name: "mixed-case top-level field", version: 1, state: `{"Filters":null}`, wantErr: store.ErrSavedViewInvalidState},

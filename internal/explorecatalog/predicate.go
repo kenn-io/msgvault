@@ -1,30 +1,34 @@
 package explorecatalog
 
 import (
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 // Explore filter dimensions accepted by the analytical server contract.
 const (
-	FilterInboxState  = "inbox_state"
-	FilterReadState   = "read_state"
-	FilterAccount     = "account"
-	FilterSource      = "source"
-	FilterIdentity    = "identity"
-	FilterParticipant = "participant"
-	FilterDomain      = "domain"
-	FilterMailingList = "mailing_list"
-	FilterMessageType = "message_type"
-	FilterKind        = "kind"
-	FilterAfter       = "after"
-	FilterBefore      = "before"
-	FilterDeletion    = "deletion"
+	FilterInboxState        = "inbox_state"
+	FilterReadState         = "read_state"
+	FilterAccount           = "account"
+	FilterSource            = "source"
+	FilterConversationScope = "conversation_scope"
+	FilterIdentity          = "identity"
+	FilterParticipant       = "participant"
+	FilterDomain            = "domain"
+	FilterMailingList       = "mailing_list"
+	FilterMessageType       = "message_type"
+	FilterKind              = "kind"
+	FilterAfter             = "after"
+	FilterBefore            = "before"
+	FilterDeletion          = "deletion"
 )
 
 var filterDimensions = [...]string{
 	FilterInboxState, FilterReadState,
-	FilterSource,
+	FilterSource, FilterConversationScope,
 	FilterIdentity,
 	FilterParticipant,
 	FilterDomain,
@@ -35,6 +39,26 @@ var filterDimensions = [...]string{
 	FilterAfter,
 	FilterBefore,
 	FilterDeletion,
+}
+
+// ScopeValue retains the caller's exact selector for the per-value counts.
+type ScopeValue struct {
+	Value    string
+	ID       int64
+	IsSource bool
+}
+
+func ParseConversationScope(values []string) ([]ScopeValue, error) {
+	scope := make([]ScopeValue, 0, len(values))
+	for _, value := range values {
+		kind, raw, _ := strings.Cut(value, ":")
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id < 1 || (kind != "source" && kind != "conversation") {
+			return nil, errors.New("conversation_scope requires source:<id> or conversation:<id> with a positive integer ID")
+		}
+		scope = append(scope, ScopeValue{Value: value, ID: id, IsSource: kind == "source"})
+	}
+	return scope, nil
 }
 
 // Explore search modes accepted by the analytical server contract.

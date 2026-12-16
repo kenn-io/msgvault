@@ -49,6 +49,9 @@ func (e *DuckDBEngine) Explore(ctx context.Context, request ExploreRequest) (*Ex
 		return nil, err
 	}
 	conditions, conditionArgs := e.exploreConditions(request)
+	if err := e.collectScopeCounts(ctx, request, conditions, conditionArgs); err != nil {
+		return nil, err
+	}
 	candidateRankExpression, candidateRankArgs := buildExploreCandidateRank(request.Search)
 	limit := request.Page.Limit
 	if limit == 0 {
@@ -318,6 +321,9 @@ func buildExploreConditionsWithDialect(request ExploreRequest, dialect exploreCo
 		conditions = append(conditions, "("+strings.Join(parts, " OR ")+")")
 	}
 	appendIntAnyOf(request.Context.SourceIDs, "source_id = ?")
+	if scope := conversationScopeCondition(request.Context.ConversationScope, ""); scope != "" {
+		conditions = append(conditions, scope)
+	}
 	mailboxConditions, mailboxArgs := mailboxStateConditions(request.Context, "")
 	conditions = append(conditions, mailboxConditions...)
 	args = append(args, mailboxArgs...)
