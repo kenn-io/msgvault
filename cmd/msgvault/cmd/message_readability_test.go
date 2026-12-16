@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"strconv"
@@ -30,6 +31,42 @@ func TestMessageBodyOnlyOutput(t *testing.T) {
 	got := done()
 	require.NoError(err)
 	assert.Equal("Current reply\n", got)
+}
+
+func TestMessageInlineAttachmentMarkers(t *testing.T) {
+	const marked = "one\uFFFC two\uFFFC"
+	const visible = "one[attachment] two[attachment]"
+	files := []query.AttachmentInfo{{ID: 1}, {ID: 2}}
+	for _, tc := range []struct {
+		name, kind, body, snippet string
+		attachments               []query.AttachmentInfo
+		want                      string
+	}{
+		{"inline files", "imessage", marked, "", files, visible},
+		{"snippet fallback", "imessage", "", marked, files, visible},
+		{"no attachment evidence", "imessage", marked, "", nil, marked},
+		{"other provider", "signal", marked, "", files, marked},
+		{"plain text", "imessage", "caption", "", files, "caption"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			savedBodyOnly, savedStrip := showMessageBodyOnly, showMessageStripQuoted
+			t.Cleanup(func() { showMessageBodyOnly, showMessageStripQuoted = savedBodyOnly, savedStrip })
+			showMessageBodyOnly, showMessageStripQuoted = true, false
+			msg := &query.MessageDetail{
+				MessageType: tc.kind, BodyText: tc.body, Snippet: tc.snippet, Attachments: tc.attachments,
+			}
+			var buf bytes.Buffer
+			require.NoError(t, outputMessageText(&buf, msg))
+			assert.Equal(t, tc.want+"\n", buf.String())
+
+			buf.Reset()
+			require.NoError(t, outputMessageJSON(&buf, msg))
+			var fields map[string]any
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &fields))
+			assert.Equal(t, tc.body, fields["body_text"])
+			assert.Equal(t, tc.snippet, fields["snippet"])
+		})
+	}
 }
 
 func TestMessageJSONStripQuotedPreview(t *testing.T) {

@@ -43,6 +43,7 @@ Only ">" quoting and English "On ... wrote:" headers are recognized; Outlook
 "Original Message" blocks and other languages stay as written.
 --strip-quoted also cleans body_text in JSON; the archived body and body_html
 are unchanged. --body-only and --json cannot be combined.
+Text output shows [attachment] at inline iMessage attachment markers; JSON keeps the markers.
 
 Examples:
   msgvault show-message 12345
