@@ -610,7 +610,7 @@ func personSweepHistoricalLanePredicate(ctx context.Context, classes []peopleswe
 			authenticated, sourceArgs := personSweepAuthenticatedSenderPredicate()
 			clauses = append(clauses, `(m.message_type IS NULL AND m.source_id IN (`+ids+`)
 				AND NOT COALESCE(m.is_from_me, FALSE) AND NOT `+authenticated+`)`)
-			args = append(values, sourceArgs...)
+			args = slices.Concat(values, sourceArgs)
 		}
 	}
 	if sweepSourceAllowed(classes, peoplesweep.SourceMeetingText) {

@@ -108,6 +108,7 @@ func newVerifiedEmailFixture(t *testing.T) (briefWorkerEndToEndFixture, *storete
 // Observe the real candidate query before hydration drops unverified rows.
 type briefCandidateRecorder struct {
 	*store.Store
+
 	candidates []int64
 	listings   int
 }
@@ -211,7 +212,7 @@ func TestPersonSweepBriefVerifiedEmail(t *testing.T) {
 	_, err = f.worker.Run(ctx, request)
 	require.NoError(t, err)
 	_, err = st.GetPersonBriefContext(ctx, person, 0)
-	assert.ErrorIs(t, err, store.ErrPersonBriefNotFound)
+	require.ErrorIs(t, err, store.ErrPersonBriefNotFound)
 	assert.Equal(t, 1, archive.listings, "only the claimed replacement needs a window")
 	history, err := st.GetPersonBriefContext(ctx, person, current.Version)
 	require.NoError(t, err)
@@ -293,7 +294,6 @@ func TestPersonSweepBriefVerifiedEmailRevalidation(t *testing.T) {
 				_, err = st.DB().ExecContext(ctx, st.Rebind(
 					`UPDATE messages SET sent_at = ? WHERE id = ?`), f.now.Add(-time.Hour), message)
 				request.Kind, request.Brief = peoplesweep.RunScheduled, peoplesweep.BriefModeAuto
-
 			}
 			require.NoError(t, err)
 			result, err := f.worker.Run(ctx, request)
@@ -517,7 +517,7 @@ func TestPersonSweepBriefVerifiedEmailRetirement(t *testing.T) {
 			assert.Equal(t, failure, result.People[0].BriefFailureClass)
 			assert.Equal(t, wantCalls, f.runner.briefRequests)
 			_, err = st.GetPersonBriefContext(ctx, person, 0)
-			assert.ErrorIs(t, err, store.ErrPersonBriefNotFound)
+			require.ErrorIs(t, err, store.ErrPersonBriefNotFound)
 			history, err := st.GetPersonBriefContext(ctx, person, first.Version)
 			require.NoError(t, err)
 			assert.Equal(t, store.PersonBriefStatusSuperseded, history.Status)

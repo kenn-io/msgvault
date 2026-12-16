@@ -40,7 +40,7 @@ func VerifiedMailbox(block []byte, trusted []string, displayedFrom string) bool 
 	// ingest does, preserving aliases, plus tags and embedded @ signs.
 	local, _, _ := strings.CutLast(from, "@")
 	displayed, _, _ := strings.CutLast(displayedFrom, "@")
-	return local != "" && strings.ToLower(local) == strings.ToLower(displayed)
+	return local != "" && strings.EqualFold(local, displayed)
 }
 
 func evaluate(block []byte, trusted []string, displayedFrom string) (*Verdict, string) {

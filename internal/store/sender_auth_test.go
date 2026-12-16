@@ -35,6 +35,6 @@ func TestMessageHeaderBlockContextCorruptPayload(t *testing.T) {
 		"UPDATE message_raw SET raw_data = ? WHERE message_id = ?"), []byte("bad zlib"), id)
 	require.NoError(t, err)
 	block, err := f.Store.MessageHeaderBlockContext(t.Context(), id)
-	assert.ErrorContains(t, err, "zlib")
+	require.ErrorContains(t, err, "zlib")
 	assert.Empty(t, block)
 }
